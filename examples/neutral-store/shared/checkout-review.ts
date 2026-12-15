@@ -1,7 +1,7 @@
 import type { ActionInput, ActionResult } from './api.ts';
 import { isPurchaseSelection, isRecord, type Cart, type OfferQuote, type PurchaseSelection } from './offer.ts';
 import { checkoutPaymentTerms, checkoutQuoteReview } from './operation-types.ts';
-import { buildRoscaDisclosure, type RoscaDisclosure } from './rosca-disclosure.ts';
+import { buildRoscaDisclosure, disclosureRefusals, type RoscaDisclosure } from './rosca-disclosure.ts';
 
 type QuoteView = OfferQuote & Record<string, unknown>;
 
@@ -211,17 +211,16 @@ export function createCheckoutReview(options: ReviewOptions) {
       consent = checked;
       notify();
     },
-    // A definitive total refusal writes nothing. Review again under the existing purchase key.
+    // A definitive review refusal writes nothing. Review again under the existing purchase key.
     refused(code: string, mode: Cart['mode'], input: () => ActionInput) {
       if (disposed) return;
       const totalRefused = code === 'starter_expected_total_required' || code === 'starter_quote_price_changed';
       if (totalRefused || code === 'starter_checkout_review_session_changed' || (code === 'starter_quote_refresh_required' && mode === 'one_time')) {
-        ++generation;
-        clear();
+        reset();
         void refresh(input());
-      } else if (code === 'starter_quote_refresh_required' || code.startsWith('acquisition_terms_')) {
-        ++generation;
-        clear();
+      } else if (code === 'starter_quote_refresh_required' || code.startsWith('acquisition_terms_')
+        || code === 'starter_terms_required' || Object.hasOwn(disclosureRefusals, code)) {
+        reset();
         options.render({ kind: 'refresh' });
       }
     },

@@ -1988,9 +1988,10 @@ test('fixture build and manifest refusals give the fixture recheck command', asy
 test('checkout verification selects one profile and reports the same missing evidence through the installed CLI and MCP', async () => {
   const app = await application({ ...verificationPackages, 'dist/index.html': 'managed build',
     'owned/storefront-proof.json': await shippedText() });
+  const profile = configurations[shippedStorefrontProof.configurations[0]!]!;
   const goal = {
-    configuration: 'supplements', client: 'managed' as const, cadenceDays: 28,
-    lines: [{ sku: 'ASTER-DAWN-60', quantity: 1, mode: 'subscription' as const }],
+    configuration: profile.id, client: 'managed' as const, cadenceDays: profile.offer.defaultCadenceDays,
+    lines: [{ sku: profile.offer.products[0]!.sku, quantity: profile.offer.minUnits, mode: 'subscription' as const }],
   };
   const observations = await createVerificationInput(app, undefined, goal);
   assert.equal(observations.storefront?.checkoutClient, 'managed');
@@ -2000,7 +2001,6 @@ test('checkout verification selects one profile and reports the same missing evi
   const once = { configuration: goal.configuration, client: goal.client, lines };
   assert.deepEqual((await createVerificationInput(app, undefined, once)).storefront?.checkoutSelection,
     { accepted: true, configuration: goal.configuration, lines });
-  const profile = configurations[goal.configuration]!;
   const keyed = { ...once, schemaVersion: 2, lines: [{ ...lines[0]!, lineKey: 'item' }] } as const;
   configurations[goal.configuration] = { ...profile, offer: { ...profile.offer, purchaseSelectionVersion: 2 } };
   try {

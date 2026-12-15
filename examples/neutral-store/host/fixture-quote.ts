@@ -5,6 +5,7 @@ import { ACQUISITION_TERMS_CAPABILITY, calculateIncludedVat, composeCommerceQuot
 import type { QuoteNotAcceptableReason } from '@openlup/platform/storefront';
 import { localRateTable, makeTaxQuoteRequest, verifyTaxQuoteResult } from '@openlup/platform/tax';
 import type { StoreConfig } from '../shared/config.ts';
+import { resolveLocale } from '../shared/locales.ts';
 import { evaluateOffer, isRecord, validateCheckoutCart, type OfferEstimate, type OfferResult } from '../shared/offer.ts';
 import { estimateOffer } from '../shared/offer-estimate.ts';
 import { demoAcquisitionPromotion, demoBundlePromotion } from '../shared/quote-config.ts';
@@ -212,7 +213,7 @@ export async function fixtureQuote(config: StoreConfig, cart: unknown, clock: nu
   const taxMinor = exclusive ? composed.money.taxTotal : result.quote.lines.reduce((sum, line) => sum + vat(line.lineMinor), 0)
     - vat(discountMinor) + vat(shippingMinor);
   const validUntil = quoteOptions.validUntil !== undefined ? quoteOptions.validUntil : null;
-  const locale = quoteOptions.locale ?? (config.market.defaultLocale === 'pl' ? 'pl' : 'en');
+  const locale = resolveLocale(quoteOptions.locale, config.market);
   const termsRevision = quoteOptions.termsRevision ?? config.legal.revision;
   const renewing = purchaseSelection ? result.quote.lines.filter(line => line.mode === 'subscription') : result.quote.lines;
   const renewalSchedule = mode === 'subscription' && cadenceDays !== null ? makeRenewalSchedule({

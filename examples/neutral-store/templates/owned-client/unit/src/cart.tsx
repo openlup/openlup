@@ -8,7 +8,7 @@ import { quoteStateAnchors } from '@starter/shared/checkout-browser';
 import type { StoreConfig } from '@starter/shared/config';
 import type { Locale } from '@starter/shared/locales';
 import { validateCheckoutCart, type CheckoutSelection, type OfferIssue } from '@starter/shared/offer';
-import { routes } from '@starter/shared/routes';
+import { isPolish, routes } from '@starter/shared/routes';
 import {
   createStarterQuoteSession, decideSelectionEntry, defaultSellableCart, deriveQuotePresentation,
   parseSelectionEntry, resolveFixtureQuoteAction, selectionEntryCopy, withoutSelectionEntry,
@@ -55,7 +55,7 @@ function readSelectionState(config: StoreConfig, products: readonly StarterCatal
 }
 
 export function SelectionIssues({ issues, locale }: { issues: readonly OfferIssue[]; locale: Locale }) {
-  const pl = locale === 'pl';
+  const pl = isPolish(locale);
   return <ul>{issues.map(({ code, limit }, index) => {
     const message = code === 'unknown_sku' ? (pl ? 'Produktu nie ma już w tym katalogu.' : 'A product is no longer in this catalogue.')
       : code === 'maximum_units' ? (pl ? 'Maksymalna liczba sztuk' : 'Maximum items')
@@ -67,18 +67,19 @@ export function SelectionIssues({ issues, locale }: { issues: readonly OfferIssu
 }
 
 export function QuoteBreakdown({ quote, cart, products, locale }: { quote: QuoteView; cart: CheckoutSelection; products: readonly StarterCatalogueItem[]; locale: Locale }) {
+  const pl = isPolish(locale);
   const tax = quote.derivedAmounts?.tax;
   const taxPendingAddress = quote.notAcceptableReason === 'tax_calculated_at_address';
   const nextChargeDate = quote.recurringTotal && quote.cadenceDays
-    ? (locale === 'pl' ? `${quote.cadenceDays} dni od płatności` : `${quote.cadenceDays} days after payment`)
+    ? (pl ? `${quote.cadenceDays} dni od płatności` : `${quote.cadenceDays} days after payment`)
     : null;
   const lineLabels = cart.lines.map(line => ({
     key: 'lineKey' in line ? line.lineKey : line.sku,
     label: `${lineProductLabel(products, line.sku, locale)} × ${line.quantity}` + ('mode' in line ? ` — ${purchaseLabel(line.mode, locale)}` : ''),
   }));
   return (
-    <section className="summary" aria-label={locale === 'pl' ? 'Podsumowanie wyceny' : 'Quote summary'}>
-      <h2>{locale === 'pl' ? 'Wycena' : 'Quote summary'}</h2>
+    <section className="summary" aria-label={pl ? 'Podsumowanie wyceny' : 'Quote summary'}>
+      <h2>{pl ? 'Wycena' : 'Quote summary'}</h2>
       {lineLabels.length > 0 && (
         <ul>
           {lineLabels.map(entry => (
@@ -89,44 +90,44 @@ export function QuoteBreakdown({ quote, cart, products, locale }: { quote: Quote
       <dl>
         {quote.deliveryAmount && (
           <div>
-            <dt>{locale === 'pl' ? 'Dostawa' : 'Shipping'}</dt>
+            <dt>{pl ? 'Dostawa' : 'Shipping'}</dt>
             <dd>{formatAmount(quote.deliveryAmount, { locale })}</dd>
           </div>
         )}
         {tax && (
           <div {...{ [attribute.value]: valueAnchor.tax_amount }}>
-            <dt>{locale === 'pl' ? 'Podatek' : 'Tax'}</dt>
+            <dt>{pl ? 'Podatek' : 'Tax'}</dt>
             <dd>{formatAmount(tax, { locale })}</dd>
           </div>
         )}
         {!tax && taxPendingAddress && (
           <div data-tax-pending-address="">
-            <dt>{locale === 'pl' ? 'Podatek' : 'Tax'}</dt>
-            <dd>{locale === 'pl' ? 'Obliczany po podaniu adresu' : 'Calculated after address'}</dd>
+            <dt>{pl ? 'Podatek' : 'Tax'}</dt>
+            <dd>{pl ? 'Obliczany po podaniu adresu' : 'Calculated after address'}</dd>
           </div>
         )}
         <div className="payable-total" {...{ [attribute.value]: valueAnchor.payable_total }}>
           <dt>{taxPendingAddress
-            ? (locale === 'pl' ? 'Szacowana suma (bez podatku)' : 'Estimated total (excl. tax)')
-            : (locale === 'pl' ? 'Razem' : 'Total')}</dt>
+            ? (pl ? 'Szacowana suma (bez podatku)' : 'Estimated total (excl. tax)')
+            : (pl ? 'Razem' : 'Total')}</dt>
           <dd>{formatAmount(quote.total, { locale })}</dd>
         </div>
         {quote.recurringTotal && (
           <div {...{ [attribute.value]: valueAnchor.recurring_total }}>
-            <dt>{locale === 'pl' ? 'Kwota odnowienia' : 'Renewal price'}</dt>
+            <dt>{pl ? 'Kwota odnowienia' : 'Renewal price'}</dt>
             <dd>{formatAmount(quote.recurringTotal, { locale })}</dd>
           </div>
         )}
         {nextChargeDate && (
           <div data-next-charge-date="">
-            <dt>{locale === 'pl' ? 'Kolejne obciążenie' : 'Next charge'}</dt>
+            <dt>{pl ? 'Kolejne obciążenie' : 'Next charge'}</dt>
             <dd>{nextChargeDate}</dd>
           </div>
         )}
       </dl>
       {quote.disclosures.length > 0 && (
-        <section className="panel" aria-label={locale === 'pl' ? 'Warunki cykliczne' : 'Recurring disclosures'}>
-          <h3>{locale === 'pl' ? 'Warunki subskrypcji' : 'Subscription disclosures'}</h3>
+        <section className="panel" aria-label={pl ? 'Warunki cykliczne' : 'Recurring disclosures'}>
+          <h3>{pl ? 'Warunki subskrypcji' : 'Subscription disclosures'}</h3>
           <ul>
             {quote.disclosures.map(disclosure => (
               <li key={disclosure.kind}>
@@ -136,7 +137,7 @@ export function QuoteBreakdown({ quote, cart, products, locale }: { quote: Quote
             ))}
           </ul>
           <p className="small"><a href={`${routes.account[locale]}#subscriptions`}>
-            {locale === 'pl' ? 'Zarządzaj lub anuluj w koncie klienta' : 'Manage or cancel anytime in your account'}
+            {pl ? 'Zarządzaj lub anuluj w koncie klienta' : 'Manage or cancel anytime in your account'}
           </a></p>
         </section>
       )}
@@ -147,6 +148,7 @@ export function QuoteBreakdown({ quote, cart, products, locale }: { quote: Quote
 export function CartView({
   config, products, catalogueUnavailable, locale, onNavigate,
 }: { config: StoreConfig; products: readonly StarterCatalogueItem[]; catalogueUnavailable: boolean; locale: Locale; onNavigate: (path: string) => void }) {
+  const pl = isPolish(locale);
   const initial = useMemo(() => readSelectionState(config, products, catalogueUnavailable), [config, products, catalogueUnavailable]);
   const [cart, setCart] = useState<CheckoutSelection>(() => editableCart(config, initial.cart));
   const [selectionChoice, setSelectionChoice] = useState<SelectionChoice>(initial.choice);
@@ -220,7 +222,7 @@ export function CartView({
     if (rawValue.trim() === '') return;
     const qty = Number(rawValue);
     if (!Number.isSafeInteger(qty) || qty < 1) {
-      setQtyNotice(locale === 'pl'
+      setQtyNotice(pl
         ? 'Podaj całkowitą liczbę sztuk (co najmniej 1) lub użyj przycisku Usuń.'
         : 'Enter a whole quantity of 1 or more, or use Remove.');
       return;
@@ -291,7 +293,7 @@ export function CartView({
       || checked.quote.recurringTotal !== null
       || checked.quote.disclosures.length > 0;
     if (requiresConsent && !checked.consentAccepted) {
-      setConsentNotice(locale === 'pl'
+      setConsentNotice(pl
         ? 'Zaakceptuj warunki subskrypcji przed przejściem do kasy.'
         : 'Please confirm the recurring subscription terms before proceeding to checkout.');
       return;
@@ -304,14 +306,14 @@ export function CartView({
 
   const presentation = deriveQuotePresentation(cart, localValidation.ok && !Object.keys(draftQty).length, snapshot);
   const quote = presentation.showTotals ? snapshot.quote : null;
-  const heading = locale === 'pl' ? 'Koszyk' : 'Cart';
+  const heading = pl ? 'Koszyk' : 'Cart';
   const entryText = (key: keyof typeof selectionEntryCopy) => selectionEntryCopy[key][locale];
 
   return (
     <main className="checkout-layout">
       <h1>{heading}</h1>
-      <p><a href={routes.catalog[locale]}>{locale === 'pl' ? 'Katalog' : 'Catalog'}</a>{' · '}
-        <a href={routes.builder[locale]}>{locale === 'pl' ? 'Skomponuj pakiet' : 'Build your box'}</a></p>
+      <p><a href={routes.catalog[locale]}>{pl ? 'Katalog' : 'Catalog'}</a>{' · '}
+        <a href={routes.builder[locale]}>{pl ? 'Skomponuj pakiet' : 'Build your box'}</a></p>
 
       {selectionChoice.kind === 'ask' && (
         <section className="panel selection-entry" ref={question} tabIndex={-1} aria-labelledby="selection-entry-question">
@@ -319,8 +321,8 @@ export function CartView({
           <p>{entryText('questionIntro')}</p>
           {([['offered', selectionChoice.offered], ['current', selectionChoice.held]] as const).map(([source, selection]) =>
             <div key={source}><h3>{entryText(source)}</h3>
-              <p>{selectionMode(selection) === 'one_time' ? (locale === 'pl' ? 'Jednorazowo' : 'One-time')
-                : (locale === 'pl' ? `Co ${selectionCadence(selection)} dni` : `Every ${selectionCadence(selection)} days`)}</p>
+              <p>{selectionMode(selection) === 'one_time' ? (pl ? 'Jednorazowo' : 'One-time')
+                : (pl ? `Co ${selectionCadence(selection)} dni` : `Every ${selectionCadence(selection)} days`)}</p>
               <ul>{selection.lines.map(line => <li key={'lineKey' in line ? line.lineKey : line.sku}>
                 {lineProductLabel(products, line.sku, locale)} × {line.quantity}{'mode' in line && ` — ${purchaseLabel(line.mode, locale)}`}
               </li>)}</ul>
@@ -355,13 +357,13 @@ export function CartView({
 
           {(presentation.transportError || presentation.anchor === quoteStateAnchors.quote_unavailable) && (
             <div className="refusal" role="alert">
-              <strong>{locale === 'pl' ? 'Nie udało się pobrać wyceny.' : 'Quote could not be loaded.'}</strong>
+              <strong>{pl ? 'Nie udało się pobrać wyceny.' : 'Quote could not be loaded.'}</strong>
             </div>
           )}
 
           {cart.lines.length > 0 && presentation.anchor !== quoteStateAnchors.selection_empty && (
-            <section className="panel" aria-label={locale === 'pl' ? 'Pozycje koszyka' : 'Cart items'}>
-              <h2>{locale === 'pl' ? 'Wybrane produkty' : 'Selected items'}</h2>
+            <section className="panel" aria-label={pl ? 'Pozycje koszyka' : 'Cart items'}>
+              <h2>{pl ? 'Wybrane produkty' : 'Selected items'}</h2>
               <div className="fields">
                 {cart.lines.map(line => {
                   const product = products.find(item => item.sku === line.sku);
@@ -371,9 +373,9 @@ export function CartView({
                     <div key={key} className="field" data-line-key={actions ? key : undefined}>
                       <label>
                         <span>{lineProductLabel(products, line.sku, locale)}</span>
-                        {!product && <span className="refusal">{locale === 'pl' ? 'Produkt niedostępny. Usuń go z koszyka.' : 'Unavailable. Remove this item from your cart.'}</span>}
+                        {!product && <span className="refusal">{pl ? 'Produkt niedostępny. Usuń go z koszyka.' : 'Unavailable. Remove this item from your cart.'}</span>}
                         {product && line.quantity < (product.minQuantity ?? 1) && <span className="refusal">
-                          {locale === 'pl' ? `Minimum ${product.minQuantity} szt.` : `Minimum ${product.minQuantity} units`}
+                          {pl ? `Minimum ${product.minQuantity} szt.` : `Minimum ${product.minQuantity} units`}
                         </span>}
                         <input
                           name={key}
@@ -385,7 +387,7 @@ export function CartView({
                         />
                       </label>
                       {actions && 'mode' in line && <label>
-                        <span>{locale === 'pl' ? 'Tryb zakupu' : 'Purchase mode'}</span>
+                        <span>{pl ? 'Tryb zakupu' : 'Purchase mode'}</span>
                         <select data-line-mode="" disabled={!actions.canChange} value={line.mode} onChange={() => commitCart(actions.change())}>
                           {[line.mode, actions.other].map(mode => <option key={mode} value={mode}>{purchaseLabel(mode, locale)}</option>)}
                         </select>
@@ -394,14 +396,14 @@ export function CartView({
                         + {purchaseLabel(actions.other, locale)}
                       </button>}
                       <button type="button" onClick={() => removeLine(key)}>
-                        {locale === 'pl' ? 'Usuń' : 'Remove'}
+                        {pl ? 'Usuń' : 'Remove'}
                       </button>
                     </div>
                   );
                 })}
                 {qtyNotice && <p className="refusal">{qtyNotice}</p>}
                 {cart.schemaVersion === 1 && <label>
-                  <span>{locale === 'pl' ? 'Tryb zakupu' : 'Purchase mode'}</span>
+                  <span>{pl ? 'Tryb zakupu' : 'Purchase mode'}</span>
                   <select
                     name="mode"
                     value={cart.mode}
@@ -414,13 +416,13 @@ export function CartView({
                       });
                     }}
                   >
-                    <option value="one_time">{locale === 'pl' ? 'Jednorazowo' : 'One-time'}</option>
-                    <option value="subscription">{locale === 'pl' ? 'Subskrypcja' : 'Subscription'}</option>
+                    <option value="one_time">{pl ? 'Jednorazowo' : 'One-time'}</option>
+                    <option value="subscription">{pl ? 'Subskrypcja' : 'Subscription'}</option>
                   </select>
                 </label>}
                 {selectionMode(cart) === 'subscription' && (
                   <label>
-                    <span>{locale === 'pl' ? 'Częstotliwość (dni)' : 'Cadence (days)'}</span>
+                    <span>{pl ? 'Częstotliwość (dni)' : 'Cadence (days)'}</span>
                     <select
                       name="cadenceDays"
                       data-plan-cadence={cart.schemaVersion === 2 ? '' : undefined}
@@ -455,7 +457,7 @@ export function CartView({
                   }}
                   {...{ [attribute.field]: field.terms_accepted }}
                 />
-                <span>{locale === 'pl' ? 'Akceptuję warunki cyklicznych dostaw.' : 'I acknowledge the recurring subscription terms.'}</span>
+                <span>{pl ? 'Akceptuję warunki cyklicznych dostaw.' : 'I acknowledge the recurring subscription terms.'}</span>
               </label>
               {consentNotice && <p className="refusal" role="alert" data-cart-consent-refusal="">{consentNotice}</p>}
             </>
@@ -468,7 +470,7 @@ export function CartView({
                 onClick={handleProceedToCheckout}
                 {...{ [attribute.action]: action.proceed_to_checkout }}
               >
-                {locale === 'pl' ? 'Przejdź do kasy' : 'Proceed to checkout'}
+                {pl ? 'Przejdź do kasy' : 'Proceed to checkout'}
               </button>
             )}
 
@@ -483,7 +485,7 @@ export function CartView({
                 onClick={() => { void handleRefreshQuote(); }}
                 {...{ [attribute.action]: action.refresh_quote }}
               >
-                {locale === 'pl' ? 'Odśwież wycenę' : 'Refresh quote'}
+                {pl ? 'Odśwież wycenę' : 'Refresh quote'}
               </button>
             )}
 
@@ -493,7 +495,7 @@ export function CartView({
                 onClick={() => { void handleSignIn(); }}
                 {...{ [attribute.action]: action.sign_in }}
               >
-                {locale === 'pl' ? 'Zaloguj się' : 'Sign in'}
+                {pl ? 'Zaloguj się' : 'Sign in'}
               </button>
             )}
 
@@ -504,7 +506,7 @@ export function CartView({
                 onClick={() => { void handleEditSelection(); }}
                 {...{ [attribute.action]: action.edit_selection }}
               >
-                {locale === 'pl' ? 'Uaktualnij wybór' : 'Edit selection'}
+                {pl ? 'Uaktualnij wybór' : 'Edit selection'}
               </button>
             )}
 
@@ -514,7 +516,7 @@ export function CartView({
                 onClick={() => { void handleChoosePurchaseMode(); }}
                 {...{ [attribute.action]: action.choose_purchase_mode }}
               >
-                {locale === 'pl' ? 'Potwierdź tryb zakupu' : 'Choose purchase mode'}
+                {pl ? 'Potwierdź tryb zakupu' : 'Choose purchase mode'}
               </button>
             )}
           </div>

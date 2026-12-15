@@ -20,6 +20,7 @@ import { isQuoteRefusalCode } from '../owned/quote-copy.ts';
 import { checkoutOfferContext, isPurchaseSelection, isRecord, parseCheckoutCart, starterQuoteCatalogMaxItems, validateCart, validateCheckoutCart, type OfferQuote, type PurchaseSelection } from '../shared/offer.ts';
 import type { ActionContext } from './bindings.ts';
 import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
+import { resolveLocale, type Locale } from '../shared/locales.ts';
 import { routes } from '../shared/routes.ts';
 import { projectStarterQuoteView } from './quote-view.ts';
 import type { AcquisitionPredecessors } from './acquisition-predecessors.ts';
@@ -87,13 +88,11 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
           ? [['subdivisionCode', payload.subdivisionCode]] : [])
         .concat([['email',email],['purchaser',context.actor.customerRef]])) };
     const requestIdentity = digest(request);
+    const locale = resolveLocale(payload.locale, config.market);
     if (replay) {
       if ((replay.quote.context as { starterRequest?: string } | undefined)?.starterRequest !== requestIdentity) throw new Error('starter_command_conflict');
       // The accepted request is rebuilt from the stored snapshot, so a refreshed
       // acceptance can be verified against the first order's terms.
-      const locale: 'en' | 'pl' = payload.locale === 'pl' || payload.locale === 'en'
-      ? payload.locale
-      : (config.market.defaultLocale === 'pl' ? 'pl' : 'en');
       return { request: acceptedRequest(request, replay), snapshot: replay, token: null, terms: (replay.quote.context as { acquisitionTerms?: ResolvedAcquisitionTerms }).acquisitionTerms,
         projection: projectQuote(replay, config.quote.acquisition.minimumProductPayableMinor), termsRevision: config.legal.revision, locale };
     }
@@ -133,9 +132,6 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         requireDestination: options?.requireDestination === true,
       });
       const accepted = acceptedRequest(request, snapshot);
-      const locale: 'en' | 'pl' = payload.locale === 'pl' || payload.locale === 'en'
-      ? payload.locale
-      : (config.market.defaultLocale === 'pl' ? 'pl' : 'en');
       return {
         request: accepted,
         snapshot,
@@ -203,9 +199,6 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       ...(terms ? { acquisitionTerms: terms } : {}),
       ...(snapshot.quote.context.shippingTerms ? { shippingTerms: snapshot.quote.context.shippingTerms } : {}),
       keyring: requireKeyring(keyring) }) : null;
-    const locale: 'en' | 'pl' = payload.locale === 'pl' || payload.locale === 'en'
-      ? payload.locale
-      : (config.market.defaultLocale === 'pl' ? 'pl' : 'en');
     return { request: accepted, snapshot, token, terms, projection: projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor),
       termsRevision: config.legal.revision, locale };
   }
@@ -266,7 +259,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     const base = { ...projectionBase, quote: projected, quoteAcceptance: observed.token,
       ...(freshness ?? {}),
       expectedTotal: observed.snapshot.quote.totalGross };
-    const locale = observed.locale ?? 'en';
+    const { locale } = observed;
     return {
       ...base,
       ...(base.mode === 'subscription' && !taxPendingAddress
@@ -317,7 +310,7 @@ function secondProductTotal(snapshot: QuoteSnapshot, minimumProductPayableMinor:
   return saved ? saved.basisSubtotalMinor - saved.discountMinor : second ? quote.subtotalGross.amountMinor - second.adjustments.reduce((sum,item) => sum + item.amountOffMinor,0) : undefined;
 }
 
-export function renewalNotice(quote: OfferQuote, locale: 'en' | 'pl', legalRevision: string) {
+export function renewalNotice(quote: OfferQuote, locale: Locale, legalRevision: string) {
   if (!quote.renewalSchedule) throw new Error('starter_quote_refresh_required');
   const intl = new Intl.NumberFormat(locale, { style: 'currency', currency: quote.currency });
   const scale = 10 ** (intl.resolvedOptions().maximumFractionDigits ?? 2);

@@ -239,6 +239,7 @@ const ok = (value: unknown) => ({ ok: true, value });
 const no = (code: string, status?: 503) => ({ ok: false, code, ...(status ? { status } : {}) });
 const additions = ['starter_terms_required', 'starter_expected_total_required', 'starter_quote_price_changed', 'starter_quote_refresh_required',
   'acquisition_terms_capability_required', 'acquisition_terms_changed', 'catalog_admission_quote_authority_required',
+  'subscription_disclosure_required', 'subscription_disclosure_mismatch', 'subscription_disclosure_too_large',
   'cart_invalid', 'cart_configuration_changed', 'cart_empty', 'unknown_sku', 'quantity_invalid', 'duplicate_sku',
   'purchase_mode_unavailable', 'cadence_unavailable', 'minimum_units', 'maximum_units', 'amount_overflow',
   'starter_checkout_request_stale'];
@@ -258,6 +259,7 @@ const classRows: Array<[unknown, string]> = [
     'starter_checkout_session_changed', 'starter_transport_unavailable', 'starter_response_invalid', 'starter_quote_unavailable',
     'starter_unlisted_code'].map((code): [unknown, string] => [no(code), 'unknown']),
   [no('starter_dependency_unavailable', 503), 'unknown'], [no('starter_input_invalid', 503), 'unknown'],
+  [no('subscription_disclosure_mismatch', 503), 'unknown'], [no('subscription_disclosure_unrecognized'), 'unknown'],
 ];
 
 test('U7 the classifier gives every answer its class', async () => {
@@ -593,17 +595,23 @@ test('U11 a definite refusal of every create clears the dispatch time but keeps 
   const id = only.stored().id;
   assert.deepEqual(only.stored(), { v: 1, id, fingerprint: payload().reviewed });
   assert.equal(only.checkout.pending(), false, 'no panel on load after an ordinary refusal');
-  const again = wire(() => refusedWith('starter_terms_required'));
-  await only.controller().submit({ payload: payload() });
-  assert.equal(again[0]!.key, id);
+  for (const code of ['starter_terms_required', 'subscription_disclosure_required', 'subscription_disclosure_mismatch',
+    'subscription_disclosure_too_large']) {
+    const again = wire(() => refusedWith(code));
+    await only.controller().submit({ payload: payload() });
+    assert.equal(again[0]!.key, id);
+    assert.equal(only.checkout.pending(), false, code);
+  }
 
   const afterLoss = setup(module);
   afterLoss.seed({ v: 1, id: idB, fingerprint: 'f' });
   wire(lost);
   await assert.rejects(afterLoss.checkout.bindings.transport.submit(createOf(idB)), module.CheckoutAnswerUncertain);
-  wire(() => refusedWith('starter_command_conflict'));
-  await afterLoss.checkout.bindings.transport.submit(createOf(idB));
-  assert.equal(typeof afterLoss.stored().sentAt, 'number', 'an earlier lost create may still arrive');
+  for (const code of ['subscription_disclosure_mismatch', 'starter_command_conflict']) {
+    wire(() => refusedWith(code));
+    await afterLoss.checkout.bindings.transport.submit(createOf(idB));
+    assert.equal(typeof afterLoss.stored().sentAt, 'number', 'an earlier lost create may still arrive');
+  }
   assert.equal(afterLoss.stored().id, idB);
 
   const inherited = setup(await freshDocument());

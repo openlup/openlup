@@ -6,7 +6,7 @@ import { addProduct, createBrowserCart, lineProductLabel, selectCatalogueProduct
 import type { StoreConfig } from '@starter/shared/config';
 import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
 import type { Locale } from '@starter/shared/locales';
-import { productPath, routes } from '@starter/shared/routes';
+import { isPolish, productPath, routes } from '@starter/shared/routes';
 
 const { action, attribute } = storefrontAnchor;
 
@@ -63,7 +63,7 @@ function UnitPrice({ config, product, locale }: { config: StoreConfig; product: 
     return () => { active = false; };
   }, [config, product, locale]);
   return <p className="price" aria-live="polite" {...{ [attribute.value]: 'unit_price' }}>
-    {amount === null ? (locale === 'pl' ? 'Cena niedostępna' : 'Price unavailable')
+    {amount === null ? (isPolish(locale) ? 'Cena niedostępna' : 'Price unavailable')
       : formatAmount(toDisplayAmount(amount, product.unitPrice.currency), { locale })}
   </p>;
 }
@@ -168,9 +168,9 @@ export function ProductView({ config, locale, products, slug, selections, catalo
           <p className="small">
             {t.subscribeOption}: <span {...{ [attribute.value]: 'recurring_total' }}>
               {new Intl.NumberFormat(locale, { style: 'currency', currency: subOffer.priceCurrency }).format(Number(subOffer.recurringPrice ?? subOffer.price))}
-            </span> {(locale as string) === 'pl' ? 'za sztukę' : 'per unit'} / {subOffer.billingDurationDays ?? config.offer.defaultCadenceDays} {t.days}
+            </span> {isPolish(locale) ? 'za sztukę' : 'per unit'} / {subOffer.billingDurationDays ?? config.offer.defaultCadenceDays} {t.days}
             {config.quote.acquisition.enabled && config.quote.acquisition.initialDiscountBps > 0
-              ? ((locale as string) === 'pl'
+              ? (isPolish(locale)
                 ? ` (pierwsze zamówienie z rabatem ${Math.round(config.quote.acquisition.initialDiscountBps / 100)}% w koszyku)`
                 : ` (${Math.round(config.quote.acquisition.initialDiscountBps / 100)}% first-order discount in cart)`)
               : ''}

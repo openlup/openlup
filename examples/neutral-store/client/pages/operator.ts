@@ -5,7 +5,7 @@ import type { CopyKey } from '../../owned/copy.ts';
 import { operationLimitDefinitions } from '../../shared/limits.ts';
 import { isRecord } from '../../shared/offer.ts';
 import { purchaseSummary } from '../../shared/checkout-browser.ts';
-import { routes } from '../../shared/routes.ts';
+import { isPolish, routes } from '../../shared/routes.ts';
 import { el, link, append, renderValue } from '../dom.ts';
 import { refusal, actionForm, nativeActions, otherRefusal, readPanel, refusedAction, type FieldSpec } from '../forms.ts';
 
@@ -217,7 +217,7 @@ function catalogDraftActions(context: PageContext): HTMLElement {
     });
 
 
-  const polski = context.locale === 'pl';
+  const polski = isPolish(context.locale);
   const example = actionForm(context, { operation: 'operator.catalogDrafts',
     submit: { label: polski ? 'Wczytaj przykładowy szkic' : 'Load draft example' }, input: () => ({ action: 'example' }),
     onSuccess(value) {

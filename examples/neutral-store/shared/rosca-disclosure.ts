@@ -1,8 +1,15 @@
-import type { Locale } from './locales.ts';
+import { isPolish, type Locale } from './locales.ts';
 import type { OfferQuote } from './offer.ts';
 
 export const MAX_DISCLOSURE_BYTES = 65_536;
 export const ROSCA_DISCLOSURE_VERSION_PREFIX = 'rosca-arl-v1';
+
+// These checkout.create refusals precede the order write and invalidate the displayed notice.
+export const disclosureRefusals = Object.freeze({
+  subscription_disclosure_required: 'refused',
+  subscription_disclosure_mismatch: 'refused',
+  subscription_disclosure_too_large: 'refused',
+});
 
 export interface RoscaDisclosure {
   readonly disclosureVersion: string;
@@ -44,11 +51,12 @@ export function buildRoscaDisclosure(input: {
   const netProductMinor = schedule ? schedule.nextTotalMinor - shippingMinor
     : quote.productPayableMinor ?? Math.max(0, quote.subtotalMinor - quote.discountMinor);
   const taxMinor = quote.taxMinor ?? 0;
-  const charge = (total: number, shipping: number) => locale === 'pl'
+  const pl = isPolish(locale);
+  const charge = (total: number, shipping: number) => pl
     ? `${money(total)} (w tym dostawa ${money(shipping)})`
     : `${money(total)} (including ${money(shipping)} shipping)`;
   const recurring = schedule?.nextTotalMinor ?? quote.totalMinor;
-  const terms = phased ? (locale === 'pl'
+  const terms = phased ? (pl
     ? `Dziś płacisz ${money(quote.totalMinor)}. Drugie obciążenie po ${cadenceDays} dniach od płatności wyniesie ${charge(schedule.nextTotalMinor, schedule.nextShippingMinor)}. `
       + `Trzecie po kolejnych ${cadenceDays} dniach wyniesie ${charge(schedule.regularTotalMinor, schedule.regularShippingMinor)}. `
       + `Następnie ta kwota będzie pobierana co ${schedule.regularCadenceDays} dni do anulowania. Kwoty uwzględniają podatek. `
@@ -57,7 +65,7 @@ export function buildRoscaDisclosure(input: {
       + `The third charge after another ${cadenceDays} days is ${charge(schedule.regularTotalMinor, schedule.regularShippingMinor)}. `
       + `You authorize this regular amount every ${schedule.regularCadenceDays} days thereafter until canceled. Prices include tax. `
       + `A late delivery may delay the next charge. Cancel online before your next charge at ${cancelPath}.`)
-    : locale === 'pl'
+    : pl
     ? (pricingMode === 'net_fixed'
       ? `Warunki płatności cyklicznej: subskrypcja odnawia się automatycznie co ${cadenceDays} dni do momentu jej anulowania. `
         + `Ustalona podstawa cykliczna netto: produkty ${money(netProductMinor)}, dostawa ${money(shippingMinor)}; `
@@ -82,7 +90,7 @@ export function buildRoscaDisclosure(input: {
   const summary = (mode: 'one_time' | 'subscription') => items?.filter(line => line.mode === mode)
     .map(line => `${line.sku} × ${line.quantity}`).join(', ');
   const renderedDisclosure = items?.some(line => line.mode === 'one_time')
-    ? (locale === 'pl'
+    ? (pl
       ? `Dziś płacisz ${money(quote.totalMinor)}. Tylko dziś kupujesz ${summary('one_time')}. W każdej dostawie otrzymasz ${summary('subscription')}. `
       : `You pay ${money(quote.totalMinor)} today. Today only — ${summary('one_time')}. Every delivery — ${summary('subscription')}. `) + terms
     : terms;

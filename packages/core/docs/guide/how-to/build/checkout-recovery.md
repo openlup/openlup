@@ -405,6 +405,14 @@ commercial fingerprint, excluding transient quote IDs and timestamps. Drift
 returns `order_changed` before draft creation. Frozen offer evidence is
 retained.
 
+The replacement flow only accepts a v1 cart. A technically expired v2
+quote with `purchaseSelection` cannot be recreated as a single-mode order.
+Service validation returns false and recreation returns `unavailable`.
+The starter offers `fresh_checkout` after `order_changed`. Check that the
+previous payment did not settle before asking the buyer to start over.
+Keep the original line keys for recovery while the order is still payable.
+For a paid order, [check activation](../../concepts/checkout.md#repair-a-paid-sandbox-subscription).
+
 Fresh governed replacement is unavailable. The native draft owner returns
 `catalog_admission_quote_authority_required` when that demand reaches it.
 Existing payment-safety, unavailability and commercial-drift refusals still

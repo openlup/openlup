@@ -413,9 +413,9 @@ function purchaseProbe(page: Page, scenario: string, runId: string) {
   }
   async function pending(subject: string) {
     const { createPostgresSandboxPaymentSimulator } = await import('@openlup/platform/payments');
-    const { createInitialPurchaseActivation } = await import('../host/acquisition-predecessors.ts');
-    const selected = await pool.query(`SELECT o.id, o.client_id, o.currency_code, o.metadata->'quoteSnapshot' AS quote,
-      i.id AS intent, i.external_ref FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id
+    const { createInitialPurchaseActivation, repairPaidSandboxActivation } = await import('../host/acquisition-predecessors.ts');
+    const selected = await pool.query(`SELECT o.id, o.metadata->'quoteSnapshot' AS quote,
+      i.id AS intent FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id
       JOIN public.commerce_settlement_intents i ON i.order_id=o.id
       WHERE lower(c.email)=lower($1) AND i.channel_key='sandbox' AND o.status='pending_payment'`, [subject]);
     if (selected.rowCount !== 1) throw new Error('proof_unique_sandbox_order_required');
@@ -454,10 +454,7 @@ function purchaseProbe(page: Page, scenario: string, runId: string) {
       evidence.pendingCaptures = before.captures;
       evidence.submittedMinor = input.expectedTotal.amountMinor;
       repair = async () => {
-        const result = await activation.activateWithResult({ editWindowHours: config.subscriptionCreation.editWindowHours,
-          orderId: order.id, clientId: order.client_id, acceptedQuote: order.quote, currency: order.currency_code,
-          capturedReference: order.external_ref ?? order.intent, settlementChannelKey: 'sandbox', methodFacts: attempt.methodFacts,
-          stockSourceKey: `starter-demo:${config.id}`, templateId: `starter:${config.id}` });
+        const result = await repairPaidSandboxActivation(pool, config, reference.orderRef);
         if (result?.renewalAttachment !== 'complete') throw new Error('proof_activation_repair_failed');
         const current = await page.request.post(new URL(actionPath('checkout.read'), material.baseURL).href, {
           data: { orderRef: reference.orderRef, token: reference.token },
@@ -702,27 +699,16 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && !externalTarg
   test('scaffold sends a host-valid subscription create after displaying renewal terms', async ({ page, baseURL }) => {
     const { action, attribute, field } = storefrontAnchor;
     const input = (name: string) => page.locator(`[${attribute.field}="${name}"]`);
-    const checkoutPaths = Object.values(routes.checkout);
+    const locales = configurations[proof.configuration]!.market.locales;
+    const pathsFor = (...keys: (keyof typeof routes)[]) => keys.flatMap(key => locales.map(locale => routes[key][locale]));
+    const checkoutPaths = pathsFor('checkout');
     const pathsByClient = {
-      managed: [
-        ...Object.values(routes.admin),
-        ...Object.values(routes.invoices),
-        ...Object.values(routes.classicEdit),
-        ...Object.values(routes.sizedEdit),
-      ],
+      managed: pathsFor('admin', 'invoices', 'classicEdit', 'sizedEdit'),
       owned: [
-        ...Object.values(routes.home),
-        ...Object.values(routes.catalog),
-        ...Object.values(routes.cart),
-        ...Object.values(routes.builder),
+        ...pathsFor('home', 'catalog', 'cart', 'builder'),
         ...checkoutPaths,
         ...checkoutPaths.map(path => `${path}/status`),
-        ...Object.values(routes.completion),
-        ...Object.values(routes.account),
-        ...Object.values(routes.auth),
-        ...Object.values(routes.callback),
-        ...Object.values(routes.repair),
-        ...Object.values(routes.terms),
+        ...pathsFor('completion', 'account', 'auth', 'callback', 'repair', 'terms'),
       ],
     };
     for (const [client, paths] of Object.entries(pathsByClient)) {

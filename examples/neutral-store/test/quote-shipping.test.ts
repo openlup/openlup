@@ -153,7 +153,7 @@ test('the first invoice, second shipment and regular terms remain distinct acros
   const result = projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor, 28);
   assert.equal(result.totalMinor, 1476);
   assert.equal(result.secondTotalMinor, 1608);
-  for (const locale of ['en', 'pl'] as const) {
+  for (const locale of config.market.locales) {
     const terms = buildRoscaDisclosure({ quote: result, locale, legalRevision: 'test', money: String, cancelPath: '/account' });
     assert.match(terms.renderedDisclosure, /1608/);
     assert.match(terms.renderedDisclosure, /1100/);
@@ -172,7 +172,7 @@ test('the first invoice, second shipment and regular terms remain distinct acros
 });
 
 test('USD delivery threshold applies separately to the initial order and each recurring basket', async () => {
-  const config = structuredClone(configurations.supplements!);
+  const config = structuredClone(Object.values(configurations)[0]!);
   config.market.currency = 'USD';
   config.offer.freeShippingFromMinor = 6000;
   config.offer.shippingMinor = 640;

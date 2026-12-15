@@ -428,7 +428,7 @@ test(prefix + 'published one_time purchase, admin reprice with buyer reconfirmat
   const config = configurations[fixture.id]!;
   const base = fixture.baseURL;
   const locale = config.market.defaultLocale;
-  const totalLabel = owned ? (locale === 'pl' ? 'Razem' : 'Total') : copy[locale].total;
+  const totalLabel = owned ? { pl: 'Razem', en: 'Total' }[locale] : copy[locale].total;
   const isCheckoutReview = (response: Response) =>
     response.url().endsWith('/api/actions/offer.validate') && Boolean(response.request().postDataJSON()?.firstName);
   const formatMoney = (amountMinor: number) =>

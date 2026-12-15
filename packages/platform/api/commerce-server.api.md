@@ -2508,6 +2508,12 @@ export declare function createExpiredCheckoutRecoveryPolicy<Order extends Checko
     }) => ExpiredRecoveryEligibility;
     classifyOrderRecoveryEligibility: (order: Order | null, now: Date) => ExpiredRecoveryEligibility;
 };
+/** Expired checkout can only rebuild a single-mode cart. A fresh checkout must confirm keyed lines again. */
+export declare function supportsRecreationQuote(snapshot: {
+    quote: {
+        context?: unknown;
+    };
+}): boolean;
 export declare function quotesMatchForRecovery(frozen: RecoveryQuoteSnapshot, fresh: RecoveryQuoteSnapshot): boolean;
 export {};
 ```

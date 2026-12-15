@@ -43,30 +43,24 @@ const lines = [
   { lineKey: 'c', mode: 'one_time', sku: 'ASTER-NOON-60', quantity: 1 },
 ];
 
-// This function also runs in fresh worker processes. The recovery input consists
-// only of the order reference and runtime, never the caller's quote or method.
-async function repair(pool, orderId) {
-  const { createInitialPurchaseActivation } = await import('./application/host/acquisition-predecessors.ts');
-  const { createPostgresSandboxPaymentSimulator } = await import('@openlup/platform/payments');
-  const { configurations } = await import('./application/owned/store.config.ts');
-  const config = configurations.supplements;
-  const { rows: [order] } = await pool.query("SELECT o.client_id, o.currency_code, o.metadata->'quoteSnapshot' AS quote, i.id AS intent, i.external_ref FROM public.commerce_orders o JOIN public.commerce_settlement_intents i ON i.order_id=o.id WHERE o.id=$1 AND i.status='settled'", [orderId]);
-  const attempt = await createPostgresSandboxPaymentSimulator(pool, config.purchase.sandbox).readAttempt({ settlementIntentId: order.intent });
-  if (attempt.state !== 'captured') throw new Error('expected settled sandbox evidence');
-  return createInitialPurchaseActivation(pool).activateWithResult({
-    editWindowHours: config.subscriptionCreation.editWindowHours, orderId, clientId: order.client_id, acceptedQuote: order.quote,
-    currency: order.currency_code, capturedReference: order.external_ref ?? order.intent, settlementChannelKey: 'sandbox',
-    methodFacts: attempt.methodFacts, stockSourceKey: 'starter-demo:' + config.id, templateId: 'starter:' + config.id,
-  });
-}
-async function repairWorker(orderId) {
-  const child = spawn(process.execPath, ['--input-type=module', '-'], { stdio: ['pipe', 'pipe', 'inherit'] });
-  let result = '';
+// A fresh process has only the original order ID and the installed starter's
+// default configuration (v2 off). Keep the fixture connection on stdin.
+async function repairCommand(orderId, expectedExit = 0, configuration = config.id) {
+  const child = spawn(process.execPath, ['--input-type=module', '-', 'repair-activation', orderId, '--configuration', configuration],
+    { stdio: ['pipe', 'pipe', 'pipe'] });
+  let result = '', diagnostic = '';
   child.stdout.on('data', chunk => { result += chunk; });
-  child.stdin.end("import pg from 'pg';const db=new pg.Pool({connectionString:" + JSON.stringify(fixture.runtimeUrl) + "});" +
-    "try {console.log(JSON.stringify(await (" + repair.toString() + ")(db," + JSON.stringify(orderId) + ")));} finally {await db.end();}");
+  child.stderr.on('data', chunk => { diagnostic += chunk; });
+  child.stdin.end("import { env } from 'node:process'; const url = new URL(" + JSON.stringify(fixture.runtimeUrl) + ");" +
+    "env.PGPASSWORD = decodeURIComponent(url.password); url.password = ''; url.protocol = 'postgresql:';" +
+    "env.PGOPTIONS = '-c lock_timeout=150ms'; process.argv.push('--database-url', url.href); await import('./application/lifecycle.mjs');");
   const [code] = await once(child, 'close');
-  assert.equal(code, 0);
+  assert.equal(code, expectedExit, 'repair-activation exit code');
+  if (code === 2) {
+    assert.match(diagnostic, /starter_activation_repair_refused/);
+    assert.equal(result, '');
+    return;
+  }
   return JSON.parse(result);
 }
 async function reply(operation, payload, key = randomUUID()) {
@@ -163,6 +157,7 @@ async function capture(email) {
   const resumed = await exchange('checkout.create', accepted, key);
   assert.equal(resumed.orderRef, orderRef);
   assert.ok(resumed.token);
+  await repairCommand(orderRef, 2); // A declaration alone cannot authorize activation.
   const { rows: [intent] } = await owner.query("SELECT id FROM public.commerce_settlement_intents WHERE order_id=$1", [orderRef]);
   const simulator = createPostgresSandboxPaymentSimulator(runtime, config.purchase.sandbox);
   const attempt = await simulator.beginAttempt({ settlementIntentId: intent.id, idempotencyKey: randomUUID(),
@@ -182,8 +177,22 @@ async function provePromotion({ days, today, second, regular }) {
   assert.deepEqual([reviewed.totalMinor, reviewed.renewalSchedule.nextTotalMinor, reviewed.renewalSchedule.regularTotalMinor],
     [today, second, regular]);
   const { orderRef, token } = await exchange('checkout.create', accepted);
-  const payment = await exchange('payment.simulate', { orderRef, token, outcome: 'captured' });
-  assert.equal(payment.status, 'paid');
+  const interrupt = days === 56 && fixture.promotion.units === 1;
+  const blocker = interrupt ? await owner.connect() : undefined;
+  try {
+    await blocker?.query('BEGIN');
+    await blocker?.query('LOCK TABLE public.subscription_terms_acceptances IN SHARE MODE');
+    const payment = await exchange('payment.simulate', { orderRef, token, outcome: 'captured' });
+    assert.equal(payment.status, 'paid');
+    if (interrupt) assert.equal(payment.activationPending, true);
+  } finally {
+    await blocker?.query('ROLLBACK');
+    blocker?.release();
+  }
+  if (interrupt) {
+    assert.equal((await repairCommand(orderRef)).renewalAttachment, 'complete');
+    assert.equal((await owner.query("SELECT id FROM public.subscription_terms_acceptances WHERE order_id=$1", [orderRef])).rowCount, 1);
+  }
   const current = async () => (await owner.query("SELECT s.id,s.next_cycle_at AS due FROM public.subscriptions s JOIN public.subscription_activations a ON a.subscription_id=s.id WHERE a.order_id=$1", [orderRef])).rows[0];
   const initial = await current();
   const day = 86400000;
@@ -204,35 +213,42 @@ async function provePromotion({ days, today, second, regular }) {
 
 async function proveRecovery() {
   const { orderRef, read, amount } = await capture('mixed-restart@example.test');
+  await repairCommand(orderRef, 2, 'coffee');
   const blocker = await owner.connect();
-  const interrupted = new pg.Pool({ connectionString: fixture.runtimeUrl, options: '-c lock_timeout=150ms' });
   let subscriptionId;
   try {
     await blocker.query('BEGIN');
     await blocker.query('LOCK TABLE public.subscription_terms_acceptances IN SHARE MODE');
-    const pending = await repair(interrupted, orderRef);
+    const pending = await repairCommand(orderRef, 1);
     assert.equal(pending.renewalAttachment, 'pending');
     subscriptionId = pending.subscriptionId;
     assert.ok(subscriptionId);
   } finally {
     await blocker.query('ROLLBACK');
     blocker.release();
-    await interrupted.end();
   }
   assert.equal((await read()).activationPending, true);
   assert.equal((await owner.query("SELECT id FROM public.subscription_terms_acceptances WHERE order_id=$1", [orderRef])).rowCount, 0);
-  const runs = await Promise.all([repairWorker(orderRef), repairWorker(orderRef)]);
+  const runs = await Promise.all([repairCommand(orderRef), repairCommand(orderRef)]);
   for (const result of runs) assert.deepEqual(result, { subscriptionId, renewalAttachment: 'complete' });
   assert.deepEqual(await read(), { status: 'paid', orderRef, purchaseLines: lines });
   const counts = async () => (await owner.query("SELECT " +
     "(SELECT count(*)::int FROM public.commerce_orders WHERE id=$1 AND status='paid') AS orders," +
     "(SELECT count(*)::int FROM public.commerce_settlement_intents WHERE order_id=$1 AND status='settled') AS captures," +
+    "(SELECT count(*)::int FROM public.payment_simulator_attempts p JOIN public.commerce_settlement_intents i ON p.settlement_intent_id=i.id WHERE i.order_id=$1) AS attempts," +
     "(SELECT count(*)::int FROM public.subscription_activations WHERE order_id=$1 AND state='active') AS activations," +
     "(SELECT count(*)::int FROM public.subscription_terms_acceptances WHERE order_id=$1) AS consents," +
     "(SELECT count(*)::int FROM public.subscription_renewal_attachments WHERE order_id=$1 AND completed_at IS NOT NULL) AS attachments",
     [orderRef])).rows[0];
-  const onceOnly = { orders: 1, captures: 1, activations: 1, consents: 1, attachments: 1 };
+  const onceOnly = { orders: 1, captures: 1, attempts: 1, activations: 1, consents: 1, attachments: 1 };
   assert.deepEqual(await counts(), onceOnly);
+  // A fresh worker's default shipping threshold would make renewal free.
+  const original = await owner.query("SELECT 1 FROM public.subscription_renewal_attachments a " +
+    "JOIN public.commerce_settlement_intents i ON i.order_id=a.order_id " +
+    "JOIN public.payment_simulator_attempts p ON p.settlement_intent_id=i.id " +
+    "WHERE a.order_id=$1 AND a.purchase_facts->>'shippingAmountMinor'='640' " +
+    "AND a.purchase_facts->>'methodRef'=p.method_ref AND a.purchase_facts->>'authorizationRef'=p.authorization_ref", [orderRef]);
+  assert.equal(original.rowCount, 1);
   const stock = await owner.query("SELECT l.sku,sum(l.quantity)::int AS quantity FROM public.fulfillment_inventory_reservations r JOIN public.fulfillment_inventory_reservation_lines l ON l.reservation_id=r.id WHERE r.purchase_order_id=$1 AND r.status='committed' GROUP BY l.sku ORDER BY l.sku", [orderRef]);
   assert.deepEqual(stock.rows, [{ sku: 'ASTER-DAWN-60', quantity: 2 }, { sku: 'ASTER-NOON-60', quantity: 1 }]);
 
@@ -256,7 +272,8 @@ async function proveRecovery() {
   await owner.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'Synthetic')", [actor]);
   const marked = await runtime.query("SELECT public.oms_mark_refunded($1,$2,'test external refund',$3) AS answer", [randomUUID(), refund.orderRef, actor]);
   assert.equal(marked.rows[0].answer.status, 'refunded');
-  await assert.rejects(repair(runtime, refund.orderRef), /subscription_activation_order_not_paid/);
+  await repairCommand(refund.orderRef, 2);
+  assert.equal((await owner.query('SELECT 1 FROM public.subscription_renewal_attachments WHERE order_id=$1 AND purchase_facts IS NOT NULL', [refund.orderRef])).rowCount, 0);
   assert.equal((await owner.query('SELECT subscription_id FROM public.subscription_activations WHERE order_id=$1 AND subscription_id IS NOT NULL', [refund.orderRef])).rowCount, 0);
   assert.equal((await owner.query('SELECT id FROM public.subscription_terms_acceptances WHERE order_id=$1', [refund.orderRef])).rowCount, 0);
   for (const state of ['expired', 'released', 'held']) await resumeHolds(state);

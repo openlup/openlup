@@ -501,6 +501,20 @@ describe("opt-in checkout goal", () => {
     }
   });
 
+  it.each(purchaseCases)("refuses publication when PostgreSQL counts contradict %s", scenario => {
+    const verdicts = fullEvidence();
+    const row = verdicts.find(item => item.scenario === scenario && item.purchaseEvidence)!;
+    const step = row.steps[0]!;
+    const changes = scenario === "paid_pending_activation"
+      ? [{ payableOrders: 1, attempts: 0 }, { payableOrders: 1 }, { attempts: 0 }, { attempts: 2 }, { holds: 2 }, { captures: 2 }]
+      : [{ payableOrders: 1 }, { orders: 1 }, { holds: 1 }, { attempts: 1 }, { captures: 1 }];
+    for (const change of changes) {
+      const altered = { ...row, steps: [{ ...step, ledger: { ...step.ledger!, ...change } }] };
+      const bad = verdicts.map(item => item === row ? altered : item);
+      expect(evaluateStorefrontPublishGate({ ...gate, verdicts: bad }).ok, JSON.stringify(change)).toBe(false);
+    }
+  });
+
   it("reads only matching purchase evidence and honors a newer failed or incomplete observation", () => {
     for (const scenario of purchaseCases) {
       const verdicts = fullEvidence();

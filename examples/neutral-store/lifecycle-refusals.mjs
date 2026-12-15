@@ -148,6 +148,16 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   fulfillment_stock_current_idempotency_conflict: owner,
   ...buildGuidance,
   starter_acquisition_seed_conflict: verifySeed,
+  starter_activation_repair_refused: {
+    cause: 'Activation requires one initial subscription order with a settled sandbox payment in the selected store.',
+    fix: 'Check the original order UUID, configuration and capture. Do not retry payment.',
+    recheck: 'For an eligible order, run `./lifecycle repair-activation <order-uuid> --configuration <id>` inside the application container.',
+  },
+  starter_activation_repair_failed: {
+    cause: 'The starter could not verify the purchase or finish activation.',
+    fix: 'Check database availability and the original order, receipt and payment evidence. Do not retry payment.',
+    recheck: 'Repeat the activation command for the same order and check for `renewalAttachment` equal to `complete`.',
+  },
   starter_argument_duplicate: argumentsForUp,
   starter_argument_unknown: argumentsForUp,
   starter_argument_value_required: argumentsForUp,

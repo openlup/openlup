@@ -669,7 +669,7 @@ test('US governed subscription M3-A E2E: ROSCA/ARL UI order, O-19/D07 guard, off
       row => row.kind === 'subscription.created' && row.subscriptionId === subRow.id,
     );
     assert.ok(createdEmail, `expected subscription.created email; care=${JSON.stringify(careAfterEnroll)} notices=${JSON.stringify(noticesAfterEnroll)}`);
-    assert.equal(createdEmail.subject, primaryLocale === 'pl' ? 'Potwierdzenie subskrypcji' : 'Subscription enrollment confirmation');
+    assert.equal(createdEmail.subject, { pl: 'Potwierdzenie subskrypcji', en: 'Subscription enrollment confirmation' }[primaryLocale]);
     assert.match(String(createdEmail.body), /30/);
     assert.match(String(createdEmail.body), /net_fixed/);
     assert.match(String(createdEmail.body), new RegExp(`${routes.account[primaryLocale].replace('/', '\\/')}\\?sub=${subRow.id}#subscriptions`));
@@ -795,7 +795,7 @@ test('US governed subscription M3-A E2E: ROSCA/ARL UI order, O-19/D07 guard, off
       row => row.kind === 'subscription.cancelled' && row.subscriptionId === subRow.id,
     );
     assert.ok(cancelledEmail, 'expected subscription.cancelled confirmation email in mailbox');
-    assert.equal(cancelledEmail.subject, primaryLocale === 'pl' ? 'Potwierdzenie anulowania subskrypcji' : 'Subscription cancellation confirmation');
+    assert.equal(cancelledEmail.subject, { pl: 'Potwierdzenie anulowania subskrypcji', en: 'Subscription cancellation confirmation' }[primaryLocale]);
     assert.match(String(cancelledEmail.body), new RegExp(subRow.id));
     assert.match(String(cancelledEmail.body), /cancelled/i);
     assert.match(String(cancelledEmail.body), /no further recurring charges|żadne kolejne opłaty cykliczne/i);

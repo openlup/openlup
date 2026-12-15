@@ -14,6 +14,7 @@ import { checkStorefrontProductDocument } from '@openlup/platform/storefront/tes
 import { clientForPath, fixtureBuildInputDigest, inspectClientBuild, inspectClientBuilds } from '../host/client-builds.ts';
 import { matchesClientPrefix, readClientUnit } from '../client-unit.mjs';
 import { configurations, defaultConfigurationId } from '../owned/store.config.ts';
+import { isConfiguredLocale } from '../shared/locales.ts';
 import { market } from '../owned/market.config.ts';
 import { evaluateOffer } from '../shared/offer.ts';
 import { buildSsrOffersBySku } from '../host/server.ts';
@@ -244,7 +245,7 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
     const checkoutStatus = await fetch(`${origin}${routes.checkout[locale]}/status`);
     assert.equal(checkoutStatus.status, 200);
     assert.doesNotMatch(await checkoutStatus.text(), /data-openlup-ssr/u);
-    if (market.locales.includes('pl')) {
+    if (isConfiguredLocale('pl', market)) {
       const plHome = await fetch(`${origin}${routes.home.pl}`);
       assert.equal(plHome.status, 200);
       assert.match(await plHome.text(), /<html[^>]*\blang="pl"/u);

@@ -9,7 +9,7 @@ import type { CopyKey } from '../../owned/copy.ts';
 import { purchaseSummary } from '../../shared/checkout-browser.ts';
 import { isRecord } from '../../shared/offer.ts';
 import type { Operation } from '../../shared/api.ts';
-import { routes } from '../../shared/routes.ts';
+import { isPolish, routes } from '../../shared/routes.ts';
 import { downloadInvoice } from '../invoice-download.ts';
 import { el, link, append, button, renderValue } from '../dom.ts';
 import { actionForm, nativeActions, readPanel, refusal, type FieldSpec } from '../forms.ts';
@@ -108,7 +108,7 @@ export function addressForm(context: PageContext, operation: Operation): HTMLEle
       { name: 'postalCode', maxLength: context.config.purchase.inputLimits.postalCode, label: 'postalCode' },
       { name: 'city', maxLength: context.config.purchase.inputLimits.text, label: 'city' },
       ...(needsSubdivision
-        ? [{ name: 'subdivisionCode', anchor: storefrontAnchor.field.address_region, label: { label: context.locale === 'pl' ? 'Stan / region' : 'State' }, maxLength: 16, required: true }]
+        ? [{ name: 'subdivisionCode', anchor: storefrontAnchor.field.address_region, label: { label: isPolish(context.locale) ? 'Stan / region' : 'State' }, maxLength: 16, required: true }]
         : []),
       { name: 'phone', maxLength: context.config.purchase.inputLimits.phone, label: 'phone', type: 'tel' },
     ], input: () => ({ countryCode: context.config.market.country }),

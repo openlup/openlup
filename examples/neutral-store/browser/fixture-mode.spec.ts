@@ -19,6 +19,7 @@ import { createApplication } from '../host/server.ts';
 import { createFixtureHost, readFixtureProof } from '../host/fixture-mode.ts';
 import { projectStarterQuoteView } from '../host/quote-view.ts';
 import { fixtureQuote } from '../host/fixture-quote.ts';
+import { makeRenewalSchedule, renewalNotice } from '../host/quote-composition.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import { captureState, writeStatesSheet } from './states-sheet.ts';
@@ -672,9 +673,30 @@ test.describe(() => {
     }
   });
 
-  for (const width of [320, 1280]) {
-    test(`exclusive subscription merchandise-only revalidation clears assent at ${width} pixels`, async ({ page }) => {
+  for (const width of [320, 1280]) for (const legacy of [false, true]) {
+    const title = `exclusive subscription merchandise-only revalidation clears assent at ${width} pixels`;
+    test(legacy ? title + ' (legacy quote)' : title, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
+      let revised = false;
+      const supplied = 37;
+      await page.route('**' + quotePath, async route => {
+        const response = await route.fetch();
+        const answer = await response.json();
+        if (revised) expect(answer.ok).toBe(true);
+        if (!answer.ok) return route.fulfill({ response });
+        const quote = answer.value;
+        if (legacy) {
+          delete quote.renewalSchedule;
+          delete quote.renewalNotice;
+          if (revised) quote.productPayableMinor = supplied;
+        } else if (revised) {
+          // Today's charge stays fixed. The host now supplies the future merchandise price in its renewal schedule.
+          quote.renewalSchedule = makeRenewalSchedule({ ...quote, nextProductMinor: supplied,
+            regularCadenceDays: quote.cadenceDays, lines: [{ sku: quote.lines[0].sku, quantity: 1, unitMinor: supplied }] });
+          quote.renewalNotice = renewalNotice(quote, owned.market.defaultLocale, owned.legal.revision);
+        }
+        await route.fulfill({ response, json: answer });
+      });
       const proof = await readFixtureProof();
       const query = new URL(proof.routes!.selectionEntry!.subscription!, base).search;
       await page.goto(stateAddress('browse.default'));
@@ -684,7 +706,9 @@ test.describe(() => {
       await city.fill('Example');
       const reviewed = reply(page, quotePath);
       await city.blur();
-      expect((await (await reviewed).json()).ok).toBe(true);
+      const before = await (await reviewed).json();
+      expect(before.ok).toBe(true);
+      const acceptedTotal = before.value.expectedTotal;
       await expect(page.locator('[data-checkout-quote-summary] .summary')).toBeVisible();
       const disclosure = page.locator('[data-rosca-disclosure]');
       await expect(disclosure).toBeVisible();
@@ -694,16 +718,7 @@ test.describe(() => {
         creates++;
         return route.continue();
       });
-      let acceptedTotal: unknown;
-      const supplied = 37;
-      await page.route('**' + quotePath, async route => {
-        const response = await route.fetch();
-        const answer = await response.json();
-        expect(answer.ok).toBe(true);
-        acceptedTotal = answer.value.expectedTotal;
-        answer.value.productPayableMinor = supplied;
-        await route.fulfill({ response, json: answer });
-      });
+      revised = true;
       await terms(page).check();
       await action(page, 'place_order').click();
       await expect(disclosure).toContainText(money(supplied));

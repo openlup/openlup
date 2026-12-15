@@ -3,7 +3,7 @@ import { checkoutContinuationCopy, checkoutStateCopy } from '../../shared/limits
 import { el, button } from '../dom.ts';
 import type { CheckoutContinuationText } from '../purchase.ts';
 import { isOfferQuoteView } from '../live-quote.ts';
-import { routes } from '../../shared/routes.ts';
+import { isPolish, routes } from '../../shared/routes.ts';
 import { createCheckoutFlow } from '../checkout-wiring.ts';
 import {
   attachPaymentElement, storefrontAnchor, type PaymentElementBinding, type PaymentElementHandle, type PaymentElementView,
@@ -134,7 +134,7 @@ export function formatCardAmount(context: PageContext, amount: OrderAmount): str
 
 /** The frozen tax row of an order, shown only beside its usable total in the same currency. */
 export function cardTaxRow(context: PageContext, tax: OrderAmount | undefined) {
-  return tax ? el('p', { 'data-order-tax': '' }, context.locale === 'pl' ? 'Podatek ' : 'Sales tax ', formatCardAmount(context, tax)) : null;
+  return tax ? el('p', { 'data-order-tax': '' }, isPolish(context.locale) ? 'Podatek ' : 'Sales tax ', formatCardAmount(context, tax)) : null;
 }
 
 export const paymentElementAnchors = {
@@ -161,12 +161,12 @@ export function mountCardView(context: PageContext, target: HTMLElement, initial
   let handle: PaymentElementHandle | undefined;
   const mountPoint = el('div', {});
   const status = el('p', { role: 'status', 'data-payment-element-status': '' });
-  const remount = button(context.locale === 'pl' ? 'Wczytaj płatność ponownie' : 'Reload payment form', mount);
+  const remount = button(isPolish(context.locale) ? 'Wczytaj płatność ponownie' : 'Reload payment form', mount);
   remount.setAttribute(storefrontAnchor.attribute.action, storefrontAnchor.action.reload_payment_form);
   const section = el('section', { class: 'panel', 'data-card-payment-element': '' },
     el('h2', {}, context.t('payment')),
     cardTaxRow(context, initial.tax),
-    el('p', { 'data-card-payment-total': '' }, context.locale === 'pl' ? 'Kwota do zapłaty ' : 'Amount to pay ', formatCardAmount(context, initial.amount)),
+    el('p', { 'data-card-payment-total': '' }, isPolish(context.locale) ? 'Kwota do zapłaty ' : 'Amount to pay ', formatCardAmount(context, initial.amount)),
     mountPoint, status, remount);
   target.replaceChildren(section);
 

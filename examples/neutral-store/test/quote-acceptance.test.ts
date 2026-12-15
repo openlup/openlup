@@ -455,8 +455,10 @@ test('oversized UTF-8 disclosure withholds subscription acceptance', async t => 
   assert.equal(views.at(-1)!.kind, 'unavailable');
 });
 
+const needsRefresh = ['starter_quote_refresh_required', 'acquisition_terms_changed', 'starter_terms_required',
+  'subscription_disclosure_required', 'subscription_disclosure_mismatch', 'subscription_disclosure_too_large'];
 for (const code of ['starter_expected_total_required', 'starter_quote_price_changed',
-  'starter_checkout_review_session_changed', 'starter_quote_refresh_required', 'acquisition_terms_changed']) {
+  'starter_checkout_review_session_changed', ...needsRefresh]) {
   test(`${code} retires consent and supersedes pending replies`, async t => {
     const { review, requests, reply, accept, states, views } = headless(t);
     const loaded = review.refresh(input);
@@ -468,7 +470,7 @@ for (const code of ['starter_expected_total_required', 'starter_quote_price_chan
     assert.equal(states.at(-1)!.consentChecked, false);
     reply(1, equal);
     assert.equal(await stale, false);
-    if (code === 'starter_quote_refresh_required' || code.startsWith('acquisition_terms_')) {
+    if (needsRefresh.includes(code)) {
       assert.equal(views.at(-1)!.kind, 'refresh');
       assert.equal(requests.length, 2);
     } else {

@@ -22,7 +22,10 @@ still start but fail when it tries to place a new subscription.
 Follow [Present a subscription](../docs/guide/how-to/build/own-the-client.md#present-a-subscription-before-placing-the-order).
 Run the starter’s `typecheck` and `test` scripts and both storefront proofs. Check the first,
 second and regular payments in your own locale. If the order is paid and
-activation is pending, continue reading that order. Never resubmit the payment.
+activation is pending, continue reading that order. After an interruption
+the operator can [repair a paid sandbox subscription](../docs/guide/concepts/checkout.md#repair-a-paid-sandbox-subscription).
+Never resubmit the payment. Expired v2 orders require a new checkout review
+after confirming that payment did not settle.
 No new installation policy is required.
 
 ### Test a mixed purchase locally

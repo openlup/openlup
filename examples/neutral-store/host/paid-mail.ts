@@ -1,4 +1,4 @@
-import { resolveLocale as configuredLocale } from '../shared/locales.ts';
+import { isPolish, resolveLocale as configuredLocale } from '../shared/locales.ts';
 import { createPostgresBuyerCheckoutLinkPort, createPostgresCheckoutRecoveryWaves, createPostgresOperatorCheckoutLinkStore, createOutboxCheckoutRecoveryEmailHandler, createOutboxCheckoutExpiredEmailHandler } from '@openlup/platform/commerce/server';
 import type { OrderPaymentLifecyclePort } from '@openlup/platform/commerce';
 import { createPostgresPlatformJobRunLedger } from '@openlup/platform/job-ledger';
@@ -54,15 +54,16 @@ export interface RenewalReceiptFormatInput {
 /** Pure formatter for MA/MC per-charge subscription renewal receipts. */
 export function formatRenewalReceiptEmail(input: RenewalReceiptFormatInput): { subject: string; body: string } {
   const { locale, copy } = input;
-  const subject = locale === 'pl' ? 'Potwierdzenie odnowienia subskrypcji' : 'Subscription renewal receipt';
-  const taxCopy = copy.tax ?? (locale === 'pl' ? 'Podatek' : 'Sales tax');
+  const pl = isPolish(locale);
+  const subject = pl ? 'Potwierdzenie odnowienia subskrypcji' : 'Subscription renewal receipt';
+  const taxCopy = copy.tax ?? (pl ? 'Podatek' : 'Sales tax');
   const taxHeading = input.subdivisionCode ? `${taxCopy} (${input.subdivisionCode})` : taxCopy;
   const cancelUrl = new URL(routes.account[locale], input.publicOrigin);
   cancelUrl.searchParams.set('sub', input.subscriptionId);
   cancelUrl.hash = 'subscriptions';
   const lines = [
     subject,
-    locale === 'pl'
+    pl
       ? `Opłata za cykliczne odnowienie subskrypcji (${input.subscriptionId}) — co ${input.cadenceDays} dni`
       : `Recurring subscription renewal charge (${input.subscriptionId}) — every ${input.cadenceDays} days`,
     `${copy.order}: ${input.orderId}`,
@@ -71,15 +72,15 @@ export function formatRenewalReceiptEmail(input: RenewalReceiptFormatInput): { s
   if (input.subtotalLabel != null) lines.push(`${copy.subtotal}: ${input.subtotalLabel}`);
   if (input.discountLabel != null) lines.push(`${copy.discount}: ${input.discountLabel}`);
   if (input.shippingLabel != null) {
-    lines.push(`${locale === 'pl' ? 'Dostawa' : 'Shipping'}: ${input.shippingLabel}`);
+    lines.push(`${pl ? 'Dostawa' : 'Shipping'}: ${input.shippingLabel}`);
   }
   if (input.taxLabel != null) lines.push(`${taxHeading}: ${input.taxLabel}`);
   lines.push(`${copy.total}: ${input.totalLabel}`);
   if (input.nextCycleAt) {
-    lines.push(`${locale === 'pl' ? 'Następne zaplanowane odnowienie' : 'Next scheduled renewal'}: ${input.nextCycleAt}`);
+    lines.push(`${pl ? 'Następne zaplanowane odnowienie' : 'Next scheduled renewal'}: ${input.nextCycleAt}`);
   }
   lines.push(
-    locale === 'pl'
+    pl
       ? `Zarządzaj lub anuluj online jednym kliknięciem przed kolejnym obciążeniem: ${cancelUrl.href}`
       : `Manage or cancel online in 1 click before your next charge: ${cancelUrl.href}`,
   );
@@ -225,7 +226,7 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
           subject = formatted.subject;
           bodyText = formatted.body;
         } else {
-          const taxCopy = (copy as { tax?: string }).tax ?? (locale === 'pl' ? 'Podatek' : 'Sales tax');
+          const taxCopy = (copy as { tax?: string }).tax ?? (isPolish(locale) ? 'Podatek' : 'Sales tax');
           const body = [copy.subject, `${copy.order}: ${send.orderId}`,
             ...send.items.map(item => `${item.name} — ${copy.quantity}: ${item.quantity} — ${item.lineTotalLabel}`)];
           if (send.totals?.subtotalLabel != null) body.push(`${copy.subtotal}: ${send.totals.subtotalLabel}`);

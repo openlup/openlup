@@ -10,7 +10,7 @@ import { createBrowserCart, lineProductLabel, purchaseLabel, selectionCadence, s
 import { decideSelectionEntry, selectionEntryCopy } from '@starter/shared/selection-entry';
 import type { CheckoutSelection } from '@starter/shared/offer';
 import { SelectionIssues } from './cart';
-import { routes } from '@starter/shared/routes';
+import { isPolish, routes } from '@starter/shared/routes';
 import type { StoreConfig } from '@starter/shared/config';
 import type { Locale } from '@starter/shared/locales';
 import { createCheckoutFlow } from './bindings';
@@ -95,7 +95,7 @@ function Summary({ quote, products, locale, cadenceDays }: {
   quote: NonNullable<ReviewSnapshot['quote']>; products: readonly StarterCatalogueItem[]; locale: Locale; cadenceDays: number | null;
 }) {
   const money = (minor: number) => displayAmount(minor, quote.currency, locale);
-  const pl = locale === 'pl';
+  const pl = isPolish(locale);
   const schedule = quote.renewalSchedule;
   const next = schedule?.nextTotalMinor ?? quote.secondTotalMinor;
   const regular = schedule?.changesAfterSecond;
@@ -182,7 +182,7 @@ function CheckoutForm({ config, products, locale, cart, sandboxPayments, layout 
   const title = useRef<HTMLHeadingElement>(null);
   const [step, setStep] = useState(0);
   const steps = layout === 'steps';
-  const pl = locale === 'pl';
+  const pl = isPolish(locale);
   const headings = pl ? ['Kontakt', 'Dostawa', 'Płatność'] : ['Contact', 'Delivery', 'Payment'];
   const reviewing = !steps || step === 2;
   useEffect(() => {
@@ -311,29 +311,29 @@ function CheckoutForm({ config, products, locale, cart, sandboxPayments, layout 
         <div hidden={!reviewing}>
         {/* Present the reviewed total and tax breakdown before recurring disclosure, consent, and submission in DOM and visual order. */}
         {content.kind !== 'card' && <Review review={review} displayQuote={displayQuote} products={products} locale={locale} cadenceDays={selectionMode(cart) === 'subscription' ? (selectionCadence(cart) ?? config.offer.defaultCadenceDays) : null} />}
-        {(review.kind === 'ready' || review.kind === 'loading') && displayDisclosure && <section aria-label={locale === 'pl' ? 'Warunki odnawiania subskrypcji' : 'Subscription renewal terms'} data-rosca-disclosure=""
+        {(review.kind === 'ready' || review.kind === 'loading') && displayDisclosure && <section aria-label={pl ? 'Warunki odnawiania subskrypcji' : 'Subscription renewal terms'} data-rosca-disclosure=""
           data-disclosure-version={displayDisclosure.disclosureVersion} data-disclosure-bytes={displayDisclosure.byteLength}
           data-pricing-mode={displayDisclosure.pricingMode}>
-          <h2>{locale === 'pl' ? 'Warunki odnawiania subskrypcji' : 'Subscription renewal terms'}</h2>
+          <h2>{pl ? 'Warunki odnawiania subskrypcji' : 'Subscription renewal terms'}</h2>
           <p data-rosca-disclosure-text="">{displayDisclosure.renderedDisclosure}</p>
-          <p className="small"><a href={`${routes.account[locale]}#subscriptions`}>{locale === 'pl' ? 'Zarządzaj subskrypcją lub anuluj ją na swoim koncie' : 'Manage or cancel subscription in your account'}</a></p>
+          <p className="small"><a href={`${routes.account[locale]}#subscriptions`}>{pl ? 'Zarządzaj subskrypcją lub anuluj ją na swoim koncie' : 'Manage or cancel subscription in your account'}</a></p>
         </section>}
         <label className="consent" hidden={review.previewOnly || (!displayQuote && (review.kind === 'idle' || review.kind === 'loading'))}>
           <input ref={consent} type="checkbox" name="termsAccepted" {...{ [attribute.field]: field.terms_accepted }} />
           <span>{selectionMode(cart) === 'subscription'
-            ? (locale === 'pl' ? 'Zgadzam się na automatyczne obciążenia według powyższych warunków.'
+            ? (pl ? 'Zgadzam się na automatyczne obciążenia według powyższych warunków.'
               : 'I authorize recurring renewal charges on the terms shown above.')
-            : <>{locale === 'pl' ? 'Akceptuję ' : 'I accept the '}<a href={routes.terms[locale]}>{locale === 'pl' ? 'regulamin sklepu' : 'store’s terms'}</a>.</>}</span>
+            : <>{pl ? 'Akceptuję ' : 'I accept the '}<a href={routes.terms[locale]}>{pl ? 'regulamin sklepu' : 'store’s terms'}</a>.</>}</span>
         </label>
         {selectionMode(cart) === 'subscription' && <p className="small">
-          {locale === 'pl' ? 'Składając zamówienie, akceptujesz ' : 'By placing the order you agree to the '}
-          <a href={routes.terms[locale]}>{locale === 'pl' ? 'regulamin sklepu' : 'store’s terms'}</a>.
+          {pl ? 'Składając zamówienie, akceptujesz ' : 'By placing the order you agree to the '}
+          <a href={routes.terms[locale]}>{pl ? 'regulamin sklepu' : 'store’s terms'}</a>.
         </p>}
         <div className="actions">
           {/* A stale review leaves Place order enabled: placing reads a fresh review, which the buyer accepts again. */}
           <button type="submit" data-openlup-action={action.place_order}
             disabled={view.submitDisabled || !review.previewOnly && !review.canPlaceOrder && review.kind !== 'refresh_required'}
-            aria-disabled={review.previewOnly ? 'true' : undefined}>{locale === 'pl' ? 'Złóż zamówienie' : 'Place order'}</button>
+            aria-disabled={review.previewOnly ? 'true' : undefined}>{pl ? 'Złóż zamówienie' : 'Place order'}</button>
         </div>
         </div>
         <div className="action-result" role="status" aria-live="polite">
@@ -431,17 +431,18 @@ function listen(
 
 export function CheckoutView(props: CheckoutProps) {
   const { config, products, locale } = props;
+  const pl = isPolish(locale);
   const [selection] = useState(() => readCart(config, products));
   return <main className="checkout">
-    <h1>{locale === 'pl' ? 'Kasa' : 'Checkout'}</h1>
+    <h1>{pl ? 'Kasa' : 'Checkout'}</h1>
     {selection.kind === 'refuse' ? <section role="alert">
       <h2>{selectionEntryCopy.refusalHeading[locale]}</h2>
       <SelectionIssues issues={selection.issues} locale={locale} />
-      <a href={routes.cart[locale]}>{locale === 'pl' ? 'Wróć do koszyka' : 'Back to cart'}</a>
+      <a href={routes.cart[locale]}>{pl ? 'Wróć do koszyka' : 'Back to cart'}</a>
     </section> : selection.kind === 'ask' ? <section>
       <h2>{selectionEntryCopy.questionHeading[locale]}</h2>
       <p>{selectionEntryCopy.questionIntro[locale]}</p>
-      <a href={`${routes.cart[locale]}?${selection.entry}`}>{locale === 'pl' ? 'Porównaj w koszyku' : 'Compare in cart'}</a>
+      <a href={`${routes.cart[locale]}?${selection.entry}`}>{pl ? 'Porównaj w koszyku' : 'Compare in cart'}</a>
     </section> : selection.cart.lines.length
       ? <CheckoutForm {...props} cart={selection.cart} />
       : <p>Choose items in your <a href={routes.cart[locale]}>cart</a>.</p>}

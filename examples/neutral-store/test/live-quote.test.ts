@@ -247,16 +247,21 @@ test('projectStarterQuoteView derives recurringTotal, termsRevision and localize
 });
 
 test('the quote session and live preview request renewal disclosures in the storefront locale', async t => {
-  const config = selectConfiguration('supplements');
-  const cart: Cart = { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: 56,
+  const config = selectConfiguration();
+  const cadenceDays = config.offer.cadenceDays.find(days => days !== config.quote.acquisition.graduationCadenceDays)
+    ?? config.offer.defaultCadenceDays;
+  const cart: Cart = { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays,
     lines: config.offer.products.slice(0, 2).map(({ sku }) => ({ sku, quantity: 1 })) };
   t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
     const input = JSON.parse(String(init.body));
     return Response.json(await fixtureQuote(config, input.cart, Date.UTC(2035, 0, 1), 0, undefined, { locale: input.locale }));
   });
 
-  for (const [locale, expected] of [['pl', /Trzecie obciążenie po kolejnych 56 dniach/u],
-    ['en', /Third charge after another 56 days/u]] as const) {
+  for (const locale of config.market.locales) {
+    const expected = new RegExp({
+      pl: `Trzecie obciążenie po kolejnych ${cadenceDays} dniach`,
+      en: `Third charge after another ${cadenceDays} days`,
+    }[locale], 'u');
     const session = createStarterQuoteSession({ locale, expectedCurrency: config.market.currency });
     t.after(() => session.dispose());
     const snapshot = await session.refresh(cart);

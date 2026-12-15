@@ -198,15 +198,20 @@ function renewalFacts(at: string, lines: { lineOrdinal: number; sku: string; qua
     templateId: "checkout-template", cadenceDays: 28, currency: "XXX", lines, shippingAmountMinor: 0, acquisitionRef: null };
 }
 
-it.each([[150, 30], [90, 0]])("binds renewal shipping at the paid threshold of %i", async (freeThresholdMinor, shippingAmountMinor) => {
+it.each([
+  { freeThresholdMinor: 150, shippingAmountMinor: 30, pricingMode: "gross_fixed" as const },
+  { freeThresholdMinor: 90, shippingAmountMinor: 0, pricingMode: undefined },
+])("binds renewal shipping and the gross basis at the paid threshold of $freeThresholdMinor", async ({ freeThresholdMinor, shippingAmountMinor, pricingMode }) => {
   const input = purchase([recurring, once]);
-  const shippingTerms = { version: "shipping-threshold.v1", currency: "XXX", flatMinor: 30, freeThresholdMinor };
+  const shippingTerms = { version: "shipping-threshold.v1" as const, currency: "XXX", flatMinor: 30, freeThresholdMinor };
   Object.assign(input.draft.context, { shippingTerms });
   const { orderId } = await submit(input);
   const { at, fingerprint } = await settle(orderId, input.key, 190);
   const facts = renewalFacts(at, [{ lineOrdinal: 1, sku: recurring.sku, quantity: 1, unitAmountMinor: 90 }]);
-  const renewalTerms = { version: "native.renewal-terms.v1", shippingTerms };
+  const renewalTerms = { version: "native.renewal-terms.v1" as const, shippingTerms,
+    ...(pricingMode ? { pricingMode } : {}) };
   const valid = { ...facts, renewalTerms, shippingAmountMinor };
+  const net = { ...valid, renewalTerms: { ...renewalTerms, pricingMode: "net_fixed" as const } };
   const mismatch = { code: "22023", message: "subscription_renewal_purchase_selection_mismatch" };
   for (const parent of registrationParents) {
     await expect(registerRenewal(env.runtime, parent, orderId, facts)).rejects.toMatchObject(mismatch);
@@ -215,11 +220,14 @@ it.each([[150, 30], [90, 0]])("binds renewal shipping at the paid threshold of %
     { ...valid, renewalTerms: { ...renewalTerms, shippingTerms: { ...shippingTerms, freeThresholdMinor: freeThresholdMinor - 1 } } }]) {
     await expect(registerRenewal(env.runtime, registrationParents[1], orderId, invalid)).rejects.toMatchObject(mismatch);
   }
+  await expect(createPostgresPurchaseRenewalWriter(env.runtime).register(orderId, net)).rejects.toMatchObject(mismatch);
   const subscriptionId = await activate(orderId, input.key, fingerprint, valid);
-  await expect(transaction(env.owner, async db => {
-    await db.query("UPDATE public.subscription_renewal_attachments SET purchase_facts=$2 WHERE order_id=$1", [orderId, facts]);
-    await db.query("SELECT public.subscription_complete_renewal_attachment($1)", [orderId]);
-  })).rejects.toMatchObject(mismatch);
+  for (const invalid of [facts, net]) {
+    await expect(transaction(env.owner, async db => {
+      await db.query("UPDATE public.subscription_renewal_attachments SET purchase_facts=$2 WHERE order_id=$1", [orderId, invalid]);
+      await db.query("SELECT public.subscription_complete_renewal_attachment($1)", [orderId]);
+    })).rejects.toMatchObject(mismatch);
+  }
   expect(await createPostgresPurchaseRenewalWriter(env.runtime).complete(orderId)).toMatchObject({ subscriptionId, replayed: false });
   expect((await env.runtime.query("SELECT public.subscription_renewal_purchase_terms($1) AS terms", [subscriptionId])).rows[0].terms)
     .toMatchObject({ renewalTerms, shippingAmountMinor });
@@ -286,7 +294,9 @@ it("refuses ambiguous, mismatched and promotional selections before creating a r
   const unknownField = purchase([recurring, once]);
   Object.assign(unknownField.purchaseSelection.lines[0]!, { price: 90 });
   malformed.draft.context.cadenceDays = 1;
-  const cases = [malformed, mismatched, noPlan, unwantedPlan, unknown, quantity, role, unknownField,
+  const exclusive = purchase([recurring, once]);
+  exclusive.draft.taxIncluded = exclusive.snapshot.quote.taxIncluded = false;
+  const cases = [malformed, mismatched, noPlan, unwantedPlan, unknown, quantity, role, unknownField, exclusive,
     purchase([recurring, { ...once, lineKey: recurring.lineKey }]), purchase([recurring, { ...recurring, lineKey: once.lineKey }])];
   for (const input of cases) await expect(submit(input)).rejects.toMatchObject({ message: "commerce_order_draft_invalid_purchase_selection" });
   const code = purchase([recurring, once]);

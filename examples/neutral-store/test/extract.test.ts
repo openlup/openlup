@@ -504,18 +504,18 @@ test('extract creates an independent repository and refuses to overwrite an exis
   }
 });
 
-async function withExtractedMarket<Children>(check: (target: string, children: Children) => void | Promise<void>, children?: Children) {
+async function withExtractedMarket<Children>(locale: 'pl' | 'en', check: (target: string, children: Children) => void | Promise<void>, children?: Children) {
   await mkdir(dirname(scratch), { recursive: true });
   const target = await mkdtemp(scratch);
   try {
     await copyBaselineExtracted(target);
     await writeFile(resolve(target, 'owned/market.config.ts'),
-      "export const market = { locales: ['pl'], defaultLocale: 'pl' } as const;\n");
+      `export const market = { locales: ['${locale}'], defaultLocale: '${locale}' } as const;\n`);
     await check(target, children as Children);
   } finally { await rm(target, { recursive: true, force: true }); }
 }
 
-test('a Polish-only owned market typechecks the extracted starter', () => withExtractedMarket(async target => {
+test('a Polish-only owned market typechecks the extracted starter', () => withExtractedMarket('pl', async target => {
   const client = resolve(target, 'owned/client/src');
   await mkdir(client, { recursive: true });
   await writeFile(resolve(client, 'main.tsx'), 'export const page = <main />;');
@@ -584,7 +584,7 @@ test('scaffold prints the declaration for an edited proof file and preserves its
   assert.equal(await readFile(path, 'utf8'), proof);
 }));
 
-test('scaffolded client source typechecks cleanly against generated client types', () => withExtractedMarket(target => {
+function checkScaffoldedClient(target: string) {
   const scaffold = spawnSync('./lifecycle', ['scaffold', 'client'], { cwd: target, encoding: 'utf8' });
   assert.equal(scaffold.status, 0, scaffold.stderr);
   const tsc = resolve(dirname(fileURLToPath(import.meta.resolve('typescript/package.json'))), 'bin/tsc');
@@ -592,6 +592,19 @@ test('scaffolded client source typechecks cleanly against generated client types
   assert.equal(declarations.status, 0, declarations.stderr + declarations.stdout);
   const check = spawnSync(process.execPath, [tsc, '--noEmit', '-p', 'owned/client/tsconfig.json'], { cwd: target, encoding: 'utf8' });
   assert.equal(check.status, 0, check.stderr + check.stdout);
+}
+
+test('scaffolded client source typechecks cleanly against generated client types', () => withExtractedMarket('pl', checkScaffoldedClient));
+
+test('an English-only market typechecks the managed and scaffolded checkout with only English copy required', () => withExtractedMarket('en', async target => {
+  await writeFile(resolve(target, 'owned/checkout-copy.ts'), `import type { Locale, Localized } from '../shared/locales.ts';
+const heading: Localized = { en: 'Checkout' };
+export function checkoutLabel(locale: Locale): ['en', string] {
+  return [locale, heading.en];
+}
+`);
+  await execFileAsync('npm', ['run', 'typecheck'], { cwd: target, encoding: 'utf8' });
+  checkScaffoldedClient(target);
 }));
 
 test('scaffold creates a complete declaration when the proof file is absent', () => withScaffold(async (target, run) => {
@@ -909,7 +922,7 @@ function runWithScaffoldFault(target: string, hook: string) {
 }
 
 describe('concurrent extracted typecheck and runtime proofs', { concurrency: 2 }, () => {
-test('typechecks the extracted starter with an owned market and operation and starts after upgrade', { timeout: extractedTestTimeoutMs }, t => withExtractedMarket(async (target, children: ChildScope) => {
+test('typechecks the extracted starter with an owned market and operation and starts after upgrade', { timeout: extractedTestTimeoutMs }, t => withExtractedMarket('pl', async (target, children: ChildScope) => {
   const owned = {
     'owned/operation-types.ts': `export type { StoreOperation } from '../host/store-operations.ts';
 declare module '../shared/operation-types.ts' {
@@ -983,7 +996,7 @@ export async function witness() {
   } finally { await child.stop(); }
 }, childScope(t, extractedTestTimeoutMs)));
 
-test('npm start reports mount repair guidance before opening a listener', { timeout: extractedTestTimeoutMs }, t => withExtractedMarket(async (target, children: ChildScope) => {
+test('npm start reports mount repair guidance before opening a listener', { timeout: extractedTestTimeoutMs }, t => withExtractedMarket('pl', async (target, children: ChildScope) => {
   const mountPath = resolve(target, 'owned/host-mount.ts');
   const definition = "{ name: 'store.example', admission: 'public', parseInput() {}, handler() {} }";
   const testEnv = { ...env };
@@ -1012,7 +1025,7 @@ test('npm start reports mount repair guidance before opening a listener', { time
   } finally { await host.stop(); }
 }, childScope(t, extractedTestTimeoutMs)));
 
-test('the extracted client typecheck links the current optional operation registration', { timeout: extractedTestTimeoutMs }, () => withExtractedMarket(async target => {
+test('the extracted client typecheck links the current optional operation registration', { timeout: extractedTestTimeoutMs }, () => withExtractedMarket('pl', async target => {
   const unit = resolve(target, 'owned/client');
   await mkdir(unit, { recursive: true });
   await writeFile(resolve(unit, 'package.json'), '{"type":"module","scripts":{"typecheck":"tsc --noEmit"}}');
@@ -1569,7 +1582,7 @@ test('extraction refuses unknown, duplicated or incomplete flags and release inp
 
 
 describe('concurrent extracted market suites', { concurrency: 2 }, () => {
-  test('a Polish-only owned market passes the extracted starter tests', { timeout: extractedTestTimeoutMs }, t => withExtractedMarket(async target => {
+  test('a Polish-only owned market passes the extracted starter tests', { timeout: extractedTestTimeoutMs }, t => withExtractedMarket('pl', async target => {
     await passExtractedSuite(target, t.signal);
   }));
 

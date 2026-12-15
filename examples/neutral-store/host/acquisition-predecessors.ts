@@ -2,6 +2,9 @@ import type { CreateExclusiveQuoteResponse, NativeAcquisitionCheckoutPool, Nativ
 import * as promotions from '@openlup/platform/promotions';
 import * as checkout from '@openlup/platform/commerce/server/native-checkout';
 import type { Pool } from 'pg';
+import { createPostgresSandboxPaymentSimulator } from '@openlup/platform/payments';
+import type { StoreConfig } from '../shared/config.ts';
+import { isInitialCheckoutOrder } from './recurring-fence.ts';
 import type { AcquisitionFinancialPolicy, CommerceQuoteDiscount, CreateQuoteResponse } from '@openlup/platform/pricing';
 import type { PromotionRow } from '@openlup/core/promo';
 import { activateNativePurchaseWithRenewal, createPostgresNativeCheckoutSubscriptionPort, type GovernedPricingMode, type NativeRenewalPurchaseFacts } from '@openlup/platform/subscriptions';
@@ -143,6 +146,38 @@ export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string) 
     ...(order?.id ? { activationPending: true as const } : {}),
     ...(isPurchaseSelection(order?.selection) ? { purchaseLines: order.selection.lines } : {}),
   };
+}
+
+/** Operator retry for one initial order. Resolve both the accepted receipt and
+ * the captured method on the server. No quote, payment or dispatch is started. */
+export async function repairPaidSandboxActivation(db: Pool, config: StoreConfig, orderRef: string) {
+  if (!await isInitialCheckoutOrder(db, orderRef)) return null;
+  const stockSourceKey = `starter-demo:${config.id}`;
+  const { rows } = await db.query(`SELECT DISTINCT o.id, o.client_id, o.currency_code, i.id AS intent,
+      coalesce(i.external_ref,i.id::text) AS reference, e.source_evidence->>'attemptRef' AS attempt,
+      public.catalog_admission_replay_order_draft(r.idempotency_key,o.client_id,'starter-checkout',
+        coalesce(o.metadata#>>'{catalogAdmissionSubmit,submitDigest}',r.request_fingerprint))#>'{orderDraft,quoteSnapshot}' AS quote
+    FROM public.commerce_orders o
+    JOIN public.subscription_activations a ON a.order_id=o.id AND a.client_id=o.client_id
+    JOIN public.commerce_order_draft_receipts r ON r.order_id=o.id
+    JOIN public.commerce_settlement_intents i ON i.order_id=o.id
+    JOIN public.payment_truth_events e ON e.settlement_intent_id=i.id
+    WHERE o.id=$1 AND o.status IN ('paid','fulfillment_pending','fulfilled') AND a.state IN ('provisional','active')
+      AND i.status='settled' AND i.channel_key='sandbox' AND e.state='settled' AND e.outcome='captured'
+      AND o.metadata#>>'{quoteSnapshot,quote,context,starterRequest}' IS NOT NULL
+      AND (o.metadata#>>'{catalogAdmissionSubmit,ownerNamespace}'=$2 OR
+        (NOT o.metadata ? 'catalogAdmissionSubmit' AND EXISTS (SELECT 1 FROM public.fulfillment_inventory_reservations f
+          WHERE f.purchase_order_id=o.id AND f.source_key=$2)))`, [orderRef, stockSourceKey]);
+  const order = rows[0];
+  if (rows.length !== 1 || !order?.quote || !isAcceptedSubscriptionPurchase(order.quote)) return null;
+  const attempt = await createPostgresSandboxPaymentSimulator(db, config.purchase.sandbox)
+    .readAttempt({ settlementIntentId: order.intent });
+  if (attempt?.state !== 'captured' || attempt.id !== order.attempt || attempt.orderId !== order.id) return null;
+  return createInitialPurchaseActivation(db).activateWithResult({
+    orderId: order.id, clientId: order.client_id, currency: order.currency_code, acceptedQuote: order.quote,
+    capturedReference: order.reference, settlementChannelKey: 'sandbox', methodFacts: attempt.methodFacts,
+    editWindowHours: config.subscriptionCreation.editWindowHours, stockSourceKey, templateId: `starter:${config.id}`,
+  });
 }
 
 // Before renewal schedules, a paid starter promotion kept the accepted notice

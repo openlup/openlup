@@ -562,12 +562,12 @@ describe.sequential.each(Object.values(configurations))('$id host UUID identity'
   }
 
   async function control(permissive: boolean | null, emailLimit?: number, subscriptionOffers?: SubscriptionOffers,
-    attemptLimits?: Partial<typeof config.purchase.attemptLimits>) {
+    attemptLimits?: Partial<typeof config.purchase.attemptLimits>, keyed?: boolean) {
     const host = fixture.child()!;
     return waitForHost<{ registrations: number }>(host, fixture.signal, 5_000, 'host_control_timeout', finish => {
       const onMessage = (message: unknown) => finish(undefined, message as { registrations: number });
       host.once('message', onMessage);
-      host.send({ permissive, emailLimit, subscriptionOffers, attemptLimits }, error => {
+      host.send({ permissive, emailLimit, subscriptionOffers, attemptLimits, keyed }, error => {
         if (error) finish(new Error('host_control_failed'));
       });
       return () => host.off('message', onMessage);
@@ -589,8 +589,8 @@ describe.sequential.each(Object.values(configurations))('$id host UUID identity'
     return { ...input, expectedTotal: quote.expectedTotal };
   }
 
-  async function createOrder(signedIn = false) {
-    const result = await call('checkout.create', await reviewedCheckout(email, signedIn), signedIn);
+  async function createOrder(signedIn = false, reviewed?: Record<string, unknown>) {
+    const result = await call('checkout.create', reviewed ?? await reviewedCheckout(email, signedIn), signedIn);
     if (!result.ok || !isRecord(result.value)
       || typeof result.value.orderRef !== 'string' || typeof result.value.token !== 'string') {
       throw new Error('uuid_host_checkout_required');
@@ -643,11 +643,13 @@ describe.sequential.each(Object.values(configurations))('$id host UUID identity'
         registrations = 0;
         bindings.actions['checkout.create'] = composePurchaseCapabilities(pool, contacts,
           permissive ? async () => ({ allowed: true }) : undefined, recovery,
-          { keyring, ...(stopAtContact ? { bindContact: () => contacts } : {}) })['checkout.create'];
+          { keyring, sandboxWrites: true, ...(stopAtContact ? { bindContact: () => contacts } : {}) })['checkout.create'];
       }
       if (stopAtContact) configureCheckout(false);
       process.on('message', message => {
         if (message.subscriptionOffers !== undefined) config.subscriptionOffers = message.subscriptionOffers;
+        if (message.keyed) config.offer.purchaseSelectionVersion = 2;
+        if (message.keyed === false) delete config.offer.purchaseSelectionVersion;
         if (message.emailLimit !== undefined) config.purchase.inputLimits.email = message.emailLimit;
         if (message.permissive !== null) configureCheckout(message.permissive);
         if (message.attemptLimits !== undefined) config.purchase.attemptLimits = { ...config.purchase.attemptLimits, ...message.attemptLimits };
@@ -1523,7 +1525,10 @@ describe.sequential.each(Object.values(configurations))('$id host UUID identity'
       expect((await call('payment.simulate', { orderRef: order.orderRef, token: order.token, outcome: 'refused' })).ok).toBe(true);
       orders.push(order);
     }
-    const refs = orders.map(order => order.orderRef);
+    await expireOrders(orders.map(order => order.orderRef));
+    return orders;
+  }
+  async function expireOrders(refs: string[]) {
     await owner!.query("UPDATE public.commerce_orders SET created_at=now()-interval '2 hours' WHERE id=ANY($1::uuid[])", [refs]);
     await owner!.query(`UPDATE public.fulfillment_inventory_reservations SET created_at=now()-interval '2 hours',
       expires_at=now()-interval '1 hour' WHERE purchase_order_id=ANY($1::uuid[])`, [refs]);
@@ -1531,10 +1536,36 @@ describe.sequential.each(Object.values(configurations))('$id host UUID identity'
     const { createPrivateCapture } = await import('../../examples/neutral-store/host/private-capture.ts');
     await runCheckoutRecovery({ executor: runtime(), config, publicOrigin: base, capture: createPrivateCapture(captureDirectory()) });
     for (const ref of refs) expect(await orderStatus(ref)).toBe('expired');
-    return orders;
   }
   const expireLink = (orderRef: string) => owner!.query(`UPDATE public.commerce_checkout_recovery_tokens
     SET created_at=now()-interval '2 minutes', expires_at=now()-interval '1 minute' WHERE order_id=$1`, [orderRef]);
+
+  it('keeps keyed orders payable after opt-out but never recreates expired selections as v1', async () => {
+    await owner.query('TRUNCATE public.commerce_checkout_attempt_ledger');
+    await control(false, undefined, undefined, repeatLimits, true);
+    const lines = [{ lineKey: 'today', mode: 'one_time', sku: config.offer.products[0]!.sku, quantity: 1 }];
+    const create = async (label: string) => {
+      const input = { ...checkout(label + '@example.test'), cart: { schemaVersion: 2, configuration: config.id, lines } };
+      const { quoteAcceptance, expectedTotal } = await review(input);
+      return createOrder(false, { ...input, quoteAcceptance, expectedTotal });
+    };
+    const source = await create('keyed-expired');
+    const live = await create('keyed-live');
+    expect((await call('payment.simulate', { ...source, outcome: 'refused' })).ok).toBe(true);
+    await expireOrders([source.orderRef]);
+    await control(null, undefined, undefined, undefined, false);
+    expect(await call('checkout.recovery', { token: live.token, action: 'inspect' }))
+      .toMatchObject({ ok: true, value: { recoverable: true, recoveryKind: 'retry_existing' } });
+    expect((await call('payment.simulate', { ...live, outcome: 'captured' })).ok).toBe(true);
+    expect(await call('checkout.recovery', { token: live.token, action: 'inspect' }))
+      .toMatchObject({ ok: true, value: { terminalStatus: 'paid', purchaseLines: lines } });
+    const before = await paymentState();
+    expect(await call('checkout.recovery', { token: source.token, action: 'inspect' }))
+      .toMatchObject({ ok: true, value: { recoverable: false, terminalStatus: 'order_changed', fallback: 'fresh_checkout' } });
+    expect(await call('checkout.recovery', { token: source.token, action: 'pay' }))
+      .toEqual({ ok: false, code: 'starter_recovery_order_changed' });
+    expect(await paymentState()).toEqual(before);
+  }, 30_000);
 
   it('a host with a provider rail or another channel refuses every sandbox simulator write and keeps sandbox state', async () => {
     const session = cookie;

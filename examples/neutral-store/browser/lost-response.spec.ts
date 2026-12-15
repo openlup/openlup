@@ -33,6 +33,7 @@ const recordKey = () => `neutral-store:checkout-continuation:v1:${material.id}`;
 const record = (page: Page) => page.evaluate(key => JSON.parse(sessionStorage.getItem(key) ?? 'null'), recordKey());
 const panel = (page: Page) => page.getByRole('region', { name: managed('heading') });
 const choice = (page: Page, key: 'resume' | 'abandon' | 'different') => page.getByRole('button', { name: managed(key), exact: true });
+const consent = (page: Page) => page.locator('[data-openlup-field="terms_accepted"]');
 const placeOrder = (page: Page) => page.getByRole('button', { name: t.placeOrder, exact: true });
 const completionLink = (page: Page) => page.locator('main').getByRole('link', { name: t.completion, exact: true });
 const output = (page: Page) => page.locator('form.action-form .action-result');
@@ -94,7 +95,12 @@ async function details(page: Page, email: string, line1?: string) {
   await field.blur();
   await (await quoted).finished();
   await expect(page.getByRole('complementary', { name: t.boxSummary })).toBeVisible();
-  await page.getByLabel(t.termsAccept).check();
+  const agreement = await page.locator('[data-rosca-disclosure]').isVisible() ? {
+    pl: 'Zgadzam się na automatyczne obciążenia według powyższych warunków.',
+    en: 'I authorize automatic renewal charges on the terms shown above.',
+  }[locale] : t.termsAccept;
+  await expect(consent(page)).toHaveAccessibleName(agreement);
+  await consent(page).check();
 }
 /** Submits and returns the create request and its parsed answer, or `lost` when the browser saw no answer. */
 async function submit(page: Page): Promise<{ request: Request; answer: Record<string, unknown> | 'lost' }> {
@@ -425,7 +431,7 @@ test('lost response: subscription card confirmation preserves disclosures and re
   await expect(summary).toBeHidden();
   await expect(secondDelivery).toBeVisible();
   await expect(page.locator('[data-rosca-disclosure]')).toBeVisible();
-  await page.getByLabel(t.termsAccept).uncheck();
+  await consent(page).uncheck();
   await expect(confirmation).toHaveCount(0);
   await expect(summary).toBeVisible();
   await expect(secondDelivery).toBeVisible();

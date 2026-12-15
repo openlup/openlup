@@ -1119,7 +1119,7 @@ test('fixture v2 prices each line and retains only recurring items for the next 
     { lineKey: 'c', mode: 'one_time', sku: second!.sku, quantity: 1 },
   ];
   const cart = { schemaVersion: 2, configuration: owned.id, lines,
-    subscription: { offerVersion: 'classic', cadenceDays: 28 } };
+    subscription: { offerVersion: 'classic', cadenceDays: owned.offer.defaultCadenceDays } };
   owned.offer.purchaseSelectionVersion = 2;
   owned.offer.freeShippingFromMinor = 6000;
   owned.quote.acquisition.enabled = true;
@@ -1162,7 +1162,9 @@ test('fixture renewal quotes keep the second charge, shipping threshold and regu
   const owned = structuredClone(selectConfiguration());
   const clock = Date.UTC(2035, 0, 1);
   // One Dawn + Noon pair lists at 8400. The regular subscription unit prices sum to 7970.
-  for (const [quantity, cadenceDays] of [[1, 28], [1, 56], [3, 56]] as const) {
+  const regularDays = owned.quote.acquisition.graduationCadenceDays;
+  const introDays = owned.offer.cadenceDays.find(days => days !== regularDays) ?? owned.offer.defaultCadenceDays;
+  for (const [quantity, cadenceDays] of [[1, regularDays], [1, introDays], [3, introDays]] as const) {
     const cart = { schemaVersion: 1, configuration: owned.id, mode: 'subscription', cadenceDays,
       lines: owned.offer.products.slice(0, 2).map(({ sku }) => ({ sku, quantity })) };
     const result = await fixtureQuote(owned, cart, clock);
@@ -1173,16 +1175,19 @@ test('fixture renewal quotes keep the second charge, shipping threshold and regu
     assert.equal(value.totalMinor, 6384 * quantity);
     assert.equal(schedule.nextTotalMinor, 7392 * quantity);
     assert.equal(schedule.regularTotalMinor, 7970 * quantity);
-    assert.equal(schedule.regularCadenceDays, 28);
+    assert.equal(schedule.regularCadenceDays, regularDays);
     assert.deepEqual(quoteView.recurringTotal, toDisplayAmount(schedule.nextTotalMinor, value.currency));
-    assert.equal(quoteView.disclosures.find(item => item.kind === 'regular')?.cadenceDays, 28);
+    assert.equal(quoteView.disclosures.find(item => item.kind === 'regular')?.cadenceDays, regularDays);
     assert.ok(notice.disclosureVersion.includes(schedule.revision));
-    assert.ok(notice.renderedDisclosure.includes('after another ' + cadenceDays + ' days'));
-    assert.ok(notice.renderedDisclosure.includes('every 28 days'));
+    const locale = owned.market.defaultLocale;
+    assert.ok(notice.renderedDisclosure.includes({
+      en: `after another ${cadenceDays} days`, pl: `po kolejnych ${cadenceDays} dniach`,
+    }[locale]));
+    assert.ok(notice.renderedDisclosure.includes({ en: `every ${regularDays} days`, pl: `co ${regularDays} dni` }[locale]));
   }
 
   owned.offer.freeShippingFromMinor = 7500;
-  const cart = { schemaVersion: 1, configuration: owned.id, mode: 'subscription', cadenceDays: 56,
+  const cart = { schemaVersion: 1, configuration: owned.id, mode: 'subscription', cadenceDays: introDays,
     lines: owned.offer.products.slice(0, 2).map(({ sku }) => ({ sku, quantity: 1 })) };
   const discounted = await fixtureQuote(owned, cart, clock);
   assert.ok(discounted.ok);
@@ -1197,7 +1202,7 @@ test('fixture renewal quotes keep the second charge, shipping threshold and regu
   const regular = await fixtureQuote(owned, cart, clock);
   assert.ok(regular.ok && regular.value.renewalSchedule && regular.value.renewalNotice);
   assert.equal(regular.value.renewalSchedule.nextTotalMinor, 7970);
-  assert.equal(regular.value.renewalSchedule.regularCadenceDays, 56);
+  assert.equal(regular.value.renewalSchedule.regularCadenceDays, introDays);
   assert.equal(regular.value.renewalSchedule.changesAfterSecond, false);
   assert.ok(!regular.value.quoteView.disclosures.some(item => item.kind === 'regular'));
 

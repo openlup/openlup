@@ -4,7 +4,7 @@ import { captureRecoveryEntry } from '@starter/shared/account-client';
 import { captureCompletionEntry } from '@starter/shared/checkout-browser';
 import { selectCatalogueProduct } from '@starter/shared/cart-draft';
 import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
-import { matchesOwnedClientPrefix, resolveRoute, routes } from '@starter/shared/routes';
+import { isPolish, matchesOwnedClientPrefix, resolveRoute, routes } from '@starter/shared/routes';
 import { configuration, storefrontCatalogue } from '@starter/shared/transport';
 import './style.css';
 import { AccountView } from './account';
@@ -89,7 +89,7 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
     let body: React.ReactElement;
     let isSsr = false;
     let pageTitle = config.brand.name;
-    const pl = locale === 'pl';
+    const pl = isPolish(locale);
     if (route.key === 'home') {
       isSsr = true;
       pageTitle = `${config.copy.heroTitle[locale]} — ${config.brand.name}`;

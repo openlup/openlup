@@ -5,7 +5,7 @@ import type { CopyKey } from '../../owned/copy.ts';
 import { isRecord } from '../../shared/offer.ts';
 import type { ActionInput, SubscriptionCancelFeedbackInput } from '../../shared/api.ts';
 import type { SubscriptionSaveOfferPresentation } from '@openlup/platform/subscriptions/contracts';
-import { routes } from '../../shared/routes.ts';
+import { isPolish, routes } from '../../shared/routes.ts';
 import { el, link, append, button, renderValue } from '../dom.ts';
 import { actionForm, field, nativeActions, readPanel, refusal, type FieldSpec } from '../forms.ts';
 import { subscriptionEditorEntries } from '../editors/entries.ts';
@@ -87,7 +87,7 @@ export function subscriptionPortal(context: PageContext): HTMLElement {
   }
   function careRefusal(code: string) {
     const remedy = careRemedies.find(([codes]) => codes.split(' ').includes(code));
-    return refusal(context, code, remedy?.[context.locale === 'pl' ? 2 : 1] ?? context.t('careUnavailable'));
+    return refusal(context, code, remedy?.[isPolish(context.locale) ? 2 : 1] ?? context.t('careUnavailable'));
   }
   async function refresh() {
     const sequence = ++readSequence;
@@ -183,7 +183,7 @@ export function subscriptionPortal(context: PageContext): HTMLElement {
       finishFeedback(card, 'careFeedbackRecorded');
     }
     if (ownsInteraction()) {
-      if (uncertain) card.message = el('p', { role: 'status' }, context.locale === 'pl'
+      if (uncertain) card.message = el('p', { role: 'status' }, isPolish(context.locale)
         ? 'Wynik jest nieznany. Ponów tę samą akcję.' : 'The result is uncertain. Retry this same action.');
       else {
         if (!result.ok) card.message = careRefusal(result.code);

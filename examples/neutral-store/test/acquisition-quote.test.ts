@@ -23,6 +23,7 @@ import { quoteRefusalCopy, isQuoteRefusalCode } from '../owned/quote-copy.ts';
 import { createAcquisitionRenewalBinding, type AcquisitionPredecessors } from '../host/acquisition-predecessors.ts';
 import { isRecord, validateCart } from '../shared/offer.ts';
 import { assertConfig } from '../shared/config.ts';
+import { routes } from '../shared/routes.ts';
 import { range } from '../shared/policy.ts';
 
 const original = Object.values(configurations)[0]!;
@@ -611,6 +612,25 @@ function freshQuoteFixture(
   return { db, actor, clientId, orderId, validFrom, reads: () => catalogueReads,
     reprice(amount: number) { price = amount; }, enableSignedTerms() { signed = true; } };
 }
+
+test('native, replayed and fixture notices link to the configured account when the requested language is disabled', async () => {
+  const { db } = freshQuoteFixture();
+  const quotes = createNativeQuoteService(db, unavailable);
+  const atTime = '2035-01-01T00:00:00.000Z';
+  for (const defaultLocale of config.market.locales) {
+    const owned = structuredClone(config);
+    owned.market = { ...owned.market, locales: [defaultLocale], defaultLocale };
+    const locale = ({ en: 'pl', pl: 'en' } as const)[defaultLocale];
+    const input = { cart, locale, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY };
+    const native = await quotes.quote(input, { ...context, config: owned }, undefined, atTime);
+    const replay = await quotes.quote(input, { ...context, config: owned }, native.snapshot, atTime);
+    const fixture = await fixtureQuote(owned, cart, Date.parse(atTime), 0, undefined, { locale });
+    assert.ok(fixture.ok);
+    for (const value of [quotes.public(native), quotes.public(replay), fixture.value]) {
+      assert.ok(value.renewalNotice?.renderedDisclosure.includes(routes.account[defaultLocale] + '#subscriptions'));
+    }
+  }
+});
 
 test('fixture and native subscription quotes refuse a subtotal below the minimum payable', async () => {
   const { db } = freshQuoteFixture();

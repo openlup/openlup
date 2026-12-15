@@ -286,7 +286,7 @@ test('resolveProp65Warning and paid-mail host render sales tax and Prop 65 notic
   }, new AbortController().signal);
   assert.equal(outcome.kind, 'processed');
   const mail = [...captured.values()][0] as { body: string };
-  const expectedTaxLabel = locale === 'pl' ? 'Podatek' : 'Sales tax';
+  const expectedTaxLabel = { pl: 'Podatek', en: 'Sales tax' }[locale];
   const expectedAmount = formatCurrencyMinor(283, { currency: 'USD', locale });
   assert.ok(mail.body.includes(`${expectedTaxLabel}: ${expectedAmount}`), `expected tax line in:\n${mail.body}`);
   assert.match(mail.body, /P65Warnings\.ca\.gov/);

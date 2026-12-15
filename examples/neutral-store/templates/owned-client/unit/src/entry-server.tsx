@@ -5,7 +5,7 @@ import type { StoreConfig } from '@starter/shared/config';
 import { selectCatalogueProduct } from '@starter/shared/cart-draft';
 import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
 import type { Locale } from '@starter/shared/locales';
-import { productPath, resolveRoute } from '@starter/shared/routes';
+import { isPolish, productPath, resolveRoute } from '@starter/shared/routes';
 import { CatalogView, HomeView, NotFoundView, ProductView, StoreHeader } from './storefront-views';
 import { ReturnsView, TermsView } from './terms';
 
@@ -30,7 +30,8 @@ export function renderStorefrontPage(input: StorefrontSsrInput): StorefrontSsrRe
   const parsed = new URL(input.url, input.origin);
   const route = resolveRoute(parsed.pathname, config.market);
   const locale = route.locale, selections = parsed.searchParams.getAll('sku');
-  const notFoundTitle = `${locale === 'pl' ? 'Nie znaleziono strony' : 'Page not found'} — ${config.brand.name}`;
+  const pl = isPolish(locale);
+  const notFoundTitle = `${pl ? 'Nie znaleziono strony' : 'Page not found'} — ${config.brand.name}`;
   let status: 200 | 404 = 200, title = config.brand.name, canonicalUrl: string | null = new URL(parsed.pathname, input.origin).href, jsonLd: string | null = null;
   let page: ReactElement;
   if (route.key === 'home') {
@@ -38,7 +39,7 @@ export function renderStorefrontPage(input: StorefrontSsrInput): StorefrontSsrRe
     title = `${config.copy.heroTitle[locale]} — ${config.brand.name}`;
   } else if (route.key === 'catalog') {
     page = <CatalogView config={config} locale={locale} products={catalogueProducts} catalogueError={catalogueError} />;
-    title = `${locale === 'pl' ? 'Katalog' : 'Catalog'} — ${config.brand.name}`;
+    title = `${pl ? 'Katalog' : 'Catalog'} — ${config.brand.name}`;
   } else if (route.key === 'product') {
     const product = selections.length <= 1 ? selectCatalogueProduct(catalogueProducts, route.slug ?? '', selections[0] ?? null) : undefined;
     const offers = product ? input.offersBySku?.[product.sku] : undefined;
@@ -56,10 +57,10 @@ export function renderStorefrontPage(input: StorefrontSsrInput): StorefrontSsrRe
     }
     page = <ProductView config={config} locale={locale} products={catalogueProducts} slug={route.slug ?? ''} selections={selections} catalogueError={catalogueError} offers={offers} />;
   } else if (route.key === 'returns') {
-    title = `${locale === 'pl' ? 'Zwroty i wymiana' : 'Returns & Exchanges'} — ${config.brand.name}`;
+    title = `${pl ? 'Zwroty i wymiana' : 'Returns & Exchanges'} — ${config.brand.name}`;
     page = <ReturnsView locale={locale} returnsDays={config.legal.returnsDays} />;
   } else if (route.key === 'terms') {
-    title = `${locale === 'pl' ? 'Regulamin' : 'Terms'} — ${config.brand.name}`;
+    title = `${pl ? 'Regulamin' : 'Terms'} — ${config.brand.name}`;
     page = <TermsView locale={locale} returnsDays={config.legal.returnsDays} />;
   } else {
     status = 404; canonicalUrl = null; title = notFoundTitle;

@@ -132,7 +132,7 @@ test((owned ? 'owned client: ' : '') + 'US tax-exclusive M2-A1 journey: pricing 
   const usConfig = buildUsStoreConfig(baseConfig);
   const locale = usConfig.market.defaultLocale;
   const firstProduct = usConfig.offer.products[0]!;
-  const taxLabel = locale === 'pl' ? 'Podatek' : 'Sales tax';
+  const taxLabel = { pl: 'Podatek', en: 'Sales tax' }[locale];
   const formatUsd = (minor: number) => formatCurrencyMinor(minor, { currency: 'USD', locale });
 
   const entries = JSON.parse(readFileSync('.context/care-browser/fixtures.json', 'utf8')) as Fixture[];

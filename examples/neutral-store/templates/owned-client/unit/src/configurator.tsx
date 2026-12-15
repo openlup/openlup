@@ -6,7 +6,7 @@ import { CartView, QuoteBreakdown } from './cart';
 import type { StoreConfig } from '@starter/shared/config';
 import type { Locale } from '@starter/shared/locales';
 import { validateCart, type Cart } from '@starter/shared/offer';
-import { routes } from '@starter/shared/routes';
+import { isPolish, routes } from '@starter/shared/routes';
 import { createStarterQuoteSession, deriveQuotePresentation, resolveFixtureQuoteAction, selectionEntryParameter } from '@starter/shared/selection-entry';
 
 const { action, attribute } = storefrontAnchor;
@@ -46,6 +46,7 @@ export function ConfiguratorView({
 function BoxBuilder({ config, products, locale, onNavigate, initial }: Parameters<typeof ConfiguratorView>[0] & {
   initial: NonNullable<ReturnType<typeof readInitialConfigurator>>;
 }) {
+  const pl = isPolish(locale);
   const quiz = new URLSearchParams(location.search).get('quiz') === '1';
   const [quantities, setQuantities] = useState<Record<string, number>>(initial.quantities);
   const [mode, setMode] = useState<Cart['mode']>(initial.mode);
@@ -123,25 +124,25 @@ function BoxBuilder({ config, products, locale, onNavigate, initial }: Parameter
 
   return (
     <main className="checkout-layout">
-      <h1>{quiz ? (locale === 'pl' ? 'Co wybierasz i jak często?' : 'What would you like and how often?') : config.copy.offerTitle[locale]}</h1>
-      <p><a href={routes.cart[locale]}>{locale === 'pl' ? 'Koszyk' : 'Cart'}</a></p>
+      <h1>{quiz ? (pl ? 'Co wybierasz i jak często?' : 'What would you like and how often?') : config.copy.offerTitle[locale]}</h1>
+      <p><a href={routes.cart[locale]}>{pl ? 'Koszyk' : 'Cart'}</a></p>
 
       <section className="panel">
-        <h2>{locale === 'pl' ? 'Krok 1: Wybierz produkty' : 'Step 1: Choose products'}</h2>
+        <h2>{pl ? 'Krok 1: Wybierz produkty' : 'Step 1: Choose products'}</h2>
         <div className="fields">
           {candidateCart.lines.filter(line => !products.some(item => item.sku === line.sku)).map(line => (
             <div key={line.sku} className="refusal">
-              <p>{line.sku} × {line.quantity} · {locale === 'pl' ? 'Produkt niedostępny' : 'Unavailable'}</p>
+              <p>{line.sku} × {line.quantity} · {pl ? 'Produkt niedostępny' : 'Unavailable'}</p>
               <button type="button" onClick={() => setQuantities(prev => ({ ...prev, [line.sku]: 0 }))}>
-                {locale === 'pl' ? 'Usuń' : 'Remove'}
+                {pl ? 'Usuń' : 'Remove'}
               </button>
             </div>
           ))}
           {products.map(product => (
             <label key={product.sku}>
               <span>{lineProductLabel(products, product.sku, locale)}</span>
-              {(product.minQuantity ?? 1) > 1 && <span>{locale === 'pl' ? `Minimum ${product.minQuantity} szt.` : `Minimum ${product.minQuantity} units`}</span>}
-              {!product.permittedPurchaseModes.includes(mode) && <span>{locale === 'pl' ? 'Ten tryb zakupu jest niedostępny.' : 'This purchase mode is unavailable.'}</span>}
+              {(product.minQuantity ?? 1) > 1 && <span>{pl ? `Minimum ${product.minQuantity} szt.` : `Minimum ${product.minQuantity} units`}</span>}
+              {!product.permittedPurchaseModes.includes(mode) && <span>{pl ? 'Ten tryb zakupu jest niedostępny.' : 'This purchase mode is unavailable.'}</span>}
               <input
                 name={product.sku}
                 type="number"
@@ -162,22 +163,22 @@ function BoxBuilder({ config, products, locale, onNavigate, initial }: Parameter
       </section>
 
       <section className="panel">
-        <h2>{locale === 'pl' ? 'Krok 2: Wybierz tryb zakupu' : 'Step 2: Choose purchase mode'}</h2>
+        <h2>{pl ? 'Krok 2: Wybierz tryb zakupu' : 'Step 2: Choose purchase mode'}</h2>
         <div className="fields">
           <label>
-            <span>{locale === 'pl' ? 'Tryb zakupu' : 'Purchase mode'}</span>
+            <span>{pl ? 'Tryb zakupu' : 'Purchase mode'}</span>
             <select
               name="mode"
               value={mode}
               onChange={event => setMode(event.target.value === 'subscription' ? 'subscription' : 'one_time')}
             >
-              <option value="one_time">{locale === 'pl' ? 'Jednorazowo' : 'One-time'}</option>
-              <option value="subscription">{locale === 'pl' ? 'Subskrypcja' : 'Subscription'}</option>
+              <option value="one_time">{pl ? 'Jednorazowo' : 'One-time'}</option>
+              <option value="subscription">{pl ? 'Subskrypcja' : 'Subscription'}</option>
             </select>
           </label>
           {mode === 'subscription' && (
             <label>
-              <span>{locale === 'pl' ? 'Częstotliwość (dni)' : 'Cadence (days)'}</span>
+              <span>{pl ? 'Częstotliwość (dni)' : 'Cadence (days)'}</span>
               <select
                 name="cadenceDays"
                 value={String(cadenceDays)}
@@ -194,7 +195,7 @@ function BoxBuilder({ config, products, locale, onNavigate, initial }: Parameter
 
       {snapshot.status === 'unavailable' && snapshot.errorCode !== 'quote_expired' && (
         <div className="refusal" role="alert">
-          {locale === 'pl' ? 'Nie udało się wyliczyć aktualnej wyceny dla tego zestawu.' : 'Unable to calculate a live quote for this selection.'}
+          {pl ? 'Nie udało się wyliczyć aktualnej wyceny dla tego zestawu.' : 'Unable to calculate a live quote for this selection.'}
         </div>
       )}
 
@@ -202,7 +203,7 @@ function BoxBuilder({ config, products, locale, onNavigate, initial }: Parameter
         && snapshot.quote.notAcceptableReason !== 'tax_calculated_at_address')) && (
         <div className="notice" role="status">
           <p>
-            {locale === 'pl'
+            {pl
               ? 'Wycena zestawu wygasła lub wymaga odświeżenia przed przejściem dalej.'
               : 'Your quote expired or needs a refresh before continuing.'}
           </p>
@@ -212,7 +213,7 @@ function BoxBuilder({ config, products, locale, onNavigate, initial }: Parameter
               onClick={() => { void handleRefreshQuote(); }}
               {...{ [attribute.action]: action.refresh_quote }}
             >
-              {locale === 'pl' ? 'Odśwież wycenę' : 'Refresh quote'}
+              {pl ? 'Odśwież wycenę' : 'Refresh quote'}
             </button>
           </div>
         </div>
@@ -224,15 +225,15 @@ function BoxBuilder({ config, products, locale, onNavigate, initial }: Parameter
 
       {!validated.ok && (
         <div className="notice" role="status">
-          {locale === 'pl' ? 'Upewnij się, że liczba sztuk spełnia wymagania pakietu.' : 'Adjust quantities to match the offer rules.'}
+          {pl ? 'Upewnij się, że liczba sztuk spełnia wymagania pakietu.' : 'Adjust quantities to match the offer rules.'}
         </div>
       )}
 
       {quiz ? <button type="button" disabled={!validated.ok} onClick={proposeSelection}>
-        {locale === 'pl' ? 'Porównaj z koszykiem' : 'Compare with cart'}
+        {pl ? 'Porównaj z koszykiem' : 'Compare with cart'}
       </button> : <div className="actions">
         <button type="button" disabled={!validated.ok} onClick={() => saveAndOpen(routes.cart[locale], false)}>
-          {locale === 'pl' ? 'Zapisz zestaw do koszyka' : 'Save box to cart'}
+          {pl ? 'Zapisz zestaw do koszyka' : 'Save box to cart'}
         </button>
         <button
           type="button"
@@ -241,7 +242,7 @@ function BoxBuilder({ config, products, locale, onNavigate, initial }: Parameter
           {...{ [attribute.action]: action.proceed_to_checkout }}
           onClick={() => saveAndOpen(routes.checkout[locale], true)}
         >
-          {locale === 'pl' ? 'Przejdź do kasy' : 'Save & checkout'}
+          {pl ? 'Przejdź do kasy' : 'Save & checkout'}
         </button>
       </div>}
     </main>

@@ -45,8 +45,8 @@ export type CheckoutSelection = Cart | PurchaseSelection;
 
 export function purchaseLabel(mode: PurchaseMode, locale: Locale): string {
   return mode === 'subscription'
-    ? (locale === 'pl' ? 'W każdej paczce' : 'Every delivery')
-    : (locale === 'pl' ? 'Tylko w tym zamówieniu' : 'This order only');
+    ? { pl: 'W każdej paczce', en: 'Every delivery' }[locale]
+    : { pl: 'Tylko w tym zamówieniu', en: 'This order only' }[locale];
 }
 
 export function isPurchaseSelection(value: unknown): value is PurchaseSelection {

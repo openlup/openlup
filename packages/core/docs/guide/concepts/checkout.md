@@ -136,12 +136,42 @@ stores. Remove `purchaseSelectionVersion` to stop new v2 purchases. Keep the
 migration, accepted orders, payment recovery and renewal worker in place.
 An accepted sandbox order stays on that payment channel. If you switch
 providers, you can still read a completed order. To resume an unpaid v2
-order, restore the original sandbox and retry with the same request and key.
+order that is still payable, restore the original sandbox and retry with the
+same request and key. After technical expiry a v2 order cannot be recreated
+from a recovery link. Start a new checkout with a fresh review after
+confirming that the original payment did not settle.
 The host refuses a new payment on a different channel with
 `purchase_mode_unavailable`.
 
 An older owned client needs a manual merge of the updated templates before
 it can present a v2 review.
+
+## Repair a paid sandbox subscription
+
+If the starter reports `activationPending: true` on a paid order, keep
+showing that order. Reading its status does not retry activation. After an
+interruption, the operator can finish it in the local Compose project.
+
+From the starter root, set `ORDER_UUID` to the original `orderRef` and
+`CONFIGURATION` to the store configuration used for that purchase. Run
+
+```sh
+PROJECT=$(cat .context/compose-project)
+docker compose --project-name "$PROJECT" exec -T application \
+  ./lifecycle repair-activation "$ORDER_UUID" --configuration "$CONFIGURATION"
+```
+
+The command uses the recorded sandbox capture and the accepted quote,
+including the original consent. It can complete an accepted purchase after
+you disable new v2 purchases. It never requests another payment.
+
+- For `renewalAttachment: "complete"`, read the original order again.
+  The pending flag should be absent.
+- For `pending`, resolve the interruption and run the same command again.
+  You can also repeat the command after a lost response.
+- For `starter_activation_repair_refused`, check the original configuration,
+  order and payment evidence. Only paid initial sandbox subscriptions are
+  eligible. Use the provider's reconciliation path for provider payments.
 
 ## Purchase admission and replay
 

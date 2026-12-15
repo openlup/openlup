@@ -313,11 +313,14 @@ before collecting consent. On starters with `renewalSchedule` version 1:
   renewal terms change. If the notice is missing on a payable subscription,
   stop and update the client or refresh the quote. The host can return
   `subscription_disclosure_required` or `subscription_disclosure_mismatch`.
-  Preserve the original body and key for a retry of an uncertain submission.
+  On either refusal clear assent immediately, refresh the review and ask
+  for consent again. Preserve the original body and key for a retry of an
+  uncertain submission.
 
 A paid order with `activationPending: true` still needs its subscription
 attached. Show that activation is pending and read the same order again.
-Do not start a second payment.
+Do not start a second payment. After an interruption the operator can
+[repair a paid sandbox subscription](../../concepts/checkout.md#repair-a-paid-sandbox-subscription).
 
 On older starter promotions, the original paid sandbox order may hold the
 only copy of the buyer's acceptance. Before renewing a gross-price plan,

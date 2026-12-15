@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { configurations } from '../owned/store.config.ts';
+import { configurations, selectConfiguration } from '../owned/store.config.ts';
+import { configuredLocales } from '../shared/locales.ts';
 import { assertConfig } from '../shared/config.ts';
 import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, retainedQuoteTerms } from '../host/acquisition-predecessors.ts';
 import type { Pool } from 'pg';
@@ -116,7 +117,7 @@ test('activation refuses a channel different from the one already settled before
 
 test('a provider without unattended payments refuses a fresh subscription before opening the order', async () => {
   const { composePurchaseCapabilities } = await import('../host/purchase-composition.ts');
-  const config = configurations.supplements!;
+  const config = selectConfiguration();
   let writes = 0;
   const query = async (sql: string) => {
     if (/pg_advisory|commerce_order_draft_receipts/.test(sql)) return { rows: [] };
@@ -130,10 +131,10 @@ test('a provider without unattended payments refuses a fresh subscription before
     } } as never,
   });
   const result = await actions['checkout.create']!({
-    locale: 'en', configuration: config.id, email: 'test@example.invalid', firstName: 'Example', lastName: 'Buyer',
+    locale: config.market.defaultLocale, configuration: config.id, email: 'test@example.invalid', firstName: 'Example', lastName: 'Buyer',
     country: config.market.country, line1: '1 Example Lane', city: 'Example', postalCode: '00000', phone: '00000',
     termsAccepted: true, termsRevision: config.legal.revision, acquisitionCapability: 'subscription-acquisition.v1',
-    cart: { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: 56,
+    cart: { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: config.offer.defaultCadenceDays,
       lines: [{ sku: config.offer.products[0]!.sku, quantity: 1 }] },
   }, { config, actor: { customerRef: null, operatorRef: null }, commandKey: 'fixture-no-automatic-payments' });
   assert.deepEqual(result, { ok: false, code: 'purchase_mode_unavailable' });
@@ -260,14 +261,22 @@ test('both webhook detection and paid activation refuse inconsistent v2 snapshot
   }
 });
 
+const labels = {
+  en: { once: 'This order only', recurring: 'Every delivery' },
+  pl: { once: 'Tylko w tym zamówieniu', recurring: 'W każdej paczce' },
+};
+
 test('receipts show the two roles of a repeated SKU in the purchase order, leaving legacy details unchanged', async () => {
   const { purchaseSummary } = await import('../shared/checkout-browser.ts');
   const { selection } = acceptedMixedPurchase();
   const details = { orderRef: orderId, status: 'paid' };
-  assert.deepEqual(purchaseSummary(details, 'en'), { details, lines: [] });
-  assert.deepEqual(purchaseSummary({ ...details, purchaseLines: selection.lines }, 'en'), {
-    details, lines: [{ key: 'today', text: '1 × A — This order only' }, { key: 'recurring', text: '1 × A — Every delivery' }],
-  });
+  for (const locale of configuredLocales) {
+    const { once, recurring } = labels[locale];
+    assert.deepEqual(purchaseSummary(details, locale), { details, lines: [] });
+    assert.deepEqual(purchaseSummary({ ...details, purchaseLines: selection.lines }, locale), {
+      details, lines: [{ key: 'today', text: '1 × A — ' + once }, { key: 'recurring', text: '1 × A — ' + recurring }],
+    });
+  }
 });
 
 test('operator detail reads both modes of A and the one-time B from the original paid selection only', async () => {
@@ -288,8 +297,11 @@ test('operator detail reads both modes of A and the one-time B from the original
   } } as unknown as Pool;
   const shown = orderResult.parse(await operatorPurchaseDetail(pool, original));
   assert.deepEqual(shown, { ...detail, purchaseLines: selection.lines });
-  assert.deepEqual(purchaseSummary(shown, 'en').lines.map(line => line.text),
-    ['1 × A — This order only', '1 × A — Every delivery', '1 × B — This order only']);
+  for (const locale of configuredLocales) {
+    const { once, recurring } = labels[locale];
+    assert.deepEqual(purchaseSummary(shown, locale).lines.map(line => line.text),
+      ['1 × A — ' + once, '1 × A — ' + recurring, '1 × B — ' + once]);
+  }
   assert.deepEqual(await operatorPurchaseDetail(pool, original), detail);
   const unpaid = orderResult.parse({ ...detail, order: { ...detail.order, status: 'pending_payment' } });
   assert.equal(await operatorPurchaseDetail(pool, unpaid), unpaid);

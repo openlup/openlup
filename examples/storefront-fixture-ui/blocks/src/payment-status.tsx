@@ -5,7 +5,7 @@ import {
   sandboxOutcomeAttribute, type CardView, type CheckoutFlow, type FormOutput, type OrderAmount, type PaymentAction,
   type PaymentActionOutput, type PaymentMethodKey, type PaymentSnapshot, type SafeOrder, type SimulatedOutcome, type StateAnchor,
 } from '@starter/shared/checkout-flow';
-import { routes } from '@starter/shared/routes';
+import { isPolish, routes } from '@starter/shared/routes';
 import type { Locale } from '@starter/shared/locales';
 
 const { action, attribute, state } = storefrontAnchor;
@@ -337,14 +337,14 @@ function OrderTotal({ order, currency, locale, shown }: {
   if (!shown) return null;
   const usable = order?.total && (!currency || order.total.currency === currency) ? order.total : null;
   const nextCharge = order?.mode === 'subscription' && order.cadenceDays
-    ? (locale === 'pl' ? `${order.cadenceDays} dni od płatności` : `${order.cadenceDays} days after payment`)
+    ? (isPolish(locale) ? `${order.cadenceDays} dni od płatności` : `${order.cadenceDays} days after payment`)
     : null;
   return <>
     {usable
       ? <p className="order-total" data-order-total="">Order total {orderAmount(usable, locale)}</p>
       : <p className="order-total muted" data-order-total-unavailable="">Order total unavailable</p>}
     {nextCharge && <p className="order-next-charge" data-order-next-charge="">
-      {(locale as string) === 'pl' ? `Kolejne obciążenie: ${nextCharge}` : `Next charge: ${nextCharge}`}
+      {isPolish(locale) ? `Kolejne obciążenie: ${nextCharge}` : `Next charge: ${nextCharge}`}
     </p>}
   </>;
 }

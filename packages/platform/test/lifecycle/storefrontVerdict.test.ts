@@ -389,6 +389,12 @@ it("checks each independent amount and the acceptance after reading back a check
     expect(accepted({ ...proof, purchaseEvidence: { ...proof.purchaseEvidence, [column]: proof.purchaseEvidence[column] + 1 } })).toBe(false);
   }
   expect(accepted({ ...proof, purchaseEvidence: { ...proof.purchaseEvidence, termsMatch: false } })).toBe(false);
+  expect(accepted({ ...proof, purchaseEvidence: { ...proof.purchaseEvidence, quotedMinor: 0, displayedMinor: 0,
+    submittedMinor: 0, orderMinor: 0, settledMinor: 0 } })).toBe(false);
+  for (const run of ["clean", "control"]) {
+    const inconsistent = { ...proof.steps[0]!, run, ledger: { ...proof.steps[0]!.ledger!, captures: 1 } };
+    expect(accepted({ ...proof, steps: [inconsistent, ...proof.steps] })).toBe(false);
+  }
   expect(accepted({ ...proof, result: "safety_only" })).toBe(false);
   expect(accepted({ ...proof, tier: "fixture_preview" })).toBe(false);
   delete proof.purchaseEvidence;
@@ -406,6 +412,10 @@ it("requires a real change with matching visible amounts and no order before ass
     previousQuotedMinor: 210, previousDisplayedMinor: 210,
   };
   expect(hasStorefrontPurchaseEvidence(proof)).toBe(true);
+  for (const change of [{ submittedMinor: 230 }, { orderMinor: 230 }, { settledMinor: 230 }, { pendingCaptures: 1 },
+    { completedCaptures: 1 }, { activations: 1 }, { acceptances: 1 }, { termsMatch: true }]) {
+    expect(hasStorefrontPurchaseEvidence({ ...proof, purchaseEvidence: { ...proof.purchaseEvidence, ...change } })).toBe(false);
+  }
   proof.purchaseEvidence.previousDisplayedMinor = 230;
   expect(hasStorefrontPurchaseEvidence(proof)).toBe(false);
   proof.purchaseEvidence.previousQuotedMinor = 230;

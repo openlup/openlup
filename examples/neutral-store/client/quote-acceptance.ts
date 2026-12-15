@@ -6,7 +6,7 @@ import { resolveProp65Warning } from '../shared/config.ts';
 import type { OfferQuote } from '../shared/offer.ts';
 import { lineProductLabel, purchaseLabel, selectionMode } from '../shared/cart-draft.ts';
 import type { RoscaDisclosure } from '../shared/rosca-disclosure.ts';
-import { routes } from '../shared/routes.ts';
+import { isPolish, routes } from '../shared/routes.ts';
 import { quoteCopy } from '../owned/quote-copy.ts';
 import type { PageContext } from './context.ts';
 import { actWithNewKey } from './api.ts';
@@ -55,7 +55,7 @@ export function createReviewRenderer(context: PageContext, summary: HTMLElement,
     target.setAttribute('data-disclosure-bytes', String(disclosure.byteLength));
     target.setAttribute('data-pricing-mode', disclosure.pricingMode);
     target.replaceChildren(
-      el('h2', {}, context.locale === 'pl' ? 'Warunki odnawiania subskrypcji' : 'Subscription renewal terms'),
+      el('h2', {}, isPolish(context.locale) ? 'Warunki odnawiania subskrypcji' : 'Subscription renewal terms'),
       el('p', { 'data-rosca-disclosure-text': '' }, disclosure.renderedDisclosure),
     );
     target.hidden = false;
@@ -108,7 +108,7 @@ export function createReviewRenderer(context: PageContext, summary: HTMLElement,
           summary.replaceChildren(pricing);
           const schedule = quote.renewalSchedule;
           const next = schedule?.nextTotalMinor ?? quote.secondTotalMinor;
-          const pl = context.locale === 'pl';
+          const pl = isPolish(context.locale);
           const taxNote = quote.taxIncluded === false ? (pl ? ' + podatek' : ' + tax') : '';
           if (typeof next === 'number' && Number.isSafeInteger(next)) {
             summary.append(el('p', {}, `${copy.second}: ${context.money(next)}${taxNote}`));
@@ -212,7 +212,7 @@ export function createQuoteAcceptance(
 }
 
 export function appendQuoteTax(context: PageContext, summaryNode: HTMLElement, quote: OfferQuote) {
-  const taxLabel = context.locale === 'pl' ? 'Podatek' : 'Sales tax';
+  const taxLabel = isPolish(context.locale) ? 'Podatek' : 'Sales tax';
   const taxRow = el('div', { 'data-quote-tax': '' }, el('dt', {}, taxLabel), el('dd', {}, context.money(quote.taxMinor ?? 0)));
   let payable = summaryNode.querySelector('[data-quote-payable]');
   if (!payable) {

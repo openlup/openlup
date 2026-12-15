@@ -1,4 +1,4 @@
-import { resolveLocale } from '../shared/locales.ts';
+import { isPolish, resolveLocale } from '../shared/locales.ts';
 import { customerCauseForFailureClass } from '@openlup/core/payment';
 import { createHash } from 'node:crypto';
 import { generateCheckoutRecoveryToken } from '@openlup/platform/commerce/server';
@@ -124,10 +124,11 @@ export function createLifecycleNoticeHost(input: {
         }
         const locale = resolveLocale((recipient.country ? config.renewal.notices.countryLocales?.[recipient.country.toUpperCase()] : undefined)
           ?? config.renewal.notices.locale, config.market), copy = config.renewal.notices.copy[locale];
+        const pl = isPolish(locale);
         const selectedCopy = notice.kind in copy ? copy[notice.kind as keyof typeof copy] : null;
         const subjects: Record<string, string> = {
-          'subscription.created': locale === 'pl' ? 'Potwierdzenie subskrypcji' : 'Subscription enrollment confirmation',
-          'subscription.cancelled': locale === 'pl' ? 'Potwierdzenie anulowania subskrypcji' : 'Subscription cancellation confirmation',
+          'subscription.created': pl ? 'Potwierdzenie subskrypcji' : 'Subscription enrollment confirmation',
+          'subscription.cancelled': pl ? 'Potwierdzenie anulowania subskrypcji' : 'Subscription cancellation confirmation',
           'subscription.paused': portalCopy[locale].carePaused,
           'subscription.resumed': portalCopy[locale].careResumed,
           'subscription.renewal_upcoming': portalCopy[locale].careUpcoming,
@@ -174,31 +175,31 @@ export function createLifecycleNoticeHost(input: {
           const cancelUrl = new URL(routes.account[locale], input.publicOrigin);
           cancelUrl.searchParams.set('sub', notice.subscriptionId);
           cancelUrl.hash = 'subscriptions';
-          lines.push(locale === 'pl' ? `Subskrypcja: ${notice.subscriptionId}` : `Subscription: ${notice.subscriptionId}`);
+          lines.push(pl ? `Subskrypcja: ${notice.subscriptionId}` : `Subscription: ${notice.subscriptionId}`);
           if (Number.isSafeInteger(cadenceDays) && cadenceDays > 0) {
-            lines.push(locale === 'pl'
+            lines.push(pl
               ? `Częstotliwość odnawiania: co ${cadenceDays} dni`
               : `Renewal cadence: every ${cadenceDays} days`);
           }
           if (pricingMode === 'net_fixed') {
-            lines.push(locale === 'pl'
+            lines.push(pl
               ? `Tryb cenowy: net_fixed (netto ${subtotalMinor} + dostawa ${shippingMinor} ${currencyCode} (${copy.minorUnits}); należny podatek obliczany przy każdym odnowieniu)`
               : `Pricing mode: net_fixed (recurring net ${subtotalMinor} + shipping ${shippingMinor} ${currencyCode} (${copy.minorUnits}); applicable sales tax calculated at each renewal)`);
           } else {
-            lines.push(locale === 'pl'
+            lines.push(pl
               ? `Tryb cenowy: gross_fixed (kwota cykliczna ${subtotalMinor + shippingMinor} ${currencyCode} (${copy.minorUnits}), z podatkiem)`
               : `Pricing mode: gross_fixed (recurring total ${subtotalMinor + shippingMinor} ${currencyCode} (${copy.minorUnits}), taxes included)`);
           }
           if (nextCycleAt) {
             lines.push(`${copy.charge}: ${nextCycleAt}`);
           }
-          lines.push(locale === 'pl'
+          lines.push(pl
             ? `Zarządzaj lub anuluj online jednym kliknięciem przed kolejnym obciążeniem: ${cancelUrl.href}`
             : `Manage or cancel online in 1 click before your next charge: ${cancelUrl.href}`);
         }
         if (notice.kind === 'subscription.cancelled') {
-          lines.push(locale === 'pl' ? `Subskrypcja: ${notice.subscriptionId}` : `Subscription: ${notice.subscriptionId}`);
-          lines.push(locale === 'pl'
+          lines.push(pl ? `Subskrypcja: ${notice.subscriptionId}` : `Subscription: ${notice.subscriptionId}`);
+          lines.push(pl
             ? 'Anulowanie weszło w życie — żadne kolejne opłaty cykliczne nie zostaną pobrane dla tej subskrypcji.'
             : 'Cancellation confirmed — no further recurring charges will be made for this subscription.');
         }

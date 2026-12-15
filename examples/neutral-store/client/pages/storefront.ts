@@ -6,7 +6,7 @@ import type { Cart, CheckoutSelection, OfferIssue, OfferResult } from '../../sha
 import { addProduct, editableCart, lineActions, purchaseLabel, removeCartLine, selectionCadence, selectionMode, withPlan } from '../../shared/cart-draft.ts';
 import { emptyCart, validateCart, validateCheckoutCart } from '../../shared/offer.ts';
 import { nativeUnitPrice, refreshLiveQuote, clearLiveQuote } from '../live-quote.ts';
-import { productPath, routes } from '../../shared/routes.ts';
+import { isPolish, productPath, routes } from '../../shared/routes.ts';
 import { resolveProp65Warning } from '../../shared/config.ts';
 import { selectCatalogueProduct } from '../../shared/catalogue-products.ts';
 import { append, button, el, link } from '../dom.ts';
@@ -25,7 +25,7 @@ function fixtureQuoteSummary(context: PageContext, quote: Parameters<PageContext
     appendQuoteTax(context, summary, quote);
   }
   if (quote.taxIncluded === false && quote.taxMinor === undefined) {
-    append(summary, el('p', { 'data-tax-pending-address': '' }, context.locale === 'pl'
+    append(summary, el('p', { 'data-tax-pending-address': '' }, isPolish(context.locale)
       ? 'Szacowana suma bez podatku. Podatek obliczymy po podaniu adresu.'
       : 'Estimated total before tax. Tax is calculated after you enter your address.'));
   }
@@ -146,7 +146,7 @@ export function builderPage(context: PageContext): HTMLElement {
       product.media ? el('img', { src: product.media, alt: product.mediaAlt[context.locale], width: 96, height: 96 }) : null,
       el('div', {}, el('h2', {}, product.name[context.locale]),
         product.variantTitle ? el('p', {}, product.variantTitle, ' · ', product.sku) : null,
-        (product.minQuantity ?? 1) > 1 ? el('p', {}, context.locale === 'pl' ? `Minimum ${product.minQuantity} szt.` : `Minimum ${product.minQuantity} units`) : null,
+        (product.minQuantity ?? 1) > 1 ? el('p', {}, isPolish(context.locale) ? `Minimum ${product.minQuantity} szt.` : `Minimum ${product.minQuantity} units`) : null,
         unitPrice),
       quantity.wrapper));
   }
@@ -168,7 +168,7 @@ export function builderPage(context: PageContext): HTMLElement {
     const checked = session.checkExpiry();
     if ((!checked.acceptable && checked.quote?.notAcceptableReason !== 'tax_calculated_at_address')
       || !deriveQuotePresentation(value.cart, true, checked).offers.includes(storefrontAnchor.action.proceed_to_checkout)) {
-      const refresh = button(context.locale === 'pl' ? 'Odśwież wycenę' : 'Refresh quote', preview);
+      const refresh = button(isPolish(context.locale) ? 'Odśwież wycenę' : 'Refresh quote', preview);
       refresh.setAttribute(storefrontAnchor.attribute.action, storefrontAnchor.action.refresh_quote);
       result.replaceChildren(el('p', { role: 'alert' }, quoteCopy[context.locale].unavailable), refresh);
       return;
@@ -313,6 +313,7 @@ export function selectionForPage(context: PageContext, page: HTMLElement): Check
 }
 
 export function cartPage(context: PageContext): HTMLElement {
+  const pl = isPolish(context.locale);
   const page = el('div', {}, el('h1', {}, context.t('cart')));
   const selected = selectionForPage(context, page);
   if (selected === null) return page;
@@ -406,24 +407,24 @@ export function cartPage(context: PageContext): HTMLElement {
     };
   }
   function renderQuoteView(quote: QuoteView): HTMLElement {
-    const summary = el('section', { class: 'summary', 'aria-label': context.locale === 'pl' ? 'Wycena' : 'Quote summary' },
-      el('h2', {}, context.locale === 'pl' ? 'Wycena' : 'Quote summary'));
+    const summary = el('section', { class: 'summary', 'aria-label': pl ? 'Wycena' : 'Quote summary' },
+      el('h2', {}, pl ? 'Wycena' : 'Quote summary'));
     const list = el('dl', {});
     const tax = quote.derivedAmounts?.tax;
     if (quote.deliveryAmount) {
-      append(list, el('div', {}, el('dt', {}, context.locale === 'pl' ? 'Dostawa' : 'Shipping'),
+      append(list, el('div', {}, el('dt', {}, pl ? 'Dostawa' : 'Shipping'),
         el('dd', {}, formatAmount(quote.deliveryAmount, { locale: context.locale }))));
     }
     if (tax) {
       append(list, el('div', { [attribute.value]: valueAnchor.tax_amount },
-        el('dt', {}, context.locale === 'pl' ? 'Podatek' : 'Tax'),
+        el('dt', {}, pl ? 'Podatek' : 'Tax'),
         el('dd', {}, formatAmount(tax, { locale: context.locale }))));
     }
     append(list, el('div', { class: 'payable-total', [attribute.value]: valueAnchor.payable_total },
-      el('dt', {}, context.locale === 'pl' ? 'Razem' : 'Total'),
+      el('dt', {}, pl ? 'Razem' : 'Total'),
       el('dd', {}, formatAmount(quote.total, { locale: context.locale }))));
     if (quote.recurringTotal) {
-      append(list, el('div', {}, el('dt', {}, context.locale === 'pl' ? 'Kolejna dostawa' : 'Next delivery'),
+      append(list, el('div', {}, el('dt', {}, pl ? 'Kolejna dostawa' : 'Next delivery'),
         el('dd', {}, formatAmount(quote.recurringTotal, { locale: context.locale }))));
     }
     append(summary, list);
@@ -468,7 +469,7 @@ export function cartPage(context: PageContext): HTMLElement {
         proceed.setAttribute(storefrontAnchor.attribute.action, storefrontAnchor.action.proceed_to_checkout);
         offeredButtons.push(proceed);
       } else if (offer === action.refresh_quote) {
-        const refresh = button(context.locale === 'pl' ? 'Odśwież wycenę' : 'Refresh quote', () => {
+        const refresh = button(pl ? 'Odśwież wycenę' : 'Refresh quote', () => {
           void resolveFixtureQuoteAction(action.refresh_quote).then(() => session.refresh(cart, { force: true }));
         }, presentation.anchor === storefrontAnchor.state.quote_ready ? 'secondary' : undefined);
         refresh.setAttribute(attribute.action, action.refresh_quote);
@@ -480,7 +481,7 @@ export function cartPage(context: PageContext): HTMLElement {
         signInBtn.setAttribute(attribute.action, action.sign_in);
         offeredButtons.push(signInBtn);
       } else if (offer === action.edit_selection) {
-        const editBtn = button(context.locale === 'pl' ? 'Uaktualnij wybór' : 'Edit selection', () => {
+        const editBtn = button(pl ? 'Uaktualnij wybór' : 'Edit selection', () => {
           void resolveFixtureQuoteAction(action.edit_selection).then(() => {
             if (!document.querySelector('[data-openlup-fixture-banner]')) {
               context.navigate(routes.builder[context.locale]);
@@ -496,7 +497,7 @@ export function cartPage(context: PageContext): HTMLElement {
         editBtn.setAttribute(attribute.action, action.edit_selection);
         offeredButtons.push(editBtn);
       } else if (offer === action.choose_purchase_mode) {
-        const modeBtn = button(context.locale === 'pl' ? 'Potwierdź tryb zakupu' : 'Choose purchase mode', () => {
+        const modeBtn = button(pl ? 'Potwierdź tryb zakupu' : 'Choose purchase mode', () => {
           void resolveFixtureQuoteAction(action.choose_purchase_mode).then(() => session.refresh(cart, { force: true }));
         });
         modeBtn.setAttribute(attribute.action, action.choose_purchase_mode);

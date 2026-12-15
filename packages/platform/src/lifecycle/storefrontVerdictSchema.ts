@@ -200,17 +200,30 @@ export function hasStorefrontPurchaseEvidence(verdict: StorefrontVerdict): boole
     || verdict.channel !== "browser_ui" || verdict.harness.observer !== "package"
     || verdict.findings.length > 0 || !verdict.control.applied) return false;
   const { data: observed } = evidence;
-  const ledger = [...verdict.steps].reverse().find(step => step.run === "clean")?.ledger;
-  if (!ledger || !observed.consentRequired || observed.quotedMinor !== observed.displayedMinor
+  if (!observed.consentRequired || observed.quotedMinor !== observed.displayedMinor
     || !hasSelectionEvidence(verdict.scenario, observed)) return false;
-  if (verdict.scenario === "paid_pending_activation") {
-    return ledger.orders === 1 && ledger.captures === 1
+
+  // Each run has its own buyer. Only the activation proof creates an order and makes one attempt.
+  const paid = verdict.scenario === "paid_pending_activation";
+  let final: StorefrontVerdict["steps"][number]["ledger"] = null;
+  for (const { run, ledger } of verdict.steps) {
+    if (run === "clean") final = ledger;
+    if (!ledger) continue;
+    const { orders, payableOrders, holds, attempts, captures } = ledger;
+    if (orders > (paid ? 1 : 0) || holds > orders || attempts > orders
+      || captures > attempts || payableOrders + captures > orders) return false;
+  }
+  if (!final) return false;
+  if (paid) {
+    return final.orders === 1 && final.payableOrders === 0 && final.attempts === 1 && final.captures === 1
+      && observed.quotedMinor > 0
       && observed.submittedMinor === observed.quotedMinor && observed.orderMinor === observed.quotedMinor
       && observed.settledMinor === observed.quotedMinor && observed.termsMatch === true
       && observed.pendingCaptures === 1 && observed.completedCaptures === 1
       && observed.activations === 1 && observed.acceptances === 1;
   }
-  if (ledger.orders || ledger.holds || ledger.attempts || ledger.captures) return false;
+  if (observed.submittedMinor !== undefined || observed.orderMinor !== undefined || observed.settledMinor !== undefined
+    || observed.pendingCaptures || observed.completedCaptures || observed.activations || observed.acceptances || observed.termsMatch) return false;
   if (verdict.scenario === "price_changed") return observed.previousQuotedMinor !== undefined
     && observed.previousQuotedMinor === observed.previousDisplayedMinor && observed.previousQuotedMinor !== observed.quotedMinor;
   return verdict.scenario === "disclosures_and_consent";
