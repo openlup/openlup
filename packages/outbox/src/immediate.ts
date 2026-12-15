@@ -59,15 +59,14 @@ export async function runImmediateAggregateDrain(
   const aggregateType = deps.aggregateType;
   const aggregateId = deps.aggregateId;
   const runConfig = resolveImmediateRunConfig(deps.config, deps.runtimeConfig);
-  const admitAndClaim = deps.store.admitAndClaimAggregateBatch;
-  const admissionGuarded = typeof admitAndClaim === "function";
+  const admissionGuarded = typeof deps.store.admitAndClaimAggregateBatch === "function";
 
   const { result, admissionChecks, admissionReason } = await runOutboxDrainLoop({
     store: deps.store,
     admissionGuarded,
     configRevision: deps.configRevision,
-    claimBatch: admitAndClaim
-      ? (input) => admitAndClaim({ aggregateType, aggregateId, ...input })
+    claimBatch: admissionGuarded
+      ? (input) => deps.store.admitAndClaimAggregateBatch!({ aggregateType, aggregateId, ...input })
       : async (input) => {
           const rows = await deps.store.claimAggregateBatch({
             aggregateType,

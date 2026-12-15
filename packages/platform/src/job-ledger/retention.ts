@@ -28,7 +28,8 @@ const PRUNE_SQL = `
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function normalizePruneOptions(options?: JobRunPruneOptions): {
+/** @experimental Normalize and validate bounded `platform_job_runs_prune` options and protected UUIDs. */
+export function normalizeJobRunPruneOptions(options?: JobRunPruneOptions): {
   olderThanDays: number;
   batchLimit: number;
   protectedRunIds: string[];
@@ -84,7 +85,7 @@ export async function prunePostgresJobRuns(
   executor: PgQueryExecutor,
   options?: JobRunPruneOptions,
 ): Promise<JobRunPruneResult> {
-  const { olderThanDays, batchLimit, protectedRunIds } = normalizePruneOptions(options);
+  const { olderThanDays, batchLimit, protectedRunIds } = normalizeJobRunPruneOptions(options);
   const result = await executor.query(PRUNE_SQL, [olderThanDays, batchLimit, protectedRunIds]);
   return parsePruneRow(plainRecord(result.rows[0]));
 }
@@ -97,7 +98,7 @@ export async function pruneManagedJobRuns(
   client: PlatformJobSupabaseClient,
   options?: JobRunPruneOptions,
 ): Promise<JobRunPruneResult> {
-  const { olderThanDays, batchLimit, protectedRunIds } = normalizePruneOptions(options);
+  const { olderThanDays, batchLimit, protectedRunIds } = normalizeJobRunPruneOptions(options);
   const { data, error } = await client.rpc("platform_job_runs_prune", {
     p_older_than_days: olderThanDays,
     p_batch_limit: batchLimit,

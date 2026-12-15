@@ -98,6 +98,16 @@ describe("openlup jobs CLI (read-only list|show|explain|doctor)", () => {
     expect(codeBody.explanation.code).toBe("cron_cadence_quantized");
     expect(codeBody.explanation.fix).toContain("worker");
 
+    const unsupportedExplain = await runCli(["jobs", "explain", "cron_cadence_unsupported", "--json"]);
+    expect(unsupportedExplain.exitCode).toBe(0);
+    const unsupportedBody = JSON.parse(unsupportedExplain.stdout) as {
+      kind: string;
+      explanation: { code: string; severity: string };
+    };
+    expect(unsupportedBody.kind).toBe("diagnostic_code");
+    expect(unsupportedBody.explanation.code).toBe("cron_cadence_unsupported");
+    expect(unsupportedBody.explanation.severity).toBe("error");
+
     const jobExplain = await runCli(["jobs", "explain", "promotion-claim-sweep", "--json"]);
     expect(jobExplain.exitCode).toBe(0);
     const jobBody = JSON.parse(jobExplain.stdout) as {
@@ -253,7 +263,7 @@ describe("openlup jobs CLI (read-only list|show|explain|doctor)", () => {
     const gateCodes = await extractCodes("packages/platform/src/lifecycle/backgroundWorkPublishGate.ts", "BackgroundWorkPublishGateFinding");
     const healthCodes = await extractCodes("packages/platform/src/composition/storeJobsDiagnostics.ts", "JobHealthFinding");
     expect(gateCodes.length).toBe(10);
-    expect(healthCodes.length).toBe(11);
+    expect(healthCodes.length).toBe(12);
 
     const extraCodes = [
       "store_jobs_cron_cadence_unsupported",

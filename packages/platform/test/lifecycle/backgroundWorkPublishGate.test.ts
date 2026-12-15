@@ -291,4 +291,59 @@ describe("evaluateBackgroundWorkPublishGate", () => {
     expect(equalTimestampTieBreak.ok).toBe(false);
     expect(equalTimestampTieBreak.findings.some((f) => f.code === "background_work_gate_scenario_unmet")).toBe(true);
   });
+
+  it("computes durationByTier after slot deduplication, refuses missing durationMs under a budget, and filters negative-control-unmet verdicts from requiredEffects", () => {
+    // Retried scenario verdicts must not double-count measuredDurationMsByTier.
+    const retryReport = evaluateBackgroundWorkPublishGate({
+      verdicts: [
+        makeVerdict({ completedAt: "2099-01-15T10:00:00.000Z", durationMs: 20_000 }),
+        makeVerdict({ completedAt: "2099-01-15T10:05:00.000Z", durationMs: 22_000 }),
+      ],
+      expectedStoreId: "store-coffee",
+      expectedBuildId: "build-001",
+      configuration: "node-postgres",
+      expectedConfigDigest: "sha256:cfg1",
+      requiredScenarios: ["subscription-renewal-and-recovery"],
+      maxDurationMsByTier: { postgres_sandbox: 30_000 },
+    });
+    expect(retryReport.ok).toBe(true);
+    expect(retryReport.measuredDurationMsByTier.postgres_sandbox).toBe(22_000);
+
+    // Passing verdict omitting durationMs when maxDurationMsByTier is configured must refuse.
+    const missingDurationReport = evaluateBackgroundWorkPublishGate({
+      verdicts: [makeVerdict({ durationMs: undefined })],
+      expectedStoreId: "store-coffee",
+      expectedBuildId: "build-001",
+      configuration: "node-postgres",
+      expectedConfigDigest: "sha256:cfg1",
+      requiredScenarios: ["subscription-renewal-and-recovery"],
+      maxDurationMsByTier: { postgres_sandbox: 30_000 },
+    });
+    expect(missingDurationReport.ok).toBe(false);
+    expect(missingDurationReport.findings.some((f) => f.code === "background_work_gate_duration_budget_exceeded")).toBe(true);
+
+    // Extra passing verdict with negativeControlPassed=false must not satisfy requiredEffects when requireNegativeControl !== false.
+    const vacuousEffectReport = evaluateBackgroundWorkPublishGate({
+      verdicts: [
+        makeVerdict({
+          scenario: "subscription-renewal-and-recovery",
+          negativeControlPassed: true,
+          requiredEffectsVerified: ["email"],
+        }),
+        makeVerdict({
+          scenario: "extra-effect-scenario",
+          negativeControlPassed: false,
+          requiredEffectsVerified: ["erp-order-sync"],
+        }),
+      ],
+      expectedStoreId: "store-coffee",
+      expectedBuildId: "build-001",
+      configuration: "node-postgres",
+      expectedConfigDigest: "sha256:cfg1",
+      requiredScenarios: ["subscription-renewal-and-recovery"],
+      requiredEffects: ["email", "erp-order-sync"],
+    });
+    expect(vacuousEffectReport.ok).toBe(false);
+    expect(vacuousEffectReport.findings.some((f) => f.code === "background_work_gate_effect_unproven")).toBe(true);
+  });
 });

@@ -23,6 +23,7 @@ export interface PollingWorkerOptions {
   readonly invocationSource?: string;
   readonly lease?: JobLeasePort;
   readonly runOnStart?: boolean;
+  readonly unrefTimers?: boolean;
   readonly onResult?: (jobId: string, result: ScheduledJobRunResult) => void;
   readonly onError?: (jobId: string, error: unknown) => void;
 }
@@ -61,11 +62,20 @@ export function createPollingWorker(options: PollingWorkerOptions): PollingWorke
 
   const jobs = Object.freeze([...options.jobs]);
   const jobById = new Map(jobs.map((job) => [job.id, job]));
-  const onError =
-    options.onError ??
-    ((jobId: string, error: unknown) => {
-      console.error(`[polling-worker] job "${jobId}" failed`, error);
+  const rawOnError = options.onError ?? ((jobId: string, error: unknown) => console.error(`[polling-worker] job "${jobId}" failed`, error));
+  const safeInvoke = (fn: () => unknown, onFailure: (err: unknown) => void): void => {
+    try {
+      const maybePromise = fn();
+      if (maybePromise && typeof (maybePromise as PromiseLike<unknown>).then === "function") Promise.resolve(maybePromise).catch(onFailure);
+    } catch (err) {
+      onFailure(err);
+    }
+  };
+  const onError = (jobId: string, error: unknown): void =>
+    safeInvoke(() => rawOnError(jobId, error), (sinkError) => {
+      try { console.error(`[polling-worker] onError sink failed for "${jobId}"`, sinkError); } catch { /* ignore */ }
     });
+  const unrefTimers = options.unrefTimers ?? true;
   const inFlight = new Map<string, Promise<void>>();
   const activeControllers = new Set<AbortController>();
   const timers: Array<ReturnType<typeof setInterval>> = [];
@@ -80,7 +90,9 @@ export function createPollingWorker(options: PollingWorkerOptions): PollingWorke
         lease: options.lease,
         signal: controller.signal,
       });
-      options.onResult?.(job.id, result);
+      if (options.onResult) {
+        safeInvoke(() => options.onResult!(job.id, result), (callbackError) => onError(job.id, callbackError));
+      }
       return result;
     } finally {
       activeControllers.delete(controller);
@@ -112,7 +124,7 @@ export function createPollingWorker(options: PollingWorkerOptions): PollingWorke
     const handle = setInterval(() => {
       triggerTick(job);
     }, job.intervalMs);
-    if (typeof handle === "object" && handle !== null && "unref" in handle && typeof handle.unref === "function") {
+    if (unrefTimers && typeof handle === "object" && handle !== null && "unref" in handle && typeof handle.unref === "function") {
       handle.unref();
     }
     timers.push(handle);

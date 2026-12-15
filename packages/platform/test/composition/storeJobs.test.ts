@@ -364,4 +364,192 @@ describe("composeStoreJobs & store projection fixtures", () => {
       observations: { "outbox-dispatch": { lastSuccessAt: "not-a-date" } },
     })).toThrow(/store_jobs_invalid_timestamp/);
   });
+
+  it("keys composition by instanceKey, resolves unambiguous definitionId shorthands, and refuses ambiguity, unincluded targets, and duplicate aliases", () => {
+    const base = createBasePlatformStoreJobDefinitions();
+    const multiPopulationBase = [
+      ...base,
+      {
+        definitionId: "subscriptions-renewal",
+        instanceKey: "subscription-renewal:eu",
+        scope: "eu",
+        owner: "platform" as const,
+        sourcePointer: "packages/platform/src/subscriptions",
+        schedule: { kind: "cron" as const, expression: "*/5 * * * *" },
+        fencing: "self_fenced" as const,
+        run: () => undefined,
+      },
+    ];
+    const common = { storeId: "s-multi", profile: "p1", buildId: "b1" };
+
+    // Multiple instances share definitionId="subscriptions-renewal": targeting by instanceKey or explicit alias works.
+    const composedMulti = composeStoreJobs(multiPopulationBase, {
+      ...common,
+      overrides: {
+        "subscription-renewal:eu": { runtimeDefaults: { region: "eu" } },
+        "subscriptions-renewal": { critical: false },
+      },
+    });
+    expect(composedMulti.byInstanceKey["subscription-renewal:eu"]?.runtimeDefaults).toEqual({ region: "eu" });
+    expect(composedMulti.byInstanceKey["subscription-renewal:default"]?.runtimeDefaults).toEqual({ batchSize: 50 });
+    expect(composedMulti.byInstanceKey["subscription-renewal:default"]?.critical).toBe(false);
+
+    // Pure bare definitionId shorthand without an explicit alias refuses when multiple instances share that definitionId.
+    const twoWithoutAlias = [
+      {
+        definitionId: "subscription-renewal",
+        instanceKey: "subscription-renewal:eu",
+        owner: "platform" as const,
+        sourcePointer: "p/sub",
+        schedule: { kind: "cron" as const, expression: "*/5 * * * *" },
+        fencing: "self_fenced" as const,
+        run: () => undefined,
+      },
+      {
+        definitionId: "subscription-renewal",
+        instanceKey: "subscription-renewal:us",
+        owner: "platform" as const,
+        sourcePointer: "p/sub",
+        schedule: { kind: "cron" as const, expression: "*/5 * * * *" },
+        fencing: "self_fenced" as const,
+        run: () => undefined,
+      },
+    ];
+    expect(() => composeStoreJobs(twoWithoutAlias, {
+      ...common,
+      overrides: { "subscription-renewal": { critical: false } },
+    })).toThrow("store_jobs_ambiguous_target:subscription-renewal");
+    expect(() => composeStoreJobs(twoWithoutAlias, {
+      ...common,
+      include: ["subscription-renewal"],
+    })).toThrow("store_jobs_ambiguous_target:subscription-renewal");
+
+    // Unambiguous definitionId shorthand works when only one instance has that definitionId.
+    const singleAliased = composeStoreJobs([twoWithoutAlias[0]!], {
+      ...common,
+      overrides: { "subscription-renewal": { critical: true } },
+    });
+    expect(singleAliased.byInstanceKey["subscription-renewal:eu"]?.critical).toBe(true);
+
+    // Refuses overrides/replace/locked targeting base jobs absent from include, while allowing locked on custom.
+    expect(() => composeStoreJobs(base, {
+      ...common,
+      include: ["outbox-dispatch"],
+      overrides: { "platform-watchdog": { critical: false } },
+    })).toThrow("store_jobs_conflict_unincluded_modified:platform-watchdog");
+    expect(() => composeStoreJobs(base, {
+      ...common,
+      include: ["outbox-dispatch"],
+      replace: { "platform-watchdog": base[3]! },
+    })).toThrow("store_jobs_conflict_unincluded_modified:platform-watchdog");
+    expect(() => composeStoreJobs(base, {
+      ...common,
+      include: ["outbox-dispatch"],
+      locked: ["platform-watchdog"],
+    })).toThrow("store_jobs_conflict_unincluded_modified:platform-watchdog");
+
+    const customLockedWithInclude = composeStoreJobs(base, {
+      ...common,
+      include: ["outbox-dispatch"],
+      custom: [{
+        definitionId: "custom-job",
+        owner: "store",
+        sourcePointer: "owned/custom.ts",
+        schedule: { kind: "cron", expression: "0 * * * *" },
+        fencing: "self_fenced",
+        run: () => undefined,
+      }],
+      locked: ["custom-job"],
+    });
+    expect(customLockedWithInclude.byInstanceKey["custom-job"]?.editability).toBe("codeLocked");
+
+    // Refuses duplicate alias-resolved targets in overrides and replace.
+    expect(() => composeStoreJobs(base, {
+      ...common,
+      overrides: {
+        "subscription-renewal:default": { critical: false },
+        "subscriptions-renewal": { critical: true },
+      },
+    })).toThrow("store_jobs_duplicate_override_target:subscription-renewal:default");
+    expect(() => composeStoreJobs(base, {
+      ...common,
+      replace: {
+        "subscription-renewal:default": base[1]!,
+        "subscriptions-renewal": base[1]!,
+      },
+    })).toThrow("store_jobs_duplicate_replace_target:subscription-renewal:default");
+  });
+
+  it("emits cron_cadence_unsupported for non-divisor cadences >= 60s, rejects NaN/negative observations, and ignores DB activeOverride on codeLocked jobs", () => {
+    for (const seconds of [420, 18_000, 172_800]) {
+      const comp = composeStoreJobs([
+        {
+          definitionId: `non-divisor-${seconds}`,
+          owner: "store",
+          editability: "codeLocked",
+          sourcePointer: "owned/nonDivisor.ts",
+          schedule: { kind: "cadence_seconds", seconds },
+          fencing: "self_fenced",
+          runtimeDefaults: { mode: "safe" },
+          run: () => undefined,
+        },
+      ], { storeId: "s-cron-err", profile: "p1", buildId: "b1" });
+
+      const manifest = projectCronManifest(comp);
+      expect(manifest.ok).toBe(false);
+      expect(manifest.findings.some((f) => f.severity === "error" && f.code === "cron_cadence_unsupported")).toBe(true);
+
+      const httpHealth = evaluateJobHealth({
+        composition: comp,
+        asOf: "2099-01-15T10:00:00.000Z",
+        runnerMode: "http-cron",
+        runtimeIdentityStatus: "matched",
+      });
+      expect(httpHealth.ok).toBe(false);
+      expect(httpHealth.findings.some((f) => f.severity === "error" && f.code === "cron_cadence_unsupported")).toBe(true);
+
+      const workerHealth = evaluateJobHealth({
+        composition: comp,
+        asOf: "2099-01-15T10:00:00.000Z",
+        runnerMode: "worker",
+        runtimeIdentityStatus: "matched",
+      });
+      expect(workerHealth.ok).toBe(true);
+
+      const deployed = projectStoreJobsDeployment(comp, {
+        asOf: "2099-01-15T10:00:00.000Z",
+        runnerMode: "worker",
+        runtimeIdentity: "prod-1",
+        liveStateByInstanceKey: {
+          [`non-divisor-${seconds}`]: {
+            activeOverride: { mode: "unsafe" },
+            overrideExpiresAt: "2099-01-15T12:00:00.000Z",
+          },
+        },
+      });
+      expect(deployed.entries[0]?.effectiveRuntimeConfig).toEqual({ mode: "safe" });
+      expect(deployed.entries[0]?.overrideExpiresAt).toBeNull();
+    }
+
+    const baseStore = composeNewStoreFixture();
+    for (const badObs of [
+      { queueDelaySeconds: Number.NaN },
+      { queueDelaySeconds: -1 },
+      { estimatedRunDurationSeconds: -5 },
+      { jobTimeoutSeconds: Number.POSITIVE_INFINITY },
+    ]) {
+      expect(() => evaluateJobHealth({
+        composition: baseStore,
+        asOf: "2099-01-15T10:00:00.000Z",
+        runnerMode: "worker",
+        observations: { "outbox-dispatch": badObs },
+      })).toThrow(/store_jobs_invalid_observation/);
+    }
+    expect(() => evaluateJobHealth({
+      composition: baseStore,
+      asOf: "2099-01-15T10:00:00.000Z",
+      runnerMode: "worker",
+      hostTimeoutBudgetSeconds: -10,
+    })).toThrow(/store_jobs_invalid_observation:hostTimeoutBudgetSeconds/);
+  });
 });

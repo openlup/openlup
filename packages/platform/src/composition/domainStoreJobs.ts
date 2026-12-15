@@ -1,4 +1,5 @@
-import type { ScheduledJob, ScheduledJobFencing } from "../scheduler/index.js";
+import { normalizeJobRunPruneOptions, prunePostgresJobRuns } from "../job-ledger/index.js";
+import type { ScheduledJob, ScheduledJobContext, ScheduledJobFencing } from "../scheduler/index.js";
 import type {
   StoreJobConstraint,
   StoreJobDefinition,
@@ -74,7 +75,7 @@ export interface OutboxDispatchStoreJobOptions extends DomainStoreJobCommonOptio
   readonly maxEventsPerRun?: number;
   readonly maxAttempts?: number;
   readonly visibilitySeconds?: number;
-  readonly runDispatch: (context: { readonly instanceKey: string }) => Promise<DomainJobRunSummaryInput | void>;
+  readonly runDispatch: (context: { readonly instanceKey: string } & ScheduledJobContext) => Promise<DomainJobRunSummaryInput | void>;
 }
 
 /** Structural options for `createSubscriptionRenewalStoreJob`. @experimental */
@@ -84,7 +85,7 @@ export interface SubscriptionRenewalStoreJobOptions extends DomainStoreJobCommon
   readonly leaseSeconds?: number;
   readonly batchLimit?: number;
   readonly timeoutMs?: number;
-  readonly runRenewalGroup: (context: { readonly population: string }) => Promise<unknown>;
+  readonly runRenewalGroup: (context: { readonly population: string } & ScheduledJobContext) => Promise<unknown>;
   readonly summarize?: (result: unknown) => DomainJobRunSummaryInput;
 }
 
@@ -94,7 +95,7 @@ export interface SubscriptionCareStoreJobOptions extends DomainStoreJobCommonOpt
   readonly leaseSeconds?: number;
   readonly batchLimit?: number;
   readonly timeoutMs?: number;
-  readonly runCare: (context: { readonly scope: string }) => Promise<unknown>;
+  readonly runCare: (context: { readonly scope: string } & ScheduledJobContext) => Promise<unknown>;
   readonly summarize?: (result: unknown) => DomainJobRunSummaryInput;
 }
 
@@ -104,7 +105,7 @@ export interface CheckoutRecoveryStoreJobOptions extends DomainStoreJobCommonOpt
   readonly leaseSeconds?: number;
   readonly batchSize?: number;
   readonly timeoutMs?: number;
-  readonly runRecovery: () => Promise<unknown>;
+  readonly runRecovery: (context: ScheduledJobContext) => Promise<unknown>;
   readonly summarize?: (result: unknown) => DomainJobRunSummaryInput;
 }
 
@@ -120,13 +121,13 @@ export interface PromotionClaimSweepStoreJobOptions extends DomainStoreJobCommon
     readonly limit: number;
     readonly claimLeaseMinutes: number;
     readonly graceMinutes: number;
-  }) => Promise<{ readonly checked: number; readonly cancelled?: number; readonly updated?: number }>;
+  } & ScheduledJobContext) => Promise<{ readonly checked: number; readonly cancelled?: number; readonly updated?: number }>;
 }
 
 /** Structural options for `createPlatformWatchdogStoreJob`. @experimental */
 export interface PlatformWatchdogStoreJobOptions extends DomainStoreJobCommonOptions {
   readonly now?: () => Promise<string> | string;
-  readonly runWatchdog: (input: { readonly now: string }) => Promise<DomainJobRunSummaryInput | void>;
+  readonly runWatchdog: (input: { readonly now: string } & ScheduledJobContext) => Promise<DomainJobRunSummaryInput | void>;
 }
 
 /** Structural options for `createJobRunsPruneStoreJob`. @experimental */
@@ -137,7 +138,7 @@ export interface JobRunsPruneStoreJobOptions extends DomainStoreJobCommonOptions
   readonly maxBatches?: number;
   readonly protectedRunIds?: readonly string[];
   readonly executor?: StoreJobSqlExecutor;
-  readonly prune?: (options: StoreJobRunPruneOptions) => Promise<StoreJobRunPruneResult>;
+  readonly prune?: (options: StoreJobRunPruneOptions & ScheduledJobContext) => Promise<StoreJobRunPruneResult>;
 }
 
 /** Structural options for `createCustomerDiagnosticPruneStoreJob`. @experimental */
@@ -146,7 +147,7 @@ export interface CustomerDiagnosticPruneStoreJobOptions extends DomainStoreJobCo
   readonly batchSize?: number;
   readonly maxBatches?: number;
   readonly executor?: StoreJobSqlExecutor;
-  readonly pruneBatch?: (batchSize: number) => Promise<Record<string, unknown>>;
+  readonly pruneBatch?: (batchSize: number, context?: ScheduledJobContext) => Promise<Record<string, unknown>>;
 }
 
 /** Neutral email-health assessment snapshot consumed by `createEmailHealthWatchdogStoreJob`. @experimental */
@@ -161,7 +162,7 @@ export interface EmailHealthWatchdogStoreJobOptions extends DomainStoreJobCommon
   readonly leaseSeconds?: number;
   readonly timeoutMs?: number;
   readonly failOnBreach?: boolean;
-  readonly readMetrics: () => Promise<{
+  readonly readMetrics: (context?: ScheduledJobContext) => Promise<{
     readonly attempted: number;
     readonly sent?: number;
     readonly failed?: number;
@@ -178,8 +179,8 @@ export interface EmailHealthWatchdogStoreJobOptions extends DomainStoreJobCommon
     readonly permanentFailures: number;
     readonly stuckProcessing: number;
     readonly stuckScheduled: number;
-  }) => EmailHealthEvaluationResult | Promise<EmailHealthEvaluationResult>;
-  readonly onAssessment?: (assessment: EmailHealthEvaluationResult) => Promise<void> | void;
+  }, context?: ScheduledJobContext) => EmailHealthEvaluationResult | Promise<EmailHealthEvaluationResult>;
+  readonly onAssessment?: (assessment: EmailHealthEvaluationResult, context?: ScheduledJobContext) => Promise<void> | void;
 }
 
 function assertPositiveFinite(value: number | undefined, code: string): void {
@@ -382,7 +383,15 @@ export function createOutboxDispatchStoreJob(options: OutboxDispatchStoreJobOpti
     jobId: instanceKey,
   });
   const marginSeconds = Math.ceil((options.minMarginMs ?? DEFAULT_HOST_MARGIN_MS) / 1000);
-  const run: ScheduledJob["run"] = async () => toScheduledSummary(await options.runDispatch({ instanceKey }));
+  const constraints = options.constraints ?? (marginSeconds >= 1
+    ? [{
+        kind: "min_host_margin_seconds" as const,
+        marginSeconds,
+        reason: `Transactional outbox softBudgetMs must leave at least ${marginSeconds} seconds before host route timeout.`,
+      }]
+    : undefined);
+  const run: ScheduledJob["run"] = async (context) =>
+    toScheduledSummary(await options.runDispatch({ ...(context ?? {}), instanceKey }));
   return {
     definitionId: "outbox-dispatch",
     instanceKey,
@@ -396,11 +405,7 @@ export function createOutboxDispatchStoreJob(options: OutboxDispatchStoreJobOpti
     fencing: "self_fenced",
     ...(options.httpPath ? { httpPath: options.httpPath } : {}),
     critical: options.critical ?? true,
-    constraints: options.constraints ?? [{
-      kind: "min_host_margin_seconds",
-      marginSeconds,
-      reason: "Transactional outbox softBudgetMs must leave at least 2 seconds before host route timeout.",
-    }],
+    ...(constraints ? { constraints } : {}),
     ...(options.policyRefs ? { policyRefs: options.policyRefs } : {}),
     runtimeDefaults: options.runtimeDefaults ?? {
       ...(options.batchSize !== undefined ? { batchSize: options.batchSize } : {}),
@@ -428,15 +433,15 @@ export function createSubscriptionRenewalStoreJob(options: SubscriptionRenewalSt
     jobId: instanceKey,
   });
   const leaseBinding = resolveSingleLeaseOwner("subscription-renewal", options.fencing ?? "self_fenced", options.leaseSeconds);
-  const run: ScheduledJob["run"] = async () => {
-    const raw = await options.runRenewalGroup({ population });
+  const run: ScheduledJob["run"] = async (context) => {
+    const raw = await options.runRenewalGroup({ ...(context ?? {}), population });
     return toScheduledSummary(options.summarize ? options.summarize(raw) : raw);
   };
   return {
     definitionId: "subscription-renewal",
     instanceKey,
     scope: options.scope?.trim() || population,
-    aliases: options.aliases ?? ["subscriptions-renewal"],
+    aliases: options.aliases ?? (population === "default" ? ["subscriptions-renewal"] : []),
     ...(options.requiredEffects ? { requiredEffects: options.requiredEffects } : {}),
     owner: "platform",
     editability: options.editability ?? "editable",
@@ -469,8 +474,8 @@ export function createSubscriptionCareStoreJob(options: SubscriptionCareStoreJob
     jobId: instanceKey,
   });
   const leaseBinding = resolveSingleLeaseOwner("subscription-care", options.fencing ?? "self_fenced", options.leaseSeconds);
-  const run: ScheduledJob["run"] = async () => {
-    const raw = await options.runCare({ scope });
+  const run: ScheduledJob["run"] = async (context) => {
+    const raw = await options.runCare({ ...(context ?? {}), scope });
     return toScheduledSummary(options.summarize ? options.summarize(raw) : raw);
   };
   return {
@@ -509,8 +514,8 @@ export function createCheckoutRecoveryStoreJob(options: CheckoutRecoveryStoreJob
     jobId: instanceKey,
   });
   const leaseBinding = resolveSingleLeaseOwner("checkout-recovery", options.fencing ?? "outer_lease", options.leaseSeconds, 300);
-  const run: ScheduledJob["run"] = async () => {
-    const raw = await options.runRecovery();
+  const run: ScheduledJob["run"] = async (context) => {
+    const raw = await options.runRecovery(context);
     return toScheduledSummary(options.summarize ? options.summarize(raw) : raw);
   };
   return {
@@ -565,9 +570,9 @@ export function createPromotionClaimSweepStoreJob(options: PromotionClaimSweepSt
     }],
     policyRefs: options.policyRefs ?? PROMOTION_CLAIM_SWEEP_POLICY_REFS,
     runtimeDefaults: options.runtimeDefaults ?? { limit, claimLeaseMinutes, graceMinutes },
-    run: async () => {
+    run: async (context) => {
       const now = options.now ? await options.now() : new Date().toISOString();
-      const counts = await options.sweep({ now, limit, claimLeaseMinutes, graceMinutes });
+      const counts = await options.sweep({ ...(context ?? {}), now, limit, claimLeaseMinutes, graceMinutes });
       return {
         checked: counts.checked,
         updated: counts.updated ?? counts.cancelled ?? 0,
@@ -583,7 +588,8 @@ export function createPromotionClaimSweepStoreJob(options: PromotionClaimSweepSt
  * @experimental
  */
 export function createPlatformWatchdogStoreJob(options: PlatformWatchdogStoreJobOptions): StoreJobDefinition {
-  if ((options as { leaseSeconds?: unknown }).leaseSeconds !== undefined) {
+  if ((options as { lease?: unknown; leaseSeconds?: unknown }).lease !== undefined
+    || (options as { leaseSeconds?: unknown }).leaseSeconds !== undefined) {
     throw new Error("store_job_double_lease_forbidden:platform-watchdog");
   }
   const instanceKey = options.instanceKey?.trim() || "platform-watchdog";
@@ -607,27 +613,11 @@ export function createPlatformWatchdogStoreJob(options: PlatformWatchdogStoreJob
     }],
     ...(options.policyRefs ? { policyRefs: options.policyRefs } : {}),
     runtimeDefaults: options.runtimeDefaults ?? {},
-    run: async () => {
+    run: async (context) => {
       const now = options.now ? await options.now() : new Date().toISOString();
-      return toScheduledSummary(await options.runWatchdog({ now }));
+      return toScheduledSummary(await options.runWatchdog({ ...(context ?? {}), now }));
     },
   };
-}
-
-function normalizeProtectedRunIds(ids: readonly string[] | undefined): string[] {
-  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-  const normalized: string[] = [];
-  const seen = new Set<string>();
-  for (const raw of ids ?? []) {
-    const trimmed = raw.trim();
-    if (!uuidPattern.test(trimmed)) throw new Error("platform_job_runs_prune_invalid_protected_run_id");
-    const lower = trimmed.toLowerCase();
-    if (!seen.has(lower)) {
-      seen.add(lower);
-      normalized.push(lower);
-    }
-  }
-  return normalized;
 }
 
 /**
@@ -635,23 +625,22 @@ function normalizeProtectedRunIds(ids: readonly string[] | undefined): string[] 
  * @experimental
  */
 export function createJobRunsPruneStoreJob(options: JobRunsPruneStoreJobOptions): StoreJobDefinition {
-  const olderThanDays = assertBoundedInt(options.olderThanDays, 30, 1, 3650, "platform_job_runs_prune_invalid_retention_days");
-  const batchLimit = assertBoundedInt(options.batchLimit, 1000, 1, 10000, "platform_job_runs_prune_invalid_batch_limit");
+  const { olderThanDays, batchLimit, protectedRunIds } = normalizeJobRunPruneOptions({
+    olderThanDays: options.olderThanDays,
+    batchLimit: options.batchLimit,
+    protectedRunIds: options.protectedRunIds,
+  });
   const maxBatches = assertBoundedInt(options.maxBatches, 1, 1, 100, "platform_job_runs_prune_invalid_max_batches");
-  const protectedRunIds = options.protectedRunIds ? normalizeProtectedRunIds(options.protectedRunIds) : undefined;
   const pruneFn = options.prune ?? (options.executor
-    ? async (pruneOptions: StoreJobRunPruneOptions): Promise<StoreJobRunPruneResult> => {
-        const res = await options.executor!.query(
-          "SELECT deleted_count, remaining_eligible FROM public.platform_job_runs_prune($1, $2, $3::uuid[])",
-          [pruneOptions.olderThanDays ?? olderThanDays, pruneOptions.batchLimit ?? batchLimit, pruneOptions.protectedRunIds ?? []],
-        );
-        const row = res.rows[0];
-        if (!row || typeof row.deleted_count !== "number" || !Number.isInteger(row.deleted_count) || row.deleted_count < 0
-          || typeof row.remaining_eligible !== "number" || !Number.isInteger(row.remaining_eligible) || row.remaining_eligible < 0) {
-          throw new Error("platform_job_runs_prune_invalid_response");
-        }
-        return { deletedCount: row.deleted_count, remainingEligible: row.remaining_eligible };
-      }
+    ? (pruneOptions: StoreJobRunPruneOptions) =>
+        prunePostgresJobRuns(
+          {
+            query: async (text, values) => ({
+              rows: [...(await options.executor!.query(text, values)).rows],
+            }),
+          },
+          pruneOptions,
+        )
     : undefined);
   if (!pruneFn) throw new Error("platform_job_runs_prune_executor_required");
   const leaseBinding = resolveSingleLeaseOwner("platform-job-runs-prune", "outer_lease", options.leaseSeconds, 300);
@@ -670,14 +659,16 @@ export function createJobRunsPruneStoreJob(options: JobRunsPruneStoreJobOptions)
     ...(options.constraints ? { constraints: options.constraints } : {}),
     ...(options.policyRefs ? { policyRefs: options.policyRefs } : {}),
     runtimeDefaults: options.runtimeDefaults ?? { olderThanDays, batchLimit, maxBatches },
-    run: async () => {
+    run: async (context) => {
       let deletedTotal = 0;
       let remaining = 0;
       for (let batch = 0; batch < maxBatches; batch++) {
+        if (context?.signal?.aborted) break;
         const res = await pruneFn({
+          ...(context ?? {}),
           olderThanDays,
           batchLimit,
-          ...(protectedRunIds ? { protectedRunIds } : {}),
+          ...(options.protectedRunIds ? { protectedRunIds } : {}),
         });
         deletedTotal += res.deletedCount;
         remaining = res.remainingEligible;
@@ -718,12 +709,13 @@ export function createCustomerDiagnosticPruneStoreJob(options: CustomerDiagnosti
     ...(options.constraints ? { constraints: options.constraints } : {}),
     ...(options.policyRefs ? { policyRefs: options.policyRefs } : {}),
     runtimeDefaults: options.runtimeDefaults ?? { batchSize, maxBatches },
-    run: async () => {
+    run: async (context) => {
       let updated = 0;
       let batches = 0;
       for (let i = 0; i < maxBatches; i++) {
+        if (context?.signal?.aborted) break;
         batches += 1;
-        const deleted = sumDiagnosticPruned(await pruneBatch(batchSize));
+        const deleted = sumDiagnosticPruned(await pruneBatch(batchSize, context));
         updated += deleted;
         if (deleted === 0) break;
       }
@@ -745,6 +737,13 @@ export function createEmailHealthWatchdogStoreJob(options: EmailHealthWatchdogSt
     jobId: instanceKey,
   });
   const marginSeconds = Math.ceil((options.minMarginMs ?? DEFAULT_HOST_MARGIN_MS) / 1000);
+  const constraints = options.constraints ?? (marginSeconds >= 1
+    ? [{
+        kind: "min_host_margin_seconds" as const,
+        marginSeconds,
+        reason: `Email-health watchdog timeout must preserve at least ${marginSeconds} seconds margin before host route timeout.`,
+      }]
+    : undefined);
   const leaseBinding = resolveSingleLeaseOwner("email-health-watchdog", "outer_lease", options.leaseSeconds, 300);
   return {
     definitionId: "email-health-watchdog",
@@ -758,15 +757,11 @@ export function createEmailHealthWatchdogStoreJob(options: EmailHealthWatchdogSt
     ...leaseBinding,
     ...(options.httpPath ? { httpPath: options.httpPath } : {}),
     critical: options.critical ?? true,
-    constraints: options.constraints ?? [{
-      kind: "min_host_margin_seconds",
-      marginSeconds,
-      reason: "Email-health watchdog timeout must preserve at least 2 seconds margin before host route timeout.",
-    }],
+    ...(constraints ? { constraints } : {}),
     ...(options.policyRefs ? { policyRefs: options.policyRefs } : {}),
     runtimeDefaults: options.runtimeDefaults ?? { failOnBreach: options.failOnBreach ?? true },
-    run: async () => {
-      const raw = await options.readMetrics();
+    run: async (context) => {
+      const raw = await options.readMetrics(context);
       const metrics = {
         attempted: raw.attempted,
         sent: raw.sent ?? 0,
@@ -776,8 +771,8 @@ export function createEmailHealthWatchdogStoreJob(options: EmailHealthWatchdogSt
         stuckProcessing: raw.stuckProcessing ?? 0,
         stuckScheduled: raw.stuckScheduled ?? 0,
       };
-      const assessment = await options.evaluate(metrics);
-      await options.onAssessment?.(assessment);
+      const assessment = await options.evaluate(metrics, context);
+      await options.onAssessment?.(assessment, context);
       const failOnBreach = options.failOnBreach ?? true;
       if (!assessment.healthy && failOnBreach) {
         const codes = assessment.breaches.map((b) => b.code).filter(Boolean).join(",") || "unhealthy";

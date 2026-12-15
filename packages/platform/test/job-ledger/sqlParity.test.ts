@@ -7,9 +7,11 @@ import {
   JOB_RUN_LEDGER_SQL_URL,
   JOB_RUN_LEDGER_V3_SQL_URL,
   JOB_RUN_LEDGER_V4_SQL_URL,
+  PLATFORM_RUNTIME_IDENTITY_SQL_URL,
 } from "../../src/job-ledger/sql.js";
 import { createPostgresPlatformJobRunLedger } from "../../src/job-ledger/postgres.js";
 import { pruneManagedJobRuns, prunePostgresJobRuns } from "../../src/job-ledger/retention.js";
+import { checkManagedRuntimeIdentity, checkPostgresRuntimeIdentity } from "../../src/job-ledger/runtimeIdentity.js";
 import {
   createManagedJobRunCalls,
   createSupabasePlatformJobRunLedger,
@@ -79,12 +81,13 @@ describe("managed v2 calls against the shipped job-run ledger SQL", () => {
 });
 
 describe("v3 calls against the shipped v3 SQL", () => {
-  it("orders the shipped migrations and defines the v3 and prune entry points", () => {
+  it("orders the shipped migrations and defines the v3 and prune entry points", async () => {
     expect(JOB_RUN_LEDGER_MIGRATIONS.map(({ id }) => id)).toEqual([
       "20260809150000_job_run_ledger",
       "20260809150001_job_run_ledger_v3",
       "20261125070000_job_run_finish_lease_fence",
       "20261207140009_job_run_ledger_prune",
+      "20261207140010_platform_runtime_identity",
       "20261207140017_job_ledger_v4_controls_receipts",
     ]);
     const v4 = functionParameters(readFileSync(JOB_RUN_LEDGER_V4_SQL_URL, "utf8"));
@@ -103,6 +106,29 @@ describe("v3 calls against the shipped v3 SQL", () => {
     expect([...fence]).toEqual([["platform_finish_job_run_v2", shipped.get("platform_finish_job_run_v2")]]);
     const prune = functionParameters(readFileSync(JOB_RUN_LEDGER_PRUNE_SQL_URL, "utf8"));
     expect([...prune]).toEqual([["platform_job_runs_prune", ["p_older_than_days", "p_batch_limit", "p_protected_run_ids"]]]);
+    const identity = functionParameters(readFileSync(PLATFORM_RUNTIME_IDENTITY_SQL_URL, "utf8"));
+    expect([...identity]).toEqual([[
+      "platform_runtime_identity_matches",
+      ["p_expected_identity_key", "p_expected_environment_class", "p_expected_host"],
+    ]]);
+    expect(JOB_RUN_LEDGER_MIGRATIONS[4]!.url.href).toBe(PLATFORM_RUNTIME_IDENTITY_SQL_URL.href);
+
+    const { client, calls } = recordingClient();
+    (client.rpc as ReturnType<typeof vi.fn>).mockImplementationOnce(async (name: string, args: Record<string, unknown>) => {
+      calls.push({ name, args });
+      return {
+        data: [{ matched: true, status: "matched", active_count: 1, recorded_environment_class: "test", recorded_host: "localhost" }],
+        error: null,
+      };
+    });
+    await checkManagedRuntimeIdentity(client, { expectedIdentityKey: "local-test" });
+    expect(Object.keys(calls[0]!.args)).toEqual(identity.get("platform_runtime_identity_matches"));
+
+    const pgQuery = vi.fn(async () => ({
+      rows: [{ matched: true, status: "matched", active_count: 1, recorded_environment_class: "test", recorded_host: "localhost" }],
+    }));
+    await checkPostgresRuntimeIdentity({ query: pgQuery }, { expectedIdentityKey: "local-test" });
+    expect(pgQuery.mock.calls[0]![1]).toHaveLength(identity.get("platform_runtime_identity_matches")!.length);
   });
 
   it("passes only declared parameters from prunePostgresJobRuns and pruneManagedJobRuns", async () => {

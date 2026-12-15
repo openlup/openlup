@@ -248,7 +248,7 @@ export async function runOutboxDrainLoop(
     const skippedIndices = new Set<number>();
     const unstartedAggregatesInBatch = new Set<string>();
     let hitSoftBudget = false;
-    let batchProcessed = 0;
+    let batchProgressed = 0;
 
     for (let index = 0; index < batch.length; index += 1) {
       if (skippedIndices.has(index)) continue;
@@ -275,7 +275,9 @@ export async function runOutboxDrainLoop(
 
       const handler = registry.get(row.event_type);
       if (!handler) {
-        await applyMarkFailed(row, claimToken, "retry", "outbox_handler_missing");
+        if ((await applyMarkFailed(row, claimToken, "retry", "outbox_handler_missing")) === "discarded") {
+          batchProgressed += 1;
+        }
         continue;
       }
 
@@ -298,7 +300,7 @@ export async function runOutboxDrainLoop(
         });
         if (applied) {
           counters.processed += 1;
-          batchProcessed += 1;
+          batchProgressed += 1;
           bump(row.event_type, "processed");
         } else {
           counters.leaseLost += 1;
@@ -313,12 +315,16 @@ export async function runOutboxDrainLoop(
         if (snoozeCount >= config.maxSnoozes) {
           // Liveness bound: a misclassified permanent error must not snooze
           // forever — consume an attempt instead. No circuit-break.
-          await applyMarkFailed(
-            row,
-            claimToken,
-            "retry",
-            `snooze_budget_exhausted:${outcome.reason}`,
-          );
+          if (
+            (await applyMarkFailed(
+              row,
+              claimToken,
+              "retry",
+              `snooze_budget_exhausted:${outcome.reason}`,
+            )) === "discarded"
+          ) {
+            batchProgressed += 1;
+          }
           continue;
         }
         await applyMarkFailed(row, claimToken, "snooze", outcome.reason);
@@ -390,7 +396,9 @@ export async function runOutboxDrainLoop(
         break drain;
       }
 
-      await applyMarkFailed(row, claimToken, outcome.kind, outcome.reason, outcome.kind === "discard" && outcome.benign === true);
+      if ((await applyMarkFailed(row, claimToken, outcome.kind, outcome.reason, outcome.kind === "discard" && outcome.benign === true)) === "discarded") {
+        batchProgressed += 1;
+      }
     }
 
     if (unstarted.length > 0) {
@@ -400,7 +408,7 @@ export async function runOutboxDrainLoop(
       );
     }
     if (unstarted.length > 0 || hitSoftBudget) break;
-    if (claimed.length < effectiveBatchSize && !(deps.continueOnProgress && batchProcessed > 0)) break;
+    if (claimed.length < effectiveBatchSize && !(deps.continueOnProgress && batchProgressed > 0)) break;
   }
 
   const skipped = admissionReason !== undefined && counters.batches === 0;

@@ -585,4 +585,72 @@ describe("runImmediateAggregateDrain", () => {
     expect(retryDb.claimAggregateBatch).toHaveBeenCalledTimes(1);
     expect(retryRes).toMatchObject({ ok: true, batches: 1, claimed: 1, processed: 0, retried: 1 });
   });
+
+  it("preserves `this` on admitAndClaimAggregateBatch and keeps draining after terminal discard in an underfull batch", async () => {
+    class ClassAggregateStore implements AggregateOutboxStore {
+      private readonly batches: ReturnType<typeof syntheticOutboxRow>[][];
+      private readonly tag = "bound-store";
+      readonly boundTags: string[] = [];
+
+      constructor(batches: ReturnType<typeof syntheticOutboxRow>[][]) {
+        this.batches = batches;
+      }
+
+      async claimAggregateBatch(): Promise<ReturnType<typeof syntheticOutboxRow>[]> {
+        return [];
+      }
+
+      async admitAndClaimAggregateBatch() {
+        this.boundTags.push(this.tag);
+        const rows = this.batches.shift() ?? [];
+        return rows.length === 0 ? { kind: "empty" as const } : { kind: "claimed" as const, rows };
+      }
+
+      async markProcessed(): Promise<{ applied: boolean }> {
+        return { applied: true };
+      }
+
+      async markFailed(): Promise<{ status: "discarded" }> {
+        return { status: "discarded" };
+      }
+
+      async releaseUnprocessed(): Promise<number> {
+        return 0;
+      }
+    }
+
+    const row1 = syntheticOutboxRow({ id: "disc-1", created_at: "1999-01-01T00:00:01.000001Z" });
+    const row2 = syntheticOutboxRow({ id: "ok-2", created_at: "1999-01-01T00:00:02.000001Z" });
+    const classStore = new ClassAggregateStore([[row1], [row2]]);
+
+    const handler: OutboxHandler = {
+      eventType: "example.created",
+      timeoutMs: 10,
+      handle: vi.fn(async (row) =>
+        row.id === "disc-1"
+          ? { kind: "discard" as const, reason: "bad_payload" }
+          : { kind: "processed" as const },
+      ),
+    };
+
+    const res = await runImmediateAggregateDrain({
+      store: classStore,
+      registry: uniqueRegistry([handler]),
+      aggregateType: "example",
+      aggregateId: "agg-discard",
+      config: { ...config, batchSize: 5 },
+    });
+
+    expect(classStore.boundTags).toEqual(["bound-store", "bound-store", "bound-store"]);
+    expect(res).toMatchObject({
+      ok: true,
+      batches: 2,
+      claimed: 2,
+      discarded: 1,
+      processed: 1,
+      skipped: false,
+      admissionChecked: true,
+      admissionChecks: 3,
+    });
+  });
 });

@@ -191,7 +191,7 @@ export {};
 ## dist/composition/domainStoreJobs.d.ts
 
 ```ts
-import type { ScheduledJobFencing } from "../scheduler/index.js";
+import type { ScheduledJobContext, ScheduledJobFencing } from "../scheduler/index.js";
 import type { StoreJobConstraint, StoreJobDefinition, StoreJobEditability, StoreJobPolicyRef, StoreJobScheduleSpec } from "./storeJobs.js";
 /** Persistence-neutral SQL query executor accepted by diagnostic/retention store jobs without requiring `pg`. @experimental */
 export interface StoreJobSqlExecutor {
@@ -256,7 +256,7 @@ export interface OutboxDispatchStoreJobOptions extends DomainStoreJobCommonOptio
     readonly visibilitySeconds?: number;
     readonly runDispatch: (context: {
         readonly instanceKey: string;
-    }) => Promise<DomainJobRunSummaryInput | void>;
+    } & ScheduledJobContext) => Promise<DomainJobRunSummaryInput | void>;
 }
 /** Structural options for `createSubscriptionRenewalStoreJob`. @experimental */
 export interface SubscriptionRenewalStoreJobOptions extends DomainStoreJobCommonOptions {
@@ -267,7 +267,7 @@ export interface SubscriptionRenewalStoreJobOptions extends DomainStoreJobCommon
     readonly timeoutMs?: number;
     readonly runRenewalGroup: (context: {
         readonly population: string;
-    }) => Promise<unknown>;
+    } & ScheduledJobContext) => Promise<unknown>;
     readonly summarize?: (result: unknown) => DomainJobRunSummaryInput;
 }
 /** Structural options for `createSubscriptionCareStoreJob`. @experimental */
@@ -278,7 +278,7 @@ export interface SubscriptionCareStoreJobOptions extends DomainStoreJobCommonOpt
     readonly timeoutMs?: number;
     readonly runCare: (context: {
         readonly scope: string;
-    }) => Promise<unknown>;
+    } & ScheduledJobContext) => Promise<unknown>;
     readonly summarize?: (result: unknown) => DomainJobRunSummaryInput;
 }
 /** Structural options for `createCheckoutRecoveryStoreJob`. @experimental */
@@ -287,7 +287,7 @@ export interface CheckoutRecoveryStoreJobOptions extends DomainStoreJobCommonOpt
     readonly leaseSeconds?: number;
     readonly batchSize?: number;
     readonly timeoutMs?: number;
-    readonly runRecovery: () => Promise<unknown>;
+    readonly runRecovery: (context: ScheduledJobContext) => Promise<unknown>;
     readonly summarize?: (result: unknown) => DomainJobRunSummaryInput;
 }
 /** Structural options for `createPromotionClaimSweepStoreJob`. @experimental */
@@ -302,7 +302,7 @@ export interface PromotionClaimSweepStoreJobOptions extends DomainStoreJobCommon
         readonly limit: number;
         readonly claimLeaseMinutes: number;
         readonly graceMinutes: number;
-    }) => Promise<{
+    } & ScheduledJobContext) => Promise<{
         readonly checked: number;
         readonly cancelled?: number;
         readonly updated?: number;
@@ -313,7 +313,7 @@ export interface PlatformWatchdogStoreJobOptions extends DomainStoreJobCommonOpt
     readonly now?: () => Promise<string> | string;
     readonly runWatchdog: (input: {
         readonly now: string;
-    }) => Promise<DomainJobRunSummaryInput | void>;
+    } & ScheduledJobContext) => Promise<DomainJobRunSummaryInput | void>;
 }
 /** Structural options for `createJobRunsPruneStoreJob`. @experimental */
 export interface JobRunsPruneStoreJobOptions extends DomainStoreJobCommonOptions {
@@ -323,7 +323,7 @@ export interface JobRunsPruneStoreJobOptions extends DomainStoreJobCommonOptions
     readonly maxBatches?: number;
     readonly protectedRunIds?: readonly string[];
     readonly executor?: StoreJobSqlExecutor;
-    readonly prune?: (options: StoreJobRunPruneOptions) => Promise<StoreJobRunPruneResult>;
+    readonly prune?: (options: StoreJobRunPruneOptions & ScheduledJobContext) => Promise<StoreJobRunPruneResult>;
 }
 /** Structural options for `createCustomerDiagnosticPruneStoreJob`. @experimental */
 export interface CustomerDiagnosticPruneStoreJobOptions extends DomainStoreJobCommonOptions {
@@ -331,7 +331,7 @@ export interface CustomerDiagnosticPruneStoreJobOptions extends DomainStoreJobCo
     readonly batchSize?: number;
     readonly maxBatches?: number;
     readonly executor?: StoreJobSqlExecutor;
-    readonly pruneBatch?: (batchSize: number) => Promise<Record<string, unknown>>;
+    readonly pruneBatch?: (batchSize: number, context?: ScheduledJobContext) => Promise<Record<string, unknown>>;
 }
 /** Neutral email-health assessment snapshot consumed by `createEmailHealthWatchdogStoreJob`. @experimental */
 export interface EmailHealthEvaluationResult {
@@ -347,7 +347,7 @@ export interface EmailHealthWatchdogStoreJobOptions extends DomainStoreJobCommon
     readonly leaseSeconds?: number;
     readonly timeoutMs?: number;
     readonly failOnBreach?: boolean;
-    readonly readMetrics: () => Promise<{
+    readonly readMetrics: (context?: ScheduledJobContext) => Promise<{
         readonly attempted: number;
         readonly sent?: number;
         readonly failed?: number;
@@ -364,8 +364,8 @@ export interface EmailHealthWatchdogStoreJobOptions extends DomainStoreJobCommon
         readonly permanentFailures: number;
         readonly stuckProcessing: number;
         readonly stuckScheduled: number;
-    }) => EmailHealthEvaluationResult | Promise<EmailHealthEvaluationResult>;
-    readonly onAssessment?: (assessment: EmailHealthEvaluationResult) => Promise<void> | void;
+    }, context?: ScheduledJobContext) => EmailHealthEvaluationResult | Promise<EmailHealthEvaluationResult>;
+    readonly onAssessment?: (assessment: EmailHealthEvaluationResult, context?: ScheduledJobContext) => Promise<void> | void;
 }
 /**
  * Enforce at least `minMarginMs` (default 2000 ms) between a job's configured work timeout/budget
@@ -888,7 +888,7 @@ import type { StoreJobsComposition } from "./storeJobs.js";
 /** Actionable diagnostic finding following OpenLup's `Observed -> Cause -> Fix -> Recheck` contract. @experimental */
 export interface JobHealthFinding {
     readonly severity: "error" | "warning" | "info";
-    readonly code: "cron_cadence_quantized" | "job_constraint_max_gap_exceeded" | "job_constraint_host_margin_exceeded" | "job_runtime_identity_unseeded" | "job_runtime_identity_mismatch" | "job_runtime_identity_ambiguous" | "job_code_locked_override_detected" | "job_paused" | "job_binding_missing" | "job_proof_missing" | "job_last_run_failed" | (string & {});
+    readonly code: "cron_cadence_quantized" | "cron_cadence_unsupported" | "job_constraint_max_gap_exceeded" | "job_constraint_host_margin_exceeded" | "job_runtime_identity_unseeded" | "job_runtime_identity_mismatch" | "job_runtime_identity_ambiguous" | "job_code_locked_override_detected" | "job_paused" | "job_binding_missing" | "job_proof_missing" | "job_last_run_failed" | (string & {});
     readonly instanceKey?: string;
     readonly observed: string;
     readonly cause: string;

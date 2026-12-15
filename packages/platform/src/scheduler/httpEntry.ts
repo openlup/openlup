@@ -37,6 +37,7 @@ export interface ScheduledJobHttpEntryOptions {
 }
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
+const BACKSTOP_READ_DEADLINE_MS = 2_000;
 
 export function createScheduledJobHttpEntry(
   job: ScheduledJob,
@@ -48,7 +49,17 @@ export function createScheduledJobHttpEntry(
   ) {
     throw new Error(`scheduled_job_http_entry_invalid_timeout:${job.id}`);
   }
-  const onError = options.onError ?? ((jobId, error) => console.error(`[scheduled-job] "${jobId}" failed`, error));
+  const rawOnError = options.onError ?? ((jobId, error) => console.error(`[scheduled-job] "${jobId}" failed`, error));
+  const onError = (jobId: string, error: unknown): void => {
+    try {
+      const maybePromise = rawOnError(jobId, error) as unknown;
+      if (maybePromise && typeof (maybePromise as PromiseLike<unknown>).then === "function") {
+        Promise.resolve(maybePromise).catch(() => undefined);
+      }
+    } catch {
+      // Error sink failures must never drop the HTTP response or turn a completed 200 into 500.
+    }
+  };
   return async function scheduledJobEntry(req, res) {
     const denied = authorizeCron(req, options.env());
     if (denied) {
@@ -74,10 +85,26 @@ export function createScheduledJobHttpEntry(
       });
       let backstopState: ScheduledJobBackstopState | null | undefined;
       if (options.backstop) {
+        let backstopTimer: ReturnType<typeof setTimeout> | undefined;
         try {
-          backstopState = await options.backstop.readState();
+          const readResult = await Promise.race([
+            options.backstop.readState().then((value) => ({ timedOut: false as const, value })),
+            new Promise<{ timedOut: true }>((resolve) => {
+              backstopTimer = setTimeout(() => resolve({ timedOut: true }), BACKSTOP_READ_DEADLINE_MS);
+              if (typeof backstopTimer === "object" && backstopTimer !== null && "unref" in backstopTimer && typeof backstopTimer.unref === "function") {
+                backstopTimer.unref();
+              }
+            }),
+          ]);
+          if (readResult.timedOut) {
+            onError(job.id, new Error(`scheduled_job_backstop_deadline_exceeded:${job.id}`));
+          } else {
+            backstopState = readResult.value;
+          }
         } catch (readError) {
           onError(job.id, readError);
+        } finally {
+          if (backstopTimer !== undefined) clearTimeout(backstopTimer);
         }
       }
       const backstopField = backstopState !== undefined ? { backstop: backstopState } : {};

@@ -337,6 +337,7 @@ export interface PollingWorkerOptions {
     readonly invocationSource?: string;
     readonly lease?: JobLeasePort;
     readonly runOnStart?: boolean;
+    readonly unrefTimers?: boolean;
     readonly onResult?: (jobId: string, result: ScheduledJobRunResult) => void;
     readonly onError?: (jobId: string, error: unknown) => void;
 }

@@ -19,6 +19,7 @@ export {
   JOB_RUN_LEDGER_SQL_URL,
   JOB_RUN_LEDGER_V3_SQL_URL,
   JOB_RUN_LEDGER_V4_SQL_URL,
+  PLATFORM_RUNTIME_IDENTITY_SQL_URL,
 } from "./sql.js";
 export {
   applyManagedJobConfig,
@@ -35,6 +36,7 @@ export {
   type PlatformJobConfigReceipt,
 } from "./configControls.js";
 export {
+  normalizeJobRunPruneOptions,
   pruneManagedJobRuns,
   prunePostgresJobRuns,
   type JobRunPruneOptions,

@@ -248,4 +248,162 @@ describe("domainStoreJobs", () => {
       reason: "permanent_delivery_failure",
     });
   });
+
+  it("supports multiple subscription renewal populations, passes ScheduledJobContext, honors abort signals, validates margin/lease, and reuses prunePostgresJobRuns", async () => {
+    const defaultRenewal = createSubscriptionRenewalStoreJob({
+      population: "default",
+      runRenewalGroup: async () => ({ checked: 0 }),
+    });
+    const euRenewal = createSubscriptionRenewalStoreJob({
+      population: "eu-main",
+      runRenewalGroup: async () => ({ checked: 0 }),
+    });
+    const usRenewal = createSubscriptionRenewalStoreJob({
+      population: "us-main",
+      runRenewalGroup: async () => ({ checked: 0 }),
+    });
+    expect(defaultRenewal.aliases).toEqual(["subscriptions-renewal"]);
+    expect(euRenewal.aliases).toEqual([]);
+    expect(usRenewal.aliases).toEqual([]);
+
+    const multiComposition = composeStoreJobs([defaultRenewal, euRenewal, usRenewal], {
+      storeId: "multi-pop-store",
+      profile: "node-postgres",
+      buildId: "b-1",
+    });
+    expect(multiComposition.projection.jobs.map((j) => j.instanceKey)).toEqual([
+      "subscription-renewal:default",
+      "subscription-renewal:eu-main",
+      "subscription-renewal:us-main",
+    ]);
+
+    // Zero minMarginMs omits min_host_margin_seconds so composeStoreJobs stays valid; custom margin interpolates seconds.
+    const zeroMarginOutbox = createOutboxDispatchStoreJob({
+      requiredEffects: ["email"],
+      minMarginMs: 0,
+      runDispatch: async () => {},
+    });
+    expect(zeroMarginOutbox.constraints).toBeUndefined();
+    const fiveSecWatchdog = createEmailHealthWatchdogStoreJob({
+      minMarginMs: 5_000,
+      readMetrics: async () => ({ attempted: 0 }),
+      evaluate: () => ({ healthy: true, breaches: [] }),
+    });
+    expect(fiveSecWatchdog.constraints).toEqual([{
+      kind: "min_host_margin_seconds",
+      marginSeconds: 5,
+      reason: "Email-health watchdog timeout must preserve at least 5 seconds margin before host route timeout.",
+    }]);
+    expect(() => composeStoreJobs([zeroMarginOutbox, fiveSecWatchdog], {
+      storeId: "margin-store",
+      profile: "node-postgres",
+      buildId: "b-1",
+    })).not.toThrow();
+
+    // createPlatformWatchdogStoreJob rejects both `lease` and `leaseSeconds`.
+    expect(() =>
+      createPlatformWatchdogStoreJob({
+        lease: { seconds: 60 },
+        runWatchdog: async () => {},
+      } as unknown as Parameters<typeof createPlatformWatchdogStoreJob>[0]),
+    ).toThrow("store_job_double_lease_forbidden:platform-watchdog");
+
+    // Passes ScheduledJobContext through all builders and checks signal.aborted between prune batches.
+    const seenContexts: Array<{ id: string; invocationSource: string; runId?: string; aborted?: boolean }> = [];
+    const ctx = {
+      invocation: { triggerKind: "worker" as const, invocationSource: "ctx-test" },
+      runId: "run-xyz",
+      signal: new AbortController().signal,
+    };
+    const allWithCtx = [
+      createOutboxDispatchStoreJob({
+        requiredEffects: ["email"],
+        runDispatch: async (c) => { seenContexts.push({ id: "outbox", invocationSource: c.invocation.invocationSource, runId: c.runId, aborted: c.signal?.aborted }); },
+      }),
+      createSubscriptionRenewalStoreJob({
+        population: "eu",
+        runRenewalGroup: async (c) => { seenContexts.push({ id: "renewal", invocationSource: c.invocation.invocationSource, runId: c.runId, aborted: c.signal?.aborted }); },
+      }),
+      createSubscriptionCareStoreJob({
+        runCare: async (c) => { seenContexts.push({ id: "care", invocationSource: c.invocation.invocationSource, runId: c.runId, aborted: c.signal?.aborted }); },
+      }),
+      createCheckoutRecoveryStoreJob({
+        runRecovery: async (c) => { seenContexts.push({ id: "recovery", invocationSource: c.invocation.invocationSource, runId: c.runId, aborted: c.signal?.aborted }); },
+      }),
+      createPromotionClaimSweepStoreJob({
+        sweep: async (c) => { seenContexts.push({ id: "sweep", invocationSource: c.invocation.invocationSource, runId: c.runId, aborted: c.signal?.aborted }); return { checked: 0 }; },
+      }),
+      createPlatformWatchdogStoreJob({
+        runWatchdog: async (c) => { seenContexts.push({ id: "watchdog", invocationSource: c.invocation.invocationSource, runId: c.runId, aborted: c.signal?.aborted }); },
+      }),
+      createJobRunsPruneStoreJob({
+        prune: async (c) => { seenContexts.push({ id: "prune", invocationSource: c.invocation.invocationSource, runId: c.runId, aborted: c.signal?.aborted }); return { deletedCount: 0, remainingEligible: 0 }; },
+      }),
+      createCustomerDiagnosticPruneStoreJob({
+        pruneBatch: async (_size, c) => { seenContexts.push({ id: "diag", invocationSource: c!.invocation.invocationSource, runId: c!.runId, aborted: c!.signal?.aborted }); return { eventsDeleted: 0 }; },
+      }),
+      createEmailHealthWatchdogStoreJob({
+        readMetrics: async (c) => { seenContexts.push({ id: "email-metrics", invocationSource: c!.invocation.invocationSource, runId: c!.runId, aborted: c!.signal?.aborted }); return { attempted: 0 }; },
+        evaluate: (_m, c) => { seenContexts.push({ id: "email-eval", invocationSource: c!.invocation.invocationSource, runId: c!.runId, aborted: c!.signal?.aborted }); return { healthy: true, breaches: [] }; },
+        onAssessment: (_a, c) => { seenContexts.push({ id: "email-assess", invocationSource: c!.invocation.invocationSource, runId: c!.runId, aborted: c!.signal?.aborted }); },
+      }),
+    ];
+    for (const def of allWithCtx) {
+      await def.run(ctx);
+    }
+    expect(seenContexts).toHaveLength(11);
+    expect(seenContexts.every((entry) => entry.invocationSource === "ctx-test" && entry.runId === "run-xyz" && entry.aborted === false)).toBe(true);
+
+    // Abort stops prune loops between batches.
+    const pruneAbort = new AbortController();
+    let pruneBatches = 0;
+    const abortingPrune = createJobRunsPruneStoreJob({
+      maxBatches: 5,
+      prune: async () => {
+        pruneBatches += 1;
+        pruneAbort.abort();
+        return { deletedCount: 10, remainingEligible: 50 };
+      },
+    });
+    const abortPruneRes = await abortingPrune.run({ invocation: ctx.invocation, signal: pruneAbort.signal });
+    expect(pruneBatches).toBe(1);
+    expect(abortPruneRes).toEqual({ checked: 60, updated: 10, failures: 0, skipped: false });
+
+    const diagAbort = new AbortController();
+    let diagBatches = 0;
+    const abortingDiag = createCustomerDiagnosticPruneStoreJob({
+      batchSize: 10,
+      maxBatches: 5,
+      pruneBatch: async () => {
+        diagBatches += 1;
+        diagAbort.abort();
+        return { eventsDeleted: 3 };
+      },
+    });
+    const abortDiagRes = await abortingDiag.run({ invocation: ctx.invocation, signal: diagAbort.signal });
+    expect(diagBatches).toBe(1);
+    expect(abortDiagRes).toEqual({ checked: 10, updated: 3, failures: 0, skipped: false });
+
+    // Executor-backed createJobRunsPruneStoreJob delegates to prunePostgresJobRuns and validates UUIDs.
+    expect(() => createJobRunsPruneStoreJob({
+      protectedRunIds: ["not-a-uuid"],
+      prune: async () => ({ deletedCount: 0, remainingEligible: 0 }),
+    })).toThrow("platform_job_runs_prune_invalid_protected_run_id");
+
+    const queries: Array<{ text: string; values?: readonly unknown[] }> = [];
+    const execPrune = createJobRunsPruneStoreJob({
+      olderThanDays: 14,
+      batchLimit: 100,
+      protectedRunIds: ["01890F7B-0000-7000-8000-000000000001"],
+      executor: {
+        query: async (text, values) => {
+          queries.push({ text, values });
+          return { rows: [{ deleted_count: 2, remaining_eligible: 0 }] };
+        },
+      },
+    });
+    await expect(execPrune.run(ctx)).resolves.toEqual({ checked: 2, updated: 2, failures: 0, skipped: false });
+    expect(queries[0]?.text).toContain("public.platform_job_runs_prune(");
+    expect(queries[0]?.values).toEqual([14, 100, ["01890f7b-0000-7000-8000-000000000001"]]);
+  });
 });
