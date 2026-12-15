@@ -1,7 +1,7 @@
 import { readStarterDiagnostic, starterDiagnostic } from '../shared/refusals.ts';
-import { CheckoutRecoveryScheduleChangeBlockedError, installCheckoutRecoveryReminderSchedule } from '@openlup/platform/commerce/server';
+import { CheckoutRecoveryScheduleChangeBlockedError, installCheckoutRecoveryReminderSchedule, readCheckoutRecoveryReminderObservation } from '@openlup/platform/commerce/server';
 import { FulfillmentStockReplayConflictError } from '@openlup/platform/fulfillment';
-import { installRenewalStockProtectionPolicy } from '@openlup/platform/inventory';
+import { installRenewalStockProtectionPolicy, readRenewalStockProtectionOverride } from '@openlup/platform/inventory';
 import { assertConfig, type StoreConfig } from '../shared/config.ts';
 import { acquisitionAddresses } from '../owned/acquisition-addresses.ts';
 import type { FulfillmentStockSyncPort } from '@openlup/platform/fulfillment/contracts';
@@ -387,21 +387,26 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
         sellable_standalone=EXCLUDED.sellable_standalone, sellable_in_subscription=EXCLUDED.sellable_in_subscription,net_weight_g=EXCLUDED.net_weight_g`,
     [row.id, row.product_id, row.sku, row.title, row.status, row.min_order_qty,
       row.is_addon, row.sellable_standalone, row.sellable_in_subscription,row.net_weight_g]);
-    await installRenewalStockProtectionPolicy(connection, config.inventory.renewalProtection);
-    try { await installCheckoutRecoveryReminderSchedule(installation.connection, config.checkoutRecoveryReminders); }
-    catch (error) {
-      if (error instanceof CheckoutRecoveryScheduleChangeBlockedError)
-        throw refusal('checkout_recovery_schedule_change_blocked_open_episodes', 'checkoutRecoveryReminders',
-          `checkoutRecoveryReminders has ${error.blockingOrders} blocking orders.`,
-          'The installed schedule still governs open reminder episodes.',
-          'Keep the current schedule in effect. Retry after the blocking orders are paid or cancelled. For abandoned carts, retry once the blocking draft receipts are invalidated or the orders have a settlement intent.');
-      throw error;
+    const databasePolicyAuthority = config.policyAuthority === 'database';
+    if (!databasePolicyAuthority || (await readRenewalStockProtectionOverride(connection)) === undefined) {
+      await installRenewalStockProtectionPolicy(connection, config.inventory.renewalProtection);
+    }
+    if (!databasePolicyAuthority || !(await readCheckoutRecoveryReminderObservation(installation.connection)).present) {
+      try { await installCheckoutRecoveryReminderSchedule(installation.connection, config.checkoutRecoveryReminders); }
+      catch (error) {
+        if (error instanceof CheckoutRecoveryScheduleChangeBlockedError)
+          throw refusal('checkout_recovery_schedule_change_blocked_open_episodes', 'checkoutRecoveryReminders',
+            `checkoutRecoveryReminders has ${error.blockingOrders} blocking orders.`,
+            'The installed schedule still governs open reminder episodes.',
+            'Keep the current schedule in effect. Retry after the blocking orders are paid or cancelled. For abandoned carts, retry once the blocking draft receipts are invalidated or the orders have a settlement intent.');
+        throw error;
+      }
     }
     const settlement = seed.priceLists[0]!;
     const settings = [...seed.settings, { key: 'settlement_region', value: settlement.region_code },
       { key: 'settlement_currency', value: settlement.currency }];
     for (const row of settings) await connection.query(`INSERT INTO public.commerce_settings(key,value_text)
-      VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value_text=EXCLUDED.value_text`, [row.key,row.value]);
+      VALUES($1,$2) ON CONFLICT(key) DO ${databasePolicyAuthority && row.key === 'subscription_retry_schedule' ? 'NOTHING' : 'UPDATE SET value_text=EXCLUDED.value_text'}`, [row.key,row.value]);
     const stock = installation.stock ?? (await import('@openlup/platform/fulfillment').catch(error => { throw installationFailure(error); }))
       .createPostgresFulfillmentStockSyncPort(installation.connection,
       { sourceKey: `starter-demo:${config.id}`,readLocalInventoryStock: async () => [] });

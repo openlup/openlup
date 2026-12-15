@@ -136,6 +136,7 @@ type SettingsHost = {
     dryRun: boolean;
     exportSql?: { rail: "native" | "managed" };
     expectedRevision?: string;
+    expectedDigest?: string;
     targets: readonly { key: string; value: unknown }[];
   }): Promise<ApplyDocument | { refusal: SettingRefusal }>;
   formatPreview?(result: PreviewDocument): string;
@@ -240,6 +241,7 @@ export async function runSettingsCommand(argv: readonly string[], io: SettingsIo
       app: { type: "string" }, sku: { type: "string", multiple: true }, configuration: { type: "string" },
       "as-of": { type: "string" }, "all-configurations": { type: "boolean" }, "dry-run": { type: "boolean" },
       "export-sql": { type: "boolean" }, rail: { type: "string" }, "expected-revision": { type: "string" },
+      "expected-digest": { type: "string" },
     },
   } as const;
   let parsed;
@@ -274,7 +276,7 @@ export async function runSettingsCommand(argv: readonly string[], io: SettingsIo
     path: ["configuration"], hint: formatConfigurationHint(values.configuration, ids) } });
 
   if (command !== "apply") {
-    const applyFlag = (["dry-run", "export-sql", "rail", "expected-revision"] as const).find(flag => values[flag] !== undefined);
+    const applyFlag = (["dry-run", "export-sql", "rail", "expected-revision", "expected-digest"] as const).find(flag => values[flag] !== undefined);
     if (applyFlag) return invalid(applyFlag, `Use --${applyFlag} only with settings apply.`);
   }
   if (command !== "check" && values["all-configurations"] !== undefined) {
@@ -453,10 +455,17 @@ export async function runSettingsCommand(argv: readonly string[], io: SettingsIo
     const dryRun = values["dry-run"] === true;
     if (values.sku !== undefined || values["as-of"] !== undefined) return invalid();
     if (values.rail !== undefined && !exportSql) return invalid("rail", "Use --rail <native|managed> with --export-sql.");
+    const expectedDigest = values["expected-digest"];
+    if (expectedDigest !== undefined && expectedDigest !== "absent" && expectedDigest !== "null" && !/^[0-9a-f]{64}$/u.test(expectedDigest)) {
+      return invalid("expected-digest", "Pass --expected-digest <64-hex-sha256|absent>.");
+    }
     if (exportSql) {
       if (hasDbOption || passwordFd) return invalid("export-sql", "Omit --database-url, --database-url-file, and --database-password-fd with --export-sql.");
       if (dryRun) return invalid("dry-run", "Omit --dry-run when using --export-sql.");
       if (values["expected-revision"] !== undefined) return invalid("expected-revision", "Omit --expected-revision when using --export-sql.");
+      if (expectedDigest !== undefined && expectedDigest !== "absent" && expectedDigest !== "null") {
+        return invalid("expected-digest", "Pass --expected-digest absent with --export-sql, or run against a live --database-url for 64-hex digest CAS.");
+      }
       if (values.rail !== "native" && values.rail !== "managed") {
         return invalid("rail", "Pass --rail native or --rail managed with --export-sql.");
       }
@@ -466,6 +475,10 @@ export async function runSettingsCommand(argv: readonly string[], io: SettingsIo
     if (values.configuration !== undefined && !values.app) return invalid("configuration", "Pass --app <module> with --configuration.");
     if (values.value !== undefined && !key) return invalid("key", "Pass <key> together with --value.");
     if (values["expected-revision"] !== undefined && !key) return invalid("expected-revision", "Pass a single <key> when specifying --expected-revision.");
+    if (expectedDigest !== undefined && !key) return invalid("expected-digest", "Pass a single <key> when specifying --expected-digest.");
+    if (expectedDigest !== undefined && values["expected-revision"] !== undefined) {
+      return invalid("expected-digest", "Pass either --expected-digest or --expected-revision, not both.");
+    }
     if (values.value === undefined && !values.app) {
       return invalid("app", "Pass <key> with --value <json-or->, or pass --app <module> to apply reported file entries.");
     }
@@ -567,6 +580,7 @@ export async function runSettingsCommand(argv: readonly string[], io: SettingsIo
         dryRun,
         exportSql: exportSql ? { rail: values.rail as "native" | "managed" } : undefined,
         expectedRevision: values["expected-revision"],
+        expectedDigest,
         targets,
       });
       if ("refusal" in result) return emit(result, result.refusal.code === "commerce_setting_apply_unavailable" ? 74 : 1);

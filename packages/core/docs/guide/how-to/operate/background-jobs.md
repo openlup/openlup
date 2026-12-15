@@ -88,3 +88,18 @@ export const storeJobs = composeStoreJobs(
 - **Discrete cron ticks quantize intervals:** On a 60 s HTTP cron clock, a `90 s` `cadence_seconds` gate skips every second 60 s tick and fires every `120 s` in the worst case. `projectCronManifest` and `evaluateJobHealth` compute `projectedMaxGapSeconds` (`effectiveIntervalSeconds + queueDelaySeconds + estimatedRunDurationSeconds`), include active `isRunning` duration in `observedGapSeconds`, and emit `cron_cadence_quantized` or `job_constraint_max_gap_exceeded`.
 - **Honor SQL freshness constraints:** Catalog promotion readiness SQL checks require `promotion-claim-sweep` success within `15 minutes` (900 s) and `platform-watchdog` `promotionReady=true` within `6 hours` (21600 s). Widening their schedules past those thresholds triggers `job_constraint_max_gap_exceeded` in `projectCronManifest` and `openlup jobs doctor`.
 - **Verify runtime identity before scheduling:** Ensure environment runtime identity is seeded (`job_runtime_identity_unseeded`) and matches the deployed host (`job_runtime_identity_mismatch`) before enabling cron dispatch, especially after database clones or restores.
+
+## Manage runtime job controls and settings CAS
+
+Apply audited runtime control updates against `v4` job controls and `commerce_settings` with compare-and-set guards:
+
+```sh
+npx openlup jobs diff subscription-renewal --app ./jobs-app.mjs --pause-for 30m --database-url "$DATABASE_URL" --json
+npx openlup jobs apply subscription-renewal --app ./jobs-app.mjs --expected-head 1 --approve-digest <sha256> --idempotency-key <key> --executor op-1 --approved-by ticket-1 --pause-for 30m --force-critical --database-url "$DATABASE_URL" --json
+npx openlup jobs receipt subscription-renewal --key <key> --database-url "$DATABASE_URL" --json
+npx openlup settings apply <key> --value '<json>' --expected-digest <sha256|absent> --database-url "$DATABASE_URL" --json
+```
+
+- `openlup jobs diff` resolves a single composed `instanceKey`, computes the canonical `approvalDigest`, and refuses `codeLocked` jobs (`--force-critical` cannot unlock `codeLocked`).
+- `openlup jobs apply` requires `--expected-head`, `--approve-digest`, `--idempotency-key`, `--executor`, `--approved-by`, `--ttl <duration>` (or `--permanent-base`) on `--runtime-config`, and `--force-critical` when disabling or pausing critical jobs; use `--dry-run` to preview in a rolled-back transaction or `--export-sql` for offline execution, then recover uncertain network outcomes with `openlup jobs receipt`.
+- `openlup settings apply --expected-digest <sha256|absent>` binds writes to the digest reported by `openlup settings diff` (`absent` serializes new rows atomically under `READ COMMITTED`, including with `--export-sql --expected-digest absent`).

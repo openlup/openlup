@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { Console } from "node:console";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { promises as fs } from "node:fs";
 import { resolve } from "node:path";
@@ -41,6 +42,10 @@ function canonicalValue(value) {
 
 function canonicalEqual(left, right) {
   return JSON.stringify(canonicalValue(left)) === JSON.stringify(canonicalValue(right));
+}
+
+function computeSettingValueDigest(value) {
+  return createHash("sha256").update(JSON.stringify(canonicalValue(value))).digest("hex");
 }
 
 function hasNullByte(value) {
@@ -669,7 +674,12 @@ async function diffSettings({ database, app, configuration, key, file, appInvali
         if (observed && "refusal" in observed) {
           store = { state: "unavailable", code: observed.refusal, message: `Reader refused with ${observed.refusal}.` };
         } else if (observed?.present) {
-          store = { state: "override", value: observed.value, revision: observed.revision ?? null };
+          store = {
+            state: "override",
+            value: observed.value,
+            revision: observed.revision ?? null,
+            digest: computeSettingValueDigest(observed.value),
+          };
         } else {
           const eff = observed?.effective;
           store = spec.fallback === null && eff === undefined
@@ -736,26 +746,71 @@ async function diffSettings({ database, app, configuration, key, file, appInvali
   }
 }
 
-function renderSqlForSpec(spec, validated) {
-  if (spec.writeMode === "kv-revisioned-json") {
-    const jsonLiteral = quoteSqlString(JSON.stringify(validated));
+function renderDoBlock(statements) {
+  const body = statements.join("\n");
+  let tag = "$openlup_cas$";
+  let index = 1;
+  while (body.includes(tag)) {
+    tag = `$openlup_cas_${index}$`;
+    index += 1;
+  }
+  return `DO ${tag}\n${body}\n${tag};`;
+}
+
+function renderSqlForSpec(spec, validated, expectAbsent = false) {
+  if (!expectAbsent) {
+    if (spec.writeMode === "kv-revisioned-json") {
+      const jsonLiteral = quoteSqlString(JSON.stringify(validated));
+      return `INSERT INTO public.commerce_settings (key, value_text, value_minor, updated_at)\n`
+        + `VALUES (${quoteSqlString(spec.sqlKey)}, ${spec.validatorFn}(${jsonLiteral}::jsonb)::text, NULL, now())\n`
+        + `ON CONFLICT (key) DO UPDATE SET value_text = EXCLUDED.value_text, value_minor = NULL, updated_at = now();`;
+    }
+    if (spec.writeMode === "rpc-schedule") {
+      const jsonLiteral = quoteSqlString(JSON.stringify(validated));
+      return `SELECT public.commerce_install_checkout_recovery_reminder_schedule(${quoteSqlString(spec.sqlKey)}, ${jsonLiteral}::jsonb);`;
+    }
+    if (spec.writeMode === "kv-minor") {
+      return `INSERT INTO public.commerce_settings (key, value_minor, value_text, updated_at)\n`
+        + `VALUES (${quoteSqlString(spec.sqlKey)}, ${validated}, NULL, now())\n`
+        + `ON CONFLICT (key) DO UPDATE SET value_minor = EXCLUDED.value_minor, value_text = NULL, updated_at = now();`;
+    }
+    const textLiteral = quoteSqlString(typeof validated === "number" ? String(validated) : JSON.stringify(validated));
     return `INSERT INTO public.commerce_settings (key, value_text, value_minor, updated_at)\n`
-      + `VALUES (${quoteSqlString(spec.sqlKey)}, ${spec.validatorFn}(${jsonLiteral}::jsonb)::text, NULL, now())\n`
+      + `VALUES (${quoteSqlString(spec.sqlKey)}, ${textLiteral}, NULL, now())\n`
       + `ON CONFLICT (key) DO UPDATE SET value_text = EXCLUDED.value_text, value_minor = NULL, updated_at = now();`;
   }
+  const keyLiteral = quoteSqlString(spec.sqlKey);
   if (spec.writeMode === "rpc-schedule") {
     const jsonLiteral = quoteSqlString(JSON.stringify(validated));
-    return `SELECT public.commerce_install_checkout_recovery_reminder_schedule(${quoteSqlString(spec.sqlKey)}, ${jsonLiteral}::jsonb);`;
+    return renderDoBlock([
+      "BEGIN",
+      `  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${keyLiteral}, 0));`,
+      `  IF EXISTS (SELECT 1 FROM public.commerce_settings WHERE key = ${keyLiteral}) THEN`,
+      "    RAISE EXCEPTION 'commerce_setting_revision_conflict' USING ERRCODE = '40001';",
+      "  END IF;",
+      `  PERFORM public.commerce_install_checkout_recovery_reminder_schedule(${keyLiteral}, ${jsonLiteral}::jsonb);`,
+      "END;",
+    ]);
   }
-  if (spec.writeMode === "kv-minor") {
-    return `INSERT INTO public.commerce_settings (key, value_minor, value_text, updated_at)\n`
-      + `VALUES (${quoteSqlString(spec.sqlKey)}, ${validated}, NULL, now())\n`
-      + `ON CONFLICT (key) DO UPDATE SET value_minor = EXCLUDED.value_minor, value_text = NULL, updated_at = now();`;
-  }
-  const textLiteral = quoteSqlString(typeof validated === "number" ? String(validated) : JSON.stringify(validated));
-  return `INSERT INTO public.commerce_settings (key, value_text, value_minor, updated_at)\n`
-    + `VALUES (${quoteSqlString(spec.sqlKey)}, ${textLiteral}, NULL, now())\n`
-    + `ON CONFLICT (key) DO UPDATE SET value_text = EXCLUDED.value_text, value_minor = NULL, updated_at = now();`;
+  const valueExpr = spec.writeMode === "kv-revisioned-json"
+    ? `${spec.validatorFn}(${quoteSqlString(JSON.stringify(validated))}::jsonb)::text`
+    : spec.writeMode === "kv-minor"
+      ? `${validated}`
+      : quoteSqlString(typeof validated === "number" ? String(validated) : JSON.stringify(validated));
+  const insertCols = spec.writeMode === "kv-minor"
+    ? "(key, value_minor, value_text, updated_at)"
+    : "(key, value_text, value_minor, updated_at)";
+  return renderDoBlock([
+    "DECLARE v_inserted text;",
+    "BEGIN",
+    `  INSERT INTO public.commerce_settings ${insertCols}`,
+    `  VALUES (${keyLiteral}, ${valueExpr}, NULL, now())`,
+    "  ON CONFLICT (key) DO NOTHING RETURNING key INTO v_inserted;",
+    "  IF v_inserted IS NULL THEN",
+    "    RAISE EXCEPTION 'commerce_setting_revision_conflict' USING ERRCODE = '40001';",
+    "  END IF;",
+    "END;",
+  ]);
 }
 
 function mapApplyValidationError(error) {
@@ -764,12 +819,18 @@ function mapApplyValidationError(error) {
   return makeRefusal("commerce_setting_apply_unsupported", { hint: error instanceof Error ? error.message : "Validation failed." });
 }
 
-async function applySettings({ database, app, configuration, dryRun, exportSql, expectedRevision, targets }) {
+async function applySettings({ database, app, configuration, dryRun, exportSql, expectedRevision, expectedDigest, targets }) {
   const domains = await loadDomainCapabilities();
   const registry = buildInstalledSettingsRegistry(domains);
   const byKey = new Map(registry.map(spec => [spec.key, spec]));
+  const expectAbsent = expectedDigest === "absent" || expectedDigest === "null";
 
   if (exportSql) {
+    if (expectedDigest !== undefined && !expectAbsent) {
+      return makeRefusal("commerce_setting_apply_unsupported", {
+        hint: "--export-sql supports --expected-digest absent only; run live --database-url apply for 64-hex digest CAS.",
+      });
+    }
     const statements = [];
     const results = [];
     for (const target of targets) {
@@ -789,7 +850,7 @@ async function applySettings({ database, app, configuration, dryRun, exportSql, 
       }
       let validated;
       try { validated = spec.validate(target.value); } catch (error) { return mapApplyValidationError(error); }
-      const sql = renderSqlForSpec(spec, validated);
+      const sql = renderSqlForSpec(spec, validated, expectAbsent);
       statements.push(sql);
       results.push({
         key: spec.key, sqlKey: spec.sqlKey, action: "sql-generated",
@@ -832,6 +893,12 @@ async function applySettings({ database, app, configuration, dryRun, exportSql, 
       try { validated = spec.validate(target.value); } catch (error) { await client.query("ROLLBACK").catch(() => {}); return mapApplyValidationError(error); }
 
       if (spec.writeMode === "host-cas") {
+        if (expectedDigest !== undefined) {
+          await client.query("ROLLBACK").catch(() => {});
+          return makeRefusal("commerce_setting_apply_unsupported", {
+            hint: `${spec.key} uses host-scoped revision CAS rather than commerce_settings digest CAS.`,
+          });
+        }
         const expected = expectedRevision === undefined ? undefined : expectedRevision === "null" ? null : expectedRevision;
         const hostWriter = overrides.writers?.[spec.key];
         if (hostWriter) {
@@ -911,6 +978,23 @@ async function applySettings({ database, app, configuration, dryRun, exportSql, 
         }
       }
 
+      if (expectAbsent && currentPresent) {
+        await client.query("ROLLBACK").catch(() => {});
+        return makeRefusal("commerce_setting_revision_conflict", {
+          hint: `Expected ${spec.key} to be absent, but a stored row is already present.`,
+        });
+      }
+
+      if (expectedDigest !== undefined && !expectAbsent) {
+        const currentDigest = currentPresent && currentValue !== corruptSentinel ? computeSettingValueDigest(currentValue) : null;
+        if (currentDigest !== expectedDigest) {
+          await client.query("ROLLBACK").catch(() => {});
+          return makeRefusal("commerce_setting_revision_conflict", {
+            hint: `Expected digest ${expectedDigest} for ${spec.key}, installed digest is ${currentDigest ?? "absent"}.`,
+          });
+        }
+      }
+
       if (currentPresent && currentValue !== corruptSentinel && canonicalEqual(validated, currentValue)) {
         results.push({
           key: spec.key, sqlKey: spec.sqlKey, action: "unchanged",
@@ -925,8 +1009,58 @@ async function applySettings({ database, app, configuration, dryRun, exportSql, 
         });
       }
 
+      const insertIfAbsentOnly = expectAbsent || (!currentPresent && expectedRevision === "null");
       try {
-        if (spec.writeMode === "kv-revisioned-json") {
+        if (insertIfAbsentOnly) {
+          if (spec.writeMode === "rpc-schedule") {
+            await client.query(
+              "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))",
+              [spec.sqlKey],
+            );
+            const existing = await client.query(
+              "SELECT 1 FROM public.commerce_settings WHERE key = $1 FOR UPDATE",
+              [spec.sqlKey],
+            );
+            if (existing.rows.length > 0) {
+              await client.query("ROLLBACK").catch(() => {});
+              return makeRefusal("commerce_setting_revision_conflict", {
+                hint: `Concurrent write installed ${spec.key} while expecting absent row.`,
+              });
+            }
+            await spec.install(client, validated);
+          } else {
+            let inserted;
+            if (spec.writeMode === "kv-revisioned-json") {
+              inserted = await client.query(
+                `INSERT INTO public.commerce_settings (key, value_text, value_minor, updated_at)
+                 VALUES ($1, ${spec.validatorFn}($2::jsonb)::text, NULL, now())
+                 ON CONFLICT (key) DO NOTHING RETURNING key`,
+                [spec.sqlKey, JSON.stringify(validated)],
+              );
+            } else if (spec.writeMode === "kv-minor") {
+              inserted = await client.query(
+                `INSERT INTO public.commerce_settings (key, value_minor, value_text, updated_at)
+                 VALUES ($1, $2, NULL, now())
+                 ON CONFLICT (key) DO NOTHING RETURNING key`,
+                [spec.sqlKey, validated],
+              );
+            } else {
+              const text = typeof validated === "number" ? String(validated) : JSON.stringify(validated);
+              inserted = await client.query(
+                `INSERT INTO public.commerce_settings (key, value_text, value_minor, updated_at)
+                 VALUES ($1, $2, NULL, now())
+                 ON CONFLICT (key) DO NOTHING RETURNING key`,
+                [spec.sqlKey, text],
+              );
+            }
+            if (!inserted.rows.length) {
+              await client.query("ROLLBACK").catch(() => {});
+              return makeRefusal("commerce_setting_revision_conflict", {
+                hint: `Concurrent write installed ${spec.key} while expecting absent row.`,
+              });
+            }
+          }
+        } else if (spec.writeMode === "kv-revisioned-json") {
           await client.query(
             `INSERT INTO public.commerce_settings (key, value_text, value_minor, updated_at)
              VALUES ($1, ${spec.validatorFn}($2::jsonb)::text, NULL, now())
