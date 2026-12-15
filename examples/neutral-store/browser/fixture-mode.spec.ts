@@ -1215,8 +1215,24 @@ test.describe(() => {
           await page.goto(`${base}/checkout?mode=one_time&${query}`);
           await expect(page.locator(`[data-refusal-code="${code}"]`)).toContainText(message);
           await expect(place).toHaveCount(0);
+          await expect(page).toHaveURL(base + '/checkout');
+          await expect(page.locator('[data-payment-element-host]')).toHaveCount(1);
         }
         expect(requests).toHaveLength(0);
+      });
+
+      await test.step('a valid direct checkout link persists the cart and cleans the address on apply and same', async () => {
+        await page.goto(`${base}/checkout?mode=one_time&line=${first}%3A1`);
+        await expect(place).toBeVisible();
+        await expect(page).toHaveURL(base + '/checkout');
+        await page.goto(base + '/cart');
+        await expect(qty).toHaveValue('1');
+        await page.goto(`${base}/checkout?mode=one_time&line=${first}%3A1`);
+        await expect(place).toBeVisible();
+        await expect(page).toHaveURL(base + '/checkout');
+        await page.reload();
+        await expect(place).toBeVisible();
+        await page.evaluate(() => localStorage.clear());
       });
 
       await test.step('fixture_preview switches mode without losing the selection', async () => {
@@ -1317,6 +1333,14 @@ test.describe(() => {
       expect(requests).toHaveLength(1);
       expect(requests[0]!.postDataJSON()).toMatchObject({ city: 'Seattle', expectedTotal: fresh.value.expectedTotal,
         cart: { mode: 'one_time', lines: [{ sku: first, quantity: 2 }] } });
+
+      await test.step('a refused direct checkout link still surfaces saved continuation', async () => {
+        await page.goto(`${base}/checkout?mode=one_time&line=UNKNOWN-SKU-0%3A1`);
+        await expect(page.locator('[data-refusal-code="unknown_sku"]')).toContainText('no longer in this catalogue');
+        await expect(page).toHaveURL(base + '/checkout');
+        await expect(page.locator('[data-checkout-continuation]')).toBeVisible();
+        await expect(page.locator('[data-openlup-action="continue_payment"]')).toBeVisible();
+      });
     });
   });
 

@@ -1595,3 +1595,39 @@ test('v2 typed callers retain line identity and require the host acknowledgment 
   assert.equal(purchaseSelectionInputs.offer.safeParse({ cart: mixed }).success, false);
   assert.equal(purchaseSelectionInputs.checkout.safeParse({ ...submit, cart: mixed, acquisitionCapability: undefined }).success, false);
 });
+
+test('dispatchAction populates quoteProducts via resolveCatalogue for bundle edit preview and command (UI-2)', async () => {
+  const bindings = pendingBindings();
+  const publishedSku = { ...config.offer.products[0]!, sku: 'PUBLISHED-BUNDLE-COMP' };
+  let resolves = 0;
+  bindings.resolveCatalogue = async () => {
+    resolves += 1;
+    return { ok: true, value: { products: [...config.offer.products, publishedSku] } };
+  };
+  for (const operation of ['subscription.preview', 'subscription.command'] as const) {
+    bindings.actions[operation] = async (_input, bound) => ({
+      ok: true, value: bound.quoteProducts?.map(item => item.sku) ?? null,
+    });
+  }
+  const customerContext: ActionContext = {
+    ...context,
+    actor: { customerRef: reference, principalRef: reference, operatorRef: null },
+  };
+  const bundleReq = {
+    request: {
+      subscriptionId: reference, expectedTemplateVersion: 1, action: 'edit_checkout_bundle',
+      bundleLineKey: 'box', choices: [{ sku: publishedSku.sku, quantity: 1 }],
+    },
+  };
+  for (const operation of ['subscription.preview', 'subscription.command'] as const) {
+    const res = await dispatchAction(bindings, operation, bundleReq, customerContext);
+    assert.ok(res.ok);
+    assert.ok(Array.isArray(res.value) && res.value.includes('PUBLISHED-BUNDLE-COMP'));
+  }
+  assert.equal(resolves, 2);
+  const classicRes = await dispatchAction(bindings, 'subscription.preview', {
+    request: { subscriptionId: reference, planDays: 28, base: [], addons: [], expectedTemplateVersion: 1 },
+  }, customerContext);
+  assert.deepEqual(classicRes, { ok: true, value: null });
+  assert.equal(resolves, 2);
+});

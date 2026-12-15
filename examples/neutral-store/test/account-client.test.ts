@@ -91,3 +91,322 @@ test('availability, empty optional null mapping, order recovery fallback and buy
     async () => ({ ok: true, value: { recoverable: false, fallback: 'fresh_checkout' } }));
   assert.deepEqual(out, { handedOff: false, fallbackRoute: 'builder' });
 });
+
+test('canRestoreAccountCart blocks groups carts when independentRenewals off, acquisition on, or any group cadence missing (UI-P2-16)', async () => {
+  const { canRestoreAccountCart } = await import('../client/account-cart.ts');
+  const base = structuredClone(Object.values(configurations)[0]!);
+  const [c1, c2] = [14, 28];
+  base.offer.purchaseSelectionVersion = 2;
+  base.offer.independentRenewals = true;
+  base.offer.cadenceDays = [c1, c2];
+  base.quote.acquisition.enabled = false;
+  const sku = base.offer.products[0]!.sku;
+  const sku2 = (base.offer.products[1] ?? base.offer.products[0])!.sku;
+  const grouped = {
+    schemaVersion: 2 as const, configuration: base.id,
+    lines: [
+      { lineKey: 'a', sku, quantity: 1, mode: 'subscription' as const },
+      { lineKey: 'b', sku: sku2, quantity: 1, mode: 'subscription' as const },
+    ],
+    subscription: {
+      offerVersion: 'classic' as const, cadenceDays: c1,
+      groups: [{ cadenceDays: c1, lineKeys: ['a'] }, { cadenceDays: c2, lineKeys: ['b'] }],
+    },
+  };
+  assert.equal(canRestoreAccountCart(base, grouped), true);
+  assert.equal(canRestoreAccountCart({ ...base, offer: { ...base.offer, independentRenewals: false } }, grouped), false);
+  assert.equal(canRestoreAccountCart({ ...base, quote: { ...base.quote, acquisition: { ...base.quote.acquisition, enabled: true } } }, grouped), false);
+  assert.equal(canRestoreAccountCart({ ...base, offer: { ...base.offer, cadenceDays: [c1] } }, grouped), false);
+});
+
+test('isSplitShoppingClient covers checkout, cart, builder, catalog, and product prefixes across locales (UI-P2-17)', async () => {
+  const { isSplitShoppingClient } = await import('../client/account-cart.ts');
+  const market = Object.values(configurations)[0]!.market;
+  const shoppingPrefixes = market.locales.flatMap(loc => [
+    routes.checkout[loc], routes.cart[loc], routes.builder[loc], routes.catalog[loc], `${routes.catalog[loc]}/coffee-bean`,
+  ]);
+  for (const prefix of shoppingPrefixes) {
+    assert.equal(isSplitShoppingClient([prefix], market), true, prefix);
+  }
+  const safePrefixes = [undefined, [], ...market.locales.flatMap(loc => [[routes.home[loc]], [routes.account[loc]], [routes.terms[loc]]])] as const;
+  for (const prefix of safePrefixes) {
+    assert.equal(isSplitShoppingClient(prefix ? [...prefix] : undefined, market), false, String(prefix));
+  }
+});
+
+type FakeListener = (event: { type: string; target: unknown }) => void;
+class FakeNode {
+  tagName: string;
+  className = '';
+  textContent = '';
+  disabled = false;
+  hidden = false;
+  value = '';
+  min = '';
+  max = '';
+  type = '';
+  name = '';
+  selectedIndex = 0;
+  isConnected = true;
+  attributes = new Map<string, string>();
+  children: FakeNode[] = [];
+  listeners = new Map<string, FakeListener[]>();
+  constructor(tag: string) { this.tagName = tag.toUpperCase(); }
+  setAttribute(k: string, v: string) {
+    this.attributes.set(k, v);
+    if (k === 'name') this.name = v;
+    if (k === 'value') this.value = v;
+  }
+  getAttribute(k: string) { return this.attributes.get(k) ?? null; }
+  removeAttribute(k: string) { this.attributes.delete(k); }
+  appendChild(node: FakeNode) { this.children.push(node); return node; }
+  append(...nodes: Array<FakeNode | string | null | undefined>) {
+    for (const n of nodes) if (n) this.children.push(typeof n === 'string' ? new FakeNode('#text') : n);
+  }
+  replaceChildren(...nodes: Array<FakeNode | string | null | undefined>) {
+    this.children = [];
+    for (const n of nodes) if (n) {
+      if (typeof n === 'string') { const t = new FakeNode('#text'); t.textContent = n; this.children.push(t); }
+      else this.children.push(n);
+    }
+  }
+  addEventListener(type: string, fn: FakeListener) {
+    const list = this.listeners.get(type) ?? [];
+    list.push(fn);
+    this.listeners.set(type, list);
+  }
+  removeEventListener(type: string, fn: FakeListener) {
+    this.listeners.set(type, (this.listeners.get(type) ?? []).filter(item => item !== fn));
+  }
+  dispatch(type: string, target: unknown = this) {
+    for (const fn of this.listeners.get(type) ?? []) fn({ type, target });
+  }
+  click() { this.dispatch('click'); }
+  setCustomValidity() {}
+  reportValidity() { return true; }
+  contains() { return false; }
+  querySelectorAll() { return []; }
+  closest() { return null; }
+}
+
+function withDomStub<T>(run: (helpers: {
+  findAll: (root: unknown, pred: (node: FakeNode) => boolean) => FakeNode[];
+}) => Promise<T> | T): Promise<T> | T {
+  const findAll = (node: unknown, pred: (n: FakeNode) => boolean): FakeNode[] => {
+    if (!(node instanceof FakeNode)) return [];
+    const out: FakeNode[] = pred(node) ? [node] : [];
+    for (const child of node.children) out.push(...findAll(child, pred));
+    return out;
+  };
+  const saved = ['Node', 'document', 'window', 'location', 'history', 'fetch'].map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)] as const);
+  const listeners = new Map<string, Array<(e: unknown) => void>>();
+  const fakeDoc = {
+    documentElement: { lang: 'en' },
+    activeElement: null,
+    createElement: (tag: string) => new FakeNode(tag),
+    createTextNode: (text: string) => { const n = new FakeNode('#text'); n.textContent = text; return n; },
+    querySelector: () => null,
+  };
+  const fakeWin = {
+    addEventListener: (t: string, fn: (e: unknown) => void) => { listeners.set(t, [...(listeners.get(t) ?? []), fn]); },
+    removeEventListener: (t: string, fn: (e: unknown) => void) => { listeners.set(t, (listeners.get(t) ?? []).filter(f => f !== fn)); },
+  };
+  Object.defineProperty(globalThis, 'Node', { configurable: true, value: FakeNode });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: fakeDoc });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: fakeWin });
+  Object.defineProperty(globalThis, 'location', { configurable: true, value: { pathname: '/cart', search: '', hash: '' } });
+  Object.defineProperty(globalThis, 'history', { configurable: true, value: { replaceState() {} } });
+  const finish = () => {
+    for (const [k, d] of saved) {
+      if (d) Object.defineProperty(globalThis, k, d); else Reflect.deleteProperty(globalThis, k);
+    }
+  };
+    try {
+      const res = run({ findAll });
+      if (res && typeof (res as Promise<unknown>).then === 'function') {
+        return (res as Promise<T>).then(async value => {
+          await new Promise(r => setTimeout(r, 10));
+          return value;
+        }).finally(finish);
+      }
+      finish();
+      return res;
+    } catch (err) {
+      finish();
+      throw err;
+    }
+}
+
+test('productPage validates via validateCheckoutCart, cartPage uses replace navigation, and builderPage deduplicates offer.validate (UI-P2-18 & P3)', async () => {
+  await withDomStub(async ({ findAll }) => {
+    const { productPage, cartPage, builderPage } = await import('../client/pages/storefront.ts');
+    const { copy } = await import('../owned/copy.ts');
+    const { fragments } = await import('../owned/fragments.ts');
+    const cfg = structuredClone(Object.values(configurations)[0]!);
+    const locale = cfg.market.defaultLocale;
+    cfg.offer.purchaseSelectionVersion = 2;
+    cfg.offer.minUnits = 1;
+    cfg.offer.maxUnits = 3;
+    const sku = cfg.offer.products[0]!.sku;
+    const secondProduct = cfg.offer.products[1] ?? cfg.offer.products[0]!;
+    cfg.offer.bundleOffers = [{
+      code: 'PAIR', title: { en: 'Pair', pl: 'Para' }, permittedPurchaseModes: ['one_time'],
+      contents: [{ sku, quantity: 2 }], fixtureTargetMinor: 5000,
+    }];
+    let cartState: unknown = {
+      schemaVersion: 2, configuration: cfg.id,
+      lines: [{ lineKey: 'b1', mode: 'one_time', quantity: 1, bundle: { code: 'PAIR' } }],
+    };
+    const navigations: Array<{ path: string; options: unknown }> = [];
+    const fetchCalls: string[] = [];
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      value: async (url: string) => {
+        fetchCalls.push(String(url));
+        return Response.json({ ok: false, code: 'starter_quote_unavailable' });
+      },
+    });
+    const makeCtx = (routeKey: 'product' | 'cart' | 'builder', slug?: string) => {
+      const disposers: Array<() => void> = [];
+      return {
+        disposers,
+        ctx: {
+          config: cfg, locale, route: { key: routeKey, locale, ...(slug ? { slug } : {}) },
+          query: new URLSearchParams(), fragments, catalogueProducts: cfg.offer.products, catalogueSettled: true,
+          t: (k: keyof typeof copy[typeof locale]) => copy[locale][k],
+          money: (a: number) => String(a),
+          getCart: () => structuredClone(cartState) as never,
+          setCart: (next: unknown) => { cartState = next; },
+          navigate: (path: string, options?: unknown) => { navigations.push({ path, options }); },
+          onDispose: (cb: () => void) => { disposers.push(cb); },
+        },
+      };
+    };
+
+    // UI-P2-18: bundle (2 physical units) + 2 loose units exceeds maxUnits=3 even though line.quantity sum is 3.
+    const pdp = makeCtx('product', secondProduct.slug);
+    const pdpEl = productPage(pdp.ctx as never);
+    const qtyInput = findAll(pdpEl, n => n.tagName === 'INPUT')[0]!;
+    qtyInput.value = '2';
+    findAll(pdpEl, n => n.tagName === 'BUTTON')[0]!.click();
+    assert.ok(findAll(pdpEl, n => n.tagName === 'CODE' && n.children.some(c => c.textContent === 'maximum_units')).length > 0);
+    assert.equal((cartState as { lines: unknown[] }).lines.length, 1);
+
+    // P3: cartPage reopen (remove) and demoReset both pass { replace: true }.
+    const cartCtx = makeCtx('cart');
+    const cartEl = cartPage(cartCtx.ctx as never);
+    const removeBtn = findAll(cartEl, n => n.tagName === 'BUTTON' && n.children.some(c => c.textContent === copy[locale].remove))[0]!;
+    removeBtn.click();
+    const resetBtn = findAll(cartEl, n => n.tagName === 'BUTTON' && n.children.some(c => c.textContent === copy[locale].demoReset))[0]!;
+    resetBtn.click();
+    for (const d of cartCtx.disposers) d();
+    assert.deepEqual(navigations, [
+      { path: routes.cart[locale], options: { replace: true } },
+      { path: routes.cart[locale], options: { replace: true } },
+    ]);
+
+    // P3: builderPage deduplicates identical input + change payloads.
+    cartState = {
+      schemaVersion: 1, configuration: cfg.id, mode: 'one_time', cadenceDays: null,
+      lines: [{ sku, quantity: cfg.offer.minUnits }],
+    };
+    fetchCalls.length = 0;
+    const builderCtx = makeCtx('builder');
+    const form = builderPage(builderCtx.ctx as never) as unknown as {
+      dispatch: (type: string) => void;
+    };
+    const initialCalls = fetchCalls.length;
+    assert.equal(initialCalls, 1);
+    form.dispatch('input');
+    form.dispatch('change');
+    assert.equal(fetchCalls.length, initialCalls);
+    for (const d of builderCtx.disposers) d();
+  });
+});
+
+test('classicEditorPage bundleEditor guards async handlers on dispose and replaces a single error slot (P3)', async () => {
+  await withDomStub(async ({ findAll }) => {
+    const { classicEditorPage } = await import('../client/pages/classic-editor.ts');
+    const { copy } = await import('../owned/copy.ts');
+    const { fragments } = await import('../owned/fragments.ts');
+    const cfg = structuredClone(Object.values(configurations)[0]!);
+    const locale = cfg.market.defaultLocale;
+    const skuA = cfg.offer.products[0]!.sku;
+    const skuB = cfg.offer.products[1]?.sku ?? `${skuA}-ALT`;
+    if (!cfg.offer.products[1]) cfg.offer.products = [...cfg.offer.products, { ...cfg.offer.products[0]!, sku: skuB }];
+    cfg.offer.bundleOffers = [{
+      code: 'PICK', title: { en: 'Pick', pl: 'Wybierz' }, permittedPurchaseModes: ['subscription'],
+      contents: { pricing: 'fixed', groups: [{ quantity: 1, skus: [skuA, skuB] }] },
+    }];
+    const subId = '11111111-1111-4111-8111-111111111111';
+    let resolveCommand!: (res: Response) => void;
+    let commandPhase: 'fail' | 'hang' = 'fail';
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      value: async (url: string) => {
+        if (String(url).endsWith('account.read')) {
+          return Response.json({
+            ok: true,
+            value: {
+              subscriptionEditors: [{
+                subscriptionId: subId, status: 'active', cadenceDays: cfg.offer.defaultCadenceDays,
+                nextCycleAt: '2030-01-15T00:00:00.000Z', editCutoffAt: '2030-01-12T00:00:00.000Z',
+                templateVersion: 1, compositionConstraint: null, offerVersion: 'classic',
+                canEditUpcomingPackage: true, editBlockedReason: null,
+                recurringTotal: { amountMinor: 5000, currency: cfg.market.currency },
+                bundles: [{ lineKey: 'b1', code: 'PICK', quantity: 1, editable: true, choices: [{ sku: skuA, quantity: 1 }] }],
+                lines: [],
+              }],
+            },
+          });
+        }
+        if (String(url).endsWith('subscription.preview')) {
+          return Response.json({
+            ok: true,
+            value: { quoteAcceptance: 'tok-1', newTotal: { amountMinor: 5000, currency: cfg.market.currency } },
+          });
+        }
+        if (commandPhase === 'hang') {
+          return new Promise<Response>(resolve => { resolveCommand = resolve; });
+        }
+        return Response.json({ ok: false, code: 'subscription_edit_window_closed' });
+      },
+    });
+    const disposers: Array<() => void> = [];
+    const navigated: string[] = [];
+    const root = classicEditorPage({
+      config: cfg, locale, route: { key: 'classicEdit', locale },
+      query: new URLSearchParams(`subscription=${subId}`), fragments,
+      catalogueProducts: cfg.offer.products, catalogueSettled: true,
+      t: (k: keyof typeof copy[typeof locale]) => copy[locale][k], money: (a: number) => String(a),
+      getCart: () => ({ schemaVersion: 1, configuration: cfg.id, mode: 'one_time', cadenceDays: null, lines: [] }),
+      setCart: () => {}, navigate: (path: string) => { navigated.push(path); },
+      onDispose: (cb: () => void) => { disposers.push(cb); },
+    } as never);
+    await new Promise(r => setTimeout(r, 20));
+
+    const select = findAll(root, n => n.tagName === 'SELECT')[0]!;
+    select.value = skuB;
+    select.dispatch('change');
+    const reviewBtn = findAll(root, n => n.tagName === 'BUTTON')[0]!;
+    reviewBtn.click();
+    await new Promise(r => setTimeout(r, 20));
+
+    const confirmBtn = findAll(root, n => n.tagName === 'BUTTON').at(-1)!;
+    confirmBtn.click();
+    await new Promise(r => setTimeout(r, 20));
+    confirmBtn.click();
+    await new Promise(r => setTimeout(r, 20));
+    // Single error slot: repeated save failures never stack multiple alerts.
+    assert.equal(findAll(root, n => n.getAttribute('role') === 'alert').length, 1);
+
+    // Active guard on dispose prevents navigation after unmount.
+    commandPhase = 'hang';
+    confirmBtn.click();
+    await new Promise(r => setTimeout(r, 10));
+    for (const d of disposers) d();
+    resolveCommand(Response.json({ ok: true, value: { status: 'applied', subscriptionId: subId, action: 'edit_checkout_bundle', templateVersion: 2 } }));
+    await new Promise(r => setTimeout(r, 20));
+    assert.deepEqual(navigated, []);
+  });
+});

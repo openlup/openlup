@@ -8,7 +8,9 @@ import { env } from 'node:process';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { build as viteBuild } from 'vite';
+import { build as viteBuild, createServer as createViteServer } from 'vite';
+import { createElement } from 'react';
+import { renderToString } from 'react-dom/server';
 import { formatDecimalAmount, toDisplayAmount } from '@openlup/platform/storefront';
 import { checkStorefrontProductDocument } from '@openlup/platform/storefront/testing';
 import { clientForPath, fixtureBuildInputDigest, inspectClientBuild, inspectClientBuilds } from '../host/client-builds.ts';
@@ -19,7 +21,7 @@ import { market } from '../owned/market.config.ts';
 import { evaluateOffer } from '../shared/offer.ts';
 import { buildSsrOffersBySku } from '../host/server.ts';
 import { productPath, routes } from '../shared/routes.ts';
-import { selectionEntryPath } from '../shared/selection-entry.ts';
+import { selectionEntryCopy, selectionEntryPath } from '../shared/selection-entry.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -276,4 +278,72 @@ test('SSR JSON-LD reports OutOfStock when product stock quantity is 0 (R-21)', (
   const skuOffers = offers[firstProduct.sku] ?? [];
   assert.ok(skuOffers.length > 0);
   for (const offer of skuOffers) assert.equal(offer.availability, 'OutOfStock');
+});
+
+test('React CheckoutView SSR respects catalogueUnavailable, refusal rendering, and continuation-only mount (UI-P2-15 & UI-P2-18)', async () => {
+  const unitRoot = join(root, 'templates/owned-client/unit');
+  const vite = await createViteServer({
+    root: unitRoot,
+    configFile: false,
+    server: { middlewareMode: true },
+    appType: 'custom',
+    optimizeDeps: { noDiscovery: true },
+    resolve: { alias: { '@starter/shared': join(root, 'shared') } },
+  });
+  const saved = ['document', 'location', 'window', 'localStorage', 'sessionStorage'].map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)] as const);
+  const storage = new Map<string, string>();
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: { addEventListener() {}, removeEventListener() {}, querySelector: () => null, cookie: '' },
+  });
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: { pathname: '/checkout', search: '?mode=one_time&line=UNKNOWN:1', hash: '' },
+  });
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { addEventListener() {}, removeEventListener() {} },
+  });
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => storage.set(k, v), removeItem: (k: string) => storage.delete(k) },
+  });
+  Object.defineProperty(globalThis, 'sessionStorage', {
+    configurable: true,
+    value: { getItem: () => null, setItem() {}, removeItem() {} },
+  });
+  try {
+    const { CheckoutView } = await vite.ssrLoadModule('/src/checkout.tsx') as {
+      CheckoutView: (props: Record<string, unknown>) => React.ReactElement;
+    };
+    const cfg = configurations[defaultConfigurationId] ?? Object.values(configurations)[0]!;
+    const locale = cfg.market.defaultLocale;
+    const escapedHeading = selectionEntryCopy.refusalHeading[locale].replaceAll("'", "(?:&#x27;|')");
+    const unavailableHtml = renderToString(createElement(CheckoutView, {
+      config: cfg, products: [], locale, sandboxPayments: false, catalogueUnavailable: true,
+    }));
+    assert.doesNotMatch(unavailableHtml, new RegExp(escapedHeading, 'u'));
+
+    const refusedHtml = renderToString(createElement(CheckoutView, {
+      config: cfg, products: cfg.offer.products, locale, sandboxPayments: false, catalogueUnavailable: false,
+    }));
+    assert.match(refusedHtml, new RegExp(escapedHeading, 'u'));
+    assert.match(refusedHtml, /data-payment-element-host=""/u);
+
+    // Empty cart mounts continuation-only StateLine / payment-element-host on initial render.
+    Object.defineProperty(globalThis, 'location', {
+      configurable: true,
+      value: { pathname: routes.checkout[locale], search: '', hash: '' },
+    });
+    const emptyHtml = renderToString(createElement(CheckoutView, {
+      config: cfg, products: cfg.offer.products, locale, sandboxPayments: false, catalogueUnavailable: false,
+    }));
+    assert.match(emptyHtml, /Choose items in your/u);
+    assert.match(emptyHtml, /data-payment-element-host=""/u);
+  } finally {
+    for (const [k, d] of saved) {
+      if (d) Object.defineProperty(globalThis, k, d); else Reflect.deleteProperty(globalThis, k);
+    }
+    await vite.close();
+  }
 });

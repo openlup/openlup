@@ -108,7 +108,8 @@ export async function editBundle(db: SubscriptionQueryExecutor, context: ActionC
   // Reuse the quote's per-SKU aggregation with servicing terms. One-time extras
   // and checkout-only cadence and quantity restrictions belong to the initial order.
   const servicing = { ...config,
-    offer: { ...config.offer, bundleSales: true, minUnits: minimum },
+    offer: { ...config.offer, purchaseSelectionVersion: 2 as const, bundleSales: true, minUnits: minimum },
+    quote: { ...config.quote, acquisition: { ...config.quote.acquisition, enabled: false } },
     subscriptionOffers: { ...config.subscriptionOffers,
       classic: { ...classic, checkoutDays: classic.days, checkoutMinimumBaseUnits: minimum } } };
   const service = createNativeQuoteService(db, installedAcquisitionPredecessors(), keyring);

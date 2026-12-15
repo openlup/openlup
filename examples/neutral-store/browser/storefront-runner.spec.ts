@@ -1492,6 +1492,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && !externalTarg
     await assertViewportReflow(page, 640);
     await page.setViewportSize({ width: 320, height: 900 });
 
+    await page.evaluate(() => localStorage.clear());
     await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
     await page.locator(`[${storefrontAnchor.attribute.field}="${storefrontAnchor.field.terms_accepted}"]`).check();
     await page.locator(`[${attribute.action}="${storefrontAnchor.action.proceed_to_checkout}"]`).click();
@@ -1532,6 +1533,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && !externalTarg
     // The host prices each phase, including delivery, for the selection the buyer made.
     const subReply = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
       && response.request().postDataJSON().postalCode === '00-001');
+    await page.evaluate(() => localStorage.clear());
     await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
     await page.locator(consentSelector).check();
     await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
@@ -1775,6 +1777,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && !externalTarg
 
     const subReply = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
       && response.request().postDataJSON().postalCode === '00-001');
+    await page.evaluate(() => localStorage.clear());
     await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
     await page.locator(`[${attribute.field}="${field.terms_accepted}"]`).check();
     await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
