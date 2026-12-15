@@ -1,3 +1,4 @@
 - Add `@experimental` domain `StoreJobDefinition` builders on `@openlup/platform/composition` (`createOutboxDispatchStoreJob`, `createSubscriptionRenewalStoreJob`, `createSubscriptionCareStoreJob`, `createCheckoutRecoveryStoreJob`, `createPromotionClaimSweepStoreJob`, `createPlatformWatchdogStoreJob`, `createJobRunsPruneStoreJob`, `createCustomerDiagnosticPruneStoreJob`, `createEmailHealthWatchdogStoreJob`, `assertHostBudgetMargin`) enforcing single lease ownership, 2s host margins, SQL gap constraints, and 6-fact `policyRefs`, plus additive optional `scheduleId` on `createSubscriptionContribution`.
 - Add `@experimental` dunning retry attempt separation helpers (`buildDunningRetryAttemptKeys`, `classifyDunningRetryPrepareTransition`) on `@openlup/platform/subscriptions`.
-- **Migration:** No breaking change for existing 1.x `@openlup/platform/composition` or `@openlup/platform/subscriptions` consumers.
+
+Migration: No breaking change for existing 1.x `@openlup/platform/composition` or `@openlup/platform/subscriptions` consumers.

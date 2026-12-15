@@ -829,6 +829,7 @@ export declare function createPostgresPaymentMethodSetup(db: PaymentProviderExec
 ```ts
 import type { PaymentAdapter } from "./contracts/adapter.js";
 import type { PaymentProviderExecutor } from "./postgresPreparedAttempt.js";
+/** @experimental */
 export type OrderRefundTarget = {
     kind: "remaining";
 } | {
@@ -838,11 +839,13 @@ export type OrderRefundTarget = {
         quantity: number;
     }[];
 };
+/** @experimental */
 export interface OrderRefundCommand {
     orderId: string;
     idempotencyKey: string;
     target: OrderRefundTarget;
 }
+/** @experimental */
 export interface OrderRefundPosition {
     /** One-based source line. Zero is reserved for delivery VAT buckets. */
     sourceOrdinal: number;
@@ -853,12 +856,14 @@ export interface OrderRefundPosition {
     netDeltaMinor: number;
     taxDeltaMinor: number;
 }
+/** @experimental */
 export interface OrderRefundSummary {
     status: "pending" | "unknown" | "settled";
     currency: string;
     amountMinor: number;
     positions: OrderRefundPosition[];
 }
+/** @experimental */
 export interface OrderRefundReceipt extends Omit<OrderRefundSummary, "status"> {
     id: string;
     status: OrderRefundSummary["status"] | "refused";
@@ -882,6 +887,7 @@ type Key = Pick<OrderRefundCommand, "orderId" | "idempotencyKey">;
 type RefundAdapter = Pick<PaymentAdapter, "createRefund"> & {
     capabilities: Pick<PaymentAdapter["capabilities"], "providerKind" | "supportedCurrencies" | "refundCreate" | "refundObservation">;
 };
+/** @experimental */
 export interface PostgresOrderRefunds {
     request(input: OrderRefundCommand): Promise<OrderRefundReceipt | {
         status: "unsupported";
@@ -905,6 +911,7 @@ export interface PostgresOrderRefunds {
     }): Promise<OrderRefundSummary[] | null>;
 }
 /**
+ * @experimental
  * Bind an auto-committing executor. Never wrap dispatch in a caller transaction.
  * Authorize operator commands/readback in the host and pass verified account IDs only.
  * A reservation commits before the only call to createRefund. Even "succeeded"

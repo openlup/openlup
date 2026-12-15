@@ -19,3 +19,5 @@ When reporting an accepted checkout selection, include the configuration,
 lines and any selected cadence. A generic acceptance flag cannot confirm a
 different cart. One-time verification checks host acceptance and the required
 flows. It does not certify settlement of that exact cart.
+
+Migration: Existing 1.x v1 checkouts remain compatible without changes; stores enabling v2 mixed-order or purchase-selection flows must apply `20261207140011_checkout_purchase_selection.sql` first.

@@ -181,7 +181,7 @@ async function companions(
   return { payments, evidence, recovery, active, invoices, fulfillment, readTracking };
 }
 
-/** Only the accepted, logical checkout rows are customer-facing. Never expose the underlying metadata. */
+/** @experimental Only the accepted, logical checkout rows are customer-facing. Never expose the underlying metadata. */
 export function orderPurchaseLines(metadata: unknown): AccountOrderSummary["purchaseLines"] {
   const quote = record(record(record(metadata).quoteSnapshot).quote);
   const context = record(quote.context);

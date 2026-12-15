@@ -246,6 +246,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./account-support` | `AccountSupportOperatorSlideMaxDaysPolicy` | experimental | no |
 | `./account-support` | `DEFAULT_ACCOUNT_SUPPORT_OPERATOR_SLIDE_MAX_DAYS` | experimental | no |
 | `./account-support` | `installAccountSupportOperatorSlideMaxDaysPolicy` | experimental | no |
+| `./account-support` | `orderPurchaseLines` | experimental | no |
 | `./account-support` | `readAccountSupportOperatorSlideMaxDaysOverride` | experimental | no |
 | `./account-support` | `readAccountSupportOperatorSlideMaxDaysPolicy` | experimental | no |
 | `./account-support` | `validateAccountSupportOperatorSlideMaxDays` | experimental | no |
@@ -626,8 +627,15 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./payments` | `DEFAULT_PAYMENT_DECLINE_LINK_LIFETIME_HOURS` | experimental | no |
 | `./payments` | `DEFAULT_PAYMENT_DECLINE_NOTICE_DELAY_MINUTES` | experimental | no |
 | `./payments` | `DEFAULT_PAYMENT_METHOD_EXPIRY_WARNING_DAYS` | experimental | no |
+| `./payments` | `OrderRefundCommand` | experimental | no |
+| `./payments` | `OrderRefundPosition` | experimental | no |
+| `./payments` | `OrderRefundReceipt` | experimental | no |
+| `./payments` | `OrderRefundSummary` | experimental | no |
+| `./payments` | `OrderRefundTarget` | experimental | no |
 | `./payments` | `PaymentDeclineNoticeTimingPolicy` | experimental | no |
 | `./payments` | `PaymentMethodExpiryWarningDaysPolicy` | experimental | no |
+| `./payments` | `PostgresOrderRefunds` | experimental | no |
+| `./payments` | `createPostgresOrderRefunds` | experimental | no |
 | `./payments` | `installPaymentDeclineNoticeTimingPolicy` | experimental | no |
 | `./payments` | `installPaymentMethodExpiryWarningDaysPolicy` | experimental | no |
 | `./payments` | `readPaymentDeclineNoticeTimingOverride` | experimental | no |
@@ -821,6 +829,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./subscriptions` | `SubscriptionEditQuoteTtlMinutesPolicy` | experimental | no |
 | `./subscriptions` | `SubscriptionRescheduleTimeZonePolicy` | experimental | no |
 | `./subscriptions` | `SubscriptionRetrySchedulePolicy` | experimental | no |
+| `./subscriptions` | `activateNativePurchaseGroups` | experimental | no |
 | `./subscriptions` | `buildDunningRetryAttemptKeys` | experimental | no |
 | `./subscriptions` | `classifyDunningRetryPrepareTransition` | experimental | no |
 | `./subscriptions` | `createPostgresStockWaitReads` | experimental | no |
@@ -836,8 +845,11 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./subscriptions` | `readSubscriptionRetryScheduleOverride` | experimental | no |
 | `./subscriptions` | `readSubscriptionRetrySchedulePolicy` | experimental | no |
 | `./subscriptions` | `resolveCancelOffers` | experimental | no |
+| `./subscriptions` | `resolveNativePurchaseGroupRefund` | experimental | no |
 | `./subscriptions` | `resolveSubscriptionEditQuoteTtlMinutes` | experimental | no |
+| `./subscriptions` | `resumeNativePurchaseGroups` | experimental | no |
 | `./subscriptions` | `selectCatalogProfileCadence` | experimental | no |
+| `./subscriptions` | `simulateNativePurchaseGroupRefund` | experimental | no |
 | `./subscriptions` | `slideTarget` | experimental | no |
 | `./subscriptions` | `stockWaitHealth` | experimental | no |
 | `./subscriptions` | `validateSubscriptionEditQuoteTtlMinutes` | experimental | no |
