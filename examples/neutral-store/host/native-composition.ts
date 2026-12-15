@@ -61,6 +61,7 @@ import { composeWebhookWithTaxLifecycle, createTaxTransactionWebhookProcessor } 
 import type { IncomingMessage } from 'node:http';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import type { OriginPolicy } from './origin-policy.ts';
+import { composeAccountCart } from './account-cart.ts';
 import { createSessions } from './sessions.ts';
 import { createCheckoutRecoveryStartHandler, createPostgresCustomerCheckoutRecoveryStartPort, createPostgresCheckoutRecoveryTokenPort } from '@openlup/platform/commerce/server';
 import { createCheckoutRecoveryDelivery } from './checkout-recovery.ts';
@@ -233,6 +234,7 @@ export async function loadOwnedTaxQuoteAdapter(): Promise<TaxCalculationPortV1 |
 export async function composeNativeBindings(connectionString: string, origin: OriginPolicy, config: StoreConfig, quoteAcceptanceKeyring?: PromotionAcceptanceKeyring,
   publicationPassword?: string, options?: {
     readinessJobs?: boolean;
+    savedCartPool?: pg.Pool;
     requesterKey?: (request: IncomingMessage) => string | undefined;
     taxAdapter?: TaxCalculationPortV1;
     captureDirectory?: string;
@@ -675,6 +677,9 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     context.setCookie?.(sessions.clearCookie());
     return success({ signedOut: true });
   };
+  if (config.offer.savedCartDays && options?.savedCartPool) {
+    actions['account.cart'] = composeAccountCart(options.savedCartPool, sessions);
+  }
   actions['account.read'] = async (payload, context) => {
     const principal = context.actor.principalRef;
     if (!principal) return refused('customer_session_required');
@@ -810,7 +815,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       return profile ? { ...requester, customerRef: profile.clientId, operatorRef: null, principalRef: session.principalId, sessionToken: token } : { ...nobody(), ...requester };
     },
     async close() { sessions.close(); await Promise.all([closeReadiness && closeReadiness(), capabilities.close(),
-      taxLane.close(), checkoutRecoveryTokenLane.close(), contacts.close(), operators.close(), publication?.close(), pool.end()]); },
+      taxLane.close(), checkoutRecoveryTokenLane.close(), contacts.close(), operators.close(), publication?.close(), options?.savedCartPool?.end(), pool.end()]); },
   };
 }
 

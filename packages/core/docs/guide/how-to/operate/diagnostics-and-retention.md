@@ -87,7 +87,9 @@ expiry filtering alone does not remove stored history.
    `mutations_disabled`; a disabled control row refuses the claim with
    `job_disabled`. An HTTP success can be a skip, so check the response body.
 
-The runtime configuration supplies no default cron registration. The prune flag
+The runtime configuration supplies no default cron registration; compose
+`createCustomerDiagnosticPruneStoreJob` and `createJobRunsPruneStoreJob` via
+[Background jobs](background-jobs.md) and inspect defaults in the [Jobs catalogue](jobs-catalogue.md). The prune flag
 is independent of ingest: leave deletion enabled when stopping collection so
 already-stored history can still expire. Existing event expiry timestamps do
 not change when you change the retention setting; newly inserted events use

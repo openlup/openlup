@@ -1826,6 +1826,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client/account-cart.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/api.ts",
       "class": "public-output"
     },
@@ -1991,6 +1995,10 @@
     },
     {
       "path": "examples/neutral-store/fixture-browser/payment-element.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/account-cart.ts",
       "class": "public-output"
     },
     {
@@ -2207,6 +2215,10 @@
     },
     {
       "path": "examples/neutral-store/index.html",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/installation/account-cart.ts",
       "class": "public-output"
     },
     {
@@ -4843,6 +4855,10 @@
     },
     {
       "path": "packages/platform/api/tax.api.md",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/jobs-catalog.json",
       "class": "public-output"
     },
     {
@@ -8339,6 +8355,10 @@
     },
     {
       "path": "packages/platform/src/lifecycle/openlup-cli/coreContext.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/openlup-cli/jobs.mjs",
       "class": "public-output"
     },
     {
@@ -12346,6 +12366,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/lifecycle/jobsCli.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/lifecycle/postgresInstallQualification.test.ts",
       "class": "public-output"
     },
@@ -14743,6 +14767,14 @@
     },
     {
       "path": "scripts/installation-inventory-refresh.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/jobs-catalogue.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/jobs-catalogue.ts",
       "class": "public-output"
     },
     {
@@ -32855,6 +32887,10 @@
     },
     {
       "path": "tests/postgres/neutralStoreRenewalPolicy.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreSavedCart.ts",
       "class": "public-output"
     },
     {

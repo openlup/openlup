@@ -29,6 +29,20 @@ export function createSettingsBindings({ db, configuration }: {
         },
       },
     },
+    'offer.savedCartDays': {
+      value: config.offer?.savedCartDays ?? 0,
+      location: { file, symbol: 'offer.savedCartDays' },
+      descriptor: {
+        domain: 'commerce',
+        goal: 'Let signed-in customers save a cart and load it on another device.',
+        schema: z.number().int().min(0).max(365),
+        effect: {
+          appliesTo: 'With a dedicated host pool, each save lasts this many days. Zero disables access.',
+          frozenOn: ['Existing drafts keep their expiry. Orders and payment attempts are independent.'],
+          impact: 'customer-promise',
+        },
+      },
+    },
     'offer.bundleSales': {
       value: config.offer?.bundleSales ?? true,
       location: { file, symbol: 'offer.bundleSales' },

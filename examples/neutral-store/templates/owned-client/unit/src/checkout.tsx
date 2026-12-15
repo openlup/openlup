@@ -269,7 +269,7 @@ function CheckoutForm({ config, products, locale, cart, sandboxPayments, layout 
         <button type="button" className="secondary" disabled={view.controlsBusy} onClick={() => flow.resetCheckout()}>Start a new checkout</button>
       </div>}
     </div>}
-    <div className="checkout-layout">
+    <div className="checkout-layout" hidden={view.resumedPayment}>
       <form ref={form} className="action-form" noValidate={!reviewing} aria-busy={view.formBusy || undefined} onSubmit={event => {
         event.preventDefault();
         const target = event.currentTarget;

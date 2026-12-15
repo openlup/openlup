@@ -29,6 +29,7 @@ export interface AppConfigurationResponse {
   artifact: { kind: 'local-candidate'; setVersion: string | null; verified: false };
   ownedClientPaths?: readonly string[];
   sandboxPayments?: true;
+  accountCart?: true;
 }
 
 export function isOperation(value: string): value is Operation {

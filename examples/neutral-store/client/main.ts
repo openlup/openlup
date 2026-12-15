@@ -8,6 +8,7 @@ import { matchesOwnedClientPrefix, productPath, resolveRoute, routes, type Route
 import { configuration, storefrontCatalogue } from './api.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import { settleCatalogueRequest } from '../shared/selection-entry.ts';
+import { bindAccountCart } from './account-cart.ts';
 import { createBrowserCart } from './cart.ts';
 import { append, button, el, link } from './dom.ts';
 import type { PageContext } from './context.ts';
@@ -71,6 +72,14 @@ async function start(): Promise<void> {
     notices.add(kind);
     if (renderReady) render(false);
   }, () => products);
+  // A full navigation into a separately owned checkout would lose the tab's
+  // imported selection. Leave that integration to the owned client.
+  const splitCheckout = response.ownedClientPaths?.some(prefix =>
+    config.market.locales.some(locale => matchesOwnedClientPrefix(routes.checkout[locale], prefix)));
+  const accountCart = response.accountCart && !splitCheckout
+    ? bindAccountCart(cart, () => {
+      if (['cart', 'checkout', 'builder', 'product', 'catalog', 'home'].includes(resolveRoute(location.pathname, config.market).key)) render(false);
+    }) : undefined;
   let catalogueSettled = false;
   // The page on screen's disposers: every render runs them before it builds the next page and replaces the content.
   const disposers: Array<() => void> = [];
@@ -93,6 +102,8 @@ async function start(): Promise<void> {
     captureRecoveryEntry();
     const route = resolveRoute(location.pathname, config.market);
     const locale = route.locale;
+    let active = true;
+    if (accountCart) disposers.push(() => { active = false; });
     const context: PageContext = {
       config, locale, route, query: new URLSearchParams(location.search), fragments,
       catalogueProducts: products ?? (catalogueError ? [] : config.offer.products), ...(catalogueError ? { catalogueError } : {}), catalogueSettled,
@@ -100,8 +111,9 @@ async function start(): Promise<void> {
       money: amount => new Intl.NumberFormat(locale, {
         style: 'currency', currency: config.market.currency,
       }).format(amount / 100),
-      getCart: cart.get,
-      setCart: cart.set,
+      ...(accountCart ? { accountCart } : {}),
+      getCart: accountCart?.get ?? cart.get,
+      setCart: accountCart ? value => { if (active) accountCart.set(value); } : cart.set,
       navigate,
       onDispose: callback => { disposers.push(callback); },
     };

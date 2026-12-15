@@ -543,6 +543,8 @@ export interface CheckoutEntryView {
   readonly stateAnchor: StateAnchor | null;
   /** Place order takes no command. A stale review (`refresh_required`) leaves it enabled: placing reads a fresh review. */
   readonly submitDisabled: boolean;
+  /** Hide the current form, quote and renewal disclosure while showing the earlier order's card or result. */
+  readonly resumedPayment: boolean;
   readonly formBusy: boolean;
   /** The continuation controls take no command while the controller is busy. */
   readonly controlsBusy: boolean;
@@ -580,7 +582,8 @@ export interface CheckoutFlowOptions {
   money(amountMinor: number): string;
   /** The account path where a subscription is cancelled, named in the disclosure. */
   cancelPath: string;
-  entry: { kind: 'checkout'; mode: Cart['mode'] } | { kind: 'completion'; credential?: PurchaseCredential };
+  /** Null mode allows the original order and its verified card, without a new review or purchase. */
+  entry: { kind: 'checkout'; mode: Cart['mode'] | null } | { kind: 'completion'; credential?: PurchaseCredential };
   /** The bound action transport: `act`. */
   transport: CheckoutAct;
   /** The document's credential store. */
@@ -775,8 +778,8 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       line2: buyer.line2 ?? '', city: buyer.city, ...(regionField() ? { subdivisionCode: buyer.subdivisionCode ?? '' } : {}),
       postalCode: buyer.postalCode, ...baseInput(input.cart) } as unknown as ActionInput;
   };
-  const currentMode = (): Cart['mode'] => reviewInput ? selectionMode(reviewInput.cart) : checkoutEntry?.mode ?? 'one_time';
-  const review = checkoutEntry ? createCheckoutReview({
+  const currentMode = () => reviewInput ? selectionMode(reviewInput.cart) : checkoutEntry?.mode;
+  const review = checkoutEntry?.mode ? createCheckoutReview({
     currency: config.market.currency,
     bindCheckoutScope: true,
     revalidateOneTime: Boolean(options.revalidateOneTime),
@@ -817,7 +820,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       publish();
     },
   }) : null;
-  const consentReady = () => !checkoutEntry || checkoutEntry.mode !== 'subscription' || (reviewState.quoteRendered && reviewState.consentChecked
+  const consentReady = () => checkoutEntry?.mode === 'one_time' || (reviewState.quoteRendered && reviewState.consentChecked
     && reviewState.disclosure !== null && reviewState.disclosure.byteLength >= 1 && reviewState.disclosure.byteLength <= MAX_DISCLOSURE_BYTES);
   let onReviewState = () => {};
 
@@ -843,6 +846,8 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
   let submitDisabled = false;
   let formBusy = false;
   let activeCard: CardMount | null = null;
+  // A resumed card and its final answer belong to the earlier order, independent of the current form.
+  let resumedPayment = false;
   let uncertain: { input: string; prepared: ActionInput; key: string | undefined } | undefined;
   let createView: (() => FormOutput | null | undefined) | null = null;
   let tab: CheckoutStorage | null = null;
@@ -937,6 +942,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
   };
   const replacePaymentLinks = (content: LinksContent = { kind: 'none' }) => {
     clearPaymentElement();
+    if (content.kind !== 'answer') resumedPayment = false;
     links = { ...links, content };
     publish();
   };
@@ -944,7 +950,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
 
   onReviewState = () => {
     if (!checkoutEntry || checkoutEntry.mode !== 'subscription' || !instance) return;
-    if (!consentReady()) {
+    if (!consentReady() && !resumedPayment) {
       if (activeCard) openPanel({ choices: 'both', different: false }, false);
       replacePaymentLinks();
       links = { ...links, hidden: true };
@@ -952,8 +958,8 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     submitDisabled = current().controller.getSnapshot().busy || !consentReady() || unknownStorage;
   };
 
-  function mountCardPaymentElement(orderValue: Record<string, unknown>, handoff: EmbeddedHandoff): void {
-    if (checkoutEntry?.mode === 'subscription' && !consentReady()) return;
+  function mountCardPaymentElement(orderValue: Record<string, unknown>, handoff: EmbeddedHandoff, originalReviewAccepted = false): void {
+    if (!originalReviewAccepted && !consentReady()) return;
     if (!cardOrderTotal(orderValue)) {
       replacePaymentLinks();
       const code = 'starter_card_total_unverified';
@@ -980,6 +986,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       },
     });
     activeCard = card;
+    resumedPayment = originalReviewAccepted;
     links = { ...links, content: { kind: 'card', card: card.view } };
     card.start();
     publish();
@@ -1145,8 +1152,9 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     && !instance?.controller.getSnapshot().busy;
 
   async function placeOrder(): Promise<void> {
-    if (!checkoutEntry || !review || disposed || !begun) return;
-    if (formBusy || (submitDisabled && !reviewStale()) || reviewView.previewOnly) return;
+    const mode = currentMode();
+    if (!mode || !review || disposed || !begun) return;
+    if (resumedPayment || formBusy || (submitDisabled && !reviewStale()) || reviewView.previewOnly) return;
     const requestGeneration = ++formGeneration;
     const isCurrent = () => !disposed && formGeneration === requestGeneration;
     let values = orderBody();
@@ -1159,7 +1167,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     else {
       setForm(true);
       try {
-        const prepared = await review.prepare(values, currentMode());
+        const prepared = await review.prepare(values, mode);
         if (!isCurrent() || !prepared) return;
         values = prepared;
       } catch {
@@ -1178,7 +1186,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       const key = continuationKey();
       uncertain = uncertainAction(result) && !disposed && key !== undefined ? { input, prepared: values, key } : undefined;
       // Every definite refusal of the command, or of its automatic repeat, runs the refusal hook.
-      if (!result.ok && !uncertain) review.refused(result.code, currentMode(), reviewValues);
+      if (!result.ok && !uncertain) review.refused(result.code, mode, reviewValues);
       if (!isCurrent()) return;
       const custom = answerView();
       if (custom === null) { output = none; return; }
@@ -1254,9 +1262,14 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     }
     noteState(current().storage, applied ? after.result : received?.answer ?? null);
     if (view.link === 'remove') replacePaymentLinks();
-    const resumeHandoff = action === 'resume' ? extractCardHandoff(view.value) : null;
-    if (resumeHandoff && view.value && (checkoutEntry?.mode !== 'subscription' || consentReady())) {
-      mountCardPaymentElement(view.value, resumeHandoff);
+    // Only the controller's applied read includes the inspection. The raw continuation can precede a refusal.
+    const order = view.value;
+    const handoff = applied && order?.status === 'pending_payment' && typeof order.orderRef === 'string' && typeof order.token === 'string'
+      && !order.paymentBlocked && ['awaiting_payment', 'awaiting_authority', 'declined'].includes(after.status)
+      ? extractCardHandoff(order) : null;
+    const originalReviewAccepted = !!handoff?.attemptRef && order?.originalReviewAccepted === true;
+    if (handoff && order && (originalReviewAccepted || consentReady())) {
+      mountCardPaymentElement(order, handoff, originalReviewAccepted);
       reflect();
       return;
     }
@@ -1843,7 +1856,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       disclosure: reviewDisclosure,
       presented: reviewState.quoteRendered,
       consent: reviewState.consentChecked,
-      canPlaceOrder: reviewView.kind === 'ready' && reviewState.quoteRendered && reviewState.consentChecked
+      canPlaceOrder: !resumedPayment && reviewView.kind === 'ready' && reviewState.quoteRendered && reviewState.consentChecked
         && (currentMode() !== 'subscription' || consentReady()),
       clears,
     };
@@ -1868,7 +1881,8 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
         links,
         output,
         stateAnchor,
-        submitDisabled: submitDisabled && !reviewStale(),
+        resumedPayment,
+        submitDisabled: resumedPayment || (submitDisabled && !reviewStale()),
         formBusy,
         controlsBusy: Boolean(controller?.busy),
       },
@@ -1917,7 +1931,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     forgetPaymentAction,
     editPaymentAction,
     markReviewPresented(revision) {
-      if (!review || disposed || revision !== presentedRevision) return;
+      if (resumedPayment || !review || disposed || revision !== presentedRevision) return;
       review.markPresented(revision);
     },
     setConsent(revision, checked) {

@@ -19,6 +19,7 @@ openlup catalogue project --trusted-packs ./owned/catalogue.ts [--json]
 openlup settings list|show|preview|diff|apply|explain [--help] [--json] (experimental)
 openlup settings mcp [--app <module>] [--configuration <id>] [--database-url <url> | --database-url-file <path>] (experimental, read-only stdio)
 openlup settings check --app <module> [--configuration <id> | --all-configurations] [--json] (experimental, offline)
+openlup jobs list|show|explain|doctor [--app <module>] [--json] [--help] (experimental, read-only)
 openlup recipe list|show|add|scaffold|verify|plan|doctor|mcp [--help] [--json] (experimental)
 
 Upgrade snapshots use the existing AppVersionSnapshot contract. All unlisted paths are application-owned; upstream-unchanged files preserve local edits. Apply requires an exclusive maintenance window. Rerun identical inputs to resume. No SQL, package installation or hooks run.
@@ -27,6 +28,7 @@ Verify loads no app implicitly. --app explicitly trusts and imports application 
 Catalogue check reads inert JSON. Catalogue project imports an explicitly trusted module exporting catalogueConformance with the operator’s process permissions and checks an external scratch subject. PASS grants no install, migration, publication or activation authority.
 Settings reads the catalogue offline by default. Connected show and preview use --database-url and explicit --app bindings where needed. Preview takes --value <json> or --value - for stdin. Settings JSON uses schemaVersion=1. A completed preview with an invalid policy exits 0, refusals exit 1, invalid syntax/input exits 64, and unavailable operations exit 74. For settings check, a missing app module or factory export exits 74, while a module that throws during loading or binding exits 1 with the cause.
 Recipe commands discover, inspect, scaffold, install into owned/adapters/<domain>/<provider>, and offline-verify (manifest parity, recipe-contract isolation, platform SemVer range, and Stages 1-3 Vitest suites) provider recipes. Passing offline Stages 1-3 never claims Stage 4 live account readiness.
+Jobs commands read jobs-catalog.json offline by default and inspect a composed store read-only via --app <module> exporting createJobsInput() (doctor exits 2 without --app, 1 when unhealthy).
 Exit codes: 0 satisfied/completed, 1 unsatisfied/conflict, 2 unknown, 64 invalid invocation/JSON, 74 unavailable operation. JSON uses formatVersion=1, one object on stdout.
 ```
 <!-- /generated:cli:openlup -->

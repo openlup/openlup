@@ -332,6 +332,58 @@ test('a stale subscription review lets Place order read a fresh review, which ne
 const latest = native(2), original = native(1), attempt = native(3);
 const recovery = (value: Record<string, unknown>): ActionResult => ({ ok: true, value: { originalOrderRef: original, latestOrderRef: latest, ...value } });
 
+test('only an inspected continuation can present the original card without a new review', async t => {
+  const order = { ...pending(latest), total: quote.expectedTotal,
+    paymentHandoff: { kind: 'client-confirmed', clientSecret: 'transient-card', attemptRef: attempt }, originalReviewAccepted: true };
+  const inspected = { orderRef: latest, attemptRef: null, state: null, paymentBlocked: false };
+  await t.test('a different subscription form cannot withdraw the original review or inherit its consent', async t => {
+    const tab = new Map([[checkoutRecordKey(config.id), JSON.stringify({ v: 1, id: uuid(900), sentAt: now })]]);
+    const { flow, calls } = harness(t, { entry: { kind: 'checkout', mode: 'subscription' }, tab, replies: {
+      'checkout.continuation': [{ ok: true, replayed: true, value: order }], 'checkout.payment': [{ ok: true, value: inspected }],
+      'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'paid' } }],
+      'offer.validate': [{ ok: false, code: 'starter_quote_unavailable' }],
+    } });
+    flow.begin();
+    await flow.resume();
+    await flow.updateReview({ cart: subscriptionCart, buyer });
+    const payment = flow.getSnapshot().payment;
+    assert.ok(payment.kind === 'card');
+    assert.equal(flow.getSnapshot().review.consent, false);
+    assert.equal(flow.getSnapshot().checkout?.submitDisabled, true);
+    assert.equal(flow.getSnapshot().checkout?.resumedPayment, true);
+    payment.card.recordReturn();
+    await settle();
+    await flow.updateReview({ cart: subscriptionCart, buyer });
+    assert.equal(flow.getSnapshot().payment.kind, 'paid');
+    assert.equal(flow.getSnapshot().checkout?.resumedPayment, true);
+    assert.equal(creates(calls).length, 0);
+  });
+  for (const [label, inspection, show] of [
+    ['native provider has no sandbox attempt', { ok: true, value: inspected }, true],
+    ['inspection lost', { ok: false, code: 'starter_transport_unavailable' }, false],
+    ['inspection refused', { ok: false, code: 'starter_continuation_required' }, false],
+    ['payment blocked', { ok: true, value: { ...inspected, paymentBlocked: true } }, false],
+    ['already captured', { ok: true, value: { ...inspected, state: 'captured' } }, false],
+    ['another order', { ok: true, value: { ...inspected, orderRef: original } }, false],
+    ['another attempt', { ok: true, value: { ...inspected, attemptRef: native(4) } }, false],
+  ] as const) {
+    await t.test(label, async t => {
+      const tab = new Map([[checkoutRecordKey(config.id), JSON.stringify({ v: 1, id: uuid(900), sentAt: now })]]);
+      const { flow, ops, credentialData } = harness(t, { entry: { kind: 'checkout', mode: null }, tab, replies: {
+        'checkout.continuation': [{ ok: true, replayed: true, value: order }], 'checkout.payment': [inspection],
+      } });
+      flow.begin();
+      await flow.resume();
+      assert.deepEqual(ops(), ['checkout.continuation', 'checkout.payment']);
+      const payment = flow.getSnapshot().payment;
+      assert.equal(payment.kind === 'card', show);
+      if (payment.kind === 'card') assert.deepEqual([payment.card.orderRef, payment.card.attemptRef, payment.card.amount],
+        [latest, attempt, order.total]);
+      assert.equal([...tab.values(), ...credentialData.values()].join('').includes('transient-card'), false);
+    });
+  }
+});
+
 test('admitted recovery inspects the authorized latest order and shows its attempt controls without an order read', async t => {
   const { flow, calls, ops } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: original, token: 'token-1' }, replies: {
     'checkout.recovery': [recovery({ recoverable: true })],

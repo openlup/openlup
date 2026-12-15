@@ -282,6 +282,9 @@ const taxCurrencyIssue = { path: ['tax'] };
 const fixtureRead = fixtureOrder.refine(retainedAmounts, taxCurrencyIssue);
 const fixtureCreate = fixtureOrder.extend({ token: recoveryToken }).refine(retainedAmounts, taxCurrencyIssue);
 const createWire = z.union([nativeCreate.refine(retainedAmounts, taxCurrencyIssue), fixtureCreate]);
+const resumeWire = z.union([nativeCreate.extend({
+  originalReviewAccepted: z.literal(true).optional(),
+}).refine(retainedAmounts, taxCurrencyIssue), fixtureCreate]);
 const terminalOrder = z.object({ orderRef: uuid, status: z.enum(['paid', 'cancelled', 'expired']),
   activationPending: z.literal(true).optional(), purchaseLines: accountSchemas.purchaseLines.optional(),
   total: z.never().optional(), tax: z.never().optional(), createdAt: z.never().optional(), updatedAt: z.never().optional(),
@@ -298,7 +301,7 @@ const abandonment = z.union([
   z.object({ abandoned: z.literal(true), orderRef, status: z.never().optional(), checkoutScope: z.never().optional() }),
 ]);
 
-const continuationWire = (input: Record<string, unknown>) => input.action === 'resume' ? createWire
+const continuationWire = (input: Record<string, unknown>) => input.action === 'resume' ? resumeWire
   : abandonment.refine(value => !('checkoutScope' in value) && 'orderRef' in value
     || ('checkoutScope' in value ? value.checkoutScope : undefined) === input.checkoutScope, { path: ['checkoutScope'] });
 
@@ -389,6 +392,13 @@ const accountWire = account.extend({
     entityId: text.nullable(), occurredAt: date })).nullable(),
 });
 const accountRead = accountWire.extend({ saveOffer: z.never().optional() });
+// Strict v1 input keeps unrecognized metadata out of the host database.
+// V2 already rejects extra fields at every level, including bundle choices.
+const savedSelection = z.union([cartShape.strict().safeExtend({
+  lines: z.array(selectionLine.strict().extend({ sku: text.regex(/^[A-Za-z0-9._:-]{1,160}$/u) }))
+    .min(1).max(50).refine(lines => new Set(lines.map(line => line.sku)).size === lines.length),
+}), selectionV2]);
+const cartScope = text.regex(/^[a-f0-9]{64}$/u);
 const accountReadWithOffer = accountWire.extend({ saveOffer: saveOffer.nullable() });
 
 /** Ordered operation declarations own admission and the starter's wire schemas. */
@@ -409,7 +419,7 @@ const declarations = [
   ]), request: recoveryRequest, result: recovery, select: input => input.action === 'inspect' ? recoveryInspectionWire : input.action === 'pay' ? recoveryExecution : recoverySimulation })],
   ['checkout.recoverySimulate', checked('public', { input: z.object({ ...recoveryReference, orderRef: uuid, attemptRef: uuid, outcome }), request: simulationRequest, result: recoverySimulation })],
   ['checkout.create', checked('public', { input: checkoutInput, request: checkoutRequest, result: checkoutCreate, wire: createWire })],
-  ['checkout.continuation', checked('public', { input: continuation, request: z.object({ ...continuation.options[0].shape, action: z.enum(['resume', 'abandon']), checkoutScope: z.unknown().optional() }), result: z.union([createWire, abandonment]), select: continuationWire })],
+  ['checkout.continuation', checked('public', { input: continuation, request: z.object({ ...continuation.options[0].shape, action: z.enum(['resume', 'abandon']), checkoutScope: z.unknown().optional() }), result: z.union([resumeWire, abandonment]), select: continuationWire })],
   ['checkout.read', checked('public', { input: checkoutReference, request: readRequest, result: checkoutRead, wire: readWire })],
   ['payment.simulate', checked('public', { input: z.union([z.object({ ...paymentReference, orderRef: uuid.optional(), outcome }), fixtureReference.extend({ attemptRef: fixtureOrderRef.optional(), outcome })]), request: simulationRequest, result: z.union([nativeOrder.extend({ renewalAttachment: z.enum(['complete', 'pending']).optional() }).refine(retainedAmounts, taxCurrencyIssue), fixtureRead]) })],
   ['payment.recover', checked('public', { input: z.object({ token: text.regex(/^(?:rcv_)?[A-Za-z0-9_-]{43}$/u), action: z.enum(['authorize', 'read']).nullish(), orderRef: uuid.optional(), caseRef: uuid.optional(), operationRef: uuid.optional(), locale: text.optional() }), result: z.object({ state: z.enum(['recovered', 'awaiting_confirmation', 'authorized_retry', 'method_unavailable', 'exhausted']) }) })],
@@ -484,6 +494,14 @@ const declarations = [
   ['offer.validate', checked('public', { input: offerInput, request: offerRequest, result: offerQuote, wire: offerWire })],
   ['storefront.catalogue', checkedAtBinding('public', { input: accountSchemas.storefrontCatalogueInput, result: accountSchemas.storefrontCatalogueResult })],
   ['catalogue.demoTarget', checkedAtBinding('public', { input: accountSchemas.demoTargetInput, result: accountSchemas.demoTargetResult })],
+  ['account.cart', checked('customer', {
+    input: z.discriminatedUnion('action', [
+      z.strictObject({ action: z.literal('read'), scope: cartScope.optional() }),
+      z.strictObject({ action: z.literal('save'), scope: cartScope, revision: uuid, cart: savedSelection }),
+    ]),
+    result: z.strictObject({ scope: cartScope, sessionExpiresAt: date, revision: uuid,
+      saved: z.strictObject({ cart: savedSelection, expiresAt: date }).nullable() }),
+  })],
 ] as const;
 
 type Names<Entries extends readonly (readonly [string, unknown])[]> = {

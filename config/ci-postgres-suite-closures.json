@@ -727,7 +727,8 @@
       "@starter"
     ],
     "tests/postgres/neutralStorePurchaseContinuation.test.ts": [
-      "@starter"
+      "@starter",
+      "tests/postgres/neutralStoreSavedCart.ts"
     ],
     "tests/postgres/neutralStoreQuote.test.ts": [
       "@starter",

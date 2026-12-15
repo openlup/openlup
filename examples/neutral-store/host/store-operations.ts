@@ -93,6 +93,8 @@ export interface ProviderWebhookRoute {
 }
 
 export interface StoreProviderBindings {
+  /** Dedicated host-owned database, outside the platform transfer set. */
+  readonly savedCartPool?: import('pg').Pool;
   readonly paymentAdapter?: unknown;
   readonly paymentRailMode?: 'test' | 'live';
   readonly paymentElement?: ApplicationBindings['paymentElement'];
