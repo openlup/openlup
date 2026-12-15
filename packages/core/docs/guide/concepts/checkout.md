@@ -156,7 +156,8 @@ From the starter root, set `ORDER_UUID` to the original `orderRef` and
 `CONFIGURATION` to the store configuration used for that purchase. Run
 
 ```sh
-PROJECT=$(cat .context/compose-project)
+PROJECT=$( (cd .context && cat compose-project) 2>/dev/null) && [ -n "$PROJECT" ] ||
+  { printf '%s\n' 'Run ./lifecycle up first.' >&2; exit 1; }
 docker compose --project-name "$PROJECT" exec -T application \
   ./lifecycle repair-activation "$ORDER_UUID" --configuration "$CONFIGURATION"
 ```

@@ -44,16 +44,20 @@ const lines = [
 ];
 
 // A fresh process has only the original order ID and the installed starter's
-// default configuration (v2 off). Keep the fixture connection on stdin.
+// default configuration (v2 off). Pass only the password-free URL on the command line.
 async function repairCommand(orderId, expectedExit = 0, configuration = config.id) {
-  const child = spawn(process.execPath, ['--input-type=module', '-', 'repair-activation', orderId, '--configuration', configuration],
-    { stdio: ['pipe', 'pipe', 'pipe'] });
+  const url = new URL(fixture.runtimeUrl);
+  const password = decodeURIComponent(url.password);
+  url.password = '';
+  url.protocol = 'postgresql:';
+  const child = spawn(process.execPath, ['./application/lifecycle.mjs', 'repair-activation', orderId,
+    '--configuration', configuration, '--database-url', url.href], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { PGPASSWORD: password, PGOPTIONS: '-c lock_timeout=150ms' },
+  });
   let result = '', diagnostic = '';
   child.stdout.on('data', chunk => { result += chunk; });
   child.stderr.on('data', chunk => { diagnostic += chunk; });
-  child.stdin.end("import { env } from 'node:process'; const url = new URL(" + JSON.stringify(fixture.runtimeUrl) + ");" +
-    "env.PGPASSWORD = decodeURIComponent(url.password); url.password = ''; url.protocol = 'postgresql:';" +
-    "env.PGOPTIONS = '-c lock_timeout=150ms'; process.argv.push('--database-url', url.href); await import('./application/lifecycle.mjs');");
   const [code] = await once(child, 'close');
   assert.equal(code, expectedExit, 'repair-activation exit code');
   if (code === 2) {
