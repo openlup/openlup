@@ -280,7 +280,7 @@ test('SSR JSON-LD reports OutOfStock when product stock quantity is 0 (R-21)', (
   for (const offer of skuOffers) assert.equal(offer.availability, 'OutOfStock');
 });
 
-test('React CheckoutView respects catalogueUnavailable, apply persistence/URL cleanup, and continuation-only flow (UI-P2-15 & UI-P2-18)', async () => {
+test('React CheckoutView SSR respects catalogueUnavailable, refusal rendering, and continuation-only mount (UI-P2-15 & UI-P2-18)', async () => {
   const unitRoot = join(root, 'templates/owned-client/unit');
   const vite = await createViteServer({
     root: unitRoot,
@@ -328,8 +328,9 @@ test('React CheckoutView respects catalogueUnavailable, apply persistence/URL cl
       config: cfg, products: cfg.offer.products, locale, sandboxPayments: false, catalogueUnavailable: false,
     }));
     assert.match(refusedHtml, new RegExp(escapedHeading, 'u'));
+    assert.match(refusedHtml, /data-payment-element-host=""/u);
 
-    // Empty cart mounts continuation-only StateLine / payment-element-host even before effects run.
+    // Empty cart mounts continuation-only StateLine / payment-element-host on initial render.
     Object.defineProperty(globalThis, 'location', {
       configurable: true,
       value: { pathname: routes.checkout[locale], search: '', hash: '' },

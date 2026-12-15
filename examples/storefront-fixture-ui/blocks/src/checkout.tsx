@@ -33,16 +33,18 @@ function readCart(config: StoreConfig, products: readonly StarterCatalogueItem[]
     const selection = decideSelectionEntry(config, {
       query, cart: held, products, catalogue: catalogueUnavailable ? 'unavailable' : 'ready',
     });
-    if (selection.kind === 'refuse') return selection;
+    if (selection.kind === 'refuse') {
+      return { ...selection, shouldPersist: false, shouldCleanAddress: true };
+    }
     if (selection.kind === 'ask') {
       const entry = new URLSearchParams([...query].filter(([key]) => ['mode', 'line', 'cadence'].includes(key)));
-      return { kind: 'ask' as const, entry };
+      return { kind: 'ask' as const, entry, shouldPersist: false, shouldCleanAddress: false };
     }
     return {
       kind: 'ready' as const,
       cart: selection.kind === 'apply' ? selection.cart : held,
       shouldPersist: selection.kind === 'apply',
-      shouldCleanAddress: selection.kind === 'apply',
+      shouldCleanAddress: selection.kind === 'apply' || selection.kind === 'same',
     };
   } finally { draft.close(); }
 }
@@ -483,8 +485,7 @@ export function CheckoutView(props: CheckoutProps) {
   const pl = isPolish(locale);
   const [selection] = useState(() => readCart(config, products, catalogueUnavailable));
   useEffect(() => {
-    if (selection.kind !== 'ready') return;
-    if (selection.shouldPersist) {
+    if (selection.kind === 'ready' && selection.shouldPersist) {
       const draft = createBrowserCart(config, () => undefined, () => products);
       try { draft.set(selection.cart); } finally { draft.close(); }
     }
@@ -494,19 +495,17 @@ export function CheckoutView(props: CheckoutProps) {
   }, [config, products, selection]);
   const validation = selection.kind === 'ready' && selection.cart.lines.length > 0
     ? validateCheckoutCart(config, selection.cart, products) : null;
+  const refusalIssues = selection.kind === 'refuse' ? selection.issues : validation && !validation.ok ? validation.issues : null;
   return <main className="checkout">
     <h1>{pl ? 'Kasa' : 'Checkout'}</h1>
-    {selection.kind === 'refuse' ? <section role="alert">
-      <h2>{selectionEntryCopy.refusalHeading[locale]}</h2>
-      <SelectionIssues issues={selection.issues} locale={locale} />
-      <a href={routes.cart[locale]}>{pl ? 'Wróć do koszyka' : 'Back to cart'}</a>
-    </section> : selection.kind === 'ask' ? <section>
+    {selection.kind === 'ask' ? <section>
       <h2>{selectionEntryCopy.questionHeading[locale]}</h2>
       <p>{selectionEntryCopy.questionIntro[locale]}</p>
       <a href={`${routes.cart[locale]}?${selection.entry}`}>{pl ? 'Porównaj w koszyku' : 'Compare in cart'}</a>
-    </section> : validation?.ok ? <CheckoutForm {...props} cart={selection.cart} /> : <>
-      {validation && !validation.ok ? <section role="alert">
-        <SelectionIssues issues={validation.issues} locale={locale} />
+    </section> : selection.kind === 'ready' && validation?.ok ? <CheckoutForm {...props} cart={selection.cart} /> : <>
+      {refusalIssues ? <section role="alert">
+        {selection.kind === 'refuse' && <h2>{selectionEntryCopy.refusalHeading[locale]}</h2>}
+        <SelectionIssues issues={refusalIssues} locale={locale} />
         <a href={routes.cart[locale]}>{pl ? 'Wróć do koszyka' : 'Back to cart'}</a>
       </section> : <p>Choose items in your <a href={routes.cart[locale]}>cart</a>.</p>}
       <CheckoutContinuationOnly config={config} locale={locale} sandboxPayments={props.sandboxPayments} />
