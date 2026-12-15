@@ -1,5 +1,6 @@
-import { projectQuoteView, type QuoteDisclosureKind, type QuoteNotAcceptableReason, type QuoteView } from '@openlup/platform/storefront';
-import type { RenewalSchedule } from '../shared/offer.ts';
+import { formatAmount, toDisplayAmount, projectQuoteView, type QuoteDisclosureKind, type QuoteNotAcceptableReason, type QuoteView } from '@openlup/platform/storefront';
+import { groupedRenewalItems } from '../shared/rosca-disclosure.ts';
+import type { PurchaseSelection, RenewalSchedule } from '../shared/offer.ts';
 import type { PurchaseMode } from '../shared/config.ts';
 
 type DisclosureLocale = 'en' | 'pl';
@@ -18,7 +19,11 @@ export interface QuoteViewProjectionInput {
   readonly secondTotalMinor?: number;
   readonly renewalSchedule?: RenewalSchedule | undefined;
   readonly cadenceDays: number | null;
-  readonly lines: readonly { readonly sku: string; readonly quantity: number; readonly lineMinor: number; readonly mode?: PurchaseMode; readonly label?: string }[];
+  readonly purchaseSelection?: PurchaseSelection;
+  readonly lines: readonly {
+    readonly sku: string; readonly quantity: number; readonly lineMinor: number;
+    readonly mode?: PurchaseMode; readonly label?: string; readonly lineKey?: string; readonly bundleLineKey?: string | undefined;
+  }[];
   readonly validUntil?: string | null;
   readonly quoteAcceptance?: string | null;
   readonly termsRevision?: string | null;
@@ -26,12 +31,9 @@ export interface QuoteViewProjectionInput {
 }
 
 function subscriptionDisclosures(
-  cadenceDays: number | null,
+  input: QuoteViewProjectionInput,
   recurringAmountMinor: number | null,
-  termsRevision: string | null,
   locale: DisclosureLocale,
-  taxIncluded: boolean | undefined,
-  schedule?: RenewalSchedule,
 ): readonly {
   readonly kind: QuoteDisclosureKind;
   readonly summary: string;
@@ -39,13 +41,28 @@ function subscriptionDisclosures(
   readonly cadenceDays?: number | null;
   readonly termsRevision?: string | null;
 }[] {
+  const { cadenceDays, taxIncluded, termsRevision = null, renewalSchedule: schedule } = input;
+  const groups = groupedRenewalItems(input);
   const interval = cadenceDays ?? 30;
   const phased = schedule?.changesAfterSecond;
   const exclusiveTaxNote = taxIncluded === false
     ? (locale === 'pl' ? ' plus należny podatek przy odnowieniu' : ' plus applicable tax at renewal')
     : '';
   return [
-    {
+    ...(groups ? [{
+      kind: 'initial',
+      summary: locale === 'pl'
+        ? 'Dziś płacisz raz za wszystkie produkty i wspólną dostawę. Potem każda subskrypcja odnawia się automatycznie do anulowania. Płatności i dostawy są osobne. Ceny zawierają podatek.'
+        : 'Pay once today for a combined shipment. Each subscription then renews automatically and ships separately until canceled. Prices include tax.',
+    }, ...groups.map(group => {
+      const shipping = formatAmount(toDisplayAmount(group.shippingMinor, input.currency), { locale });
+      return {
+        kind: 'renewal', cadenceDays: group.cadenceDays, recurringAmountMinor: group.totalMinor, termsRevision: schedule!.revision,
+        summary: locale === 'pl'
+          ? `${group.products} co ${group.cadenceDays} dni od płatności. Razem z dostawą (${shipping})`
+          : `${group.products} every ${group.cadenceDays} days from payment. Total including shipping (${shipping})`,
+      };
+    })] : [{
       kind: 'renewal',
       summary: phased ? (locale === 'pl'
         ? `Drugie obciążenie po ${interval} dniach od płatności.`
@@ -55,7 +72,7 @@ function subscriptionDisclosures(
       recurringAmountMinor,
       cadenceDays: interval,
       ...(schedule ? { termsRevision: schedule.revision } : termsRevision !== null ? { termsRevision } : {}),
-    },
+    }]),
     ...(phased ? [{
       kind: 'regular', recurringAmountMinor: schedule.regularTotalMinor, cadenceDays: schedule.regularCadenceDays,
       summary: locale === 'pl'
@@ -101,7 +118,7 @@ export function projectStarterQuoteView(input: QuoteViewProjectionInput): QuoteV
     termsRevision,
     notAcceptableReason: input.notAcceptableReason ?? null,
     disclosures: input.mode === 'subscription'
-      ? subscriptionDisclosures(input.cadenceDays, recurringTotalMinor, termsRevision, locale, input.taxIncluded, input.renewalSchedule)
+      ? subscriptionDisclosures(input, recurringTotalMinor, locale)
       : [],
     derivedAmountsMinor: {
       subtotal: input.subtotalMinor,
@@ -114,7 +131,8 @@ export function projectStarterQuoteView(input: QuoteViewProjectionInput): QuoteV
         kind: 'merchandise',
         label: line.label ?? `${line.sku} × ${line.quantity}` + (!line.mode ? ''
           : line.mode === 'one_time' ? (locale === 'pl' ? ' · tylko dziś' : ' · today only')
-            : (locale === 'pl' ? ' · w każdej paczce' : ' · every delivery')),
+            : input.renewalSchedule?.groups ? (locale === 'pl' ? ' · subskrypcja' : ' · subscription')
+              : (locale === 'pl' ? ' · w każdej paczce' : ' · every delivery')),
         amountMinor: line.lineMinor,
       })),
       ...(input.shippingMinor > 0 ? [{ kind: 'shipping', label: locale === 'pl' ? 'Dostawa' : 'Shipping', amountMinor: input.shippingMinor }] : []),

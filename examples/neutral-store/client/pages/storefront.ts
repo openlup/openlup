@@ -3,7 +3,7 @@ import { isQuoteRefusalCode, quoteCopy, quoteRefusalCopy } from '../../owned/quo
 import { quantityChoices } from '../../shared/subscription-offer.ts';
 import type { PageContext } from '../context.ts';
 import type { Cart, CheckoutSelection, OfferIssue, OfferResult } from '../../shared/offer.ts';
-import { addBundle, addProduct, bundleCards, bundleSlots, editableCart, lineProductLabel, selectionLineLabel, lineActions, purchaseLabel, removeCartLine, selectionCadence, selectionMode, withPlan } from '../../shared/cart-draft.ts';
+import { addBundle, addProduct, bundleCards, bundleSlots, editableCart, lineProductLabel, selectionLineLabel, lineActions, lineCadence, purchaseLabel, removeCartLine, selectionCadence, selectionMode, withPlan } from '../../shared/cart-draft.ts';
 import { emptyCart, validateCart, validateCheckoutCart } from '../../shared/offer.ts';
 import { nativeUnitPrice, refreshLiveQuote, clearLiveQuote } from '../live-quote.ts';
 import { isPolish, productPath, routes } from '../../shared/routes.ts';
@@ -274,9 +274,10 @@ function selectionRefusal(context: PageContext, issues: readonly OfferIssue[]): 
 }
 
 function selectionSummary(context: PageContext, cart: CheckoutSelection): HTMLElement {
+  const plan = cart.schemaVersion === 2 ? cart.subscription : undefined;
   return el('ul', {}, ...cart.lines.map(line => el('li', {}, `${selectionLineLabel(context.catalogueProducts, line, context.locale)} × ${line.quantity}`,
-    'mode' in line ? ` — ${purchaseLabel(line.mode, context.locale)}` : null)),
-    el('li', {}, selectionMode(cart) === 'subscription'
+    'mode' in line ? ` — ${purchaseLabel(line.mode, context.locale, plan?.groups ? lineCadence(plan, line.lineKey) : undefined)}` : null)),
+    plan?.groups ? null : el('li', {}, selectionMode(cart) === 'subscription'
       ? `${context.t('subscription')} · ${selectionCadence(cart)} ${context.t('days')}` : context.t('oneTime')));
 }
 
@@ -347,7 +348,9 @@ export function cartPage(context: PageContext): HTMLElement {
     append(page, el('p', {}, context.t('cartEmpty')), link(context.t('builder'), routes.builder[context.locale]));
     return page;
   }
+  const separate = cart.schemaVersion === 2 && (context.config.offer.independentRenewals || cart.subscription?.groups);
   const mode = modeFields(context, cart);
+  if (separate) mode.node.hidden = true;
   if (cart.schemaVersion === 2) mode.node.addEventListener('change', () => save(true));
   const statusLine = el('p', { role: 'status' });
   const result = el('div', { 'aria-live': 'polite' });
@@ -403,14 +406,26 @@ export function cartPage(context: PageContext): HTMLElement {
           if (target) reopen(lineActions(context.config, latest, target, product)[action]());
         }
         const choice = field(context, { name: `mode-${key}`, label: 'purchaseMode', type: 'select', value: line.mode,
-          options: [line.mode, actions.other].map(value => ({ value, text: purchaseLabel(value, context.locale) })) });
+          options: [line.mode, actions.other].map(value => ({ value, text: separate && value === 'subscription' ? context.t('subscription') : purchaseLabel(value, context.locale) })) });
         choice.control.disabled = !actions.canChange;
         choice.control.setAttribute('data-line-mode', '');
         choice.control.addEventListener('change', () => edit('change'));
         quantity.control.addEventListener('change', () => save(true));
         append(row, choice.wrapper);
+        if (separate && line.mode === 'subscription') {
+          const interval = field(context, { name: `interval-${key}`, label: 'cadence', type: 'select',
+            value: String(lineCadence(cart.subscription, key)),
+            options: context.config.offer.cadenceDays.map(days => ({ value: String(days), text: `${days} ${context.t('days')}` })) });
+          interval.control.setAttribute('data-line-cadence', '');
+          interval.control.addEventListener('change', () => {
+            const latest = currentCart();
+            if (latest.schemaVersion === 2) reopen(withPlan(context.config, latest.lines, latest.subscription,
+              { key, days: Number(interval.control.value) }));
+          });
+          append(row, interval.wrapper);
+        }
         if (actions.canAdd) {
-          const add = button(`+ ${purchaseLabel(actions.other, context.locale)}`, () => edit('add'), 'secondary');
+          const add = button(`+ ${separate && actions.other === 'subscription' ? context.t('subscription') : purchaseLabel(actions.other, context.locale)}`, () => edit('add'), 'secondary');
           add.setAttribute('data-add-alternate', '');
           append(row, add);
         }
@@ -423,7 +438,7 @@ export function cartPage(context: PageContext): HTMLElement {
   renderRows();
   function currentCart(): CheckoutSelection {
     if (cart.schemaVersion === 2) return withPlan(context.config,
-      cart.lines.map(line => ({ ...line, quantity: Number(quantities.get(line.lineKey)?.value) })), mode.cadence());
+      cart.lines.map(line => ({ ...line, quantity: Number(quantities.get(line.lineKey)?.value) })), separate ? cart.subscription : mode.cadence());
     return {
       ...cart,
       mode: mode.value(),
@@ -448,14 +463,14 @@ export function cartPage(context: PageContext): HTMLElement {
     append(list, el('div', { class: 'payable-total', [attribute.value]: valueAnchor.payable_total },
       el('dt', {}, pl ? 'Razem' : 'Total'),
       el('dd', {}, formatAmount(quote.total, { locale: context.locale }))));
-    if (quote.recurringTotal) {
+    if (quote.recurringTotal && !(cart.schemaVersion === 2 && cart.subscription?.groups)) {
       append(list, el('div', {}, el('dt', {}, pl ? 'Kolejna dostawa' : 'Next delivery'),
         el('dd', {}, formatAmount(quote.recurringTotal, { locale: context.locale }))));
     }
     append(summary, list);
     if (quote.disclosures.length > 0) {
       append(summary, el('ul', {}, ...quote.disclosures.map(d =>
-        el('li', {}, `${d.kind}: ${d.summary}`))));
+        el('li', {}, d.summary, ...(d.recurringAmount ? [' ', formatAmount(d.recurringAmount, { locale: context.locale })] : [])))));
     }
     return summary;
   }

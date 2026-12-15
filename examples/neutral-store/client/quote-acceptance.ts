@@ -4,7 +4,7 @@ import { createCheckoutReview, type CheckoutReviewState } from '../shared/checko
 import type { LocaleCopy } from '../shared/locales.ts';
 import { resolveProp65Warning } from '../shared/config.ts';
 import type { OfferQuote } from '../shared/offer.ts';
-import { quoteLineLabel, purchaseLabel, selectionMode } from '../shared/cart-draft.ts';
+import { lineCadence, quoteLineLabel, purchaseLabel, selectionMode } from '../shared/cart-draft.ts';
 import type { RoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { isPolish, routes } from '../shared/routes.ts';
 import { quoteCopy } from '../owned/quote-copy.ts';
@@ -110,7 +110,7 @@ export function createReviewRenderer(context: PageContext, summary: HTMLElement,
           const next = schedule?.nextTotalMinor ?? quote.secondTotalMinor;
           const pl = isPolish(context.locale);
           const taxNote = quote.taxIncluded === false ? (pl ? ' + podatek' : ' + tax') : '';
-          if (typeof next === 'number' && Number.isSafeInteger(next)) {
+          if (!schedule?.groups && typeof next === 'number' && Number.isSafeInteger(next)) {
             summary.append(el('p', {}, `${copy.second}: ${context.money(next)}${taxNote}`));
           }
           if (schedule?.changesAfterSecond) {
@@ -233,9 +233,13 @@ function decorateCheckoutSummary(context: PageContext, summaryNode: HTMLElement,
   if (quote.taxIncluded === false || (quote.taxMinor ?? 0) > 0) appendQuoteTax(context, summaryNode, quote);
   const products = [...(context.catalogueProducts ?? []), ...(context.config?.offer?.products ?? [])];
   if (quote.purchaseSelection) {
-    summaryNode.prepend(el('ul', {}, ...quote.lines.map(line => el('li', {
-      'data-line-key': line.lineKey, 'data-purchase-mode': line.mode,
-    }, `${line.quantity} × ${quoteLineLabel(products, quote.purchaseSelection, line, context.locale)} — ${purchaseLabel(line.mode!, context.locale)} · ${context.money(line.lineMinor)}`))));
+    const plan = quote.purchaseSelection.subscription;
+    summaryNode.prepend(el('ul', {}, ...quote.lines.map(line => {
+      const days = plan?.groups && lineCadence(plan, line.bundleLineKey ?? line.lineKey!);
+      return el('li', {
+        'data-line-key': line.lineKey, 'data-purchase-mode': line.mode,
+      }, `${line.quantity} × ${quoteLineLabel(products, quote.purchaseSelection, line, context.locale)} — ${purchaseLabel(line.mode!, context.locale, days)} · ${context.money(line.lineMinor)}`);
+    })));
   }
   const warnings = [...new Set(quote.lines
     .map(line => resolveProp65Warning(products.find(item => item.sku === line.sku), context.locale))

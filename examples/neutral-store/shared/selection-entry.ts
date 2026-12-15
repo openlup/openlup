@@ -39,7 +39,7 @@ export interface SelectionEntrySelection {
 export function selectionEntryPath(locale: Locale, selection: SelectionEntrySelection | PurchaseSelection): string {
   const query = new URLSearchParams();
   if (selection.schemaVersion === 2) {
-    if (!isPurchaseSelection(selection) || selection.lines.some(line => line.bundle)) throw new Error('starter_selection_entry_lines_invalid');
+    if (!isPurchaseSelection(selection) || selection.subscription?.groups || selection.lines.some(line => line.bundle)) throw new Error('starter_selection_entry_lines_invalid');
     query.append('mode', 'per_line');
     if (selection.subscription) query.append('cadence', String(selection.subscription.cadenceDays));
     for (const { lineKey, mode, sku, quantity } of selection.lines) query.append('line', `${lineKey}:${mode}:${sku}:${quantity}`);
@@ -165,7 +165,7 @@ export function decideSelectionEntry(config: StoreConfig, input: {
   // Keep the original keys for replay only when every line has that same mode.
   const sameMode = held.schemaVersion === 2 ? held.lines.every(line => line.mode === cart.mode) : held.mode === cart.mode;
   const quantities = new Map(held.lines.map(line => [line.sku, line.quantity] as const));
-  const same = held.configuration === cart.configuration && sameMode
+  const same = held.configuration === cart.configuration && sameMode && !(held.schemaVersion === 2 && held.subscription?.groups)
     && selectionCadence(held) === cart.cadenceDays && held.lines.length === cart.lines.length
     && quantities.size === cart.lines.length && cart.lines.every(line => quantities.get(line.sku) === line.quantity);
   return same ? { kind: 'same', ignored: parsed.ignored } : { kind: 'ask', cart, ignored: parsed.ignored };

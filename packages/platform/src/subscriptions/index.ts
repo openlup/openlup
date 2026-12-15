@@ -21,6 +21,7 @@ export type { NativeRenewalCodec, SubscriptionQueryExecutor } from "./postgresRe
 export { NativeRenewalCadenceError } from "./nativeRenewalCadence.js";
 export { createNativeRenewalCodec } from "./nativeRenewalCodec.js";
 export { createPostgresPurchaseRenewalWriter, activateNativePurchaseWithRenewal } from "./nativePurchaseRenewal.js";
+export { activateNativePurchaseGroups, resumeNativePurchaseGroups, resolveNativePurchaseGroupRefund, simulateNativePurchaseGroupRefund } from "./nativePurchaseGroups.js";
 export type { NativeRenewalPurchaseFacts, SandboxMethodHealth } from "./nativePurchaseRenewal.js";
 export { createPostgresSandboxRenewalRail, createSandboxRenewalPolicy } from "./sandboxRenewalRail.js";
 export type { SandboxRenewalScenario } from "./sandboxRenewalRail.js";

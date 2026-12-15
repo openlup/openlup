@@ -322,7 +322,7 @@ import { applyDemoSeed } from './application/installation/install.ts';
 import { composeNativeBindings } from './application/host/native-composition.ts';
 import { createOriginPolicy } from './application/host/origin-policy.ts';
 import { composeSubscriptionEditors, readEditorSubscriptions } from './application/host/subscription-editors.ts';
-import { addBundle, addProduct } from './application/shared/cart-draft.ts';
+import { addBundle, addProduct, withPlan } from './application/shared/cart-draft.ts';
 import { emptyCart } from './application/shared/offer.ts';
 import { checkQuoteResponseParity } from './application/shared/selection-entry.ts';
 const { bindScenarioServer } = await import(fixture.scenarioHelper);
@@ -481,6 +481,43 @@ try {
     }
     config.offer.bundleSales = true;
   }
+  // Existing starter, one shipment today, independent future deliveries.
+  config.offer.independentRenewals = true;
+  classic.defaultDays = 28;
+  delete classic.checkoutDays;
+  const picked = addBundle(config,emptyCart(config),configurable,'subscription',[product.sku,product.sku]);
+  const loose = { sku:alternative.sku, quantity:2, lineKey:crypto.randomUUID(), mode:'subscription' };
+  const cart = withPlan(config,[...picked.lines,loose],28,{key:loose.lineKey,days:56});
+  const input = { locale:'en',configuration:config.id,country:config.market.country,termsAccepted:true,termsRevision:config.legal.revision,
+    email:crypto.randomUUID()+'@example.test',firstName:'Example',lastName:'Buyer',phone:'00000',line1:'1 Example Lane',city:'Example',
+    postalCode:'00000',cart,acquisitionCapability:'subscription-acquisition.v1' };
+  const quote = (await call('offer.validate',input)).value;
+  assert.ok(checkQuoteResponseParity(quote,cart).ok);
+  assert.equal(quote.totalMinor,15599);
+  assert.deepEqual(quote.renewalSchedule.groups.map(g=>[g.cadenceDays,g.totalMinor,g.shippingMinor]),[[28,7799,0],[56,7800,0]]);
+  const accepted = {...input,...quote.renewalNotice,quoteAcceptance:quote.quoteAcceptance,expectedTotal:quote.expectedTotal};
+  const swapped = structuredClone(cart);
+  swapped.subscription.groups[0].lineKeys = [loose.lineKey];
+  swapped.subscription.groups[1].lineKeys = [picked.lines[0].lineKey];
+  assert.equal(checkQuoteResponseParity(quote,swapped).ok,false);
+  const refused = await fetch(base + '/api/actions/checkout.create', {
+    method:'POST', headers:{Origin:base,'Content-Type':'application/json','X-Starter-Request':'1','Idempotency-Key':crypto.randomUUID()},
+    body:JSON.stringify({...accepted,cart:swapped}),
+  });
+  assert.equal((await refused.json()).code,'starter_quote_refresh_required');
+  const key = crypto.randomUUID();
+  const order = (await call('checkout.create',accepted,key)).value;
+  config.offer.independentRenewals = false;
+  assert.equal((await call('checkout.create',accepted,key)).value.orderRef,order.orderRef);
+  const paid = (await call('payment.simulate',{orderRef:order.orderRef,token:order.token,outcome:'captured'})).value;
+  assert.equal(paid.status,'paid');
+  assert.equal(paid.renewalAttachment,'complete');
+  const rows = (await owner.query("SELECT * FROM public.subscription_purchase_group_links($1,NULL) ORDER BY cadence_days",[order.orderRef])).rows;
+  assert.deepEqual(rows.map(g=>[g.cadence_days,g.status,g.source_ordinals]),[[28,'active',[1,2]],[56,'active',[3]]]);
+  assert.equal(new Set(rows.map(g=>g.subscription_id)).size,2);
+  assert.equal(new Set(rows.map(g=>g.cycle_id)).size,2);
+  const { ensureStarterRenewalEvidence } = await import('./application/host/acquisition-predecessors.ts');
+  for (const row of rows) assert.equal(await ensureStarterRenewalEvidence(runtime,row.subscription_id),null);
 } finally {
   server.close();
   await Promise.all([bindings?.close(),owner.end(),runtime.end()]);

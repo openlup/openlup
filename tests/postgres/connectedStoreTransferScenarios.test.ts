@@ -10,7 +10,7 @@ import { createPostgresSandboxPaymentSimulator } from "@openlup/platform/payment
 import type { PgQueryExecutor } from "@openlup/platform/data";
 import { connectedNativeStoreTables, type ConnectedNativeStoreCapture } from "../../server/adapters/postgres/connectedStoreCapture.js";
 import { restoreConnectedNativeStore } from "../../server/adapters/postgres/connectedStoreRestore.js";
-import { renewalUpgradeCohort, tablesForRenewalUpgradeCohort } from "../../server/adapters/postgres/connectedStoreDomains/subscriptions.js";
+import { purchaseGroups, renewalUpgradeCohort, tablesForRenewalUpgradeCohort } from "../../server/adapters/postgres/connectedStoreDomains/subscriptions.js";
 import { orderRefundRequests } from "../../server/adapters/postgres/connectedStoreDomains/payments.js";
 import { tablesForUsCommerceE2eFoundation, usCommerceE2eFoundationTables } from "../../server/adapters/postgres/connectedStoreDomains/taxAndMoney.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
@@ -855,7 +855,8 @@ it("exports class markers for restored cross-client destination links and preser
         tablesForRenewalUpgradeCohort(connectedNativeStoreTables,
           prefix.qualified.forward.some(unit => renewalUpgradeCohort.forward.test(unit.file))),
         prefix.qualified.forward.some(unit => usCommerceE2eFoundationTables.forward.test(unit.file)),
-      ).filter(table => table !== orderRefundRequests.table || prefix.qualified.forward.some(unit => orderRefundRequests.forward.test(unit.file)));
+      ).filter(table => [orderRefundRequests, purchaseGroups].every(feature =>
+        table !== feature.table || prefix.qualified.forward.some(unit => feature.forward.test(unit.file))));
       const retained = await census(restored.owner, predecessorTables);
       for (const table of [documentTable, orderBindingTable, selections]) {
         const name = table.slice("public.".length);

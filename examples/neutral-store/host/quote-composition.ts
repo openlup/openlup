@@ -18,7 +18,7 @@ import { verifyProductDocument, type MixedProductRead } from './editor-catalogue
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
 import { createQuoteShipping } from '../owned/quote-shipping.ts';
 import { isQuoteRefusalCode } from '../owned/quote-copy.ts';
-import { bundleContents, checkoutOfferContext, isPurchaseSelection, isStoredPurchaseSelection, isRecord, parseCheckoutCart, starterQuoteCatalogMaxItems, validateCart, validateCheckoutCart, type OfferQuote, type PurchaseSelection } from '../shared/offer.ts';
+import { bundleContents, checkoutOfferContext, isPurchaseSelection, isStoredPurchaseSelection, isRecord, parseCheckoutCart, starterQuoteCatalogMaxItems, validateCart, validateCheckoutCart, type OfferQuote, type PurchaseSelection, type RenewalGroupPrice } from '../shared/offer.ts';
 import type { ActionContext } from './bindings.ts';
 import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { resolveLocale, type Locale } from '../shared/locales.ts';
@@ -240,6 +240,29 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
             lines: linePricing.map((line, index) => ({ sku: line.sku, qty: line.quantity, sortOrder: index,
               isAddon: line.isAddon, quoteLine: line.quoteLine })) } } };
     }
+    if (admitted.selection?.subscription?.groups) {
+      if (terms || snapshot.quote.discounts.length || !snapshot.quote.context.shippingTerms
+        || snapshot.quote.shippingDiscountGross?.amountMinor) throw new Error('purchase_mode_unavailable');
+      const installed = await db.query("SELECT to_regclass('public.subscription_purchase_groups') IS NOT NULL AS installed");
+      if (installed.rows[0]?.installed !== true) throw new Error('purchase_mode_unavailable');
+      const context = snapshot.quote.context as typeof snapshot.quote.context & Partial<BundleContext>
+        & { purchaseSelection: PurchaseSelection; renewalGroups: RenewalGroupPrice[] };
+      // Keep the v2 physical selection readable by incumbent order and credit readers.
+      const { offerVersion, cadenceDays } = admitted.selection.subscription;
+      context.purchaseSelection = { ...context.purchaseSelection, subscription: { offerVersion, cadenceDays } };
+      context.renewalGroups = admitted.selection.subscription.groups.map(group => {
+        const lineKeys: string[] = [];
+        let productMinor = 0;
+        for (const [index, item] of context.purchaseSelection.lines.entries()) {
+          const key = context.bundleAllocations?.find(p => p.lineKey === item.lineKey)?.bundleLineKey ?? item.lineKey;
+          if (!group.lineKeys.includes(key)) continue;
+          lineKeys.push(item.lineKey);
+          productMinor += snapshot.quote.lines[index]!.lineSubtotalGross.amountMinor;
+        }
+        const shippingMinor = resolveThresholdShipping(snapshot.quote.context.shippingTerms!, productMinor).grossMinor;
+        return { cadenceDays: group.cadenceDays, lineKeys, productMinor, shippingMinor, totalMinor: productMinor + shippingMinor };
+      });
+    }
     const accepted = acceptedRequest(request, snapshot);
     const signer = selected.selection ? selectionReview : acceptance;
     const token = terms || selected.selection ? signer.issuePromotionQuoteAcceptance({ request: accepted, quote: snapshot.quote,
@@ -329,7 +352,8 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
 function acceptedRequest(request: Request, snapshot: QuoteSnapshot): Request {
   const retained = (snapshot.quote.context as { starterRenewalTerms?: RenewalRetainedTerms } | undefined)?.starterRenewalTerms;
   const allocations = (snapshot.quote.context as Partial<BundleContext> | undefined)?.bundleAllocations;
-  return { ...request, ...(allocations ? { bundleEvidence: allocations } : {}), ...(retained ? { renewalPolicy: { minimumPayableMinor: retained.minimumPayableMinor,
+  const groups = (snapshot.quote.context as { renewalGroups?: RenewalGroupPrice[] } | undefined)?.renewalGroups;
+  return { ...request, ...(groups ? { renewalGroups: groups } : {}), ...(allocations ? { bundleEvidence: allocations } : {}), ...(retained ? { renewalPolicy: { minimumPayableMinor: retained.minimumPayableMinor,
     normalCadenceDays: retained.normalCadenceDays, starterIntervalDays: retained.starterPack!.starterIntervalDays,
     graduationCadenceDays: retained.starterPack!.graduation.cadenceDays, delivery2: retained.starterPack!.delivery2 } } : {}), pricePolicyBasis: snapshot.quote.lines.map(line => {
     const facts = line.catalogFacts;
@@ -402,9 +426,13 @@ export function projectQuote(snapshot: QuoteSnapshot, minimumProductPayableMinor
   const shippingMinor = (quote.shippingGross?.amountMinor ?? 0) - (quote.shippingDiscountGross?.amountMinor ?? 0);
   const interval = quote.context?.cadenceDays;
   const regularCadenceDays = retained?.starterPack?.graduation.cadenceDays ?? (terms ? graduationDays : interval);
-  const context = quote.context as (Partial<BundleContext> & { purchaseSelection?: PurchaseSelection }) | undefined;
+  const context = quote.context as (Partial<BundleContext> & { purchaseSelection?: PurchaseSelection; renewalGroups?: RenewalGroupPrice[] }) | undefined;
   const selection = context?.purchaseSelection;
-  const buyerSelection = context?.bundleSelection ?? selection;
+  const groups = context?.renewalGroups;
+  const buyerSelection = context?.bundleSelection ?? (groups && selection?.subscription ? {
+    ...selection, subscription: { ...selection.subscription, groups: groups.map(({ cadenceDays, lineKeys }) => ({ cadenceDays, lineKeys })) },
+  } : selection);
+  if (groups && (!buyerSelection?.subscription?.groups || !isPurchaseSelection(buyerSelection))) throw new Error('starter_quote_refresh_required');
   if (context?.bundleSelection && (!isPurchaseSelection(context.bundleSelection) || !context.bundleAllocations?.length || !selection)) {
     throw new Error('starter_quote_refresh_required');
   }
@@ -418,7 +446,12 @@ export function projectQuote(snapshot: QuoteSnapshot, minimumProductPayableMinor
     lineMinor: line.lineSubtotalGross.amountMinor, baseUnitMinor: line.catalogFacts?.baseUnitAmountMinor ?? line.unitPriceGross.amountMinor }));
   const renewing = selection ? lines.filter(line => line.mode === 'subscription') : lines;
   const nextSubtotal = selection ? renewing.reduce((sum, line) => sum + line.lineMinor, 0) : quote.subtotalGross.amountMinor;
-  const renewalSchedule = quote.context?.mode === 'subscription' && interval && regularCadenceDays
+  const renewalSchedule = groups && interval ? {
+    version: 1 as const, groups, changesAfterSecond: false, regularCadenceDays: interval,
+    nextTotalMinor: groups[0]!.totalMinor, nextShippingMinor: groups[0]!.shippingMinor,
+    regularTotalMinor: groups[0]!.totalMinor, regularShippingMinor: groups[0]!.shippingMinor,
+    revision: digest([quote.currency, quote.totalGross, quote.taxTotal, shippingMinor, shipping, buyerSelection, groups, lines]),
+  } : quote.context?.mode === 'subscription' && interval && regularCadenceDays
     ? makeRenewalSchedule({ lines: renewing, ...(selection ? { selection } : {}), currency: quote.currency, taxIncluded: quote.taxIncluded ?? true,
       taxMinor: quote.taxTotal?.amountMinor ?? 0, totalMinor: quote.totalGross.amountMinor, shipping, shippingMinor,
       cadenceDays: interval, regularCadenceDays, nextProductMinor: product ?? nextSubtotal })

@@ -21,13 +21,14 @@ export interface NativeRenewalCodec {
   /** Native dynamic tax authority binds tax amounts onto a net_fixed cycle snapshot before claim. */
   withTax?(snapshot: RenewalFrozenSnapshot, tax: RenewalDynamicTaxQuote): RenewalFrozenSnapshot;
 }
-export const subscriptionCorrelationSql = `o.subscription_cycle_id AS activation_cycle_id,
+export const subscriptionCorrelationSql = `ac.id AS activation_cycle_id,
  ac.status='paid' AS activation_cycle_paid,
  (SELECT count(*)::integer FROM public.subscription_cycles pc
   WHERE pc.subscription_id=s.id AND pc.status='paid' AND pc.scheduled_at<s.next_cycle_at) AS paid_cycle_count`;
-export const subscriptionCorrelationJoin = `LEFT JOIN public.subscription_activations a ON a.subscription_id=s.id
- LEFT JOIN public.commerce_orders o ON o.id=a.order_id
- LEFT JOIN public.subscription_cycles ac ON ac.id=o.subscription_cycle_id`;
+export const subscriptionCorrelationJoin = `LEFT JOIN public.subscription_purchase_group_links(NULL,s.id) purchase_group ON purchase_group.status='active'
+ LEFT JOIN public.subscription_activations a ON a.subscription_id=s.id
+ LEFT JOIN public.commerce_orders o ON o.id=coalesce(purchase_group.order_id,a.order_id)
+ LEFT JOIN public.subscription_cycles ac ON ac.id=coalesce(purchase_group.cycle_id,o.subscription_cycle_id)`;
 const SNAPSHOT_SQL = `SELECT s.id AS subscription_id,s.client_id,s.cadence_days,s.template_version,o.id AS activation_order_id,to_char(s.next_cycle_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS scheduled_at,t.*,
  to_char(t.unattended_charge_authorized_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS unattended_charge_authorized_at,
  ${subscriptionCorrelationSql},CASE WHEN public.subscription_method_has_recorded_ref(s.id)

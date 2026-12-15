@@ -848,6 +848,7 @@ export type { NativeRenewalCodec, SubscriptionQueryExecutor } from "./postgresRe
 export { NativeRenewalCadenceError } from "./nativeRenewalCadence.js";
 export { createNativeRenewalCodec } from "./nativeRenewalCodec.js";
 export { createPostgresPurchaseRenewalWriter, activateNativePurchaseWithRenewal } from "./nativePurchaseRenewal.js";
+export { activateNativePurchaseGroups, resumeNativePurchaseGroups, resolveNativePurchaseGroupRefund, simulateNativePurchaseGroupRefund } from "./nativePurchaseGroups.js";
 export type { NativeRenewalPurchaseFacts, SandboxMethodHealth } from "./nativePurchaseRenewal.js";
 export { createPostgresSandboxRenewalRail, createSandboxRenewalPolicy } from "./sandboxRenewalRail.js";
 export type { SandboxRenewalScenario } from "./sandboxRenewalRail.js";
@@ -937,6 +938,76 @@ export declare function createSubscriptionLifecycleMessages(delivery: Subscripti
         replayed: boolean;
     }>;
 };
+```
+## dist/subscriptions/nativePurchaseGroups.d.ts
+
+```ts
+import type { NativeRenewalPurchaseFacts } from "./nativePurchaseRenewal.js";
+import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
+/** Trusted sandbox host. Use independent commits for registration and resumption.
+ * The single paid order and its acceptance cover every group in the receipt. */
+export declare function activateNativePurchaseGroups(executor: SubscriptionQueryExecutor, input: {
+    orderId: string;
+    idempotencyKey: string;
+    capturedReference: string;
+    facts: NativeRenewalPurchaseFacts;
+    editWindowHours?: number;
+}): Promise<{
+    activation: Record<string, unknown>;
+    groups: {
+        cadenceDays: number;
+        sourceOrdinals: number[];
+        status: "pending" | "active" | "refunded" | "refund_required";
+        failureCode: string | null;
+        subscriptionId: string | null;
+        cycleId: string | null;
+    }[];
+    renewalAttachment: "pending" | "complete";
+}>;
+/** Retry registered duties without replaying purchase payment or consulting the current offer.
+ * Earlier interruptions before registration require the original purchase facts. */
+export declare function resumeNativePurchaseGroups(executor: SubscriptionQueryExecutor, orderId: string): Promise<{
+    activation: Record<string, unknown>;
+    groups: {
+        cadenceDays: number;
+        sourceOrdinals: number[];
+        status: "pending" | "active" | "refunded" | "refund_required";
+        failureCode: string | null;
+        subscriptionId: string | null;
+        cycleId: string | null;
+    }[];
+    renewalAttachment: "pending" | "complete";
+}>;
+/** Operator-only irreversible decision for an unactivated group. Return remaining
+ * paid units for the order refund port. Call again after verified reconciliation.
+ * This command itself never contacts a payment provider. */
+export declare function resolveNativePurchaseGroupRefund(executor: SubscriptionQueryExecutor, orderId: string, cadenceDays: number): Promise<{
+    status: "refunded" | "refund_required";
+    lines: {
+        sourceOrdinal: number;
+        quantity: number;
+    }[];
+}>;
+/** Explicit simulator-only completion of a previously fenced group. One
+ * receipt per order and cadence. No bank, provider or tax authority effect. */
+export declare function simulateNativePurchaseGroupRefund(executor: SubscriptionQueryExecutor, orderId: string, cadenceDays: number): Promise<{
+    kind: "sandbox_group_refund";
+    simulationId: string;
+    simulatedAt: string;
+    orderId: string;
+    cadenceDays: number;
+    currency: string;
+    amountMinor: number;
+    positions: {
+        sourceOrdinal: number;
+        lineKey: string;
+        quantity: number;
+        amountMinor: number;
+        vatRateBps: number;
+        netDeltaMinor: number;
+        taxDeltaMinor: number;
+    }[];
+}>;
 ```
 ## dist/subscriptions/nativePurchaseRenewal.d.ts
 
@@ -1838,8 +1909,8 @@ export interface NativeRenewalCodec {
     /** Native dynamic tax authority binds tax amounts onto a net_fixed cycle snapshot before claim. */
     withTax?(snapshot: RenewalFrozenSnapshot, tax: RenewalDynamicTaxQuote): RenewalFrozenSnapshot;
 }
-export declare const subscriptionCorrelationSql = "o.subscription_cycle_id AS activation_cycle_id,\n ac.status='paid' AS activation_cycle_paid,\n (SELECT count(*)::integer FROM public.subscription_cycles pc\n  WHERE pc.subscription_id=s.id AND pc.status='paid' AND pc.scheduled_at<s.next_cycle_at) AS paid_cycle_count";
-export declare const subscriptionCorrelationJoin = "LEFT JOIN public.subscription_activations a ON a.subscription_id=s.id\n LEFT JOIN public.commerce_orders o ON o.id=a.order_id\n LEFT JOIN public.subscription_cycles ac ON ac.id=o.subscription_cycle_id";
+export declare const subscriptionCorrelationSql = "ac.id AS activation_cycle_id,\n ac.status='paid' AS activation_cycle_paid,\n (SELECT count(*)::integer FROM public.subscription_cycles pc\n  WHERE pc.subscription_id=s.id AND pc.status='paid' AND pc.scheduled_at<s.next_cycle_at) AS paid_cycle_count";
+export declare const subscriptionCorrelationJoin = "LEFT JOIN public.subscription_purchase_group_links(NULL,s.id) purchase_group ON purchase_group.status='active'\n LEFT JOIN public.subscription_activations a ON a.subscription_id=s.id\n LEFT JOIN public.commerce_orders o ON o.id=coalesce(purchase_group.order_id,a.order_id)\n LEFT JOIN public.subscription_cycles ac ON ac.id=coalesce(purchase_group.cycle_id,o.subscription_cycle_id)";
 export declare function subscriptionRecord(value: unknown): Record<string, unknown>;
 /** @experimental */
 export declare function readPostgresRenewal(codec: NativeRenewalCodec, value: unknown): RenewalReadback;

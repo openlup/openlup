@@ -1,3 +1,8 @@
+export const purchaseGroups = {
+  table: "subscription_purchase_groups",
+  forward: /^db\/platform\/migrations\/[0-9]{14}_subscription_purchase_groups\.sql$/u,
+} as const;
+
 export const renewalUpgradeCohort = {
   table: "subscription_renewal_upgrade_cohort",
   // Capture and restore use the migration identity across installation plans and slots.
@@ -40,6 +45,7 @@ export const subscriptionsDomain = {
       "subscription_method_states",
       "subscription_activations",
       "subscription_terms_acceptances",
+      purchaseGroups.table,
     ],
     destinationSelections: [
       "subscription_destination_v2_selections",
@@ -100,6 +106,7 @@ export const subscriptionsDomain = {
       "subscription_renewal_attachments",
       "subscription_method_state_events",
       "subscription_terms_acceptances",
+      purchaseGroups.table,
     ],
     reminders: [
       "subscription_reminder_ledger",

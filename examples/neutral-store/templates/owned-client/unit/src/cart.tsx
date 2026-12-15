@@ -3,7 +3,7 @@ import {
   formatAmount, storefrontAnchor,
   type QuoteSessionSnapshot, type QuoteView,
 } from '@openlup/platform/storefront';
-import { createBrowserCart, editableCart, lineActions, selectionLineLabel, purchaseLabel, removeCartLine, selectionCadence, selectionMode, withPlan } from '@starter/shared/cart-draft';
+import { createBrowserCart, editableCart, lineActions, lineCadence, selectionLineLabel, purchaseLabel, removeCartLine, selectionCadence, selectionMode, withPlan } from '@starter/shared/cart-draft';
 import { quoteStateAnchors } from '@starter/shared/checkout-browser';
 import type { StoreConfig } from '@starter/shared/config';
 import type { Locale } from '@starter/shared/locales';
@@ -70,12 +70,14 @@ export function QuoteBreakdown({ quote, cart, products, locale }: { quote: Quote
   const pl = isPolish(locale);
   const tax = quote.derivedAmounts?.tax;
   const taxPendingAddress = quote.notAcceptableReason === 'tax_calculated_at_address';
-  const nextChargeDate = quote.recurringTotal && quote.cadenceDays
+  const plan = cart.schemaVersion === 2 ? cart.subscription : undefined;
+  const nextChargeDate = !plan?.groups && quote.recurringTotal && quote.cadenceDays
     ? (pl ? `${quote.cadenceDays} dni od płatności` : `${quote.cadenceDays} days after payment`)
     : null;
   const lineLabels = cart.lines.map(line => ({
     key: 'lineKey' in line ? line.lineKey : line.sku,
-    label: `${selectionLineLabel(products, line, locale)} × ${line.quantity}` + ('mode' in line ? ` — ${purchaseLabel(line.mode, locale)}` : ''),
+    label: `${selectionLineLabel(products, line, locale)} × ${line.quantity}` + ('mode' in line ? ` — ${purchaseLabel(line.mode, locale,
+      plan?.groups && lineCadence(plan, line.lineKey))}` : ''),
   }));
   return (
     <section className="summary" aria-label={pl ? 'Podsumowanie wyceny' : 'Quote summary'}>
@@ -112,7 +114,7 @@ export function QuoteBreakdown({ quote, cart, products, locale }: { quote: Quote
             : (pl ? 'Razem' : 'Total')}</dt>
           <dd>{formatAmount(quote.total, { locale })}</dd>
         </div>
-        {quote.recurringTotal && (
+        {!plan?.groups && quote.recurringTotal && (
           <div {...{ [attribute.value]: valueAnchor.recurring_total }}>
             <dt>{pl ? 'Kwota odnowienia' : 'Renewal price'}</dt>
             <dd>{formatAmount(quote.recurringTotal, { locale })}</dd>
@@ -130,9 +132,11 @@ export function QuoteBreakdown({ quote, cart, products, locale }: { quote: Quote
           <h3>{pl ? 'Warunki subskrypcji' : 'Subscription disclosures'}</h3>
           <ul>
             {quote.disclosures.map(disclosure => (
-              <li key={disclosure.kind}>
+              <li key={`${disclosure.kind}-${disclosure.cadenceDays ?? ''}`}>
                 {disclosure.summary}
-                {disclosure.recurringAmount ? ` (${formatAmount(disclosure.recurringAmount, { locale })})` : ''}
+                {disclosure.recurringAmount && (plan?.groups
+                  ? <strong> — {formatAmount(disclosure.recurringAmount, { locale })}</strong>
+                  : ` (${formatAmount(disclosure.recurringAmount, { locale })})`)}
               </li>
             ))}
           </ul>
@@ -306,6 +310,8 @@ export function CartView({
 
   const presentation = deriveQuotePresentation(cart, localValidation.ok && !Object.keys(draftQty).length, snapshot);
   const quote = presentation.showTotals ? snapshot.quote : null;
+  const modeLabel = (mode: 'one_time' | 'subscription') => mode === 'subscription' && cart.schemaVersion === 2 && cart.subscription?.groups
+    ? (pl ? 'Subskrypcja' : 'Subscription') : purchaseLabel(mode, locale);
   const heading = pl ? 'Koszyk' : 'Cart';
   const entryText = (key: keyof typeof selectionEntryCopy) => selectionEntryCopy[key][locale];
 
@@ -322,9 +328,12 @@ export function CartView({
           {([['offered', selectionChoice.offered], ['current', selectionChoice.held]] as const).map(([source, selection]) =>
             <div key={source}><h3>{entryText(source)}</h3>
               <p>{selectionMode(selection) === 'one_time' ? (pl ? 'Jednorazowo' : 'One-time')
-                : (pl ? `Co ${selectionCadence(selection)} dni` : `Every ${selectionCadence(selection)} days`)}</p>
+                : selection.schemaVersion === 2 && selection.subscription?.groups
+                  ? (pl ? 'Osobne subskrypcje' : 'Separate subscriptions')
+                  : (pl ? `Co ${selectionCadence(selection)} dni` : `Every ${selectionCadence(selection)} days`)}</p>
               <ul>{selection.lines.map(line => <li key={'lineKey' in line ? line.lineKey : line.sku}>
-                {selectionLineLabel(products, line, locale)} × {line.quantity}{'mode' in line && ` — ${purchaseLabel(line.mode, locale)}`}
+                {selectionLineLabel(products, line, locale)} × {line.quantity}{'mode' in line && ` — ${purchaseLabel(line.mode, locale,
+                  selection.schemaVersion === 2 && selection.subscription?.groups ? lineCadence(selection.subscription, line.lineKey) : undefined)}`}
               </li>)}</ul>
             </div>)}
           <div className="actions">
@@ -389,11 +398,19 @@ export function CartView({
                       {actions && 'mode' in line && <label>
                         <span>{pl ? 'Tryb zakupu' : 'Purchase mode'}</span>
                         <select data-line-mode="" disabled={!actions.canChange} value={line.mode} onChange={() => commitCart(actions.change())}>
-                          {[line.mode, actions.other].map(mode => <option key={mode} value={mode}>{purchaseLabel(mode, locale)}</option>)}
+                          {[line.mode, actions.other].map(mode => <option key={mode} value={mode}>{modeLabel(mode)}</option>)}
+                        </select>
+                      </label>}
+                      {cart.schemaVersion === 2 && (config.offer.independentRenewals || cart.subscription?.groups)
+                        && 'mode' in line && line.mode === 'subscription' && <label>
+                        <span>{pl ? 'Częstotliwość (dni)' : 'Cadence (days)'}</span>
+                        <select data-line-cadence="" value={lineCadence(cart.subscription, key)}
+                          onChange={event => commitCart(withPlan(config, cart.lines, cart.subscription, { key, days: Number(event.target.value) }))}>
+                          {config.offer.cadenceDays.map(days => <option key={days} value={days}>{days}</option>)}
                         </select>
                       </label>}
                       {actions?.canAdd && <button type="button" data-add-alternate="" onClick={() => commitCart(actions.add())}>
-                        + {purchaseLabel(actions.other, locale)}
+                        + {modeLabel(actions.other)}
                       </button>}
                       <button type="button" onClick={() => removeLine(key)}>
                         {pl ? 'Usuń' : 'Remove'}
@@ -420,7 +437,7 @@ export function CartView({
                     <option value="subscription">{pl ? 'Subskrypcja' : 'Subscription'}</option>
                   </select>
                 </label>}
-                {selectionMode(cart) === 'subscription' && (
+                {selectionMode(cart) === 'subscription' && !(cart.schemaVersion === 2 && (config.offer.independentRenewals || cart.subscription?.groups)) && (
                   <label>
                     <span>{pl ? 'Częstotliwość (dni)' : 'Cadence (days)'}</span>
                     <select

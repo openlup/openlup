@@ -26,6 +26,33 @@ export function utf8ByteLength(text: string): number {
   return encoder.encode(text).byteLength;
 }
 
+// The buyer selects a bundle once, but its price and renewal are tied to the physical lines.
+export function groupedRenewalItems(quote: Pick<OfferQuote, 'purchaseSelection' | 'renewalSchedule'> & {
+  lines: readonly Pick<OfferQuote['lines'][number], 'lineKey' | 'bundleLineKey' | 'sku' | 'quantity' | 'lineMinor'>[];
+}) {
+  const selected = quote.purchaseSelection?.subscription?.groups;
+  const prices = quote.renewalSchedule?.groups;
+  if (!selected && !prices) return;
+  if (!selected || !prices || prices.length !== selected.length || prices.length < 2) throw new Error('subscription_disclosure_required');
+  return prices.map((price, index) => {
+    const group = selected[index]!;
+    const lines = quote.lines.filter(line => group.lineKeys.includes((line.bundleLineKey ?? line.lineKey)!));
+    if (price.cadenceDays !== group.cadenceDays || lines.length !== price.lineKeys.length
+      || lines.some(line => !line.lineKey || !price.lineKeys.includes(line.lineKey))
+      || lines.reduce((sum, line) => sum + line.lineMinor, 0) !== price.productMinor
+      || price.totalMinor !== price.productMinor + price.shippingMinor) throw new Error('subscription_disclosure_mismatch');
+    const products = group.lineKeys.map(key => {
+      const item = quote.purchaseSelection!.lines.find(line => line.lineKey === key);
+      const parts = lines.filter(line => (line.bundleLineKey ?? line.lineKey) === key);
+      if (!item || !parts.length) throw new Error('subscription_disclosure_required');
+      if (!item.bundle) return `${item.sku} × ${item.quantity}`;
+      const contents = parts.map(part => `${part.sku} × ${part.quantity}`).join(', ');
+      return `${item.bundle.code} × ${item.quantity} (${contents})`;
+    }).join(', ');
+    return { ...price, products };
+  });
+}
+
 /**
  * Builds the clear, conspicuous inline recurring-billing disclosure required before
  * payment entry for subscription checkout (ROSCA / CA ARL).
@@ -89,7 +116,20 @@ export function buildRoscaDisclosure(input: {
   const items = quote.purchaseSelection?.lines;
   const summary = (mode: 'one_time' | 'subscription') => items?.filter(line => line.mode === mode)
     .map(line => `${line.bundle?.code ?? line.sku} × ${line.quantity}`).join(', ');
-  const renderedDisclosure = items?.some(line => line.mode === 'one_time')
+  const independent = groupedRenewalItems(quote)?.map(group => {
+    const { products } = group;
+    return pl ? `${products} co ${group.cadenceDays} dni od płatności za ${charge(group.totalMinor, group.shippingMinor)}.`
+      : `${products} every ${group.cadenceDays} days from payment for ${charge(group.totalMinor, group.shippingMinor)}.`;
+  }).join(' ');
+  const once = summary('one_time');
+  const renderedDisclosure = independent ? (pl
+    ? `Dziś płacisz łącznie ${charge(quote.totalMinor, quote.shippingMinor)}. Wszystkie produkty wyślemy razem.${once ? ' Tylko dziś kupujesz ' + once + '.' : ''} `
+      + `Zgadzasz się na osobne automatyczne obciążenia i dostawy do anulowania. ${independent} Kwoty zawierają podatek. `
+      + `Opóźniona dostawa może przesunąć kolejny termin. Każdą subskrypcję możesz anulować przed następnym obciążeniem na stronie ${cancelPath}.`
+    : `You pay ${charge(quote.totalMinor, quote.shippingMinor)} today. All items ship together.${once ? ' Today only — ' + once + '.' : ''} `
+      + `You authorize separate automatic charges and deliveries until canceled. ${independent} Prices include tax. `
+      + `A late delivery may delay the next charge. Cancel each subscription online before its next charge at ${cancelPath}.`)
+    : items?.some(line => line.mode === 'one_time')
     ? (pl
       ? `Dziś płacisz ${money(quote.totalMinor)}. Tylko dziś kupujesz ${summary('one_time')}. W każdej dostawie otrzymasz ${summary('subscription')}. `
       : `You pay ${money(quote.totalMinor)} today. Today only — ${summary('one_time')}. Every delivery — ${summary('subscription')}. `) + terms

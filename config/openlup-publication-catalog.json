@@ -10298,6 +10298,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/subscriptions/nativePurchaseGroups.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/subscriptions/nativePurchasePriceList.ts",
       "class": "public-output"
     },
@@ -31951,6 +31955,18 @@
     },
     {
       "path": "tests/postgres/checkoutBundles.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/checkoutGroupAlignment.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/checkoutGroupFixture.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/checkoutGroups.test.ts",
       "class": "public-output"
     },
     {

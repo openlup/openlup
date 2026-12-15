@@ -15,6 +15,20 @@ export function createSettingsBindings({ db, configuration }: {
   const config = selectConfiguration(configuration);
   const file = 'owned/store.config.ts';
   const entries: Record<string, SettingsFileEntry> = {
+    'offer.independentRenewals': {
+      value: config.offer?.independentRenewals ?? false,
+      location: { file, symbol: 'offer.independentRenewals' },
+      descriptor: {
+        domain: 'commerce',
+        goal: 'Let buyers choose separate delivery intervals for recurring lines in a v2 sandbox store.',
+        schema: z.boolean(),
+        effect: {
+          appliesTo: 'New purchases with multiple renewal intervals.',
+          frozenOn: ['Accepted orders and active subscriptions keep their agreed schedules.'],
+          impact: 'customer-promise',
+        },
+      },
+    },
     'offer.bundleSales': {
       value: config.offer?.bundleSales ?? true,
       location: { file, symbol: 'offer.bundleSales' },

@@ -3,7 +3,8 @@ import type { PgExecutor } from './postgresDispatchStore.js';
 
 /** Server-authorized projection; database browser roles have no direct access. */
 export async function readDeliveryAlignment(db: PgExecutor, fulfillmentRef: string): ReturnType<DeliveryAlignmentPort['read']> {
-  const result = await db.query(`SELECT alignment.state, alignment.aligned_next_cycle_at
+  const result = await db.query(`SELECT alignment.state, CASE WHEN min(alignment.subscription_id::text) OVER () = max(alignment.subscription_id::text) OVER ()
+      THEN alignment.aligned_next_cycle_at END AS aligned_next_cycle_at
     FROM public.fulfillment_shipments shipment
     LEFT JOIN public.subscription_delivery_alignment_cases alignment ON alignment.predecessor_order_id=shipment.order_id
     WHERE shipment.id=$1::uuid

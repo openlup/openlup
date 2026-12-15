@@ -164,6 +164,21 @@
       "tests/postgres/subscriptionLifecycleClosureFixture.ts",
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
+    "tests/postgres/checkoutGroupAlignment.test.ts": [
+      "@starter",
+      "tests/postgres/checkoutBundleFixture.ts",
+      "tests/postgres/checkoutGroupFixture.ts",
+      "tests/postgres/subscriptionLifecycleClosureFixture.ts",
+      "tests/postgres/subscriptionNativeFixture.ts"
+    ],
+    "tests/postgres/checkoutGroups.test.ts": [
+      "@starter",
+      "tests/postgres/catalogPublicationFixture.ts",
+      "tests/postgres/checkoutBundleFixture.ts",
+      "tests/postgres/checkoutGroupFixture.ts",
+      "tests/postgres/subscriptionLifecycleClosureFixture.ts",
+      "tests/postgres/subscriptionNativeFixture.ts"
+    ],
     "tests/postgres/checkoutInlineRecovery.test.ts": [
       "@starter",
       "tests/postgres/subscriptionLifecycleClosureFixture.ts",

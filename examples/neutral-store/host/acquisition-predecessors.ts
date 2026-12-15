@@ -7,7 +7,7 @@ import type { StoreConfig } from '../shared/config.ts';
 import { isInitialCheckoutOrder } from './recurring-fence.ts';
 import type { AcquisitionFinancialPolicy, CommerceQuoteDiscount, CreateQuoteResponse } from '@openlup/platform/pricing';
 import type { PromotionRow } from '@openlup/core/promo';
-import { activateNativePurchaseWithRenewal, createPostgresNativeCheckoutSubscriptionPort, type GovernedPricingMode, type NativeRenewalPurchaseFacts } from '@openlup/platform/subscriptions';
+import { activateNativePurchaseGroups, activateNativePurchaseWithRenewal, createPostgresNativeCheckoutSubscriptionPort, type GovernedPricingMode, type NativeRenewalPurchaseFacts } from '@openlup/platform/subscriptions';
 import type { RenewalRetainedTerms } from '@openlup/platform/subscriptions/contracts';
 import { parseShippingTerms, resolveThresholdShipping, type ShippingTerms } from '@openlup/platform/shipping';
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
@@ -140,11 +140,13 @@ export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string, 
       SELECT a.id FROM public.subscription_activations a
       LEFT JOIN public.subscription_renewal_terms t ON t.subscription_id=a.subscription_id
       WHERE a.order_id=o.id AND a.state IN ('provisional','active') AND t.subscription_id IS NULL
-    ) AS id, o.metadata#>'{quoteSnapshot,quote,context,purchaseSelection}' AS selection
+    ) AS id, o.metadata#>'{quoteSnapshot,quote,context,purchaseSelection}' AS selection,
+      EXISTS (SELECT 1 FROM public.subscription_purchase_group_links(o.id,NULL) g WHERE g.order_id=o.id
+        AND g.status IN ('pending','refund_required')) AS group_pending
       ${operatorDetail ? ', public.payment_order_refunds(o.id) AS refunds' : ''}
     FROM public.commerce_orders o WHERE o.id=$1::uuid`, [orderRef]);
   return {
-    ...(order?.id ? { activationPending: true as const } : {}),
+    ...(order?.id || order?.group_pending ? { activationPending: true as const } : {}),
     ...(operatorDetail && Array.isArray(order?.refunds) ? { refunds: order.refunds } : {}),
     ...(isStoredPurchaseSelection(order?.selection) ? { purchaseLines: order.selection.lines } : {}),
   };
@@ -215,7 +217,8 @@ async function hasLegacyAcquisitionReceipt(db: NativeCheckoutQuery, subscription
 /** Defer a charge when purchase evidence conflicts. Repair a missing legacy receipt only from the accepted draft.
  * The catalogue also contains imported subscriptions with no starter checkout contract. */
 export async function ensureStarterRenewalEvidence(db: NativeCheckoutQuery, subscriptionId: string) {
-  const { rows: [purchase] } = await db.query(`SELECT a.order_id, a.client_id, a.subscription_id, i.channel_key, t.settlement_channel_key,
+  const { rows: [purchase] } = await db.query(`SELECT a.order_id, s.client_id, s.id AS subscription_id, i.channel_key, t.settlement_channel_key,
+      g.order_id IS NOT NULL AS grouped,
       o.metadata#>'{quoteSnapshot,quote,context,termsDisclosure}' AS disclosure,
       o.metadata#>'{quoteSnapshot,quote,context,renewalScheduleRevision}' AS schedule,
       o.metadata#>'{quoteSnapshot,quote,context,renewalLegalRevision}' AS legal,
@@ -223,10 +226,14 @@ export async function ensureStarterRenewalEvidence(db: NativeCheckoutQuery, subs
       ((o.metadata#>'{quoteSnapshot,quote,context}') ? 'termsDisclosure'
         OR (o.metadata#>'{orderDraftSnapshot,context}') ? 'termsDisclosure') AS has_evidence,
       o.metadata#>'{quoteSnapshot,quote,taxIncluded}' AS tax_included
-    FROM public.subscription_activations a JOIN public.commerce_orders o ON o.id=a.order_id
+    FROM public.subscriptions s
+    LEFT JOIN public.subscription_purchase_group_links(NULL,s.id) g ON g.status='active'
+    JOIN public.subscription_activations a ON a.client_id=s.client_id
+      AND (a.order_id=g.order_id OR (g.order_id IS NULL AND a.subscription_id=s.id))
+    JOIN public.commerce_orders o ON o.id=a.order_id
     LEFT JOIN public.commerce_settlement_intents i ON i.order_id=a.order_id
-    LEFT JOIN public.subscription_renewal_terms t ON t.subscription_id=a.subscription_id
-    WHERE a.subscription_id=$1::uuid AND o.metadata#>>'{quoteSnapshot,quote,context,starterRequest}' IS NOT NULL`, [subscriptionId]);
+    LEFT JOIN public.subscription_renewal_terms t ON t.subscription_id=s.id
+    WHERE s.id=$1::uuid AND o.metadata#>>'{quoteSnapshot,quote,context,starterRequest}' IS NOT NULL`, [subscriptionId]);
   if (!purchase) return null;
   if (!purchase.channel_key || purchase.channel_key !== purchase.settlement_channel_key) return 'starter_subscription_settlement_mismatch';
   const original = readStoredTermsDisclosure(purchase.disclosure);
@@ -240,7 +247,7 @@ export async function ensureStarterRenewalEvidence(db: NativeCheckoutQuery, subs
     saved = await recordSubscriptionTermsAcceptance(db, { ...identity, subscriptionId, ...original });
   }
   if (!saved) return 'subscription_disclosure_required';
-  return saved.subscriptionId === purchase.subscription_id
+  return saved.subscriptionId === (purchase.grouped ? null : purchase.subscription_id)
     && original.disclosureVersion === saved.disclosureVersion && original.renderedDisclosure === saved.renderedDisclosure
     && original.pricingMode === saved.pricingMode && Date.parse(original.acceptedAt) === Date.parse(saved.acceptedAt)
     ? null : 'subscription_disclosure_mismatch';
@@ -339,7 +346,7 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
     let subscriptionId: string | null = null;
     // The durable paid attachment stays pending if the accepted evidence cannot be saved.
     // Replaying the same order retries the immutable record, including after an acknowledgement loss.
-    const beforeRenewalCompletion = async (id: string) => {
+    const beforeRenewalCompletion = async (id: string | null) => {
       subscriptionId = id;
       const context = quote.context as Record<string, unknown> | undefined;
       const disclosure = readStoredTermsDisclosure(context?.termsDisclosure);
@@ -377,6 +384,14 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
       },
       lines,
     };
+    if ((quote.context as { renewalGroups?: unknown } | undefined)?.renewalGroups) {
+      await beforeRenewalCompletion(null);
+      const result = await activateNativePurchaseGroups(db, {
+        orderId: input.orderId, idempotencyKey: `activate:${input.orderId}`, capturedReference: input.capturedReference, facts,
+        ...(input.editWindowHours === undefined ? {} : { editWindowHours: input.editWindowHours }),
+      });
+      return { renewalAttachment: result.renewalAttachment, subscriptionId: result.groups.find(group => group.subscriptionId)?.subscriptionId ?? null };
+    }
     const result = await activateNativePurchaseWithRenewal(db, {
       orderId: input.orderId,
       idempotencyKey: `activate:${input.orderId}`,

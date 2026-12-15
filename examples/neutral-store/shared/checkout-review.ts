@@ -56,6 +56,12 @@ export function sameSelection(selection: PurchaseSelection, other: unknown): boo
   return isPurchaseSelection(other) && other.configuration === selection.configuration
     && other.subscription?.cadenceDays === selection.subscription?.cadenceDays
     && other.subscription?.offerVersion === selection.subscription?.offerVersion
+    && other.subscription?.groups?.length === selection.subscription?.groups?.length
+    && (selection.subscription?.groups ?? []).every((group, index) => {
+      const match = other.subscription?.groups?.[index];
+      return match?.cadenceDays === group.cadenceDays && match.lineKeys.length === group.lineKeys.length
+        && group.lineKeys.every(key => match.lineKeys.includes(key));
+    })
     && selection.lines.length === other.lines.length && selection.lines.every(line => other.lines.some(item =>
       item.lineKey === line.lineKey && item.mode === line.mode && item.sku === line.sku && item.quantity === line.quantity
       && item.bundle?.code === line.bundle?.code && sameChoices(line.bundle?.choices, item.bundle?.choices)));
