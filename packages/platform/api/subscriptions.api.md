@@ -1925,7 +1925,7 @@ export interface NativeRenewalCodec {
     withTax?(snapshot: RenewalFrozenSnapshot, tax: RenewalDynamicTaxQuote): RenewalFrozenSnapshot;
 }
 export declare const subscriptionCorrelationSql = "ac.id AS activation_cycle_id,\n ac.status='paid' AS activation_cycle_paid,\n (SELECT count(*)::integer FROM public.subscription_cycles pc\n  WHERE pc.subscription_id=s.id AND pc.status='paid' AND pc.scheduled_at<s.next_cycle_at) AS paid_cycle_count";
-export declare const subscriptionCorrelationJoin = "LEFT JOIN public.subscription_purchase_group_links(NULL,s.id) purchase_group ON purchase_group.status='active'\n LEFT JOIN public.subscription_activations a ON a.subscription_id=s.id\n LEFT JOIN public.commerce_orders o ON o.id=coalesce(purchase_group.order_id,a.order_id)\n LEFT JOIN public.subscription_cycles ac ON ac.id=coalesce(purchase_group.cycle_id,o.subscription_cycle_id)";
+export declare const subscriptionCorrelationJoin = "LEFT JOIN public.subscription_renewal_purchase_terms(s.id) purchase(facts) ON true\n LEFT JOIN public.subscription_activations a ON a.subscription_id=s.id\n LEFT JOIN public.commerce_orders o ON o.id=coalesce((purchase.facts#>>'{purchaseGroup,orderId}')::uuid,a.order_id)\n LEFT JOIN public.subscription_cycles ac ON ac.id=coalesce((purchase.facts#>>'{purchaseGroup,cycleId}')::uuid,o.subscription_cycle_id)";
 export declare function subscriptionRecord(value: unknown): Record<string, unknown>;
 /** @experimental */
 export declare function readPostgresRenewal(codec: NativeRenewalCodec, value: unknown): RenewalReadback;
