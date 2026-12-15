@@ -1206,8 +1206,8 @@ export declare const verdictSchema: z.ZodObject<{
         lines: z.ZodArray<z.ZodObject<{
             lineKey: z.ZodOptional<z.ZodString>;
             mode: z.ZodOptional<z.ZodEnum<{
-                subscription: "subscription";
                 one_time: "one_time";
+                subscription: "subscription";
             }>>;
             sku: z.ZodString;
             quantity: z.ZodNumber;
@@ -1336,8 +1336,8 @@ export declare const browserVerdictSchema: z.ZodObject<{
         lines: z.ZodArray<z.ZodObject<{
             lineKey: z.ZodOptional<z.ZodString>;
             mode: z.ZodOptional<z.ZodEnum<{
-                subscription: "subscription";
                 one_time: "one_time";
+                subscription: "subscription";
             }>>;
             sku: z.ZodString;
             quantity: z.ZodNumber;

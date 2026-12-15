@@ -1112,8 +1112,10 @@
       "@managedCompat"
     ],
     "tests/postgres/subscriptionRetainedRenewal.test.ts": [
+      "packages/core/docs/guide/upgrade/database-migrations.md",
       "tests/postgres/subscriptionNativeFixture.ts",
       "tests/postgres/subscriptionPublicRenewal.worker.mjs",
+      "tests/postgres/subscriptionPublicRenewalCases.ts",
       "tests/postgres/subscriptionPublicRenewalFixture.ts",
       "tests/postgres/subscriptionStockWaitCases.ts"
     ],
