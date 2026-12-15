@@ -49,9 +49,9 @@ describe("tarball gate", () => {
     const readPlatform = (key: string) => key === "packages/platform/package.json" || key === `packages/platform/${path}` ? encode("{}") : undefined;
     expect(checkTarballEntries(platform, [{ path: "package.json", bytes: encode("{}") }, { path, bytes: encode("{}") }], readPlatform).map((f) => f.rule)).toEqual(["package-content-allowlist"]);
   });
-  it("admits only the two tracked Platform settings artefacts", () => {
+  it("admits only the tracked Platform settings and jobs artefacts", () => {
     const platform = { name: "@openlup/platform", directory: "packages/platform", publish: true };
-    const files = ["settings-catalog.json", "settings-refusals.json"];
+    const files = ["settings-catalog.json", "settings-refusals.json", "jobs-catalog.json"];
     const packedFile = (path: string, bytes = "{}") => ({ path, bytes: encode(bytes) });
     const read = (path: string) => ["package.json", ...files].some(file => path === "packages/platform/" + file)
       ? encode("{}") : undefined;
@@ -60,6 +60,7 @@ describe("tarball gate", () => {
     expect(check(files.map(file => packedFile(file)))).toEqual([]);
     expect(check([packedFile(files[0]!, "{ }")])).toEqual(["changed-file"]);
     expect(check([packedFile("settings-other.json")])).toEqual(["package-content-allowlist"]);
+    expect(check([packedFile("jobs-other.json")])).toEqual(["package-content-allowlist"]);
     expect(check([packedFile("src/inventory/settings-data.json")])).toEqual(["package-content-allowlist"]);
     expect(rules(packed([[files[0]!, "{}"]]))).toEqual(["package-content-allowlist"]);
   });

@@ -56,6 +56,8 @@ Pin exact versions and upgrade all `@openlup/*` packages together.
 
 ### How-to: operate
 
+- [Background jobs](how-to/operate/background-jobs.md)
+- [Jobs catalogue](how-to/operate/jobs-catalogue.md)
 - [Configure settings](how-to/operate/configure-settings.md)
 - [Settings catalogue](how-to/operate/settings-catalogue.md)
 - [Connect to PostgreSQL](how-to/operate/connect-postgresql.md)

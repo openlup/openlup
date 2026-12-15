@@ -2221,3 +2221,83 @@ it.each([
   writeFileSync(target, original.replace(needle, replacement));
   expect(() => proveHeavyManagedConsumer(consumer)).toThrow();
 });
+
+it("discovers background-jobs guidance via openlup-context and executes openlup jobs CLI from installed tarballs", () => {
+  const { app, consumer, bin, environment, write } = packedCatalogue();
+  const core = join(consumer, "node_modules/@openlup/core");
+
+  for (const [query, expectedPath] of [
+    ["background jobs", "docs/guide/how-to/operate/background-jobs.md"],
+    ["promotion-claim-sweep", "docs/guide/how-to/operate/jobs-catalogue.md"],
+  ] as const) {
+    const search = JSON.parse(execFileSync(
+      process.execPath,
+      [join(core, "src/openlup-context.js"), "search", query, "--limit", "20", "--json"],
+      { cwd: app, env: environment, encoding: "utf8" },
+    )) as { hits: Array<{ file: string; reason: string }> };
+    expect(search.hits.some(hit => hit.file.endsWith(expectedPath))).toBe(true);
+  }
+
+  const list = JSON.parse(execFileSync(
+    process.execPath,
+    [bin, "jobs", "list", "--json"],
+    { cwd: app, env: environment, encoding: "utf8" },
+  )) as { formatVersion: number; mode: string; entries: Array<{ definitionId: string }> };
+  expect(list.formatVersion).toBe(1);
+  expect(list.mode).toBe("catalog");
+  expect(list.entries.length).toBe(9);
+
+  const show = JSON.parse(execFileSync(
+    process.execPath,
+    [bin, "jobs", "show", "subscriptions-renewal", "--json"],
+    { cwd: app, env: environment, encoding: "utf8" },
+  )) as { catalogEntry: { definitionId: string; policyRefs: Array<{ key: string }> } };
+  expect(show.catalogEntry.definitionId).toBe("subscription-renewal");
+  expect(show.catalogEntry.policyRefs.length).toBe(4);
+
+  const explain = JSON.parse(execFileSync(
+    process.execPath,
+    [bin, "jobs", "explain", "cron_cadence_quantized", "--json"],
+    { cwd: app, env: environment, encoding: "utf8" },
+  )) as { kind: string; explanation: { code: string; fix: string } };
+  expect(explain.kind).toBe("diagnostic_code");
+  expect(explain.explanation.code).toBe("cron_cadence_quantized");
+
+  const appModule = write("jobs-app.mjs", `
+import {
+  composeStoreJobs,
+  createOutboxDispatchStoreJob,
+  createPromotionClaimSweepStoreJob,
+} from "@openlup/platform/composition";
+
+export function createJobsInput() {
+  return {
+    composition: composeStoreJobs([
+      createOutboxDispatchStoreJob({ requiredEffects: ["email"], budgetMs: 8000, hostTimeoutMs: 60000, runDispatch: async () => {} }),
+      createPromotionClaimSweepStoreJob({ schedule: { kind: "cadence_seconds", seconds: 90 }, sweep: async () => ({ checked: 0, updated: 0 }) }),
+    ], { storeId: "cold-store", profile: "native", buildId: "cold-build-1" }),
+    runnerMode: "http-cron",
+    runtimeIdentityStatus: "matched",
+    asOf: "2099-01-01T00:00:00.000Z",
+    observations: {
+      "outbox-dispatch": { bound: true, proven: true, lastStatus: "success", lastSuccessAt: "2099-01-01T00:00:00.000Z" },
+      "promotion-claim-sweep": { bound: true, proven: true, lastStatus: "success", lastSuccessAt: "2098-12-31T23:55:00.000Z" },
+    },
+  };
+}
+`);
+
+  const doctor = JSON.parse(execFileSync(
+    process.execPath,
+    [bin, "jobs", "doctor", "--app", appModule, "--json"],
+    { cwd: app, env: environment, encoding: "utf8" },
+  )) as {
+    state: string;
+    report: { ok: boolean; status: string; findings: Array<{ code: string }> };
+    cronManifest: { crons: Array<{ instanceKey: string; effectiveIntervalSeconds: number }> };
+  };
+  expect(doctor.report.ok).toBe(true);
+  expect(doctor.report.status).toBe("degraded");
+  expect(doctor.report.findings.map(f => f.code)).toContain("cron_cadence_quantized");
+  expect(doctor.cronManifest.crons.find(c => c.instanceKey === "promotion-claim-sweep")?.effectiveIntervalSeconds).toBe(120);
+}, 30_000);

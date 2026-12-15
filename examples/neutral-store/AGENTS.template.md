@@ -170,3 +170,15 @@ docker compose --project-name "$PROJECT" exec -T application ./lifecycle setting
 
 Use the store's configuration and SKU. Read the effect, uncertainty and any
 remediation before using the documented installation change mechanism.
+
+## Inspect and compose background jobs
+
+Run read-only job discovery before editing schedules, outbox handlers, or lease wiring:
+
+```sh
+npx --no -- openlup jobs list --json
+npx --no -- openlup jobs show subscription-renewal --json
+npx --no -- openlup jobs explain cron_cadence_quantized --json
+```
+
+When you compose store and custom jobs via `composeStoreJobs` (`@openlup/platform/composition`), pass an application-owned inspection module exporting `createJobsInput()` via `--app <module>` to `npx --no -- openlup jobs doctor --app <module> --json`, pass `storeJobs.jobs` through `createNodeHost({ scheduledJobs })` (or project `ScheduledJobDeclaration[]` entries with `projectCronManifest(storeJobs)` for `serveNode({ schedulerJobs, scheduledJobHandlers })`). See `node_modules/@openlup/core/docs/guide/how-to/operate/background-jobs.md`, `node_modules/@openlup/core/docs/guide/how-to/operate/jobs-catalogue.md`, and `node_modules/@openlup/core/docs/guide/how-to/operate/self-host.md#select-background-work`.

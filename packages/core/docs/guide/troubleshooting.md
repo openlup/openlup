@@ -88,4 +88,16 @@ starter. If you use an older starter, including 1.5.1, upgrade the starter first
 | `storefront_verdict_invalid` | A verdict file of this run does not match format version 1. | Write the verdict as format version 1 and correct the path it names. |
 | `storefront_verdict_version_unsupported` | The installed parser does not know the verdict's `formatVersion`. | Read it with an `@openlup/platform` version that supports its format. |
 
+## Background jobs and scheduling
+
+| Code | What was observed | First check or fix |
+| --- | --- | --- |
+| `cron_cadence_quantized` | A sub-minute or non-divisor `cadence_seconds` interval rounded up on minute-aligned HTTP cron ticks. | Account for the quantized effective interval, switch `runnerMode` to `worker`, or align the schedule to cron divisors. |
+| `job_constraint_max_gap_exceeded` | Worst-case gap or last-success age exceeded a SQL readiness window (such as 900 s for promotion claim sweep). | Tighten the schedule, reduce queue delay or duration, and rerun `openlup jobs doctor --app <module>`. |
+| `job_constraint_host_margin_exceeded` | Configured job timeout or `softBudgetMs` violated the minimum 2 s host margin. | Lower job timeout/budget or raise `hostTimeoutBudgetSeconds` to leave at least 2 s headroom. |
+| `job_runtime_identity_unseeded` / `job_runtime_identity_mismatch` | Runtime identity fence is unseeded or belongs to a restored snapshot from another environment. | Keep cron paused until the environment runtime identity is seeded or intentionally repaired. |
+| `store_job_double_lease_forbidden` | Both an internal SQL lock (`self_fenced`) and an outer scheduler lease were configured. | Remove the outer `lease` from `self_fenced` jobs; see [Background jobs](how-to/operate/background-jobs.md). |
+
+Run `npx openlup jobs explain <code-or-job-id>` or inspect the [Jobs catalogue](how-to/operate/jobs-catalogue.md) for constraint and linked-policy details.
+
 For all other codes, consult the [refusal-code reference](reference/refusal-codes.md).

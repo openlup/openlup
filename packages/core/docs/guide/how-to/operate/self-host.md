@@ -262,6 +262,8 @@ send the returned header values with the corresponding body.
 
 ## Select background work
 
+Compose domain and custom jobs with `composeStoreJobs` and the typed builders in [Background jobs](background-jobs.md) (see all defaults and linked policies in the [Jobs catalogue](jobs-catalogue.md)), and inspect any store graph read-only with `npx openlup jobs doctor --app <module> --json`.
+
 Supply `cron` to `serveNode` to register in-process timers. Use the deployment's
 job declarations or an explicit `schedulerJobs` selection. A matching
 `scheduledJobHandlers` entry runs directly; otherwise the host invokes the job's

@@ -36,10 +36,11 @@ limits](../../reference/limits.md) before choosing an installation path.
   Select only capabilities the adapter implements, supply credentials and
   outbound admission, and verify callback signatures over untouched bytes.
   An offline conformance result does not certify a live provider account.
-- [ ] **Check background work and locks.** Explicitly select jobs and their
-  handlers or reachable guarded HTTP entrypoints using [background-work
-  composition](self-host.md#select-background-work). Check UTC scheduling,
-  session-affine cluster locking, durable leases and replay behavior; a timer
+- [ ] **Check background work and locks.** Compose store and custom jobs via
+  [background-jobs composition](background-jobs.md) and the [Jobs catalogue](jobs-catalogue.md),
+  verify health with `npx openlup jobs doctor --app <module> --json`, and mount handlers or
+  reachable guarded HTTP entrypoints using [background-work self-host wiring](self-host.md#select-background-work).
+  Check UTC scheduling, session-affine cluster locking, durable leases and replay behavior; a timer
   registration does not establish successful work. For outbox dispatch, follow
   [handler effect ownership](../../concepts/idempotency.md#handler-effects-across-retries).
 - [ ] **Check retained data.** If collecting diagnostics, configure and enable
