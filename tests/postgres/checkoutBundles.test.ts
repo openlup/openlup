@@ -265,9 +265,15 @@ it("keeps a fixed sibling unchanged and recalculates shipping after a sum-priced
   ]);
   const now = new Date(due.scheduledInstant + 60_000).toISOString();
   const wire = codec.encode(frozen);
-  const invalid = { ...wire, lines: [{ lineOrdinal: 1, sku: a, quantity: 2, unitAmountMinor: 1250 }] };
-  await expect(env.runtime.query("SELECT public.subscription_claim_due_renewal($1,$2,$3,'old-worker',300,$4)",
-    [codec.identity(frozen), codec.fingerprint(frozen), invalid, now])).rejects.toThrow("subscription_renewal_snapshot_stale");
+  for (const invalid of [
+    { ...wire, lines: [{ lineOrdinal: 1, sku: a, quantity: 2, unitAmountMinor: 1250 }] },
+    { ...wire, currency: "USD", pricingSnapshot: { ...frozen.pricingSnapshot, currency: "USD" } },
+    { ...wire, totalAmountMinor: 3399, orderSnapshot: { ...frozen.orderSnapshot, shippingQuoteRef: null },
+      pricingSnapshot: { ...frozen.pricingSnapshot, shippingTerms: undefined, shippingAmountMinor: 0, totalAmountMinor: 3399 } },
+  ]) {
+    await expect(env.runtime.query("SELECT public.subscription_claim_due_renewal($1,$2,$3,'old-worker',300,$4)",
+      [codec.identity(frozen), codec.fingerprint(frozen), invalid, now])).rejects.toThrow("subscription_renewal_snapshot_stale");
+  }
   expect(await store.claimDue({ snapshot: frozen, workerId: "freeze-test", now })).toMatchObject({ acquired: true });
   const changed = await f.purchase([choose(a), choose(a, "fixed")]);
   await expect(env.runtime.query("SELECT public.subscription_edit_bundle_template($1,$2,2,$3,$4)",

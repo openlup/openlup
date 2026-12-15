@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
+import { createPostgresInvoiceStore } from "@openlup/platform/invoicing";
 import { createPostgresCustomerOrderHistoryReadStore } from "@openlup/platform/account-support";
 import { createPostgresOrderRefunds, type OrderRefundCommand } from "@openlup/platform/payments";
 import type { PaymentRefundCreateRequest } from "@openlup/platform/payments/contracts";
@@ -10,7 +11,7 @@ import { bundleFixture, makeBundleOrder } from "./checkoutBundleFixture.js";
 import type { LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
 
 type Payment = (orderId: string, at: string, total: number, currency?: string) => Promise<{
-  refund(status: "partially_refunded" | "refunded", amount: number, label: string, key?: string): Promise<unknown>;
+  refund(status: "partially_refunded" | "refunded", amount: number, label: string, key?: string, snapshot?: number): Promise<unknown>;
 }>;
 
 function harness(env: LifecycleInstallation, orderId: string, loseResponse = false) {
@@ -115,6 +116,18 @@ export function installOrderRefundTests(getEnv: () => LifecycleInstallation, cap
     expect(new Set(calls.map(c => c.providerIdempotencyKey)).size).toBe(2);
   });
 
+  it("refuses a cumulative partial observation recorded as a full delta by a mismatched provider profile", async () => {
+    const env = getEnv();
+    const { orderId } = await makeBundleOrder(env, 0, "XTS");
+    const payment = await capture(orderId, new Date().toISOString(), 7799, "XTS");
+    const { port, command, external } = harness(env, orderId);
+    await payment.refund("partially_refunded", 7799, "snapshot", undefined, 3900);
+    await expect(external.recordExternal({ ...command(), providerEventId: `evt:${orderId}:snapshot` }))
+      .rejects.toThrow("payment_refund_evidence_mismatch");
+    expect(await port.forOperator({ orderId })).toEqual([]);
+    await expect(port.request(command())).rejects.toThrow("payment_refund_reconciliation_required");
+  });
+
   it("blocks an unassigned external refund until the verified event is linked without a second payout", async () => {
     const env = getEnv();
     const { orderId } = await makeBundleOrder(env, 1, "XTS");
@@ -195,5 +208,31 @@ export function installOrderRefundTests(getEnv: () => LifecycleInstallation, cap
     await env.runtime.query("SELECT public.oms_mark_refunded($1,$2,'test external refund')", [randomUUID(), orderId]);
     await expect(port.request(command(1))).rejects.toThrow("payment_refund_reconciliation_required");
     expect(calls).toEqual([]);
+  });
+
+  it("uses the same single-rate VAT cents from the discounted bundle quote through invoice and reversal", async () => {
+    const env = getEnv(), fixture = await bundleFixture(env, "XTS");
+    const sku = await fixture.component();
+    const code = await fixture.offer({ [sku]: 2 }, 7799);
+    const basket = await fixture.purchase([{ lineKey: "pair", quantity: 1, mode: "one_time", bundle: { code } }], 5);
+    const { orderId, quote } = await basket.submitQuoted(2000);
+    expect(quote).toMatchObject({ vatAllocation: "effective_lines_v1", totalGross: { amountMinor: 7794 },
+      netTotal: { amountMinor: 6496 }, taxTotal: { amountMinor: 1298 } });
+    const payment = await capture(orderId, new Date().toISOString(), 7794, "XTS");
+    expect((await env.runtime.query(`SELECT line_amount_minor::int AS paid, promotion_discount_allocated_minor::int AS discount
+      FROM public.commerce_order_items WHERE order_id=$1 ORDER BY line_ordinal`, [orderId])).rows)
+      .toEqual([{ paid: 3897, discount: 3 }, { paid: 3897, discount: 2 }]);
+    const store = createPostgresInvoiceStore(env.runtime, { localDocumentTaxMode: "captured_inclusive_vat" });
+    const invoice = await store.requestLocalDocument({ orderId, requestKey: `document:${orderId}`, providerRef: "captured-demo" });
+    if (invoice.kind !== "requested") throw new Error("expected a local invoice");
+    expect((await env.runtime.query("SELECT metadata FROM public.accounting_documents WHERE id=$1", [invoice.documentId])).rows[0].metadata)
+      .toMatchObject({ totalNetMinor: quote.netTotal.amountMinor, totalTaxMinor: quote.taxTotal.amountMinor });
+    const { command, port, evidence } = harness(env, orderId);
+    const all = command();
+    expect(await port.request(all)).toMatchObject({ status: "pending", amountMinor: 7794 });
+    await payment.refund("refunded", 7794, "1");
+    const result = await port.reconcile(evidence(all, 1));
+    expect(result.correction?.positions).toEqual([1, 2].map(ordinal => ({ originalPositionRef: `line:${ordinal}`,
+      netDeltaMinor: -3248, taxDeltaMinor: -649, feeDeltaMinor: 0 })));
   });
 }

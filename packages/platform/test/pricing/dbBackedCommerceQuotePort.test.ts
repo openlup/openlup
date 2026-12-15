@@ -798,6 +798,43 @@ describe("db backed commerce quote port", () => {
 
   });
 
+  it("rounds a promoted bundle at the paid source lines even at one VAT rate", async () => {
+    const taxProfile = { ...exampleTaxProfile, vatRateBps: 2000 };
+    const base = price({ unitPriceMinor: 3900 });
+    const port = createQuoteEngine({
+      quoteCatalogReadPort: quoteCatalogReadPort(), isStrictD1Quote: true,
+      commercePriceAuthorityPort: { async resolvePrice() { return { kind: "one_time", base, unitPriceMinor: base.unitPriceMinor }; } },
+      taxProfile, supportedTaxProfiles: [taxProfile], regionCode: "ZZ", currency: "XTS",
+      hasPromotionCodePort: false, lineContext: () => ({}),
+      quoteContext: request => () => ({ mode: request.mode, promoCodes: request.promoCodes }),
+      resolveQuoteShippingPromotions: async ({ subtotalGrossMinor }) => ({
+        discounts: [{ promotionId: "promo", appliesTo: "order_total", amountOffMinor: subtotalGrossMinor === 7799 ? 5 : 4, reasonCode: "fixture" }],
+        codeRejections: [], codeRejectionDetails: [], shippingGrossMinor: 0, hasShipping: true,
+      }),
+      resolveAutomaticQuotePromotions: vi.fn(), applyPromotionCodesV2: vi.fn(),
+    });
+    const schemas = createCommerceQuoteSchemas({ currencySchema: z.literal("XTS"), productSlugSchema: z.string(), contextSchema: z.unknown() });
+    const request = { mode: "one_time" as const, lines: ["high", "low"].map(lineKey => ({
+      lineKey, sku: "opaque:item-alpha.v1", quantity: 1,
+    })), promoCodes: [] };
+    const bundlePricing = request.lines.map((line, index) => ({ ...line, unitGrossMinor: 3900 - index, priceReference: "bundle:pair" }));
+    const authoritative = await port.createServerAuthoritativeQuote(request, { bundlePricing });
+    expect(schemas.createQuoteResponseSchema.parse(authoritative).quote).toMatchObject({
+      vatAllocation: "effective_lines_v1", totalGross: { amountMinor: 7794 },
+      netTotal: { amountMinor: 6496 }, taxTotal: { amountMinor: 1298 },
+    });
+    const published = await port.createQuote(request, { bundlePricing });
+    expect(schemas.publicCreateQuoteResponseSchema.parse(published)).toEqual(published);
+    published.quote.netTotal.amountMinor--;
+    published.quote.taxTotal.amountMinor++;
+    expect(schemas.publicCreateQuoteResponseSchema.safeParse(published).success).toBe(false);
+    const ordinary = await port.createQuote(request);
+    expect(ordinary.quote).not.toHaveProperty("vatAllocation");
+    expect(schemas.publicCreateQuoteResponseSchema.parse(ordinary).quote).toMatchObject({
+      totalGross: { amountMinor: 7796 }, netTotal: { amountMinor: 6497 }, taxTotal: { amountMinor: 1299 },
+    });
+  });
+
   it("refuses unsafe or incomplete offer allocations instead of using retail as a fallback", async () => {
     const request = { mode: "one_time" as const, lines: [{ sku: "opaque:item-alpha.v1", quantity: 2 }], promoCodes: [] };
     const line = { ...request.lines[0]!, unitGrossMinor: 950 };

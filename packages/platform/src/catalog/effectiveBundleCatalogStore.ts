@@ -90,7 +90,9 @@ export function createEffectiveBundleCatalogStore(executor: PgQueryExecutor, inc
     },
     async listActiveBundleCompositions(input = {}) {
       const active = await readEffectiveBundles(executor, input);
-      return active.map(({ row, components }) => ({ code: row.code, title: row.title, fulfillmentMode: row.fulfillment_mode,
+      // The fixed feed cannot represent alternatives or price a chosen subset.
+      return active.filter(({ row }) => row.composition_constraint?.kind !== "choice")
+        .map(({ row, components }) => ({ code: row.code, title: row.title, fulfillmentMode: row.fulfillment_mode,
         currency: row.currency, targetPriceMinor: row.target_price_minor, mode: row.mode, components }));
     },
   };

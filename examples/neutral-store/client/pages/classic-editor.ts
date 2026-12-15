@@ -183,14 +183,14 @@ function bundleEditor(context: PageContext, subscription: EditorSubscription): H
           try {
             await editorAction('subscription.command', { request: { ...request, quoteAcceptance } }, identity);
             context.navigate(`${routes.account[context.locale]}?packageSaved=1`);
-          } catch {
+          } catch (error) {
             group.disabled = false;
-            output.append(el('p', { role: 'alert' }, text(context, 'saveFailed')));
+            output.append(el('p', { role: 'alert' }, error instanceof Error ? notice(context, error.message) : text(context, 'saveFailed')));
           }
         });
         output.append(quoteRows(context, current, newTotal, { ...newTotal, amountMinor: newTotal.amountMinor - current.amountMinor }), confirm);
-      } catch {
-        output.append(el('p', { role: 'alert' }, text(context, 'pricingFailed')));
+      } catch (error) {
+        output.append(el('p', { role: 'alert' }, error instanceof Error ? notice(context, error.message) : text(context, 'pricingFailed')));
       } finally { group.disabled = false; }
     });
     const original = slots.map(slot => slot.value);

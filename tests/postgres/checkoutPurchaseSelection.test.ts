@@ -324,17 +324,21 @@ async function providerPayment(orderId: string, at: string, total = 190, currenc
   await operation("payment_provider_attempt_finalize", [
     `finalize:${orderId}`, intentId, attempt, key, hash, charge, null, "processing", null, {}, {},
   ]);
-  const event = async (label: string, succeeded: boolean, amount: number, refundIdempotencyKey?: string) => (await operation("payment_provider_event_ingest", [
+  const event = async (label: string, succeeded: boolean, amount: number, refundIdempotencyKey?: string, snapshot?: number) => (await operation("payment_provider_event_ingest", [
     channel, `evt:${orderId}:${label}`, succeeded ? "payment.succeeded" : "payment.refunded", charge,
     intentId, attempt, amount, currency, true,
-    succeeded ? { __paymentTruth: { fingerprint: "b".repeat(64), capturedAmountBasis: "provider_capture_v1" } } : { refundIdempotencyKey },
+    succeeded ? { __paymentTruth: { fingerprint: "b".repeat(64), capturedAmountBasis: "provider_capture_v1" } } : {
+      refundIdempotencyKey, openlupEvidence: { refund: { kind: snapshot === undefined ? "event-delta" : "cumulative-snapshot",
+        operationId: `evt:${orderId}:${label}`, originalPaymentMoney: { amountMinor: total, currency },
+        refundedMoney: { amountMinor: snapshot ?? amount, currency } } },
+    },
   ])).paymentEvent.id;
   const capture = async (label: string) => operation("payment_provider_result_apply", [
     `apply:${orderId}:${label}`, intentId, await event(label, true, total), "succeeded", at,
     null, null, null, "dunning", "/recover", "recovered", null,
   ]);
-  const refund = async (status: "refunded" | "partially_refunded", amount: number, label: string = status, key?: string) => operation("payment_refund_apply_result", [
-    `apply:${orderId}:${label}`, intentId, await event(label, false, amount, key), status, at, null, null, null,
+  const refund = async (status: "refunded" | "partially_refunded", amount: number, label: string = status, key?: string, snapshot?: number) => operation("payment_refund_apply_result", [
+    `apply:${orderId}:${label}`, intentId, await event(label, false, amount, key, snapshot), status, at, null, null, null,
   ]);
   expect(await capture("original")).toMatchObject({ paymentResult: { status: "succeeded", replayed: false } });
   const settled = (await env.runtime.query("SELECT external_ref,id FROM public.commerce_settlement_intents WHERE id=$1", [intentId])).rows[0];

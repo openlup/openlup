@@ -161,7 +161,13 @@ export function composeSubscriptionEditors(pool: Pool, keyring?: PromotionAccept
       if (error instanceof GovernedSubscriptionPolicyError) return refused(error.code, 403);
       if (error instanceof Error && error.message === 'subscription_command_forbidden') return refused(error.message,403);
       if (error instanceof Error && error.message === 'starter_subscription_resize_unconfigured') return refused(error.message);
-      if (request.action === 'edit_checkout_bundle') return refused('starter_quote_refresh_required');
+      if (request.action === 'edit_checkout_bundle') {
+        const code = error instanceof Error ? error.message : '';
+        if (['bundle_stock_unavailable', 'subscription_edit_inventory_unavailable', 'subscription_edit_window_closed',
+          'subscription_edit_stale_template', 'subscription_edit_idempotency_conflict', 'subscription_edit_bundle_not_allowed',
+          'edit_window_closed', 'payment_blocked', 'cycle_locked', 'not_active', 'missing_payment_method'].includes(code)) return refused(code);
+        return refused('starter_quote_refresh_required');
+      }
       const mapped = mapSizedEditError(error,phase,typeof request.action === 'string' ? request.action : undefined);
       return refused(mapped.reason ?? (phase === 'preview' ? 'starter_subscription_preview_unavailable' : 'starter_subscription_save_unavailable'),mapped.status);
     }

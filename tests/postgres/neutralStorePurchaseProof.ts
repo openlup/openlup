@@ -315,6 +315,7 @@ export function runBundlePurchaseProof({ consumer, ...fixture }: {
 
 const bundlePurchase = String.raw`
 import assert from 'node:assert/strict';
+import { createPostgresBundleCatalogStore } from '@openlup/platform/catalog';
 import pg from 'pg';
 import { configurations } from './application/owned/store.config.ts';
 import { applyDemoSeed } from './application/installation/install.ts';
@@ -362,6 +363,12 @@ try {
     [configurableId,product.sku,alternative.sku]);
   await owner.query("INSERT INTO public.catalog_bundle_prices(bundle_id,price_list_id,mode,target_price_minor) VALUES($1,$2,'subscription',7799)",
     [configurableId,list]);
+  for (const options of [{}, {priceAuthority:'effective'}]) {
+    const feed = await createPostgresBundleCatalogStore(runtime,options).listActiveBundleCompositions({
+      mode:'subscription',currency:config.market.currency,regionCode:config.market.country });
+    assert.ok(feed.some(row=>row.code===card.code));
+    assert.ok(!feed.some(row=>row.code===configurable.code));
+  }
   bindings = await composeNativeBindings(fixture.runtimeUrl, createOriginPolicy(config,port),config,keyring);
   server.on('request',createApplication(bindings).listeners('request')[0]);
   const call = async (operation, payload, key = crypto.randomUUID()) => {
@@ -427,6 +434,18 @@ try {
       assert.equal((await save()).value.status,'replayed');
       const after = await read();
       assert.deepEqual(after.lines.map(line=>[line.sku,line.unitPrice.amountMinor]),[[alternative.sku,3900],[alternative.sku,3899]]);
+      // A purchase token or a token for the same cart at an older version cannot authorize this edit.
+      const back = { ...request,expectedTemplateVersion:after.templateVersion,choices:[{sku:product.sku,quantity:2}] };
+      const restore = await actions['subscription.preview']({request:back,locale:'en'},context);
+      assert.equal(restore.ok,true,restore.code);
+      const applyFresh = request => actions['subscription.command']({request,locale:'en'},{...context,commandKey:crypto.randomUUID()});
+      assert.equal((await applyFresh({...back,quoteAcceptance:restore.value.quoteAcceptance})).ok,true);
+      const restored = await read();
+      const stale = await applyFresh({...change,expectedTemplateVersion:restored.templateVersion});
+      assert.equal(stale.ok,false);
+      assert.equal(stale.code,'starter_quote_refresh_required');
+      assert.equal((await read()).templateVersion,restored.templateVersion);
+      assert.equal((await save()).value.status,'replayed');
       const history = (await owner.query("SELECT metadata FROM public.commerce_orders WHERE id=$1",[order.orderRef])).rows[0];
       assert.deepEqual(history.metadata.orderDraftSnapshot,details[0].metadata.orderDraftSnapshot);
     }

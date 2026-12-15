@@ -147,6 +147,7 @@ DECLARE
   event public.payment_refund_evidence;
   operation text;
   confirmed_key text;
+  refund jsonb;
   recorded bigint;
   observed bigint;
   increase bigint;
@@ -184,9 +185,19 @@ BEGIN
     IF event.id IS NULL THEN
       RAISE EXCEPTION 'payment_refund_evidence_required' USING ERRCODE='22023';
     END IF;
-    SELECT coalesce(e.payload#>>'{openlupEvidence,refund,operationId}',e.provider_event_id),e.payload->>'refundIdempotencyKey'
-      INTO operation,confirmed_key
+    SELECT coalesce(e.payload#>>'{openlupEvidence,refund,operationId}',e.provider_event_id),e.payload->>'refundIdempotencyKey',
+      e.payload#>'{openlupEvidence,refund}'
+      INTO operation,confirmed_key,refund
       FROM public.payment_provider_attempt_evidence e WHERE e.id=event.source_evidence_id;
+    -- The ingress event amount can describe the original charge. Never reinterpret
+    -- a cumulative observation as a refund delta, even when the ledger accepted it.
+    IF refund IS NOT NULL AND (
+      refund->>'kind' IS DISTINCT FROM event.observation_kind
+      OR refund#>'{refundedMoney,amountMinor}' IS DISTINCT FROM to_jsonb(event.amount_minor)
+      OR refund#>>'{refundedMoney,currency}' IS DISTINCT FROM event.currency
+      OR refund#>'{originalPaymentMoney,amountMinor}' IS DISTINCT FROM to_jsonb(intent.amount_minor)
+      OR refund#>>'{originalPaymentMoney,currency}' IS DISTINCT FROM intent.currency_code
+    ) THEN RAISE EXCEPTION 'payment_refund_evidence_mismatch' USING ERRCODE='22023'; END IF;
     increase := event.amount_minor;
     IF event.observation_kind='cumulative-snapshot' THEN
       SELECT increase-coalesce(max(amount_minor),0) INTO increase FROM public.payment_refund_evidence

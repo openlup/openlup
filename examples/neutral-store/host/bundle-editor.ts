@@ -104,7 +104,8 @@ export async function editBundle(db: SubscriptionQueryExecutor, context: ActionC
   const config = context.config;
   const service = createNativeQuoteService(db, installedAcquisitionPredecessors(), keyring);
   const observed = await service.quote({ cart: pkg.cart, acquisitionCapability: 'subscription-acquisition.v1' },
-    { ...context, config: { ...config, offer: { ...config.offer, bundleSales: true } } });
+    { ...context, config: { ...config, offer: { ...config.offer, bundleSales: true } },
+      bundleEdit: { action, subscriptionId, expectedTemplateVersion, bundleLineKey, nextCycleAt: state.nextCycleAt } });
   if (!isInclusiveQuoteSnapshot(observed.snapshot) || !observed.token) throw new Error('subscription_edit_price_context_missing');
   const { quote } = observed.snapshot;
   if (quote.discounts.length || quote.totalGross.currency !== pkg.recurringTotal.currency

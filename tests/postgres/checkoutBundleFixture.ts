@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createDbBackedCommerceQuotePort } from "@openlup/platform/pricing";
 import { expandCheckoutBundles, type CheckoutBundleLine, type CheckoutBundleOffer } from "@openlup/platform/catalog";
 import type { LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
 
@@ -66,7 +67,7 @@ export async function bundleFixture(env: LifecycleInstallation, currency = "XXX"
     if (discount > 0) await owner.query("INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,active) VALUES($1,$2,true)",
       [promotionId, { id: promotionId, status: "active", trigger_type: "automatic", discount_type: "fixed_amount", discount_value: discount,
         applies_to_kind: "order_total", applies_to_payload: {}, stacking_rule: "exclusive", eligibility: {}, region_availability: ["ZZ"] }]);
-    const discounts = discount ? [{ promotionId, appliesTo: "order_total", amountOffMinor: discount, reasonCode: "promotion_fixed_amount" }] : [];
+    const discounts = discount ? [{ promotionId, appliesTo: "order_total" as const, amountOffMinor: discount, reasonCode: "promotion_fixed_amount" }] : [];
     const shared = { currency, taxIncluded: true, context, lines, discounts };
     const key = randomUUID();
     const draft = { contractVersion: "commerce.v0", source: "commerce.order_draft.bff.v0", status: "draft", paymentStatus: "not_started",
@@ -77,7 +78,35 @@ export async function bundleFixture(env: LifecycleInstallation, currency = "XXX"
         [idempotencyKey, snapshot, draft, clientId])).rows[0].result.orderDraft;
       return { orderId: String(row.orderId).replace(/^order_/, ""), replayed: Boolean(row.replayed), clientId, currency };
     }
-    return { draft, submit, key };
+    async function submitQuoted(vatRateBps: number) {
+      const taxProfile = { included: true as const, country: "ZZ", category: "standard", vatRateBps, legalBasis: "Synthetic test tax" };
+      const catalog = Array.from(refs, ([sku, ref]) => ({
+        skuId: ref.skuId, skuCode: sku, variantId: ref.skuId, productSlug: sku, netWeightG: 1, isAddon: false,
+        sellability: { oneTime: true, subscription: true }, documentRevision: { id: randomUUID(), digest: "a".repeat(64) },
+      }));
+      const engine = createDbBackedCommerceQuotePort({
+        quoteCatalogReadPort: { async listQuoteCatalogItems() { return catalog; } },
+        isStrictD1Quote: true, commercePriceAuthorityPort: { async resolvePrice({ variantId, atTime }) {
+          const ref = Array.from(refs.values()).find(row => row.skuId === variantId)!;
+          return { kind: "one_time", unitPriceMinor: ref.unitPriceMinor, base: { variantId, mode: "one_time", matchedMinQty: 1,
+            unitPriceMinor: ref.unitPriceMinor, amountKind: "gross", priceListId: priceList, priceEntryId: ref.entry, resolvedAt: atTime } };
+        } },
+        taxProfile, supportedTaxProfiles: [taxProfile], regionCode: "ZZ", currency,
+        hasPromotionCodePort: false, lineContext: () => ({}), quoteContext: request => () => ({ ...context, mode: request.mode }),
+        shippingFlatMinor: async () => 0,
+        resolveAutomaticQuotePromotions: async () => ({ discounts, codeRejections: [] }),
+        applyPromotionCodesV2: async input => ({ discounts: input.discounts, codeRejections: [], codeRejectionDetails: [] }),
+      });
+      const snapshot = await engine.createServerAuthoritativeQuote({ mode: "one_time", lines: selection, promoCodes: [] }, { bundlePricing });
+      const { lines: pricedLines, context: pricedContext, subtotalGross, discountTotalGross, totalGross,
+        shippingGross, shippingDiscountGross, netTotal, taxTotal } = snapshot.quote;
+      const pricedDraft = { ...draft, lines: pricedLines, context: pricedContext,
+        totals: { subtotalGross, discountTotalGross, totalGross, shippingGross, shippingDiscountGross, netTotal, taxTotal } };
+      const row = (await runtime.query(`SELECT public.commerce_create_promoted_order_draft_with_outbox($1,$2,$3,$4) AS result`,
+        [key, snapshot, pricedDraft, clientId])).rows[0].result.orderDraft;
+      return { orderId: String(row.orderId).replace(/^order_/, ""), quote: snapshot.quote };
+    }
+    return { draft, submit, key, submitQuoted };
   }
   return { component, offer, purchase, clientId, currency, stockSourceKey };
 }

@@ -79,7 +79,9 @@ export function quoteFailure(error: unknown): string {
 type QuoteSnapshot = CreateQuoteResponse | CreateExclusiveQuoteResponse;
 
 export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: AcquisitionPredecessors, keyring?: PromotionAcceptanceKeyring, exclusiveTax?: UsExclusiveQuoteBindings) {
-  async function quote(payload: Record<string, unknown>, context: ActionContext, replay?: QuoteSnapshot, atTime = new Date().toISOString(),
+  async function quote(payload: Record<string, unknown>, context: ActionContext & {
+    bundleEdit?: { action: 'edit_checkout_bundle'; subscriptionId: string; expectedTemplateVersion: number; bundleLineKey: string; nextCycleAt: string | null };
+  }, replay?: QuoteSnapshot, atTime = new Date().toISOString(),
     offerContext?: ReturnType<typeof checkoutOfferContext>, options?: { requireDestination?: boolean }) {
     const config = context.config;
     const selected = parseCheckoutCart(config.id, payload.cart);
@@ -102,6 +104,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         .concat(payload.subdivisionCode !== undefined && payload.subdivisionCode !== null && payload.subdivisionCode !== ''
           ? [['subdivisionCode', payload.subdivisionCode]] : [])
         .concat([['email',email],['purchaser',context.actor.customerRef]])) };
+    if (context.bundleEdit) request.checkout.bundleEdit = context.bundleEdit;
     const requestIdentity = digest(request);
     const locale = resolveLocale(payload.locale, config.market);
     if (replay) {

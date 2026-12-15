@@ -136,6 +136,8 @@ with a supported cadence. Use your own SKUs and unique line keys.
 ]
 ```
 
+The fixed composition feed excludes configurable boxes. Use
+`listCheckoutBundles` to read fixed contents and choice rules for a market.
 For a custom host, call `resolveCheckoutBundles` from
 `@openlup/platform/catalog` with the buyer's lines, market, time and the
 `readInstalled` function from `createPostgresStockAvailability` as
@@ -172,7 +174,10 @@ read-only in this editor.
 
 Bind `createPostgresOrderRefunds` from `@openlup/platform/payments` to an
 auto-committing executor and an adapter. Authorize the operator first.
-For a paid tax-inclusive native v2 order, call `request` with the order ID,
+Use a provider-backed capture with a recorded payment state and an active
+attempt for that provider. A starter simulator capture has no such provider
+attempt. A provider with cumulative snapshots supports verified external
+reconciliation only. For a paid tax-inclusive native v2 order, call `request` with the order ID,
 a stable idempotency key and `target: { kind: "lines", lines: [{ sourceOrdinal: 1, quantity: 1 }] }`.
 Positions start at one. Use `{ kind: "remaining" }` to close the balance
 including any remaining delivery charge. The server uses paid shares after
@@ -183,5 +188,8 @@ outcome, keep the reservation. Reconcile only after verified provider
 ingress identifies the operation. For a lost response the provider audit
 payload must bind `refundIdempotencyKey` to the held receipt ID. Use
 `recordExternal` to assign a verified external refund before requesting
-another payout. Only a settled receipt provides a tax correction. The host
+another payout. If a dispatch never produces a verified event, leave
+the reservation in place and escalate to the payment operator with the
+receipt ID. There is no automatic timeout or customer retry that releases
+the funds. Only a settled receipt provides a tax correction. The host
 posts it once and confirms any physical return separately.

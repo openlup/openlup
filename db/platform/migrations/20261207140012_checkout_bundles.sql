@@ -813,6 +813,11 @@ DECLARE
   v_cycle_number integer;
   v_acceptance jsonb;
   v_template jsonb;
+  v_currency text;
+  v_purchase jsonb;
+  v_shipping_terms jsonb;
+  v_subtotal bigint;
+  v_shipping bigint;
   v_build_template_version integer;
   v_versioned boolean;
   v_snapshot_version jsonb;
@@ -945,20 +950,32 @@ BEGIN
     END IF;
   END IF;
 
-  SELECT catalog_acceptance,bundle_template INTO v_acceptance,v_template FROM public.subscription_renewal_terms
-    WHERE subscription_id=v_subscription_id;
-  -- Fail closed for an older worker that only read the per-SKU stock projection.
-  IF v_template IS NOT NULL AND (
-    p_cycle_snapshot#>'{templateSnapshot,version}' IS DISTINCT FROM to_jsonb(v_subscription.template_version)
-    OR p_cycle_snapshot->'lines' IS DISTINCT FROM v_template->'lines'
-    OR p_cycle_snapshot#>'{orderSnapshot,lines}' IS DISTINCT FROM v_template->'lines'
-    OR p_cycle_snapshot#>'{templateSnapshot,lines}' IS DISTINCT FROM v_template->'lines'
-    OR p_cycle_snapshot#>'{pricingSnapshot,linePricing}' IS DISTINCT FROM v_template->'linePricing'
-    OR p_cycle_snapshot#>'{pricingSnapshot,discountAmountMinor}' IS DISTINCT FROM '0'::jsonb
-    OR (p_cycle_snapshot->>'totalAmountMinor')::numeric IS DISTINCT FROM
-      ((SELECT sum((l->>'quantity')::numeric*(l->>'unitAmountMinor')::numeric) FROM jsonb_array_elements(v_template->'lines') l)
-        +(p_cycle_snapshot#>>'{pricingSnapshot,shippingAmountMinor}')::numeric)
-  ) THEN RAISE EXCEPTION 'subscription_renewal_snapshot_stale' USING ERRCODE='22023'; END IF;
+  SELECT catalog_acceptance,bundle_template,currency_code INTO v_acceptance,v_template,v_currency
+    FROM public.subscription_renewal_terms WHERE subscription_id=v_subscription_id;
+  -- Recompute the accepted amount under the subscription lock, independently of the worker.
+  IF v_template IS NOT NULL THEN
+    v_purchase:=public.subscription_renewal_purchase_terms(v_subscription_id);
+    v_shipping_terms:=v_purchase#>'{renewalTerms,shippingTerms}';
+    SELECT sum((l->>'quantity')::bigint*(l->>'unitAmountMinor')::bigint) INTO v_subtotal
+      FROM jsonb_array_elements(v_template->'lines') l;
+    v_shipping:=CASE WHEN v_shipping_terms IS NULL THEN (v_purchase->>'shippingAmountMinor')::bigint
+      WHEN v_subtotal >= (v_shipping_terms->>'freeThresholdMinor')::bigint THEN 0
+      ELSE (v_shipping_terms->>'flatMinor')::bigint END;
+    IF v_shipping IS NULL OR p_cycle_snapshot->>'currency' IS DISTINCT FROM v_currency
+      OR p_cycle_snapshot#>>'{pricingSnapshot,currency}' IS DISTINCT FROM v_currency
+      OR p_cycle_snapshot#>'{templateSnapshot,version}' IS DISTINCT FROM to_jsonb(v_subscription.template_version)
+      OR p_cycle_snapshot->'lines' IS DISTINCT FROM v_template->'lines'
+      OR p_cycle_snapshot#>'{orderSnapshot,lines}' IS DISTINCT FROM v_template->'lines'
+      OR p_cycle_snapshot#>'{templateSnapshot,lines}' IS DISTINCT FROM v_template->'lines'
+      OR p_cycle_snapshot#>'{pricingSnapshot,linePricing}' IS DISTINCT FROM v_template->'linePricing'
+      OR p_cycle_snapshot#>'{pricingSnapshot,discountAmountMinor}' IS DISTINCT FROM '0'::jsonb
+      OR p_cycle_snapshot#>'{pricingSnapshot,productSubtotalAmountMinor}' IS DISTINCT FROM to_jsonb(v_subtotal)
+      OR p_cycle_snapshot#>'{pricingSnapshot,shippingTerms}' IS DISTINCT FROM v_shipping_terms
+      OR p_cycle_snapshot#>'{pricingSnapshot,shippingAmountMinor}' IS DISTINCT FROM to_jsonb(v_shipping)
+      OR p_cycle_snapshot#>'{pricingSnapshot,totalAmountMinor}' IS DISTINCT FROM to_jsonb(v_subtotal+v_shipping)
+      OR p_cycle_snapshot->'totalAmountMinor' IS DISTINCT FROM to_jsonb(v_subtotal+v_shipping)
+    THEN RAISE EXCEPTION 'subscription_renewal_snapshot_stale' USING ERRCODE='22023'; END IF;
+  END IF;
   IF v_acceptance IS NOT NULL AND (
      p_cycle_snapshot#>'{templateSnapshot,version}' IS DISTINCT FROM to_jsonb(v_subscription.template_version)
      OR public.catalog_retained_basket_v2(p_cycle_snapshot->'lines',true) IS DISTINCT FROM (

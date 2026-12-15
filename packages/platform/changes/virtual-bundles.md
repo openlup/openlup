@@ -14,3 +14,7 @@ and `20261207140013_order_refunds.sql` in order and upgrade the renewal
 workers. Original SKU-only calls need no new options. For virtual boxes,
 pass the expanded keyed lines and server-only `bundlePricing` to the quote
 port. Preserve the original and expanded selections in the accepted snapshot.
+Keep the optional `vatAllocation` field on a bundle quote so validators use
+the same rounding as the invoice. The fixed composition feed excludes
+choice offers. Use `listCheckoutBundles` to discover their groups and
+pricing rules.

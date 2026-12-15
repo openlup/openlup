@@ -28,7 +28,9 @@ export function text(context: PageContext,key: EditorCopyKey,values?: Record<str
 export function notice(context: PageContext,code: string): string {
   const keys: Record<string,EditorCopyKey> = { payment_blocked: 'paymentBlocked',cycle_locked: 'cycleLocked',not_active: 'notActive',
     missing_payment_method: 'methodMissing',edit_window_closed: 'windowClosed',starter_subscription_template_unavailable: 'templateMissing',
-    subscription_edit_window_closed: 'windowClosed',subscription_command_payment_blocked: 'paymentBlocked',subscription_lifecycle_payment_blocked: 'paymentBlocked',
+    subscription_edit_inventory_unavailable: 'stock',bundle_stock_unavailable: 'stock',
+    subscription_edit_stale_template: 'saveFailed',subscription_edit_idempotency_conflict: 'saveFailed',
+    starter_quote_refresh_required: 'saveFailed',subscription_edit_window_closed: 'windowClosed',subscription_command_payment_blocked: 'paymentBlocked',subscription_lifecycle_payment_blocked: 'paymentBlocked',
     subscription_command_cycle_locked: 'cycleLocked',subscription_edit_invalid_intro_fixed: 'fixed',
     subscription_reprice_below_minimum_order_units: 'belowMinimum',subscription_reprice_sized_below_minimum: 'belowMinimum',
     subscription_reprice_sized_stock_unavailable: 'stock',subscription_reprice_sized_exclusion_conflict: 'exclusion',

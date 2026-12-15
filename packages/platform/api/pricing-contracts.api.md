@@ -523,6 +523,8 @@ export interface CommerceCodeRejection {
 export interface CommerceQuote {
     currency: CommerceCurrency;
     taxIncluded: true;
+    /** Bundles round inclusive VAT per paid source line after allocating the order discount. */
+    vatAllocation?: "effective_lines_v1";
     lines: CommerceQuoteLine[];
     discounts: CommerceQuoteDiscount[];
     pricingComponents?: CommerceQuotePricingComponent[];

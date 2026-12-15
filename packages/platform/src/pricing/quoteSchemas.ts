@@ -251,6 +251,7 @@ export function createCommerceQuoteSchemas<Context extends z.ZodType>(input: {
     .object({
       currency: commerceCurrencySchema,
       taxIncluded: z.literal(true),
+      vatAllocation: z.literal("effective_lines_v1").optional(),
       lines: z.array(quoteLineSchema).min(1).max(50),
       discounts: z.array(quoteDiscountSchema).max(20),
       codeRejections: z.array(quoteCodeRejectionSchema).max(20).optional(),
@@ -259,7 +260,7 @@ export function createCommerceQuoteSchemas<Context extends z.ZodType>(input: {
       context: quoteContextSchema.optional(),
       subtotalGross: commerceMoneySchema,
       discountTotalGross: commerceMoneySchema,
-      // Single-rate quotes split shipping/discount by one rate; mixed-VAT quotes allocate proportionally when opted in.
+      // Legacy single-rate quotes split shipping and discounts separately.
       shippingGross: commerceMoneySchema.optional(),
       shippingDiscountGross: commerceMoneySchema.optional(),
       totalGross: commerceMoneySchema,
@@ -302,7 +303,7 @@ export function createCommerceQuoteSchemas<Context extends z.ZodType>(input: {
           quote.netTotal.amountMinor + quote.taxTotal.amountMinor === quote.totalGross.amountMinor;
         if (!commonValid) return false;
 
-        if (singleTaxRate) {
+        if (singleTaxRate && !quote.vatAllocation) {
           const { netMinor: discountNet, vatMinor: discountVat } = splitIncludedVat(discountTotal, vatRateBps);
           const { netMinor: shipNet, vatMinor: shipVat } = splitIncludedVat(shippingGross, vatRateBps);
           const { netMinor: shipDiscNet, vatMinor: shipDiscVat } = splitIncludedVat(shippingDiscount, vatRateBps);
@@ -312,7 +313,7 @@ export function createCommerceQuoteSchemas<Context extends z.ZodType>(input: {
           );
         }
 
-        if (!allowMixedVatRates) return false;
+        if (!singleTaxRate && !allowMixedVatRates) return false;
         if (quote.discounts.some((discount) => discount.appliesTo === "line")) return false;
         const lineTaxConsistent = quote.lines.every((line) => {
           const expected = splitIncludedVat(line.lineSubtotalGross.amountMinor, line.tax.vatRateBps);

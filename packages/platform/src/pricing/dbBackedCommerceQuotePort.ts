@@ -291,7 +291,9 @@ export function createDbBackedCommerceQuotePort<
       const singleTaxRate = lines.every((line) => line.tax.vatRateBps === singleRateBps);
       let finalNetTotalMinor: number;
       let finalTaxTotalMinor: number;
-      if (singleTaxRate) {
+      // A bundle is invoiced and reversed by the discounted gross of each
+      // source line. Rounding just the order discount loses cents even at one rate.
+      if (singleTaxRate && !bundle.size) {
         const { netMinor: discountNetMinor, vatMinor: discountVatMinor } = splitIncludedVat(
           orderDiscountMinor,
           singleRateBps,
@@ -310,7 +312,7 @@ export function createDbBackedCommerceQuotePort<
         }
         // A host whose order-draft writer predates the allocating writer would store item nets
         // and tax that disagree with this quote, so it keeps the refusal unless it opts in.
-        if (orderDiscountMinor > 0 && mixedVatOrderDiscounts !== "allocate") {
+        if (!singleTaxRate && orderDiscountMinor > 0 && mixedVatOrderDiscounts !== "allocate") {
           throw new CommerceQuoteError(
             "PRICING_INVARIANT_VIOLATION",
             "Order discounts are not supported on mixed-VAT quotes",
@@ -354,6 +356,7 @@ export function createDbBackedCommerceQuotePort<
         quote: {
           currency,
           taxIncluded: true,
+          ...(bundle.size ? { vatAllocation: "effective_lines_v1" as const } : {}),
           lines,
           discounts,
           ...(codeRejections.length ? { codeRejections } : {}),
