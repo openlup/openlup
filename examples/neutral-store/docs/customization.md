@@ -278,10 +278,18 @@ Fixture and preview hosts have no cart database.
    unavailable item lets you continue editing. Checkout still requires review
    and consent. Resume an interrupted payment through its original order.
 
+In the original tab, reopen checkout and resume the order even if the
+guest cart is empty or saved carts have since been disabled. A native card
+attempt can resume with its original amount when the provider supports
+readback and the host verifies the original review. A new subscription
+order still requires fresh consent. Custom clients should use the checkout
+flow's `resume()` and keep any returned card handoff in memory.
+
 Loading keeps the guest cart underneath the active selection. Imported choices
 and their edits live only in this tab until explicitly saved. Reloading or
 signing out returns to the guest cart. The managed UI requires
-`BroadcastChannel` for sign-out across tabs. Keep the cart and checkout on
+`BroadcastChannel` for sign-out across tabs. Session changes also notify
+older tabs when the current host has stopped offering saved carts. Keep the cart and checkout on
 the same managed client. A skeleton or owned client must provide its own
 comparison, memory-only editing and session invalidation.
 

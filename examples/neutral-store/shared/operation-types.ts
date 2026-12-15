@@ -280,6 +280,9 @@ const taxCurrencyIssue = { path: ['tax'] };
 const fixtureRead = fixtureOrder.refine(retainedAmounts, taxCurrencyIssue);
 const fixtureCreate = fixtureOrder.extend({ token: recoveryToken }).refine(retainedAmounts, taxCurrencyIssue);
 const createWire = z.union([nativeCreate.refine(retainedAmounts, taxCurrencyIssue), fixtureCreate]);
+const resumeWire = z.union([nativeCreate.extend({
+  paymentHandoff: handoff.extend({ originalReviewAccepted: z.literal(true).optional() }).optional(),
+}).refine(retainedAmounts, taxCurrencyIssue), fixtureCreate]);
 const terminalOrder = z.object({ orderRef: uuid, status: z.enum(['paid', 'cancelled', 'expired']),
   activationPending: z.literal(true).optional(), purchaseLines: accountSchemas.purchaseLines.optional(),
   total: z.never().optional(), tax: z.never().optional(), createdAt: z.never().optional(), updatedAt: z.never().optional(),
@@ -296,7 +299,7 @@ const abandonment = z.union([
   z.object({ abandoned: z.literal(true), orderRef, status: z.never().optional(), checkoutScope: z.never().optional() }),
 ]);
 
-const continuationWire = (input: Record<string, unknown>) => input.action === 'resume' ? createWire
+const continuationWire = (input: Record<string, unknown>) => input.action === 'resume' ? resumeWire
   : abandonment.refine(value => !('checkoutScope' in value) && 'orderRef' in value
     || ('checkoutScope' in value ? value.checkoutScope : undefined) === input.checkoutScope, { path: ['checkoutScope'] });
 
@@ -414,7 +417,7 @@ const declarations = [
   ]), request: recoveryRequest, result: recovery, select: input => input.action === 'inspect' ? recoveryInspectionWire : input.action === 'pay' ? recoveryExecution : recoverySimulation })],
   ['checkout.recoverySimulate', checked('public', { input: z.object({ ...recoveryReference, orderRef: uuid, attemptRef: uuid, outcome }), request: simulationRequest, result: recoverySimulation })],
   ['checkout.create', checked('public', { input: checkoutInput, request: checkoutRequest, result: checkoutCreate, wire: createWire })],
-  ['checkout.continuation', checked('public', { input: continuation, request: z.object({ ...continuation.options[0].shape, action: z.enum(['resume', 'abandon']), checkoutScope: z.unknown().optional() }), result: z.union([createWire, abandonment]), select: continuationWire })],
+  ['checkout.continuation', checked('public', { input: continuation, request: z.object({ ...continuation.options[0].shape, action: z.enum(['resume', 'abandon']), checkoutScope: z.unknown().optional() }), result: z.union([resumeWire, abandonment]), select: continuationWire })],
   ['checkout.read', checked('public', { input: checkoutReference, request: readRequest, result: checkoutRead, wire: readWire })],
   ['payment.simulate', checked('public', { input: z.union([z.object({ ...paymentReference, orderRef: uuid.optional(), outcome }), fixtureReference.extend({ attemptRef: fixtureOrderRef.optional(), outcome })]), request: simulationRequest, result: z.union([nativeOrder.extend({ renewalAttachment: z.enum(['complete', 'pending']).optional() }).refine(retainedAmounts, taxCurrencyIssue), fixtureRead]) })],
   ['payment.recover', checked('public', { input: z.object({ token: text.regex(/^(?:rcv_)?[A-Za-z0-9_-]{43}$/u), action: z.enum(['authorize', 'read']).nullish(), orderRef: uuid.optional(), caseRef: uuid.optional(), operationRef: uuid.optional(), locale: text.optional() }), result: z.object({ state: z.enum(['recovered', 'awaiting_confirmation', 'authorized_retry', 'method_unavailable', 'exhausted']) }) })],

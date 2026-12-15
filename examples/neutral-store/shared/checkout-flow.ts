@@ -844,6 +844,8 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
   let submitDisabled = false;
   let formBusy = false;
   let activeCard: CardMount | null = null;
+  // A resumed card and its final answer belong to the earlier order, independent of the current form.
+  let resumedPayment = false;
   let uncertain: { input: string; prepared: ActionInput; key: string | undefined } | undefined;
   let createView: (() => FormOutput | null | undefined) | null = null;
   let tab: CheckoutStorage | null = null;
@@ -938,6 +940,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
   };
   const replacePaymentLinks = (content: LinksContent = { kind: 'none' }) => {
     clearPaymentElement();
+    if (content.kind !== 'answer') resumedPayment = false;
     links = { ...links, content };
     publish();
   };
@@ -945,7 +948,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
 
   onReviewState = () => {
     if (!checkoutEntry || checkoutEntry.mode !== 'subscription' || !instance) return;
-    if (!consentReady()) {
+    if (!consentReady() && !resumedPayment) {
       if (activeCard) openPanel({ choices: 'both', different: false }, false);
       replacePaymentLinks();
       links = { ...links, hidden: true };
@@ -953,8 +956,8 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     submitDisabled = current().controller.getSnapshot().busy || !consentReady() || unknownStorage;
   };
 
-  function mountCardPaymentElement(orderValue: Record<string, unknown>, handoff: EmbeddedHandoff): void {
-    if (!consentReady()) return;
+  function mountCardPaymentElement(orderValue: Record<string, unknown>, handoff: EmbeddedHandoff, originalReviewAccepted = false): void {
+    if (!originalReviewAccepted && !consentReady()) return;
     if (!cardOrderTotal(orderValue)) {
       replacePaymentLinks();
       const code = 'starter_card_total_unverified';
@@ -981,6 +984,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       },
     });
     activeCard = card;
+    resumedPayment = originalReviewAccepted;
     links = { ...links, content: { kind: 'card', card: card.view } };
     card.start();
     publish();
@@ -1256,9 +1260,15 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     }
     noteState(current().storage, applied ? after.result : received?.answer ?? null);
     if (view.link === 'remove') replacePaymentLinks();
-    const resumeHandoff = action === 'resume' ? extractCardHandoff(view.value) : null;
-    if (resumeHandoff && view.value && consentReady()) {
-      mountCardPaymentElement(view.value, resumeHandoff);
+    // Only the controller's applied read includes the inspection. The raw continuation can precede a refusal.
+    const order = view.value;
+    const handoff = applied && order?.status === 'pending_payment' && typeof order.orderRef === 'string' && typeof order.token === 'string'
+      && !order.paymentBlocked && ['awaiting_payment', 'awaiting_authority', 'declined'].includes(after.status)
+      ? extractCardHandoff(order) : null;
+    const originalReviewAccepted = !!handoff?.attemptRef && isRecord(order?.paymentHandoff)
+      && order.paymentHandoff.originalReviewAccepted === true;
+    if (handoff && order && (originalReviewAccepted || consentReady())) {
+      mountCardPaymentElement(order, handoff, originalReviewAccepted);
       reflect();
       return;
     }

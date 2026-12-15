@@ -10,7 +10,7 @@ import type { Pool, PoolClient } from 'pg';
 import { setTimeout } from 'node:timers/promises';
 import type { PostgresContactClientRegistrar } from '@openlup/platform/identity';
 import { createPostgresCheckoutRateLimit, createCheckoutAttemptBindings, admitCheckoutAttempt, admitCheckoutReplay, type CheckoutRateLimit } from './checkout-attempts.ts';
-import { installedAcquisitionPredecessors, paidOrderState, createInitialPurchaseActivation, createAcquisitionRenewalBinding, type AcquisitionPredecessors, type AcquisitionRenewalBinding } from './acquisition-predecessors.ts';
+import { installedAcquisitionPredecessors, hasOriginalCardReview, paidOrderState, createInitialPurchaseActivation, createAcquisitionRenewalBinding, type AcquisitionPredecessors, type AcquisitionRenewalBinding } from './acquisition-predecessors.ts';
 import { createNativeQuoteService, governedCheckoutRefusal, isInclusiveQuoteSnapshot, quoteFailure } from './quote-composition.ts';
 import { validateSubdivisionCode, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
@@ -720,7 +720,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       if (issued.refusal) return issued.refusal;
       const paymentHandoff = await readActiveCardHandoff(
         session,
-        order.sandbox_only ? undefined : paymentRail,
+        order.sandbox_only || !hasOriginalCardReview(order.snapshot) ? undefined : paymentRail,
         order.id,
         order.client_id,
         Number(order.total_amount_minor),
@@ -732,7 +732,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         ...success({
           ...present(order),
           token: issued.token,
-          ...(paymentHandoff ? { paymentHandoff } : {}),
+          ...(paymentHandoff ? { paymentHandoff: { ...paymentHandoff, originalReviewAccepted: true } } : {}),
         }),
         replayed: true,
       };

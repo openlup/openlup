@@ -46,12 +46,21 @@ export function checkoutPage(context: PageContext): HTMLElement {
     offered?: string; shown?: boolean; content?: LinksContent;
   } = { render: 0, clears: 0, output: { kind: 'none' }, focus: 0 };
 
+  let card: ReturnType<typeof mountCardView> | null = null;
+  const dropCard = () => { card?.dispose(); card = null; };
+  // Disposal clears the review as its last answer did (consent unchecked, disclosure hidden) and unmounts any card.
+  context.onDispose(() => { flow.dispose(); review.clear(); dropCard(); review.setCardConfirmation(false); });
+
   // The pending order belongs to this tab, even when its in-memory selection is gone.
   if (!result?.ok) {
-    context.onDispose(() => flow.dispose());
     flow.begin();
     if (flow.getSnapshot().checkout?.panel.shown) {
-      append(page, state.line, panel.node);
+      // Catalogue settlement redraws a checkout without a form. Offer actions only on the settled page.
+      if (context.catalogueSettled === false) {
+        append(page, el('p', { role: 'status' }, context.t('loading')));
+        return page;
+      }
+      append(page, state.line, links, panel.node);
       const renderPanel = () => drawPanel(flow.getSnapshot());
       flow.subscribe(renderPanel);
       renderPanel();
@@ -192,11 +201,6 @@ export function checkoutPage(context: PageContext): HTMLElement {
     carrier?.setAttribute(storefrontAnchor.attribute.action, storefrontAnchor.action.continue_payment);
   }
 
-  let card: ReturnType<typeof mountCardView> | null = null;
-  const dropCard = () => { card?.dispose(); card = null; };
-  // Disposal clears the review as its last answer did (consent unchecked, disclosure hidden) and unmounts any card.
-  context.onDispose(() => { flow.dispose(); review.clear(); dropCard(); review.setCardConfirmation(false); });
-
   function drawReview(value: ReviewSnapshot): void {
     if (value.clears !== drawn.clears) { drawn.clears = value.clears; review.clear(); }
     if (value.render === drawn.render) return;
@@ -247,13 +251,13 @@ export function checkoutPage(context: PageContext): HTMLElement {
     if (view.formBusy) form.setAttribute('aria-busy', 'true'); else form.removeAttribute('aria-busy');
     if (view.output !== drawn.output) { drawn.output = view.output; output.replaceChildren(...outputNodes(view.output)); }
     newAction.disabled = view.controlsBusy;
-    links.hidden = view.links.hidden;
-    drawLinks(view.links.content);
     drawPanel(snapshot);
   }
 
   function drawPanel(snapshot: CheckoutFlowSnapshot): void {
     const view = snapshot.checkout!;
+    links.hidden = view.links.hidden;
+    drawLinks(view.links.content);
     state.set(view.stateAnchor);
     panel.busy(view.controlsBusy);
     if (view.panel.shown) {

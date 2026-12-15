@@ -1637,49 +1637,103 @@ test('account cart compares, checks the revision, quotes on load and clears the 
   await expect(load).toHaveCount(0);
 });
 
-test('account cart reload recovers a lost subscription response without mounting an unconsented card', async ({ page }) => {
-  const cart = { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: config.offer.defaultCadenceDays,
-    lines: [{ sku: config.offer.products[0]!.sku, quantity: 1 }] };
-  const expiresAt = new Date(Date.now() + 3600000).toISOString();
-  const value = { scope: 'a'.repeat(64), sessionExpiresAt: expiresAt, revision: randomUUID(), saved: { cart, expiresAt } };
-  await page.route('**/api/config', route => route.fulfill({ json: { config, accountCart: true } }));
-  await page.route('**/api/actions/account.cart', route => route.fulfill({ json: { ok: true, value } }));
-  await page.goto(origin + '/api/fixtures/state/browse.default');
-  await page.goto(origin + '/cart');
-  await page.getByRole('button', { name: 'Review account cart' }).click();
-  await page.getByRole('button', { name: 'Replace this tab’s cart' }).click();
-  await page.locator('[data-openlup-action="proceed_to_checkout"]').click();
-  await expect(page.locator('[data-rosca-disclosure]')).toBeVisible();
-  await page.locator('[data-openlup-field="terms_accepted"]').check();
-  const keys: string[] = [];
-  await page.route('**/api/actions/checkout.create', async route => {
-    keys.push(route.request().headers()['idempotency-key']!);
-    expect((await (await route.fetch()).json()).ok).toBe(true);
-    await route.abort();
+for (const [mode, handoff] of [
+  ['one_time', 'accepted'], ['subscription', 'accepted'], ['subscription', 'unverified'], ['subscription', 'absent'],
+] as const) {
+  test(`account cart reload after a lost ${mode} response with ${handoff} card handoff`, async ({ page }) => {
+    const cart = { schemaVersion: 1, configuration: config.id, mode,
+      cadenceDays: mode === 'subscription' ? config.offer.defaultCadenceDays : null,
+      lines: [{ sku: config.offer.products[0]!.sku, quantity: 1 }] };
+    const expiresAt = new Date(Date.now() + 3600000).toISOString();
+    const value = { scope: 'a'.repeat(64), sessionExpiresAt: expiresAt, revision: randomUUID(), saved: { cart, expiresAt } };
+    await page.route('**/api/config', route => route.fulfill({ json: { config, accountCart: true } }));
+    await page.route('**/api/actions/account.cart', route => route.fulfill({ json: { ok: true, value } }));
+    // Stage an embedded payment without following the scenario's selection URL. The guest cart stays empty.
+    const staged = await page.request.get(origin + '/api/fixtures/scenario/client_action_pending_reload_return', { maxRedirects: 0 });
+    expect(staged.status()).toBe(303);
+    await page.goto(origin + '/cart');
+    await page.getByRole('button', { name: 'Review account cart' }).click();
+    await page.getByRole('button', { name: 'Replace this tab’s cart' }).click();
+    await page.locator('[data-openlup-action="proceed_to_checkout"]').click();
+    const subject = await page.locator('[name="email"]').inputValue();
+    if (mode === 'subscription') await expect(page.locator('[data-rosca-disclosure]')).toBeVisible();
+    await page.locator('[data-openlup-field="terms_accepted"]').check();
+    const keys: string[] = [];
+    let original!: { orderRef: string; total: { currency: string; amountMinor: number };
+      paymentHandoff: { attemptRef: string; clientSecret: string } };
+    await page.route('**/api/actions/checkout.create', async route => {
+      keys.push(route.request().headers()['idempotency-key']!);
+      const input = route.request().postDataJSON();
+      expect(input).toMatchObject({ cart, termsAccepted: true });
+      const created = await (await route.fetch()).json();
+      expect(created).toMatchObject({ ok: true, value: { status: 'pending_payment', total: input.expectedTotal,
+        paymentHandoff: { kind: 'client-confirmed', attemptRef: expect.any(String), clientSecret: expect.any(String) } } });
+      original ??= created.value;
+      await route.abort();
+    });
+    const panel = page.locator('[data-checkout-continuation]');
+    const resume = panel.locator('[data-openlup-action="continue_payment"]');
+    await page.locator('[data-openlup-action="place_order"]').click();
+    await expect(panel).toBeVisible();
+    const creates = keys.length;
+    expect(new Set(keys).size).toBe(1);
+    await page.unroute('**/api/config');
+    const cardRequests = await bindOfflineCardElement(page);
+    await page.route('**/api/payment-element.js', route => route.fulfill({
+      contentType: 'text/javascript', body: `export { paymentElement } from ${JSON.stringify(offlineCardModule)};`,
+    }));
+    let resumes = 0;
+    await page.route('**/api/actions/checkout.continuation', async route => {
+      resumes++;
+      expect(route.request().headers()['idempotency-key']).toBe(keys[0]);
+      const response = await route.fetch();
+      const answer = await response.json();
+      expect(answer).toMatchObject({ ok: true, replayed: true, value: original });
+      // Only the native host can attest the original review. Preserve the fixture's order, attempt and frozen amount.
+      if (handoff === 'accepted') answer.value.paymentHandoff.originalReviewAccepted = true;
+      if (handoff === 'absent') delete answer.value.paymentHandoff;
+      await route.fulfill({ response, json: answer });
+    });
+    if (mode === 'subscription' && handoff === 'accepted') {
+      let release!: () => void;
+      const delayed = new Promise<void>(resolve => { release = resolve; });
+      const catalogue = '**/api/actions/storefront.catalogue';
+      await page.route(catalogue, async route => { await delayed; await route.continue(); });
+      const requested = page.waitForRequest(catalogue);
+      await page.reload();
+      await requested;
+      expect(await resume.isVisible()).toBe(false);
+      release();
+    } else await page.reload();
+    await expect(resume).toBeVisible();
+    await expect(page.locator('[data-openlup-action="place_order"]')).toHaveCount(0);
+    expect(resumes).toBe(0);
+    await resume.click();
+    const { orderRef, paymentHandoff, total } = original;
+    if (handoff === 'accepted') {
+      await expect(page.locator('[data-stub-card-element="mounted"]')).toBeVisible();
+      const amount = new Intl.NumberFormat('en', { style: 'currency', currency: total.currency, currencyDisplay: 'code' });
+      await expect(page.locator('[data-card-payment-total]')).toContainText(amount.format(total.amountMinor / 100));
+      const read = page.waitForRequest('**/api/actions/checkout.read');
+      await page.locator('[data-payment-element-confirm]').click();
+      expect((await read).postDataJSON().orderRef).toBe(orderRef);
+      await expect(page.locator('[data-openlup-state="awaiting_authority"]')).toBeVisible();
+      const key = `neutral-store:card-return:v1:${config.id}:${orderRef}`;
+      expect(await page.evaluate(key => JSON.parse(sessionStorage.getItem(key)!), key)).toEqual([paymentHandoff.attemptRef]);
+    } else {
+      await expect(panel.locator('[data-order-ref]')).toHaveText(orderRef);
+      await expect(panel.locator('a[href="/account/complete-payment"]')).toBeVisible();
+      await expect(page.locator('[data-payment-element-confirm]')).toHaveCount(0);
+    }
+    expect(await page.evaluate(payload => JSON.stringify([localStorage, sessionStorage]).includes(payload),
+      paymentHandoff.clientSecret)).toBe(false);
+    expect(cardRequests()).toBe(handoff === 'accepted' ? 1 : 0);
+    expect(resumes).toBe(1);
+    expect(keys).toHaveLength(creates);
+    const ledger = await page.request.get(origin + '/api/fixtures/observer?subject=' + encodeURIComponent(subject));
+    expect((await ledger.json()).value).toEqual({ orders: 1, payableOrders: 1, holds: 1, attempts: 1, captures: 0 });
   });
-  const panel = page.locator('[data-checkout-continuation]');
-  await page.locator('[data-openlup-action="place_order"]').click();
-  await expect(panel).toBeVisible();
-  await page.reload();
-  await expect(panel).toBeVisible();
-  await page.unroute('**/api/config');
-  await page.route('**/api/actions/checkout.continuation', async route => {
-    expect(route.request().headers()['idempotency-key']).toBe(keys[0]);
-    const response = await route.fetch();
-    const answer = await response.json();
-    expect(answer).toMatchObject({ ok: true, replayed: true });
-    answer.value.paymentHandoff = { kind: 'client-confirmed', clientSecret: 'offline-card-fixture' };
-    await route.fulfill({ response, json: answer });
-  });
-  await page.reload();
-  await expect(panel).toBeVisible();
-  await expect(page.locator('[data-openlup-action="place_order"]')).toHaveCount(0);
-  await panel.locator('[data-openlup-action="continue_payment"]').click();
-  await expect(panel.locator('[data-order-ref]')).toBeVisible();
-  await expect(panel.locator('a[href="/account/complete-payment"]')).toBeVisible();
-  await expect(page.locator('[data-payment-element-confirm]')).toHaveCount(0);
-  expect(new Set(keys).size).toBe(1);
-});
+}
 
 test('account cart invalidation in another tab preserves an unrelated guest checkout', async ({ page, context }) => {
   await context.route('**/api/config', route => route.fulfill({ json: { config, accountCart: true } }));
