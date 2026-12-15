@@ -95,6 +95,16 @@ test('mapped action inputs pass the database composition’s request checks', as
   });
   const bindings = await composeNativeBindings('postgresql://unused.invalid/none', { secureCookies: false, originFor: () => null }, requestConfig);
   try {
+    assert.equal(bindings.actions['account.cart'], undefined);
+    const enabled = { ...requestConfig, offer: { ...requestConfig.offer, savedCartDays: 7 } };
+    const pool = new pg.Pool({ connectionString: 'postgresql://unused.invalid/none' });
+    const withCart = await composeNativeBindings('postgresql://unused.invalid/none', { secureCookies: false, originFor: () => null },
+      enabled, undefined, undefined, { savedCartPool: pool });
+    try {
+      assert.equal(typeof withCart.actions['account.cart'], 'function');
+      assert.deepEqual(await dispatchAction(withCart, 'account.cart', { action: 'read' }, context),
+        { ok: false, code: 'customer_session_required' });
+    } finally { await withCart.close(); }
     const cases = {
       'offer.validate': { input: { cart: createInput.cart }, query: 'FROM public.catalog_skus' },
       'checkout.create': { input: createInput, query: 'FROM public.catalog_skus' },
@@ -505,13 +515,13 @@ test('managed dispatch retains the original ordered names and admission', async 
   'operator.reviews', 'operator.reviewModerate', 'operator.partners', 'operator.partnerTransition',
   'review.read', 'review.submit', 'unsubscribe.apply',
   'tracking.read', 'acquisition.submit', 'research.submit', 'partners.submit',
-  'ingest.submit', 'application.status', 'offer.validate', 'storefront.catalogue', 'catalogue.demoTarget',
+  'ingest.submit', 'application.status', 'offer.validate', 'storefront.catalogue', 'catalogue.demoTarget', 'account.cart',
   ];
   const originalCustomers = [
     'account.billing', 'account.defaults', 'account.addresses', 'account.paymentPreference', 'account.deliveryPreference',
     'subscription.savedAddress', 'account.profile', 'account.invoiceCorrection', 'checkout.recoveryStart', 'account.read',
     'account.orders', 'account.invoice', 'account.consent', 'subscription.cancelDirect', 'subscription.cancelFeedback',
-    'subscription.acceptSaveOffer', 'subscription.command', 'subscription.preview', 'subscription.catalog', 'subscription.address', 'return.request',
+    'subscription.acceptSaveOffer', 'subscription.command', 'subscription.preview', 'subscription.catalog', 'subscription.address', 'return.request', 'account.cart',
   ];
   assert.deepEqual(operations, original);
   assert.deepEqual([...customerOperations], originalCustomers);
@@ -827,6 +837,7 @@ test('all declared managed wire contracts are enforced', async t => {
     'auth.callback': { token: challenge },
     'auth.signOut': {},
     'offer.validate': { cart },
+    'account.cart': { action: 'read' },
     'checkout.create': createInput,
     'checkout.continuation': { action: 'resume' },
     'checkout.read': order,
@@ -847,7 +858,7 @@ test('all declared managed wire contracts are enforced', async t => {
   };
   const atBinding = operations.filter(name => managedOperations[name].request === null);
   const limits = Object.keys(operationLimits);
-  assert.equal(operations.length, 79);
+  assert.equal(operations.length, 80);
   assert.deepEqual([...Object.keys(samples), ...limits, ...atBinding].sort(), [...operations].sort());
   t.mock.method(console, 'error', () => {});
   for (const operation of operations) {

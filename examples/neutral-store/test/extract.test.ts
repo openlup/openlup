@@ -171,6 +171,7 @@ async function starterSettings(configuration: string, args: string[], expectedSt
 }
 
 const starterSettingLocations = [
+  ['offer.savedCartDays', 'owned/store.config.ts', 'offer.savedCartDays'],
   ['renewal.retryBackoffHours', 'owned/renewal.config.ts', 'retryBackoffHours'],
   ['offer.shippingMinor', 'owned/store.config.ts', 'offer.shippingMinor'],
   ['purchase.tax.vatRateBps', 'owned/store.config.ts', 'purchase.tax.vatRateBps'],

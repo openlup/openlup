@@ -454,6 +454,9 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
           expectedMoney: input.expectedMoney,
           purpose: input.purpose,
           kind: 'pending',
+          ...(input.purpose === 'active_checkout' ? { handoff: {
+            kind: 'client-confirmed' as const, payload: brandTransientSecret('cs_test_' + input.identity.providerPaymentRef),
+          } } : {}),
           observedMoney: input.expectedMoney,
           providerOccurredAt: null,
         };
@@ -622,16 +625,29 @@ it('wires owned tax and payment adapters automatically in host startup and lifec
   });
   expect(tamperedDisclosure.body).toMatchObject({ ok: false, code: 'subscription_disclosure_mismatch' });
 
+  const checkoutKey = randomUUID();
   const created = await callAction('checkout.create', {
     ...basePayload,
     quoteAcceptance: quoteValue.quoteAcceptance,
     expectedTotal: quoteValue.expectedTotal,
     disclosureVersion: disclosure.disclosureVersion,
     renderedDisclosure: disclosure.renderedDisclosure,
-  });
+  }, '', checkoutKey);
   expect(created.body).toMatchObject({ ok: true });
   const orderId = String(created.body.value!.orderRef);
   expect(created.body.value!.paymentHandoff).toMatchObject({ kind: 'client-confirmed' });
+  // Resume from the original tab key alone after losing the create response and cart.
+  const executions = () => readAdapterLog().filter(entry => entry.op === 'execute').length;
+  const beforeResume = executions();
+  const resumed = await callAction('checkout.continuation', { locale: 'en', action: 'resume' }, '', checkoutKey);
+  expect(resumed.body.ok).toBe(true);
+  expect(resumed.body.value!.orderRef).toBe(orderId);
+  expect(resumed.body.value!.total).toEqual(created.body.value!.total);
+  expect(created.body.value).not.toHaveProperty('originalReviewAccepted');
+  expect(resumed.body.value!.originalReviewAccepted).toBe(true);
+  expect(resumed.body.value!.paymentHandoff).toStrictEqual(created.body.value!.paymentHandoff);
+  expect(resumed.body.value!.paymentHandoff).not.toHaveProperty('originalReviewAccepted');
+  expect(executions()).toBe(beforeResume);
 
   const initialLogs = readAdapterLog();
   expect(initialLogs.some(entry => entry.seam === 'tax' && entry.op === 'quote')).toBe(true);

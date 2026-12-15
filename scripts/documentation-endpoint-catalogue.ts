@@ -46,6 +46,7 @@ account.invoiceCorrection | Request a correction to an invoice
 account.orders | List customer orders or read an owned order
 account.paymentPreference | Read or save payment preferences
 account.profile | Update the customer profile
+account.cart | Read or replace the signed-in customer’s saved selection | Native host with a cart pool and savedCartDays enabled
 account.read | Read account, subscription and renewal views
 acquisition.submit | Submit a tester-program application
 application.status | Report selected host mode and action bindings | Host built-in

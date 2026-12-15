@@ -22,36 +22,62 @@ export function checkoutPage(context: PageContext): HTMLElement {
     el('p', { class: 'notice' }, context.t('sandboxOnly')),
     el('p', {}, context.t('demoContact')));
   const cart = context.query.has('line') || context.query.has('mode') ? selectionForPage(context, page) : context.getCart();
-  if (cart === null) return page;
-  const result = validateCheckoutCart(context.config, cart, context.catalogueProducts);
-  if (!result.ok) {
-    if (context.catalogueSettled === false && result.issues.some(issue => issue.code === 'unknown_sku')) {
-      append(page, el('p', { role: 'status' }, context.t('loading')));
-      return page;
-    }
-    append(page, offerIssues(context, result), link(context.t('builder'), routes.builder[context.locale]));
-    return page;
-  }
-  const isSubscription = result.cart.mode === 'subscription';
+  const result = cart && validateCheckoutCart(context.config, cart, context.catalogueProducts);
+  const mode = result?.ok ? result.cart.mode : null;
+  const isSubscription = mode === 'subscription';
   const text = (key: CheckoutContinuationText) => continuationMessage(key, context.locale, context.config.purchase.attemptLimits.windowMs);
   // The payment link or card Payment Element host of the purchase, strictly after disclosure and consent.
   const links = el('div', { 'aria-live': 'polite', 'data-payment-element-host': '', hidden: isSubscription });
   const summary = el('div', { 'aria-live': 'polite', 'data-checkout-quote-summary': '' });
   const disclosureBox = el('section', { class: 'panel rosca-disclosure', 'data-rosca-disclosure': '', hidden: true });
   const state = stateLine(context);
-  const notice = el('div', {});
   const review = createReviewRenderer(context, summary, { disclosure: disclosureBox });
-  const form = el('form', { class: 'action-form' });
-  const output = el('div', { class: 'action-result', role: 'status', 'aria-live': 'polite' });
   const consent = () => review.consent();
-  const flow = pageFlow(context, { kind: 'checkout', mode: result.cart.mode }, () => consent()?.checked === true);
-  const newAction = button(context.t('newAction'), () => { flow.resetCheckout(); }, 'secondary');
+  const flow = pageFlow(context, { kind: 'checkout', mode }, () => consent()?.checked === true);
   const panel = continuationPanel(text, {
     resume: () => { void flow.resume(); },
     abandon: () => { void flow.startOver(); },
     different: () => { void flow.startDifferent(); },
   });
 
+  const paymentLink = () => link(context.t('completion'), routes.completion[context.locale], 'button-link');
+  const drawn: {
+    notice?: string; render: number; clears: number; output: FormOutput; status?: PanelStatus; focus: number;
+    offered?: string; shown?: boolean; content?: LinksContent;
+  } = { render: 0, clears: 0, output: { kind: 'none' }, focus: 0 };
+
+  let card: ReturnType<typeof mountCardView> | null = null;
+  const dropCard = () => { card?.dispose(); card = null; };
+  // Disposal clears the review as its last answer did (consent unchecked, disclosure hidden) and unmounts any card.
+  context.onDispose(() => { flow.dispose(); review.clear(); dropCard(); review.setCardConfirmation(false); });
+
+  // The pending order belongs to this tab, even when its in-memory selection is gone.
+  if (!result?.ok) {
+    flow.begin();
+    if (flow.getSnapshot().checkout?.panel.shown) {
+      // Catalogue settlement redraws a checkout without a form. Offer actions only on the settled page.
+      if (context.catalogueSettled === false) {
+        append(page, el('p', { role: 'status' }, context.t('loading')));
+        return page;
+      }
+      append(page, state.line, links, panel.node);
+      const renderPanel = () => drawPanel(flow.getSnapshot());
+      flow.subscribe(renderPanel);
+      renderPanel();
+    }
+    if (result) {
+      if (context.catalogueSettled === false && result.issues.some(issue => issue.code === 'unknown_sku')) {
+        append(page, el('p', { role: 'status' }, context.t('loading')));
+      } else append(page, offerIssues(context, result), link(context.t('builder'), routes.builder[context.locale]));
+    }
+    return page;
+  }
+
+  const notice = el('div', {});
+  const form = el('form', { class: 'action-form' });
+  const layout = el('div', { class: 'checkout-layout' }, form, summary);
+  const output = el('div', { class: 'action-result', role: 'status', 'aria-live': 'polite' });
+  const newAction = button(context.t('newAction'), () => { flow.resetCheckout(); }, 'secondary');
   const fields: FieldSpec[] = [
     { name: 'firstName', anchor: checkoutFieldAnchors.firstName, maxLength: context.config.purchase.inputLimits.name, label: 'firstName', value: context.t('demoFirstName') },
     { name: 'lastName', anchor: checkoutFieldAnchors.lastName, maxLength: context.config.purchase.inputLimits.name, label: 'lastName', value: context.t('demoCustomer') },
@@ -110,8 +136,6 @@ export function checkoutPage(context: PageContext): HTMLElement {
     void flow.updateReview(reviewInput(), { refresh: false });
     void flow.placeOrder();
   });
-
-  const paymentLink = () => link(context.t('completion'), routes.completion[context.locale], 'button-link');
 
   /** Order-open and closed answers name their code and managed text, never "No success has been recorded." */
   function lines(view: AnswerLines, withLink: boolean): HTMLElement {
@@ -178,15 +202,6 @@ export function checkoutPage(context: PageContext): HTMLElement {
     carrier?.setAttribute(storefrontAnchor.attribute.action, storefrontAnchor.action.continue_payment);
   }
 
-  const drawn: {
-    notice?: string; render: number; clears: number; output: FormOutput; status?: PanelStatus; focus: number;
-    offered?: string; shown?: boolean; content?: LinksContent;
-  } = { render: 0, clears: 0, output: { kind: 'none' }, focus: 0 };
-  let card: ReturnType<typeof mountCardView> | null = null;
-  const dropCard = () => { card?.dispose(); card = null; };
-  // Disposal clears the review as its last answer did (consent unchecked, disclosure hidden) and unmounts any card.
-  context.onDispose(() => { flow.dispose(); review.clear(); dropCard(); review.setCardConfirmation(false); });
-
   function drawReview(value: ReviewSnapshot): void {
     if (value.clears !== drawn.clears) { drawn.clears = value.clears; review.clear(); }
     if (value.render === drawn.render) return;
@@ -231,16 +246,22 @@ export function checkoutPage(context: PageContext): HTMLElement {
       notice.replaceChildren(el('p', { class: 'notice', 'data-storage-notice': '' }, el('code', {}, code), ' ', text(code)),
         ...(code === 'starter_checkout_storage_unreadable' ? [] : [el('div', { class: 'actions' }, newAction)]));
     }
+    layout.hidden = view.resumedPayment;
     drawReview(snapshot.review);
     review.setCardConfirmation(view.links.content.kind === 'card');
-    state.set(view.stateAnchor);
     submit.disabled = view.submitDisabled;
     if (view.formBusy) form.setAttribute('aria-busy', 'true'); else form.removeAttribute('aria-busy');
     if (view.output !== drawn.output) { drawn.output = view.output; output.replaceChildren(...outputNodes(view.output)); }
     newAction.disabled = view.controlsBusy;
-    panel.busy(view.controlsBusy);
+    drawPanel(snapshot);
+  }
+
+  function drawPanel(snapshot: CheckoutFlowSnapshot): void {
+    const view = snapshot.checkout!;
     links.hidden = view.links.hidden;
     drawLinks(view.links.content);
+    state.set(view.stateAnchor);
+    panel.busy(view.controlsBusy);
     if (view.panel.shown) {
       const offered = JSON.stringify([snapshot.continuation.choices, snapshot.continuation.separate]);
       if (offered !== drawn.offered || !drawn.shown) { drawn.offered = offered; panel.offer(snapshot.continuation.choices, snapshot.continuation.separate); }
@@ -265,7 +286,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
   };
   flow.subscribe(render);
 
-  append(page, notice, el('div', { class: 'checkout-layout' }, form, summary),
+  append(page, notice, layout,
     state.line, links, panel.node,
     el('section', { class: 'panel' }, link(context.t('terms'), routes.terms[context.locale])),
     nativeActions(context, ['N1', 'N6']));

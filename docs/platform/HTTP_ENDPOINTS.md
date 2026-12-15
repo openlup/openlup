@@ -118,7 +118,7 @@ The [reference host](../../server/runtime/public-reference/serve.ts) serves thes
 
 ## Starter actions
 
-The registry declares **79** managed actions.
+The registry declares **80** managed actions.
 
 Use POST for the starter paths below. The general admission class comes from the [action registry](../../examples/neutral-store/shared/operation-types.ts). The named handler can impose narrower conditions. With configured data, the starter's [PostgreSQL composition](../../examples/neutral-store/host/native-composition.ts) and [binding witness](../../examples/neutral-store/browser/native-intake-contract.ts) expose the runtime bindings. The [action contract tests](../../examples/neutral-store/test/bindings.test.ts) cover request and response behavior. The [fixture host tests](../../examples/neutral-store/test/fixture-host.test.ts) exercise local scenarios.
 
@@ -203,6 +203,7 @@ Use POST for the starter paths below. The general admission class comes from the
 | `/api/actions/offer.validate` | Validate a cart and quote an offer | public | Preview estimate or composed quote handler · Fixture | [source](../../examples/neutral-store/host/purchase-composition.ts) |
 | `/api/actions/storefront.catalogue` | Read the starter storefront catalogue | public | PostgreSQL binding | [source](../../examples/neutral-store/host/native-composition.ts) |
 | `/api/actions/catalogue.demoTarget` | Check the database's demonstration marker | public | Catalogue publication connection | [source](../../examples/neutral-store/host/operator-composition.ts) |
+| `/api/actions/account.cart` | Read or replace the signed-in customer’s saved selection | customer | Native host with a cart pool and savedCartDays enabled | [source](../../examples/neutral-store/host/native-composition.ts) |
 
 ### Other starter routes
 

@@ -720,7 +720,7 @@ describe("HTTP endpoint catalogue", () => {
     const root = catalogueFixture();
     replace(root, starterHost, "'/api/actions/'", "'/api/commands/'");
     const catalogue = renderHttpEndpointCatalogue(root);
-    expect(catalogue.match(/^\| `\/api\/commands\/[\w.]+` \|/gmu)).toHaveLength(79);
+    expect(catalogue.match(/^\| `\/api\/commands\/[\w.]+` \|/gmu)).toHaveLength(80);
     expect(catalogue).toContain("`POST /api/commands/<operation>`");
     expect(catalogue).not.toMatch(/^\| `(?:POST )?\/api\/actions\//mu);
   });

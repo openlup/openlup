@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { PostgresProviderPaymentRail } from '@openlup/platform/payments';
 import { readActiveCardHandoff } from '../host/purchase-composition.ts';
+import { hasOriginalCardReview } from '../host/acquisition-predecessors.ts';
+import { ROSCA_DISCLOSURE_VERSION_PREFIX } from '../shared/rosca-disclosure.ts';
 
 const orderId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const intentId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -71,6 +73,25 @@ test('a recorded decline hands back the same provider attempt on every reload, a
   assert.equal(executed.length, 0);
   assert.deepEqual(queries.filter(query => query.sql.includes('payment_provider_capture_requires_review')).map(query => query.values),
     [[intentId], [intentId]]);
+});
+
+test('original card review requires the frozen subscription disclosure and both matching revisions', () => {
+  const accepted = (context: unknown, taxIncluded = true) => hasOriginalCardReview(
+    { quote: { context, taxIncluded } } as Parameters<typeof hasOriginalCardReview>[0]);
+  const schedule = 'a'.repeat(64);
+  const termsDisclosure = { disclosureVersion: `${ROSCA_DISCLOSURE_VERSION_PREFIX}:${schedule}:v1`,
+    renderedDisclosure: 'Original terms', acceptedAt: '2026-01-01T10:00:00Z', pricingMode: 'gross_fixed' };
+  const reviewed = { mode: 'subscription', termsDisclosure, renewalScheduleRevision: schedule, renewalLegalRevision: 'v1' };
+  assert.equal(accepted({ mode: 'one_time' }), true);
+  assert.equal(accepted(reviewed), true);
+  assert.equal(accepted(reviewed, false), false);
+  assert.equal(accepted({ ...reviewed, termsDisclosure: { ...termsDisclosure, pricingMode: 'net_fixed' } }, false), true);
+  for (const context of [undefined, {}, { ...reviewed, mode: 'unknown' }, { ...reviewed, termsDisclosure: null },
+    { ...reviewed, termsDisclosure: { ...termsDisclosure, renderedDisclosure: ' ' } },
+    { ...reviewed, termsDisclosure: { ...termsDisclosure, acceptedAt: 'invalid' } },
+    { ...reviewed, renewalScheduleRevision: undefined }, { ...reviewed, renewalLegalRevision: 'v2' }]) {
+    assert.equal(accepted(context), false);
+  }
 });
 
 test('an untouched active attempt keeps its own handoff, and the sandbox rail has none', async () => {

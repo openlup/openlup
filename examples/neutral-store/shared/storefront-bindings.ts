@@ -506,6 +506,8 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
       if (uncertainAction(inspected)) reject(inspected);
       const inspection = checkoutAnswerValue(inspected);
       if (!inspected.ok || !inspection) answer = inspected;
+      else if (isRecord(value.paymentHandoff) && (inspection.orderRef !== value.orderRef
+        || (inspection.attemptRef !== null && inspection.attemptRef !== value.paymentHandoff.attemptRef))) return sessionChanged;
       else {
         if (typeof inspection.attemptRef === 'string') attemptRef = inspection.attemptRef;
         answer = { ok: true, ...(resumed.ok && resumed.replayed ? { replayed: true } : {}), value: { ...value, ...checkoutPaymentFacts(inspection) } };

@@ -249,6 +249,67 @@ notice. Reconfirm after changes to the composition, price or revision.
 Set `offer.bundleSales` to `false` to stop new bundle sales while retaining
 accepted orders, returns and subscription contracts.
 
+## Save a cart across devices
+
+The native host and managed cart support one selection per configuration
+and customer. With the default settings the cart stays in the browser.
+Fixture and preview hosts have no cart database.
+
+1. Choose a separate PostgreSQL database for this store. Run
+   `await installAccountCart(installationClient)` from
+   `installation/account-cart.ts` in your installation process as the table
+   owner. Grant your dedicated runtime role `SELECT, INSERT, UPDATE` on
+   `public.starter_account_carts`. Keep this database outside the platform
+   database and its transfer process. The host owns retention, erasure,
+   backups and transfer of these rows.
+2. In `owned/host-mount.ts`, add `savedCartPool` to `providerBindings`.
+   Supply a dedicated `pg.Pool` from your server-only database module.
+   Use the runtime role above. The native host closes this pool on shutdown.
+   Keep connection details out of the store configuration.
+3. In `owned/store.config.ts`, set `offer.savedCartDays` to a whole number
+   from 1 to 365. On upgrade, merge that entry from a clean starter's
+   `owned/settings-host.ts`. Run `npm run settings -- show offer.savedCartDays`,
+   restart the host and check that `application.status` shows `account.cart`
+   bound. Both the pool and a positive lifetime are required.
+4. Sign in, open the cart and select **Review account cart**. Check quantities,
+   purchase modes and cadence before replacing either selection. Save a cart,
+   sign in on another device, compare and load it. The cart checks current
+   availability and requests a fresh quote for valid choices. Removing an
+   unavailable item lets you continue editing. Checkout still requires review
+   and consent. Resume an interrupted payment through its original order.
+
+In the original tab, reopen checkout and resume the order even if the
+guest cart is empty or saved carts have since been disabled. A native card
+attempt can resume with its original amount when the provider supports
+readback and the host verifies the original review. A new subscription
+order still requires fresh consent. Custom clients should use the checkout
+flow's `resume()` and keep any returned card handoff in memory. While
+`checkout.resumedPayment` is true, hide the current form, quote and renewal
+terms. They describe a different purchase.
+
+Loading keeps the guest cart underneath the active selection. Imported choices
+and their edits live only in this tab until explicitly saved. Reloading or
+signing out returns to the guest cart. The managed UI requires
+`BroadcastChannel` for sign-out across tabs. Session changes also notify
+older tabs when the current host has stopped offering saved carts. Keep the cart and checkout on
+the same managed client. A skeleton or owned client must provide its own
+comparison, memory-only editing and session invalidation.
+
+For a custom client, call `account.cart` with `{ action: 'read' }`. Use the
+returned session `scope` on later reads and send
+`{ action: 'save', scope, revision, cart }` to replace the account cart.
+Send the structural v1 or enabled v2 selection only. Read again before loading
+and check that the revision still matches. After `starter_cart_conflict` or
+an uncertain response, read again and ask the customer to decide. Never
+merge or retry automatically.
+
+Each save sets an expiry in 24-hour days. Expired selections cannot be loaded
+or overwritten with an old revision. The next read clears the expired payload.
+Schedule deletion of expired rows in the host database for inactive customers.
+Setting the lifetime to zero or removing it turns off access after restart.
+Existing rows retain their deadlines. The guest cart, orders and payment
+continuations remain available.
+
 ## Open the cart with a selection
 
 The cart route of each locale (`routes.cart` in `shared/routes.ts`) accepts a

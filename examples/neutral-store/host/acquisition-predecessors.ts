@@ -133,6 +133,18 @@ function disclosureIssue(disclosure: StoredTermsDisclosure | null, pricingMode: 
   return null;
 }
 
+/** Before payment, only the accepted draft can attest to the original review. */
+export function hasOriginalCardReview(snapshot: AcceptedQuoteSnapshot): boolean {
+  const quote = snapshot?.quote;
+  const context = quote?.context as Record<string, unknown> | undefined;
+  if (context?.mode === 'one_time') return true;
+  if (context?.mode !== 'subscription') return false;
+  const disclosure = readStoredTermsDisclosure(context.termsDisclosure);
+  return !!disclosure && utf8ByteLength(disclosure.renderedDisclosure) <= MAX_DISCLOSURE_BYTES
+    && !disclosureIssue(disclosure, quote.taxIncluded === false ? 'net_fixed' : 'gross_fixed', true,
+      context.renewalScheduleRevision, context.renewalLegalRevision, true);
+}
+
 // The caller has already authorized the paid order. Keep the token response
 // minimal and never return quote metadata, customer details or payment data.
 export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string, operatorDetail = false) {

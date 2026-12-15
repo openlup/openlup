@@ -153,6 +153,8 @@ export interface StoreConfig {
   offer: {
     /** Select v2 only for stores with native per-line order and renewal support. */
     purchaseSelectionVersion?: 2;
+    /** Zero or absent keeps carts local. Positive days require the dedicated host pool. */
+    savedCartDays?: number;
     bundleOffers?: readonly BundleCard[];
     /** Close only fresh bundle sales. Existing orders and recurring contracts keep their terms. */
     bundleSales?: boolean;
@@ -261,6 +263,8 @@ export function assertConfig(config: StoreConfig): void {
     offer.subscriptionRoundingQuantumMinor]) {
     if (!Number.isSafeInteger(amount) || amount < 0) throw starterDiagnostic('starter_offer_invalid');
   }
+  if (offer.savedCartDays !== undefined && (!Number.isInteger(offer.savedCartDays)
+    || offer.savedCartDays < 0 || offer.savedCartDays > 365)) throw starterDiagnostic('starter_offer_invalid');
   if (offer.maxUnits > MAX_STARTER_OFFER_UNITS) throw starterDiagnostic('starter_units_above_representation');
   if (offer.shippingMinor > 2147483647 || offer.freeShippingFromMinor > 2147483647
     || offer.subscriptionRoundingQuantumMinor < 1 || offer.minUnits < 1 || offer.maxUnits < offer.minUnits
