@@ -827,7 +827,7 @@ it("finds the existing sandbox renewal switch and observes its shipped disabled 
 
 const newStarterCheckKeys = [
   "checkout.initialPaymentWindow", "checkout.recoveryLinkPolicy", "checkout.waveWindows",
-  "legal.returnsDays", "market", "market.localePolicy", "offer.bundleSales", "offer.maxUnits", "offer.minUnits", "offer.shippingMinor",
+  "legal.returnsDays", "market", "market.localePolicy", "offer.bundleSales", "offer.maxUnits", "offer.minUnits", "offer.savedCartDays", "offer.shippingMinor",
   "offer.subscriptionRoundingQuantumMinor", "orderControls.holdReasons", "pricing.minimumProductPayableMinor",
   "purchase.attemptLimits", "purchase.contact", "purchase.tax.vatRateBps",
   "quote.acquisition.graduationCadenceDays", "renewal.enabled", "renewal.notices.localePolicy", "renewal.recovery",

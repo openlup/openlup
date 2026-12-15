@@ -7,6 +7,7 @@
  * classifier is the starter's. The witness supplies only the transport target,
  * a page's tab storage, the clock and the identifier source.
  */
+import { proveSavedCart } from './neutralStoreSavedCart.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -158,6 +159,15 @@ describe('purchase continuation over the neutral starter', () => {
     if (state) await rm(state, { recursive: true, force: true });
     await closePostgres(container, [owner, migration].filter((pool): pool is Pool => pool !== undefined));
   }, postgresTeardownTimeoutMs);
+
+  it('isolates opt-in account drafts from payment continuation and fences simultaneous edits and expiry', async () => {
+    const order = purchase();
+    const payload = await reviewed(address('saved-cart'));
+    expect((await order.c.submit({ payload })).snapshot.status).toBe('awaiting_payment');
+    await proveSavedCart(config, container!.connectionStringFor('postgres'));
+    expect((await order.c.resume()).snapshot.status).toBe('awaiting_payment');
+    expect(order.operations.filter(operation => operation === 'checkout.create')).toHaveLength(1);
+  }, 60_000);
 
   it('v1 refuses new line intent but preserves the original submit and its one reservation across concurrent creates', async () => {
     const email = address('line-intent');

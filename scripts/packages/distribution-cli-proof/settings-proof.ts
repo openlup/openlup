@@ -26,6 +26,7 @@ export function proveSettingsDiscovery(app: string, execute = (command: string, 
   assert.deepEqual(stock?.store, { state: "not-checked" });
   assert.match(execute(executable, [...scriptArgs, "list", "--goal", "free shipping"], app), /^offer\.freeShippingFromMinor \(/mu);
   for (const key of [
+    ...(existsSync(join(app, "installation/account-cart.ts")) ? ["offer.savedCartDays"] : []),
     "offer.freeShippingFromMinor", "offer.subscriptionDiscountBps", "purchase.reservationMinutes",
     "subscriptionCreation.editWindowHours", "subscriptionOffers.deliveryCycles", "subscriptions.lifecycleNoticeRetryBudget",
   ]) {

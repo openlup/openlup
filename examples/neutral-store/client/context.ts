@@ -17,6 +17,7 @@ export interface PageContext {
   fragments: CustomizationFragments;
   t: (key: CopyKey) => string;
   money: (minor: number) => string;
+  accountCart?: ReturnType<typeof import('./account-cart.ts').bindAccountCart>;
   getCart: () => CheckoutSelection;
   setCart: (cart: CheckoutSelection) => void;
   navigate: (path: string, options?: { replace?: boolean }) => void;

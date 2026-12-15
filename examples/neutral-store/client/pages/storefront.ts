@@ -1,3 +1,4 @@
+import { accountCartPanel } from '../account-cart.ts';
 import { appendQuoteTax } from '../quote-acceptance.ts';
 import { isQuoteRefusalCode, quoteCopy, quoteRefusalCopy } from '../../owned/quote-copy.ts';
 import { quantityChoices } from '../../shared/subscription-offer.ts';
@@ -343,6 +344,7 @@ export function cartPage(context: PageContext): HTMLElement {
   const selected = selectionForPage(context, page);
   if (selected === null) return page;
   let cart = editableCart(context.config, selected);
+  accountCartPanel(context, page, () => cart.lines.length ? currentCart() : cart, selectionSummary);
   if (cart.lines.length === 0) {
     append(page, el('p', {}, context.t('cartEmpty')), link(context.t('builder'), routes.builder[context.locale]));
     return page;

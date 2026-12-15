@@ -8,6 +8,15 @@ import type { OperationInput, OperationValue, TypedOperation, TypedStoreOperatio
 
 export { actionPath };
 
+// The host opts in through /api/config. Only an invalidation crosses tabs.
+export const cartSessionEvent = 'openlup:cart-session-changed';
+let cartChannel: BroadcastChannel | undefined;
+function notifyCartSessionChange() {
+  if (!cartChannel) return;
+  window.dispatchEvent(new Event(cartSessionEvent));
+  cartChannel.postMessage(null);
+}
+
 export const browserIdentifierUnavailable = 'starter_browser_identifier_unavailable';
 
 /** Creates a version 4 UUID using the browser's secure entropy source. */
@@ -41,6 +50,8 @@ export function act<K extends Operation>(operation: K, input: NoInfer<K> extends
   commandKey: string, timeoutMs?: number, checkoutScope?: string): Promise<ActionResult>;
 export async function act(operation: Operation, input: unknown, commandKey: string,
   timeoutMs: number = actionRequestTimeoutMs, checkoutScope?: string): Promise<ActionResult> {
+  const changesSession = operation === 'auth.signOut' || operation === 'auth.verify' || operation === 'auth.callback'
+    || (operation === 'auth.operator' && isRecord(input) && 'token' in input);
   try {
     const response = await fetch(actionPath(operation), {
       method: 'POST',
@@ -71,6 +82,9 @@ export async function act(operation: Operation, input: unknown, commandKey: stri
     return { ok: false, code: 'starter_response_invalid' };
   } catch {
     return { ok: false, code: 'starter_transport_unavailable' };
+  } finally {
+    // The browser may already have applied Set-Cookie even if the body was lost.
+    if (changesSession) notifyCartSessionChange();
   }
 }
 
@@ -103,7 +117,14 @@ export async function configuration(
   const signal = composeTimeoutSignal(options?.timeoutMs ?? defaultFetchTimeoutMs, options?.signal);
   const response = await fetch('/api/config', { credentials: 'same-origin', cache: 'no-store', signal });
   if (!response.ok) throw new Error('starter_configuration_unavailable');
-  return response.json() as Promise<AppConfigurationResponse>;
+  const value = await response.json() as AppConfigurationResponse;
+  if (value.accountCart && typeof window !== 'undefined' && !cartChannel) {
+    try {
+      cartChannel = new BroadcastChannel(cartSessionEvent);
+      cartChannel.onmessage = () => window.dispatchEvent(new Event(cartSessionEvent));
+    } catch { delete value.accountCart; }
+  }
+  return value;
 }
 
 /** Unit prices in both clients come from the host for the requested selection. */

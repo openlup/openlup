@@ -137,7 +137,7 @@ test('fixture HTTP intake retains unavailable bindings and operator admission', 
   };
   expect((await request.get(origin + '/api/fixtures/state/browse.default', { maxRedirects: 0 })).status()).toBe(303);
   const status = await post('application.status');
-  expect(status.value.bindings).toHaveLength(79);
+  expect(status.value.bindings).toHaveLength(80);
   for (const [operation, input] of [['partners.submit', {
     company: 'Fictional Studio', country: 'ZZ', firstName: 'Alex', lastName: 'Example', email: 'partner@example.test',
   }], ['acquisition.submit', { email: 'tester@example.test', consent: true,
@@ -1529,4 +1529,94 @@ test.describe(() => {
       await page.screenshot({ path: testInfo.outputPath('confirmed-1280.png'), fullPage: true });
     });
   });
+});
+
+test('account cart compares, checks the revision, quotes on load and clears the tab on sign-out elsewhere', async ({ page, context }) => {
+  const guest = { schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null,
+    lines: [{ sku: config.offer.products[0]!.sku, quantity: 1 }] };
+  const recurring = { ...guest, mode: 'subscription', cadenceDays: config.offer.defaultCadenceDays,
+    lines: [{ sku: config.offer.products[0]!.sku, quantity: 2 }] };
+  const key = 'neutral-store:cart:v1:' + config.id;
+  const scope = 'a'.repeat(64);
+  const expiresAt = new Date(Date.now() + 3600000).toISOString();
+  let revision = randomUUID();
+  let cart = recurring;
+  const barrier: { delay?: Promise<void> } = {};
+  let writes = 0;
+  await context.route('**/api/config', route => route.fulfill({ json: { config, accountCart: true } }));
+  await context.route('**/api/actions/auth.signOut', route => route.fulfill({ json: { ok: true, value: { signedOut: true } } }));
+  await context.route('**/api/actions/account.cart', async route => {
+    const input = route.request().postDataJSON();
+    if (input.action === 'save') {
+      writes++;
+      expect(input).toEqual({ action: 'save', scope, revision, cart: writes === 1 ? guest : recurring });
+      revision = randomUUID();
+      if (writes === 1) return route.fulfill({ status: 409, json: { ok: false, code: 'starter_cart_conflict' } });
+    }
+    await barrier.delay;
+    return route.fulfill({ json: { ok: true, value: { scope, sessionExpiresAt: expiresAt, revision, saved: { cart, expiresAt } } } });
+  });
+  const quotes: unknown[] = [];
+  await page.route('**/api/actions/offer.validate', async route => {
+    const requested = route.request().postDataJSON().cart;
+    quotes.push(requested);
+    await route.fulfill({ json: await fixtureQuote(config, requested, Date.now(), 500) });
+  });
+  await page.goto(origin);
+  await page.evaluate(({ key, guest }) => localStorage.setItem(key, JSON.stringify(guest)), { key, guest });
+  await page.goto(origin + '/cart');
+  const panel = page.locator('[data-account-cart]');
+  const compare = panel.getByRole('button', { name: 'Review account cart' });
+  const load = panel.getByRole('button', { name: 'Replace this tab’s cart' });
+  const save = panel.getByRole('button', { name: 'Replace account cart' });
+  const quantity = page.locator('.cart-row input');
+  await compare.click();
+  await expect(panel).toContainText('Subscription');
+  await expect(quantity).toHaveValue('1');
+  expect(writes).toBe(0);
+  await save.click();
+  await expect(panel).toContainText('Review it again');
+  await expect(save).toHaveCount(0);
+  await compare.click();
+  await expect(load).toBeVisible();
+  revision = randomUUID();
+  await load.click();
+  await expect(panel).toContainText('Review it again');
+  await expect(quantity).toHaveValue('1');
+  await compare.click();
+  await load.click();
+  await expect(quantity).toHaveValue('2');
+  await expect.poll(() => quotes.at(-1)).toEqual(recurring);
+  const updated = await fixtureQuote(config, recurring, Date.now(), 500);
+  if (!updated.ok) throw new Error(updated.code);
+  await expect(page.locator('.summary dd').last()).toHaveText(
+    new Intl.NumberFormat('en', { style: 'currency', currency: config.market.currency }).format(updated.value.totalMinor / 100));
+  await compare.click();
+  await save.click();
+  await expect(panel).toContainText('Cart saved.');
+  expect(writes).toBe(2);
+  expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), key)).toEqual(guest);
+  const other = await context.newPage();
+  await other.goto(origin + '/account');
+  await other.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect(quantity).toHaveValue('1');
+  cart = { ...recurring, lines: [{ sku: 'retired-sku', quantity: 1 }] };
+  await compare.click();
+  await load.click();
+  await expect(page.locator('.cart-row')).toContainText('retired-sku');
+  await expect(page.locator('.validation')).toBeVisible();
+  await compare.click();
+  await expect(load).toBeVisible();
+  let finish!: () => void;
+  barrier.delay = new Promise(resolve => { finish = resolve; });
+  const pending = page.waitForRequest('**/api/actions/account.cart');
+  await load.click();
+  await pending;
+  await other.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect(page.locator('.cart-row')).not.toContainText('retired-sku');
+  const finished = page.waitForResponse('**/api/actions/account.cart');
+  finish();
+  await finished;
+  await expect(page.locator('.cart-row')).not.toContainText('retired-sku');
+  expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), key)).toEqual(guest);
 });

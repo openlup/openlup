@@ -431,6 +431,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   if (url.pathname === '/api/config' && request.method === 'GET') {
     sendJson(response, 200, { config: activeConfig, artifact: { kind: 'local-candidate', setVersion: null, verified: false },
       ...(unit && unit.paths !== 'all' ? { ownedClientPaths: unit.paths } : {}),
+      ...(bindings.actions['account.cart'] ? { accountCart: true } : {}),
       ...(unit && bindings.sandboxPayments ? { sandboxPayments: true } : {}) });
     return;
   }
@@ -733,6 +734,7 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
           : { taxAdapter: configuredTaxAdapter }
         : {};
       const slotOptions: Record<string, unknown> = {};
+      if (slot?.savedCartPool !== undefined) slotOptions.savedCartPool = slot.savedCartPool;
       if (slot?.paymentAdapter !== undefined) slotOptions.paymentAdapter = slot.paymentAdapter;
       if (slot?.paymentRailMode !== undefined) slotOptions.paymentRailMode = slot.paymentRailMode;
       if (slot?.paymentElement !== undefined) slotOptions.paymentElement = slot.paymentElement;

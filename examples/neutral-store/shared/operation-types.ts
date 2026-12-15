@@ -387,6 +387,13 @@ const accountWire = account.extend({
     entityId: text.nullable(), occurredAt: date })).nullable(),
 });
 const accountRead = accountWire.extend({ saveOffer: z.never().optional() });
+// Strict v1 input keeps unrecognized metadata out of the host database.
+// V2 already rejects extra fields at every level, including bundle choices.
+const savedSelection = z.union([cartShape.strict().safeExtend({
+  lines: z.array(selectionLine.strict().extend({ sku: text.regex(/^[A-Za-z0-9._:-]{1,160}$/u) }))
+    .min(1).max(50).refine(lines => new Set(lines.map(line => line.sku)).size === lines.length),
+}), selectionV2]);
+const cartScope = text.regex(/^[a-f0-9]{64}$/u);
 const accountReadWithOffer = accountWire.extend({ saveOffer: saveOffer.nullable() });
 
 /** Ordered operation declarations own admission and the starter's wire schemas. */
@@ -482,6 +489,14 @@ const declarations = [
   ['offer.validate', checked('public', { input: offerInput, request: offerRequest, result: offerQuote, wire: offerWire })],
   ['storefront.catalogue', checkedAtBinding('public', { input: accountSchemas.storefrontCatalogueInput, result: accountSchemas.storefrontCatalogueResult })],
   ['catalogue.demoTarget', checkedAtBinding('public', { input: accountSchemas.demoTargetInput, result: accountSchemas.demoTargetResult })],
+  ['account.cart', checked('customer', {
+    input: z.discriminatedUnion('action', [
+      z.strictObject({ action: z.literal('read'), scope: cartScope.optional() }),
+      z.strictObject({ action: z.literal('save'), scope: cartScope, revision: uuid, cart: savedSelection }),
+    ]),
+    result: z.strictObject({ scope: cartScope, sessionExpiresAt: date, revision: uuid,
+      saved: z.strictObject({ cart: savedSelection, expiresAt: date }).nullable() }),
+  })],
 ] as const;
 
 type Names<Entries extends readonly (readonly [string, unknown])[]> = {
