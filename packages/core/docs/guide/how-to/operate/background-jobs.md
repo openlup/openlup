@@ -1,0 +1,93 @@
+# Background jobs
+
+Compose, inspect, and diagnose a store's scheduled and asynchronous background work from `@openlup/platform/composition` without duplicating platform internals or introducing double leases.
+
+Use this guide alongside the [Jobs catalogue](jobs-catalogue.md), [Self-host background work](self-host.md#select-background-work), and [Diagnostics and retention](diagnostics-and-retention.md).
+
+## Inspect jobs from the CLI
+
+Query built-in job definitions offline or evaluate a store's composed job graph read-only before deploying:
+
+```sh
+npx openlup jobs list --json
+npx openlup jobs show subscription-renewal --json
+npx openlup jobs explain cron_cadence_quantized --json
+npx openlup jobs doctor --app ./jobs-observations.mjs --runner-mode http-cron --json
+```
+
+Pass `--app <module>` exporting `createJobsInput()` (returning a `StoreJobsComposition` or `{ composition, runnerMode, hostTimeoutBudgetSeconds, runtimeIdentityStatus, observations }`) to run read-only diagnostics without starting a server or mutating database state.
+
+## Choose a platform builder or custom job
+
+Every platform-owned recurring workflow ships a typed thin builder in `@openlup/platform/composition`:
+
+- **Transactional dispatch:** `createOutboxDispatchStoreJob` drains outbox events with `fencing: "self_fenced"`, enforces non-empty `requiredEffects`, and checks `assertHostBudgetMargin`.
+- **Subscription lifecycle:** `createSubscriptionRenewalStoreJob` binds the whole renewal process (`expire -> retry -> stock-wait -> due`) for one `population` (default instance key `subscription-renewal:<population>`, legacy alias `subscriptions-renewal`, `self_fenced`); `createSubscriptionCareStoreJob` handles auto-resume, lifecycle notices, and bounded win-back episodes (`self_fenced`).
+- **Checkout and promotions:** `createCheckoutRecoveryStoreJob` runs reminder waves (`outer_lease`, default 300 s); `createPromotionClaimSweepStoreJob` sweeps expired reservation holds (`outer_lease`, default 300 s) inside the SQL catalog-promotion readiness freshness window.
+- **Health and bounded retention:** `createPlatformWatchdogStoreJob` (`self_fenced`), `createEmailHealthWatchdogStoreJob` (`outer_lease`), `createJobRunsPruneStoreJob` (`outer_lease`), and `createCustomerDiagnosticPruneStoreJob` (`outer_lease`, bounded batch size `1..500`).
+
+See every default schedule, runtime parameter, SQL constraint, and 6-fact `policyRefs` link in the [Jobs catalogue](jobs-catalogue.md).
+
+## Compose store jobs and custom extensions
+
+Pin your store's exact job list and custom store-owned extensions with `composeStoreJobs`:
+
+```ts nocheck
+// Conceptual snippet illustrating @openlup/platform/composition imports in an application module.
+import {
+  composeStoreJobs,
+  createOutboxDispatchStoreJob,
+  createSubscriptionRenewalStoreJob,
+} from "@openlup/platform/composition";
+
+export const storeJobs = composeStoreJobs(
+  [
+    createOutboxDispatchStoreJob({
+      requiredEffects: ["email"],
+      budgetMs: 8000,
+      hostTimeoutMs: 15000,
+      runDispatch: async () => drainOutbox(),
+    }),
+    createSubscriptionRenewalStoreJob({
+      population: "retail",
+      runRenewalGroup: async ({ population }) => runRenewals(population),
+    }),
+    {
+      definitionId: "erp-sync",
+      scope: "erp",
+      owner: "store",
+      editability: "codeLocked",
+      sourcePointer: "owned/host-mount.ts#erpSync",
+      schedule: { kind: "cron", expression: "*/10 * * * *" },
+      fencing: "outer_lease",
+      lease: { seconds: 300 },
+      run: async () => syncOrdersToErp(),
+    },
+  ],
+  {
+    storeId: "my-store",
+    profile: "native",
+    buildId: "release-build",
+    locked: ["erp-sync"],
+  },
+);
+```
+
+- Wire custom handlers in the starter through `owned/host-mount.ts` (`selectBackgroundWork` / `scheduledJobHandlers`) rather than patching managed platform files so starter upgrades keep your extensions intact.
+
+Requires starter 1.6.0 or later; check `.starter-origin.json`.
+
+- `composeStoreJobs` produces a static JSON-safe `projection` and deterministic `definitionDigest` independent of wall-clock timestamps. Keep time-dependent state (`asOf`, `pausedUntil`, active overrides, live schedule previews) in `projectStoreJobsDeployment`.
+- Marking a custom job `editability: "codeLocked"` (or listing it in `locked`) prevents runtime overrides in composition and surfaces `job_code_locked_override_detected` if a stale database override exists.
+
+## Enforce fencing, outbox effects, and host margins
+
+- **Never double-lease a self-fenced job:** `outbox-dispatch`, `subscription-renewal`, `subscription-care`, and `platform-watchdog` own internal SQL locks (`fencing: "self_fenced"`). Supplying an outer `leaseSeconds` throws `store_job_double_lease_forbidden`. Conversely, `outer_lease` jobs without internal SQL locks require an explicit positive `lease` duration (`store_job_lease_required`).
+- **Keep one admission gate and shared effect handlers on outbox:** Runtime pause and dispatch controls gate both scheduled cron drains and immediate post-commit drains. Register all required downstream handlers (for example email plus ERP or CRM sync) together via `requiredEffects` so one worker path cannot mark an outbox row complete before a sibling handler runs.
+- **Leave host margin headroom:** Call `assertHostBudgetMargin` (or pass `hostTimeoutMs` to builders) so `softBudgetMs` / `timeoutMs` leaves at least `DEFAULT_HOST_MARGIN_MS` (2000 ms) before serverless or HTTP route timeouts abort an in-flight batch.
+
+## Account for cron quantization and SQL readiness windows
+
+- **Discrete cron ticks quantize intervals:** On a 60 s HTTP cron clock, a `90 s` `cadence_seconds` gate skips every second 60 s tick and fires every `120 s` in the worst case. `projectCronManifest` and `evaluateJobHealth` compute worst-case `effectiveIntervalSeconds` + `queueDelaySeconds` + `estimatedRunDurationSeconds` (plus active overlap when `isRunning` is true) and emit `cron_cadence_quantized` or `job_constraint_max_gap_exceeded`.
+- **Honor SQL freshness constraints:** Catalog promotion readiness SQL checks require `promotion-claim-sweep` success within `15 minutes` (900 s) and `platform-watchdog` `promotionReady=true` within `6 hours` (21600 s). Widening their schedules past those thresholds triggers `job_constraint_max_gap_exceeded` in `projectCronManifest` and `openlup jobs doctor`.
+- **Verify runtime identity before scheduling:** Ensure environment runtime identity is seeded (`job_runtime_identity_unseeded`) and matches the deployed host (`job_runtime_identity_mismatch`) before enabling cron dispatch, especially after database clones or restores.

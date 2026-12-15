@@ -702,7 +702,10 @@
       "id": "platform-scheduler",
       "when": "Platform scheduled-job contracts, leases, scheduler bindings and refusal behavior",
       "paths": [
-        "packages/platform/src/scheduler/**"
+        "packages/platform/src/scheduler/**",
+        "packages/platform/jobs-catalog.json",
+        "scripts/jobs-catalogue.ts",
+        "scripts/jobs-catalogue.test.ts"
       ],
       "doc": "packages/core/docs/guide/how-to/operate/self-host.md",
       "anchor": "#select-background-work"
@@ -880,7 +883,8 @@
       "id": "platform-command-line-tooling",
       "when": "Tool-only application-file upgrade and composed-app diagnosis executable",
       "paths": [
-        "packages/platform/src/lifecycle/openlup.mjs"
+        "packages/platform/src/lifecycle/openlup.mjs",
+        "packages/platform/src/lifecycle/openlup-cli/jobs.mjs"
       ],
       "doc": "docs/platform/ARCHITECTURE_AND_EXTENSIONS.md",
       "anchor": "#application-command-line-tooling"

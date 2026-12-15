@@ -4842,6 +4842,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/jobs-catalog.json",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/package.json",
       "class": "public-output"
     },
@@ -8331,6 +8335,10 @@
     },
     {
       "path": "packages/platform/src/lifecycle/openlup-cli/coreContext.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/openlup-cli/jobs.mjs",
       "class": "public-output"
     },
     {
@@ -12326,6 +12334,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/lifecycle/jobsCli.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/lifecycle/postgresInstallQualification.test.ts",
       "class": "public-output"
     },
@@ -14723,6 +14735,14 @@
     },
     {
       "path": "scripts/installation-inventory-refresh.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/jobs-catalogue.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/jobs-catalogue.ts",
       "class": "public-output"
     },
     {

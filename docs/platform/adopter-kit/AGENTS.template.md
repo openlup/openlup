@@ -92,3 +92,15 @@ MCP server with the same operations.
 For a proposed installed policy such as renewal stock protection, run a connected, read-only
 `preview` with `--value`, a read-capable `--database-url` and each `--sku` you want to inspect.
 Review the effect, uncertainty and any remediation before changing the policy.
+
+## Inspect and compose background jobs
+
+Use read-only discovery before changing job schedules, leases, or handlers:
+
+- `npx --no -- openlup jobs list --json` (add `--app ./owned/host-mount.ts` to inspect composed store jobs)
+- `npx --no -- openlup jobs show <id-or-alias> --json`
+- `npx --no -- openlup jobs explain <code-or-job-id> --json`
+- `npx --no -- openlup jobs doctor --app ./owned/host-mount.ts --json`
+
+See `node_modules/@openlup/core/docs/guide/how-to/operate/background-jobs.md` and
+`node_modules/@openlup/core/docs/guide/how-to/operate/jobs-catalogue.md` for self-fenced vs outer-lease rules, host timeout margins, clock quantization, and linked business policies. Keep store extensions wired through `owned/host-mount.ts`.
