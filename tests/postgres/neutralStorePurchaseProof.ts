@@ -316,7 +316,7 @@ export function runBundlePurchaseProof({ consumer, ...fixture }: {
 const bundlePurchase = String.raw`
 import assert from 'node:assert/strict';
 import { createPostgresBundleCatalogStore } from '@openlup/platform/catalog';
-import { createPostgresRoleFreeTransactionLane } from '@openlup/platform/data';
+import { createPostgresTransactionRunner } from '@openlup/platform/data';
 import { createNativeRenewalCodec, createPostgresRenewalStore } from '@openlup/platform/subscriptions';
 import { readAccountRenewal } from './application/host/account-renewal.ts';
 import pg from 'pg';
@@ -534,8 +534,8 @@ try {
     [long,principalId])).rows[0].id;
   const actor = { principalRef:principalId, customerRef:clientId, operatorRef:null };
   const actions = composeSubscriptionEditors(runtime,keyring);
-  const lane = createPostgresRoleFreeTransactionLane({connectionString:fixture.runtimeUrl},{pool:runtime});
-  const store = createPostgresRenewalStore(runtime,createNativeRenewalCodec(),lane.run);
+  const { withTransaction } = createPostgresTransactionRunner(runtime);
+  const store = createPostgresRenewalStore(runtime,createNativeRenewalCodec(),withTransaction);
   const money = amountMinor => ({ amountMinor, currency:config.market.currency });
   async function checkGroupCharges(version, amount, shipping) {
     const { subscriptions } = await readAccountRenewal(runtime,{clientId,principalId});

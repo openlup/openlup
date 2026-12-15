@@ -95,7 +95,7 @@ it('preserves the default scheduled renewal transcript and query count', async (
   expect(await job.services.run()).toEqual({ retries: [], renewals: [] });
   expect(queries).toEqual(warmQueries);
   expect(createHash('sha256').update(JSON.stringify(queries)).digest('hex'))
-    .toBe('db619735a0f7aa27b1619b825389c0798c6c6e0b7e42e393c034e3cf888aaf10');
+    .toBe('32a595f3a4c741e5b7f897d98f7fe3e8cd390902ec2622d78914c700ce8b8e72');
 });
 
 it('projects uppercase owned account identity from actual frozen and retained facts without a rich account assembler', async () => {
