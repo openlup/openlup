@@ -181,7 +181,8 @@ BEGIN
       JOIN public.payment_provider_attempt_evidence e ON e.id=r.source_evidence_id
       WHERE r.payment_intent_id=intent.id AND r.payment_attempt_id=attempt.id AND r.status='accepted'
         AND r.currency=intent.currency_code AND r.provider_reference=attempt.provider_attempt_id
-        AND e.provider=p_provider AND e.provider_event_id=p_event AND e.signature_verified AND e.processing_status='processed';
+        AND e.provider=p_provider AND e.provider_event_id=p_event AND e.event_type='payment.refunded'
+        AND e.signature_verified AND e.processing_status='processed';
     IF event.id IS NULL THEN
       RAISE EXCEPTION 'payment_refund_evidence_required' USING ERRCODE='22023';
     END IF;
@@ -189,15 +190,23 @@ BEGIN
       e.payload#>'{openlupEvidence,refund}'
       INTO operation,confirmed_key,refund
       FROM public.payment_provider_attempt_evidence e WHERE e.id=event.source_evidence_id;
-    -- The ingress event amount can describe the original charge. Never reinterpret
-    -- a cumulative observation as a refund delta, even when the ledger accepted it.
+    -- A full reversal has no refundedMoney. Only a refund of the entire
+    -- original charge can represent that observation in the delta ledger.
     IF refund IS NOT NULL AND (
-      refund->>'kind' IS DISTINCT FROM event.observation_kind
-      OR refund#>'{refundedMoney,amountMinor}' IS DISTINCT FROM to_jsonb(event.amount_minor)
-      OR refund#>>'{refundedMoney,currency}' IS DISTINCT FROM event.currency
-      OR refund#>'{originalPaymentMoney,amountMinor}' IS DISTINCT FROM to_jsonb(intent.amount_minor)
-      OR refund#>>'{originalPaymentMoney,currency}' IS DISTINCT FROM intent.currency_code
-    ) THEN RAISE EXCEPTION 'payment_refund_evidence_mismatch' USING ERRCODE='22023'; END IF;
+      jsonb_typeof(refund->'operationId')='string' AND btrim(refund->>'operationId')<>''
+      AND refund#>'{originalPaymentMoney,amountMinor}'=to_jsonb(intent.amount_minor)
+      AND refund#>>'{originalPaymentMoney,currency}'=intent.currency_code
+      AND CASE
+        WHEN refund->>'kind' IN ('event-delta','cumulative-snapshot') THEN
+          refund->>'kind'=event.observation_kind
+          AND refund#>'{refundedMoney,amountMinor}'=to_jsonb(event.amount_minor)
+          AND refund#>>'{refundedMoney,currency}'=event.currency
+        WHEN refund->>'kind'='full-reversal' THEN
+          refund->>'reason'='refund' AND NOT (refund ? 'refundedMoney')
+          AND event.observation_kind='event-delta' AND event.amount_minor=intent.amount_minor
+        ELSE false
+      END
+    ) IS NOT TRUE THEN RAISE EXCEPTION 'payment_refund_evidence_mismatch' USING ERRCODE='22023'; END IF;
     increase := event.amount_minor;
     IF event.observation_kind='cumulative-snapshot' THEN
       SELECT increase-coalesce(max(amount_minor),0) INTO increase FROM public.payment_refund_evidence

@@ -1012,6 +1012,10 @@ ownership and managed RPC translation stay with the reference bindings; the
 package creates neither a connection nor a provider client on import.
 
 
+The connected transfer profile restores order refund requests after their
+provider evidence, preserving reserved balances, paid positions and replay keys.
+A managed subscription with no recorded bundle has a null bundle template.
+
 The connected transfer profile retains subscription dunning cases and queued
 notifications alongside retry obligations. Case and notification customer links,
 recovery paths, payloads, leases and delivery results keep their original meaning

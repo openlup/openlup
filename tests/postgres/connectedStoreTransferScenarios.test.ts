@@ -11,6 +11,7 @@ import type { PgQueryExecutor } from "@openlup/platform/data";
 import { connectedNativeStoreTables, type ConnectedNativeStoreCapture } from "../../server/adapters/postgres/connectedStoreCapture.js";
 import { restoreConnectedNativeStore } from "../../server/adapters/postgres/connectedStoreRestore.js";
 import { renewalUpgradeCohort, tablesForRenewalUpgradeCohort } from "../../server/adapters/postgres/connectedStoreDomains/subscriptions.js";
+import { orderRefundRequests } from "../../server/adapters/postgres/connectedStoreDomains/payments.js";
 import { tablesForUsCommerceE2eFoundation, usCommerceE2eFoundationTables } from "../../server/adapters/postgres/connectedStoreDomains/taxAndMoney.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
 import { withPlatformCatalog } from "../helpers/issuedPlatformCatalog.js";
@@ -854,7 +855,7 @@ it("exports class markers for restored cross-client destination links and preser
         tablesForRenewalUpgradeCohort(connectedNativeStoreTables,
           prefix.qualified.forward.some(unit => renewalUpgradeCohort.forward.test(unit.file))),
         prefix.qualified.forward.some(unit => usCommerceE2eFoundationTables.forward.test(unit.file)),
-      );
+      ).filter(table => table !== orderRefundRequests.table || prefix.qualified.forward.some(unit => orderRefundRequests.forward.test(unit.file)));
       const retained = await census(restored.owner, predecessorTables);
       for (const table of [documentTable, orderBindingTable, selections]) {
         const name = table.slice("public.".length);
@@ -945,6 +946,13 @@ it("exports class markers for restored cross-client destination links and preser
           ] } });
       }
       const upgradedCensus = await census(restored.owner, predecessorTables);
+      const normalizedTerms = upgradedCensus.subscription_renewal_terms!.map(raw => {
+        const { bundle_template, ...prior } = JSON.parse(raw);
+        expect(bundle_template).toBeNull();
+        return prior;
+      });
+      expect(normalizedTerms).toEqual(retained.subscription_renewal_terms!.map(raw => JSON.parse(raw)));
+      expect((await restored.owner.query("SELECT count(*)::int AS count FROM public.payment_order_refund_requests")).rows).toEqual([{ count: 0 }]);
       const normalizedOrders = upgradedCensus.commerce_orders!.map(raw => {
         const parsed = JSON.parse(raw) as Record<string, unknown>;
         expect(parsed.tax_minor).toBe(0);
@@ -963,6 +971,7 @@ it("exports class markers for restored cross-client destination links and preser
       expect({
         ...upgradedCensus,
         commerce_orders: retained.commerce_orders,
+        subscription_renewal_terms: retained.subscription_renewal_terms,
         client_absorption_policy: upgradedCensus.client_absorption_policy!.filter(raw => retained.client_absorption_policy!.includes(raw)),
       }).toEqual(retained);
     } finally { await predecessor.close(); }

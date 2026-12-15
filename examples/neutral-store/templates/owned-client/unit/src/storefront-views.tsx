@@ -3,7 +3,7 @@ import { requestLiveQuote } from '@starter/shared/transport';
 import type { ProductOfferFacts } from '@openlup/platform/marketing';
 import { formatAmount, storefrontAnchor, toDisplayAmount } from '@openlup/platform/storefront';
 import { addBundle, addProduct, bundleCards, bundleSlots, purchaseLabel, createBrowserCart, lineProductLabel, selectCatalogueProduct } from '@starter/shared/cart-draft';
-import type { BundleCard, StoreConfig } from '@starter/shared/config';
+import type { StoreConfig } from '@starter/shared/config';
 import { validateCheckoutCart } from '@starter/shared/offer';
 import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
 import type { Locale } from '@starter/shared/locales';
@@ -70,7 +70,7 @@ function UnitPrice({ config, product, locale }: { config: StoreConfig; product: 
 }
 
 function BundleView({ config, locale, card, products }: {
-  config: StoreConfig; locale: Locale; card: BundleCard; products: readonly StarterCatalogueItem[];
+  config: StoreConfig; locale: Locale; card: ReturnType<typeof bundleCards>[number]; products: readonly StarterCatalogueItem[];
 }) {
   const t = uiCopy[locale];
   const slots = bundleSlots(card);

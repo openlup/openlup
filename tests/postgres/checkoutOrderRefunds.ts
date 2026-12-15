@@ -11,7 +11,7 @@ import { bundleFixture, makeBundleOrder } from "./checkoutBundleFixture.js";
 import type { LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
 
 type Payment = (orderId: string, at: string, total: number, currency?: string) => Promise<{
-  refund(status: "partially_refunded" | "refunded", amount: number, label: string, key?: string, snapshot?: number): Promise<unknown>;
+  refund(status: "partially_refunded" | "refunded", amount: number, label: string, key?: string, observation?: Record<string, unknown> | null): Promise<unknown>;
 }>;
 
 function harness(env: LifecycleInstallation, orderId: string, loseResponse = false) {
@@ -116,12 +116,54 @@ export function installOrderRefundTests(getEnv: () => LifecycleInstallation, cap
     expect(new Set(calls.map(c => c.providerIdempotencyKey)).size).toBe(2);
   });
 
+  it.each(["external", "requested", "legacy"])("settles a %s whole refund once with both correction lines", async route => {
+    const env = getEnv();
+    const { orderId } = await makeBundleOrder(env, 0, "XTS");
+    const payment = await capture(orderId, new Date().toISOString(), 7799, "XTS");
+    const { port, command, calls, evidence, external } = harness(env, orderId);
+    const all = command();
+    if (route === "requested") expect(await port.request(all)).toMatchObject({ status: "pending", correction: null });
+    const link = { ...evidence(all, 1), providerEventId: `evt:${orderId}:whole` };
+    await payment.refund("refunded", 7799, "whole", undefined, route === "legacy" ? null
+      : { kind: "full-reversal", reason: "refund", operationId: link.providerRefundRef });
+    const settle = () => route === "requested" ? port.reconcile(link) : external.recordExternal(link);
+    const result = await settle();
+    expect(result).toMatchObject({ status: "settled", amountMinor: 7799, replayed: false,
+      correction: { fromMinor: 0, toMinor: 7799, currency: "XTS", positions: [
+        { originalPositionRef: "line:1", netDeltaMinor: -3900, taxDeltaMinor: 0 },
+        { originalPositionRef: "line:2", netDeltaMinor: -3899, taxDeltaMinor: 0 },
+      ] } });
+    expect(await settle()).toEqual({ ...result, replayed: true });
+    expect(await port.forOperator({ orderId })).toMatchObject([{ status: "settled", amountMinor: 7799 }]);
+    expect(calls).toHaveLength(route === "requested" ? 1 : 0);
+  });
+
+  it.each([
+    { conflict: "chargeback", amount: 7799, observation: { reason: "chargeback" } },
+    { conflict: "missing reason", amount: 7799, observation: {} },
+    { conflict: "partial delta", amount: 3900, observation: { reason: "refund" } },
+    { conflict: "wrong charge", amount: 7799, observation: { reason: "refund",
+      originalPaymentMoney: { amountMinor: 7798, currency: "XTS" } } },
+  ])("rejects a full reversal with $conflict even when the target matches the ledger", async ({ amount, observation }) => {
+    const env = getEnv();
+    const { orderId } = await makeBundleOrder(env, 0, "XTS");
+    const payment = await capture(orderId, new Date().toISOString(), 7799, "XTS");
+    const { port, command, external } = harness(env, orderId);
+    const target = amount === 7799 ? command() : command(1);
+    await payment.refund(amount === 7799 ? "refunded" : "partially_refunded", amount, "conflict", undefined,
+      { kind: "full-reversal", ...observation });
+    await expect(external.recordExternal({ ...target, providerEventId: `evt:${orderId}:conflict` }))
+      .rejects.toThrow("payment_refund_evidence_mismatch");
+    expect(await port.forOperator({ orderId })).toEqual([]);
+  });
+
   it("refuses a cumulative partial observation recorded as a full delta by a mismatched provider profile", async () => {
     const env = getEnv();
     const { orderId } = await makeBundleOrder(env, 0, "XTS");
     const payment = await capture(orderId, new Date().toISOString(), 7799, "XTS");
     const { port, command, external } = harness(env, orderId);
-    await payment.refund("partially_refunded", 7799, "snapshot", undefined, 3900);
+    await payment.refund("partially_refunded", 7799, "snapshot", undefined,
+      { kind: "cumulative-snapshot", refundedMoney: { amountMinor: 3900, currency: "XTS" } });
     await expect(external.recordExternal({ ...command(), providerEventId: `evt:${orderId}:snapshot` }))
       .rejects.toThrow("payment_refund_evidence_mismatch");
     expect(await port.forOperator({ orderId })).toEqual([]);

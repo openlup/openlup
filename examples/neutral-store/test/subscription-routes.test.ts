@@ -17,7 +17,8 @@ const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12,'0')}
 type EditorCall = { sql: string; values: unknown[] | undefined };
 function editorStep(sql: string) {
   if (sql === "SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text||':'||$2::text,0))") return 'command key';
-  if (sql.startsWith('SELECT s.configured_offer_version FROM public.subscriptions')) return sql.endsWith('FOR UPDATE OF s') ? 'locked ownership' : 'ownership';
+  if (sql.startsWith('SELECT s.configured_offer_version,') && sql.includes('AS has_bundle')
+    && sql.includes('FROM public.subscriptions s JOIN public.clients c ON c.id=s.client_id')) return sql.endsWith('FOR UPDATE OF s') ? 'locked ownership' : 'ownership';
   if (sql.startsWith('SELECT r.status,r.result,') && sql.includes('FROM public.subscription_command_receipts r WHERE r.actor_id=$3::uuid AND r.idempotency_key=$4::text')) return 'receipt';
   if (sql.startsWith('SELECT public.subscription_renewal_purchase_terms(')) return 'pricing terms';
   if (sql.startsWith('SELECT s.*,EXISTS(SELECT 1 FROM public.subscription_dunning_cases d')) return 'package editor ownership';

@@ -1,3 +1,8 @@
+export const orderRefundRequests = {
+  table: "payment_order_refund_requests",
+  forward: /^db\/platform\/migrations\/[0-9]{14}_order_refunds\.sql$/u,
+} as const;
+
 export const paymentsDomain = {
   outsideProfile: {
     // Installation attestation carries no customer data. Export only the count.
@@ -24,6 +29,7 @@ export const paymentsDomain = {
       "payment_prepared_absence_reopens",
       "payment_dunning_case_attribution",
       "payment_refund_evidence",
+      "payment_order_refund_requests",
     ],
   },
   restore: {
@@ -50,6 +56,7 @@ export const paymentsDomain = {
       "payment_prepared_absence_reopens",
       "payment_dunning_case_attribution",
       "payment_refund_evidence",
+      "payment_order_refund_requests",
     ],
   },
   allowedInsertTriggers: {},

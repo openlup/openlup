@@ -16460,7 +16460,7 @@
     },
     {
       "path": "db/platform/migrations/20261207140013_order_refunds.sql",
-      "sha256": "b2e311504c80a953c98e2de7d37a97f1f027a2a0161f0c944197960f6d9109ca",
+      "sha256": "89d375830731e59cc4f8a6153db4b6a516c7d19b81971c567bd08081e559310d",
       "functions": [
         {
           "signature": "public.payment_order_refunds(uuid)",
@@ -16475,7 +16475,7 @@
         {
           "signature": "public.payment_order_refund(uuid,text,text,text,jsonb,text,text,text[])",
           "beforeSha256": null,
-          "afterSha256": "4447fc3e9d05a8fe4a762f44b6e0e296b6e17c252d150137554588df0396ac03"
+          "afterSha256": "c8c9b587f830229c293845e12af68e4f00af9dfaa396877ce2cbd15f08ff261f"
         }
       ]
     }
