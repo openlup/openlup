@@ -142,4 +142,10 @@ export type {
   GovernedSubscriptionOfferInput,
   ValidatedSubscriptionDisclosure,
 } from "./governedSubscriptionPolicy.js";
+export {
+  buildDunningRetryAttemptKeys,
+  classifyDunningRetryPrepareTransition,
+  type DunningRetryAttemptKeys,
+  type DunningRetryPrepareTransition,
+} from "./dunningRetryAttempt.js";
 

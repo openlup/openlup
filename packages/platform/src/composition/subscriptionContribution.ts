@@ -7,9 +7,15 @@ export function createSubscriptionContribution(input: {
   requiredSchema: RequiredSchema;
   run: (() => Promise<unknown>) | null;
   cadenceSeconds: number;
+  scheduleId?: string;
 }) {
   if (!Number.isFinite(input.cadenceSeconds) || input.cadenceSeconds <= 0) throw new Error("subscription_cadence_invalid");
-  const schedules = input.run ? [{ id: "subscriptions-renewal", cadenceSeconds: input.cadenceSeconds, run: input.run }] : [];
+  let scheduleId = "subscriptions-renewal";
+  if (input.scheduleId !== undefined) {
+    scheduleId = input.scheduleId.trim();
+    if (!scheduleId) throw new Error("subscription_schedule_id_invalid");
+  }
+  const schedules = input.run ? [{ id: scheduleId, cadenceSeconds: input.cadenceSeconds, run: input.run }] : [];
   const built = buildCapabilityContribution({
     id: "subscriptions",
     version: input.version,
