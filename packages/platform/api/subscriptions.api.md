@@ -701,6 +701,43 @@ export interface StockWaitAdminPage extends StockWaitOperatorSummary {
     pageSize: number;
 }
 ```
+## dist/subscriptions/dunningRetryAttempt.d.ts
+
+```ts
+/** Deterministic per-attempt dunning retry idempotency keys. @experimental */
+export interface DunningRetryAttemptKeys {
+    readonly cycleIdempotencyKey: string;
+    readonly executionIdempotencyKey: string;
+    readonly externalIdempotencyKey: string;
+    readonly attemptSequence: number;
+    readonly logicalCycleNumber: number;
+}
+/** Classification of an incoming `prepare` request against the last recorded retry attempt. @experimental */
+export type DunningRetryPrepareTransition = "same_attempt_replay" | "next_attempt_allowed" | "key_reuse_conflict" | "attempt_regression_refused";
+/**
+ * Derive distinct execution and provider idempotency keys per dunning retry attempt
+ * so retrying the same failed attempt replays safely while advancing to `attemptSequence + 1`
+ * issues a fresh key without colliding on `subscription_retry_receipts`.
+ * @experimental
+ */
+export declare function buildDunningRetryAttemptKeys(input: {
+    readonly operationIdentityKey: string;
+    readonly logicalCycleNumber: number;
+    readonly attemptSequence: number;
+    readonly settlementChannelKey: string;
+}): DunningRetryAttemptKeys;
+/**
+ * Separate idempotent same-attempt replay from advancing to a new attempt, reusing
+ * a prior attempt's execution key, or regressing to an earlier attempt sequence.
+ * @experimental
+ */
+export declare function classifyDunningRetryPrepareTransition(input: {
+    readonly recordedAttemptSequence: number;
+    readonly recordedExecutionKey: string;
+    readonly incomingAttemptSequence: number;
+    readonly incomingExecutionKey: string;
+}): DunningRetryPrepareTransition;
+```
 ## dist/subscriptions/editQuoteTtlPolicy.d.ts
 
 ```ts
@@ -886,6 +923,7 @@ export { DEFAULT_SUBSCRIPTION_RESCHEDULE_TIMEZONE, validateSubscriptionReschedul
 export type { SubscriptionRescheduleTimeZonePolicy } from "./rescheduleTimeZonePolicy.js";
 export { GOVERNED_US_CADENCE_DAYS, MAX_SUBSCRIPTION_DISCLOSURE_BYTES, GovernedSubscriptionPolicyError, assertGovernedSubscriptionOffer, assertSubscriptionDisclosure, assertActiveSubscriptionRepriceAllowed, } from "./governedSubscriptionPolicy.js";
 export type { GovernedPricingMode, GovernedSubscriptionPolicyErrorCode, GovernedSubscriptionOfferInput, ValidatedSubscriptionDisclosure, } from "./governedSubscriptionPolicy.js";
+export { buildDunningRetryAttemptKeys, classifyDunningRetryPrepareTransition, type DunningRetryAttemptKeys, type DunningRetryPrepareTransition, } from "./dunningRetryAttempt.js";
 ```
 ## dist/subscriptions/lifecycleMessages.d.ts
 

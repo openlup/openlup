@@ -34,6 +34,7 @@
       "tests/postgres/subscriptionLifecycleClosureFixture.ts",
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
+    "tests/postgres/backgroundWorkReference.test.ts": [],
     "tests/postgres/bundleEffectiveParity.test.ts": [],
     "tests/postgres/bundleNative.test.ts": [],
     "tests/postgres/catalogAdmissionOwnerWrite.test.ts": [

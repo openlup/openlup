@@ -7138,6 +7138,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/composition/domainStoreJobs.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/composition/fulfillmentContribution.ts",
       "class": "public-output"
     },
@@ -10238,6 +10242,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/subscriptions/dunningRetryAttempt.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/subscriptions/editQuoteTtlPolicy.ts",
       "class": "public-output"
     },
@@ -11647,6 +11655,10 @@
     },
     {
       "path": "packages/platform/test/composition/composeBundle.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/composition/domainStoreJobs.test.ts",
       "class": "public-output"
     },
     {
@@ -13407,6 +13419,10 @@
     },
     {
       "path": "packages/platform/test/subscriptions/contracts.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/subscriptions/dunningRetryAttempt.test.ts",
       "class": "public-output"
     },
     {
@@ -31739,6 +31755,10 @@
     },
     {
       "path": "tests/postgres/ageSubjectRecords.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/backgroundWorkReference.test.ts",
       "class": "public-output"
     },
     {

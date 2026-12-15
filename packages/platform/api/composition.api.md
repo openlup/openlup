@@ -188,6 +188,237 @@ export type ComposeBundle = (env: Env) => PlatformBundle;
 export declare function createBundleComposer(binders?: PlatformBundleBinders): ComposeBundle;
 export {};
 ```
+## dist/composition/domainStoreJobs.d.ts
+
+```ts
+import type { ScheduledJobFencing } from "../scheduler/index.js";
+import type { StoreJobConstraint, StoreJobDefinition, StoreJobEditability, StoreJobPolicyRef, StoreJobScheduleSpec } from "./storeJobs.js";
+/** Persistence-neutral SQL query executor accepted by diagnostic/retention store jobs without requiring `pg`. @experimental */
+export interface StoreJobSqlExecutor {
+    query(text: string, values?: readonly unknown[]): Promise<{
+        readonly rows: ReadonlyArray<Record<string, unknown>>;
+    }>;
+}
+/** Bounded retention options for `createJobRunsPruneStoreJob`. @experimental */
+export interface StoreJobRunPruneOptions {
+    readonly olderThanDays?: number;
+    readonly batchLimit?: number;
+    readonly protectedRunIds?: readonly string[];
+}
+/** Bounded retention batch counts returned to `createJobRunsPruneStoreJob`. @experimental */
+export interface StoreJobRunPruneResult {
+    readonly deletedCount: number;
+    readonly remainingEligible: number;
+}
+/** Default minimum headroom (ms) between job budget/timeout and host execution limit. @experimental */
+export declare const DEFAULT_HOST_MARGIN_MS = 2000;
+/** Inputs for `assertHostBudgetMargin`. @experimental */
+export interface HostBudgetMarginInput {
+    readonly budgetMs?: number;
+    readonly timeoutMs?: number;
+    readonly hostTimeoutMs?: number;
+    readonly minMarginMs?: number;
+    readonly jobId?: string;
+}
+/** Shared fields accepted by thin domain `StoreJobDefinition` builders. @experimental */
+export interface DomainStoreJobCommonOptions {
+    readonly instanceKey?: string;
+    readonly scope?: string;
+    readonly aliases?: readonly string[];
+    readonly requiredEffects?: readonly string[];
+    readonly editability?: StoreJobEditability;
+    readonly sourcePointer?: string;
+    readonly schedule?: StoreJobScheduleSpec;
+    readonly httpPath?: string;
+    readonly critical?: boolean;
+    readonly constraints?: readonly StoreJobConstraint[];
+    readonly policyRefs?: readonly StoreJobPolicyRef[];
+    readonly runtimeDefaults?: Readonly<Record<string, unknown>>;
+    readonly hostTimeoutMs?: number;
+    readonly minMarginMs?: number;
+}
+/** Result summary accepted by subscription renewal/care domain job builders. @experimental */
+export interface DomainJobRunSummaryInput {
+    readonly checked?: number;
+    readonly updated?: number;
+    readonly failures?: number;
+    readonly skipped?: boolean;
+    readonly reason?: string;
+}
+/** Structural options for `createOutboxDispatchStoreJob`. @experimental */
+export interface OutboxDispatchStoreJobOptions extends DomainStoreJobCommonOptions {
+    readonly requiredEffects: readonly string[];
+    readonly budgetMs?: number;
+    readonly timeoutMs?: number;
+    readonly batchSize?: number;
+    readonly maxEventsPerRun?: number;
+    readonly maxAttempts?: number;
+    readonly visibilitySeconds?: number;
+    readonly runDispatch: (context: {
+        readonly instanceKey: string;
+    }) => Promise<DomainJobRunSummaryInput | void>;
+}
+/** Structural options for `createSubscriptionRenewalStoreJob`. @experimental */
+export interface SubscriptionRenewalStoreJobOptions extends DomainStoreJobCommonOptions {
+    readonly population: string;
+    readonly fencing?: ScheduledJobFencing;
+    readonly leaseSeconds?: number;
+    readonly batchLimit?: number;
+    readonly timeoutMs?: number;
+    readonly runRenewalGroup: (context: {
+        readonly population: string;
+    }) => Promise<unknown>;
+    readonly summarize?: (result: unknown) => DomainJobRunSummaryInput;
+}
+/** Structural options for `createSubscriptionCareStoreJob`. @experimental */
+export interface SubscriptionCareStoreJobOptions extends DomainStoreJobCommonOptions {
+    readonly fencing?: ScheduledJobFencing;
+    readonly leaseSeconds?: number;
+    readonly batchLimit?: number;
+    readonly timeoutMs?: number;
+    readonly runCare: (context: {
+        readonly scope: string;
+    }) => Promise<unknown>;
+    readonly summarize?: (result: unknown) => DomainJobRunSummaryInput;
+}
+/** Structural options for `createCheckoutRecoveryStoreJob`. @experimental */
+export interface CheckoutRecoveryStoreJobOptions extends DomainStoreJobCommonOptions {
+    readonly fencing?: ScheduledJobFencing;
+    readonly leaseSeconds?: number;
+    readonly batchSize?: number;
+    readonly timeoutMs?: number;
+    readonly runRecovery: () => Promise<unknown>;
+    readonly summarize?: (result: unknown) => DomainJobRunSummaryInput;
+}
+/** Structural options for `createPromotionClaimSweepStoreJob`. @experimental */
+export interface PromotionClaimSweepStoreJobOptions extends DomainStoreJobCommonOptions {
+    readonly leaseSeconds?: number;
+    readonly limit?: number;
+    readonly claimLeaseMinutes?: number;
+    readonly graceMinutes?: number;
+    readonly now?: () => Promise<string> | string;
+    readonly sweep: (input: {
+        readonly now: string;
+        readonly limit: number;
+        readonly claimLeaseMinutes: number;
+        readonly graceMinutes: number;
+    }) => Promise<{
+        readonly checked: number;
+        readonly cancelled?: number;
+        readonly updated?: number;
+    }>;
+}
+/** Structural options for `createPlatformWatchdogStoreJob`. @experimental */
+export interface PlatformWatchdogStoreJobOptions extends DomainStoreJobCommonOptions {
+    readonly now?: () => Promise<string> | string;
+    readonly runWatchdog: (input: {
+        readonly now: string;
+    }) => Promise<DomainJobRunSummaryInput | void>;
+}
+/** Structural options for `createJobRunsPruneStoreJob`. @experimental */
+export interface JobRunsPruneStoreJobOptions extends DomainStoreJobCommonOptions {
+    readonly leaseSeconds?: number;
+    readonly olderThanDays?: number;
+    readonly batchLimit?: number;
+    readonly maxBatches?: number;
+    readonly protectedRunIds?: readonly string[];
+    readonly executor?: StoreJobSqlExecutor;
+    readonly prune?: (options: StoreJobRunPruneOptions) => Promise<StoreJobRunPruneResult>;
+}
+/** Structural options for `createCustomerDiagnosticPruneStoreJob`. @experimental */
+export interface CustomerDiagnosticPruneStoreJobOptions extends DomainStoreJobCommonOptions {
+    readonly leaseSeconds?: number;
+    readonly batchSize?: number;
+    readonly maxBatches?: number;
+    readonly executor?: StoreJobSqlExecutor;
+    readonly pruneBatch?: (batchSize: number) => Promise<Record<string, unknown>>;
+}
+/** Neutral email-health assessment snapshot consumed by `createEmailHealthWatchdogStoreJob`. @experimental */
+export interface EmailHealthEvaluationResult {
+    readonly healthy: boolean;
+    readonly failureRatio?: number;
+    readonly breaches: readonly {
+        readonly code: string;
+        readonly detail: string;
+    }[];
+}
+/** Neutral metrics + evaluation ports for `createEmailHealthWatchdogStoreJob`. @experimental */
+export interface EmailHealthWatchdogStoreJobOptions extends DomainStoreJobCommonOptions {
+    readonly leaseSeconds?: number;
+    readonly timeoutMs?: number;
+    readonly failOnBreach?: boolean;
+    readonly readMetrics: () => Promise<{
+        readonly attempted: number;
+        readonly sent?: number;
+        readonly failed?: number;
+        readonly delayed?: number;
+        readonly permanentFailures?: number;
+        readonly stuckProcessing?: number;
+        readonly stuckScheduled?: number;
+    }>;
+    readonly evaluate: (metrics: {
+        readonly attempted: number;
+        readonly sent: number;
+        readonly failed: number;
+        readonly delayed: number;
+        readonly permanentFailures: number;
+        readonly stuckProcessing: number;
+        readonly stuckScheduled: number;
+    }) => EmailHealthEvaluationResult | Promise<EmailHealthEvaluationResult>;
+    readonly onAssessment?: (assessment: EmailHealthEvaluationResult) => Promise<void> | void;
+}
+/**
+ * Enforce at least `minMarginMs` (default 2000 ms) between a job's configured work timeout/budget
+ * and its hosting execution timeout budget.
+ * @experimental
+ */
+export declare function assertHostBudgetMargin(input: HostBudgetMarginInput): void;
+/**
+ * Thin `StoreJobDefinition` builder for transactional outbox dispatch (`self_fenced`, non-empty `requiredEffects`).
+ * @experimental
+ */
+export declare function createOutboxDispatchStoreJob(options: OutboxDispatchStoreJobOptions): StoreJobDefinition;
+/**
+ * Thin whole-process `StoreJobDefinition` builder for subscription renewals (`expire -> retry -> stock-wait -> due`).
+ * @experimental
+ */
+export declare function createSubscriptionRenewalStoreJob(options: SubscriptionRenewalStoreJobOptions): StoreJobDefinition;
+/**
+ * Thin `StoreJobDefinition` builder for subscription care (`auto-resume`, lifecycle notices, winback).
+ * @experimental
+ */
+export declare function createSubscriptionCareStoreJob(options: SubscriptionCareStoreJobOptions): StoreJobDefinition;
+/**
+ * Thin `StoreJobDefinition` builder for abandoned checkout / expired link recovery waves.
+ * @experimental
+ */
+export declare function createCheckoutRecoveryStoreJob(options: CheckoutRecoveryStoreJobOptions): StoreJobDefinition;
+/**
+ * Thin `StoreJobDefinition` builder for `promotion-claim-sweep` (`outer_lease`, SQL <= 15 m readiness gap).
+ * @experimental
+ */
+export declare function createPromotionClaimSweepStoreJob(options: PromotionClaimSweepStoreJobOptions): StoreJobDefinition;
+/**
+ * Thin `StoreJobDefinition` builder for `platform-watchdog` (`self_fenced`, SQL <= 6 h `promotionReady` heartbeat).
+ * @experimental
+ */
+export declare function createPlatformWatchdogStoreJob(options: PlatformWatchdogStoreJobOptions): StoreJobDefinition;
+/**
+ * Thin `StoreJobDefinition` builder for bounded `platform_job_runs_prune` retention.
+ * @experimental
+ */
+export declare function createJobRunsPruneStoreJob(options: JobRunsPruneStoreJobOptions): StoreJobDefinition;
+/**
+ * Thin `StoreJobDefinition` builder for bounded `public.customer_diagnostic_prune_v1` cleanup (`1..500` rows/batch).
+ * @experimental
+ */
+export declare function createCustomerDiagnosticPruneStoreJob(options: CustomerDiagnosticPruneStoreJobOptions): StoreJobDefinition;
+/**
+ * Port-neutral `StoreJobDefinition` builder for email-health monitoring (zero environment reads or provider imports).
+ * @experimental
+ */
+export declare function createEmailHealthWatchdogStoreJob(options: EmailHealthWatchdogStoreJobOptions): StoreJobDefinition;
+```
 ## dist/composition/fulfillmentContribution.d.ts
 
 ```ts
@@ -243,6 +474,7 @@ export { createRiskContribution } from "./riskContribution.js";
 export { createCheckoutRecoveryWaveJob, createCheckoutRecoveryWaveHttpEntry } from './checkoutRecoveryWaves.js';
 export { composeStoreJobs, projectStoreJobsDeployment, type ComposeStoreJobsOptions, type StoreJobConstraint, type StoreJobDefinition, type StoreJobDeploymentEntry, type StoreJobEditability, type StoreJobLiveState, type StoreJobOverride, type StoreJobOwner, type StoreJobPolicyRef, type StoreJobProjectedEntry, type StoreJobScheduleSpec, type StoreJobsBuildIdentity, type StoreJobsComposition, type StoreJobsDeploymentInput, type StoreJobsDeploymentProjection, type StoreJobsProjection, } from "./storeJobs.js";
 export { evaluateJobHealth, projectCronManifest, type CronManifestEntry, type CronManifestProjection, type EvaluateJobHealthInput, type JobHealthEntry, type JobHealthFinding, type JobHealthReport, type ProjectCronManifestOptions, type StoreJobHealthObservation, } from "./storeJobsDiagnostics.js";
+export { DEFAULT_HOST_MARGIN_MS, assertHostBudgetMargin, createCheckoutRecoveryStoreJob, createCustomerDiagnosticPruneStoreJob, createEmailHealthWatchdogStoreJob, createJobRunsPruneStoreJob, createOutboxDispatchStoreJob, createPlatformWatchdogStoreJob, createPromotionClaimSweepStoreJob, createSubscriptionCareStoreJob, createSubscriptionRenewalStoreJob, type CheckoutRecoveryStoreJobOptions, type CustomerDiagnosticPruneStoreJobOptions, type DomainJobRunSummaryInput, type DomainStoreJobCommonOptions, type EmailHealthEvaluationResult, type EmailHealthWatchdogStoreJobOptions, type HostBudgetMarginInput, type JobRunsPruneStoreJobOptions, type OutboxDispatchStoreJobOptions, type PlatformWatchdogStoreJobOptions, type PromotionClaimSweepStoreJobOptions, type StoreJobRunPruneOptions, type StoreJobRunPruneResult, type StoreJobSqlExecutor, type SubscriptionCareStoreJobOptions, type SubscriptionRenewalStoreJobOptions, } from "./domainStoreJobs.js";
 ```
 ## dist/composition/inventoryContribution.d.ts
 
@@ -756,6 +988,7 @@ export declare function createSubscriptionContribution(input: {
     requiredSchema: RequiredSchema;
     run: (() => Promise<unknown>) | null;
     cadenceSeconds: number;
+    scheduleId?: string;
 }): {
     contributions: Contribution[];
     ports: {
