@@ -56,3 +56,15 @@ it("keeps both snapshots intact but resolves only the registered derived renewal
   expect(query).toHaveBeenCalledTimes(2);
   expect(query.mock.calls[1]![1]).toEqual([order.currency_code, order.quote, order.draft, order.created_at, [2]]);
 });
+
+it("falls through to the v1 price-list lookup for a v1 group inside a mixed v1+v2 order", async () => {
+  const order = derivedOrder([{ ...pricedLine, catalogFacts: { version: "catalog_facts_v1" } }, pricedLine]);
+  const query = vi.fn<SubscriptionQueryExecutor["query"]>()
+    .mockResolvedValueOnce({ rows: [order] })
+    .mockResolvedValueOnce({ rows: [] })
+    .mockResolvedValueOnce({ rows: [storedList] });
+  await expect(resolveNativePurchasePriceList({ query }, orderId, [1])).resolves.toEqual({ priceListId, currency: "XXX" });
+  expect(query).toHaveBeenCalledTimes(3);
+  expect(query.mock.calls[1]![1]).toEqual([order.currency_code, order.quote, order.draft, order.created_at, [1]]);
+  expect(query.mock.calls[2]![1]).toEqual([orderId, null, [1]]);
+});

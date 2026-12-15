@@ -106,12 +106,16 @@ export interface OutboxDispatchRunResult {
   byEventType: Record<string, Record<string, number>>;
   discardedEventIds: string[];
   queue?: Record<string, unknown>;
+  /** @experimental Control configuration revision applied to this dispatch run. */
+  configRevision?: number;
 }
 
 export type OutboxSnoozeScope = "all" | "event_type";
 
 export interface OutboxDispatchConfig {
   batchSize: number;
+  /** @experimental Maximum total events to claim across all batches in one run (leaves `batchSize` strictly per-batch). */
+  maxEventsPerRun?: number;
   maxAttempts: number;
   visibilitySeconds: number;
   backoffBaseSeconds: number;

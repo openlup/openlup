@@ -116,6 +116,17 @@ export type PlatformJobClaim = {
   acquired: boolean;
   runId: string | null;
   reason: string;
+  /** @experimental Effective runtime configuration resolved for this run (when claimed via `v4`). */
+  runtimeConfig?: Readonly<Record<string, unknown>>;
+  /** @experimental Control configuration revision applied to this run (when claimed via `v4`). */
+  configRevision?: number;
+  /** @experimental Override expiration timestamp (`ISO-8601`) or `null` when none is active. */
+  overrideExpiresAt?: string | null;
+};
+
+/** @experimental Per-claim invocation options supported by versioned `v4` job-ledger adapters. */
+export type PlatformJobClaimOptions = {
+  overridePause?: boolean;
 };
 
 export type PlatformJobFinishStatus = "success" | "failed";
@@ -133,6 +144,7 @@ export interface JobLeasePort {
     jobName: string,
     invocation: PlatformJobInvocation,
     leaseSeconds?: number,
+    options?: PlatformJobClaimOptions,
   ): Promise<PlatformJobClaim>;
 
   finishJobRun(

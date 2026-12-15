@@ -51,6 +51,8 @@ export interface OutboxDrainLoopInput {
   config: OutboxDispatchConfig;
   knownEventTypes?: readonly string[];
   admissionGuarded?: boolean;
+  beforeBatch?: () => Promise<{ allowed: true } | { allowed: false; reason: string }>;
+  configRevision?: number;
   continueOnProgress?: boolean;
   diagnostics?: OutboxQueueDiagnostics;
   clock?: Clock;
@@ -128,6 +130,7 @@ export async function runOutboxDrainLoop(
         runMs: clock.now() - startedAt,
         byEventType,
         discardedEventIds,
+        ...(deps.configRevision !== undefined ? { configRevision: deps.configRevision } : {}),
         ...(queue !== undefined ? { queue } : {}),
       },
       admissionChecks: input.admissionChecks ?? 0,
@@ -186,6 +189,24 @@ export async function runOutboxDrainLoop(
   let admissionReason: string | undefined;
 
   drain: while (clock.now() - startedAt < config.softBudgetMs) {
+    const remainingRunBudget = config.maxEventsPerRun !== undefined
+      ? config.maxEventsPerRun - counters.claimed
+      : undefined;
+    if (remainingRunBudget !== undefined && remainingRunBudget <= 0) break;
+
+    if (deps.beforeBatch) {
+      const gate = await deps.beforeBatch();
+      admissionChecks += 1;
+      if (!gate.allowed) {
+        admissionReason = gate.reason.trim() || "admission_refused";
+        break;
+      }
+    }
+
+    const effectiveBatchSize = remainingRunBudget !== undefined
+      ? Math.min(config.batchSize, remainingRunBudget)
+      : config.batchSize;
+
     const activeAllowlist = snoozedEventTypes.size === 0
       ? allowlist
       : allowlist.filter((eventType) => !snoozedEventTypes.has(eventType));
@@ -204,7 +225,7 @@ export async function runOutboxDrainLoop(
     const outcome = await deps.claimBatch({
       eventTypes: activeAllowlist,
       knownEventTypes: activeKnownEventTypes,
-      batchSize: config.batchSize,
+      batchSize: effectiveBatchSize,
       visibilitySeconds: config.visibilitySeconds,
       maxAttempts: config.maxAttempts,
     });
@@ -379,7 +400,7 @@ export async function runOutboxDrainLoop(
       );
     }
     if (unstarted.length > 0 || hitSoftBudget) break;
-    if (claimed.length < config.batchSize && !(deps.continueOnProgress && batchProcessed > 0)) break;
+    if (claimed.length < effectiveBatchSize && !(deps.continueOnProgress && batchProcessed > 0)) break;
   }
 
   const skipped = admissionReason !== undefined && counters.batches === 0;

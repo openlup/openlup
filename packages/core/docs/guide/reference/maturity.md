@@ -91,6 +91,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./fulfillment` | `stepLabelKey` | stable | yes |
 | `./fulfillment` | `timelineLabelForStep` | stable | yes |
 | `./payment` | `PaymentMethodCaptureHandoff` | stable | yes |
+| `./platform-runtime` | `PlatformJobClaimOptions` | experimental | no |
 | `./pricing` | `CatalogueMoneyV2Allocation` | experimental | no |
 | `./pricing` | `CatalogueMoneyV2Basis` | experimental | no |
 | `./pricing` | `CatalogueMoneyV2ComponentRef` | experimental | no |
@@ -133,6 +134,8 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `.` | `ImmediateAggregateDrainDeps` | experimental | no |
 | `.` | `ImmediateAggregateDrainResult` | experimental | no |
 | `.` | `OutboxBatchClaimOutcome` | experimental | no |
+| `.` | `resolveImmediateRunConfig` | experimental | no |
+| `.` | `resolveOutboxRunConfig` | experimental | no |
 | `.` | `runImmediateAggregateDrain` | experimental | no |
 | `./postgres` | `AppliedOutboxMigration` | experimental | no |
 | `./postgres` | `POSTGRES_OUTBOX_AGGREGATE_SCHEMA` | experimental | no |
@@ -246,6 +249,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./account-support` | `AccountSupportOperatorSlideMaxDaysPolicy` | experimental | no |
 | `./account-support` | `DEFAULT_ACCOUNT_SUPPORT_OPERATOR_SLIDE_MAX_DAYS` | experimental | no |
 | `./account-support` | `installAccountSupportOperatorSlideMaxDaysPolicy` | experimental | no |
+| `./account-support` | `orderPurchaseLines` | experimental | no |
 | `./account-support` | `readAccountSupportOperatorSlideMaxDaysOverride` | experimental | no |
 | `./account-support` | `readAccountSupportOperatorSlideMaxDaysPolicy` | experimental | no |
 | `./account-support` | `validateAccountSupportOperatorSlideMaxDays` | experimental | no |
@@ -589,17 +593,31 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./inventory` | `previewRenewalStockProtection` | experimental | no |
 | `./inventory` | `readRenewalStockProtectionOverride` | experimental | no |
 | `./job-ledger` | `JOB_RUN_LEDGER_PRUNE_SQL_URL` | experimental | no |
+| `./job-ledger` | `JOB_RUN_LEDGER_V4_SQL_URL` | experimental | no |
 | `./job-ledger` | `JobRunPruneOptions` | experimental | no |
 | `./job-ledger` | `JobRunPruneResult` | experimental | no |
+| `./job-ledger` | `PlatformJobConfigApplyInput` | experimental | no |
+| `./job-ledger` | `PlatformJobConfigApplyResult` | experimental | no |
+| `./job-ledger` | `PlatformJobConfigControlState` | experimental | no |
+| `./job-ledger` | `PlatformJobConfigPatch` | experimental | no |
+| `./job-ledger` | `PlatformJobConfigReceipt` | experimental | no |
 | `./job-ledger` | `PlatformRuntimeIdentityCheck` | experimental | no |
 | `./job-ledger` | `PlatformRuntimeIdentityEnvironmentClass` | experimental | no |
 | `./job-ledger` | `PlatformRuntimeIdentityExpectation` | experimental | no |
 | `./job-ledger` | `PlatformRuntimeIdentityStatus` | experimental | no |
+| `./job-ledger` | `applyManagedJobConfig` | experimental | no |
+| `./job-ledger` | `applyPostgresJobConfig` | experimental | no |
 | `./job-ledger` | `checkManagedRuntimeIdentity` | experimental | no |
 | `./job-ledger` | `checkPostgresRuntimeIdentity` | experimental | no |
+| `./job-ledger` | `computeJobConfigPatchDigest` | experimental | no |
 | `./job-ledger` | `createManagedJobRunV3Calls` | experimental | no |
+| `./job-ledger` | `createManagedJobRunV4Calls` | experimental | no |
 | `./job-ledger` | `pruneManagedJobRuns` | experimental | no |
 | `./job-ledger` | `prunePostgresJobRuns` | experimental | no |
+| `./job-ledger` | `readManagedJobConfig` | experimental | no |
+| `./job-ledger` | `readManagedJobConfigReceipt` | experimental | no |
+| `./job-ledger` | `readPostgresJobConfig` | experimental | no |
+| `./job-ledger` | `readPostgresJobConfigReceipt` | experimental | no |
 | `./kernel` | `DEFAULT_PLATFORM_BUNDLE` | stable | yes |
 | `./kernel` | `SCHEDULER_CAPABILITIES` | experimental | no |
 | `./kernel` | `SchedulerCapability` | experimental | no |
@@ -626,8 +644,15 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./payments` | `DEFAULT_PAYMENT_DECLINE_LINK_LIFETIME_HOURS` | experimental | no |
 | `./payments` | `DEFAULT_PAYMENT_DECLINE_NOTICE_DELAY_MINUTES` | experimental | no |
 | `./payments` | `DEFAULT_PAYMENT_METHOD_EXPIRY_WARNING_DAYS` | experimental | no |
+| `./payments` | `OrderRefundCommand` | experimental | no |
+| `./payments` | `OrderRefundPosition` | experimental | no |
+| `./payments` | `OrderRefundReceipt` | experimental | no |
+| `./payments` | `OrderRefundSummary` | experimental | no |
+| `./payments` | `OrderRefundTarget` | experimental | no |
 | `./payments` | `PaymentDeclineNoticeTimingPolicy` | experimental | no |
 | `./payments` | `PaymentMethodExpiryWarningDaysPolicy` | experimental | no |
+| `./payments` | `PostgresOrderRefunds` | experimental | no |
+| `./payments` | `createPostgresOrderRefunds` | experimental | no |
 | `./payments` | `installPaymentDeclineNoticeTimingPolicy` | experimental | no |
 | `./payments` | `installPaymentMethodExpiryWarningDaysPolicy` | experimental | no |
 | `./payments` | `readPaymentDeclineNoticeTimingOverride` | experimental | no |
@@ -821,6 +846,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./subscriptions` | `SubscriptionEditQuoteTtlMinutesPolicy` | experimental | no |
 | `./subscriptions` | `SubscriptionRescheduleTimeZonePolicy` | experimental | no |
 | `./subscriptions` | `SubscriptionRetrySchedulePolicy` | experimental | no |
+| `./subscriptions` | `activateNativePurchaseGroups` | experimental | no |
 | `./subscriptions` | `buildDunningRetryAttemptKeys` | experimental | no |
 | `./subscriptions` | `classifyDunningRetryPrepareTransition` | experimental | no |
 | `./subscriptions` | `createPostgresStockWaitReads` | experimental | no |
@@ -836,8 +862,11 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./subscriptions` | `readSubscriptionRetryScheduleOverride` | experimental | no |
 | `./subscriptions` | `readSubscriptionRetrySchedulePolicy` | experimental | no |
 | `./subscriptions` | `resolveCancelOffers` | experimental | no |
+| `./subscriptions` | `resolveNativePurchaseGroupRefund` | experimental | no |
 | `./subscriptions` | `resolveSubscriptionEditQuoteTtlMinutes` | experimental | no |
+| `./subscriptions` | `resumeNativePurchaseGroups` | experimental | no |
 | `./subscriptions` | `selectCatalogProfileCadence` | experimental | no |
+| `./subscriptions` | `simulateNativePurchaseGroupRefund` | experimental | no |
 | `./subscriptions` | `slideTarget` | experimental | no |
 | `./subscriptions` | `stockWaitHealth` | experimental | no |
 | `./subscriptions` | `validateSubscriptionEditQuoteTtlMinutes` | experimental | no |
@@ -855,7 +884,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./subscriptions/contracts` | `SubscriptionPauseResumeDate` | experimental | no |
 | `./subscriptions/contracts` | `SubscriptionSaveOfferPresentation` | experimental | no |
 
-68 symbols are not listed because their declarations are not in this package's API reports.
+69 symbols are not listed because their declarations are not in this package's API reports.
 
 5 subpaths omitted because their names are provider-specific. Complete list: [package.json](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/package.json) and [Subpath maturity](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/AGENTS.md#subpath-maturity).
 <!-- /generated:maturity-symbols:platform -->

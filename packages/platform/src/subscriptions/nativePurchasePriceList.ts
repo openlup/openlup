@@ -1,5 +1,12 @@
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 
+export function assertActivationEditWindowHours(editWindowHours?: number): void {
+  if (editWindowHours !== undefined && (!Number.isInteger(editWindowHours)
+    || editWindowHours < 1 || editWindowHours > 720)) {
+    throw new Error("subscription_activation_edit_window_invalid");
+  }
+}
+
 /** Only the optional template/context work may be discarded; completion is outside this unit. */
 export async function bestEffortNativePurchaseTemplate(db: SubscriptionQueryExecutor, work: () => Promise<void>): Promise<void> {
   let transactional = true;
@@ -48,12 +55,14 @@ export async function resolveNativePurchasePriceList(
       WHERE item.line#>>'{catalogFacts,version}'='catalog_facts_v2'
         AND ($5::integer[] IS NULL OR item.position=ANY($5))`,
     [purchase.currency_code, purchase.quote, purchase.draft, purchase.created_at, renewalOrdinals]);
-    const id = rows[0]?.id;
-    if (typeof id !== "string" || rows.some(row => row.id !== id)) {
-      return { priceListId: null, currency: null, reason: "missing" };
+    if (rows.length > 0) {
+      const id = rows[0]?.id;
+      if (typeof id !== "string" || rows.some(row => row.id !== id)) {
+        return { priceListId: null, currency: null, reason: "missing" };
+      }
+      if (rows.length === (renewalOrdinals?.length ?? purchase.line_count)) return { priceListId: id, currency: String(purchase.currency_code) };
+      derivedList = id;
     }
-    if (rows.length === (renewalOrdinals?.length ?? purchase.line_count)) return { priceListId: id, currency: String(purchase.currency_code) };
-    derivedList = id;
   }
   const result = await db.query(`SELECT list.id,list.currency FROM public.commerce_orders o
     JOIN public.price_lists list ON list.currency=o.currency_code AND list.status='active'

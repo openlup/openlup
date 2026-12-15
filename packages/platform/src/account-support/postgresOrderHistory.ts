@@ -15,10 +15,17 @@ export function createPostgresCustomerOrderHistoryReadStore(
 ): CustomerOrderHistoryReadStore & NativePaidActivationGapReadSource {
   const rows = accountRows(executor, options), clientId = options.clientId;
   const { readInvoiceSummaries } = options;
-  const orderHeaders = async (predicate: string, values: unknown[], detail = false) => (await rows(`
-    SELECT o.*, cycle.subscription_id, public.payment_order_refunds(o.id) AS refunds FROM owned_orders o
-    LEFT JOIN public.subscription_cycles cycle ON cycle.id=o.subscription_cycle_id ${predicate}`, values))
-    .map(row => header(row, detail));
+  let refundReaderSupported: boolean | undefined;
+  const orderHeaders = async (predicate: string, values: unknown[], detail = false) => {
+    if (refundReaderSupported === undefined) {
+      const probe = await executor.query("SELECT to_regprocedure('public.payment_order_refunds(uuid)') IS NOT NULL AS supported");
+      refundReaderSupported = probe.rows[0]?.supported === true;
+    }
+    const result = await rows(`
+      SELECT o.*, cycle.subscription_id${refundReaderSupported ? ", public.payment_order_refunds(o.id) AS refunds" : ""} FROM owned_orders o
+      LEFT JOIN public.subscription_cycles cycle ON cycle.id=o.subscription_cycle_id ${predicate}`, values);
+    return result.map(row => header(row, detail));
+  };
   const ownedIds = async (ids: string[]) => (await rows("SELECT id FROM owned_orders WHERE id=ANY($3::uuid[])", [ids])).map(row => text(row.id));
   return {
     readPaidActivationGaps(ids) { return readOwnedPaidActivationGaps(rows, ids); },
