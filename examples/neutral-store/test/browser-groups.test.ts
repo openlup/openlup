@@ -133,11 +133,23 @@ test('T7 rows 5-6: only the proof group narrows the configurations it installs',
 // T5 row 11: the full proof runs the owned specs it promises (no title filter, which would leave out their titles); a
 // scenario id narrows the run to that scenario's runner tests.
 test('T5 row 11: proof:postgres runs the runner spec and every owned spec, and --scenario narrows to the runner tests', () => {
-  assert.deepEqual(storefrontProofPlaywrightArguments(undefined), ['browser/storefront-runner.spec.ts', 'owned/browser/']);
-  const narrowed = storefrontProofPlaywrightArguments('decline_retry');
-  assert.deepEqual(narrowed, ['--grep', 'storefront proof decline_retry ', 'browser/storefront-runner.spec.ts']);
-  assert.equal(matches(narrowed, 'storefront proof decline_retry at 1280'), true);
-  assert.equal(matches(narrowed, 'storefront proof decline_retry_later at 1280'), false);
+  const app = '/tmp/store [1]/owned';
+  for (const managed of [app, join(app, '_managed')]) {
+    const runner = join(managed, 'browser/storefront-runner.spec.ts');
+    const own = join(app, 'owned/browser/custom/checkout.spec.ts');
+    const files = storefrontProofPlaywrightArguments(undefined, managed);
+    const selected = (path: string) => files.some(pattern => new RegExp(pattern).test(path));
+    assert.ok(selected(runner));
+    assert.ok(selected(own));
+    assert.ok(selected(join(app, 'owned/browser/custom.spec.ts')));
+    assert.ok(!selected(join(app, 'browser/journey.spec.ts')));
+    assert.ok(!selected(join(app, 'other/owned/browser/checkout.spec.ts')));
+    const narrowed = storefrontProofPlaywrightArguments('decline_retry', managed);
+    assert.deepEqual(narrowed, ['--grep', 'storefront proof decline_retry ', files[0]]);
+    assert.ok(!new RegExp(narrowed[2]!).test(join(app, 'owned/browser/storefront-runner.spec.ts')));
+    assert.equal(matches(narrowed, 'storefront proof decline_retry at 1280'), true);
+    assert.equal(matches(narrowed, 'storefront proof decline_retry_later at 1280'), false);
+  }
 });
 
 test('T7 row 7: the database configuration accepts one or more unique known hosts and refuses every other hosts file', () => {

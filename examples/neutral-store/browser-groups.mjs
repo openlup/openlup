@@ -1,3 +1,5 @@
+import { basename, dirname } from 'node:path';
+
 /** Later, more specific patterns take precedence; the remainder covers every other journey. */
 export function journeySelections(patterns) {
   const any = values => values.map(value => `(?:${value})`).join('|');
@@ -60,11 +62,24 @@ export function browserGroupConfigurations(index, proofConfiguration, allConfigu
   return [proofConfiguration];
 }
 
+// Playwright matches full paths. In a store named "owned", an unanchored owned/browser/ also selects managed journeys.
+export function storefrontProofFiles(managedRoot = import.meta.dirname) {
+  const root = basename(managedRoot) === '_managed' ? dirname(managedRoot) : managedRoot;
+  const base = '^' + RegExp.escape(root) + '/';
+  return {
+    runner: new RegExp('^' + RegExp.escape(managedRoot) + '/browser/storefront-runner\\.spec\\.ts$'),
+    owned: new RegExp(base + 'owned/browser/.*\\.spec\\.ts$', 'i'),
+    testIgnore: ['**/node_modules/**', new RegExp(base + '(?:\\.context|dist|artifacts)/')],
+  };
+}
+
 /**
- * The Playwright arguments of `proof:postgres`: the runner spec and every spec under `owned/browser/`. A scenario id
+ * The Playwright arguments of the storefront proofs: the runner spec and every spec under `owned/browser/`. A scenario id
  * narrows the run to that scenario's runner tests, so the owned specs are left out of it.
  */
-export function storefrontProofPlaywrightArguments(scenarioId) {
-  if (scenarioId === undefined) return ['browser/storefront-runner.spec.ts', 'owned/browser/'];
-  return ['--grep', `storefront proof ${scenarioId} `, 'browser/storefront-runner.spec.ts'];
+export function storefrontProofPlaywrightArguments(scenarioId, managedRoot, width) {
+  const { runner, owned } = storefrontProofFiles(managedRoot);
+  if (scenarioId === undefined) return [runner.source, owned.source];
+  const atWidth = width === undefined ? '' : `at ${width}$`;
+  return ['--grep', `storefront proof ${scenarioId} ${atWidth}`, runner.source];
 }

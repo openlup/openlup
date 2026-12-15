@@ -6,4 +6,7 @@ export const catalogueProductsGroupIndex: number;
 export const remainderGroupIndex: number;
 export function browserGroupNeedsCatalogueTemplate(index: number): boolean;
 export function browserGroupConfigurations(index: number, proofConfiguration: string | undefined, allConfigurations: readonly string[]): string[];
-export function storefrontProofPlaywrightArguments(scenarioId: string | undefined): string[];
+export function storefrontProofFiles(managedRoot?: string): {
+  runner: RegExp; owned: RegExp; testIgnore: (string | RegExp)[];
+};
+export function storefrontProofPlaywrightArguments(scenarioId?: string, managedRoot?: string, width?: string): string[];

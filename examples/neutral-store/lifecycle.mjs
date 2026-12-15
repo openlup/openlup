@@ -1270,7 +1270,7 @@ async function storefrontProofFixture(argv) {
       await writeFile(stampFile, `${JSON.stringify({ digest: buildDigest })}\n`);
     }
   }
-  const select = scenario ? ['--grep', `storefront proof ${scenario} at ${width ?? '[0-9]+'}$`, '--workers', '1', `${managedPrefix}browser/storefront-runner.spec.ts`] : [];
+  const select = scenario ? ['--workers', '1', ...storefrontProofPlaywrightArguments(scenario, moduleDir, width ?? '[0-9]+')] : [];
   const reporters = env.PLAYWRIGHT_JSON_OUTPUT_FILE ? ['--reporter', 'dot,json'] : [];
   const profiles = proof.proofFile.configurations;
   const projects = profiles.flatMap(id => ['--project', profiles.length === 1 ? tier : `${tier}-${id}`]);
@@ -1451,7 +1451,7 @@ async function storefrontProofPostgres(argv) {
     try {
       await writeFile(ownerUrlFile, databaseUrl.href + '\n', { mode: 0o600, flag: 'wx' });
       const result = spawnSync('npx', ['--no', '--', 'playwright', 'test', '--config', `${managedPrefix}playwright.database.config.ts`,
-        '--workers', '1', ...storefrontProofPlaywrightArguments(scenarioId).map(arg => arg === 'browser/storefront-runner.spec.ts' ? `${managedPrefix}${arg}` : arg)], {
+        '--workers', '1', ...storefrontProofPlaywrightArguments(scenarioId)], {
         cwd: root,
         stdio: 'inherit',
         env: {
@@ -1738,7 +1738,7 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
     await writeFile(resolve(application, '.context/database-ui-hosts.json'), JSON.stringify(entries.map(({ id, baseURL }) => ({ id, baseURL }))), { mode: 0o600 });
     await writeFile(resolve(directory, 'fixtures.json'), JSON.stringify(entries), { mode: 0o600 });
     try {
-      await child('npx', ['--no', '--', 'playwright', 'test', '--config', `${managedPrefix}playwright.database.config.ts`, '--workers', '1', ...argv.map(arg => arg === 'browser/storefront-runner.spec.ts' ? `${managedPrefix}${arg}` : arg)],
+      await child('npx', ['--no', '--', 'playwright', 'test', '--config', `${managedPrefix}playwright.database.config.ts`, '--workers', '1', ...argv],
         { ...options.environment, OPENLUP_STOREFRONT_PROOF_STATIC_ROOT: options.staticRoot ?? '' });
     } catch (error) {
       if (!options.returnTestExit || error.exitCode === undefined) throw error;

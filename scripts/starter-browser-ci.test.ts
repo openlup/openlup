@@ -574,6 +574,7 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
       const groups = await Promise.allSettled(browserJourneyGroups.map(selection => list(selection)));
       const catalogueSpec = 'browser/catalogue-products.spec.ts';
       expect(journeys.some(({ file }) => file === catalogueSpec)).toBe(true);
+      expect(journeys.some(({ file }) => file === 'browser/storefront-runner.spec.ts')).toBe(true);
 
       const selections = new Map(journeys.map(({ id }) => [id, [] as number[]]));
       for (const [index, group] of groups.entries()) {
@@ -821,7 +822,7 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
     expect(command).not.toContain('install');
     expect(() => browserArguments('/tmp/starter', 'mcr.microsoft.com/playwright:latest', 'proof')).toThrow('starter_browser_mirror_required');
     const config = readFileSync('examples/neutral-store/playwright.database.config.ts', 'utf8');
-    for (const setting of ["trace: 'off'", "screenshot: 'off'", "video: 'off'", "'browser/journey.spec.ts'", "'browser/acquisition.spec.ts'", "'browser/lost-response.spec.ts'", "'browser/page-handle.spec.ts'", "'browser/storefront-runner.spec.ts'"]) expect(config).toContain(setting);
+    for (const setting of ["trace: 'off'", "screenshot: 'off'", "video: 'off'", "'browser/journey.spec.ts'", "'browser/acquisition.spec.ts'", "'browser/lost-response.spec.ts'", "'browser/page-handle.spec.ts'"]) expect(config).toContain(setting);
   });
   it('writes both private care fixtures and credential-free UI origins inside cleanup', async () => {
     const app = await mkdtemp(join(tmpdir(), 'starter-care-fixtures-'));
