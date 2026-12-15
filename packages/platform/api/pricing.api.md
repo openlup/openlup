@@ -1494,6 +1494,8 @@ export interface CommerceMoney {
     currency: CommerceCurrency;
 }
 export interface CartLineInput {
+    /** Stable physical source key for a server-expanded basket. @experimental */
+    lineKey?: string;
     sku: string;
     quantity: number;
     variantId?: string;
@@ -1719,6 +1721,8 @@ export interface CommerceCodeRejection {
 export interface CommerceQuote {
     currency: CommerceCurrency;
     taxIncluded: true;
+    /** Bundles round inclusive VAT per paid source line after allocating the order discount. */
+    vatAllocation?: "effective_lines_v1";
     lines: CommerceQuoteLine[];
     discounts: CommerceQuoteDiscount[];
     pricingComponents?: CommerceQuotePricingComponent[];
@@ -2982,6 +2986,14 @@ export interface CreateQuoteOptions {
     pricingPolicy?: PricingPolicySnapshot;
     /** Resolved and authorized by the host, outside the public quote request. */
     oneTimeOfferPricing?: OneTimeOfferPricing;
+    /** Server allocations from resolveCheckoutBundles. Never copy from buyer input. @experimental */
+    bundlePricing?: readonly {
+        lineKey: string;
+        sku: string;
+        quantity: number;
+        unitGrossMinor: number;
+        priceReference: string;
+    }[];
 }
 export interface CommerceQuotePort<Request = CreateQuoteRequest, Response = CreateQuoteResponse> {
     createQuote(request: Request, options?: CreateQuoteOptions): Promise<Response>;
@@ -3269,6 +3281,7 @@ export declare function createCommerceQuoteSchemas<Context extends z.ZodType>(in
     commerceQuoteSchema: z.ZodObject<{
         currency: z.ZodType<string, unknown, z.core.$ZodTypeInternals<string, unknown>>;
         taxIncluded: z.ZodLiteral<true>;
+        vatAllocation: z.ZodOptional<z.ZodLiteral<"effective_lines_v1">>;
         lines: z.ZodArray<z.ZodObject<{
             sku: z.ZodString;
             productSlug: z.ZodType<string, unknown, z.core.$ZodTypeInternals<string, unknown>>;
@@ -3482,6 +3495,7 @@ export declare function createCommerceQuoteSchemas<Context extends z.ZodType>(in
         quote: z.ZodObject<{
             currency: z.ZodType<string, unknown, z.core.$ZodTypeInternals<string, unknown>>;
             taxIncluded: z.ZodLiteral<true>;
+            vatAllocation: z.ZodOptional<z.ZodLiteral<"effective_lines_v1">>;
             lines: z.ZodArray<z.ZodObject<{
                 sku: z.ZodString;
                 productSlug: z.ZodType<string, unknown, z.core.$ZodTypeInternals<string, unknown>>;
@@ -3696,6 +3710,7 @@ export declare function createCommerceQuoteSchemas<Context extends z.ZodType>(in
         quote: z.ZodObject<{
             currency: z.ZodType<string, unknown, z.core.$ZodTypeInternals<string, unknown>>;
             taxIncluded: z.ZodLiteral<true>;
+            vatAllocation: z.ZodOptional<z.ZodLiteral<"effective_lines_v1">>;
             lines: z.ZodArray<z.ZodObject<{
                 sku: z.ZodString;
                 productSlug: z.ZodType<string, unknown, z.core.$ZodTypeInternals<string, unknown>>;
@@ -3911,6 +3926,7 @@ export declare function createCommerceQuoteSchemas<Context extends z.ZodType>(in
         quotes: z.ZodArray<z.ZodObject<{
             currency: z.ZodType<string, unknown, z.core.$ZodTypeInternals<string, unknown>>;
             taxIncluded: z.ZodLiteral<true>;
+            vatAllocation: z.ZodOptional<z.ZodLiteral<"effective_lines_v1">>;
             lines: z.ZodArray<z.ZodObject<{
                 sku: z.ZodString;
                 productSlug: z.ZodType<string, unknown, z.core.$ZodTypeInternals<string, unknown>>;
@@ -4125,6 +4141,7 @@ export declare function createCommerceQuoteSchemas<Context extends z.ZodType>(in
         quotes: z.ZodArray<z.ZodObject<{
             currency: z.ZodType<string, unknown, z.core.$ZodTypeInternals<string, unknown>>;
             taxIncluded: z.ZodLiteral<true>;
+            vatAllocation: z.ZodOptional<z.ZodLiteral<"effective_lines_v1">>;
             lines: z.ZodArray<z.ZodObject<{
                 sku: z.ZodString;
                 productSlug: z.ZodType<string, unknown, z.core.$ZodTypeInternals<string, unknown>>;

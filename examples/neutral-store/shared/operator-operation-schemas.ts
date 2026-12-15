@@ -4,7 +4,7 @@ import { adminCommerceOrderHoldResponseSchema, adminCommerceOrderMarkRefundedRes
   omsFulfillmentBlockReasonSchema, omsFulfillmentStatusSchema, omsInventoryStatusSchema, omsPaymentStatusSchema,
 } from '@openlup/platform/commerce';
 import { customer360SearchResponseSchema, customer360SnapshotResponseSchema } from '@openlup/platform/account-support/read-contracts';
-import { buyerSnapshot, invoiceDate, purchaseLines, returnResult as returnLifecycleResult } from './account-operation-schemas.ts';
+import { buyerSnapshot, invoiceDate, orderRefunds, purchaseLines, returnResult as returnLifecycleResult } from './account-operation-schemas.ts';
 
 const text = z.string();
 const locale = z.unknown().optional();
@@ -22,7 +22,7 @@ export const operatorOrderInput = z.object({ orderRef: z.unknown().optional(), o
   .transform(input => input.orderRef ?? input.orderId).pipe(uuid);
 const page = { totalCount: minor, page: count, pageSize: count };
 export const ordersResult = omsControlPlaneListResponseSchema;
-export const orderResult = omsControlPlaneDetailResponseSchema.extend({ purchaseLines: purchaseLines.optional() });
+export const orderResult = omsControlPlaneDetailResponseSchema.extend({ purchaseLines: purchaseLines.optional(), refunds: orderRefunds.optional() });
 export const customerSearchInput = z.strictObject({ query: bounded(200), locale });
 export const customerInput = z.strictObject({ customerRef: uuid, locale });
 export const customerSearchResult = customer360SearchResponseSchema;

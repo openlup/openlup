@@ -52,6 +52,10 @@ export function createPostgresPurchaseRenewalWriter(executor: SubscriptionQueryE
           CROSS JOIN LATERAL jsonb_array_elements(o.metadata#>'{orderDraftSnapshot,lines}') WITH ORDINALITY item(line,ordinal)
           JOIN public.catalog_skus sku ON sku.sku=item.line->>'sku'
           WHERE s.id=$1::uuid AND s.template_version=1
+            -- A SKU-only template cannot represent recurring bundle allocations.
+            AND NOT EXISTS(SELECT 1 FROM public.subscription_renewal_terms t
+              WHERE t.subscription_id=s.id AND to_jsonb(t)->'bundle_template' IS DISTINCT FROM 'null'::jsonb
+                AND to_jsonb(t) ? 'bundle_template')
             AND (NOT coalesce(o.metadata#>'{orderDraftSnapshot,context}' ? 'purchaseSelection',false)
               OR EXISTS(SELECT 1 FROM public.subscription_renewal_term_lines t
                 WHERE t.subscription_id=s.id AND t.line_ordinal=item.ordinal))

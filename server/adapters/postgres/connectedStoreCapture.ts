@@ -9,6 +9,7 @@ import {
 import { connectedStoreOutsideProfileRelations, connectedStoreOwnedTables as owned,
   type ConnectedStoreOutsideProfileDisposition } from "./connectedStoreDomains/index.js";
 import { renewalUpgradeCohort, tablesForRenewalUpgradeCohort } from "./connectedStoreDomains/subscriptions.js";
+import { orderRefundRequests } from "./connectedStoreDomains/payments.js";
 import { tablesForUsCommerceE2eFoundation, usCommerceE2eFoundationTables } from "./connectedStoreDomains/taxAndMoney.js";
 
 const { catalogPublicationAdmissionRefusal, assertPublishedSkuIdentity, decodePublicationPacket, requireDecodedPublication } = nativeCatalogPublication;
@@ -115,20 +116,21 @@ export async function captureConnectedNativeStore(input: {
     return await source.withSnapshot(async db => {
       const facts = (await db.query<{
         readonly: string; isolation: string; cluster: string; database: string; login: string; snapshot: string;
-        renewal_cohort_installed: boolean; us_e2e_foundation_installed: boolean;
+        renewal_cohort_installed: boolean; us_e2e_foundation_installed: boolean; refunds_installed: boolean;
       }>(`SELECT pg_catalog.current_setting('transaction_read_only') AS readonly,
         pg_catalog.current_setting('transaction_isolation') AS isolation,
         ${connectedStoreClusterIdentitySql} AS cluster,
         pg_catalog.current_database() AS database, session_user::pg_catalog.text AS login,
         pg_catalog.txid_current_snapshot()::pg_catalog.text AS snapshot,
         EXISTS (SELECT 1 FROM public.platform_schema_migrations WHERE catalog_path ~ $1) AS renewal_cohort_installed,
-        EXISTS (SELECT 1 FROM public.platform_schema_migrations WHERE catalog_path ~ $2) AS us_e2e_foundation_installed`,
-      [renewalUpgradeCohort.forward.source, usCommerceE2eFoundationTables.forward.source])).rows[0];
+        EXISTS (SELECT 1 FROM public.platform_schema_migrations WHERE catalog_path ~ $2) AS us_e2e_foundation_installed,
+        EXISTS (SELECT 1 FROM public.platform_schema_migrations WHERE catalog_path ~ $3) AS refunds_installed`,
+      [renewalUpgradeCohort.forward.source, usCommerceE2eFoundationTables.forward.source, orderRefundRequests.forward.source])).rows[0];
       if (facts?.readonly !== "on" || facts.isolation !== "repeatable read") throw new PostgresTransferError("invalid_input");
       const ownedTables = tablesForUsCommerceE2eFoundation(
         tablesForRenewalUpgradeCohort(owned, facts.renewal_cohort_installed),
         facts.us_e2e_foundation_installed,
-      );
+      ).filter(table => facts.refunds_installed || table !== orderRefundRequests.table);
       // A login that row security would filter must fail here, not read an empty source.
       await db.query("SET LOCAL row_security = off");
       await db.query("SET LOCAL TimeZone = 'UTC'");
@@ -158,6 +160,8 @@ export async function captureConnectedNativeStore(input: {
         FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
         WHERE pg_catalog.left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema'
         AND c.relkind IN ('r','p') ORDER BY n.nspname,c.relname`)).rows;
+      const refundsPresent = relations.some(row => row.schema === "public" && row.table === orderRefundRequests.table);
+      if (refundsPresent !== facts.refunds_installed) throw new PostgresTransferError("schema_conflict", orderRefundRequests.table);
       const cohortPresent = relations.some(relation => relation.schema === "public" && relation.table === renewalUpgradeCohort.table);
       if (cohortPresent !== facts.renewal_cohort_installed) throw new PostgresTransferError("schema_conflict", renewalUpgradeCohort.table);
       for (const table of usCommerceE2eFoundationTables.tables) {

@@ -622,7 +622,7 @@ export declare const FEED_COMPONENT_SQL: string;
 export declare const PRICE_SQL = "\n  SELECT p.mode, p.target_price_minor, list.currency, p.amount_kind, p.active,\n         p.valid_from, p.valid_to\n    FROM public.catalog_bundle_prices p\n    JOIN public.price_lists AS list ON list.id = p.price_list_id\n   WHERE p.bundle_id = $1::uuid\n   ORDER BY p.valid_from DESC";
 export declare const OWN_LIST_SQL = "\n  SELECT list.id, list.currency\n    FROM public.catalog_bundle_prices p\n    JOIN public.price_lists AS list ON list.id = p.price_list_id\n   WHERE p.bundle_id = $1::uuid AND p.active AND ($2::text IS NULL OR p.mode = $2::text)\n   ORDER BY p.valid_from DESC LIMIT 1";
 export declare const CURRENCY_LIST_SQL = "\n  SELECT id, currency FROM public.price_lists\n   WHERE currency = $1::text AND status = 'active'\n   ORDER BY created_at DESC LIMIT 1";
-export declare const FEED_SQL = "\n  SELECT b.id, b.code, b.title, b.fulfillment_mode, p.mode, p.target_price_minor,\n         p.price_list_id, list.currency\n    FROM public.catalog_bundles b\n    JOIN public.catalog_bundle_prices p ON p.bundle_id = b.id AND p.active\n    JOIN public.price_lists AS list ON list.id = p.price_list_id\n   WHERE b.status = 'active' AND ($1::text IS NULL OR list.currency = $1::text)\n   ORDER BY b.code, p.valid_from DESC";
+export declare const FEED_SQL = "\n  SELECT b.id, b.code, b.title, b.fulfillment_mode, p.mode, p.target_price_minor,\n         p.price_list_id, list.currency\n    FROM public.catalog_bundles b\n    JOIN public.catalog_bundle_prices p ON p.bundle_id = b.id AND p.active\n    JOIN public.price_lists AS list ON list.id = p.price_list_id\n   WHERE b.status = 'active' AND ($1::text IS NULL OR list.currency = $1::text)\n     AND b.composition_constraint->>'kind' IS DISTINCT FROM 'choice'\n   ORDER BY b.code, p.valid_from DESC";
 export declare const HISTORY_SQL = "\n  SELECT id, bundle_code, action, before_state, after_state, created_at\n    FROM public.catalog_bundle_write_events\n   WHERE bundle_code = $1::text\n   ORDER BY created_at DESC LIMIT $2 OFFSET $3";
 export declare const HISTORY_COUNT_SQL = "\n  SELECT count(*) AS total FROM public.catalog_bundle_write_events WHERE bundle_code = $1::text";
 ```
@@ -1528,6 +1528,100 @@ export declare function projectPublishedCatalogOfferPage(page: Extract<CatalogSt
  * @experimental
  */
 export declare function readPostgresCatalogStorefrontPage(transactions: Pick<PostgresRoleFreeTransactionLane<PgQueryExecutor>, "run">, input: CatalogStorefrontPageInput): Promise<CatalogStorefrontPageResult>;
+export {};
+```
+## dist/catalog/checkoutBundles.d.ts
+
+```ts
+import type { PgQueryExecutor } from "../data/index.js";
+/** @experimental Buyer input never supplies a price or a trusted component list. */
+export type CheckoutBundleLine = {
+    lineKey: string;
+    quantity: number;
+    mode: "one_time" | "subscription";
+} & ({
+    sku: string;
+} | {
+    bundle: {
+        code: string;
+        choices?: {
+            sku: string;
+            quantity: number;
+        }[];
+    };
+});
+type Mode = CheckoutBundleLine["mode"];
+/** @experimental Resolved by the host for one effective price list and mode. */
+export interface CheckoutBundleOffer {
+    code: string;
+    title: string;
+    mode: Mode;
+    bundleId: string;
+    priceId: string;
+    revision: string;
+    targetPriceMinor: number;
+    components: {
+        sku: string;
+        quantity: number;
+        unitPriceMinor: number;
+    }[];
+    choice?: {
+        groups: {
+            quantity: number;
+            skus: string[];
+        }[];
+        pricing: "fixed" | "sum";
+        editable: boolean;
+    };
+}
+/** @experimental Each instance has its own rounding remainder and physical line keys. */
+export interface CheckoutBundleExpansion {
+    lines: {
+        lineKey: string;
+        sku: string;
+        quantity: number;
+        mode: Mode;
+    }[];
+    bundleAllocations: {
+        lineKey: string;
+        bundleLineKey: string;
+        bundleIndex: number;
+        bundleCode: string;
+        bundleId: string;
+        revision: string;
+        priceId: string;
+        referenceUnitPriceMinor: number;
+    }[];
+    bundlePricing: {
+        lineKey: string;
+        sku: string;
+        quantity: number;
+        unitGrossMinor: number;
+        priceReference: string;
+    }[];
+}
+interface Market {
+    currency: string;
+    regionCode: string;
+    atTime: string;
+}
+/** @experimental Read only eligible virtual bundles. Stock is checked for the chosen basket. */
+export declare function listCheckoutBundles(db: PgQueryExecutor, input: Market & {
+    mode: Mode;
+}): Promise<CheckoutBundleOffer[]>;
+/** @experimental Pure preview against a trusted catalogue. Re-resolve on each fresh purchase. */
+export declare function expandCheckoutBundles(input: {
+    lines: readonly CheckoutBundleLine[];
+    offers: readonly CheckoutBundleOffer[];
+}): CheckoutBundleExpansion;
+/** @experimental Resolve prices server-side and check total demand, including loose units. */
+export declare function resolveCheckoutBundles(db: PgQueryExecutor, input: Market & {
+    lines: readonly CheckoutBundleLine[];
+    readStock(skus: readonly string[]): Promise<ReadonlyMap<string, {
+        stale: boolean;
+        availableForNewPurchases: number | null;
+    }>>;
+}): Promise<CheckoutBundleExpansion>;
 export {};
 ```
 ## dist/catalog/commerceQuoteCatalogRead.d.ts
@@ -4302,6 +4396,8 @@ export { BUNDLE_MIGRATIONS, CATALOG_MIGRATIONS } from "./sql.js";
 export { SUMMARY_COLUMNS, LIST_FILTER, LIST_SQL, COUNT_SQL, DETAIL_SQL, REFERENCE_PRICE, COMPONENT_SQL, FEED_COMPONENT_SQL, PRICE_SQL, OWN_LIST_SQL, CURRENCY_LIST_SQL, FEED_SQL, HISTORY_SQL, HISTORY_COUNT_SQL } from "./bundleCatalogQueries.js";
 export { createPostgresCatalogSkuEnvelopeReadPort } from "./catalogSkuEnvelope.js";
 export { createPostgresCatalogDraftStore } from "./catalogDraftStore.js";
+export { expandCheckoutBundles, listCheckoutBundles, resolveCheckoutBundles } from "./checkoutBundles.js";
+export type { CheckoutBundleExpansion, CheckoutBundleLine, CheckoutBundleOffer } from "./checkoutBundles.js";
 export { selectEffectiveBundleTargetPrice } from "./bundlePriceSelection.js";
 export { DomainRpcError } from "./rpcErrors.js";
 export { BundleRpcError } from "./bundleRpcError.js";

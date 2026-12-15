@@ -86,6 +86,7 @@ export const FEED_SQL = `
     JOIN public.catalog_bundle_prices p ON p.bundle_id = b.id AND p.active
     JOIN public.price_lists AS list ON list.id = p.price_list_id
    WHERE b.status = 'active' AND ($1::text IS NULL OR list.currency = $1::text)
+     AND b.composition_constraint->>'kind' IS DISTINCT FROM 'choice'
    ORDER BY b.code, p.valid_from DESC`;
 
 export const HISTORY_SQL = `

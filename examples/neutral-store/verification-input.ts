@@ -182,6 +182,7 @@ function observeSelection(profile: typeof configurations[string], goal: Checkout
     if (!result.ok || !result.selection) return { schemaVersion: 2 as const, accepted: false,
       code: result.ok ? 'cart_invalid' : result.issues[0]?.code ?? 'cart_invalid' };
     const { schemaVersion, configuration, lines, subscription } = result.selection;
+    if (!lines.every(line => !line.bundle)) return { schemaVersion, accepted: false, code: 'cart_invalid' };
     return { accepted: true, schemaVersion, configuration, lines,
       ...(subscription ? { cadenceDays: subscription.cadenceDays } : {}) };
   }

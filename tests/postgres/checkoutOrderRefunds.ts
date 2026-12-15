@@ -1,0 +1,312 @@
+import { randomUUID } from "node:crypto";
+import { expect, it } from "vitest";
+import { createPostgresInvoiceStore } from "@openlup/platform/invoicing";
+import { createPostgresCustomerOrderHistoryReadStore, readCustomerOrderDetail, toOrderMoneyHeader, toOrderMoneyItem } from "@openlup/platform/account-support";
+import { deriveOrderMoney } from "@openlup/platform/commerce";
+import { createPostgresOrderRefunds, type OrderRefundCommand } from "@openlup/platform/payments";
+import type { PaymentRefundCreateRequest } from "@openlup/platform/payments/contracts";
+import { taxReverseRequestV1Schema } from "@openlup/platform/tax/contracts";
+import { paidOrderState } from "../../examples/neutral-store/host/acquisition-predecessors.ts";
+import { orderRefunds } from "../../examples/neutral-store/shared/account-operation-schemas.ts";
+import { bundleFixture, makeBundleOrder } from "./checkoutBundleFixture.js";
+import type { LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
+
+type Payment = (orderId: string, at: string, total: number, currency?: string) => Promise<{
+  refund(status: "partially_refunded" | "refunded", amount: number, label: string, key?: string, observation?: Record<string, unknown> | null): Promise<unknown>;
+}>;
+
+function harness(env: LifecycleInstallation, orderId: string, loseResponse = false) {
+  const calls: PaymentRefundCreateRequest[] = [];
+  const capabilities = { providerKind: "synthetic-provider", supportedCurrencies: ["XXX", "XTS"],
+    refundCreate: "supported", refundObservation: "supported" } as const;
+  const port = createPostgresOrderRefunds({ db: env.runtime, adapter: {
+    capabilities, async createRefund(input) {
+      calls.push(input);
+      if (loseResponse && calls.length === 1) throw new Error("response_lost");
+      return { kind: "accepted", status: "succeeded", providerRefundRef: `evt:${orderId}:${calls.length}`, money: input.money };
+    },
+  } });
+  const external = createPostgresOrderRefunds({ db: env.runtime,
+    adapter: { capabilities: { ...capabilities, refundCreate: "unsupported" } } });
+  const command = (...ordinals: number[]): OrderRefundCommand => ({ orderId, idempotencyKey: randomUUID(),
+    target: ordinals.length ? { kind: "lines", lines: ordinals.map(sourceOrdinal => ({ sourceOrdinal, quantity: 1 })) }
+      : { kind: "remaining" } });
+  const evidence = (input: OrderRefundCommand, index: number) => ({ ...input,
+    providerEventId: `evt:${orderId}:${index}`, providerRefundRef: `evt:${orderId}:${index}` });
+  return { calls, port, external, command, evidence };
+}
+
+export function installOrderRefundTests(getEnv: () => LifecycleInstallation, capture: Payment,
+  discountedOrder: () => Promise<{ orderId: string; clientId: string }>) {
+  it("reverses the actual discounted units, inclusive VAT, then only the remaining payment including shipping", async () => {
+    const env = getEnv();
+    const { orderId, clientId } = await discountedOrder();
+    const payment = await capture(orderId, new Date().toISOString(), 228);
+    const { port, command, calls, evidence, external } = harness(env, orderId);
+    const first = command(1);
+    expect(await external.request(first)).toEqual({ status: "unsupported" });
+    await expect(port.request(command(1, 1))).rejects.toThrow("payment_refund_invalid_target");
+    await expect(port.request(command(2))).rejects.toThrow("payment_refund_quantity_exceeded");
+    expect(await port.request(first)).toMatchObject({ status: "pending", amountMinor: 99, correction: null });
+    await expect(port.request(command())).rejects.toThrow("payment_refund_reconciliation_required");
+    await expect(port.reconcile(evidence(first, 1))).rejects.toThrow("payment_refund_evidence_required");
+    await payment.refund("partially_refunded", 99, "1");
+    await expect(port.reconcile({ ...evidence(first, 1), providerRefundRef: "other" })).rejects.toThrow("payment_refund_evidence_mismatch");
+    const result = await port.reconcile(evidence(first, 1));
+    expect(result).toMatchObject({ status: "settled", correction: { fromMinor: 0, toMinor: 99,
+      positions: [{ originalPositionRef: "line:1", netDeltaMinor: -83, taxDeltaMinor: -16 }] } });
+    expect(await port.reconcile(evidence(first, 1))).toEqual({ ...result, replayed: true });
+    const rest = command();
+    expect(await port.request(rest)).toMatchObject({ status: "pending", amountMinor: 129 });
+    await payment.refund("refunded", 129, "2");
+    const final = await port.reconcile(evidence(rest, 2));
+    expect(final.correction).toMatchObject({ fromMinor: 99, toMinor: 228, positions: [
+      { originalPositionRef: "line:1", netDeltaMinor: -83, taxDeltaMinor: -17 },
+      { originalPositionRef: "delivery:2000", netDeltaMinor: -24, taxDeltaMinor: -5 },
+    ] });
+    taxReverseRequestV1Schema.parse({ ...final.correction, originalRef: orderId, intent: "apply", mode: "lines",
+      scope: { adapter: "local", adapterVersion: "1", mode: "test", accountRef: "fixture" } });
+    expect(await port.request(rest)).toEqual({ ...final, replayed: true });
+    await expect(port.request(command())).rejects.toThrow("payment_refund_reconciliation_required");
+    expect(calls.map(c => c.money.amountMinor)).toEqual([99, 129]);
+    const principalId = randomUUID();
+    await env.owner.query("UPDATE public.clients SET principal_id=$2 WHERE id=$1", [clientId, principalId]);
+    const owned = { orderId, clientId, principalId };
+    expect(await port.forAccount({ ...owned, principalId: randomUUID() })).toBeNull();
+    const account = await createPostgresCustomerOrderHistoryReadStore(env.runtime, {
+      clientId, principalId, readInvoiceSummaries: async () => new Map(),
+    }).readCustomerOrders(clientId, [], 100);
+    const summary = orderRefunds.parse(account.find(row => row.id === orderId)?.refunds);
+    expect(summary.map(item => item.amountMinor)).toEqual([99, 129]);
+    expect(await port.forAccount(owned)).toEqual(summary);
+    expect(await port.forOperator({ orderId })).toEqual(summary);
+    expect((await paidOrderState(env.runtime, orderId, true)).refunds).toEqual(summary);
+    expect(await paidOrderState(env.runtime, orderId)).not.toHaveProperty("refunds");
+    await expect(env.runtime.query("SELECT * FROM public.payment_order_refund_requests")).rejects.toMatchObject({ code: "42501" });
+  });
+
+  it("settles both paid shares of a 77.99 pair once after a lost response and competing final requests", async () => {
+    const env = getEnv();
+    const { orderId } = await makeBundleOrder(env, 0, "XTS");
+    const payment = await capture(orderId, new Date().toISOString(), 7799, "XTS");
+    const { port, command, calls, evidence } = harness(env, orderId, true);
+    const first = command(1);
+    expect(await port.request(first)).toMatchObject({ status: "unknown", positions: [{ lineKey: "high", amountMinor: 3900 }] });
+    expect(await port.request(first)).toMatchObject({ status: "unknown", replayed: true });
+    await expect(port.request({ ...first, target: command(2).target })).rejects.toThrow("payment_refund_idempotency_conflict");
+    await expect(port.request(command(2))).rejects.toThrow("payment_refund_reconciliation_required");
+    expect(calls).toHaveLength(1);
+    await payment.refund("partially_refunded", 3900, "1", calls[0]!.providerIdempotencyKey);
+    expect(await port.reconcile(evidence(first, 1))).toMatchObject({ status: "settled", amountMinor: 3900 });
+    await expect(port.request(command(1))).rejects.toThrow("payment_refund_quantity_exceeded");
+    const competitors = [command(2), command(2), command()];
+    const attempts = await Promise.allSettled(competitors.map(input => port.request(input)));
+    const winner = attempts.findIndex(result => result.status === "fulfilled");
+    expect(attempts.filter(result => result.status === "rejected")).toHaveLength(2);
+    expect(attempts[winner]).toMatchObject({ value: { status: "pending", positions: [{ lineKey: "low", amountMinor: 3899 }] } });
+    await payment.refund("partially_refunded", 3899, "2");
+    const last = await port.reconcile(evidence(competitors[winner]!, 2));
+    expect(last).toMatchObject({ status: "settled", amountMinor: 3899, correction: { fromMinor: 3900, toMinor: 7799 } });
+    expect(await port.request(competitors[winner]!)).toEqual({ ...last, replayed: true });
+    expect((await env.owner.query(`SELECT o.status, s.status AS payment,
+      (SELECT count(*)::int FROM public.payment_refund_evidence e WHERE e.payment_intent_id=i.id) AS observations
+      FROM public.commerce_orders o JOIN public.commerce_settlement_intents i ON i.order_id=o.id
+      JOIN public.payment_provider_states s ON s.id=i.id WHERE o.id=$1`, [orderId])).rows)
+      .toEqual([{ status: "refunded", payment: "refunded", observations: 2 }]);
+    expect(calls.map(c => c.money.amountMinor)).toEqual([3900, 3899]);
+    expect(new Set(calls.map(c => c.providerIdempotencyKey)).size).toBe(2);
+  });
+
+  it.each(["external", "requested", "legacy"])("settles a %s whole refund once with both correction lines", async route => {
+    const env = getEnv();
+    const { orderId } = await makeBundleOrder(env, 0, "XTS");
+    const payment = await capture(orderId, new Date().toISOString(), 7799, "XTS");
+    const { port, command, calls, evidence, external } = harness(env, orderId);
+    const all = command();
+    if (route === "requested") expect(await port.request(all)).toMatchObject({ status: "pending", correction: null });
+    const link = { ...evidence(all, 1), providerEventId: `evt:${orderId}:whole` };
+    await payment.refund("refunded", 7799, "whole", undefined, route === "legacy" ? null
+      : { kind: "full-reversal", reason: "refund", operationId: link.providerRefundRef });
+    const settle = () => route === "requested" ? port.reconcile(link) : external.recordExternal(link);
+    const result = await settle();
+    expect(result).toMatchObject({ status: "settled", amountMinor: 7799, replayed: false,
+      correction: { fromMinor: 0, toMinor: 7799, currency: "XTS", positions: [
+        { originalPositionRef: "line:1", netDeltaMinor: -3900, taxDeltaMinor: 0 },
+        { originalPositionRef: "line:2", netDeltaMinor: -3899, taxDeltaMinor: 0 },
+      ] } });
+    expect(await settle()).toEqual({ ...result, replayed: true });
+    expect(await port.forOperator({ orderId })).toMatchObject([{ status: "settled", amountMinor: 7799 }]);
+    expect(calls).toHaveLength(route === "requested" ? 1 : 0);
+  });
+
+  it.each([
+    { conflict: "chargeback", amount: 7799, observation: { reason: "chargeback" } },
+    { conflict: "missing reason", amount: 7799, observation: {} },
+    { conflict: "partial delta", amount: 3900, observation: { reason: "refund" } },
+    { conflict: "wrong charge", amount: 7799, observation: { reason: "refund",
+      originalPaymentMoney: { amountMinor: 7798, currency: "XTS" } } },
+  ])("rejects a full reversal with $conflict even when the target matches the ledger", async ({ amount, observation }) => {
+    const env = getEnv();
+    const { orderId } = await makeBundleOrder(env, 0, "XTS");
+    const payment = await capture(orderId, new Date().toISOString(), 7799, "XTS");
+    const { port, command, external } = harness(env, orderId);
+    const target = amount === 7799 ? command() : command(1);
+    await payment.refund(amount === 7799 ? "refunded" : "partially_refunded", amount, "conflict", undefined,
+      { kind: "full-reversal", ...observation });
+    await expect(external.recordExternal({ ...target, providerEventId: `evt:${orderId}:conflict` }))
+      .rejects.toThrow("payment_refund_evidence_mismatch");
+    expect(await port.forOperator({ orderId })).toEqual([]);
+  });
+
+  it("refuses a cumulative partial observation recorded as a full delta by a mismatched provider profile", async () => {
+    const env = getEnv();
+    const { orderId } = await makeBundleOrder(env, 0, "XTS");
+    const payment = await capture(orderId, new Date().toISOString(), 7799, "XTS");
+    const { port, command, external } = harness(env, orderId);
+    await payment.refund("partially_refunded", 7799, "snapshot", undefined,
+      { kind: "cumulative-snapshot", refundedMoney: { amountMinor: 3900, currency: "XTS" } });
+    await expect(external.recordExternal({ ...command(), providerEventId: `evt:${orderId}:snapshot` }))
+      .rejects.toThrow("payment_refund_evidence_mismatch");
+    expect(await port.forOperator({ orderId })).toEqual([]);
+    await expect(port.request(command())).rejects.toThrow("payment_refund_reconciliation_required");
+  });
+
+  it("blocks an unassigned external refund until the verified event is linked without a second payout", async () => {
+    const env = getEnv();
+    const { orderId } = await makeBundleOrder(env, 1, "XTS");
+    const payment = await capture(orderId, new Date().toISOString(), 7798, "XTS");
+    const { port, command, calls, evidence, external } = harness(env, orderId);
+    await payment.refund("partially_refunded", 3899, "8");
+    await expect(port.request(command())).rejects.toThrow("payment_refund_reconciliation_required");
+    await expect(port.request(command(2))).rejects.toThrow("payment_refund_reconciliation_required");
+    const link = { ...command(1), providerEventId: `evt:${orderId}:8` };
+    await expect(external.recordExternal({ ...link, target: command().target })).rejects.toThrow("payment_refund_evidence_mismatch");
+    const initial = await external.recordExternal(link);
+    expect(initial).toMatchObject({ status: "settled", positions: [{ sourceOrdinal: 1, amountMinor: 3899 }] });
+    expect(await external.recordExternal(link)).toEqual({ ...initial, replayed: true });
+    await expect(port.request(command(1))).rejects.toThrow("payment_refund_quantity_exceeded");
+    const rest = command();
+    expect(await port.request(rest)).toMatchObject({ status: "pending", amountMinor: 3899 });
+    await payment.refund("refunded", 3899, "1");
+    expect(await port.reconcile(evidence(rest, 1))).toMatchObject({ status: "settled", amountMinor: 3899 });
+    expect(calls.map(c => c.money.amountMinor)).toEqual([3899]);
+  });
+
+  it("returns one of two equal bundles by source without consuming a share from its sibling", async () => {
+    const env = getEnv(), fixture = await bundleFixture(env, "XTS");
+    const sku = await fixture.component();
+    const code = await fixture.offer({ [sku]: 2 }, 7799);
+    const basket = await fixture.purchase([{ lineKey: "pairs", quantity: 2, mode: "one_time", bundle: { code } }]);
+    const { orderId } = await basket.submit();
+    const payment = await capture(orderId, new Date().toISOString(), 15598, "XTS");
+    const { port, command, calls, evidence } = harness(env, orderId);
+    const second = command(4, 3);
+    expect(await port.request(second)).toMatchObject({ amountMinor: 7799, positions: [
+      { sourceOrdinal: 3, amountMinor: 3900 }, { sourceOrdinal: 4, amountMinor: 3899 },
+    ] });
+    await payment.refund("partially_refunded", 7799, "1");
+    await port.reconcile(evidence(second, 1));
+    await expect(port.request(command(1, 4))).rejects.toThrow("payment_refund_quantity_exceeded");
+    const first = command();
+    expect(await port.request(first)).toMatchObject({ amountMinor: 7799, positions: [
+      { sourceOrdinal: 1, amountMinor: 3900 }, { sourceOrdinal: 2, amountMinor: 3899 },
+    ] });
+    await payment.refund("refunded", 7799, "2");
+    expect(await port.reconcile(evidence(first, 2))).toMatchObject({ status: "settled", amountMinor: 7799 });
+    expect(calls).toHaveLength(2);
+  });
+
+  it("does not settle a lost dispatch with an unrelated external event of identical value", async () => {
+    const env = getEnv();
+    const { orderId } = await makeBundleOrder(env, 1, "XTS");
+    const payment = await capture(orderId, new Date().toISOString(), 7798, "XTS");
+    const { port, command, calls, evidence, external } = harness(env, orderId, true);
+    const first = command(1);
+    expect(await port.request(first)).toMatchObject({ status: "unknown", amountMinor: 3899 });
+    await payment.refund("partially_refunded", 3899, "8");
+    await expect(port.reconcile(evidence(first, 8))).rejects.toThrow("payment_refund_evidence_mismatch");
+    await expect(port.request(command(2))).rejects.toThrow("payment_refund_reconciliation_required");
+    await payment.refund("refunded", 3899, "1", calls[0]!.providerIdempotencyKey);
+    await port.reconcile(evidence(first, 1));
+    expect(await external.recordExternal({ ...command(2), providerEventId: `evt:${orderId}:8` }))
+      .toMatchObject({ status: "settled", correction: { fromMinor: 3899, toMinor: 7798 } });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("allows a new request only after a definite adapter refusal and blocks payout after an external OMS mark", async () => {
+    const env = getEnv();
+    const { orderId } = await makeBundleOrder(env, 0, "XTS");
+    await capture(orderId, new Date().toISOString(), 7799, "XTS");
+    const { command, port, calls } = harness(env, orderId);
+    let refused = 0;
+    const adapter = { capabilities: { providerKind: "synthetic-provider", supportedCurrencies: ["XTS"],
+      refundCreate: "supported", refundObservation: "supported" } as const,
+    async createRefund() { refused++; return { kind: "refused" as const, refusal: { code: "hard_do_not_retry" as const, hints: [] } }; } };
+    const refusal = createPostgresOrderRefunds({ db: env.runtime, adapter });
+    const first = command(1);
+    expect(await refusal.request(first)).toMatchObject({ status: "refused", replayed: false });
+    expect(await refusal.request(first)).toMatchObject({ status: "refused", replayed: true });
+    expect(await refusal.request(command(1))).toMatchObject({ status: "refused", replayed: false });
+    expect(refused).toBe(2);
+    await env.runtime.query("SELECT public.oms_mark_refunded($1,$2,'test external refund')", [randomUUID(), orderId]);
+    await expect(port.request(command(1))).rejects.toThrow("payment_refund_reconciliation_required");
+    expect(calls).toEqual([]);
+  });
+
+  it("shows one bundle source and reconciles single-rate VAT when an odd discount splits its paid units", async () => {
+    const env = getEnv(), fixture = await bundleFixture(env, "XTS");
+    const sku = await fixture.component();
+    const code = await fixture.offer({ [sku]: 2 }, 7600);
+    const basket = await fixture.purchase([{ lineKey: "pair", quantity: 1, mode: "one_time", bundle: { code } }], 7);
+    const { orderId, quote } = await basket.submitQuoted(2000);
+    expect(quote).toMatchObject({ vatAllocation: "effective_lines_v1", totalGross: { amountMinor: 7593 },
+      netTotal: { amountMinor: 6328 }, taxTotal: { amountMinor: 1265 } });
+    await capture(orderId, new Date().toISOString(), 7593, "XTS");
+    expect((await env.runtime.query(`SELECT source_line_ordinal AS source, line_amount_minor::int AS paid
+      FROM public.commerce_order_items WHERE order_id=$1 ORDER BY line_amount_minor`, [orderId])).rows)
+      .toEqual([{ source: 1, paid: 3796 }, { source: 1, paid: 3797 }]);
+    const { clientId } = fixture, principalId = randomUUID();
+    await env.owner.query("UPDATE public.clients SET principal_id=$2 WHERE id=$1", [clientId, principalId]);
+    const account = createPostgresCustomerOrderHistoryReadStore(env.runtime, {
+      clientId, principalId, readInvoiceSummaries: async () => new Map(),
+    });
+    const detail = await readCustomerOrderDetail(account, clientId, orderId, {
+      automaticHoldSource: "test.hold", automaticReleaseSource: "test.release", orderReference: id => id,
+      presentation: { display: () => ({ title: sku, variantName: null, productSlug: sku, displayLabel: null, accentColor: null }) },
+      fulfillmentEvidence: () => ({ trackingReferences: [], trackingNumbers: [], trackingNumber: null,
+        trackingUrl: null, carrierKind: null, service: null, trackingTimeline: [] }),
+    });
+    expect(detail?.order).toMatchObject({ total: quote.totalGross, tax: quote.taxTotal, discount: quote.discountTotalGross,
+      lines: [{ quantity: 2, total: { amountMinor: 7600 }, listTotal: { amountMinor: 7800 }, discount: { amountMinor: 200 } }] });
+    const header = await account.readCustomerOrder(clientId, orderId);
+    const lines = await account.readOrderLines(orderId);
+    expect(deriveOrderMoney(toOrderMoneyHeader(header!), lines.map(toOrderMoneyItem)))
+      .toMatchObject({ reconciled: true, lines: [{ effectiveNet: quote.netTotal.amountMinor }] });
+  });
+
+  it("uses the same single-rate VAT cents from the discounted bundle quote through invoice and reversal", async () => {
+    const env = getEnv(), fixture = await bundleFixture(env, "XTS");
+    const sku = await fixture.component();
+    const code = await fixture.offer({ [sku]: 2 }, 7799);
+    const basket = await fixture.purchase([{ lineKey: "pair", quantity: 1, mode: "one_time", bundle: { code } }], 5);
+    const { orderId, quote } = await basket.submitQuoted(2000);
+    expect(quote).toMatchObject({ vatAllocation: "effective_lines_v1", totalGross: { amountMinor: 7794 },
+      netTotal: { amountMinor: 6496 }, taxTotal: { amountMinor: 1298 } });
+    const payment = await capture(orderId, new Date().toISOString(), 7794, "XTS");
+    expect((await env.runtime.query(`SELECT line_amount_minor::int AS paid, promotion_discount_allocated_minor::int AS discount
+      FROM public.commerce_order_items WHERE order_id=$1 ORDER BY line_ordinal`, [orderId])).rows)
+      .toEqual([{ paid: 3897, discount: 3 }, { paid: 3897, discount: 2 }]);
+    const store = createPostgresInvoiceStore(env.runtime, { localDocumentTaxMode: "captured_inclusive_vat" });
+    const invoice = await store.requestLocalDocument({ orderId, requestKey: `document:${orderId}`, providerRef: "captured-demo" });
+    if (invoice.kind !== "requested") throw new Error("expected a local invoice");
+    expect((await env.runtime.query("SELECT metadata FROM public.accounting_documents WHERE id=$1", [invoice.documentId])).rows[0].metadata)
+      .toMatchObject({ totalNetMinor: quote.netTotal.amountMinor, totalTaxMinor: quote.taxTotal.amountMinor });
+    const { command, port, evidence } = harness(env, orderId);
+    const all = command();
+    expect(await port.request(all)).toMatchObject({ status: "pending", amountMinor: 7794 });
+    await payment.refund("refunded", 7794, "1");
+    const result = await port.reconcile(evidence(all, 1));
+    expect(result.correction?.positions).toEqual([1, 2].map(ordinal => ({ originalPositionRef: `line:${ordinal}`,
+      netDeltaMinor: -3248, taxDeltaMinor: -649, feeDeltaMinor: 0 })));
+  });
+}

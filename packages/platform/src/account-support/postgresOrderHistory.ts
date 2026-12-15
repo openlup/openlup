@@ -16,7 +16,7 @@ export function createPostgresCustomerOrderHistoryReadStore(
   const rows = accountRows(executor, options), clientId = options.clientId;
   const { readInvoiceSummaries } = options;
   const orderHeaders = async (predicate: string, values: unknown[], detail = false) => (await rows(`
-    SELECT o.*, cycle.subscription_id FROM owned_orders o
+    SELECT o.*, cycle.subscription_id, public.payment_order_refunds(o.id) AS refunds FROM owned_orders o
     LEFT JOIN public.subscription_cycles cycle ON cycle.id=o.subscription_cycle_id ${predicate}`, values))
     .map(row => header(row, detail));
   const ownedIds = async (ids: string[]) => (await rows("SELECT id FROM owned_orders WHERE id=ANY($3::uuid[])", [ids])).map(row => text(row.id));
@@ -35,13 +35,12 @@ export function createPostgresCustomerOrderHistoryReadStore(
       const result = await rows(`SELECT item.*,o.metadata,o.currency_code,o.total_amount_minor FROM public.commerce_order_items item
         JOIN owned_orders o ON o.id=item.order_id
         WHERE o.id=$3::uuid ORDER BY item.line_ordinal,item.id`, [orderId]);
-      // The existing projector owns aggregate reconciliation and its diagnostic-only
-      // read fallback. Derived per-line VAT rounding on single-rate carts is preserved;
-      // promoted mixed-VAT split rows sharing source_line_ordinal coalesce to the unsplit
-      // line effective gross so effective_net_cents matches quote and invoicing math.
+      // Mixed VAT and effective_lines_v1 round VAT once per source line. Rejoin paid
+      // splits so the customer also sees each source's list price only once.
+      // Legacy single-rate orders keep per-row rounding.
       const assignments = orderPurchaseLines(result[0]?.metadata);
       const mapped = result.map(item => line(item, assignments));
-      if (!isMixedVatPromotedSplit(result)) return mapped;
+      if (!shouldCoalescePromotedSplits(result)) return mapped;
       return coalescePromotedSplitLines(result, mapped);
     },
     async readPaymentStatuses(orderIds) {
@@ -176,9 +175,10 @@ function line(row: CustomerOrderHistoryRow, assignments: ReturnType<typeof order
     effective_total_cents: effective, effective_net_cents: Math.round(effective * 10000 / (10000 + rate)),
     product_snapshot: { quoteLine: captured }, variant_snapshot: { sku: captured.sku } };
 }
-function isMixedVatPromotedSplit(rows: readonly CustomerOrderHistoryRow[]): boolean {
+function shouldCoalescePromotedSplits(rows: readonly CustomerOrderHistoryRow[]): boolean {
   if (rows.length < 2 || !rows.some(row => row.source_line_ordinal != null)) return false;
   const quote = record(record(record(rows[0]!.metadata).quoteSnapshot).quote);
+  if (quote.vatAllocation === "effective_lines_v1") return true;
   const lines = Array.isArray(quote.lines) ? quote.lines : [];
   return new Set(lines.map(item => minor(record(record(item).tax).vatRateBps))).size > 1;
 }

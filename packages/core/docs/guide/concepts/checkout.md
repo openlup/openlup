@@ -129,9 +129,12 @@ submit. Requote and collect consent again after an edit, even if the total
 stays the same. Never derive the next shipment by matching SKU alone.
 
 This exercise covers a single plan, one address, one currency, tax-inclusive
-catalogue prices and sandbox payments. Mixed introductory discounts,
-separately priced bundles, tax-exclusive mixed orders, per-item refunds and
-live payment adapters remain outside it. Use the original cart for single-mode
+catalogue prices and sandbox payments. For fixed or configurable boxes
+and component refunds, follow [Sell a virtual bundle](../how-to/build/bundles.md#sell-a-virtual-bundle).
+The checkout verification goal still accepts SKU lines only. Test a bundle
+through the installed host, including its physical allocations and replay.
+Mixed introductory discounts, tax-exclusive mixed orders and live payment
+adapters remain outside this exercise. Use the original cart for single-mode
 stores. Remove `purchaseSelectionVersion` to stop new v2 purchases. Keep the
 migration, accepted orders, payment recovery and renewal worker in place.
 An accepted sandbox order stays on that payment channel. If you switch

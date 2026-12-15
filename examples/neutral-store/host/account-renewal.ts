@@ -22,12 +22,20 @@ export async function readAccountRenewal(executor: Executor, scope: { principalI
       const result = await executor.query(`SELECT s.id,
         CASE WHEN op.id IS NULL THEN 'retained_terms' ELSE 'frozen_obligation' END AS source,
         COALESCE(op.cycle_snapshot->'pricingSnapshot'->>'totalAmountMinor',
+          (bundle.subtotal + CASE WHEN bundle.shipping IS NULL THEN bundle.original_shipping
+            WHEN bundle.subtotal >= (bundle.shipping->>'freeThresholdMinor')::bigint THEN 0
+            ELSE (bundle.shipping->>'flatMinor')::bigint END)::text,
           (SELECT sum(line.quantity::bigint*line.unit_amount_minor)::text FROM public.subscription_renewal_term_lines line
             WHERE line.subscription_id=s.id)) AS amount,
         COALESCE(op.cycle_snapshot->'pricingSnapshot'->>'currency',terms.currency_code) AS currency,
         to_char(COALESCE(op.scheduled_at,s.next_cycle_at) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS charge_at
         FROM public.subscriptions s JOIN public.clients c ON c.id=s.client_id
         JOIN public.subscription_renewal_terms terms ON terms.subscription_id=s.id
+        LEFT JOIN LATERAL (SELECT
+          (SELECT sum((l->>'quantity')::bigint*(l->>'unitAmountMinor')::bigint)
+            FROM jsonb_array_elements(to_jsonb(terms)#>'{bundle_template,lines}') l) AS subtotal,
+          public.subscription_renewal_purchase_terms(s.id)#>'{renewalTerms,shippingTerms}' AS shipping,
+          (public.subscription_renewal_purchase_terms(s.id)->>'shippingAmountMinor')::bigint AS original_shipping) bundle ON true
         LEFT JOIN LATERAL (SELECT operation.* FROM public.subscription_renewal_operations operation
           JOIN public.commerce_settlement_intents intent ON intent.renewal_operation_id=operation.id
           JOIN public.commerce_orders o ON o.id=intent.order_id

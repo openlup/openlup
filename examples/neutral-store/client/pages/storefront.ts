@@ -3,7 +3,7 @@ import { isQuoteRefusalCode, quoteCopy, quoteRefusalCopy } from '../../owned/quo
 import { quantityChoices } from '../../shared/subscription-offer.ts';
 import type { PageContext } from '../context.ts';
 import type { Cart, CheckoutSelection, OfferIssue, OfferResult } from '../../shared/offer.ts';
-import { addProduct, editableCart, lineActions, purchaseLabel, removeCartLine, selectionCadence, selectionMode, withPlan } from '../../shared/cart-draft.ts';
+import { addBundle, addProduct, bundleCards, bundleSlots, editableCart, lineProductLabel, selectionLineLabel, lineActions, purchaseLabel, removeCartLine, selectionCadence, selectionMode, withPlan } from '../../shared/cart-draft.ts';
 import { emptyCart, validateCart, validateCheckoutCart } from '../../shared/offer.ts';
 import { nativeUnitPrice, refreshLiveQuote, clearLiveQuote } from '../live-quote.ts';
 import { isPolish, productPath, routes } from '../../shared/routes.ts';
@@ -55,9 +55,38 @@ export function catalogPage(context: PageContext): HTMLElement {
     context.fragments.offerIntro(context));
 }
 
+function bundleCard(context: PageContext, card: ReturnType<typeof bundleCards>[number]) {
+  const { config, locale, catalogueProducts } = context;
+  const title = card.title[locale];
+  const slots = bundleSlots(card).map((allowed, index) => el('select', {
+    'aria-label': `${title} · ${index + 1}`, 'data-bundle-slot': index,
+  }, ...allowed.map(sku => el('option', { value: sku }, lineProductLabel(catalogueProducts, sku, locale)))));
+  const mode = el('select', { 'aria-label': context.t('purchaseMode') },
+    ...card.permittedPurchaseModes.map(value => el('option', { value }, purchaseLabel(value, locale))));
+  const output = el('div', { role: 'status' });
+  const add = button(context.t('buy'), () => {
+    const selected = card.permittedPurchaseModes[mode.selectedIndex];
+    const cart = selected && addBundle(config, context.getCart(), card, selected, slots.map(slot => slot.value));
+    if (!cart) return output.replaceChildren(el('p', {}, context.t('cart_invalid')));
+    const result = validateCheckoutCart(config, cart, catalogueProducts);
+    if (!result.ok && result.issues.some(issue => issue.code !== 'minimum_units')) {
+      output.replaceChildren(selectionRefusal(context, result.issues));
+      return;
+    }
+    context.setCart(cart);
+    output.replaceChildren(el('p', {}, context.t('cartSaved')), link(context.t('cart'), routes.cart[locale], 'button-link'));
+  });
+  return el('article', { class: 'product-card', 'data-bundle-code': card.code }, el('div', {},
+    el('h3', {}, title), el('p', {}, card.code),
+    ...('groups' in card.contents ? slots : card.contents.map(item =>
+      el('p', {}, `${item.quantity} × ${lineProductLabel(catalogueProducts, item.sku, locale)}`))),
+    mode, add, output));
+}
+
 function productGrid(context: PageContext): HTMLElement {
   return el('div', { class: `products ${context.config.offer.layout}` },
     context.catalogueError ? refusal(context, context.catalogueError, context.t('applicationUnavailable')) : null,
+    ...bundleCards(context.config).map(card => bundleCard(context, card)),
     ...context.catalogueProducts.map(product => {
       const card = context.fragments.productCard(context, product);
       if (product.variantTitle !== undefined) {
@@ -245,11 +274,7 @@ function selectionRefusal(context: PageContext, issues: readonly OfferIssue[]): 
 }
 
 function selectionSummary(context: PageContext, cart: CheckoutSelection): HTMLElement {
-  const name = (sku: string) => {
-    const product = context.catalogueProducts.find(item => item.sku === sku);
-    return product?.variantTitle ? `${product.variantTitle} · ${sku}` : product?.name[context.locale] ?? sku;
-  };
-  return el('ul', {}, ...cart.lines.map(line => el('li', {}, `${name(line.sku)} × ${line.quantity}`,
+  return el('ul', {}, ...cart.lines.map(line => el('li', {}, `${selectionLineLabel(context.catalogueProducts, line, context.locale)} × ${line.quantity}`,
     'mode' in line ? ` — ${purchaseLabel(line.mode, context.locale)}` : null)),
     el('li', {}, selectionMode(cart) === 'subscription'
       ? `${context.t('subscription')} · ${selectionCadence(cart)} ${context.t('days')}` : context.t('oneTime')));
@@ -368,7 +393,7 @@ export function cartPage(context: PageContext): HTMLElement {
         value: String(line.quantity), min: product?.minQuantity ?? 1, max: context.config.offer.maxUnits });
       quantities.set(key, quantity.control as HTMLInputElement);
       const row = el('section', { class: 'cart-row', 'data-line-key': 'lineKey' in line ? key : undefined },
-        el('h2', {}, product?.variantTitle ? `${product.variantTitle} · ${line.sku}` : product?.name[context.locale] ?? line.sku), quantity.wrapper);
+        el('h2', {}, selectionLineLabel(context.catalogueProducts, line, context.locale)), quantity.wrapper);
       if (cart.schemaVersion === 2 && 'lineKey' in line) {
         const actions = lineActions(context.config, cart, line, product);
         function edit(action: 'add' | 'change') {

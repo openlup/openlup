@@ -40,10 +40,20 @@ export const nativeRenewalTermsSchema = z.object({ version: z.literal("native.re
 
 export function nativeRetainedTerms(row: Record<string, unknown>): RenewalRetainedTerms | undefined {
   const facts = subscriptionRecord(row.purchase_facts);
-  return Object.hasOwn(facts, "renewalTerms") ? nativeRenewalTermsSchema.parse(facts.renewalTerms) : undefined;
+  if (Object.hasOwn(facts, "renewalTerms")) return nativeRenewalTermsSchema.parse(facts.renewalTerms);
+  if (row.bundle_template != null) return { version: "native.renewal-terms.v1" };
+  return undefined;
 }
 
 function currentPricing(row: Record<string, unknown>, lines: readonly RenewalLine[], terms: RenewalRetainedTerms): RenewalLinePricing[] {
+  if (row.bundle_template != null) {
+    const prices = z.array(pricedLine).parse(subscriptionRecord(row.bundle_template).linePricing);
+    if (prices.length !== lines.length || prices.some((price, index) => {
+      const item = lines[index]!;
+      return price.sku !== item.sku || price.quantity !== item.quantity || price.unitAmountMinor !== item.unitAmountMinor;
+    })) throw new Error("subscription_renewal_bundle_pricing_mismatch");
+    return prices;
+  }
   const stored = row.graduation_pricing ?? terms.linePricing ?? [];
   const prices = z.array(pricedLine).parse(stored);
   return lines.flatMap(line => {

@@ -157,6 +157,13 @@
     "tests/postgres/checkoutAttemptLedger.test.ts": [
       "@managedCompat"
     ],
+    "tests/postgres/checkoutBundles.test.ts": [
+      "@starter",
+      "tests/postgres/catalogPublicationFixture.ts",
+      "tests/postgres/checkoutBundleFixture.ts",
+      "tests/postgres/subscriptionLifecycleClosureFixture.ts",
+      "tests/postgres/subscriptionNativeFixture.ts"
+    ],
     "tests/postgres/checkoutInlineRecovery.test.ts": [
       "@starter",
       "tests/postgres/subscriptionLifecycleClosureFixture.ts",
@@ -189,6 +196,8 @@
     "tests/postgres/checkoutPurchaseSelection.test.ts": [
       "@starter",
       "tests/postgres/catalogPublicationFixture.ts",
+      "tests/postgres/checkoutBundleFixture.ts",
+      "tests/postgres/checkoutOrderRefunds.ts",
       "tests/postgres/checkoutPurchaseTemplate.ts",
       "tests/postgres/subscriptionLifecycleClosureFixture.ts",
       "tests/postgres/subscriptionNativeFixture.ts",

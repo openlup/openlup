@@ -161,7 +161,7 @@ function projectSubscriptionDomain(
       currency_code: row.currency, stock_source_key: stockSku, settlement_channel_key: method.provider_kind,
       unattended_charge_authorized_at: consent.acceptedAt, authorization_ref: method.provider_mandate_ref,
       payer_account_ref: method.provider_customer_ref, delivery_admission: "blocked",
-      delivery_block_reason: "managed-source-address-binding-required", catalog_acceptance: null,
+      delivery_block_reason: "managed-source-address-binding-required", catalog_acceptance: null, bundle_template: null,
       created_at: row.created_at, updated_at: row.updated_at,
     });
   }

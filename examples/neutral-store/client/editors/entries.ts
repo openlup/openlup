@@ -19,7 +19,7 @@ export function subscriptionEditorEntries(context: PageContext): HTMLElement {
         const query = `?subscription=${encodeURIComponent(subscription.subscriptionId)}`;
         card.append(link(text(context,subscription.offerVersion === 'classic' ? 'classic' : 'sized'),
           routes[subscription.offerVersion === 'classic' ? 'classicEdit' : 'sizedEdit'][context.locale]+query,'button-link'));
-        if (subscription.offerVersion === 'classic') card.append(el('div',{ 'data-testid': 'sized-invitation' },el('p',{},text(context,'invitationBody')),
+        if (subscription.offerVersion === 'classic' && !subscription.bundles) card.append(el('div',{ 'data-testid': 'sized-invitation' },el('p',{},text(context,'invitationBody')),
           link(text(context,'invitation'),routes.sizedEdit[context.locale]+query+'&optIn=1')));
       }
       root.append(card);

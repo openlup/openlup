@@ -1,3 +1,5 @@
+import { readBundlePackages, editBundle } from './bundle-editor.ts';
+import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import { choices } from '../shared/subscription-offer.ts';
 import type { Pool } from 'pg';
@@ -16,7 +18,8 @@ const refused = (code: string, status: 400 | 403 | 409 | 503 = 409) => ({ ok: fa
 const unavailable = () => { throw new Error('starter_account_projection_binding_required'); };
 
 /** Narrow account projection, using the package's owned sources and eligibility functions. */
-export async function readEditorSubscriptions(db: SubscriptionQueryExecutor, actor: VerifiedActor): Promise<EditorSubscription[]> {
+export async function readEditorSubscriptions(db: SubscriptionQueryExecutor, actor: VerifiedActor,
+  selected?: { id: string; packages: Awaited<ReturnType<typeof readBundlePackages>> }): Promise<EditorSubscription[]> {
   if (!actor.customerRef || !actor.principalRef) throw new Error('customer_session_required');
   const scope = { clientId: actor.customerRef,principalId: actor.principalRef };
   const sources = createPostgresAccountReadSources(db, { ...scope,now: () => new Date().toISOString(),
@@ -24,38 +27,45 @@ export async function readEditorSubscriptions(db: SubscriptionQueryExecutor, act
     orders: createPostgresCustomerOrderHistoryReadStore(db, { ...scope,readInvoiceSummaries: unavailable }),
     orderProjection: { automaticHoldSource: '',automaticReleaseSource: '',orderReference: unavailable,
       fulfillmentEvidence: unavailable,presentation: { display: unavailable } } });
-  const rows = (await sources.readSubscriptionRows(scope.clientId,50)).filter(isCustomerVisibleSubscription);
+  const rows = (await sources.readSubscriptionRows(scope.clientId,50))
+    .filter(row => (!selected || String(row.id) === selected.id) && isCustomerVisibleSubscription(row));
   const ids = rows.map(row => String(row.id)), cycles = new Map(rows.map(row => [String(row.id),typeof row.next_cycle_at === 'string' ? row.next_cycle_at : null]));
-  const [lines,blockers,methods] = await Promise.all([sources.readSubscriptionLines(ids),sources.readSubscriptionBlockers(ids,cycles),sources.readPaymentEvidence(ids)]);
+  const [lines,blockers,methods,packages] = await Promise.all([sources.readSubscriptionLines(ids),
+    sources.readSubscriptionBlockers(ids,cycles),sources.readPaymentEvidence(ids),selected?.packages ?? readBundlePackages(db,ids)]);
   return rows.map(row => {
     const id = String(row.id), nextCycleAt = cycles.get(id) ?? null, cutoff = editCutoff(nextCycleAt,Number(row.edit_window_hours));
     if (row.configured_offer_version !== 'classic' && row.configured_offer_version !== 'sized.v1') throw new Error('subscription_edit_invalid_offer_binding');
-    const items = lines.get(id) ?? [];
+    const items = lines.get(id) ?? [], pkg = packages.get(id);
     const state = computeEditState({ subscriptionId: id,status: row.status as 'active',nextCycleAt,editCutoffAt: cutoff,
       paymentMethodKind: 'native',paymentMethodRefPresent: methods.get(id)?.healthState === 'healthy' },blockers,() => true);
-    const templatePresent = items.some(line => !line.isAddon) && typeof row.price_list_id === 'string' && typeof row.currency_code === 'string';
+    const templatePresent = pkg ? pkg.bundles.some(bundle => bundle.editable) : items.some(line => !line.isAddon) && typeof row.price_list_id === 'string' && typeof row.currency_code === 'string';
     return { subscriptionId: id,status: String(row.status),cadenceDays: Number(row.cadence_days),nextCycleAt,editCutoffAt: cutoff,
       templateVersion: Number(row.template_version),compositionConstraint: isRecord(row.size_constraint) ? row.size_constraint : null,
       offerVersion: row.configured_offer_version,canEditUpcomingPackage: state.canEdit && templatePresent,
       editBlockedReason: state.reason ?? (templatePresent ? null : 'starter_subscription_template_unavailable'),
-      recurringTotal: recurringPrice(items)?.totalGross ?? null,
-      lines: items.map(line => ({ lineId: line.lineId,variantId: line.variantId,qty: line.qty,isAddon: line.isAddon,sortOrder: line.sortOrder,
+      recurringTotal: pkg?.recurringTotal ?? recurringPrice(items)?.totalGross ?? null,
+      ...(pkg ? { bundles: pkg.bundles } : {}),
+      lines: pkg?.lines ?? items.map(line => ({ lineId: line.lineId,variantId: line.variantId,qty: line.qty,isAddon: line.isAddon,sortOrder: line.sortOrder,
         sku: line.sku,title: line.title,unitPrice: line.unitPrice ?? null,lineSubtotal: line.lineSubtotal ?? null })) };
   });
 }
 
 /** Session actor/client, command header and time never come from the editor's JSON. */
-export function composeSubscriptionEditors(pool: Pool): ApplicationBindings['actions'] {
+export function composeSubscriptionEditors(pool: Pool, keyring?: PromotionAcceptanceKeyring): ApplicationBindings['actions'] {
   const withConnection = async <T>(work: (db: SubscriptionQueryExecutor) => Promise<T>) => {
     const db = await pool.connect();
     try { return await work(db); } finally { db.release(); }
   };
-  const owned = async (db: SubscriptionQueryExecutor, context: ActionContext, id: string, lock = false) => {
+  const owned = async (db: SubscriptionQueryExecutor, context: ActionContext, id: string, lock = false, bundleEdit = false) => {
     const actor = context.actor;
     if (!actor.customerRef || !actor.principalRef) throw new Error('customer_session_required');
-    const row = (await db.query(`SELECT s.configured_offer_version FROM public.subscriptions s JOIN public.clients c ON c.id=s.client_id
+    const row = (await db.query(`SELECT s.configured_offer_version,
+      EXISTS(SELECT FROM public.subscription_renewal_terms t WHERE t.subscription_id=s.id
+        AND jsonb_typeof(to_jsonb(t)->'bundle_template')='object') AS has_bundle
+      FROM public.subscriptions s JOIN public.clients c ON c.id=s.client_id
       WHERE s.id=$1::uuid AND s.client_id=$2::uuid AND c.principal_id=$3::uuid ${lock ? 'FOR UPDATE OF s' : ''}`, [id,actor.customerRef,actor.principalRef])).rows[0];
     if (!row) throw new Error('subscription_command_forbidden');
+    if (row.has_bundle && !bundleEdit) throw new Error('subscription_edit_bundle_not_allowed');
     return row.configured_offer_version;
   };
   const requireBinding = (binding: unknown) => {
@@ -135,6 +145,10 @@ export function composeSubscriptionEditors(pool: Pool): ApplicationBindings['act
     const { request } = envelope.data;
     try {
       return await withConnection(async db => {
+        if (request.action === 'edit_checkout_bundle') {
+          requireBinding(await owned(db, context, request.subscriptionId, false, true));
+          return success(await editBundle(db, context, phase, request, keyring, packages => readEditorSubscriptions(db, context.actor, { id: request.subscriptionId, packages })));
+        }
         if (phase === 'preview') {
           requireBinding(await owned(db,context,request.subscriptionId));
           admitResize(request);
@@ -147,6 +161,17 @@ export function composeSubscriptionEditors(pool: Pool): ApplicationBindings['act
       if (error instanceof GovernedSubscriptionPolicyError) return refused(error.code, 403);
       if (error instanceof Error && error.message === 'subscription_command_forbidden') return refused(error.message,403);
       if (error instanceof Error && error.message === 'starter_subscription_resize_unconfigured') return refused(error.message);
+      if (request.action === 'edit_checkout_bundle') {
+        const code = error instanceof Error ? error.message : '';
+        if (code === 'minimum_units' || code === 'subscription_edit_below_minimum_order_units') {
+          return refused('subscription_reprice_below_minimum_order_units');
+        }
+        if (['subscription_reprice_minimum_base_units_unavailable', 'subscription_reprice_terms_not_admitted',
+          'bundle_stock_unavailable', 'subscription_edit_inventory_unavailable', 'subscription_edit_window_closed',
+          'subscription_edit_stale_template', 'subscription_edit_idempotency_conflict', 'subscription_edit_bundle_not_allowed',
+          'edit_window_closed', 'payment_blocked', 'cycle_locked', 'not_active', 'missing_payment_method'].includes(code)) return refused(code);
+        return refused('starter_quote_refresh_required');
+      }
       const mapped = mapSizedEditError(error,phase,typeof request.action === 'string' ? request.action : undefined);
       return refused(mapped.reason ?? (phase === 'preview' ? 'starter_subscription_preview_unavailable' : 'starter_subscription_save_unavailable'),mapped.status);
     }

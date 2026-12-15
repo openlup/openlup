@@ -23,22 +23,48 @@ export function isOfferQuoteView(input: unknown): input is OfferQuote & Record<s
     && (input.subtotalMinor as number) - (input.discountMinor as number) + (input.shippingMinor as number) + exclusiveTax === input.totalMinor;
 }
 
-function samePurchaseLines(selection: PurchaseSelection, lines: OfferQuote['lines'] | PurchaseSelection['lines']): boolean {
-  return selection.lines.length === lines.length && selection.lines.every(line => lines.some(item =>
-    item.lineKey === line.lineKey && item.mode === line.mode && item.sku === line.sku && item.quantity === line.quantity));
+function sameChoices(left: Cart['lines'] = [], right: Cart['lines'] = []) {
+  return left.length === right.length && left.every(item => right.some(line => item.sku === line.sku && item.quantity === line.quantity));
+}
+
+function quotedSelection(selection: PurchaseSelection, lines: OfferQuote['lines']): boolean {
+  if (new Set(lines.map(line => line.lineKey)).size !== lines.length) return false;
+  const seen = new Set<string>();
+  for (const line of selection.lines) {
+    if (!line.bundle) {
+      const row = lines.find(item => line.lineKey === item.lineKey);
+      if (!row || row.bundleLineKey || row.sku !== line.sku || row.quantity !== line.quantity || row.mode !== line.mode) return false;
+      seen.add(line.lineKey);
+      continue;
+    }
+    const items = lines.filter(item => item.bundleLineKey === line.lineKey);
+    for (let index = 1; index <= line.quantity; index++) {
+      const units = new Map<string, number>();
+      for (const row of items.filter(item => item.bundleIndex === index)) {
+        if (!row.lineKey || !row.bundleRevision || row.mode !== line.mode || seen.has(row.lineKey)) return false;
+        seen.add(row.lineKey);
+        units.set(row.sku, (units.get(row.sku) ?? 0) + row.quantity);
+      }
+      if (!units.size || (line.bundle.choices && !sameChoices(line.bundle.choices,
+        Array.from(units, ([sku, quantity]) => ({ sku, quantity }))))) return false;
+    }
+  }
+  return seen.size === lines.length;
 }
 
 export function sameSelection(selection: PurchaseSelection, other: unknown): boolean {
   return isPurchaseSelection(other) && other.configuration === selection.configuration
     && other.subscription?.cadenceDays === selection.subscription?.cadenceDays
     && other.subscription?.offerVersion === selection.subscription?.offerVersion
-    && samePurchaseLines(selection, other.lines);
+    && selection.lines.length === other.lines.length && selection.lines.every(line => other.lines.some(item =>
+      item.lineKey === line.lineKey && item.mode === line.mode && item.sku === line.sku && item.quantity === line.quantity
+      && item.bundle?.code === line.bundle?.code && sameChoices(line.bundle?.choices, item.bundle?.choices)));
 }
 
 /** Equal totals never excuse a different renewal scope or a response from the other wire version. */
 export function matchesPurchaseSelection(cart: unknown, quote: QuoteView): boolean {
   if (!isRecord(cart) || cart.schemaVersion !== 2) return quote.purchaseSelection === undefined;
-  return isPurchaseSelection(cart) && sameSelection(cart, quote.purchaseSelection) && samePurchaseLines(cart, quote.lines)
+  return isPurchaseSelection(cart) && sameSelection(cart, quote.purchaseSelection) && quotedSelection(cart, quote.lines)
     && quote.mode === (cart.subscription ? 'subscription' : 'one_time')
     && quote.cadenceDays === (cart.subscription?.cadenceDays ?? null);
 }
@@ -48,7 +74,7 @@ function observe(quote: QuoteView, binding: string) {
   if (!review || (quote.mode === 'subscription' && (!Number.isSafeInteger(quote.cadenceDays) || quote.cadenceDays! <= 0))) return;
   const terms = JSON.stringify([
     quote.mode, quote.cadenceDays, quote.currency,
-    quote.lines.map(line => [line.sku, line.quantity, line.unitMinor, line.lineMinor, line.baseUnitMinor, line.lineKey, line.mode]),
+    quote.lines.map(line => [line.sku, line.quantity, line.unitMinor, line.lineMinor, line.baseUnitMinor, line.lineKey, line.mode, line.bundleLineKey, line.bundleIndex, line.bundleRevision]),
     quote.subtotalMinor, quote.productPayableMinor ?? null, quote.discountMinor, quote.modeDiscountMinor, quote.shippingMinor, quote.taxMinor ?? 0, quote.taxIncluded ?? true, quote.totalMinor,
     review.total.amountMinor, review.total.currency, review.terms, quote.secondTotalMinor, quote.renewalSchedule, quote.renewalNotice,
   ]);

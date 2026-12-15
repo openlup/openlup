@@ -39,7 +39,7 @@ export interface SelectionEntrySelection {
 export function selectionEntryPath(locale: Locale, selection: SelectionEntrySelection | PurchaseSelection): string {
   const query = new URLSearchParams();
   if (selection.schemaVersion === 2) {
-    if (!isPurchaseSelection(selection)) throw new Error('starter_selection_entry_lines_invalid');
+    if (!isPurchaseSelection(selection) || selection.lines.some(line => line.bundle)) throw new Error('starter_selection_entry_lines_invalid');
     query.append('mode', 'per_line');
     if (selection.subscription) query.append('cadence', String(selection.subscription.cadenceDays));
     for (const { lineKey, mode, sku, quantity } of selection.lines) query.append('line', `${lineKey}:${mode}:${sku}:${quantity}`);

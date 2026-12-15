@@ -405,7 +405,7 @@ it("projects typed managed obligations and leaves source history in the operator
       // Mandate evidence only. This does not approve it as the charge reference, which needs a later provider proof.
       authorization_ref: "synthetic-mandate",
       payer_account_ref: "synthetic-customer", delivery_admission: "blocked",
-      delivery_block_reason: "managed-source-address-binding-required", catalog_acceptance: null,
+      delivery_block_reason: "managed-source-address-binding-required", catalog_acceptance: null, bundle_template: null,
       created_at: sourceSubscription.created_at, updated_at: sourceSubscription.updated_at }]);
   expect(await typed("SELECT * FROM public.subscription_renewal_term_lines"))
     .toEqual([{ subscription_id: subscriptionId, line_ordinal: 3, sku: "retained-sku", quantity: 2, unit_amount_minor: "100",

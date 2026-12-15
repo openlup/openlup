@@ -35,6 +35,7 @@ export interface EditorSubscription {
   canEditUpcomingPackage: boolean;
   editBlockedReason: string | null;
   recurringTotal: PackageEditMoney | null;
+  bundles?: { lineKey: string; code: string; quantity: number; editable: boolean; choices: { sku: string; quantity: number }[] }[];
   lines: { lineId: string; variantId: string; qty: number; isAddon: boolean; sortOrder: number;
     sku: string | null; title: string | null; unitPrice: PackageEditMoney | null; lineSubtotal: PackageEditMoney | null }[];
 }

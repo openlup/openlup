@@ -9,6 +9,7 @@ import { createPostgresSandboxPaymentSimulator } from "@openlup/platform/payment
 import { captureSandboxPurchase } from "../helpers/captureSandboxPurchase.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
 import { lifecycleInstallation, type LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
+import { installOrderRefundTests } from "./checkoutOrderRefunds.js";
 import { assertCheckoutPurchaseTemplate } from "./checkoutPurchaseTemplate.js";
 import { fixture, graph, insertGraph, installPublicationActors, transaction } from "./catalogPublicationFixture.js";
 import { call } from "./subscriptionNativeFixture.js";
@@ -309,11 +310,11 @@ it("refuses ambiguous, mismatched and promotional selections before creating a r
 });
 
 // The first payment covers the complete order. No live provider or renewal credential is involved.
-async function providerPayment(orderId: string, at: string) {
+async function providerPayment(orderId: string, at: string, total = 190, currency = "XXX") {
   const operation = (name: string, args: unknown[]) => call(env.runtime, name, args);
   const channel = "synthetic-provider", key = `provider:${orderId}`, hash = "a".repeat(64);
   const intent = await operation("payment_provider_intent_create", [
-    `intent:${orderId}`, "one_time_order", orderId, null, null, 190, "XXX", {}, channel, at,
+    `intent:${orderId}`, "one_time_order", orderId, null, null, total, currency, {}, channel, at,
   ]);
   const intentId = intent.paymentIntent.id;
   const prepared = await operation("payment_provider_attempt_prepare", [
@@ -323,22 +324,42 @@ async function providerPayment(orderId: string, at: string) {
   await operation("payment_provider_attempt_finalize", [
     `finalize:${orderId}`, intentId, attempt, key, hash, charge, null, "processing", null, {}, {},
   ]);
-  const event = async (label: string, succeeded: boolean, amount: number) => (await operation("payment_provider_event_ingest", [
+  const event = async (label: string, succeeded: boolean, amount: number, refundIdempotencyKey?: string, observation?: Record<string, unknown> | null) => (await operation("payment_provider_event_ingest", [
     channel, `evt:${orderId}:${label}`, succeeded ? "payment.succeeded" : "payment.refunded", charge,
-    intentId, attempt, amount, "XXX", true,
-    succeeded ? { __paymentTruth: { fingerprint: "b".repeat(64), capturedAmountBasis: "provider_capture_v1" } } : {},
+    intentId, attempt, amount, currency, true,
+    succeeded ? { __paymentTruth: { fingerprint: "b".repeat(64), capturedAmountBasis: "provider_capture_v1" } } : {
+      refundIdempotencyKey, openlupEvidence: observation === null ? undefined : { refund: {
+        operationId: `evt:${orderId}:${label}`, originalPaymentMoney: { amountMinor: total, currency },
+        ...(observation ?? { kind: "event-delta", refundedMoney: { amountMinor: amount, currency } }),
+      } },
+    },
   ])).paymentEvent.id;
   const capture = async (label: string) => operation("payment_provider_result_apply", [
-    `apply:${orderId}:${label}`, intentId, await event(label, true, 190), "succeeded", at,
+    `apply:${orderId}:${label}`, intentId, await event(label, true, total), "succeeded", at,
     null, null, null, "dunning", "/recover", "recovered", null,
   ]);
-  const refund = async (status: "refunded" | "partially_refunded", amount: number) => operation("payment_refund_apply_result", [
-    `apply:${orderId}:${status}`, intentId, await event(status, false, amount), status, at, null, null, null,
+  const refund = async (status: "refunded" | "partially_refunded", amount: number, label: string = status, key?: string, observation?: Record<string, unknown> | null) => operation("payment_refund_apply_result", [
+    `apply:${orderId}:${label}`, intentId, await event(label, false, amount, key, observation), status, at, null, null, null,
   ]);
   expect(await capture("original")).toMatchObject({ paymentResult: { status: "succeeded", replayed: false } });
   const settled = (await env.runtime.query("SELECT external_ref,id FROM public.commerce_settlement_intents WHERE id=$1", [intentId])).rows[0];
   return { capture, refund, fingerprint: createHash("sha256").update(settled.external_ref ?? settled.id).digest("hex") };
 }
+
+installOrderRefundTests(() => env, providerPayment, async () => {
+  const input = purchase([{ ...once, quantity: 2 }]);
+  const promotionId = randomUUID();
+  await env.owner.query("INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,active) VALUES($1,$2,true)",
+    [promotionId, { id: promotionId, status: "active", trigger_type: "automatic", discount_type: "fixed_amount", discount_value: 1,
+      applies_to_kind: "order_total", applies_to_payload: {}, stacking_rule: "exclusive", eligibility: {}, region_availability: ["ZZ"] }]);
+  input.draft.discounts.push({ promotionId, appliesTo: "order_total", amountOffMinor: 1, reasonCode: "promotion_fixed_amount" });
+  Object.assign(input.draft.lines[0]!.tax, { vatRateBps: 2000, netAmount: money(167), vatAmount: money(33) });
+  for (const totals of [input.draft.totals, input.snapshot.quote]) {
+    Object.assign(totals, { discountTotalGross: money(1), shippingGross: money(29),
+      totalGross: money(228), netTotal: money(190), taxTotal: money(38) });
+  }
+  return { ...await submit(input), clientId: customer };
+});
 
 it.each(["provisional", "active"])("keeps the A + A agreement separate from provider refunds when %s", async state => {
   const lines = [{ ...once, sku: recurring.sku }, recurring];

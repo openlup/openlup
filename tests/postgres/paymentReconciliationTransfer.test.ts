@@ -20,6 +20,12 @@ it("carries all reconciliation, reopen, dunning and refund rows exactly and repl
       await db.query(readFileSync(`tests/postgres/fixtures/${path}`, "utf8"));
     }
     await db.query("SELECT pg_temp.refund_observe(f,'transfer-full-refund',12999) FROM proof_fixture WHERE name='capture'");
+    await db.query(`INSERT INTO public.payment_order_refund_requests
+      (intent_id,idempotency_key,target,status,from_minor,amount_minor,positions,evidence_id)
+      SELECT payment_intent_id,'transfer-full-refund','{"kind":"remaining"}','settled',0,amount_minor,
+        jsonb_build_array(jsonb_build_object('lineKey','pair','sourceOrdinal',1,'quantity',1,'amountMinor',amount_minor,
+          'vatRateBps',0,'netDeltaMinor',-amount_minor,'taxDeltaMinor',0)),id
+        FROM public.payment_refund_evidence WHERE payment_intent_id=(SELECT (f->>'intent')::uuid FROM proof_fixture WHERE name='capture')`);
     await db.query(`UPDATE public.payment_provider_attempts SET created_at='2026-11-13T10:00Z',updated_at='2026-11-13T10:00Z'
       WHERE id=(SELECT (f->>'attempt')::uuid FROM proof_fixture WHERE name='prepared')`);
     await db.query(`UPDATE public.payment_provider_states SET created_at='2026-11-13T10:00Z',updated_at='2026-11-13T10:00Z'
@@ -49,7 +55,8 @@ it("carries all reconciliation, reopen, dunning and refund rows exactly and repl
   await createPostgresPaymentProviderReconciliationPort(source.runtime, options).applyTerminalResult(request);
   const before = await journeyCensus(source.owner), packet = await captureStoreJourney(source.owner, "reconciliation-source");
   const freshTarget = await captureStoreJourney(target.owner, "reconciliation-target"), pristine = await journeyCensus(target.owner);
-  for (const table of ["payment_provider_reconciliation_runs", "payment_prepared_absence_reopens", "payment_dunning_case_attribution", "payment_refund_evidence"] as const) {
+  for (const table of ["payment_provider_reconciliation_runs", "payment_prepared_absence_reopens", "payment_dunning_case_attribution",
+    "payment_refund_evidence", "payment_order_refund_requests"] as const) {
     expect(before[table].length).toBeGreaterThan(0);
     expect(packet.owned.find(value => value.table === table)?.rows).toEqual(before[table]);
   }

@@ -6,7 +6,7 @@ import type {
 } from '@starter/shared/checkout-flow';
 import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
 import { Prop65Warnings } from './storefront-views';
-import { createBrowserCart, lineProductLabel, purchaseLabel, selectionCadence, selectionMode } from '@starter/shared/cart-draft';
+import { createBrowserCart, quoteLineLabel, purchaseLabel, selectionCadence, selectionMode } from '@starter/shared/cart-draft';
 import { decideSelectionEntry, selectionEntryCopy } from '@starter/shared/selection-entry';
 import type { CheckoutSelection } from '@starter/shared/offer';
 import { SelectionIssues } from './cart';
@@ -105,7 +105,7 @@ function Summary({ quote, products, locale, cadenceDays }: {
     <h2>{pl ? 'Podsumowanie zamówienia' : 'Order summary'}</h2>
     <Prop65Warnings products={products.filter(product => skus.has(product.sku))} locale={locale} />
     <ul>{quote.lines.map(line => <li key={line.lineKey ?? line.sku} data-line-key={line.lineKey} data-purchase-mode={line.mode}>
-      {line.quantity} × {lineProductLabel(products, line.sku, locale)}{line.mode && ` — ${purchaseLabel(line.mode, locale)} · ${money(line.lineMinor)}`}
+      {line.quantity} × {quoteLineLabel(products, quote.purchaseSelection, line, locale)}{line.mode && ` — ${purchaseLabel(line.mode, locale)} · ${money(line.lineMinor)}`}
     </li>)}</ul>
     <dl>
       {quote.discountMinor > 0 && <div data-quote-discount=""><dt>{pl ? 'Rabat' : 'Discount'}</dt><dd>-{money(quote.discountMinor)}</dd></div>}

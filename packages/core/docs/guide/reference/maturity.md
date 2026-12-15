@@ -346,6 +346,9 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./catalog` | `CatalogStorefrontSku` | experimental | no |
 | `./catalog` | `CatalogTypeDefinitionV2` | experimental | no |
 | `./catalog` | `CatalogVariantOptionInput` | experimental | no |
+| `./catalog` | `CheckoutBundleExpansion` | experimental | no |
+| `./catalog` | `CheckoutBundleLine` | experimental | no |
+| `./catalog` | `CheckoutBundleOffer` | experimental | no |
 | `./catalog` | `PostgresCatalogPublicationCommandsDeps` | experimental | no |
 | `./catalog` | `PublicationDraftRecord` | experimental | no |
 | `./catalog` | `PublishedCatalogOfferPage` | experimental | no |
@@ -402,8 +405,10 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./catalog` | `createPostgresCatalogPublicationReads` | experimental | no |
 | `./catalog` | `defineCatalogPack` | experimental | no |
 | `./catalog` | `draftsFor` | experimental | no |
+| `./catalog` | `expandCheckoutBundles` | experimental | no |
 | `./catalog` | `extractCatalogDraftPublicationInputs` | experimental | no |
 | `./catalog` | `installCatalogDefinitions` | experimental | no |
+| `./catalog` | `listCheckoutBundles` | experimental | no |
 | `./catalog` | `loadCatalogRules` | experimental | no |
 | `./catalog` | `observeCatalogDefinitionReadiness` | experimental | no |
 | `./catalog` | `prepareCatalogAttributeProjection` | experimental | no |
@@ -413,6 +418,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./catalog` | `readPostgresCatalogMembershipPage` | experimental | no |
 | `./catalog` | `readPostgresCatalogStorefrontPage` | experimental | no |
 | `./catalog` | `resolveCatalogDraftProvenance` | experimental | no |
+| `./catalog` | `resolveCheckoutBundles` | experimental | no |
 | `./catalog` | `validateCatalogAttributes` | experimental | no |
 | `./catalog` | `validateCatalogCombinationChangesV2` | experimental | no |
 | `./catalog` | `validateCatalogDraftV2` | experimental | no |

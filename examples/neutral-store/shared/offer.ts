@@ -1,5 +1,5 @@
 import { admitsLine, choices, contains } from './subscription-offer.ts';
-import type { Locale, PurchaseMode, StoreConfig } from './config.ts';
+import type { BundleCard, Locale, PurchaseMode, StoreConfig } from './config.ts';
 import type { StarterCatalogueItem } from './catalogue-products.ts';
 import { estimateOffer } from './offer-estimate.ts';
 
@@ -33,11 +33,19 @@ export interface Cart {
 
 export const checkoutSubscriptionOfferVersion = 'classic';
 
+export interface BundleChoice {
+  code: string;
+  choices?: CartLine[];
+}
+
+export type PurchaseLine = { lineKey: string; mode: PurchaseMode; quantity: number }
+  & ({ sku: string; bundle?: never } | { bundle: BundleChoice; sku?: never });
+
 /** The wire selection has no order-wide mode or independent cadence. */
 export interface PurchaseSelection {
   schemaVersion: 2;
   configuration: string;
-  lines: Array<CartLine & { lineKey: string; mode: PurchaseMode }>;
+  lines: PurchaseLine[];
   subscription?: { offerVersion: typeof checkoutSubscriptionOfferVersion; cadenceDays: number };
 }
 
@@ -57,8 +65,36 @@ type ParsedCheckout = { ok: true; cart: Cart; selection?: PurchaseSelection } | 
 const keyPattern = /^[A-Za-z0-9_-]{1,64}$/;
 const only = (row: Record<string, unknown>, fields: string[]) => Object.keys(row).every(key => fields.includes(key));
 
+// A stored physical selection can have two allocations of the same SKU in the same mode.
+// Never use this relaxed reader for a shopper request.
+export function isStoredPurchaseSelection(value: unknown): value is PurchaseSelection & {
+  lines: Array<CartLine & { lineKey: string; mode: PurchaseMode }>;
+} {
+  return isRecord(value) && value.schemaVersion === 2 && typeof value.configuration === 'string'
+    && readSelection(value.configuration, value, true).ok;
+}
+
+function readBundle(raw: unknown): BundleChoice | undefined {
+  if (!isRecord(raw) || !only(raw, ['code', 'choices']) || typeof raw.code !== 'string'
+    || !/^[A-Za-z0-9._:-]{1,128}$/.test(raw.code)) return;
+  if (!Object.hasOwn(raw, 'choices')) return { code: raw.code };
+  if (!Array.isArray(raw.choices) || !raw.choices.length || raw.choices.length > 50) return;
+  const choices: CartLine[] = [];
+  for (const item of raw.choices) {
+    if (!isRecord(item) || !only(item, ['sku', 'quantity']) || typeof item.sku !== 'string'
+      || !/^[A-Za-z0-9._:-]{1,160}$/.test(item.sku) || choices.some(choice => choice.sku === item.sku)
+      || typeof item.quantity !== 'number' || !Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > 99) return;
+    choices.push({ sku: item.sku, quantity: item.quantity });
+  }
+  return { code: raw.code, choices };
+}
+
 /** Structural parsing is also used to resume accepted orders after a store stops offering v2. */
 export function parseCheckoutCart(configuration: string, value: unknown): ParsedCheckout {
+  return readSelection(configuration, value, false);
+}
+
+function readSelection(configuration: string, value: unknown, stored: boolean): ParsedCheckout {
   if (!isRecord(value) || value.schemaVersion !== 2) return parseCart(configuration, value);
   const invalid = (): ParsedCheckout => ({ ok: false, issues: [{ code: 'cart_invalid' }] });
   if (value.configuration !== configuration) return { ok: false, issues: [{ code: 'cart_configuration_changed' }] };
@@ -67,15 +103,22 @@ export function parseCheckoutCart(configuration: string, value: unknown): Parsed
   const keys = new Set<string>(), entries = new Set<string>();
   const lines: PurchaseSelection['lines'] = [];
   for (const raw of value.lines) {
-    if (!isRecord(raw) || !only(raw, ['lineKey', 'sku', 'quantity', 'mode'])) return invalid();
+    if (!isRecord(raw) || !only(raw, ['lineKey', 'sku', 'bundle', 'quantity', 'mode'])) return invalid();
     const { lineKey, sku, quantity, mode } = raw;
     if (typeof lineKey !== 'string' || !keyPattern.test(lineKey) || keys.has(lineKey)
-      || typeof sku !== 'string' || !/^[A-Za-z0-9._:-]{1,160}$/.test(sku)
       || typeof quantity !== 'number' || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 99
-      || (mode !== 'one_time' && mode !== 'subscription') || entries.has(`${mode}:${sku}`)) return invalid();
+      || (mode !== 'one_time' && mode !== 'subscription')) return invalid();
     keys.add(lineKey);
-    entries.add(`${mode}:${sku}`);
-    lines.push({ lineKey, sku, quantity, mode });
+    if (Object.hasOwn(raw, 'bundle')) {
+      const bundle = readBundle(raw.bundle);
+      if (stored || !bundle || Object.hasOwn(raw, 'sku')) return invalid();
+      lines.push({ lineKey, bundle, quantity, mode });
+    } else {
+      if (typeof sku !== 'string' || !/^[A-Za-z0-9._:-]{1,160}$/.test(sku)
+        || (!stored && entries.has(`${mode}:${sku}`))) return invalid();
+      entries.add(`${mode}:${sku}`);
+      lines.push({ lineKey, sku, quantity, mode });
+    }
   }
   const selection: PurchaseSelection = { schemaVersion: 2, configuration, lines };
   if (lines.some(line => line.mode === 'subscription')) {
@@ -87,7 +130,8 @@ export function parseCheckoutCart(configuration: string, value: unknown): Parsed
   } else if (Object.hasOwn(value, 'subscription')) return invalid();
   // Only the existing continuation and payment adapters consume this summary.
   // The quote and the stored order carry the full, separate selection.
-  return { ok: true, selection, cart: { schemaVersion: 1, configuration, lines,
+  return { ok: true, selection, cart: { schemaVersion: 1, configuration,
+    lines: lines.flatMap(line => line.bundle ? [] : [line]),
     mode: selection.subscription ? 'subscription' : 'one_time', cadenceDays: selection.subscription?.cadenceDays ?? null } };
 }
 export const starterQuoteCatalogMaxItems = 500;
@@ -125,7 +169,7 @@ export interface RenewalSchedule {
 export interface OfferEstimate {
   purchaseSelection?: PurchaseSelection;
   renewalSchedule?: RenewalSchedule | undefined;
-  lines: Array<CartLine & { lineKey?: string; mode?: PurchaseMode; baseUnitMinor: number; unitMinor: number; lineMinor: number }>;
+  lines: Array<CartLine & { lineKey?: string; mode?: PurchaseMode; bundleLineKey?: string | undefined; bundleRevision?: string | undefined; bundleIndex?: number | undefined; baseUnitMinor: number; unitMinor: number; lineMinor: number }>;
   subtotalMinor: number;
   discountMinor: number;
   modeDiscountMinor: number;
@@ -240,6 +284,18 @@ export function validateCart(config: StoreConfig, input: unknown, phase: 'checko
   return issues.length ? { ok: false,issues,...(issues.every(issue => issue.code === 'minimum_units') ? { selection: cart } : {}) } : parsed;
 }
 
+export function bundleContents(card: BundleCard, choice: BundleChoice): readonly CartLine[] | undefined {
+  const { contents } = card;
+  if (!('groups' in contents)) return choice.choices ? undefined : contents;
+  const items = choice.choices;
+  if (!items || items.some(item => !contents.groups.some(group => group.skus.includes(item.sku)))) return;
+  for (const group of contents.groups) {
+    const count = items.reduce((sum, item) => group.skus.includes(item.sku) ? sum + item.quantity : sum, 0);
+    if (count !== group.quantity) return;
+  }
+  return items;
+}
+
 /** Fresh v2 admission also reuses each mode’s existing catalogue and plan rules. */
 export function validateCheckoutCart(config: StoreConfig, input: unknown,
   products: readonly StarterCatalogueItem[] = config.offer.products): ParsedCheckout {
@@ -253,15 +309,31 @@ export function validateCheckoutCart(config: StoreConfig, input: unknown,
     || (mixed && config.quote.acquisition.enabled)) {
     return { ok: false, issues: [{ code: 'purchase_mode_unavailable' }] };
   }
+  let totalUnits = 0;
   for (const mode of ['subscription', 'one_time'] as const) {
-    const group = lines.filter(line => line.mode === mode).map(({ sku, quantity }) => ({ sku, quantity }));
+    const units = new Map<string, number>();
+    for (const line of lines) {
+      if (line.mode !== mode) continue;
+      if (!line.bundle) {
+        units.set(line.sku, (units.get(line.sku) ?? 0) + line.quantity);
+        continue;
+      }
+      const card = config.offer.bundleOffers?.find(item => item.code === line.bundle.code);
+      if (config.offer.bundleSales === false || !card || !card.permittedPurchaseModes.includes(mode) || (subscription && config.quote.acquisition.enabled)) {
+        return fail('purchase_mode_unavailable');
+      }
+      const contents = bundleContents(card, line.bundle);
+      if (!contents) return fail('cart_invalid');
+      for (const item of contents) units.set(item.sku, (units.get(item.sku) ?? 0) + item.quantity * line.quantity);
+    }
+    const group = Array.from(units, ([sku, quantity]) => ({ sku, quantity }));
+    totalUnits += group.reduce((sum, item) => sum + item.quantity, 0);
     if (!group.length) continue;
     const scope = mixed ? { ...config, offer: { ...config.offer, minUnits: 1 } } : config;
     const validated = validateCart(scope, { schemaVersion: 1, configuration: config.id, mode,
       cadenceDays: mode === 'subscription' ? subscription?.cadenceDays : null, lines: group }, 'checkout', products);
     if (!validated.ok) return validated;
   }
-  const totalUnits = lines.reduce((units, line) => units + line.quantity, 0);
   if (totalUnits < config.offer.minUnits) {
     return { ok: false, issues: [{ code: 'minimum_units', limit: config.offer.minUnits }] };
   }

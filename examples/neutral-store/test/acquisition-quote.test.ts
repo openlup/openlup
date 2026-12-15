@@ -21,6 +21,7 @@ import { fixtureQuote } from '../host/fixture-quote.ts';
 import { createNativeQuoteService, quoteDocumentVerifier, quoteFailure } from '../host/quote-composition.ts';
 import { quoteRefusalCopy, isQuoteRefusalCode } from '../owned/quote-copy.ts';
 import { createAcquisitionRenewalBinding, type AcquisitionPredecessors } from '../host/acquisition-predecessors.ts';
+import { checkQuoteResponseParity } from '../shared/selection-entry.ts';
 import { isRecord, validateCart } from '../shared/offer.ts';
 import { assertConfig } from '../shared/config.ts';
 import { routes } from '../shared/routes.ts';
@@ -578,6 +579,7 @@ function freshQuoteFixture(
   const query = async (sql: string, values: unknown[] = []) => {
     if (sql.includes('SELECT email')) return { rows: [{ email: payload.email }] };
     if (/pg_advisory|commerce_order_draft_receipts/u.test(sql)) return { rows: [] };
+    if (sql.includes('JOIN public.catalog_bundle_components')) return onQuery(sql, values);
     if (sql.includes('FROM public.catalog_skus AS sku')) {
       catalogueReads++;
       return { rows: [{
@@ -612,6 +614,59 @@ function freshQuoteFixture(
   return { db, actor, clientId, orderId, validFrom, reads: () => catalogueReads,
     reprice(amount: number) { price = amount; }, enableSignedTerms() { signed = true; } };
 }
+
+test('native bundle acceptance binds the revision and the physical allocations across replay', async () => {
+  const owned = structuredClone(config), sku = cart.lines[0]!.sku;
+  const card = { code: 'PAIR', title: { en: 'Pair', pl: 'Para' }, permittedPurchaseModes: ['one_time', 'subscription'] as const,
+    contents: [{ sku, quantity: 2 }] };
+  owned.offer.purchaseSelectionVersion = 2;
+  owned.offer.bundleOffers = [card];
+  owned.offer.shippingMinor = 0;
+  owned.quote.acquisition.enabled = false;
+  assertConfig(owned);
+  let revision = '1', stock = 4;
+  const bundleId = '00000000-0000-4000-8000-000000000006';
+  const physical = owned.offer.products[0]!.physical.primaryUnitIdentifier!;
+  const { db, reprice } = freshQuoteFixture((sql, values) => {
+    if (sql.includes('to_regprocedure')) return { rows: [{ installed: true }] };
+    if (sql.includes('FROM public.catalog_bundles')) return { rows: [{
+      code: card.code, id: bundleId, title: 'Pair', mode: values[3], region_code: owned.market.country,
+      currency: owned.market.currency, target_price_minor: 7799, composition_constraint: {}, fulfillment_mode: 'virtual', revision,
+      price_list_id: '00000000-0000-4000-8000-000000000004', price_id: '00000000-0000-4000-8000-000000000007',
+    }] };
+    if (sql.includes('JOIN public.catalog_bundle_components')) return { rows: [{
+      bundle_id: bundleId, sku, quantity: 2, is_addon: false, sku_status: 'active', product_status: 'active',
+      net_weight_g: 10, sellable_standalone: true, sellable_in_subscription: true, document_ready: true,
+      reference_price_count: 1, reference_unit_price_minor: 3900, identifiers: [{ issuer: physical.issuer,
+        kind: 'gtin', normalizedValue: physical.value, packKind: 'unit', packQuantity: 1, isPrimary: true }],
+    }] };
+    if (sql.includes('inventory_new_purchase_stock_read')) return { rows: [{ response: [{ sku, stale: false,
+      activeHolds: 0, safetyStock: 0, available: stock, renewalDemand: 0, source: 'provider', excludedOrderHolds: 0,
+      availableForNewPurchases: stock }] }] };
+    assert.fail('unexpected checkout query');
+  });
+  reprice(3900);
+  const quotes = createNativeQuoteService(db, unavailable, { current: 'fixture-only-acceptance-key-00000000000000' });
+  const actor = { ...context, config: owned };
+  const selection = { schemaVersion: 2 as const, configuration: owned.id,
+    lines: [{ lineKey: 'pair', mode: 'one_time' as const, bundle: { code: card.code }, quantity: 2 }] };
+  const input = { cart: selection };
+  const quote = () => quotes.quote(input, actor);
+  const first = await quote();
+  assert.ok(checkQuoteResponseParity(quotes.public(first), selection).ok);
+  assert.deepEqual(first.projection.lines.map(line => line.unitMinor), [3900,3899,3900,3899]);
+  const accepted = { quoteAcceptance: first.token, expectedTotal: { amountMinor: 15598, currency: 'XTS' } };
+  quotes.verify(await quote(), accepted);
+  revision = '2';
+  const changed = await quote();
+  assert.throws(() => quotes.verify(changed, accepted), /starter_quote_refresh_required/);
+  stock = 3;
+  await assert.rejects(quote(), /bundle_stock_unavailable/);
+  delete owned.offer.bundleOffers;
+  const replay = await quotes.quote(input, actor, first.snapshot);
+  quotes.verify(replay, accepted);
+  assert.deepEqual(replay.projection, first.projection);
+});
 
 test('native, replayed and fixture notices link to the configured account when the requested language is disabled', async () => {
   const { db } = freshQuoteFixture();
@@ -964,4 +1019,31 @@ test('published identity precedes digest and damage can be restored from retaine
     if (bytes === 1_048_576) await quote(JSON.parse(exact), envelope);
     else await assert.rejects(quote(JSON.parse(exact), envelope), refusal(false));
   }
+});
+
+test('package editor reconstructs copies, immutable choices and loose repeats without changing order history', async () => {
+  const { packageFromTemplate } = await import('../host/bundle-editor.ts');
+  const { expandCheckoutBundles } = await import('@openlup/platform/catalog');
+  const mode = 'subscription' as const;
+  const lines = [
+    { mode, lineKey: 'pair', quantity: 2, bundle: { code: 'pick', choices: [{ sku: 'A', quantity: 2 }] } },
+    { mode, lineKey: 'locked', quantity: 1, bundle: { code: 'locked', choices: [{ sku: 'A', quantity: 2 }] } },
+    { mode, lineKey: 'fixed', quantity: 1, bundle: { code: 'fixed' } },
+    { mode, lineKey: 'extra', quantity: 1, sku: 'A' },
+  ];
+  const offers = ['pick', 'locked', 'fixed'].map(code => ({
+    mode, code, title: code, bundleId: code, priceId: 'price', revision: '1', targetPriceMinor: 7799,
+    components: [{ sku: 'A', quantity: 2, unitPriceMinor: 3900 }],
+    ...(code === 'fixed' ? {} : { choice: { groups: [{ quantity: 2, skus: ['A'] }], editable: code === 'pick', pricing: 'fixed' as const } }),
+  }));
+  const expanded = expandCheckoutBundles({ lines, offers });
+  const retained = { purchaseSelection: { schemaVersion: 2 as const, configuration: 'demo', lines: expanded.lines },
+    bundleAllocations: expanded.bundleAllocations,
+    linePricing: expanded.lines.map((line, i) => ({ quoteLine: {}, unitAmountMinor: expanded.bundlePricing[i]?.unitGrossMinor ?? (line.sku === 'A' ? 3900 : 0) })) };
+  const unchanged = structuredClone(retained);
+  const pkg = packageFromTemplate(retained, ['pick'], 'XTS', ['pick', 'locked']);
+  assert.deepEqual(pkg.bundles.map(item => item.editable), [true, false, false]);
+  assert.deepEqual(pkg.cart.lines, [lines[3], ...lines.slice(0, 3)]);
+  assert.equal(pkg.subtotal, 4 * 7799 + 3900);
+  assert.deepEqual(retained, unchanged);
 });

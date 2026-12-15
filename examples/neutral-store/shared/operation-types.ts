@@ -96,7 +96,8 @@ const offerRequest = z.object({ ...offerInput.shape, cart: requestCart, promoCod
 
 const quoteEstimate = z.object({
   purchaseSelection: selectionV2.optional(),
-  lines: z.array(selectionLine.extend({ lineKey: id.optional(), mode: mode.optional(), baseUnitMinor: minor, unitMinor: minor, lineMinor: minor })).min(1),
+  lines: z.array(selectionLine.extend({ lineKey: id.optional(), mode: mode.optional(),
+    bundleLineKey: id.optional(), bundleRevision: id.optional(), bundleIndex: count.optional(), baseUnitMinor: minor, unitMinor: minor, lineMinor: minor })).min(1),
   subtotalMinor: minor, discountMinor: minor, modeDiscountMinor: minor, shippingMinor: minor,
   productPayableMinor: minor.optional(), taxMinor: minor.optional(), taxIncluded: z.boolean().optional(), totalMinor: minor, currency: text,
   mode, cadenceDays: cadence, acquisitionTerms: acquisitionTermsSchema.optional(), secondTotalMinor: minor.optional(),
@@ -217,6 +218,8 @@ const account = z.object({
   renewal: z.object({ subscriptions: z.array(renewalSubscription) }).nullable(),
   saveOffer: saveOffer.nullish(),
   subscriptionEditors: z.array(subscriptionTerms.extend({ compositionConstraint: record.nullable(),
+    bundles: z.array(z.object({ lineKey: id, code: id, quantity: count, editable: z.boolean(),
+      choices: z.array(z.object({ sku: id, quantity: count })) })).optional(),
     offerVersion: z.enum(['classic', 'sized.v1']), canEditUpcomingPackage: z.boolean(), editBlockedReason: text.nullable(),
     lines: z.array(variant.extend({ lineId: id, qty: count, sku: text.nullable(), title: text.nullable(),
       unitPrice: money.nullable(), lineSubtotal: money.nullable() })) })),

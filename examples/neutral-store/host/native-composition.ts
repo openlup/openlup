@@ -81,8 +81,8 @@ const uuid = (value: unknown): value is string => typeof value === 'string'
 // Project the original checkout lines only for an authorized detail read. The OMS list stays a header-only read.
 export async function operatorPurchaseDetail(pool: pg.Pool, detail: OmsControlPlaneDetailResponse) {
   if (!['paid', 'fulfillment_pending', 'fulfilled', 'refunded'].includes(detail.order.status)) return detail;
-  const { purchaseLines } = await paidOrderState(pool, detail.order.orderId);
-  return purchaseLines ? { ...detail, purchaseLines } : detail;
+  const { purchaseLines, refunds } = await paidOrderState(pool, detail.order.orderId, true);
+  return purchaseLines ? { ...detail, purchaseLines, ...(refunds ? { refunds } : {}) } : detail;
 }
 
 const starterIdentityPrivacyPolicy: IdentityPrivacyPolicy = {
@@ -615,7 +615,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         return createPostgresContactClientRegistrar({ connectionString }, { pool: borrowed });
       },
     }),
-    ...composeAuthenticatedRecovery(pool, { channelKey }), ...composeOperatorRecovery(pool, privateCapture), ...composeSubscriptionEditors(pool) };
+    ...composeAuthenticatedRecovery(pool, { channelKey }), ...composeOperatorRecovery(pool, privateCapture), ...composeSubscriptionEditors(pool, quoteAcceptanceKeyring) };
   Object.assign(actions, composePortalCapabilities(pool, async context => {
     const auth = await operatorAuth.authorize(context.actor.sessionToken ?? '', { allowedRoles: ['admin'] });
     return auth.ok && auth.principalId.toLowerCase() === context.actor.operatorRef?.toLowerCase();
@@ -652,7 +652,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       ? `Native pause save offers use ${fallback} when retention.pausePreset is 2_months.`
       : 'Native pause save offers are unavailable when 2_months is the only allowed preset.');
   }
-  actions['subscription.command'] = composeSubscriptionCommands(pool);
+  actions['subscription.command'] = composeSubscriptionCommands(pool, quoteAcceptanceKeyring);
   Object.assign(actions, composeCareActions(pool));
   actions['auth.request'] = async (payload, context) => {
     if (!email(payload.email, context.config.purchase.inputLimits.email)) return refused('starter_input_invalid');
@@ -722,6 +722,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     // Native owned headers, explicitly selected fields. No metadata or invented rich projection.
     const present = (row: Record<string, unknown>) => ({ orderId: row.id, status: row.status,
       ...(Array.isArray(row.purchase_lines) ? { purchaseLines: row.purchase_lines } : {}),
+      ...(Array.isArray(row.refunds) ? { refunds: row.refunds } : {}),
       total: { amountMinor: row.total_cents, currency: row.currency }, createdAt: row.created_at,
       recoverableCheckout: row.status === 'pending_payment' && row.subscription_cycle_id == null });
     const parsed = accountSchemas.accountOrdersInput.safeParse(payload);
@@ -814,8 +815,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
 }
 
 /** Keep the editor request envelope and lifecycle commands on their existing owners. */
-export function composeSubscriptionCommands(pool: pg.Pool): ActionBinding {
-  const edit = composeSubscriptionEditors(pool)['subscription.command']!;
+export function composeSubscriptionCommands(pool: pg.Pool, keyring?: PromotionAcceptanceKeyring): ActionBinding {
+  const edit = composeSubscriptionEditors(pool, keyring)['subscription.command']!;
   const care = composeSubscriptionCare(pool);
   return (input, context) => Object.hasOwn(input, 'request') ? edit(input, context) : care(input, context);
 }

@@ -157,8 +157,12 @@ export function createLifecycleNoticeHost(input: {
                t.currency_code,
                COALESCE((public.subscription_renewal_purchase_terms(s.id)->>'shippingAmountMinor')::bigint, 0) AS shipping_amount_minor,
                public.subscription_renewal_purchase_terms(s.id)#>>'{renewalTerms,pricingMode}' AS pricing_mode,
-               (SELECT COALESCE(SUM(l.quantity::bigint * l.unit_amount_minor), 0)
-                  FROM public.subscription_renewal_term_lines l WHERE l.subscription_id = s.id) AS subtotal_minor
+               CASE WHEN to_jsonb(t)#>'{bundle_template,lines}' IS NOT NULL THEN
+                 public.subscription_renewal_purchase_terms(s.id)#>'{renewalTerms,shippingTerms}' END AS bundle_shipping,
+               COALESCE((SELECT sum((l->>'quantity')::bigint*(l->>'unitAmountMinor')::bigint)
+                  FROM jsonb_array_elements(to_jsonb(t)#>'{bundle_template,lines}') l),
+                 (SELECT COALESCE(SUM(l.quantity::bigint * l.unit_amount_minor), 0)
+                  FROM public.subscription_renewal_term_lines l WHERE l.subscription_id = s.id)) AS subtotal_minor
              FROM public.subscriptions s
              LEFT JOIN public.subscription_renewal_terms t ON t.subscription_id = s.id
              WHERE s.id = $1::uuid AND s.client_id = $2::uuid`,
@@ -169,7 +173,9 @@ export function createLifecycleNoticeHost(input: {
             ? String(enrollmentRow.pricing_mode)
             : (config.purchase.taxBasis === 'tax_exclusive' ? 'net_fixed' : 'gross_fixed');
           const subtotalMinor = Number(enrollmentRow?.subtotal_minor ?? 0);
-          const shippingMinor = Number(enrollmentRow?.shipping_amount_minor ?? 0);
+          const shipping = enrollmentRow?.bundle_shipping as { freeThresholdMinor: number; flatMinor: number } | null;
+          const shippingMinor = shipping ? (subtotalMinor >= shipping.freeThresholdMinor ? 0 : shipping.flatMinor)
+            : Number(enrollmentRow?.shipping_amount_minor ?? 0);
           const currencyCode = typeof enrollmentRow?.currency_code === 'string' ? enrollmentRow.currency_code : config.market.currency;
           const nextCycleAt = typeof enrollmentRow?.next_cycle_at === 'string' ? enrollmentRow.next_cycle_at : null;
           const cancelUrl = new URL(routes.account[locale], input.publicOrigin);

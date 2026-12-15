@@ -3,7 +3,7 @@ import {
   formatAmount, storefrontAnchor,
   type QuoteSessionSnapshot, type QuoteView,
 } from '@openlup/platform/storefront';
-import { createBrowserCart, editableCart, lineActions, lineProductLabel, purchaseLabel, removeCartLine, selectionCadence, selectionMode, withPlan } from '@starter/shared/cart-draft';
+import { createBrowserCart, editableCart, lineActions, selectionLineLabel, purchaseLabel, removeCartLine, selectionCadence, selectionMode, withPlan } from '@starter/shared/cart-draft';
 import { quoteStateAnchors } from '@starter/shared/checkout-browser';
 import type { StoreConfig } from '@starter/shared/config';
 import type { Locale } from '@starter/shared/locales';
@@ -75,7 +75,7 @@ export function QuoteBreakdown({ quote, cart, products, locale }: { quote: Quote
     : null;
   const lineLabels = cart.lines.map(line => ({
     key: 'lineKey' in line ? line.lineKey : line.sku,
-    label: `${lineProductLabel(products, line.sku, locale)} × ${line.quantity}` + ('mode' in line ? ` — ${purchaseLabel(line.mode, locale)}` : ''),
+    label: `${selectionLineLabel(products, line, locale)} × ${line.quantity}` + ('mode' in line ? ` — ${purchaseLabel(line.mode, locale)}` : ''),
   }));
   return (
     <section className="summary" aria-label={pl ? 'Podsumowanie wyceny' : 'Quote summary'}>
@@ -324,7 +324,7 @@ export function CartView({
               <p>{selectionMode(selection) === 'one_time' ? (pl ? 'Jednorazowo' : 'One-time')
                 : (pl ? `Co ${selectionCadence(selection)} dni` : `Every ${selectionCadence(selection)} days`)}</p>
               <ul>{selection.lines.map(line => <li key={'lineKey' in line ? line.lineKey : line.sku}>
-                {lineProductLabel(products, line.sku, locale)} × {line.quantity}{'mode' in line && ` — ${purchaseLabel(line.mode, locale)}`}
+                {selectionLineLabel(products, line, locale)} × {line.quantity}{'mode' in line && ` — ${purchaseLabel(line.mode, locale)}`}
               </li>)}</ul>
             </div>)}
           <div className="actions">
@@ -372,8 +372,8 @@ export function CartView({
                   return (
                     <div key={key} className="field" data-line-key={actions ? key : undefined}>
                       <label>
-                        <span>{lineProductLabel(products, line.sku, locale)}</span>
-                        {!product && <span className="refusal">{pl ? 'Produkt niedostępny. Usuń go z koszyka.' : 'Unavailable. Remove this item from your cart.'}</span>}
+                        <span>{selectionLineLabel(products, line, locale)}</span>
+                        {!product && !('bundle' in line) && <span className="refusal">{pl ? 'Produkt niedostępny. Usuń go z koszyka.' : 'Unavailable. Remove this item from your cart.'}</span>}
                         {product && line.quantity < (product.minQuantity ?? 1) && <span className="refusal">
                           {pl ? `Minimum ${product.minQuantity} szt.` : `Minimum ${product.minQuantity} units`}
                         </span>}

@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react';
 import { requestLiveQuote } from '@starter/shared/transport';
 import type { ProductOfferFacts } from '@openlup/platform/marketing';
 import { formatAmount, storefrontAnchor, toDisplayAmount } from '@openlup/platform/storefront';
-import { addProduct, createBrowserCart, lineProductLabel, selectCatalogueProduct } from '@starter/shared/cart-draft';
+import { addBundle, addProduct, bundleCards, bundleSlots, purchaseLabel, createBrowserCart, lineProductLabel, selectCatalogueProduct } from '@starter/shared/cart-draft';
 import type { StoreConfig } from '@starter/shared/config';
+import { validateCheckoutCart } from '@starter/shared/offer';
 import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
 import type { Locale } from '@starter/shared/locales';
 import { isPolish, productPath, routes } from '@starter/shared/routes';
@@ -68,11 +69,51 @@ function UnitPrice({ config, product, locale }: { config: StoreConfig; product: 
   </p>;
 }
 
+function BundleView({ config, locale, card, products }: {
+  config: StoreConfig; locale: Locale; card: ReturnType<typeof bundleCards>[number]; products: readonly StarterCatalogueItem[];
+}) {
+  const t = uiCopy[locale];
+  const slots = bundleSlots(card);
+  const [notice, setNotice] = useState('');
+  return <article className="product-card" data-bundle-code={card.code}>
+    <form onSubmit={event => {
+      event.preventDefault();
+      const form = new FormData(event.currentTarget);
+      const mode = card.permittedPurchaseModes.find(item => item === form.get('mode'));
+      const draft = createBrowserCart(config, () => {}, () => products);
+      try {
+        const cart = mode && addBundle(config, draft.get(), card, mode, form.getAll('slot').map(String));
+        if (!cart) { setNotice(t.unavailable); return; }
+        const result = validateCheckoutCart(config, cart, products);
+        if (!result.ok && result.issues.some(issue => issue.code !== 'minimum_units')) {
+          setNotice(result.issues.some(issue => issue.code === 'maximum_units') ? t.maxUnits : t.unavailable);
+          return;
+        }
+        draft.set(cart);
+        setNotice(t.added);
+      } finally { draft.close(); }
+    }}>
+      <h3>{card.title[locale]}</h3><p>{card.code}</p>
+      {'groups' in card.contents ? slots.map((allowed, index) => (
+        <select key={index} name="slot" data-bundle-slot={index} aria-label={`${card.title[locale]} · ${index + 1}`}>
+          {allowed.map(sku => <option key={sku} value={sku}>{lineProductLabel(products, sku, locale)}</option>)}
+        </select>
+      )) : card.contents.map(item => <p key={item.sku}>{item.quantity} × {lineProductLabel(products, item.sku, locale)}</p>)}
+      <select name="mode" aria-label={isPolish(locale) ? 'Tryb zakupu' : 'Purchase mode'}>
+        {card.permittedPurchaseModes.map(mode => <option key={mode} value={mode}>{purchaseLabel(mode, locale)}</option>)}
+      </select>
+      <button type="submit">{t.addToCart}</button>
+      <p role="status">{notice} {notice === t.added && <a href={routes.cart[locale]}>{t.cart}</a>}</p>
+    </form>
+  </article>;
+}
+
 function ProductGrid({ config, locale, products, catalogueError }: { config: StoreConfig; locale: Locale; products: readonly StarterCatalogueItem[]; catalogueError: string | null }) {
   const t = uiCopy[locale];
   return (
     <div className={`products ${config.offer.layout}`}>
       {catalogueError ? <p className="refusal" role="alert">{t.unavailable}</p> : null}
+      {bundleCards(config).map(card => <BundleView key={card.code} {...{ card, config, products, locale }} />)}
       {products.map(p => (
         <article key={p.sku} className="product-card">
           {p.media ? <img src={p.media} alt={p.mediaAlt[locale]} width={320} height={320} loading="lazy" /> : null}

@@ -31,7 +31,9 @@ import { admitApplicationClient } from '../client-unit.mjs';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import { parseHostArguments, type StoreConfig } from '../shared/config.ts';
-import { parseSelectionEntry } from '../shared/selection-entry.ts';
+import { addBundle, addProduct, bundleSlots } from '../shared/cart-draft.ts';
+import { emptyCart, parseCheckoutCart, validateCheckoutCart } from '../shared/offer.ts';
+import { checkQuoteResponseParity, parseSelectionEntry } from '../shared/selection-entry.ts';
 import { checkoutCompletionUrl } from '../shared/routes.ts';
 import { checkoutQuoteReview, isOperationValue, operationTypes, type OperationInput, type TypedOperation } from '../shared/operation-types.ts';
 import { act } from '../shared/transport.ts';
@@ -1107,6 +1109,98 @@ test('fixture applies the seeded bundle at the one-time threshold and prices shi
   assert.equal(belowThreshold.value.subtotalMinor, 11999);
   assert.equal(belowThreshold.value.discountMinor, 0);
   assert.equal(belowThreshold.value.totalMinor, 12639);
+});
+
+test('a configured card retains its commercial line, split cents and identical checkout replay', async () => {
+  const owned = structuredClone(selectConfiguration());
+  const sku = owned.offer.products[0]!.sku;
+  const pair = { code: 'PAIR', title: { en: 'Pair', pl: 'Para' }, permittedPurchaseModes: ['one_time'] as const,
+    contents: [{ sku, quantity: 2 }], fixtureTargetMinor: 7799 };
+  owned.offer.purchaseSelectionVersion = 2;
+  owned.offer.bundleOffers = [pair];
+  owned.offer.shippingMinor = 0;
+  const clock = Date.UTC(2035, 0, 1), key = randomUUID();
+  const script = createFixtureBindings({ scenario: 'disclosures_and_consent', clock: { now: () => clock }, identifierSeed: key });
+  const { bindings } = fixtureActions(script, key, owned, clock, false);
+  const context = { config: owned, commandKey: key, actor: { customerRef: null, operatorRef: null } };
+  const cart = addBundle(owned, emptyCart(owned), pair, 'one_time', []);
+  assert.ok(cart);
+  const line = cart.lines[0]!;
+  for (const bad of [{ ...line, sku }, { ...line, bundle: { code: 'PAIR', targetPriceMinor: 1 } },
+    { ...line, bundle: { code: 'PAIR', choices: [{ sku, quantity: 1, bundle: { code: 'PAIR' } }] } }]) {
+    assert.equal(parseCheckoutCart(owned.id, { ...cart, lines: [bad] }).ok, false);
+  }
+  for (const target of [7800, 7600, 7799]) {
+    pair.fixtureTargetMinor = target;
+    const result = await dispatchAction(bindings, 'offer.validate', { cart }, context);
+    assert.ok(result.ok);
+    const value = operationTypes['offer.validate'].result.parse(result.value);
+    assert.ok(checkQuoteResponseParity(value, cart).ok);
+    assert.equal(value.totalMinor, target);
+    assert.equal(value.modeDiscountMinor, 0);
+    assert.deepEqual(value.purchaseSelection, cart);
+    assert.ok(value.lines.every(part => part.bundleLineKey === line.lineKey && part.bundleIndex === 1));
+  }
+  const result = await fixtureQuote(owned, cart, clock);
+  assert.ok(result.ok);
+  assert.deepEqual(result.value.lines.map(part => part.lineMinor), [3900, 3899]);
+  const twice = await fixtureQuote(owned, { ...cart, lines: [{ ...line, quantity: 2 }] }, clock);
+  assert.ok(twice.ok);
+  assert.deepEqual(twice.value.lines.map(part => [part.bundleIndex, part.lineMinor]), [[1,3900],[1,3899],[2,3900],[2,3899]]);
+  assert.equal(twice.value.subtotalMinor, 15598);
+  const checkout = { cart, email: subject, termsAccepted: true, termsRevision: owned.legal.revision,
+    expectedTotal: result.value.expectedTotal, quoteAcceptance: result.value.quoteAcceptance };
+  const submit = () => dispatchAction(bindings, 'checkout.create', checkout, context);
+  const original = pair.contents;
+  pair.contents = [{ sku: owned.offer.products[1]!.sku, quantity: 2 }];
+  const moved = await submit();
+  assert.ok(!moved.ok && moved.code === 'starter_quote_refresh_required');
+  pair.contents = original;
+  owned.purchase.stock.quantities[sku] = 1;
+  assert.equal((await submit()).ok, false);
+  owned.purchase.stock.quantities[sku] = 2;
+  const created = await submit();
+  assert.ok(created.ok);
+  const replay = await submit();
+  assert.ok(replay.ok);
+  const schema = operationTypes['checkout.create'].result;
+  assert.equal(schema.parse(replay.value).orderRef, schema.parse(created.value).orderRef);
+  owned.offer.bundleSales = false;
+  assert.equal((await fixtureQuote(owned, cart, clock)).ok, false);
+  assert.equal(addBundle(owned, emptyCart(owned), pair, 'one_time', []), undefined);
+  owned.offer.bundleSales = true;
+  delete owned.offer.bundleOffers;
+  assert.equal((await fixtureQuote(owned, cart, clock)).ok, false);
+});
+
+test('a selectable subscription enforces 2 + 4 per set and leaves a loose unit out of renewal', async () => {
+  const owned = structuredClone(selectConfiguration());
+  const [a, b, c] = owned.offer.products.map(product => product.sku) as [string, string, string];
+  const kit = { code: 'SIX', title: { en: 'Six', pl: 'Sześć' }, permittedPurchaseModes: ['subscription'] as const,
+    contents: { pricing: 'sum' as const, groups: [{ quantity: 2, skus: [a, c] }, { quantity: 4, skus: [b] }] } };
+  owned.offer.purchaseSelectionVersion = 2;
+  owned.offer.bundleOffers = [kit];
+  owned.quote.acquisition.enabled = false;
+  owned.offer.shippingMinor = 0;
+  assert.deepEqual(bundleSlots(kit), [[a,c],[a,c],[b],[b],[b],[b]]);
+  const select = (...slots: string[]) => addBundle(owned, emptyCart(owned), kit, 'subscription', slots);
+  for (const slots of [[a,b,b,b,b],[a,a,a,b,b,b,b],[a,a,a,b,b,b]]) assert.equal(select(...slots), undefined);
+  const cart = select(a,c,b,b,b,b);
+  assert.ok(cart);
+  const mixed = addProduct(owned, cart, owned.offer.products[0]!, 1);
+  assert.ok(validateCheckoutCart(owned, mixed).ok);
+  const clock = Date.UTC(2035, 0, 1);
+  const result = await fixtureQuote(owned, mixed, clock);
+  assert.ok(result.ok);
+  assert.ok(checkQuoteResponseParity(result.value, mixed).ok);
+  assert.match(result.value.renewalNotice!.renderedDisclosure, /SIX × 1/);
+  const renewal = result.value.totalMinor - 3900;
+  assert.equal(result.value.renewalSchedule?.nextTotalMinor, renewal);
+  assert.equal(result.value.renewalSchedule?.regularTotalMinor, renewal);
+  const swapped = await fixtureQuote(owned, select(a,a,b,b,b,b), clock);
+  assert.ok(swapped.ok);
+  assert.notEqual(swapped.value.totalMinor, renewal);
+  assert.equal(checkQuoteResponseParity(swapped.value, mixed).ok, false);
 });
 
 test('fixture v2 prices each line and retains only recurring items for the next delivery', async () => {
