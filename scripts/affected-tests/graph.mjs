@@ -23,7 +23,9 @@ import {
 } from "./shared.mjs";
 
 const CACHE_SCHEMA_VERSION = 2;
-const BARREL_FILE_PATTERN = /^(?:packages|src)\/.*(?:^|\/)index\.(?:[cm]?[jt]sx?)$/u;
+const MEMORY_SPECIFIER_CACHE_MAX_ENTRIES = 20_000;
+const BARREL_FILE_PATTERN = /^(?:packages|src)\/(?:.*\/)?index\.(?:[cm]?[jt]sx?)$/u;
+const memorySpecifierCache = new Map();
 
 export function findAffectedTests({
   changedFiles = [],
@@ -94,9 +96,11 @@ export function findAffectedTests({
     const subpathImportsMaps = loadSubpathImportsMaps(rootDir);
     const existingFileCache = new Map();
     const directImportsCache = new Map();
+    const noCache = env.OPENLUP_PREFLIGHT_NO_CACHE === "1";
     const useDiskCache = env.CI !== "true"
-      && env.OPENLUP_PREFLIGHT_NO_CACHE !== "1"
+      && !noCache
       && existsSync(resolve(rootDir, ".git"));
+    const useMemoryCache = !useDiskCache && !noCache;
     const cacheFilePath = resolve(rootDir, ".context/scratch/affected-import-cache.json");
     let diskCache = Object.create(null);
     let diskCacheDirty = false;
@@ -113,23 +117,31 @@ export function findAffectedTests({
 
     const getSpecifiers = (filePath) => {
       const fullPath = resolve(rootDir, filePath);
-      if (useDiskCache) {
-        try {
+      try {
+        if (useDiskCache || useMemoryCache) {
           const stat = statSync(fullPath);
-          const entry = Object.hasOwn(diskCache, filePath) ? diskCache[filePath] : undefined;
+          const entry = useDiskCache
+            ? (Object.hasOwn(diskCache, filePath) ? diskCache[filePath] : undefined)
+            : memorySpecifierCache.get(fullPath);
           if (entry && entry.mtimeMs === stat.mtimeMs && entry.size === stat.size && Array.isArray(entry.specifiers)) {
             return entry.specifiers;
           }
-          const source = readFileSync(fullPath, "utf8");
-          const specifiers = extractStaticImports(source, filePath);
-          diskCache[filePath] = { mtimeMs: stat.mtimeMs, size: stat.size, specifiers };
-          diskCacheDirty = true;
+          const specifiers = extractStaticImports(readFileSync(fullPath, "utf8"), filePath);
+          const nextEntry = { mtimeMs: stat.mtimeMs, size: stat.size, specifiers };
+          if (useDiskCache) {
+            diskCache[filePath] = nextEntry;
+            diskCacheDirty = true;
+          } else {
+            if (!memorySpecifierCache.has(fullPath) && memorySpecifierCache.size >= MEMORY_SPECIFIER_CACHE_MAX_ENTRIES) {
+              const oldestKey = memorySpecifierCache.keys().next().value;
+              if (oldestKey !== undefined) {
+                memorySpecifierCache.delete(oldestKey);
+              }
+            }
+            memorySpecifierCache.set(fullPath, nextEntry);
+          }
           return specifiers;
-        } catch {
-          return null;
         }
-      }
-      try {
         return extractStaticImports(readFileSync(fullPath, "utf8"), filePath);
       } catch {
         return null;

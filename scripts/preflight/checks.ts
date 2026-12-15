@@ -346,8 +346,8 @@ export function narrowAffectedRootFiles(
       };
       const priorityOf = (path: string): number => {
         const entry = entryByPath.get(path);
-        if (!entry || entry.reasons.some((r) => r === "direct" || r === "contract-pin" || r === "sibling-test")) return 0;
-        if (INVARIANT_SET.has(path)) return 1;
+        if (entry && entry.reasons.some((r) => r === "direct" || r === "contract-pin" || r === "sibling-test")) return 0;
+        if (INVARIANT_SET.has(path) || !entry) return 1;
         return 2;
       };
       const sorted = [...highSignal].sort((a, b) =>

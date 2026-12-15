@@ -623,7 +623,7 @@
     "packages/platform/test/tax/localRateTable.test.ts": 5407,
     "scripts/acquisition-case-schema.test.ts": 10,
     "scripts/acquisition-survey-newsletter-schema.test.ts": 6,
-    "scripts/affected-tests.test.ts": 26200,
+    "scripts/affected-tests.test.ts": 12250,
     "scripts/agent-review-derived-carriers.test.ts": 369052,
     "scripts/agent-review-derived-inventory.test.ts": 87205,
     "scripts/agent-review-derived-notes.test.ts": 196824,

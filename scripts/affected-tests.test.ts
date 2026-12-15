@@ -504,6 +504,8 @@ describe("affected-tests", () => {
       "packages/platform/src/payments/index.ts": 'export { refund } from "./refund.js";\n',
       "packages/platform/src/payments/refund.ts": "export const refund = () => true;\n",
       "packages/platform/src/payments/helper.ts": 'import { refund } from "./refund.js";\nexport const h = refund;\n',
+      "src/index.ts": 'export { refund } from "../packages/platform/src/payments/refund.js";\n',
+      "src/rootBarrel.test.ts": 'import { refund } from "./index.js";\nexport { refund };\n',
       "tests/postgres/refund.test.ts": 'import { refund } from "@openlup/platform/payments";\nexport { refund };\n',
       "tests/postgres/transitive.test.ts": 'import { h } from "../../packages/platform/src/payments/helper";\nexport { h };\n',
     });
@@ -513,6 +515,7 @@ describe("affected-tests", () => {
       env: { OPENLUP_PREFLIGHT_NO_CACHE: "1" },
     });
     expect(res.depthByTest).toEqual({
+      "src/rootBarrel.test.ts": 1,
       "tests/postgres/refund.test.ts": 1,
       "tests/postgres/transitive.test.ts": 2,
     });
@@ -717,7 +720,8 @@ describe("affected-tests", () => {
     mkdirSync(join(dir, ".git"), { recursive: true });
     const cacheFile = join(dir, ".context/scratch/affected-import-cache.json");
 
-    // 1. CI=true and OPENLUP_PREFLIGHT_NO_CACHE=1 bypass disk cache without writing it.
+    // 1. CI=true uses in-memory cache without writing disk cache, and invalidates on file change;
+    //    OPENLUP_PREFLIGHT_NO_CACHE=1 bypasses both caches without writing disk cache.
     expect(
       findAffectedTests({ changedFiles: ["src/a.ts"], rootDir: dir, env: { CI: "true" } }).affectedTests,
     ).toEqual([{ path: "src/feature.test.ts", reasons: ["import-graph"] }]);
@@ -778,6 +782,17 @@ describe("affected-tests", () => {
       expect(recovered.schemaVersion).toBe(2);
       expect(recovered.files["src/feature.test.ts"]?.specifiers).toEqual(["./a", "./b"]);
     }
+
+    // 6. CI=true invalidates its in-memory cache when (mtimeMs, size) changes without touching disk.
+    rmSync(cacheFile, { force: true });
+    writeFileSync(join(dir, "src/feature.test.ts"), 'import { b } from "./b";\nexport const x = b;\n', "utf8");
+    expect(
+      findAffectedTests({ changedFiles: ["src/b.ts"], rootDir: dir, env: { CI: "true" } }).affectedTests,
+    ).toEqual([{ path: "src/feature.test.ts", reasons: ["import-graph"] }]);
+    expect(
+      findAffectedTests({ changedFiles: ["src/a.ts"], rootDir: dir, env: { CI: "true" } }).affectedTests,
+    ).toEqual([]);
+    expect(existsSync(cacheFile)).toBe(false);
   });
 
   it("reports per-file fan-out culprits and minimum reverse-import depths", () => {

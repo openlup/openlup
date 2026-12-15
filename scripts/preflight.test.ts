@@ -1780,6 +1780,33 @@ describe("shift-left preflight guards and --affected discovery", () => {
       }
     });
 
+    it("prioritizes direct tests ahead of unreached REPOSITORY_INVARIANT_TESTS in Tier 3 narrowing", () => {
+      const dir = mkdtempSync(join(tmpdir(), "openlup-narrow-priority-"));
+      try {
+        mkdirSync(join(dir, "config"), { recursive: true });
+        const directPg = Array.from({ length: 10 }, (_, i) => `tests/postgres/direct${i}.test.ts`);
+        const durationsMs = Object.fromEntries([
+          ...REPOSITORY_INVARIANT_TESTS.map((path) => [path, 10_000]),
+          ...directPg.map((path) => [path, 190_000]),
+        ]);
+        writeFileSync(join(dir, "config/vitest-shard-weights.json"), JSON.stringify({ defaultDurationMs: 50, durationsMs }));
+
+        const rootFiles = [...REPOSITORY_INVARIANT_TESTS, ...directPg];
+        const affectedEntries = directPg.map((path) => ({ path, reasons: ["direct"] }));
+        const depthByTest = Object.fromEntries(directPg.map((path) => [path, 0]));
+
+        const res = narrowAffectedRootFiles(rootFiles, affectedEntries, depthByTest, dir);
+        expect(res.narrowed).toBe(true);
+        // 9 direct PG tests fit the 600s wall-time budget (9 * 190s / 3 + 10s = 580s),
+        // leaving 20s wall budget (60s total duration) for 6 invariant tests without starving direct tests.
+        expect(res.files.filter((p) => p.startsWith("tests/postgres/"))).toEqual(directPg.slice(0, 9));
+        expect(res.deferredPostgresFiles).toEqual(["tests/postgres/direct9.test.ts"]);
+        expect(res.estimatedWallMs).toBeLessThanOrEqual(AFFECTED_MAX_ESTIMATED_WALL_MS);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     it("formats timeout anomaly, targeted failure isolation, and self-closing budget WARN (preserving skipped cases and high-risk PG guidance)", () => {
       const timedOut = hostedTestsVerdict(["src/a.test.ts"], { code: null, output: "partial", seconds: 900, timedOut: true });
       expect(timedOut.status).toBe("FAIL");
