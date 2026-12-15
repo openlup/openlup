@@ -11186,6 +11186,37 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "job-ledger-v4-controls-receipts",
+        "path": "db/platform/migrations/20261207140017_job_ledger_v4_controls_receipts.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.platform_claim_job_run(text,text,integer,jsonb)",
+            "beforeSha256": "f72aff7f202f0b5d2be316a47d0f7f0413402b8bd56eeb241e8358cb4913c9cd",
+            "searchPath": "public, pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [
+          {
+            "signature": "public.platform_claim_job_run_v4(text,text,text,integer,jsonb,boolean)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.platform_control_set_job_config(text,integer,text,text,jsonb,text,text,boolean)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.platform_control_get_job_receipt(text,text)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.platform_control_get_job_config(text)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -16822,6 +16853,37 @@
           "signature": "public.customer_renewal_delivery_selection(uuid,jsonb)",
           "beforeSha256": "0382ad8978064f7c584116ef25c8e8fe9d602b3a23c10a3b24f4664ea23d2cf6",
           "afterSha256": "b8aa3aab5efa706e5fe7f3004189d1bab2131a2ae0e6ea461173df12a37fc729"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261207140017_job_ledger_v4_controls_receipts.sql",
+      "sha256": "dedb26b9820c94ea573157a089011a1ee77cfd8cbb4f76426db091586ee8fa39",
+      "functions": [
+        {
+          "signature": "public.platform_claim_job_run(text,text,integer,jsonb)",
+          "beforeSha256": "f72aff7f202f0b5d2be316a47d0f7f0413402b8bd56eeb241e8358cb4913c9cd",
+          "afterSha256": "e4c058dc9aebfee46ef6f9ca30417c1b84e31fda0d3d47acd7752f665a560726"
+        },
+        {
+          "signature": "public.platform_claim_job_run_v4(text,text,text,integer,jsonb,boolean)",
+          "beforeSha256": null,
+          "afterSha256": "630e48fe2e82bfeb4f2fdd88fa7796dcd0450c9a1c86876f335d78eb6a2f28df"
+        },
+        {
+          "signature": "public.platform_control_set_job_config(text,integer,text,text,jsonb,text,text,boolean)",
+          "beforeSha256": null,
+          "afterSha256": "2097b7ef65665725056befdf2b1d7836edc357ce6ddb96bd34ebe9921e30b151"
+        },
+        {
+          "signature": "public.platform_control_get_job_receipt(text,text)",
+          "beforeSha256": null,
+          "afterSha256": "545fdbd896d0a952bde5d6e2506f7be91fbe30acd798f814b79cceebe3247b17"
+        },
+        {
+          "signature": "public.platform_control_get_job_config(text)",
+          "beforeSha256": null,
+          "afterSha256": "a79fa6053e74e35c4dcc9116a6906f067f472ee7afaa9a87b7d031bcbb409efa"
         }
       ]
     }

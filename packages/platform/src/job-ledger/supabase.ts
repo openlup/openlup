@@ -7,11 +7,14 @@
 
 import type {
   PlatformJobBackstopState,
+  PlatformJobClaim,
+  PlatformJobClaimOptions,
   PlatformJobFinishStatus,
   PlatformJobFinishSummary,
   PlatformJobInvocation,
   PlatformJobRunLedgerPort,
 } from "./ports.js";
+import { firstRpcRow, plainRecord } from "./rpcRows.js";
 
 export type PlatformJobDriver = "manual_admin" | "pg_cron" | "vercel_cron" | "worker";
 
@@ -92,6 +95,21 @@ function claimResult(data: unknown): { acquired: boolean; runId: string | null; 
   };
 }
 
+function claimV4Result(data: unknown): PlatformJobClaim {
+  const record = firstRpcRow(data);
+  const configRevision = typeof record?.config_revision === "number" && Number.isInteger(record.config_revision)
+    ? record.config_revision
+    : undefined;
+  return {
+    acquired: record?.acquired === true,
+    runId: typeof record?.run_id === "string" ? record.run_id : null,
+    reason: typeof record?.reason === "string" ? record.reason : "unknown",
+    runtimeConfig: Object.freeze(plainRecord(record?.runtime_config) ?? {}),
+    ...(configRevision !== undefined ? { configRevision } : {}),
+    overrideExpiresAt: typeof record?.override_expires_at === "string" ? record.override_expires_at : null,
+  };
+}
+
 export interface ManagedJobRunOptions {
   /** Release and deployment identity merged into every claim and finish row's metadata. */
   releaseCorrelation: () => Record<string, string | null>;
@@ -104,8 +122,8 @@ export interface SupabasePlatformJobRunLedgerOptions extends ManagedJobRunOption
   backstopReadError: string;
   /** Message of the error thrown when the latest terminal run cannot be read. */
   checkpointReadError: string;
-  /** @experimental Managed RPC protocol generation (`"v2"` default for 1.x compatibility; `"v3"` for fence-checked v3 RPCs). */
-  protocol?: "v2" | "v3";
+  /** @experimental Managed RPC protocol generation (`"v2"` default for 1.x compatibility; `"v3"` for fence-checked v3 RPCs; `"v4"` for runtimeConfig/pause-override/min-interval controls). */
+  protocol?: "v2" | "v3" | "v4";
 }
 
 function validateV3Invocation(invocation: PlatformJobInvocation): { triggerKind: PlatformJobInvocation["triggerKind"]; invocationSource: string } {
@@ -138,6 +156,31 @@ async function rpcClaimJobRunV3(
   });
   if (error) throw new Error(error.message ?? "platform_claim_job_run_v3 failed");
   return claimResult(data);
+}
+
+async function rpcClaimJobRunV4(
+  client: PlatformJobClient,
+  jobName: string,
+  invocation: PlatformJobInvocation,
+  leaseSeconds: number,
+  options: ManagedJobRunOptions,
+  claimOptions?: PlatformJobClaimOptions,
+): Promise<PlatformJobClaim> {
+  const { triggerKind, invocationSource } = validateV3Invocation(invocation);
+  const { data, error } = await client.rpc("platform_claim_job_run_v4", {
+    p_job_name: jobName,
+    p_trigger_kind: triggerKind,
+    p_invocation_source: invocationSource,
+    p_lease_seconds: leaseSeconds,
+    p_metadata: {
+      triggerKind,
+      invocationSource,
+      ...options.releaseCorrelation(),
+    },
+    p_override_pause: claimOptions?.overridePause === true,
+  });
+  if (error) throw new Error(error.message ?? "platform_claim_job_run_v4 failed");
+  return claimV4Result(data);
 }
 
 async function rpcFinishJobRunV3(
@@ -271,6 +314,31 @@ export function createManagedJobRunV3Calls(options: ManagedJobRunOptions) {
   };
 }
 
+/** @experimental Managed v4 helpers returning effective `runtimeConfig`, `configRevision`, and boolean finish fence status without altering `createManagedJobRunCalls()`. */
+export function createManagedJobRunV4Calls(options: ManagedJobRunOptions) {
+  return {
+    claimJobRunV4(
+      client: PlatformJobClient,
+      jobName: string,
+      invocation: PlatformJobInvocation,
+      leaseSeconds = 900,
+      claimOptions?: PlatformJobClaimOptions,
+    ) {
+      return rpcClaimJobRunV4(client, jobName, invocation, leaseSeconds, options, claimOptions);
+    },
+    finishJobRunV3Checked(
+      client: PlatformJobClient,
+      jobName: string,
+      runId: string,
+      status: PlatformJobFinishStatus,
+      result: PlatformJobFinishSummary,
+      extraMetadata?: Record<string, unknown>,
+    ): Promise<boolean> {
+      return rpcFinishJobRunV3(client, jobName, runId, status, result, options, extraMetadata);
+    },
+  };
+}
+
 /** Managed adapter for the semantic job-run port. */
 export function createSupabasePlatformJobRunLedger(
   client: PlatformJobSupabaseClient,
@@ -278,7 +346,13 @@ export function createSupabasePlatformJobRunLedger(
 ): PlatformJobRunLedgerPort {
   const protocol = options.protocol ?? "v2";
   return {
-    async claimJobRun(jobName, invocation, leaseSeconds = 900) {
+    async claimJobRun(jobName, invocation, leaseSeconds = 900, claimOptions) {
+      if (protocol === "v4") {
+        return rpcClaimJobRunV4(client, jobName, invocation, leaseSeconds, options, claimOptions);
+      }
+      if (claimOptions?.overridePause === true) {
+        throw new Error("platform_job_override_pause_requires_v4");
+      }
       if (protocol === "v3") {
         return rpcClaimJobRunV3(client, jobName, invocation, leaseSeconds, options);
       }
@@ -298,7 +372,7 @@ export function createSupabasePlatformJobRunLedger(
     },
 
     async finishJobRun(jobName, runId, invocation, status, result, extraMetadata) {
-      if (protocol === "v3") {
+      if (protocol === "v3" || protocol === "v4") {
         const { triggerKind, invocationSource } = validateV3Invocation(invocation);
         return rpcFinishJobRunV3(client, jobName, runId, status, result, options, {
           ...(extraMetadata ?? {}),
@@ -354,9 +428,4 @@ export function createSupabasePlatformJobRunLedger(
       return plainRecord(data?.metadata);
     },
   };
-}
-
-function plainRecord(value: unknown): Record<string, unknown> | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-  return { ...(value as Record<string, unknown>) };
 }

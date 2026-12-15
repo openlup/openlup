@@ -15,6 +15,8 @@ export async function runOutboxDispatchWorker(deps: {
   registry: OutboxHandlerRegistry;
   config: OutboxDispatchConfig;
   knownEventTypes?: readonly string[];
+  beforeBatch?: () => Promise<{ allowed: true } | { allowed: false; reason: string }>;
+  configRevision?: number;
   diagnostics?: OutboxQueueDiagnostics;
   clock?: Clock;
   logger?: OutboxLogger;
@@ -23,6 +25,8 @@ export async function runOutboxDispatchWorker(deps: {
   const { result } = await runOutboxDrainLoop({
     store: deps.store,
     admissionGuarded: false,
+    beforeBatch: deps.beforeBatch,
+    configRevision: deps.configRevision,
     claimBatch: async (input) => {
       const rows = await deps.store.claimBatch(input);
       return rows.length === 0 ? { kind: "empty" } : { kind: "claimed", rows };

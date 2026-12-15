@@ -963,6 +963,31 @@ it("exports class markers for restored cross-client destination links and preser
         return parsed;
       });
       expect(normalizedOrders).toEqual(retained.commerce_orders!.map(raw => JSON.parse(raw) as Record<string, unknown>));
+      const normalizedJobControls = upgradedCensus.platform_job_controls!.map(raw => {
+        const {
+          allowed_trigger_kinds,
+          paused_until,
+          min_interval_seconds,
+          base_runtime_config,
+          override_runtime_config,
+          override_expires_at,
+          config_revision,
+          updated_by,
+          code_locked,
+          ...prior
+        } = JSON.parse(raw) as Record<string, unknown>;
+        expect(allowed_trigger_kinds).toBeNull();
+        expect(paused_until).toBeNull();
+        expect(min_interval_seconds).toBeNull();
+        expect(base_runtime_config).toEqual({});
+        expect(override_runtime_config).toBeNull();
+        expect(override_expires_at).toBeNull();
+        expect(config_revision).toBe(1);
+        expect(updated_by).toBeNull();
+        expect(code_locked).toBe(false);
+        return prior;
+      });
+      expect(normalizedJobControls).toEqual(retained.platform_job_controls!.map(raw => JSON.parse(raw) as Record<string, unknown>));
       const addedPolicy = upgradedCensus.client_absorption_policy!.filter(raw => !retained.client_absorption_policy!.includes(raw));
       expect(addedPolicy.map(raw => JSON.parse(raw))).toEqual([{
         table_name: "subscription_terms_acceptances",
@@ -972,6 +997,7 @@ it("exports class markers for restored cross-client destination links and preser
       expect({
         ...upgradedCensus,
         commerce_orders: retained.commerce_orders,
+        platform_job_controls: retained.platform_job_controls,
         subscription_renewal_terms: retained.subscription_renewal_terms,
         client_absorption_policy: upgradedCensus.client_absorption_policy!.filter(raw => retained.client_absorption_policy!.includes(raw)),
       }).toEqual(retained);

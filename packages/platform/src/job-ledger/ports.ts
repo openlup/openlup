@@ -9,6 +9,7 @@ import type { JobLeasePort } from "@openlup/core/platform-runtime";
 
 export type {
   PlatformJobClaim,
+  PlatformJobClaimOptions,
   PlatformJobFinishStatus,
   PlatformJobFinishSummary,
   PlatformJobInvocation,

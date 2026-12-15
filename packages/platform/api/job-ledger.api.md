@@ -326,22 +326,110 @@ export interface SupabaseDataGatewayOptions {
 export declare function createSupabaseDataGateway(env: SupabaseDataGatewayEnv, options: SupabaseDataGatewayOptions): DataGatewayPort;
 export {};
 ```
+## dist/job-ledger/configControls.d.ts
+
+```ts
+import type { PgQueryExecutor } from "../data/index.js";
+import type { PlatformJobTriggerKind } from "./ports.js";
+import type { PlatformJobClient } from "./supabase.js";
+/** @experimental Mutable patch accepted by `platform_control_set_job_config`. */
+export interface PlatformJobConfigPatch {
+    enabled?: boolean;
+    pausedUntil?: string | null;
+    minIntervalSeconds?: number | null;
+    baseRuntimeConfig?: Readonly<Record<string, unknown>>;
+    overrideRuntimeConfig?: Readonly<Record<string, unknown>> | null;
+    overrideExpiresAt?: string | null;
+    allowedTriggerKinds?: readonly PlatformJobTriggerKind[];
+    codeLocked?: boolean;
+}
+/** @experimental Control state projected from `platform_control_get_job_config`. */
+export interface PlatformJobConfigControlState {
+    jobName: string;
+    enabled: boolean;
+    pausedUntil: string | null;
+    minIntervalSeconds: number | null;
+    baseRuntimeConfig: Readonly<Record<string, unknown>>;
+    overrideRuntimeConfig: Readonly<Record<string, unknown>> | null;
+    overrideExpiresAt: string | null;
+    effectiveRuntimeConfig: Readonly<Record<string, unknown>>;
+    allowedTriggerKinds: readonly PlatformJobTriggerKind[] | null;
+    configRevision: number;
+    updatedBy: string | null;
+    codeLocked: boolean;
+    updatedAt: string;
+}
+/** @experimental Durable audit receipt recorded by `platform_control_set_job_config`. */
+export interface PlatformJobConfigReceipt {
+    jobName: string;
+    idempotencyKey: string;
+    payloadDigest: string;
+    expectedRevision: number;
+    resultingRevision: number;
+    executorOperatorId: string;
+    approvedByRef: string;
+    appliedPatch: Readonly<Record<string, unknown>>;
+    resultingState: Readonly<Record<string, unknown>>;
+    createdAt: string;
+}
+/** @experimental Inputs for an idempotent, revision-fenced `v4` job config update. */
+export interface PlatformJobConfigApplyInput {
+    jobName: string;
+    expectedRevision: number;
+    idempotencyKey: string;
+    patch: PlatformJobConfigPatch;
+    executorOperatorId: string;
+    approvedByRef: string;
+    forceCritical?: boolean;
+    /** Optional operator-approved SHA-256 digest checked locally against the canonical patch before applying. */
+    expectedDigest?: string;
+}
+/** @experimental Outcome returned by `applyPostgresJobConfig` / `applyManagedJobConfig`. */
+export interface PlatformJobConfigApplyResult {
+    outcome: "applied" | "replayed";
+    replayed: boolean;
+    jobName: string;
+    idempotencyKey: string;
+    payloadDigest: string;
+    expectedRevision: number;
+    resultingRevision: number;
+    executorOperatorId: string;
+    approvedByRef: string;
+    resultingState: Readonly<Record<string, unknown>>;
+    createdAt: string;
+}
+/** @experimental Compute the deterministic canonical SHA-256 hex digest for a validated job config patch. */
+export declare function computeJobConfigPatchDigest(patch: PlatformJobConfigPatch): string;
+/** @experimental Read one or all `v4` job control records through PostgreSQL `platform_control_get_job_config`. */
+export declare function readPostgresJobConfig(executor: PgQueryExecutor, jobName?: string): Promise<PlatformJobConfigControlState[]>;
+/** @experimental Read one or all `v4` job control records through managed RPC `platform_control_get_job_config`. */
+export declare function readManagedJobConfig(client: PlatformJobClient, jobName?: string): Promise<PlatformJobConfigControlState[]>;
+/** @experimental Apply a CAS-fenced, idempotent `v4` job config update through PostgreSQL `platform_control_set_job_config`. */
+export declare function applyPostgresJobConfig(executor: PgQueryExecutor, input: PlatformJobConfigApplyInput): Promise<PlatformJobConfigApplyResult>;
+/** @experimental Apply a CAS-fenced, idempotent `v4` job config update through managed RPC `platform_control_set_job_config`. */
+export declare function applyManagedJobConfig(client: PlatformJobClient, input: PlatformJobConfigApplyInput): Promise<PlatformJobConfigApplyResult>;
+/** @experimental Fetch a stored `v4` job config receipt by `(jobName, idempotencyKey)` from PostgreSQL. */
+export declare function readPostgresJobConfigReceipt(executor: PgQueryExecutor, jobName: string, idempotencyKey: string): Promise<PlatformJobConfigReceipt | null>;
+/** @experimental Fetch a stored `v4` job config receipt by `(jobName, idempotencyKey)` through managed RPC. */
+export declare function readManagedJobConfigReceipt(client: PlatformJobClient, jobName: string, idempotencyKey: string): Promise<PlatformJobConfigReceipt | null>;
+```
 ## dist/job-ledger/index.d.ts
 
 ```ts
-export type { PlatformJobBackstopState, PlatformJobClaim, PlatformJobFinishStatus, PlatformJobFinishSummary, PlatformJobInvocation, PlatformJobRunLedgerPort, PlatformJobTriggerKind, } from "./ports.js";
+export type { PlatformJobBackstopState, PlatformJobClaim, PlatformJobClaimOptions, PlatformJobFinishStatus, PlatformJobFinishSummary, PlatformJobInvocation, PlatformJobRunLedgerPort, PlatformJobTriggerKind, } from "./ports.js";
 export type { PgQueryExecutor } from "../data/index.js";
 export { createPostgresPlatformJobRunLedger, type PostgresPlatformJobRunLedgerOptions, } from "./postgres.js";
-export { JOB_RUN_LEDGER_MIGRATIONS, JOB_RUN_LEDGER_PRUNE_SQL_URL, JOB_RUN_LEDGER_SQL_URL, JOB_RUN_LEDGER_V3_SQL_URL, } from "./sql.js";
+export { JOB_RUN_LEDGER_MIGRATIONS, JOB_RUN_LEDGER_PRUNE_SQL_URL, JOB_RUN_LEDGER_SQL_URL, JOB_RUN_LEDGER_V3_SQL_URL, JOB_RUN_LEDGER_V4_SQL_URL, } from "./sql.js";
+export { applyManagedJobConfig, applyPostgresJobConfig, computeJobConfigPatchDigest, readManagedJobConfig, readManagedJobConfigReceipt, readPostgresJobConfig, readPostgresJobConfigReceipt, type PlatformJobConfigApplyInput, type PlatformJobConfigApplyResult, type PlatformJobConfigControlState, type PlatformJobConfigPatch, type PlatformJobConfigReceipt, } from "./configControls.js";
 export { pruneManagedJobRuns, prunePostgresJobRuns, type JobRunPruneOptions, type JobRunPruneResult, } from "./retention.js";
 export { checkManagedRuntimeIdentity, checkPostgresRuntimeIdentity, type PlatformRuntimeIdentityCheck, type PlatformRuntimeIdentityEnvironmentClass, type PlatformRuntimeIdentityExpectation, type PlatformRuntimeIdentityStatus, } from "./runtimeIdentity.js";
-export { createManagedJobRunCalls, createManagedJobRunV3Calls, createSupabasePlatformJobRunLedger, platformJobInvocationForDriver, type ManagedJobRunOptions, type PlatformJobClient, type PlatformJobDriver, type PlatformJobSupabaseClient, type SupabasePlatformJobRunLedgerOptions, } from "./supabase.js";
+export { createManagedJobRunCalls, createManagedJobRunV3Calls, createManagedJobRunV4Calls, createSupabasePlatformJobRunLedger, platformJobInvocationForDriver, type ManagedJobRunOptions, type PlatformJobClient, type PlatformJobDriver, type PlatformJobSupabaseClient, type SupabasePlatformJobRunLedgerOptions, } from "./supabase.js";
 ```
 ## dist/job-ledger/ports.d.ts
 
 ```ts
 import type { JobLeasePort } from "@openlup/core/platform-runtime";
-export type { PlatformJobClaim, PlatformJobFinishStatus, PlatformJobFinishSummary, PlatformJobInvocation, PlatformJobTriggerKind, } from "@openlup/core/platform-runtime";
+export type { PlatformJobClaim, PlatformJobClaimOptions, PlatformJobFinishStatus, PlatformJobFinishSummary, PlatformJobInvocation, PlatformJobTriggerKind, } from "@openlup/core/platform-runtime";
 export type PlatformJobBackstopState = {
     lastStatus: string | null;
     lastSuccessAt: string | null;
@@ -361,6 +449,8 @@ export interface PostgresPlatformJobRunLedgerOptions {
     releaseCorrelation: () => Record<string, string | null>;
     /** Failure reason recorded when a failed run's summary carries none. */
     defaultFailureReason: string;
+    /** @experimental Native SQL protocol generation (`"v3"` default for 1.x callers; `"v4"` for runtimeConfig, pause override, and min-interval controls). */
+    protocol?: "v3" | "v4";
 }
 /** Direct PostgreSQL adapter for the public neutral-vocabulary job-control rail. */
 export declare function createPostgresPlatformJobRunLedger(executor: PgQueryExecutor, options: PostgresPlatformJobRunLedgerOptions): PlatformJobRunLedgerPort;
@@ -436,6 +526,8 @@ export declare const JOB_RUN_LEDGER_SQL_URL: URL;
 export declare const JOB_RUN_LEDGER_V3_SQL_URL: URL;
 /** @experimental SQL migration URL adding `public.platform_job_runs_prune`. */
 export declare const JOB_RUN_LEDGER_PRUNE_SQL_URL: URL;
+/** @experimental SQL migration URL adding `v4` job controls, pause enforcement, and owner-only config receipts. */
+export declare const JOB_RUN_LEDGER_V4_SQL_URL: URL;
 /** Every job-run ledger migration, ordered by migration identity. */
 export declare const JOB_RUN_LEDGER_MIGRATIONS: ReadonlyArray<{
     readonly id: string;
@@ -445,7 +537,7 @@ export declare const JOB_RUN_LEDGER_MIGRATIONS: ReadonlyArray<{
 ## dist/job-ledger/supabase.d.ts
 
 ```ts
-import type { PlatformJobFinishStatus, PlatformJobFinishSummary, PlatformJobInvocation, PlatformJobRunLedgerPort } from "./ports.js";
+import type { PlatformJobClaim, PlatformJobClaimOptions, PlatformJobFinishStatus, PlatformJobFinishSummary, PlatformJobInvocation, PlatformJobRunLedgerPort } from "./ports.js";
 export type PlatformJobDriver = "manual_admin" | "pg_cron" | "vercel_cron" | "worker";
 type RpcResult<T> = {
     data: T | null;
@@ -503,8 +595,8 @@ export interface SupabasePlatformJobRunLedgerOptions extends ManagedJobRunOption
     backstopReadError: string;
     /** Message of the error thrown when the latest terminal run cannot be read. */
     checkpointReadError: string;
-    /** @experimental Managed RPC protocol generation (`"v2"` default for 1.x compatibility; `"v3"` for fence-checked v3 RPCs). */
-    protocol?: "v2" | "v3";
+    /** @experimental Managed RPC protocol generation (`"v2"` default for 1.x compatibility; `"v3"` for fence-checked v3 RPCs; `"v4"` for runtimeConfig/pause-override/min-interval controls). */
+    protocol?: "v2" | "v3" | "v4";
 }
 /** The managed v2/v3 compatibility calls, bound to the deployment's release correlation. */
 export declare function createManagedJobRunCalls(options: ManagedJobRunOptions): {
@@ -528,6 +620,11 @@ export declare function createManagedJobRunV3Calls(options: ManagedJobRunOptions
         runId: string | null;
         reason: string;
     }>;
+    finishJobRunV3Checked(client: PlatformJobClient, jobName: string, runId: string, status: PlatformJobFinishStatus, result: PlatformJobFinishSummary, extraMetadata?: Record<string, unknown>): Promise<boolean>;
+};
+/** @experimental Managed v4 helpers returning effective `runtimeConfig`, `configRevision`, and boolean finish fence status without altering `createManagedJobRunCalls()`. */
+export declare function createManagedJobRunV4Calls(options: ManagedJobRunOptions): {
+    claimJobRunV4(client: PlatformJobClient, jobName: string, invocation: PlatformJobInvocation, leaseSeconds?: number, claimOptions?: PlatformJobClaimOptions): Promise<PlatformJobClaim>;
     finishJobRunV3Checked(client: PlatformJobClient, jobName: string, runId: string, status: PlatformJobFinishStatus, result: PlatformJobFinishSummary, extraMetadata?: Record<string, unknown>): Promise<boolean>;
 };
 /** Managed adapter for the semantic job-run port. */

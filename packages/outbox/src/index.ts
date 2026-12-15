@@ -4,7 +4,7 @@ export { runImmediateAggregateDrain } from "./immediate.js";
 export type { ImmediateAggregateDrainDeps } from "./immediate.js";
 export { OutboxHandlerExecutionTrace } from "./trace.js";
 export { uniqueRegistry, composeHandlers, composeIndependentHandlers, claimAllowlist } from "./registry.js";
-export { readOutboxDispatchConfig, validateScheduledConfig } from "./config.js";
+export { readOutboxDispatchConfig, validateScheduledConfig, resolveOutboxRunConfig, resolveImmediateRunConfig } from "./config.js";
 export { buildOutboxEnqueue } from "./enqueue.js";
 export type { EnqueueEvent } from "./enqueue.js";
 export { withPayloadSchema } from "./typedEvents.js";

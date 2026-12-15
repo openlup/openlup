@@ -21,6 +21,10 @@ import type { OutboxDispatchConfig } from "./contracts.js";
  * numeric defaults and bounds.
  */
 export declare function readOutboxDispatchConfig(env: Record<string, string | undefined>, prefix?: string): OutboxDispatchConfig;
+/** @experimental Resolve an immutable per-run dispatch config copy by validating runtime overrides before the first scheduled effect. */
+export declare function resolveOutboxRunConfig(base: OutboxDispatchConfig, runtimeConfig: Readonly<Record<string, unknown>> | undefined, hostLimitSeconds: number, timeouts: readonly number[]): Readonly<OutboxDispatchConfig>;
+/** @experimental Resolve an immutable per-run immediate drain config copy by validating runtime overrides before the first claim. */
+export declare function resolveImmediateRunConfig(base: OutboxDispatchConfig, runtimeConfig: Readonly<Record<string, unknown>> | undefined): Readonly<OutboxDispatchConfig>;
 /** @beta Scheduled configuration is stricter than the bare immediate worker. */
 export declare function validateScheduledConfig(config: OutboxDispatchConfig, hostLimitSeconds: number, timeouts: readonly number[]): void;
 ```
@@ -135,10 +139,14 @@ export interface OutboxDispatchRunResult {
     byEventType: Record<string, Record<string, number>>;
     discardedEventIds: string[];
     queue?: Record<string, unknown>;
+    /** @experimental Control configuration revision applied to this dispatch run. */
+    configRevision?: number;
 }
 export type OutboxSnoozeScope = "all" | "event_type";
 export interface OutboxDispatchConfig {
     batchSize: number;
+    /** @experimental Maximum total events to claim across all batches in one run (leaves `batchSize` strictly per-batch). */
+    maxEventsPerRun?: number;
     maxAttempts: number;
     visibilitySeconds: number;
     backoffBaseSeconds: number;
@@ -207,11 +215,26 @@ export interface OutboxFactoryPorts {
     buildHandlers(run: {
         runId: string;
         invocation: PlatformJobInvocation;
+        runtimeConfig?: Readonly<Record<string, unknown>>;
+        configRevision?: number;
     }): Promise<OutboxHandlerRegistry | HandlerScope> | OutboxHandlerRegistry | HandlerScope;
     beforeDispatch?(run: {
         runId: string;
         invocation: PlatformJobInvocation;
+        runtimeConfig?: Readonly<Record<string, unknown>>;
+        configRevision?: number;
     }): Promise<Record<string, unknown>>;
+    /** @experimental Optional per-batch admission check run before each `claimBatch` call (in-flight batches finish cleanly). */
+    checkBatchAdmission?(run: {
+        runId: string;
+        invocation: PlatformJobInvocation;
+        configRevision?: number;
+    }): Promise<{
+        allowed: true;
+    } | {
+        allowed: false;
+        reason: string;
+    }>;
     diagnostics?: OutboxQueueDiagnostics;
     clock?: Clock;
     logger?: OutboxLogger;
@@ -243,6 +266,7 @@ export interface OutboxScheduleResult {
         failures: number;
         skipped: boolean;
         reason?: string;
+        configRevision?: number;
     };
     finishApplied?: boolean;
 }
@@ -273,6 +297,10 @@ export interface ImmediateAggregateDrainDeps {
     aggregateType: string;
     aggregateId: string;
     config: OutboxDispatchConfig;
+    /** @experimental Optional runtime config overrides resolved into an immutable per-run copy before the first claim. */
+    runtimeConfig?: Readonly<Record<string, unknown>>;
+    /** @experimental Control configuration revision stamped onto the run result when supplied. */
+    configRevision?: number;
     knownEventTypes?: readonly string[];
     diagnostics?: OutboxQueueDiagnostics;
     clock?: Clock;
@@ -301,7 +329,7 @@ export { runImmediateAggregateDrain } from "./immediate.js";
 export type { ImmediateAggregateDrainDeps } from "./immediate.js";
 export { OutboxHandlerExecutionTrace } from "./trace.js";
 export { uniqueRegistry, composeHandlers, composeIndependentHandlers, claimAllowlist } from "./registry.js";
-export { readOutboxDispatchConfig, validateScheduledConfig } from "./config.js";
+export { readOutboxDispatchConfig, validateScheduledConfig, resolveOutboxRunConfig, resolveImmediateRunConfig } from "./config.js";
 export { buildOutboxEnqueue } from "./enqueue.js";
 export type { EnqueueEvent } from "./enqueue.js";
 export { withPayloadSchema } from "./typedEvents.js";
@@ -357,6 +385,13 @@ export declare function runOutboxDispatchWorker(deps: {
     registry: OutboxHandlerRegistry;
     config: OutboxDispatchConfig;
     knownEventTypes?: readonly string[];
+    beforeBatch?: () => Promise<{
+        allowed: true;
+    } | {
+        allowed: false;
+        reason: string;
+    }>;
+    configRevision?: number;
     diagnostics?: OutboxQueueDiagnostics;
     clock?: Clock;
     logger?: OutboxLogger;
