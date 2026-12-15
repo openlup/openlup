@@ -198,10 +198,32 @@ describe("openlup jobs CLI (read-only list|show|explain|doctor)", () => {
     const badFlag = await runCli(["jobs", "list", "--bogus-flag", "--json"]);
     expect(badFlag.exitCode).toBe(64);
 
+    const blankApp = await runCli(["jobs", "doctor", "--app", "   ", "--json"]);
+    expect(blankApp.exitCode).toBe(64);
+
+    const badAsOf = await runCli(["jobs", "doctor", "--as-of", "not-a-date", "--json"]);
+    expect(badAsOf.exitCode).toBe(64);
+
+    for (const code of [
+      "store_jobs_locked_cannot_unlock",
+      "store_jobs_locked_effects_immutable",
+      "store_jobs_duplicate_identity",
+      "scheduled_job_self_fenced_forbids_lease",
+      "scheduled_job_outer_lease_required",
+    ]) {
+      const explained = await runCli(["jobs", "explain", code, "--json"]);
+      expect(explained.exitCode, code).toBe(0);
+    }
+
     const missingApp = await runCli(["jobs", "doctor", "--app", "/nonexistent/app-does-not-exist.mjs", "--json"]);
     expect(missingApp.exitCode).toBe(74);
 
     const dir = await makeTempDir("openlup-jobs-cli-bad-");
+    const badShapeApp = join(dir, "bad-shape.mjs");
+    await fs.writeFile(badShapeApp, "export function createJobsInput() { return { composition: { projection: { jobs: 'invalid' } } }; }\n");
+    const badShapeRes = await runCli(["jobs", "list", "--app", badShapeApp, "--json"]);
+    expect(badShapeRes.exitCode).toBe(74);
+
     const throwingApp = join(dir, "throws.mjs");
     await fs.writeFile(throwingApp, "export function createJobsInput() { throw new Error('SECRET_DB_URL_LEAK'); }\n");
     const failRes = await runCli(["jobs", "list", "--app", throwingApp, "--json"]);

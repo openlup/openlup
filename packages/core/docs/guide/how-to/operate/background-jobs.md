@@ -57,7 +57,7 @@ export const storeJobs = composeStoreJobs(
       scope: "erp",
       owner: "store",
       editability: "codeLocked",
-      sourcePointer: "owned/host-mount.ts#erpSync",
+      sourcePointer: "application/erp-sync",
       schedule: { kind: "cron", expression: "*/10 * * * *" },
       fencing: "outer_lease",
       lease: { seconds: 300 },
@@ -73,21 +73,18 @@ export const storeJobs = composeStoreJobs(
 );
 ```
 
-- Wire custom handlers in the starter through `owned/host-mount.ts` (`selectBackgroundWork` / `scheduledJobHandlers`) rather than patching managed platform files so starter upgrades keep your extensions intact.
-
-Requires starter 1.6.0 or later; check `.starter-origin.json`.
-
+- Pass the composed `jobs` array as `schedulerJobs` and matching in-process handlers as `scheduledJobHandlers` to `createNodeHost().serveNode` (or configure reachable guarded HTTP entrypoints) as described in [Self-host background work](self-host.md#select-background-work).
 - `composeStoreJobs` produces a static JSON-safe `projection` and deterministic `definitionDigest` independent of wall-clock timestamps. Keep time-dependent state (`asOf`, `pausedUntil`, active overrides, live schedule previews) in `projectStoreJobsDeployment`.
-- Marking a custom job `editability: "codeLocked"` (or listing it in `locked`) prevents runtime overrides in composition and surfaces `job_code_locked_override_detected` if a stale database override exists.
+- Marking a custom job `editability: "codeLocked"` (or listing it in `locked`) prevents overrides in `composeStoreJobs` (`store_jobs_locked_cannot_unlock` / `store_jobs_locked_effects_immutable`) and surfaces `job_code_locked_override_detected` if a stale database override exists.
 
 ## Enforce fencing, outbox effects, and host margins
 
-- **Never double-lease a self-fenced job:** `outbox-dispatch`, `subscription-renewal`, `subscription-care`, and `platform-watchdog` own internal SQL locks (`fencing: "self_fenced"`). Supplying an outer `leaseSeconds` throws `store_job_double_lease_forbidden`. Conversely, `outer_lease` jobs without internal SQL locks require an explicit positive `lease` duration (`store_job_lease_required`).
+- **Never double-lease a self-fenced job:** `outbox-dispatch`, `subscription-renewal`, `subscription-care`, and `platform-watchdog` own internal SQL locks (`fencing: "self_fenced"`). Supplying an outer `leaseSeconds` on domain builders throws `store_job_double_lease_forbidden`, and attaching an outer `lease` to a `self_fenced` definition in `composeStoreJobs` throws `scheduled_job_self_fenced_forbids_lease`. Conversely, `outer_lease` jobs without internal SQL locks require an explicit positive `lease` duration (`store_job_lease_required` / `scheduled_job_outer_lease_required`).
 - **Keep one admission gate and shared effect handlers on outbox:** Runtime pause and dispatch controls gate both scheduled cron drains and immediate post-commit drains. Register all required downstream handlers (for example email plus ERP or CRM sync) together via `requiredEffects` so one worker path cannot mark an outbox row complete before a sibling handler runs.
 - **Leave host margin headroom:** Call `assertHostBudgetMargin` (or pass `hostTimeoutMs` to builders) so `softBudgetMs` / `timeoutMs` leaves at least `DEFAULT_HOST_MARGIN_MS` (2000 ms) before serverless or HTTP route timeouts abort an in-flight batch.
 
 ## Account for cron quantization and SQL readiness windows
 
-- **Discrete cron ticks quantize intervals:** On a 60 s HTTP cron clock, a `90 s` `cadence_seconds` gate skips every second 60 s tick and fires every `120 s` in the worst case. `projectCronManifest` and `evaluateJobHealth` compute worst-case `effectiveIntervalSeconds` + `queueDelaySeconds` + `estimatedRunDurationSeconds` (plus active overlap when `isRunning` is true) and emit `cron_cadence_quantized` or `job_constraint_max_gap_exceeded`.
+- **Discrete cron ticks quantize intervals:** On a 60 s HTTP cron clock, a `90 s` `cadence_seconds` gate skips every second 60 s tick and fires every `120 s` in the worst case. `projectCronManifest` and `evaluateJobHealth` compute `projectedMaxGapSeconds` (`effectiveIntervalSeconds + queueDelaySeconds + estimatedRunDurationSeconds`), include active `isRunning` duration in `observedGapSeconds`, and emit `cron_cadence_quantized` or `job_constraint_max_gap_exceeded`.
 - **Honor SQL freshness constraints:** Catalog promotion readiness SQL checks require `promotion-claim-sweep` success within `15 minutes` (900 s) and `platform-watchdog` `promotionReady=true` within `6 hours` (21600 s). Widening their schedules past those thresholds triggers `job_constraint_max_gap_exceeded` in `projectCronManifest` and `openlup jobs doctor`.
 - **Verify runtime identity before scheduling:** Ensure environment runtime identity is seeded (`job_runtime_identity_unseeded`) and matches the deployed host (`job_runtime_identity_mismatch`) before enabling cron dispatch, especially after database clones or restores.

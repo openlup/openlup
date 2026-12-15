@@ -171,21 +171,45 @@ const DIAGNOSTIC_EXPLANATIONS = new Map([
     fix: "Supply lease: { seconds: <positiveInt> } (or leaseSeconds in the domain builder).",
     recheck: "Run `openlup jobs doctor --app <module> --json`.",
   }],
-  ["store_jobs_code_locked_override", {
-    code: "store_jobs_code_locked_override",
+  ["store_jobs_locked_cannot_unlock", {
+    code: "store_jobs_locked_cannot_unlock",
     severity: "error",
-    summary: "An override targeted a job declared in the composition locked set.",
-    cause: "composeStoreJobs rejects overrides targeting codeLocked or locked instanceKeys to preserve adopter code ownership.",
-    fix: "Remove the conflicting override or unlock the job intentionally in store composition.",
+    summary: "An override attempted to relax a job marked editability=\"codeLocked\" to \"editable\".",
+    cause: "composeStoreJobs preserves code ownership by forbidding overrides that unlock codeLocked jobs.",
+    fix: "Remove editability: \"editable\" from overrides targeting this job, or unlock it in its store definition.",
     recheck: "Run `openlup jobs list --app <module> --json`.",
   }],
-  ["store_jobs_duplicate_instance_key", {
-    code: "store_jobs_duplicate_instance_key",
+  ["store_jobs_locked_effects_immutable", {
+    code: "store_jobs_locked_effects_immutable",
     severity: "error",
-    summary: "Custom or platform job definitions produced colliding instanceKey values.",
-    cause: "Two jobs in composeStoreJobs resolved to the same normalized instanceKey.",
-    fix: "Give multi-population or custom jobs distinct scope/instanceKey values.",
+    summary: "An override attempted to remove a declared requiredEffects entry from a codeLocked job.",
+    cause: "composeStoreJobs rejects overrides whose requiredEffects drop an effect pinned by a codeLocked definition (use addRequiredEffects to append).",
+    fix: "Keep all base requiredEffects intact or use addRequiredEffects in store overrides.",
+    recheck: "Run `openlup jobs show <id> --app <module> --json`.",
+  }],
+  ["store_jobs_duplicate_identity", {
+    code: "store_jobs_duplicate_identity",
+    severity: "error",
+    summary: "Job definitions or aliases resolved to a colliding instanceKey or alias identity.",
+    cause: "Two jobs in composeStoreJobs produced duplicate definition/instanceKey or alias identifiers across base/replace/custom sets.",
+    fix: "Give multi-population or custom jobs unique instanceKey, scope, and non-colliding aliases.",
     recheck: "Run `openlup jobs list --app <module> --json`.",
+  }],
+  ["scheduled_job_self_fenced_forbids_lease", {
+    code: "scheduled_job_self_fenced_forbids_lease",
+    severity: "error",
+    summary: "A store job definition declared both fencing=\"self_fenced\" and an outer scheduler lease.",
+    cause: "composeStoreJobs forbids attaching an outer lease to self_fenced jobs to avoid stacked or self-blocking locks.",
+    fix: "Remove `lease` from self_fenced definitions (pass `lease: null` in an override if switching a base job to self_fenced).",
+    recheck: "Run `openlup jobs doctor --app <module> --json`.",
+  }],
+  ["scheduled_job_outer_lease_required", {
+    code: "scheduled_job_outer_lease_required",
+    severity: "error",
+    summary: "A store job definition declared fencing=\"outer_lease\" without a positive integer lease duration.",
+    cause: "composeStoreJobs requires `{ seconds: <positiveInt> }` on outer_lease jobs that do not manage internal SQL locks.",
+    fix: "Add `lease: { seconds: <positiveInt> }` on the definition or override.",
+    recheck: "Run `openlup jobs doctor --app <module> --json`.",
   }],
   ["OPENLUP_E_JOBS_APP_UNKNOWN", {
     code: "OPENLUP_E_JOBS_APP_UNKNOWN",
@@ -276,7 +300,7 @@ async function loadAppJobsInput(appPath) {
   const normalized = raw && typeof raw === "object" && "projection" in raw && "jobs" in raw
     ? { composition: raw }
     : raw;
-  if (!normalized || typeof normalized !== "object" || !normalized.composition?.projection?.jobs) {
+  if (!normalized || typeof normalized !== "object" || !Array.isArray(normalized.composition?.projection?.jobs)) {
     return { ok: false, reason: "invalid_shape" };
   }
   return { ok: true, input: normalized };
@@ -371,7 +395,7 @@ export async function runJobsCommand(args) {
 
   let loadedApp = null;
   if (values.app !== undefined) {
-    if (values.app === "") {
+    if (!values.app.trim()) {
       const finding = makeFinding(
         "OPENLUP_E_CLI_INPUT",
         "Empty --app path passed to `openlup jobs`.",
@@ -575,6 +599,11 @@ export async function runJobsCommand(args) {
       hostTimeoutBudgetSeconds = parsePositiveIntOption(values["host-timeout-seconds"], "--host-timeout-seconds");
     } catch {
       const finding = makeFinding("OPENLUP_E_CLI_INPUT", "Invalid positive integer flag in `openlup jobs doctor`.", "--tick-granularity-seconds and --host-timeout-seconds require positive integers.", "Pass positive integer seconds.", "openlup jobs --help");
+      return emitResult(json, { command: "jobs doctor", state: "refused", exitCode: 64, findings: [finding] }, `${finding.code}: ${finding.observed}`);
+    }
+
+    if (values["as-of"] !== undefined && !Number.isFinite(Date.parse(values["as-of"]))) {
+      const finding = makeFinding("OPENLUP_E_CLI_INPUT", `Invalid --as-of timestamp "${values["as-of"]}".`, "asOf must be a valid ISO-8601 date-time string.", "Pass e.g. `--as-of 2099-01-01T00:00:00.000Z` or omit it.", "openlup jobs --help");
       return emitResult(json, { command: "jobs doctor", state: "refused", exitCode: 64, findings: [finding] }, `${finding.code}: ${finding.observed}`);
     }
 

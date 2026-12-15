@@ -97,10 +97,11 @@ Review the effect, uncertainty and any remediation before changing the policy.
 
 Use read-only discovery before changing job schedules, leases, or handlers:
 
-- `npx --no -- openlup jobs list --json` (add `--app ./owned/host-mount.ts` to inspect composed store jobs)
+- `npx --no -- openlup jobs list --json` (pass `--app ./jobs-observations.mjs` exporting `createJobsInput()` to inspect composed store jobs)
 - `npx --no -- openlup jobs show <id-or-alias> --json`
 - `npx --no -- openlup jobs explain <code-or-job-id> --json`
-- `npx --no -- openlup jobs doctor --app ./owned/host-mount.ts --json`
+- `npx --no -- openlup jobs doctor --app ./jobs-observations.mjs --json`
 
-See `node_modules/@openlup/core/docs/guide/how-to/operate/background-jobs.md` and
-`node_modules/@openlup/core/docs/guide/how-to/operate/jobs-catalogue.md` for self-fenced vs outer-lease rules, host timeout margins, clock quantization, and linked business policies. Keep store extensions wired through `owned/host-mount.ts`.
+See `node_modules/@openlup/core/docs/guide/how-to/operate/background-jobs.md`,
+`node_modules/@openlup/core/docs/guide/how-to/operate/jobs-catalogue.md`, and
+`node_modules/@openlup/core/docs/guide/how-to/operate/self-host.md#select-background-work` for self-fenced vs outer-lease rules, host timeout margins, clock quantization, `serveNode` handler wiring, and linked business policies.
