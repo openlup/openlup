@@ -10,15 +10,22 @@ import { areaPreflight, defaultPreflight, fastPreflight } from "./preflight/mode
 import { print, printTimings, runTimedCheck, type CheckTiming } from "./preflight/types.ts";
 
 export {
+  AFFECTED_MAX_ESTIMATED_WALL_MS,
+  AFFECTED_MAX_FILES,
+  AFFECTED_MAX_POSTGRES_FILES,
   CLIENT_SECRET_BOUNDARY_TRIGGER,
   CORE_SMOKE_TSCONFIG,
+  HOSTED_TESTS_LOCAL_TIMEOUT_MS,
   REPOSITORY_INVARIANT_TESTS,
   SITE_ROUTES_TRIGGER,
   affectedTestCandidates,
   areaGuardTests,
   coreSmokeTypecheckTrigger,
   coreSmokeTypecheckVerdict,
+  estimateHostedTestCost,
+  extractFailedVitestFiles,
   hostedTestsVerdict,
+  narrowAffectedRootFiles,
   separateTestFiles,
   skippedCases,
   testDiscoveryVerdict,
@@ -58,14 +65,15 @@ export {
 } from "./preflight/types.ts";
 
 const PREFLIGHT_HELP = `Usage:
-  node --experimental-strip-types scripts/preflight.ts [--fast | --area | --affected]
+  node --experimental-strip-types scripts/preflight.ts [--fast | --area | --affected [--full-affected]]
   node --experimental-strip-types scripts/preflight.ts --help
 
 Options:
-  --fast      Run the fast readiness gate on a clean committed checkout
-  --area      Run ESLint, migration manifest, area tooling guards, and SQL admission
-  --affected  Include affected and repository-wide tests and publication policy check
-  --help, -h  Show this help message`;
+  --fast           Run the fast readiness gate on a clean committed checkout
+  --area           Run ESLint, migration manifest, area tooling guards, and SQL admission
+  --affected       Include affected and repository-wide tests (budget-capped) and publication policy check
+  --full-affected  Maintainer-only with --affected: disable the local budget cap and 15-min timeout (agents must not use locally)
+  --help, -h       Show this help message`;
 
 export async function main(now: Date, args: readonly string[] = []): Promise<number> {
   if (args.includes("--help") || args.includes("-h")) {
@@ -76,8 +84,13 @@ export async function main(now: Date, args: readonly string[] = []): Promise<num
   const fast = args.includes("--fast");
   const area = args.includes("--area");
   const affected = args.includes("--affected");
+  const fullAffected = args.includes("--full-affected");
   if ((fast && area) || (fast && affected) || (area && affected)) {
     console.error("preflight: --fast, --area, and --affected are mutually exclusive");
+    return 2;
+  }
+  if (fullAffected && !affected) {
+    console.error("preflight: --full-affected requires --affected");
     return 2;
   }
   const optionalLocks = processEnvironment.GIT_OPTIONAL_LOCKS;
@@ -95,7 +108,7 @@ export async function main(now: Date, args: readonly string[] = []): Promise<num
     }
     if (fast) return await fastPreflight(now, started, timings);
     if (area) return await areaPreflight(started, timings, toolchain);
-    return await defaultPreflight(now, started, timings, toolchain, affected);
+    return await defaultPreflight(now, started, timings, toolchain, affected, fullAffected);
   } finally {
     if (optionalLocks === undefined) delete processEnvironment.GIT_OPTIONAL_LOCKS;
     else processEnvironment.GIT_OPTIONAL_LOCKS = optionalLocks;

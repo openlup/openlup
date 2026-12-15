@@ -111,6 +111,9 @@ export async function inventory(changes: readonly Change[]): Promise<CheckResult
     }
     return { check: "inventory", status: "PASS", detail: `${INVENTORY_PATH} matches the cached clean measurement for unchanged SQL closure (0 s)` };
   }
+  if (git(["status", "--porcelain=v1", "--", ...triggers], "stdout").trim()) {
+    return { check: "inventory", status: "WARN", detail: `${triggers.length} SQL file(s) have uncommitted working-tree changes; iterate with npm run sql:admit and targeted test:hosted, then commit SQL and run npm run inventory:refresh once before the final gate` };
+  }
   if ((await executeAsync("docker", ["info"], { timeout: 30_000 })).code !== 0) {
     return { check: "inventory", status: "WARN", detail: `${triggers.length} SQL file(s) changed but Docker is unavailable; run npm run inventory:refresh with Docker and commit ${INVENTORY_PATH}` };
   }

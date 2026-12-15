@@ -8,7 +8,7 @@ import { findAffectedTests } from "../affected-tests.mjs";
 import { TOOLING_INPUTS, excludedToolingTests } from "../ci-test-scope.mjs";
 import { SCRIPT, isTestEntry, sqlTreeChanges } from "./diff-checks.ts";
 import { execute, executeAsync, git } from "./exec.ts";
-import { lastLine, tail, type Change, type CheckResult, type Outcome, type SeparateTest, type TestSelection } from "./types.ts";
+import { lastLine, tail, type AffectedSelectionMeta, type Change, type CheckResult, type FanOutCulprit, type Outcome, type SeparateTest, type TestSelection } from "./types.ts";
 
 export const CORE_SMOKE_TSCONFIG = "packages/core/tsconfig.smoke.json";
 export const GUIDE_TRIGGER = /^(?:AGENTS\.md$|CONTRIBUTING\.md$|packages\/[^/]+\/(?:api\/|src\/|sql\/.*\.sql$|(?:AGENTS|README)\.md$|(?:package|release-gates)\.json$)|packages\/core\/(?:docs\/guide\/|scripts\/(?:documentation[^/]*|public-api-config)\.ts$)|packages\/platform\/settings-refusals\.json$|packages\/ui\/smoke\/neutrality\.ts$|config\/(?:environment-variables|documentation-guide-allowlist)\.json$)/u;
@@ -206,9 +206,86 @@ export function testDiscoveryVerdict(selection: TestSelection): CheckResult {
   };
 }
 
+type AffectedTestEntry = { path: string; reasons: string[] };
 type FindAffectedTestsFn = (options: { changedFiles: string[]; rootDir: string }) => {
-  affectedTests: Array<{ path: string; reasons: string[] }>;
+  affectedTests: AffectedTestEntry[];
+  depthByTest?: Record<string, number>;
+  culprits?: FanOutCulprit[];
 };
+
+export const AFFECTED_MAX_FILES = 150;
+export const AFFECTED_MAX_POSTGRES_FILES = 25;
+export const AFFECTED_MAX_ESTIMATED_WALL_MS = 10 * 60 * 1000;
+export const HOSTED_TESTS_LOCAL_TIMEOUT_MS = 15 * 60 * 1000;
+const HOSTED_VITEST_WORKERS = 3;
+const DEFAULT_POSTGRES_DURATION_MS = 45_000;
+const HOSTED_BOOT_OVERHEAD_MS = 10_000;
+const HIGH_RISK_DURABLE_TRIGGER = /^(?:packages\/platform\/src\/(?:payments|subscriptions|commerce|invoicing|pricing|promotions|identity|data|migrations|job-ledger)\/|packages\/outbox\/src\/|packages\/core\/src\/(?:payment|pricing|promo|subscription|outbox)\/|server\/adapters\/postgres\/|db\/|packages\/[^/]+\/sql\/)/u;
+const isPostgresTestFile = (filePath: string): boolean => /^(?:\.\/)?tests\/postgres(?:\/|$)/u.test(filePath);
+
+type ShardWeights = { defaultDurationMs: number; durationsMs: Record<string, number> };
+const shardWeightsCache = new Map<string, ShardWeights>();
+
+function loadShardWeights(rootDir: string): ShardWeights {
+  const cached = shardWeightsCache.get(rootDir);
+  if (cached) return cached;
+  let weights: ShardWeights = { defaultDurationMs: 18, durationsMs: {} };
+  try {
+    const raw = JSON.parse(readFileSync(resolve(rootDir, "config/vitest-shard-weights.json"), "utf8")) as {
+      defaultDurationMs?: unknown;
+      durationsMs?: unknown;
+    };
+    weights = {
+      defaultDurationMs: typeof raw.defaultDurationMs === "number" && raw.defaultDurationMs > 0 ? raw.defaultDurationMs : 18,
+      durationsMs: raw.durationsMs && typeof raw.durationsMs === "object" && !Array.isArray(raw.durationsMs)
+        ? (raw.durationsMs as Record<string, number>)
+        : {},
+    };
+  } catch {
+    // Missing shard weights fall back to conservative defaults.
+  }
+  shardWeightsCache.set(rootDir, weights);
+  return weights;
+}
+
+export type HostedCostEstimate = {
+  totalFiles: number;
+  postgresFiles: number;
+  totalDurationMs: number;
+  maxSingleFileMs: number;
+  estimatedWallMs: number;
+};
+
+export function estimateHostedTestCost(files: readonly string[], rootDir = process.cwd()): HostedCostEstimate {
+  const weights = loadShardWeights(rootDir);
+  let postgresFiles = 0;
+  let totalDurationMs = 0;
+  let maxSingleFileMs = 0;
+  for (const file of files) {
+    const isPg = isPostgresTestFile(file);
+    if (isPg) postgresFiles += 1;
+    const measured = weights.durationsMs[file];
+    const duration = typeof measured === "number" && measured > 0
+      ? measured
+      : (isPg ? DEFAULT_POSTGRES_DURATION_MS : weights.defaultDurationMs);
+    totalDurationMs += duration;
+    if (duration > maxSingleFileMs) maxSingleFileMs = duration;
+  }
+  const estimatedWallMs = files.length === 0
+    ? 0
+    : Math.max(maxSingleFileMs, Math.ceil(totalDurationMs / HOSTED_VITEST_WORKERS)) + HOSTED_BOOT_OVERHEAD_MS;
+  return { totalFiles: files.length, postgresFiles, totalDurationMs, maxSingleFileMs, estimatedWallMs };
+}
+
+function budgetExceededReasons(cost: HostedCostEstimate): string[] {
+  const reasons: string[] = [];
+  if (cost.totalFiles > AFFECTED_MAX_FILES) reasons.push(`${cost.totalFiles} files > ${AFFECTED_MAX_FILES}`);
+  if (cost.postgresFiles > AFFECTED_MAX_POSTGRES_FILES) reasons.push(`${cost.postgresFiles} postgres > ${AFFECTED_MAX_POSTGRES_FILES}`);
+  if (cost.estimatedWallMs > AFFECTED_MAX_ESTIMATED_WALL_MS) {
+    reasons.push(`est. ${(cost.estimatedWallMs / 60_000).toFixed(1)} min > ${AFFECTED_MAX_ESTIMATED_WALL_MS / 60_000} min`);
+  }
+  return reasons;
+}
 
 // Any change can break these repository-wide invariants, which the import graph does not reach.
 export const REPOSITORY_INVARIANT_TESTS = [
@@ -222,6 +299,53 @@ export const REPOSITORY_INVARIANT_TESTS = [
   "scripts/strip-types-entrypoint-specifiers.test.ts",
 ] as const;
 
+const INVARIANT_SET = new Set<string>(REPOSITORY_INVARIANT_TESTS);
+
+export function narrowAffectedRootFiles(
+  rootFiles: readonly string[],
+  affectedEntries: readonly AffectedTestEntry[],
+  depthByTest: Readonly<Record<string, number>> = {},
+  rootDir = process.cwd(),
+): {
+  files: string[];
+  narrowed: boolean;
+  narrowedReason?: string;
+  deferredFiles: string[];
+  deferredPostgresFiles: string[];
+  estimatedWallMs: number;
+  fullEstimatedWallMs: number;
+} {
+  const fullCost = estimateHostedTestCost(rootFiles, rootDir);
+  const exceeded = budgetExceededReasons(fullCost);
+  if (exceeded.length === 0) {
+    return { files: [...rootFiles], narrowed: false, deferredFiles: [], deferredPostgresFiles: [], estimatedWallMs: fullCost.estimatedWallMs, fullEstimatedWallMs: fullCost.estimatedWallMs };
+  }
+  const entryByPath = new Map(affectedEntries.map((entry) => [entry.path, entry]));
+  const isCoreHighSignal = (path: string): boolean => {
+    if (INVARIANT_SET.has(path)) return true;
+    const entry = entryByPath.get(path);
+    if (!entry) return true;
+    if (entry.reasons.some((r) => r === "direct" || r === "contract-pin" || r === "sibling-test")) return true;
+    return (depthByTest[path] ?? 0) <= 1;
+  };
+  const tier1 = rootFiles.filter((path) => isCoreHighSignal(path) || !isPostgresTestFile(path));
+  const kept = budgetExceededReasons(estimateHostedTestCost(tier1, rootDir)).length === 0 ? tier1 : rootFiles.filter(isCoreHighSignal);
+  const keptSet = new Set(kept);
+  const deferredFiles = rootFiles.filter((path) => !keptSet.has(path));
+  const deferredPostgresFiles = deferredFiles
+    .filter(isPostgresTestFile)
+    .sort((a, b) => ((depthByTest[a] ?? 99) - (depthByTest[b] ?? 99)) || (a < b ? -1 : a > b ? 1 : 0));
+  return {
+    files: kept,
+    narrowed: deferredFiles.length > 0,
+    narrowedReason: exceeded.join(", "),
+    deferredFiles,
+    deferredPostgresFiles,
+    estimatedWallMs: estimateHostedTestCost(kept, rootDir).estimatedWallMs,
+    fullEstimatedWallMs: fullCost.estimatedWallMs,
+  };
+}
+
 export function affectedTestCandidates(changes: readonly Change[], rootDir = process.cwd()): string[] {
   const allPaths = changes.map(({ path }) => path);
   if (allPaths.length === 0) return [];
@@ -230,26 +354,95 @@ export function affectedTestCandidates(changes: readonly Change[], rootDir = pro
   return [...new Set([...direct, ...affectedTests.map(({ path }) => path)])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-export function discoverTests(changes: readonly Change[], affected = false): TestSelection {
-  const candidates = affected
-    ? [...new Set([
-      ...affectedTestCandidates(changes),
-      ...REPOSITORY_INVARIANT_TESTS.filter((path) => existsSync(path)),
-    ])].sort()
-    : changes.filter(({ path, deleted }) => !deleted && isTestEntry(path)).map(({ path }) => path);
+export function discoverTests(changes: readonly Change[], affected = false, fullAffected = false): TestSelection {
+  if (!affected) {
+    const candidates = changes.filter(({ path, deleted }) => !deleted && isTestEntry(path)).map(({ path }) => path);
+    if (candidates.length === 0) return { files: [], separate: [], unknown: [] };
+    const files = vitestFiles(candidates);
+    const outside = candidates.filter((path) => !files.includes(path));
+    const separate = outside.length > 0 ? separateTestFiles(outside) : [];
+    return { files, separate, unknown: outside.filter((path) => !separate.some((entry) => entry.path === path)) };
+  }
+  const allPaths = changes.map(({ path }) => path);
+  const direct = changes.filter(({ path, deleted }) => !deleted && isTestEntry(path)).map(({ path }) => path);
+  const graphResult = allPaths.length > 0
+    ? (findAffectedTests as unknown as FindAffectedTestsFn)({ changedFiles: allPaths, rootDir: process.cwd() })
+    : { affectedTests: [], depthByTest: {}, culprits: [] };
+  const candidates = [...new Set([
+    ...direct,
+    ...graphResult.affectedTests.map(({ path }) => path),
+    ...REPOSITORY_INVARIANT_TESTS.filter((path) => existsSync(path)),
+  ])].sort();
   if (candidates.length === 0) return { files: [], separate: [], unknown: [] };
-  const files = vitestFiles(candidates);
-  const outside = candidates.filter((path) => !files.includes(path));
+  const rootFiles = vitestFiles(candidates);
+  const outside = candidates.filter((path) => !rootFiles.includes(path));
   const separate = outside.length > 0 ? separateTestFiles(outside) : [];
-  return { files, separate, unknown: outside.filter((path) => !separate.some((entry) => entry.path === path)) };
+  const unknown = outside.filter((path) => !separate.some((entry) => entry.path === path));
+  const fullCost = estimateHostedTestCost(rootFiles);
+  const highRiskDurableChange = allPaths.some((path) => HIGH_RISK_DURABLE_TRIGGER.test(path));
+  const narrowedResult = fullAffected
+    ? { files: rootFiles, narrowed: false, narrowedReason: undefined, deferredFiles: [] as string[], deferredPostgresFiles: [] as string[], estimatedWallMs: fullCost.estimatedWallMs, fullEstimatedWallMs: fullCost.estimatedWallMs }
+    : narrowAffectedRootFiles(rootFiles, graphResult.affectedTests, graphResult.depthByTest ?? {});
+  return {
+    files: narrowedResult.files,
+    separate,
+    unknown,
+    affectedMeta: {
+      totalAffectedFiles: rootFiles.length,
+      narrowed: narrowedResult.narrowed,
+      narrowedReason: narrowedResult.narrowedReason,
+      deferredFiles: narrowedResult.deferredFiles,
+      deferredPostgresFiles: narrowedResult.deferredPostgresFiles,
+      culprits: graphResult.culprits ?? [],
+      estimatedWallMs: narrowedResult.estimatedWallMs,
+      fullEstimatedWallMs: narrowedResult.fullEstimatedWallMs,
+      highRiskDurableChange,
+    },
+  };
 }
 
-export async function hostedTests(selection: TestSelection | undefined, built: boolean): Promise<CheckResult> {
+export function extractFailedVitestFiles(output: string): string[] {
+  const failed = new Set<string>();
+  for (const match of output.matchAll(/^\s*(?:FAIL|×|❯)\s+([^\s]+\.(?:test|spec)\.[cm]?[jt]sx?)\b/gmu)) {
+    failed.add(match[1]);
+  }
+  return [...failed].sort();
+}
+
+export async function hostedTests(selection: TestSelection | undefined, built: boolean, fullAffected = false): Promise<CheckResult> {
   if (!selection) return { check: "hosted tests", status: "FAIL", detail: "test discovery failed; restore discovery before running changed root tests" };
-  const { files } = selection;
+  const { files, affectedMeta } = selection;
   if (files.length === 0) return { check: "hosted tests", status: "SKIP", detail: "no changed root Vitest file; see test discovery for separate runners and missing proof" };
-  const result = await executeAsync(process.execPath, ["scripts/test-hosted.mjs", ...(built ? ["--skip-pretest"] : []), ...files]);
-  return hostedTestsVerdict(files, result);
+  const cost = estimateHostedTestCost(files);
+  const estMin = (cost.estimatedWallMs / 60_000).toFixed(1);
+  process.stderr.write(
+    `preflight: hosted tests scope: ${files.length} file(s) (${cost.postgresFiles} postgres, ${files.length - cost.postgresFiles} non-postgres), est. ~${estMin} min wall time (${HOSTED_VITEST_WORKERS} workers)\n`,
+  );
+  if (affectedMeta?.culprits.length) {
+    const top = affectedMeta.culprits.slice(0, 3).map((c) => `${c.path} (${c.testCount} tests, ${c.postgresCount} postgres)`).join(", ");
+    process.stderr.write(`preflight: top fan-out culprits: ${top}\n`);
+  }
+  if (affectedMeta?.narrowed) {
+    process.stderr.write(
+      `preflight: local budget cap narrowed hosted tests to ${files.length}/${affectedMeta.totalAffectedFiles} file(s) (${affectedMeta.narrowedReason}); deferring ${affectedMeta.deferredFiles.length} transitive file(s) to hosted CI\n`,
+    );
+  }
+  if (cost.postgresFiles > 0) {
+    const dockerCheck = await executeAsync("docker", ["info"], { timeout: 10_000 });
+    if (dockerCheck.code !== 0) {
+      return {
+        check: "hosted tests",
+        status: "FAIL",
+        detail: `host fault: Docker daemon unavailable for ${cost.postgresFiles} PostgreSQL test file(s); start Docker and retry once`,
+      };
+    }
+  }
+  const result = await executeAsync(
+    process.execPath,
+    ["scripts/test-hosted.mjs", ...(built ? ["--skip-pretest"] : []), ...files],
+    fullAffected ? undefined : { timeout: HOSTED_TESTS_LOCAL_TIMEOUT_MS },
+  );
+  return hostedTestsVerdict(files, result, affectedMeta);
 }
 
 /** Skipped and todo cases in Vitest's `Tests` summary lines. */
@@ -257,9 +450,48 @@ export const skippedCases = (output: string): number =>
   [...output.matchAll(/^\s*Tests\s+(.*)$/gmu)].reduce((sum, [, summary]) =>
     sum + [...summary.matchAll(/(\d+) (?:skipped|todo)\b/gu)].reduce((count, [, value]) => count + Number(value), 0), 0);
 
-export function hostedTestsVerdict(files: readonly string[], result: Pick<Outcome, "code" | "output" | "seconds">): CheckResult {
-  if (result.code !== 0) return { check: "hosted tests", status: "FAIL", detail: `npm run test:hosted -- ${files.join(" ")} exited ${result.code ?? "on a signal"}`, notes: tail(result.output, 60) };
+export function hostedTestsVerdict(
+  files: readonly string[],
+  result: Pick<Outcome, "code" | "output" | "seconds" | "timedOut">,
+  meta?: AffectedSelectionMeta,
+): CheckResult {
+  if (result.timedOut) {
+    return {
+      check: "hosted tests",
+      status: "FAIL",
+      detail: `host/timeout anomaly: hosted tests exceeded the ${HOSTED_TESTS_LOCAL_TIMEOUT_MS / 60_000}-min local ceiling (${files.length} file(s)) — stop, inspect Docker/host load or isolate one file with \`npm run test:hosted -- <file>\`; do NOT retry the full batch or raise the timeout`,
+      notes: tail(result.output, 35),
+    };
+  }
+  if (result.code !== 0) {
+    const failedFiles = extractFailedVitestFiles(result.output);
+    const detail = files.length <= 3
+      ? `npm run test:hosted -- ${files.join(" ")} exited ${result.code ?? "on a signal"}`
+      : failedFiles.length > 0
+        ? `${failedFiles.length}/${files.length} file(s) failed (exit ${result.code ?? "on a signal"}); isolate with: npm run test:hosted -- ${failedFiles.slice(0, 5).join(" ")}${failedFiles.length > 5 ? ` (+${failedFiles.length - 5} more)` : ""}`
+        : `${files.length} file(s) exited ${result.code ?? "on a signal"}; isolate failing file(s) from the log below with: npm run test:hosted -- <failing-file>`;
+    return { check: "hosted tests", status: "FAIL", detail, notes: tail(result.output, 35) };
+  }
   const skipped = skippedCases(result.output);
+  if (meta?.narrowed) {
+    const savedMin = Math.max(0, (meta.fullEstimatedWallMs - meta.estimatedWallMs) / 60_000).toFixed(1);
+    const skippedNote = skipped > 0 ? ` with ${skipped} skipped or todo case(s) (skipped cases are NOT evidence)` : "";
+    const notes: string[] = [];
+    if (meta.narrowedReason) notes.push(`budget exceeded: ${meta.narrowedReason}`);
+    if (meta.culprits.length > 0) {
+      notes.push(`top fan-out culprits: ${meta.culprits.slice(0, 3).map((c) => `${c.path} (${c.testCount} tests, ${c.postgresCount} postgres)`).join(", ")}`);
+    }
+    if (meta.highRiskDurableChange && meta.deferredPostgresFiles.length > 0) {
+      const sample = meta.deferredPostgresFiles.slice(0, 5);
+      notes.push(`mandatory local real-PG check: ${meta.deferredPostgresFiles.length} tests/postgres/ file(s) were deferred while high-risk durable/money/auth/SQL paths changed; auto-narrowing does NOT satisfy the mandatory local real-PG witness rule — run the owning witness explicitly, e.g.: npm run test:hosted -- ${sample.join(" ")}`);
+    }
+    return {
+      check: "hosted tests",
+      status: "WARN",
+      detail: `local budget cap narrowed scope to ${files.length}/${meta.totalAffectedFiles} file(s) (saved est. ~${savedMin} min); ${files.length} file(s) passed${skippedNote} (${result.seconds} s). Remaining ${meta.deferredFiles.length} transitive file(s) are deferred to hosted CI (10 shards) — do NOT expand locally; record this summary in the task record and push`,
+      notes,
+    };
+  }
   return skipped > 0
     ? { check: "hosted tests", status: "WARN", detail: `${files.length} file(s) passed in hosted parity with ${skipped} skipped or todo case(s) (${result.seconds} s); a skipped case proves nothing, so run it with its prerequisite or record the missing proof` }
     : { check: "hosted tests", status: "PASS", detail: `${files.length} file(s) passed in hosted parity (${result.seconds} s)` };

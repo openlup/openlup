@@ -34,7 +34,7 @@ After `npm ci`, use:
 # Builds Core, Outbox and Platform, then runs the affected root tests.
 npm test -- server/domains/subscription
 
-# Auto-discover affected root tests (reverse imports, #imports, contract pins) and run them.
+# Targeted discovery helper (prefer --dry-run; uncapped when run directly — use preflight -- --affected for the budgeted pre-push gate).
 npm run test:affected
 npm run test:affected -- --dry-run
 npm run test:affected -- --hosted --no-postgres
@@ -42,13 +42,13 @@ npm run test:affected -- --hosted --no-postgres
 # The same, the way a hosted test shard runs them; at least one file is required.
 npm run test:hosted -- scripts/ci-test-scope.test.ts
 
-# Pre-push gate over the change since the fork point, also run before prepare.
+# Budget-capped pre-push gate over the change since the fork point, also run before prepare.
 npm run preflight -- --affected
 
-# Ordinary local root gate: excludes only eligible untouched tooling fixtures.
+# Maintainer / CI full-suite diagnostic (45–90 min locally; do NOT run locally to clear a preflight WARN — hosted CI runs all 10 shards).
 npm run test:scoped
 
-# Unfiltered root suite. Ensure no exclusion file is inherited.
+# Unfiltered root suite (maintainer diagnostic only; never run bare locally as a pre-push gate).
 npm test
 
 # Discovery only; direct Vitest does not build package prerequisites.
@@ -82,7 +82,7 @@ the hosted runner's CPU speed; size bounds for hosted runners as described below
 Locale overrides (`LC_*`), a system gitconfig and `OPENLUP_STACK_BASE` are also
 removed; other local environment variables pass through unchanged.
 
-Run `npm run preflight -- --fast` before reporting a change ready and before starting reviewers.
+`npm run preflight -- --fast` is an optional quick readiness check on a clean committed checkout during iteration (it does not replace the budgeted `preflight -- --affected` pre-push gate or hosted CI).
 It checks worktree cleanliness, mergeability against `origin/main` (skipped when `OPENLUP_STACK_BASE`
 points to an unlanded stack base), both neutrality gates, ast-grep scan and hygiene, `eslint-changed`
 on changed non-deleted JS/TS files, conditional `client-secret-boundary` and `site-routes` guards, the
@@ -104,10 +104,29 @@ on catalog, script or doc edits) through `test:hosted`, and `sql admit` when SQL
 `packages/*/sql/` changed.
 
 `--affected` expands root Vitest discovery via `scripts/affected-tests.mjs`
-(reverse-import graph and contract-pin rules) so source-only edits also run
-their affected tests through `test:hosted`. It also runs repository-wide
-invariant tests and checks publication policy against the comparison base.
-`--fast`, `--area`, and `--affected` are mutually exclusive.
+(runtime-only reverse-import graph — skipping `import type` / `export type`
+edges because Wave 2b `typecheck` already proves type compatibility — plus
+contract-pin and sibling-script rules), adds `REPOSITORY_INVARIANT_TESTS`, and
+checks publication policy against the comparison base. Any `FAIL` in Wave 1 or
+Wave 2a–2d skips subsequent expensive Docker/test waves (`inventory`,
+`hosted tests`). Before running `hosted tests`, preflight prints the file
+count, PostgreSQL count, estimated 3-worker wall time from
+`config/vitest-shard-weights.json`, and top fan-out culprits. When selection
+exceeds the local budget (`150` files, `25` PostgreSQL files, or `10` min
+estimated wall time), preflight automatically narrows `hosted tests` (first
+dropping transitive depth ≥ 2 PostgreSQL tests, then transitive depth ≥ 2
+non-PostgreSQL tests while keeping `direct`, `contract-pin`, `sibling-test`,
+depth-1 `import-graph`, and `REPOSITORY_INVARIANT_TESTS`; `selection.separate`
+is never narrowed) and emits an expected exit-0 `WARN hosted tests` deferring
+the remaining transitive files to required hosted 10-shard CI. Do **not** run
+`--full-affected`, `test:scoped`, bare `npm test`, or `verify-local.mjs` to
+clear a budget-cap `WARN`; if high-risk money, subscriptions, authorization,
+durable-state, or SQL/migration paths changed and their owning
+`tests/postgres/` witness was deferred, run that owning witness explicitly with
+`npm run test:hosted -- <witness>`. `hosted tests` also enforces a 15-minute
+local anomaly ceiling and fails fast on unavailable Docker.
+`--fast`, `--area`, and `--affected` are mutually exclusive; `--full-affected`
+is a maintainer-only opt-in with `--affected` that agents must not use locally.
 
 Without flags, `npm run preflight` is advisory and exits non-zero
 only when a check reports `FAIL`. It reads the change since
@@ -149,8 +168,11 @@ one `PASS`, `WARN`, `SKIP` or `FAIL` line per check:
   Explain each in the task record with its surviving assertion or retired
   requirement; a renamed case or consolidated table is a one-line explanation;
 - `gitleaks` with the repository configuration, when it is on `PATH`;
-- `test:hosted` for the changed root test files; skipped or todo cases turn
-  its `PASS` into a `WARN`, because a skipped case proves nothing;
+- `test:hosted` for the changed (or budget-narrowed `--affected`) root test
+  files; skipped or todo cases are always actionable `WARN`s (even inside a
+  budget-cap `WARN`), because a skipped case proves nothing, whereas a
+  budget-cap `WARN` with zero skipped cases is expected and passing once owning
+  behavior/PG witnesses are verified;
 - the tree-wide neutrality ratchet of the required `self-check` job,
   `node scripts/public-ci-neutrality.mjs`, against the fork point.
 
@@ -317,6 +339,8 @@ container. Cross-run reclamation is limited to the labelled dead-owner contract
 above; it never authorizes pruning unlabeled resources or a live owner's stack.
 
 Root test/hook defaults are 10 seconds locally, or 30 with coverage or in hosted CI (`CI=true`), where shared runners slow tooling tests about twofold; externally supplied duration pins may raise them. Tests and hooks under `tests/postgres/` have a 60-second floor, preserving any larger derived or explicit per-test budget. These are deadlines, not expected runtimes or whole-file budgets. Process spawning, repeated tree copies, compilers, npm packs/installs, containers and intentional deadline waits are likely costs. Measure expensive additions and record command, revision, environment, workers and observed duration in existing task evidence. Simplify repeated setup or decision matrices before raising a timeout; give necessary integration work an explicit bounded deadline sized for hosted runners. When you set or raise one, record the case's worst time from hosted shard logs in the task evidence. Preserve `retry: 0` and required proof.
+
+Per-case Vitest deadlines in test code are separate from shell or resource-broker timeouts: never raise command or broker timeouts for a stalled local verification batch (any local preflight exceeding 10–15 minutes is an anomaly to halt and diagnose).
 
 To find optimisation targets, read the per-file durations Vitest prints in a hosted shard log (`✓ <file> (<n> tests) <ms>`) or locally with `npm test -- <path>`, and rank by file time. On 2026-10-19 the slowest root files were repository-tooling tests (`scripts/packages/outbox-consumer-proof.test.ts`, `scripts/source-preview-release.test.ts`, `scripts/public-ci-neutrality.test.ts`), each 40–80 s; slim one by moving decisions into table-driven cases and keeping only the real-process witnesses its requirement needs.
 

@@ -99,7 +99,7 @@ describe("hosted-parity test runs", () => {
     expect(gated?.command).toBe("/custom/bin/ai-resource-gate");
     expect(gated?.key).toMatch(/^openlup:postgres:wt\d+$/u);
     expect(gated?.args.slice(0, 9)).toEqual([
-      "run", "--wait", "--lane", "supabase-db", "--queue-timeout", "600", "--execution-timeout", "1800", gated?.key,
+      "run", "--wait", "--lane", "supabase-db", "--queue-timeout", "300", "--execution-timeout", "900", gated?.key,
     ]);
     expect(gated?.args.slice(9)).toEqual(["--", "npm", "test", "--", "tests/postgres/example.test.ts"]);
   });

@@ -12,8 +12,8 @@ vi.mock("node:child_process", async (original) => {
 });
 
 import {
-  CLIENT_SECRET_BOUNDARY_TRIGGER, CORE_SMOKE_TSCONFIG, MIGRATION_MANIFEST_TRIGGER, SITE_ROUTES_TRIGGER,
-  addedLines, affectedTestCandidates, areaGuardTests, checkMigrationManifestAndInventory, coreSmokeTypecheckTrigger, formatCheckLine, hostedTestsVerdict, inventoryClosureDigest, isTestEntry, isTestFile, missingFragments, nearDates,
+  AFFECTED_MAX_FILES, AFFECTED_MAX_POSTGRES_FILES, CLIENT_SECRET_BOUNDARY_TRIGGER, CORE_SMOKE_TSCONFIG, MIGRATION_MANIFEST_TRIGGER, REPOSITORY_INVARIANT_TESTS, SITE_ROUTES_TRIGGER,
+  addedLines, affectedTestCandidates, areaGuardTests, checkMigrationManifestAndInventory, coreSmokeTypecheckTrigger, estimateHostedTestCost, extractFailedVitestFiles, formatCheckLine, hostedTestsVerdict, inventoryClosureDigest, isTestEntry, isTestFile, missingFragments, narrowAffectedRootFiles, nearDates,
   parseNameStatus, main, neutralityVerdict, releasedPackageSource, removedLines, separateTestFiles, shortExpiries, skipMarkers, skippedCases,
   sqlTreeChanges, testChangeCheck, testDiscoveryVerdict, testRemovals, vitestFiles, type AddedLine, type Change,
 } from "./preflight.ts";
@@ -1471,8 +1471,10 @@ describe("shift-left preflight guards and --affected discovery", () => {
       const failed = await runPreflight(["--affected"], diff, { policyExit: 1 });
       expect(failed.exit).toBe(1);
       expect(failed.policyCalls).toEqual([[...policyArgs, "--docs-base", fork]]);
+      expect(failed.hostedCalls).toEqual([]);
       expect(failed.lines).toContain("FAIL publication policy: publication refused");
       expect(failed.lines).toContain("    stale generated navigation");
+      expect(failed.lines.some((line) => line.startsWith("SKIP hosted tests: skipped after prior failure(s): publication policy"))).toBe(true);
     });
 
     it("lets publication policy resolve a stack base from the environment", async () => {
@@ -1484,11 +1486,13 @@ describe("shift-left preflight guards and --affected discovery", () => {
     });
   });
 
-  it("refuses mutually exclusive --fast, --area, and --affected combinations", async () => {
+  it("refuses mutually exclusive --fast, --area, and --affected combinations and standalone --full-affected", async () => {
     const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
     expect(await main(now, ["--fast", "--affected"])).toBe(2);
     expect(await main(now, ["--area", "--affected"])).toBe(2);
-    expect(stderr).toHaveBeenCalledTimes(2);
+    expect(await main(now, ["--full-affected"])).toBe(2);
+    expect(await main(now, ["--fast", "--full-affected"])).toBe(2);
+    expect(stderr).toHaveBeenCalledTimes(4);
   });
 
   describe("pure-Node migration manifest, projection, and 5-profile inventory parity", () => {
@@ -1682,6 +1686,113 @@ describe("shift-left preflight guards and --affected discovery", () => {
         process.chdir(prevCwd);
         rmSync(dir, { recursive: true, force: true });
       }
+    });
+  });
+
+  describe("hosted test cost estimation, tiered budget narrowing, and failure/timeout verdicts", () => {
+    it("estimates 3-worker wall time using shard weights and 45s default for unlisted postgres suites", () => {
+      const dir = mkdtempSync(join(tmpdir(), "openlup-weights-"));
+      try {
+        mkdirSync(join(dir, "config"), { recursive: true });
+        writeFileSync(join(dir, "config/vitest-shard-weights.json"), JSON.stringify({
+          defaultDurationMs: 20,
+          durationsMs: { "src/a.test.ts": 3_000, "tests/postgres/slow.test.ts": 120_000 },
+        }));
+        const cost = estimateHostedTestCost(["src/a.test.ts", "tests/postgres/slow.test.ts", "tests/postgres/new.test.ts"], dir);
+        expect(cost.totalFiles).toBe(3);
+        expect(cost.postgresFiles).toBe(2);
+        expect(cost.totalDurationMs).toBe(3_000 + 120_000 + 45_000);
+        expect(cost.maxSingleFileMs).toBe(120_000);
+        expect(cost.estimatedWallMs).toBe(130_000);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("applies Tier 1 narrowing (dropping transitive PG depth >= 2) and Tier 2 narrowing when non-PG still exceeds budget", () => {
+      const dir = mkdtempSync(join(tmpdir(), "openlup-narrow-"));
+      try {
+        mkdirSync(join(dir, "config"), { recursive: true });
+        writeFileSync(join(dir, "config/vitest-shard-weights.json"), JSON.stringify({ defaultDurationMs: 50, durationsMs: {} }));
+
+        const pgFiles = Array.from({ length: AFFECTED_MAX_POSTGRES_FILES + 5 }, (_, i) => `tests/postgres/pg${i}.test.ts`);
+        const fastNonPg = ["src/unit1.test.ts", "src/unit2.test.ts"];
+        const invariant = REPOSITORY_INVARIANT_TESTS[0];
+        const tier1Root = [invariant, "tests/postgres/directPg.test.ts", ...fastNonPg, ...pgFiles];
+        const tier1Entries = [
+          { path: "tests/postgres/directPg.test.ts", reasons: ["direct"] },
+          ...fastNonPg.map((path) => ({ path, reasons: ["import-graph"] })),
+          ...pgFiles.map((path) => ({ path, reasons: ["import-graph"] })),
+        ];
+        const tier1Depths = Object.fromEntries([
+          ["tests/postgres/directPg.test.ts", 0],
+          ["src/unit1.test.ts", 1],
+          ["src/unit2.test.ts", 3],
+          ...pgFiles.map((path, i) => [path, i === 0 ? 1 : (i % 3) + 2]),
+        ]);
+        const res1 = narrowAffectedRootFiles(tier1Root, tier1Entries, tier1Depths, dir);
+        expect(res1.narrowed).toBe(true);
+        expect(res1.files).toContain(invariant);
+        expect(res1.files).toContain("tests/postgres/directPg.test.ts");
+        expect(res1.files).toContain("tests/postgres/pg0.test.ts");
+        expect(res1.files).toContain("src/unit2.test.ts");
+        expect(res1.deferredPostgresFiles.length).toBe(pgFiles.length - 1);
+
+        const manyNonPg = Array.from({ length: AFFECTED_MAX_FILES + 10 }, (_, i) => `src/deep${i}.test.ts`);
+        const tier2Root = [invariant, "src/direct.test.ts", "src/d1.test.ts", ...manyNonPg];
+        const tier2Entries = [
+          { path: "src/direct.test.ts", reasons: ["direct"] },
+          { path: "src/d1.test.ts", reasons: ["import-graph"] },
+          ...manyNonPg.map((path) => ({ path, reasons: ["import-graph"] })),
+        ];
+        const tier2Depths = Object.fromEntries([
+          ["src/direct.test.ts", 0],
+          ["src/d1.test.ts", 1],
+          ...manyNonPg.map((path) => [path, 3]),
+        ]);
+        const res2 = narrowAffectedRootFiles(tier2Root, tier2Entries, tier2Depths, dir);
+        expect(res2.narrowed).toBe(true);
+        expect(res2.files).toEqual([invariant, "src/direct.test.ts", "src/d1.test.ts"]);
+        expect(res2.deferredFiles.length).toBe(manyNonPg.length);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("formats timeout anomaly, targeted failure isolation, and self-closing budget WARN (preserving skipped cases and high-risk PG guidance)", () => {
+      const timedOut = hostedTestsVerdict(["src/a.test.ts"], { code: null, output: "partial", seconds: 900, timedOut: true });
+      expect(timedOut.status).toBe("FAIL");
+      expect(timedOut.detail).toContain("host/timeout anomaly");
+      expect(timedOut.detail).toContain("do NOT retry the full batch or raise the timeout");
+
+      const failedOut = " FAIL  src/broken.test.ts > breaks\n Tests  1 failed | 10 passed\n";
+      expect(extractFailedVitestFiles(failedOut)).toEqual(["src/broken.test.ts"]);
+      const failed = hostedTestsVerdict(["src/a.test.ts", "src/b.test.ts", "src/c.test.ts", "src/broken.test.ts"], {
+        code: 1, output: failedOut, seconds: 5, timedOut: false,
+      });
+      expect(failed.status).toBe("FAIL");
+      expect(failed.detail).toContain("1/4 file(s) failed");
+      expect(failed.detail).toContain("npm run test:hosted -- src/broken.test.ts");
+      expect(failed.detail).not.toContain("src/a.test.ts");
+
+      const narrowedWarn = hostedTestsVerdict(["src/a.test.ts"], {
+        code: 0, output: " Tests  1 skipped | 5 passed\n", seconds: 4, timedOut: false,
+      }, {
+        totalAffectedFiles: 200,
+        narrowed: true,
+        narrowedReason: "200 files > 150",
+        deferredFiles: ["tests/postgres/payments.test.ts"],
+        deferredPostgresFiles: ["tests/postgres/payments.test.ts"],
+        culprits: [{ path: "packages/core/src/readiness/contracts.ts", testCount: 200, postgresCount: 40 }],
+        estimatedWallMs: 30_000,
+        fullEstimatedWallMs: 900_000,
+        highRiskDurableChange: true,
+      });
+      expect(narrowedWarn.status).toBe("WARN");
+      expect(narrowedWarn.detail).toContain("do NOT expand locally");
+      expect(narrowedWarn.detail).not.toContain("--full-affected");
+      expect(narrowedWarn.detail).toContain("1 skipped or todo case(s)");
+      expect(narrowedWarn.notes?.some((n) => n.includes("mandatory local real-PG check") && n.includes("tests/postgres/payments.test.ts"))).toBe(true);
     });
   });
 });

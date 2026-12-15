@@ -277,7 +277,7 @@ arbitrary payload values, or classify legacy application schemas.
 
 ### Test scope and diagnostics
 
-Use the pinned Node version in [.nvmrc](.nvmrc), npm 11.19.0 and the committed lockfile in your task worktree. Run the tests being written locally with `npm run test:hosted -- <files>` for hosted parity. See [required and raw checks](docs/platform/contributing/ci-checks.md#required-and-raw-checks) for hosted CI and optional full local verification.
+Use the pinned Node version in [.nvmrc](.nvmrc), npm 11.19.0 and the committed lockfile in your task worktree. **Local verification** owns fast structural checks (`npm run lint`, `ast-grep`, published-tree `typecheck`, neutrality, publication policy, DCO), the repository-wide invariant tests, and targeted behavior witnesses for every changed behavior, refusal and replay boundary (`npm run test:hosted -- <files>`, plus owning package runners such as `npm --workspace @openlup/core run test:smoke` when `packages/core/src/` changed). Changes touching money/payments, subscriptions, authorization/permissions, durable state, or SQL/migrations **must** pass their owning real-PostgreSQL witness(es) locally. **Required hosted 10-shard CI** (and Merge Queue) owns broad cross-repo regression across transitive consumers, full `pgtap`, and the full package/coverage matrix. See [required and raw checks](docs/platform/contributing/ci-checks.md#required-and-raw-checks) for hosted CI and optional full local verification.
 
 - [Run and inspect tests](docs/platform/contributing/testing.md#run-and-inspect).
 - [Check sufficient evidence and material test gaps](docs/platform/contributing/testing.md#sufficient-evidence-and-material-test-gaps).
@@ -349,14 +349,39 @@ authority. Review evidence grants no merge, release, settings or credential righ
 3. **Implement, test and document in the same PR.** Implement the change, add
    or update tests as called for by the [test guide](#test-scope-and-diagnostics),
    and update the documentation it makes stale. The reviewer checks this work.
-   During implementation, run the tests being written, using
-   `npm run test:hosted -- <files>` for root tests, plus `npm run lint` and
+   During implementation, run only the tests being written, using
+   `npm run test:hosted -- <files>` for root tests (and owning workspace tests
+   for separate runners), plus `npm run lint` and
    `npx --no -- ast-grep scan --error=no-suppress-all --error=unused-suppression`.
-   Use `npm run preflight -- --affected` as the single pre-push gate and before
-   `prepare`. Run it as one blocking command and use its exit status. It includes
-   the repository-wide invariant tests and the publication policy check. Require
-   a green result and explain each `WARN` in the task record. Full local
-   verification is optional.
+   Use `npm run preflight -- --affected` as the single **budget-capped**
+   pre-push gate and before `prepare`. Run it once on the final committed
+   `HEAD` as one blocking command and use its exit status. It skips expensive
+   Docker/test waves after any earlier `FAIL`, ignores type-only import edges,
+   includes the repository-wide invariant tests and the publication policy
+   check, and automatically narrows `hosted tests` to high-signal local tests
+   with a `WARN` when transitive fan-out exceeds the local budget (150 files,
+   25 PostgreSQL files, or 10 min estimated wall time). Require exit 0: fix
+   every `FAIL`, and explain each actionable `WARN` (`test removals`, skipped
+   cases) in the task record. A budget-cap `WARN hosted tests` is expected and
+   passing — record the narrowed scope in the task record, confirm every owning
+   real-PostgreSQL witness for money, subscriptions, authorization, durable
+   state, or SQL/migrations ran locally (auto-narrowing does **not** waive
+   mandatory local real-PG witnesses), and defer the remaining transitive files
+   to required hosted 10-shard CI. **Never** expand locally with
+   `--full-affected`, `test:scoped`, bare `npm test`, or `verify-local.mjs` to
+   turn a budget-cap `WARN` into `PASS`. Full local verification is optional.
+
+   **Failure remediation, anti-loop and anomaly stop rule.** After a cheap-check
+   `FAIL`, fix and re-verify that cheap check first. After a `hosted tests`
+   `FAIL`, reproduce and fix **only** the failing file(s) with
+   `npm run test:hosted -- <failing-files>` before committing and running one
+   final gate on the new `HEAD`. Never repeat the same heavy command
+   back-to-back on the same commit; after a host, Docker or timeout failure,
+   diagnose and clear the fault before at most one bounded retry, then stop and
+   report a host fault if it recurs. **Hard stop rule:** never raise command,
+   Vitest, or resource-broker timeouts to push through a slow local run — any
+   local preflight exceeding 10–15 minutes is a process anomaly to stop and
+   diagnose, not wait out.
    Before review, the writer checks that every changed branch has a test, that
    CI selection covers the changed inputs and that each suite is registered with its runner.
 

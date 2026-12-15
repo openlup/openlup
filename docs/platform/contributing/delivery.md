@@ -16,7 +16,9 @@ for multi-lane contributor and agent workflows:
   readback verification.
 - `npm run pr:open -- create|ready ...`: draft-by-default PR creation and
   readiness promotion that verifies a clean worktree, commit and PR-body DCO
-  `Signed-off-by` trailers, affected preflight before ready promotion, and
+  `Signed-off-by` trailers, affected preflight before ready promotion (unless
+  `--skip-preflight --reason` records a passed `preflight -- --affected` exit 0
+  — including a budget-cap `WARN` — on that same `HEAD`), and
   remote `headRefOid` readback.
 - `npm run pr:watch -- [--repo owner/name] [--ack <pr>:<sha>] ...`: single-shot
   GitHub GraphQL PR and stale-inbox monitor (exit `0` clean, `2` alerts, `1`
@@ -31,7 +33,9 @@ for multi-lane contributor and agent workflows:
 
 - Run writing, tests and `prepare` as one background command. Run all review
   slots together in a second background command. Use one waiter per stage so
-  the lead wakes once when the stage finishes.
+  the lead wakes once when the stage finishes. Stop and diagnose any local
+  preflight exceeding 10–15 minutes instead of raising timeouts or retrying
+  blindly on the same commit.
 - Wake the lead only for a state change that needs attention, such as a push,
   a merge, a blocker or a decision.
 - Start each repair round in a fresh writer session with the open findings and rulings in its brief.
