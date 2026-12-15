@@ -215,7 +215,8 @@ export function hasStorefrontPurchaseEvidence(verdict: StorefrontVerdict): boole
   }
   if (!final) return false;
   if (paid) {
-    return final.orders === 1 && final.payableOrders === 0 && final.attempts === 1 && final.captures === 1
+    return final.orders === 1 && final.payableOrders === 0 && final.holds === 0
+      && final.attempts === 1 && final.captures === 1
       && observed.quotedMinor > 0
       && observed.submittedMinor === observed.quotedMinor && observed.orderMinor === observed.quotedMinor
       && observed.settledMinor === observed.quotedMinor && observed.termsMatch === true

@@ -506,7 +506,7 @@ describe("opt-in checkout goal", () => {
     const row = verdicts.find(item => item.scenario === scenario && item.purchaseEvidence)!;
     const step = row.steps[0]!;
     const changes = scenario === "paid_pending_activation"
-      ? [{ payableOrders: 1, attempts: 0 }, { payableOrders: 1 }, { attempts: 0 }, { attempts: 2 }, { holds: 2 }, { captures: 2 }]
+      ? [{ payableOrders: 1, attempts: 0 }, { payableOrders: 1 }, { attempts: 0 }, { attempts: 2 }, { holds: 1 }, { holds: 2 }, { captures: 2 }]
       : [{ payableOrders: 1 }, { orders: 1 }, { holds: 1 }, { attempts: 1 }, { captures: 1 }];
     for (const change of changes) {
       const altered = { ...row, steps: [{ ...step, ledger: { ...step.ledger!, ...change } }] };

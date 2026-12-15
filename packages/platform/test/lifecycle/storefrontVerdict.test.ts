@@ -372,7 +372,7 @@ it("checks each independent amount and the acceptance after reading back a check
   const proof = browserVerdict();
   proof.scenario = "paid_pending_activation";
   proof.findings = [];
-  proof.steps[1]!.ledger = { orders: 1, captures: 1, payableOrders: 0, holds: 1, attempts: 1 };
+  proof.steps[1]!.ledger = { orders: 1, captures: 1, payableOrders: 0, holds: 0, attempts: 1 };
   proof.purchaseEvidence = {
     client: "managed", purchaseMode: "subscription", lines: [{ sku: "FIXTURE", quantity: 1 }],
     currency: "XTS", cadenceDays: 56, quotedMinor: 230, displayedMinor: 230, consentRequired: true,
