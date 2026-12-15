@@ -145,9 +145,21 @@ for (const config of Object.values(configurations)) {
   });
 }
 
+function withCadences(cadenceDays: number[], defaultCadenceDays: number) {
+  const config = structuredClone(Object.values(configurations)[0]!);
+  const plan = config.subscriptionOffers.classic;
+  plan.days = set(...cadenceDays);
+  plan.defaultDays = defaultCadenceDays;
+  delete plan.checkoutDays;
+  plan.bySku = Object.fromEntries(config.offer.products.map(product => [product.sku, [{ days: plan.days, quantities: range(1, 99, 1) }]]));
+  Object.assign(config.offer, { cadenceDays, defaultCadenceDays });
+  return config;
+}
+
 test('group intervals belong to recurring lines only and collapse back to the single-plan contract', () => {
-  const config = structuredClone(configurations.supplements!);
+  const config = withCadences([28, 56], 28);
   config.offer.purchaseSelectionVersion = 2;
+  config.offer.independentRenewals = false;
   config.quote.acquisition.enabled = false;
   const [a, b] = config.offer.products;
   const cart = withPlan(config, [
@@ -331,11 +343,7 @@ test('the checkout action anchor is named only through storefrontAnchor', () => 
 });
 
 test('a store that offers a 7-day cadence still refuses a cadence with leading zeros or zero', () => {
-  const config = structuredClone(Object.values(configurations)[0]!);
-  const plan = config.subscriptionOffers.classic;
-  plan.days = set(7, 14, 28); plan.defaultDays = 14; delete plan.checkoutDays;
-  plan.bySku = Object.fromEntries(config.offer.products.map(product => [product.sku, [{ days: plan.days, quantities: range(1, 99, 1) }]]));
-  Object.assign(config.offer, { cadenceDays: [7, 14, 28], defaultCadenceDays: 14 });
+  const config = withCadences([7, 14, 28], 14);
   const sku = encodeURIComponent(config.offer.products[0]!.sku);
   const seven = parseSelectionEntry(config, query(`?mode=subscription&cadence=7&line=${sku}%3A2`));
   assert.equal(seven.kind, 'read');

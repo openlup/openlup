@@ -64,6 +64,10 @@ it("persists two paid duties before callback and refuses the single writer, wron
   const activated = await activateNativePurchaseGroups(env.runtime, input);
   expect(activated.renewalAttachment).toBe("complete");
   expect(await links(null, activated.groups[1]!.subscriptionId)).toHaveLength(1);
+  for (const group of activated.groups) {
+    const { rows } = await env.runtime.query("SELECT public.subscription_renewal_purchase_terms($1) AS terms", [group.subscriptionId]);
+    expect(rows[0].terms.purchaseGroup).toEqual({ orderId: input.orderId, cycleId: group.cycleId });
+  }
   expect(await links(noConsent.orderId, activated.groups[1]!.subscriptionId)).toEqual([]);
   await expect(activateNativePurchaseGroups(env.runtime, { ...input, facts: { ...input.facts, methodRef: "different" } }))
     .rejects.toThrow("subscription_renewal_purchase_conflict");

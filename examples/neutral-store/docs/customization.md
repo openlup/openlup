@@ -232,10 +232,13 @@ extras. Later the first group renews every 28 days from payment and the
 second every 56. On day 56 each has its own charge and delivery. Each group
 must meet its plan minimum. Each pays its own shipping after the first
 delivery, using its own subtotal and the accepted shipping threshold.
-When a customer edits one group, show the current and proposed totals
-from `subscription.preview`. These include shipping, which can change
-when the new quantity crosses that group's threshold. Send the accepted
-quote hash to `subscription.command` for the same subscription.
+When a customer edits one group, show both totals including shipping.
+A quantity change can cross that group's free shipping threshold.
+For classic and sized line edits, read both totals from `subscription.preview`
+and send its `quoteHash` as `acceptedQuoteHash` to `subscription.command`
+for the same subscription. For `edit_checkout_bundle`, compare the current
+total in the editor with the preview's `newTotal`. Send the preview's
+`quoteAcceptance` unchanged when the customer confirms.
 Prices include tax. A delayed delivery can move a linked cycle later.
 Manage future addresses, changes, cancellations and payment recovery by
 subscription ID. These intervals count days, without calendar billing or

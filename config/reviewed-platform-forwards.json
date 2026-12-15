@@ -16674,7 +16674,7 @@
     },
     {
       "path": "db/platform/migrations/20261207140014_subscription_purchase_groups.sql",
-      "sha256": "eab14c6c2ee341289256f9136427b7a208dd964e7aa8cb7da15ee9ceffe7a3a1",
+      "sha256": "47f5ebb8b41c00df4fbacd0c51a2b4d5087915df941d2039cc23c1f1e29630e2",
       "functions": [
         {
           "signature": "public.subscription_reconcile_paid_activation_gaps(integer,timestamptz)",
@@ -16684,12 +16684,12 @@
         {
           "signature": "public.subscription_renewal_purchase_terms(uuid)",
           "beforeSha256": "b99e0330c76130c86c147c1e9536c75d1f93c4d61678b2399e4ed966dfe2b0e1",
-          "afterSha256": "d5afbf69d30f4026623a2e91b59e137f5c0569ec1794fe839b761f6dfc37a083"
+          "afterSha256": "a0c0b67d0da1c69379fed453ddc1e529079ef396ac17153a7800d88c8988f6f7"
         },
         {
           "signature": "public.subscription_renewal_purchase_facts(uuid)",
           "beforeSha256": "9555f527efe706b487a5a00ede7bc89c3111a0d878ad7bf1995c901e86c5f8c6",
-          "afterSha256": "542c7df54b93b063c1d857e630ff85e9a8931406244181b51fcc42a80423dc86"
+          "afterSha256": "a09c35b66ba9e5c45b5bf74dea3837439579db72eeb0b8b5f8c8b854b92babaf"
         },
         {
           "signature": "public.subscription_transition_sandbox_method(uuid,text,text,text,text,text)",

@@ -37,7 +37,7 @@ export function createPostgresPackageEditReadPort(db: SubscriptionQueryExecutor)
   };
 }
 
-export const activePurchaseGroup: string = "EXISTS(SELECT FROM public.subscription_purchase_group_links(NULL,s.id) WHERE status='active') AS grouped";
+export const activePurchaseGroup: string = "(public.subscription_renewal_purchase_terms(s.id)->'purchaseGroup') IS NOT NULL AS grouped";
 
 export interface GroupEditPricing {
   current: PackageEditMoney;

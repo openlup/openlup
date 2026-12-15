@@ -481,16 +481,18 @@ CREATE OR REPLACE FUNCTION public.subscription_renewal_purchase_terms(p_subscrip
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT jsonb_build_object('templateId',purchase_facts->'templateId','shippingAmountMinor',purchase_facts->'shippingAmountMinor',
     'acquisitionRef',purchase_facts->'acquisitionRef') || CASE WHEN purchase_facts ? 'renewalTerms'
-      THEN jsonb_build_object('renewalTerms',purchase_facts->'renewalTerms') ELSE '{}'::jsonb END
+      THEN jsonb_build_object('renewalTerms',purchase_facts->'renewalTerms') ELSE '{}'::jsonb END || lineage
   FROM (
-    SELECT purchase_facts FROM public.subscription_renewal_attachments WHERE subscription_id=p_subscription_id AND completed_at IS NOT NULL
-    UNION ALL SELECT purchase_facts FROM public.subscription_purchase_groups WHERE subscription_id=p_subscription_id AND status='active'
+    SELECT purchase_facts, '{}'::jsonb AS lineage FROM public.subscription_renewal_attachments
+      WHERE subscription_id=p_subscription_id AND completed_at IS NOT NULL
+    UNION ALL SELECT purchase_facts, jsonb_build_object('purchaseGroup',jsonb_build_object('orderId',order_id,'cycleId',cycle_id))
+      FROM public.subscription_purchase_groups WHERE subscription_id=p_subscription_id AND status='active'
   ) accepted;
 $$;
 
 CREATE OR REPLACE FUNCTION public.subscription_renewal_purchase_facts(p_subscription_id uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT public.subscription_renewal_purchase_terms(p_subscription_id)-'renewalTerms';
+  SELECT public.subscription_renewal_purchase_terms(p_subscription_id)-'renewalTerms'-'purchaseGroup';
 $$;
 
 CREATE OR REPLACE FUNCTION public.subscription_transition_sandbox_method(p_subscription_id uuid,p_event_key text,

@@ -20,7 +20,7 @@ export function createSettingsBindings({ db, configuration }: {
       location: { file, symbol: 'offer.independentRenewals' },
       descriptor: {
         domain: 'commerce',
-        goal: 'Let buyers choose separate delivery intervals for recurring lines in a v2 sandbox store.',
+        goal: 'Let buyers choose independent renewal schedules for recurring lines in a v2 sandbox store.',
         schema: z.boolean(),
         effect: {
           appliesTo: 'New purchases with multiple renewal intervals.',

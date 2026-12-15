@@ -1,4 +1,5 @@
 import { admitsLine, choices, contains } from './subscription-offer.ts';
+import { isPolish } from './locales.ts';
 import type { BundleCard, Locale, PurchaseMode, StoreConfig } from './config.ts';
 import type { StarterCatalogueItem } from './catalogue-products.ts';
 import { estimateOffer } from './offer-estimate.ts';
@@ -63,7 +64,7 @@ export interface PurchaseSelection {
 export type CheckoutSelection = Cart | PurchaseSelection;
 
 export function purchaseLabel(mode: PurchaseMode, locale: Locale, days?: number): string {
-  if (mode === 'subscription' && days) return locale === 'pl' ? `Co ${days} dni` : `Every ${days} days`;
+  if (mode === 'subscription' && days) return isPolish(locale) ? `Co ${days} dni` : `Every ${days} days`;
   return mode === 'subscription'
     ? { pl: 'W każdej paczce', en: 'Every delivery' }[locale]
     : { pl: 'Tylko w tym zamówieniu', en: 'This order only' }[locale];

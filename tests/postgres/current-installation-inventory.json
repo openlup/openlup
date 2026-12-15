@@ -4,7 +4,7 @@
       "legacy": {
         "count": 272,
         "exactTailCount": 162,
-        "objectInventorySha256": "ce3756ee60c23cc5c9b70ae46f2023ecaf6fbc85e1d7905b721fd8ba67030bc1",
+        "objectInventorySha256": "798df42664bed755c58784536ca16ec367e05b23ef6204b1305c583703139124",
         "tail": [
           {
             "file": "db/platform/migrations/20261207140016_group_destinations.sql",
@@ -16,7 +16,7 @@
           },
           {
             "file": "db/platform/migrations/20261207140014_subscription_purchase_groups.sql",
-            "sha256": "eab14c6c2ee341289256f9136427b7a208dd964e7aa8cb7da15ee9ceffe7a3a1"
+            "sha256": "47f5ebb8b41c00df4fbacd0c51a2b4d5087915df941d2039cc23c1f1e29630e2"
           },
           {
             "file": "db/platform/migrations/20261207140013_order_refunds.sql",
@@ -1099,7 +1099,7 @@
       "bootstrap": {
         "count": 278,
         "exactTailCount": 163,
-        "objectInventorySha256": "3f40a36fd28528348f5eb7e2727061d9d502c33b74d35ae3934bc08546c149c8",
+        "objectInventorySha256": "b9386e20bb3abfc128e40166e2246cbf3e2d7c4f27976f66b99dc7ffbde20fda",
         "tail": [
           {
             "file": "db/platform/migrations/20261207140016_group_destinations.sql",
@@ -1111,7 +1111,7 @@
           },
           {
             "file": "db/platform/migrations/20261207140014_subscription_purchase_groups.sql",
-            "sha256": "eab14c6c2ee341289256f9136427b7a208dd964e7aa8cb7da15ee9ceffe7a3a1"
+            "sha256": "47f5ebb8b41c00df4fbacd0c51a2b4d5087915df941d2039cc23c1f1e29630e2"
           },
           {
             "file": "db/platform/migrations/20261207140013_order_refunds.sql",
@@ -2218,7 +2218,7 @@
       "separate": {
         "count": 278,
         "exactTailCount": 163,
-        "objectInventorySha256": "6e61198f1597a9e226444e868bc82e4ebe97d30971b807ff80656843e6fdcc32",
+        "objectInventorySha256": "a5690d54cbae257e020efc0645c1f3a4596335f4a83382b6c9cfcee3e304b790",
         "tail": [
           {
             "file": "db/platform/migrations/20261207140016_group_destinations.sql",
@@ -2230,7 +2230,7 @@
           },
           {
             "file": "db/platform/migrations/20261207140014_subscription_purchase_groups.sql",
-            "sha256": "eab14c6c2ee341289256f9136427b7a208dd964e7aa8cb7da15ee9ceffe7a3a1"
+            "sha256": "47f5ebb8b41c00df4fbacd0c51a2b4d5087915df941d2039cc23c1f1e29630e2"
           },
           {
             "file": "db/platform/migrations/20261207140013_order_refunds.sql",
@@ -3337,7 +3337,7 @@
       "admin-managed": {
         "count": 276,
         "exactTailCount": 162,
-        "objectInventorySha256": "da70497f86c21e3dea0b698e5a2417d43ae3e667f78e31500a098878eb957499",
+        "objectInventorySha256": "b1e5051bf31a5523c55f7b977f4c00e3a067e9d9a8442bd08b5c770812a71bb0",
         "tail": [
           {
             "file": "db/platform/migrations/20261207140016_group_destinations.sql",
@@ -3349,7 +3349,7 @@
           },
           {
             "file": "db/platform/migrations/20261207140014_subscription_purchase_groups.sql",
-            "sha256": "eab14c6c2ee341289256f9136427b7a208dd964e7aa8cb7da15ee9ceffe7a3a1"
+            "sha256": "47f5ebb8b41c00df4fbacd0c51a2b4d5087915df941d2039cc23c1f1e29630e2"
           },
           {
             "file": "db/platform/migrations/20261207140013_order_refunds.sql",
@@ -4448,7 +4448,7 @@
       "admin-operator": {
         "count": 276,
         "exactTailCount": 162,
-        "objectInventorySha256": "f5b70608afa9fb6d0238687c71f90f7216c1b5fd886a45e7411a8a97790aa5bc",
+        "objectInventorySha256": "886c7cdc4577040e3bcd92e2bbd3f6723e9ec9e85170d25468b103cc54ab5322",
         "tail": [
           {
             "file": "db/platform/migrations/20261207140016_group_destinations.sql",
@@ -4460,7 +4460,7 @@
           },
           {
             "file": "db/platform/migrations/20261207140014_subscription_purchase_groups.sql",
-            "sha256": "eab14c6c2ee341289256f9136427b7a208dd964e7aa8cb7da15ee9ceffe7a3a1"
+            "sha256": "47f5ebb8b41c00df4fbacd0c51a2b4d5087915df941d2039cc23c1f1e29630e2"
           },
           {
             "file": "db/platform/migrations/20261207140013_order_refunds.sql",

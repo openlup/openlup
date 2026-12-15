@@ -330,10 +330,13 @@ test('paid receipts keep each accepted interval even for repeated physical SKUs'
   assert.deepEqual(purchaseLines.parse(receipt.purchaseLines), [
     selection.lines[0], { ...selection.lines[1], cadenceDays: 56 }, { ...selection.lines[2], cadenceDays: 28 },
   ]);
-  assert.deepEqual(purchaseSummary(receipt, 'en').lines.map(line => line.text),
-    ['1 × A — This order only', '1 × A — Every 56 days', '1 × A — Every 28 days']);
-  assert.deepEqual(purchaseSummary(receipt, 'pl').lines.map(line => line.text),
-    ['1 × A — Tylko w tym zamówieniu', '1 × A — Co 56 dni', '1 × A — Co 28 dni']);
+  const expected = {
+    en: ['1 × A — This order only', '1 × A — Every 56 days', '1 × A — Every 28 days'],
+    pl: ['1 × A — Tylko w tym zamówieniu', '1 × A — Co 56 dni', '1 × A — Co 28 dni'],
+  };
+  for (const locale of configuredLocales) {
+    assert.deepEqual(purchaseSummary(receipt, locale).lines.map(line => line.text), expected[locale]);
+  }
 
   const { readOperatorInvoiceSummary } = await import('../host/e4-invoice-summary.ts');
   const { invoiceResult } = await import('../shared/operator-operation-schemas.ts');

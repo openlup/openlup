@@ -151,6 +151,8 @@ export const subscriptionsDomain = {
   ],
   allowedInsertTriggers: {
     subscription_cycles: ["trg_subscription_delivery_alignment_guard_cycle_insert"],
+    [purchaseGroups.table]: ["subscription_delivery_alignment_on_group_activation"],
+    subscription_renewal_attachments: ["subscription_reject_group_attachment"],
     // The guard admits only classic inserts. The binder acts only on opt-in
     // events, whose subscriptions are sized.v1 and refused before any writes.
     subscriptions: ["subscriptions_configured_offer_guard"],
