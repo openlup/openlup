@@ -143,6 +143,8 @@ export function classicEditorPage(context: PageContext): HTMLElement {
 }
 
 function bundleEditor(context: PageContext, subscription: EditorSubscription): HTMLElement {
+  let active = true;
+  context.onDispose(() => { active = false; });
   const page = el('section', { class: 'panel' }, el('h1', {}, text(context, 'proposedPackage')),
     el('p', {}, text(context, 'nextCycle', { date: date(context, subscription.nextCycleAt) })));
   const current = subscription.recurringTotal;
@@ -169,38 +171,46 @@ function bundleEditor(context: PageContext, subscription: EditorSubscription): H
       return slot;
     });
     const output = el('div', { role: 'status' });
+    const errorSlot = el('div');
     const review = control(text(context, 'review'), async () => {
       const request = { subscriptionId: subscription.subscriptionId, expectedTemplateVersion: subscription.templateVersion,
         action: 'edit_checkout_bundle', bundleLineKey: bundle.lineKey, choices: bundleChoices(slots.map(slot => slot.value)) };
       group.disabled = true;
       output.replaceChildren();
+      errorSlot.replaceChildren();
       try {
         const { quoteAcceptance, newTotal } = await editorAction('subscription.preview', { request }) as {
           quoteAcceptance: string; newTotal: typeof current };
+        if (!active) return;
         const identity = key('bundle-edit');
         const confirm = control(text(context, 'confirm'), async () => {
           group.disabled = true;
+          errorSlot.replaceChildren();
           try {
             await editorAction('subscription.command', { request: { ...request, quoteAcceptance } }, identity);
+            if (!active) return;
             context.navigate(`${routes.account[context.locale]}?packageSaved=1`);
           } catch (error) {
+            if (!active) return;
             group.disabled = false;
-            output.append(el('p', { role: 'alert' }, error instanceof Error ? notice(context, error.message) : text(context, 'saveFailed')));
+            errorSlot.replaceChildren(el('p', { role: 'alert' }, error instanceof Error ? notice(context, error.message) : text(context, 'saveFailed')));
           }
         });
         output.append(quoteRows(context, current, newTotal, { ...newTotal, amountMinor: newTotal.amountMinor - current.amountMinor }), confirm);
       } catch (error) {
-        output.append(el('p', { role: 'alert' }, error instanceof Error ? notice(context, error.message) : text(context, 'pricingFailed')));
-      } finally { group.disabled = false; }
+        if (!active) return;
+        errorSlot.replaceChildren(el('p', { role: 'alert' }, error instanceof Error ? notice(context, error.message) : text(context, 'pricingFailed')));
+      } finally { if (active) group.disabled = false; }
     });
     const original = slots.map(slot => slot.value);
     const change = () => {
       output.replaceChildren();
+      errorSlot.replaceChildren();
       review.disabled = slots.every((slot, i) => slot.value === original[i]);
     };
     for (const slot of slots) slot.addEventListener('change', change);
     change();
-    group.append(review, output);
+    group.append(review, output, errorSlot);
   }
   page.append(link(text(context, 'close'), routes.account[context.locale]));
   return page;

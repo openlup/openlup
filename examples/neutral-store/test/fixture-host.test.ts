@@ -34,6 +34,7 @@ import { parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import { addBundle, addProduct, bundleSlots } from '../shared/cart-draft.ts';
 import { emptyCart, parseCheckoutCart, validateCheckoutCart } from '../shared/offer.ts';
 import { checkQuoteResponseParity, parseSelectionEntry } from '../shared/selection-entry.ts';
+import { range, set } from '../shared/subscription-offer.ts';
 import { checkoutCompletionUrl } from '../shared/routes.ts';
 import { checkoutQuoteReview, isOperationValue, operationTypes, type OperationInput, type TypedOperation } from '../shared/operation-types.ts';
 import { act } from '../shared/transport.ts';
@@ -1866,4 +1867,68 @@ test('dev host entry logs named starter_dev_host_crash diagnostic on uncaught er
   );
   assert.notEqual(crashed.status, 0);
   assert.match(crashed.stderr, /\S/u);
+});
+
+test('fixtureQuote computes grouped renewalSchedule and ROSCA disclosure for multi-interval groups (UI-1)', async () => {
+  const owned = structuredClone(selectConfiguration());
+  const first = owned.offer.products[0]!;
+  const second = owned.offer.products[1] ?? first;
+  const [c1, c2] = [14, 28];
+  const kit = {
+    code: 'GROUP-PAIR', title: { en: 'Pair', pl: 'Para' }, permittedPurchaseModes: ['subscription'] as const,
+    contents: [{ sku: second.sku, quantity: 2 }], fixtureTargetMinor: 5000,
+  };
+  owned.offer.purchaseSelectionVersion = 2;
+  owned.offer.independentRenewals = true;
+  owned.offer.cadenceDays = [c1, c2];
+  owned.offer.bundleOffers = [kit];
+  owned.quote.acquisition.enabled = false;
+  owned.offer.freeShippingFromMinor = 4500;
+  owned.offer.shippingMinor = 640;
+  const groupDays = set(c1, c2);
+  const groupRule = [{ days: groupDays, quantities: range(1, 99, 1) }];
+  owned.subscriptionOffers.classic = {
+    ...owned.subscriptionOffers.classic,
+    days: groupDays,
+    checkoutDays: groupDays,
+    bySku: { ...owned.subscriptionOffers.classic.bySku, [first.sku]: groupRule, [second.sku]: groupRule },
+  };
+  const cart = {
+    schemaVersion: 2 as const,
+    configuration: owned.id,
+    lines: [
+      { lineKey: 'solo', mode: 'subscription' as const, sku: first!.sku, quantity: 1 },
+      { lineKey: 'box', mode: 'subscription' as const, bundle: { code: 'GROUP-PAIR' }, quantity: 1 },
+    ],
+    subscription: {
+      offerVersion: 'classic' as const,
+      cadenceDays: c1!,
+      groups: [
+        { cadenceDays: c1!, lineKeys: ['solo'] },
+        { cadenceDays: c2!, lineKeys: ['box'] },
+      ],
+    },
+  };
+  const result = await fixtureQuote(owned, cart, Date.UTC(2035, 0, 1));
+  assert.ok(result.ok);
+  const groups = result.value.renewalSchedule?.groups;
+  assert.ok(groups && groups.length === 2);
+  const soloLine = result.value.lines.find(line => line.lineKey === 'solo')!;
+  const boxLines = result.value.lines.filter(line => line.bundleLineKey === 'box');
+  assert.deepEqual(groups[0], {
+    cadenceDays: c1!,
+    lineKeys: ['solo'],
+    productMinor: soloLine.lineMinor,
+    shippingMinor: soloLine.lineMinor < 4500 ? 640 : 0,
+    totalMinor: soloLine.lineMinor + (soloLine.lineMinor < 4500 ? 640 : 0),
+  });
+  assert.deepEqual(groups[1], {
+    cadenceDays: c2!,
+    lineKeys: boxLines.map(line => line.lineKey!),
+    productMinor: 5000,
+    shippingMinor: 0,
+    totalMinor: 5000,
+  });
+  assert.match(result.value.renewalNotice?.renderedDisclosure ?? '', /GROUP-PAIR/u);
+  assert.ok(checkQuoteResponseParity(result.value, cart).ok);
 });

@@ -8,7 +8,7 @@ import { matchesOwnedClientPrefix, productPath, resolveRoute, routes, type Route
 import { configuration, storefrontCatalogue } from './api.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import { settleCatalogueRequest } from '../shared/selection-entry.ts';
-import { bindAccountCart } from './account-cart.ts';
+import { bindAccountCart, isSplitShoppingClient } from './account-cart.ts';
 import { createBrowserCart } from './cart.ts';
 import { append, button, el, link } from './dom.ts';
 import type { PageContext } from './context.ts';
@@ -72,11 +72,10 @@ async function start(): Promise<void> {
     notices.add(kind);
     if (renderReady) render(false);
   }, () => products);
-  // A full navigation into a separately owned checkout would lose the tab's
+  // A full navigation into a separately owned shopping route would lose the tab's
   // imported selection. Leave that integration to the owned client.
-  const splitCheckout = response.ownedClientPaths?.some(prefix =>
-    config.market.locales.some(locale => matchesOwnedClientPrefix(routes.checkout[locale], prefix)));
-  const accountCart = response.accountCart && !splitCheckout
+  const splitShopping = isSplitShoppingClient(response.ownedClientPaths, config.market);
+  const accountCart = response.accountCart && !splitShopping
     ? bindAccountCart(cart, () => {
       if (['cart', 'checkout', 'builder', 'product', 'catalog', 'home'].includes(resolveRoute(location.pathname, config.market).key)) render(false);
     }) : undefined;

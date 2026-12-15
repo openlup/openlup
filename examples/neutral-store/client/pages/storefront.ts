@@ -123,8 +123,10 @@ export function productPage(context: PageContext): HTMLElement {
     }
     const cart = addProduct(context.config, context.getCart(), product, count);
     // A partially composed cart may be below the minimum. It is revalidated before checkout.
-    if (cart.lines.reduce((sum, line) => sum + line.quantity, 0) > context.config.offer.maxUnits) {
-      output.replaceChildren(refusal(context, 'maximum_units', context.t('maximum_units')));
+    const result = validateCheckoutCart(context.config, cart, context.catalogueProducts);
+    if (!result.ok && result.issues.some(issue => issue.code !== 'minimum_units')) {
+      const issue = result.issues.find(item => item.code !== 'minimum_units')!;
+      output.replaceChildren(refusal(context, issue.code, context.t(issue.code)));
       return;
     }
     context.setCart(cart);
@@ -198,7 +200,7 @@ export function builderPage(context: PageContext): HTMLElement {
     const checked = session.checkExpiry();
     if ((!checked.acceptable && checked.quote?.notAcceptableReason !== 'tax_calculated_at_address')
       || !deriveQuotePresentation(value.cart, true, checked).offers.includes(storefrontAnchor.action.proceed_to_checkout)) {
-      const refresh = button(isPolish(context.locale) ? 'Odśwież wycenę' : 'Refresh quote', preview);
+      const refresh = button(isPolish(context.locale) ? 'Odśwież wycenę' : 'Refresh quote', () => preview(true));
       refresh.setAttribute(storefrontAnchor.attribute.action, storefrontAnchor.action.refresh_quote);
       result.replaceChildren(el('p', { role: 'alert' }, quoteCopy[context.locale].unavailable), refresh);
       return;
@@ -212,7 +214,12 @@ export function builderPage(context: PageContext): HTMLElement {
     mode: mode.value(), cadenceDays: mode.cadence(),
     lines: [...selected.entries()].map(([sku, control]) => ({ sku, quantity: Number(control.value) }))
       .filter(line => line.quantity !== 0) });
-  function preview(): void {
+  let lastPreviewKey: string | undefined;
+  function preview(force = false): void {
+    const current = input();
+    const previewKey = JSON.stringify(current);
+    if (!force && previewKey === lastPreviewKey) return;
+    lastPreviewKey = previewKey;
     revision++;
     proceed.disabled = true;
     session.invalidateRequest();
@@ -225,7 +232,7 @@ export function builderPage(context: PageContext): HTMLElement {
       control.max = String(mode.value() === 'subscription' ? quantities.at(-1) ?? 0 : config.offer.maxUnits);
     }
     for (const element of unitPrices.values()) element.textContent = '';
-    const value = validateCart(config, input(), 'checkout', products);
+    const value = validateCart(config, current, 'checkout', products);
     if (!value.ok) { clearLiveQuote(result); result.replaceChildren(offerIssues(context,value)); return; }
     void refreshLiveQuote(context,value.cart,result,quote => {
       proceed.disabled = false;
@@ -233,8 +240,8 @@ export function builderPage(context: PageContext): HTMLElement {
       result.replaceChildren(fixtureQuoteSummary(context, quote));
     });
   }
-  form.addEventListener('input', preview);
-  form.addEventListener('change', preview);
+  form.addEventListener('input', () => preview());
+  form.addEventListener('change', () => preview());
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (!form.reportValidity()) return;
@@ -386,7 +393,7 @@ export function cartPage(context: PageContext): HTMLElement {
   });
   function reopen(next: CheckoutSelection): void {
     context.setCart(next);
-    context.navigate(routes.cart[context.locale]);
+    context.navigate(routes.cart[context.locale], { replace: true });
   }
   function renderRows(): void {
     quantities.clear();
@@ -548,7 +555,7 @@ export function cartPage(context: PageContext): HTMLElement {
     }
     offeredButtons.push(button(context.t('demoReset'), () => {
       context.setCart(emptyCart(context.config));
-      context.navigate(routes.cart[context.locale]);
+      context.navigate(routes.cart[context.locale], { replace: true });
     }, 'secondary'));
     actionRow.replaceChildren(...offeredButtons);
   }

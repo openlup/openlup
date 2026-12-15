@@ -390,6 +390,13 @@ export async function dispatchAction(
     return result.ok ? { ok: true, value: result.quote } : { ok: false, code: result.issues[0]!.code };
   }
   if (!action) return { ok: false, code: 'host_binding_required' };
+  if ((operation === 'subscription.preview' || operation === 'subscription.command')
+    && bindings.resolveCatalogue && !context.quoteProducts
+    && isRecord(input.request) && input.request.action === 'edit_checkout_bundle') {
+    const result = await bindings.resolveCatalogue(context.config);
+    if (!result.ok) return result;
+    context = { ...context, quoteProducts: result.value.products };
+  }
   if (operation !== 'operator.catalogDrafts' || !['create', 'revise', 'prepare'].some(value => value === input.action))
     return action(input, context);
   let check: (() => ReturnType<typeof installationFinding>) | undefined;

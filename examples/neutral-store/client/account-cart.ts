@@ -1,13 +1,32 @@
 import type { BrowserCart } from '../shared/cart-draft.ts';
 import { selectionCadence } from '../shared/cart-draft.ts';
+import type { StoreConfig } from '../shared/config.ts';
+import type { LocaleMarket } from '../shared/locales.ts';
 import type { CheckoutSelection } from '../shared/offer.ts';
-import { isPolish, routes } from '../shared/routes.ts';
+import { isPolish, matchesOwnedClientPrefix, resolveRoute, routes } from '../shared/routes.ts';
 import { cartSessionEvent } from '../shared/transport.ts';
 import { actWithNewKey, isOperationValue, type OperationValue } from './api.ts';
 import type { PageContext } from './context.ts';
 import { append, button, el, link } from './dom.ts';
 
 type Snapshot = OperationValue<'account.cart'>;
+
+const shoppingRouteKeys = ['checkout', 'cart', 'builder', 'catalog'] as const;
+
+export function isSplitShoppingClient(ownedClientPaths: readonly string[] | undefined, market: LocaleMarket): boolean {
+  return Boolean(ownedClientPaths?.some(prefix =>
+    resolveRoute(prefix, market).key === 'product'
+    || market.locales.some(locale => shoppingRouteKeys.some(key => matchesOwnedClientPrefix(routes[key][locale], prefix)))));
+}
+
+export function canRestoreAccountCart(config: StoreConfig, cart: CheckoutSelection): boolean {
+  if (cart.schemaVersion === 2 && config.offer.purchaseSelectionVersion !== 2) return false;
+  const cadence = selectionCadence(cart);
+  const groups = cart.schemaVersion === 2 ? cart.subscription?.groups : undefined;
+  if (groups && (config.offer.independentRenewals !== true || config.quote.acquisition.enabled === true)) return false;
+  const cadences = [...(cadence !== null ? [cadence] : []), ...(groups?.map(group => group.cadenceDays) ?? [])];
+  return cadences.every(days => config.offer.cadenceDays.includes(days));
+}
 
 /** Imported choices and subsequent edits live in this tab only. The guest
  * cart continues to receive guest storage events underneath the overlay. */
@@ -95,7 +114,8 @@ export function accountCartPanel(context: PageContext, page: HTMLElement, curren
     if (action === 'load') {
       // The buyer approved this version only. Never load a replacement
       // published since review, or overwrite edits made during the request.
-      if (!value.saved || before?.revision !== value.revision || JSON.stringify(cart) !== JSON.stringify(current())) {
+      if (!value.saved || before?.revision !== value.revision || JSON.stringify(cart) !== JSON.stringify(current())
+        || !canRestoreAccountCart(context.config, value.saved.cart)) {
         output.replaceChildren(changed);
         return;
       }
@@ -117,10 +137,8 @@ export function accountCartPanel(context: PageContext, page: HTMLElement, curren
       remote ? summary(context, remote.cart) : context.t('cartEmpty'));
     if (saved) append(output, el('p', {}, pl ? 'Zapisano koszyk.' : 'Cart saved.'));
     if (remote) {
-      const cadence = selectionCadence(remote.cart);
       append(output, el('p', {}, pl ? 'Ważny do ' : 'Available until ', new Date(remote.expiresAt).toLocaleString(context.locale)));
-      if ((remote.cart.schemaVersion === 2 && context.config.offer.purchaseSelectionVersion !== 2)
-        || (cadence !== null && !context.config.offer.cadenceDays.includes(cadence))) {
+      if (!canRestoreAccountCart(context.config, remote.cart)) {
         append(output, el('p', {}, context.t('purchase_mode_unavailable')));
       } else append(actions, button(pl ? 'Zastąp wybór w tej karcie' : 'Replace this tab’s cart', () => request('load')));
     }

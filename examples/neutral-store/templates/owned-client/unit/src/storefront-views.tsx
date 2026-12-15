@@ -180,7 +180,7 @@ export function ProductView({ config, locale, products, slug, selections, catalo
   const t = uiCopy[locale];
   const product = selections.length <= 1 ? selectCatalogueProduct(products, slug, selections[0] ?? null) : undefined;
   const [qtyText, setQtyText] = useState(() => String(product?.minQuantity ?? 1));
-  const [feedback, setFeedback] = useState<'none' | 'added' | 'qty_invalid' | 'max_units'>('none');
+  const [feedback, setFeedback] = useState<'none' | 'added' | 'qty_invalid' | 'max_units' | 'unavailable'>('none');
   if (!product) return <NotFoundView locale={locale} alert={Boolean(catalogueError)} />;
   const minimum = product.minQuantity ?? 1;
   const siblings = products.filter(item => item.slug === slug && item.sku !== product.sku);
@@ -189,9 +189,17 @@ export function ProductView({ config, locale, products, slug, selections, catalo
     const count = Number(qtyText);
     if (!Number.isSafeInteger(count) || count < minimum || count > config.offer.maxUnits) { setFeedback('qty_invalid'); return; }
     const storeCart = createBrowserCart(config, () => {}, () => products);
-    const next = addProduct(config, storeCart.get(), product, count);
-    if (next.lines.reduce((sum, line) => sum + line.quantity, 0) > config.offer.maxUnits) { storeCart.close(); setFeedback('max_units'); return; }
-    storeCart.set(next); storeCart.close(); setFeedback('added');
+    try {
+      const next = addProduct(config, storeCart.get(), product, count);
+      const result = validateCheckoutCart(config, next, products);
+      if (!result.ok && result.issues.some(issue => issue.code !== 'minimum_units')) {
+        setFeedback(result.issues.some(issue => issue.code === 'maximum_units') ? 'max_units'
+          : result.issues.some(issue => issue.code === 'quantity_invalid') ? 'qty_invalid' : 'unavailable');
+        return;
+      }
+      storeCart.set(next);
+      setFeedback('added');
+    } finally { storeCart.close(); }
   };
   return (
     <main><article className="product-detail">
@@ -219,7 +227,7 @@ export function ProductView({ config, locale, products, slug, selections, catalo
         )}
         <div className="field"><label htmlFor="product-quantity">{t.quantity}</label><input id="product-quantity" type="number" min={minimum} max={config.offer.maxUnits} value={qtyText} onChange={e => setQtyText(e.target.value)} /></div>
         <div className="actions"><button type="button" onClick={add}>{t.addToCart}</button><a className="button-link secondary" href={routes.cart[locale]} {...{ [attribute.action]: action.proceed_to_checkout }}>{t.cart}</a></div>
-        <div aria-live="polite">{feedback === 'added' ? <p className="notice">{t.added} <a href={routes.cart[locale]}>{t.cart}</a></p> : feedback === 'qty_invalid' ? <p className="refusal">{t.qtyInvalid}</p> : feedback === 'max_units' ? <p className="refusal">{t.maxUnits}</p> : null}</div>
+        <div aria-live="polite">{feedback === 'added' ? <p className="notice">{t.added} <a href={routes.cart[locale]}>{t.cart}</a></p> : feedback === 'qty_invalid' ? <p className="refusal">{t.qtyInvalid}</p> : feedback === 'max_units' ? <p className="refusal">{t.maxUnits}</p> : feedback === 'unavailable' ? <p className="refusal">{t.unavailable}</p> : null}</div>
       </div>
     </article></main>
   );
