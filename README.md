@@ -27,6 +27,22 @@ The [support window](.github/VERSIONING_AND_EOL.md#support-window) and
 [supported installation](.github/INSTALL_SUPPORT_POLICY.md) define what to rely on.
 Source availability and a successful build do not establish production readiness.
 
+The prepared 1.14.0 set adds the Background Work & Reliability foundation
+(atomic `AggregateOutboxStore` + `admitAndClaimAggregateBatch` +
+`runImmediateAggregateDrain` with `sql/0003_outbox_claim_aggregate_batch.sql` on
+`@openlup/outbox`, neutral `@experimental` HTTP/polling schedulers,
+`composeStoreJobs` + 9 domain job builders + `openlup jobs` CLI/CAS
+change-control, versioned SQL `v4` job controls/receipts, `settings apply`
+content-hash CAS, and optional `storeJobs` mounting in `owned/host-mount.ts`),
+adds opt-in independent renewal intervals, virtual bundles, `schemaVersion: 2`
+checkout goals, and `createPostgresCommerceSettlementReadPort` with additive
+native (`20261207140007`, `20261207140009`–`20261207140017`, `20261207140019`,
+`20261207140021`) and managed (`20261207140008`, `20261207140018`,
+`20261207140020`) SQL migrations, and extends
+`@openlup/core/platform-runtime` with `PlatformJobClaim` runtime configuration
+metadata.
+See the [1.14.0 upgrade notes](packages/core/docs/guide/upgrade/v1-14-0.md).
+
 The 1.13.0 set adds the thin storefront skeleton layout
 (`./lifecycle scaffold skeleton`, 8 consolidated `owned/` modules,
 pre-scaffolded React + Vite + SSR `owned/client/`, `_managed/` runtime
