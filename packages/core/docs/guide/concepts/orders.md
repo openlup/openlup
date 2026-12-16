@@ -70,10 +70,18 @@ lack those reads. Keep those permissions separate from the storefront.
 ```ts
 import { createPostgresCommerceSettlementReadPort } from "@openlup/platform/commerce/server/postgres";
 
-const report = createPostgresCommerceSettlementReadPort(reportingConnection, {
-  installation: installationId, provider, account: providerAccountRef, mode: "live",
-});
-const batch = await report.read(orderIds);
+export function readLiveSettlement(
+  reportingConnection: Parameters<typeof createPostgresCommerceSettlementReadPort>[0],
+  installationId: string,
+  provider: string,
+  providerAccountRef: string,
+  orderIds: readonly string[],
+) {
+  const report = createPostgresCommerceSettlementReadPort(reportingConnection, {
+    installation: installationId, provider, account: providerAccountRef, mode: "live",
+  });
+  return report.read(orderIds);
+}
 ```
 
 For local simulator proofs select provider `"sandbox"` and mode `"test"`,
