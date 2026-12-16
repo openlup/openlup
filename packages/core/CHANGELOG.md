@@ -10,6 +10,97 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.14.0]
+
+- Publishable on the npm `latest` dist-tag as `1.14.0`, from tag
+  `openlup-core-v1.14.0`.
+
+Add the Background jobs how-to guide and generated Jobs catalogue in `@openlup/core` (`docs/guide/how-to/operate/background-jobs.md` and `jobs-catalogue.md`), covering domain builders, `composeStoreJobs`, `self_fenced` vs `outer_lease` ownership, `outbox-dispatch` `requiredEffects`, clock quantization, SQL readiness windows, and `openlup jobs` CLI discovery. Existing guides and templates keep their existing anchors while adding cross-links.
+
+Run `openlup-context mcp --checkout-report checkout-report.json` to read the
+requirements, limitations and findings from a checkout verification saved in
+the application root. The
+optional tool reads the snapshot once. Refresh it after changes. Existing MCP
+clients keep their original tools unless the flag is supplied.
+
+- Extend `@openlup/core/platform-runtime` additively with `@experimental` `PlatformJobClaim` runtime configuration metadata (`runtimeConfig`, `configRevision`, `overrideExpiresAt`) and `PlatformJobClaimOptions` (`overridePause`) on `JobLeasePort.claimJobRun` while leaving all existing 1.x signatures unchanged.
+
+Document cross-device saved carts (`offer.savedCartDays` / `account.cart`) and opt-in independent renewal intervals (`offer.independentRenewals` / `renewalSchedule.groups`) in the reader guide, update single-plan mixed-cart prose, and expand `openlup-context` Polish/English search vocabulary for background jobs, renewal groups, and saved carts.
+
+Migration: None required.
+
+### Starter application (examples/neutral-store)
+
+### Save a selection across devices
+
+The managed starter cart can compare, save and load a signed-in customer's
+selection.
+
+Migration: Existing installations stay local by default. To enable it, follow
+“Save a cart across devices” in the starter customization guide. Install
+the separate host table, supply `providerBindings.savedCartPool` and set
+`offer.savedCartDays`. Upgrades preserve owned files. Copy the
+`offer.savedCartDays` entry from a clean starter into your
+settings host in the owned directory. Owned clients need their own comparison and
+session handling. Set the value to zero to disable the feature. Payment
+continuation still uses the original order.
+
+The native sandbox starter can collect one payment for products with
+different renewal intervals. Each interval has its own subscription after
+the first shared delivery.
+
+Migration: Follow “Offer separate renewal intervals” in the starter
+customization guide. Apply the three purchase group migrations before
+upgrading hosts and workers. Copy the new setting descriptor into the
+owned settings host and update any owned cart and review components
+before enabling `offer.independentRenewals`. The default remains one plan.
+
+### Review renewal terms before placing a subscription
+
+Fresh subscription orders require the reviewed notice even without a promotion.
+The database host refuses missing or changed disclosures before creating the order.
+Keep the original submission and key when recovering an existing order.
+A v1 cart still has a single purchase mode. Remove per-line plan, mode, cadence
+or bundle fields before asking for a new quote.
+
+Upgrade the managed host, shared client and clean templates together. A managed
+store picks up the new review automatically. For a copied client, generate a
+clean client in a separate candidate installation with `./lifecycle scaffold client`.
+Compare its `owned/client/src` with your own. Replace unchanged copies and merge
+local changes to `main`, `entry-server`, `storefront-views`, `cart`, `configurator`,
+`checkout` and `payment-status` manually. Keep your brand, cart storage and
+purchase keys. The upgrade preserves existing owned files. An old view can
+still start but fail when it tries to place a new subscription.
+
+Follow [Present a subscription](docs/guide/how-to/build/own-the-client.md#present-a-subscription-before-placing-the-order).
+Run the starter’s `typecheck` and `test` scripts and both storefront proofs. Check the first,
+second and regular payments in your own locale. If the order is paid and
+activation is pending, continue reading that order. After an interruption
+the operator can [repair a paid sandbox subscription](docs/guide/concepts/checkout.md#repair-a-paid-sandbox-subscription).
+Never resubmit the payment. Expired v2 orders require a new checkout review
+after confirming that payment did not settle.
+No new installation policy is required.
+
+### Test a mixed purchase locally
+
+The opt-in starter offer setting `purchaseSelectionVersion: 2` accepts
+keyed lines with independent purchase modes and one plan for the recurring
+items. Apply the purchase selection migration before opting in. Use a fresh
+tax-inclusive sandbox without an introductory campaign for the mixed demo.
+Removing the setting closes new v2 purchases while preserving accepted
+orders and recurring terms. See [Try two purchase modes](docs/guide/concepts/checkout.md#try-two-purchase-modes-in-one-sandbox-order).
+
+### Offer fixed or configurable boxes
+
+Enable v2 selections and add `offer.bundleOffers` to a tax-inclusive sandbox
+after upgrading the host and workers. A copied React client can compare
+`cart.tsx` and `storefront-views.tsx` with a clean client scaffold.
+When upgrading an existing store, compare the new entry for
+`offer.bundleSales` in a clean `owned/settings-host.ts` with your own.
+The managed editor supports a confirmed change to the next eligible box.
+Keep the cards and set `offer.bundleSales` to `false` to stop new sales.
+See [Sell a virtual bundle](docs/guide/how-to/build/bundles.md#sell-a-virtual-bundle).
+
 ## [1.13.0]
 
 - Publishable on the npm `latest` dist-tag as `1.13.0`, from tag
@@ -40,61 +131,3 @@ policy or provider changes are required. No `@openlup/core` code changes require
 - Updated the reader guide (`configure-settings.md`, `settings-catalogue.md`, `cli.md`, `maturity.md`, `adopt-from-npm.md`, `customize-the-starter.md`, `resume-checkout-in-the-browser.md`) for `openlup settings diff`, CLI-only `openlup settings apply`, `defineAppSetting`/`bindInstalledSettings`, promoted `@openlup/platform/storefront` and `@openlup/platform/marketing` exports, and the starter's `owned` `package.json` and host provider-slot layout. No `@openlup/core` runtime export or schema change.
 
 Migration: None for `@openlup/core` imports. Starters upgraded from `1.11.0` move `package.json` to `owned` ownership and gain the host provider slot and installed-settings bindings (`examples/neutral-store/owned/settings-host.ts`).
-
-## [1.11.0]
-
-- Publishable on the npm `latest` dist-tag as `1.11.0`, from tag
-  `openlup-core-v1.11.0`.
-
-- The reader guide's managed-SQL restore runbook
-  (`how-to/operate/run-managed-sql-on-plain-postgresql.md`) now drives the
-  restore through libpq service names (`SOURCE_SERVICE`, `TARGET_SERVICE`)
-  instead of connection URLs, runs as one fail-closed Bash script, and adds a
-  pre-fence database property check, a writer fence, a source Auth ledger
-  admission checked against the pinned Auth image's `migrationVersions`, a
-  discard rule for failures after the first target write, and the procedures
-  "Qualify an Auth image" and "Rehearse a collation version change". A restore
-  may declare one ordered `COLLATION_VERSION_DELTA` and target-provided
-  extensions; both are admitted by the repository's restore checks, which are
-  not shipped in the npm packages. The runbook also documents how the fenced
-  restore treats provider settings and routine bodies: the source profile pins
-  provider settings by role, scope, name and value, and a pinned row is dropped
-  or translated to an exact replacement (including the legacy `"$user"`
-  search path); a restored setting outside the setting value grammar refuses unless the
-  adopter role map lists it in `deferredSettings`, which are applied after
-  verify and checked with an acceptance query; `routineExceptions` waive named
-  rules for one routine pinned by its definition digest; the routine scanner
-  admits `DO` only as an `ON CONFLICT` action and `set_config` only with a
-  custom placeholder name; and every refusal names its object and rule, and for
-  a routine its definition digest, without printing a setting value. The
-  runbook also states how the fenced restore classifies provider-side objects
-  by exact source-profile pins (excluded extension roots and members,
-  bootstrap-owned `pg_trgm`, event-trigger handlers, grants to excluded
-  provider roles, the provider-owner translation of a schema, provider role
-  attributes and memberships), translates a `BYPASSRLS` role only when the
-  source profile says so and creates the exact `openlup_bypass_<role>`
-  policy itself on a table the provider owner owns while refusing on a table
-  an adopter role owns, admits composite types, view `WITH (...)` options and
-  constraint triggers in the form `pg_dump` 17 writes, and states the
-  `cloudsql` grantor and metadata rules. It adds the bypass check to run after
-  every Auth upgrade on the target.
-- The reader guide documents the account timeline anchors and fixture states
-  (`reference/storefront-scenarios.md`, anchor label tables in
-  `how-to/build/resume-checkout-in-the-browser.md`) and lists the new
-  experimental storefront symbols in `reference/maturity.md`.
-- Starter application (`examples/neutral-store`): serves owned account, sign-in,
-  repair and terms views, keeps managed account sub-routes intact, preserves the
-  `noindex` header on account sub-routes, scopes fixture save-offer and timeline
-  events to the timeline query, treats home and account paths as exact across
-  locales, aligns the scaffold's auth and order hooks with support for
-  multiple subscriptions, renders localized subscription offer prices on the
-  server-rendered product page and in the browser product view consistently with
-  `evaluateOffer` (the home and catalogue server renders carry the same offers
-  in the hydration state), renders a buyer-clean checkout summary and payment status (localized product names and a human-readable order reference instead of raw SKUs and attempt payloads, and no internal codes shown to the buyer while `data-refusal-code` keeps the semantic diagnostic), adds a fixture-preview state navigation bar, and hardens the `#root` hydration injection. `how-to/build/own-the-client.md` now lists the scaffolded
-  storefront modules and which routes are server-rendered.
-
-Migration: None for installed packages. An operator following the restore
-runbook should create `pg_service.conf` entries for the source and the target
-and follow the updated steps; the earlier URL-based commands are replaced. A
-starter application takes the changed files through the usual managed-file
-upgrade described in the starter ownership guide.
