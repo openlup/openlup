@@ -488,6 +488,23 @@ function readCreateCommand(value: unknown, tier: ProofTier) {
  */
 const readPaths: ReadonlySet<string> = new Set((['checkout.read', 'checkout.continuation', 'checkout.recovery', 'checkout.payment'] satisfies Operation[]).map(actionPath));
 
+/** Report the first failing checkout step without dumping addresses or checkout tokens. */
+export function requireCommerceStep(id: string, step: 'offer.validate' | 'checkout.create', reply: unknown) {
+  const value = isRecord(reply) && reply.ok === true && isRecord(reply.value) ? reply.value : undefined;
+  const code = isRecord(reply) && typeof reply.code === 'string' ? reply.code : 'invalid_response';
+  if (step === 'checkout.create') {
+    if (!value || typeof value.orderRef !== 'string' || !value.orderRef.trim()) {
+      throw new Error(`${id}: admission_mismatch checkout.create ${code}`);
+    }
+    return;
+  }
+  const total = value?.expectedTotal;
+  if (!value || !isRecord(total) || !Number.isSafeInteger(total.amountMinor)
+      || total.amountMinor !== value.totalMinor || typeof total.currency !== 'string' || total.currency !== value.currency) {
+    throw new Error(`${id}: quote_unavailable offer.validate expectedTotal ${code}`);
+  }
+}
+
 /** The starter's create and read matchers. */
 export const starterStorefrontCommands = Object.freeze({
   create: (request: MatchedRequest): boolean => request.method === 'POST' && request.path === createPath,

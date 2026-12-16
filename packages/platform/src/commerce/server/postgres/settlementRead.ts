@@ -5,7 +5,7 @@ import { settlementQuery } from "./settlementQuery.js";
 type Scope = Readonly<{ installation: string; mode: "test" | "live"; provider?: string; account?: string }>;
 type Refund = {
   id: string; amount: string; same: boolean; sameScope: boolean | null; state: string; kind: string; ref: string; recordedAt: string;
-  typedKind: string | null; original: string | null; originalCurrency: string | null; operation: string | null;
+  typedShape: boolean; typedKind: string | null; original: string | null; originalCurrency: string | null; operation: string | null;
   refund: string | null; refundCurrency: string | null; reason: string | null;
 };
 type Fact = Record<"currency" | "intent" | "evidenceId" | "truthId" | "attemptId" | "occurredAt" |
@@ -55,15 +55,20 @@ function refundBalance(f: Fact) {
   for (const r of f.refunds ?? []) {
     if (!r.same || !minor(r.amount) || BigInt(r.amount) > BigInt(f.total)) return conflict;
     if (r.state === "ignored") continue;
-    if (r.sameScope === false) return conflict;
+    if (r.sameScope === false || !r.typedShape) return conflict;
     if (r.state !== "accepted" || r.sameScope !== true) return unknown;
     const amount = BigInt(r.amount);
     if (r.kind === "cumulative-snapshot") {
+      if (r.typedKind !== null && (r.typedKind !== r.kind || !r.operation?.trim() || r.operation !== r.ref ||
+          r.original !== f.total || r.originalCurrency !== f.currency || r.refund !== r.amount || r.refundCurrency !== f.currency)) {
+        return conflict;
+      }
       snapshots.set(r.ref, amount > (snapshots.get(r.ref) ?? 0n) ? amount : snapshots.get(r.ref)!);
       continue;
     }
-    if (r.kind !== "event-delta" || !r.operation || r.original !== f.total || r.originalCurrency !== f.currency) return unknown;
+    if (r.kind !== "event-delta" || !r.operation?.trim() || r.original !== f.total || r.originalCurrency !== f.currency) return unknown;
     if (r.typedKind === "full-reversal") {
+      if (r.refund !== null || r.refundCurrency !== null) return conflict;
       if (r.reason !== "refund" || r.amount !== f.total) return unknown;
     } else if (r.typedKind !== "event-delta" || r.refund !== r.amount || r.refundCurrency !== f.currency) return unknown;
     const prior = deltas.get(r.operation);

@@ -198,6 +198,22 @@ async function provePromotion({ days, today, second, regular }) {
     assert.equal((await owner.query("SELECT id FROM public.subscription_terms_acceptances WHERE order_id=$1", [orderRef])).rowCount, 1);
   }
   const current = async () => (await owner.query("SELECT s.id,s.next_cycle_at AS due FROM public.subscriptions s JOIN public.subscription_activations a ON a.subscription_id=s.id WHERE a.order_id=$1", [orderRef])).rows[0];
+  if (days === 28) {
+    // Retire the campaign after capture, then upgrade the installation twice.
+    const id = 'demo-acquisition:' + config.id;
+    const paused = await owner.query("UPDATE public.commerce_promotion_definitions SET active=false, " +
+      "definition=definition || '{\"status\":\"paused\"}'::jsonb WHERE promotion_id=$1 AND active", [id]);
+    assert.equal(paused.rowCount, 1);
+    const version = async () => (await owner.query("SELECT encode(sha256(convert_to(jsonb_build_array(current_database(), " +
+      "d.promotion_id,d.definition_fingerprint,extract(epoch from d.created_at),d.revision,d.xmin::text)::text, " +
+      "'UTF8')),'hex') AS row_version FROM public.commerce_promotion_definitions d WHERE promotion_id=$1", [id])).rows[0].row_version;
+    config.quote.acquisition.enabled = false;
+    config.quote.acquisition.retiredVersion = await version();
+    for (let install = 0; install < 2; install++) {
+      await applyDemoSeed(config, { connection: owner, installRole: 'postgres', runtimeRole: 'starter_runtime', close: async () => {} });
+      assert.equal(await version(), config.quote.acquisition.retiredVersion);
+    }
+  }
   const initial = await current();
   const day = 86400000;
   for (const [step, expected] of [[days, second], [28, regular], [28, regular]]) {
@@ -213,6 +229,66 @@ async function provePromotion({ days, today, second, regular }) {
     assert.deepEqual(settled, [{ amount: expected }]);
   }
   assert.equal((await current()).due.getTime(), initial.due.getTime() + (days + 56) * day);
+  if (days === 28) {
+    const { createPostgresCommerceSettlementReadPort } = await import('@openlup/platform/commerce/server/postgres');
+    const report = createPostgresCommerceSettlementReadPort(owner, { installation: 'starter', mode: 'test', provider: 'sandbox' });
+    const renewal = (await owner.query("SELECT o.id FROM public.subscription_cycles c JOIN public.commerce_orders o " +
+      "ON o.subscription_cycle_id=c.id WHERE c.subscription_id=$1 AND c.scheduled_at=$2", [initial.id, initial.due])).rows[0].id;
+    const ids = [orderRef, renewal];
+    const before = await report.read(ids);
+    assert.deepEqual(before.rows.map(row => [row.orderId, row.purchase, row.capturedMinor]).sort(),
+      [[orderRef, 'activation', String(today)], [renewal, 'renewal', String(second)]].sort());
+    assert.equal(before.totals[0].observations, 2);
+    assert.equal(before.totals[0].capturedMinor, String(today + second));
+    const activated = before.rows.find(row => row.orderId === orderRef);
+    const renewed = before.rows.find(row => row.orderId === renewal);
+    assert.ok(activated.attemptId);
+    assert.ok(renewed.evidenceId);
+    assert.equal(renewed.truthId, null);
+    assert.equal(renewed.attemptId, null);
+    const live = createPostgresCommerceSettlementReadPort(owner, { installation: 'starter', mode: 'live', provider: 'sandbox' });
+    assert.deepEqual((await live.read(ids)).totals, []);
+    // Only activation uses the simulator attempt ledger. Native renewals use outcome evidence.
+    const prior = await owner.query("INSERT INTO public.payment_simulator_attempts(settlement_intent_id,request_key,request_fingerprint," +
+      "dispatched_at,updated_at,authorization_ref,unattended_charge_authorized_at,method_ref,method_evidence_ref,is_active) " +
+      "SELECT settlement_intent_id,$2,request_fingerprint,dispatched_at,updated_at,authorization_ref,unattended_charge_authorized_at," +
+      "method_ref,method_evidence_ref,false FROM public.payment_simulator_attempts WHERE id=$1", [activated.attemptId, randomUUID()]);
+    assert.equal(prior.rowCount, 1);
+    await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES('report-proof','simulator',true)");
+    for (const row of before.rows) {
+      const original = randomUUID();
+      await owner.query("INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,create_idempotency_key) " +
+        "VALUES($1,$2,'report-proof','simulator',$3)", [original, row.orderId, randomUUID()]);
+      await owner.query("INSERT INTO public.fulfillment_shipments(order_id,port_key,provider_type,create_idempotency_key,sequence_no,replaces_shipment_id,replacement_reason) " +
+        "VALUES($1,'report-proof','simulator',$2,1,$3,'lost')", [row.orderId, randomUUID(), original]);
+    }
+    assert.equal((await report.read(ids)).digest, before.digest);
+    const tx = await owner.connect();
+    try {
+      await tx.query('BEGIN');
+      const reader = createPostgresCommerceSettlementReadPort(tx, {
+        installation: 'starter', mode: 'test', provider: 'sandbox',
+      });
+      const results = [];
+      for (const [sql, params] of [
+        ["UPDATE public.subscription_renewal_outcomes SET event_key=$2 WHERE id=$1 " +
+          "AND event_key='sandbox-observation:'||renewal_operation_id::text", [renewed.evidenceId, randomUUID()]],
+        ["UPDATE public.subscription_cycles SET renewal_operation_fingerprint=repeat('a',64) WHERE id=$1", [renewed.cycleId]],
+        ["UPDATE public.subscription_cycles SET scheduled_at=scheduled_at+interval '1 second' WHERE id=$1", [renewed.cycleId]],
+        ["UPDATE public.subscription_renewal_operations SET terminal_at=terminal_at+interval '1 second' WHERE id=$1", [renewed.renewalId]],
+        ["UPDATE public.subscription_renewal_operations SET terminal_outcome=NULL WHERE id=$1", [renewed.renewalId]],
+        ["UPDATE public.commerce_settlement_transitions SET to_status='failed' WHERE intent_id=$1 AND outcome='succeeded'", [renewed.intentId]],
+      ]) {
+        await tx.query('SAVEPOINT intact');
+        assert.equal((await tx.query(sql, params)).rowCount, 1, sql);
+        const damaged = await reader.read(ids);
+        results.push([sql, damaged.rows.find(row => row.orderId === renewal).capturedMinor,
+          damaged.totals[0].observations, damaged.totals[0].capturedMinor]);
+        await tx.query('ROLLBACK TO intact');
+      }
+      assert.deepEqual(results, results.map(([sql]) => [sql, null, 1, String(today)]));
+    } finally { await tx.query('ROLLBACK'); tx.release(); }
+  }
 }
 
 async function proveRecovery() {

@@ -1,3 +1,5 @@
+import { createPostgresPrivacyStore, createPostgresPrivacyUnitOfWork, createPersonalDataContributorRegistry, erasePersonalData } from "@openlup/platform/identity";
+import { nativePrivacyContributors } from "../../server/runtime/auth/privacyBinding.js";
 import { createPostgresCommerceSettlementReadPort } from "@openlup/platform/commerce/server/postgres";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -745,3 +747,61 @@ it("invalidates qualification on payment import and preserves requalification on
     expect(await read(second.owner, later.order)).toMatchObject(hold("unqualified"));
   } finally { await resources.close(); }
 }, postgresSetupTimeoutMs);
+
+it("rebuilds the same order after a late commit without treating a declaration as activation", async () => {
+  const f = await prepare();
+  const report = createPostgresCommerceSettlementReadPort(env.owner, {
+    installation: "fixture", provider: primaryProvider, mode: "test", account: primaryAccount,
+  });
+  const writer = await env.runtime.connect();
+  let original;
+  try {
+    await writer.query("BEGIN");
+    expect(await receive(writer, f)).toMatchObject({ status: 200 });
+    original = await report.read([f.order]);
+    expect(original.totals).toEqual([]);
+    await writer.query("COMMIT");
+  } catch (error) {
+    await writer.query("ROLLBACK");
+    throw error;
+  } finally { writer.release(); }
+
+  const corrected = await report.read([f.order]);
+  expect(corrected.digest).not.toBe(original.digest);
+  expect(corrected.totals).toMatchObject([{ currency, observations: 1, capturedMinor: String(amount) }]);
+  await call(env.owner, "subscription_declare_provisional_activation", [randomUUID(), f.order, 28, f.time.observed]);
+  for (const state of ["provisional", "compensated"]) {
+    if (state === "compensated") {
+      await env.owner.query("UPDATE public.subscription_activations SET state='compensated', compensated_at=now() WHERE order_id=$1", [f.order]);
+    }
+    const replay = await report.read([f.order]);
+    expect(replay.rows).toMatchObject([{ purchase: "unknown", eligible: true, capturedMinor: String(amount) }]);
+    expect(replay.totals).toEqual(corrected.totals);
+    expect((await report.read([f.order])).digest).toBe(replay.digest);
+  }
+  expect(original.rows[0]?.capturedMinor).toBeNull();
+});
+
+it("retains the payment projection after erasing the contact through the runtime", async () => {
+  const f = await prepare();
+  expect(await receive(env.runtime, f)).toMatchObject({ status: 200 });
+  const reader = createPostgresCommerceSettlementReadPort(env.owner, {
+    installation: "fixture", mode: "test", provider: primaryProvider, account: primaryAccount,
+  });
+  const before = await reader.read([f.order]);
+  expect(before.rows).toMatchObject([{ eligible: true, capturedMinor: String(amount) }]);
+  const principalId = randomUUID();
+  await env.owner.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)",
+    [principalId, `${principalId}@example.invalid`]);
+  await env.owner.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+    VALUES($1,'admin','active','legacy',now())`, [principalId]);
+  const unitOfWork = createPostgresPrivacyUnitOfWork({ connectionString: "postgresql://unused.invalid/fixture" }, { poolFactory: () => env.runtime });
+  const store = createPostgresPrivacyStore();
+  const registry = createPersonalDataContributorRegistry(nativePrivacyContributors(store), { requiredContributorIds: ["tax-calculations"] });
+  expect(await erasePersonalData({ store, registry, unitOfWork, now: () => new Date(), randomId: randomUUID },
+    { principalId }, { subject: { kind: "contact", contactId: f.client }, idempotencyKey: randomUUID() })).toMatchObject({ outcome: "ERASED" });
+  const after = await reader.read([f.order]);
+  expect(after.digest).toBe(before.digest);
+  expect(JSON.stringify(after)).not.toContain(f.client);
+  expect(JSON.stringify(after)).not.toContain("@");
+});

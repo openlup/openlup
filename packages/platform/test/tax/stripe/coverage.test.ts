@@ -52,6 +52,17 @@ describe("registration inventory and tax treatments", () => {
     expect(await f.run()).toMatchObject({ kind: "refused", code: "tax_breakdown_incomplete", field: "/calculation/shipping_cost/tax_breakdown" });
   });
 
+  it.each([
+    ["missing", [], "unavailable", "tax_coverage_evidence_unavailable"],
+    ["foreign", [detail(0, 0, "district-b")], "refused", "tax_rule_missing"],
+    ["duplicate", [detail(0, 0), detail(0, 0)], "refused", "tax_breakdown_incomplete"],
+  ] as const)("blocks %s free shipping details", async (_, shippingDetails, kind, code) => {
+    const f = setup();
+    f.input.money.delivery[0] = { ...f.input.money.delivery[0], amountMinor: 0 };
+    f.client.calculations.create.mockImplementation(async params => snapshot(params, 0, { shippingDetails: [...shippingDetails] }));
+    expect(await f.run()).toMatchObject({ kind, code });
+  });
+
   it("omits zero shipping only when qualified inventory establishes independent inactivity", async () => {
     const f = setup();
     f.zeroShipping();

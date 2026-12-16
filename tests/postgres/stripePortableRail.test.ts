@@ -427,6 +427,28 @@ it("observes a cumulative partial refund without cancelling or pausing service",
   });
   const resultRows = await report.read([purchase.order_id]);
   expect(resultRows.rows).toMatchObject([{ capturedMinor: "200", refundedMinor: "60", capturedLessEvidencedRefundMinor: "140" }]);
+  // Retain the signed snapshot while varying only the typed projection in a rolled-back copy.
+  const db = await env.owner.connect();
+  try {
+    await db.query("BEGIN");
+    const reader = createPostgresCommerceSettlementReadPort(db, { installation: "test-shop", provider: rail.provider, account: ownAccountRef, mode: "test" });
+    const id = resultRows.rows[0]!.refundObservations[0]!.id;
+    const { rows: [stored] } = await db.query("SELECT payload#>'{openlupEvidence,refund}' AS typed FROM public.payment_provider_attempt_evidence WHERE id=$1", [id]);
+    const typed = stored.typed;
+    for (const invalid of [
+      { ...typed, operationId: 123 }, { ...typed, operationId: " " },
+      { ...typed, originalPaymentMoney: { ...typed.originalPaymentMoney, amountMinor: "200" } },
+      { ...typed, refundedMoney: { ...typed.refundedMoney, amountMinor: "60" } },
+      { ...typed, kind: "event-delta" }, { ...typed, operationId: "different-charge" },
+    ]) {
+      await db.query("UPDATE public.payment_provider_attempt_evidence SET payload=jsonb_set(payload,'{openlupEvidence,refund}',$2) WHERE id=$1", [id, invalid]);
+      const rejected = await reader.read([purchase.order_id]);
+      expect(rejected.rows).toMatchObject([{ capturedMinor: "200", refundStatus: "conflict", refundedMinor: null }]);
+      expect(rejected.totals).toMatchObject([{ capturedLessEvidencedRefundMinor: null }]);
+    }
+    await db.query("UPDATE public.payment_provider_attempt_evidence SET payload=payload #- '{openlupEvidence,refund}' WHERE id=$1", [id]);
+    expect((await reader.read([purchase.order_id])).rows).toMatchObject([{ refundedMinor: "60" }]);
+  } finally { await db.query("ROLLBACK"); db.release(); }
   expect((await env.owner.query("SELECT status FROM public.subscriptions WHERE id=$1", [subscriptionId])).rows).toEqual([{ status: "active" }]);
 });
 it("takes the maximum cumulative refund and emits one evidence-gated financial notice", async () => {

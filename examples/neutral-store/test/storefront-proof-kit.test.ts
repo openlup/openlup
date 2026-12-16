@@ -16,7 +16,7 @@ import { runStorefrontScenario, serializeStorefrontVerdict, storefrontFixtureSta
   type PageHandle, type StorefrontAdapter, type StorefrontCommandMatcher, type StorefrontScenario } from '@openlup/platform/storefront/testing';
 import { digestStorefrontFiles, parseStorefrontVerdict, storefrontSellStatus, verifyApp, type StorefrontVerdict } from '@openlup/platform/lifecycle';
 import {
-  assertRunnerIsolates, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, fixtureOutcomes, fixtureWidths, formatStorefrontProofSummary,
+  assertRunnerIsolates, requireCommerceStep, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, fixtureOutcomes, fixtureWidths, formatStorefrontProofSummary,
   judgeStorefrontVerdict, needsPurchaseProbe, postgresProofOutcomes, readStorefrontProof, readStorefrontRunManifest, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
   starterStorefrontCommands, starterStorefrontKeyHeader, storefrontBuildIdentity, storefrontProofReadiness, storefrontProofReport, storefrontRunnerOptions, storefrontTestTimeoutMs, writeStorefrontVerdict, type StorefrontProof,
 } from '../browser/storefront-proof-kit.ts';
@@ -2059,4 +2059,17 @@ test('checkout verification selects one profile and reports the same missing evi
   const invalid = verify('--checkout', 'goal.json');
   assert.equal(invalid.status, 64);
   assert.doesNotMatch(invalid.stdout + invalid.stderr, /withheld/);
+});
+
+test('commerce proof distinguishes missing payable totals from refused writes after a valid quote', () => {
+  const quote = { totalMinor: 4719, currency: 'USD' };
+  const expectedTotal = { amountMinor: 4719, currency: 'USD' };
+  for (const total of [undefined, { ...expectedTotal, amountMinor: 4718 }, { ...expectedTotal, currency: 'EUR' }]) {
+    assert.throws(() => requireCommerceStep('ca', 'offer.validate', { ok: true, value: { ...quote, expectedTotal: total } }),
+      /ca: quote_unavailable offer.validate expectedTotal/u);
+  }
+  requireCommerceStep('ca', 'offer.validate', { ok: true, value: { ...quote, expectedTotal } });
+  assert.throws(() => requireCommerceStep('ca', 'checkout.create', { ok: false, code: 'starter_quote_price_changed' }),
+    /ca: admission_mismatch checkout.create starter_quote_price_changed/u);
+  requireCommerceStep('ca', 'checkout.create', { ok: true, value: { orderRef: 'accepted' } });
 });
