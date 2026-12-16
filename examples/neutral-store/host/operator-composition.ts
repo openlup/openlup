@@ -3,6 +3,7 @@ import * as catalogueSchemas from '../shared/operator-catalogue-operation-schema
 import { customerInput, customerSearchInput } from '../shared/operator-operation-schemas.ts';
 import { z } from 'zod';
 import { clearTimeout, setTimeout } from 'node:timers';
+import type { Pool } from 'pg';
 import { createPostgresCustomerSupportJourneyPort } from '@openlup/platform/account-support/postgres';
 import { createPostgresBundleCatalogStore, createPostgresBundleAdminWriteStore,
   createPostgresCatalogDraftStoreV3, createCatalogDraftHandlerV3, createCatalogCandidateServiceWithPublication, CatalogCandidateError, BundleRpcError,
@@ -166,6 +167,7 @@ function publicationExample(type: CatalogProductTypeRef): CatalogDraftPayloadV3 
 /** Operator identity is established by native request authentication before dispatch. */
 export function composeOperatorCapabilities(input: {
   executor: PgQueryExecutor; connectionString: string; publication?: PublicationLane | undefined;
+  customerSupportPool?: Pool;
   asOperator?: OperatorTransaction;
   watchdogEvidence?: PostgresRoleFreeTransactionLane<PgQueryExecutor> | undefined;
 }):
@@ -248,9 +250,9 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
     if (!context.actor.operatorRef) return refused('operator_required');
     const parsed = (detail ? customerInput : customerSearchInput).safeParse(payload);
     if (!parsed.success) return refused('starter_input_invalid');
-    // The factory fixes operatorId. Never cache a human's authority or pool.
+    // The port fixes operatorId per request. The host owns the borrowed pool.
     const port = createPostgresCustomerSupportJourneyPort({ connectionString: input.connectionString,
-      operatorId: context.actor.operatorRef });
+      operatorId: context.actor.operatorRef }, input.customerSupportPool ? { pool: input.customerSupportPool } : undefined);
     try {
       const request = parsed.data;
       const value = 'customerRef' in request ? await port.getCustomerJourney({ subjectId: request.customerRef, pageSize: 10 })

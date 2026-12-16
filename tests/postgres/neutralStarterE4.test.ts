@@ -432,6 +432,34 @@ it('admits an active distributor session but refuses admin-only OMS, shipment an
   expect(await snapshot()).toEqual(before);
 }, adminReadRefusalTimeoutMs);
 
+it('reads customer support with current roster authority on repeated starter requests', async () => {
+  const { rows: [customer] } = await installer.query('SELECT id FROM public.clients WHERE principal_id=$1', [principalId]);
+  const reads = [
+    { operation: 'operator.customerSearch', input: { query: customerEmail },
+      value: { candidates: [expect.objectContaining({ subjectId: customer.id, email: customerEmail })] } },
+    { operation: 'operator.customer', input: { customerRef: customer.id },
+      value: { subject: { subjectId: customer.id, email: customerEmail } } },
+  ];
+  try {
+    await installer.query('INSERT INTO public.platform_communication_operators(principal_id,active) VALUES ($1,true)', [operatorId]);
+    for (const { operation, input, value } of reads) {
+      const first = await action(operation, input);
+      expect(first.response.status).toBe(200);
+      expect(first.body).toMatchObject({ ok: true, value });
+      expect((await action(operation, input)).body).toEqual(first.body);
+      expect((await action(operation, input, customerCookie)).body).toEqual({ ok: false, code: 'operator_required' });
+    }
+    await installer.query('UPDATE public.platform_communication_operators SET active=false WHERE principal_id=$1', [operatorId]);
+    for (const { operation, input } of reads) {
+      const refused = await action(operation, input);
+      expect(refused.response.status).toBe(409);
+      expect(refused.body).toEqual({ ok: false, code: 'customer_support_read_failed' });
+    }
+  } finally {
+    await installer.query('DELETE FROM public.platform_communication_operators WHERE principal_id=$1', [operatorId]);
+  }
+});
+
 it('admits operator order reads on isolated managed admin routes with noindex', async () => {
   const paidOrderId = await purchase(true);
   for (const op of ['operator.orders', 'operator.customerSearch', 'operator.partners', 'operator.reviews', 'operator.bundles', 'operator.catalogDrafts']) {
