@@ -30574,6 +30574,10 @@
       "class": "public-output"
     },
     {
+      "path": "supabase/migrations/20261207140020_managed_job_ledger_prune_and_finish_v3.sql",
+      "class": "public-output"
+    },
+    {
       "path": "supabase/tests/abandoned_cart_tier_bounds_test.sql",
       "class": "public-output"
     },
@@ -31103,6 +31107,10 @@
     },
     {
       "path": "supabase/tests/platform_job_control_v3_test.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "supabase/tests/platform_job_ledger_prune_and_finish_v3_test.sql",
       "class": "public-output"
     },
     {
