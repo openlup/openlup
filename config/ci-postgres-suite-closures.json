@@ -816,6 +816,7 @@
     ],
     "tests/postgres/partnerAcquisition.test.ts": [],
     "tests/postgres/paymentCaptureTime.test.ts": [
+      "@src",
       "@starter",
       "tests/postgres/subscriptionLifecycleClosureFixture.ts",
       "tests/postgres/subscriptionNativeFixture.ts"
