@@ -3,7 +3,7 @@ import { operationTypes } from '../shared/operation-types.ts';
 import { resolveThresholdShipping } from '@openlup/platform/shipping';
 import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
 import type { RenewalRetainedTerms } from '@openlup/platform/subscriptions/contracts';
-import { evaluatePromotionAdjustmentsV2 } from '@openlup/core/promo';
+import { evaluatePromotionAdjustmentsV2, type PromotionRow } from '@openlup/core/promo';
 import type { CreateExclusiveQuoteResponse, NativeCheckoutQuery } from '@openlup/platform/commerce/server/native-checkout';
 import { createHash, createHmac } from 'node:crypto';
 import { resolveCheckoutBundles, type CheckoutBundleExpansion, createPostgresCommerceQuoteCatalogReadPort, canonicalCatalogDraftJson, type NeutralSkuEnvelopeV1 } from '@openlup/platform/catalog';
@@ -144,23 +144,27 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     const automatic = createQuoteAutomaticPromotions<Request>({ ...promo, ...v2, acquisition, resolveEmailEligibility: () => typeof email === 'string' && email.length > 0 });
     const codes = createQuotePromotionCodeAdjustments({ minimumProductPayableMinor: config.quote.acquisition.minimumProductPayableMinor });
     const promotions = createPostgresCommercePromoDataPort(db);
-    // The legacy demonstration bundle was never a tax-exclusive offer.
-    const promoDataPort = config.purchase.taxBasis === 'tax_exclusive' ? {
-      ...promotions,
-      async listActivePromotions() {
-        return (await promotions.listActivePromotions()).filter(row => row.id !== `demo-bundle:${config.id}`);
-      },
-    } : promotions;
-    const shipping = createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort });
     if (config.purchase.taxBasis === 'tax_exclusive') {
       if (!exclusiveTax) throw new Error('host_binding_required');
+      let reviewedDefinition: PromotionRow | undefined;
       const snapshot: QuoteSnapshot = await executeUsExclusiveQuote({
         bindings: exclusiveTax,
-        resolvePromotions: subtotal => shipping.resolveQuoteShippingPromotions({
-          request, atTime, regionCode: config.market.country, currency: config.market.currency,
-          referenceProductMinor: subtotal, subtotalGrossMinor: subtotal,
-          options: { clientId: context.actor.customerRef, pricingPolicy },
-        }),
+        resolvePromotions: async subtotal => {
+          // Bind review and admission to the exact rows used for evaluation. Exclude the legacy inclusive demo bundle.
+          const activeDefinitions = (await promotions.listActivePromotions()).filter(row => row.id !== `demo-bundle:${config.id}`);
+          const promoDataPort = { ...promotions, listActivePromotions: async () => structuredClone(activeDefinitions) };
+          const shipping = createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort });
+          const result = await shipping.resolveQuoteShippingPromotions({
+            request, atTime, regionCode: config.market.country, currency: config.market.currency,
+            referenceProductMinor: subtotal, subtotalGrossMinor: subtotal,
+            options: { clientId: context.actor.customerRef, pricingPolicy },
+          });
+          const candidate = result.discounts[0];
+          if (!candidate) return result;
+          reviewedDefinition = activeDefinitions.find(row => row.id === candidate.promotionId);
+          if (!reviewedDefinition) throw new Error('starter_quote_unavailable');
+          return { ...result, definitionDigest: digest(reviewedDefinition) };
+        },
         db,
         config,
         cart: selected.cart,
@@ -176,6 +180,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       return {
         request: accepted,
         snapshot,
+        expectedOneTimePromotion: snapshot.quote.discounts.length ? reviewedDefinition : undefined,
         token: snapshot.quote.discounts.length && snapshot.quote.context?.taxCalculationId
           ? exclusiveReview(snapshot, requireKeyring(keyring).current) : null,
         terms: undefined,
@@ -184,6 +189,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         locale,
       };
     }
+    const shipping = createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort: promotions });
     const bundleSelection = admitted.selection?.lines.some(line => line.bundle) ? admitted.selection : undefined;
     const expansion = bundleSelection && await resolveCheckoutBundles(db, {
       lines: bundleSelection.lines, regionCode: config.market.country, currency: config.market.currency, atTime,

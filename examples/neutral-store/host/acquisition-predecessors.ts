@@ -297,6 +297,7 @@ export async function assertNoAcquisitionCampaign(db: NativeCheckoutQuery, confi
 export interface AcquisitionPredecessors {
   eligibility(db: NativeCheckoutQuery): { resolve(email: string | null): Promise<{ clientId: string | null }> };
   checkout(db: NativeAcquisitionCheckoutPool, options: { regionCode: string; financialPolicy: AcquisitionFinancialPolicy<PromotionRow>;
+    expectedOneTimePromotion?: PromotionRow;
     requireNoAcquisition?: { promotionId: string; retiredVersion?: string };
     isAcquisitionDiscount(discount: CommerceQuoteDiscount): boolean }): {
     createOrderDraft(request: NativeCheckoutDraftRequest, identity: { clientId: string }): Promise<NativeCheckoutDraftResponse>;

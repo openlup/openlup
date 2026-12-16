@@ -59,7 +59,7 @@ SELECT b.id AS "orderId", b.present, b.currency, b.total::text, b.status AS "ord
  CASE WHEN sim.id IS NOT NULL THEN 'test' WHEN e.payload->'livemode'='true'::jsonb THEN 'live'
    WHEN e.payload->'livemode'='false'::jsonb THEN 'test' ELSE 'unknown' END AS environment,
  CASE WHEN sim.id IS NOT NULL THEN $2='sandbox' AND $3::text IS NULL
-   ELSE e.provider=$2 AND e.payload->>'providerAccountRef'=$3 END AS scoped,
+   ELSE e.provider=$2 AND e.payload->'providerAccountRef'=to_jsonb($3::text) END AS scoped,
  b.settlement='settled' AND b.due=b.total AND b.currency=b.denomination AND
   (SELECT count(*) FROM public.commerce_settlement_transitions u WHERE u.intent_id=b.intent AND u.outcome='succeeded')=1 AND
   -- A simulator can co-settle earlier observations on the same transition.

@@ -96,7 +96,7 @@ async function prepared(owner: Db, runtime: Db, provider = primaryProvider): Pro
 }
 
 function signed(f: Subject, livemode: boolean | string | null = false, occurredAt: string | null = f.time.occurred,
-  basis: "signed_event_v1" | "invalid_event_time" | null = "signed_event_v1", account: string | null = primaryAccount): VerifiedPaymentEvidence {
+  basis: "signed_event_v1" | "invalid_event_time" | null = "signed_event_v1", account: string | number | null = primaryAccount): VerifiedPaymentEvidence {
   const identity = {
     provider: f.provider, providerEventId: `evt_${f.attempt}`, providerPaymentRef: f.remote,
     intentRef: f.intent, attemptRef: null, providerOccurredAt: occurredAt,
@@ -227,6 +227,24 @@ it.each([
       ...hold("unqualified"), provider: primaryProvider, route: "signed_webhook", payment_mode: expected,
     });
   } finally { await db.query("ROLLBACK"); db.release(); }
+});
+
+it("counts only the JSON string account when numeric and string capture references look alike", async () => {
+  const valid = await prepare();
+  const malformed = await prepare();
+  for (const [f, account] of [[valid, "123"], [malformed, 123]] as const) {
+    const evidence = signed(f, true, f.time.occurred, "signed_event_v1", account);
+    expect(await receive(env.runtime, f, evidence)).toMatchObject({ status: 200 });
+  }
+  const report = createPostgresCommerceSettlementReadPort(env.owner, {
+    installation: "fixture", provider: primaryProvider, mode: "live", account: "123",
+  });
+  const batch = await report.read([valid.order, malformed.order]);
+  expect(batch.rows.find(row => row.orderId === valid.order)).toMatchObject({ eligible: true, qualification: "matched" });
+  expect(batch.rows.find(row => row.orderId === malformed.order)).toMatchObject({
+    status: "observed", eligible: false, qualification: "account_unverified",
+  });
+  expect(batch.totals).toMatchObject([{ currency, observations: 1, capturedMinor: String(amount) }]);
 });
 
 it("holds an applied capture missing the normalized signed time basis", async () => {

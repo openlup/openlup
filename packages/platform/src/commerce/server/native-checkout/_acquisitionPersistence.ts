@@ -44,6 +44,19 @@ export function acquisitionCheckoutPersistence(
       await db.query("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1::text, 0))", [key]);
       const persistence = createPersistence(db, async (input, clientId) => {
         const context = input.quoteSnapshot.quote.context;
+        const expected = options.expectedOneTimePromotion;
+        if (expected) {
+          const applied = input.quoteSnapshot.quote.discounts;
+          if (context?.mode !== "one_time" || applied.length !== 1 || applied[0]?.promotionId !== expected.id) {
+            throw new Error("acquisition_terms_changed");
+          }
+          const locked = await db.query(
+            "SELECT active AND definition=$2::jsonb AS matches FROM public.commerce_promotion_lock_definition($1)",
+            [expected.id, JSON.stringify(expected)],
+          );
+          if (locked.rows[0]?.matches !== true) throw new Error("acquisition_terms_changed");
+          return;
+        }
         if (context?.mode !== "subscription") return;
         const policy = options.financialPolicy;
         const read = async () => (await db.query('SELECT promotion_id,definition,active FROM public.commerce_promotion_definitions ORDER BY promotion_id COLLATE "C"')).rows;

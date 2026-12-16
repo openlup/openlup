@@ -1057,7 +1057,7 @@ export async function executeUsExclusiveQuote(input: {
   atTime: string;
   offerContext?: Record<string, unknown> | undefined;
   requireDestination?: boolean;
-  resolvePromotions?: (subtotal: number) => Promise<QuoteShippingPromotionResult>;
+  resolvePromotions?: (subtotal: number) => Promise<QuoteShippingPromotionResult & { definitionDigest?: string }>;
 }): Promise<ExclusiveQuoteSnapshot> {
   const { bindings, db, config, cart, products, payload, actor, requestIdentity, atTime, offerContext, requireDestination = false } = input;
   const cfg: StarterExclusiveTaxConfig | undefined = config.purchase.taxExclusive;
@@ -1177,12 +1177,13 @@ export async function executeUsExclusiveQuote(input: {
   const resolved = await input.resolvePromotions?.(subtotalMinor);
   const candidate = resolved?.discounts[0];
   if (resolved?.acquisitionTerms || (candidate && (cart.mode !== 'one_time' || resolved!.discounts.length !== 1
-    || candidate.appliesTo !== 'order_total' || candidate.reasonCode !== 'promotion_v2:fixed_amount' || candidate.code))) {
+    || !resolved?.definitionDigest || candidate.appliesTo !== 'order_total' || candidate.reasonCode !== 'promotion_v2:fixed_amount' || candidate.code))) {
     throw new Error('purchase_mode_unavailable');
   }
   const deliverySelectionRef = `starter-delivery:${cfg.carrierRef}:${cfg.serviceRef}`;
   const priceContextDigest = sha256({
     priceListId, threshold, deliverySelectionRef, promotion: candidate ?? null,
+    ...(candidate ? { definitionDigest: resolved!.definitionDigest } : {}),
     policyRevision: cfg.policyRevision, classMapRevision: cfg.classMapRevision,
     taxClasses: [cfg.defaultTaxClassKey, cfg.shippingTaxClassKey],
     lines: cart.lines.map(line => ({ sku: line.sku, entryId: priceBySku.get(line.sku)!.priceEntryId, unitMinor: priceBySku.get(line.sku)!.unitPriceMinor })),

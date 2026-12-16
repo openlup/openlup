@@ -378,7 +378,7 @@ test('US estimates rank product discounts with each candidate’s own shipping t
   const price = randomUUID();
   const list = randomUUID();
   const discount = { promotionId: 'five-off', appliesTo: 'order_total' as const, amountOffMinor: 500, reasonCode: 'promotion_v2:fixed_amount' };
-  const quote = (unit: number, quantity: number, shippingGrossMinor: number, threshold = 6000, amountOffMinor = 500) => {
+  const quote = (unit: number, quantity: number, shippingGrossMinor: number, threshold = 6000, amountOffMinor = 500, definitionDigest = 'b'.repeat(64)) => {
     const sku = threshold === 6000 ? 'ITEM' : 'SECOND';
     return executeUsExclusiveQuote({
       bindings: {} as never,
@@ -391,7 +391,7 @@ test('US estimates rank product discounts with each candidate’s own shipping t
       requestIdentity: 'a'.repeat(64), atTime: '2026-12-01T12:00:00.000Z',
       resolvePromotions: async subtotal => {
         assert.equal(subtotal, unit * quantity);
-        return { shippingGrossMinor, hasShipping: true, discounts: [{ ...discount, amountOffMinor }],
+        return { definitionDigest, shippingGrossMinor, hasShipping: true, discounts: [{ ...discount, amountOffMinor }],
           codeRejections: [], codeRejectionDetails: [] };
       },
     }).then(result => result.quote);
@@ -408,6 +408,7 @@ test('US estimates rank product discounts with each candidate’s own shipping t
   }
   // With a smaller discount than the reintroduced shipping fee, baseline wins.
   assert.deepEqual((await quote(6000, 1, 500, 6000, 100)).discounts, []);
+  await assert.rejects(quote(6499, 1, 500, 6000, 500, ''), /purchase_mode_unavailable/);
   await assert.rejects(quote(6499, 1, 0), /starter_quote_unavailable/);
 });
 

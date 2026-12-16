@@ -128,6 +128,8 @@ export interface NativeAcquisitionCheckoutPool {
 export interface NativeAcquisitionCheckoutOptions {
     regionCode: string;
     financialPolicy: AcquisitionFinancialPolicy<PromotionRow>;
+    /** @experimental Trusted definition evaluated for a single one-time discount. Checked only for new drafts. */
+    expectedOneTimePromotion?: PromotionRow;
     /** @experimental Require a plain purchase, optionally acknowledging one retired inactive row. */
     requireNoAcquisition?: {
         promotionId: string;
