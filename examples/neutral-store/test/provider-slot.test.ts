@@ -200,3 +200,122 @@ test('syncOwnedManifestPackages updates only managed @openlup/* dependencies whi
     ['_managed/host/server.ts'],
   );
 });
+
+test('storeJobs optional mount serves authenticated /api/cron routes, refuses invalid mounts, and exposes createJobsInput()', async t => {
+  const { createStarterStoreJobs, createJobsInput } = await import(new URL('../host/store-jobs.ts', import.meta.url).href) as typeof import('../host/store-jobs.ts');
+
+  // 1. Omitted storeJobs leaves /api/cron/* inactive (GET -> 404 starter_route_unknown, POST -> 403 CSRF)
+  const unmountedServer = createApplication(pendingBindings(), config, 0, { dataMode: 'preview' }, { storeOperations: [] }).listen(0, '127.0.0.1');
+  t.after(() => new Promise<void>((done, fail) => unmountedServer.close(err => (err ? fail(err) : done()))));
+  await once(unmountedServer, 'listening');
+  const unmountedAddr = unmountedServer.address();
+  assert.ok(unmountedAddr && typeof unmountedAddr !== 'string');
+  const unmountedGet = await fetch(`http://127.0.0.1:${unmountedAddr.port}/api/cron/outbox-dispatch`, {
+    method: 'GET',
+    headers: { authorization: 'Bearer test-cron-secret' },
+  });
+  assert.equal(unmountedGet.status, 404);
+  const unmountedPost = await fetch(`http://127.0.0.1:${unmountedAddr.port}/api/cron/outbox-dispatch`, {
+    method: 'POST',
+    headers: { authorization: 'Bearer test-cron-secret' },
+  });
+  assert.equal(unmountedPost.status, 403);
+
+  // 2. Invalid storeJobs mount is rejected with starter_store_mount_invalid
+  assert.throws(() => resolveStoreMountInput({
+    storeOperations: [],
+    storeJobs: { notAComposition: true },
+  }), error => starterDiagnosticCode(error) === 'starter_store_mount_invalid');
+
+  // 3. Direct composition and options mount both wire /api/cron/* with CRON_SECRET auth + lease handling
+  let leaseAcquired = true;
+  let ranCount = 0;
+  const composed = createStarterStoreJobs({
+    storeId: 'slot-cron-store',
+    profile: 'native',
+    buildId: 'slot-build-1',
+    outboxDispatch: {
+      requiredEffects: ['email'],
+      runDispatch: async () => {
+        ranCount += 1;
+        return { checked: 1, updated: 1 };
+      },
+    },
+    customJobs: [{
+      definitionId: 'custom-digest',
+      scope: 'notifications',
+      owner: 'store',
+      editability: 'editable',
+      sourcePointer: 'owned/host-mount.ts#customDigest',
+      schedule: { kind: 'cadence_seconds', seconds: 300 },
+      fencing: 'outer_lease',
+      lease: { seconds: 120 },
+      run: async () => ({ checked: 2, updated: 2, failures: 0, skipped: false }),
+    }],
+  });
+
+  const directMount = resolveStoreMountInput({ storeOperations: [], storeJobs: composed });
+  assert.ok(directMount.storeJobs);
+
+  const server = createApplication(
+    pendingBindings(),
+    config,
+    0,
+    { dataMode: 'preview' },
+    {
+      storeOperations: [],
+      storeJobs: {
+        composition: composed,
+        cronSecretEnv: () => ({ CRON_SECRET: 'starter-secret-123' }),
+        lease: {
+          async claimJobRun(jobId: string) {
+            if (!leaseAcquired) return { acquired: false as const, reason: 'lease_held' };
+            return { acquired: true as const, runId: `run-${jobId}` };
+          },
+          async finishJobRun() {},
+        },
+      },
+    },
+  ).listen(0, '127.0.0.1');
+  t.after(() => new Promise<void>((done, fail) => server.close(err => (err ? fail(err) : done()))));
+  await once(server, 'listening');
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  const unauthRes = await fetch(`${baseUrl}/api/cron/custom-digest`, { method: 'POST' });
+  assert.equal(unauthRes.status, 401);
+
+  const wrongRes = await fetch(`${baseUrl}/api/cron/custom-digest`, {
+    method: 'POST',
+    headers: { authorization: 'Bearer wrong-secret' },
+  });
+  assert.equal(wrongRes.status, 401);
+
+  const okRes = await fetch(`${baseUrl}/api/cron/outbox-dispatch`, {
+    method: 'POST',
+    headers: { authorization: 'Bearer starter-secret-123' },
+  });
+  assert.equal(okRes.status, 200);
+  assert.deepEqual(await okRes.json(), { ok: true, result: { checked: 1, updated: 1, failures: 0, skipped: false } });
+  assert.equal(ranCount, 1);
+
+  leaseAcquired = false;
+  const busyRes = await fetch(`${baseUrl}/api/cron/custom-digest`, {
+    method: 'POST',
+    headers: { authorization: 'Bearer starter-secret-123' },
+  });
+  assert.equal(busyRes.status, 200);
+  assert.deepEqual(await busyRes.json(), { ok: true, skipped: true, reason: 'lease_held' });
+
+  const input = await createJobsInput(async () => ({
+    storeOperations: [],
+    storeJobs: {
+      composition: composed,
+      runnerMode: 'http-cron',
+      runtimeIdentityStatus: 'matched',
+    },
+  }));
+  assert.equal(input.composition.projection.storeId, 'slot-cron-store');
+  assert.equal(input.runnerMode, 'http-cron');
+});

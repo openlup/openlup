@@ -1,5 +1,7 @@
 # Background jobs
 
+Requires starter 1.6.0 or later; check `.starter-origin.json`.
+
 Compose, inspect, and diagnose a store's scheduled and asynchronous background work from `@openlup/platform/composition` without duplicating platform internals or introducing double leases.
 
 Use this guide alongside the [Jobs catalogue](jobs-catalogue.md), [Self-host background work](self-host.md#select-background-work), and [Diagnostics and retention](diagnostics-and-retention.md).
@@ -103,3 +105,7 @@ npx openlup settings apply <key> --value '<json>' --expected-digest <sha256|abse
 - `openlup jobs diff` resolves a single composed `instanceKey`, computes the canonical `approvalDigest`, and refuses `codeLocked` jobs (`--force-critical` cannot unlock `codeLocked`).
 - `openlup jobs apply` requires `--expected-head`, `--approve-digest`, `--idempotency-key`, `--executor`, `--approved-by`, `--ttl <duration>` (or `--permanent-base`) on `--runtime-config`, and `--force-critical` when disabling or pausing critical jobs; use `--dry-run` to preview in a rolled-back transaction or `--export-sql` for offline execution, then recover uncertain network outcomes with `openlup jobs receipt`.
 - `openlup settings apply --expected-digest <sha256|absent>` binds writes to the digest reported by `openlup settings diff` (`absent` serializes new rows atomically under `READ COMMITTED`, including with `--export-sql --expected-digest absent`).
+
+## Mount store jobs in the neutral starter
+
+In the neutral-store application, export an optional `storeJobs` binding (a `composeStoreJobs(...)` result or `{ composition, runnerMode, cronSecretEnv, lease }`) from `owned/host-mount.ts`. Omitting `storeJobs` keeps `/api/cron/*` disabled across upgrades; exporting it registers `CRON_SECRET`-authenticated `/api/cron/<instanceKey>` handlers on the starter server and exposes the managed starter jobs entrypoint for `openlup jobs doctor|diff|apply` (see the extracted starter's customization guide for full and thin-skeleton `--app` paths).

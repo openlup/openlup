@@ -1,5 +1,7 @@
 import { existsSync } from 'node:fs';
 import type { IncomingHttpHeaders } from 'node:http';
+import type { JobLeasePort } from '@openlup/core/platform-runtime';
+import type { StoreJobHealthObservation, StoreJobsComposition } from '@openlup/platform/composition';
 import { z } from 'zod';
 import { isStoreOperation, operations, type ActionInput, type ActionResult, type StoreOperationName } from '../shared/api.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
@@ -105,10 +107,68 @@ export interface StoreProviderBindings {
   readonly csp?: PaymentElementCspDirectives;
 }
 
+export interface StoreJobsMountOptions {
+  readonly composition: StoreJobsComposition;
+  readonly runnerMode?: 'http-cron' | 'worker' | 'none';
+  readonly cronSecretEnv?: () => { CRON_SECRET?: string };
+  readonly invocationSource?: string;
+  readonly lease?: JobLeasePort;
+  readonly timeoutMs?: number;
+  readonly onError?: (jobId: string, error: unknown) => void;
+  readonly observations?: Record<string, StoreJobHealthObservation>;
+  readonly runtimeIdentityStatus?: 'matched' | 'unseeded' | 'mismatch' | 'ambiguous';
+}
+
+export type StoreJobsMount = StoreJobsComposition | StoreJobsMountOptions;
+
 export interface StoreMount {
   readonly storeOperations: unknown;
   readonly providerBindings?: StoreProviderBindings | undefined;
   readonly providerWebhookRoutes?: readonly ProviderWebhookRoute[] | undefined;
+  readonly storeJobs?: StoreJobsMount | undefined;
+}
+
+const VALID_RUNNER_MODES = new Set(['http-cron', 'worker', 'none']);
+const VALID_IDENTITY_STATUSES = new Set(['matched', 'unseeded', 'mismatch', 'ambiguous']);
+
+function isStoreJobsComposition(value: unknown): value is StoreJobsComposition {
+  return isRecord(value)
+    && !Array.isArray(value)
+    && Array.isArray(value.jobs)
+    && isRecord(value.projection)
+    && Array.isArray(value.projection.jobs)
+    && typeof value.projection.definitionDigest === 'string';
+}
+
+function validateStoreJobs(value: unknown): StoreJobsMount | undefined {
+  if (value === undefined) return undefined;
+  if (isStoreJobsComposition(value)) return value;
+  if (!isRecord(value) || Array.isArray(value) || !isStoreJobsComposition(value.composition)) {
+    throw invalidMount(
+      'The storeJobs export must be a composeStoreJobs() composition or { composition, ... } mount options.',
+      'Export storeJobs from composeStoreJobs() (or { composition, ... }) in owned/host-mount.ts, or leave undefined.',
+      'storeJobs',
+    );
+  }
+  if (value.runnerMode !== undefined && (typeof value.runnerMode !== 'string' || !VALID_RUNNER_MODES.has(value.runnerMode))) {
+    throw invalidMount('storeJobs.runnerMode must be http-cron, worker, or none.', 'Set a valid storeJobs.runnerMode.', 'storeJobs.runnerMode');
+  }
+  if (value.cronSecretEnv !== undefined && typeof value.cronSecretEnv !== 'function') {
+    throw invalidMount('storeJobs.cronSecretEnv must be a function.', 'Provide () => ({ CRON_SECRET }) for storeJobs.cronSecretEnv.', 'storeJobs.cronSecretEnv');
+  }
+  if (value.invocationSource !== undefined && (typeof value.invocationSource !== 'string' || !value.invocationSource.trim())) {
+    throw invalidMount('storeJobs.invocationSource must be a non-empty string.', 'Set a non-empty invocationSource string.', 'storeJobs.invocationSource');
+  }
+  if (value.timeoutMs !== undefined && (typeof value.timeoutMs !== 'number' || !Number.isSafeInteger(value.timeoutMs) || value.timeoutMs <= 0 || value.timeoutMs > 2_147_483_647)) {
+    throw invalidMount('storeJobs.timeoutMs must be a positive 32-bit integer.', 'Pass a valid timeoutMs in milliseconds.', 'storeJobs.timeoutMs');
+  }
+  if (value.onError !== undefined && typeof value.onError !== 'function') {
+    throw invalidMount('storeJobs.onError must be a function.', 'Pass a function (jobId, error) => void.', 'storeJobs.onError');
+  }
+  if (value.runtimeIdentityStatus !== undefined && (typeof value.runtimeIdentityStatus !== 'string' || !VALID_IDENTITY_STATUSES.has(value.runtimeIdentityStatus))) {
+    throw invalidMount('storeJobs.runtimeIdentityStatus is invalid.', 'Use matched, unseeded, mismatch, or ambiguous.', 'storeJobs.runtimeIdentityStatus');
+  }
+  return value as unknown as StoreJobsMountOptions;
 }
 
 function validateProviderBindings(value: unknown): StoreProviderBindings | undefined {
@@ -151,12 +211,14 @@ export function resolveStoreMountInput(source: unknown): {
   operations: unknown;
   providerBindings?: StoreProviderBindings | undefined;
   providerWebhookRoutes: readonly ProviderWebhookRoute[];
+  storeJobs?: StoreJobsMount | undefined;
 } {
   if (isRecord(source) && !Array.isArray(source) && 'storeOperations' in source) {
     return {
       operations: source.storeOperations,
       providerBindings: validateProviderBindings(source.providerBindings),
       providerWebhookRoutes: validateWebhookRoutes(source.providerWebhookRoutes),
+      storeJobs: validateStoreJobs(source.storeJobs),
     };
   }
   return { operations: source, providerWebhookRoutes: [] };
@@ -167,6 +229,7 @@ export async function loadStoreMount(
     storeOperations?: unknown;
     providerBindings?: unknown;
     providerWebhookRoutes?: unknown;
+    storeJobs?: unknown;
   }>,
 ): Promise<StoreMount> {
   // The URL import lets stores typecheck without the optional owned mount.
@@ -177,11 +240,13 @@ export async function loadStoreMount(
       storeOperations?: unknown;
       providerBindings?: unknown;
       providerWebhookRoutes?: unknown;
+      storeJobs?: unknown;
     }>);
     return {
       storeOperations: mounted.storeOperations,
       providerBindings: validateProviderBindings(mounted.providerBindings),
       providerWebhookRoutes: validateWebhookRoutes(mounted.providerWebhookRoutes),
+      storeJobs: validateStoreJobs(mounted.storeJobs),
     };
   } catch (cause) {
     if (starterDiagnosticCode(cause) === 'starter_store_mount_invalid') throw cause;

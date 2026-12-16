@@ -2396,6 +2396,7 @@
     "tests/postgres/checkoutRecoveryReminderSchedule.test.ts": 11519,
     "tests/postgres/checkoutRecoveryTokenPort.test.ts": 17186,
     "tests/postgres/checkoutRecoveryWaves.test.ts": 20663,
+    "tests/postgres/coffeeStoreNorthStar.test.ts": 35000,
     "tests/postgres/commerceComposition.test.ts": 5789,
     "tests/postgres/commerceDestinationsDonor.test.ts": 3784,
     "tests/postgres/commerceDestinationsNative.test.ts": 13345,
