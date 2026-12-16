@@ -260,6 +260,37 @@ it("refuses an extracted starter without the settings script", () => {
   expect(() => proveSettingsDiscovery(directory)).toThrow("extracted starter settings script missing");
 });
 
+it("checks offer.savedCartDays only when owned/settings-host.ts registers it", () => {
+  const baselineKeys = [
+    "offer.freeShippingFromMinor", "offer.subscriptionDiscountBps", "purchase.reservationMinutes",
+    "subscriptionCreation.editWindowHours", "subscriptionOffers.deliveryCycles", "subscriptions.lifecycleNoticeRetryBudget",
+  ];
+  const makeExecute = (rows: { key: string; file?: object; validation: { state: string }; store?: object }[]) =>
+    (_command: string, args: string[]) => {
+      if (args.includes("check")) {
+        return JSON.stringify({ schemaVersion: 1, state: "checked", appValidation: { state: "passed" }, rows });
+      }
+      return "offer.freeShippingFromMinor (Minor units)\n";
+    };
+  const baselineRows = [
+    { key: "inventory_renewal_protection", file: { state: "present", location: { file: "owned/store.config.ts", symbol: "inventory.renewalProtection" } }, validation: { state: "valid" }, store: { state: "not-checked" } },
+    ...baselineKeys.map((key) => ({ key, validation: { state: "valid" } })),
+  ];
+
+  const upgraded = fixture();
+  upgraded.write("package.json", { scripts: { settings: "openlup settings --app ./owned/settings-host.ts" } });
+  upgraded.write("installation/account-cart.ts", "export const savedCarts = true;\n");
+  upgraded.write(starterSettingsHost, "export const entries = { 'offer.freeShippingFromMinor': {} };\n");
+  expect(() => proveSettingsDiscovery(upgraded.directory, makeExecute(baselineRows))).not.toThrow();
+
+  upgraded.write(starterSettingsHost, "export const entries = { 'offer.savedCartDays': {}, 'offer.freeShippingFromMinor': {} };\n");
+  expect(() => proveSettingsDiscovery(upgraded.directory, makeExecute(baselineRows))).toThrow(/offer\.savedCartDays/u);
+  expect(() => proveSettingsDiscovery(upgraded.directory, makeExecute([
+    ...baselineRows,
+    { key: "offer.savedCartDays", validation: { state: "valid" } },
+  ]))).not.toThrow();
+});
+
 it.each([
   ["subscriptionCreation", "starter_subscription_creation_invalid", "subscriptionCreation.editWindowHours"],
   ["inventory", "inventory_renewal_protection_policy_invalid", "inventory_renewal_protection"],

@@ -11,7 +11,9 @@ export function proveSettingsDiscovery(app: string, execute = (command: string, 
   execFileSync(command, args, { cwd, env: isolatedConsumerEnv(), encoding: "utf8" })): void {
   const manifest = JSON.parse(readFileSync(join(app, "package.json"), "utf8"));
   assert.equal(manifest.scripts?.settings, "openlup settings --app ./owned/settings-host.ts", "extracted starter settings script missing");
-  assert(existsSync(join(app, starterSettingsHost)), "extracted starter settings host missing");
+  const settingsHostPath = join(app, starterSettingsHost);
+  assert(existsSync(settingsHostPath), "extracted starter settings host missing");
+  const settingsHostSource = readFileSync(settingsHostPath, "utf8");
   // Run the script's own command line through the installed binary's absolute path.
   const [binary, ...scriptArgs] = String(manifest.scripts.settings).split(" ");
   const executable = join(app, "node_modules/.bin", binary!);
@@ -26,7 +28,8 @@ export function proveSettingsDiscovery(app: string, execute = (command: string, 
   assert.deepEqual(stock?.store, { state: "not-checked" });
   assert.match(execute(executable, [...scriptArgs, "list", "--goal", "free shipping"], app), /^offer\.freeShippingFromMinor \(/mu);
   for (const key of [
-    ...(existsSync(join(app, "installation/account-cart.ts")) ? ["offer.savedCartDays"] : []),
+    ...(existsSync(join(app, "installation/account-cart.ts")) && /['"]offer\.savedCartDays['"]\s*:/u.test(settingsHostSource)
+      ? ["offer.savedCartDays"] : []),
     "offer.freeShippingFromMinor", "offer.subscriptionDiscountBps", "purchase.reservationMinutes",
     "subscriptionCreation.editWindowHours", "subscriptionOffers.deliveryCycles", "subscriptions.lifecycleNoticeRetryBudget",
   ]) {

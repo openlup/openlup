@@ -1,1 +1,0 @@
-- Add `@experimental` per-run immutable runtime configuration resolution (`resolveOutboxRunConfig`, `resolveImmediateRunConfig`), `maxEventsPerRun` total-run cap (preserving `batchSize` strictly per batch), `configRevision` telemetry, and `OutboxFactoryPorts.checkBatchAdmission` per-batch admission gating to `@openlup/outbox`.
