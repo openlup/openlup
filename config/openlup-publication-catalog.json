@@ -6610,6 +6610,14 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/commerce/server/postgres/settlementQuery.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/commerce/server/postgres/settlementRead.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/commerce/server/postgresCheckoutRecoveryOrderPort.ts",
       "class": "public-output"
     },
@@ -11543,6 +11551,10 @@
     },
     {
       "path": "packages/platform/test/commerce/schemas.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/commerce/settlementRead.test.ts",
       "class": "public-output"
     },
     {

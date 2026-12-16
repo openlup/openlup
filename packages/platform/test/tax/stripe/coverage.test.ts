@@ -33,6 +33,25 @@ describe("registration inventory and tax treatments", () => {
       [{ status: "all", limit: 100, starting_after: "reg_expired" }]]);
   });
 
+  it("keeps positive shipping evidence after discounting shipping to zero", async () => {
+    const f = setup();
+    f.input.money.adjustments = [{ adjustmentRef: "free", sequence: 1, amountMinor: 20, target: { bucketKey: "shipping-a" } }];
+    const result = await f.run();
+    if (result.kind !== "final") throw new Error(JSON.stringify(result));
+    expect(verifyTaxQuoteResult(f.request(), result)).toBeUndefined();
+    const charge = result.money.components.find(row => row.ref.kind === "delivery")!;
+    expect(charge.initial.taxPositions).toMatchObject([{ taxableMinor: 20, taxMinor: 2 }]);
+    expect(charge.final.taxPositions).toEqual([]);
+    expect(result.evidence.positions.tax.filter(row => row.cell.target.kind === "delivery")).toHaveLength(1);
+  });
+
+  it.each([[1, 0], [0, 1]])("rejects inconsistent free shipping evidence %i/%i", async (tax, basis) => {
+    const f = setup();
+    f.input.money.delivery[0] = { ...f.input.money.delivery[0], amountMinor: 0 };
+    f.client.calculations.create.mockImplementation(async params => snapshot(params, 0, { shippingDetails: [detail(tax, basis)] }));
+    expect(await f.run()).toMatchObject({ kind: "refused", code: "tax_breakdown_incomplete", field: "/calculation/shipping_cost/tax_breakdown" });
+  });
+
   it("omits zero shipping only when qualified inventory establishes independent inactivity", async () => {
     const f = setup();
     f.zeroShipping();
@@ -232,6 +251,8 @@ describe("flat retail delivery fee", () => {
     expect(verifyTaxQuoteResult(f.request(), result)).toBeUndefined();
     if (result.kind !== "final") throw new Error("Expected a final quote.");
     expect(result.money).toMatchObject({ taxTotal: 20, fees: [{ feeKey: "fee-a", amountMinor: 7 }], feeTotal: 7, payableMinor: 227 });
+    expect(result.money.components.find(row => row.ref.kind === "delivery")?.final.taxPositions).toEqual([]);
+    expect(result.evidence.positions.tax.some(row => row.cell.target.kind === "delivery")).toBe(false);
     expect(result.evidence.positions.fees).toEqual([{
       feeKey: "fee-a", jurisdiction: "district-a", feeKind: "fee-kind", scope: { kind: "delivery", key: "shipping-a" },
       refundRule: { ref: "fee-refund-a", revision: "refund-revision-a" },

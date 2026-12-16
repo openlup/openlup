@@ -57,3 +57,59 @@ intent events; they do not receive goods, restock inventory or execute refunds.
 The [return request recipe](../how-to/build/oms-stores.md#record-return-intent)
 covers ownership, quantities, reason codes and replay.
 Use the [refusal reference](../reference/refusal-codes.md) for code vocabulary.
+
+## Read a bounded settlement report
+
+Run this server-side report on a native PostgreSQL reporting connection dedicated
+to one installation. The host must authorize the requested orders, select the
+provider and account from trusted configuration and supply a read-only executor
+with access to the underlying order, settlement, subscription and payment
+evidence relations and the paid money reader. The normal application role may
+lack those reads. Keep those permissions separate from the storefront.
+
+```ts
+import { createPostgresCommerceSettlementReadPort } from "@openlup/platform/commerce/server/postgres";
+
+export function readLiveSettlement(
+  reportingConnection: Parameters<typeof createPostgresCommerceSettlementReadPort>[0],
+  installationId: string,
+  provider: string,
+  providerAccountRef: string,
+  orderIds: readonly string[],
+) {
+  const report = createPostgresCommerceSettlementReadPort(reportingConnection, {
+    installation: installationId, provider, account: providerAccountRef, mode: "live",
+  });
+  return report.read(orderIds);
+}
+```
+
+For local simulator proofs select provider `"sandbox"` and mode `"test"`,
+omitting the account. These observations cannot enter live totals. Include the
+simulator attempt and observation tables in the reporting role's read access.
+
+Supply 1 to 100 distinct, canonical lowercase UUIDs. One statement reads a
+consistent database snapshot. Keep the requested list and compare it with the
+returned order IDs. Save the schema version, digest, scope and read time.
+After interruption repeat the entire bounded read and replace the old batch.
+Identical facts in a different request order yield the same digest. The digest
+covers the facts and excludes read time. Separate batches may observe different
+commits. This API has no historical cutoff or cross-batch completeness guarantee.
+
+Only include eligible observations in totals for the configured payment mode
+and account. Keep totals separate by currency and parse decimal minor-unit
+strings with `BigInt`. A missing capture, pending review, unqualified provider
+or conflict prevents a complete total. A captured amount records a customer
+payment. Bank settlement, taxes remitted, shipping cost and margin require
+separate evidence. The breakdown is nullable for legacy data. The reader
+supports sealed version 2 money, tax-exclusive `commerce.v0` quotes reconciled with effective order items,
+and retained undiscounted `net_fixed` renewals with matching cycle and operation
+evidence (`native.purchase-renewal.v2`).
+
+Refund observations are audit references. Sum only one reconciled balance per
+order. Accepted refunds must carry the same provider account and payment mode
+as the capture. Missing scope on historical refunds leaves the balance unknown.
+A missing balance, an unlinked delta or an ambiguous mixture of cumulative
+and incremental evidence leaves the net effect unknown. An order status alone
+cannot establish the refund amount. A known refund may lack line and tax
+allocation. Keep disputes and reversals separate from periodic revenue reports.

@@ -10,8 +10,10 @@ import {
   createDeterministicUsTaxClient,
   ensureGuestQuoteOwner,
   executeUsExclusiveQuote,
+  exclusiveOfferDigest,
   normalizeUsSubdivision,
   projectCommerceQuoteV2ToV0,
+  readTaxPostingSnapshot,
   validateSubdivisionCode,
 } from '../host/us-exclusive-tax.ts';
 import { configurations } from '../owned/store.config.ts';
@@ -123,7 +125,7 @@ test('deterministic US tax client calculates distinct NY and CA exclusive sales 
   assert.equal(regs.data.length, 2);
 });
 
-test('projectCommerceQuoteV2ToV0 preserves exclusive taxTotal and taxCalculationId and passes isOfferQuoteView', () => {
+test('projectCommerceQuoteV2ToV0 preserves exclusive taxTotal and taxCalculationId and passes isOfferQuoteView', async () => {
   const config = makeUsConfig();
   const firstProduct = config.offer.products[0]!;
   const calcId = randomUUID();
@@ -141,6 +143,7 @@ test('projectCommerceQuoteV2ToV0 preserves exclusive taxTotal and taxCalculation
     lines: [{
       lineKey: 'line-1',
       sourceOrdinal: 1,
+      taxClassKey: 'goods',
       sku: firstProduct.sku,
       mode: 'one_time',
       quantity: 1,
@@ -151,6 +154,7 @@ test('projectCommerceQuoteV2ToV0 preserves exclusive taxTotal and taxCalculation
     }],
     deliveryBuckets: [{
       bucketKey: 'shipping-1',
+      taxClassKey: 'shipping',
       kind: 'shipping',
       parts: [{
         preDiscountMinor: 0,
@@ -174,7 +178,35 @@ test('projectCommerceQuoteV2ToV0 preserves exclusive taxTotal and taxCalculation
     destination: { snapshotRef: randomUUID(), destinationDigest: digest, policyRevision: 'us-policy-v1' },
   } as unknown as CommerceQuoteV2;
 
+  const posting = {
+    scope: { adapter: 'local', adapterVersion: '1', accountRef: 'store', mode: 'test' },
+    calculationRef: 'calculation-1',
+    evidenceDigest: 'b'.repeat(64),
+    taxDate: v2.taxEvidence.taxDate,
+    calculatedAt: v2.taxEvidence.taxDate,
+    expiresAt: v2.taxEvidence.expiresAt,
+    reportable: true,
+    providerLines: [{ lineKey: 'line-1', providerLineRef: 'provider-1' }],
+  };
+  const taxPostingSnapshot = await readTaxPostingSnapshot({
+    async query(_sql: string, values: string[]) {
+      assert.deepEqual(values, [calcId, digest]);
+      return { rows: [{ posting }] };
+    },
+  } as never, v2);
+  assert.equal(taxPostingSnapshot?.evidenceDigest, posting.evidenceDigest);
+  assert.deepEqual(taxPostingSnapshot?.lines, [{
+    lineKey: 'line-1', originalPositionRef: 'provider-1', taxClass: 'goods', netMinor: 3900, taxMinor: 283,
+  }]);
+  assert.deepEqual(taxPostingSnapshot?.shipping, {
+    originalPositionRef: 'shipping:calculation-1', taxClass: 'shipping', netMinor: 0, taxMinor: 0,
+  });
+  assert.equal(await readTaxPostingSnapshot({
+    async query() { return { rows: [{ posting: null }] }; },
+  } as never, v2), undefined);
+  assert.ok(taxPostingSnapshot);
   const projected = projectCommerceQuoteV2ToV0({
+    taxPostingSnapshot,
     v2,
     config,
     products: config.offer.products,
@@ -184,6 +216,7 @@ test('projectCommerceQuoteV2ToV0 preserves exclusive taxTotal and taxCalculation
     country: 'US',
     subdivisionCode: 'CA',
   });
+  assert.deepEqual(projected.quote.context.taxPostingSnapshot, taxPostingSnapshot);
   assert.equal(projected.quote.taxIncluded, false);
   assert.equal(projected.quote.taxTotal.amountMinor, 283);
   assert.equal(projected.quote.totalGross.amountMinor, 4183);
@@ -337,4 +370,63 @@ test('executeUsExclusiveQuote rejects non-string subdivisionCode on offer.valida
       /starter_input_invalid/,
     );
   }
+});
+
+test('US estimates rank product discounts with each candidate’s own shipping threshold', async () => {
+  const config = makeUsConfig();
+  const offer = { ...config.offer, shippingMinor: 500, freeShippingFromMinor: 6000 };
+  const price = randomUUID();
+  const list = randomUUID();
+  const discount = { promotionId: 'five-off', appliesTo: 'order_total' as const, amountOffMinor: 500, reasonCode: 'promotion_v2:fixed_amount' };
+  const quote = (unit: number, quantity: number, shippingGrossMinor: number, threshold = 6000, amountOffMinor = 500, definitionDigest = 'b'.repeat(64)) => {
+    const sku = threshold === 6000 ? 'ITEM' : 'SECOND';
+    return executeUsExclusiveQuote({
+      bindings: {} as never,
+      db: { async query<Row>() {
+        return { rows: [{ sku, price_entry_id: price, price_list_id: list, unit_price_minor: unit }] as unknown as Row[] };
+      } },
+      config: { ...config, offer: { ...offer, freeShippingFromMinor: threshold } },
+      cart: { schemaVersion: 1, configuration: config.id, lines: [{ sku, quantity }], mode: 'one_time', cadenceDays: null },
+      products: [], payload: {}, actor: { customerRef: null },
+      requestIdentity: 'a'.repeat(64), atTime: '2026-12-01T12:00:00.000Z',
+      resolvePromotions: async subtotal => {
+        assert.equal(subtotal, unit * quantity);
+        return { definitionDigest, shippingGrossMinor, hasShipping: true, discounts: [{ ...discount, amountOffMinor }],
+          codeRejections: [], codeRejectionDetails: [] };
+      },
+    }).then(result => result.quote);
+  };
+  for (const [unit, quantity, shipping, threshold] of [
+    [6499, 1, 500, 6000], [3250, 2, 0, 6000], [6501, 1, 0, 6000], [7000, 1, 500, 8000],
+  ] as const) {
+    const estimate = await quote(unit, quantity, shipping, threshold);
+    assert.deepEqual(estimate.discounts, [discount]);
+    assert.equal(estimate.discountTotalGross.amountMinor, 500);
+    assert.equal(estimate.shippingGross?.amountMinor ?? 0, shipping);
+    assert.equal(estimate.netTotal.amountMinor, unit * quantity - 500 + shipping);
+    assert.equal(estimate.context.taxCalculationId, undefined);
+  }
+  // With a smaller discount than the reintroduced shipping fee, baseline wins.
+  assert.deepEqual((await quote(6000, 1, 500, 6000, 100)).discounts, []);
+  await assert.rejects(quote(6499, 1, 500, 6000, 500, ''), /purchase_mode_unavailable/);
+  await assert.rejects(quote(6499, 1, 0), /starter_quote_unavailable/);
+});
+
+test('discount acceptance survives a fresh provider observation but binds tax rules and coverage', () => {
+  const digest = (second: number, sourceRef = 'rate-1', coverageDigest = 'coverage-1', sourceDigest?: string) => {
+    const from = new Date(Date.UTC(2026, 11, 1, 12, 0, second));
+    const position = {
+      positionRef: 'tax-1', providerLineRef: 'provider-' + second, resolutionDigest: 'observation-' + second,
+      resolution: { assignmentRef: 'goods', policyRevision: 'v1', sourceRef,
+        ...(sourceDigest ? { sourceDigest, effective: { from: '2020-01-01T00:00:00.000Z' } }
+          : { effective: { from: from.toISOString(), until: new Date(from.getTime() + 1).toISOString() } }) },
+    };
+    return exclusiveOfferDigest('request', 'price', {
+      coverageDigest, lines: [{ taxPositions: [position] }], deliveryBuckets: [],
+    } as unknown as CommerceQuoteV2);
+  };
+  assert.equal(digest(0), digest(5));
+  assert.notEqual(digest(0), digest(5, 'rate-2'));
+  assert.notEqual(digest(0), digest(5, 'rate-1', 'coverage-2'));
+  assert.notEqual(digest(0, 'local', 'coverage-1', 'table-1'), digest(0, 'local', 'coverage-1', 'table-2'));
 });

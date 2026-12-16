@@ -3,9 +3,9 @@ import { operationTypes } from '../shared/operation-types.ts';
 import { resolveThresholdShipping } from '@openlup/platform/shipping';
 import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
 import type { RenewalRetainedTerms } from '@openlup/platform/subscriptions/contracts';
-import { evaluatePromotionAdjustmentsV2 } from '@openlup/core/promo';
+import { evaluatePromotionAdjustmentsV2, type PromotionRow } from '@openlup/core/promo';
 import type { CreateExclusiveQuoteResponse, NativeCheckoutQuery } from '@openlup/platform/commerce/server/native-checkout';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { resolveCheckoutBundles, type CheckoutBundleExpansion, createPostgresCommerceQuoteCatalogReadPort, canonicalCatalogDraftJson, type NeutralSkuEnvelopeV1 } from '@openlup/platform/catalog';
 import { createPostgresCommercePriceAuthorityReadPort } from '@openlup/platform/commerce/server/postgres';
 import { createCommercePriceAuthorityPort, createDbBackedCommerceQuotePort, AcquisitionTermsError, CommerceQuoteError,
@@ -24,7 +24,7 @@ import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { resolveLocale, type Locale } from '../shared/locales.ts';
 import { routes } from '../shared/routes.ts';
 import { projectStarterQuoteView } from './quote-view.ts';
-import type { AcquisitionPredecessors } from './acquisition-predecessors.ts';
+import { assertNoAcquisitionCampaign, type AcquisitionPredecessors } from './acquisition-predecessors.ts';
 import { executeUsExclusiveQuote, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 
 export function isInclusiveQuoteSnapshot(snapshot: CreateQuoteResponse | CreateExclusiveQuoteResponse): snapshot is CreateQuoteResponse {
@@ -134,10 +134,37 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       const supported = await db.query("SELECT to_regprocedure('public.commerce_checkout_purchase_selection_v2(jsonb,jsonb)') IS NOT NULL AS installed");
       if (supported.rows[0]?.installed !== true) throw new Error('purchase_mode_unavailable');
     }
+    if (selected.cart.mode === 'subscription') await assertNoAcquisitionCampaign(db, config);
+    const financialPolicy = createAcquisitionFinancialPolicy();
+    const acquisition = { financialPolicy, capability: (input: AcquisitionQuoteRequest) => input.acquisitionCapability };
+    const promotionCustomerSemantic = () => undefined;
+    const promo = createQuotePromoDiscounts({ acquisition, promotionCustomerSemantic });
+    const v2 = createQuotePromotionV2({ ...promo, acquisition, promotionCustomerSemantic,
+      minimumProductPayableMinor: config.quote.acquisition.minimumProductPayableMinor });
+    const automatic = createQuoteAutomaticPromotions<Request>({ ...promo, ...v2, acquisition, resolveEmailEligibility: () => typeof email === 'string' && email.length > 0 });
+    const codes = createQuotePromotionCodeAdjustments({ minimumProductPayableMinor: config.quote.acquisition.minimumProductPayableMinor });
+    const promotions = createPostgresCommercePromoDataPort(db);
     if (config.purchase.taxBasis === 'tax_exclusive') {
       if (!exclusiveTax) throw new Error('host_binding_required');
+      let reviewedDefinition: PromotionRow | undefined;
       const snapshot: QuoteSnapshot = await executeUsExclusiveQuote({
         bindings: exclusiveTax,
+        resolvePromotions: async subtotal => {
+          // Bind review and admission to the exact rows used for evaluation. Exclude the legacy inclusive demo bundle.
+          const activeDefinitions = (await promotions.listActivePromotions()).filter(row => row.id !== `demo-bundle:${config.id}`);
+          const promoDataPort = { ...promotions, listActivePromotions: async () => structuredClone(activeDefinitions) };
+          const shipping = createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort });
+          const result = await shipping.resolveQuoteShippingPromotions({
+            request, atTime, regionCode: config.market.country, currency: config.market.currency,
+            referenceProductMinor: subtotal, subtotalGrossMinor: subtotal,
+            options: { clientId: context.actor.customerRef, pricingPolicy },
+          });
+          const candidate = result.discounts[0];
+          if (!candidate) return result;
+          reviewedDefinition = activeDefinitions.find(row => row.id === candidate.promotionId);
+          if (!reviewedDefinition) throw new Error('starter_quote_unavailable');
+          return { ...result, definitionDigest: digest(reviewedDefinition) };
+        },
         db,
         config,
         cart: selected.cart,
@@ -153,13 +180,16 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       return {
         request: accepted,
         snapshot,
-        token: null,
+        expectedOneTimePromotion: snapshot.quote.discounts.length ? reviewedDefinition : undefined,
+        token: snapshot.quote.discounts.length && snapshot.quote.context?.taxCalculationId
+          ? exclusiveReview(snapshot, requireKeyring(keyring).current) : null,
         terms: undefined,
         projection: projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor),
         termsRevision: config.legal.revision,
         locale,
       };
     }
+    const shipping = createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort: promotions });
     const bundleSelection = admitted.selection?.lines.some(line => line.bundle) ? admitted.selection : undefined;
     const expansion = bundleSelection && await resolveCheckoutBundles(db, {
       lines: bundleSelection.lines, regionCode: config.market.country, currency: config.market.currency, atTime,
@@ -183,16 +213,6 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     }
     const eligibility = selected.cart.mode === 'subscription' && email !== null
       ? await predecessors.eligibility(db).resolve(email) : { clientId: context.actor.customerRef };
-    const financialPolicy = createAcquisitionFinancialPolicy();
-    const acquisition = { financialPolicy, capability: (input: AcquisitionQuoteRequest) => input.acquisitionCapability };
-    const promotionCustomerSemantic = () => undefined;
-    const promo = createQuotePromoDiscounts({ acquisition, promotionCustomerSemantic });
-    const v2 = createQuotePromotionV2({ ...promo, acquisition, promotionCustomerSemantic,
-      minimumProductPayableMinor: config.quote.acquisition.minimumProductPayableMinor });
-    const automatic = createQuoteAutomaticPromotions<Request>({ ...promo, ...v2, acquisition, resolveEmailEligibility: () => typeof email === 'string' && email.length > 0 });
-    const codes = createQuotePromotionCodeAdjustments({ minimumProductPayableMinor: config.quote.acquisition.minimumProductPayableMinor });
-    const shipping = createQuoteShipping<Request>(config, { ...automatic, ...codes,
-      promoDataPort: createPostgresCommercePromoDataPort(db) });
     const taxProfile = { included: true as const, country: config.market.country, ...config.purchase.tax };
     const port = createDbBackedCommerceQuotePort<Request, import('@openlup/platform/pricing').CommerceQuoteCatalogItem, Record<string, never>,
       ReturnType<typeof checkoutOfferContext> & { mode: Request['mode']; cadenceDays: number | null; promoCodes: string[]; starterRequest: string; acquisitionCapability?: typeof ACQUISITION_TERMS_CAPABILITY; starterRenewalTerms?: RenewalRetainedTerms }>({
@@ -274,7 +294,19 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
   }
   return { quote, verify(observed: Awaited<ReturnType<typeof quote>>, payload: Record<string, unknown>) {
     const v2 = observed.request.purchaseSelection !== undefined;
-    if ((!observed.terms && !v2) || observed.snapshot.quote.taxIncluded === false) return;
+    if (!isInclusiveQuoteSnapshot(observed.snapshot)) {
+      if (!observed.snapshot.quote.discounts.length) {
+        if (payload.quoteAcceptance != null) throw new Error('starter_quote_refresh_required');
+        return;
+      }
+      const keys = requireKeyring(keyring);
+      if (payload.quoteAcceptance !== exclusiveReview(observed.snapshot, keys.current)
+        && (!keys.previous || payload.quoteAcceptance !== exclusiveReview(observed.snapshot, keys.previous))) {
+        throw new Error('starter_quote_refresh_required');
+      }
+      return;
+    }
+    if (!observed.terms && !v2) return;
     const signer = v2 ? selectionReview : acceptance;
     const shippingTerms = (observed.snapshot.quote.context as { shippingTerms?: import('@openlup/platform/shipping').ShippingTerms } | undefined)?.shippingTerms;
     if (typeof payload.quoteAcceptance !== 'string' || !isRecord(payload.expectedTotal)
@@ -365,6 +397,13 @@ function acceptedRequest(request: Request, snapshot: QuoteSnapshot): Request {
     }
     return facts?.version === 'catalog_facts_v2' ? { sku: line.sku, policyRevisionId: facts.policyRevisionId, policyDigest: facts.policyDigest } : null;
   }) };
+}
+
+// A fresh tax calculation can have new provider IDs while the reviewed money and policy stay equal.
+function exclusiveReview({ quote }: CreateExclusiveQuoteResponse, key: string): string {
+  const facts = [quote.context?.exclusiveOffer, quote.context?.subdivisionCode, quote.context?.allocations,
+    quote.discounts, quote.lines, quote.shippingGross ?? null, quote.taxTotal, quote.totalGross];
+  return 'us-order-v1.' + createHmac('sha256', key).update(canonicalCatalogDraftJson(facts)).digest('hex');
 }
 
 function requireKeyring(keyring?: PromotionAcceptanceKeyring) {

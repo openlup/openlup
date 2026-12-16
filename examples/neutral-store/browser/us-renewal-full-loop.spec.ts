@@ -784,6 +784,10 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
       [subRow.id, dueCycleAt],
     );
 
+    // A changed storefront threshold must not change retained net_fixed shipping.
+    assert.equal(agreedShippingMinor, 500);
+    usConfig.offer.freeShippingFromMinor = 1;
+
     // Expected dynamic CA (7.25%) tax on ORIGINAL agreed P1 + shipping (NOT repriced P2, NOT NY 8.88%!)
     const expectedCaTaxOnLine = Math.round((agreedP1Minor * 725) / 10_000);
     const expectedCaTaxOnShipping = Math.round((agreedShippingMinor * 725) / 10_000);

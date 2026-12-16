@@ -64,6 +64,50 @@ To exercise the subscription controls on a disposable starter database,
 run `./lifecycle proof postgres --checkout`. A filtered scenario helps diagnose
 one failure. Check all required tiers and the matching build before publishing.
 
+### Turn off the starter acquisition offer
+
+For a new demonstration store, set `acquisition.enabled` to `false` for the
+configuration in `owned/quote.config.ts` before installation. This leaves
+the campaign absent for both cart formats and both tax bases. Test a new
+customer. A returning subscriber can have different eligibility.
+
+On an existing database, a paused campaign still counts as configured.
+An earlier starter may also have installed the disabled example as a paused
+row. The rows can look identical. Check the store's installation history
+and consult the campaign owner before retiring one. The starter refuses an
+unresolved conflict at installation (`starter_promotion_seed_conflict`)
+and on a new subscription quote (`acquisition_terms_not_effective`).
+
+In a starter that supports `acquisition.retiredVersion`, the store operator
+can inspect the current row on the store's PostgreSQL database. Replace
+`coffee` with the configuration ID.
+
+```sql
+SELECT d.promotion_id, d.active, d.definition->>'status' AS status,
+       d.definition_fingerprint, d.revision,
+       encode(sha256(convert_to(jsonb_build_array(current_database(),
+         d.promotion_id,d.definition_fingerprint,extract(epoch from d.created_at),
+         d.revision,d.xmin::text)::text,'UTF8')),'hex') AS row_version
+FROM public.commerce_promotion_definitions d
+WHERE d.promotion_id = 'demo-acquisition:coffee';
+```
+
+If there is no row, leave `retiredVersion` unset. If the operator confirms
+retirement of this exact inactive, paused example for future purchases,
+keep `enabled: false`, record that decision in the application's change
+history and set `retiredVersion` to the observed `row_version` string.
+Coordinate the change with campaign writers while installing. An active
+campaign, a changed definition or a second regional acquisition campaign
+requires separate resolution. Never delete the row to clear a conflict.
+
+This acknowledgement is local to the row version. A write, including
+reactivation followed by another pause, invalidates it. Recheck after
+database transfer or restore. To revoke the decision, remove
+`retiredVersion` and review the campaign before accepting new orders.
+Rerun the installation, check the fresh checkout with its current renewal
+disclosure, then verify the first renewal. Existing accepted terms and
+claim history stay intact.
+
 ### Try two purchase modes in one sandbox order
 
 Use a fresh extracted starter and a disposable database. For the supplements

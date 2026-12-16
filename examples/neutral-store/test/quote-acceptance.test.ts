@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import { checkoutQuoteReview } from '../shared/operation-types.ts';
 import { createCheckoutReview } from '../shared/checkout-review.ts';
 import { isOfferQuoteView } from '../client/live-quote.ts';
 import type { ActionInput, ActionResult } from '../shared/api.ts';
@@ -129,6 +130,16 @@ async function fixture(t: TestContext, { initial = quote, render = true, integra
 
 const exclusiveOneTime = { ...oneTime, taxIncluded: false, taxMinor: 5, totalMinor: 95,
   expectedTotal: { ...oneTime.expectedTotal, amountMinor: 95 } };
+
+test('exclusive one-time review retains a native signature and accepts unsigned scripted prices', () => {
+  const token = 'us-order-v1.' + 'a'.repeat(64);
+  const review = (quoteAcceptance: unknown) => checkoutQuoteReview({ ...exclusiveOneTime, validUntil: undefined, quoteAcceptance });
+  assert.equal(review(null)?.acceptance, null);
+  assert.equal(review(token)?.acceptance, token);
+  assert.equal(review('us-order-v1.invalid'), undefined);
+  assert.equal(review(undefined), undefined);
+  assert.equal(checkoutQuoteReview({ ...oneTime, validUntil: undefined, quoteAcceptance: token }), undefined);
+});
 
 for (const [label, initial, refreshed, taxExclusiveFixture] of [
   ['subscription', quote, equal, false],

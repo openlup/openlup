@@ -7,18 +7,18 @@ import { once } from 'node:events';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import pg from 'pg';
-import { createPostgresDataGateway } from '@openlup/platform/data';
+import { createPostgresDataGateway, createPostgresRoleFreeTransactionLane, type PgQueryExecutor } from '@openlup/platform/data';
 import { createPostgresInvoiceStore } from '@openlup/platform/invoicing';
 import { formatCurrencyMinor } from '@openlup/platform/market-packs';
 import { createCatalogPriceSetupHandlerV2, createPostgresCatalogPriceSetupV2Store } from '@openlup/platform/pricing';
 import { readClientUnit } from '../client-unit.mjs';
 import { clientBuildHeader } from '../host/client-builds.ts';
 import { createApplication } from '../host/server.ts';
-import { composeNativeBindings } from '../host/native-composition.ts';
+import { composeNativeBindings, createStarterPersonalDataRegistry } from '../host/native-composition.ts';
 import { createOriginPolicy } from '../host/origin-policy.ts';
 import { createPaidMailHost } from '../host/paid-mail.ts';
 import type { CaptureValue } from '../host/private-capture.ts';
-import { createUsTaxLifecycleBridge } from '../host/us-exclusive-tax.ts';
+import { createUsTaxLifecycleBridge, executeUsExclusiveQuote } from '../host/us-exclusive-tax.ts';
 import { readStarterCatalogueRules } from '../host/editor-catalogue.ts';
 import { applyDemoSeed, demonstrationMarker, provisionDemonstrationPublicationPassword } from '../installation/install.ts';
 import { configurations } from '../owned/store.config.ts';
@@ -247,6 +247,41 @@ test((owned ? 'owned client: ' : '') + 'US tax-exclusive M2-A1 journey: pricing 
     assert.equal(appliedV2.receipt.current.amountKind, 'net');
     const replayedV2 = await runV2Apply();
     assert.equal(replayedV2.outcome, 'replayed');
+
+    // Two independent adapter bridges, same sealed evaluation, before any order exists.
+    const pool = runtimePool;
+    const instant = new Date();
+    const atTime = instant.toISOString();
+    let calls = 0;
+    async function replayFreeShipping() {
+      const bridge = createUsTaxLifecycleBridge({ config: usConfig, now: () => instant });
+      const lane = createPostgresRoleFreeTransactionLane<PgQueryExecutor>({ connectionString: runtime.href }, { pool });
+      try {
+        return await executeUsExclusiveQuote({
+          bindings: { pool, lane, privacyRegistry: createStarterPersonalDataRegistry(),
+            linkCalculationId: bridge.linkCalculationId, getPostingSnapshot: bridge.getPostingSnapshot,
+            taxAdapter: { ...bridge.taxAdapter, async quote(request) {
+              calls++;
+              return bridge.taxAdapter.quote(request);
+            } },
+          },
+          db: pool, config: usConfig, products: usConfig.offer.products,
+          cart: { schemaVersion: 1, configuration: usConfig.id, mode: 'one_time', cadenceDays: null,
+            lines: [{ sku: firstProduct.sku, quantity: 3 }] },
+          payload: { subdivisionCode: 'NY' }, actor: { customerRef: null }, requestIdentity: 'a'.repeat(64), atTime,
+        });
+      } finally {
+        await lane.close();
+      }
+    }
+    const original = await replayFreeShipping();
+    assert.equal(calls, 1);
+    assert.ok(original.quote.context.taxPostingSnapshot);
+    assert.equal(original.quote.shippingGross?.amountMinor ?? 0, 0);
+    const replay = await replayFreeShipping();
+    assert.equal(calls, 1);
+    assert.equal(replay.quote.context.taxCalculationId, original.quote.context.taxCalculationId);
+    assert.deepEqual(replay.quote.context.taxPostingSnapshot, original.quote.context.taxPostingSnapshot);
 
     // Reuse the fixture's publication password so the shared cluster role password stays intact.
     const existingPubPassFile = join(selected.state, 'publication-password');

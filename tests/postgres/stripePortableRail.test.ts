@@ -1,3 +1,4 @@
+import { createPostgresCommerceSettlementReadPort } from "@openlup/platform/commerce/server/postgres";
 import { createHmac, randomUUID } from "node:crypto";
 import { rootCertificates } from "node:tls";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -95,11 +96,20 @@ it("admits a verified own-account capture and holds a foreign connected-account 
   try {
     for (const account of [null, "acct_foreign_fixture"]) {
       const order = randomUUID(), remoteRef = `pi_account_${randomUUID()}`;
+      const quote = { context: { mode: "one_time" }, currency: "XXX", taxIncluded: false,
+        subtotalGross: { amountMinor: 190 }, discountTotalGross: { amountMinor: 0 },
+        taxTotal: { amountMinor: 10 }, totalGross: { amountMinor: 200 } };
+      const metadata = account === null ? {
+        quoteSnapshot: { contractVersion: "commerce.v0", quote },
+        orderDraftSnapshot: { contractVersion: "commerce.v0", source: "commerce.order_draft.bff.v0",
+          taxIncluded: false, context: quote.context, currency: quote.currency,
+          totals: { totalGross: quote.totalGross, taxTotal: quote.taxTotal, discountTotalGross: quote.discountTotalGross }, lines: [{ quantity: 1 }] },
+      } : {};
       await env.owner.query(`WITH created AS (
-        INSERT INTO public.commerce_orders(id,client_id,status,currency_code,total_amount_minor)
-        VALUES($1,$2,'pending_payment','XXX',200) RETURNING id)
+        INSERT INTO public.commerce_orders(id,client_id,status,currency_code,total_amount_minor,tax_minor,metadata)
+        VALUES($1,$2,'pending_payment','XXX',200,$4,$5::jsonb) RETURNING id)
         INSERT INTO public.commerce_order_items(order_id,sku_id,line_ordinal,quantity,unit_amount_minor,line_amount_minor)
-        SELECT id,$3,1,1,200,200 FROM created`, [order, clientId, sku]);
+        SELECT id,$3,1,1,200-$4,200-$4 FROM created`, [order, clientId, sku, account === null ? 10 : 0, JSON.stringify(metadata)]);
       const { id: intent } = await rail.control.createIntent({ idempotencyKey: `account-intent:${order}`, targetKind: "one_time_order", orderId: order,
         amountMinor: 200, currency: "XXX", channelKey: rail.provider, metadata: {}, at: time });
       const request = { paymentIntentId: intent, providerIdempotencyKey: `account-provider:${order}`, providerRequestFingerprint: "b".repeat(64) };
@@ -113,6 +123,29 @@ it("admits a verified own-account capture and holds a foreign connected-account 
       expect((await env.owner.query(`SELECT i.status, e.payload->>'providerAccountRef' AS account
         FROM public.commerce_settlement_intents i JOIN public.payment_provider_attempt_evidence e ON e.settlement_intent_id=i.id WHERE i.id=$1`, [intent])).rows)
         .toEqual([{ status: "settled", account: account ?? ownAccountRef }]);
+      const report = createPostgresCommerceSettlementReadPort(env.owner, {
+        installation: "test-shop", provider: rail.provider, account: ownAccountRef, mode: "test",
+      });
+      const { rows } = await report.read([order]);
+      expect(rows).toMatchObject([{ orderId: order, mode: "test", eligible: account === null,
+        capturedMinor: "200", refundedMinor: null,
+        breakdown: account === null ? { merchandiseNetMinor: "190", deliveryNetMinor: "0", taxMinor: "10" } : null }]);
+      expect(JSON.stringify(rows)).not.toContain(ownAccountRef);
+      if (account === null) {
+        const ids = [order, ...Array.from({ length: 99 }, () => randomUUID())];
+        const full = await report.read(ids);
+        expect(full.coverage).toEqual({ requested: 100, excluded: 99, eligible: 1 });
+        expect(full.totals).toMatchObject([{ currency: "XXX", capturedMinor: "200" }]);
+        expect((await report.read(ids.reverse())).digest).toBe(full.digest);
+        await expect(report.read([...ids, randomUUID()])).rejects.toThrow("settlement_batch_invalid");
+        const foreignRefund = signed("charge.refunded", { id: "ch_" + remoteRef, payment_intent: remoteRef,
+          amount: 200, amount_refunded: 60, currency: "xxx", metadata: { paymentIntentId: intent } },
+          undefined, undefined, "acct_foreign_fixture");
+        expect(await rail.ingress.receive(foreignRefund)).toMatchObject({ status: 200 });
+        const disputed = await report.read([order]);
+        expect(disputed.rows).toMatchObject([{ eligible: true, refundStatus: "conflict", refundedMinor: null }]);
+        expect(disputed.totals).toMatchObject([{ capturedMinor: "200", capturedLessEvidencedRefundMinor: null }]);
+      }
       expect((await env.owner.query("SELECT kind, captured_at FROM public.payment_read_capture_time($1,NULL)", [order])).rows)
         .toEqual([account === null ? { kind: "authoritative", captured_at: new Date(time) } : { kind: "unqualified", captured_at: null }]);
     }
@@ -162,6 +195,10 @@ it("acknowledges a verified capture for an OMS-closed checkout without applying 
   expect(await composed.ingress.receive(capture)).toMatchObject({ status: 200, data: { replayed: true } });
   const stored = await composed.readAttempt(intent);
   expect(stored).toMatchObject({ captureReviewRequired: true, settlementStatus: "cancelled" });
+  const review = await createPostgresCommerceSettlementReadPort(env.owner, {
+    installation: "test-shop", mode: "test",
+  }).read([order]);
+  expect(review.rows).toMatchObject([{ status: "requires_review", capturedMinor: null, eligible: false }]);
   if (!stored) throw new Error("Expected the owned payment attempt");
   const snapshot = {
     orderId: stored.orderId, orderClientId: clientId, orderMode: "one_time", paymentIntentId: intent,
@@ -384,6 +421,12 @@ it("observes a cumulative partial refund without cancelling or pausing service",
     amount_refunded: 60, currency: "xxx", metadata: { paymentIntentId: intent } }));
   expect(result.status).toBe(200);
   expect(await call(env.runtime, "payment_refund_readback", [intent])).toMatchObject({ refundCents: 60 });
+  const { rows: [purchase] } = await env.owner.query("SELECT order_id FROM public.commerce_settlement_intents WHERE id=$1", [intent]);
+  const report = createPostgresCommerceSettlementReadPort(env.owner, {
+    installation: "test-shop", provider: rail.provider, account: ownAccountRef, mode: "test",
+  });
+  const resultRows = await report.read([purchase.order_id]);
+  expect(resultRows.rows).toMatchObject([{ capturedMinor: "200", refundedMinor: "60", capturedLessEvidencedRefundMinor: "140" }]);
   expect((await env.owner.query("SELECT status FROM public.subscriptions WHERE id=$1", [subscriptionId])).rows).toEqual([{ status: "active" }]);
 });
 it("takes the maximum cumulative refund and emits one evidence-gated financial notice", async () => {
@@ -393,6 +436,10 @@ it("takes the maximum cumulative refund and emits one evidence-gated financial n
   expect((await rail.ingress.receive(event)).status).toBe(200);
   expect((await rail.ingress.receive(event)).status).toBe(200);
   expect(await call(env.runtime, "payment_refund_readback", [intent.settlement_intent_id])).toMatchObject({ refundCents: 200 });
+  const afterReplay = await createPostgresCommerceSettlementReadPort(env.owner, {
+    installation: "test-shop", mode: "test",
+  }).read([intent.order_id]);
+  expect(afterReplay.rows).toMatchObject([{ capturedMinor: "200", refundedMinor: "200", capturedLessEvidencedRefundMinor: "0" }]);
   expect((await rail.ingress.receive(signed("charge.refunded", { id: "ch_recovery", payment_intent: "pi_recovery", amount: 200,
     amount_refunded: 200, currency: "xxx", metadata: { paymentIntentId: intent.settlement_intent_id } }))).status).toBe(200);
   expect((await env.owner.query("SELECT count(*)::int n FROM public.outbox_events WHERE aggregate_id=$1 AND event_type='commerce.order.refund_processed'", [intent.order_id])).rows[0].n).toBe(1);

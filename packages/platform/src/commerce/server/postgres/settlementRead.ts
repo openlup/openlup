@@ -1,0 +1,147 @@
+import { createHash } from "node:crypto";
+import type { PgQueryExecutor } from "../../../data/index.js";
+import { settlementQuery } from "./settlementQuery.js";
+
+type Scope = Readonly<{ installation: string; mode: "test" | "live"; provider?: string; account?: string }>;
+type Refund = {
+  id: string; amount: string; same: boolean; sameScope: boolean | null; state: string; kind: string; ref: string; recordedAt: string;
+  typedKind: string | null; original: string | null; originalCurrency: string | null; operation: string | null;
+  refund: string | null; refundCurrency: string | null; reason: string | null;
+};
+type Fact = Record<"currency" | "intent" | "evidenceId" | "truthId" | "attemptId" | "occurredAt" |
+  "cycleId" | "renewalId" | "version" | "readKind" | "taxV2" | "feeV2" | "deliveryV2" | "taxHeader" |
+  "goods" | "quoteCurrency" | "quoteTotal" | "included" | "tax" | "subtotal" | "discount" | "shipping" |
+  "cycleSubtotal" | "cycleShipping" | "shippingDiscount" | "mode" | "orderStatus", string | null> & {
+  orderId: string; total: string; present: boolean; bound: boolean | null; review: boolean;
+  scoped: boolean | null; activated: boolean; draft: boolean; environment: "unknown" | "test" | "live";
+  refunds: Refund[] | null;
+};
+
+const minor = (value: string | null): value is string => value !== null && /^(0|[1-9][0-9]{0,18})$/.test(value);
+
+function components(f: Fact) {
+  let tax, delivery, fee;
+  if (f.version !== null) {
+    if (f.readKind !== "paid" || !minor(f.taxV2) || !minor(f.feeV2)) return null;
+    tax = BigInt(f.taxV2);
+    fee = BigInt(f.feeV2);
+    delivery = BigInt(f.deliveryV2 ?? "0");
+  } else if (f.renewalId) {
+    if (!f.cycleId || !minor(f.cycleSubtotal) || !minor(f.cycleShipping) || !minor(f.taxHeader)) return null;
+    tax = BigInt(f.taxHeader);
+    delivery = BigInt(f.cycleShipping);
+    fee = 0n;
+    if (BigInt(f.cycleSubtotal) + delivery + tax !== BigInt(f.total)) return null;
+  } else {
+    if (!f.draft || f.included !== "false" || f.quoteCurrency !== f.currency || f.quoteTotal !== f.total ||
+        f.tax !== f.taxHeader || !minor(f.tax) || !minor(f.subtotal) || !minor(f.discount) || !minor(f.goods) ||
+        !minor(f.shipping ?? "0") || !minor(f.shippingDiscount ?? "0")) return null;
+    delivery = BigInt(f.shipping ?? "0") - BigInt(f.shippingDiscount ?? "0");
+    tax = BigInt(f.tax);
+    fee = 0n;
+    if (BigInt(f.subtotal) - BigInt(f.discount) !== BigInt(f.goods) || BigInt(f.goods) + delivery + tax !== BigInt(f.total)) return null;
+  }
+  const goods = BigInt(f.total) - delivery - tax - fee;
+  return goods < 0n || delivery < 0n ? null : {
+    merchandiseNetMinor: String(goods), deliveryNetMinor: String(delivery), taxMinor: String(tax), feeMinor: String(fee),
+  };
+}
+
+function refundBalance(f: Fact) {
+  const unknown = { refundedMinor: null, refundStatus: "unknown" } as const;
+  const conflict = { refundedMinor: null, refundStatus: "conflict" } as const;
+  const deltas = new Map<string, bigint>();
+  const snapshots = new Map<string, bigint>();
+  for (const r of f.refunds ?? []) {
+    if (!r.same || !minor(r.amount) || BigInt(r.amount) > BigInt(f.total)) return conflict;
+    if (r.state === "ignored") continue;
+    if (r.sameScope === false) return conflict;
+    if (r.state !== "accepted" || r.sameScope !== true) return unknown;
+    const amount = BigInt(r.amount);
+    if (r.kind === "cumulative-snapshot") {
+      snapshots.set(r.ref, amount > (snapshots.get(r.ref) ?? 0n) ? amount : snapshots.get(r.ref)!);
+      continue;
+    }
+    if (r.kind !== "event-delta" || !r.operation || r.original !== f.total || r.originalCurrency !== f.currency) return unknown;
+    if (r.typedKind === "full-reversal") {
+      if (r.reason !== "refund" || r.amount !== f.total) return unknown;
+    } else if (r.typedKind !== "event-delta" || r.refund !== r.amount || r.refundCurrency !== f.currency) return unknown;
+    const prior = deltas.get(r.operation);
+    if (prior !== undefined && prior !== amount) return conflict;
+    deltas.set(r.operation, amount);
+  }
+  // With no durable coverage link there is no safe way to add deltas to a cumulative observation.
+  if (snapshots.size > 1 || (snapshots.size && deltas.size) || (!snapshots.size && !deltas.size)) return unknown;
+  const amount = [...snapshots.values(), ...deltas.values()].reduce((sum, value) => sum + value, 0n);
+  if (amount > BigInt(f.total)) return conflict;
+  return { refundedMinor: String(amount), refundStatus: "evidenced" } as const;
+}
+
+function project(f: Fact, scope: Scope) {
+  const status = !f.present ? "unavailable" : f.review ? "requires_review" :
+    f.bound ? "observed" : f.readKind === "refused" ? "conflict" : "unknown";
+  const observed = status === "observed";
+  const eligible = observed && f.environment === scope.mode && f.scoped === true;
+  const breakdown = observed ? components(f) : null;
+  const refund = observed ? refundBalance(f) : { refundedMinor: null, refundStatus: "unknown" };
+  return {
+    orderId: f.orderId, status, mode: f.environment,
+    eligible, qualification: !observed ? status : f.environment !== scope.mode ? "mode_mismatch" :
+      !eligible ? "account_unverified" : "matched",
+    intentId: f.intent, evidenceId: f.evidenceId, truthId: f.truthId, attemptId: f.attemptId,
+    occurredAt: f.occurredAt, currency: f.currency, capturedMinor: observed ? f.total : null,
+    breakdown, breakdownStatus: breakdown ? "known" : "unknown",
+    allocationStatus: "unsupported" as const,
+    cycleId: f.cycleId, renewalId: f.renewalId, purchase: f.renewalId ? "renewal" :
+      f.activated ? "activation" : f.mode === "one_time" ? "one_time" : "unknown",
+    ...refund, refundObservations: (f.refunds ?? []).map(({ id, kind, recordedAt, state }) => ({ id, kind, recordedAt, state })),
+    capturedLessEvidencedRefundMinor: refund.refundedMinor === null ? null : String(BigInt(f.total) - BigInt(refund.refundedMinor)),
+  };
+}
+
+/** Installation-scoped reporting connection only. A batch replaces the same scope on replay. */
+export function createPostgresCommerceSettlementReadPort(executor: PgQueryExecutor, input: Scope) {
+  const scope = { ...input };
+  if (!scope.installation.trim() || !["test", "live"].includes(scope.mode) ||
+    (scope.provider !== undefined && !scope.provider.trim()) || (scope.account !== undefined && !scope.account.trim())) {
+    throw new Error("settlement_scope_invalid");
+  }
+  return {
+    async read(orderIds: readonly string[]) {
+      const ids = [...new Set(orderIds)].sort();
+      if (!ids.length || ids.length > 100 || ids.length !== orderIds.length ||
+        ids.some(id => !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id))) {
+        throw new Error("settlement_batch_invalid");
+      }
+      const result = await executor.query(settlementQuery, [ids, scope.provider ?? null, scope.account ?? null]);
+      if (result.rows.length !== ids.length || result.rows.some((row, i) => row.orderId !== ids[i])) {
+        throw new Error("settlement_batch_incomplete");
+      }
+      const rows = result.rows.map(row => project(row as Fact, scope));
+      const excluded = rows.filter(row => !row.eligible).length;
+      const currencies = [...new Set(rows.flatMap(row => row.eligible && row.currency ? [row.currency] : []))].sort();
+      const totals = currencies.map(currency => {
+        const group = rows.filter(row => row.eligible && row.currency === currency);
+        const sum = (values: Array<string | null>) => values.some(value => value === null)
+          ? null : String(values.reduce((acc, value) => acc + BigInt(value!), 0n));
+        return {
+          currency, observations: group.length,
+          capturedMinor: sum(group.map(row => row.capturedMinor)),
+          refundedMinor: sum(group.map(row => row.refundedMinor)),
+          capturedLessEvidencedRefundMinor: sum(group.map(row => row.capturedLessEvidencedRefundMinor)),
+          merchandiseNetMinor: sum(group.map(row => row.breakdown?.merchandiseNetMinor ?? null)),
+          deliveryNetMinor: sum(group.map(row => row.breakdown?.deliveryNetMinor ?? null)),
+          taxMinor: sum(group.map(row => row.breakdown?.taxMinor ?? null)),
+          feeMinor: sum(group.map(row => row.breakdown?.feeMinor ?? null)),
+        };
+      });
+      const batch = {
+        schemaVersion: 1 as const, installation: scope.installation, mode: scope.mode,
+        coverage: { requested: ids.length, excluded, eligible: rows.length - excluded },
+        totals, rows,
+      };
+      const digest = createHash("sha256").update(JSON.stringify(batch)).digest("hex");
+      return { ...batch, digest, readAt: new Date().toISOString() };
+    },
+  };
+}

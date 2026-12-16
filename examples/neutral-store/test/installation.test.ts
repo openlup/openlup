@@ -12,6 +12,8 @@ import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildCatalogReleaseDraftV3, canonicalCatalogDraftJson, catalogPackManifest, withCatalogPublicationRules,
   type CatalogDefinitionInstallReceipt, type CatalogPackInput } from '@openlup/platform/catalog';
+import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
+import { demoAcquisitionPromotion } from '../shared/quote-config.ts';
 import { configurations, selectConfiguration } from '../owned/store.config.ts';
 import { readStarterDiagnostic, starterDiagnosticCode } from '../shared/refusals.ts';
 import { assertConfig } from '../shared/config.ts';
@@ -152,6 +154,8 @@ function installation(identity = { login: 'demo_install', role: 'demo_install', 
       if (text.startsWith('INSERT INTO public.catalog_product_document_revisions') && values) digests.set(String(values[0]), values[7]);
       if (text.startsWith('SELECT digest')) return { rows: [{ digest: digests.get(String(values?.[0])) }] };
       if (text.startsWith('INSERT INTO public.commerce_promotion_definitions') && values) promotions.set(String(values[0]), { definition: values[1], active: values[2] });
+      if (text.startsWith('SELECT d.definition,d.active')) return { rows: [...promotions.values()].filter(row =>
+        (row.definition as { id: string }).id === values?.[0]) };
       if (text.startsWith('SELECT definition,active')) return { rows: [promotions.get(String(values?.[0]))!] };
       if (text.startsWith('INSERT INTO public.price_entries') && values) prices.set(String(values[0]),
         Object.fromEntries(['id','price_list_id','variant_id','mode','min_qty','unit_price_minor','amount_kind','active','valid_from'].map((key,i) => [key, values[i]])));
@@ -163,7 +167,7 @@ function installation(identity = { login: 'demo_install', role: 'demo_install', 
     } },
     close: async () => { closed++; },
   };
-  return { binding, calls, stockCalls, closed: () => closed };
+  return { binding, calls, stockCalls, promotions, closed: () => closed };
 }
 
 test('local rules run before installation and derive an immutable product type on demo startup', async context => {
@@ -1102,4 +1106,45 @@ test('lost_build_refuses_build_missing_and_never_falls_back_inline across instal
     assert.equal(Buffer.byteLength(`${exact}@1.json`), 255);
     assert.ok((await stat(resolve(directory, 'packs', `${exact}@1.json`))).isFile());
   } finally { buildPacks.length = originalLength; await rm(directory, { recursive: true, force: true }); }
+});
+
+test('disabled acquisition installs no placeholder and never rewrites an existing campaign', async () => {
+  const config = structuredClone(Object.values(configurations)[0]!);
+  config.quote.acquisition.enabled = false;
+  const fixture = installation();
+  const id = `demo-acquisition:${config.id}`;
+  await applyDemoSeed(config, fixture.binding);
+  await applyDemoSeed(config, fixture.binding);
+  assert.equal(fixture.promotions.has(id), false);
+  assert.ok(fixture.promotions.has(`demo-bundle:${config.id}`));
+  for (const active of [false, true]) {
+    const historical = { active, definition: { id, status: active ? 'active' : 'paused' } };
+    fixture.promotions.set(id, historical);
+    await assert.rejects(applyDemoSeed(config, fixture.binding), { message: 'starter_promotion_seed_conflict' });
+    assert.equal(fixture.promotions.get(id), historical);
+  }
+});
+
+test('retirement is explicit, version-bound and limited to the exact inactive seed', async () => {
+  const config = structuredClone(Object.values(configurations)[0]!);
+  const offer = config.quote.acquisition;
+  offer.enabled = false;
+  const fixture = installation();
+  const definition = demoAcquisitionPromotion(config.id, config.market.country, offer, ACQUISITION_TERMS_CAPABILITY);
+  const row = { definition, active: false, row_version: 'a'.repeat(64) };
+  fixture.promotions.set(definition.id, row);
+  const conflict = () => assert.rejects(applyDemoSeed(config, fixture.binding), { message: 'starter_promotion_seed_conflict' });
+  await conflict();
+  offer.retiredVersion = row.row_version;
+  await applyDemoSeed(config, fixture.binding);
+  await applyDemoSeed(config, fixture.binding);
+  assert.equal(fixture.promotions.get(definition.id), row);
+  row.active = true;
+  await conflict();
+  row.active = false;
+  row.row_version = 'b'.repeat(64);
+  await conflict();
+  offer.retiredVersion = row.row_version;
+  row.definition = { ...row.definition, name: row.definition.name + ' changed' };
+  await conflict();
 });

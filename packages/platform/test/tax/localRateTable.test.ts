@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { commerceQuoteV2Schema, composeCommerceQuoteMoneyV2, planCommerceQuoteMoneyV2 } from "../../src/pricing/index.js";
+import { bucket, facts, id, price, sealQuote, source } from "../pricing/quoteMoneyV2Fixtures.js";
 import { CATALOG_DRAFT_MAX_BYTES } from "../../src/catalog/contracts/index.js";
 import { localRateTable, makeTaxQuoteRequest, verifyTaxQuoteRequest, verifyTaxQuoteResult } from "../../src/tax/index.js";
 import type { LocalRateTableOptionsV1 } from "../../src/tax/index.js";
@@ -18,6 +20,65 @@ function success(result: TaxQuoteResultV1) {
 }
 
 describe("local rate table", () => {
+  it.each(["one_time", "subscription"] as const)("seals a %s quote with a free taxable shipping service", async mode => {
+    const input = localInput();
+    const line = { ...source(input.lines[0].lineKey, 1, mode === "one_time" ? 3900 : 3500, 2, "net"), sku: input.lines[0].sku, mode };
+    const delivery = bucket("shipping", 0);
+    const planInput = { currency: "XXX", listBasis: "exclusive", engine: "promotion-engine.v2", price, lines: [line],
+      baseline: { amountBasis: "exclusive", deliverySelectionRef: "delivery:one", delivery: [delivery], feeLines: [] } } as const;
+    const planned = planCommerceQuoteMoneyV2(planInput);
+    if (planned.kind !== "planned") throw new Error(JSON.stringify(planned));
+    const request = makeTaxQuoteRequest(mode, {
+      ...input, classMapRevision: price.classMapRevision, money: { ...planned.moneyInput, amountBasis: "exclusive" },
+      lines: [{ ...input.lines[0], mode, assignmentRef: line.assignmentRef }],
+      delivery: [{ bucketKey: delivery.bucketKey, carrierRef: delivery.carrierRef, serviceRef: delivery.serviceRef,
+        cost: delivery.cost, separatelyStated: delivery.separatelyStated, taxClass: delivery.taxClassKey, assignmentRef: delivery.assignmentRef }],
+      required: [input.required[0], { ...input.required[0], target: { kind: "delivery", key: delivery.bucketKey } }],
+    });
+    const adapter = localRateTable({ ...localOptions(), rules: [{ ...rateRule, ratePercent: "10" }] });
+    const result = success(await adapter.quote(request));
+    const composed = composeCommerceQuoteMoneyV2({
+      planInput, facts: { ...facts, mode, ...(mode === "subscription" ? { cadence: { schemaVersion: 1, kind: "fixed_days", days: 30 } } : {}) },
+      allocationIds: [], feeLines: [], verifiedMoney: result.money,
+      positions: result.evidence.positions.tax.map(({ cell, ratePercent: _rate, ...meta }) => ({
+        ...meta, jurisdictionRef: cell.jurisdiction, level: cell.level, taxKind: cell.taxKind,
+      })),
+      taxEvidence: { kind: "tax_calculation", calculationId: id(2), evidenceDigest: result.evidenceDigest,
+        taxDate: result.evidence.taxDate, expiresAt: result.evidence.expiresAt },
+    });
+    if (composed.kind !== "composed") throw new Error(JSON.stringify(composed));
+    const quote = commerceQuoteV2Schema.parse(sealQuote(composed.money));
+    expect(quote.payableMinor).toBe(mode === "one_time" ? 8580 : 7700);
+    expect(quote.deliveryBuckets).toMatchObject([{ serviceRef: delivery.serviceRef, parts: [{ taxPositions: [] }] }]);
+  });
+
+  it.each([
+    { kind: "shipping", amount: 0, discount: 0, initial: 0, final: 0 },
+    { kind: "shipping", amount: 500, discount: 500, initial: 1, final: 0 },
+    { kind: "shipping", amount: 1, discount: 0, initial: 1, final: 1 },
+    { kind: "handling", amount: 0, discount: 0, initial: 1, final: 1 },
+  ] as const)("preserves coverage for $kind at $amount less $discount", async ({ kind, amount, discount, initial, final }) => {
+    const input = feeInput();
+    const delivery = { ...input.money.delivery[0], deliveryKind: kind, amountMinor: amount };
+    const request = makeTaxQuoteRequest("shipping", { ...input, money: { ...input.money, delivery: [delivery],
+      adjustments: discount ? [{ adjustmentRef: "free", sequence: 1, amountMinor: discount, target: { bucketKey: delivery.bucketKey } }] : [],
+    } });
+    const adapter = localRateTable({ ...feeOptions, rules: [rateRule, feeRule,
+      { ...rateRule, taxClass: "delivery-a", ruleRef: "shipping", ratePercent: "10" }] });
+    const result = success(await adapter.quote(request));
+    expect(verifyTaxQuoteResult(request, result)).toBeUndefined();
+    const charge = result.money.components.find(row => row.ref.kind === "delivery")!;
+    expect(charge.initial.taxPositions).toHaveLength(initial);
+    expect(charge.final.taxPositions).toHaveLength(final);
+    expect(result.evidence.positions.tax.filter(row => row.cell.target.kind === "delivery")).toHaveLength(initial);
+    expect(result.evidence.coverage.vector.find(row => row.cell.target.kind === "delivery")?.decision).toBe("in_scope_taxed");
+    expect(result.money.feeTotal).toBe(25);
+    if (discount) {
+      expect(charge.allocations[0].before.taxPositions).toMatchObject([{ taxableMinor: 500, taxMinor: 50 }]);
+      expect(charge.allocations[0].after.taxPositions).toEqual([]);
+    }
+  });
+
   it.each([
     { lines: 100, steps: 12, keyWidth: 56, longRefs: false },
     { lines: 150, steps: 10, keyWidth: 8, longRefs: false },

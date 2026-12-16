@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { calculateCatalogueMoneyV2, CatalogueMoneyV2Error } from "@openlup/core/pricing";
-import type { CatalogueMoneyV2Tax } from "@openlup/core/pricing";
+import type { CatalogueMoneyV2State, CatalogueMoneyV2Tax } from "@openlup/core/pricing";
 import { TAX_CALCULATION_CONTRACT_VERSION } from "./contracts/index.js";
 import type {
   TaxCalculationEvidenceV1, TaxCalculationPort, TaxCoverageInputV1, TaxFiscalValidityResultV1, TaxQuoteInputV1,
@@ -212,8 +212,27 @@ export function localRateTable(options: LocalRateTableOptionsV1): TaxCalculation
       ...input.money.delivery.map(({ bucketKey }) => ({ ref: { kind: "delivery" as const, bucketKey },
         rates: rates.get(JSON.stringify(["delivery", bucketKey])) ?? [] })),
     ];
-    const money = calculateCatalogueMoneyV2({ ...input.money, fees }, { kind: "local", components });
-    const positions = { tax, fees: feePositions };
+    const calculated = calculateCatalogueMoneyV2({ ...input.money, fees }, { kind: "local", components });
+    // A shipping rule still covers a free service. Only positive states own monetary positions.
+    const shipping = new Set(input.money.delivery.filter(row => row.deliveryKind === "shipping").map(row => row.bucketKey));
+    const unused = new Set<string>();
+    const state = (value: CatalogueMoneyV2State) => {
+      if (value.amountMinor !== 0) return value;
+      if (value.taxPositions.some(row => row.taxableMinor !== 0 || row.taxMinor !== 0)) {
+        invalid("/money/delivery", "Supply zero taxable amounts and taxes for a free shipping state.");
+      }
+      return { ...value, taxPositions: [] };
+    };
+    const money = { ...calculated, components: calculated.components.map(component => {
+      if (component.ref.kind !== "delivery" || !shipping.has(component.ref.bucketKey) || component.final.amountMinor !== 0) return component;
+      // Discounts only reduce the basis. Any initially positive state retains its metadata.
+      if (component.initial.amountMinor === 0) {
+        for (const position of component.initial.taxPositions) unused.add(position.positionRef);
+      }
+      return { ...component, initial: state(component.initial), final: state(component.final),
+        allocations: component.allocations.map(row => ({ ...row, before: state(row.before), after: state(row.after) })) };
+    }) };
+    const positions = { tax: tax.filter(row => !unused.has(row.positionRef)), fees: feePositions };
     const fiscal = { scope: input.scope, destinationDigest: input.destination.digest, shipFromRef: input.shipFromRef,
       policyRevision: input.policyRevision, classMapRevision: input.classMapRevision, coverage, positions };
     const factsDigest = taxDigest("fiscal", {

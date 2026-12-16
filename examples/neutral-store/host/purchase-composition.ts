@@ -520,6 +520,12 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         return session.query(statement, values);
       }, release() {} };
     } }, { regionCode: context.config.market.country,
+      ...('expectedOneTimePromotion' in observed && observed.expectedOneTimePromotion
+        ? { expectedOneTimePromotion: observed.expectedOneTimePromotion } : {}),
+      ...(!context.config.quote.acquisition.enabled ? { requireNoAcquisition: {
+        promotionId: `demo-acquisition:${context.config.id}`,
+        ...(context.config.quote.acquisition.retiredVersion ? { retiredVersion: context.config.quote.acquisition.retiredVersion } : {}),
+      } } : {}),
       financialPolicy: createAcquisitionFinancialPolicy(), isAcquisitionDiscount: discount => discount.promotionId === `demo-acquisition:${context.config.id}` });
     let created: { id: string; fresh: boolean } | null = null;
     let writingStock = false;

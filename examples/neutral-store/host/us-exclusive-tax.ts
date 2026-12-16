@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
 import {
@@ -16,7 +16,7 @@ import {
 import type { CreateExclusiveQuoteResponse, NativeCheckoutQuery } from '@openlup/platform/commerce/server/native-checkout';
 import type { PgQueryExecutor } from '@openlup/platform/data';
 import type { PersonalDataContributorRegistry } from '@openlup/platform/identity';
-import { COMMERCE_CONTRACT_VERSION, type CommerceQuoteV2, type PlanCommerceQuoteMoneyV2Input } from '@openlup/platform/pricing';
+import { COMMERCE_CONTRACT_VERSION, planCommerceQuoteMoneyV2, type QuoteShippingPromotionResult, type CommerceQuoteV2, type PlanCommerceQuoteMoneyV2Input } from '@openlup/platform/pricing';
 import { assertGovernedSubscriptionOffer } from '@openlup/platform/subscriptions';
 import type { RenewalDynamicTaxPort, RenewalDynamicTaxResult } from '@openlup/platform/subscriptions/contracts';
 
@@ -869,6 +869,7 @@ export function projectCommerceQuoteV2ToV0(input: {
   derivedFactsBySku?: ReadonlyMap<string, DerivedSubscriptionCatalogFacts>;
   offerContext?: Record<string, unknown> | undefined;
   taxPostingSnapshot?: PersistedTaxPostingSnapshot;
+  discounts?: QuoteShippingPromotionResult['discounts'];
 }): ExclusiveQuoteSnapshot {
   const { v2, config, products, mode, cadenceDays, starterRequest, country, subdivisionCode, atTime, derivedFactsBySku, offerContext, taxPostingSnapshot } = input;
   const currency = v2.currency;
@@ -923,13 +924,24 @@ export function projectCommerceQuoteV2ToV0(input: {
     };
   });
   const subtotalMinor = lines.reduce((sum, line) => sum + line.lineSubtotalGross.amountMinor, 0);
-  const netTotalMinor = subtotalMinor + shippingMinor - shippingDiscountMinor;
+  const discounts = input.discounts ?? [];
+  const discountMinor = discounts.reduce((sum, item) => sum + item.amountOffMinor, 0);
+  const allocations = v2.lines.flatMap(line => (line.discountAllocations ?? []).map(share => ({
+    lineKey: line.lineKey, adjustmentRef: share.adjustmentRef, evidenceRef: share.evidenceRef,
+    basisReductionMinor: share.basisReductionMinor,
+  })));
+  if (discounts.length > 1 || allocations.some(share => share.evidenceRef !== sha256(discounts[0])
+    || share.adjustmentRef !== discounts[0]?.promotionId)
+    || allocations.reduce((sum, share) => sum + share.basisReductionMinor, 0) !== discountMinor) {
+    throw new Error('starter_quote_unavailable');
+  }
+  const netTotalMinor = subtotalMinor - discountMinor + shippingMinor - shippingDiscountMinor;
   const taxTotalMinor = v2.taxTotal;
   const totalMinor = v2.payableMinor;
   if (netTotalMinor + taxTotalMinor !== totalMinor) {
     throw new Error('starter_quote_unavailable');
   }
-  const shippingTerms = mode === 'subscription'
+  const shippingTerms = mode === 'subscription' || discounts.length > 0
     ? {
       version: 'shipping-threshold.v1' as const,
       currency,
@@ -943,7 +955,7 @@ export function projectCommerceQuoteV2ToV0(input: {
       currency,
       taxIncluded: false,
       lines,
-      discounts: [],
+      discounts,
       context: {
         ...(offerContext ?? {}),
         mode,
@@ -953,6 +965,7 @@ export function projectCommerceQuoteV2ToV0(input: {
         subdivisionCode,
         amountBasis: v2.amountBasis,
         ...(mode === 'subscription' ? { pricingMode: 'net_fixed' as const, shippingTerms } : {}),
+        ...(discounts.length ? { shippingTerms, allocations } : {}),
         taxCalculationId: v2.taxEvidence.calculationId,
         taxEvidenceDigest: v2.taxEvidence.evidenceDigest,
         ...(taxPostingSnapshot ? { taxPostingSnapshot } : {}),
@@ -961,7 +974,7 @@ export function projectCommerceQuoteV2ToV0(input: {
         destination: v2.destination,
       },
       subtotalGross: money(subtotalMinor),
-      discountTotalGross: money(0),
+      discountTotalGross: money(discountMinor),
       ...(shippingMinor > 0 ? { shippingGross: money(shippingMinor) } : {}),
       ...(shippingDiscountMinor > 0 ? { shippingDiscountGross: money(shippingDiscountMinor) } : {}),
       netTotal: money(netTotalMinor),
@@ -969,6 +982,57 @@ export function projectCommerceQuoteV2ToV0(input: {
       totalGross: money(totalMinor),
     },
   };
+}
+
+type PostingEvidence = Omit<PersistedTaxPostingSnapshot, 'currency' | 'payableMinor' | 'lines' | 'shipping'> & {
+  providerLines: { lineKey: string; providerLineRef: string }[];
+};
+
+/** A sealed replay skips the adapter. Recover only the posting references bound to that quote. */
+export async function readTaxPostingSnapshot(pool: Pool, quote: CommerceQuoteV2): Promise<PersistedTaxPostingSnapshot | undefined> {
+  const { rows } = await pool.query<{ posting: PostingEvidence | null }>(
+    'SELECT public.tax_calculation_read_posting_v1($1::uuid, $2::text) AS posting',
+    [quote.taxEvidence.calculationId, quote.quoteDigest],
+  );
+  const posting = rows[0]?.posting;
+  const [delivery] = quote.deliveryBuckets;
+  if (!posting || quote.deliveryBuckets.length > 1
+    || (delivery && (delivery.kind !== 'shipping' || delivery.parts.length !== 1))) return undefined;
+
+  const { providerLines, ...evidence } = posting;
+  const refs = new Map(providerLines.map(line => [line.lineKey, line.providerLineRef]));
+  return {
+    ...evidence,
+    currency: quote.currency,
+    payableMinor: quote.payableMinor,
+    lines: quote.lines.map(line => ({
+      lineKey: line.lineKey,
+      originalPositionRef: refs.get(line.lineKey) ?? line.lineKey,
+      taxClass: line.taxClassKey,
+      netMinor: line.netMinor,
+      taxMinor: line.taxMinor,
+    })),
+    shipping: delivery ? {
+      originalPositionRef: `shipping:${posting.calculationRef}`,
+      taxClass: delivery.taxClassKey,
+      netMinor: delivery.parts[0]!.netMinor,
+      taxMinor: delivery.parts[0]!.taxMinor,
+    } : null,
+  };
+}
+
+// An external adapter can witness a rule for one millisecond at calculation time. Keep its source and
+// amounts stable across observations. Local tables bind the complete published interval.
+export function exclusiveOfferDigest(requestIdentity: string, priceContextDigest: string, quote: CommerceQuoteV2) {
+  const rules = ({ taxPositions }: Pick<CommerceQuoteV2['lines'][number], 'taxPositions'>) =>
+    taxPositions.map(({ providerLineRef: _line, resolutionDigest: _digest, resolution, ...facts }) => {
+      const { effective, ...source } = resolution;
+      const observation = !source.sourceDigest && effective.until
+        && Date.parse(effective.until) - Date.parse(effective.from) === 1;
+      return { ...facts, resolution: observation ? source : resolution };
+    });
+  return sha256({ requestIdentity, priceContextDigest, coverage: quote.coverageDigest,
+    taxRules: quote.lines.map(rules), shippingRules: quote.deliveryBuckets.map(bucket => bucket.parts.map(rules)) });
 }
 
 export interface UsExclusiveQuoteBindings {
@@ -993,6 +1057,7 @@ export async function executeUsExclusiveQuote(input: {
   atTime: string;
   offerContext?: Record<string, unknown> | undefined;
   requireDestination?: boolean;
+  resolvePromotions?: (subtotal: number) => Promise<QuoteShippingPromotionResult & { definitionDigest?: string }>;
 }): Promise<ExclusiveQuoteSnapshot> {
   const { bindings, db, config, cart, products, payload, actor, requestIdentity, atTime, offerContext, requireDestination = false } = input;
   const cfg: StarterExclusiveTaxConfig | undefined = config.purchase.taxExclusive;
@@ -1107,7 +1172,73 @@ export async function executeUsExclusiveQuote(input: {
     (sum, line) => sum + priceBySku.get(line.sku)!.unitPriceMinor * line.quantity,
     0,
   );
-  const shippingMinor = subtotalMinor >= config.offer.freeShippingFromMinor ? 0 : config.offer.shippingMinor;
+  const threshold = { flatMinor: config.offer.shippingMinor, freeThresholdMinor: config.offer.freeShippingFromMinor };
+  const baselineMinor = subtotalMinor >= threshold.freeThresholdMinor ? 0 : threshold.flatMinor;
+  const resolved = await input.resolvePromotions?.(subtotalMinor);
+  const candidate = resolved?.discounts[0];
+  if (resolved?.acquisitionTerms || (candidate && (cart.mode !== 'one_time' || resolved!.discounts.length !== 1
+    || !resolved?.definitionDigest || candidate.appliesTo !== 'order_total' || candidate.reasonCode !== 'promotion_v2:fixed_amount' || candidate.code))) {
+    throw new Error('purchase_mode_unavailable');
+  }
+  const deliverySelectionRef = `starter-delivery:${cfg.carrierRef}:${cfg.serviceRef}`;
+  const priceContextDigest = sha256({
+    priceListId, threshold, deliverySelectionRef, promotion: candidate ?? null,
+    ...(candidate ? { definitionDigest: resolved!.definitionDigest } : {}),
+    policyRevision: cfg.policyRevision, classMapRevision: cfg.classMapRevision,
+    taxClasses: [cfg.defaultTaxClassKey, cfg.shippingTaxClassKey],
+    lines: cart.lines.map(line => ({ sku: line.sku, entryId: priceBySku.get(line.sku)!.priceEntryId, unitMinor: priceBySku.get(line.sku)!.unitPriceMinor })),
+  });
+  const planLines: PlanCommerceQuoteMoneyV2Input['lines'] = cart.lines.map((line, index) => ({
+    lineKey: `line-${index + 1}`,
+    sourceOrdinal: index + 1,
+    sku: line.sku,
+    mode: cart.mode,
+    quantity: line.quantity,
+    unitBasisMinor: priceBySku.get(line.sku)!.unitPriceMinor,
+    amountKind: 'net',
+    taxClassKey: cfg.defaultTaxClassKey,
+    assignmentRef: `assign:sku:${line.sku}`,
+  }));
+  const delivery = (amountMinor: number): PlanCommerceQuoteMoneyV2Input['baseline']['delivery'] => [{
+    bucketKey: 'shipping-1',
+    kind: 'shipping',
+    taxClassKey: cfg.shippingTaxClassKey,
+    assignmentRef: `assign:shipping:${cfg.serviceRef}`,
+    carrierRef: cfg.carrierRef,
+    serviceRef: cfg.serviceRef,
+    cost: { ref: `cost:${cfg.serviceRef}`, currency: config.market.currency, amountMinor },
+    separatelyStated: true,
+    amountMinor, threshold,
+  }];
+  const planInput: PlanCommerceQuoteMoneyV2Input = {
+    currency: config.market.currency,
+    listBasis: 'exclusive',
+    engine: 'promotion-engine.v2',
+    price: {
+      priceListRef: priceListId,
+      priceEvidenceRef: `price-list:${priceListId}`,
+      priceContextDigest,
+      classMapRevision: cfg.classMapRevision,
+    },
+    lines: planLines,
+    baseline: {
+      amountBasis: 'exclusive',
+      deliverySelectionRef,
+      feeLines: [],
+      delivery: delivery(baselineMinor),
+    },
+    ...(candidate ? { selected: {
+      amountBasis: 'exclusive' as const, deliverySelectionRef, feeLines: [],
+      delivery: delivery(resolved!.shippingGrossMinor),
+      adjustments: [{ amountOffMinor: candidate.amountOffMinor, adjustmentRef: candidate.promotionId,
+        evidenceRef: sha256(candidate), appliesTo: candidate.appliesTo, target: { lineKeys: planLines.map(line => line.lineKey) } }],
+    } } : {}),
+  };
+  const planned = planCommerceQuoteMoneyV2(planInput);
+  if (planned.kind !== 'planned') throw new Error('starter_quote_unavailable');
+  const shippingMinor = planned.winner.delivery[0]!.amountMinor;
+  const discounts = planned.winner.adjustments.length && candidate ? [candidate] : [];
+  const discountMinor = discounts[0]?.amountOffMinor ?? 0;
 
   // Storefront / PDP net preview before checkout supplies a US state destination.
   if (!requireDestination && !hasSubdivision) {
@@ -1136,14 +1267,14 @@ export async function executeUsExclusiveQuote(input: {
         },
       };
     });
-    const netTotalMinor = subtotalMinor + shippingMinor;
+    const netTotalMinor = subtotalMinor - discountMinor + shippingMinor;
     return {
       contractVersion: COMMERCE_CONTRACT_VERSION,
       quote: {
         currency,
         taxIncluded: false,
         lines,
-        discounts: [],
+        discounts,
         context: {
           ...(offerContext ?? {}),
           mode: cart.mode,
@@ -1153,7 +1284,7 @@ export async function executeUsExclusiveQuote(input: {
           amountBasis: 'exclusive',
         },
         subtotalGross: money(subtotalMinor),
-        discountTotalGross: money(0),
+        discountTotalGross: money(discountMinor),
         ...(shippingMinor > 0 ? { shippingGross: money(shippingMinor) } : {}),
         netTotal: money(netTotalMinor),
         taxTotal: money(0),
@@ -1212,11 +1343,6 @@ export async function executeUsExclusiveQuote(input: {
   const postalCode = String(payload.postalCode ?? (state === 'CA' ? '90210' : '10001')).trim() || '10001';
   const contactEmail = typeof payload.email === 'string' && payload.email.trim() ? payload.email.trim().toLowerCase() : undefined;
 
-  const deliverySelectionRef = `starter-delivery:${cfg.carrierRef}:${cfg.serviceRef}`;
-  const priceContextDigest = sha256({
-    priceListId,
-    lines: cart.lines.map(line => ({ sku: line.sku, entryId: priceBySku.get(line.sku)!.priceEntryId, unitMinor: priceBySku.get(line.sku)!.unitPriceMinor })),
-  });
   const evaluationKey = sha256({
     requestIdentity,
     priceContextDigest,
@@ -1294,46 +1420,6 @@ export async function executeUsExclusiveQuote(input: {
       };
     },
     async readPlan() {
-      const planLines: PlanCommerceQuoteMoneyV2Input['lines'] = cart.lines.map((line, index) => ({
-        lineKey: `line-${index + 1}`,
-        sourceOrdinal: index + 1,
-        sku: line.sku,
-        mode: cart.mode,
-        quantity: line.quantity,
-        unitBasisMinor: priceBySku.get(line.sku)!.unitPriceMinor,
-        amountKind: 'net',
-        taxClassKey: cfg.defaultTaxClassKey,
-        assignmentRef: `assign:sku:${line.sku}`,
-      }));
-      const delivery: PlanCommerceQuoteMoneyV2Input['baseline']['delivery'] = [{
-        bucketKey: 'shipping-1',
-        kind: 'shipping',
-        taxClassKey: cfg.shippingTaxClassKey,
-        assignmentRef: `assign:shipping:${cfg.serviceRef}`,
-        carrierRef: cfg.carrierRef,
-        serviceRef: cfg.serviceRef,
-        cost: { ref: `cost:${cfg.serviceRef}`, currency: config.market.currency, amountMinor: shippingMinor },
-        separatelyStated: true,
-        amountMinor: shippingMinor,
-      }];
-      const planInput: PlanCommerceQuoteMoneyV2Input = {
-        currency: config.market.currency,
-        listBasis: 'exclusive',
-        engine: 'promotion-engine.v2',
-        price: {
-          priceListRef: priceListId,
-          priceEvidenceRef: `price-list:${priceListId}`,
-          priceContextDigest,
-          classMapRevision: cfg.classMapRevision,
-        },
-        lines: planLines,
-        baseline: {
-          amountBasis: 'exclusive',
-          deliverySelectionRef,
-          feeLines: [],
-          delivery,
-        },
-      };
       return {
         planInput,
         catalogueEvidenceRef: `starter-catalogue:${config.id}`,
@@ -1403,9 +1489,11 @@ export async function executeUsExclusiveQuote(input: {
   const taxPostingSnapshot = bindings.getPostingSnapshot?.(
     outcome.quote.taxEvidence.calculationId,
     outcome.quote.taxEvidence.evidenceDigest,
-  );
+  ) ?? (bindings.getPostingSnapshot ? await readTaxPostingSnapshot(bindings.pool, outcome.quote) : undefined);
+  if (bindings.getPostingSnapshot && !taxPostingSnapshot) throw new Error('starter_quote_unavailable');
   return projectCommerceQuoteV2ToV0({
     v2: outcome.quote,
+    discounts,
     config,
     products,
     mode: cart.mode,
@@ -1415,7 +1503,7 @@ export async function executeUsExclusiveQuote(input: {
     subdivisionCode: state,
     atTime,
     ...(derivedFactsBySku.size > 0 ? { derivedFactsBySku } : {}),
-    offerContext,
+    offerContext: discounts.length ? { ...offerContext, exclusiveOffer: exclusiveOfferDigest(requestIdentity, priceContextDigest, outcome.quote) } : offerContext,
     ...(taxPostingSnapshot ? { taxPostingSnapshot } : {}),
   });
 }
@@ -1586,13 +1674,13 @@ export function createUsRenewalDynamicTaxPort(input: {
         const nowMs = Math.floor(baseNowMs / 1000) * 1000;
         const taxDate = new Date(nowMs).toISOString();
         const quoteCutoff = new Date(nowMs + 20 * 60_000).toISOString();
-        // Per-attempt quote key prevents a transient tax unavailability seal from permanently poisoning retries within the 72h deferral window.
+        // Replaying the same occurrence must find its seal. A later retry has its own occurrence time.
         const attemptKey = sha256({
           evaluationKey,
           destinationId: destination.destinationId,
           state,
           taxDate,
-          attemptNonce: randomUUID(),
+          occurredAt: occurredAt ?? taxDate,
         }).slice(0, 48);
 
         const scopeRef = deterministicUuid('starter-renewal-tax-scope', `${cfg.installationRef}:${attemptKey}`);
@@ -1812,18 +1900,20 @@ export function createUsRenewalDynamicTaxPort(input: {
         taxLifecycle.linkCalculationId(calculationId, attemptKey);
         const accepted = taxLifecycle.getAcceptedByCalculationId(calculationId)
           ?? taxLifecycle.getAcceptedByEvidenceDigest(outcome.quote.taxEvidence.evidenceDigest);
-        if (!accepted) {
+        const taxPostingSnapshot = accepted
+          ? buildTaxPostingSnapshot(accepted)
+          : await readTaxPostingSnapshot(pool, outcome.quote);
+        if (!taxPostingSnapshot) {
           return { kind: 'unavailable', reason: 'tax_calculation_evidence_missing' };
         }
-        const taxPostingSnapshot = buildTaxPostingSnapshot(accepted);
         return {
           kind: 'quoted',
           tax: {
             taxAmountMinor: outcome.quote.taxTotal,
             taxCalculationId: calculationId,
-            taxCalculationRef: accepted.result.evidence.calculationRef,
-            taxCalculationExpiresAt: accepted.result.evidence.expiresAt,
-            taxEvidenceDigest: accepted.result.evidenceDigest,
+            taxCalculationRef: taxPostingSnapshot.calculationRef,
+            taxCalculationExpiresAt: taxPostingSnapshot.expiresAt,
+            taxEvidenceDigest: taxPostingSnapshot.evidenceDigest,
             taxPostingSnapshot,
           },
         };

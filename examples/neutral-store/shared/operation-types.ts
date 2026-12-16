@@ -541,6 +541,7 @@ export function readCheckoutQuote(value: unknown) {
 /** Review the host's checkout total, scope and acquisition-acceptance lifetime together. */
 export function checkoutQuoteReview(quote: {
   totalMinor: number; currency: string; expectedTotal?: unknown; quoteAcceptance?: unknown;
+  mode?: unknown; taxIncluded?: unknown; discountMinor?: unknown;
   checkoutScope?: unknown; acquisitionTerms?: unknown; validUntil?: unknown; secondTotalMinor?: unknown; purchaseSelection?: unknown;
 }) {
   const total = quote.expectedTotal;
@@ -555,7 +556,11 @@ export function checkoutQuoteReview(quote: {
     || typeof quote.secondTotalMinor !== 'number' || !Number.isSafeInteger(quote.secondTotalMinor) || quote.secondTotalMinor < 0
     : quote.purchaseSelection !== undefined
       ? !isPurchaseSelection(quote.purchaseSelection) || typeof acceptance !== 'string' || !acceptance.trim()
-      : acceptance !== null) return;
+      // A scripted discount can have no token. Native checkout independently
+      // requires a valid signature when it evaluates a discounted order.
+      : acceptance !== null && quote.taxIncluded === false && quote.mode === 'one_time' && typeof quote.discountMinor === 'number' && quote.discountMinor > 0
+        ? typeof acceptance !== 'string' || !/^us-order-v1\.[a-f0-9]{64}$/.test(acceptance)
+        : acceptance !== null) return;
   return { acceptance: typeof acceptance === 'string' ? acceptance : null, validUntil,
     terms: policy?.data, total: { amountMinor: quote.totalMinor, currency: quote.currency },
     checkoutScope: typeof quote.checkoutScope === 'string' ? quote.checkoutScope : undefined };

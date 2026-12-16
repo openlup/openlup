@@ -23,6 +23,7 @@ export { createPostgresCommerceOmsControlPlane } from "./omsControlPlane.js";
 export { createPostgresCommerceReturnsPort } from "./returnsControl.js";
 export type { BackfillRow, HealCandidate } from "./providerExceptionHoldTypes.js";
 export { createPostgresCommercePriceAuthorityReadPort } from "./commercePriceRead.js";
+export { createPostgresCommerceSettlementReadPort } from "./settlementRead.js";
 ```
 ## dist/commerce/server/postgres/omsControl.d.ts
 
@@ -73,4 +74,175 @@ export type BackfillRow = HealCandidate & {
 import type { CommerceReturnsPort } from "../../commerceReturnsPort.js";
 import type { PgQueryExecutor } from "../../../data/index.js";
 export declare function createPostgresCommerceReturnsPort<Reason extends string = string>(executor: PgQueryExecutor): CommerceReturnsPort<Reason>;
+```
+## dist/commerce/server/postgres/settlementRead.d.ts
+
+```ts
+import type { PgQueryExecutor } from "../../../data/index.js";
+type Scope = Readonly<{
+    installation: string;
+    mode: "test" | "live";
+    provider?: string;
+    account?: string;
+}>;
+/** Installation-scoped reporting connection only. A batch replaces the same scope on replay. */
+export declare function createPostgresCommerceSettlementReadPort(executor: PgQueryExecutor, input: Scope): {
+    read(orderIds: readonly string[]): Promise<{
+        digest: string;
+        readAt: string;
+        schemaVersion: 1;
+        installation: string;
+        mode: "live" | "test";
+        coverage: {
+            requested: number;
+            excluded: number;
+            eligible: number;
+        };
+        totals: {
+            currency: string;
+            observations: number;
+            capturedMinor: string | null;
+            refundedMinor: string | null;
+            capturedLessEvidencedRefundMinor: string | null;
+            merchandiseNetMinor: string | null;
+            deliveryNetMinor: string | null;
+            taxMinor: string | null;
+            feeMinor: string | null;
+        }[];
+        rows: ({
+            refundObservations: {
+                id: string;
+                kind: string;
+                recordedAt: string;
+                state: string;
+            }[];
+            capturedLessEvidencedRefundMinor: string | null;
+            refundedMinor: null;
+            refundStatus: "unknown";
+            orderId: string;
+            status: string;
+            mode: "unknown" | "live" | "test";
+            eligible: boolean;
+            qualification: string;
+            intentId: string | null;
+            evidenceId: string | null;
+            truthId: string | null;
+            attemptId: string | null;
+            occurredAt: string | null;
+            currency: string | null;
+            capturedMinor: string | null;
+            breakdown: {
+                merchandiseNetMinor: string;
+                deliveryNetMinor: string;
+                taxMinor: string;
+                feeMinor: string;
+            } | null;
+            breakdownStatus: string;
+            allocationStatus: "unsupported";
+            cycleId: string | null;
+            renewalId: string | null;
+            purchase: string;
+        } | {
+            refundObservations: {
+                id: string;
+                kind: string;
+                recordedAt: string;
+                state: string;
+            }[];
+            capturedLessEvidencedRefundMinor: string | null;
+            refundedMinor: null;
+            refundStatus: "conflict";
+            orderId: string;
+            status: string;
+            mode: "unknown" | "live" | "test";
+            eligible: boolean;
+            qualification: string;
+            intentId: string | null;
+            evidenceId: string | null;
+            truthId: string | null;
+            attemptId: string | null;
+            occurredAt: string | null;
+            currency: string | null;
+            capturedMinor: string | null;
+            breakdown: {
+                merchandiseNetMinor: string;
+                deliveryNetMinor: string;
+                taxMinor: string;
+                feeMinor: string;
+            } | null;
+            breakdownStatus: string;
+            allocationStatus: "unsupported";
+            cycleId: string | null;
+            renewalId: string | null;
+            purchase: string;
+        } | {
+            refundObservations: {
+                id: string;
+                kind: string;
+                recordedAt: string;
+                state: string;
+            }[];
+            capturedLessEvidencedRefundMinor: string | null;
+            refundedMinor: string;
+            refundStatus: "evidenced";
+            orderId: string;
+            status: string;
+            mode: "unknown" | "live" | "test";
+            eligible: boolean;
+            qualification: string;
+            intentId: string | null;
+            evidenceId: string | null;
+            truthId: string | null;
+            attemptId: string | null;
+            occurredAt: string | null;
+            currency: string | null;
+            capturedMinor: string | null;
+            breakdown: {
+                merchandiseNetMinor: string;
+                deliveryNetMinor: string;
+                taxMinor: string;
+                feeMinor: string;
+            } | null;
+            breakdownStatus: string;
+            allocationStatus: "unsupported";
+            cycleId: string | null;
+            renewalId: string | null;
+            purchase: string;
+        } | {
+            refundObservations: {
+                id: string;
+                kind: string;
+                recordedAt: string;
+                state: string;
+            }[];
+            capturedLessEvidencedRefundMinor: string | null;
+            refundedMinor: null;
+            refundStatus: string;
+            orderId: string;
+            status: string;
+            mode: "unknown" | "live" | "test";
+            eligible: boolean;
+            qualification: string;
+            intentId: string | null;
+            evidenceId: string | null;
+            truthId: string | null;
+            attemptId: string | null;
+            occurredAt: string | null;
+            currency: string | null;
+            capturedMinor: string | null;
+            breakdown: {
+                merchandiseNetMinor: string;
+                deliveryNetMinor: string;
+                taxMinor: string;
+                feeMinor: string;
+            } | null;
+            breakdownStatus: string;
+            allocationStatus: "unsupported";
+            cycleId: string | null;
+            renewalId: string | null;
+            purchase: string;
+        })[];
+    }>;
+};
+export {};
 ```

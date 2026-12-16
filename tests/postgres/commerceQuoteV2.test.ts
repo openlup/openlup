@@ -302,6 +302,8 @@ async function clearQuoteEvaluation(key: string) {
 
 const readMoney = async (calculationId: string) => (await store.runtime.query(
   "SELECT public.tax_calculation_read_adapter_money_v1($1) AS result", [calculationId])).rows[0].result;
+const readPosting = async (calculationId: string, digest: string) => (await store.runtime.query(
+  "SELECT public.tax_calculation_read_posting_v1($1,$2) AS result", [calculationId, digest])).rows[0].result;
 const moneyHold = (calculationId: string) => ({ calculationId, status: "hold", adapterMoneyText: null, sealDigest: null });
 function originalMoney(f: Installed) {
   const reply = f.taxReplies.at(-1);
@@ -366,6 +368,27 @@ it.each(["final", "estimate"] as const)("executes the installed single-rate one-
   expect(changed.moneyDigest).not.toBe(q.moneyDigest);
   expect(changed.quoteDigest).not.toBe(q.quoteDigest);
   expect(JSON.parse((await row(f, newKey.key)).outcome_text)[1].evidence.policyRevision).not.toBe(frame.evidence.policyRevision);
+});
+
+it("recovers posting references for a sealed free shipping quote without repeating the calculation", async () => {
+  const f = await installed({ basis: "exclusive", shipping: 0, units: [7800] });
+  const first = quote(await f.bind().createQuote(f.owner, f.request));
+  expect(first).toMatchObject({ netTotal: 7800, taxTotal: 624, payableMinor: 8424,
+    deliveryBuckets: [{ kind: "shipping", parts: [{ netMinor: 0, taxMinor: 0, taxPositions: [] }] }] });
+  const replay = quote(await f.bind().createQuote(f.owner, f.request));
+  expect(replay).toStrictEqual(first);
+  expect(f.taxInputs).toHaveLength(1);
+  const applied = f.taxReplies[0];
+  if (!applied || applied.kind !== "final") throw new Error("Missing adapter result");
+  const { calculationId } = first.taxEvidence;
+  const { scope, calculationRef, taxDate, calculatedAt, expiresAt } = applied.evidence;
+  expect(await readPosting(calculationId, first.quoteDigest)).toStrictEqual({
+    scope, calculationRef, taxDate, calculatedAt, expiresAt, providerLines: [], reportable: true, evidenceDigest: applied.evidenceDigest,
+  });
+  expect(await readPosting(calculationId, "0".repeat(64))).toBeNull();
+  expect(await readPosting(randomUUID(), first.quoteDigest)).toBeNull();
+  await editOwner("tax_calculations", "adapter_result_digest=repeat('0',64) WHERE calculation_id=$1", [calculationId]);
+  expect(await readPosting(calculationId, first.quoteDigest)).toBeNull();
 });
 
 it.each([[1660, 60, 0], [1720, 120, 0], [1745, 120, 25]] as const)(

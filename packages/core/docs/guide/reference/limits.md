@@ -707,6 +707,24 @@ The US tax-exclusive example uses a seeded product. A quote marked
 total including tax before accepting terms. An expired quote requires a
 refresh. These demonstrations use simulated payments.
 
+For a US one-time order, the native starter accepts one automatic
+`promotion-engine.v2` fixed amount on the order's products. Configure
+the quote acceptance key before enabling it. The legacy demonstration
+bundle stays outside this profile. A subscription uses its agreed
+`net_fixed` prices without an introductory or recurring promotion.
+
+Set one shipping threshold for the store. A $5 product discount on
+$64.99 leaves $59.99 toward a $60 threshold. At $65 the same discount
+keeps delivery free. The quote compares both options before tax,
+including each option's delivery fee. A tie keeps the discount. A
+changed promotion, allocation or shipping policy requires another
+review. A free delivery keeps its tax coverage and service identity.
+
+Apply `20261207140021_tax_calculation_posting.sql` before updating the
+starter. A restart can then recover posting references from the verified
+calculation for the same sealed quote. If the evidence is unavailable,
+refresh the quote before accepting payment.
+
 The starter reserves part of its 500 active sellable SKU quote capacity for
 seeded storefront and editor SKUs. Active sellable SKUs across offers also
 count. If capacity is exhausted, reduce the active sellable catalogue through

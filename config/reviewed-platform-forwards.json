@@ -11276,6 +11276,19 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "tax-calculation-posting",
+        "path": "db/platform/migrations/20261207140021_tax_calculation_posting.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.tax_calculation_read_posting_v1(uuid,text)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -16999,6 +17012,17 @@
           "signature": "public.subscription_delivery_alignment_on_group_activation()",
           "beforeSha256": "42cffec961fda3789140c1fe156bd06d029e1c43ef23554034b0ce528125736d",
           "afterSha256": "e5098e54eab5de468bf58361b308f466088f780f3fec9bf7d9b74c9caee2c371"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261207140021_tax_calculation_posting.sql",
+      "sha256": "285c25c53b3afcf4be8bea868aea70baf80cadd5f56de3cac5edd3ac88bd7571",
+      "functions": [
+        {
+          "signature": "public.tax_calculation_read_posting_v1(uuid,text)",
+          "beforeSha256": null,
+          "afterSha256": "b9f2aab8298ff18bf13039cf3171a33056dc4ab6a674e4175389848fe9564b15"
         }
       ]
     }

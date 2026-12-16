@@ -26,6 +26,65 @@ it("uses the installed restricted runtime, full packaged catalogue and definitio
     has_function_privilege('authenticated','public.commerce_promotion_lock_definition(text)','EXECUTE') AS browser`)).rows).toEqual([{ anon: false, browser: false }]);
 });
 
+it("locks the reviewed one-time definition before reserving a claim, but replays the original receipt", async () => {
+  const id = "fixed-" + randomUUID(), clientId = await f.client();
+  const definition = { ...configured(id), discount_type: "fixed_amount" as const, discount_value: 240,
+    applies_to_payload: { cart_mode: "one_time" }, eligibility: {} };
+  await f.owner.query("INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,active) VALUES($1,$2,true)", [id, definition]);
+  const input = await f.request(id);
+  input.quoteSnapshot.quote.context = { mode: "one_time", promoCodes: [] };
+  input.quoteSnapshot.quote.discounts[0]!.reasonCode = "promotion_v2:fixed_amount";
+  const port = f.checkout.createPostgresAcquisitionCheckoutPersistence(f.runtime, {
+    regionCode: "ZZ", financialPolicy: policy, isAcquisitionDiscount: () => false, expectedOneTimePromotion: definition,
+  });
+  const draft = () => port.createOrderDraft(input, { clientId });
+  const replace = (discount_value: number) => f.owner.query(
+    "UPDATE public.commerce_promotion_definitions SET definition=$2 WHERE promotion_id=$1", [id, { ...definition, discount_value }]);
+  await replace(100);
+  await refused(draft, { message: "acquisition_terms_changed" });
+  await replace(240);
+  const original = (await draft()).orderDraft;
+  expect(original.replayed).toBe(false);
+  await replace(100);
+  await f.owner.query("UPDATE public.commerce_promotion_definitions SET active=false WHERE promotion_id=$1", [id]);
+  const before = await f.effects();
+  expect((await draft()).orderDraft).toMatchObject({ orderId: original.orderId, replayed: true });
+  expect(await f.effects()).toEqual(before);
+});
+
+it("admits a plain first purchase only against an absent or explicitly retired acquisition row", async () => {
+  const id = 'disabled-' + randomUUID(), clientId = await f.client();
+  const port = (retiredVersion?: string) => f.checkout.createPostgresAcquisitionCheckoutPersistence(f.runtime, {
+    regionCode: "ZZ", financialPolicy: policy, isAcquisitionDiscount: discount => discount.promotionId === id,
+    requireNoAcquisition: { promotionId: id, ...(retiredVersion ? { retiredVersion } : {}) },
+  });
+  const changed = { message: "acquisition_terms_changed" };
+  const marker = await f.request(id, false);
+  marker.quoteSnapshot.quote.context.starterPack = { delivery2: { discountBps: 1200 } };
+  await refused(() => port().createOrderDraft(marker, { clientId }), changed);
+  const stale = await f.request(id);
+  delete stale.quoteSnapshot.quote.context.acquisitionTerms;
+  await refused(() => port().createOrderDraft(stale, { clientId }), changed);
+  const fresh = await f.request(id, false);
+  expect((await port().createOrderDraft(fresh, { clientId })).orderDraft.replayed).toBe(false);
+  await f.owner.query("INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,active) VALUES($1,$2,false)",
+    [id, { ...configured(id), status: "paused" }]);
+  const input = await f.request(id, false);
+  await refused(() => port().createOrderDraft(input, { clientId }), changed);
+  const version = (await f.owner.query(`SELECT encode(sha256(convert_to(jsonb_build_array(current_database(),
+    d.promotion_id,d.definition_fingerprint,extract(epoch from d.created_at),d.revision,d.xmin::text)::text,
+    'UTF8')),'hex') AS row_version FROM public.commerce_promotion_definitions d WHERE promotion_id=$1`, [id])).rows[0].row_version;
+  await refused(() => port(version).createOrderDraft(marker, { clientId }), changed);
+  await refused(() => port(version).createOrderDraft(stale, { clientId }), changed);
+  const accepted = await port(version).createOrderDraft(input, { clientId });
+  expect(accepted.orderDraft.replayed).toBe(false);
+  await f.owner.query("UPDATE public.commerce_promotion_definitions SET active=true WHERE promotion_id=$1", [id]);
+  await f.owner.query("UPDATE public.commerce_promotion_definitions SET active=false WHERE promotion_id=$1", [id]);
+  const another = await f.request(id, false);
+  await refused(() => port(version).createOrderDraft(another, { clientId }), changed);
+  expect((await port(version).createOrderDraft(input, { clientId })).orderDraft.replayed).toBe(true);
+}, 30_000);
+
 it("refuses a stale supplied second-delivery marker on a legacy pair without any public-table effects", async () => {
   const pair = await f.legacyPair(), clientId = await f.client();
   pair.input.quoteSnapshot.quote.context.starterPack = { delivery2: { discountBps: pair.terms.delivery2DiscountBps } };
