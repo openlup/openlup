@@ -438,12 +438,15 @@ test('US estimates use one store threshold across SKUs after the order discount,
     sku, price_entry_id: randomUUID(), price_list_id: list, unit_price_minor: index ? 3500 : 4000,
   }));
   const items = rows.map(({ sku }) => ({ sku, quantity: 1 }));
-  for (const [threshold, shipping] of [[6000, 0], [8000, 500]] as const) {
+  // At 7001 the discount restores paid shipping but still saves the buyer 200.
+  for (const [threshold, shippingMinor, shipping] of [
+    [6000, 500, 0], [7000, 300, 0], [7001, 300, 300], [8000, 500, 500],
+  ] as const) {
     for (const lines of [items, [...items].reverse()]) {
       const { quote } = await executeUsExclusiveQuote({
         bindings: {} as never,
         db: { async query<Row>() { return { rows: rows as unknown as Row[] }; } },
-        config: { ...config, offer: { ...config.offer, shippingMinor: 500, freeShippingFromMinor: threshold } },
+        config: { ...config, offer: { ...config.offer, shippingMinor, freeShippingFromMinor: threshold } },
         cart: { schemaVersion: 1, configuration: config.id, lines, mode: 'one_time', cadenceDays: null },
         products: [], payload: {}, actor: { customerRef: null },
         requestIdentity: 'a'.repeat(64), atTime: new Date().toISOString(),

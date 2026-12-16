@@ -266,15 +266,27 @@ async function provePromotion({ days, today, second, regular }) {
     const tx = await owner.connect();
     try {
       await tx.query('BEGIN');
-      const changed = await tx.query("UPDATE public.subscription_renewal_outcomes SET event_key=$2 " +
-        "WHERE id=$1 AND event_key='sandbox-observation:'||renewal_operation_id::text", [renewed.evidenceId, randomUUID()]);
-      assert.equal(changed.rowCount, 1);
-      const damaged = await createPostgresCommerceSettlementReadPort(tx, {
+      const reader = createPostgresCommerceSettlementReadPort(tx, {
         installation: 'starter', mode: 'test', provider: 'sandbox',
-      }).read(ids);
-      assert.equal(damaged.rows.find(row => row.orderId === renewal).capturedMinor, null);
-      assert.equal(damaged.totals[0].observations, 1);
-      assert.equal(damaged.totals[0].capturedMinor, String(today));
+      });
+      const results = [];
+      for (const [sql, params] of [
+        ["UPDATE public.subscription_renewal_outcomes SET event_key=$2 WHERE id=$1 " +
+          "AND event_key='sandbox-observation:'||renewal_operation_id::text", [renewed.evidenceId, randomUUID()]],
+        ["UPDATE public.subscription_cycles SET renewal_operation_fingerprint=repeat('a',64) WHERE id=$1", [renewed.cycleId]],
+        ["UPDATE public.subscription_cycles SET scheduled_at=scheduled_at+interval '1 second' WHERE id=$1", [renewed.cycleId]],
+        ["UPDATE public.subscription_renewal_operations SET terminal_at=terminal_at+interval '1 second' WHERE id=$1", [renewed.renewalId]],
+        ["UPDATE public.subscription_renewal_operations SET terminal_outcome=NULL WHERE id=$1", [renewed.renewalId]],
+        ["UPDATE public.commerce_settlement_transitions SET to_status='failed' WHERE intent_id=$1 AND outcome='succeeded'", [renewed.intentId]],
+      ]) {
+        await tx.query('SAVEPOINT intact');
+        assert.equal((await tx.query(sql, params)).rowCount, 1, sql);
+        const damaged = await reader.read(ids);
+        results.push([sql, damaged.rows.find(row => row.orderId === renewal).capturedMinor,
+          damaged.totals[0].observations, damaged.totals[0].capturedMinor]);
+        await tx.query('ROLLBACK TO intact');
+      }
+      assert.deepEqual(results, results.map(([sql]) => [sql, null, 1, String(today)]));
     } finally { await tx.query('ROLLBACK'); tx.release(); }
   }
 }

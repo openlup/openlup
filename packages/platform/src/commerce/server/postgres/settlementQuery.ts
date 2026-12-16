@@ -29,6 +29,8 @@ WITH batch AS MATERIALIZED (
    EXISTS (SELECT FROM public.subscription_activations a WHERE a.order_id=o.id AND a.state='active') AS activated,
    CASE WHEN o.money_version IS NOT NULL THEN public.commerce_read_paid_order_money_v2(o.id) END AS paid,
    CASE WHEN p.operation_id IS NULL AND o.money_version IS NULL AND op.state='succeeded'
+     AND c.renewal_operation_fingerprint=op.operation_fingerprint AND c.scheduled_at=op.scheduled_at
+     AND op.terminal_outcome='succeeded' AND op.terminal_at=i.settled_at
      AND i.channel_key='sandbox' AND i.renewal_operation_id=op.id
      AND i.renewal_operation_fingerprint=op.operation_fingerprint AND i.external_ref=op.external_attempt_ref
      AND op.external_attempt_ref LIKE 'sandbox-renewal:'||op.id::text||':%'
@@ -139,7 +141,7 @@ LEFT JOIN public.payment_simulator_observations sim ON sim.id::text=t.source_evi
 LEFT JOIN public.subscription_renewal_outcomes sr ON sr.renewal_operation_id=b.sandbox_operation
  AND sr.event_key='sandbox-observation:'||b.sandbox_operation::text
  AND sr.operation_fingerprint=b.operation_fingerprint AND sr.external_ref=b.external_ref
- AND sr.outcome='succeeded' AND sr.occurred_at=s.occurred_at AND s.occurred_at=b.settled_at
+ AND s.to_status='settled' AND sr.outcome='succeeded' AND sr.occurred_at=s.occurred_at AND s.occurred_at=b.settled_at
  AND s.payload->>'renewalOperationId'=b.sandbox_operation::text
  AND s.payload->>'renewalOperationFingerprint'=b.operation_fingerprint
  AND NOT (s.payload ? 'paymentTruthEventId')
