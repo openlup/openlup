@@ -80,12 +80,25 @@ function readCases(source: string, configuration: string, mode: 'one_time' | 'su
   const cases = profile.cases.filter(row => row.mode === mode);
   expect(cases.length, `commerce_expectations_missing: ${configuration} ${mode}`).toBeGreaterThan(0);
   expect(new Set(profile.cases.map(row => row.id)).size, 'duplicate_commerce_case').toBe(profile.cases.length);
+  expect(profile.cases.some(row => row.mode === 'one_time' && row.quantity === config.offer.minUnits),
+    `commerce_minimum_one_time_required: ${configuration} quantity ${config.offer.minUnits}`).toBe(true);
   return { profile, cases, config };
 }
 
 function checkBasePrice(row: { id: string; baseUnitMinor: number }, price: { baseUnitMinor: number }) {
   expect(price.baseUnitMinor, row.id + ' stale_effective_price').toBe(row.baseUnitMinor);
 }
+
+test('commerce expectations reject profiles with only larger one-time carts', async ({ baseURL }, info) => {  expect(baseURL).toBeDefined();
+  const configuration = info.project.name;
+  const source = await readFile('owned/commerce-expectations.json', 'utf8');
+  const { profile, config } = readCases(source, configuration, 'one_time');
+  for (const row of profile.cases) {
+    if (row.mode === 'one_time') row.quantity = config.offer.minUnits + 1;
+  }
+  const larger = JSON.stringify({ schemaVersion: 1, profiles: { [configuration]: profile } });
+  expect(() => readCases(larger, configuration, 'one_time')).toThrow('commerce_minimum_one_time_required');
+});
 
 test('commerce expectations reject stale dates and a changed price at the same policy revision', async ({ baseURL }, info) => {
   const configuration = info.project.name;
