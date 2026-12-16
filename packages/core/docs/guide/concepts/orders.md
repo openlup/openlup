@@ -86,7 +86,12 @@ export function readLiveSettlement(
 
 For local simulator proofs select provider `"sandbox"` and mode `"test"`,
 omitting the account. These observations cannot enter live totals. Include the
-simulator attempt and observation tables in the reporting role's read access.
+simulator attempt and observation tables and `subscription_renewal_outcomes`
+in the reporting role's read access. Direct sandbox renewals use the renewal
+ledger. The settlement transition must match the frozen operation, the
+successful sandbox observation and the terminal receipt. For these renewals
+`evidenceId` identifies the observation, `renewalId` identifies the operation
+and `truthId` and `attemptId` remain null.
 
 Supply 1 to 100 distinct, canonical lowercase UUIDs. One statement reads a
 consistent database snapshot. Keep the requested list and compare it with the
@@ -106,10 +111,16 @@ supports sealed version 2 money, tax-exclusive `commerce.v0` quotes reconciled w
 and retained undiscounted `net_fixed` renewals with matching cycle and operation
 evidence (`native.purchase-renewal.v2`).
 
+Only an active subscription activation record confirms an initial subscription
+purchase. A provisional or compensated declaration alone leaves the purchase
+type unknown. Keep the captured amount and check the activation record before
+counting a new subscriber. Repeat the read after a repair.
+
 Refund observations are audit references. Sum only one reconciled balance per
 order. Accepted refunds must carry the same provider account and payment mode
 as the capture. Missing scope on historical refunds leaves the balance unknown.
-A missing balance, an unlinked delta or an ambiguous mixture of cumulative
+A malformed typed refund can invalidate the balance even if its amount
+matches the order. A missing balance, an unlinked delta or an ambiguous mixture of cumulative
 and incremental evidence leaves the net effect unknown. An order status alone
 cannot establish the refund amount. A known refund may lack line and tax
 allocation. Keep disputes and reversals separate from periodic revenue reports.

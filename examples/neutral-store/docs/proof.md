@@ -194,6 +194,11 @@ at `node_modules/@openlup/core/docs/guide/reference/limits.md`.
 ## Check the store’s expected prices
 
 An upgrade preserves your expectations and leaves a missing file absent.
+If an older owned client reports that `CheckoutSelection` cannot be assigned
+to `Cart`, compare `owned/client/src/cart.tsx` with the current
+`templates/owned-client/unit/src/cart.tsx`. Port your local edits while
+preserving both selection versions. Narrow by `schemaVersion` before using
+legacy fields. Run `npm run typecheck` and check both cart modes again.
 If needed, copy the template from a fresh extraction of the target version.
 Before running full checkout proof, write the agreed amounts in
 `owned/commerce-expectations.json` independently of the quote output. Keep at

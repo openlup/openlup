@@ -2001,6 +2001,9 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
   ]);
   const from = starterUpgradeSnapshot(app, "1.1.0"), to = starterUpgradeSnapshot(target, "999999.0.0");
   const managedTarget = { ...to.files };
+  const expectations = "owned/commerce-expectations.json";
+  const localCases = readFileSync(join(target, expectations), "utf8") + "\n";
+  if (customized) writeFileSync(join(app, expectations), localCases);
   const legacyCatalogue = readFileSync(join(app, "owned/catalogue.json"));
   const marketPath = "owned/market.config.ts";
   expect(existsSync(join(app, marketPath))).toBe(false);
@@ -2072,6 +2075,8 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
     }, path)) : [];
   const checkUpgradedFiles = () => {
     expect(read("AGENTS.md")).toContain("customize-the-starter.md#publish-a-saved-catalogue-draft");
+    expect(read("browser/commerce-expectations.spec.ts")).toBe(to.files["browser/commerce-expectations.spec.ts"]);
+    if (customized) expect(read(expectations)).toBe(localCases);
     expect(read(reminderInstallationTest)).toBe(to.files[reminderInstallationTest]);
     expect(read(starterLifecycle)).toBe(to.files[starterLifecycle]);
     expect(read("compose.yaml")).toBe(to.files["compose.yaml"]);
@@ -2105,7 +2110,7 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
   // have no runtime refusal. The customized expectation adds each local edit.
   for (const path of targetOwnership.owned) {
     if (starterOptionalOwnedFiles.has(path)) {
-      expect(existsSync(join(app, path)), path).toBe(false);
+      expect(existsSync(join(app, path)), path).toBe(customized && path === expectations);
       continue;
     }
     let expected = readFileSync(join(target, path));

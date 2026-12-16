@@ -65,6 +65,19 @@ it("admits a plain first purchase only against an absent or explicitly retired a
   const stale = await f.request(id);
   delete stale.quoteSnapshot.quote.context.acquisitionTerms;
   await refused(() => port().createOrderDraft(stale, { clientId }), changed);
+  const nested = await f.request(id, false);
+  nested.quoteSnapshot.quote.context.starterRenewalTerms = { starterPack: marker.quoteSnapshot.quote.context.starterPack };
+  await refused(() => port().createOrderDraft(nested, { clientId }), changed);
+  const termsOnly = await f.request(id, false);
+  termsOnly.quoteSnapshot.quote.context.acquisitionTerms = (await f.request(id)).quoteSnapshot.quote.context.acquisitionTerms;
+  await refused(() => port().createOrderDraft(termsOnly, { clientId }), changed);
+  const ordinaryId = 'ordinary-' + randomUUID();
+  await f.owner.query("INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,active) VALUES($1,$2,true)",
+    [ordinaryId, { ...configured(ordinaryId), eligibility: {}, applies_to_payload: { cart_mode: "subscription" } }]);
+  const ordinary = await f.request(ordinaryId);
+  delete ordinary.quoteSnapshot.quote.context.acquisitionTerms;
+  const discounted = await port().createOrderDraft(ordinary, { clientId });
+  expect(discounted.orderDraft.quoteSnapshot.quote.totalGross.amountMinor).toBe(760);
   const fresh = await f.request(id, false);
   expect((await port().createOrderDraft(fresh, { clientId })).orderDraft.replayed).toBe(false);
   await f.owner.query("INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,active) VALUES($1,$2,false)",
@@ -78,6 +91,38 @@ it("admits a plain first purchase only against an absent or explicitly retired a
   await refused(() => port(version).createOrderDraft(stale, { clientId }), changed);
   const accepted = await port(version).createOrderDraft(input, { clientId });
   expect(accepted.orderDraft.replayed).toBe(false);
+  // A concurrent scope move must be observed after the lock wait. A second
+  // pause must invalidate the old decision even when the definition matches.
+  const other = 'moving-' + randomUUID();
+  const outside = { ...configured(other), region_availability: ["YY"] };
+  await f.owner.query("INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,active) VALUES($1,$2,true)", [other, outside]);
+  for (const change of ["move", "pause"]) {
+    const owner = await f.owner.connect();
+    let pending: Promise<unknown> | undefined;
+    try {
+      await owner.query("BEGIN");
+      const pid = (await owner.query("SELECT pg_backend_pid() AS pid FROM public.commerce_promotion_definitions WHERE promotion_id=$1 FOR UPDATE", [id])).rows[0].pid;
+      const attempt = await f.request(id, false);
+      const before = await f.effects();
+      pending = port(version).createOrderDraft(attempt, { clientId }).then(value => ({ value }), error => ({ error }));
+      expect(await blockedBy(pid)).toBe(true);
+      if (change === "move") {
+        await owner.query("UPDATE public.commerce_promotion_definitions SET definition=$2 WHERE promotion_id=$1", [other, configured(other)]);
+      } else {
+        for (const active of [true, false]) {
+          await owner.query("UPDATE public.commerce_promotion_definitions SET active=$2 WHERE promotion_id=$1", [id, active]);
+        }
+      }
+      await owner.query("COMMIT");
+      expect(await pending).toMatchObject({ error: changed });
+      expect(await f.effects()).toEqual(before);
+    } finally { await owner.query("ROLLBACK"); owner.release(); if (pending) await pending; }
+    if (change === "move") {
+      await f.owner.query("UPDATE public.commerce_promotion_definitions SET definition=$2 WHERE promotion_id=$1", [other, outside]);
+      const allowed = await f.request(id, false);
+      expect((await port(version).createOrderDraft(allowed, { clientId })).orderDraft.replayed).toBe(false);
+    }
+  }
   await f.owner.query("UPDATE public.commerce_promotion_definitions SET active=true WHERE promotion_id=$1", [id]);
   await f.owner.query("UPDATE public.commerce_promotion_definitions SET active=false WHERE promotion_id=$1", [id]);
   const another = await f.request(id, false);
@@ -199,6 +244,11 @@ it("refuses equal-money changed second promises, source revisions, omitted grant
   await refused(() => f.port().createOrderDraft(input, { clientId }), { message: "acquisition_terms_changed" });
   await f.owner.query("UPDATE public.commerce_promotion_definitions SET definition=jsonb_set($2::jsonb,'{applies_to_payload,acquisitionTerms,revision}','\"demo-revised\"') WHERE promotion_id=$1", [id, configured(id)]);
   await refused(() => f.port().createOrderDraft(input, { clientId }), { message: "acquisition_terms_changed" });
+  await f.owner.query("UPDATE public.commerce_promotion_definitions SET definition=$2 WHERE promotion_id=$1", [id, configured(id)]);
+  for (const window of [{ valid_from: "2100-01-01T00:00:00.000Z" }, { valid_to: "2021-01-01T00:00:00.000Z" }]) {
+    await f.owner.query("UPDATE public.commerce_promotion_definitions SET definition=$2 WHERE promotion_id=$1", [id, { ...configured(id), ...window }]);
+    await refused(() => f.port().createOrderDraft(input, { clientId }), { reason: "acquisition_terms_not_effective" });
+  }
   await f.owner.query("UPDATE public.commerce_promotion_definitions SET definition=$2 WHERE promotion_id=$1", [id, configured(id)]);
   const withoutOffer = await f.request(id, false);
   await refused(() => f.port().createOrderDraft(withoutOffer, { clientId }), { message: "acquisition_terms_changed" });

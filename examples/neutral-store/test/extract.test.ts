@@ -587,13 +587,32 @@ test('scaffold prints the declaration for an edited proof file and preserves its
   assert.equal(await readFile(path, 'utf8'), proof);
 }));
 
-function checkScaffoldedClient(target: string) {
+async function checkScaffoldedClient(target: string) {
+  const cases = resolve(target, 'owned/commerce-expectations.json');
+  const spec = resolve(target, 'browser/commerce-expectations.spec.ts');
+  const managed = await readFile(spec);
+  assert.ok(managed.toString().endsWith(await readFile(resolve(root, 'browser/commerce-expectations.spec.ts'), 'utf8')));
+  const local = JSON.parse(await readFile(cases, 'utf8'));
+  local.profiles[Object.keys(local.profiles)[0]].cases[0].id = 'merchant-owned';
+  await writeFile(cases, JSON.stringify(local));
   const scaffold = spawnSync('./lifecycle', ['scaffold', 'client'], { cwd: target, encoding: 'utf8' });
   assert.equal(scaffold.status, 0, scaffold.stderr);
   const tsc = resolve(dirname(fileURLToPath(import.meta.resolve('typescript/package.json'))), 'bin/tsc');
   const declarations = spawnSync(process.execPath, [tsc, '-p', 'tsconfig.client-types.json'], { cwd: target, encoding: 'utf8' });
   assert.equal(declarations.status, 0, declarations.stderr + declarations.stdout);
-  const check = spawnSync(process.execPath, [tsc, '--noEmit', '-p', 'owned/client/tsconfig.json'], { cwd: target, encoding: 'utf8' });
+  assert.deepEqual(await readFile(spec), managed);
+  assert.equal(await readFile(cases, 'utf8'), JSON.stringify(local));
+  const typecheck = () => spawnSync(process.execPath, [tsc, '--noEmit', '-p', 'owned/client/tsconfig.json'], { cwd: target, encoding: 'utf8' });
+  // Simulate a copied client that still narrows a saved selection to the legacy cart.
+  const path = resolve(target, 'owned/client/src/cart.tsx');
+  const current = await readFile(path, 'utf8');
+  await writeFile(path, current.replace('type CheckoutSelection,', 'type Cart, type CheckoutSelection,')
+    .replace('cart: CheckoutSelection;', 'cart: Cart;'));
+  const stale = typecheck();
+  assert.equal(stale.status, 2, stale.stderr + stale.stdout);
+  assert.match(stale.stdout, /cart\.tsx.*TS2322:.*CheckoutSelection.*Cart/u);
+  await writeFile(path, current);
+  const check = typecheck();
   assert.equal(check.status, 0, check.stderr + check.stdout);
 }
 
@@ -607,7 +626,7 @@ export function checkoutLabel(locale: Locale): ['en', string] {
 }
 `);
   await execFileAsync('npm', ['run', 'typecheck'], { cwd: target, encoding: 'utf8' });
-  checkScaffoldedClient(target);
+  await checkScaffoldedClient(target);
 }));
 
 test('scaffold creates a complete declaration when the proof file is absent', () => withScaffold(async (target, run) => {

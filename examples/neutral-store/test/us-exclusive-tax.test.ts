@@ -430,3 +430,32 @@ test('discount acceptance survives a fresh provider observation but binds tax ru
   assert.notEqual(digest(0), digest(5, 'rate-1', 'coverage-2'));
   assert.notEqual(digest(0, 'local', 'coverage-1', 'table-1'), digest(0, 'local', 'coverage-1', 'table-2'));
 });
+
+test('US estimates use one store threshold across SKUs after the order discount, in either cart order', async () => {
+  const config = makeUsConfig();
+  const list = randomUUID();
+  const rows = ['FIRST', 'SECOND'].map((sku, index) => ({
+    sku, price_entry_id: randomUUID(), price_list_id: list, unit_price_minor: index ? 3500 : 4000,
+  }));
+  const items = rows.map(({ sku }) => ({ sku, quantity: 1 }));
+  for (const [threshold, shipping] of [[6000, 0], [8000, 500]] as const) {
+    for (const lines of [items, [...items].reverse()]) {
+      const { quote } = await executeUsExclusiveQuote({
+        bindings: {} as never,
+        db: { async query<Row>() { return { rows: rows as unknown as Row[] }; } },
+        config: { ...config, offer: { ...config.offer, shippingMinor: 500, freeShippingFromMinor: threshold } },
+        cart: { schemaVersion: 1, configuration: config.id, lines, mode: 'one_time', cadenceDays: null },
+        products: [], payload: {}, actor: { customerRef: null },
+        requestIdentity: 'a'.repeat(64), atTime: new Date().toISOString(),
+        resolvePromotions: async subtotal => {
+          assert.equal(subtotal, 7500);
+          return { definitionDigest: 'b'.repeat(64), shippingGrossMinor: shipping, hasShipping: true,
+            discounts: [{ promotionId: 'five-off', appliesTo: 'order_total', amountOffMinor: 500, reasonCode: 'promotion_v2:fixed_amount' }],
+            codeRejections: [], codeRejectionDetails: [] };
+        },
+      });
+      assert.equal(quote.shippingGross?.amountMinor ?? 0, shipping);
+      assert.equal(quote.netTotal.amountMinor, 7000 + shipping);
+    }
+  }
+});

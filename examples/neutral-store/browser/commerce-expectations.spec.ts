@@ -8,6 +8,7 @@ import pg from 'pg';
 import { demonstrationMarker } from '../installation/install.ts';
 import { demoIdentifier } from '../owned/demo-seed.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
+import { requireCommerceStep } from './storefront-proof-kit.ts';
 import { productPath } from '../shared/routes.ts';
 import { actionPath } from '../shared/action-path.ts';
 
@@ -147,9 +148,9 @@ for (const mode of ['one_time', 'subscription'] as const) {
           cart: { schemaVersion: 1, configuration, mode, cadenceDays, lines: [{ sku, quantity }] } },
       });
       const reply = await response.json();
-      if (!reply.ok) throw new Error(`${id}: ${reply.code}`);
+      requireCommerceStep(id, 'offer.validate', reply);
       const { currency, shippingMinor, discountMinor, totalMinor, lines, renewalSchedule, quote } = reply.value;
-      const taxMinor = quote.quote.taxTotal.amountMinor;
+      const taxMinor = quote?.contractVersion === 'commerce.v1' ? quote.taxTotal : quote?.quote?.taxTotal?.amountMinor;
       expect(lines, id).toMatchObject([{ sku, quantity, baseUnitMinor: row.baseUnitMinor, unitMinor: row.unitMinor }]);
       expect({ currency, shippingMinor, discountMinor, taxMinor, totalMinor }, id).toEqual({
         currency: profile.currency, shippingMinor: row.shippingMinor, discountMinor: row.discountMinor,

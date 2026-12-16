@@ -22,6 +22,7 @@ import { createUsTaxLifecycleBridge, executeUsExclusiveQuote } from '../host/us-
 import { readStarterCatalogueRules } from '../host/editor-catalogue.ts';
 import { applyDemoSeed, demonstrationMarker, provisionDemonstrationPublicationPassword } from '../installation/install.ts';
 import { configurations } from '../owned/store.config.ts';
+import { requireCommerceStep } from './storefront-proof-kit.ts';
 import { productPath, routes } from '../shared/routes.ts';
 import type { StoreConfig } from '../shared/config.ts';
 
@@ -359,10 +360,11 @@ test((owned ? 'owned client: ' : '') + 'US tax-exclusive M2-A1 journey: pricing 
     await expect(page.locator('.summary [data-prop65="true"]')).toContainText('P65Warnings.ca.gov');
 
     // 3) Switch destination state from NY -> CA and verify dynamic Quote V2 recalculation.
-    const caQuotePromise = page.waitForResponse(res => res.url().endsWith('/api/actions/offer.validate'));
+    const caQuotePromise = page.waitForResponse(res => res.url().endsWith('/api/actions/offer.validate')
+      && res.request().postDataJSON().subdivisionCode === 'CA');
     await subdivisionInput.fill('CA');
     await subdivisionInput.press('Tab');
-    await caQuotePromise;
+    requireCommerceStep('us-ca-after-address', 'offer.validate', await (await caQuotePromise).json());
     // CA 7.25% tax = 283 + 36 = 319 -> Total 4719
     await expect(page.locator('.summary')).toContainText(formatUsd(319));
     await expect(page.locator('.summary')).toContainText(formatUsd(4719));
@@ -374,7 +376,7 @@ test((owned ? 'owned client: ' : '') + 'US tax-exclusive M2-A1 journey: pricing 
     await page.locator('button[type="submit"]').click();
     const createResponse = await createResponsePromise;
     const createBody = await createResponse.json() as { ok: boolean; value?: { orderRef: string; token?: string } };
-    assert.equal(createBody.ok, true, JSON.stringify(createBody));
+    requireCommerceStep('us-ca-after-address', 'checkout.create', createBody);
     const orderId = createBody.value!.orderRef;
 
     const { rows: [orderRow] } = await ownerPool.query<{
