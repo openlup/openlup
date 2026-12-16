@@ -1021,7 +1021,7 @@ export async function readTaxPostingSnapshot(pool: Pool, quote: CommerceQuoteV2)
   };
 }
 
-// Stripe witnesses a rule for one millisecond at calculation time. Keep its source and
+// An external adapter can witness a rule for one millisecond at calculation time. Keep its source and
 // amounts stable across observations. Local tables bind the complete published interval.
 export function exclusiveOfferDigest(requestIdentity: string, priceContextDigest: string, quote: CommerceQuoteV2) {
   const rules = ({ taxPositions }: Pick<CommerceQuoteV2['lines'][number], 'taxPositions'>) =>

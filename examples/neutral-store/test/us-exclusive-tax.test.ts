@@ -411,7 +411,7 @@ test('US estimates rank product discounts with each candidate’s own shipping t
   await assert.rejects(quote(6499, 1, 0), /starter_quote_unavailable/);
 });
 
-test('discount acceptance survives Stripe re-observation but binds tax rules and coverage', () => {
+test('discount acceptance survives a fresh provider observation but binds tax rules and coverage', () => {
   const digest = (second: number, sourceRef = 'rate-1', coverageDigest = 'coverage-1', sourceDigest?: string) => {
     const from = new Date(Date.UTC(2026, 11, 1, 12, 0, second));
     const position = {
