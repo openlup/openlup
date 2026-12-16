@@ -1109,14 +1109,14 @@ test('lost_build_refuses_build_missing_and_never_falls_back_inline across instal
 });
 
 test('disabled acquisition installs no placeholder and never rewrites an existing campaign', async () => {
-  const config = structuredClone(configurations.coffee!);
+  const config = structuredClone(Object.values(configurations)[0]!);
   config.quote.acquisition.enabled = false;
   const fixture = installation();
-  const id = 'demo-acquisition:coffee';
+  const id = `demo-acquisition:${config.id}`;
   await applyDemoSeed(config, fixture.binding);
   await applyDemoSeed(config, fixture.binding);
   assert.equal(fixture.promotions.has(id), false);
-  assert.ok(fixture.promotions.has('demo-bundle:coffee'));
+  assert.ok(fixture.promotions.has(`demo-bundle:${config.id}`));
   for (const active of [false, true]) {
     const historical = { active, definition: { id, status: active ? 'active' : 'paused' } };
     fixture.promotions.set(id, historical);
@@ -1126,7 +1126,7 @@ test('disabled acquisition installs no placeholder and never rewrites an existin
 });
 
 test('retirement is explicit, version-bound and limited to the exact inactive seed', async () => {
-  const config = structuredClone(configurations.coffee!);
+  const config = structuredClone(Object.values(configurations)[0]!);
   const offer = config.quote.acquisition;
   offer.enabled = false;
   const fixture = installation();
