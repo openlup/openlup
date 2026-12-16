@@ -19,6 +19,31 @@ import type { StoreConfig } from '../shared/config.ts';
 
 // Synthetic offline facts; real package promotion and money algorithms run below.
 const atTime = '2000-01-02T00:00:00.000Z';
+// Pin the inputs covered by the byte transcript. An adopter can revise its live
+// shipping policy without changing the historical example or its effective date.
+function pinnedExample(source: StoreConfig): StoreConfig {
+  const config = { ...source, market: { ...source.market }, purchase: { ...source.purchase }, offer: { ...source.offer },
+    quote: { ...source.quote, policy: { ...source.quote.policy }, acquisition: { ...source.quote.acquisition } } };
+  Object.assign(config.market, { country: 'ZZ', currency: 'XTS', locales: ['en', 'pl'], defaultLocale: 'en' });
+  config.purchase.tax = { vatRateBps: 0, category: 'standard', legalBasis: 'Fictional local demonstration' };
+  config.offer.shippingMinor = 640;
+  config.offer.freeShippingFromMinor = 1000;
+  config.quote.policy = { revisionNo: 1, channel: 'D2C', effectiveFrom: '2000-01-01T00:00:00.000Z' };
+  config.quote.acquisition.minimumProductPayableMinor = 1;
+  return config;
+}
+const demoProfiles = Object.values(configurations).map(pinnedExample);
+assert.ok(demoProfiles.length, 'At least one store configuration is required');
+
+test('the shipping example is independent of a later store policy, price threshold and market', () => {
+  const current = Object.values(configurations)[0]!;
+  const changed: StoreConfig = { ...current, market: { ...current.market, country: 'US', currency: 'USD' },
+    offer: { ...current.offer, shippingMinor: 500, freeShippingFromMinor: 6000 },
+    quote: { ...current.quote, policy: { ...current.quote.policy, revisionNo: 2, effectiveFrom: '2026-01-01T00:00:00.000Z' } } };
+  assert.deepEqual(pinnedExample(changed), pinnedExample(current));
+  assert.equal(changed.offer.freeShippingFromMinor, 6000);
+});
+
 function promotions(config: StoreConfig, kind: 'none' | 'product' | 'shipping' | 'acquisition'): PromotionRow[] {
   if (kind === 'none') return [];
   return [{ id: `fixture-${kind}`, name: kind, status: 'active', code: null, trigger_type: 'automatic',
@@ -74,7 +99,7 @@ function quote<Request extends AcquisitionQuoteRequest>(config: StoreConfig, dep
 }
 
 test('default shipping quote bytes, threshold, promotions and retained terms are unchanged', async () => {
-  for (const config of Object.values(configurations)) {
+  for (const config of demoProfiles) {
     const transcript = [];
     for (const mode of ['one_time', 'subscription'] as const) {
       for (const amount of [999, 1000, 1001]) {
@@ -116,7 +141,7 @@ function offlineShipping(config: StoreConfig, deps: QuoteShippingPromotionsDeps<
 }
 
 test('owned offline adapter rate reaches both quote totals and retains promotion and shipping terms', async () => {
-  const config = Object.values(configurations)[0]!;
+  const config = demoProfiles[0]!;
   for (const mode of ['one_time', 'subscription'] as const) {
     let reads = 0;
     const io = { carrier: 0 };
@@ -135,7 +160,7 @@ test('owned offline adapter rate reaches both quote totals and retains promotion
 });
 
 test('unsupported country refuses at the owned resolver boundary with zero carrier or data-port I/O', async () => {
-  const config = Object.values(configurations)[0]!;
+  const config = demoProfiles[0]!;
   let reads = 0;
   const io = { carrier: 0 };
   const hook = offlineShipping(config, dependencies(config, [], () => { reads++; }), io);
@@ -149,7 +174,7 @@ test('unsupported country refuses at the owned resolver boundary with zero carri
 });
 
 test('the first invoice, second shipment and regular terms remain distinct across both review surfaces', async () => {
-  const config = Object.values(configurations)[0]!;
+  const config = demoProfiles[0]!;
   const snapshot = await quote(config, dependencies(config, promotions(config, 'acquisition')), 1100)
     .createServerAuthoritativeQuote({ ...request('subscription'), cadenceDays: 56 }, { pricingPolicy });
   const result = projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor, 28);
@@ -174,7 +199,7 @@ test('the first invoice, second shipment and regular terms remain distinct acros
 });
 
 test('USD delivery threshold applies separately to the initial order and each recurring basket', async () => {
-  const config = structuredClone(Object.values(configurations)[0]!);
+  const config = structuredClone(demoProfiles[0]!);
   config.market.currency = 'USD';
   config.offer.freeShippingFromMinor = 6000;
   config.offer.shippingMinor = 640;
@@ -219,7 +244,7 @@ test('cart and consent separate each renewal, including bundle components and sh
         { cadenceDays: 56, lineKeys: ['a', 'b'], productMinor: 1300, shippingMinor: 0, totalMinor: 1300 }],
     },
   } satisfies OfferQuote;
-  for (const locale of Object.values(configurations)[0]!.market.locales) {
+  for (const locale of demoProfiles[0]!.market.locales) {
     const cart = projectStarterQuoteView({ ...result, locale });
     const rows = cart.disclosures.filter(row => row.kind === 'renewal');
     assert.deepEqual(rows.map(row => [row.cadenceDays, toReportingNumber(row.recurringAmount!)]), [[28, 1540], [56, 1300]]);
@@ -233,6 +258,6 @@ test('cart and consent separate each renewal, including bundle components and sh
   // Same SKU and price, different obligation. A swapped physical allocation invalidates consent.
   result.renewalSchedule.groups[0]!.lineKeys = ['a'];
   result.renewalSchedule.groups[1]!.lineKeys = ['single', 'b'];
-  assert.throws(() => buildRoscaDisclosure({ quote: result, locale: Object.values(configurations)[0]!.market.defaultLocale,
+  assert.throws(() => buildRoscaDisclosure({ quote: result, locale: demoProfiles[0]!.market.defaultLocale,
     legalRevision: 'test', money: String, cancelPath: '/account' }), /subscription_disclosure_mismatch/);
 });

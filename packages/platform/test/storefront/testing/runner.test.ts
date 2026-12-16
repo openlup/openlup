@@ -333,6 +333,13 @@ describe("missing anchors and the adapter kind (R8)", () => {
     expect(finding(other.verdict, "progress_not_reached")!.observed).toContain("state:declined");
   });
 
+  it("refuses a missing place_order locator before creating any order", async () => {
+    const { verdict, double } = await run("duplicate_submit", {}, { adapter: { actions: { place_order: "#absent" } } });
+    expect(verdict.result).toBe("not_run");
+    expect(codes(verdict)).toContain("adapter_anchor_missing");
+    expect(double.arrivals).toHaveLength(0);
+  });
+
   it("records a custom adapter's fields and digest, and uses its locators", async () => {
     const { verdict, double } = await run("lost_response_reload", {}, { adapter: { actions: { place_order: "#place" } }, harness: { runnerVersion: "1.3.0", adapterDigest: "sha256:abc" } },
       { locators: { "#place": "action:place_order" } });

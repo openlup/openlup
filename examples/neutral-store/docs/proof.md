@@ -66,7 +66,7 @@ Run `npm run states:sheet` to build the client and fixture payment module and
 capture the fixture states at 320 and 1280 pixels on a dedicated loopback host. Open
 `.context/storefront-states/index.html` for the screenshots grouped by surface,
 or read `index.json` in the same directory. Both include the fixture tier, the
-client digest, and the facts and actions each state owes. Unavailable states
+client digest (owned when present), all named client and server build digests, and the facts and actions each state owes. Unavailable states
 stay in the index with a warning and no screenshot. Missing or hidden anchors
 also produce warnings, which leave the exit status at zero. The command prints
 its elapsed time and refers you to `openlup verify` for sell status.
@@ -190,6 +190,33 @@ screenshots and video stay off. Run configurations with their actual selected
 database bindings; UI navigation or a captured sandbox receipt does not qualify
 a live provider. See [application setup](../README.md) and the installed guide
 at `node_modules/@openlup/core/docs/guide/reference/limits.md`.
+
+## Check the store’s expected prices
+
+An upgrade preserves your expectations and leaves a missing file absent.
+If needed, copy the template from a fresh extraction of the target version.
+Before running full checkout proof, write the agreed amounts in
+`owned/commerce-expectations.json` independently of the quote output. Keep at
+least one case per purchase mode and configuration. For each configuration,
+include a one-time case with `quantity` equal to `offer.minUnits` so the
+probe checks the visible price on the product page. Use minor units, a unique
+case ID, the policy revision and an ISO UTC reference date within the policy.
+For a tax-exclusive case, include a fictional `destination` with `country`,
+`subdivisionCode`, `city`, `postalCode` and `line1`. The reference date checks
+policy applicability. The local database quotes at its current clock.
+
+Run `./lifecycle browser browser/commerce-expectations.spec.ts` on a fresh
+local installation. The probe checks the effective seeded price before and
+after each quote, its discount, shipping, tax and total, plus the next and
+regular charges for a subscription. Playwright annotations identify the
+case, the expectations file digest and the observed price digest. Repeat
+after a catalogue change even if the build and policy revision are unchanged.
+The shipping unit tests preserve the original demonstration separately.
+
+A full local `./lifecycle proof postgres --checkout` includes the checks for
+its selected configurations. A single scenario, an external target and
+the preview gallery do not provide this evidence. Prices alone do not prove
+order creation or settlement.
 
 ## Storefront proof
 

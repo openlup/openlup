@@ -12,7 +12,7 @@ import { EventEmitter, once } from 'node:events';
 import { createHash } from 'node:crypto';
 import type { JSONReport, JSONReportSuite } from '@playwright/test/reporter';
 import pg from 'pg';
-import { assertCanaryImage, assertDatabaseAccountCatalogueContracts, assertDatabaseQuoteParity, acquireStarterPostgres, browserArguments, browserReportName, classifyTestFailure, failedTestSummaries, formatFailedTests, reportFailedTests, formatTestDurations, reportTestDurations, testDurationSummaries, starterBrowserFailure, browserContainerArguments, canaryPurchasePattern, capturePrivateValues, catalogueUpgradeGroupIndex, parseArguments, resolveBrowserImage, runStarterImageCanary, runBrowserGroups, runCatalogueUpgrade, scanPrivateOutput, withCleanup, withConnectionCleanup, writeBrowserFixtures, watchStarterHost } from './starter-browser-ci.mjs';
+import { assertCanaryImage, assertCommerceExpectations, assertDatabaseAccountCatalogueContracts, assertDatabaseQuoteParity, acquireStarterPostgres, browserArguments, browserReportName, classifyTestFailure, failedTestSummaries, formatFailedTests, reportFailedTests, formatTestDurations, reportTestDurations, testDurationSummaries, starterBrowserFailure, browserContainerArguments, canaryPurchasePattern, capturePrivateValues, catalogueUpgradeGroupIndex, parseArguments, resolveBrowserImage, runStarterImageCanary, runBrowserGroups, runCatalogueUpgrade, scanPrivateOutput, withCleanup, withConnectionCleanup, writeBrowserFixtures, watchStarterHost } from './starter-browser-ci.mjs';
 import { assertScaffoldVerdictBinding, assertMixedPurchaseEvidence, browserDatabaseArgs, mixedPurchaseSelection, ownedExclusiveReviewTests, prepareMixedPurchase, proveRetainedFixtureHistory, proveScaffoldFixture, readInstalledFixtureCatalogue, runFixtureStateWitness, runRequiredBrowserWitness, scaffoldBrowserTitles } from './starter-browser-ci.mjs';
 import { imageReference, readCiImage } from './ci-image-pull.mjs';
 import { decideBrowserGroupRetry, defaultRetryBudgetMs, runBrowserGroups as runBrowserGroupsWithRetry, starterBrowserRetryBudgetMs, withCleanup as withGroupCleanup } from './starter-browser-ci.mjs';
@@ -1463,14 +1463,41 @@ describe('starter browser single journeys retry', () => {
   });
 });
 
-it('requires both price parity tests to pass in the database report', () => {
-  const reports = ['one_time', 'subscription'].map(mode => ({ title: `storefront proof price parity ${mode}`, status: 'passed' }));
-  assertDatabaseQuoteParity(reports);
-  for (const missing of reports) {
-    expect(() => assertDatabaseQuoteParity(reports.filter(report => report !== missing))).toThrow(missing.title);
-    expect(() => assertDatabaseQuoteParity(reports.map(report => report === missing ? { ...report, status: 'skipped' } : report)))
-      .toThrow(missing.title);
+it('requires both modes from each expected project in the database report', () => {
+  const projects = ['supplements', 'coffee'];
+  expect(() => assertDatabaseQuoteParity([], [])).toThrow('starter_browser_price_projects_missing');
+  for (const witness of ['storefront proof price parity', 'commerce expectations'] as const) {
+    const reports = projects.flatMap(project => ['one_time', 'subscription'].map(mode =>
+      ({ project, title: witness + ' ' + mode, status: 'passed' })));
+    assertDatabaseQuoteParity(reports, projects, witness);
+    for (const missing of reports) {
+      for (const candidates of [reports.filter(row => row !== missing), [...reports, missing],
+        reports.map(row => row === missing ? { ...row, status: 'skipped' } : row)]) {
+        expect(() => assertDatabaseQuoteParity(candidates, projects, witness)).toThrow(missing.title);
+      }
+    }
   }
+});
+
+it('credits each declared commerce case only from the final passing attempt for this manifest', () => {
+  const cases = ['one_time', 'subscription'].map(mode => ({ mode, id: mode, sku: 'demo', quantity: 1, unitMinor: 5,
+    shippingMinor: 1, discountMinor: 0, taxMinor: 0, totalMinor: 6 }));
+  const profile = { offerRevision: 1, currency: 'XTS', cases };
+  const source = JSON.stringify({ profiles: { store: profile } });
+  const digest = createHash('sha256').update(source).digest('hex');
+  const reports = cases.map(row => ({ title: 'commerce expectations ' + row.mode, project: 'store', status: 'passed',
+    evidence: [JSON.stringify({ ...row, configuration: 'store', offerRevision: 1, currency: 'XTS', digest, priceDigest: 'a'.repeat(64) })] }));
+  assertCommerceExpectations(reports, ['store'], source);
+  expect(() => assertCommerceExpectations(reports, ['store'], source + ' ')).toThrow('starter_browser_commerce_evidence_missing');
+  const [first, second] = reports;
+  for (const evidence of [[], [...first!.evidence, ...first!.evidence], second!.evidence,
+    [JSON.stringify({ ...JSON.parse(first!.evidence[0]!), unitMinor: 6 })]]) {
+    expect(() => assertCommerceExpectations([{ ...first!, evidence }, second!], ['store'], source))
+      .toThrow('starter_browser_commerce_evidence_missing');
+  }
+  const tests = testDurationSummaries({ suites: [{ specs: reports.map(row => ({ title: row.title, tests: [{ projectName: row.project,
+    results: [{ status: 'failed', annotations: [{ type: 'commerce-expectation', description: row.evidence[0] }] }, { status: 'passed' }] }] })) }] });
+  expect(() => assertCommerceExpectations(tests, ['store'], source)).toThrow('starter_browser_commerce_evidence_missing');
 });
 
 it('requires the account, published catalogue, tax, subscription and intake witnesses in their database groups', () => {

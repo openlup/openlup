@@ -7,7 +7,7 @@ import { storefrontAnchor } from '@openlup/platform/storefront';
 import { errors, type Browser } from '@playwright/test';
 import { fixtureStateList } from '../host/fixture-mode.ts';
 import { isInstallationRefusal, refusal } from '../shared/refusals.ts';
-import { fixtureScenarioSession, readStorefrontProof, startFixtureHost, starterStorefrontCommands, starterStorefrontKeyHeader, storefrontBuildIdentity,
+import { fixtureScenarioSession, readStorefrontProof, startFixtureHost, summaryClientDigest, starterStorefrontCommands, starterStorefrontKeyHeader, storefrontBuildIdentity,
   storefrontProofReadiness } from './storefront-proof-kit.ts';
 
 const directory = '.context/storefront-states';
@@ -28,8 +28,10 @@ export function assertFixtureMarker(marker: string | null | undefined) {
 const html = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;')
   .replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 
-export async function writeStatesSheet(root: string, clientDigest: string,
+export async function writeStatesSheet(root: string, identity: Awaited<ReturnType<typeof storefrontBuildIdentity>>,
   capture: (state: State, width: number, scenario: StorefrontScenario | undefined) => Promise<Capture>): Promise<number> {
+  const clientDigest = summaryClientDigest(identity);
+  const { clients } = identity.build;
   const output = join(root, directory);
   await mkdir(output, { recursive: true });
   const states: SheetState[] = [];
@@ -71,9 +73,10 @@ ${screenshot ? `<a href="${html(screenshot)}"><img loading="lazy" src="${html(sc
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Storefront fixture states</title><style>body{font-family:system-ui;margin:1.5rem}img{max-width:100%;height:auto}article{margin-block:2rem}</style>
 <header><h1>Storefront fixture states</h1><p>Client digest <code>${html(clientDigest)}</code></p>
+<ul>${clients.map(client => `<li>${html(client.name)} <code>${html(client.digest)}</code></li>`).join('')}</ul>
 <p>${html(sellStatus)}</p><p>${html(readiness)}</p></header>
 ${sections.join('\n')}</html>\n`);
-  await writeFile(join(output, 'index.json'), JSON.stringify({ tier, clientDigest, sellStatus, readiness, states }, null, 2) + '\n');
+  await writeFile(join(output, 'index.json'), JSON.stringify({ tier, clientDigest, clients, sellStatus, readiness, states }, null, 2) + '\n');
   return 0;
 }
 
@@ -168,7 +171,7 @@ async function main(root: string): Promise<number> {
     const { chromium } = await import('@playwright/test');
     const browser = await chromium.launch();
     try {
-      const status = await writeStatesSheet(root, identity.build.clients[0]!.digest, (state, width, scenario) =>
+      const status = await writeStatesSheet(root, identity, (state, width, scenario) =>
         captureState(browser, host.origin, proof, identity, state, width, scenario));
       console.log(`Storefront state sheet written to ${directory}/index.html.`);
       console.log('Run openlup verify for sell status.');

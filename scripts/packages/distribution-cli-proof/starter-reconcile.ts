@@ -49,6 +49,8 @@ export const starterOptionalOwnedFiles: ReadonlySet<string> = new Set([
   "owned/tax-adapter.test.ts",
   // The storefront proof file: an upgraded store without it is proven with the kit's shipped values.
   "owned/storefront-proof.json",
+  // Upgrades must never adopt demo prices as store expectations. Full checkout proof requires an explicit file.
+  "owned/commerce-expectations.json",
   "owned/host-policy.json",
   "owned/host-mount.ts",
   "owned/operation-types.ts",

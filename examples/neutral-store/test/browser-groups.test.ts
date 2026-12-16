@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { browserGroupConfigurations, browserGroupNeedsCatalogueTemplate, browserJourneyGroups, catalogueProductsGroupIndex, journeySelections, remainderGroupIndex, storefrontProofGroupIndex, storefrontProofPlaywrightArguments } from '../browser-groups.mjs';
+import { browserGroupConfigurations, browserGroupNeedsCatalogueTemplate, browserJourneyGroups, catalogueProductsGroupIndex, journeySelections, remainderGroupIndex, storefrontProofGroupIndex, storefrontProofFiles, storefrontProofPlaywrightArguments } from '../browser-groups.mjs';
 import { configurations } from '../owned/store.config.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -139,6 +139,9 @@ test('T5 row 11: proof:postgres runs the runner spec and every owned spec, and -
     const own = join(app, 'owned/browser/custom/checkout.spec.ts');
     const files = storefrontProofPlaywrightArguments(undefined, managed);
     const selected = (path: string) => files.some(pattern => new RegExp(pattern).test(path));
+    const expectations = join(managed, 'browser/commerce-expectations.spec.ts');
+    assert.ok(storefrontProofFiles(managed).expectations.test(expectations));
+    assert.ok(!selected(expectations));
     assert.ok(selected(runner));
     assert.ok(selected(own));
     assert.ok(selected(join(app, 'owned/browser/custom.spec.ts')));

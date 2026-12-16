@@ -75,7 +75,11 @@ test('the state sheet indexes both widths and exits successfully with warnings',
   const root = await application({ [`${output}/${unavailable}.320.png`]: 'stale capture' });
   const clientDigest = 'a'.repeat(64);
   const png = Buffer.from('capture');
-  const exit = await writeStatesSheet(root, clientDigest, async (state, width, scenario) => {
+  const clients = [{ name: 'managed', digest: 'b'.repeat(64) }, { name: 'owned', digest: clientDigest },
+    { name: 'ownedServer', digest: 'c'.repeat(64) }];
+  const exit = await writeStatesSheet(root, {
+    build: { source: 'claimed', clients, packages: [], proofFile: null }, harness: { runnerVersion: '1.0.0' },
+  }, async (state, width, scenario) => {
     if (state.id === unavailable) return { screenshot: null, anchors: [], warning: 'The fixture address returned HTTP 409.' };
     assert.equal(scenario?.id, state.reach === 'driven' ? 'reload_pending_attempt' : undefined);
     return { screenshot: png, anchors: width === 1280 ? ['state:declined', 'action:retry_payment', 'action:proceed_to_checkout'] : [] };
@@ -88,6 +92,8 @@ test('the state sheet indexes both widths and exits successfully with warnings',
   const { sellStatus, readiness } = storefrontProofReadiness(tier);
   assert.deepEqual({ tier: json.tier, clientDigest: json.clientDigest, sellStatus: json.sellStatus, readiness: json.readiness },
     { tier, clientDigest, sellStatus, readiness });
+  assert.deepEqual(json.clients, clients);
+  for (const { name, digest } of clients) assert.ok(page.includes(name) && page.includes(digest));
   for (const value of [clientDigest, sellStatus, readiness]) assert.ok(page.includes(value));
   assert.deepEqual(json.states.map(({ id }: { id: string }) => id), storefrontFixtureStates.map(({ id }) => id));
   for (const state of json.states) {

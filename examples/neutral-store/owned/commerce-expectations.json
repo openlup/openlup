@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "profiles": {
+    "supplements": {
+      "offerRevision": 1, "asOf": "2026-01-01T00:00:00Z", "currency": "XTS",
+      "cases": [
+        { "id": "dawn-once", "mode": "one_time", "sku": "ASTER-DAWN-60", "quantity": 1, "cadenceDays": null,
+          "baseUnitMinor": 3900, "unitMinor": 3900, "shippingMinor": 0, "discountMinor": 0, "taxMinor": 0, "totalMinor": 3900 },
+        { "id": "dawn-recurring", "mode": "subscription", "sku": "ASTER-DAWN-60", "quantity": 1, "cadenceDays": 28,
+          "baseUnitMinor": 3900, "unitMinor": 3700, "shippingMinor": 0, "discountMinor": 736, "taxMinor": 0, "totalMinor": 2964,
+          "nextTotalMinor": 3432, "regularTotalMinor": 3700 }
+      ]
+    },
+    "coffee": {
+      "offerRevision": 1, "asOf": "2026-01-01T00:00:00Z", "currency": "XTS",
+      "cases": [
+        { "id": "pebble-once", "mode": "one_time", "sku": "PEBBLE-LIGHT-250", "quantity": 1, "cadenceDays": null,
+          "baseUnitMinor": 4200, "unitMinor": 4200, "shippingMinor": 0, "discountMinor": 0, "taxMinor": 0, "totalMinor": 4200 },
+        { "id": "pebble-recurring", "mode": "subscription", "sku": "PEBBLE-LIGHT-250", "quantity": 1, "cadenceDays": 28,
+          "baseUnitMinor": 4200, "unitMinor": 3990, "shippingMinor": 0, "discountMinor": 798, "taxMinor": 0, "totalMinor": 3192,
+          "nextTotalMinor": 3696, "regularTotalMinor": 3990 }
+      ]
+    }
+  }
+}

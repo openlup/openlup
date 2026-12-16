@@ -1710,6 +1710,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/browser/commerce-expectations.spec.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/browser/dev-loop.proof.ts",
       "class": "public-output"
     },
@@ -2267,6 +2271,10 @@
     },
     {
       "path": "examples/neutral-store/owned/catalogue.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/owned/commerce-expectations.json",
       "class": "public-output"
     },
     {

@@ -12,7 +12,7 @@ import { actionPath } from './shared/action-path.ts';
 import { assertRuntimeIdentity, connectRuntime, mountedRuntimeLine, prepareRuntimeHandoff,
   runtimeAuthFailed, runtimeConnectionString, runtimeMounted, runtimeReadFailed, runtimeUrl } from './host/runtime-database.ts';
 import { applicationHealthcheck } from './host/healthcheck.ts';
-import { browserGroupConfigurations, browserGroupNeedsCatalogueTemplate, browserJourneyGroups, storefrontProofGroupIndex, storefrontProofPlaywrightArguments } from './browser-groups.mjs';
+import { browserGroupConfigurations, browserGroupNeedsCatalogueTemplate, browserJourneyGroups, storefrontProofGroupIndex, storefrontProofFiles, storefrontProofPlaywrightArguments } from './browser-groups.mjs';
 import { catalogueApplyFix, catalogueApplyRefusal, isSkuLocalPriceRefusal, localPortFix, operatorChallengeGuidance, repriceRecovery, starterGuidance, starterRefusals } from './lifecycle-refusals.mjs';
 import { installationFailure, installationFinding, installationReport, refusal } from './installation/refusals.ts';
 
@@ -1487,7 +1487,9 @@ async function storefrontProofPostgres(argv) {
     }
   } else {
     try {
-      playwrightExit = await databaseBrowserRecipe(storefrontProofPlaywrightArguments(scenarioId), false,
+      const selection = storefrontProofPlaywrightArguments(scenarioId);
+      if (options['--checkout'] && scenarioId === undefined) selection.push(storefrontProofFiles(moduleDir).expectations.source);
+      playwrightExit = await databaseBrowserRecipe(selection, false,
         { configurations: proof.proofFile.configurations, environment: { OPENLUP_STOREFRONT_PROOF_RUN: tag,
           OPENLUP_STOREFRONT_PURCHASE_EVIDENCE: options['--checkout'] ? '1' : '0' },
           databaseUrl, staticRoot, phases, returnTestExit: true });
