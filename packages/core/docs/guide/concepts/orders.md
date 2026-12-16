@@ -94,7 +94,7 @@ strings with `BigInt`. A missing capture, pending review, unqualified provider
 or conflict prevents a complete total. A captured amount records a customer
 payment. Bank settlement, taxes remitted, shipping cost and margin require
 separate evidence. The breakdown is nullable for legacy data. The reader
-supports sealed V2 money, tax-exclusive V0 quotes reconciled with effective order items,
+supports sealed version 2 money, tax-exclusive `commerce.v0` quotes reconciled with effective order items,
 and retained undiscounted `net_fixed` renewals with matching cycle and operation
 evidence (`native.purchase-renewal.v2`).
 

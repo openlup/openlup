@@ -556,7 +556,9 @@ export function checkoutQuoteReview(quote: {
     || typeof quote.secondTotalMinor !== 'number' || !Number.isSafeInteger(quote.secondTotalMinor) || quote.secondTotalMinor < 0
     : quote.purchaseSelection !== undefined
       ? !isPurchaseSelection(quote.purchaseSelection) || typeof acceptance !== 'string' || !acceptance.trim()
-      : quote.taxIncluded === false && quote.mode === 'one_time' && typeof quote.discountMinor === 'number' && quote.discountMinor > 0
+      // A scripted discount can have no token. Native checkout independently
+      // requires a valid signature when it evaluates a discounted order.
+      : acceptance !== null && quote.taxIncluded === false && quote.mode === 'one_time' && typeof quote.discountMinor === 'number' && quote.discountMinor > 0
         ? typeof acceptance !== 'string' || !/^us-order-v1\.[a-f0-9]{64}$/.test(acceptance)
         : acceptance !== null) return;
   return { acceptance: typeof acceptance === 'string' ? acceptance : null, validUntil,
