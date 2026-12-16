@@ -1,3 +1,5 @@
+import { assertNoAcquisitionCampaign } from '../host/acquisition-predecessors.ts';
+import { AcquisitionTermsError } from '@openlup/platform/pricing';
 import { starterDiagnostic } from '../shared/refusals.ts';
 import { createHash } from 'node:crypto';
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
@@ -70,11 +72,14 @@ export async function seedQuoteAuthority(config: StoreConfig, seed: ReturnType<t
   const offer = config.quote.acquisition;
   const definition = demoAcquisitionPromotion(config.id, config.market.country, offer, ACQUISITION_TERMS_CAPABILITY);
   const bundle = demoBundlePromotion(config.id, config.market.country, seed.priceLists[0]!.valid_from);
+  try {
+    await assertNoAcquisitionCampaign(connection, config);
+  } catch (error) {
+    if (error instanceof AcquisitionTermsError) throw starterDiagnostic('starter_promotion_seed_conflict');
+    throw error;
+  }
   const promotionsToSeed: Array<readonly [Record<string, unknown>, boolean]> = [
-    // A paused acquisition definition is still a configured grant at checkout.
-    // The opt-in mixed demo uses a catalogue with no campaign.
-    ...(!offer.enabled && (config.purchase.taxBasis === 'tax_exclusive' || config.offer.purchaseSelectionVersion === 2)
-      ? [] : [[definition, offer.enabled] as const]),
+    ...(offer.enabled ? [[definition, true] as const] : []),
     [bundle, true] as const,
   ];
   for (const [expected, active] of promotionsToSeed) {

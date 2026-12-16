@@ -82,6 +82,7 @@ function observe(quote: QuoteView, binding: string) {
     quote.mode, quote.cadenceDays, quote.currency,
     quote.lines.map(line => [line.sku, line.quantity, line.unitMinor, line.lineMinor, line.baseUnitMinor, line.lineKey, line.mode, line.bundleLineKey, line.bundleIndex, line.bundleRevision]),
     quote.subtotalMinor, quote.productPayableMinor ?? null, quote.discountMinor, quote.modeDiscountMinor, quote.shippingMinor, quote.taxMinor ?? 0, quote.taxIncluded ?? true, quote.totalMinor,
+    review.acceptance?.startsWith('us-order-v1.') ? review.acceptance : null,
     review.total.amountMinor, review.total.currency, review.terms, quote.secondTotalMinor, quote.renewalSchedule, quote.renewalNotice,
   ]);
   return { ...review, binding, terms };

@@ -8,6 +8,8 @@ export interface QuoteConfiguration {
     revision: string; label: string; enabled: boolean; effectiveFrom: string; effectiveTo: string | null;
     initialDiscountBps: number; delivery2DiscountBps: number; minimumProductPayableMinor: number;
     graduationCadenceDays: number;
+    /** Operator approval for one retired, inactive database row. Never accept from the buyer. */
+    retiredVersion?: string;
   };
 }
 
@@ -49,5 +51,6 @@ export function assertQuoteConfiguration(config: QuoteConfiguration, plan: Subsc
     || !Number.isSafeInteger(offer.initialDiscountBps) || offer.initialDiscountBps <= 0 || offer.initialDiscountBps >= 10000
     || !Number.isSafeInteger(offer.delivery2DiscountBps) || offer.delivery2DiscountBps < 0 || offer.delivery2DiscountBps > 10000
     || !Number.isSafeInteger(offer.minimumProductPayableMinor) || offer.minimumProductPayableMinor < 1
+    || (offer.retiredVersion !== undefined && (offer.enabled || !/^[0-9a-f]{64}$/.test(offer.retiredVersion)))
     || !contains(plan.days,offer.graduationCadenceDays)) throw starterDiagnostic('starter_quote_configuration_invalid');
 }

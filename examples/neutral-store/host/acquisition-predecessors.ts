@@ -3,6 +3,8 @@ import * as promotions from '@openlup/platform/promotions';
 import * as checkout from '@openlup/platform/commerce/server/native-checkout';
 import type { Pool } from 'pg';
 import { createPostgresSandboxPaymentSimulator } from '@openlup/platform/payments';
+import { AcquisitionTermsError, ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
+import { demoAcquisitionPromotion } from '../shared/quote-config.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { isInitialCheckoutOrder } from './recurring-fence.ts';
 import type { AcquisitionFinancialPolicy, CommerceQuoteDiscount, CreateQuoteResponse } from '@openlup/platform/pricing';
@@ -272,10 +274,30 @@ export async function ensureStarterRenewalEvidence(db: NativeCheckoutQuery, subs
     ? null : 'subscription_disclosure_mismatch';
 }
 
+// A paused campaign and a disabled historical demonstration can have identical definitions.
+// Bind a server-side retirement decision to this database row and invalidate it on any write.
+export async function assertNoAcquisitionCampaign(db: NativeCheckoutQuery, config: StoreConfig) {
+  const offer = config.quote.acquisition;
+  if (offer.enabled) return;
+  const expected = demoAcquisitionPromotion(config.id, config.market.country, offer, ACQUISITION_TERMS_CAPABILITY);
+  const { rows } = await db.query(`SELECT d.definition,d.active,
+    encode(sha256(convert_to(jsonb_build_array(current_database(),d.promotion_id,d.definition_fingerprint,
+      extract(epoch from d.created_at),d.revision,d.xmin::text)::text,'UTF8')),'hex') AS row_version
+    FROM public.commerce_promotion_definitions d WHERE d.promotion_id=$1
+    OR (d.definition->'region_availability' ? $2 AND d.definition->'applies_to_payload' ? 'acquisitionTerms')`,
+  [expected.id, config.market.country]);
+  if (rows.length === 0 && offer.retiredVersion === undefined) return;
+  if (rows.length === 1 && rows[0]!.active === false && offer.retiredVersion !== undefined
+    && rows[0]!.row_version === offer.retiredVersion
+    && canonicalCatalogDraftJson(rows[0]!.definition) === canonicalCatalogDraftJson(expected)) return;
+  throw new AcquisitionTermsError('acquisition_terms_not_effective');
+}
+
 /** Local integration seam until the installed predecessor's API is frozen. */
 export interface AcquisitionPredecessors {
   eligibility(db: NativeCheckoutQuery): { resolve(email: string | null): Promise<{ clientId: string | null }> };
   checkout(db: NativeAcquisitionCheckoutPool, options: { regionCode: string; financialPolicy: AcquisitionFinancialPolicy<PromotionRow>;
+    requireNoAcquisition?: { promotionId: string; retiredVersion?: string };
     isAcquisitionDiscount(discount: CommerceQuoteDiscount): boolean }): {
     createOrderDraft(request: NativeCheckoutDraftRequest, identity: { clientId: string }): Promise<NativeCheckoutDraftResponse>;
     createExclusiveOrderDraft?(request: NativeCheckoutExclusiveDraftRequest, identity: { clientId: string }): Promise<NativeCheckoutExclusiveDraftResponse>;

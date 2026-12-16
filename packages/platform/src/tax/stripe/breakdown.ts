@@ -182,7 +182,7 @@ export function normalizeSnapshot(
     observations.set(key, { cell, assessedMinor, ...(present && { treatment: present }) });
   }
 
-  const positions = components.map(({ plan, charged, path }) => {
+  const positions = components.map(({ plan, charged, path, amount }) => {
     const details = charged?.tax_breakdown ?? [];
     reconcileAmount(path + "/amount_tax", charged?.amount_tax ?? 0, sum(details.map(row => row.amount)));
     const taxPositions: CatalogueMoneyV2Position[] = [];
@@ -218,6 +218,16 @@ export function normalizeSnapshot(
         taxabilityReason: treatment.reason, ruleRef: treatment.ruleRef, resolution, resolutionDigest: taxDigest("resolution", resolution) });
       taxPositions.push({ positionRef, jurisdictionRef: cell.jurisdiction, ...(rate !== undefined && { rateDecimal: rate }),
         taxableMinor: row.taxable_amount, taxMinor: row.amount });
+    }
+    // A qualified zero shipping snapshot still participates in coverage and header reconciliation.
+    if (plan.ref.kind === "delivery" && amount === 0) {
+      for (const position of taxPositions) {
+        if (position.taxableMinor !== 0 || position.taxMinor !== 0) {
+          incomplete(path + "/tax_breakdown", "A free shipping assessment must have zero taxable and tax amounts.");
+        }
+        metadata.delete(position.positionRef);
+      }
+      return [];
     }
     return taxPositions.sort((a, b) => a.positionRef < b.positionRef ? -1 : 1);
   });

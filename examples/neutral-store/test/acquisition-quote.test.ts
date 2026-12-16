@@ -605,6 +605,7 @@ function freshQuoteFixture(
       id: priceId, price_list_id: listId, variant_id: variant.skuId, mode: values[2], min_qty: 1,
       unit_price_minor: price, amount_kind: 'gross', valid_from: validFrom, valid_to: null,
     }] };
+    if (sql.startsWith('SELECT d.definition,d.active')) return { rows: [] };
     if (sql.includes('commerce_promotion_active_definitions')) return { rows: [{ result: signed ? [row()] : [] }] };
     if (sql.includes('commerce_promotion_paid_order_counts')) return { rows: [{ result: { oneTime: 0, subscription: 0 } }] };
     if (sql.includes('commerce_promotion_redemption_counts')) return { rows: [] };
@@ -684,6 +685,21 @@ test('native, replayed and fixture notices link to the configured account when t
     for (const value of [quotes.public(native), quotes.public(replay), fixture.value]) {
       assert.ok(value.renewalNotice?.renderedDisclosure.includes(routes.account[defaultLocale] + '#subscriptions'));
     }
+  }
+});
+
+test('disabled acquisition refuses a remaining campaign before offering a subscription price', async () => {
+  const owned = structuredClone(config);
+  owned.quote.acquisition.enabled = false;
+  const input = { cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY };
+  for (const active of [false, true]) {
+    const quotes = createNativeQuoteService({ async query(sql, values) {
+      assert.match(sql, /FROM public.commerce_promotion_definitions/);
+      assert.deepEqual(values, [`demo-acquisition:${owned.id}`, owned.market.country]);
+      return { rows: [{ active }] };
+    } }, unavailable);
+    await assert.rejects(quotes.quote(input, { ...context, config: owned }, undefined, '2035-01-01T00:00:00.000Z'),
+      (error: unknown) => quoteFailure(error) === 'acquisition_terms_not_effective');
   }
 });
 

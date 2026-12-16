@@ -132,6 +132,28 @@ function refuse(id: string, field = "/captureEvidenceRef") {
   return expect(read(store.runtime, id)).resolves.toStrictEqual({ kind: "refused", code: "paid_order_money_capture_mismatch", field });
 }
 
+it("reports one consistent, redacted settlement per requested order across retries", async () => {
+  const { createPostgresCommerceSettlementReadPort } = await import("@openlup/platform/commerce/server/postgres");
+  const port = createPostgresCommerceSettlementReadPort(store.owner, { installation: "test-shop", mode: "test" });
+  const missing = randomUUID();
+  const ids = [fixtures.signed.id, fixtures.readback.id, fixtures.erasureOneTime.id, missing];
+  const result = await port.read(ids);
+  expect(result.rows).toHaveLength(4);
+  expect(result.rows.find(row => row.orderId === fixtures.erasureOneTime.id)?.purchase).toBe("one_time");
+  expect(result.rows.find(row => row.orderId === missing)).toMatchObject({ status: "unavailable", capturedMinor: null });
+  for (const f of [fixtures.signed, fixtures.readback]) {
+    expect(result.rows.find(row => row.orderId === f.id)).toMatchObject({
+      status: "observed", capturedMinor: String(f.amount), currency: "XXX",
+      evidenceId: f.event, breakdown: { taxMinor: String(f.accepted.quote.taxTotal) },
+      mode: "unknown", eligible: false, refundedMinor: null,
+    });
+  }
+  expect(JSON.stringify(result)).not.toMatch(/providerPaymentId|quoteSnapshot|tokenDigest|payloadFingerprint/);
+  expect((await port.read([...ids].reverse())).digest).toBe(result.digest);
+  await expect(port.read([missing, missing])).rejects.toThrow("settlement_batch_invalid");
+  await expect(port.read(Array.from({ length: 101 }, () => randomUUID()))).rejects.toThrow("settlement_batch_invalid");
+});
+
 it("preserves paid money and exact intent replay", async () => {
   const { upgrade, upgradeBytes } = fixtures;
   expect(await bytes(store.runtime, upgrade.id)).toBe(upgradeBytes);

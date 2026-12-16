@@ -71,6 +71,21 @@ export function acquisitionCheckoutPersistence(
         const hasStarterMarker = starterMarkers.length > 0;
         const hasGrant = discounts.some(discount => options.isAcquisitionDiscount(discount)
           || current.some(row => row.promotion_id === discount.promotionId));
+        const absent = options.requireNoAcquisition;
+        if (absent) {
+          if (candidate !== undefined || hasStarterMarker || hasGrant) changed();
+          if (!current.length && absent.retiredVersion === undefined) return;
+          if (current.length !== 1 || current[0]!.promotion_id !== absent.promotionId
+            || current[0]!.active !== false || !absent.retiredVersion) changed();
+          // Only a retired version explicitly acknowledged by the trusted host may be ignored.
+          // Definition locks are still held and the original row stays available for grant matching.
+          const version = await db.query(`SELECT encode(sha256(convert_to(jsonb_build_array(current_database(),
+            d.promotion_id,d.definition_fingerprint,extract(epoch from d.created_at),d.revision,d.xmin::text)::text,
+            'UTF8')),'hex') AS row_version FROM public.commerce_promotion_definitions d
+            WHERE d.promotion_id=$1 AND NOT d.active AND d.definition->>'status'='paused'`, [absent.promotionId]);
+          if (version.rows[0]?.row_version !== absent.retiredVersion) changed();
+          return;
+        }
         const paid = await createPostgresQuoteCustomerEligibility(db).hasPaidSubscription(clientId);
         const configured = current.some(row => policy.facts(row.definition as PromotionRow).metadataPresent);
         if (!(candidate === undefined && (!hasStarterMarker && !hasGrant && paid || !configured))) {

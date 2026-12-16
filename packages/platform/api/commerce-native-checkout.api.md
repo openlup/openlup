@@ -128,6 +128,11 @@ export interface NativeAcquisitionCheckoutPool {
 export interface NativeAcquisitionCheckoutOptions {
     regionCode: string;
     financialPolicy: AcquisitionFinancialPolicy<PromotionRow>;
+    /** @experimental Require a plain purchase, optionally acknowledging one retired inactive row. */
+    requireNoAcquisition?: {
+        promotionId: string;
+        retiredVersion?: string;
+    };
     /** Host-owned semantic labels, in addition to the saved family IDs. */
     isAcquisitionDiscount(discount: CommerceQuoteDiscount): boolean;
 }

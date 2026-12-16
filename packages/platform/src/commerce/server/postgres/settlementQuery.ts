@@ -1,0 +1,117 @@
+// One statement gives the entire batch one MVCC snapshot. Only selected facts
+// cross the database boundary. Never return the raw quote or provider payload.
+export const settlementQuery = `
+WITH batch AS MATERIALIZED (
+ SELECT key.id, o.id IS NOT NULL AS present, o.total_amount_minor AS total, o.currency_code AS currency,
+   o.status, o.money_version, o.tax_minor, o.metadata#>'{quoteSnapshot,quote}' AS quote,
+   (o.metadata#>>'{quoteSnapshot,contractVersion}'='commerce.v0'
+    AND o.metadata#>>'{orderDraftSnapshot,contractVersion}'='commerce.v0'
+    AND o.metadata#>>'{orderDraftSnapshot,source}'='commerce.order_draft.bff.v0'
+    AND o.metadata#>>'{orderDraftSnapshot,currency}'=o.currency_code
+    AND o.metadata#>'{orderDraftSnapshot,taxIncluded}'='false'::jsonb
+    AND o.metadata#>>'{orderDraftSnapshot,totals,totalGross,amountMinor}'=o.total_amount_minor::text
+    AND o.metadata#>>'{orderDraftSnapshot,totals,taxTotal,amountMinor}'=o.tax_minor::text
+    AND o.metadata#>>'{orderDraftSnapshot,context,mode}'=o.metadata#>>'{quoteSnapshot,quote,context,mode}'
+    AND o.metadata#>>'{orderDraftSnapshot,totals,discountTotalGross,amountMinor}'
+      =o.metadata#>>'{quoteSnapshot,quote,discountTotalGross,amountMinor}') AS draft,
+   (SELECT sum(line_amount_minor)::text FROM public.commerce_order_items WHERE order_id=o.id) AS goods,
+   coalesce(p.cycle_id,o.subscription_cycle_id) AS cycle_id,
+   coalesce(p.operation_id,o.renewal_operation_id) AS renewal_id,
+   CASE WHEN p.operation_id IS NULL AND o.metadata->>'source'='subscription.renewal'
+    AND op.cycle_snapshot->>'contractVersion'='platform.subscription.renewal.v1'
+    AND op.cycle_snapshot->>'frozenRevision'='native.purchase-renewal.v2'
+    AND op.cycle_snapshot->>'pricingMode'='net_fixed'
+    AND op.cycle_snapshot->>'currency'=o.currency_code
+    AND op.cycle_snapshot->>'totalAmountMinor'=o.total_amount_minor::text
+    AND op.cycle_snapshot->>'taxMinor'=o.tax_minor::text
+    AND op.cycle_snapshot->>'taxCalculationId' IS NOT DISTINCT FROM o.tax_calculation_id::text
+    THEN op.cycle_snapshot->'pricingSnapshot' END AS renewal_price,
+   EXISTS (SELECT FROM public.subscription_activations a WHERE a.order_id=o.id) AS activated,
+   CASE WHEN o.money_version IS NOT NULL THEN public.commerce_read_paid_order_money_v2(o.id) END AS paid,
+   i.id AS intent, i.amount_minor AS due, i.currency_code AS denomination, i.status AS settlement
+ FROM unnest($1::uuid[]) key(id)
+ LEFT JOIN public.commerce_orders o ON o.id=key.id
+ LEFT JOIN public.commerce_settlement_intents i ON i.order_id=o.id
+ LEFT JOIN public.subscription_cycles c ON c.id=o.subscription_cycle_id AND c.renewal_operation_id=o.renewal_operation_id
+ LEFT JOIN public.subscription_renewal_operations op ON op.id=c.renewal_operation_id AND op.subscription_id=c.subscription_id
+   AND op.operation_fingerprint=o.renewal_operation_fingerprint AND op.cycle_snapshot=o.metadata->'cycleSnapshot'
+ LEFT JOIN public.subscription_cycle_preparations p ON p.order_id=o.id
+)
+SELECT b.id AS "orderId", b.present, b.currency, b.total::text, b.status AS "orderStatus",
+ b.intent, b.cycle_id AS "cycleId", b.renewal_id AS "renewalId", b.activated,
+ CASE WHEN b.money_version IS NOT NULL THEN b.paid#>>'{money,mode}' ELSE b.quote#>>'{context,mode}' END AS mode, b.money_version AS version,
+ b.paid->>'kind' AS "readKind",
+ b.paid#>>'{money,taxTotal}' AS "taxV2", b.paid#>>'{money,feeTotal}' AS "feeV2",
+ (SELECT sum((part->>'netMinor')::numeric)::text FROM jsonb_array_elements(b.paid#>'{money,deliveryBuckets}') bucket
+   CROSS JOIN LATERAL jsonb_array_elements(bucket->'parts') part) AS "deliveryV2",
+ CASE WHEN b.renewal_price->>'pricingMode'='net_fixed' AND b.renewal_price->>'currency'=b.currency
+   AND b.renewal_price->>'totalAmountMinor'=b.total::text AND b.renewal_price->>'taxAmountMinor'=b.tax_minor::text
+   AND b.renewal_price->>'discountAmountMinor'='0' THEN b.renewal_price->>'productSubtotalAmountMinor' END AS "cycleSubtotal",
+ b.renewal_price->>'shippingAmountMinor' AS "cycleShipping",
+ b.tax_minor::text AS "taxHeader", b.draft, b.goods, b.quote->>'taxIncluded' AS included,
+ b.quote->>'currency' AS "quoteCurrency", b.quote#>>'{totalGross,amountMinor}' AS "quoteTotal",
+ b.quote#>>'{taxTotal,amountMinor}' AS tax, b.quote#>>'{subtotalGross,amountMinor}' AS subtotal,
+ b.quote#>>'{discountTotalGross,amountMinor}' AS discount,
+ b.quote#>>'{shippingGross,amountMinor}' AS shipping,
+ b.quote#>>'{shippingDiscountGross,amountMinor}' AS "shippingDiscount",
+ coalesce(sim.id,e.id) AS "evidenceId", t.id AS "truthId", coalesce(sim.attempt_id,e.payment_attempt_id) AS "attemptId",
+ to_char(t.occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "occurredAt",
+ CASE WHEN sim.id IS NOT NULL THEN 'test' WHEN e.payload->'livemode'='true'::jsonb THEN 'live'
+   WHEN e.payload->'livemode'='false'::jsonb THEN 'test' ELSE 'unknown' END AS environment,
+ CASE WHEN sim.id IS NOT NULL THEN $2='sandbox' AND $3::text IS NULL
+   ELSE e.provider=$2 AND e.payload->>'providerAccountRef'=$3 END AS scoped,
+ b.settlement='settled' AND b.due=b.total AND b.currency=b.denomination AND
+  (SELECT count(*) FROM public.commerce_settlement_transitions u WHERE u.intent_id=b.intent AND u.outcome='succeeded')=1 AND
+  -- A simulator can co-settle earlier observations on the same transition.
+  -- Count its primary capture once, and reject any unrelated capture.
+  NOT EXISTS (SELECT FROM public.payment_truth_events v WHERE v.settlement_intent_id=b.intent
+    AND v.state='settled' AND v.outcome='captured' AND v.id<>t.id
+    AND (sim.id IS NULL OR v.settlement_transition_id IS DISTINCT FROM s.id)) AND
+  t.amount_minor=b.total AND t.currency_code=b.currency AND t.review_required_at IS NULL AND
+  ((b.money_version IS NOT NULL AND b.paid->>'kind'='paid' AND b.paid#>>'{money,captureEvidenceRef}'=e.id::text)
+   OR (b.money_version IS NULL AND sim.id IS NOT NULL)
+   OR (b.money_version IS NULL AND e.signature_verified AND e.event_type='payment.succeeded'
+    AND e.captured_amount_basis='provider_capture_v1' AND e.amount_minor=b.total AND e.currency=b.currency
+    AND t.source_evidence->>'sourceKind'='accepted_event'
+    AND t.source_evidence->>'attemptRef'=e.payment_attempt_id::text
+    AND t.source_event_id='provider:'||e.id::text
+    AND e.event_fingerprint=t.source_evidence->>'payloadFingerprint'
+    AND EXISTS (SELECT FROM public.payment_provider_attempts a WHERE a.id=e.payment_attempt_id
+      AND a.settlement_intent_id=b.intent AND a.provider=e.provider AND a.provider_attempt_id=e.provider_payment_id))) AS bound,
+ EXISTS(SELECT FROM public.payment_truth_events v WHERE v.settlement_intent_id=b.intent AND v.review_required_at IS NOT NULL) AS review,
+ (SELECT jsonb_agg(jsonb_build_object('id',r.source_evidence_id,'amount',r.amount_minor::text,
+    'same',r.event_id=t.id AND r.payment_attempt_id=e.payment_attempt_id AND r.currency=b.currency
+      AND re.settlement_intent_id=b.intent AND re.payment_attempt_id=e.payment_attempt_id AND re.provider=e.provider,
+    'sameScope',CASE WHEN jsonb_typeof(e.payload->'livemode')='boolean'
+      AND jsonb_typeof(re.payload->'livemode')='boolean'
+      AND jsonb_typeof(e.payload->'providerAccountRef')='string'
+      AND jsonb_typeof(re.payload->'providerAccountRef')='string'
+      AND nullif(btrim(e.payload->>'providerAccountRef'),'') IS NOT NULL
+      AND nullif(btrim(re.payload->>'providerAccountRef'),'') IS NOT NULL
+      THEN re.payload->'livemode'=e.payload->'livemode'
+       AND re.payload->'providerAccountRef'=e.payload->'providerAccountRef' END,
+    'kind',r.observation_kind,'state',r.status,'ref',r.operation_id,
+    'operation',re.payload#>>'{openlupEvidence,refund,operationId}',
+    'typedKind',re.payload#>>'{openlupEvidence,refund,kind}',
+    'original',re.payload#>>'{openlupEvidence,refund,originalPaymentMoney,amountMinor}',
+    'originalCurrency',re.payload#>>'{openlupEvidence,refund,originalPaymentMoney,currency}',
+    'refund',re.payload#>>'{openlupEvidence,refund,refundedMoney,amountMinor}',
+    'refundCurrency',re.payload#>>'{openlupEvidence,refund,refundedMoney,currency}',
+    'reason',re.payload#>>'{openlupEvidence,refund,reason}',
+    'recordedAt',to_char(r.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')) ORDER BY r.source_evidence_id)
+   FROM public.payment_refund_evidence r JOIN public.payment_provider_attempt_evidence re ON re.id=r.source_evidence_id
+   WHERE r.payment_intent_id=b.intent) AS refunds
+FROM batch b
+LEFT JOIN public.commerce_settlement_transitions s ON s.intent_id=b.intent AND s.outcome='succeeded'
+LEFT JOIN public.payment_truth_events t ON t.settlement_intent_id=b.intent AND t.settlement_transition_id=s.id
+ AND t.state='settled' AND t.outcome='captured' AND t.id::text=s.payload->>'paymentTruthEventId'
+ AND t.source_evidence=s.payload->'sourceEvidence'
+LEFT JOIN public.payment_provider_attempt_evidence e ON e.settlement_intent_id=b.intent
+ AND e.id::text=t.source_evidence->>'sourceReference' AND t.source_event_id NOT LIKE 'sandbox:%'
+LEFT JOIN public.payment_simulator_observations sim ON sim.id::text=t.source_evidence->>'sourceReference'
+ AND t.source_event_id='sandbox:'||sim.id::text AND t.source_evidence->>'sourceKind'='accepted_event'
+ AND sim.outcome='captured' AND sim.event_fingerprint=t.source_evidence->>'payloadFingerprint'
+ AND sim.attempt_id::text=t.source_evidence->>'attemptRef'
+ AND EXISTS (SELECT FROM public.payment_simulator_attempts a WHERE a.id=sim.attempt_id AND a.settlement_intent_id=b.intent
+   AND a.state='captured' AND a.last_observation_id=sim.id AND sim.occurred_at=t.occurred_at)
+ORDER BY b.id`;

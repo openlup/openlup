@@ -1,3 +1,4 @@
+import { createPostgresCommerceSettlementReadPort } from "@openlup/platform/commerce/server/postgres";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { Pool, PoolClient } from "pg";
@@ -655,6 +656,15 @@ it("classifies sandbox co-settlement using the primary observation", async () =>
   }
   expect((await env.owner.query("SELECT count(*)::int AS co_settled FROM public.payment_truth_events WHERE settlement_intent_id=$1 AND state='settled'", [intent])).rows[0].co_settled).toBeGreaterThan(1);
   expect(await read(env.owner, order)).toMatchObject({ ...hold("unqualified"), provider: "sandbox", route: null, payment_mode: "unknown" });
+  for (const mode of ["test", "live"] as const) {
+    const report = createPostgresCommerceSettlementReadPort(env.owner, {
+      installation: "simulated", provider: "sandbox", mode,
+    });
+    const batch = await report.read([order]);
+    expect(batch.rows).toMatchObject([{ mode: "test", eligible: mode === "test", capturedMinor: String(amount),
+      intentId: intent, attemptId: attempt.id }]);
+    expect(batch.totals).toHaveLength(mode === "test" ? 1 : 0);
+  }
 });
 
 it("invalidates qualification on payment import and preserves requalification on exact retry", async () => {
