@@ -27,4 +27,7 @@ export function runRequiredBrowserWitness(options: {
   requiredTitles: readonly string[]; count?: number;
 }): Promise<void>;
 
-export function assertDatabaseQuoteParity(tests: readonly { title: string; status: string }[]): void;
+export function assertDatabaseQuoteParity(tests: readonly { title: string; status: string; project: string }[],
+  projects: readonly string[], witness?: 'storefront proof price parity' | 'commerce expectations'): void;
+export function assertCommerceExpectations(tests: readonly { title: string; status: string; project: string; evidence?: string[] }[],
+  projects: readonly string[], source: string): void;

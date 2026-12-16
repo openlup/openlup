@@ -296,7 +296,7 @@ test('the state sheet captures staged card retry and resumed handoff', async ({ 
   const ids = ['checkout.declined_retry_same_attempt', 'checkout.handoff_resumed'];
   const configured = await readStorefrontProof(process.cwd(), 'fixture_preview');
   const identity = await storefrontBuildIdentity(process.cwd(), configured, undefined, 'fixture_preview');
-  await writeStatesSheet(info.outputDir, identity.build.clients[0]!.digest, (state, width, scenario) =>
+  await writeStatesSheet(info.outputDir, identity, (state, width, scenario) =>
     ids.includes(state.id) ? captureState(browser, origin, configured, identity, state, width, scenario)
       : Promise.resolve({ screenshot: null, anchors: [] }));
   const directory = info.outputPath('.context/storefront-states');
@@ -859,7 +859,7 @@ test.describe(() => {
         return context;
       },
     }) as Browser;
-    const write = (target: string, capture: Browser) => writeStatesSheet(target, identity.build.clients[0]!.digest, (state, width) =>
+    const write = (target: string, capture: Browser) => writeStatesSheet(target, identity, (state, width) =>
       state.id === id ? captureState(capture, base, proof, identity, state, width)
         : Promise.resolve({ screenshot: null, anchors: [] }));
     const read = async (target: string) => {

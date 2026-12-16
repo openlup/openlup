@@ -67,6 +67,7 @@ export function storefrontProofFiles(managedRoot = import.meta.dirname) {
   const root = basename(managedRoot) === '_managed' ? dirname(managedRoot) : managedRoot;
   const base = '^' + RegExp.escape(root) + '/';
   return {
+    expectations: new RegExp('^' + RegExp.escape(managedRoot) + '/browser/commerce-expectations\\.spec\\.ts$'),
     runner: new RegExp('^' + RegExp.escape(managedRoot) + '/browser/storefront-runner\\.spec\\.ts$'),
     owned: new RegExp(base + 'owned/browser/.*\\.spec\\.ts$', 'i'),
     testIgnore: ['**/node_modules/**', new RegExp(base + '(?:\\.context|dist|artifacts)/')],

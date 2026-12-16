@@ -573,6 +573,8 @@ export function testDurationSummaries(report) {
           title: [...titles, spec.title].filter(Boolean).join(' › '),
           project: test.projectName ?? '',
           durationMs: Math.round(Number(result?.duration ?? 0)) || 0,
+          evidence: (result?.annotations ?? []).filter(annotation => annotation.type === 'commerce-expectation')
+            .map(annotation => annotation.description),
           status: String(result?.status ?? test.status ?? 'unknown'),
           retries: Math.max(results.length - 1, 0),
         });
@@ -584,11 +586,39 @@ export function testDurationSummaries(report) {
   return tests;
 }
 
-export function assertDatabaseQuoteParity(tests) {
-  const passed = new Set(tests.filter(test => test.status === 'passed').map(test => test.title));
-  for (const mode of ['one_time', 'subscription']) {
-    const title = `storefront proof price parity ${mode}`;
-    if (!passed.has(title)) throw new Error(`starter_browser_witness_results_missing: ${title}`);
+// Check the selected projects, even if a different project passed a test with the same title.
+export function assertDatabaseQuoteParity(tests, projects, witness = 'storefront proof price parity') {
+  if (!projects.length) throw new Error('starter_browser_price_projects_missing');
+  for (const project of projects) {
+    for (const mode of ['one_time', 'subscription']) {
+      const title = witness + ' ' + mode;
+      const matches = tests.filter(test => test.project === project && test.title === title);
+      if (matches.length !== 1 || matches[0].status !== 'passed') {
+        throw new Error(`starter_browser_witness_results_missing: ${title} (${project})`);
+      }
+    }
+  }
+}
+
+// A passing test title cannot stand in for the expected cases in its final attempt.
+export function assertCommerceExpectations(tests, projects, source) {
+  assertDatabaseQuoteParity(tests, projects, 'commerce expectations');
+  const digest = createHash('sha256').update(source).digest('hex');
+  const { profiles } = JSON.parse(source);
+  for (const project of projects) {
+    const profile = profiles[project];
+    for (const mode of ['one_time', 'subscription']) {
+      const expected = profile?.cases.filter(row => row.mode === mode);
+      const test = tests.find(row => row.project === project && row.title === 'commerce expectations ' + mode);
+      const actual = (test.evidence ?? []).map(value => JSON.parse(value));
+      const matches = row => actual.filter(item => item.configuration === project && item.mode === mode &&
+        item.digest === digest && item.offerRevision === profile.offerRevision && item.currency === profile.currency &&
+        /^[a-f0-9]{64}$/u.test(item.priceDigest) && ['id', 'sku', 'quantity', 'unitMinor', 'shippingMinor',
+          'discountMinor', 'taxMinor', 'totalMinor'].every(key => item[key] === row[key])).length === 1;
+      if (!expected?.length || expected.length !== actual.length || !expected.every(matches)) {
+        throw new Error(`starter_browser_commerce_evidence_missing: ${project} ${mode}`);
+      }
+    }
   }
 }
 
@@ -1742,7 +1772,9 @@ ${error.cause?.stderr ?? ''}` };
             console.log(`Starter database journeys: ${counts.join(', ')}; group ${groupIndex + 1}`);
             if (requiredDatabaseTests.has(groupIndex)) {
               const tests = testDurationSummaries(JSON.parse(await readFile(report, 'utf8')));
-              if (groupIndex === storefrontProofGroupIndex) assertDatabaseQuoteParity(tests);
+              if (groupIndex === storefrontProofGroupIndex) assertDatabaseQuoteParity(tests, [proof.configuration]);
+              if (groupIndex === remainderGroupIndex) assertCommerceExpectations(tests, Object.keys(configurations),
+                await readFile(join(app, 'owned/commerce-expectations.json'), 'utf8'));
               assertDatabaseAccountCatalogueContracts(tests, groupIndex);
             }
             if (groupIndex === catalogueProductsGroupIndex) {
