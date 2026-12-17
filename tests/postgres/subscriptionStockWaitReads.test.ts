@@ -194,7 +194,7 @@ const cases = [
     await db.query("UPDATE public.subscription_stock_wait_cases SET state='closed',block_reason='schedule_superseded' WHERE id=$1", [caseA]);
     const closed = (await readers().listAdmin(page())).cases[0]!;
     expect(stockWaitTimeline(closed).next).toBe("none");
-    expect(closed).toMatchObject({
+    expect((await readers().listAdmin(page())).cases[0]).toMatchObject({
       id: caseA, automaticRecoveryEligible: false, independentBlock: "schedule_superseded",
     });
     expect(ids(await readers().listCustomer())).toEqual([["legacy", caseB]]);

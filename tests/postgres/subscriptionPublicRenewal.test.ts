@@ -330,7 +330,7 @@ it("checks template freshness after a concurrent accepted edit releases the subs
   }
 }, 30_000);
 
-it("waits for stock and resumes the same frozen obligation through the installed public composition", async () => {
+async function paidStockWait() {
   const f = await active(), d = await deps(f.subscriptionId, "succeeded");
   let clock = now;
   await stock(0);
@@ -354,6 +354,19 @@ it("waits for stock and resumes the same frozen obligation through the installed
   expect(JSON.stringify((await runtime.query("SELECT cycle_snapshot FROM public.subscription_stock_wait_cases WHERE id=$1", [waiting.id])).rows[0].cycle_snapshot)).toBe(frozen);
   const operation = (await d.input.store.readRenewal(d.codec.identity(d.codec.decode(waiting.cycle_snapshot))))!;
   await expect(b.realizationAdmitted(operation.orderId!)).rejects.toThrow("realization_admission_missing");
+  return { f, b, d, waiting, operation, clock };
+}
+
+it("waits for stock and resumes the same frozen obligation through the installed public composition", async () => {
+  const { f, b, operation } = await paidStockWait();
+  await parcel(operation.orderId!);
+  expect(await b.realizationAdmitted(operation.orderId!)).toMatchObject({ state: "resumed" });
+  expect(await b.realizationAdmitted(operation.orderId!)).toMatchObject({ state: "resumed" });
+  expect((await runtime.query("SELECT status FROM public.subscriptions WHERE id=$1", [f.subscriptionId])).rows[0].status).toBe("active");
+});
+
+it("commits shipment and wait together before aligning a late arrival once", async () => {
+  const { f, b, d, waiting, operation, clock } = await paidStockWait();
   const request = { caseId: waiting.id, orderId: operation.orderId!, portKey: "g7-parcels",
     shipmentPort: fulfillment.createPostgresFulfillmentShipmentSpinePort };
   const page = api.createPostgresStockWaitReads({ graph: "native", authorizeOperator: async () => true,

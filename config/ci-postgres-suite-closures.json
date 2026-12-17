@@ -529,6 +529,7 @@
     ],
     "tests/postgres/fulfillmentShipmentCommands.test.ts": [
       "@starter",
+      "tests/postgres/checkoutBundleFixture.ts",
       "tests/postgres/subscriptionLifecycleClosureFixture.ts",
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
