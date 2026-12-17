@@ -1994,6 +1994,7 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
     ["owned/acquisition-policy.ts", ["Invalid recipient", "Enter a recipient name"]],
     ["owned/copy.ts", ['cart: "Cart"', 'cart: "Your basket"']],
     ["owned/editor-copy.ts", ["Back to account", "Return to your account"]],
+    ["owned/quote-shipping.ts", ["visitorId?: string", "visitorId?: string; localZone?: string"]],
     ["owned/quote-copy.ts", ["Brakuje aktualnego cennika.", "Cennik jest chwilowo niedostępny."]],
     ["owned/renewal-copy.ts", ["Order payment confirmed", "We received your payment"]],
     ["owned/demo-seed.ts", ["Fictional application data only.", "Synthetic fixtures for local acceptance tests."]],

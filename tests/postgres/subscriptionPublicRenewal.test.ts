@@ -556,7 +556,11 @@ const deliveryArrivalCases = [
   { parcels: "single", shadow: false, retained: true, columnGrants: false },
 ] as const;
 
-it.each(deliveryArrivalCases)("aligns after a mounted stale refusal (parcels=$parcels, shadow=$shadow, retained=$retained, columnGrants=$columnGrants)", async ({ parcels, shadow, retained, columnGrants }) => {
+it.each(deliveryArrivalCases.flatMap(row => row.parcels === "replacement"
+  ? [{ ...row, originalFirst: false }, { ...row, originalFirst: true }]
+  : [{ ...row, originalFirst: false }]))(
+  "aligns after a mounted stale refusal (parcels=$parcels, shadow=$shadow, retained=$retained, columnGrants=$columnGrants, originalFirst=$originalFirst)",
+  async ({ parcels, shadow, retained, columnGrants, originalFirst }) => {
   const f = await renewalPurchase(retained), d = await deps(f.subscriptionId, "succeeded");
   const held = await d.input.store.buildCycleSnapshots(d.due);
   const original = await parcel(f.orderId);
@@ -627,6 +631,11 @@ it.each(deliveryArrivalCases)("aligns after a mounted stale refusal (parcels=$pa
       await arrival.recordArrival(evidence(earlier, days(deliveredAt, -1)));
       expect(await due()).toBe(originalDue);
     }
+    if (originalFirst) {
+      // The superseded parcel arrived later but its webhook was processed first.
+      await arrival.recordArrival(evidence(original, days(deliveredAt, 1)));
+      expect(await due()).toBe(originalDue);
+    }
     const verified = evidence(final, deliveredAt);
     expect(await arrival.recordArrival(verified)).toMatchObject({ disposition: "aligned", nextCycleAt: shifted });
     expect(await due()).toBe(shifted);
@@ -634,7 +643,7 @@ it.each(deliveryArrivalCases)("aligns after a mounted stale refusal (parcels=$pa
     expect(await arrival.recordArrival({ ...verified, requestKey: `older:${final}`, deliveredAt: days(deliveredAt, -1) }))
       .toMatchObject({ nextCycleAt: shifted });
     expect(await due()).toBe(shifted);
-    if (final !== original) {
+    if (final !== original && !originalFirst) {
       expect((await runtime.query("SELECT delivered_at FROM public.fulfillment_shipments WHERE id=$1", [original])).rows)
         .toEqual([{ delivered_at: null }]);
       // A late report on the superseded original must not shift the replacement's schedule again.
