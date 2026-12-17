@@ -1986,6 +1986,7 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
     const bytes = read(path); expect(bytes, path).toContain(before);
     writeFileSync(join(app, path), bytes.replaceAll(before, after));
   };
+  const shipping = "owned/quote-shipping.ts";
   const customizations = new Map<string, readonly [string, string]>([
     ["AGENTS.md", ["Its fictional data", "Record local acceptance results in the test log. Its fictional data"]],
     ["owned/catalogue.ts", ["title_required", "local_title_required"]],
@@ -1994,6 +1995,7 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
     ["owned/acquisition-policy.ts", ["Invalid recipient", "Enter a recipient name"]],
     ["owned/copy.ts", ['cart: "Cart"', 'cart: "Your basket"']],
     ["owned/editor-copy.ts", ["Back to account", "Return to your account"]],
+    [shipping, ["visitorId?: string", "visitorId?: string; localZone?: string"]],
     ["owned/quote-copy.ts", ["Brakuje aktualnego cennika.", "Cennik jest chwilowo niedostępny."]],
     ["owned/renewal-copy.ts", ["Order payment confirmed", "We received your payment"]],
     ["owned/demo-seed.ts", ["Fictional application data only.", "Synthetic fixtures for local acceptance tests."]],
@@ -2013,8 +2015,9 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
       existsSync(join(target, path)) && !readFileSync(previousFile(path)).equals(readFileSync(join(target, path))));
     for (const path of changedOwned) expect(customizations.has(path), `missing local edit for ${path}`).toBe(true);
     for (const [path, [before, after]] of customizations) edit(path, before, after);
-    // Reconcile each local file in place against its released base and target.
+    // Retain the application shipping factory without adopting the optional ownership hook.
     for (const path of customizations.keys()) {
+      if (path === shipping) continue;
       execFileSync("git", ["merge-file", join(app, path), previousFile(path), join(target, path)], { stdio: "pipe", timeout: 5_000 });
     }
     to.files[marketPath] = readFileSync(join(target, marketPath), "utf8");
@@ -2113,7 +2116,7 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
       expect(existsSync(join(app, path)), path).toBe(customized && path === expectations);
       continue;
     }
-    let expected = readFileSync(join(target, path));
+    let expected = readFileSync(join(customized && path === shipping ? source : target, path));
     const localEdit = customized ? customizations.get(path) : undefined;
     if (localEdit) {
       expect(expected.toString(), path).toContain(localEdit[0]);
@@ -2134,7 +2137,17 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
   }
   // The full upgraded-starter suite runs in the pre-publication proof (#783);
   // here, run only the owned-contract tests so the root shard stays bounded.
+  expect(read(shipping).includes("ownsDefaultShipping")).toBe(!customized);
+  if (customized) {
+    writeFileSync(join(app, "tsconfig.shipping.json"), JSON.stringify({
+      extends: "./tsconfig.json", include: ["test/shipping-change.test.ts"],
+    }));
+    const types = spawnSync(process.execPath, [resolve("node_modules/typescript/bin/tsc"), "-p", "tsconfig.shipping.json"],
+      { cwd: app, encoding: "utf8", timeout: 60_000 });
+    expect(types.status, types.error?.message ?? types.stdout + types.stderr).toBe(0);
+  }
   const contracts = [
+    "test/shipping-change.test.ts",
     "test/locales.test.ts",
     "test/renewal.test.ts",
     "test/policy.test.ts",

@@ -754,13 +754,35 @@ describe("Coffee Store North Star E2E & Verified Upgrade Survival", () => {
       const mountMod = await import(pathToFileURL(join(dir, "owned/host-mount.ts")).href);
       const adapterRel = label === "skeleton" ? "owned/adapters.ts" : "owned/fulfillment-adapter.ts";
       const carrier = await import(pathToFileURL(join(dir, adapterRel)).href);
-      await expect(carrier.quoteCarrierParcel({
+      let rates = 0;
+      const recipe = {
         providerRef: "carrier", country: "US", currency: "USD",
-        packageFor: () => "box", rate: async () => ({ currency: "USD", amountMinor: 500 }),
-      }, { country: "US", currency: "USD", grams: 1000 })).resolves.toMatchObject({ packaging: "box", amountMinor: 500 });
+        packageFor: (grams: number) => grams > 1000 ? "box" : "mailer",
+        rate: async () => { rates++; return { currency: "USD", amountMinor: 500 }; },
+      };
+      for (const grams of [999, 1000, 1001]) {
+        await expect(carrier.quoteCarrierParcel(recipe, { country: "US", currency: "USD", grams }))
+          .resolves.toMatchObject({ packaging: grams > 1000 ? "box" : "mailer", amountMinor: 500 });
+      }
+      await expect(carrier.quoteCarrierParcel(recipe, { country: "CA", currency: "USD", grams: 1000 }))
+        .rejects.toThrow("carrier_route_unsupported");
+      expect(rates).toBe(3);
+      await expect(carrier.quoteCarrierParcel({ ...recipe, rate: async () => ({ currency: "CAD", amountMinor: 500 }) },
+        { country: "US", currency: "USD", grams: 1000 })).rejects.toThrow("carrier_rate_invalid");
       const artifacts = srvMod.starterArtifacts();
       const cutover = { storeId: "coffee-upgrade-store", buildId: "coffee-rc-1",
         requiredJobIds: ["coffee-roast-reminder"], artifacts };
+      const configuration = (await import(pathToFileURL(join(dir, "owned/store.config.ts")).href)).selectConfiguration().id;
+      const launch = async (expected: typeof cutover, code: string) => {
+        await writeFile(join(dir, "release.json"), JSON.stringify({ configuration, ...expected }));
+        await expect(execFileAsync(process.execPath, [serverRel, "--managed-cutover-file", "release.json",
+          "--database-url-file", "absent-url"], { cwd: dir, timeout: 15000 }))
+          .rejects.toMatchObject({ stderr: expect.stringContaining(`Error: ${code}`) });
+      };
+      await launch({ ...cutover, requiredJobIds: ["removed"] }, "starter_cutover_job_missing");
+      await launch({ ...cutover, artifacts: { ...artifacts, clients: {} } }, "starter_cutover_artifact_mismatch");
+      // A matched launch advances to credential loading without a real runtime target.
+      await launch(cutover, "starter_database_url_file_unreadable");
       const start = (expected: typeof cutover) => srvMod.createApplication(undefined, selectConfiguration(), 0,
         { dataMode: "preview", cutover: expected }, mountMod);
       expect(() => start({ ...cutover, storeId: "another" })).toThrow("starter_cutover_identity_mismatch");

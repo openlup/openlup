@@ -418,7 +418,7 @@ export function parseStarterPort(value = String(defaultStarterPort), localFetch 
 }
 
 const fixtureCredentialFlags = ['--database-url', '--database-url-file', '--quote-acceptance-key-file', '--catalogue-publication-password-file'];
-const hostOnlyFlags = ['--public-origin', '--static-root', '--database-url-file',
+const hostOnlyFlags = ['--managed-cutover-file', '--public-origin', '--static-root', '--database-url-file',
   '--dev-origin', '--data-mode', '--fixture-default-state', '--allow-fixture-non-loopback', '--fixture-frame-ancestor'];
 export const hostArgumentFlags = new Set([
   '--configuration', '--port', '--listen', ...fixtureCredentialFlags, ...hostOnlyFlags,
@@ -440,7 +440,7 @@ function fixtureArgumentError(...args: Parameters<typeof fixtureRefusal>): never
 /** Host arguments; the owned registry supplies the absent configuration. */
 export function parseHostArguments(args: readonly string[], allowHostOnlyOptions = true, mountedDatabaseTarget = false): {
   configuration: string | undefined; port: number; listen: '127.0.0.1' | '0.0.0.0'; databaseUrl?: string; quoteAcceptanceKeyFile?: string;
-  databaseUrlFile?: string; staticRoot?: string;
+  databaseUrlFile?: string; staticRoot?: string; managedCutoverFile?: string;
   cataloguePublicationPasswordFile?: string; dataMode?: 'fixture'; fixtureDefaultState?: string;
   publicOrigins?: string[]; fixtureFrameAncestor?: string; devOrigin?: string;
 } {
@@ -448,6 +448,7 @@ export function parseHostArguments(args: readonly string[], allowHostOnlyOptions
   let databaseUrl: string | undefined;
   let databaseUrlFile: string | undefined;
   let staticRoot: string | undefined;
+  let managedCutoverFile: string | undefined;
   let devOrigin: string | undefined;
   let quoteAcceptanceKeyFile: string | undefined;
   let cataloguePublicationPasswordFile: string | undefined;
@@ -481,6 +482,7 @@ export function parseHostArguments(args: readonly string[], allowHostOnlyOptions
     } else if (flag === '--database-url') {
       databaseUrl = value;
     } else if (flag === '--database-url-file') databaseUrlFile = value;
+    else if (flag === '--managed-cutover-file') managedCutoverFile = value;
     else if (flag === '--static-root') staticRoot = value;
     else if (flag === '--dev-origin') devOrigin = value;
     else if (flag === '--data-mode') {
@@ -502,6 +504,10 @@ export function parseHostArguments(args: readonly string[], allowHostOnlyOptions
       listen = value;
     }
   }
+  if (managedCutoverFile && (fixture || staticRoot || devOrigin || !(databaseUrlFile || databaseUrl || mountedDatabaseTarget)))
+    fixtureArgumentError('starter_cutover_database_required', 'The managed launch does not target a fixed database build.',
+      'A managed launch checks the packaged clients and uses a runtime database.',
+      'Supply the database target and remove fixture, static root and development overrides.');
   const allowNonLoopback = seen.has('--allow-fixture-non-loopback');
   // Every future option that supplies or points to credentials belongs in this refusal.
   const credentialFlags = fixtureCredentialFlags.filter(flag => seen.has(flag));
@@ -540,7 +546,8 @@ export function parseHostArguments(args: readonly string[], allowHostOnlyOptions
       'The supplied runtime URL has an unsupported shape.', 'The starter accepts the demonstration runtime role and database.',
       'Use postgresql://starter_runtime@<host>:<port>/neutral_store or pass a private --database-url-file.');
   }
-  return { configuration, port, listen, ...(databaseUrl === undefined ? {} : { databaseUrl }), ...(quoteAcceptanceKeyFile ? { quoteAcceptanceKeyFile } : {}),
+  return { configuration, port, listen, ...(managedCutoverFile ? { managedCutoverFile } : {}),
+    ...(databaseUrl === undefined ? {} : { databaseUrl }), ...(quoteAcceptanceKeyFile ? { quoteAcceptanceKeyFile } : {}),
     ...(cataloguePublicationPasswordFile ? { cataloguePublicationPasswordFile } : {}), ...(fixture ? { dataMode: 'fixture' } : {}),
     ...(fixtureDefaultState === undefined ? {} : { fixtureDefaultState }), ...(publicOrigins.length ? { publicOrigins } : {}),
     ...(fixtureFrameAncestor === undefined ? {} : { fixtureFrameAncestor }),

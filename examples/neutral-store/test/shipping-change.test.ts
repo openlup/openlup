@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { previewShippingChange, publishShippingChange } from '../host/shipping-change.ts';
+import * as composition from '../owned/quote-shipping.ts';
+import { previewShippingChange, publishShippingChange, proposeShippingChange, stageShippingChange } from '../host/shipping-change.ts';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -63,4 +64,49 @@ test('approved branch creation resumes without overwriting edits or accepting st
   assert.throws(apply, /conflict/);
   git('commit', '-qam', 'independent edit');
   assert.throws(apply, /conflict/);
+});
+
+test('host approval follows the running store, resolver, policy and exact proposal through replay', t => {
+  const root = mkdtempSync(join(tmpdir(), 'bound-shipping-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  mkdirSync(join(root, 'owned'));
+  writeFileSync(join(root, 'owned/store.config.ts'), source);
+  git('add', '.');
+  git('-c', 'commit.gpgsign=false', 'commit', '-qm', 'seed');
+  const deps = { resolveAutomaticQuotePromotions: async () => { throw Error(); },
+    applyPromotionCodesV2: async () => { throw Error(); } };
+  const runtime = { root, config, base: git('rev-parse', 'HEAD'), store: 'north', installation: 'one',
+    environment: 'stage', actor: 'merchant', policyRevision: '1', resolverRevision: 'v1', writer: 'git',
+    resolver: composition.createQuoteShipping(config, deps).resolveQuoteShippingPromotions };
+  const change = { operation: 'op1', target: 6500, expiresAt: Date.now() + 60000 };
+  if (!('ownsDefaultShipping' in composition)) {
+    assert.throws(() => proposeShippingChange(runtime, change), /shipping_change_owner_required/);
+    assert.throws(() => stageShippingChange(() => runtime, change, () => true), /shipping_change_owner_required/);
+    assert.equal(git('branch', '--list', 'shipping-*'), '');
+    return;
+  }
+  const proposal = proposeShippingChange(runtime, change);
+  const approved = (digest: string) => digest === proposal.digest;
+  for (const key of ['store', 'installation', 'environment', 'actor', 'policyRevision', 'resolverRevision', 'base', 'writer']) {
+    assert.throws(() => stageShippingChange(() => ({ ...runtime, [key]: 'other' }), change, approved), /shipping_change/);
+  }
+  for (const patch of [{ operation: 'op2' }, { target: 6550 }, { expiresAt: change.expiresAt + 1 }]) {
+    assert.throws(() => stageShippingChange(() => runtime, { ...change, ...patch }, approved), /approval/);
+  }
+  assert.throws(() => stageShippingChange(() => runtime, { ...change, expiresAt: Date.now() }, () => true), /expired/);
+  const custom = composition.createQuoteShipping(config, deps, async () => { throw Error(); });
+  assert.throws(() => proposeShippingChange({ ...runtime, resolver: custom.resolveQuoteShippingPromotions }, change), /owner/);
+  assert.throws(() => proposeShippingChange({ ...runtime, config: { ...config } }, change), /owner/);
+  let count = 0;
+  assert.throws(() => stageShippingChange(() => ++count === 1 ? runtime : { ...runtime, store: 'south' }, change, approved), /conflict/);
+  assert.equal(git('branch', '--list', 'shipping-*'), '');
+  const staged = stageShippingChange(() => runtime, change, approved);
+  assert.equal(staged.state, 'staged');
+  assert.equal(staged.ref, 'refs/heads/shipping-' + proposal.digest);
+  assert.deepEqual(stageShippingChange(() => runtime, change, approved), staged);
+  assert.equal(git('rev-parse', 'HEAD'), runtime.base);
 });

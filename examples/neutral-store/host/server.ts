@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { addFixtureBanner } from '../shared/fixture-banner.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { existsSync, realpathSync } from 'node:fs';
@@ -765,7 +766,31 @@ export type ViteDevAttach = (context: {
   applicationRoot: string;
 }) => Promise<ViteDevHandle>;
 
+const managedCutover = z.object({
+  configuration: z.literal(config.id),
+  storeId: z.string().min(1),
+  buildId: z.string().min(1),
+  requiredJobIds: z.array(z.string().min(1)).min(1),
+  artifacts: z.object({ source: z.string().min(1), clients: z.record(z.string(), z.string().min(1)) }),
+});
+
+async function readManagedCutover(file: string): Promise<StarterCutover> {
+  await assertPrivateHostFiles([file]);
+  try {
+    return managedCutover.parse(JSON.parse(await readFile(file, 'utf8')));
+  } catch {
+    throw hostOptionRefusal('starter_cutover_record_invalid', 'The approved record is unavailable or invalid for this configuration.',
+      'The host needs the release record from the approved immutable build.',
+      'Mount the matching read-only record outside all client outputs.', 'Restart with --managed-cutover-file.');
+  }
+}
+
 export async function startHostApplication(attachViteDev?: ViteDevAttach) {
+  const cutover = options.managedCutoverFile ? await readManagedCutover(options.managedCutoverFile) : undefined;
+  if (cutover) {
+    if (attachViteDev) throw new Error('starter_cutover_database_required');
+    checkCutover(cutover, ownedStoreMount.storeJobs);
+  }
   const started = performance.now();
   let bindings = pendingBindings();
   let mode: ApplicationMode;
@@ -783,6 +808,7 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       : undefined;
     const connectionString = options.databaseUrlFile === undefined
       ? runtimeConnectionString(options.databaseUrl) : await readDatabaseUrl(options.databaseUrlFile);
+    if (cutover && !connectionString) throw new Error('starter_cutover_database_required');
     if (connectionString) {
       const { composeNativeBindings, loadOwnedTaxQuoteAdapter } = await import('./native-composition.ts');
       const slot = ownedStoreMount.providerBindings;
@@ -805,7 +831,7 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
         options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined,
         publicationPassword, { readinessJobs: true, ...slotOptions, ...taxBindingOption });
     }
-    mode = { dataMode: connectionString ? 'database' : 'preview' };
+    mode = { dataMode: connectionString ? 'database' : 'preview', ...(cutover ? { cutover } : {}) };
   }
   const viteDevSlot: ViteDevSlot | undefined = attachViteDev ? {} : undefined;
   const server = createApplication(bindings, undefined, undefined, mode, ownedStoreMount, viteDevSlot);

@@ -247,4 +247,59 @@ test('the native walk shares quote capacity, binds cursor and head, and counts o
   census++;
   const offOffer = await make(1).read();
   assert.equal(offOffer.ok ? null : offOffer.code, 'starter_catalogue_page_limit');
+  for (const active of [499, 500, 501, 1000]) {
+    census = Math.min(active, starterQuoteCatalogMaxItems + 1);
+    const fixture = make(budget + active - starterQuoteCatalogMaxItems);
+    const result = await fixture.read();
+    assert.equal(result.ok ? 'accepted' : result.code,
+      active <= starterQuoteCatalogMaxItems ? 'accepted' : 'starter_catalogue_page_limit');
+    assert.ok(fixture.calls() <= pages);
+  }
+});
+
+test('capability preview distinguishes selection restrictions and never asserts live readiness', async () => {
+  const { profileCapabilities } = await import('../host/capabilities.ts');
+  const current = structuredClone(config);
+  const versions = { core: '1.14.0', outbox: '1.14.0', platform: '1.14.0' };
+  const report = () => profileCapabilities(current, versions, true);
+  delete current.offer.purchaseSelectionVersion;
+  assert.equal(report().selection.mixed, 'v2_disabled');
+  current.offer.purchaseSelectionVersion = 2;
+  current.purchase.taxBasis = 'tax_exclusive';
+  assert.equal(report().selection.mixed, 'exclusive_tax');
+  assert.equal(report().renewal.nativeRetry, 'net_fixed_excluded');
+  current.purchase.taxBasis = 'tax_inclusive';
+  current.quote.acquisition.enabled = true;
+  current.offer.independentRenewals = true;
+  assert.equal(report().selection.mixed, 'acquisition_enabled');
+  assert.equal(report().selection.independent, 'acquisition_enabled');
+  current.quote.acquisition.enabled = false;
+  assert.equal(report().selection.mixed, 'requires_quote');
+  assert.equal(report().selection.independent, 'requires_quote');
+  current.offer.independentRenewals = false;
+  assert.equal(report().selection.independent, 'independent_disabled');
+  assert.equal(report().catalogue.activeSellable, 'unknown');
+  assert.equal(report().runtime.provider, 'unknown');
+  assert.equal(profileCapabilities(current, versions, false).packages.stockWaitTimeline, 'missing');
+  assert.throws(() => profileCapabilities(current, { ...versions, core: '1.13.0' }, true), /starter_package_mismatch/);
+  Object.assign(current.purchase, { taxBasis: 'unknown' });
+  assert.throws(report, /starter_configuration_invalid/);
+});
+
+test('capability command requires an explicit known profile and returns bounded JSON', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const path = fileURLToPath(new URL('../host/capabilities.ts', import.meta.url));
+  const run = (...args: string[]) => spawnSync(process.execPath, [path, ...args], { encoding: 'utf8' });
+  const result = run(config.id, '--json');
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.configuration, config.id);
+  assert.match(report.packages.versions.platform, /^\d+\.\d+\.\d+$/);
+  for (const args of [['--json'], ['no_such_configuration', '--json'], [config.id, '--json', 'extra']]) {
+    const refusal = run(...args);
+    assert.equal(refusal.status, 1);
+    assert.equal(JSON.parse(refusal.stdout).scope, 'unavailable');
+    assert.equal(refusal.stdout.includes(path), false);
+  }
 });
