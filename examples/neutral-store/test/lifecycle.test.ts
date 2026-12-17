@@ -348,6 +348,16 @@ test('activation-gaps requires a configuration and runtime authority', () => {
   }
 });
 
+test('activation-gaps rejects duplicate and missing cursor values before opening the runtime', () => {
+  for (const args of [['--cursor'], ['--cursor', 'one', '--cursor', 'two']]) {
+    const run = spawnSync(process.execPath, ['lifecycle.mjs', 'activation-gaps', '--configuration', 'supplements', ...args],
+      { cwd: root, encoding: 'utf8', env: {} });
+    assert.equal(run.status, 2, run.stderr);
+    assert.equal(run.stdout, '');
+    assert.match(run.stderr, /starter_activation_repair_refused/);
+  }
+});
+
 test('repair-activation requires one order UUID and its configuration before opening the runtime', () => {
   const order = randomUUID();
   for (const [args, code] of [

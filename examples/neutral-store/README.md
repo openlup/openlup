@@ -737,6 +737,13 @@ Shipping destinations have separate validation.
 
 ### Finish a paid sandbox subscription
 
+With runtime database access, run
+`./lifecycle activation-gaps --configuration supplements` for the selected profile.
+If `truncated` is true, repeat the command with `--cursor` and the returned
+`nextCursor`. Pages reflect live state. Restart the scan to catch earlier changes.
+Escalate unresolved purchase groups using their cadence and status.
+Use sandbox repair only when `nextAction` is `repair-activation`.
+
 If `checkout.read` reports `paid` with `activationPending: true`, keep the
 same order and follow [Repair a paid sandbox subscription](../../packages/core/docs/guide/concepts/checkout.md#repair-a-paid-sandbox-subscription).
 The [activation handler](host/acquisition-predecessors.ts) reuses the accepted
@@ -932,6 +939,17 @@ an initial subscription declaration activates through its native acquisition or
 classic renewal branch. Capture and activation keep their existing transaction
 boundaries; a cross-transaction outage is not an atomicity guarantee.
 
+## Check a store profile before proposing a change
+
+Run `node host/capabilities.ts supplements --json` in the installed application.
+Replace `supplements` with the exact profile ID. A successful report describes
+local declarations and installed package versions. Check individual exports
+even when versions match. An unavailable report, an unknown runtime value or a
+missing required export means you need more evidence before enabling that flow.
+Use the running store to verify the resolver, provider, active catalogue and
+scheduled jobs. A selection marked `requires_quote` still needs a fresh quote
+and buyer acceptance. The native retry schedule skips net-fixed obligations.
+
 ## Preview a shipping threshold change
 
 For a supervised edit in a clean, trusted standalone starter Git checkout
@@ -942,6 +960,7 @@ owner for a preview. Use the settings CLI with a connected revision for a
 database policy. Stop if the request, store or effective source is unclear.
 Never combine a database edit with this branch operation.
 
+Commit the initial application files before previewing a change.
 Run `node host/shipping-change.ts supplements 6500 default` with your profile
 and target minor units. The last argument confirms your inspection. The tool
 only supports literal thresholds in the starter's `inputs` object.

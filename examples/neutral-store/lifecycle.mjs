@@ -525,6 +525,14 @@ if (command === 'refusals') {
     } else {
       const { selectConfiguration } = await import('./owned/store.config.ts');
       const { parseHostArguments, assertConfig } = await import('./shared/config.ts');
+      let cursor;
+      if (gaps && args.includes('--cursor')) {
+        const index = args.indexOf('--cursor');
+        cursor = args[index + 1];
+        if (!cursor || cursor.startsWith('--') || index !== args.lastIndexOf('--cursor'))
+          throw starterDiagnostic('starter_activation_repair_refused');
+        args.splice(index, 2);
+      }
       const orderRef = repair ? args.shift() : undefined;
       if (repair && !(await import('./host/recurring-fence.ts')).isUuid(orderRef))
         throw starterDiagnostic('starter_activation_repair_refused');
@@ -545,7 +553,7 @@ if (command === 'refusals') {
         try {
           if (gaps) {
             const { listPaidActivationGaps } = await import('./host/acquisition-predecessors.ts');
-            process.stdout.write(JSON.stringify(await listPaidActivationGaps(pool, config)) + '\n');
+            process.stdout.write(JSON.stringify(await listPaidActivationGaps(pool, config, cursor)) + '\n');
           } else if (repair) {
             const { repairPaidSandboxActivation } = await import('./host/acquisition-predecessors.ts');
             const result = await repairPaidSandboxActivation(pool, config, orderRef);
@@ -633,7 +641,7 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
 } else {
-  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | activation-gaps --configuration <id> | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
+  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
   process.exitCode = 2;
 }
 

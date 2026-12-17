@@ -277,8 +277,16 @@ An operator with local runtime database access can find pending orders without
 a subscription ID. Run `./lifecycle activation-gaps --configuration "$CONFIGURATION"`
 inside the application container. This read lists up to 100 of the oldest paid
 starter orders for that configuration, with the order reference, age in seconds
-(null if settlement time is unavailable), operation and next action. Check
-`truncated` and repeat after resolving entries. For `escalate`, contact the
+(null if settlement time is unavailable), operation and next action.
+When `truncated` is true, pass the returned `nextCursor` as `--cursor` to
+the same command with the same configuration. Each page reads current state
+and requires runtime access. Start a new scan from the beginning to pick up
+earlier entries that changed during a scan.
+
+An `activation` gap has a provisional activation. A `renewal_attachment` gap
+lacks renewal terms after activation. A `purchase_group` gap has terms but
+an unresolved group. Check `groups` on any row for affected intervals and
+their `pending` or `refund_required` status. For `escalate`, contact the
 provider or grouped purchase owner. Never request a second payment.
 
 For `repair-activation`, set `ORDER_UUID` to the original `orderRef` and

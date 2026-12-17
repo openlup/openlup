@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { applicationRoot } from '../client-unit.mjs';
 import ts from 'typescript';
 import { resolveThresholdShipping } from '@openlup/platform/shipping';
 import { selectConfiguration } from '../owned/store.config.ts';
@@ -96,13 +96,21 @@ export function publishShippingChange(root: string, request: Request, approval: 
 }
 
 if (import.meta.main) {
-  const root = fileURLToPath(new URL('../', import.meta.url));
+  const root = applicationRoot;
   const [id, amount, owner, approval, ...extra] = process.argv.slice(2);
   if (!id || !amount || !/^(0|[1-9]\d*)$/.test(amount) || !owner || extra.length) {
     throw new Error('Expected PROFILE TARGET_MINOR CONFIRMED_OWNER [APPROVED_DIGEST]');
   }
+  const git = repository(root);
+  let base: string;
+  try {
+    base = git(['rev-parse', '--verify', '--quiet', 'HEAD']).trim();
+  } catch {
+    throw new Error('shipping_change_base_required: open the standalone store repository and commit its initial files before preview.');
+  }
+  if (git(['rev-parse', '--show-prefix']).trim()) throw new Error('shipping_change_conflict');
   const request = { config: selectConfiguration(id), target: Number(amount), owner,
-    source: readFileSync(join(root, file), 'utf8'), base: repository(root)(['rev-parse', 'HEAD']).trim() };
+    source: readFileSync(join(root, file), 'utf8'), base };
   const { report } = previewShippingChange(request);
   console.log(JSON.stringify(approval === undefined ? report : { ...report, ref: publishShippingChange(root, request, approval) }));
 }

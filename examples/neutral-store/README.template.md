@@ -24,9 +24,17 @@ to this directory until `./lifecycle down` stops it and clears the record.
 See “Run a bounded background pass” in the installed starter guide for the
 project-qualified maintenance commands.
 
-If a paid sandbox order shows `activationPending`, run `./lifecycle repair-activation`
-for that order inside the application container. See “Repair a paid sandbox
-subscription” in `node_modules/@openlup/core/docs/guide/concepts/checkout.md`.
+With runtime database access, run
+`./lifecycle activation-gaps --configuration supplements` for the selected profile.
+If `truncated` is true, repeat the command with `--cursor` and the returned
+`nextCursor`. Pages reflect live state. Restart the scan to catch earlier changes.
+Escalate unresolved purchase groups using their cadence and status.
+Use sandbox repair only when `nextAction` is `repair-activation`.
+
+For eligible sandbox orders, run `./lifecycle repair-activation` inside the
+application container with the original order ID and configuration. See
+“Repair a paid sandbox subscription” in
+`node_modules/@openlup/core/docs/guide/concepts/checkout.md`.
 
 To use another free local port, export `OPENLUP_STARTER_PORT=4320` in the shell
 that runs `./lifecycle up` and `npm run catalogue:apply`. Use a decimal port
@@ -108,6 +116,17 @@ read-only discovery, check and preview operations to an MCP client, run
 `npm --silent run settings -- mcp`. See
 `node_modules/@openlup/core/docs/guide/how-to/operate/configure-settings.md`.
 
+## Check a store profile before proposing a change
+
+Run `node host/capabilities.ts supplements --json` in the installed application.
+Replace `supplements` with the exact profile ID. A successful report describes
+local declarations and installed package versions. Check individual exports
+even when versions match. An unavailable report, an unknown runtime value or a
+missing required export means you need more evidence before enabling that flow.
+Use the running store to verify the resolver, provider, active catalogue and
+scheduled jobs. A selection marked `requires_quote` still needs a fresh quote
+and buyer acceptance. The native retry schedule skips net-fixed obligations.
+
 ## Preview a shipping threshold change
 
 For a supervised edit in a clean, trusted standalone starter Git checkout
@@ -118,6 +137,7 @@ owner for a preview. Use the settings CLI with a connected revision for a
 database policy. Stop if the request, store or effective source is unclear.
 Never combine a database edit with this branch operation.
 
+Commit the initial application files before previewing a change.
 Run `node host/shipping-change.ts supplements 6500 default` with your profile
 and target minor units. The last argument confirms your inspection. The tool
 only supports literal thresholds in the starter's `inputs` object.
