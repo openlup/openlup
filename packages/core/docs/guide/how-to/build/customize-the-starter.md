@@ -648,6 +648,12 @@ just below the threshold and at it after discounts. Confirm the delivery
 amount and total on both sides. Changing the setting preserves shipping
 terms on existing orders.
 
+For a supervised review branch, see “Preview a shipping threshold change”
+in the extracted starter README when available. Confirm that the default
+resolver owns this policy. A custom resolver may override the setting.
+Review the effective policy and obtain approval again after any revision
+change. Older starters can use the manual process above.
+
 The default factory wires `createQuoteShippingPromotions` to the host's promotion
 ports and the shipping policy from `offer.shippingMinor`,
 `offer.freeShippingFromMinor` and `quote.policy.effectiveFrom`. The free threshold

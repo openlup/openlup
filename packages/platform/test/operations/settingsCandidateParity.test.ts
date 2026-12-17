@@ -39,6 +39,8 @@ const EXCLUDED_POLICY_TABLES: Readonly<Record<string, string>> = {
 };
 
 const EXCLUDED_STARTER_POLICY_EXPORTS: Readonly<Record<string, string>> = {
+  'acquisition-policy.ts#accountPolicyForMarket':
+    'Selects the profile input validator from the existing store market. The selector has no separately editable policy value.',
   'acquisition-policy.ts#billingTaxPolicy':
     'Tax-ID normalization and checksum validation behavior, not a data value setting.',
   'acquisition-policy.ts#createAcquisitionFinancialPolicy':

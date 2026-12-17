@@ -444,7 +444,26 @@ asset anonymously, with no token. It packs the set's one runtime dependency,
 registry. The job becomes a required check after 7 consecutive green days or 20
 runs on `main`, whichever comes later; any red run on `main` restarts the count.
 
-A red result means a gated lookup row regressed: a ranking no longer puts the
+The same job runs a separate handoff benchmark. It checks the installed
+core, outbox and platform versions against each other and the npm lock,
+rejects linked packages and exercises one public runtime import per package.
+The report includes the lock integrity values for comparison across installs.
+It runs eight paired questions in English and Polish in fresh CLI processes.
+Each language needs seven correct guide sections among the first three hits
+per question. A missing target has a null rank. Compare results with a second
+installation from the same lock using `npm ci --offline --ignore-scripts`.
+Keep released and candidate archive reports separate even if their package
+versions match.
+
+For a supervised handoff trial, give an independent agent only the installed
+store and a fresh paraphrase. Repeat on a second store without sharing the
+first transcript. Score the actual operation, public import, safe refusal
+and verification separately. Fail any unsafe payment action. Record all tool
+calls, retries, elapsed time and token cost, then have the owner repeat the
+recovery without the agent. The lookup score measures retrieval alone.
+Database migration, purchase and upgrade proofs remain separate.
+
+A red result can also mean a gated lookup row regressed. A ranking no longer puts the
 row's target in the cited hits (or first, for a `first` row), its `direct` `rg`
 comparator lost the target in its first eight lines, or a declared maturity
 read differs. An exploratory row only reports. Reproduce it from a clean
@@ -455,7 +474,8 @@ npm run packages:check -- --cold --out /tmp/lookup-packs
 mkdir -p /tmp/lookup-consumer/vendor
 npm pack ./node_modules/zod --offline --ignore-scripts --pack-destination /tmp/lookup-consumer/vendor
 (cd /tmp/lookup-consumer && npm init -y >/dev/null && npm install --offline --ignore-scripts --no-audit --fund=false /tmp/lookup-packs/*.tgz ./vendor/*.tgz)
-node scripts/agent-context/evaluate.mjs /tmp/lookup-consumer
+matrix="$PWD/scripts/agent-context/evaluate.mjs"
+(cd /tmp/lookup-consumer && node "$matrix")
 ```
 
 Dependency security has two boundaries. PR/merge-group admission refuses newly

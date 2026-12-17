@@ -2,6 +2,9 @@
 
 Requires starter 1.6.0 or later; check `.starter-origin.json`.
 
+The checkout options preview, native quote diagnostic callback and
+`activation-gaps` command require starter 1.15.0 or later.
+
 The examples for checkout verification and per-line selection require a
 starter that includes these opt-in features. Check the installed starter's
 `./lifecycle verify --help` and offer configuration before using them.
@@ -190,6 +193,37 @@ and send the host's current `quoteAcceptance`, total and renewal disclosure on
 submit. Requote and collect consent again after an edit, even if the total
 stays the same. Never derive the next shipment by matching SKU alone.
 
+### Preview order options before building the storefront
+
+From the starter host, call
+`await previewCheckoutOptions(config, cart, Date.now())` from
+`host/fixture-quote.ts` with the proposed profile and cart. Check the
+country, tax basis, acquisition policy and selection version. The report
+uses fixture prices, tax and stock. It cannot reserve inventory, predict a
+live tax amount or authorize payment. Follow up with the installed checkout
+goal and host proof for this client and configuration. General mixed-mode
+support remains unavailable outside the verified local v2 profile.
+
+A refusal code describes the requested cart. A separate two-order option
+can still appear for plain items on a single schedule. Show each shipping
+charge, total and recurring disclosure. Ask the owner before changing the
+store to a two-order flow. Obtain fresh buyer consent against actual host
+quotes. Box choices and independent schedules cannot be split this way.
+
+### Diagnose a native quote refusal
+
+Pass an `onQuoteDiagnostic` callback in the options of
+`composeNativeBindings`. Bind the sink to the authorized operator context
+for that store. The callback receives the stage, reason, action and an
+opaque reference. For an exclusive tax refusal the reference identifies
+the evaluation. Otherwise it identifies this event. A pending claim needs
+the original outcome. After a price change, obtain a fresh quote and
+renew consent. For a checkout failure, reconcile the original order before
+any retry. Sink failures do not change buyer responses. Store these events
+outside browser logs and keep each store's records separate.
+
+### Limits of the mixed checkout exercise
+
 This exercise covers a single plan, one address, one currency, tax-inclusive
 catalogue prices and sandbox payments. For fixed or configurable boxes
 and component refunds, follow [Sell a virtual bundle](../how-to/build/bundles.md#sell-a-virtual-bundle).
@@ -239,7 +273,15 @@ If the starter reports `activationPending: true` on a paid order, keep
 showing that order. Reading its status does not retry activation. After an
 interruption, the operator can finish it in the local Compose project.
 
-From the starter root, set `ORDER_UUID` to the original `orderRef` and
+An operator with local runtime database access can find pending orders without
+a subscription ID. Run `./lifecycle activation-gaps --configuration "$CONFIGURATION"`
+inside the application container. This read lists up to 100 of the oldest paid
+starter orders for that configuration, with the order reference, age in seconds
+(null if settlement time is unavailable), operation and next action. Check
+`truncated` and repeat after resolving entries. For `escalate`, contact the
+provider or grouped purchase owner. Never request a second payment.
+
+For `repair-activation`, set `ORDER_UUID` to the original `orderRef` and
 `CONFIGURATION` to the store configuration used for that purchase. Run
 
 ```sh

@@ -675,6 +675,13 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
     assert.equal((verified as { ok: boolean }).ok, true);
 
     await page.goto(`${usBaseUrl}${routes.account[primaryLocale]}?sub=${subRow.id}`);
+    const editor = page.locator('[data-profile-editor]');
+    const phone = editor.locator('input[name="phone"]');
+    await phone.fill('415 555 0123');
+    await editor.locator('button[type="submit"]').click();
+    await expect(phone).toHaveValue('+14155550123');
+    await page.reload();
+    await expect(phone).toHaveValue('+14155550123');
     const addressSection = page.locator('form').filter({ has: page.locator('input[name="subscriptionRef"]') }).first();
     await expect(addressSection.locator('input[name="subdivisionCode"]')).toBeVisible();
     await addressSection.locator('input[name="subscriptionRef"]').fill(subRow.id);

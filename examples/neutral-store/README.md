@@ -725,6 +725,16 @@ material refuses. A later claim must refuse a missing artifact and cannot
 regenerate its bearer. Preserve these private files separately when moving a
 store; database transfer alone does not preserve them.
 
+### Edit a US account phone
+
+For a US market, [the owned account policy](owned/acquisition-policy.ts)
+accepts ten local digits or the same number prefixed with +1. The account
+editor saves the normalized international number. Other demo markets keep
+the nine-digit profile. Upgrades preserve the store's fixed `customerAccountPolicy`.
+To opt into market selection, export `accountPolicyForMarket(country)` from
+`owned/acquisition-policy.ts` and return a complete policy for each country.
+Shipping destinations have separate validation.
+
 ### Finish a paid sandbox subscription
 
 If `checkout.read` reports `paid` with `activationPending: true`, keep the
@@ -921,3 +931,32 @@ validates before a capture observation is recorded. After successful native ingr
 an initial subscription declaration activates through its native acquisition or
 classic renewal branch. Capture and activation keep their existing transaction
 boundaries; a cross-transaction outage is not an atomicity guarantee.
+
+## Preview a shipping threshold change
+
+For a supervised edit in a clean, trusted standalone starter Git checkout
+with development dependencies installed, first confirm that the active
+resolver uses the default code policy. Inspect the host composition and
+`owned/quote-shipping.ts`. If another resolver owns delivery pricing, ask its
+owner for a preview. Use the settings CLI with a connected revision for a
+database policy. Stop if the request, store or effective source is unclear.
+Never combine a database edit with this branch operation.
+
+Run `node host/shipping-change.ts supplements 6500 default` with your profile
+and target minor units. The last argument confirms your inspection. The tool
+only supports literal thresholds in the starter's `inputs` object.
+Each sample shows the discounted product subtotal, old shipping and proposed
+shipping in minor units. These estimates exclude any additional promotions,
+carrier adjustments and tax. Verify the profile, currency, policy date, base
+commit and proposed change with the owner. The digest identifies that review
+and carries no permission by itself.
+
+After approval, repeat the command with the digest as a fourth argument.
+The tool creates a local review branch and prints its ref. A retry from the
+same clean base returns the same branch. It leaves the checkout, database
+and deployed store untouched. On conflict, inspect the edits and obtain new
+approval. Check the branch diff and build it in isolation. Repeat fresh
+quotes with and without discounts in each supported market and purchase
+mode. Confirm retained orders and renewal terms before normal review and
+deployment. Recheck the approved revision at merge. To reverse a published
+change, review a fresh proposal against the current revision.

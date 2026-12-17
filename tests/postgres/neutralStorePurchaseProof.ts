@@ -50,7 +50,7 @@ async function repairCommand(orderId, expectedExit = 0, configuration = config.i
   const password = decodeURIComponent(url.password);
   url.password = '';
   url.protocol = 'postgresql:';
-  const child = spawn(process.execPath, ['./application/lifecycle.mjs', 'repair-activation', orderId,
+  const child = spawn(process.execPath, ['./application/lifecycle.mjs', ...(orderId ? ['repair-activation', orderId] : ['activation-gaps']),
     '--configuration', configuration, '--database-url', url.href], {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { PGPASSWORD: password, PGOPTIONS: '-c lock_timeout=150ms' },
@@ -293,6 +293,13 @@ async function provePromotion({ days, today, second, regular }) {
 
 async function proveRecovery() {
   const { orderRef, read, amount } = await capture('mixed-restart@example.test');
+  const findGap = async configuration => (await repairCommand(null, 0, configuration)).gaps.find(row => row.orderRef === orderRef);
+  assert.equal(await findGap('coffee'), undefined);
+  const gap = await findGap(config.id);
+  assert.equal(gap.nextAction, 'repair-activation');
+  assert.equal(gap.operation, 'activation');
+  assert.ok(Number.isInteger(gap.ageSeconds) && gap.ageSeconds >= 0);
+  assert.deepEqual(Object.keys(gap).sort(), ['ageSeconds', 'nextAction', 'operation', 'orderRef']);
   await repairCommand(orderRef, 2, 'coffee');
   const blocker = await owner.connect();
   let subscriptionId;
@@ -309,7 +316,9 @@ async function proveRecovery() {
   }
   assert.equal((await read()).activationPending, true);
   assert.equal((await owner.query("SELECT id FROM public.subscription_terms_acceptances WHERE order_id=$1", [orderRef])).rowCount, 0);
+  assert.equal((await findGap(config.id)).operation, 'renewal_attachment');
   const runs = await Promise.all([repairCommand(orderRef), repairCommand(orderRef)]);
+  assert.equal(await findGap(config.id), undefined);
   for (const result of runs) assert.deepEqual(result, { subscriptionId, renewalAttachment: 'complete' });
   assert.deepEqual(await read(), { status: 'paid', orderRef, purchaseLines: lines });
   const counts = async () => (await owner.query("SELECT " +

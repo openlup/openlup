@@ -1,15 +1,25 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import pg, { type Pool } from 'pg';
-import { composePortalCapabilities, composeE4Capabilities } from '../host/e4-composition.ts';
+import { accountPolicyForMarket, composePortalCapabilities, composeE4Capabilities } from '../host/e4-composition.ts';
 import { configurations } from '../owned/store.config.ts';
 import { type ActionContext } from '../host/bindings.ts';
 import { returnRequestCreateSchema } from '@openlup/platform/commerce';
 import { createCustomerSavedAddressRequestSchemas } from '@openlup/platform/shipping';
-import { savedAddressValidation } from '../owned/acquisition-policy.ts';
+import { customerAccountPolicy, savedAddressValidation } from '../owned/acquisition-policy.ts';
 
 const context: ActionContext = { actor: { customerRef: null, operatorRef: 'verified-operator' },
   commandKey: 'hold-command-123456', config: Object.values(configurations)[0]! };
+
+test('upgraded stores retain the merchant phone policy until they opt into market selection', () => {
+  const fixed = { ...customerAccountPolicy, phone: { callingCode: '88', localDigits: 9 } };
+  const legacy = { customerAccountPolicy: fixed };
+  assert.equal(accountPolicyForMarket('US', legacy), fixed);
+  const selected = { ...fixed, phone: { callingCode: '1', localDigits: 10 } };
+  assert.equal(accountPolicyForMarket('US', {
+    ...legacy, accountPolicyForMarket: country => country === 'US' ? selected : fixed,
+  }), selected);
+});
 
 for (const config of Object.values(configurations)) {
   test(`${config.id}: owned local saved-address format accepts and refuses before storage`, async () => {
