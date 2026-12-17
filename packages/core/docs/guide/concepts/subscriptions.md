@@ -452,7 +452,7 @@ The timeline grants no write permission. Keep the case and order IDs together.
   A reservation alone cannot establish payment.
 - For `review_shipment_admission`, check that the host allows fulfillment.
   Use `createPostgresFulfillmentShipmentSpinePort` from
-  `@openlup/platform/fulfillment/native` as `shipmentPort` for local writes only.
+  `@openlup/platform/fulfillment` as `shipmentPort` for local writes only.
   If the native shipment has yet to be created, call
   `binding.admitStockWaitShipment({ caseId, orderId, portKey, shipmentPort })` on the result of
   `createNativeSubscriptionBinding`. Supply the configured shipment port key.
