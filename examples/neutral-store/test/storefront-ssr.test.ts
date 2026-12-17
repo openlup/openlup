@@ -17,6 +17,7 @@ import { clientForPath, fixtureBuildInputDigest, inspectClientBuild, inspectClie
 import { matchesClientPrefix, readClientUnit } from '../client-unit.mjs';
 import { configurations, defaultConfigurationId } from '../owned/store.config.ts';
 import { isConfiguredLocale } from '../shared/locales.ts';
+import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import { market } from '../owned/market.config.ts';
 import { evaluateOffer } from '../shared/offer.ts';
 import { buildSsrOffersBySku } from '../host/server.ts';
@@ -284,14 +285,14 @@ test('SSR offer lookup preserves the first matching SKU and falls back when that
   const config = configurations[defaultConfigurationId]!;
   const [product] = config.offer.products;
   assert.ok(product);
-  const first = { ...product, permittedPurchaseModes: ['one_time'] as const };
+  const first: StarterCatalogueItem = { ...product, permittedPurchaseModes: ['one_time'] };
   const later = { ...first, unitPrice: { ...first.unitPrice, amountMinor: first.unitPrice.amountMinor + 100 } };
   const origin = 'https://example.invalid';
   const path = routes.home.en;
   const offers = buildSsrOffersBySku(config, origin, path, [first, later]);
   const price = (amount: number) => formatDecimalAmount(toDisplayAmount(amount, first.unitPrice.currency));
   assert.equal(offers[first.sku]?.[0]?.price, price(first.unitPrice.amountMinor));
-  const unavailable = { ...first, permittedPurchaseModes: ['subscription'] as const };
+  const unavailable: StarterCatalogueItem = { ...first, permittedPurchaseModes: ['subscription'] };
   const fallback = buildSsrOffersBySku(config, origin, path, [unavailable, later]);
   assert.equal(fallback[first.sku]?.[0]?.price, price(later.unitPrice.amountMinor));
 });
