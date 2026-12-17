@@ -1,7 +1,9 @@
+import type { PaymentProviderProfile } from "@openlup/platform/payments/contracts";
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { createPostgresInvoiceStore } from "@openlup/platform/invoicing";
 import { createPostgresCustomerOrderHistoryReadStore, readCustomerOrderDetail, toOrderMoneyHeader, toOrderMoneyItem } from "@openlup/platform/account-support";
+import { createPostgresCommerceReconciliationReadPort } from "@openlup/platform/commerce/server/postgres";
 import { deriveOrderMoney } from "@openlup/platform/commerce";
 import { createPostgresOrderRefunds, type OrderRefundCommand } from "@openlup/platform/payments";
 import type { PaymentRefundCreateRequest } from "@openlup/platform/payments/contracts";
@@ -11,7 +13,8 @@ import { orderRefunds } from "../../examples/neutral-store/shared/account-operat
 import { bundleFixture, makeBundleOrder } from "./checkoutBundleFixture.js";
 import type { LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
 
-type Payment = (orderId: string, at: string, total: number, currency?: string) => Promise<{
+type Payment = (orderId: string, at: string, total: number, currency?: string, profile?: PaymentProviderProfile) => Promise<{
+  dispute(): Promise<string>;
   refund(status: "partially_refunded" | "refunded", amount: number, label: string, key?: string, observation?: Record<string, unknown> | null): Promise<unknown>;
 }>;
 
@@ -38,6 +41,64 @@ function harness(env: LifecycleInstallation, orderId: string, loseResponse = fal
 
 export function installOrderRefundTests(getEnv: () => LifecycleInstallation, capture: Payment,
   discountedOrder: () => Promise<{ orderId: string; clientId: string }>) {
+  it("keeps a replayed full chargeback separate from refunds and allocations", async () => {
+    const env = getEnv();
+    const { orderId } = await makeBundleOrder(env, 0, "XTS");
+    const payment = await capture(orderId, new Date().toISOString(), 7799, "XTS");
+    const report = createPostgresCommerceReconciliationReadPort(env.owner, {
+      installation: "fixture", provider: "synthetic-provider", account: "fixture", mode: "test",
+    });
+    const id = await payment.dispute();
+    const result = await report.read([orderId]);
+    expect(result.rows).toMatchObject([{ eligible: true, capturedMinor: "7799", refundedMinor: null,
+      capturedLessRefundsMinor: null, refundObservations: [], refundAllocations: [],
+      disputeObservations: [{ evidenceId: id, kind: "chargeback", amountMinor: "7799" }] }]);
+    expect(await payment.dispute()).toBe(id);
+    expect((await report.read([orderId])).digest).toEqual(result.digest);
+  });
+
+  it("links only the last increment of a cumulative refund without changing payment totals", async () => {
+    const env = getEnv();
+    const { orderId } = await makeBundleOrder(env, 0, "XTS");
+    const profile: PaymentProviderProfile = (await env.runtime.query(
+      "SELECT * FROM public.payment_provider_profile(NULL) WHERE refund_kind='cumulative-snapshot' ORDER BY provider LIMIT 1",
+    )).rows[0];
+    const payment = await capture(orderId, new Date().toISOString(), 7799, "XTS", profile);
+    const report = createPostgresCommerceReconciliationReadPort(env.owner, {
+      installation: "fixture", provider: profile.provider, account: "fixture", mode: "test",
+    });
+    const external = createPostgresOrderRefunds({ db: env.runtime, adapter: { capabilities: {
+      providerKind: profile.provider, supportedCurrencies: ["XTS"], refundCreate: "unsupported", refundObservation: "supported",
+    } } });
+    await payment.refund("partially_refunded", 3900, "first");
+    await payment.refund("refunded", 7799, "last");
+    const before = await report.read([orderId]);
+    expect(before.rows).toMatchObject([{ eligible: true, evidencedRefundMinor: "7799", refundedMinor: null, refundAllocations: [] }]);
+    const link = { ...harness(env, orderId).command(2), providerEventId: `evt:${orderId}:last` };
+    const accepted = await external.recordExternal(link);
+    expect(accepted).toMatchObject({ status: "settled", amountMinor: 3899 });
+    const after = await report.read([orderId]);
+    expect(after.rows).toMatchObject([{ evidencedRefundMinor: "7799", refundedMinor: null, capturedLessRefundsMinor: null,
+      allocationStatus: "partial", refundAllocations: [{ amountMinor: "3899" }], disputeObservations: [] }]);
+    expect(after.totals).toEqual(before.totals);
+    expect(after.digest).not.toEqual(before.digest);
+    expect(await external.recordExternal(link)).toEqual({ ...accepted, replayed: true });
+    expect((await report.read([orderId])).digest).toEqual(after.digest);
+    const db = await env.owner.connect();
+    try {
+      await db.query("BEGIN");
+      // A stale link to the earlier snapshot must not reassign the later increment.
+      await db.query(`UPDATE public.payment_order_refund_requests a SET evidence_id=r.id
+        FROM public.payment_refund_evidence r WHERE a.intent_id=$1 AND r.payment_intent_id=a.intent_id
+          AND r.amount_minor=3900`, [after.rows[0]!.intentId]);
+      const conflict = await createPostgresCommerceReconciliationReadPort(db, {
+        installation: "fixture", provider: profile.provider, account: "fixture", mode: "test",
+      }).read([orderId]);
+      expect(conflict.rows).toMatchObject([{ allocationStatus: "conflict", refundAllocations: [],
+        evidencedRefundMinor: "7799" }]);
+    } finally { await db.query("ROLLBACK"); db.release(); }
+  });
+
   it("reverses the actual discounted units, inclusive VAT, then only the remaining payment including shipping", async () => {
     const env = getEnv();
     const { orderId, clientId } = await discountedOrder();
@@ -137,6 +198,13 @@ export function installOrderRefundTests(getEnv: () => LifecycleInstallation, cap
     expect(await settle()).toEqual({ ...result, replayed: true });
     expect(await port.forOperator({ orderId })).toMatchObject([{ status: "settled", amountMinor: 7799 }]);
     expect(calls).toHaveLength(route === "requested" ? 1 : 0);
+    if (route !== "legacy") {
+      const report = await createPostgresCommerceReconciliationReadPort(env.owner, {
+        installation: "fixture", provider: "synthetic-provider", account: "fixture", mode: "test",
+      }).read([orderId]);
+      expect(report.rows).toMatchObject([{ capturedMinor: "7799", evidencedRefundMinor: "7799", refundedMinor: null, disputeObservations: [],
+        allocationStatus: "complete", refundAllocations: [{ amountMinor: "7799" }] }]);
+    }
   });
 
   it.each([

@@ -1,6 +1,9 @@
+import { settlementAdjustmentColumns } from "./settlementAdjustments.js";
+
 // One statement gives the entire batch one MVCC snapshot. Only selected facts
 // cross the database boundary. Never return the raw quote or provider payload.
-export const settlementQuery = `
+function query(extra: string, checks: string, pending = "") {
+  return `
 WITH batch AS MATERIALIZED (
  SELECT key.id, o.id IS NOT NULL AS present, o.total_amount_minor AS total, o.currency_code AS currency,
    o.status, o.money_version, o.tax_minor, o.metadata#>'{quoteSnapshot,quote}' AS quote,
@@ -47,8 +50,8 @@ WITH batch AS MATERIALIZED (
  LEFT JOIN public.subscription_renewal_operations op ON op.id=c.renewal_operation_id AND op.subscription_id=c.subscription_id
    AND op.operation_fingerprint=o.renewal_operation_fingerprint AND op.cycle_snapshot=o.metadata->'cycleSnapshot'
  LEFT JOIN public.subscription_cycle_preparations p ON p.order_id=o.id
-)
-SELECT b.id AS "orderId", b.present, b.currency, b.total::text, b.status AS "orderStatus",
+)${pending}
+SELECT ${extra} b.id AS "orderId", b.present, b.currency, b.total::text, b.status AS "orderStatus",
  b.intent, b.cycle_id AS "cycleId", b.renewal_id AS "renewalId", b.activated,
  CASE WHEN b.money_version IS NOT NULL THEN b.paid#>>'{money,mode}' ELSE b.quote#>>'{context,mode}' END AS mode, b.money_version AS version,
  b.paid->>'kind' AS "readKind",
@@ -93,7 +96,7 @@ SELECT b.id AS "orderId", b.present, b.currency, b.total::text, b.status AS "ord
  EXISTS(SELECT FROM public.payment_truth_events v WHERE v.settlement_intent_id=b.intent AND v.review_required_at IS NOT NULL) AS review,
  (SELECT jsonb_agg(jsonb_build_object('id',r.source_evidence_id,'amount',r.amount_minor::text,
     'same',r.event_id=t.id AND r.payment_attempt_id=e.payment_attempt_id AND r.currency=b.currency
-      AND re.settlement_intent_id=b.intent AND re.payment_attempt_id=e.payment_attempt_id AND re.provider=e.provider,
+      AND re.settlement_intent_id=b.intent AND re.payment_attempt_id=e.payment_attempt_id AND re.provider=e.provider ${checks},
     'sameScope',CASE WHEN jsonb_typeof(e.payload->'livemode')='boolean'
       AND jsonb_typeof(re.payload->'livemode')='boolean'
       AND jsonb_typeof(e.payload->'providerAccountRef')='string'
@@ -153,3 +156,33 @@ LEFT JOIN public.subscription_renewal_outcomes sr ON sr.renewal_operation_id=b.s
      AND terminal.outcome=sr.outcome AND terminal.external_ref=sr.external_ref
      AND terminal.operation_fingerprint=sr.operation_fingerprint AND terminal.occurred_at=sr.occurred_at)
 ORDER BY b.id`;
+}
+
+export const settlementQuery = query("", "");
+export const reconciliationQuery = query(
+  `${settlementAdjustmentColumns}
+   EXISTS (SELECT FROM pending_refunds p WHERE p.provider=e.provider
+     AND (p.payment_attempt_id=e.payment_attempt_id OR p.provider_payment_id=e.provider_payment_id)
+     AND (jsonb_typeof(p.mode)='boolean' AND p.mode<>e.payload->'livemode') IS NOT TRUE
+     AND (jsonb_typeof(p.account)='string' AND nullif(btrim(p.account#>>'{}'),'') IS NOT NULL
+       AND p.account<>e.payload->'providerAccountRef') IS NOT TRUE
+     AND NOT EXISTS (SELECT FROM public.payment_refund_evidence r
+       WHERE r.source_evidence_id=p.id AND r.payment_intent_id=b.intent
+         AND r.event_id=t.id AND r.payment_attempt_id=e.payment_attempt_id)) AS "unappliedRefund",
+   to_char(statement_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "observedAt",`,
+  `AND re.signature_verified AND re.event_type='payment.refunded' AND re.currency=b.currency
+      AND re.provider_payment_id=e.provider_payment_id AND r.provider_reference=e.provider_payment_id`,
+  // Ingress can commit before application, even before an attempt is bound.
+  // Bound the scan by the batch's evidence IDs. Refund intent metadata can contradict the capture.
+  `, batch_references AS MATERIALIZED (
+    SELECT payment_attempt_id, provider_payment_id FROM public.payment_provider_attempt_evidence
+    WHERE provider=$2 AND settlement_intent_id IN (SELECT intent FROM batch)
+  ), pending_refunds AS MATERIALIZED (
+    SELECT p.id, p.provider, p.payment_attempt_id, p.provider_payment_id,
+      p.payload->'livemode' AS mode, p.payload->'providerAccountRef' AS account
+    FROM public.payment_provider_attempt_evidence p
+    WHERE p.provider=$2 AND p.signature_verified AND p.event_type='payment.refunded'
+      AND (p.payment_attempt_id IN (SELECT payment_attempt_id FROM batch_references)
+        OR p.provider_payment_id IN (SELECT provider_payment_id FROM batch_references))
+  )`,
+);
