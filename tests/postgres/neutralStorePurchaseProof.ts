@@ -199,7 +199,8 @@ async function provePromotion({ days, today, second, regular }) {
     assert.equal((await owner.query("SELECT id FROM public.subscription_terms_acceptances WHERE order_id=$1", [orderRef])).rowCount, 1);
   }
   if (fixture.checkpoint) {
-    await login();
+    // Carry an outstanding login across the interruption, including its original expiry.
+    await exchange('auth.request', { email: 'promo-renewal@example.test' });
     const { createPostgresPlatformJobRunLedger } = await import('@openlup/platform/job-ledger');
     const ledger = createPostgresPlatformJobRunLedger(runtime, {
       releaseCorrelation: () => ({}), defaultFailureReason: 'renewal_run_failed',
@@ -404,10 +405,10 @@ async function mount(options) {
 }
 async function login() {
   const email = 'promo-renewal@example.test';
-  await exchange('auth.request', { email });
   const messages = await (await import('node:fs/promises')).readFile('.context/captured-messages/identity.jsonl', 'utf8');
   const challenge = messages.trim().split(String.fromCharCode(10)).map(JSON.parse).filter(m => m.email === email).at(-1);
   await exchange('auth.verify', { token: challenge.token });
+  assert.equal((await reply('auth.verify', { token: challenge.token })).code, 'starter_auth_invalid');
 }
 try {
   if (!fixture.restoredAt) await applyDemoSeed(config, { connection: owner, installRole: 'postgres', runtimeRole: 'starter_runtime', close: async () => {} });

@@ -959,13 +959,16 @@ describe.sequential('installed quote proofs', () => {
       const orders = await pool.query('SELECT id, client_id, status, total_amount_minor FROM public.commerce_orders ORDER BY id');
       const accounts = await pool.query('SELECT id, principal_id FROM public.clients ORDER BY id');
       expect(orders.rows.filter(row => row.status === 'paid')).toHaveLength(1);
-      expect(accounts.rows.some(row => row.principal_id)).toBe(true);
-      return { accounts: accounts.rows, orders: orders.rows };
+      const login = await pool.query('SELECT id, client_id, principal_id, expires_at FROM public.customer_identity_challenges ORDER BY id');
+      expect(login.rows).toHaveLength(1);
+      expect(login.rows[0].client_id).toBe(orders.rows.find(row => row.status === 'paid').client_id);
+      expect(accounts.rows.map(row => row.id)).toContain(login.rows[0].client_id);
+      return { accounts: accounts.rows, orders: orders.rows, challenges: login.rows };
     } finally { await pool.end(); }
   }
 
-  // The target needs its own role catalogue. Provision it from the installed
-  // migrations, then restore database objects with their original grants.
+  // Schema replay through pg_restore normalizes ACLs and column positions.
+  // Restore data into the exact installed schema on a disposable target only.
   async function restorePaidStore(source: string, resume: (ownerUrl: string, runtimeUrl: string, started: number) => void) {
     const before = await checkpoint(source);
     const started = Date.now();
@@ -975,11 +978,19 @@ describe.sequential('installed quote proofs', () => {
       { maxBuffer: 64 * 1024 * 1024, timeout: 30_000 });
     const target = await setupQuoteTemplateCluster(name);
     try {
-      await target.bootstrap.query('CREATE DATABASE neutral_store');
-      execFileSync('docker', ['exec', '-i', name, 'pg_restore', '-U', 'postgres',
-        '--single-transaction', '--exit-on-error', '-d', 'neutral_store'], { input: archive, timeout: 30_000 });
+      await target.bootstrap.query('CREATE DATABASE neutral_store TEMPLATE template_migrated');
       await target.bootstrap.query("COMMENT ON DATABASE neutral_store IS 'openlup-neutral-store-demo-v1'");
       const ownerUrl = target.container.connectionStringFor('neutral_store');
+      const empty = new Pool({ connectionString: ownerUrl });
+      try {
+        const { rows } = await empty.query<{ relation: string }>(`SELECT format('%I.%I', schemaname, tablename) AS relation
+          FROM pg_tables WHERE schemaname NOT IN ('information_schema','pg_catalog') ORDER BY 1`);
+        await empty.query(`BEGIN; SET LOCAL session_replication_role=replica;
+          TRUNCATE ${rows.map(row => row.relation).join(',')}; COMMIT`);
+      } finally { await empty.end(); }
+      execFileSync('docker', ['exec', '-i', '--env', 'PGOPTIONS=-c session_replication_role=replica', name,
+        'pg_restore', '-U', 'postgres', '--data-only', '--single-transaction', '--exit-on-error', '-d', 'neutral_store'],
+        { input: archive, timeout: 30_000 });
       expect(await checkpoint(ownerUrl)).toEqual(before);
       const runner = migrations.createPlatformPostgresMigrationRunner({ connectionString: ownerUrl }, { installation: selection });
       await runner.apply();
