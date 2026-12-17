@@ -5,6 +5,7 @@
 // the same time for every presented token of the secret's byte length, so a mismatch reveals no
 // matching prefix; a token of another byte length (including any non-ASCII one) is refused first.
 
+import { hasCronSecret } from "../_internal/hasCronSecret.js";
 import { timingSafeEqualString } from "../_internal/timingSafeEqual.js";
 
 import type { PlatformHttpRequest } from "@openlup/core/platform-runtime";
@@ -15,10 +16,6 @@ export function bearerToken(req: PlatformHttpRequest): string | null {
   const header = Array.isArray(auth) ? auth[0] : auth;
   if (typeof header !== "string") return null;
   return header.match(/^Bearer\s+(.+)$/i)?.[1]?.trim() ?? null;
-}
-
-export function hasCronSecret(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
 }
 
 /** True when the presented token equals the configured secret, compared in constant time. */

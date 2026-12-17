@@ -281,8 +281,8 @@ finish fails with `scheduled_job_finish_refused:<id>`.
 
 The HTTP entry accepts GET and POST and reads one `CRON_SECRET` per request.
 Missing, blank or non-string configuration returns 503. A mismatched bearer
-returns 401. Updating the secret immediately retires the old token. For
-overlapping rotation or signed triggers, verify credentials in your host
+returns 401. The old token stops working when the host’s `env()` callback
+returns the new secret. For overlapping rotation or signed triggers, verify credentials in your host
 before calling `runScheduledJob`. Bind signatures to the request and enforce
 freshness and replay protection. `resolveInvocation` only supplies metadata
 after authorization.
