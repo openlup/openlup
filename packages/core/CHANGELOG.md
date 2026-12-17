@@ -10,6 +10,15 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.15.0]
+
+- Publishable on the npm `latest` dist-tag as `1.15.0`, from tag
+  `openlup-core-v1.15.0`.
+
+Installed context search recognizes more English and Polish terms for
+renewal intervals, payment retries, late deliveries, acquisition offers,
+sandbox activation recovery and refund reconciliation.
+
 ## [1.14.0]
 
 - Publishable on the npm `latest` dist-tag as `1.14.0`, from tag
@@ -122,12 +131,3 @@ keep a compatible entry you already own. Verify it through the starter settings 
 `commerce_setting_unknown`. A non-boolean value fails the settings check.
 The binding reads the existing `owned/renewal.config.ts` value. No installed
 policy or provider changes are required. No `@openlup/core` code changes required.
-
-## [1.12.0]
-
-- Publishable on the npm `latest` dist-tag as `1.12.0`, from tag
-  `openlup-core-v1.12.0`.
-
-- Updated the reader guide (`configure-settings.md`, `settings-catalogue.md`, `cli.md`, `maturity.md`, `adopt-from-npm.md`, `customize-the-starter.md`, `resume-checkout-in-the-browser.md`) for `openlup settings diff`, CLI-only `openlup settings apply`, `defineAppSetting`/`bindInstalledSettings`, promoted `@openlup/platform/storefront` and `@openlup/platform/marketing` exports, and the starter's `owned` `package.json` and host provider-slot layout. No `@openlup/core` runtime export or schema change.
-
-Migration: None for `@openlup/core` imports. Starters upgraded from `1.11.0` move `package.json` to `owned` ownership and gain the host provider slot and installed-settings bindings (`examples/neutral-store/owned/settings-host.ts`).

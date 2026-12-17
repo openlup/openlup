@@ -10,6 +10,65 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.15.0]
+
+- Publishable on the npm `latest` dist-tag as `1.15.0`, from tag
+  `openlup-platform-v1.15.0`.
+
+Customer account mutation schemas accept a ten-digit local phone number
+when configured with calling code 1. Existing nine-digit policies are unchanged.
+
+Migration: No database change is required. Select the new policy in the
+account host when serving this numbering plan.
+
+New subscription drafts using the acquisition adapter protect campaign
+selection through commit, including an empty region. A concurrent definition
+write can require a fresh quote even if it concerns another region. Saved
+receipts retain their original terms.
+
+Migration: Apply the native forward `20261207140022_promotion_scope_lock.sql`
+before upgrading the checkout server. The runtime needs execute access to
+`public.commerce_lock_promotion_scope()` through the service role. No direct
+write grant is required.
+
+- The scheduler HTTP entry refuses malformed bearer headers with 401 and treats blank or non-string cron configuration as missing (503). The shared comparison refuses empty credentials.
+
+Migration: Set a nonblank string for `CRON_SECRET`. Whitespace-only configuration previously returned 401.
+
+- Offer pricing excludes a product for missing prices only when no sibling quote fails for another reason.
+- Classic package edits refuse a currency change between current and desired prices, including frozen comparisons.
+- When a changed quote has no context, `mergeSubscriptionAgreedQuote` accepts an optional complete `fallbackContext` from the host. A live context wins as a whole. Without either, the existing subscription context applies.
+
+Migration: No action required. Supply only trusted subscription context when opting into the fallback.
+
+An automatic renewal with a prepared payment attempt now returns
+`awaiting_provider` when the original payment channel is unavailable.
+Restore that channel to reconcile the original attempt on a later run.
+
+Settlement reads now require an active activation record before counting a
+subscription purchase. They reject malformed typed refund evidence and include
+verified native sandbox renewals in test reports. Repeat affected reads to
+refresh saved totals.
+
+Migration: Grant the dedicated reporting role read access to
+`subscription_renewal_outcomes` before updating the reader. No schema change
+is required.
+
+The PostgreSQL reconciliation reader can match cumulative and incremental
+refunds against complete statements, distinguish confirmed zero from missing
+coverage, and report disputes and refund allocations separately.
+The card adapter now retains signed mode and account scope for new disputes.
+Existing events without scope are not backfilled.
+
+Migration: Existing settlement reads are unchanged. To opt in, grant the
+dedicated reporting role read access to payment provider transitions and
+order refund requests. Configure a trusted statement source for exact totals.
+See the orders guide. No schema change is required.
+
+Native subscription hosts can use `admitStockWaitShipment` to create the
+shipment and resume a paid stock wait in one transaction. `stockWaitTimeline`
+summarizes an operator case and suggests the next check.
+
 ## [1.14.0]
 
 - Publishable on the npm `latest` dist-tag as `1.14.0`, from tag
@@ -232,37 +291,3 @@ before starting the updated native subscription job.
 
 Migration: Apply `20261207140005_subscription_stock_wait_job_limits.sql` before
 starting the updated native subscription job.
-
-## [1.12.0]
-
-- Publishable on the npm `latest` dist-tag as `1.12.0`, from tag
-  `openlup-platform-v1.12.0`.
-
-- Promote `@openlup/platform/storefront` display-amount (`DisplayAmount`, `toDisplayAmount`, `displayAmountSchema`, `formatAmount`, `formatDecimalAmount`, `toReportingNumber`), quote (`QuoteView`, `projectQuoteView`, `quoteViewSchema`, `QuoteDisclosure`, `QuoteDisclosureKind`, `QuoteNotAcceptableReason`, `createQuoteSession`, `QuoteSession`, `QuoteSessionBindings`, `QuoteSessionSnapshot`), and subscription action availability (`evaluateSubscriptionActionAvailability`, `subscriptionFactsSchema`, `SubscriptionFacts`, `SubscriptionActionPolicy`, `SubscriptionActionAvailability`, `SubscriptionLifecycleStatus`, `SubscriptionActionName`) exports, along with `productWithOffersLd` (`ProductOfferFacts`, `UnitPriceSpecificationLd`, `ProductOfferLd`) in `@openlup/platform/marketing`, from experimental to stable.
-
-Migration: None required; existing imports and call sites remain source- and runtime-compatible.
-
-- `@openlup/platform`: Added `openlup settings diff`, CLI-only `openlup settings apply` (`--dry-run`, `--expected-revision`, and `--export-sql --rail native|managed`), `--database-url-file <path>`, and `openlup settings check --all-configurations` backed by a unified 19-key installed-settings registry with `pg_catalog` rail probing, `FOR UPDATE` + revision-reuse/CAS guards, savepoint-isolated `diff` reads, and kill-switch protection (`operational_control_forbidden`), while keeping `openlup settings mcp` strictly read-only. Added `@experimental` type export `SettingWriter` (`@openlup/platform/operations/server`), plus six documented refusal codes.
-
-Migration: All `@openlup/platform/operations/server` additions (`SettingWriter`, `writers`, `diff`, `apply`, `--database-url-file`, and `check --all-configurations`) are backward-compatible; existing `runSettingsCommand` and `SettingsAppBindings` callers require no code changes (`Before: import type { SettingDescriptor } from "../contracts/settings.js";` -> `After: import type { SettingDescriptor, SettingRefusal } from "../contracts/settings.js";` in `operations-server.api.md`).
-
-- `@openlup/platform`: Added `@experimental` settings binding helpers `defineAppSetting` and `bindInstalledSettings` (`@openlup/platform/operations/server`), added `@experimental` `taxDeferralCapMs` override on `AutomaticRenewalRunDeps` (`@openlup/platform/subscriptions`), widened `SubscriptionSaveOfferPresentation` pause presets with `"2_months"` (`@openlup/platform/subscriptions/contracts` and `createPostgresSubscriptionSaveOfferAcceptor`), and catalogued `subscriptions.renewalTaxDeferralCapHours` and `identity.operatorInvitationTtlSeconds` in `settings-catalog.json`.
-
-Migration: All additions are backward-compatible. Consumers switching exhaustively over `SubscriptionSaveOfferPresentation` `pausePreset` (`Before: "2_weeks" | "1_month" | "indefinite"`; `After: "2_weeks" | "1_month" | "2_months" | "indefinite"`) should handle `"2_months"` (`{ unit: "days", value: 61 }`); existing `AutomaticRenewalRunDeps` and `SettingsAppBindings` callers require no changes.
-
-- Admit optional declared channel widths alongside tier-required widths when
-  evaluating storefront readiness verdicts in `evaluateStorefrontFlow`, while
-  keeping unsupported widths refused and preserving planted-defect reporting for
-  admitted optional widths.
-
-Migration: None required; existing `postgres_sandbox` verdict sets continue to
-require `1280px`, and supplying additional `320px` verdicts now validates cleanly
-without spurious width-incompatibility findings.
-
-- Add the experimental `evaluateStorefrontPublishGate` verifier on
-  `@openlup/platform/lifecycle` to evaluate externally collected browser
-  proof verdicts against expected build digests, `ci` build provenance,
-  default zero-adapter observation, and package-owned database observers.
-
-Migration: None. Additive experimental export `evaluateStorefrontPublishGate`
-plus its input, finding, and report types on `@openlup/platform/lifecycle`.
