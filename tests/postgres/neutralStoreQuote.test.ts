@@ -1669,7 +1669,7 @@ describe.sequential('installed quote proofs', () => {
     beforeAll(async () => { fixture = await database.setup(); }, postgresSetupTimeoutMs);
     afterAll(database.teardown, postgresTeardownTimeoutMs);
 
-    it('seeded_product_quote_succeeds_with_active_published_product', () => {
+    it('quotes a released and activated SKU in both modes through the installed host', () => {
       const script = String.raw`
         import assert from 'node:assert/strict';
         import { createHash, randomUUID } from 'node:crypto';
@@ -1690,6 +1690,11 @@ describe.sequential('installed quote proofs', () => {
         import { dispatchAction, pendingBindings } from './application/host/bindings.ts';
         import { editorQuotePorts } from './application/host/editor-ports.ts';
         import { createPostgresRoleFreeTransactionLane } from '@openlup/platform/data';
+        import { bindScenarioServer } from ${JSON.stringify(scenarioHelper)};
+        import { composeNativeBindings } from './application/host/native-composition.ts';
+        import { createOriginPolicy } from './application/host/origin-policy.ts';
+        import { createApplication } from './application/host/server.ts';
+        import { set } from './application/shared/policy.ts';
         const config = configurations.coffee;
         const owner = new pg.Pool({connectionString:fixture.ownerUrl});
         const runtime = new pg.Pool({connectionString:fixture.runtimeUrl});
@@ -1739,12 +1744,12 @@ describe.sequential('installed quote proofs', () => {
           const operator = await commands.authorize(actorId);
           assert.ok(operator);
           const netContent = { dimension:'mass',unit:'openlup:g',scale:0,unscaled:'100' };
-          const build = (slug,sku,sequence,presentation={title:'Published article',routePath:{en:'/products/'+slug}}) =>
+          const build = (slug,sku,sequence,presentation={title:'Published article',routePath:{en:'/products/'+slug}}, subscription=false) =>
             buildCatalogReleaseDraftV3({ namespace:'fixture', type, slug, name:'Published article', presentation,
             document:{details:{z:'Zażółć',a:['曲', '🌿']}}, skus:[{
               code:sku,title:'Published article',options:{},netContent,grossMass:{...netContent,unscaled:'120'},
               identifiers:[{scheme:'gs1:gtin',issuer:'fixture',value:catalogInternalGtin(sequence),packagingLevel:'unit'}],
-              sell:{oneTime:true,subscription:false},logisticsRef:'fixture:logistics/article',
+              sell:{oneTime:true,subscription},logisticsRef:'fixture:logistics/article',
             }] });
           async function publish(draftId,revision,payload,expectedHead,changes=[]) {
             const canonicalCommand = canonicalCatalogDraftJson({schemaVersion:payload.schemaVersion,action:revision === 1 ? 'create' : 'revise',
@@ -1776,7 +1781,7 @@ describe.sequential('installed quote proofs', () => {
           const seedQuote = async () => (await quotes.quote(seedRequest,context,undefined,at)).snapshot.quote.totalGross;
           const original = await seedQuote();
           const draftId = randomUUID(), slug = 'published-article', sku = 'PUBLISHED-ARTICLE';
-          const {release,activation} = build(slug,sku,1020);
+          const {release,activation} = build(slug,sku,1020,undefined,true);
           const released = await publish(draftId,1,release.payload,null);
           assert.deepEqual(await dispatchAction(bindings,'storefront.catalogue',{},context), {ok:true,value:{products:config.offer.products}});
           assert.deepEqual(await seedQuote(),original);
@@ -1802,6 +1807,51 @@ describe.sequential('installed quote proofs', () => {
           assert.equal(answer.ok,true,JSON.stringify(answer));
           assert.deepEqual(answer.value.lines,[{sku,quantity:1,baseUnitMinor:2700,unitMinor:2700,lineMinor:2700}]);
           assert.equal(answer.value.currency,config.market.currency);
+          async function withMountedQuote(quoteConfig, check) {
+            const {server,port,base} = await bindScenarioServer();
+            let mounted;
+            try {
+              mounted = await composeNativeBindings(fixture.runtimeUrl,createOriginPolicy(quoteConfig,port),quoteConfig,
+                {current:'fixture-only-acceptance-key-00000000000000'});
+              server.on('request',createApplication(mounted,quoteConfig,port).listeners('request')[0]);
+              await check(async payload => (await fetch(base+'/api/actions/offer.validate',{
+                method:'POST',headers:{Origin:base,'Content-Type':'application/json','X-Starter-Request':'1',
+                  'Idempotency-Key':randomUUID()},body:JSON.stringify(payload),
+              })).json());
+            } finally {
+              await new Promise(resolve=>{server.close(resolve);server.closeIdleConnections();});
+              await mounted?.close();
+            }
+          }
+          const quoteConfig = structuredClone(config);
+          // The owned declarations admit the selection. The published DB price still owns the quote.
+          const editor = quoteConfig.subscriptionEditing.catalogue[0];
+          const mapped = { ...editor, sku, slug, groupKey:sku,
+            permittedPurchaseModes:['one_time','subscription'],unitPrice:{...editor.unitPrice,amountMinor:2500},
+            physical:{...editor.physical,primaryUnitIdentifier:{...editor.physical.primaryUnitIdentifier,
+              value:catalogInternalGtin(1020)}} };
+          quoteConfig.offer.products = [...quoteConfig.offer.products,mapped];
+          quoteConfig.subscriptionEditing.catalogue = [...quoteConfig.subscriptionEditing.catalogue,mapped];
+          quoteConfig.purchase.stock.quantities = {...quoteConfig.purchase.stock.quantities,[sku]:0};
+          const classic = quoteConfig.subscriptionOffers.classic;
+          const subscriptionRequest = { acquisitionCapability:'subscription-acquisition.v1', cart:{
+            ...publishedRequest.cart,mode:'subscription',cadenceDays:classic.defaultDays,
+          } };
+          await withMountedQuote(quoteConfig,async validate => {
+            assert.deepEqual(await validate(subscriptionRequest),{ok:false,code:'quantity_invalid'});
+            const buy = await validate(publishedRequest);
+            assert.equal(buy.ok,true,JSON.stringify(buy));
+            assert.equal(buy.value.currency,config.market.currency);
+            assert.deepEqual(buy.value.lines,[{sku,quantity:1,baseUnitMinor:2700,unitMinor:2700,lineMinor:2700}]);
+          });
+          classic.bySku = { ...classic.bySku,[sku]:[{ days:set(classic.defaultDays),quantities:set(1) }] };
+          await withMountedQuote(quoteConfig,async validate => {
+            const subscribe = await validate(subscriptionRequest);
+            assert.equal(subscribe.ok,true,JSON.stringify(subscribe));
+            assert.equal(subscribe.value.mode,'subscription');
+            assert.equal(subscribe.value.currency,config.market.currency);
+            assert.deepEqual(subscribe.value.lines,[{sku,quantity:1,baseUnitMinor:2700,unitMinor:2560,lineMinor:2560}]);
+          });
           const cart = seedRequest.cart;
           const servicing = await editorQuotePorts(runtime,config).quotePort.createServerAuthoritativeQuote({
             mode:'one_time',cadenceDays:null,promoCodes:[],lines:cart.lines,

@@ -813,6 +813,7 @@ describe("db backed commerce quote port", () => {
       taxProfile: exampleTaxProfile, supportedTaxProfiles: [exampleTaxProfile],
       regionCode: settlementProfile.regionCode, currency: offer.currency,
       hasPromotionCodePort: true, lineContext: () => ({}),
+      now: () => "2026-06-05T10:00:00.000Z",
       quoteContext: (request) => () => ({ mode: request.mode, promoCodes: request.promoCodes }),
       resolveQuoteShippingPromotions,
       resolveAutomaticQuotePromotions: vi.fn(),
@@ -841,6 +842,13 @@ describe("db backed commerce quote port", () => {
     const publicQuote = await port.createQuote(request, { oneTimeOfferPricing: offer });
     expect(JSON.stringify(publicQuote)).not.toContain(offer.priceReference);
     expect(publicQuote.quote.lines[0]).not.toHaveProperty("catalogFacts");
+    const retailVerifier = createDbBackedCommerceQuoteSnapshotVerifier(port, () => request, createQuoteResponseSchema);
+    await expect(retailVerifier.verifyQuoteSnapshot(publicQuote)).rejects.toMatchObject({ code: "QUOTE_SNAPSHOT_MISMATCH" });
+    const offerVerifier = createDbBackedCommerceQuoteSnapshotVerifier({
+      createQuote: input => port.createServerAuthoritativeQuote(input, { oneTimeOfferPricing: offer }),
+    }, () => request, createQuoteResponseSchema);
+    await expect(offerVerifier.verifyQuoteSnapshot(publicQuote)).resolves.toEqual(authoritative);
+
     // A client-supplied field cannot set the server quote option.
     const clientInput = { ...request, oneTimeOfferPricing: offer };
     expect((await port.createQuote(clientInput)).quote.subtotalGross.amountMinor).toBe(2000);
@@ -856,6 +864,12 @@ describe("db backed commerce quote port", () => {
     expect(quote.totalGross.amountMinor).toBe(3049);
     expect(quote.netTotal.amountMinor + quote.taxTotal.amountMinor).toBe(3049);
     expect((await port.createQuote({ ...split, ...{ bundlePricing } })).quote.subtotalGross.amountMinor).toBe(3000);
+    // Distinct shares for the same SKU belong to the position-keyed native bundle contract.
+    await expect(port.createServerAuthoritativeQuote({ ...split, lines: split.lines.slice(0, 2) }, {
+      oneTimeOfferPricing: { ...offer, lines: bundlePricing.map(({ sku, quantity, unitGrossMinor }) => ({
+        sku, quantity, unitGrossMinor,
+      })) },
+    })).rejects.toMatchObject({ code: "PRICING_INVARIANT_VIOLATION" });
     await expect(port.createServerAuthoritativeQuote(split, {
       bundlePricing: bundlePricing.map(part => ({ ...part, quantity: 2 })),
     })).rejects.toThrow();

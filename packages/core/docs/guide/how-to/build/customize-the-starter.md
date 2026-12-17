@@ -1187,7 +1187,9 @@ minute and five per hour per address.
   confirm the selected price list and affected SKU before resuming.
 
 After Activation, the default command verifies the publication receipts and
-live prices and reports the effective subscription figures.
+live prices and reports the effective subscription figures. Verification
+checks those saved receipts and amounts. To confirm that the SKU can be
+purchased now, request a quote from the running storefront.
 Use `--copy` to review and publish the first presentation-only successor.
 Declared amounts must match the live amounts. To keep the live prices, restore
 those declarations and retry. To change them, follow the
@@ -1211,6 +1213,51 @@ Publish body and key once the intended price is ready.
   `public/media` that matches the reference and its case. For
   `catalog_publication_media_validation_unavailable`, check file access and
   retry once verification is available.
+
+### Quote the same published SKU in both modes
+
+Use the [Release and Activation procedure](#release-price-and-activate-a-demo-product)
+with `sell: { oneTime: true, subscription: true }` for `FIELD-NOTEBOOK`.
+Keep the initial gross one-time amount at 1900 minor units. With an effective
+subscription price policy for the selected list and channel, the starter
+derives the subscription amount from that base. Read the effective figure
+and policy revision in the catalogue apply output.
+
+After Activation, add `FIELD-NOTEBOOK` to the host's owned `offer.products`
+with both purchase modes, its published SKU and product facts, and a quantity
+in `purchase.stock.quantities`. Use the same SKU in the editor catalogue.
+The demonstration's `subscriptionEditing` helper derives that entry from
+`offer.products`. Keep physical identity and localized fields consistent with
+the published product. Add a rule to `subscriptionOffers.classic.bySku`
+in `owned/store.config.ts`, preserving the other SKU rules. This example
+admits one unit on the coffee profile's 28-day cadence.
+
+```ts
+"FIELD-NOTEBOOK": [{ days: set(28), quantities: set(1) }],
+```
+
+Check that the cadence belongs to the plan's checkout domain and the quantity
+meets the SKU minimum and plan limits. Restart the application against the
+already installed database with the updated owned configuration. The demo
+seed uses those owned entries during installation. Keep the published SKU's
+database identity and pricing intact by restarting without reseeding.
+
+In the running storefront, put one unit of the new SKU in the cart, then
+request a fresh quote in each mode. In browser network tools, inspect the
+response to `POST /api/actions/offer.validate`. Check the exact SKU and
+currency in both replies. The one-time line should have `unitMinor: 1900`.
+The subscription line should have the effective amount shown in the apply
+output and retain 1900 as `baseUnitMinor`. Compare line money separately from
+shipping and promotions.
+
+On a disposable copy, remove only that SKU rule, restart, and repeat the two
+quote requests. Keep both modes in the owned product declaration. One-time
+quoting should still work, while a fresh subscription quote for the same cart
+is refused with `quantity_invalid` because the owned rule cannot admit the
+selection. Restore the rule before offering that mode again.
+
+For a virtual offer composed of several physical lines, follow the
+[fixed-price bundle recipe](quote-prices.md#price-a-fixed-one-time-offer).
 
 ### Change a product's price
 
