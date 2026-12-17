@@ -512,7 +512,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     }
     const publicBinding = operation === 'storefront.catalogue' ? activeBindings.authenticate.publicCatalogue
       : operation === 'acquisition.submit' ? activeBindings.authenticate.publicAcquisition : undefined;
-    const actor = publicBinding && publicBinding.action === activeBindings.actions[operation]
+    const actor = publicBinding && !isStoreOperation(operation) && publicBinding.action === activeBindings.actions[operation]
       ? publicBinding.requester(request)
       : await activeBindings.authenticate(request);
     const scope = request.headers[checkoutScopeHeader];
