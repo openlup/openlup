@@ -641,8 +641,10 @@ calls the typed factory and stays managed, as does `shared/config.ts`.
 
 ### Change the free shipping threshold
 
-Run `npm run settings -- show offer.freeShippingFromMinor --json` in
-the starter and check the active profile. Edit `offer.freeShippingFromMinor`
+Select the profile explicitly when the application has multiple configurations.
+For example, run
+`npm run settings -- show offer.freeShippingFromMinor --configuration coffee --json`
+with your own configuration ID. Edit `offer.freeShippingFromMinor`
 in `owned/store.config.ts` in minor currency units. Review fresh quotes
 just below the threshold and at it after discounts. Confirm the delivery
 amount and total on both sides. Changing the setting preserves shipping
@@ -677,9 +679,18 @@ terms deliberately; returning a carrier fee alone drops those policies.
 carrier quotation. See [carrier quote composition](../extend/provider-adapters.md#quote-a-carrier-shipping-rate-by-weight-at-checkout)
 for the public contract and trusted destination/weight responsibilities.
 
-From the extracted application with its selected packages installed, run
+In a full extraction with the selected packages installed, run
 `node --experimental-strip-types --test test/quote-shipping.test.ts`.
 Keep its frozen default transcript unchanged when relocating composition.
+
+A skeleton combines the owned shipping factory into `owned/policies.ts`
+and omits the full extraction's test directory. Inspect that factory and the
+managed caller in `_managed/host/quote-composition.ts`. For a committed
+skeleton using the default resolver, preview a different threshold with
+`node _managed/host/shipping-change.ts coffee 1001 default` using your
+configuration ID and target in minor units. The preview samples the default
+rule. Verify actual discounts and totals separately with fresh quotes.
+
 An offline adapter must prove the rate
 in the final total for both purchase modes and refuse an unsupported country
 before any carrier or data-port call in its resolver. The public quote engine

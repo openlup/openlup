@@ -320,6 +320,12 @@ async function renew(orderRef, days, today, second, regular) {
 async function checkPages(orderRef) {
   const { listPaidActivationGaps, orderEvidence } = await import('./application/host/acquisition-predecessors.ts');
   const empty = await orderEvidence(runtime, config, orderRef);
+  const ordered = (await owner.query('SELECT id AS "orderItemId", line_ordinal AS "lineOrdinal", quantity AS "orderedQuantity" ' +
+    'FROM public.commerce_order_items WHERE order_id=$1 ORDER BY line_ordinal', [orderRef])).rows;
+  assert.ok(ordered.length > 0);
+  assert.deepEqual(empty.orderItems, ordered);
+  assert.equal(empty.currency, config.market.currency);
+  assert.equal(empty.truncated, false);
   assert.deepEqual(empty.returnRequests, []);
   assert.deepEqual(empty.netFixedExceptions, []);
   assert.equal(await orderEvidence(runtime, { ...config, id: 'coffee' }, orderRef), null);
@@ -328,9 +334,9 @@ async function checkPages(orderRef) {
     await db.query('BEGIN');
     const page = cursor => listPaidActivationGaps(db, config, cursor);
     assert.deepEqual((await page()).gaps, []);
-    const line = (await db.query('SELECT id FROM public.commerce_order_items WHERE order_id=$1 LIMIT 1', [orderRef])).rows[0].id;
+    const line = ordered[0].orderItemId;
     const request = randomUUID();
-    await db.query("INSERT INTO public.commerce_return_requests(id,order_id,reason_code,status,refund_mode,customer_note) VALUES ($1,$2,'other','approved','partial','private')", [request,orderRef]);
+    await db.query("INSERT INTO public.commerce_return_requests(id,order_id,reason_code,status,refund_mode,refund_amount_minor,customer_note) VALUES ($1,$2,'other','approved','partial',50,'private')", [request,orderRef]);
     await db.query("INSERT INTO public.commerce_return_lines(return_request_id,order_item_id,quantity,restock_disposition,sku) VALUES ($1,$2,1,'quarantine','frozen')", [request,line]);
     const seedOperation = state => db.query("INSERT INTO public.subscription_renewal_operations " +
       "(subscription_id,scheduled_at,cycle_number,identity_key,operation_fingerprint,cycle_snapshot,state,claim_token,claimed_by,claimed_at,lease_expires_at,terminal_at,terminal_outcome) " +
@@ -341,8 +347,11 @@ async function checkPages(orderRef) {
     const pending = (await seedOperation('attempt_prepared')).rows[0].id;
     for (let attempt=0;attempt<2;attempt++) {
       const report = await orderEvidence(db,config,orderRef);
+      assert.deepEqual(report.orderItems, ordered);
+      assert.equal(report.receipt, 'unknown');
+      assert.equal(report.communication, 'unknown');
       assert.deepEqual(report.returnLines, 'unknown');
-      assert.deepEqual(report.returnRequests, [{ requestRef: request, decision: 'approved', refundMode: 'partial' }]);
+      assert.deepEqual(report.returnRequests, [{ requestRef: request, decision: 'approved', refundMode: 'partial', decisionAmountMinor: '50' }]);
       assert.deepEqual(report.netFixedExceptions, [
         { operationRef: failed, state: 'refused', nextAction: 'merchant_review' },
         { operationRef: pending, state: 'attempt_prepared', nextAction: 'reconcile_original_attempt' },
@@ -351,6 +360,12 @@ async function checkPages(orderRef) {
       assert.equal(report.inventory, 'unknown');
       assert.equal(report.nextAction, 'manual_review');
     }
+    await db.query("INSERT INTO public.commerce_order_items(order_id,line_ordinal,quantity,unit_amount_minor,line_amount_minor) " +
+      "SELECT $1,i,1,1,1 FROM generate_series(1001,1101) i", [orderRef]);
+    const capped = await orderEvidence(db,config,orderRef);
+    assert.equal(capped.orderItems.length, 100);
+    assert.deepEqual(capped.orderItems.slice(0, ordered.length), ordered);
+    assert.equal(capped.truncated, true);
     // Test group-only gaps on an active subscription with existing terms.
     await db.query("INSERT INTO public.subscription_purchase_groups(order_id,cadence_days,source_ordinals,status) " +
       "VALUES ($1,14,'{1}','pending'),($1,56,'{2}','refund_required')", [orderRef]);
@@ -562,22 +577,30 @@ try {
   await applyDemoSeed(config, { connection: owner, installRole: 'postgres', runtimeRole: 'starter_runtime', close: async () => {} });
   // This profile requires explicit base and subscription prices. The demonstration list uses a derived policy.
   const list = crypto.randomUUID(), id = crypto.randomUUID();
+  // Align the fixture's price windows with both Node (milliseconds) and PostgreSQL (microseconds).
+  const start = (await owner.query("SELECT LEAST(statement_timestamp(),$1::timestamptz) - interval '1 second' AS start",
+    [new Date().toISOString()])).rows[0].start;
   await owner.query("UPDATE public.price_lists SET status='archived'");
-  await owner.query("INSERT INTO public.price_lists(id,name,region_code,currency) VALUES($1,'Pairs','ZZ','XTS')",[list]);
+  await owner.query("INSERT INTO public.price_lists(id,name,region_code,currency,valid_from) VALUES($1,'Pairs','ZZ','XTS',$2)",[list,start]);
   for (const mode of ['one_time','subscription']) {
-    await owner.query("INSERT INTO public.price_entries(price_list_id,variant_id,mode,unit_price_minor) SELECT $1,id,$2,3900 FROM public.catalog_skus WHERE sku IN ($3,$4)",
-      [list,mode,product.sku,alternative.sku]);
+    await owner.query("INSERT INTO public.price_entries(price_list_id,variant_id,mode,unit_price_minor,valid_from) SELECT $1,id,$2,3900,$5 FROM public.catalog_skus WHERE sku IN ($3,$4)",
+      [list,mode,product.sku,alternative.sku,start]);
   }
   await owner.query("INSERT INTO public.catalog_bundles(id,code,title,status) VALUES($1,$2,'Pair','active')",[id,card.code]);
   await owner.query("INSERT INTO public.catalog_bundle_components(bundle_id,catalog_sku_id,quantity) SELECT $1,id,2 FROM public.catalog_skus WHERE sku=$2",[id,product.sku]);
-  await owner.query("INSERT INTO public.catalog_bundle_prices(bundle_id,price_list_id,mode,target_price_minor) VALUES($1,$2,'any',7799)",[id,list]);
+  await owner.query("INSERT INTO public.catalog_bundle_prices(bundle_id,price_list_id,mode,target_price_minor,valid_from) VALUES($1,$2,'any',7799,$3)",[id,list,start]);
   const configurableId = crypto.randomUUID();
   await owner.query("INSERT INTO public.catalog_bundles(id,code,title,status,composition_constraint) VALUES($1,$2,'Pick','active',$3)",
     [configurableId,configurable.code,{kind:'choice',version:1,data:{...configurable.contents,editable:true}}]);
   await owner.query("INSERT INTO public.catalog_bundle_components(bundle_id,catalog_sku_id,quantity) SELECT $1,id,2 FROM public.catalog_skus WHERE sku IN ($2,$3)",
     [configurableId,product.sku,alternative.sku]);
-  await owner.query("INSERT INTO public.catalog_bundle_prices(bundle_id,price_list_id,mode,target_price_minor) VALUES($1,$2,'subscription',7799)",
-    [configurableId,list]);
+  await owner.query("INSERT INTO public.catalog_bundle_prices(bundle_id,price_list_id,mode,target_price_minor,valid_from) VALUES($1,$2,'subscription',7799,$3)",
+    [configurableId,list,start]);
+  const effective = createPostgresBundleCatalogStore(runtime,{priceAuthority:'effective'});
+  const at = atTime => effective.listActiveBundleCompositions({
+    mode:'subscription',currency:config.market.currency,regionCode:config.market.country,atTime });
+  assert.ok(!(await at(new Date(start.getTime()-1).toISOString())).some(row=>row.code===card.code));
+  assert.ok((await at(start.toISOString())).some(row=>row.code===card.code));
   for (const options of [{}, {priceAuthority:'effective'}]) {
     const feed = await createPostgresBundleCatalogStore(runtime,options).listActiveBundleCompositions({
       mode:'subscription',currency:config.market.currency,regionCode:config.market.country });

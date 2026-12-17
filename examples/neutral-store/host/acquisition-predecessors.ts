@@ -23,7 +23,7 @@ type AcceptedQuoteSnapshot = CreateQuoteResponse | CreateExclusiveQuoteResponse;
 // This snapshot describes requests and renewal exceptions. It grants no authority to retry or refund.
 export async function orderEvidence(db: Pool, config: StoreConfig, orderRef: string) {
   const { rows } = await db.query(`WITH target AS (
-    SELECT o.id,o.client_id FROM public.commerce_orders o WHERE o.id=$1
+    SELECT o.id,o.client_id,o.currency_code FROM public.commerce_orders o WHERE o.id=$1
       AND o.metadata#>>'{quoteSnapshot,quote,context,starterRequest}' IS NOT NULL
       AND (o.metadata#>>'{catalogAdmissionSubmit,ownerNamespace}'=$2 OR
         (NOT o.metadata ? 'catalogAdmissionSubmit' AND EXISTS (SELECT 1 FROM public.fulfillment_inventory_reservations f
@@ -32,8 +32,11 @@ export async function orderEvidence(db: Pool, config: StoreConfig, orderRef: str
       SELECT a.subscription_id FROM target t JOIN public.subscription_activations a ON a.order_id=t.id AND a.client_id=t.client_id
       UNION SELECT g.subscription_id FROM target t CROSS JOIN LATERAL public.subscription_purchase_group_links(t.id,NULL) g
     )
-    SELECT t.id AS "orderRef",
-      ARRAY(SELECT jsonb_build_object('requestRef',r.id,'decision',r.status,'refundMode',r.refund_mode)
+    SELECT t.id AS "orderRef", t.currency_code AS currency,
+      ARRAY(SELECT jsonb_build_object('orderItemId',i.id,'lineOrdinal',i.line_ordinal,'orderedQuantity',i.quantity)
+        FROM public.commerce_order_items i WHERE i.order_id=t.id ORDER BY i.line_ordinal LIMIT 101) AS items,
+      ARRAY(SELECT jsonb_build_object('requestRef',r.id,'decision',r.status,'refundMode',r.refund_mode,
+        'decisionAmountMinor',CASE WHEN r.status='approved' AND r.refund_mode='partial' THEN r.refund_amount_minor::text END)
         FROM public.commerce_return_requests r WHERE r.order_id=t.id ORDER BY r.requested_at,r.id LIMIT 101) AS requests,
       ARRAY(SELECT jsonb_build_object('operationRef',op.id,'state',op.state,'nextAction',
         CASE WHEN op.state='refused' THEN 'merchant_review' ELSE 'reconcile_original_attempt' END)
@@ -44,8 +47,9 @@ export async function orderEvidence(db: Pool, config: StoreConfig, orderRef: str
   const result = rows[0];
   if (!result) return null;
   return { schemaVersion: 1, orderRef: result.orderRef, nextAction: 'manual_review',
+    currency: result.currency, orderItems: result.items.slice(0, 100),
     returnLines: 'unknown', returnRequests: result.requests.slice(0, 100), netFixedExceptions: result.exceptions.slice(0, 100),
-    truncated: result.requests.length > 100 || result.exceptions.length > 100,
+    truncated: result.items.length > 100 || result.requests.length > 100 || result.exceptions.length > 100,
     receipt: 'unknown', inventory: 'unknown', payment: 'unknown', communication: 'unknown' };
 }
 

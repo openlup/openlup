@@ -747,7 +747,12 @@ Use sandbox repair only when `nextAction` is `repair-activation`.
 For a read-only history, run
 `./lifecycle order-evidence <order-uuid> --configuration supplements`
 with the original checkout order. The runtime cannot read return lines.
-Have the operator match each request to the original order items.
+Use `orderItems` to match the operator’s return records by `orderItemId`.
+`lineOrdinal` and `orderedQuantity` describe the original purchase.
+Keep `returnLines` unknown until the operator verifies which items came back.
+For an approved partial refund, `decisionAmountMinor` gives the recorded
+amount as a decimal string in minor units of the order’s `currency`.
+A null amount supplies no payment evidence. Never infer a payout from it.
 Check actual receipt, disposition, stock movement, payment and notification
 separately before acting. An approved request records a decision only.
 For linked net-fixed renewals, reconcile a prepared attempt with its original

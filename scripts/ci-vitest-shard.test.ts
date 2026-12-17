@@ -776,6 +776,7 @@ describe("Git-fixture suite census", () => {
   ];
   // Signal users that stay outside GIT_FIXTURE_SUITES: none runs for minutes or builds.
   const EXEMPT: Record<string, string> = {
+    "examples/neutral-store/test/shipping-change.test.ts": "Node starter test clones one local repository with a single settings file and runs no install or build",
     "scripts/agent-review-registry.test.ts": "landingMerge with a stubbed runCommand on small synthetic repositories; no npm, build or typecheck",
     "scripts/documentation-cli.test.ts": "shallow clones of small synthetic repositories; about 20 s",
     "scripts/installation-inventory-refresh.test.ts": "imports inventory path helpers only; no Git",

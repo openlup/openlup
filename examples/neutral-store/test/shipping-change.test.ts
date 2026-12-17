@@ -104,9 +104,45 @@ test('host approval follows the running store, resolver, policy and exact propos
   let count = 0;
   assert.throws(() => stageShippingChange(() => ++count === 1 ? runtime : { ...runtime, store: 'south' }, change, approved), /conflict/);
   assert.equal(git('branch', '--list', 'shipping-*'), '');
+  // A second installation starts from exactly the same Git commit and profile.
+  const secondRoot = mkdtempSync(join(tmpdir(), 'other-shipping-'));
+  t.after(() => rmSync(secondRoot, { recursive: true, force: true }));
+  git('clone', '--quiet', '--no-local', root, secondRoot);
+  const second = { ...runtime, root: secondRoot, store: 'south', installation: 'two' };
+  assert.equal(git('-C', secondRoot, 'rev-parse', 'HEAD'), runtime.base);
+  assert.throws(() => stageShippingChange(() => second, change, approved), /approval/);
+  let checks = 0;
+  assert.throws(() => stageShippingChange(() => runtime, change, () => {
+    if (++checks === 2) throw new Error('interrupted');
+    return true;
+  }), /interrupted/);
+  assert.equal(git('branch', '--list', 'shipping-*'), '');
   const staged = stageShippingChange(() => runtime, change, approved);
   assert.equal(staged.state, 'staged');
   assert.equal(staged.ref, 'refs/heads/shipping-' + proposal.digest);
   assert.deepEqual(stageShippingChange(() => runtime, change, approved), staged);
   assert.equal(git('rev-parse', 'HEAD'), runtime.base);
+  const published = git('rev-parse', staged.ref);
+  checks = 0;
+  assert.throws(() => stageShippingChange(() => runtime, change, digest => {
+    if (++checks === 2) git('update-ref', staged.ref, runtime.base, published);
+    return approved(digest);
+  }), /shipping_change_conflict/);
+  assert.equal(git('rev-parse', staged.ref), runtime.base);
+  git('update-ref', staged.ref, published, runtime.base);
+
+  // Simulate publication by advancing the merchant checkout to the approved commit.
+  git('merge', '--quiet', '--ff-only', staged.ref);
+  const live = { ...config, offer: { ...config.offer, freeShippingFromMinor: change.target } };
+  const current = { ...runtime, base: published, config: live, policyRevision: '2',
+    resolver: composition.createQuoteShipping(live, deps).resolveQuoteShippingPromotions };
+  const reverse = { ...change, operation: 'reverse-op1', target: config.offer.freeShippingFromMinor };
+  assert.throws(() => stageShippingChange(() => current, reverse, approved), /approval/);
+  const reversal = proposeShippingChange(current, reverse);
+  const restored = stageShippingChange(() => current, reverse, digest => digest === reversal.digest);
+  assert.equal(git('rev-parse', restored.ref + '^'), published);
+  assert.equal(git('show', restored.ref + ':owned/store.config.ts'), source);
+  assert.equal(git('rev-parse', 'HEAD'), published);
+  assert.equal(git('-C', secondRoot, 'branch', '--list', 'shipping-*'), '');
+  assert.equal(git('-C', secondRoot, 'status', '--porcelain'), '');
 });

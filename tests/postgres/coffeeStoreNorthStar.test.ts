@@ -471,7 +471,26 @@ describe("Coffee Store North Star E2E & Verified Upgrade Survival", () => {
       invocationSource: "coffee-worker",
     });
     try {
-      await worker.runOnce("coffee-roast-reminder");
+      const job = "coffee-roast-reminder";
+      const cron = { triggerKind: "scheduler" as const, invocationSource: "starter-http-cron" };
+      const successor = { triggerKind: "worker" as const, invocationSource: "coffee-worker" };
+      const summary = { checked: 0, updated: 0, failures: 0, skipped: false };
+      const held = await v4Ledger.claimJobRun(job, cron, 120);
+      expect(held.acquired).toBe(true);
+      expect(await worker.runOnce(job)).toEqual({ status: "skipped", reason: "lease_active" });
+      expect(reminderRuns).toBe(1);
+
+      // Simulate the old host disappearing. Only the fixture owner advances the lease past expiry.
+      expect((await owner.query(`UPDATE public.platform_job_controls SET lease_until = now() - interval '1 second'
+        WHERE job_name = $1 AND lease_token = $2`, [job, held.runId])).rowCount).toBe(1);
+      const next = await v4Ledger.claimJobRun(job, successor, 120);
+      expect(next.acquired).toBe(true);
+      // A late finish from the old host must leave the new lease intact.
+      expect(await v4Ledger.finishJobRun(job, held.runId!, cron, "success", summary)).toBe(false);
+      expect(await worker.runOnce(job)).toEqual({ status: "skipped", reason: "lease_active" });
+      expect(reminderRuns).toBe(1);
+      expect(await v4Ledger.finishJobRun(job, next.runId!, successor, "success", summary)).toBe(true);
+      expect(await worker.runOnce(job)).toMatchObject({ status: "completed" });
     } finally {
       await worker.stop();
     }
