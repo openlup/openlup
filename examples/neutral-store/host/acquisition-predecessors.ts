@@ -20,6 +20,35 @@ import { MAX_DISCLOSURE_BYTES, ROSCA_DISCLOSURE_VERSION_PREFIX, utf8ByteLength }
 
 type AcceptedQuoteSnapshot = CreateQuoteResponse | CreateExclusiveQuoteResponse;
 
+// This snapshot describes requests and renewal exceptions. It grants no authority to retry or refund.
+export async function orderEvidence(db: Pool, config: StoreConfig, orderRef: string) {
+  const { rows } = await db.query(`WITH target AS (
+    SELECT o.id,o.client_id FROM public.commerce_orders o WHERE o.id=$1
+      AND o.metadata#>>'{quoteSnapshot,quote,context,starterRequest}' IS NOT NULL
+      AND (o.metadata#>>'{catalogAdmissionSubmit,ownerNamespace}'=$2 OR
+        (NOT o.metadata ? 'catalogAdmissionSubmit' AND EXISTS (SELECT 1 FROM public.fulfillment_inventory_reservations f
+          WHERE f.purchase_order_id=o.id AND f.source_key=$2)))
+    ), linked AS (
+      SELECT a.subscription_id FROM target t JOIN public.subscription_activations a ON a.order_id=t.id AND a.client_id=t.client_id
+      UNION SELECT g.subscription_id FROM target t CROSS JOIN LATERAL public.subscription_purchase_group_links(t.id,NULL) g
+    )
+    SELECT t.id AS "orderRef",
+      ARRAY(SELECT jsonb_build_object('requestRef',r.id,'decision',r.status,'refundMode',r.refund_mode)
+        FROM public.commerce_return_requests r WHERE r.order_id=t.id ORDER BY r.requested_at,r.id LIMIT 101) AS requests,
+      ARRAY(SELECT jsonb_build_object('operationRef',op.id,'state',op.state,'nextAction',
+        CASE WHEN op.state='refused' THEN 'merchant_review' ELSE 'reconcile_original_attempt' END)
+        FROM linked JOIN public.subscription_renewal_operations op USING(subscription_id)
+        WHERE op.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed' AND op.state IN ('refused','attempt_prepared')
+        ORDER BY op.scheduled_at,op.id LIMIT 101) AS exceptions
+    FROM target t`, [orderRef, 'starter-demo:' + config.id]);
+  const result = rows[0];
+  if (!result) return null;
+  return { schemaVersion: 1, orderRef: result.orderRef, nextAction: 'manual_review',
+    returnLines: 'unknown', returnRequests: result.requests.slice(0, 100), netFixedExceptions: result.exceptions.slice(0, 100),
+    truncated: result.requests.length > 100 || result.exceptions.length > 100,
+    receipt: 'unknown', inventory: 'unknown', payment: 'unknown', communication: 'unknown' };
+}
+
 // Read only the accepted document. Resuming an order must not consult today's offer.
 function acceptedPurchaseSelection(snapshot: AcceptedQuoteSnapshot): PurchaseSelection | undefined {
   const { quote } = snapshot;

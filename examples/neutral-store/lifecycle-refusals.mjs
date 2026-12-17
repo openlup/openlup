@@ -148,6 +148,11 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   fulfillment_stock_current_idempotency_conflict: owner,
   ...buildGuidance,
   starter_acquisition_seed_conflict: verifySeed,
+  starter_order_evidence_unavailable: {
+    cause: 'The starter could not read this checkout order for the selected store.',
+    fix: 'Verify the original order UUID, configuration, database availability and runtime access. Keep all effects on hold.',
+    recheck: 'Run `./lifecycle order-evidence <order-uuid> --configuration <id>` inside the application container.',
+  },
   starter_activation_repair_refused: {
     cause: 'Activation requires one initial subscription order with a settled sandbox payment in the selected store.',
     fix: 'Check the original order UUID, configuration and capture. Do not retry payment.',

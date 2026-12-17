@@ -247,6 +247,14 @@ test('the native walk shares quote capacity, binds cursor and head, and counts o
   census++;
   const offOffer = await make(1).read();
   assert.equal(offOffer.ok ? null : offOffer.code, 'starter_catalogue_page_limit');
+  for (const active of [499, 500, 501, 1000]) {
+    census = Math.min(active, starterQuoteCatalogMaxItems + 1);
+    const fixture = make(budget + active - starterQuoteCatalogMaxItems);
+    const result = await fixture.read();
+    assert.equal(result.ok ? 'accepted' : result.code,
+      active <= starterQuoteCatalogMaxItems ? 'accepted' : 'starter_catalogue_page_limit');
+    assert.ok(fixture.calls() <= pages);
+  }
 });
 
 test('capability preview distinguishes selection restrictions and never asserts live readiness', async () => {

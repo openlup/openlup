@@ -339,6 +339,16 @@ test('physical findings precede Docker, bootstrap, runtime connection and key pr
   } finally { rmSync(app, { recursive: true, force: true }); }
 });
 
+test('order-evidence refuses missing store, malformed order and absent runtime', () => {
+  const order = '12345678-4321-4123-8123-123456789012';
+  for (const args of [[order], ['invalid', '--configuration', 'supplements'], [order, '--configuration', 'supplements']]) {
+    const run = spawnSync(process.execPath, ['lifecycle.mjs', 'order-evidence', ...args], { cwd: root, encoding: 'utf8', env: {} });
+    assert.equal(run.status, 2, run.stderr);
+    assert.equal(run.stdout, '');
+    assert.match(run.stderr, /starter_order_evidence_unavailable|starter_runtime_connection_required/);
+  }
+});
+
 test('activation-gaps requires a configuration and runtime authority', () => {
   for (const args of [[], ['--configuration', 'supplements']]) {
     const run = spawnSync(process.execPath, ['lifecycle.mjs', 'activation-gaps', ...args], { cwd: root, encoding: 'utf8', env: {} });

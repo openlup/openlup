@@ -744,6 +744,19 @@ If `truncated` is true, repeat the command with `--cursor` and the returned
 Escalate unresolved purchase groups using their cadence and status.
 Use sandbox repair only when `nextAction` is `repair-activation`.
 
+For a read-only history, run
+`./lifecycle order-evidence <order-uuid> --configuration supplements`
+with the original checkout order. The runtime cannot read return lines.
+Have the operator match each request to the original order items.
+Check actual receipt, disposition, stock movement, payment and notification
+separately before acting. An approved request records a decision only.
+For linked net-fixed renewals, reconcile a prepared attempt with its original
+provider. Route a refusal to the merchant for review. Native retries exclude
+these renewals. Historical exceptions can already be resolved.
+The report shows the first 100 rows per list. If `truncated` is true, inspect
+the remaining records with the operator. Never charge, refund or restock
+from this report alone.
+
 If `checkout.read` reports `paid` with `activationPending: true`, keep the
 same order and follow [Repair a paid sandbox subscription](../../packages/core/docs/guide/concepts/checkout.md#repair-a-paid-sandbox-subscription).
 The [activation handler](host/acquisition-predecessors.ts) reuses the accepted
@@ -979,3 +992,16 @@ quotes with and without discounts in each supported market and purchase
 mode. Confirm retained orders and renewal terms before normal review and
 deployment. Recheck the approved revision at merge. To reverse a published
 change, review a fresh proposal against the current revision.
+
+For automated staging, use the server exports `proposeShippingChange` and
+`stageShippingChange` in the same process as the active default resolver.
+Supply its actual callback and configuration, the running base commit,
+store, installation, environment, authenticated actor, policy and resolver
+revisions, and exclusive Git ownership from a trusted host. Reject mixed
+writers. Bind a unique operation ID, target and expiry in Unix milliseconds.
+Record the outer proposal digest in a merchant-controlled approval store.
+Provide a synchronous lookup that returns true only for the current approval.
+Keep the composition stable during staging and supply fresh observations on
+each read. Never accept these callbacks or runtime facts from the worker.
+The result only confirms a staged branch. Verify fresh quotes separately
+and observe deployment before recording activation.
