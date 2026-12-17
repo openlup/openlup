@@ -195,3 +195,20 @@ export function stockWaitHealth(rows: readonly StockWaitReadProjection[], now: D
     row.state === "stock_secured" && !!row.blockReason).length;
   return { evidence, stalledCount };
 }
+
+/** Read-only guidance from an already authorized operator page. @experimental */
+export function stockWaitTimeline(row: StockWaitAdminPage["cases"][number]) {
+  const events = [
+    { state: "waiting", at: row.openedAt },
+    { state: "stock_secured", at: row.stockSecuredAt },
+    { state: "resumed", at: row.resumedAt },
+    { state: "closed", at: row.closedAt },
+  ].filter(event => event.at !== null);
+  const next = row.state === "closed" ? "none"
+    : row.independentBlock ? "review_block"
+    : row.state === "resumed" ? "check_delivery"
+    : row.state === "waiting" ? "check_inventory"
+    : row.paymentEvidence === "recorded" && row.paymentStatus === "succeeded" && row.orderId
+      ? "review_shipment_admission" : "reconcile_payment";
+  return { caseId: row.id, orderId: row.orderId, fulfillmentId: row.fulfillmentId, events, next } as const;
+}

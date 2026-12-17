@@ -1,3 +1,9 @@
+import { bundleFixture } from './checkoutBundleFixture.js';
+import { captureSandboxPurchase } from '../helpers/captureSandboxPurchase.js';
+import { createPostgresSandboxPaymentSimulator } from '@openlup/platform/payments';
+import { buildOutboxEnqueue, runImmediateAggregateDrain, uniqueRegistry } from '@openlup/outbox';
+import { createPostgresAggregateOutboxStore } from '@openlup/outbox/postgres';
+import { quoteCarrierParcel, readCarrierParcel, recordCarrierLabel, carrierLabelEvent, type CarrierRecipe } from '../../examples/neutral-store/owned/fulfillment-adapter.ts';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createPostgresFulfillmentShipmentCommandPort, createPostgresFulfillmentCommerceReadPort } from '@openlup/platform/fulfillment/native';
@@ -6,7 +12,7 @@ import { withAccountingInvoiceShadowTrigger } from '@openlup/platform/invoicing'
 import { createPostgresDestinationPort } from '@openlup/platform/commerce/server/destinations';
 import { evaluateCommerceFulfillmentEligibility } from '@openlup/platform/commerce';
 import { fixture, openCase, replacement } from '../helpers/fulfillmentNative.js';
-import { lifecycleInstallation, lifecycleProfiles, type LifecycleInstallation } from './subscriptionLifecycleClosureFixture.js';
+import { truth, lifecycleInstallation, lifecycleProfiles, type LifecycleInstallation } from './subscriptionLifecycleClosureFixture.js';
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from '../helpers/postgresContainer.js';
 const at = '2026-11-10T12:00:00.000Z';
 for (const profile of lifecycleProfiles) describe(`operator shipment commands on ${profile}`, () => {
@@ -60,6 +66,108 @@ for (const profile of lifecycleProfiles) describe(`operator shipment commands on
     await store.acknowledge({ requestKey: `paid-${f.order}`, fulfillmentRef: f.shipment });
     return { ...f, reservation, source, sku, skuId };
   }
+  it('pins the carrier and package across selection changes and drains each label receiver independently', async () => {
+    const calls: string[] = [];
+    function adapter(providerRef: string): CarrierRecipe {
+      return {
+        providerRef, country: 'US', currency: 'USD',
+        packageFor: grams => grams <= 1000 ? 'small' : 'large',
+        async rate(parcel) {
+          calls.push(providerRef);
+          return { currency: 'USD', amountMinor: parcel.packaging === 'small' ? 500 : 800 };
+        },
+      };
+    }
+    const a = adapter('carrier-a'), b = adapter('carrier-b');
+    const quote = (recipe: CarrierRecipe, grams: number, country = 'US', currency = 'USD') =>
+      quoteCarrierParcel(recipe, { country, currency, grams });
+    await expect(quote(a, 1000, 'ZZ')).rejects.toThrow('carrier_route_unsupported');
+    await expect(quote(a, 1000, 'US', 'EUR')).rejects.toThrow('carrier_route_unsupported');
+    await expect(quote(a, 0)).rejects.toThrow('carrier_route_unsupported');
+    expect(calls).toEqual([]);
+    await expect(quote({ ...a, rate: async () => ({ currency: 'EUR', amountMinor: 1 }) }, 1000)).rejects.toThrow('carrier_rate_invalid');
+    expect(await quote(a, 999)).toMatchObject({ packaging: 'small', amountMinor: 500 });
+    await h.owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES('fixture-port','3pl',true) ON CONFLICT DO NOTHING");
+    const actor = randomUUID();
+    await h.owner.query('INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)', [actor, `${actor}@example.invalid`]);
+    const accept = async (recipe: CarrierRecipe, grams: number) => {
+      const shop = await bundleFixture(h, 'USD');
+      const sku = await shop.component();
+      const parcel = await quote(recipe, grams);
+      const code = await shop.offer({ [sku]: 2 }, 7799);      const purchase = await shop.purchase([{ lineKey: 'item', mode: 'one_time', quantity: 1, bundle: { code } }]);
+      Object.assign(purchase.draft.context, { carrierParcel: parcel });
+      const totals = purchase.draft.totals;
+      totals.shippingGross.amountMinor = parcel.amountMinor;
+      totals.totalGross.amountMinor = totals.netTotal.amountMinor = totals.subtotalGross.amountMinor + parcel.amountMinor;
+      const { orderId } = await purchase.submit();
+      const now = new Date().toISOString();
+      await createPostgresDestinationPort(h.runtime).registerOrder({ orderId, idempotencyKey: randomUUID(), now,
+        address: { recipientName: 'Buyer', line1: 'Example street', city: 'Example', postalCode: '00000', country: 'US' } });
+      const intent = (await h.runtime.query("SELECT public.commerce_open_settlement_intent($1,$2,'sandbox',$3,$4,'{}',$5) AS result",
+        [randomUUID(), orderId, totals.totalGross.amountMinor, shop.currency, now])).rows[0].result.settlement.id;
+      expect(await captureSandboxPurchase(createPostgresSandboxPaymentSimulator(h.runtime, truth),
+        { settlementIntentId: intent, key: purchase.key, at: now })).toMatchObject({ status: 200 });
+      const items = (await h.runtime.query('SELECT id AS "orderItemId",sku_id AS "skuId",quantity FROM public.commerce_order_items WHERE order_id=$1', [orderId])).rows;
+      await h.runtime.query("SELECT public.fulfillment_reserve_purchase_order_items($1,$2,$3,$4,'succeeded','2099-01-01T00:00:00Z','{}',$5)",
+        [randomUUID(), orderId, shop.stockSourceKey, JSON.stringify(items), now]);
+      const store = createPostgresPaidFulfillmentHandoffStore(h.runtime, 'fixture-port');
+      const obligation = await store.ensureObligation({ requestKey: `paid-${orderId}`, orderRef: orderId, paidFactRef: intent });
+      await store.acknowledge({ requestKey: `paid-${orderId}`, fulfillmentRef: obligation.fulfillmentRef });
+      return { actor, shipment: obligation.fulfillmentRef, order: orderId };
+    };
+    type ParcelOrder = Awaited<ReturnType<typeof accept>>;
+    const first = await accept(a, 1000);
+    const second = await accept(b, 1001);
+    const identify = (f: ParcelOrder) => ({ shipmentId: f.shipment, orderId: f.order });
+    const read = (f: ParcelOrder) => readCarrierParcel(h.runtime, identify(f));
+    const retained = await read(first);
+    expect(retained).toMatchObject({ providerRef: a.providerRef, packaging: 'small', grams: 1000, amountMinor: 500 });
+    expect(await read(second)).toMatchObject({ providerRef: b.providerRef, packaging: 'large', grams: 1001, amountMinor: 800 });
+    await expect(readCarrierParcel(h.runtime, { shipmentId: first.shipment, orderId: second.order })).rejects.toThrow('carrier_parcel_unavailable');
+    const complete = (f: ParcelOrder, recipe: CarrierRecipe) => recordCarrierLabel(h.runtime, {
+      ...identify(f), actorUserId: f.actor, providerRef: recipe.providerRef, trackingId: 'track-' + f.shipment,
+    });
+    await expect(complete(first, b)).rejects.toThrow('carrier_provider_mismatch');
+    const race = await Promise.all([complete(first, a), complete(first, a)]);
+    expect(race.map(r => r.replayed).sort()).toEqual([false, true]);
+    await expect(recordCarrierLabel(h.runtime, {
+      ...identify(first), actorUserId: actor, providerRef: a.providerRef, trackingId: 'different',
+    })).rejects.toThrow('carrier_label_conflict');
+    // Simulate an existing, conflicting export obligation. The label and operator enqueue must both roll back.
+    const eventType = carrierLabelEvent('export');
+    const collision = buildOutboxEnqueue({ eventType, aggregateType: eventType, aggregateId: second.shipment,
+      idempotencyKey: 'carrier-label:' + second.shipment, payload: {} });
+    const inserted = await h.owner.query(collision.text, [...collision.values]);
+    await expect(complete(second, b)).rejects.toThrow('carrier_label_conflict');
+    expect((await h.owner.query('SELECT 1 FROM public.outbox_events WHERE aggregate_id=$1 AND event_type=$2',
+      [second.shipment, carrierLabelEvent('operator')])).rowCount).toBe(0);
+    await h.owner.query('DELETE FROM public.outbox_events WHERE id=$1', [inserted.rows[0].id]);
+    expect(await complete(second, b)).toMatchObject({ replayed: false });
+    expect(await port().handOffCommerceFulfillmentOrder({ fulfillmentOrderId: first.shipment, idempotencyKey: randomUUID(), actorUserId: actor })).toMatchObject({ status: 'handed_over' });
+    expect(await port().recordCommerceFulfillmentTrackingEvent({ fulfillmentOrderId: first.shipment, idempotencyKey: randomUUID(), actorUserId: actor, status: 'delivered', providerTrackingId: 'track-' + first.shipment, rawEvent: { occurredAt: new Date().toISOString() } })).toMatchObject({ status: 'delivered' });
+    expect(await read(first)).toEqual(retained);
+    const seen: string[] = [];
+    async function restart(receiver: 'operator' | 'export') {
+      const eventType = carrierLabelEvent(receiver);
+      return runImmediateAggregateDrain({
+        store: createPostgresAggregateOutboxStore(h.runtime), aggregateType: eventType, aggregateId: first.shipment,
+        registry: uniqueRegistry([{ eventType, timeoutMs: 5000, async handle(row) {
+          expect(row.payload).toEqual({ ...identify(first), parcel: retained });
+          seen.push(receiver);
+          return { kind: 'processed' };
+        } }]),
+        knownEventTypes: [eventType],
+        config: { batchSize: 5, maxAttempts: 8, visibilitySeconds: 300, backoffBaseSeconds: 60,
+          backoffCapSeconds: 3600, snoozeSeconds: 300, maxSnoozes: 48, softBudgetMs: 40000 },
+      });
+    }
+    expect(await restart('operator')).toMatchObject({ processed: 1 });
+    expect(await complete(first, a)).toMatchObject({ replayed: true });
+    expect(await restart('operator')).toMatchObject({ processed: 0 });
+    expect(await restart('export')).toMatchObject({ processed: 1 });
+    expect(await restart('export')).toMatchObject({ processed: 0 });
+    expect(seen).toEqual(['operator', 'export']);
+  });
   it('commits one label snapshot, private full attempt, actor and safe convertible operation', async () => {
     const f = await subject(), key = randomUUID(), tracking = randomUUID();
     const result = await label(f, key, tracking);

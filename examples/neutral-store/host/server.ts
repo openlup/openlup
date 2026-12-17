@@ -12,7 +12,7 @@ import { evaluateOffer, isRecord } from '../shared/offer.ts';
 import { nonSsrOwnedPaths, resolveRoute } from '../shared/routes.ts';
 import { selectionEntryPath } from '../shared/selection-entry.ts';
 import { applicationRoot, clientRefusal, isWithin, matchesClientPrefix, readClientUnit } from '../client-unit.mjs';
-import { clientAssetCandidate, clientBuildHeader, clientForPath, inspectClientBuilds } from './client-builds.ts';
+import { fixtureBuildInputDigest, clientAssetCandidate, clientBuildHeader, clientForPath, inspectClientBuilds } from './client-builds.ts';
 import { addHostPolicy, readHostPolicy } from './content-policy.ts';
 import { readQuoteAcceptanceKeyring } from './quote-secret.ts';
 import { runtimeConnectionString, runtimeMounted, runtimeTarget } from './runtime-database.ts';
@@ -22,7 +22,7 @@ import { selectConfiguration } from '../owned/store.config.ts';
 import { dispatchAction, inspectActionEnvelope, isHostFailure, malformedEnvelopeResponse, pendingBindings, prepareActionSuccess, prepareWireRefusal,
   prepareWireSuccess, requesterKeyFor, validateActionInput, type ActionContext, type ApplicationBindings } from './bindings.ts';
 import { composeStoreOperations, loadStoreMount, resolveStoreMountInput, storeMountPath, type ProviderWebhookRoute } from './store-operations.ts';
-import { createStarterCronRoutes, type StarterCronRoute } from './store-jobs.ts';
+import { normalizeStoreJobsMount, createStarterCronRoutes, type StarterCronRoute } from './store-jobs.ts';
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
 import { actionAdmissionDocs, createOriginPolicy, admitHost, admitRequest, previewOriginOptions } from './origin-policy.ts';
 import { readRawBody, WebhookBodyTooLargeError } from '@openlup/platform/http';
@@ -33,7 +33,13 @@ const fixturePaymentElement = '/assets/fixture-payment-element.js';
 const fixturePaymentRoot = resolve(applicationRoot, '.context/fixture-browser');
 const fixturePaymentFile = resolve(fixturePaymentRoot, 'fixture-payment-element.js');
 const defaultStaticRoot = resolve(applicationRoot, 'dist');
-type ApplicationMode = { dataMode: 'preview' | 'database' }
+export interface StarterCutover {
+  readonly storeId: string;
+  readonly buildId: string;
+  readonly requiredJobIds: readonly string[];
+  readonly artifacts: ReturnType<typeof starterArtifacts>;
+}
+type ApplicationMode = { dataMode: 'preview' | 'database'; cutover?: StarterCutover }
   | { dataMode: 'fixture'; fixture: Awaited<ReturnType<typeof createFixtureHost>> };
 const rawHostArgs = process.argv.slice(2);
 const canonicalEntryPath = (path: string): string => {
@@ -218,12 +224,40 @@ export interface ViteDevSlot {
   current?: ViteDevHandle;
 }
 
+/** Capture in a trusted, immutable build before promoting that same tree. */
+export function starterArtifacts() {
+  return {
+    source: fixtureBuildInputDigest(applicationRoot),
+    clients: Object.fromEntries(clientBuilds.map(build => [build.name, build.digest])),
+  };
+}
+
+function checkCutover(expected: StarterCutover, jobs: ReturnType<typeof resolveStoreMountInput>['storeJobs']) {
+  const composition = jobs && normalizeStoreJobsMount(jobs).composition;
+  if (!composition || !expected.storeId || !expected.buildId ||
+      composition.projection.storeId !== expected.storeId ||
+      composition.projection.buildIdentity.buildId !== expected.buildId) {
+    throw new Error('starter_cutover_identity_mismatch');
+  }
+  if (!Array.isArray(expected.requiredJobIds) || !expected.requiredJobIds.length ||
+      expected.requiredJobIds.some(id => !composition.jobs.some(job => job.id === id && typeof job.run === 'function'))) {
+    throw new Error('starter_cutover_job_missing');
+  }
+  const actual = starterArtifacts();
+  if (actual.source !== expected.artifacts.source || !clientBuilds.length ||
+      Object.keys(expected.artifacts.clients).length !== clientBuilds.length ||
+      clientBuilds.some(build => expected.artifacts.clients[build.name] !== build.digest)) {
+    throw new Error('starter_cutover_artifact_mismatch');
+  }
+}
+
 export function createApplication(bindings: ApplicationBindings = pendingBindings(), overrideConfig?: StoreConfig, overridePort?: number,
   mode: ApplicationMode = { dataMode: 'preview' }, mount: unknown = ownedStoreMount, viteDevSlot?: ViteDevSlot) {
   const activeConfig = overrideConfig ?? config;
   if (overrideConfig) assertConfig(activeConfig);
   const activeBindings = mode.dataMode === 'fixture' ? pendingBindings() : bindings;
   const { operations: mountOperations, providerBindings, providerWebhookRoutes, storeJobs } = resolveStoreMountInput(mount);
+  if (mode.dataMode !== 'fixture' && mode.cutover !== undefined) checkCutover(mode.cutover, storeJobs);
   const cronRoutes = storeJobs !== undefined && mode.dataMode !== 'fixture' ? createStarterCronRoutes(storeJobs) : [];
   if (activeBindings.paymentWebhook && providerWebhookRoutes.some(route => route.path === activeBindings.paymentWebhook!.path)) {
     throw hostOptionRefusal('starter_store_mount_invalid',
