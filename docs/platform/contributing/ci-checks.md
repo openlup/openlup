@@ -474,7 +474,8 @@ npm run packages:check -- --cold --out /tmp/lookup-packs
 mkdir -p /tmp/lookup-consumer/vendor
 npm pack ./node_modules/zod --offline --ignore-scripts --pack-destination /tmp/lookup-consumer/vendor
 (cd /tmp/lookup-consumer && npm init -y >/dev/null && npm install --offline --ignore-scripts --no-audit --fund=false /tmp/lookup-packs/*.tgz ./vendor/*.tgz)
-node scripts/agent-context/evaluate.mjs /tmp/lookup-consumer
+matrix="$PWD/scripts/agent-context/evaluate.mjs"
+(cd /tmp/lookup-consumer && node "$matrix")
 ```
 
 Dependency security has two boundaries. PR/merge-group admission refuses newly

@@ -9,12 +9,13 @@
 // symbol in `query` and also needs a declared public export hit for it that reports that maturity. A guide row, and a
 // row with `first` or `exportMaturity` and a `direct`, also needs a target match in the first eight rg lines, sorted by
 // path so the gate is repeatable; the rg comparator of any other row is reported only.
-// Usage: node scripts/agent-context/evaluate.mjs /absolute/cold-consumer-root
+// Usage: from a trusted cold consumer, run node /path/to/scripts/agent-context/evaluate.mjs
 // Reads installed artifacts only. No writes, network or package installation. Only the maturity row needs a dependency:
 // the repository's own TypeScript compiler, which reads its tag.
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { resolve, join } from 'node:path';
+import { resolve, join, relative } from 'node:path';
+import { env } from 'node:process';
 import { performance } from 'node:perf_hooks';
 import { spawnSync } from 'node:child_process';
 import { matrixExitCode } from './matrix-exit.mjs';
@@ -44,7 +45,17 @@ const tasks = Object.freeze([
   { id: 'no-match-not-absence', query: 'quantumBananaSeam', direct: 'quantumBananaSeam', absent: true },
 ]);
 
-const root = realpathSync(resolve(process.argv[2] ?? '.'));
+// The caller must select a trusted installation as its working directory.
+// CI also has a fixed consumer prepared by the lookup-matrix job.
+const requested = process.argv[2];
+const runner = env.GITHUB_ACTIONS === 'true' && env.RUNNER_TEMP
+  ? join(env.RUNNER_TEMP, 'lookup-consumer') : undefined;
+const location = requested === undefined ? process.cwd() : runner;
+if (!location || (requested !== undefined && requested !== runner) || process.argv.length > 3) {
+  throw new Error('Run the matrix from the trusted installed consumer directory');
+}
+const root = realpathSync(location);
+if (root !== resolve(location)) throw new Error('Expected a standalone consumer directory');
 const cli = join(root, 'node_modules/@openlup/core/dist/agent-context-cli.js');
 const scope = join(root, 'node_modules/@openlup');
 for (const name of ['core', 'outbox', 'platform']) {
@@ -101,13 +112,19 @@ const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\/]/gu, '\\$&');
 
 // Handoff benchmark, scored separately from the page-specific CLI/rg smoke matrix.
 // Use a complete cold npm consumer. Reject workspace links before starting any installed code.
-const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
+function readConsumerJson(path) {
+  if (realpathSync(path) !== path) throw new Error('Linked consumer metadata refused');
+  return JSON.parse(readFileSync(path, 'utf8'));
+}
+if (realpathSync(cli) !== cli) throw new Error('Linked consumer CLI refused');
+const lock = readConsumerJson(join(root, 'package-lock.json'));
 const artifacts = ['core', 'outbox', 'platform'].map(name => {
   const directory = join(scope, name);
-  const pkg = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
+  const pkg = readConsumerJson(join(directory, 'package.json'));
   const entry = lock.packages[`node_modules/@openlup/${name}`];
   if (directory !== realpathSync(directory) || pkg.name !== `@openlup/${name}` || entry?.link ||
-      !entry?.integrity || entry.version !== pkg.version) throw new Error(`Expected locked artifact for ${name}`);
+      typeof entry?.integrity !== 'string' || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(entry.integrity) ||
+      typeof pkg.version !== 'string' || !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(pkg.version) || entry.version !== pkg.version) throw new Error(`Expected locked artifact for ${name}`);
   return { name: pkg.name, version: pkg.version, integrity: entry.integrity };
 });
 if (new Set(artifacts.map(item => item.version)).size !== 1) throw new Error('Expected matched OpenLup versions');
@@ -205,7 +222,7 @@ for (const row of tasks) {
   const exportHit = expectedMaturity && output.hits.find((hit) => hit.reason === 'declared public export' && hit.title.endsWith(`(${task.query})`) && hit.maturity === expectedMaturity);
   const pass = readable && (task.absent ? output.hits.length === 0 : relevant > 0)
     && (!(guide || row.direct && (row.first || row.exportMaturity)) || directRelevant > 0) && (!task.first || firstRelevant) && (!expectedMaturity || Boolean(exportHit));
-  results.push({ id: task.id, query: task.query, exploratory: task.exploratory ?? false, pass, ...(task.first ? { first: { hit: output.hits[0] ? `${output.hits[0].file}:${output.hits[0].start}-${output.hits[0].end}` : null, relevant: firstRelevant } } : {}), ...(expectedMaturity ? { maturity: { subpath: task.subpath ?? null, expected: expectedMaturity, reported: output.hits.find((hit) => hit.reason === 'declared public export' && hit.title.endsWith(`(${task.query})`))?.maturity ?? null } } : {}), cli: { ms: +cliMs.toFixed(2), hits: output.hits.length, readable, targetHitFraction: `${relevant}/${output.hits.length}`, citations: output.hits.map(({file,start,end}) => `${file}:${start}-${end}`) }, direct: { ms: +directMs.toFixed(2), matchingLines: directLines.length, firstEightTargetFraction: `${directRelevant}/${topDirect.length}`, expression: task.direct } });
+  results.push({ id: task.id, query: task.query, exploratory: task.exploratory ?? false, pass, ...(task.first ? { first: { hit: output.hits[0] ? `${output.hits[0].file}:${output.hits[0].start}-${output.hits[0].end}` : null, relevant: firstRelevant } } : {}), ...(expectedMaturity ? { maturity: { subpath: task.subpath ?? null, expected: expectedMaturity, reported: output.hits.find((hit) => hit.reason === 'declared public export' && hit.title.endsWith(`(${task.query})`))?.maturity ?? null } } : {}), cli: { ms: +cliMs.toFixed(2), hits: output.hits.length, readable, targetHitFraction: `${relevant}/${output.hits.length}`, citations: output.hits.map(({file,start,end}) => `${relative(root, file)}:${start}-${end}`) }, direct: { ms: +directMs.toFixed(2), matchingLines: directLines.length, firstEightTargetFraction: `${directRelevant}/${topDirect.length}`, expression: task.direct } });
 }
-console.log(JSON.stringify({ root, node: process.version, artifacts, imports, limits: ['Static source-target smoke checks; no agent completion/correctness claim.', 'One cold process per CLI query; OS caches are uncontrolled, one sample only.', 'rg uses frozen human-selected expressions and all packed Markdown/declarations; CLI selects its own narrower corpus.', 'Target-hit fractions measure textual relevance, not semantic precision or invariant comprehension.', 'The polish-freeform row is exploratory. The paired handoff prompts measure top-three section retrieval per language.', 'An empty result proves no indexed match, never absence of a public seam.'], results }, null, 2));
+console.log(JSON.stringify({ node: process.version, artifacts, imports, limits: ['Static source-target smoke checks; no agent completion/correctness claim.', 'One cold process per CLI query; OS caches are uncontrolled, one sample only.', 'rg uses frozen human-selected expressions and all packed Markdown/declarations; CLI selects its own narrower corpus.', 'Target-hit fractions measure textual relevance, not semantic precision or invariant comprehension.', 'The polish-freeform row is exploratory. The paired handoff prompts measure top-three section retrieval per language.', 'An empty result proves no indexed match, never absence of a public seam.'], results }, null, 2));
 process.exitCode = matrixExitCode(results);

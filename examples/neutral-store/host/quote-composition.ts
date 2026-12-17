@@ -89,11 +89,13 @@ const quoteActions = {
 
 export function quoteDiagnostic(error: unknown, stage: 'offer' | 'draft_review' | 'checkout') {
   const raw = error instanceof Error ? error.message : '';
-  const reason = Object.hasOwn(quoteActions, raw) ? raw as keyof typeof quoteActions : 'unknown';
+  const reason = typeof raw === 'string' && Object.hasOwn(quoteActions, raw) ? raw as keyof typeof quoteActions : 'unknown';
   const tax = error instanceof ExclusiveQuoteRefusal ? error : undefined;
-  const field = tax && ['/claim', '/positions', '/verifiedMoney', '/taxEvidence'].includes(tax.field) ? tax.field : undefined;
+  const evaluationKey = tax?.evaluationKey;
+  const rawField = tax?.field;
+  const field = typeof rawField === 'string' && ['/claim', '/positions', '/verifiedMoney', '/taxEvidence'].includes(rawField) ? rawField : undefined;
   return { stage, reason, action: stage === 'checkout' ? 'reconcile_order' as const : quoteActions[reason],
-    reference: tax && /^[a-f0-9]{48}$/.test(tax.evaluationKey) ? tax.evaluationKey : randomUUID(),
+    reference: typeof evaluationKey === 'string' && /^[a-f0-9]{48}$/.test(evaluationKey) ? evaluationKey : randomUUID(),
     ...(field ? { field } : {}) };
 }
 

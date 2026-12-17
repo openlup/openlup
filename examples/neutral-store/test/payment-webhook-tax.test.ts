@@ -955,6 +955,14 @@ test('native quote diagnostics stay in the mounted sink and never leak adapter i
   const unknown = quoteDiagnostic(new ExclusiveQuoteRefusal('buyer@example.org', '/buyer@example.org', 'buyer@example.org'), 'offer');
   assert.equal(unknown.action, 'escalate');
   assert.ok(!JSON.stringify(unknown).includes('buyer'));
+  const disguised = (value: string) => ({ toString: () => value, detail: 'buyer@example.org' });
+  const malformed = quoteDiagnostic(Object.assign(new ExclusiveQuoteRefusal('cart_invalid', '/claim', disguised(reference) as unknown as string), {
+    message: disguised('cart_invalid'),
+  }), 'offer');
+  assert.equal(malformed.reason, 'unknown');
+  assert.equal(malformed.action, 'escalate');
+  assert.match(malformed.reference, /^[a-f0-9-]{36}$/);
+  assert.ok(!JSON.stringify(malformed).includes('buyer'));
   const config = Object.values(configurations)[0]!;
   const events: unknown[] = [];
   type Args = Parameters<typeof composePurchaseCapabilities>;
