@@ -11,7 +11,7 @@ import { setTimeout } from 'node:timers/promises';
 import type { PostgresContactClientRegistrar } from '@openlup/platform/identity';
 import { createPostgresCheckoutRateLimit, createCheckoutAttemptBindings, admitCheckoutAttempt, admitCheckoutReplay, type CheckoutRateLimit } from './checkout-attempts.ts';
 import { installedAcquisitionPredecessors, hasOriginalCardReview, paidOrderState, createInitialPurchaseActivation, createAcquisitionRenewalBinding, type AcquisitionPredecessors, type AcquisitionRenewalBinding } from './acquisition-predecessors.ts';
-import { createNativeQuoteService, governedCheckoutRefusal, isInclusiveQuoteSnapshot, quoteFailure } from './quote-composition.ts';
+import { createNativeQuoteService, governedCheckoutRefusal, isInclusiveQuoteSnapshot, quoteDiagnostic, type QuoteDiagnosticSink, quoteFailure } from './quote-composition.ts';
 import { validateSubdivisionCode, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
@@ -185,7 +185,7 @@ export async function readActiveCardHandoff(
 }
 
 /** Existing request admission precedes each action; ownership is derived here. */
-export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactClientRegistrar, checkRateLimit: CheckoutRateLimit | undefined, recovery: PurchaseRecovery, quoteOptions: { predecessors?: AcquisitionPredecessors; keyring?: PromotionAcceptanceKeyring; renewal?: AcquisitionRenewalBinding; exclusiveTax?: UsExclusiveQuoteBindings; channelKey?: string; paymentRail?: PostgresProviderPaymentRail; sandboxWrites?: boolean; bindContact?(session: PoolClient): PostgresContactClientRegistrar } = {}): ApplicationBindings['actions'] {
+export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactClientRegistrar, checkRateLimit: CheckoutRateLimit | undefined, recovery: PurchaseRecovery, quoteOptions: { onQuoteDiagnostic?: QuoteDiagnosticSink; predecessors?: AcquisitionPredecessors; keyring?: PromotionAcceptanceKeyring; renewal?: AcquisitionRenewalBinding; exclusiveTax?: UsExclusiveQuoteBindings; channelKey?: string; paymentRail?: PostgresProviderPaymentRail; sandboxWrites?: boolean; bindContact?(session: PoolClient): PostgresContactClientRegistrar } = {}): ApplicationBindings['actions'] {
   let attemptBindings: ReturnType<typeof createCheckoutAttemptBindings> | undefined;
   const channelKey = quoteOptions.channelKey ?? quoteOptions.paymentRail?.provider ?? 'sandbox';
   const paymentRail = quoteOptions.paymentRail;
@@ -247,11 +247,16 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     postalCode: String(payload.postalCode), country, contactPhone: String(payload.phone),
   });
   const actions: ApplicationBindings['actions'] = {};
+  const report = (stage: Parameters<typeof quoteDiagnostic>[1], error: unknown) => {
+    try {
+      if (quoteOptions.onQuoteDiagnostic) void Promise.resolve(quoteOptions.onQuoteDiagnostic(quoteDiagnostic(error, stage))).catch(() => undefined);
+    } catch { /* Diagnostics cannot change a buyer response or interrupt compensation. */ }
+  };
   actions['offer.validate'] = async (payload, context) => {
     try {
       const quote = quotes.public(await quotes.quote(payload, context));
       return success(payload.checkoutScope === true ? { ...quote, checkoutScope: checkoutScope(context) } : quote);
-    } catch (error) { return refused(quoteFailure(error)); }
+    } catch (error) { report('offer', error); return refused(quoteFailure(error)); }
   };
   actions['checkout.create'] = async (payload, context) => {
     const started = performance.now();
@@ -422,8 +427,10 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       if (expectedTotal) {
         boundQuotes.verify(observed, payload);
         const total = observed.snapshot.quote.totalGross;
-        if (!matchesExpectedTotal(expectedTotal, total))
+        if (!matchesExpectedTotal(expectedTotal, total)) {
+          report('draft_review', new Error('starter_quote_price_changed'));
           return refused('starter_quote_price_changed');
+        }
       }
       if (!prior && offer.cart.mode === 'subscription') {
         if (!observed.projection.renewalSchedule) return refused('starter_quote_refresh_required');
@@ -458,6 +465,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       }
       if (observed.terms) renewal.assertAvailable(observed.snapshot);
     } catch (error) {
+      report('draft_review', error);
       const reason = catalogAdmissionRefusal(error);
       if (reason) return refused(reason);
       // Under a continuable key an invalidated draft is a closed order, as for checkout.continuation.
@@ -661,9 +669,10 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
           reason: ['journey_consumed', 'checkout_journey_consumed'].includes(String(reason)) ? 'checkout_journey_consumed' : 'checkout_failed_before_dispatch' });
       }
       if (writingStock) return refused(error instanceof FulfillmentStockReplayConflictError ? 'starter_command_conflict' : 'starter_purchase_unavailable');
+      report('checkout', error);
       return failure(error);
     }
-    } catch (error) { return refused(quoteFailure(error)); }
+    } catch (error) { report('checkout', error); return refused(quoteFailure(error)); }
     finally {
       await releaseDraftSession();
       await setTimeout(Math.max(0, context.config.purchase.responseFloorMs - (performance.now() - started)));

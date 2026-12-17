@@ -1860,7 +1860,7 @@ export interface CustomerAccountMutationSchemas {
     correctionRequest: z.ZodType<CustomerInvoiceCorrectionRequest>;
     correctionResponse: z.ZodType<CustomerInvoiceCorrectionResponse>;
 }
-/** Policy may only narrow validation bounds; the phone binding keeps nine local digits and nondigit stripping. */
+/** Policy narrows validation bounds. Phone accepts nine local digits, or ten under calling code 1. */
 export declare function createCustomerAccountMutationSchemas(policy: CustomerAccountMutationPolicy): CustomerAccountMutationSchemas;
 ```
 ## dist/account-support/customerAccount/billingProfiles.d.ts

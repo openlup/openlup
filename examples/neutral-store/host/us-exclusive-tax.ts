@@ -20,6 +20,15 @@ import { COMMERCE_CONTRACT_VERSION, planCommerceQuoteMoneyV2, type QuoteShipping
 import { assertGovernedSubscriptionOffer } from '@openlup/platform/subscriptions';
 import type { RenewalDynamicTaxPort, RenewalDynamicTaxResult } from '@openlup/platform/subscriptions/contracts';
 
+export class ExclusiveQuoteRefusal extends Error {
+  declare readonly field: string;
+  declare readonly evaluationKey: string;
+  constructor(code: string, field: string, evaluationKey: string) {
+    super(code);
+    Object.defineProperties(this, { field: { value: field }, evaluationKey: { value: evaluationKey } });
+  }
+}
+
 export type ExclusiveQuoteSnapshot = CreateExclusiveQuoteResponse & {
   quote: CreateExclusiveQuoteResponse['quote'] & {
     context: NonNullable<CreateExclusiveQuoteResponse['quote']['context']>;
@@ -1483,7 +1492,7 @@ export async function executeUsExclusiveQuote(input: {
   };
   const outcome = await port.createQuote(owner, v2Request);
   if (outcome.kind !== 'quoted') {
-    throw new Error(outcome.code || 'starter_quote_unavailable');
+    throw new ExclusiveQuoteRefusal(outcome.code || 'starter_quote_unavailable', outcome.field, evaluationKey);
   }
   bindings.linkCalculationId?.(outcome.quote.taxEvidence.calculationId, evaluationKey);
   const taxPostingSnapshot = bindings.getPostingSnapshot?.(

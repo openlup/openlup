@@ -5,7 +5,7 @@ import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from
 import type { RenewalRetainedTerms } from '@openlup/platform/subscriptions/contracts';
 import { evaluatePromotionAdjustmentsV2, type PromotionRow } from '@openlup/core/promo';
 import type { CreateExclusiveQuoteResponse, NativeCheckoutQuery } from '@openlup/platform/commerce/server/native-checkout';
-import { createHash, createHmac } from 'node:crypto';
+import { randomUUID, createHash, createHmac } from 'node:crypto';
 import { resolveCheckoutBundles, type CheckoutBundleExpansion, createPostgresCommerceQuoteCatalogReadPort, canonicalCatalogDraftJson, type NeutralSkuEnvelopeV1 } from '@openlup/platform/catalog';
 import { createPostgresCommercePriceAuthorityReadPort } from '@openlup/platform/commerce/server/postgres';
 import { createCommercePriceAuthorityPort, createDbBackedCommerceQuotePort, AcquisitionTermsError, CommerceQuoteError,
@@ -25,7 +25,7 @@ import { resolveLocale, type Locale } from '../shared/locales.ts';
 import { routes } from '../shared/routes.ts';
 import { projectStarterQuoteView } from './quote-view.ts';
 import { assertNoAcquisitionCampaign, type AcquisitionPredecessors } from './acquisition-predecessors.ts';
-import { executeUsExclusiveQuote, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
+import { ExclusiveQuoteRefusal, executeUsExclusiveQuote, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 
 export function isInclusiveQuoteSnapshot(snapshot: CreateQuoteResponse | CreateExclusiveQuoteResponse): snapshot is CreateQuoteResponse {
   return snapshot.quote.taxIncluded === true;
@@ -75,6 +75,29 @@ export function quoteFailure(error: unknown): string {
   if (error instanceof Error && (isQuoteRefusalCode(error.message) || quoteErrorCodes.has(error.message))) return error.message;
   return 'starter_quote_unavailable';
 }
+
+// The operator sink is scoped by the host. Never copy an adapter message, request or remedy into it.
+const quoteActions = {
+  cart_invalid: 'correct_input', unknown_sku: 'correct_input', starter_input_invalid: 'correct_input',
+  quantity_invalid: 'correct_input', purchase_mode_unavailable: 'review_selection',
+  host_binding_required: 'configure_host', starter_quote_acceptance_key_required: 'configure_host',
+  tax_claim_pending: 'wait_for_original', tax_calculation_expired: 'requote',
+  money_tax_evidence_mismatch: 'inspect_evidence', tax_evaluation_integrity_invalid: 'inspect_evidence',
+  starter_quote_price_changed: 'requote', starter_quote_refresh_required: 'requote',
+  acquisition_terms_changed: 'requote', unknown: 'escalate',
+} as const;
+
+export function quoteDiagnostic(error: unknown, stage: 'offer' | 'draft_review' | 'checkout') {
+  const raw = error instanceof Error ? error.message : '';
+  const reason = Object.hasOwn(quoteActions, raw) ? raw as keyof typeof quoteActions : 'unknown';
+  const tax = error instanceof ExclusiveQuoteRefusal ? error : undefined;
+  const field = tax && ['/claim', '/positions', '/verifiedMoney', '/taxEvidence'].includes(tax.field) ? tax.field : undefined;
+  return { stage, reason, action: stage === 'checkout' ? 'reconcile_order' as const : quoteActions[reason],
+    reference: tax && /^[a-f0-9]{48}$/.test(tax.evaluationKey) ? tax.evaluationKey : randomUUID(),
+    ...(field ? { field } : {}) };
+}
+
+export type QuoteDiagnosticSink = (event: ReturnType<typeof quoteDiagnostic>) => void;
 
 type QuoteSnapshot = CreateQuoteResponse | CreateExclusiveQuoteResponse;
 

@@ -173,6 +173,29 @@ export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string, 
   };
 }
 
+// Local runtime operators only. Mirror paidOrderState, including a partially
+// attached renewal after activation. Never return customer or payment details.
+export async function listPaidActivationGaps(db: Pool, config: StoreConfig) {
+  const { rows } = await db.query(`SELECT o.id AS "orderRef",
+      CASE WHEN i.settled_at IS NOT NULL THEN greatest(0, floor(extract(epoch FROM statement_timestamp()-i.settled_at)))::int END AS "ageSeconds",
+      CASE WHEN a.state='provisional' THEN 'activation' ELSE 'renewal_attachment' END AS operation,
+      CASE WHEN i.channel_key='sandbox' AND NOT pending.group_pending THEN 'repair-activation' ELSE 'escalate' END AS "nextAction"
+    FROM public.commerce_orders o
+    JOIN public.subscription_activations a ON a.order_id=o.id AND a.client_id=o.client_id
+    JOIN public.commerce_settlement_intents i ON i.order_id=o.id AND i.status='settled'
+    LEFT JOIN public.subscription_renewal_terms t ON t.subscription_id=a.subscription_id
+    CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM public.subscription_purchase_group_links(o.id,NULL) g
+      WHERE g.order_id=o.id AND g.status IN ('pending','refund_required')) AS group_pending) pending
+    WHERE o.status IN ('paid','fulfillment_pending','fulfilled') AND a.state IN ('provisional','active')
+      AND (t.subscription_id IS NULL OR pending.group_pending)
+      AND o.metadata#>>'{quoteSnapshot,quote,context,starterRequest}' IS NOT NULL
+      AND (o.metadata#>>'{catalogAdmissionSubmit,ownerNamespace}'=$1 OR
+        (NOT o.metadata ? 'catalogAdmissionSubmit' AND EXISTS (SELECT 1 FROM public.fulfillment_inventory_reservations f
+          WHERE f.purchase_order_id=o.id AND f.source_key=$1)))
+    ORDER BY i.settled_at, o.id, i.id LIMIT 101`, [`starter-demo:${config.id}`]);
+  return { gaps: rows.slice(0, 100), truncated: rows.length > 100 };
+}
+
 /** Operator retry for one initial order. Resolve both the accepted receipt and
  * the captured method on the server. No quote, payment or dispatch is started. */
 export async function repairPaidSandboxActivation(db: Pool, config: StoreConfig, orderRef: string) {

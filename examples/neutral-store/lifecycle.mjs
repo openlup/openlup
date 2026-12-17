@@ -507,8 +507,9 @@ if (command === 'refusals') {
   await markDisposable(args);
 } else if (command === 'settings' && args.slice(0, [...args, '--'].indexOf('--')).includes('--help')) {
   delegate(resolve(root, 'node_modules/.bin/openlup'), ['settings', ...args]);
-} else if (['checkout-recovery', 'repair-activation', 'care', 'renewal', 'settings'].includes(command)) {
+} else if (['checkout-recovery', 'activation-gaps', 'repair-activation', 'care', 'renewal', 'settings'].includes(command)) {
   const repair = command === 'repair-activation';
+  const gaps = command === 'activation-gaps';
   try {
     if (command === 'settings') {
       if (!runtimeMounted() || !['show', 'preview'].includes(args[0])) throw starterDiagnostic('starter_argument_unknown');
@@ -532,17 +533,20 @@ if (command === 'refusals') {
         throw starterDiagnostic('starter_argument_duplicate');
       const hostArgs = diagnostics ? args.filter(arg => arg !== '--diagnostics') : args;
       const options = parseHostArguments(hostArgs, false);
-      if (repair && !options.configuration) throw starterDiagnostic('starter_activation_repair_refused');
+      if ((repair || gaps) && !options.configuration) throw starterDiagnostic('starter_activation_repair_refused');
       const config = selectConfiguration(options.configuration);
       assertConfig(config);
       const connectionString = runtimeConnectionString(options.databaseUrl);
       if (!connectionString) throw new Error('starter_runtime_connection_required');
       const publicOrigin = config.publicOrigin ?? `http://127.0.0.1:${options.port}`;
-      if (command === 'checkout-recovery' || repair) {
+      if (command === 'checkout-recovery' || repair || gaps) {
         const { default: pg } = await import('pg');
         const pool = new pg.Pool({ connectionString });
         try {
-          if (repair) {
+          if (gaps) {
+            const { listPaidActivationGaps } = await import('./host/acquisition-predecessors.ts');
+            process.stdout.write(JSON.stringify(await listPaidActivationGaps(pool, config)) + '\n');
+          } else if (repair) {
             const { repairPaidSandboxActivation } = await import('./host/acquisition-predecessors.ts');
             const result = await repairPaidSandboxActivation(pool, config, orderRef);
             if (!result) throw starterDiagnostic('starter_activation_repair_refused');
@@ -565,11 +569,11 @@ if (command === 'refusals') {
       }
     }
   } catch (error) {
-    if (!runtimeMounted() && !repair) throw error;
-    const fallback = repair ? 'starter_activation_repair_failed' : 'starter_installation_failed';
+    if (!runtimeMounted() && !repair && !gaps) throw error;
+    const fallback = repair || gaps ? 'starter_activation_repair_failed' : 'starter_installation_failed';
     const code = runtimeFinding(error) ?? readStarterDiagnostic(error)?.code
       ?? (repair && starterGuidance(error?.message) ? error.message : fallback);
-    const finding = commandRefusal(starterDiagnostic(code), repair ? '/activation' : '/installation');
+    const finding = commandRefusal(starterDiagnostic(code), repair || gaps ? '/activation' : '/installation');
     if (json) await emit({ command, ...installReport('', [], finding) });
     else {
       process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
@@ -629,7 +633,7 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
 } else {
-  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
+  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | activation-gaps --configuration <id> | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
   process.exitCode = 2;
 }
 

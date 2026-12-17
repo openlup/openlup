@@ -939,3 +939,32 @@ test('tax transaction commit and full-refund reversal succeed across brand-new e
   assert.equal(feeResult.action, 'skipped_non_reportable');
   assert.equal(feeBridge.stats().commits, 0);
 });
+
+test('native quote diagnostics stay in the mounted sink and never leak adapter input', async () => {
+  const { ExclusiveQuoteRefusal } = await import('../host/us-exclusive-tax.ts');
+  const { quoteDiagnostic, quoteFailure } = await import('../host/quote-composition.ts');
+  const reference = 'a'.repeat(48);
+  const mismatch = new ExclusiveQuoteRefusal('money_tax_evidence_mismatch', '/verifiedMoney', reference);
+  assert.equal(quoteFailure(mismatch), 'starter_quote_unavailable');
+  assert.deepEqual(quoteDiagnostic(mismatch, 'offer'), { reference, field: '/verifiedMoney',
+    stage: 'offer', reason: 'money_tax_evidence_mismatch', action: 'inspect_evidence' });
+  assert.equal(quoteDiagnostic(new Error('tax_claim_pending'), 'offer').action, 'wait_for_original');
+  assert.equal(quoteDiagnostic(new Error('host_binding_required'), 'offer').action, 'configure_host');
+  assert.equal(quoteDiagnostic(new Error('acquisition_terms_changed'), 'draft_review').action, 'requote');
+  assert.equal(quoteDiagnostic(new Error('acquisition_terms_changed'), 'checkout').action, 'reconcile_order');
+  const unknown = quoteDiagnostic(new ExclusiveQuoteRefusal('buyer@example.org', '/buyer@example.org', 'buyer@example.org'), 'offer');
+  assert.equal(unknown.action, 'escalate');
+  assert.ok(!JSON.stringify(unknown).includes('buyer'));
+  const config = Object.values(configurations)[0]!;
+  const events: unknown[] = [];
+  type Args = Parameters<typeof composePurchaseCapabilities>;
+  const mount = (sink?: NonNullable<Args[4]>['onQuoteDiagnostic']) =>
+    composePurchaseCapabilities({} as Args[0], {} as Args[1], undefined, {} as Args[3], sink ? { onQuoteDiagnostic: sink } : {});
+  const context = { config, actor: { customerRef: null, operatorRef: null }, commandKey: 'secret', setCookie() {}, async accept() {} };
+  const request = (actions: ReturnType<typeof mount>) => actions['offer.validate']!({ cart: null }, context);
+  const result = await request(mount(event => { events.push(event); throw new Error('offline'); }));
+  assert.deepEqual(result, await request(mount()));
+  assert.equal(events.length, 1);
+  assert.ok(!JSON.stringify(events).includes('secret'));
+  assert.equal((events[0] as ReturnType<typeof quoteDiagnostic>).action, 'correct_input');
+});

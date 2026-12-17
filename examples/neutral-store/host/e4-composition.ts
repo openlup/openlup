@@ -16,7 +16,7 @@ import { createPostgresBillingInvoiceStore } from '@openlup/platform/invoicing';
 import { createAdminCheckoutPaymentLinkHandler, createPostgresOperatorCheckoutLinkStore, type OperatorCheckoutLinkOrder } from '@openlup/platform/commerce/server';
 import { createPostgresFulfillmentOperatorPort } from '@openlup/platform/fulfillment/native';
 import { createAdminCommerceFulfillmentRecordLabelHandler, createAdminCommerceFulfillmentHandOffHandler, createAdminCommerceFulfillmentTrackingEventHandler, CommerceFulfillmentConflictError } from '@openlup/platform/fulfillment';
-import { customerAccountPolicy, checkoutLinkPolicy } from '../owned/acquisition-policy.ts';
+import { accountPolicyForMarket, checkoutLinkPolicy } from '../owned/acquisition-policy.ts';
 import type { Pool } from 'pg';
 import { evaluateCommerceFulfillmentEligibility } from '@openlup/platform/commerce';
 import { createInvoiceAccess } from '@openlup/platform/account-support';
@@ -112,7 +112,6 @@ ApplicationBindings['actions'] {
 
 /** Narrow account and operator bindings; installed ports own writes and receipts. */
 export function composePortalCapabilities(pool: Pool, authorizeOperator: (context: ActionContext) => Promise<boolean>, keyring?: PromotionAcceptanceKeyring): ApplicationBindings['actions'] {
-  const mutationSchemas = createCustomerAccountMutationSchemas(customerAccountPolicy);
   const account = (correction: boolean): ActionBinding => async (payload, context) => {
     const { principalRef, customerRef } = context.actor;
     if (!principalRef || !customerRef) return refused('customer_session_required');
@@ -122,6 +121,7 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
     if (!declared.success) return refused('starter_input_invalid');
     const { locale: _locale, ...fields } = declared.data;
     const input = { ...fields, idempotencyKey: context.commandKey };
+    const mutationSchemas = createCustomerAccountMutationSchemas(accountPolicyForMarket(context.config.market.country));
     const port = createPostgresCustomerAccountMutationPort(pool, { principalId: principalRef, clientId: customerRef }, mutationSchemas, () => new Date().toISOString());
     // Intentionally separate native calls: profile writes and account-event append are not atomic.
     let value;

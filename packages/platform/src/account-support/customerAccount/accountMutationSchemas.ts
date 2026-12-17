@@ -7,12 +7,13 @@ export interface CustomerAccountMutationSchemas {
   correctionRequest: z.ZodType<CustomerInvoiceCorrectionRequest>;
   correctionResponse: z.ZodType<CustomerInvoiceCorrectionResponse>;
 }
-/** Policy may only narrow validation bounds; the phone binding keeps nine local digits and nondigit stripping. */
+/** Policy narrows validation bounds. Phone accepts nine local digits, or ten under calling code 1. */
 export function createCustomerAccountMutationSchemas(policy: CustomerAccountMutationPolicy): CustomerAccountMutationSchemas {
   policy = { key: { ...policy.key }, name: { ...policy.name }, phone: { ...policy.phone }, correction: { ...policy.correction } };
   const limits = [policy.key.min, policy.key.max, policy.name.min, policy.name.max,
     policy.correction.reasonMin, policy.correction.reasonMax, policy.correction.fieldsMax, policy.correction.fieldMax, policy.correction.noteMax];
-  if (typeof policy.phone.callingCode !== "string" || !/^[1-9][0-9]*$/.test(policy.phone.callingCode) || policy.phone.localDigits !== 9
+  if (typeof policy.phone.callingCode !== "string" || !/^[1-9][0-9]*$/.test(policy.phone.callingCode)
+    || (policy.phone.localDigits !== 9 && !(policy.phone.callingCode === "1" && policy.phone.localDigits === 10))
     || limits.some(n => !Number.isInteger(n) || n < 1)
     || policy.key.min < 8 || policy.key.max > 180 || policy.key.min > policy.key.max
     || policy.name.min < 2 || policy.name.max > 80 || policy.name.min > policy.name.max
@@ -25,6 +26,10 @@ export function createCustomerAccountMutationSchemas(policy: CustomerAccountMuta
   const phone = z.string().trim().transform((value, ctx) => {
     if (!value) return "";
     const digits = value.replace(/\D/g, ""), prefix = policy.phone.callingCode;
+    if (policy.phone.localDigits === 10 && (!/^\+?[0-9 ().-]+$/.test(value)
+      || (value.startsWith("+") && digits.length !== 11))) {
+      ctx.addIssue({ code: "custom", message: "customer_account_phone_invalid" }); return z.NEVER;
+    }
     if (digits.length === policy.phone.localDigits) return `+${prefix}${digits}`;
     if (digits.length === prefix.length + policy.phone.localDigits && digits.startsWith(prefix)) return `+${digits}`;
     if (new RegExp(`^\\+${prefix}\\d{${policy.phone.localDigits}}$`).test(value.replace(/\s/g, ""))) return value.replace(/\s/g, "");

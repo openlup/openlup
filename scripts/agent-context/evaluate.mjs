@@ -99,7 +99,62 @@ function experimentalInStableSubpath() {
 }
 const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\/]/gu, '\\$&');
 
-const results = [];
+// Handoff benchmark, scored separately from the page-specific CLI/rg smoke matrix.
+// Use a complete cold npm consumer. Reject workspace links before starting any installed code.
+const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
+const artifacts = ['core', 'outbox', 'platform'].map(name => {
+  const directory = join(scope, name);
+  const pkg = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
+  const entry = lock.packages[`node_modules/@openlup/${name}`];
+  if (directory !== realpathSync(directory) || pkg.name !== `@openlup/${name}` || entry?.link ||
+      !entry?.integrity || entry.version !== pkg.version) throw new Error(`Expected locked artifact for ${name}`);
+  return { name: pkg.name, version: pkg.version, integrity: entry.integrity };
+});
+if (new Set(artifacts.map(item => item.version)).size !== 1) throw new Error('Expected matched OpenLup versions');
+const imports = ['@openlup/core/subscription', '@openlup/outbox', '@openlup/platform/account-support'];
+const check = spawnSync(process.execPath, ['--input-type=module', '--eval',
+  'for (const name of process.argv.slice(1)) await import(name)', ...imports], { cwd: root, encoding: 'utf8' });
+if (check.status !== 0) throw new Error(`Consumer import failed: ${check.stderr}`);
+
+const prompts = [
+  ['how-to/build/customize-the-starter.md', 'Change the free shipping threshold',
+    'Where do I raise the free shipping threshold?', 'Jak podnieść próg darmowej dostawy?'],
+  ['reference/limits.md', 'Mixed cart',
+    'Can a one-time item share a cart with a subscription?', 'Subskrypcja i zakup jednorazowy razem w koszyku?'],
+  ['concepts/checkout.md', 'Turn off the starter acquisition offer',
+    'Disable the welcome discount for new subscriptions', 'Wyłącz powitalny rabat na subskrypcję'],
+  ['concepts/checkout.md', 'Repair a paid sandbox subscription',
+    'Fix a missing subscription after a customer paid in the sandbox', 'Jak naprawić brak opłaconej subskrypcji w sandboxie?'],
+  ['concepts/subscriptions.md', 'Subscription delivery alignment',
+    'How does delayed delivery affect a subscription cycle?', 'Jak spóźniona dostawa wpływa na cykl subskrypcji?'],
+  ['concepts/subscriptions.md', 'Durable retry timing',
+    'When are renewal payments retried?', 'Po jakim czasie ponowić płatność za odnowienie?'],
+  ['concepts/orders.md', 'Reconcile a batch against refund statements',
+    'Reconcile incremental refunds with cumulative refunds', 'Jak uzgodnić przyrostowe i skumulowane zwroty?'],
+  ['concepts/checkout.md', 'Separate renewal intervals',
+    'Can items renew on different schedules?', 'Jak odnawiać produkty w różnych odstępach?'],
+];
+
+function lookup(query) {
+  const start = performance.now();
+  const run = spawnSync(process.execPath, [cli, 'search', query, '--json'], { cwd: root, encoding: 'utf8', maxBuffer: 8_000_000 });
+  if (run.status !== 0) throw new Error(`CLI refused ${query}: ${run.stderr}`);
+  return { output: JSON.parse(run.stdout), cliMs: performance.now() - start };
+}
+
+const handoff = ['en', 'pl'].map((language, index) => {
+  const attempts = prompts.map(([page, heading, ...questions]) => {
+    const query = questions[index];
+    const { output, cliMs } = lookup(query);
+    const top = output.hits.slice(0, 3);
+    const rank = top.findIndex(hit => hit.file === join(scope, 'core/docs/guide', page) && hit.title.startsWith(heading)) + 1;
+    return { query, page, heading, rank: rank || null, top: top.map(hit => hit.title), ms: Math.round(cliMs) };
+  });
+  const hits = attempts.filter(item => item.rank).length;
+  return { id: `handoff-${language}`, hits, total: attempts.length, pass: hits >= 7, attempts };
+});
+
+const results = [...handoff];
 for (const row of tasks) {
   let task = row;
   if (row.maturity) {
@@ -114,11 +169,7 @@ for (const row of tasks) {
     // The target matches the package.json line that an export hit for the subpath cites.
     task = { ...row, query: found.symbol, direct: found.symbol, target: `"${escapeRegExp(found.subpath)}"`, packageName: '@openlup/core', subpath: found.subpath };
   }
-  const start = performance.now();
-  const run = spawnSync(process.execPath, [cli, 'search', task.query, '--json'], { cwd: root, encoding: 'utf8', maxBuffer: 8_000_000 });
-  const cliMs = performance.now() - start;
-  if (run.status !== 0) throw new Error(`${task.id}: CLI refused: ${run.stderr}`);
-  const output = JSON.parse(run.stdout);
+  const { output, cliMs } = lookup(task.query);
   const target = task.target && new RegExp(task.target, 'iu');
   const guide = task.guide && join(scope, 'core/docs/guide', task.guide);
   let readable = true;
@@ -156,5 +207,5 @@ for (const row of tasks) {
     && (!(guide || row.direct && (row.first || row.exportMaturity)) || directRelevant > 0) && (!task.first || firstRelevant) && (!expectedMaturity || Boolean(exportHit));
   results.push({ id: task.id, query: task.query, exploratory: task.exploratory ?? false, pass, ...(task.first ? { first: { hit: output.hits[0] ? `${output.hits[0].file}:${output.hits[0].start}-${output.hits[0].end}` : null, relevant: firstRelevant } } : {}), ...(expectedMaturity ? { maturity: { subpath: task.subpath ?? null, expected: expectedMaturity, reported: output.hits.find((hit) => hit.reason === 'declared public export' && hit.title.endsWith(`(${task.query})`))?.maturity ?? null } } : {}), cli: { ms: +cliMs.toFixed(2), hits: output.hits.length, readable, targetHitFraction: `${relevant}/${output.hits.length}`, citations: output.hits.map(({file,start,end}) => `${file}:${start}-${end}`) }, direct: { ms: +directMs.toFixed(2), matchingLines: directLines.length, firstEightTargetFraction: `${directRelevant}/${topDirect.length}`, expression: task.direct } });
 }
-console.log(JSON.stringify({ root, node: process.version, limits: ['Static source-target smoke checks; no agent completion/correctness claim.', 'One cold process per CLI query; OS caches are uncontrolled, one sample only.', 'rg uses frozen human-selected expressions and all packed Markdown/declarations; CLI selects its own narrower corpus.', 'Target-hit fractions measure textual relevance, not semantic precision or invariant comprehension.', 'Freeform Polish is exploratory; no translation capability is assumed.', 'An empty result proves no indexed match, never absence of a public seam.'], results }, null, 2));
+console.log(JSON.stringify({ root, node: process.version, artifacts, imports, limits: ['Static source-target smoke checks; no agent completion/correctness claim.', 'One cold process per CLI query; OS caches are uncontrolled, one sample only.', 'rg uses frozen human-selected expressions and all packed Markdown/declarations; CLI selects its own narrower corpus.', 'Target-hit fractions measure textual relevance, not semantic precision or invariant comprehension.', 'The polish-freeform row is exploratory. The paired handoff prompts measure top-three section retrieval per language.', 'An empty result proves no indexed match, never absence of a public seam.'], results }, null, 2));
 process.exitCode = matrixExitCode(results);

@@ -130,6 +130,15 @@ const guideVocabulary: readonly (readonly [RegExp, string])[] = [
   [/^quiz/u, "quiz"], [/^(?:darmow|bezplatn)/u, "free"],
   [/^(?:wysylk|dostaw)/u, "shipping"], [/^prog(?:u|iem|i|ow)?$/u, "threshold"],
   [/^zmien/u, "change"],
+  [/^(?:wylacz|dezaktyw|disable$)/u, "turn off"], [/^(?:zniz|rabat|discount|promoc)/u, "offer"],
+  [/^(?:pierwsz|powital|introductory|welcome)/u, "acquisition"],
+  [/^(?:napraw|fix$)/u, "repair"], [/^(?:zaplac|oplacon)/u, "paid"], [/^sandbox/u, "sandbox"],
+  [/^(?:spozn|opozn|delayed$)/u, "late"],
+  [/^(?:ponaw|ponow|retried$|retries$)/u, "retry"], [/^nieudan/u, "failed"],
+  [/^uzgod/u, "reconcile"], [/^(?:zwrot|refunds$)/u, "refund"],
+  [/^skumul/u, "cumulative"], [/^przyrost/u, "incremental"],
+  [/^(?:odnawia|renew$)/u, "renewal"], [/^odstep/u, "intervals"],
+  [/^(?:rozn)/u, "separate"],
   [/^zadan/u, "jobs job"], [/^(?:tle|tla|tlo)$/u, "background"], [/^harmonogram/u, "schedule cron"],
   [/^grup/u, "groups group"], [/^odnow/u, "renewal renewals"], [/^niezalezn/u, "independent separate"],
   [/^interwal/u, "interval intervals"], [/^zapis/u, "saved save"], [/^(?:odtwarz|odtworz|wczyt)/u, "load"],
@@ -141,6 +150,21 @@ function guideQueryWords(task: string) {
     const folded = word.normalize("NFD").replace(/\p{M}/gu, "").replaceAll("ł", "l");
     const translation = guideVocabulary.find(([pattern]) => pattern.test(folded))?.[1];
     if (translation) for (const term of translation.split(" ")) terms.add(term);
+  }
+  // Expand operational phrases only when the second term disambiguates the intent.
+  if (terms.has("late") && (terms.has("shipping") || terms.has("delivery"))) terms.add("alignment");
+  if (terms.has("retry") && (terms.has("renewal") || terms.has("payment"))) {
+    terms.add("durable");
+    terms.add("timing");
+    terms.add("cadence");
+  }
+  if (terms.has("paid") && terms.has("sandbox") && terms.has("repair")) {
+    terms.add("activation");
+    terms.add("pending");
+  }
+  if (terms.has("renewal") && terms.has("schedules")) {
+    terms.add("intervals");
+    if (terms.has("different")) terms.add("separate");
   }
   return terms;
 }

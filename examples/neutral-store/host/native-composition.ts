@@ -15,7 +15,7 @@ import { createEcommerceEventPrivacyContributor } from '@openlup/platform/commun
 import { destinationV2Capabilities } from '@openlup/platform/commerce/server/destinations';
 import type { TaxCalculationPortV1 } from '@openlup/platform/tax';
 import type { PgQueryExecutor } from '@openlup/platform/data';
-import { customerAccountPolicy, sandboxRecoveryPolicy } from '../owned/acquisition-policy.ts';
+import { accountPolicyForMarket, sandboxRecoveryPolicy } from '../owned/acquisition-policy.ts';
 import type { SubscriptionCommand } from '@openlup/platform/subscriptions/contracts';
 import {
   createNativeRenewalCodec,
@@ -233,6 +233,7 @@ export async function loadOwnedTaxQuoteAdapter(): Promise<TaxCalculationPortV1 |
 /** Local demonstration only. Publication uses a private credential on the same database. */
 export async function composeNativeBindings(connectionString: string, origin: OriginPolicy, config: StoreConfig, quoteAcceptanceKeyring?: PromotionAcceptanceKeyring,
   publicationPassword?: string, options?: {
+    onQuoteDiagnostic?: import('./quote-composition.ts').QuoteDiagnosticSink;
     readinessJobs?: boolean;
     savedCartPool?: pg.Pool;
     requesterKey?: (request: IncomingMessage) => string | undefined;
@@ -603,6 +604,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     }), ...composePurchaseCapabilities(pool, contacts, undefined, recovery, {
       ...(quoteAcceptanceKeyring ? { keyring: quoteAcceptanceKeyring } : {}),
       ...(exclusiveTax ? { exclusiveTax } : {}),
+      ...(options?.onQuoteDiagnostic ? { onQuoteDiagnostic: options.onQuoteDiagnostic } : {}),
       channelKey, sandboxWrites,
       ...(activePaymentRail ? { paymentRail: activePaymentRail } : {}),
       bindContact(session) {
@@ -715,7 +717,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       ...(offerId ? { saveOffer: offers?.get(offerId) ?? null } : {}),
       subscriptionEditors: await readEditorSubscriptions(pool, context.actor),
       accountEvents: context.actor.customerRef ? await createPostgresCustomerAccountMutationPort(pool,
-        { principalId: principal, clientId: context.actor.customerRef }, createCustomerAccountMutationSchemas(customerAccountPolicy),
+        { principalId: principal, clientId: context.actor.customerRef }, createCustomerAccountMutationSchemas(accountPolicyForMarket(context.config.market.country)),
         () => new Date().toISOString()).readEvents(principal) : [],
       fullProjection: { ok: false, code: 'starter_account_projection_binding_required' },
     });

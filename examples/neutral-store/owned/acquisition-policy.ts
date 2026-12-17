@@ -38,6 +38,10 @@ export const checkoutWavePolicy = { profile: 'starter_capture', firstOffsetSecon
 export const checkoutRecoverySchedule = { enabled: true, leaseSeconds: 120, batchSize: 100, initialTimeoutSeconds: 7200, softBudgetMs: 15000 };
 
 
+export function accountPolicyForMarket(country: string) {
+  return country === 'US' ? { ...customerAccountPolicy, phone: { callingCode: '1', localDigits: 10 } } : customerAccountPolicy;
+}
+
 /** Fictional demonstration address formats, including a numeric checksum mechanism. */
 export function savedAddressValidation(country: string) {
   return { country, countryAliases: ['example'], phonePrefix: customerAccountPolicy.phone.callingCode,

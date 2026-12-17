@@ -14,6 +14,16 @@ function handler(auth: CustomerAccountMutationHandlerDependencies["authenticate"
   return { port, ...createCustomerAccountMutationHandlers({ port, authenticate: auth, messages: { authentication: "Authentication failed", profileInvalid: "Invalid profile", correctionInvalid: "Invalid correction", unlinked: "Unlinked account", invoiceMissing: "Missing invoice", invalidResponse: "Invalid response", failed: "Request failed" } }, schemas, createBffResponder()) };
 }
 describe("account validation policy limits", () => {
+  it("supports ten local digits under +1 and rejects malformed international numbers", () => {
+    const us = createCustomerAccountMutationSchemas({ ...policy, phone: { callingCode: "1", localDigits: 10 } });
+    const parse = (phone: string) => us.profileRequest.safeParse({ idempotencyKey: "profile-1", phone });
+    for (const phone of ["212 555 0199", "+1 (212) 555-0199", "12125550199"]) {
+      expect(parse(phone)).toMatchObject({ success: true, data: { phone: "+12125550199" } });
+    }
+    for (const phone of ["212555019", "+1212555019", "+22125550199", "21255501990", "x2125550199"]) {
+      expect(parse(phone).success).toBe(false);
+    }
+  });
   it.each([
     {key:{...policy.key,min:7}}, {key:{...policy.key,max:181}},
     {name:{...policy.name,min:1}}, {name:{...policy.name,max:81}},

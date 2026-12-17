@@ -339,6 +339,15 @@ test('physical findings precede Docker, bootstrap, runtime connection and key pr
   } finally { rmSync(app, { recursive: true, force: true }); }
 });
 
+test('activation-gaps requires a configuration and runtime authority', () => {
+  for (const args of [[], ['--configuration', 'supplements']]) {
+    const run = spawnSync(process.execPath, ['lifecycle.mjs', 'activation-gaps', ...args], { cwd: root, encoding: 'utf8', env: {} });
+    assert.equal(run.status, 2, run.stderr);
+    assert.equal(run.stdout, '');
+    assert.match(run.stderr, args.length ? /starter_runtime_connection_required|starter_activation_repair_failed/ : /starter_activation_repair_refused/);
+  }
+});
+
 test('repair-activation requires one order UUID and its configuration before opening the runtime', () => {
   const order = randomUUID();
   for (const [args, code] of [

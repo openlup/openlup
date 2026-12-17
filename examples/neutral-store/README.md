@@ -725,6 +725,13 @@ material refuses. A later claim must refuse a missing artifact and cannot
 regenerate its bearer. Preserve these private files separately when moving a
 store; database transfer alone does not preserve them.
 
+### Edit a US account phone
+
+For a US market, [the owned account policy](owned/acquisition-policy.ts)
+accepts ten local digits or the same number prefixed with +1. The account
+editor saves the normalized international number. Other demo markets keep
+the nine-digit profile. Shipping destinations have separate validation.
+
 ### Finish a paid sandbox subscription
 
 If `checkout.read` reports `paid` with `activationPending: true`, keep the
