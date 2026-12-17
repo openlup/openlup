@@ -320,7 +320,7 @@ export async function previewCheckoutOptions(config: StoreConfig, input: unknown
   const mixed = selection?.subscription && selection.lines.some(line => line.mode === 'one_time');
   const orders = async (carts: unknown[]) => {
     const demand = new Map<string, number>();
-    const summaries = [];
+    const summaries: { totalMinor: number; shippingMinor: number; recurringConsentRequired: boolean; disclosure: string | undefined }[] = [];
     for (const cart of carts) {
       const admitted = validateCheckoutCart(config, cart);
       if (!admitted.ok) return { code: admitted.issues[0]!.code };

@@ -1,3 +1,4 @@
+import { env } from 'node:process';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -58,7 +59,7 @@ export function previewShippingChange({ config, source, base, target, owner }: R
 
 function repository(root: string, index?: string) {
   return (args: string[], input?: string) => execFileSync('git', args, {
-    cwd: root, encoding: 'utf8', input, env: index ? { ...process.env, GIT_INDEX_FILE: index } : process.env,
+    cwd: root, encoding: 'utf8', input, env: { PATH: env.PATH, HOME: env.HOME, ...(index ? { GIT_INDEX_FILE: index } : {}) },
   });
 }
 

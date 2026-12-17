@@ -2202,6 +2202,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/shipping-change.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/store-jobs.ts",
       "class": "public-output"
     },
@@ -3119,6 +3123,10 @@
     },
     {
       "path": "examples/neutral-store/test/sessions.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/shipping-change.test.ts",
       "class": "public-output"
     },
     {
