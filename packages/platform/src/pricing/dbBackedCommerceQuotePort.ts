@@ -346,6 +346,13 @@ export function createDbBackedCommerceQuotePort<
         finalNetTotalMinor = mixed.netMinor;
         finalTaxTotalMinor = mixed.taxMinor;
       }
+      if (finalNetTotalMinor < 0 || finalTaxTotalMinor < 0) {
+        throw new CommerceQuoteError(
+          "PRICING_INVARIANT_VIOLATION",
+          "Included VAT calculation returned a negative total",
+          { reason: "included_vat_quote_total_negative" },
+        );
+      }
       const shippingFields = hasShipping
         ? {
             shippingGross: money(shippingGrossMinor),

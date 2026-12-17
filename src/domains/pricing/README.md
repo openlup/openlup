@@ -84,7 +84,7 @@ must run before anything is persisted.
 | Component | Scope | Emitted when |
 | --- | --- | --- |
 | `base_unit` | line | always; base unit price x line quantity |
-| `mode_discount` | line | subscription resolved on its own entry, not via the `any` fallback, below the base unit price |
+| `mode_discount` | line | subscription price below the one-time base, including a cheaper `any` fallback |
 | `qty_tier` | line | a tier above 1 matched — a **zero-amount marker**, because the tier discount already sits inside the resolved unit price |
 | `bundle` | line | the line carries its share of a bundle target-price discount |
 | `shipping` | order | a shipping amount or an applied rule exists |

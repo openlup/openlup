@@ -50,7 +50,7 @@ describe("pricing breakdown", () => {
       .toMatchObject({ reason_code: "qty_tier_14" });
   });
 
-  it("does not report a mode discount for an any-mode fallback", () => {
+  it("keeps an equal-price any-mode fallback unchanged", () => {
     expect(buildLineBreakdown(line({
       mode_at_line: "subscription",
       mode_resolved_via_fallback: true,
