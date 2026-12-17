@@ -1,3 +1,4 @@
+import type { PaymentProviderProfile } from "@openlup/platform/payments/contracts";
 import { createHash, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createPostgresAbandonedCheckoutCompensationPort, createPostgresPurchaseReservationPort } from "@openlup/platform/inventory";
@@ -310,7 +311,17 @@ it("refuses ambiguous, mismatched and promotional selections before creating a r
 });
 
 // The first payment covers the complete order. No live provider or renewal credential is involved.
-async function providerPayment(orderId: string, at: string, total = 190, currency = "XXX", channel = "synthetic-provider") {
+async function providerPayment(orderId: string, at: string, total = 190, currency = "XXX", profile?: PaymentProviderProfile) {
+  const channel = profile?.provider ?? "synthetic-provider";
+  const cumulative = profile?.refund_kind === "cumulative-snapshot";
+  function snapshot(amount: number) {
+    if (!profile || !cumulative) return {};
+    const [container, id] = profile.refund_operation_path!;
+    const [money, value] = profile.refund_amount_path!;
+    expect(money).toBe(container);
+    return { eventType: profile.refund_event_type, providerPaymentId: charge,
+      [container!]: { [id!]: charge, [value!]: amount } };
+  }
   const operation = (name: string, args: unknown[]) => call(env.runtime, name, args);
   const scope = { livemode: false, providerAccountRef: "fixture" }, key = `provider:${orderId}`, hash = "a".repeat(64);
   const intent = await operation("payment_provider_intent_create", [
@@ -326,14 +337,13 @@ async function providerPayment(orderId: string, at: string, total = 190, currenc
   ]);
   const event = async (label: string, succeeded: boolean, amount: number, refundIdempotencyKey?: string, observation?: Record<string, unknown> | null) => (await operation("payment_provider_event_ingest", [
     channel, `evt:${orderId}:${label}`, succeeded ? "payment.succeeded" : "payment.refunded", charge,
-    intentId, attempt, channel === "stripe" ? total : amount, currency, true,
+    intentId, attempt, profile?.refund_event_money_original ? total : amount, currency, true,
     succeeded ? { ...scope, __paymentTruth: { fingerprint: "b".repeat(64), capturedAmountBasis: "provider_capture_v1" } } : {
-      ...scope, ...(channel === "stripe" && { eventType: "charge.refunded", providerPaymentId: charge,
-        stripeRefundSnapshot: { chargeId: charge, amountRefundedMinor: amount } }),
+      ...scope, ...snapshot(amount),
       refundIdempotencyKey, openlupEvidence: observation === null ? undefined : { refund: {
         operationId: `evt:${orderId}:${label}`, originalPaymentMoney: { amountMinor: total, currency },
         ...(observation ?? { kind: "event-delta", refundedMoney: { amountMinor: amount, currency } }),
-        ...(channel === "stripe" && { kind: "cumulative-snapshot", operationId: charge }),
+        ...(cumulative && { kind: "cumulative-snapshot", operationId: charge }),
       } },
     },
   ])).paymentEvent.id;

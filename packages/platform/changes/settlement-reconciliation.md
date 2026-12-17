@@ -5,8 +5,8 @@ audience: npm
 The PostgreSQL reconciliation reader can match cumulative and incremental
 refunds against complete statements, distinguish confirmed zero from missing
 coverage, and report disputes and refund allocations separately.
-New Stripe disputes retain signed mode and account scope. Existing events
-without scope are not backfilled.
+The card adapter now retains signed mode and account scope for new disputes.
+Existing events without scope are not backfilled.
 
 Migration: Existing settlement reads are unchanged. To opt in, grant the
 dedicated reporting role read access to payment provider transitions and

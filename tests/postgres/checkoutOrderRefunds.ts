@@ -1,3 +1,4 @@
+import type { PaymentProviderProfile } from "@openlup/platform/payments/contracts";
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { createPostgresInvoiceStore } from "@openlup/platform/invoicing";
@@ -12,7 +13,7 @@ import { orderRefunds } from "../../examples/neutral-store/shared/account-operat
 import { bundleFixture, makeBundleOrder } from "./checkoutBundleFixture.js";
 import type { LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
 
-type Payment = (orderId: string, at: string, total: number, currency?: string, channel?: string) => Promise<{
+type Payment = (orderId: string, at: string, total: number, currency?: string, profile?: PaymentProviderProfile) => Promise<{
   dispute(): Promise<string>;
   refund(status: "partially_refunded" | "refunded", amount: number, label: string, key?: string, observation?: Record<string, unknown> | null): Promise<unknown>;
 }>;
@@ -59,12 +60,15 @@ export function installOrderRefundTests(getEnv: () => LifecycleInstallation, cap
   it("links only the last increment of a cumulative refund without changing payment totals", async () => {
     const env = getEnv();
     const { orderId } = await makeBundleOrder(env, 0, "XTS");
-    const payment = await capture(orderId, new Date().toISOString(), 7799, "XTS", "stripe");
+    const profile: PaymentProviderProfile = (await env.runtime.query(
+      "SELECT * FROM public.payment_provider_profile(NULL) WHERE refund_kind='cumulative-snapshot' ORDER BY provider LIMIT 1",
+    )).rows[0];
+    const payment = await capture(orderId, new Date().toISOString(), 7799, "XTS", profile);
     const report = createPostgresCommerceReconciliationReadPort(env.owner, {
-      installation: "fixture", provider: "stripe", account: "fixture", mode: "test",
+      installation: "fixture", provider: profile.provider, account: "fixture", mode: "test",
     });
     const external = createPostgresOrderRefunds({ db: env.runtime, adapter: { capabilities: {
-      providerKind: "stripe", supportedCurrencies: ["XTS"], refundCreate: "unsupported", refundObservation: "supported",
+      providerKind: profile.provider, supportedCurrencies: ["XTS"], refundCreate: "unsupported", refundObservation: "supported",
     } } });
     await payment.refund("partially_refunded", 3900, "first");
     await payment.refund("refunded", 7799, "last");
@@ -88,7 +92,7 @@ export function installOrderRefundTests(getEnv: () => LifecycleInstallation, cap
         FROM public.payment_refund_evidence r WHERE a.intent_id=$1 AND r.payment_intent_id=a.intent_id
           AND r.amount_minor=3900`, [after.rows[0]!.intentId]);
       const conflict = await createPostgresCommerceReconciliationReadPort(db, {
-        installation: "fixture", provider: "stripe", account: "fixture", mode: "test",
+        installation: "fixture", provider: profile.provider, account: "fixture", mode: "test",
       }).read([orderId]);
       expect(conflict.rows).toMatchObject([{ allocationStatus: "conflict", refundAllocations: [],
         evidencedRefundMinor: "7799" }]);

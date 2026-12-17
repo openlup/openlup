@@ -100,8 +100,8 @@ it("checks effective order lines after a product discount before exposing mercha
   expect((await report({ ...discounted, goods: "4400" })).rows[0]?.breakdown).toBeNull();
 });
 
-const recordedAt = "2026-10-10T12:00:01.000001Z";
-const asOf = "2026-10-10T12:00:01.000002Z";
+const recordedAt = "2020-10-10T12:00:01.000001Z";
+const asOf = "2020-10-10T12:00:01.000002Z";
 const mixed = [
   { ...delta, id: "d1", recordedAt }, { ...delta, id: "replay", recordedAt }, { ...rest, id: "d2", recordedAt },
   { ...snapshot, amount: "2000", id: "s1", recordedAt }, { ...snapshot, id: "s2", recordedAt },
@@ -114,7 +114,7 @@ const snapshots = [
 ];
 function fact(row = first, refunds: readonly unknown[] = []) {
   return { ...row, refunds, review: false, disputes: null, allocations: null, intent: "intent-" + row.orderId, evidenceId: "capture-" + row.orderId,
-    attemptId: "attempt-" + row.orderId, occurredAt: "2026-10-10T12:00:00.000001Z", observedAt: "2026-10-10T12:00:02.000000Z" };
+    attemptId: "attempt-" + row.orderId, occurredAt: "2020-10-10T12:00:00.000001Z", observedAt: "2020-10-10T12:00:02.000000Z" };
 }
 function receipt(capture: RefundCoverage["capture"]): RefundCoverage {
   const full = capture.orderId === first.orderId;
@@ -160,10 +160,10 @@ it("detects changed operations under a reused receipt identity even for identica
 
 it.each([
   ["unknown", { complete: false }],
-  ["unknown", { asOf: "2026-10-10T12:00:01.000000Z" }],
+  ["unknown", { asOf: "2020-10-10T12:00:01.000000Z" }],
   ["unknown", { snapshots: snapshots.slice(0, 2) }],
-  ["conflict", { asOf: "2026-10-10T12:00:02.000001Z" }],
-  ["conflict", { asOf: "2026-02-30T00:00:00Z" }],
+  ["conflict", { asOf: "2020-10-10T12:00:02.000001Z" }],
+  ["conflict", { asOf: "2020-02-30T00:00:00Z" }],
   ["conflict", { receiptId: " " }],
   ["conflict", { operations: [...operations, operations[0]] }],
   ["conflict", { operations: [{ operationId: "r1", amountMinor: "4841" }] }],
@@ -191,14 +191,14 @@ it("rejects two balanced snapshot links whose membership cannot be cumulative", 
 it.each([
   { installation: "south" }, { mode: "live" }, { provider: "other" }, { account: null },
   { intent: "other" }, { evidenceId: "other" }, { attemptId: null }, { renewalId: "other" },
-  { total: "0" }, { currency: "EUR" }, { occurredAt: "2026-10-10T12:00:00.000000Z" },
+  { total: "0" }, { currency: "EUR" }, { occurredAt: "2020-10-10T12:00:00.000000Z" },
 ] as const)("checks every capture binding before certifying zero %#", async change => {
   const batch = await reconcile([fact()], p => ({ ...p, capture: { ...p.capture, ...change }, operations: [], snapshots: [] }));
   expect(batch.rows[0]).toMatchObject({ refundStatus: "conflict", refundedMinor: null });
 });
 
 it("requires a fresh receipt even for a capture without local refunds", async () => {
-  const batch = await reconcile([fact()], p => ({ ...p, asOf: "2026-10-10T12:00:00Z", operations: [], snapshots: [] }));
+  const batch = await reconcile([fact()], p => ({ ...p, asOf: "2020-10-10T12:00:00Z", operations: [], snapshots: [] }));
   expect(batch.rows[0]).toMatchObject({ refundStatus: "unknown", refundedMinor: null });
 });
 
