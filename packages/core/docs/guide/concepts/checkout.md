@@ -108,6 +108,24 @@ Rerun the installation, check the fresh checkout with its current renewal
 disclosure, then verify the first renewal. Existing accepted terms and
 claim history stay intact.
 
+### Publish campaigns during subscription checkout
+
+Apply the native database migrations through
+`20261207140022_promotion_scope_lock.sql` before updating the checkout server.
+The acquisition adapter locks the definitions it needs and then takes a
+shared lock on the promotion definitions table before checking the selection
+again. This also protects a region with no matching campaign. A new
+definition or region change must wait until the draft commits or rolls back.
+Moving the designated campaign to another region does not establish its
+absence.
+
+A definition writer already in progress can cause a new subscription draft
+to fail with `acquisition_terms_changed`, even for edits in another region.
+Keep publication transactions short. Refresh the quote after the writer
+finishes and ask the customer to confirm changed terms. Never retry by
+dropping the discount. Replaying a saved receipt keeps its original terms.
+One-time purchases retain their existing checks.
+
 ### Try two purchase modes in one sandbox order
 
 Use a fresh extracted starter and a disposable database. For the supplements

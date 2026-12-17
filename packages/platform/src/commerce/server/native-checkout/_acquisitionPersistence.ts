@@ -66,16 +66,32 @@ export function acquisitionCheckoutPersistence(
             && (policy.facts(definition).metadataPresent || policy.classify(definition).canonicalRow);
         };
         const before = (await read()).filter(scoped);
-        if (before.length > 0) {
+        // The draft writer also locks discounted rows. Lock them in the same
+        // ordered pass before fencing definition writes, including region moves.
+        const { discounts } = input.quoteSnapshot.quote;
+        const ids = new Set(before.map(row => row.promotion_id));
+        for (const discount of discounts) {
+          if (discount.amountOffMinor > 0) ids.add(discount.promotionId);
+        }
+        if (ids.size > 0) {
           await db.query(
             'WITH ordered AS MATERIALIZED (SELECT promotion_id FROM unnest($1::text[]) AS ids(promotion_id) ORDER BY promotion_id COLLATE "C") SELECT locked.* FROM ordered CROSS JOIN LATERAL public.commerce_promotion_lock_definition(ordered.promotion_id) AS locked',
-            [before.map(row => row.promotion_id)],
+            [[...ids]],
           );
         }
-        const current = (await read()).filter(scoped);
+        // Row locks cannot guard an empty selection. A conflicting writer may
+        // already be waiting on our rows, so refuse instead of waiting back.
+        // READ COMMITTED gives the next statement a fresh, protected snapshot.
+        try {
+          await db.query("SELECT public.commerce_lock_promotion_scope()");
+        } catch (error) {
+          if ((error as { code?: string } | null)?.code === "55P03") throw new Error("acquisition_terms_changed");
+          throw error;
+        }
+        const protectedRows = await read();
+        const current = protectedRows.filter(scoped);
         const changed = () => { throw new Error("acquisition_terms_changed"); };
         if (JSON.stringify(current.map(row => row.promotion_id)) !== JSON.stringify(before.map(row => row.promotion_id))) changed();
-        const { discounts } = input.quoteSnapshot.quote;
         const candidate = context.acquisitionTerms;
         type StarterMarker = { delivery2?: { discountBps?: unknown } };
         const renewalTerms = context.starterRenewalTerms as { starterPack?: unknown } | null | undefined;
@@ -87,7 +103,9 @@ export function acquisitionCheckoutPersistence(
         const absent = options.requireNoAcquisition;
         if (absent) {
           if (candidate !== undefined || hasStarterMarker || hasGrant) changed();
-          if (!current.length && absent.retiredVersion === undefined) return;
+          // Moving the designated row out of the region does not retire it.
+          if (!current.length && absent.retiredVersion === undefined
+              && !protectedRows.some(row => row.promotion_id === absent.promotionId)) return;
           if (current.length !== 1 || current[0]!.promotion_id !== absent.promotionId
             || current[0]!.active !== false || !absent.retiredVersion) changed();
           // Only a retired version explicitly acknowledged by the trusted host may be ignored.
