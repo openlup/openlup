@@ -83,6 +83,7 @@ export function classicPackageRepricer(deps: Parameters<typeof createClassicPack
     const before = value(quotes[0]), products = value(quotes[1]).quote;
     const after = group ? { ...products, totalGross: group.total(products.subtotalGross) } : products;
     if (after.lines.length !== desired.length) throw new Error("subscription_reprice_line_count_mismatch");
+    if (before.currency !== after.totalGross.currency) throw new Error("subscription_reprice_current_package_unpriceable");
     return { currentRecurringPrice: before, newRecurringPrice: after.totalGross,
       delta: { amountMinor: after.totalGross.amountMinor - before.amountMinor, currency: after.totalGross.currency }, quoteHash: hashPackageEditQuote(after),
       baseLines: base.map((line, index) => ({ ...line, quoteLine: after.lines[index] })),

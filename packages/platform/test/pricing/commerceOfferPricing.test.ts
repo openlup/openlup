@@ -244,6 +244,32 @@ describe("projectCommerceOfferPricing", () => {
     }
   });
 
+  it.each([
+    ["one_time", "missing first"], ["one_time", "failure first"],
+    ["subscription", "missing first"], ["subscription", "failure first"],
+  ])("propagates sibling failures with a valid second SKU, missing %s, %s", async (mode, order) => {
+    for (const failure of [new Error("connection reset"), new CommerceQuoteError("PRICING_INVARIANT_VIOLATION", "bad anchor")]) {
+      const bad = { ...product, skuCode: "opaque:bad.v1", productSlug: "bad", variantId: "variant-bad" };
+      const listQuoteCatalogItems = vi.fn().mockResolvedValue([bad, product]);
+      const healthy = quotePort({ oneTimeSubtotal: 20860, subscriptionSubtotal: 18760, subscriptionDiscount: 0, calls: [] });
+      const port = (recurring: boolean) => vi.fn(async (request: CreateQuoteRequest) => {
+        if (request.lines[0]?.sku === bad.skuCode) {
+          const missing = request.mode === mode;
+          if (missing !== (order === "missing first")) await Promise.resolve();
+          if (missing) throw new CommerceQuoteError("PRICE_NOT_CONFIGURED", "missing");
+          if (request.mode === "one_time" || recurring === (failure instanceof CommerceQuoteError)) throw failure;
+        }
+        return healthy.createQuote(request);
+      });
+      const promoted = port(false), recurring = port(true);
+      await expect(projectCommerceOfferPricing({ quoteCatalogReadPort: { listQuoteCatalogItems },
+        quoteWithPromotions: { createQuote: promoted }, quoteWithoutPromotions: { createQuote: recurring } })).rejects.toBe(failure);
+      expect(listQuoteCatalogItems).toHaveBeenCalledOnce();
+      expect(promoted).toHaveBeenCalledTimes(4);
+      expect(recurring).toHaveBeenCalledTimes(2);
+    }
+  });
+
   it("still refuses the whole projection for a non-pricing failure", async () => {
     // Only PRICE_NOT_CONFIGURED degrades. An infrastructure fault or a violated
     // pricing invariant must not be silently dropped as one unlucky product.

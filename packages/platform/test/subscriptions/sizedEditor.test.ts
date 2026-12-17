@@ -65,6 +65,17 @@ it.each(["plan", "bundle", "resize", "portion"])("replays completed sized %s com
   expect(query.mock.calls.some(([sql]) => sql.includes("subscription_sized_edit_context"))).toBe(false);
 });
 describe("full agreed pricing", () => {
+  it("preserves explicit fallback facts only when the changed quote supplies no context", () => {
+    const saved = agreed(), request = { mode: "subscription" as const, cadenceDays: 30, promoCodes: [],
+      lines: [{ sku: saved.sku, quantity: saved.qty }] };
+    const input = { request, currency: "XXX", unchanged: [{ index: 0, quoteLine: saved.quoteLine }], changedQuote: null };
+    const standard = { mode: request.mode, cadenceDays: 30, promoCodes: [] };
+    const fallbackContext = { ...standard, sizeConstraint: { kind: "unit_count", value: 4 }, feedingCoverageDays: 12.5 };
+    expect(mergeSubscriptionAgreedQuote(input).context).toStrictEqual(standard);
+    expect(mergeSubscriptionAgreedQuote({ ...input, fallbackContext }).context).toStrictEqual(fallbackContext);
+    const changedQuote = { ...fullQuote([saved.quoteLine]), context: standard };
+    expect(mergeSubscriptionAgreedQuote({ ...input, unchanged: [], changedQuote, fallbackContext }).context).toBe(standard);
+  });
   it("matches exact SKU, quantity and classification once and preserves every unchanged field", () => {
     const saved = agreed(), request = { mode: "subscription" as const, promoCodes: [], cadenceDays: 30,
       lines: [{ sku: saved.sku, quantity: 4, isAddon: false }, { sku: saved.sku, quantity: 4, isAddon: false }, { sku: saved.sku, quantity: 4, isAddon: true }] };

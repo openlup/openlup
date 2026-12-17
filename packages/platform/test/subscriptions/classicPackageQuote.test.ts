@@ -95,6 +95,24 @@ describe("classic full-package quote characterization", () => {
     vi.mocked(f.readPort.readLines).mockResolvedValue([{ lineId: "base", variantId: id, quantity: 14, sortOrder: 0, isAddon: false }]);
     await expect(f.quote({ ...request(), base: [{ variantId: addon, qty: 14 }] })).rejects.toThrow("subscription_reprice_current_package_unpriceable");
   });
+  it.each(["live", "frozen"])("refuses to subtract a %s current price in another currency", async source => {
+    const f = fixture();
+    if (source === "frozen") {
+      f.subscription.cadenceDays = 3661;
+      const lines = await f.readPort.readLines(id);
+      for (const line of lines) line.frozenLineSubtotalGross = money(100, "YYY");
+      vi.mocked(f.readPort.readLines).mockResolvedValue(lines);
+    } else {
+      const create = vi.mocked(f.ports.quotePort.createServerAuthoritativeQuote);
+      const original = create.getMockImplementation()!;
+      create.mockImplementationOnce(async input => {
+        const result = await original(input);
+        result.quote.totalGross = money(1700, "YYY");
+        return result;
+      });
+    }
+    await expect(f.quote({ ...request(), planDays: 21 })).rejects.toThrow("subscription_reprice_current_package_unpriceable");
+  });
   it("refuses mixed-currency frozen comparisons", async () => {
     const f = fixture(); vi.mocked(f.ports.quoteCatalogReadPort.listQuoteCatalogItems).mockResolvedValue([{ variantId: id, skuCode: id, sellability: { subscription: true } }]);
     const lines = await f.readPort.readLines(id); lines[1].frozenLineSubtotalGross = money(300, "YYY");

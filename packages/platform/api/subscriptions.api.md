@@ -29,6 +29,10 @@ export declare function agreedSubscriptionTotal(lines: readonly Pick<SizedAgreed
 export declare function mergeSubscriptionAgreedQuote(input: {
     request: SizedQuoteRequest;
     currency: string;
+    /** Host-supplied context for a quote without live context. No sizing facts are inferred. */
+    fallbackContext?: SizedRecurringQuote["context"] & {
+        mode: "subscription";
+    } & Record<string, unknown>;
     unchanged: ReturnType<typeof splitBySubscriptionAgreement>["unchanged"];
     changedQuote: SizedRecurringQuote | null;
 }): SizedRecurringQuote;
