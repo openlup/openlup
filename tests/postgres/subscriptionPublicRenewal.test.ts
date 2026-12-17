@@ -556,9 +556,10 @@ const deliveryArrivalCases = [
   { parcels: "single", shadow: false, retained: true, columnGrants: false },
 ] as const;
 
-it.each(deliveryArrivalCases.flatMap(row => row.parcels === "replacement"
-  ? [{ ...row, originalFirst: false }, { ...row, originalFirst: true }]
-  : [{ ...row, originalFirst: false }]))(
+it.each([
+  ...deliveryArrivalCases.map(row => ({ ...row, originalFirst: false })),
+  ...deliveryArrivalCases.filter(row => row.parcels === "replacement").map(row => ({ ...row, originalFirst: true })),
+])(
   "aligns after a mounted stale refusal (parcels=$parcels, shadow=$shadow, retained=$retained, columnGrants=$columnGrants, originalFirst=$originalFirst)",
   async ({ parcels, shadow, retained, columnGrants, originalFirst }) => {
   const f = await renewalPurchase(retained), d = await deps(f.subscriptionId, "succeeded");
