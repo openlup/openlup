@@ -40,6 +40,8 @@ export function agreedSubscriptionTotal(lines: readonly Pick<SizedAgreedLine, "s
   return { amountMinor, currency };
 }
 export function mergeSubscriptionAgreedQuote(input: { request: SizedQuoteRequest; currency: string;
+  /** Host-supplied context for a quote without live context. No sizing facts are inferred. */
+  fallbackContext?: SizedRecurringQuote["context"] & { mode: "subscription" } & Record<string, unknown>;
   unchanged: ReturnType<typeof splitBySubscriptionAgreement>["unchanged"]; changedQuote: SizedRecurringQuote | null }): SizedRecurringQuote {
   const changed = input.changedQuote;
   if (changed && (changed.discounts.length || changed.discountTotalGross.amountMinor !== 0 ||
@@ -59,7 +61,7 @@ export function mergeSubscriptionAgreedQuote(input: { request: SizedQuoteRequest
   const total = money(lines.reduce((value, line) => value + line.lineSubtotalGross.amountMinor, 0));
   const quote: SizedRecurringQuote = { currency: input.currency, taxIncluded: true, lines, discounts: [],
     pricingComponents: lines.flatMap(line => line.pricingComponents ?? []),
-    context: changed?.context ?? { mode: "subscription", cadenceDays: input.request.cadenceDays, promoCodes: [] },
+    context: changed?.context ?? input.fallbackContext ?? { mode: "subscription", cadenceDays: input.request.cadenceDays, promoCodes: [] },
     subtotalGross: total, discountTotalGross: money(0), totalGross: total, netTotal: money(sum("netAmount")), taxTotal: money(sum("vatAmount")) };
   if (!Number.isSafeInteger(total.amountMinor) || lines.some(line => line.unitPriceGross.currency !== input.currency)) throw new Error("subscription_reprice_sized_agreed_price_unreadable");
   return quote;

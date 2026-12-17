@@ -103,6 +103,7 @@ export async function quotePackageEdit(
   }
 
   const newRecurringPrice = desiredQuote.quote.totalGross;
+  if (currentRecurringPrice.currency !== newRecurringPrice.currency) throw new Error("subscription_reprice_current_package_unpriceable");
   return {
     currentRecurringPrice,
     newRecurringPrice,
