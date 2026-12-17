@@ -81,7 +81,10 @@ type ShippingOperation = { operation: string; target: number; expiresAt: number 
 function boundProposal(runtime: ShippingRuntime, change: ShippingOperation) {
   const { root, config, base, store, installation, environment, actor, policyRevision, resolverRevision, resolver, writer } = runtime;
   const { operation, target, expiresAt } = change;
-  if (writer !== 'git' || !composition.ownsDefaultShipping?.(resolver, config)) throw new Error('shipping_change_owner_required');
+  if (writer !== 'git' || !('ownsDefaultShipping' in composition) ||
+      typeof composition.ownsDefaultShipping !== 'function' || composition.ownsDefaultShipping(resolver, config) !== true) {
+    throw new Error('shipping_change_owner_required');
+  }
   if (![store, installation, environment, actor, policyRevision, resolverRevision, operation, base]
     .every(value => typeof value === 'string' && value.trim())) throw new Error('shipping_change_binding_required');
   if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) throw new Error('shipping_change_expired');

@@ -170,6 +170,12 @@ mode. Confirm retained orders and renewal terms before normal review and
 deployment. Recheck the approved revision at merge. To reverse a published
 change, review a fresh proposal against the current revision.
 
+Upgrades retain your `owned/quote-shipping.ts`. If it lacks the
+`ownsDefaultShipping` export, manual staging still works after you confirm
+default ownership. Automated proposals and staging refuse with
+`shipping_change_owner_required`. To opt in, review the current starter
+factory and merge its resolver tracking only for the default shipping path.
+
 For automated staging, use the server exports `proposeShippingChange` and
 `stageShippingChange` in the same process as the active default resolver.
 Supply its actual callback and configuration, the running base commit,
