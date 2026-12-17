@@ -36,6 +36,7 @@ import { loadStoreMount } from "../../examples/neutral-store/host/store-operatio
 import { createApplication } from "../../examples/neutral-store/host/server.ts";
 import { selectConfiguration } from "../../examples/neutral-store/owned/store.config.ts";
 import { starterUpgradeSnapshot } from "../../scripts/packages/starter-snapshot.ts";
+import { packWorkspaceTarballs } from "../helpers/packWorkspaceTarball.js";
 import {
   closePostgres,
   postgresSetupTimeoutMs,
@@ -130,19 +131,10 @@ describe("Coffee Store North Star E2E & Verified Upgrade Survival", () => {
   beforeAll(async () => {
     tempDir = await realpath(await mkdtemp(join(tmpdir(), "openlup-coffee-north-star-")));
     const packDir = join(tempDir, "packs");
-    await mkdir(packDir, { recursive: true });
-    tarballs = {};
-    for (const [shortName, workspace] of [
-      ["core", "@openlup/core"],
-      ["outbox", "@openlup/outbox"],
-      ["platform", "@openlup/platform"],
-    ] as const) {
-      const packed = execFileSync("npm", ["pack", "--workspace", workspace, "--pack-destination", packDir, "--silent"], {
-        cwd: REPO_ROOT,
-        encoding: "utf8",
-      }).trim().split("\n").at(-1)!;
-      tarballs[shortName] = join(packDir, packed);
-    }
+    const packages = ["core", "outbox", "platform"] as const;
+    // The test runner builds these packages before starting workers. Packing must not rebuild their shared dist trees.
+    const packed = await packWorkspaceTarballs(packages.map(name => join(REPO_ROOT, "packages", name)), packDir);
+    tarballs = Object.fromEntries(packages.map((name, index) => [name, packed[index]!]));
 
     container = await runPostgresContainer({ name: `coffee-north-star-${process.pid}`, password: PASSWORD });
     if (!(await waitForPostgresTcpReady(container.connectionString))) {
