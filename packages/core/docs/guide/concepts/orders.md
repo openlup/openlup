@@ -179,7 +179,10 @@ authenticate a provider or prove that a source returned every operation.
 
 The database read uses one snapshot. Each row has its own statement cutoff
 (`refundAsOf`), bounded by the capture and the statement start time (`readAt`).
-Later local refund observations invalidate older coverage. For a common
+Later local refund observations invalidate older coverage. A verified refund
+for the payment can arrive before its ledger entry. While that link is
+missing, the reader withholds the exact balance. Check event processing and
+repeat the read with a current statement after reconciliation. For a common
 period end, supply statements at the same cutoff. Replace the saved batch on
 replay and compare the digest, which excludes read time. Keep the original
 if you need historical evidence.

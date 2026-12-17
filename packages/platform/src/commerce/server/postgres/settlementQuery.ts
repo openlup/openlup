@@ -2,7 +2,7 @@ import { settlementAdjustmentColumns } from "./settlementAdjustments.js";
 
 // One statement gives the entire batch one MVCC snapshot. Only selected facts
 // cross the database boundary. Never return the raw quote or provider payload.
-function query(extra: string, checks: string) {
+function query(extra: string, checks: string, pending = "") {
   return `
 WITH batch AS MATERIALIZED (
  SELECT key.id, o.id IS NOT NULL AS present, o.total_amount_minor AS total, o.currency_code AS currency,
@@ -50,7 +50,7 @@ WITH batch AS MATERIALIZED (
  LEFT JOIN public.subscription_renewal_operations op ON op.id=c.renewal_operation_id AND op.subscription_id=c.subscription_id
    AND op.operation_fingerprint=o.renewal_operation_fingerprint AND op.cycle_snapshot=o.metadata->'cycleSnapshot'
  LEFT JOIN public.subscription_cycle_preparations p ON p.order_id=o.id
-)
+)${pending}
 SELECT ${extra} b.id AS "orderId", b.present, b.currency, b.total::text, b.status AS "orderStatus",
  b.intent, b.cycle_id AS "cycleId", b.renewal_id AS "renewalId", b.activated,
  CASE WHEN b.money_version IS NOT NULL THEN b.paid#>>'{money,mode}' ELSE b.quote#>>'{context,mode}' END AS mode, b.money_version AS version,
@@ -161,7 +161,24 @@ ORDER BY b.id`;
 export const settlementQuery = query("", "");
 export const reconciliationQuery = query(
   `${settlementAdjustmentColumns}
+   EXISTS (SELECT FROM pending_refunds p WHERE p.provider=e.provider
+     AND (p.settlement_intent_id=b.intent OR p.settlement_intent_id IS NULL)
+     AND (p.payment_attempt_id=e.payment_attempt_id OR p.provider_payment_id=e.provider_payment_id)
+     AND (jsonb_typeof(p.mode)='boolean' AND p.mode<>e.payload->'livemode') IS NOT TRUE
+     AND (jsonb_typeof(p.account)='string' AND nullif(btrim(p.account#>>'{}'),'') IS NOT NULL
+       AND p.account<>e.payload->'providerAccountRef') IS NOT TRUE) AS "unappliedRefund",
    to_char(statement_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "observedAt",`,
   `AND re.signature_verified AND re.event_type='payment.refunded' AND re.currency=b.currency
       AND re.provider_payment_id=e.provider_payment_id AND r.provider_reference=e.provider_payment_id`,
+  // Ingress can commit before application, even before an attempt is bound.
+  // Scan once per batch and exclude only observations already in this intent's ledger.
+  `, pending_refunds AS MATERIALIZED (
+    SELECT p.provider, p.settlement_intent_id, p.payment_attempt_id, p.provider_payment_id,
+      p.payload->'livemode' AS mode, p.payload->'providerAccountRef' AS account
+    FROM public.payment_provider_attempt_evidence p
+    WHERE p.provider=$2 AND p.signature_verified AND p.event_type='payment.refunded'
+      AND (p.settlement_intent_id IN (SELECT intent FROM batch) OR p.settlement_intent_id IS NULL)
+      AND NOT EXISTS (SELECT FROM public.payment_refund_evidence r
+        WHERE r.source_evidence_id=p.id AND r.payment_intent_id=p.settlement_intent_id)
+  )`,
 );

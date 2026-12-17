@@ -147,7 +147,7 @@ export type RefundCoverageSource = {
   load(captures: readonly Capture[]): Promise<readonly RefundCoverage[]>;
 };
 
-type ReconciliationFact = Fact & AdjustmentFact & { observedAt: string };
+type ReconciliationFact = Fact & AdjustmentFact & { observedAt: string; unappliedRefund: boolean };
 type ReportingScope = Scope & { provider: string };
 
 function identify(f: ReconciliationFact, scope: ReportingScope): Capture | null {
@@ -194,7 +194,7 @@ export function createPostgresCommerceReconciliationReadPort(
       });
       const proofs = await statements(inputs.flatMap(({ capture }) => capture ? [capture] : []), source);
       const reconciled = inputs.map(({ f, row, capture }) => {
-        const balance = capture
+        const balance = capture && !f.unappliedRefund
           ? reconcileRefundCoverage({ ...capture, refunds: f.refunds }, proofs.get(f.orderId), readAt)
           : { refundStatus: "unknown" as const, refundedMinor: null, refundReceiptId: null,
               refundAsOf: null, refundCoverageDigest: null };

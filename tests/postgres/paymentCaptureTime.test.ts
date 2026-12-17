@@ -895,3 +895,46 @@ it("reconciles one refund and two explicit zeroes without counting another accou
   expect(complete.totals[0]).not.toHaveProperty("marginMinor");
   expect((await report().read([...ids].reverse())).digest).toBe(complete.digest);
 });
+
+it("withholds exact refunds between verified ingress and ledger application", async () => {
+  const f = await prepare();
+  expect(await receive(env.runtime, f)).toMatchObject({ status: 200 });
+  const cutoff = async () => (await env.owner.query(`SELECT
+    to_char(statement_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS instant`)).rows[0].instant;
+  const report = (asOf: string, operations: { operationId: string; amountMinor: string }[] = []) =>
+    createPostgresCommerceReconciliationReadPort(env.owner, {
+      installation: "test", provider: f.provider, account: primaryAccount, mode: "test",
+    }, {
+      async load(captures) {
+        return captures.map(capture => ({ capture, receiptId: capture.evidenceId, asOf,
+          complete: true as const, operations, snapshots: [] }));
+      },
+    }).read([f.order]);
+  const refund = { operationId: "first", kind: "event-delta",
+    originalPaymentMoney: { amountMinor: amount, currency }, refundedMoney: { amountMinor: 50, currency } };
+  const ingest = async (providerAccountRef: string, livemode: boolean) => (await env.owner.query(`SELECT
+    public.payment_provider_event_ingest($1,$2,'payment.refunded',$3,$4,$5,$6,$7,true,$8)#>>'{paymentEvent,id}' AS id`,
+  [f.provider, randomUUID(), f.remote, f.intent, f.attempt, amount, currency,
+    { providerAccountRef, livemode, openlupEvidence: { refund } }])).rows[0].id;
+  const before = await cutoff();
+  await ingest(foreignAccount, false);
+  await ingest(primaryAccount, true);
+  expect((await report(before)).rows).toMatchObject([{ refundStatus: "complete", refundedMinor: "0" }]);
+  const id = await ingest(primaryAccount, false);
+  const gap = await report(before);
+  expect(gap.rows).toMatchObject([{ refundStatus: "unknown", refundedMinor: null, capturedLessRefundsMinor: null }]);
+  expect(gap.totals).toMatchObject([{ refundedMinor: null, capturedLessRefundsMinor: null }]);
+  await env.owner.query("SELECT public.payment_refund_evidence_record($1,$2,$3,$4)", [id, f.remote, 50, currency]);
+  expect((await report(before)).rows).toMatchObject([{ refundStatus: "unknown" }]);
+  const after = await cutoff();
+  const operations = [{ operationId: "first", amountMinor: "50" }];
+  expect((await report(after, operations)).rows).toMatchObject([
+    { refundStatus: "complete", refundedMinor: "50", capturedLessRefundsMinor: "150" },
+  ]);
+  // An event received before attempt finalization may have only the provider payment ID.
+  await env.owner.query(`INSERT INTO public.payment_provider_attempt_evidence
+    (provider,provider_event_id,event_type,processing_status,payload,provider_payment_id,signature_verified,received_via)
+    VALUES($1,$2,'payment.refunded','received',$3,$4,true,'payment.control.v0')`,
+  [f.provider, randomUUID(), { providerAccountRef: primaryAccount, livemode: false }, f.remote]);
+  expect((await report(after, operations)).rows).toMatchObject([{ refundStatus: "unknown", refundedMinor: null }]);
+});
