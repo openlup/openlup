@@ -441,9 +441,13 @@ cycles alone cannot prevent timed resume.
 
 ## Resume a paid renewal after a stock shortage
 
-For a native subscription, use the authorized operator page from
-`createPostgresStockWaitReads().listAdmin`. Pass a case from the page to
-`stockWaitTimeline` to see its recorded milestones and next review step.
+Import `createPostgresStockWaitReads` and `stockWaitTimeline` from
+`@openlup/platform/subscriptions`. For a native subscription, set
+`graph: "native"` in `options` and supply the `withReadSnapshot`,
+`authorizeOperator`, `authorizeEvidence` and `readOwnedAccount` callbacks.
+Use `createPostgresStockWaitReads(options).listAdmin` to fetch the authorized
+operator page. Pass a case from the page to `stockWaitTimeline` to see its
+recorded milestones and next review step.
 The timeline grants no write permission. Keep the case and order IDs together.
 
 - For `check_inventory`, check the shortage and let the renewal worker reserve
