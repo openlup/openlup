@@ -440,6 +440,39 @@ test('only a structured published quote or checkout request resolves a fresh pri
   assert.deepEqual(await dispatchAction(bindings, 'storefront.catalogue', {}, context), { ok: false, code: 'host_binding_required' });
 });
 
+test('offer.validate validates the HTTP request schema once before pricing', async t => {
+  const request = managedOperations['offer.validate'].request;
+  assert.ok(request);
+  const parse = request.safeParse.bind(request);
+  const validate = t.mock.method(request, 'safeParse', parse);
+  const bindings = pendingBindings();
+  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+
+  const preview = await actionOn(port, 'offer.validate', { cart });
+  assert.equal(preview.status, 200);
+  assert.equal(validate.mock.callCount(), 1);
+  validate.mock.resetCalls();
+
+  bindings.actions['offer.validate'] = async () => ({ ok: false, code: 'starter_quote_unavailable' });
+  const bound = await actionOn(port, 'offer.validate', { cart });
+  assert.equal(JSON.parse(bound.bytes).code, 'starter_quote_unavailable');
+  assert.equal(validate.mock.callCount(), 1);
+  validate.mock.resetCalls();
+
+  const malformed = await actionOn(port, 'offer.validate', { cart, country: false });
+  assert.equal(malformed.status, 400);
+  assert.equal(JSON.parse(malformed.bytes).field, 'country');
+  assert.equal(validate.mock.callCount(), 1);
+  validate.mock.resetCalls();
+
+  const duplicate = await actionOn(port, 'offer.validate', { cart: { ...cart, lines: [cart.lines[0], cart.lines[0]] }, country: false });
+  assert.equal(JSON.parse(duplicate.bytes).code, 'duplicate_sku');
+  assert.equal(validate.mock.callCount(), 0);
+});
+
 test('the requester key is the socket peer digest unless replaced', () => {
   const peer = (remoteAddress: string | undefined) => ({ socket: { remoteAddress } }) as IncomingMessage;
   const digest = (value: string) => createHash('sha256').update(value).digest('hex');

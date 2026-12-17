@@ -384,7 +384,8 @@ export async function dispatchAction(
   }
   if (action && bindings.sandboxPayments === false
     && (operation === 'checkout.inlineRetry' || operation === 'checkout.tokenPay')) return sandboxDisabledRefusal;
-  if (action || operation === 'offer.validate') {
+  // The quote request has already passed this schema before catalogue resolution.
+  if (action && operation !== 'offer.validate') {
     const invalid = validateActionInput(operation, originalInput);
     if (invalid) return invalid;
   }
