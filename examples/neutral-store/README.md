@@ -730,7 +730,10 @@ store; database transfer alone does not preserve them.
 For a US market, [the owned account policy](owned/acquisition-policy.ts)
 accepts ten local digits or the same number prefixed with +1. The account
 editor saves the normalized international number. Other demo markets keep
-the nine-digit profile. Shipping destinations have separate validation.
+the nine-digit profile. Upgrades preserve the store's fixed `customerAccountPolicy`.
+To opt into market selection, export `accountPolicyForMarket(country)` from
+`owned/acquisition-policy.ts` and return a complete policy for each country.
+Shipping destinations have separate validation.
 
 ### Finish a paid sandbox subscription
 

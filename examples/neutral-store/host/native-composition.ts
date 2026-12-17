@@ -15,7 +15,7 @@ import { createEcommerceEventPrivacyContributor } from '@openlup/platform/commun
 import { destinationV2Capabilities } from '@openlup/platform/commerce/server/destinations';
 import type { TaxCalculationPortV1 } from '@openlup/platform/tax';
 import type { PgQueryExecutor } from '@openlup/platform/data';
-import { accountPolicyForMarket, sandboxRecoveryPolicy } from '../owned/acquisition-policy.ts';
+import { sandboxRecoveryPolicy } from '../owned/acquisition-policy.ts';
 import type { SubscriptionCommand } from '@openlup/platform/subscriptions/contracts';
 import {
   createNativeRenewalCodec,
@@ -66,7 +66,7 @@ import { createSessions } from './sessions.ts';
 import { createCheckoutRecoveryStartHandler, createPostgresCustomerCheckoutRecoveryStartPort, createPostgresCheckoutRecoveryTokenPort } from '@openlup/platform/commerce/server';
 import { createCheckoutRecoveryDelivery } from './checkout-recovery.ts';
 import { composePurchaseCapabilities } from './purchase-composition.ts';
-import { portalResponder, composePortalCapabilities, composeE4Capabilities } from './e4-composition.ts';
+import { accountPolicyForMarket, portalResponder, composePortalCapabilities, composeE4Capabilities } from './e4-composition.ts';
 import { composeExistingCapabilities } from './e-composition.ts';
 import { composeSubscriptionEditors, readEditorSubscriptions } from './subscription-editors.ts';
 import { composeCatalogueStorefront } from './catalogue-storefront.ts';

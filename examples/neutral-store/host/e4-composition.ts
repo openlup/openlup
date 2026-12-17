@@ -2,6 +2,7 @@ import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import * as operatorSchemas from '../shared/operator-operation-schemas.ts';
 import { createPostgresCustomerSavedAddressPort, CustomerSavedAddressRefused, createPostgresCustomerPreferencePort, createCustomerPreferenceSchemas } from '@openlup/platform/shipping';
 import { accountPreferencePolicy } from '../owned/renewal.config.ts';
+import * as acquisitionPolicy from '../owned/acquisition-policy.ts';
 import { savedAddressValidation, billingTaxPolicy } from '../owned/acquisition-policy.ts';
 import { createPostgresCommerceReturnsPort, createPostgresCommerceOmsPort, createPostgresCommerceOmsControlPlane } from '@openlup/platform/commerce/server/postgres';
 import { createCommerceReturnsSchemas, CommerceOmsConflictError } from '@openlup/platform/commerce';
@@ -16,7 +17,7 @@ import { createPostgresBillingInvoiceStore } from '@openlup/platform/invoicing';
 import { createAdminCheckoutPaymentLinkHandler, createPostgresOperatorCheckoutLinkStore, type OperatorCheckoutLinkOrder } from '@openlup/platform/commerce/server';
 import { createPostgresFulfillmentOperatorPort } from '@openlup/platform/fulfillment/native';
 import { createAdminCommerceFulfillmentRecordLabelHandler, createAdminCommerceFulfillmentHandOffHandler, createAdminCommerceFulfillmentTrackingEventHandler, CommerceFulfillmentConflictError } from '@openlup/platform/fulfillment';
-import { accountPolicyForMarket, checkoutLinkPolicy } from '../owned/acquisition-policy.ts';
+import { checkoutLinkPolicy } from '../owned/acquisition-policy.ts';
 import type { Pool } from 'pg';
 import { evaluateCommerceFulfillmentEligibility } from '@openlup/platform/commerce';
 import { createInvoiceAccess } from '@openlup/platform/account-support';
@@ -108,6 +109,16 @@ ApplicationBindings['actions'] {
       }
     },
   };
+}
+
+type AccountPolicy = Parameters<typeof createCustomerAccountMutationSchemas>[0];
+
+// Upgrades preserve the merchant's owned module. Older stores export only the fixed policy.
+export function accountPolicyForMarket(country: string, owned: {
+  customerAccountPolicy: AccountPolicy;
+  accountPolicyForMarket?: (country: string) => AccountPolicy;
+} = acquisitionPolicy): AccountPolicy {
+  return typeof owned.accountPolicyForMarket === 'function' ? owned.accountPolicyForMarket(country) : owned.customerAccountPolicy;
 }
 
 /** Narrow account and operator bindings; installed ports own writes and receipts. */
