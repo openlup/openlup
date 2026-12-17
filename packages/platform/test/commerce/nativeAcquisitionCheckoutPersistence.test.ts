@@ -207,7 +207,7 @@ describe("createPostgresAcquisitionCheckoutPersistence", () => {
     expect(poisoned.release).toHaveBeenCalledWith(true);
   });
 
-  it("orders promotion reads with COLLATE \"C\" and skips lock query for 0 scoped promotions", async () => {
+  it("orders promotion reads with COLLATE \"C\" and protects an empty scope without row locks", async () => {
     const stub = createStubPool({ promotions: [] });
     const request = makeSubscriptionRequest();
     delete (request.quoteSnapshot.quote.context as Record<string, unknown>).acquisitionTerms;
@@ -222,6 +222,9 @@ describe("createPostgresAcquisitionCheckoutPersistence", () => {
 
     const reads = stub.queries.filter(q => q.text.includes("FROM public.commerce_promotion_definitions"));
     expect(reads).toHaveLength(2);
+    const guard = stub.queries.findIndex(q => q.text.includes("commerce_lock_promotion_scope"));
+    expect(guard).toBeGreaterThan(stub.queries.indexOf(reads[0]!));
+    expect(guard).toBeLessThan(stub.queries.indexOf(reads[1]!));
     for (const read of reads) {
       expect(read.text).toContain('ORDER BY promotion_id COLLATE "C"');
     }
@@ -229,6 +232,28 @@ describe("createPostgresAcquisitionCheckoutPersistence", () => {
     expect(locks).toHaveLength(0);
     expect(stub.release).toHaveBeenCalledOnce();
     expect(stub.release).toHaveBeenCalledWith(false);
+  });
+
+  it("locks ordinary discounts before protecting the campaign set and rolls back on helper failure", async () => {
+    const stub = createStubPool({ promotions: [makePromotionRow("promo-a")], failOn: "commerce_lock_promotion_scope" });
+    const port = createPostgresAcquisitionCheckoutPersistence(stub.pool, {
+      regionCode: "ZZ", financialPolicy: policy, isAcquisitionDiscount: () => false,
+    });
+    const request = makeSubscriptionRequest();
+    const discount = { promotionId: "ordinary", appliesTo: "order_total" as const, amountOffMinor: 5, reasonCode: "ordinary" };
+    Object.assign(request.quoteSnapshot.quote, {
+      discounts: [discount, { ...discount, promotionId: "promo-a" }],
+      discountTotalGross: { amountMinor: 10, currency: CURRENCY },
+      totalGross: { amountMinor: 9990, currency: CURRENCY },
+      netTotal: { amountMinor: 9990, currency: CURRENCY },
+    });
+    await expect(port.createOrderDraft(request, { clientId: CLIENT_ID })).rejects.toMatchObject({
+      name: "CommerceOrderDraftPersistenceError",
+    });
+    expect(stub.queries.find(q => q.text.includes("commerce_promotion_lock_definition"))?.values)
+      .toEqual([["promo-a", "ordinary"]]);
+    expect(stub.queries.at(-2)?.text).toContain("commerce_lock_promotion_scope");
+    expect(stub.queries.at(-1)?.text).toBe("ROLLBACK");
   });
 
   it("batches promotion locks into a single COLLATE \"C\" query for 1 and multiple promotions", async () => {

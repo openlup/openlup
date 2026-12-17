@@ -11289,6 +11289,19 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "promotion-scope-lock",
+        "path": "db/platform/migrations/20261207140022_promotion_scope_lock.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.commerce_lock_promotion_scope()",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -17023,6 +17036,17 @@
           "signature": "public.tax_calculation_read_posting_v1(uuid,text)",
           "beforeSha256": null,
           "afterSha256": "b9f2aab8298ff18bf13039cf3171a33056dc4ab6a674e4175389848fe9564b15"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261207140022_promotion_scope_lock.sql",
+      "sha256": "86ef005ec42f32433b01b11b6750493f9e5cff0926e9b5b98ae0b83783498b01",
+      "functions": [
+        {
+          "signature": "public.commerce_lock_promotion_scope()",
+          "beforeSha256": null,
+          "afterSha256": "bd55e8b71b477a031e77fbaca19a80d516a5b86f46fa149bced1cb40eab0aaf6"
         }
       ]
     }

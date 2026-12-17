@@ -22,8 +22,10 @@ it("uses the installed restricted runtime, full packaged catalogue and definitio
     .toEqual([{ current_user: "acquisition_runtime", session_user: "acquisition_runtime", rolsuper: false, rolbypassrls: false }]);
   expect((await f.owner.query("SELECT catalog_path FROM public.platform_schema_migrations WHERE catalog_path LIKE '%20261101231000%'")).rows).toHaveLength(1);
   await expect(f.runtime.query("UPDATE public.commerce_promotion_definitions SET active=false")).rejects.toMatchObject({ code: "42501" });
-  expect((await f.runtime.query(`SELECT has_function_privilege('anon','public.commerce_promotion_lock_definition(text)','EXECUTE') AS anon,
-    has_function_privilege('authenticated','public.commerce_promotion_lock_definition(text)','EXECUTE') AS browser`)).rows).toEqual([{ anon: false, browser: false }]);
+  for (const signature of ["public.commerce_promotion_lock_definition(text)", "public.commerce_lock_promotion_scope()"]) {
+    expect((await f.runtime.query(`SELECT has_function_privilege('anon',$1,'EXECUTE') AS anon,
+      has_function_privilege('authenticated',$1,'EXECUTE') AS browser`, [signature])).rows).toEqual([{ anon: false, browser: false }]);
+  }
 });
 
 it("locks the reviewed one-time definition before reserving a claim, but replays the original receipt", async () => {
@@ -129,6 +131,53 @@ it("admits a plain first purchase only against an absent or explicitly retired a
   await refused(() => port(version).createOrderDraft(another, { clientId }), changed);
   expect((await port(version).createOrderDraft(input, { clientId })).orderDraft.replayed).toBe(true);
 }, 30_000);
+
+it("holds an empty acquisition scope until the purchase commits, then preserves its receipt", async () => {
+  const id = "introduced-" + randomUUID(), clientId = await f.client(), input = await f.request(id, false);
+  const publisher = await f.owner.connect();
+  const insert = () => publisher.query("INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,active) VALUES($1,$2,true)",
+    [id, { ...configured(id), region_availability: ["XX"] }]);
+  let publication: Promise<unknown> | undefined;
+  try {
+    const writerPid = (await publisher.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    const port = f.checkout.createPostgresAcquisitionCheckoutPersistence({ async connect() {
+      const db = await f.runtime.connect();
+      const buyerPid = (await db.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+      return { release: () => db.release(), async query(sql, values) {
+        if (sql === "COMMIT" && !publication) {
+          publication = insert();
+          expect(await blockedBy(buyerPid, writerPid)).toBe(true);
+        }
+        return db.query(sql, values);
+      } };
+    } }, { regionCode: "XX", financialPolicy: policy, isAcquisitionDiscount: () => false, requireNoAcquisition: { promotionId: id } });
+    const first = await port.createOrderDraft(input, { clientId });
+    expect(publication).toBeDefined();
+    await publication;
+    expect(first.orderDraft.replayed).toBe(false);
+    const fresh = await f.request(id, false);
+    await refused(() => port.createOrderDraft(fresh, { clientId }), { message: "acquisition_terms_changed" });
+    await publisher.query("UPDATE public.commerce_promotion_definitions SET definition=$2 WHERE promotion_id=$1",
+      [id, { ...configured(id), region_availability: ["YY"] }]);
+    await refused(() => port.createOrderDraft(fresh, { clientId }), { message: "acquisition_terms_changed" });
+    expect((await port.createOrderDraft(input, { clientId })).orderDraft).toMatchObject({ orderId: first.orderDraft.orderId, replayed: true });
+  } finally { publisher.release(); }
+}, 30_000);
+
+it("refuses a plain purchase while a new campaign is still uncommitted", async () => {
+  const id = "publishing-" + randomUUID(), clientId = await f.client(), input = await f.request(id, false);
+  const port = f.checkout.createPostgresAcquisitionCheckoutPersistence(f.runtime, {
+    regionCode: "XY", financialPolicy: policy, isAcquisitionDiscount: () => false, requireNoAcquisition: { promotionId: id },
+  });
+  const publisher = await f.owner.connect();
+  try {
+    await publisher.query("BEGIN");
+    await publisher.query("INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,active) VALUES($1,$2,true)",
+      [id, { ...configured(id), region_availability: ["XY"] }]);
+    await refused(() => port.createOrderDraft(input, { clientId }), { message: "acquisition_terms_changed" });
+  } finally { await publisher.query("ROLLBACK"); publisher.release(); }
+  expect((await port.createOrderDraft(input, { clientId })).orderDraft.replayed).toBe(false);
+});
 
 it("refuses a stale supplied second-delivery marker on a legacy pair without any public-table effects", async () => {
   const pair = await f.legacyPair(), clientId = await f.client();
