@@ -510,10 +510,10 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       } });
       return;
     }
-    const publicCatalogue = activeBindings.authenticate.publicCatalogue;
-    const actor = operation === 'storefront.catalogue' && publicCatalogue
-      && publicCatalogue.action === activeBindings.actions[operation]
-      ? publicCatalogue.requester(request)
+    const publicBinding = operation === 'storefront.catalogue' ? activeBindings.authenticate.publicCatalogue
+      : operation === 'acquisition.submit' ? activeBindings.authenticate.publicAcquisition : undefined;
+    const actor = publicBinding && publicBinding.action === activeBindings.actions[operation]
+      ? publicBinding.requester(request)
       : await activeBindings.authenticate(request);
     const scope = request.headers[checkoutScopeHeader];
     const checkedOperation = !isStoreOperation(operation) || ownedResult !== undefined;
