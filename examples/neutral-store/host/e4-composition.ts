@@ -35,6 +35,7 @@ ApplicationBindings['actions'] {
     const parsed = (detail ? operatorSchemas.shipmentInput : operatorSchemas.shipmentsInput).safeParse(payload);
     if (!parsed.success) return refused('starter_input_invalid');
     const db = await pool.connect();
+    let committed = false;
     try {
       await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const port = createPostgresFulfillmentCommerceReadPort({ executor: db,
@@ -57,9 +58,10 @@ ApplicationBindings['actions'] {
       const value = result === null ? null : (detail ? nativeFulfillmentCommerceResponseSchemas.detail
         : nativeFulfillmentCommerceResponseSchemas.list).parse(result);
       await db.query('COMMIT');
+      committed = true;
       return value === null ? refused('starter_shipment_not_found') : { ok: true, value };
     } finally {
-      try { await db.query('ROLLBACK'); } finally { db.release(); }
+      try { if (!committed) await db.query('ROLLBACK'); } finally { db.release(); }
     }
   };
   return {
@@ -96,15 +98,17 @@ ApplicationBindings['actions'] {
       const input = operatorSchemas.invoiceInput.safeParse(payload);
       if (!input.success) return refused('starter_input_invalid');
       const db = await pool.connect();
+      let committed = false;
       try {
         await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
         const value = await readOperatorInvoiceSummary(db, input.data.orderRef);
         await db.query('COMMIT');
+        committed = true;
         return value.kind === 'found' ? { ok: true, value: value.summary } : refused(`starter_invoice_${value.kind}`);
       } catch {
         return refused('starter_invoice_unknown');
       } finally {
-        try { await db.query('ROLLBACK'); } finally { db.release(); }
+        try { if (!committed) await db.query('ROLLBACK'); } finally { db.release(); }
       }
     },
   };

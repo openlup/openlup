@@ -48,6 +48,28 @@ test('operator authorization runs before acquiring a connection or reading any o
     actor: { customerRef: null, operatorRef: principal, sessionToken: 'revoked' } }), { ok: false, code: 'operator_required' });
 });
 
+for (const failure of [undefined, 'BEGIN', 'SELECT', 'COMMIT', 'ROLLBACK'] as const) {
+  test(`operator invoice releases its client after ${failure ?? 'a committed missing read'}`, async () => {
+    const calls: string[] = [];
+    const pool = { async connect() { return {
+      async query(sql: string) {
+        const command = sql.split(' ')[0]!;
+        calls.push(command);
+        if (command === failure || (failure === 'ROLLBACK' && command === 'SELECT')) throw new Error(command);
+        return { rows: [] };
+      }, release() { calls.push('release'); },
+    }; } } as unknown as Pool;
+    const action = composeE4Capabilities(pool, async () => true)['operator.invoice']!;
+    const result = action({ orderRef }, { ...context, actor: { ...context.actor, operatorRef: principal } });
+    if (failure === 'ROLLBACK') await assert.rejects(result, /ROLLBACK/);
+    else assert.deepEqual(await result, { ok: false, code: failure ? 'starter_invoice_unknown' : 'starter_invoice_missing' });
+    const reads = failure === 'BEGIN' ? ['BEGIN'] : ['BEGIN', 'SELECT'];
+    if (!failure || failure === 'COMMIT') reads.push('COMMIT');
+    if (failure) reads.push('ROLLBACK');
+    assert.deepEqual(calls, [...reads, 'release']);
+  });
+}
+
 for (const original of Object.values(configurations)) test(`${original.id} owns document and form values`, () => {
   const config = structuredClone(original);
   config.documents.sandbox = { enabled: false, providerRef: 'another-captured-provider' };
