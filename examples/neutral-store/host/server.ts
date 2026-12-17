@@ -293,11 +293,17 @@ type SsrRenderFn = (input: { url: string; origin: string; config: StoreConfig; c
 export function buildSsrOffersBySku(activeConfig: StoreConfig, origin: string, path: string, products: readonly StarterCatalogueItem[]) {
   const locale = resolveRoute(path, activeConfig.market).locale;
   const offersBySku: Record<string, readonly ProductOfferFacts[]> = {};
+  const firstProductBySku = new Map<string, StarterCatalogueItem>();
+  for (const product of products) {
+    if (!firstProductBySku.has(product.sku)) firstProductBySku.set(product.sku, product);
+  }
   const subMin = Math.max(
     activeConfig.offer.minUnits,
     activeConfig.subscriptionOffers.classic.checkoutMinimumBaseUnits ?? activeConfig.subscriptionOffers.classic.minimumBaseUnits,
   );
   for (const product of products) {
+    // A single-SKU estimate can only resolve this product by its first catalogue match.
+    const matchingProducts = [firstProductBySku.get(product.sku)!];
     offersBySku[product.sku] = product.permittedPurchaseModes.map((mode): ProductOfferFacts => {
       const minOrderQty = mode === 'subscription' ? subMin : activeConfig.offer.minUnits;
       const quantity = Math.max(product.minQuantity ?? 1, minOrderQty);
@@ -307,7 +313,7 @@ export function buildSsrOffersBySku(activeConfig: StoreConfig, origin: string, p
         mode,
         cadenceDays: mode === 'subscription' ? activeConfig.offer.defaultCadenceDays : null,
         lines: [{ sku: product.sku, quantity }],
-      }, products);
+      }, matchingProducts);
       const unitMinor = evaluated.ok
         ? (evaluated.quote.lines[0]?.unitMinor ?? product.unitPrice.amountMinor)
         : product.unitPrice.amountMinor;
