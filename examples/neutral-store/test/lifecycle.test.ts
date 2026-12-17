@@ -488,6 +488,7 @@ test('catalogue_apply_reports_and_bounds', async () => {
   const policy = { revisionId, discountBps: 500, roundingQuantumMinor: 10, roundingRule: 'FLOOR_TO_QUANTUM' };
   const validTarget = { priceListId, currency: config.market.currency, basis: null as null | 'tax_exclusive', policies: [policy], valid: true };
   let target = validTarget, inGate = false, switchListOnPreview = false, successorStarts: string | undefined;
+  let overlap = false, overlapOnPreview = false;
   const previewAt = '2026-11-25T10:00:00.000123Z';
   const pendingReadAt = '2026-11-25T10:00:02.000Z';
   const predecessor = { entryId: randomUUID(), unitPriceMinor: 11, validFrom: '2026-11-25T09:00:00.000Z' };
@@ -507,7 +508,8 @@ test('catalogue_apply_reports_and_bounds', async () => {
       assert.equal(values, undefined);
       return { rows: [{ marker: demonstrationMarker }] };
     }
-    if (sql.startsWith('WITH list')) return { rows: [target] };
+    if (sql.startsWith('WITH list')) return { rows: overlap && !sql.includes('LIMIT 1')
+      ? [target, { ...target, priceListId: randomUUID() }] : [target] };
     return { rows: [] };
   }
   const operator = composeOperatorCapabilities({ executor: { query }, connectionString: 'postgresql://localhost/demo', publication,
@@ -536,7 +538,8 @@ test('catalogue_apply_reports_and_bounds', async () => {
           assert.deepEqual(trace.slice(-4), ['asActor', 'reference instant', 'preview', 'runtime read']);
           assert.match(sql, /valid_from > \$3::timestamptz/u);
           const hasPending = successorStarts !== undefined && Date.parse(successorStarts) > Date.parse(String(values?.[2]));
-          return { rows: [{ listEffective: target.priceListId === priceListId, hasPending }] };
+          return { rows: [{ listEffective: target.priceListId === priceListId, hasPending,
+            listAmbiguous: overlapOnPreview && !sql.includes('LIMIT 1') }] };
         }
         trace.push('apply');
         commands.push(values!);
@@ -617,6 +620,17 @@ test('catalogue_apply_reports_and_bounds', async () => {
     assert.deepEqual(await price(previewInput, context), { ok: false, code: 'catalog_price_setup_basis_mismatch' });
     assert.equal(trace.includes('asActor'), false);
     target = validTarget;
+    overlap = true;
+    for (const body of [{ action: 'price-target' }, previewInput, apply]) {
+      trace.length = 0;
+      assert.deepEqual(await price(body, context), { ok: false, code: 'active_price_list_ambiguous' });
+      assert.equal(trace.includes('asActor'), false);
+    }
+    overlap = false;
+    overlapOnPreview = true;
+    assert.deepEqual(await price(previewInput, context), { ok: false, code: 'active_price_list_ambiguous' });
+    overlapOnPreview = false;
+    assert.equal((await price({ action: 'price-target' }, context)).ok, true);
     successorStarts = '2026-11-25T10:00:01.000Z';
     assert.ok(Date.parse(previewAt) < Date.parse(successorStarts) && Date.parse(successorStarts) <= Date.parse(pendingReadAt));
     const crossing = await price(previewInput, context);

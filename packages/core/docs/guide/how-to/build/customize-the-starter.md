@@ -1293,6 +1293,10 @@ UUID for each new request unless retrying a command.
 
 ### Correct a price-list refusal
 
+Catalogue apply reports `active_price_list_ambiguous` when more than one price
+list is effective for the settlement region and currency. End the overlap so
+one list is effective, then rerun the price review.
+
 Prepare reports `price_list_not_found` for a missing list or
 `price_list_not_active` for a list that is inactive, outside its validity window,
 or for a different settlement region or currency. Each issue names the field
