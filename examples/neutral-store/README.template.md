@@ -107,3 +107,32 @@ configuration, validate it offline with
 read-only discovery, check and preview operations to an MCP client, run
 `npm --silent run settings -- mcp`. See
 `node_modules/@openlup/core/docs/guide/how-to/operate/configure-settings.md`.
+
+## Preview a shipping threshold change
+
+For a supervised edit in a clean, trusted standalone starter Git checkout
+with development dependencies installed, first confirm that the active
+resolver uses the default code policy. Inspect the host composition and
+`owned/quote-shipping.ts`. If another resolver owns delivery pricing, ask its
+owner for a preview. Use the settings CLI with a connected revision for a
+database policy. Stop if the request, store or effective source is unclear.
+Never combine a database edit with this branch operation.
+
+Run `node host/shipping-change.ts supplements 6500 default` with your profile
+and target minor units. The last argument confirms your inspection. The tool
+only supports literal thresholds in the starter's `inputs` object.
+Each sample shows the discounted product subtotal, old shipping and proposed
+shipping in minor units. These estimates exclude any additional promotions,
+carrier adjustments and tax. Verify the profile, currency, policy date, base
+commit and proposed change with the owner. The digest identifies that review
+and carries no permission by itself.
+
+After approval, repeat the command with the digest as a fourth argument.
+The tool creates a local review branch and prints its ref. A retry from the
+same clean base returns the same branch. It leaves the checkout, database
+and deployed store untouched. On conflict, inspect the edits and obtain new
+approval. Check the branch diff and build it in isolation. Repeat fresh
+quotes with and without discounts in each supported market and purchase
+mode. Confirm retained orders and renewal terms before normal review and
+deployment. Recheck the approved revision at merge. To reverse a published
+change, review a fresh proposal against the current revision.

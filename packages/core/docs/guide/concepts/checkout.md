@@ -2,6 +2,9 @@
 
 Requires starter 1.6.0 or later; check `.starter-origin.json`.
 
+The checkout options preview, native quote diagnostic callback and
+`activation-gaps` command require starter 1.15.0 or later.
+
 The examples for checkout verification and per-line selection require a
 starter that includes these opt-in features. Check the installed starter's
 `./lifecycle verify --help` and offer configuration before using them.
