@@ -4,6 +4,15 @@ Status: historical record, 2026-11-11.
 
 Releases moved verbatim out of the packed `CHANGELOG.md`, which keeps the current release and the two previous ones.
 
+## [1.12.0]
+
+- Publishable on the npm `latest` dist-tag as `1.12.0`, from tag
+  `openlup-core-v1.12.0`.
+
+- Updated the reader guide (`configure-settings.md`, `settings-catalogue.md`, `cli.md`, `maturity.md`, `adopt-from-npm.md`, `customize-the-starter.md`, `resume-checkout-in-the-browser.md`) for `openlup settings diff`, CLI-only `openlup settings apply`, `defineAppSetting`/`bindInstalledSettings`, promoted `@openlup/platform/storefront` and `@openlup/platform/marketing` exports, and the starter's `owned` `package.json` and host provider-slot layout. No `@openlup/core` runtime export or schema change.
+
+Migration: None for `@openlup/core` imports. Starters upgraded from `1.11.0` move `package.json` to `owned` ownership and gain the host provider slot and installed-settings bindings (`examples/neutral-store/owned/settings-host.ts`).
+
 ## [1.11.0]
 
 - Publishable on the npm `latest` dist-tag as `1.11.0`, from tag

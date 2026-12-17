@@ -5,17 +5,17 @@
     "npm": "11.19.0"
   },
   "inventory": {
-    "digest": "sha256-b7d79901c717cc41895a1311815e83cfa39e82a64f11bace5d058426f51a821f",
-    "classDigest": "sha256-47f88d173603c8c6c9a5aeed36ece65d3bad5dbf46082f92c8bd9e6bf15d33f3"
+    "digest": "sha256-2cb323d0b22cf828b8d488099901371bc3fbd493038918c31bd582348551d880",
+    "classDigest": "sha256-4c3db871662c41fc81872e04d357b44e127c2b2055debcea6bb727ad87de0060"
   },
   "packages": {
     "manifestDigest": "sha256-7ca6fcd08c82141600d7ddef7cc076c3b626982670d48e51498258e2bd63b35e",
-    "rootLockDigest": "sha256-aafece3660cc8255f5b1dbc49a856ee642c86647d49754e082120e4b3fc0c477",
-    "coreLockDigest": "sha256-3193c6a0cb26efa3a136d8f6d5b57fd2eda8ffad56a726a2ea795bbbd8e6a242"
+    "rootLockDigest": "sha256-200af25fc08163818ee5bd324b6e8429914ca9e9b0bdf03e9f2ab5391770ce61",
+    "coreLockDigest": "sha256-84235d440aaa70baa68537f66f10a9ea405aedaf93fdccc332fd13bd47181a71"
   },
   "platformMigrationManifest": {
     "path": "config/platform-migration-manifest.json",
-    "digest": "sha256-0ebed0edee3e08517b69d5f6b125b01ace684f88a9172bdcbfe01230ecc297b0"
+    "digest": "sha256-3d1eeadac1fe968f9a76158412ce3c06427be1be80fc8fe60626a59608d6e73e"
   },
   "databaseSchema": {
     "path": "src/integrations/supabase/types.ts",
@@ -25,7 +25,7 @@
   },
   "policy": {
     "registryDigest": "sha256-f0195d424ae5fef0201ce30e000a8eb9181c42955db67868ee9204676b5be5b9",
-    "publicationCatalogDigest": "sha256-f111ed60aa15f479ed7bda4c855634e37b4a1f6dd3f5feab7d5d9d3b3bee3c50"
+    "publicationCatalogDigest": "sha256-7488325dd5da92e602bc639f5765f3d5954b8cf60a2ab44b4e0e92bb1ed81c61"
   },
   "compatibility": {
     "typecheck": {

@@ -1,7 +1,86 @@
 {
   "schemaVersion": 1,
-  "currentVersion": "1.14.0",
+  "currentVersion": "1.15.0",
   "releases": [
+    {
+      "version": "1.15.0",
+      "previousVersion": "1.14.0",
+      "actionRequired": true,
+      "subpathsAdded": [],
+      "symbolsAdded": [
+        "CaptureScope",
+        "ReconciliationRow",
+        "Refund",
+        "RefundCoverage",
+        "RefundCoverageSource",
+        "createPostgresCommerceReconciliationReadPort",
+        "reconcileRefundCoverage",
+        "refundBalance",
+        "stockWaitTimeline"
+      ],
+      "symbolsDeprecated": [],
+      "sqlAdded": [
+        "db/platform/migrations/20261207140022_promotion_scope_lock.sql"
+      ],
+      "settingsDelta": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "starterEntriesCount": 0,
+      "changes": [
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Native subscription hosts can use `admitStockWaitShipment` to create the shipment and resume a paid stock wait in one transaction. `stockWaitTimeline` summarizes an operator case and suggests the..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "The PostgreSQL reconciliation reader can match cumulative and incremental refunds against complete statements, distinguish confirmed zero from missing coverage, and report disputes and refund...",
+          "migration": "Existing settlement reads are unchanged. To opt in, grant the dedicated reporting role read access to payment provider transitions and order refund requests. Configure a trusted statement source for exact totals. See the orders guide...."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "An automatic renewal with a prepared payment attempt now returns `awaiting_provider` when the original payment channel is unavailable. Restore that channel to reconcile the original attempt on a..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Customer account mutation schemas accept a ten-digit local phone number when configured with calling code 1. Existing nine-digit policies are unchanged.",
+          "migration": "No database change is required. Select the new policy in the account host when serving this numbering plan."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Installed context search recognizes more English and Polish terms for renewal intervals, payment retries, late deliveries, acquisition offers, sandbox activation recovery and refund reconciliation."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "New subscription drafts using the acquisition adapter protect campaign selection through commit, including an empty region. A concurrent definition write can require a fresh quote even if it...",
+          "migration": "Apply the native forward `20261207140022_promotion_scope_lock.sql` before upgrading the checkout server. The runtime needs execute access to `public.commerce_lock_promotion_scope()` through the service role. No direct write grant is..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Offer pricing excludes a product for missing prices only when no sibling quote fails for another reason. - Classic package edits refuse a currency change between current and desired prices,..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Settlement reads now require an active activation record before counting a subscription purchase. They reject malformed typed refund evidence and include verified native sandbox renewals in test...",
+          "migration": "Grant the dedicated reporting role read access to `subscription_renewal_outcomes` before updating the reader. No schema change is required."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "The scheduler HTTP entry refuses malformed bearer headers with 401 and treats blank or non-string cron configuration as missing (503). The shared comparison refuses empty credentials.",
+          "migration": "Set a nonblank string for `CRON_SECRET`. Whitespace-only configuration previously returned 401."
+        }
+      ]
+    },
     {
       "version": "1.14.0",
       "previousVersion": "1.13.0",
@@ -215,207 +294,207 @@
       "changes": [
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Add `@experimental` operator change-control subcommands `openlup jobs diff`, `openlup jobs apply`, and `openlup jobs receipt` (`packages/platform/src/lifecycle/openlup-cli/jobsControl.mjs` wired...",
+          "audience": "npm",
           "migration": "Apply `db/platform/migrations/20261207140017_job_ledger_v4_controls_receipts.sql` (or `supabase/migrations/20261207140018_managed_job_ledger_v4_controls_receipts.sql`) before running `openlup jobs diff|apply|receipt` against a database...."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Add `@experimental` versioned `v4` job-ledger migrations (`20261207140017_job_ledger_v4_controls_receipts.sql` and managed `20261207140018_managed_job_ledger_v4_controls_receipts.sql`) enforcing...",
+          "audience": "npm",
           "migration": "Apply `db/platform/migrations/20261207140017_job_ledger_v4_controls_receipts.sql` (or `supabase/migrations/20261207140018_managed_job_ledger_v4_controls_receipts.sql`) before invoking `protocol: \"v4\"` or the `platform_control_*_job_*`..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Add additive migration `20261207140007_outbox_claim_aggregate_batch.sql` defining `public.outbox_claim_aggregate_batch(text,uuid,text[],text[],integer,integer,integer)` (`SECURITY INVOKER`, pinned...",
+          "audience": "npm",
           "migration": "Apply `20261207140007_outbox_claim_aggregate_batch.sql` before deploying callers of `public.outbox_claim_aggregate_batch`. Existing `outbox_claim_batch` callers remain unaffected."
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "Add the Background jobs how-to guide and generated Jobs catalogue in `@openlup/core` (`docs/guide/how-to/operate/background-jobs.md` and `jobs-catalogue.md`), covering domain builders,..."
+          "summary": "Add the Background jobs how-to guide and generated Jobs catalogue in `@openlup/core` (`docs/guide/how-to/operate/background-jobs.md` and `jobs-catalogue.md`), covering domain builders,...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Add the packaged `jobs-catalog.json` artifact covering all nine domain background-job builders (`outbox-dispatch`, `subscription-renewal`, `subscription-care`, `checkout-recovery`,...",
+          "audience": "npm",
           "migration": "No breaking change for existing 1.x `@openlup/platform` consumers or CLI invocations."
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "Hosts can supply `beforeRenewalCompletion` to `activateNativePurchaseWithRenewal` to record acceptance against the actual subscription before the renewal attachment completes. Keep the write..."
+          "summary": "Hosts can supply `beforeRenewalCompletion` to `activateNativePurchaseWithRenewal` to record acceptance against the actual subscription before the renewal attachment completes. Keep the write...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "Run `openlup-context mcp --checkout-report checkout-report.json` to read the requirements, limitations and findings from a checkout verification saved in the application root. The optional tool..."
+          "summary": "Run `openlup-context mcp --checkout-report checkout-report.json` to read the requirements, limitations and findings from a checkout verification saved in the application root. The optional tool...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Use `openlup verify --app ./verification-input.ts --checkout checkout.json --json` to check an example purchase against matching package versions, installed capabilities, observed bindings and...",
+          "audience": "npm",
           "migration": "Existing 1.x v1 checkouts remain compatible without changes; stores enabling v2 mixed-order or purchase-selection flows must apply `20261207140011_checkout_purchase_selection.sql` first."
         },
         {
           "kind": "feature",
+          "summary": "Extend `@openlup/core/platform-runtime` additively with `@experimental` `PlatformJobClaim` runtime configuration metadata (`runtimeConfig`, `configRevision`, `overrideExpiresAt`) and...",
           "audience": "npm",
-          "subpath": "@openlup/core/platform-runtime",
-          "summary": "Extend `@openlup/core/platform-runtime` additively with `@experimental` `PlatformJobClaim` runtime configuration metadata (`runtimeConfig`, `configRevision`, `overrideExpiresAt`) and..."
+          "subpath": "@openlup/core/platform-runtime"
         },
         {
           "kind": "feature",
+          "summary": "Add `@experimental` per-run immutable runtime configuration resolution (`resolveOutboxRunConfig`, `resolveImmediateRunConfig`), `maxEventsPerRun` total-run cap (preserving `batchSize` strictly per...",
           "audience": "npm",
-          "subpath": "@openlup/outbox",
-          "summary": "Add `@experimental` per-run immutable runtime configuration resolution (`resolveOutboxRunConfig`, `resolveImmediateRunConfig`), `maxEventsPerRun` total-run cap (preserving `batchSize` strictly per..."
+          "subpath": "@openlup/outbox"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "subpath": "@openlup/outbox",
           "summary": "Add experimental `AggregateOutboxStore`, `OutboxBatchClaimOutcome`, `runImmediateAggregateDrain`, `createPostgresAggregateOutboxStore`, `resolvePostgresOutboxSchemaVersion`, and...",
+          "audience": "npm",
+          "subpath": "@openlup/outbox",
           "migration": "Apply `sql/0003_outbox_claim_aggregate_batch.sql` before calling `createPostgresAggregateOutboxStore` or `runImmediateAggregateDrain`. Existing `OutboxStore`, `createPostgresOutboxStore`, and `POSTGRES_OUTBOX_SCHEMA` callers require no..."
         },
         {
           "kind": "feature",
+          "summary": "Add experimental `AggregateOutboxStore`, `OutboxBatchClaimOutcome`, `runImmediateAggregateDrain`, `createPostgresAggregateOutboxStore`, `resolvePostgresOutboxSchemaVersion`, and...",
           "audience": "npm",
           "subpath": "@openlup/outbox/postgres",
-          "summary": "Add experimental `AggregateOutboxStore`, `OutboxBatchClaimOutcome`, `runImmediateAggregateDrain`, `createPostgresAggregateOutboxStore`, `resolvePostgresOutboxSchemaVersion`, and...",
           "migration": "Apply `sql/0003_outbox_claim_aggregate_batch.sql` before calling `createPostgresAggregateOutboxStore` or `runImmediateAggregateDrain`. Existing `OutboxStore`, `createPostgresOutboxStore`, and `POSTGRES_OUTBOX_SCHEMA` callers require no..."
         },
         {
           "kind": "feature",
+          "summary": "Use `activateNativePurchaseGroups` from `@openlup/platform/subscriptions` for native sandbox orders with several renewal intervals. The first payment, consent and delivery are shared. Retry...",
           "audience": "npm",
           "subpath": "@openlup/platform/account-support",
-          "summary": "Use `activateNativePurchaseGroups` from `@openlup/platform/subscriptions` for native sandbox orders with several renewal intervals. The first payment, consent and delivery are shared. Retry...",
           "migration": "Apply `20261207140014_subscription_purchase_groups.sql`, `20261207140015_group_delivery_alignment.sql` and `20261207140016_group_destinations.sql` in order before upgrading readers and workers, even with new sales disabled. Upgrade..."
         },
         {
           "kind": "feature",
+          "summary": "Use `resolveCheckoutBundles` from `@openlup/platform/catalog` to expand each eligible box into priced physical positions. Retain the purchase keys and allocations through order placement,...",
           "audience": "npm",
           "subpath": "@openlup/platform/catalog",
-          "summary": "Use `resolveCheckoutBundles` from `@openlup/platform/catalog` to expand each eligible box into priced physical positions. Retain the purchase keys and allocations through order placement,...",
           "migration": "Apply `20261207140012_checkout_bundles.sql` and `20261207140013_order_refunds.sql` in order before deploying account and operator readers, even with bundle sales disabled. Upgrade renewal workers before enabling sales. Original SKU-only..."
         },
         {
           "kind": "feature",
+          "summary": "Use `createPostgresCommerceSettlementReadPort` from `@openlup/platform/commerce/server/postgres` on a dedicated reporting connection to reconcile up to 100 orders with payment evidence. See Orders...",
           "audience": "npm",
           "subpath": "@openlup/platform/commerce/server/postgres",
-          "summary": "Use `createPostgresCommerceSettlementReadPort` from `@openlup/platform/commerce/server/postgres` on a dedicated reporting connection to reconcile up to 100 orders with payment evidence. See Orders...",
           "migration": "Apply `20261207140021_tax_calculation_posting.sql` before deploying the updated starter. This adds a service-only read for recovering tax posting references on replay. Existing calculations and orders stay unchanged."
         },
         {
           "kind": "feature",
+          "summary": "Add `@experimental` domain `StoreJobDefinition` builders on `@openlup/platform/composition` (`createOutboxDispatchStoreJob`, `createSubscriptionRenewalStoreJob`, `createSubscriptionCareStoreJob`,...",
           "audience": "npm",
           "subpath": "@openlup/platform/composition",
-          "summary": "Add `@experimental` domain `StoreJobDefinition` builders on `@openlup/platform/composition` (`createOutboxDispatchStoreJob`, `createSubscriptionRenewalStoreJob`, `createSubscriptionCareStoreJob`,...",
           "migration": "No breaking change for existing 1.x `@openlup/platform/composition` or `@openlup/platform/subscriptions` consumers."
         },
         {
           "kind": "feature",
+          "summary": "Add `@experimental` store background-job composition and projection APIs on `@openlup/platform/composition`: `composeStoreJobs`, `projectStoreJobsDeployment`, `projectCronManifest`, and...",
           "audience": "npm",
           "subpath": "@openlup/platform/composition",
-          "summary": "Add `@experimental` store background-job composition and projection APIs on `@openlup/platform/composition`: `composeStoreJobs`, `projectStoreJobsDeployment`, `projectCronManifest`, and...",
           "migration": "No breaking change for existing 1.x `@openlup/platform/composition` or `@openlup/platform/lifecycle` consumers."
         },
         {
           "kind": "feature",
+          "summary": "Add `@experimental` `createDeclarativeHttpScheduler`, `createPollingWorker`, `ScheduledJobFencing` (`\"outer_lease\"` / `\"self_fenced\"` enforcement), `{ preserveOutcome: true }` on...",
           "audience": "npm",
-          "subpath": "@openlup/platform/job-ledger",
-          "summary": "Add `@experimental` `createDeclarativeHttpScheduler`, `createPollingWorker`, `ScheduledJobFencing` (`\"outer_lease\"` / `\"self_fenced\"` enforcement), `{ preserveOutcome: true }` on..."
+          "subpath": "@openlup/platform/job-ledger"
         },
         {
           "kind": "feature",
+          "summary": "Add the `@experimental` `platform_job_runs_prune` migration (`20261207140009_job_run_ledger_prune.sql`) and owner-only `platform_runtime_identity` + `platform_runtime_identity_matches` migration...",
           "audience": "npm",
           "subpath": "@openlup/platform/job-ledger",
-          "summary": "Add the `@experimental` `platform_job_runs_prune` migration (`20261207140009_job_run_ledger_prune.sql`) and owner-only `platform_runtime_identity` + `platform_runtime_identity_matches` migration...",
           "migration": "Existing 1.x callers need no change. Adopters must apply `20261207140009_job_run_ledger_prune.sql` + `20261207140010_platform_runtime_identity.sql` (or `20261207140008_managed_job_ledger_fence_prune_identity.sql`) first."
         },
         {
           "kind": "feature",
+          "summary": "Add `@experimental` `createDeclarativeHttpScheduler`, `createPollingWorker`, `ScheduledJobFencing` (`\"outer_lease\"` / `\"self_fenced\"` enforcement), `{ preserveOutcome: true }` on...",
           "audience": "npm",
-          "subpath": "@openlup/platform/kernel",
-          "summary": "Add `@experimental` `createDeclarativeHttpScheduler`, `createPollingWorker`, `ScheduledJobFencing` (`\"outer_lease\"` / `\"self_fenced\"` enforcement), `{ preserveOutcome: true }` on..."
+          "subpath": "@openlup/platform/kernel"
         },
         {
           "kind": "feature",
+          "summary": "Add `@experimental` store background-job composition and projection APIs on `@openlup/platform/composition`: `composeStoreJobs`, `projectStoreJobsDeployment`, `projectCronManifest`, and...",
           "audience": "npm",
           "subpath": "@openlup/platform/lifecycle",
-          "summary": "Add `@experimental` store background-job composition and projection APIs on `@openlup/platform/composition`: `composeStoreJobs`, `projectStoreJobsDeployment`, `projectCronManifest`, and...",
           "migration": "No breaking change for existing 1.x `@openlup/platform/composition` or `@openlup/platform/lifecycle` consumers."
         },
         {
           "kind": "feature",
+          "summary": "Use `resolveCheckoutBundles` from `@openlup/platform/catalog` to expand each eligible box into priced physical positions. Retain the purchase keys and allocations through order placement,...",
           "audience": "npm",
           "subpath": "@openlup/platform/payments",
-          "summary": "Use `resolveCheckoutBundles` from `@openlup/platform/catalog` to expand each eligible box into priced physical positions. Retain the purchase keys and allocations through order placement,...",
           "migration": "Apply `20261207140012_checkout_bundles.sql` and `20261207140013_order_refunds.sql` in order before deploying account and operator readers, even with bundle sales disabled. Upgrade renewal workers before enabling sales. Original SKU-only..."
         },
         {
           "kind": "feature",
+          "summary": "Add `@experimental` domain `StoreJobDefinition` builders on `@openlup/platform/composition` (`createOutboxDispatchStoreJob`, `createSubscriptionRenewalStoreJob`, `createSubscriptionCareStoreJob`,...",
           "audience": "npm",
           "subpath": "@openlup/platform/subscriptions",
-          "summary": "Add `@experimental` domain `StoreJobDefinition` builders on `@openlup/platform/composition` (`createOutboxDispatchStoreJob`, `createSubscriptionRenewalStoreJob`, `createSubscriptionCareStoreJob`,...",
           "migration": "No breaking change for existing 1.x `@openlup/platform/composition` or `@openlup/platform/subscriptions` consumers."
         },
         {
           "kind": "feature",
+          "summary": "Use `activateNativePurchaseGroups` from `@openlup/platform/subscriptions` for native sandbox orders with several renewal intervals. The first payment, consent and delivery are shared. Retry...",
           "audience": "npm",
           "subpath": "@openlup/platform/subscriptions",
-          "summary": "Use `activateNativePurchaseGroups` from `@openlup/platform/subscriptions` for native sandbox orders with several renewal intervals. The first payment, consent and delivery are shared. Retry...",
           "migration": "Apply `20261207140014_subscription_purchase_groups.sql`, `20261207140015_group_delivery_alignment.sql` and `20261207140016_group_destinations.sql` in order before upgrading readers and workers, even with new sales disabled. Upgrade..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Document cross-device saved carts (`offer.savedCartDays` / `account.cart`) and opt-in independent renewal intervals (`offer.independentRenewals` / `renewalSchedule.groups`) in the reader guide,..."
+          "summary": "Document cross-device saved carts (`offer.savedCartDays` / `account.cart`) and opt-in independent renewal intervals (`offer.independentRenewals` / `renewalSchedule.groups`) in the reader guide,...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Harden `openlup jobs`: support colon-suffixed error lookup in `jobs explain`, cover all `BackgroundWorkPublishGateFinding` and missing composition/scheduler diagnostic codes, reject disallowed..."
+          "summary": "Harden `openlup jobs`: support colon-suffixed error lookup in `jobs explain`, cover all `BackgroundWorkPublishGateFinding` and missing composition/scheduler diagnostic codes, reject disallowed...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Harden commerce restore, bundle subscription editing, group price-list resolution, delivery-alignment precedence, and rolling-upgrade order history reads:"
+          "summary": "Harden commerce restore, bundle subscription editing, group price-list resolution, delivery-alignment precedence, and rolling-upgrade order history reads:",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "Harden native commerce, delivery-alignment, and job-ledger SQL routines:",
+          "audience": "npm",
           "migration": "Apply `20261207140019_stab_1_14_commerce_and_job_ledger_hardening.sql` after `20261207140017_job_ledger_v4_controls_receipts.sql`."
         },
         {
           "kind": "fix",
+          "summary": "Fix `@openlup/outbox` `runImmediateAggregateDrain` to invoke `store.admitAndClaimAggregateBatch` as a bound method preserving `this`, and update `runOutboxDrainLoop` to count terminal `status ===...",
           "audience": "npm",
-          "subpath": "@openlup/outbox",
-          "summary": "Fix `@openlup/outbox` `runImmediateAggregateDrain` to invoke `store.admitAndClaimAggregateBatch` as a bound method preserving `this`, and update `runOutboxDrainLoop` to count terminal `status ===..."
+          "subpath": "@openlup/outbox"
         },
         {
           "kind": "fix",
+          "summary": "Fix `@openlup/platform/composition` multi-population `composeStoreJobs` identity and target resolution (`instanceKey` primary with unambiguous `definitionId` shorthand, rejecting ambiguous...",
           "audience": "npm",
-          "subpath": "@openlup/platform/composition",
-          "summary": "Fix `@openlup/platform/composition` multi-population `composeStoreJobs` identity and target resolution (`instanceKey` primary with unambiguous `definitionId` shorthand, rejecting ambiguous..."
+          "subpath": "@openlup/platform/composition"
         },
         {
           "kind": "fix",
+          "summary": "Fix `@openlup/platform/composition` multi-population `composeStoreJobs` identity and target resolution (`instanceKey` primary with unambiguous `definitionId` shorthand, rejecting ambiguous...",
           "audience": "npm",
-          "subpath": "@openlup/platform/job-ledger",
-          "summary": "Fix `@openlup/platform/composition` multi-population `composeStoreJobs` identity and target resolution (`instanceKey` primary with unambiguous `definitionId` shorthand, rejecting ambiguous..."
+          "subpath": "@openlup/platform/job-ledger"
         },
         {
           "kind": "fix",
+          "summary": "Fix `@openlup/platform/composition` multi-population `composeStoreJobs` identity and target resolution (`instanceKey` primary with unambiguous `definitionId` shorthand, rejecting ambiguous...",
           "audience": "npm",
-          "subpath": "@openlup/platform/lifecycle",
-          "summary": "Fix `@openlup/platform/composition` multi-population `composeStoreJobs` identity and target resolution (`instanceKey` primary with unambiguous `definitionId` shorthand, rejecting ambiguous..."
+          "subpath": "@openlup/platform/lifecycle"
         },
         {
           "kind": "fix",
+          "summary": "Fix `@openlup/platform/composition` multi-population `composeStoreJobs` identity and target resolution (`instanceKey` primary with unambiguous `definitionId` shorthand, rejecting ambiguous...",
           "audience": "npm",
-          "subpath": "@openlup/platform/scheduler",
-          "summary": "Fix `@openlup/platform/composition` multi-population `composeStoreJobs` identity and target resolution (`instanceKey` primary with unambiguous `definitionId` shorthand, rejecting ambiguous..."
+          "subpath": "@openlup/platform/scheduler"
         }
       ]
     },
@@ -1521,38 +1600,6 @@
           "summary": "`@openlup/platform/blob` now distinguishes missing objects from failed existence checks. Failed checks reject with `blob_exists_unavailable` and retain the underlying error as the cause. Listings...",
           "audience": "npm",
           "subpath": "@openlup/platform/blob"
-        }
-      ]
-    },
-    {
-      "version": "1.5.1",
-      "previousVersion": "1.5.0",
-      "actionRequired": false,
-      "subpathsAdded": [],
-      "symbolsAdded": [],
-      "symbolsDeprecated": [],
-      "sqlAdded": [],
-      "settingsDelta": {
-        "added": [],
-        "removed": [],
-        "changed": []
-      },
-      "starterEntriesCount": 0,
-      "changes": [
-        {
-          "kind": "feature",
-          "summary": "The package README now opens with what Core gives a subscription-first store, summarizes what is new in 1.5.0, and has a sharper npm description and keywords. The 1.5.0 upgrade guide and the...",
-          "audience": "npm"
-        },
-        {
-          "kind": "feature",
-          "summary": "The package README now opens with what the outbox gives your application, summarizes the 1.5.0 changes, and has a sharper npm description and keywords. No code, API or schema changes.",
-          "audience": "npm"
-        },
-        {
-          "kind": "feature",
-          "summary": "The package README now opens with what the platform runtime gives a subscription-first store, summarizes what is new in 1.5.0, and maps each capability to its subpaths. The npm description and...",
-          "audience": "npm"
         }
       ]
     }
