@@ -280,6 +280,22 @@ test('SSR JSON-LD reports OutOfStock when product stock quantity is 0 (R-21)', (
   for (const offer of skuOffers) assert.equal(offer.availability, 'OutOfStock');
 });
 
+test('SSR offer lookup preserves the first matching SKU and falls back when that SKU rejects the requested mode', () => {
+  const config = configurations[defaultConfigurationId]!;
+  const [product] = config.offer.products;
+  assert.ok(product);
+  const first = { ...product, permittedPurchaseModes: ['one_time'] as const };
+  const later = { ...first, unitPrice: { ...first.unitPrice, amountMinor: first.unitPrice.amountMinor + 100 } };
+  const origin = 'https://example.invalid';
+  const path = routes.home.en;
+  const offers = buildSsrOffersBySku(config, origin, path, [first, later]);
+  const price = (amount: number) => formatDecimalAmount(toDisplayAmount(amount, first.unitPrice.currency));
+  assert.equal(offers[first.sku]?.[0]?.price, price(first.unitPrice.amountMinor));
+  const unavailable = { ...first, permittedPurchaseModes: ['subscription'] as const };
+  const fallback = buildSsrOffersBySku(config, origin, path, [unavailable, later]);
+  assert.equal(fallback[first.sku]?.[0]?.price, price(later.unitPrice.amountMinor));
+});
+
 test('React CheckoutView SSR respects catalogueUnavailable, refusal rendering, and continuation-only mount (UI-P2-15 & UI-P2-18)', async () => {
   const unitRoot = join(root, 'templates/owned-client/unit');
   const vite = await createViteServer({
