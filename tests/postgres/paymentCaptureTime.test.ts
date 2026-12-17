@@ -896,11 +896,12 @@ it("reconciles one refund and two explicit zeroes without counting another accou
   expect((await report().read([...ids].reverse())).digest).toBe(complete.digest);
 });
 
+const refundCutoff = async () => (await env.owner.query(`SELECT
+  to_char(statement_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS instant`)).rows[0].instant;
+
 it("withholds exact refunds between verified ingress and ledger application", async () => {
   const f = await prepare();
   expect(await receive(env.runtime, f)).toMatchObject({ status: 200 });
-  const cutoff = async () => (await env.owner.query(`SELECT
-    to_char(statement_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS instant`)).rows[0].instant;
   const report = (asOf: string, operations: { operationId: string; amountMinor: string }[] = []) =>
     createPostgresCommerceReconciliationReadPort(env.owner, {
       installation: "test", provider: f.provider, account: primaryAccount, mode: "test",
@@ -916,7 +917,7 @@ it("withholds exact refunds between verified ingress and ledger application", as
     public.payment_provider_event_ingest($1,$2,'payment.refunded',$3,$4,$5,$6,$7,true,$8)#>>'{paymentEvent,id}' AS id`,
   [f.provider, randomUUID(), f.remote, f.intent, f.attempt, amount, currency,
     { providerAccountRef, livemode, openlupEvidence: { refund } }])).rows[0].id;
-  const before = await cutoff();
+  const before = await refundCutoff();
   await ingest(foreignAccount, false);
   await ingest(primaryAccount, true);
   expect((await report(before)).rows).toMatchObject([{ refundStatus: "complete", refundedMinor: "0" }]);
@@ -926,7 +927,7 @@ it("withholds exact refunds between verified ingress and ledger application", as
   expect(gap.totals).toMatchObject([{ refundedMinor: null, capturedLessRefundsMinor: null }]);
   await env.owner.query("SELECT public.payment_refund_evidence_record($1,$2,$3,$4)", [id, f.remote, 50, currency]);
   expect((await report(before)).rows).toMatchObject([{ refundStatus: "unknown" }]);
-  const after = await cutoff();
+  const after = await refundCutoff();
   const operations = [{ operationId: "first", amountMinor: "50" }];
   expect((await report(after, operations)).rows).toMatchObject([
     { refundStatus: "complete", refundedMinor: "50", capturedLessRefundsMinor: "150" },
@@ -937,4 +938,27 @@ it("withholds exact refunds between verified ingress and ledger application", as
     VALUES($1,$2,'payment.refunded','received',$3,$4,true,'payment.control.v0')`,
   [f.provider, randomUUID(), { providerAccountRef: primaryAccount, livemode: false }, f.remote]);
   expect((await report(after, operations)).rows).toMatchObject([{ refundStatus: "unknown", refundedMinor: null }]);
+});
+
+it.each(["both", "attempt", "payment"])("withholds zero for conflicting refund intent matching %s", async match => {
+  const f = await prepare();
+  const other = await prepare();
+  expect(await receive(env.runtime, f)).toMatchObject({ status: 200 });
+  const asOf = await refundCutoff();
+  const report = () => createPostgresCommerceReconciliationReadPort(env.owner, {
+    installation: "test", provider: f.provider, account: primaryAccount, mode: "test",
+  }, {
+    async load(captures) {
+      return captures.map(capture => ({ capture, receiptId: capture.evidenceId, asOf,
+        complete: true as const, operations: [], snapshots: [] }));
+    },
+  }).read([f.order]);
+  expect((await report()).rows).toMatchObject([{ refundStatus: "complete", refundedMinor: "0" }]);
+  await env.owner.query(`SELECT public.payment_provider_event_ingest(
+    $1,$2,'payment.refunded',$3,$4,$5,$6,$7,true,$8)`,
+  [f.provider, randomUUID(), match === "attempt" ? other.remote : f.remote, other.intent,
+    match === "payment" ? other.attempt : f.attempt, amount, currency, { providerAccountRef: primaryAccount, livemode: false }]);
+  expect((await report()).rows).toMatchObject([
+    { refundStatus: "unknown", refundedMinor: null, capturedLessRefundsMinor: null },
+  ]);
 });

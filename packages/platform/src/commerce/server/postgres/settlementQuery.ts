@@ -162,23 +162,27 @@ export const settlementQuery = query("", "");
 export const reconciliationQuery = query(
   `${settlementAdjustmentColumns}
    EXISTS (SELECT FROM pending_refunds p WHERE p.provider=e.provider
-     AND (p.settlement_intent_id=b.intent OR p.settlement_intent_id IS NULL)
      AND (p.payment_attempt_id=e.payment_attempt_id OR p.provider_payment_id=e.provider_payment_id)
      AND (jsonb_typeof(p.mode)='boolean' AND p.mode<>e.payload->'livemode') IS NOT TRUE
      AND (jsonb_typeof(p.account)='string' AND nullif(btrim(p.account#>>'{}'),'') IS NOT NULL
-       AND p.account<>e.payload->'providerAccountRef') IS NOT TRUE) AS "unappliedRefund",
+       AND p.account<>e.payload->'providerAccountRef') IS NOT TRUE
+     AND NOT EXISTS (SELECT FROM public.payment_refund_evidence r
+       WHERE r.source_evidence_id=p.id AND r.payment_intent_id=b.intent
+         AND r.event_id=t.id AND r.payment_attempt_id=e.payment_attempt_id)) AS "unappliedRefund",
    to_char(statement_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "observedAt",`,
   `AND re.signature_verified AND re.event_type='payment.refunded' AND re.currency=b.currency
       AND re.provider_payment_id=e.provider_payment_id AND r.provider_reference=e.provider_payment_id`,
   // Ingress can commit before application, even before an attempt is bound.
-  // Scan once per batch and exclude only observations already in this intent's ledger.
-  `, pending_refunds AS MATERIALIZED (
-    SELECT p.provider, p.settlement_intent_id, p.payment_attempt_id, p.provider_payment_id,
+  // Bound the scan by the batch's evidence IDs. Refund intent metadata can contradict the capture.
+  `, batch_references AS MATERIALIZED (
+    SELECT payment_attempt_id, provider_payment_id FROM public.payment_provider_attempt_evidence
+    WHERE provider=$2 AND settlement_intent_id IN (SELECT intent FROM batch)
+  ), pending_refunds AS MATERIALIZED (
+    SELECT p.id, p.provider, p.payment_attempt_id, p.provider_payment_id,
       p.payload->'livemode' AS mode, p.payload->'providerAccountRef' AS account
     FROM public.payment_provider_attempt_evidence p
     WHERE p.provider=$2 AND p.signature_verified AND p.event_type='payment.refunded'
-      AND (p.settlement_intent_id IN (SELECT intent FROM batch) OR p.settlement_intent_id IS NULL)
-      AND NOT EXISTS (SELECT FROM public.payment_refund_evidence r
-        WHERE r.source_evidence_id=p.id AND r.payment_intent_id=p.settlement_intent_id)
+      AND (p.payment_attempt_id IN (SELECT payment_attempt_id FROM batch_references)
+        OR p.provider_payment_id IN (SELECT provider_payment_id FROM batch_references))
   )`,
 );
