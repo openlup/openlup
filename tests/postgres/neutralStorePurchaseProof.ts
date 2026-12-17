@@ -577,22 +577,30 @@ try {
   await applyDemoSeed(config, { connection: owner, installRole: 'postgres', runtimeRole: 'starter_runtime', close: async () => {} });
   // This profile requires explicit base and subscription prices. The demonstration list uses a derived policy.
   const list = crypto.randomUUID(), id = crypto.randomUUID();
+  // Align the fixture's price windows with both Node (milliseconds) and PostgreSQL (microseconds).
+  const start = (await owner.query("SELECT LEAST(statement_timestamp(),$1::timestamptz) - interval '1 second' AS start",
+    [new Date().toISOString()])).rows[0].start;
   await owner.query("UPDATE public.price_lists SET status='archived'");
-  await owner.query("INSERT INTO public.price_lists(id,name,region_code,currency) VALUES($1,'Pairs','ZZ','XTS')",[list]);
+  await owner.query("INSERT INTO public.price_lists(id,name,region_code,currency,valid_from) VALUES($1,'Pairs','ZZ','XTS',$2)",[list,start]);
   for (const mode of ['one_time','subscription']) {
-    await owner.query("INSERT INTO public.price_entries(price_list_id,variant_id,mode,unit_price_minor) SELECT $1,id,$2,3900 FROM public.catalog_skus WHERE sku IN ($3,$4)",
-      [list,mode,product.sku,alternative.sku]);
+    await owner.query("INSERT INTO public.price_entries(price_list_id,variant_id,mode,unit_price_minor,valid_from) SELECT $1,id,$2,3900,$5 FROM public.catalog_skus WHERE sku IN ($3,$4)",
+      [list,mode,product.sku,alternative.sku,start]);
   }
   await owner.query("INSERT INTO public.catalog_bundles(id,code,title,status) VALUES($1,$2,'Pair','active')",[id,card.code]);
   await owner.query("INSERT INTO public.catalog_bundle_components(bundle_id,catalog_sku_id,quantity) SELECT $1,id,2 FROM public.catalog_skus WHERE sku=$2",[id,product.sku]);
-  await owner.query("INSERT INTO public.catalog_bundle_prices(bundle_id,price_list_id,mode,target_price_minor) VALUES($1,$2,'any',7799)",[id,list]);
+  await owner.query("INSERT INTO public.catalog_bundle_prices(bundle_id,price_list_id,mode,target_price_minor,valid_from) VALUES($1,$2,'any',7799,$3)",[id,list,start]);
   const configurableId = crypto.randomUUID();
   await owner.query("INSERT INTO public.catalog_bundles(id,code,title,status,composition_constraint) VALUES($1,$2,'Pick','active',$3)",
     [configurableId,configurable.code,{kind:'choice',version:1,data:{...configurable.contents,editable:true}}]);
   await owner.query("INSERT INTO public.catalog_bundle_components(bundle_id,catalog_sku_id,quantity) SELECT $1,id,2 FROM public.catalog_skus WHERE sku IN ($2,$3)",
     [configurableId,product.sku,alternative.sku]);
-  await owner.query("INSERT INTO public.catalog_bundle_prices(bundle_id,price_list_id,mode,target_price_minor) VALUES($1,$2,'subscription',7799)",
-    [configurableId,list]);
+  await owner.query("INSERT INTO public.catalog_bundle_prices(bundle_id,price_list_id,mode,target_price_minor,valid_from) VALUES($1,$2,'subscription',7799,$3)",
+    [configurableId,list,start]);
+  const effective = createPostgresBundleCatalogStore(runtime,{priceAuthority:'effective'});
+  const at = atTime => effective.listActiveBundleCompositions({
+    mode:'subscription',currency:config.market.currency,regionCode:config.market.country,atTime });
+  assert.ok(!(await at(new Date(start.getTime()-1).toISOString())).some(row=>row.code===card.code));
+  assert.ok((await at(start.toISOString())).some(row=>row.code===card.code));
   for (const options of [{}, {priceAuthority:'effective'}]) {
     const feed = await createPostgresBundleCatalogStore(runtime,options).listActiveBundleCompositions({
       mode:'subscription',currency:config.market.currency,regionCode:config.market.country });
