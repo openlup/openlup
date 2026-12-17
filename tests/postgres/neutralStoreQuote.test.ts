@@ -888,10 +888,19 @@ describe.sequential('installed quote proofs', () => {
   };
   let templateCluster: QuoteTemplateCluster | undefined;
 
-  async function setupQuoteTemplateCluster() {
+  const selection = {
+    generation: 'qualified-v2',
+    roleMode: 'installer-managed',
+    migrationLogin: 'postgres',
+    bootstrapLogin: 'postgres',
+    runtimeLogin: 'starter_runtime',
+    restoreLogin: 'starter_restore',
+  } as const;
+
+  async function setupQuoteTemplateCluster(name = `starter-quote-template-${process.pid}`) {
     const bootStarted = performance.now();
     const container = await runPostgresContainer({
-      name: `starter-quote-template-${process.pid}`,
+      name,
       password: 'synthetic-conformance',
       tmpfsSizeMb: 768,
     });
@@ -910,14 +919,6 @@ describe.sequential('installed quote proofs', () => {
       }
       await bootstrap.query('CREATE DATABASE template_migrated');
       const templateUrl = container.connectionStringFor('template_migrated');
-      const selection = {
-        generation: 'qualified-v2',
-        roleMode: 'installer-managed',
-        migrationLogin: 'postgres',
-        bootstrapLogin: 'postgres',
-        runtimeLogin: 'starter_runtime',
-        restoreLogin: 'starter_restore',
-      } as const;
       const migration = new Pool({
         connectionString: templateUrl,
         options: migrations.qualifiedPostgresStartupOptions(selection),
@@ -945,10 +946,61 @@ describe.sequential('installed quote proofs', () => {
         readyMs: migrationStarted - readyStarted,
         migrationMs: migrationFinished - migrationStarted,
       }));
-      templateCluster = { container, bootstrap, baselineRoleDigest };
+      return { container, bootstrap, baselineRoleDigest };
     } catch (error) {
       await closePostgres(container, pools);
       throw error;
+    }
+  }
+
+  async function checkpoint(connectionString: string) {
+    const pool = new Pool({ connectionString });
+    try {
+      const orders = await pool.query('SELECT id, client_id, status, total_amount_minor FROM public.commerce_orders ORDER BY id');
+      const accounts = await pool.query('SELECT id, principal_id FROM public.clients ORDER BY id');
+      expect(orders.rows.filter(row => row.status === 'paid')).toHaveLength(1);
+      const login = await pool.query('SELECT id, client_id, principal_id, expires_at FROM public.customer_identity_challenges ORDER BY id');
+      expect(login.rows).toHaveLength(1);
+      expect(login.rows[0].client_id).toBe(orders.rows.find(row => row.status === 'paid').client_id);
+      expect(accounts.rows.map(row => row.id)).toContain(login.rows[0].client_id);
+      return { accounts: accounts.rows, orders: orders.rows, challenges: login.rows };
+    } finally { await pool.end(); }
+  }
+
+  // Schema replay through pg_restore normalizes ACLs and column positions.
+  // Restore data into the exact installed schema on a disposable target only.
+  async function restorePaidStore(source: string, resume: (ownerUrl: string, runtimeUrl: string, started: number) => void) {
+    const before = await checkpoint(source);
+    const started = Date.now();
+    const name = `starter-quote-recovery-${process.pid}`;
+    const archive = execFileSync('docker', ['exec', `starter-quote-template-${process.pid}`,
+      'pg_dump', '-U', 'postgres', '-Fc', '--no-subscriptions', '--no-publications', 'neutral_store'],
+      { maxBuffer: 64 * 1024 * 1024, timeout: 30_000 });
+    const target = await setupQuoteTemplateCluster(name);
+    try {
+      await target.bootstrap.query('CREATE DATABASE neutral_store TEMPLATE template_migrated');
+      await target.bootstrap.query("COMMENT ON DATABASE neutral_store IS 'openlup-neutral-store-demo-v1'");
+      const ownerUrl = target.container.connectionStringFor('neutral_store');
+      const empty = new Pool({ connectionString: ownerUrl });
+      try {
+        const { rows } = await empty.query<{ relation: string }>(`SELECT format('%I.%I', schemaname, tablename) AS relation
+          FROM pg_tables WHERE schemaname NOT IN ('information_schema','pg_catalog') ORDER BY 1`);
+        await empty.query(`BEGIN; SET LOCAL session_replication_role=replica;
+          TRUNCATE ${rows.map(row => row.relation).join(',')}; COMMIT`);
+      } finally { await empty.end(); }
+      execFileSync('docker', ['exec', '-i', '--env', 'PGOPTIONS=-c session_replication_role=replica', name,
+        'pg_restore', '-U', 'postgres', '--data-only', '--single-transaction', '--exit-on-error', '-d', 'neutral_store'],
+        { input: archive, timeout: 30_000 });
+      expect(await checkpoint(ownerUrl)).toEqual(before);
+      const runner = migrations.createPlatformPostgresMigrationRunner({ connectionString: ownerUrl }, { installation: selection });
+      await runner.apply();
+      expect((await runner.status()).pending).toEqual([]);
+      const runtime = new URL(ownerUrl);
+      runtime.username = 'starter_runtime';
+      runtime.password = 'synthetic-conformance';
+      resume(ownerUrl, runtime.toString(), started);
+    } finally {
+      await closePostgres(target.container, target.bootstrap);
     }
   }
 
@@ -1013,7 +1065,7 @@ describe.sequential('installed quote proofs', () => {
 
   beforeAll(async () => {
     await prepareQuoteConsumer();
-    await setupQuoteTemplateCluster();
+    templateCluster = await setupQuoteTemplateCluster();
   }, postgresSetupTimeoutMs);
   afterAll(async () => {
     try {
@@ -1319,9 +1371,25 @@ describe.sequential('installed quote proofs', () => {
     const database = clonedQuoteCaseFixture('supplements', false);
     try {
       const { ownerUrl, runtimeUrl } = await database.setup();
-      runPurchaseProof({ consumer, ownerUrl, runtimeUrl, scenarioHelper, ...(promotion ? { promotion } : {}) });
+      const cutover = promotion?.days === 56 && promotion.units === 1;
+      const input = { consumer, ownerUrl, runtimeUrl, scenarioHelper, ...(promotion ? { promotion } : {}) };
+      if (!cutover) return runPurchaseProof(input);
+      // Exercise the file transition separately from SQL version admission.
+      const root = join(consumer, 'application');
+      const entry = 'host/scheduled-renewal.ts';
+      const current = readFileSync(join(root, entry), 'utf8');
+      const schema = { min: 0, max: 0 };
+      const from = { version: '1.15.0', schema, files: { [entry]: current + '\n// prior build\n' } };
+      const to = { version: '1.15.1', schema, files: { [entry]: current } };
+      writeFileSync(join(root, entry), from.files[entry]);
+      runPurchaseProof({ ...input, checkpoint: true });
+      const { applyAppUpgrade } = await import('@openlup/platform/lifecycle');
+      expect((await applyAppUpgrade({ root, from, to, schemaVersion: 0 })).applied).toContain(entry);
+      await restorePaidStore(ownerUrl, (ownerUrl, runtimeUrl, started) => {
+        runPurchaseProof({ ...input, ownerUrl, runtimeUrl, restoredAt: started });
+      });
     } finally { await database.teardown(); }
-  }, 60_000);
+  }, 120_000);
 
   it('recovers the original gross v1 acquisition acceptance once before the next renewal', async () => {
     const database = clonedQuoteCaseFixture('supplements', false);

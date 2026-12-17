@@ -3,11 +3,12 @@ import { execFileSync } from 'node:child_process';
 /** An isolated, installed starter. Fixture connections travel on stdin only. */
 export function runPurchaseProof({ consumer, ...fixture }: {
   consumer: string; ownerUrl: string; runtimeUrl: string; scenarioHelper: string;
+  checkpoint?: boolean; restoredAt?: number;
   promotion?: { units: number; days: number; today: number; second: number; regular: number };
 }) {
   execFileSync(process.execPath, ['--input-type=module', '-', '--configuration', 'supplements'], {
     cwd: consumer, input: 'const fixture = ' + JSON.stringify(fixture) + ';\n' + recovery,
-    stdio: ['pipe', 'pipe', 'inherit'], timeout: 45_000,
+    stdio: ['pipe', 'inherit', 'inherit'], timeout: 45_000,
   });
 }
 
@@ -197,6 +198,22 @@ async function provePromotion({ days, today, second, regular }) {
     assert.equal((await repairCommand(orderRef)).renewalAttachment, 'complete');
     assert.equal((await owner.query("SELECT id FROM public.subscription_terms_acceptances WHERE order_id=$1", [orderRef])).rowCount, 1);
   }
+  if (fixture.checkpoint) {
+    // Carry an outstanding login across the interruption, including its original expiry.
+    await exchange('auth.request', { email: 'promo-renewal@example.test' });
+    const { createPostgresPlatformJobRunLedger } = await import('@openlup/platform/job-ledger');
+    const ledger = createPostgresPlatformJobRunLedger(runtime, {
+      releaseCorrelation: () => ({}), defaultFailureReason: 'renewal_run_failed',
+    });
+    const claim = await ledger.claimJobRun('subscription-renewal:' + config.renewal.population,
+      { triggerKind: 'scheduler', invocationSource: 'starter-lifecycle' }, 600);
+    assert.ok(claim.acquired && claim.runId);
+    return;
+  }
+  await renew(orderRef, days, today, second, regular);
+}
+
+async function renew(orderRef, days, today, second, regular) {
   const current = async () => (await owner.query("SELECT s.id,s.next_cycle_at AS due FROM public.subscriptions s JOIN public.subscription_activations a ON a.subscription_id=s.id WHERE a.order_id=$1", [orderRef])).rows[0];
   if (days === 28) {
     // Retire the campaign after capture, then upgrade the installation twice.
@@ -221,6 +238,14 @@ async function provePromotion({ days, today, second, regular }) {
     const run = async () => (await runScheduledRenewal(fixture.runtimeUrl, config, {
       now: () => new Date(due + 1000).toISOString(), diagnostics: true,
     })).diagnostics;
+    if (fixture.restoredAt && due === initial.due.getTime()) {
+      assert.equal((await run()).state, 'busy');
+      assert.equal((await current()).due.getTime(), due);
+      // Advance the abandoned lease only in this isolated clone.
+      const expired = await owner.query("UPDATE public.platform_job_controls SET lease_until=now()-interval '1 second',updated_at=now() WHERE job_name=$1 AND lease_until>now()",
+        ['subscription-renewal:' + config.renewal.population]);
+      assert.equal(expired.rowCount, 1);
+    }
     const pass = await run();
     assert.equal(pass.updated, 1, JSON.stringify(pass));
     assert.equal((await current()).due.getTime(), due + step * day);
@@ -378,10 +403,28 @@ async function mount(options) {
     { current: 'fixture-only-acceptance-key-00000000000000' }, undefined, options);
   server.on('request', createApplication(bindings).listeners('request')[0]);
 }
+async function login() {
+  const email = 'promo-renewal@example.test';
+  const messages = await (await import('node:fs/promises')).readFile('.context/captured-messages/identity.jsonl', 'utf8');
+  const challenge = messages.trim().split(String.fromCharCode(10)).map(JSON.parse).filter(m => m.email === email).at(-1);
+  await exchange('auth.verify', { token: challenge.token });
+  assert.equal((await reply('auth.verify', { token: challenge.token })).code, 'starter_auth_invalid');
+}
 try {
-  await applyDemoSeed(config, { connection: owner, installRole: 'postgres', runtimeRole: 'starter_runtime', close: async () => {} });
+  if (!fixture.restoredAt) await applyDemoSeed(config, { connection: owner, installRole: 'postgres', runtimeRole: 'starter_runtime', close: async () => {} });
   await mount();
-  if (fixture.promotion) await provePromotion(fixture.promotion);
+  if (fixture.restoredAt) {
+    const orders = await owner.query("SELECT order_id FROM public.subscription_renewal_attachments WHERE completed_at IS NOT NULL");
+    assert.equal(orders.rowCount, 1);
+    const { days, today, second, regular } = fixture.promotion;
+    await renew(orders.rows[0].order_id, days, today, second, regular);
+    await login();
+    const loginMs = Date.now() - fixture.restoredAt;
+    const { accepted } = await review('post-restore@example.test');
+    const { orderRef, token } = await exchange('checkout.create', accepted);
+    assert.equal((await exchange('payment.simulate', { orderRef, token, outcome: 'captured' })).status, 'paid');
+    console.info(JSON.stringify({ loginMs, saleMs: Date.now() - fixture.restoredAt }));
+  } else if (fixture.promotion) await provePromotion(fixture.promotion);
   else await proveRecovery();
 } finally {
   server.close();

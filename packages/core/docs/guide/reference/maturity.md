@@ -871,6 +871,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./subscriptions` | `simulateNativePurchaseGroupRefund` | experimental | no |
 | `./subscriptions` | `slideTarget` | experimental | no |
 | `./subscriptions` | `stockWaitHealth` | experimental | no |
+| `./subscriptions` | `stockWaitTimeline` | experimental | no |
 | `./subscriptions` | `validateSubscriptionEditQuoteTtlMinutes` | experimental | no |
 | `./subscriptions` | `validateSubscriptionRescheduleTimeZone` | experimental | no |
 | `./subscriptions` | `validateSubscriptionRetrySchedule` | experimental | no |

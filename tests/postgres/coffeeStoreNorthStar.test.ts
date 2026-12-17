@@ -739,9 +739,9 @@ describe("Coffee Store North Star E2E & Verified Upgrade Survival", () => {
       const docBody = JSON.parse(doctor.stdout) as { report: { jobs: Array<{ instanceKey: string }> } };
       expect(docBody.report.jobs.map(j => j.instanceKey)).toEqual(["coffee-roast-reminder"]);
 
+      await mkdir(join(dir, "dist"), { recursive: true });
+      await writeFile(join(dir, "dist/index.html"), "<!doctype html><html><body></body></html>\n");
       if (label === "skeleton") {
-        await mkdir(join(dir, "dist"), { recursive: true });
-        await writeFile(join(dir, "dist/index.html"), "<!doctype html><html><body></body></html>\n");
         await mkdir(join(dir, "owned/client/dist"), { recursive: true });
         await writeFile(join(dir, "owned/client/dist/index.html"), "<!doctype html><html><body></body></html>\n");
       }
@@ -749,9 +749,28 @@ describe("Coffee Store North Star E2E & Verified Upgrade Survival", () => {
       // Verify upgraded HTTP /api/cron/coffee-roast-reminder serves 200 through host/server.ts or _managed/host/server.ts
       const srvMod = await import(pathToFileURL(join(dir, serverRel)).href) as {
         createApplication: typeof createApplication;
+        starterArtifacts: typeof import("../../examples/neutral-store/host/server.ts").starterArtifacts;
       };
       const mountMod = await import(pathToFileURL(join(dir, "owned/host-mount.ts")).href);
-      const server = srvMod.createApplication(undefined, selectConfiguration(), 0, { dataMode: "preview" }, mountMod).listen(0, "127.0.0.1");
+      const adapterRel = label === "skeleton" ? "owned/adapters.ts" : "owned/fulfillment-adapter.ts";
+      const carrier = await import(pathToFileURL(join(dir, adapterRel)).href);
+      await expect(carrier.quoteCarrierParcel({
+        providerRef: "carrier", country: "US", currency: "USD",
+        packageFor: () => "box", rate: async () => ({ currency: "USD", amountMinor: 500 }),
+      }, { country: "US", currency: "USD", grams: 1000 })).resolves.toMatchObject({ packaging: "box", amountMinor: 500 });
+      const artifacts = srvMod.starterArtifacts();
+      const cutover = { storeId: "coffee-upgrade-store", buildId: "coffee-rc-1",
+        requiredJobIds: ["coffee-roast-reminder"], artifacts };
+      const start = (expected: typeof cutover) => srvMod.createApplication(undefined, selectConfiguration(), 0,
+        { dataMode: "preview", cutover: expected }, mountMod);
+      expect(() => start({ ...cutover, storeId: "another" })).toThrow("starter_cutover_identity_mismatch");
+      expect(() => start({ ...cutover, requiredJobIds: [...cutover.requiredJobIds, "removed"] }))
+        .toThrow("starter_cutover_job_missing");
+      expect(() => start({ ...cutover, artifacts: { ...artifacts, clients: {} } })).toThrow("starter_cutover_artifact_mismatch");
+      await writeFile(join(dir, serverRel), rc1Server);
+      expect(() => start(cutover)).toThrow("starter_cutover_artifact_mismatch");
+      await writeFile(join(dir, serverRel), rc2.files[serverRel]!);
+      const server = start(cutover).listen(0, "127.0.0.1");
       try {
         await new Promise<void>(ok => server.once("listening", ok));
         const port = (server.address() as { port: number }).port;

@@ -53,6 +53,22 @@ describe('native renewal effect ordering through the P1 port',()=>{
   expect(await runOneAutomaticSubscriptionRenewal(f.deps,f.due)).toMatchObject({status:'deferred',caseRef:'captured'});
   expect(f.rail.execute).not.toHaveBeenCalled();expect(f.deps.settlement.prepareRenewal).not.toHaveBeenCalled();
  });
+ it('a missing channel refuses fresh work but keeps prepared attempts pending with or without an ACK', async () => {
+  for (const reference of [undefined, null, 'ack']) {
+   const f = effectsFixture();
+   if (reference !== undefined) {
+    f.op.state = 'attempt_prepared';
+    f.op.externalAttemptRef = reference;
+   }
+   f.deps.paymentRails = { resolve: () => null };
+   expect(await runOneAutomaticSubscriptionRenewal(f.deps, f.due)).toMatchObject({
+    status: reference === undefined ? 'refused' : 'awaiting_provider', reason: 'settlement_channel_not_configured',
+   });
+   expect(f.deps.store.refuseBeforePayment).toHaveBeenCalledTimes(reference === undefined ? 1 : 0);
+   expect(f.deps.failureHandoff.handoffFailure).not.toHaveBeenCalled();
+   expect(f.deps.settlement.prepareRenewal).not.toHaveBeenCalled();
+  }
+ });
  it('prepared replay and ACK loss read back without executing again',async()=>{
   const f=effectsFixture();f.op.state='attempt_prepared';
   expect(await runOneAutomaticSubscriptionRenewal(f.deps,f.due)).toMatchObject({status:'succeeded'});

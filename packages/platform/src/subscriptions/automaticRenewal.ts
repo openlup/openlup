@@ -149,6 +149,10 @@ export async function runOneAutomaticSubscriptionRenewal(deps: AutomaticRenewalR
   if (claim.state === "succeeded" || claim.state === "refused") return automaticRenewalResult(claim, "terminal_replay", claim.terminalReason);
   if (!claim.acquired) return automaticRenewalResult(claim, "lease_active", claim.reason);
   const rail = deps.paymentRails.resolve(claim.cycleSnapshot.settlementChannelKey);
+  // The provider may already own the charge, even without a local acknowledgement.
+  if (!rail && claim.state === "attempt_prepared") {
+    return automaticRenewalResult(claim, "awaiting_provider", "settlement_channel_not_configured");
+  }
   if (!rail) return refuseRenewalBeforePayment({ store: deps.store, operation: claim, reason: "settlement_channel_not_configured", occurredAt });
   if (claim.state === "attempt_prepared") return resumePreparedAttempt(deps, claim, rail, occurredAt);
   if (claim.cycleSnapshot.pricingSnapshot.pricingMode === "net_fixed") {

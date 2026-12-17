@@ -338,6 +338,14 @@ acknowledgement, attempts acknowledged by the provider, and settled attempts
 separately. These counts can coexist with the legacy `charged` or `failed`
 outcome. Use the established renewal rules for charge admission.
 
+If a prepared attempt returns `awaiting_provider` with
+`settlement_channel_not_configured`, restore the original channel and its
+read access. The provider may have accepted payment before the worker received
+a reply. Resume the same operation after its lease expires. Use the settlement
+intent to find the external attempt and reconcile its outcome. Keep an
+unresolved charge pending. A contradictory observation requires reconciliation
+against the original evidence before any further financial action.
+
 ## Durable retry timing
 
 The [retry ladder](subscription-engine.md#the-retry-ladder-terminates) uses delays
@@ -430,6 +438,35 @@ Unlinked orders count as unfinished while renewal is `claimed`, `reserved` or
 (`succeeded`/`refused`) and activation (`active`/`compensated`) no longer block.
 Native shipment updates do not advance the order past `paid`, so past paid
 cycles alone cannot prevent timed resume.
+
+## Resume a paid renewal after a stock shortage
+
+Import `createPostgresStockWaitReads` and `stockWaitTimeline` from
+`@openlup/platform/subscriptions`. For a native subscription, set
+`graph: "native"` in `options` and supply the `withReadSnapshot`,
+`authorizeOperator`, `authorizeEvidence` and `readOwnedAccount` callbacks.
+Use `createPostgresStockWaitReads(options).listAdmin` to fetch the authorized
+operator page. Pass a case from the page to `stockWaitTimeline` to see its
+recorded milestones and next review step.
+The timeline grants no write permission. Keep the case and order IDs together.
+
+- For `check_inventory`, check the shortage and let the renewal worker reserve
+  the frozen basket. For `review_block`, investigate the independent block first.
+- For `reconcile_payment`, check the original payment attempt before acting.
+  A reservation alone cannot establish payment.
+- For `review_shipment_admission`, check that the host allows fulfillment.
+  Use `createPostgresFulfillmentShipmentSpinePort` from
+  `@openlup/platform/fulfillment` as `shipmentPort` for local writes only.
+  If the native shipment has yet to be created, call
+  `binding.admitStockWaitShipment({ caseId, orderId, portKey, shipmentPort })` on the result of
+  `createNativeSubscriptionBinding`. Supply the configured shipment port key.
+  The transaction creates the shipment, checks settlement, consumed stock and
+  holds, and records the resumed case and its notice together. Retry the same
+  arguments after a lost response. If another workflow already admitted the
+  original shipment, use `binding.realizationAdmitted(orderId)` instead.
+- For `check_delivery`, follow the shipment through delivery alignment.
+  Admission does not attest arrival or trigger another charge.
+  A closed case has no next step.
 
 ## Subscription delivery alignment
 

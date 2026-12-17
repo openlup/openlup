@@ -60,6 +60,36 @@ points, labels and shipment execution. For checkout carrier rates, use the
 and `resolveQuoteShippingPromotions`; `ShippingRateDataPort` manages an
 administrative flat rate. Continue below to compose shipment effects.
 
+### Change carriers with open orders
+
+The neutral starter's application-owned fulfilment adapter includes an opt-in
+recipe for one parcel per order and one label per parcel. Existing stores can
+review and copy these helpers into their owned code. Installing a package
+does not update that code or activate a carrier.
+
+1. Supply a `CarrierRecipe` for each supported route. Give each provider a
+   stable public reference. Call `quoteCarrierParcel` on the server with the
+   destination country, currency and whole grams computed from your catalogue.
+   Unsupported routes and missing packaging stop before the rate request.
+   Use the returned rate in shipping calculations before discounts and put
+   the same projection in `context.carrierParcel` on the quote and order draft.
+   Keep names, addresses, credentials and provider responses out of this context.
+2. Change the default recipe for new quotes only. After authorizing access to
+   the paid order and its shipment, call `readCarrierParcel` with both IDs.
+   Use the saved provider and packaging for dispatch. Keep the old adapter
+   and decoder until its open orders settle. If the projection is missing
+   or invalid, stop for reconciliation. Never guess from the current default.
+3. Authenticate the provider response and authorize the operator before
+   calling `recordCarrierLabel`. It commits the label with two separate
+   [outbox](outbox.md) events, `carrier.label.v1.operator` and
+   `carrier.label.v1.export`. Register one handler for each. Each receives
+   the order ID, shipment ID and accepted parcel. Deduplicate downstream
+   effects by event type and shipment ID before acknowledging each event.
+4. Retry a lost database response with the same verified receipt. On a
+   provider or tracking conflict, reconcile the original operation before
+   taking further action. Replaying a receipt must never buy another label.
+   Qualify live dispatch and provider retries separately.
+
 ## Provide preparation and dispatch ports
 
 Pass `createNativeFulfillmentBinding` a capability-local transaction lane,
