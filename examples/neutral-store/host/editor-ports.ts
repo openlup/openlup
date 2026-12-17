@@ -1,8 +1,9 @@
 import type { SubscriptionTermsAdmission } from '@openlup/platform/subscriptions/contracts';
 import { admitsTerms } from '../shared/subscription-offer.ts';
 import { createPostgresCommerceQuoteCatalogReadPort } from '@openlup/platform/catalog';
+import { createPostgresCommercePriceAuthorityReadPort } from '@openlup/platform/commerce/server/postgres';
 import { createCommercePriceAuthorityPort, createDbBackedCommerceQuotePort,
-  type CommercePriceAuthorityReadPort, type CreateQuoteRequest, type CommerceQuoteCatalogItem } from '@openlup/platform/pricing';
+  type CreateQuoteRequest, type CommerceQuoteCatalogItem } from '@openlup/platform/pricing';
 import { createPostgresStockAvailability } from '@openlup/platform/inventory';
 import type { CompositionRulesPort } from '@openlup/core/bundle';
 import type { SizedCatalogFact, SizedHostPorts, SubscriptionQueryExecutor, PackageEditConstraintMapper } from '@openlup/platform/subscriptions';
@@ -10,36 +11,13 @@ import type { StoreConfig } from '../shared/config.ts';
 import { isRecord, starterQuoteCatalogMaxItems } from '../shared/offer.ts';
 import { documentDigest, editorProducts, demoIdentifier, verifyProductDocument, verifySizedProductDocument } from './editor-catalogue.ts';
 
-const instant = (value: unknown) => value instanceof Date ? value.toISOString() : String(value);
-/** Exact effective-list selection and amount policy stay in the public pricing authority. */
-function priceReads(db: SubscriptionQueryExecutor): CommercePriceAuthorityReadPort {
-  const entries = async (variantId: string, priceListId: string, mode: 'one_time' | 'subscription') =>
-    (await db.query(`SELECT * FROM public.price_entries WHERE variant_id=$1::uuid AND price_list_id=$2::uuid
-      AND mode=$3 AND min_qty=1 AND active`, [variantId,priceListId,mode])).rows.map(row => ({
-      validFrom: instant(row.valid_from), validTo: row.valid_to == null ? null : instant(row.valid_to),
-      value: { variantId: String(row.variant_id), mode, matchedMinQty: Number(row.min_qty), unitPriceMinor: Number(row.unit_price_minor),
-        amountKind: row.amount_kind === 'gross' ? 'gross' as const : 'net' as const, priceListId: String(row.price_list_id), priceEntryId: String(row.id), resolvedAt: '' } }));
-  return {
-    async listPriceLists({ regionCode,currency }) { return (await db.query(`SELECT * FROM public.price_lists WHERE region_code=$1 AND currency=$2 AND status='active'`,
-      [regionCode,currency])).rows.map(row => ({ value: String(row.id),validFrom: instant(row.valid_from),validTo: row.valid_to == null ? null : instant(row.valid_to) })); },
-    listExactBaseEntries: ({ variantId,priceListId }) => entries(variantId,priceListId,'one_time'),
-    listExactLegacySubscriptionEntries: ({ variantId,priceListId }) => entries(variantId,priceListId,'subscription'),
-    async listSubscriptionPolicyHistory({ priceListId,regionCode,currency,channel }) {
-      return (await db.query(`SELECT * FROM public.subscription_price_policy_revisions WHERE price_list_id=$1::uuid AND region_code=$2 AND currency=$3 AND channel=$4`,
-        [priceListId,regionCode,currency,channel])).rows.map(row => ({ validFrom: instant(row.effective_from),validTo: row.effective_to == null ? null : instant(row.effective_to),
-        value: { id: row.id,priceListId: row.price_list_id,regionCode: row.region_code,currency: row.currency,channel: row.channel,
-          revisionNo: row.revision_no,discountBps: row.discount_bps,roundingQuantumMinor: row.rounding_quantum_minor,roundingRule: row.rounding_rule,
-          effectiveFrom: instant(row.effective_from),effectiveTo: row.effective_to == null ? null : instant(row.effective_to),digest: row.digest } }));
-    },
-  };
-}
 export function editorQuotePorts(db: SubscriptionQueryExecutor, config: StoreConfig) {
   const quoteCatalogReadPort = createPostgresCommerceQuoteCatalogReadPort(db, { maxItems: starterQuoteCatalogMaxItems,
     verifyDocument: async (value,envelope) => verifyProductDocument(value,envelope,config.quote.document.schemaId) });
   const taxProfile = { included: true as const,country: config.market.country,category: config.purchase.tax.category,
     vatRateBps: config.purchase.tax.vatRateBps,legalBasis: config.purchase.tax.legalBasis };
   const quotePort = createDbBackedCommerceQuotePort<CreateQuoteRequest,CommerceQuoteCatalogItem,Record<string, never>,{ mode: 'one_time' | 'subscription'; promoCodes: string[]; cadenceDays: number | null }>({
-    quoteCatalogReadPort,isStrictD1Quote: true,commercePriceAuthorityPort: createCommercePriceAuthorityPort(priceReads(db)),
+    quoteCatalogReadPort,isStrictD1Quote: true,commercePriceAuthorityPort: createCommercePriceAuthorityPort(createPostgresCommercePriceAuthorityReadPort(db)),
     regionCode: config.market.country,currency: config.market.currency,taxProfile,supportedTaxProfiles: [taxProfile],hasPromotionCodePort: false,
     lineContext: () => ({}),quoteContext: request => () => ({ mode: request.mode,promoCodes: [],cadenceDays: request.cadenceDays ?? null }),
     resolveAutomaticQuotePromotions: async () => ({ discounts: [],codeRejections: [] }),

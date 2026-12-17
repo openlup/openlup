@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { createApplication } from '../host/server.ts';
 import assert from 'node:assert/strict';
 import type { Pool } from 'pg';
-import { ACQUISITION_TERMS_CAPABILITY, selectAcquisitionTerms, AcquisitionTermsError, CommerceQuoteError, CommerceQuoteCatalogReadError, type CreateQuoteResponse } from '@openlup/platform/pricing';
+import { ACQUISITION_TERMS_CAPABILITY, selectAcquisitionTerms, digestSubscriptionPricePolicy, AcquisitionTermsError, CommerceQuoteError, CommerceQuoteCatalogReadError, type CreateQuoteResponse } from '@openlup/platform/pricing';
 import { createFixtureBindings, storefrontFixtureStates } from '@openlup/platform/storefront/testing';
 import { createPromotionQuoteAcceptance } from '@openlup/platform/promotions';
 import type { PromotionRow } from '@openlup/core/promo';
@@ -18,6 +18,7 @@ import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts
 import { composePurchaseCapabilities } from '../host/purchase-composition.ts';
 import { fixtureActions } from '../host/fixture-actions.ts';
 import { fixtureQuote } from '../host/fixture-quote.ts';
+import { editorQuotePorts } from '../host/editor-ports.ts';
 import { createNativeQuoteService, quoteDocumentVerifier, quoteFailure } from '../host/quote-composition.ts';
 import { quoteRefusalCopy, isQuoteRefusalCode } from '../owned/quote-copy.ts';
 import { createAcquisitionRenewalBinding, type AcquisitionPredecessors } from '../host/acquisition-predecessors.ts';
@@ -575,7 +576,7 @@ function freshQuoteFixture(
   const listId = '00000000-0000-4000-8000-000000000004', priceId = '00000000-0000-4000-8000-000000000005';
   const actor = { ...context.actor, customerRef: clientId, principalRef: '00000000-0000-4000-8000-000000000001', requesterKey: 'b'.repeat(64) };
   const validFrom = '2000-01-01T00:00:00Z';
-  let price = 1000, signed = false, catalogueReads = 0;
+  let price = 1000, signed = false, catalogueReads = 0, policies: Record<string, unknown>[] = [];
   const query = async (sql: string, values: unknown[] = []) => {
     if (sql.includes('SELECT email')) return { rows: [{ email: payload.email }] };
     if (/pg_advisory|commerce_order_draft_receipts/u.test(sql)) return { rows: [] };
@@ -600,7 +601,7 @@ function freshQuoteFixture(
       revision_schema_id: item.document.schemaVersion, revision_document_payload: item.document, revision_digest: item.digest,
     }] };
     if (sql.includes('FROM public.price_lists')) return { rows: [{ id: listId, valid_from: validFrom, valid_to: null }] };
-    if (sql.includes('FROM public.subscription_price_policy_revisions')) return { rows: [] };
+    if (sql.includes('FROM public.subscription_price_policy_revisions')) return { rows: policies };
     if (sql.includes('FROM public.price_entries')) return { rows: [{
       id: priceId, price_list_id: listId, variant_id: variant.skuId, mode: values[2], min_qty: 1,
       unit_price_minor: price, amount_kind: 'gross', valid_from: validFrom, valid_to: null,
@@ -612,9 +613,35 @@ function freshQuoteFixture(
     return onQuery(sql, values);
   };
   const db = { query, async connect() { return { query, release() {} }; } } as unknown as Pool;
-  return { db, actor, clientId, orderId, validFrom, reads: () => catalogueReads,
+  return { db, actor, clientId, orderId, validFrom, listId, reads: () => catalogueReads,
+    setPolicies(rows: Record<string, unknown>[]) { policies = rows; },
     reprice(amount: number) { price = amount; }, enableSignedTerms() { signed = true; } };
 }
+
+test('editor quote retains the digest of a policy originally signed with an open end', async () => {
+  const { db, listId, setPolicies } = freshQuoteFixture();
+  const id = '00000000-0000-4000-8000-000000000006';
+  const effectiveFrom = '2000-01-01T00:00:00.000Z';
+  const effectiveTo = '2099-01-01T00:00:00.000Z';
+  const digest = await digestSubscriptionPricePolicy({
+    id, revisionNo: 1, priceListId: listId, regionCode: config.market.country, currency: config.market.currency,
+    channel: 'D2C', discountBps: 1000, roundingQuantumMinor: 10, roundingRule: 'FLOOR_TO_QUANTUM',
+    effectiveFrom, effectiveTo: null,
+  });
+  const policy = { id, revision_no: 1, price_list_id: listId, region_code: config.market.country, currency: config.market.currency,
+    channel: 'D2C', discount_bps: 1000, rounding_quantum_minor: 10, rounding_rule: 'FLOOR_TO_QUANTUM',
+    effective_from: effectiveFrom, effective_to: effectiveTo, digest, closed_from_open: true };
+  const editorQuote = () => editorQuotePorts(db, config).quotePort.createQuote({
+    mode: 'subscription', cadenceDays: cart.cadenceDays, promoCodes: [], lines: cart.lines,
+  });
+  setPolicies([policy]);
+  const result = await editorQuote();
+  assert.equal(result.quote.lines[0]!.unitPriceGross.amountMinor, 900);
+  setPolicies([{ ...policy, closed_from_open: false }]);
+  await assert.rejects(editorQuote(), (error: unknown) =>
+    error instanceof CommerceQuoteError && error.code === 'PRICE_NOT_CONFIGURED'
+      && error.details.reason === 'subscription_price_policy_original_tuple_unverified');
+});
 
 test('native bundle acceptance binds the revision and the physical allocations across replay', async () => {
   const owned = structuredClone(config), sku = cart.lines[0]!.sku;

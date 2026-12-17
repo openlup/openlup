@@ -14,6 +14,7 @@ import { createPostgresRoleFreeTransactionLane, type PgQueryExecutor } from "@op
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions, type QualifiedPostgresInstallation } from "@openlup/platform/migrations";
 import { createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore } from "@openlup/platform/pricing";
 import { hash, transaction } from "./catalogPublicationFixture.js";
+import { composeOperatorCapabilities } from "../../examples/neutral-store/host/operator-composition.js";
 import { composeCatalogueStorefront } from "../../examples/neutral-store/host/catalogue-storefront.js";
 import { configurations } from "../../examples/neutral-store/owned/store.config.js";
 import { readStarterProducts } from "../../examples/neutral-store/shared/catalogue-products.js";
@@ -231,13 +232,36 @@ it("mode_without_price_is_null_not_refusal", async () => {
   });
 });
 
-it("ambiguous_price_list_refuses_dependency_unavailable", async () => {
+it("refuses ambiguous lists in both checkout and all starter price actions", async () => {
   const overlapping = randomUUID();
+  const context = { config: { ...configurations.coffee!, market: { ...configurations.coffee!.market, currency: input.currency } },
+    actor: { operatorRef: actor, customerRef: null, sessionToken: "fixture" }, commandKey: randomUUID() };
+  const transactionCount = vi.fn();
+  const operator = composeOperatorCapabilities({ executor: runtime, connectionString: runtimeConnectionString,
+    publication: { run: work => transaction(admin, work), async close() {} },
+    asOperator: (_actorId, work) => transaction(admin, async db => {
+      transactionCount();
+      await db.query("SET LOCAL ROLE authenticated");
+      await db.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: actor, role: "authenticated" })]);
+      return work(db);
+    }) });
+  const priceAction = operator.actions["operator.catalogPublication"]!;
+  const target = await priceAction({ action: "price-target" }, context);
+  expect(target).toMatchObject({ ok: true, value: { priceListId: list } });
+  if (!target.ok || !("value" in target)) throw new Error("Missing price target");
+  const { policy } = target.value as { policy: { revisionId: string } };
+  const selector = { variantId: skuId, priceListId: list };
   await addPriceList(overlapping);
   try {
     expect(await read()).toEqual({ outcome: "dependency_unavailable", reason: "active_price_list_ambiguous",
       message: "End the overlapping price lists so exactly one is effective for the requested region and currency." });
+    for (const payload of [{ action: "price-target" }, { action: "price-preview", ...selector },
+      { action: "price-apply", ...selector, policyRevisionId: policy.revisionId, unitPriceMinor: 1200 }]) {
+      expect(await priceAction(payload, context)).toEqual({ ok: false, code: "active_price_list_ambiguous" });
+    }
+    expect(transactionCount).not.toHaveBeenCalled();
   } finally { await admin.query("UPDATE public.price_lists SET valid_to=statement_timestamp() WHERE id=$1", [overlapping]); }
+  expect(await priceAction({ action: "price-preview", ...selector }, context)).toMatchObject({ ok: true, value: { listEffective: true } });
   expect((await governed()).products[0]!.skus.find(sku => sku.skuId === skuId)!.price.oneTime).toEqual(price(1000));
 });
 

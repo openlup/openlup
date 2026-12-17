@@ -450,6 +450,7 @@ if (!env[workerFlag]) {
     const owners: [string, string, RegExp, 'last'?][] = [
       ['challenge', 'operator_required', /Restart catalogue apply with the same flags under an active administrator/u],
       ['redeem', 'starter_auth_invalid', /Use the email for the active administrator account or its current invitation/u],
+      ['price-target', 'active_price_list_ambiguous', /End the overlapping price lists/u],
       ['price-target', 'starter_catalogue_currency_mismatch', /use the same currency/u],
       ['price-target', 'catalog_price_setup_basis_mismatch', /effective gross list/u],
       ['lookup:1', 'publisher_not_authorized', /^Restart catalogue apply with the same flags under an active administrator/u],
