@@ -4942,6 +4942,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/_internal/hasCronSecret.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/_internal/installedPolicy.ts",
       "class": "public-output"
     },

@@ -279,6 +279,20 @@ use `createScheduledJobHttpEntry` behind the cron guard. A declared lease
 requires a job-lease port: a claim held elsewhere skips work, and a refused
 finish fails with `scheduled_job_finish_refused:<id>`.
 
+The HTTP entry accepts GET and POST and reads one `CRON_SECRET` per request.
+Missing, blank or non-string configuration returns 503. A mismatched bearer
+returns 401. The old token stops working when the host’s `env()` callback
+returns the new secret. For overlapping rotation or signed triggers, verify credentials in your host
+before calling `runScheduledJob`. Bind signatures to the request and enforce
+freshness and replay protection. `resolveInvocation` only supplies metadata
+after authorization.
+
+HTTP 200 means the job completed or skipped. A summary with `failures`
+still counts as completion. If a watchdog must deliver an alarm, await
+delivery inside `run` and throw if the required sink is missing or delivery
+fails. The entry returns 500 with `scheduled_job_failed`. Keep optional
+diagnostics in `onError` or the backstop reader.
+
 `scheduledJobsFromContribution` converts cadence schedules only when an exact
 cron expression exists; other cadences throw
 `scheduled_job_cadence_unsupported:<seconds>`. A callable that reports a failed

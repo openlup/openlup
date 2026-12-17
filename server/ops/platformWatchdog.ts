@@ -1,4 +1,4 @@
-import { cronSecretMatches } from "@openlup/platform/scheduler";
+import { bearerToken, cronSecretMatches } from "@openlup/platform/scheduler";
 import siteRoutesManifest from "../../config/site-routes.json" with { type: "json" };
 import type { VercelRequest } from "../_lib/types/vercel.js";
 import { createSupabaseDataGateway } from "../adapters/supabase/dataGateway.js";
@@ -94,13 +94,6 @@ type DirectWatchdogRunner = typeof runDirectPlatformWatchdogTick;
 
 function executeWatchdog(input: Parameters<WatchdogRunner>[0], override?: WatchdogRunner) {
   return override ? override(input) : runPlatformWatchdog(input);
-}
-
-function bearerToken(req: VercelRequest): string | null {
-  const auth = req.headers.authorization;
-  const header = Array.isArray(auth) ? auth[0] : auth;
-  const match = header?.match(/^Bearer\s+(.+)$/i);
-  return match?.[1]?.trim() ?? null;
 }
 
 function boolValue(value: unknown): boolean {
