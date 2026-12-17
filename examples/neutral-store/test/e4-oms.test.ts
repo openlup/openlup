@@ -76,9 +76,8 @@ test('shipment list and missing detail use one read-only snapshot and release it
   assert.deepEqual(await actions['operator.shipment']!({ shipmentRef: 'ABCDEFAB-CDEF-4ABC-8DEF-ABCDEFABCDEF' }, context),
     { ok: false, code: 'starter_shipment_not_found' });
   assert.equal(calls.filter(sql => sql === 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY').length, 2);
-  assert.equal(calls.filter(sql => sql === 'COMMIT').length, 2);
-  assert.equal(calls.filter(sql => sql === 'ROLLBACK').length, 2);
-  assert.equal(calls.filter(sql => sql === 'release').length, 2);
+  assert.deepEqual(calls.filter(sql => ['COMMIT', 'ROLLBACK', 'release'].includes(sql)),
+    ['COMMIT', 'release', 'COMMIT', 'release']);
 });
 
 
