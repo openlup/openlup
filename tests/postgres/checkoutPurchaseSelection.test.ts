@@ -310,9 +310,9 @@ it("refuses ambiguous, mismatched and promotional selections before creating a r
 });
 
 // The first payment covers the complete order. No live provider or renewal credential is involved.
-async function providerPayment(orderId: string, at: string, total = 190, currency = "XXX") {
+async function providerPayment(orderId: string, at: string, total = 190, currency = "XXX", channel = "synthetic-provider") {
   const operation = (name: string, args: unknown[]) => call(env.runtime, name, args);
-  const channel = "synthetic-provider", key = `provider:${orderId}`, hash = "a".repeat(64);
+  const scope = { livemode: false, providerAccountRef: "fixture" }, key = `provider:${orderId}`, hash = "a".repeat(64);
   const intent = await operation("payment_provider_intent_create", [
     `intent:${orderId}`, "one_time_order", orderId, null, null, total, currency, {}, channel, at,
   ]);
@@ -326,11 +326,14 @@ async function providerPayment(orderId: string, at: string, total = 190, currenc
   ]);
   const event = async (label: string, succeeded: boolean, amount: number, refundIdempotencyKey?: string, observation?: Record<string, unknown> | null) => (await operation("payment_provider_event_ingest", [
     channel, `evt:${orderId}:${label}`, succeeded ? "payment.succeeded" : "payment.refunded", charge,
-    intentId, attempt, amount, currency, true,
-    succeeded ? { __paymentTruth: { fingerprint: "b".repeat(64), capturedAmountBasis: "provider_capture_v1" } } : {
+    intentId, attempt, channel === "stripe" ? total : amount, currency, true,
+    succeeded ? { ...scope, __paymentTruth: { fingerprint: "b".repeat(64), capturedAmountBasis: "provider_capture_v1" } } : {
+      ...scope, ...(channel === "stripe" && { eventType: "charge.refunded", providerPaymentId: charge,
+        stripeRefundSnapshot: { chargeId: charge, amountRefundedMinor: amount } }),
       refundIdempotencyKey, openlupEvidence: observation === null ? undefined : { refund: {
         operationId: `evt:${orderId}:${label}`, originalPaymentMoney: { amountMinor: total, currency },
         ...(observation ?? { kind: "event-delta", refundedMoney: { amountMinor: amount, currency } }),
+        ...(channel === "stripe" && { kind: "cumulative-snapshot", operationId: charge }),
       } },
     },
   ])).paymentEvent.id;
@@ -343,7 +346,18 @@ async function providerPayment(orderId: string, at: string, total = 190, currenc
   ]);
   expect(await capture("original")).toMatchObject({ paymentResult: { status: "succeeded", replayed: false } });
   const settled = (await env.runtime.query("SELECT external_ref,id FROM public.commerce_settlement_intents WHERE id=$1", [intentId])).rows[0];
-  return { capture, refund, fingerprint: createHash("sha256").update(settled.external_ref ?? settled.id).digest("hex") };
+  const dispute = async () => {
+    const { paymentEvent } = await operation("payment_provider_event_ingest", [
+      channel, `evt:${orderId}:chargeback`, "payment.disputed", charge, intentId, attempt, total, currency, true,
+      { ...scope, openlupEvidence: { refund: { kind: "full-reversal", reason: "chargeback",
+        operationId: `cb:${orderId}`, originalPaymentMoney: { amountMinor: total, currency } } } },
+    ]);
+    await operation("payment_refund_apply_result", [
+      `apply:${orderId}:chargeback`, intentId, paymentEvent.id, "disputed", at, null, null, null,
+    ]);
+    return paymentEvent.id;
+  };
+  return { capture, refund, dispute, fingerprint: createHash("sha256").update(settled.external_ref ?? settled.id).digest("hex") };
 }
 
 installOrderRefundTests(() => env, providerPayment, async () => {

@@ -1,4 +1,4 @@
-import { createPostgresCommerceSettlementReadPort } from "@openlup/platform/commerce/server/postgres";
+import { createPostgresCommerceReconciliationReadPort, createPostgresCommerceSettlementReadPort } from "@openlup/platform/commerce/server/postgres";
 import { createHmac, randomUUID } from "node:crypto";
 import { rootCertificates } from "node:tls";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -138,6 +138,18 @@ it("admits a verified own-account capture and holds a foreign connected-account 
         expect(full.totals).toMatchObject([{ currency: "XXX", capturedMinor: "200" }]);
         expect((await report.read(ids.reverse())).digest).toBe(full.digest);
         await expect(report.read([...ids, randomUUID()])).rejects.toThrow("settlement_batch_invalid");
+        const dispute = signed("charge.dispute.created", { id: "dp_" + remoteRef, payment_intent: remoteRef,
+          amount: 200, currency: "xxx", metadata: { paymentIntentId: intent } });
+        expect(await rail.ingress.receive(dispute)).toMatchObject({ status: 200 });
+        const foreignDispute = signed("charge.dispute.funds_withdrawn", { id: "dp_other_" + remoteRef,
+          payment_intent: remoteRef, amount: 200, currency: "xxx", metadata: { paymentIntentId: intent } },
+          undefined, undefined, "acct_foreign_fixture");
+        expect(await rail.ingress.receive(foreignDispute)).toMatchObject({ status: 200 });
+        const observed = await createPostgresCommerceReconciliationReadPort(env.owner, {
+          installation: "test-shop", provider: rail.provider, account: ownAccountRef, mode: "test",
+        }).read([order]);
+        expect(observed.rows).toMatchObject([{ eligible: true, capturedMinor: "200", refundedMinor: null,
+          disputeObservations: [{ kind: "dispute", amountMinor: null }], refundAllocations: [] }]);
         const foreignRefund = signed("charge.refunded", { id: "ch_" + remoteRef, payment_intent: remoteRef,
           amount: 200, amount_refunded: 60, currency: "xxx", metadata: { paymentIntentId: intent } },
           undefined, undefined, "acct_foreign_fixture");

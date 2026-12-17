@@ -1,6 +1,6 @@
 import { createPostgresPrivacyStore, createPostgresPrivacyUnitOfWork, createPersonalDataContributorRegistry, erasePersonalData } from "@openlup/platform/identity";
 import { nativePrivacyContributors } from "../../server/runtime/auth/privacyBinding.js";
-import { createPostgresCommerceSettlementReadPort } from "@openlup/platform/commerce/server/postgres";
+import { createPostgresCommerceReconciliationReadPort, createPostgresCommerceSettlementReadPort } from "@openlup/platform/commerce/server/postgres";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { Pool, PoolClient } from "pg";
@@ -36,7 +36,7 @@ type Db = Pool | PoolClient;
 type Clock = { observed: string; occurred: string; precise: string };
 type Subject = {
   order: string; client: string; intent: string; attempt: string;
-  remote: string; paymentId: string; provider: string; time: Clock;
+  remote: string; paymentId: string; provider: string; time: Clock; total: number;
 };
 const heldFields = {
   order_id: null, intent_id: null, evidence_id: null, truth_id: null, settlement_transition_id: null,
@@ -60,7 +60,7 @@ async function clock(db: Db): Promise<Clock> {
   return row;
 }
 
-async function draft(db: Db, status = "pending_payment") {
+async function draft(db: Db, status = "pending_payment", total = amount) {
   const client = randomUUID(), order = randomUUID(), sku = randomUUID();
   await db.query("INSERT INTO public.clients(id,email) VALUES($1,$2)", [client, `${client}@example.invalid`]);
   await db.query("INSERT INTO public.catalog_products(id,slug,name) VALUES($1,$2,'Example')", [sku, sku]);
@@ -69,17 +69,17 @@ async function draft(db: Db, status = "pending_payment") {
     INSERT INTO public.commerce_orders(id,client_id,status,total_amount_minor,currency_code)
     VALUES($1,$2,$3,$4,$5) RETURNING id)
     INSERT INTO public.commerce_order_items(order_id,sku_id,line_ordinal,quantity,unit_amount_minor,line_amount_minor)
-    SELECT id,$6,1,1,$4,$4 FROM created`, [order, client, status, amount, currency, sku]);
+    SELECT id,$6,1,1,$4,$4 FROM created`, [order, client, status, total, currency, sku]);
   return { order, client };
 }
 
-async function prepared(owner: Db, runtime: Db, provider = primaryProvider): Promise<Subject> {
-  const { order, client } = await draft(owner);
+async function prepared(owner: Db, runtime: Db, provider = primaryProvider, total = amount): Promise<Subject> {
+  const { order, client } = await draft(owner, "pending_payment", total);
   const time = await clock(owner);
   const control = createPostgresProviderPaymentControlPort(runtime, options);
   const { id: intent, paymentId } = await control.createIntent({
     idempotencyKey: `intent:${order}`, targetKind: "one_time_order", orderId: order,
-    amountMinor: amount, currency, channelKey: provider, metadata: {}, at: time.occurred,
+    amountMinor: total, currency, channelKey: provider, metadata: {}, at: time.occurred,
   });
   const request = {
     paymentIntentId: intent, providerIdempotencyKey: `provider:${order}`, providerRequestFingerprint: "a".repeat(64),
@@ -94,7 +94,7 @@ async function prepared(owner: Db, runtime: Db, provider = primaryProvider): Pro
     providerAttemptId: remote, providerSessionId: null, attemptStatus: "processing", nextActionKind: null,
     requestPayload: {}, responsePayload: { providerCall: true },
   });
-  return { order, client, intent, attempt, remote, paymentId, provider, time };
+  return { order, client, intent, attempt, remote, paymentId, provider, time, total };
 }
 
 function signed(f: Subject, livemode: boolean | string | null = false, occurredAt: string | null = f.time.occurred,
@@ -104,7 +104,7 @@ function signed(f: Subject, livemode: boolean | string | null = false, occurredA
     intentRef: f.intent, attemptRef: null, providerOccurredAt: occurredAt,
   };
   return {
-    ...identity, kind: "money", outcome: "succeeded", money: { amountMinor: amount, currency },
+    ...identity, kind: "money", outcome: "succeeded", money: { amountMinor: f.total, currency },
     capturedAmountBasis: "provider_capture_v1",
     fingerprint: createHash("sha256").update(JSON.stringify(identity)).digest("hex"),
     providerAuditPayload: {
@@ -132,7 +132,7 @@ function rail(db: Db, f: Subject, recorded = signed(f)) {
     verifyPort: { async verifyAndNormalize() { return recorded; } },
     readbackPort: { async readPayment(input) {
       expect(input.identity.providerPaymentRef).toBe(f.remote);
-      return { ...input, kind: "succeeded", observedMoney: { amountMinor: amount, currency },
+      return { ...input, kind: "succeeded", observedMoney: { amountMinor: f.total, currency },
       providerOccurredAt: null, capturedAmountBasis: "provider_capture_v1", providerAccountRef: primaryAccount };
     } },
   };
@@ -432,7 +432,7 @@ it.each([false, true])("binds the typed renewal carrier with provider time prese
   });
   const readAttempt = (await env.owner.query("SELECT payment_id FROM public.payment_provider_attempts WHERE id=$1", [attempt])).rows[0];
   const f = { order: order.orderId as string, client: source.client, intent, attempt, remote,
-    paymentId: readAttempt.payment_id as string, provider: primaryProvider, time };
+    paymentId: readAttempt.payment_id as string, provider: primaryProvider, time, total: amount };
   expect(finalized.paymentAttemptId).toBe(attempt);
 
   const paymentRail = rail(env.runtime, f);
@@ -804,4 +804,94 @@ it("retains the payment projection after erasing the contact through the runtime
   expect(after.digest).toBe(before.digest);
   expect(JSON.stringify(after)).not.toContain(f.client);
   expect(JSON.stringify(after)).not.toContain("@");
+});
+
+// A provider profile currently writes one kind. Seed snapshots from a previous profile
+// alongside the current profile's real deltas to exercise a mixed historical ledger.
+async function mixedRefunds(f: Subject) {
+  const links: { evidenceId: string; operationIds: string[] }[] = [];
+  for (const [operationId, amountMinor] of [
+    ["charge", 2000], ["charge", 4840], ["charge", 2000], ["first", 2000], ["second", 2840],
+  ] as const) {
+    const snapshot = operationId === "charge";
+    const refund = {
+      operationId, kind: snapshot ? "cumulative-snapshot" : "event-delta",
+      originalPaymentMoney: { amountMinor: f.total, currency }, refundedMoney: { amountMinor, currency },
+    };
+    const { rows: [event] } = await env.owner.query(`SELECT public.payment_provider_event_ingest(
+      $1,$2,'payment.refunded',$3,$4,$5,$6,$7,true,$8)#>>'{paymentEvent,id}' AS id`,
+    [f.provider, randomUUID(), f.remote, f.intent, f.attempt, f.total, currency,
+      { providerAccountRef: primaryAccount, livemode: false, openlupEvidence: { refund } }]);
+    if (snapshot) {
+      await env.owner.query(`INSERT INTO public.payment_refund_evidence(
+        event_id,source_evidence_id,payment_intent_id,payment_attempt_id,provider_reference,
+        operation_id,observation_kind,amount_minor,currency,status)
+        SELECT id,$1,$2,$3,$4,$5,'cumulative-snapshot',$6,$7,$8
+        FROM public.payment_truth_events WHERE settlement_intent_id=$2 AND outcome='captured'`,
+      [event.id, f.intent, f.attempt, f.remote, operationId, amountMinor, currency, links.length === 2 ? "ignored" : "accepted"]);
+      links.push({ evidenceId: event.id, operationIds: amountMinor === 2000 ? ["first"] : ["first", "second"] });
+    } else {
+      await env.owner.query("SELECT public.payment_refund_evidence_record($1,$2,$3,$4)", [event.id, f.remote, amountMinor, currency]);
+    }
+  }
+  return links;
+}
+
+it("reconciles one refund and two explicit zeroes without counting another account or missing coverage", async () => {
+  const capture = async (total: number, account = primaryAccount) => {
+    const f = await prepared(env.owner, env.runtime, primaryProvider, total);
+    const evidence = signed(f, false, f.time.occurred, "signed_event_v1", account);
+    expect(await receive(env.runtime, f, evidence)).toMatchObject({ status: 200 });
+    return f;
+  };
+  const refunded = await capture(4840);
+  const second = await capture(4400);
+  const third = await capture(4320);
+  const foreign = await capture(900, foreignAccount);
+  const subjects = [refunded, second, third];
+  const ids = [...subjects, foreign].map(f => f.order);
+  const selection = { installation: "test", provider: primaryProvider, account: primaryAccount, mode: "test" } as const;
+  const snapshots = await mixedRefunds(refunded);
+  const { rows: [{ cutoff: asOf }] } = await env.owner.query(`SELECT
+    to_char(statement_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cutoff`);
+  const report = (missing?: "zero" | "link") => createPostgresCommerceReconciliationReadPort(env.owner, selection, {
+    async load(captures) {
+      expect(captures.map(c => c.orderId).sort()).toEqual(subjects.map(f => f.order).sort());
+      return captures.filter(c => missing !== "zero" || c.orderId !== third.order).map(capture => {
+        const f = subjects.find(s => s.order === capture.orderId)!;
+        expect(capture).toMatchObject({ ...selection, intent: f.intent, attemptId: f.attempt, currency, total: String(f.total) });
+        return {
+          capture, receiptId: capture.evidenceId, asOf, complete: true as const,
+          operations: f === refunded ? [
+            { operationId: "first", amountMinor: "2000" }, { operationId: "second", amountMinor: "2840" },
+          ] : [],
+          snapshots: f !== refunded ? [] : missing === "link" ? snapshots.slice(0, 2) : snapshots,
+        };
+      });
+    },
+  });
+  const unlinked = await report("link").read(ids);
+  expect(unlinked.rows.find(row => row.orderId === refunded.order)).toMatchObject({ refundStatus: "unknown", refundedMinor: null });
+  const gap = await report("zero").read(ids);
+  expect(gap.rows.find(row => row.orderId === third.order)).toMatchObject({
+    refundStatus: "unknown", refundedMinor: null, capturedLessRefundsMinor: null,
+  });
+  expect(gap.totals).toMatchObject([{ currency, capturedMinor: "13560", refundedMinor: null, capturedLessRefundsMinor: null }]);
+  const complete = await report().read(ids);
+  expect(complete.digest).not.toBe(gap.digest);
+  const observed = complete.rows.find(row => row.orderId === refunded.order)!.refundObservations;
+  expect(observed.map(r => [r.kind, r.state]).sort()).toEqual([
+    ["cumulative-snapshot", "accepted"], ["cumulative-snapshot", "accepted"], ["cumulative-snapshot", "ignored"],
+    ["event-delta", "accepted"], ["event-delta", "accepted"],
+  ]);
+  expect(complete.rows.find(row => row.orderId === foreign.order)).toMatchObject({ eligible: false });
+  for (const f of subjects) {
+    expect(complete.rows.find(row => row.orderId === f.order)).toMatchObject({
+      refundStatus: "complete", refundedMinor: f === refunded ? "4840" : "0",
+      capturedLessRefundsMinor: f === refunded ? "0" : String(f.total),
+    });
+  }
+  expect(complete.totals).toMatchObject([{ currency, capturedMinor: "13560", refundedMinor: "4840", capturedLessRefundsMinor: "8720" }]);
+  expect(complete.totals[0]).not.toHaveProperty("marginMinor");
+  expect((await report().read([...ids].reverse())).digest).toBe(complete.digest);
 });

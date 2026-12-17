@@ -72,7 +72,8 @@ export function normalizeStripeWebhookEvent(
     : readOptionalNumber(object, "amount") ?? readOptionalNumber(object, "amount_received") ?? null;
   const currency = readOptionalString(object, "currency")?.toUpperCase() ?? null;
   const occurredAt = readOccurredAt(rawPayload);
-  const retainScope = eventType === "payment_intent.succeeded" || eventType === "charge.refunded";
+  const retainScope = eventType === "payment_intent.succeeded" || eventType === "charge.refunded"
+    || canonicalEventType === "payment.disputed";
   const accountRef = rawPayload.account == null ? ownAccountRef : readOptionalString(rawPayload, "account");
   const reusableMethod = extractReusableMethod(canonicalEventType, object);
   const refund = stripeRefundEvidence(eventType, object);

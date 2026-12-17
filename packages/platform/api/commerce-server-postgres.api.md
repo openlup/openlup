@@ -23,7 +23,8 @@ export { createPostgresCommerceOmsControlPlane } from "./omsControlPlane.js";
 export { createPostgresCommerceReturnsPort } from "./returnsControl.js";
 export type { BackfillRow, HealCandidate } from "./providerExceptionHoldTypes.js";
 export { createPostgresCommercePriceAuthorityReadPort } from "./commercePriceRead.js";
-export { createPostgresCommerceSettlementReadPort } from "./settlementRead.js";
+export type { CaptureScope, RefundCoverage } from "./refundCoverage.js";
+export { createPostgresCommerceSettlementReadPort, createPostgresCommerceReconciliationReadPort, type RefundCoverageSource, type ReconciliationRow, } from "./settlementRead.js";
 ```
 ## dist/commerce/server/postgres/omsControl.d.ts
 
@@ -68,6 +69,94 @@ export type BackfillRow = HealCandidate & {
     delivered_at: string;
 };
 ```
+## dist/commerce/server/postgres/refundCoverage.d.ts
+
+```ts
+export type Refund = {
+    id: string;
+    amount: string;
+    same: boolean;
+    sameScope: boolean | null;
+    state: string;
+    kind: string;
+    ref: string;
+    recordedAt: string;
+    typedShape: boolean;
+    typedKind: string | null;
+    original: string | null;
+    originalCurrency: string | null;
+    operation: string | null;
+    refund: string | null;
+    refundCurrency: string | null;
+    reason: string | null;
+};
+type RefundFact = {
+    total: string;
+    currency: string | null;
+    refunds: Refund[] | null;
+};
+export declare function refundBalance(f: RefundFact): {
+    readonly refundedMinor: null;
+    readonly refundStatus: "unknown";
+} | {
+    readonly refundedMinor: null;
+    readonly refundStatus: "conflict";
+} | {
+    readonly refundedMinor: string;
+    readonly refundStatus: "evidenced";
+};
+export type CaptureScope = Readonly<{
+    installation: string;
+    mode: "test" | "live";
+    provider: string;
+    account: string | null;
+    orderId: string;
+    intent: string;
+    evidenceId: string;
+    attemptId: string | null;
+    renewalId: string | null;
+    occurredAt: string;
+}>;
+export type RefundCoverage = Readonly<{
+    capture: CaptureScope & {
+        currency: string;
+        total: string;
+    };
+    receiptId: string;
+    asOf: string;
+    complete: true;
+    operations: readonly {
+        operationId: string;
+        amountMinor: string;
+    }[];
+    snapshots: readonly {
+        evidenceId: string;
+        operationIds: readonly string[];
+    }[];
+}>;
+type BoundCapture = CaptureScope & RefundFact;
+/** Only the trusted statement source can attest completeness. The local ledger can disprove it. */
+export declare function reconcileRefundCoverage(f: BoundCapture, proof: RefundCoverage | undefined, readAt: string): {
+    readonly refundStatus: "unknown";
+    readonly refundedMinor: null;
+    readonly refundReceiptId: null;
+    readonly refundAsOf: null;
+    readonly refundCoverageDigest: null;
+} | {
+    readonly refundStatus: "conflict";
+    readonly refundedMinor: null;
+    readonly refundReceiptId: null;
+    readonly refundAsOf: null;
+    readonly refundCoverageDigest: null;
+} | {
+    readonly refundStatus: "complete";
+    readonly refundedMinor: string;
+    readonly refundReceiptId: string;
+    readonly refundAsOf: string;
+    readonly refundCoverageDigest: string;
+};
+export {};
+```
 ## dist/commerce/server/postgres/returnsControl.d.ts
 
 ```ts
@@ -79,6 +168,7 @@ export declare function createPostgresCommerceReturnsPort<Reason extends string 
 
 ```ts
 import type { PgQueryExecutor } from "../../../data/index.js";
+import { type RefundCoverage } from "./refundCoverage.js";
 type Scope = Readonly<{
     installation: string;
     mode: "test" | "live";
@@ -242,6 +332,62 @@ export declare function createPostgresCommerceSettlementReadPort(executor: PgQue
             renewalId: string | null;
             purchase: string;
         })[];
+    }>;
+};
+type LocalRow = Awaited<ReturnType<ReturnType<typeof createPostgresCommerceSettlementReadPort>["read"]>>["rows"][number];
+export type ReconciliationRow = Omit<LocalRow, "capturedLessEvidencedRefundMinor" | "refundStatus" | "allocationStatus"> & {
+    evidencedRefundMinor: string | null;
+    refundStatus: "unknown" | "conflict" | "complete";
+    refundReceiptId: string | null;
+    refundAsOf: string | null;
+    refundCoverageDigest: string | null;
+    capturedLessRefundsMinor: string | null;
+    disputeObservations: {
+        evidenceId: string;
+        kind: "dispute" | "chargeback";
+        amountMinor: string | null;
+    }[];
+    allocationStatus: "unknown" | "conflict" | "partial" | "complete";
+    refundAllocations: {
+        requestId: string;
+        evidenceId: string;
+        amountMinor: string;
+    }[];
+};
+type Capture = RefundCoverage["capture"];
+/** Trusted server adapter for immutable, complete statements. Never accept caller-supplied receipts. */
+export type RefundCoverageSource = {
+    load(captures: readonly Capture[]): Promise<readonly RefundCoverage[]>;
+};
+type ReportingScope = Scope & {
+    provider: string;
+};
+/** Reconcile each eligible capture against a complete statement at its declared cutoff. */
+export declare function createPostgresCommerceReconciliationReadPort(executor: PgQueryExecutor, input: ReportingScope, source?: RefundCoverageSource): {
+    read(orderIds: readonly string[]): Promise<{
+        digest: string;
+        readAt: string;
+        schemaVersion: 2;
+        installation: string;
+        mode: "live" | "test";
+        scopeDigest: string;
+        coverage: {
+            requested: number;
+            excluded: number;
+            eligible: number;
+        };
+        totals: {
+            capturedLessRefundsMinor: string | null;
+            currency: string;
+            observations: number;
+            capturedMinor: string | null;
+            refundedMinor: string | null;
+            merchandiseNetMinor: string | null;
+            deliveryNetMinor: string | null;
+            taxMinor: string | null;
+            feeMinor: string | null;
+        }[];
+        rows: ReconciliationRow[];
     }>;
 };
 export {};

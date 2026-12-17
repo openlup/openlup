@@ -124,3 +124,73 @@ matches the order. A missing balance, an unlinked delta or an ambiguous mixture 
 and incremental evidence leaves the net effect unknown. An order status alone
 cannot establish the refund amount. A known refund may lack line and tax
 allocation. Keep disputes and reversals separate from periodic revenue reports.
+
+## Reconcile a batch against refund statements
+
+Use the version 2 reader to calculate captured money less refunds. In addition
+to the reporting permissions above, the reporting role needs read access to
+`payment_provider_transitions` and `payment_order_refund_requests`. Keep using
+the version 1 reader for reports based only on observed events.
+
+```ts
+import {
+  createPostgresCommerceReconciliationReadPort,
+  type RefundCoverageSource,
+} from "@openlup/platform/commerce/server/postgres";
+
+export async function reconcile(
+  db: Parameters<typeof createPostgresCommerceReconciliationReadPort>[0],
+  installation: string, provider: string, account: string,
+  verifiedStatements: RefundCoverageSource, orderIds: readonly string[],
+) {
+  const port = createPostgresCommerceReconciliationReadPort(
+    db, { installation, mode: "live", provider, account }, verifiedStatements,
+  );
+  const batch = await port.read(orderIds);
+  if (batch.coverage.excluded || batch.totals.some(t => t.refundedMinor === null)) {
+    throw new Error("incomplete_reconciliation");
+  }
+  return batch;
+}
+```
+
+Implement `load(captures)` on the server. Look up immutable statements by
+installation, mode, provider, account and capture identity. Verify origin,
+completeness across all pages, currency, original amount and the provider
+payment mapping before returning a stored receipt. Never copy a requested
+capture onto an unrelated statement or take a receipt from the client.
+The reader compares the stored binding with the requested capture. It cannot
+authenticate a provider or prove that a source returned every operation.
+
+- Return at most one `RefundCoverage` per eligible capture. Omit a capture
+  when verification fails. Duplicate or unrequested orders abort the read.
+  Preserve the receipt and its source data for replay.
+- Set `complete: true` only for an exhaustive list of settled refunds from
+  capture through `asOf` (UTC with a trailing Z and up to six fractional digits).
+  Use stable economic operation IDs within each capture and positive integer
+  minor-unit strings. An empty list certifies zero only with that evidence.
+  Webhook silence cannot certify zero.
+- Map each cumulative observation's evidence ID, including older observations,
+  to its exact set of operation IDs. For example, a snapshot of 4840 covering
+  operations of 2000 and 2840 contributes 4840 once. Each larger snapshot
+  must include the earlier set. Per capture the reader supports 1000 operations,
+  1000 snapshots and 10000 memberships. Use opaque identifiers of 1–512
+  characters without control characters or surrounding whitespace.
+
+The database read uses one snapshot. Each row has its own statement cutoff
+(`refundAsOf`), bounded by the capture and the statement start time (`readAt`).
+Later local refund observations invalidate older coverage. For a common
+period end, supply statements at the same cutoff. Replace the saved batch on
+replay and compare the digest, which excludes read time. Keep the original
+if you need historical evidence.
+
+Without a source, or with missing or inconsistent proof, `refundedMinor` and
+`capturedLessRefundsMinor` stay null for the affected row and its eligible
+currency group. Inspect `refundStatus` and `evidencedRefundMinor` for diagnosis.
+Check exclusions separately. A typed full chargeback can establish a disputed
+amount. A generic dispute leaves it unknown. Never sum dispute observations.
+Refund allocations explain settled requests and can cover just the last
+increase of a cumulative refund. Mixing both allocation models on one capture
+flags a conflict because positions can overlap. Allocations do not change totals. Even complete
+allocation describes the linked amount only. It cannot establish profit,
+tax remittance or bank payout.

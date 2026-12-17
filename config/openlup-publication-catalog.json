@@ -6618,7 +6618,15 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/commerce/server/postgres/refundCoverage.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/commerce/server/postgres/returnsControl.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/commerce/server/postgres/settlementAdjustments.ts",
       "class": "public-output"
     },
     {

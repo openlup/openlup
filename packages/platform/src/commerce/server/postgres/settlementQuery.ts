@@ -1,6 +1,9 @@
+import { settlementAdjustmentColumns } from "./settlementAdjustments.js";
+
 // One statement gives the entire batch one MVCC snapshot. Only selected facts
 // cross the database boundary. Never return the raw quote or provider payload.
-export const settlementQuery = `
+function query(extra: string, checks: string) {
+  return `
 WITH batch AS MATERIALIZED (
  SELECT key.id, o.id IS NOT NULL AS present, o.total_amount_minor AS total, o.currency_code AS currency,
    o.status, o.money_version, o.tax_minor, o.metadata#>'{quoteSnapshot,quote}' AS quote,
@@ -48,7 +51,7 @@ WITH batch AS MATERIALIZED (
    AND op.operation_fingerprint=o.renewal_operation_fingerprint AND op.cycle_snapshot=o.metadata->'cycleSnapshot'
  LEFT JOIN public.subscription_cycle_preparations p ON p.order_id=o.id
 )
-SELECT b.id AS "orderId", b.present, b.currency, b.total::text, b.status AS "orderStatus",
+SELECT ${extra} b.id AS "orderId", b.present, b.currency, b.total::text, b.status AS "orderStatus",
  b.intent, b.cycle_id AS "cycleId", b.renewal_id AS "renewalId", b.activated,
  CASE WHEN b.money_version IS NOT NULL THEN b.paid#>>'{money,mode}' ELSE b.quote#>>'{context,mode}' END AS mode, b.money_version AS version,
  b.paid->>'kind' AS "readKind",
@@ -93,7 +96,7 @@ SELECT b.id AS "orderId", b.present, b.currency, b.total::text, b.status AS "ord
  EXISTS(SELECT FROM public.payment_truth_events v WHERE v.settlement_intent_id=b.intent AND v.review_required_at IS NOT NULL) AS review,
  (SELECT jsonb_agg(jsonb_build_object('id',r.source_evidence_id,'amount',r.amount_minor::text,
     'same',r.event_id=t.id AND r.payment_attempt_id=e.payment_attempt_id AND r.currency=b.currency
-      AND re.settlement_intent_id=b.intent AND re.payment_attempt_id=e.payment_attempt_id AND re.provider=e.provider,
+      AND re.settlement_intent_id=b.intent AND re.payment_attempt_id=e.payment_attempt_id AND re.provider=e.provider ${checks},
     'sameScope',CASE WHEN jsonb_typeof(e.payload->'livemode')='boolean'
       AND jsonb_typeof(re.payload->'livemode')='boolean'
       AND jsonb_typeof(e.payload->'providerAccountRef')='string'
@@ -153,3 +156,12 @@ LEFT JOIN public.subscription_renewal_outcomes sr ON sr.renewal_operation_id=b.s
      AND terminal.outcome=sr.outcome AND terminal.external_ref=sr.external_ref
      AND terminal.operation_fingerprint=sr.operation_fingerprint AND terminal.occurred_at=sr.occurred_at)
 ORDER BY b.id`;
+}
+
+export const settlementQuery = query("", "");
+export const reconciliationQuery = query(
+  `${settlementAdjustmentColumns}
+   to_char(statement_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "observedAt",`,
+  `AND re.signature_verified AND re.event_type='payment.refunded' AND re.currency=b.currency
+      AND re.provider_payment_id=e.provider_payment_id AND r.provider_reference=e.provider_payment_id`,
+);

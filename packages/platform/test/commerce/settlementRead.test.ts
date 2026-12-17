@@ -1,5 +1,7 @@
 import { expect, it } from "vitest";
-import { createPostgresCommerceSettlementReadPort } from "../../src/commerce/server/postgres/index.js";
+import {
+  createPostgresCommerceReconciliationReadPort, createPostgresCommerceSettlementReadPort, type RefundCoverage,
+} from "../../src/commerce/server/postgres/index.js";
 
 const scope = { installation: "north", mode: "test", provider: "demo", account: "demo" } as const;
 function capture(no: number, subtotal: string, tax: string) {
@@ -96,4 +98,160 @@ it("checks effective order lines after a product discount before exposing mercha
   const discounted = { ...first, subtotal: "4400", discount: "500" };
   expect((await report(discounted)).rows[0]?.breakdown?.merchandiseNetMinor).toBe("3900");
   expect((await report({ ...discounted, goods: "4400" })).rows[0]?.breakdown).toBeNull();
+});
+
+const recordedAt = "2026-10-10T12:00:01.000001Z";
+const asOf = "2026-10-10T12:00:01.000002Z";
+const mixed = [
+  { ...delta, id: "d1", recordedAt }, { ...delta, id: "replay", recordedAt }, { ...rest, id: "d2", recordedAt },
+  { ...snapshot, amount: "2000", id: "s1", recordedAt }, { ...snapshot, id: "s2", recordedAt },
+  { ...snapshot, amount: "2000", id: "delayed", state: "ignored", recordedAt },
+];
+const operations = [{ operationId: "r1", amountMinor: "2000" }, { operationId: "r2", amountMinor: "2840" }];
+const snapshots = [
+  { evidenceId: "s1", operationIds: ["r1"] }, { evidenceId: "s2", operationIds: ["r1", "r2"] },
+  { evidenceId: "delayed", operationIds: ["r1"] },
+];
+function fact(row = first, refunds: readonly unknown[] = []) {
+  return { ...row, refunds, review: false, disputes: null, allocations: null, intent: "intent-" + row.orderId, evidenceId: "capture-" + row.orderId,
+    attemptId: "attempt-" + row.orderId, occurredAt: "2026-10-10T12:00:00.000001Z", observedAt: "2026-10-10T12:00:02.000000Z" };
+}
+function receipt(capture: RefundCoverage["capture"]): RefundCoverage {
+  const full = capture.orderId === first.orderId;
+  return { capture, receiptId: "statement-" + capture.orderId, asOf, complete: true,
+    operations: full ? operations : [], snapshots: full ? snapshots : [] };
+}
+function reconcile(rows: ReturnType<typeof fact>[], change?: (proof: RefundCoverage) => RefundCoverage) {
+  const port = createPostgresCommerceReconciliationReadPort({ query: async () => ({ rows }) }, scope,
+    change && { load: async captures => captures.map(capture => change(receipt(capture))) });
+  return port.read(rows.map(row => row.orderId));
+}
+
+it("nets a mixed refund once alongside two independently attested zero balances", async () => {
+  const facts = [fact(first, mixed), fact(capture(2, "3500", "400")), fact(capture(3, "3500", "320"))];
+  const batch = await reconcile(facts, proof => proof);
+  expect(batch.schemaVersion).toBe(2);
+  expect(batch.totals).toMatchObject([{ currency: "USD", capturedMinor: "13560", refundedMinor: "4840",
+    capturedLessRefundsMinor: "8720", merchandiseNetMinor: "10900", deliveryNetMinor: "1500", taxMinor: "1160" }]);
+  expect(batch.rows.map(row => row.refundedMinor)).toEqual(["4840", "0", "0"]);
+  expect(batch.rows[0]).toMatchObject({ refundStatus: "complete", evidencedRefundMinor: null, refundAsOf: asOf,
+    refundReceiptId: "statement-" + first.orderId, refundCoverageDigest: expect.stringMatching(/^[a-f0-9]{64}$/) });
+  const replay = await reconcile(facts, p => ({ ...p, operations: [...p.operations].reverse(),
+    snapshots: [...p.snapshots].reverse().map(s => ({ ...s, operationIds: [...s.operationIds].reverse() })) }));
+  expect(replay.digest).toBe(batch.digest);
+});
+
+it("keeps local evidence separate when no source certifies the entire list", async () => {
+  const batch = await reconcile([fact(first, [mixed[0]]), fact(capture(2, "3500", "400"))]);
+  expect(batch.rows.map(row => row.evidencedRefundMinor)).toEqual(["2000", null]);
+  for (const row of batch.rows) expect(row).toMatchObject({ refundStatus: "unknown", refundedMinor: null,
+    capturedLessRefundsMinor: null, refundCoverageDigest: null });
+  expect(batch.totals[0]).toMatchObject({ capturedMinor: "9240", refundedMinor: null, capturedLessRefundsMinor: null });
+});
+
+it("detects changed operations under a reused receipt identity even for identical totals", async () => {
+  const one = await reconcile([fact()], p => ({ ...p, snapshots: [] }));
+  const two = await reconcile([fact()], p => ({ ...p, snapshots: [], operations: [{ operationId: "other", amountMinor: "4840" }] }));
+  expect(one.rows[0]).toMatchObject({ refundStatus: "complete", refundedMinor: "4840", capturedLessRefundsMinor: "0" });
+  expect(two.totals).toEqual(one.totals);
+  expect(two.rows[0]?.refundCoverageDigest).not.toEqual(one.rows[0]?.refundCoverageDigest);
+  expect(two.digest).not.toEqual(one.digest);
+});
+
+it.each([
+  ["unknown", { complete: false }],
+  ["unknown", { asOf: "2026-10-10T12:00:01.000000Z" }],
+  ["unknown", { snapshots: snapshots.slice(0, 2) }],
+  ["conflict", { asOf: "2026-10-10T12:00:02.000001Z" }],
+  ["conflict", { asOf: "2026-02-30T00:00:00Z" }],
+  ["conflict", { receiptId: " " }],
+  ["conflict", { operations: [...operations, operations[0]] }],
+  ["conflict", { operations: [{ operationId: "r1", amountMinor: "4841" }] }],
+  ["conflict", { operations: [{ operationId: "r1", amountMinor: "2000.0" }] }],
+  ["conflict", { operations: operations.slice(1) }],
+  ["conflict", { snapshots: [...snapshots, snapshots[0]] }],
+  ["conflict", { snapshots: [...snapshots, { evidenceId: "extra", operationIds: ["r1"] }] }],
+  ["conflict", { snapshots: [{ evidenceId: "s1", operationIds: ["r1", "r1"] }] }],
+  ["conflict", { snapshots: [{ evidenceId: "s1", operationIds: ["r2"] }] }],
+] as const)("keeps a broken receipt out of net totals %#", async (refundStatus, change) => {
+  const batch = await reconcile([fact(first, mixed)], p => ({ ...p, ...change } as RefundCoverage));
+  expect(batch.rows[0]).toMatchObject({ refundStatus, refundedMinor: null, capturedLessRefundsMinor: null,
+    refundReceiptId: null, refundAsOf: null, refundCoverageDigest: null });
+  expect(batch.totals[0]).toMatchObject({ refundedMinor: null, capturedLessRefundsMinor: null });
+});
+
+it("rejects two balanced snapshot links whose membership cannot be cumulative", async () => {
+  const refunds = [{ ...snapshot, recordedAt, amount: "2000", id: "a" }, { ...snapshot, recordedAt, amount: "2840", id: "b" }];
+  const batch = await reconcile([fact(first, refunds)], p => ({ ...p, snapshots: [
+    { evidenceId: "a", operationIds: ["r1"] }, { evidenceId: "b", operationIds: ["r2"] },
+  ] }));
+  expect(batch.rows[0]).toMatchObject({ refundStatus: "conflict", refundedMinor: null });
+});
+
+it.each([
+  { installation: "south" }, { mode: "live" }, { provider: "other" }, { account: null },
+  { intent: "other" }, { evidenceId: "other" }, { attemptId: null }, { renewalId: "other" },
+  { total: "0" }, { currency: "EUR" }, { occurredAt: "2026-10-10T12:00:00.000000Z" },
+] as const)("checks every capture binding before certifying zero %#", async change => {
+  const batch = await reconcile([fact()], p => ({ ...p, capture: { ...p.capture, ...change }, operations: [], snapshots: [] }));
+  expect(batch.rows[0]).toMatchObject({ refundStatus: "conflict", refundedMinor: null });
+});
+
+it("requires a fresh receipt even for a capture without local refunds", async () => {
+  const batch = await reconcile([fact()], p => ({ ...p, asOf: "2026-10-10T12:00:00Z", operations: [], snapshots: [] }));
+  expect(batch.rows[0]).toMatchObject({ refundStatus: "unknown", refundedMinor: null });
+});
+
+it("fails closed on absent, ambiguous and foreign statements", async () => {
+  function read(count: number, foreign = false) {
+    const port = createPostgresCommerceReconciliationReadPort({ query: async () => ({ rows: [fact()] }) }, scope, {
+      load: async captures => Array.from({ length: count }, () =>
+        receipt(foreign ? { ...captures[0]!, orderId: "other" } : captures[0]!)),
+    });
+    return port.read([first.orderId]);
+  }
+  expect((await read(0)).rows[0]).toMatchObject({ refundStatus: "unknown", refundedMinor: null });
+  await expect(read(2)).rejects.toThrow("settlement_coverage_invalid");
+  await expect(read(1, true)).rejects.toThrow("settlement_coverage_invalid");
+});
+
+it.each([
+  { sameScope: false }, { same: false }, { typedShape: false }, { originalCurrency: "EUR" },
+  { refund: "1999", amount: "1999" }, { operation: "another" },
+])("rejects a claim inconsistent with a local delta %#", async change => {
+  const batch = await reconcile([fact(first, [{ ...delta, id: "d", recordedAt, ...change }])], p => ({ ...p, snapshots: [] }));
+  expect(batch.rows[0]).toMatchObject({ refundedMinor: null, capturedLessRefundsMinor: null });
+});
+
+it("commits to equal-value snapshot membership in the receipt digest", async () => {
+  const local = fact(first, [{ ...snapshot, amount: "2000", id: "s", recordedAt }]);
+  const read = (id: string) => reconcile([local], p => ({ ...p,
+    operations: ["a", "b"].map(operationId => ({ operationId, amountMinor: "2000" })),
+    snapshots: [{ evidenceId: "s", operationIds: [id] }],
+  }));
+  const a = await read("a"), b = await read("b");
+  expect(a.rows[0]).toMatchObject({ refundStatus: "complete", refundedMinor: "4000", evidencedRefundMinor: "2000" });
+  expect(b.totals).toEqual(a.totals);
+  expect(a.rows[0]?.refundCoverageDigest).not.toEqual(b.rows[0]?.refundCoverageDigest);
+});
+
+it("never asks the provider to attest out-of-scope or unbound captures", async () => {
+  const rows = [{ ...fact(), environment: "live" }, { ...fact(capture(2, "3500", "400")), scoped: false },
+    { ...fact(capture(3, "3500", "320")), bound: false }];
+  const batch = await reconcile(rows, () => { throw new Error("unexpected lookup"); });
+  expect(batch.coverage).toEqual({ requested: 3, eligible: 0, excluded: 3 });
+  expect(batch.totals).toEqual([]);
+  expect(batch.rows.every(row => row.refundedMinor === null)).toBe(true);
+});
+
+it("does not allocate the same operation as both a delta and a snapshot increment", async () => {
+  const row = { ...fact(first, mixed), allocations: [
+    { valid: true, requestId: "a", fromMinor: "0", amountMinor: "2000", evidenceId: "d1" },
+    { valid: true, requestId: "b", fromMinor: "2000", amountMinor: "2000", evidenceId: "s1" },
+  ] };
+  const port = createPostgresCommerceReconciliationReadPort({ query: async () => ({ rows: [row] }) },
+    scope, { load: async captures => captures.map(receipt) });
+  expect((await port.read([first.orderId])).rows).toMatchObject([
+    { refundedMinor: "4840", allocationStatus: "conflict", refundAllocations: [] },
+  ]);
 });
