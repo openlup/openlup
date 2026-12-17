@@ -508,10 +508,12 @@ denied; the bounded routines derive the active human administrator from the
 verified session. Readiness only selects and hard-refuses unavailable native
 proof, including cohort membership and historical order protection.
 
-The writer preserves the existing ordinary-reason aggregation defect. A reason
-already present before a write does not block another occurrence of that reason;
-hard evidence failures are exceptions and cannot be bypassed this way. See the
-[writer witnesses](../../tests/postgres/catalogBasePriceWriter.test.ts) for
+The direct v1 writer rolls back a price change that makes its previously ready
+core SKU fail the legacy gross-price check, even when another SKU already makes
+the catalogue unready. Repairing the target can succeed while other SKUs still
+need repair. A preview reports aggregate readiness before and after the proposed
+write. It can show the same catalogue reason twice when the target would regress.
+See the [writer witnesses](../../tests/postgres/catalogBasePriceWriter.test.ts) for
 rollback, replay, provisional-write visibility and a committed change preserving
 native subscriber money through renewal, edit reads and actual resume.
 
