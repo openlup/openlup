@@ -57,6 +57,13 @@ describe("installed agent context", () => {
       ["Jak uzgodnić zwroty skumulowane i przyrostowe?", "Reconcile a batch against refund statements", "orders.md"],
       ["Can two products renew on different schedules?", "Separate renewal intervals", "checkout.md"],
       ["Czy dwa produkty mogą odnawiać się w różnych odstępach czasu?", "Separate renewal intervals", "checkout.md"],
+      ["What minimum basket value gives free delivery?", "Change the free shipping threshold", "customize-the-starter.md"],
+      ["Stop giving first-time subscribers the introductory discount", "Turn off the starter acquisition offer", "checkout.md"],
+      ["Sandbox payment succeeded but no subscription appeared", "Repair a paid sandbox subscription", "checkout.md"],
+      ["Compare a refund delta with a cumulative statement", "Reconcile a batch against refund statements", "orders.md"],
+      ["Płatność testowa pobrana, nie widzę subskrypcji", "Repair a paid sandbox subscription", "checkout.md"],
+      ["Czy opóźnienie przesyłki przesuwa datę odnowienia subskrypcji?", "Subscription delivery alignment", "subscriptions.md"],
+      ["Jak porównać zwroty cząstkowe z sumą zwrotów?", "Reconcile a batch against refund statements", "orders.md"],
       ["How does saved cart across devices work?", "Cross-device saved selections", "checkout.md"],
       ["Jak działa zapisany koszyk i odtwarzanie koszyka?", "Save a cart across devices", "own-the-client.md"],
       ["Jak odtworzyć zapisany koszyk na innym urządzeniu?", "Save a cart across devices", "own-the-client.md"],
@@ -66,6 +73,8 @@ describe("installed agent context", () => {
       expect(hits.some(hit => basename(hit.file) === page && hit.title.startsWith(title)),
         `${question} → ${hits.map(hit => hit.title).join(", ")}`).toBe(true);
     }
+    const failed = searchContext(root, "Sandbox payment failed and no subscription appeared", false, false, { limit: 3 });
+    expect(failed.hits.map(hit => hit.title)).not.toContain("Repair a paid sandbox subscription");
   });
 
   it.each(["node_modules/shop", "node_modules/@fixture/shop", "node_modules/@openlup/core/consumer", "node_modules/@openlup/core"])("resolves the installed slot from selected package %s", (location) => {

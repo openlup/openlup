@@ -138,7 +138,10 @@ const guideVocabulary: readonly (readonly [RegExp, string])[] = [
   [/^uzgod/u, "reconcile"], [/^(?:zwrot|refunds$)/u, "refund"],
   [/^skumul/u, "cumulative"], [/^przyrost/u, "incremental"],
   [/^(?:odnawia|renew$)/u, "renewal"], [/^odstep/u, "intervals"],
-  [/^(?:rozn)/u, "separate"],
+  [/^rozn/u, "separate"],
+  [/^przesyl/u, "delivery"], [/^testow/u, "sandbox"], [/^pobran/u, "captured"],
+  [/^porown/u, "compare"], [/^czastkow/u, "partial"], [/^sum[ayie]/u, "total"],
+  [/^subscribers$/u, "subscriber"], [/^przesuw/u, "extend"], [/^brak/u, "missing"],
   [/^zadan/u, "jobs job"], [/^(?:tle|tla|tlo)$/u, "background"], [/^harmonogram/u, "schedule cron"],
   [/^grup/u, "groups group"], [/^odnow/u, "renewal renewals"], [/^niezalezn/u, "independent separate"],
   [/^interwal/u, "interval intervals"], [/^zapis/u, "saved save"], [/^(?:odtwarz|odtworz|wczyt)/u, "load"],
@@ -152,6 +155,26 @@ function guideQueryWords(task: string) {
     if (translation) for (const term of translation.split(" ")) terms.add(term);
   }
   // Expand operational phrases only when the second term disambiguates the intent.
+  if (terms.has("free") && terms.has("delivery")) terms.add("shipping");
+  if (terms.has("free") && terms.has("shipping") && terms.has("minimum")) terms.add("threshold");
+  if (terms.has("offer") && terms.has("acquisition") && terms.has("stop")) {
+    terms.add("campaign");
+    terms.add("turn");
+    terms.add("off");
+  }
+  if (terms.has("refund") && terms.has("compare") && (terms.has("delta") || terms.has("partial"))) {
+    terms.add("reconcile");
+    terms.add("incremental");
+    terms.add("statements");
+    if (terms.has("total")) terms.add("cumulative");
+  }
+  if (terms.has("late") && terms.has("delivery") && terms.has("subscription")) terms.add("arrival");
+  if (terms.has("sandbox") && terms.has("subscription") && terms.has("payment")
+    && (terms.has("no") || terms.has("nie") || terms.has("missing"))
+    && (terms.has("succeeded") || terms.has("captured")) && !terms.has("failed")) {
+    terms.add("paid");
+    terms.add("repair");
+  }
   if (terms.has("late") && (terms.has("shipping") || terms.has("delivery"))) terms.add("alignment");
   if (terms.has("retry") && (terms.has("renewal") || terms.has("payment"))) {
     terms.add("durable");
