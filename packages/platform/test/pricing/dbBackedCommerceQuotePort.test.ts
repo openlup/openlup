@@ -223,6 +223,70 @@ describe("db backed commerce quote port", () => {
     ]);
   });
 
+  it("reconciles a cheaper any-mode fallback without losing its one-time reference", async () => {
+    const port = createDbBackedCommerceQuotePort({
+      catalogReadPort: createCatalogReadPort(),
+      pricingResolverPort: createPricingResolver({
+        "variant-item-alpha-400:subscription": price({ mode: "any", unitPriceMinor: 90 }),
+        "variant-item-alpha-400:one_time": price({ mode: "one_time", unitPriceMinor: 100 }),
+      }),
+      now: () => "2026-06-05T10:00:00.000Z",
+    });
+    const request = { mode: "subscription" as const, promoCodes: [], lines: [{ sku: "opaque:item-alpha.v1", quantity: 1 }] };
+    const response = await port.createQuote(request);
+    const line = response.quote.lines[0]!;
+    expect(response.quote.totalGross.amountMinor).toBe(90);
+    expect(line.pricingComponents).toEqual([
+      expect.objectContaining({ componentType: "base_unit", amountMinor: 100 }),
+      expect.objectContaining({ componentType: "mode_discount", amountMinor: -10, reasonCode: "subscription_price_fallback" }),
+    ]);
+    expect(response.quote.pricingComponents).toEqual(line.pricingComponents);
+    expect(createQuoteResponseSchema.parse(response)).toEqual(response);
+
+    const verifier = createDbBackedCommerceQuoteSnapshotVerifier(port, () => request, createQuoteResponseSchema);
+    await expect(verifier.verifyQuoteSnapshot(response)).resolves.toEqual(response);
+
+    const historical = structuredClone(response);
+    historical.quote.lines[0]!.pricingComponents!.pop();
+    await expect(verifier.verifyQuoteSnapshot(historical)).rejects.toMatchObject({ code: "QUOTE_SNAPSHOT_MISMATCH" });
+    historical.quote.pricingComponents!.pop();
+    await expect(verifier.verifyQuoteSnapshot(historical)).resolves.toEqual(historical);
+    historical.quote.lines[0]!.pricingComponents![0]!.amountMinor += 1;
+    await expect(verifier.verifyQuoteSnapshot(historical)).rejects.toMatchObject({ code: "QUOTE_SNAPSHOT_MISMATCH" });
+  });
+
+  it.each([
+    { count: 2, unit: 2, discount: 3 },
+    { count: 50, unit: 2500, discount: 124900 },
+  ])("refuses a discounted uniform-VAT quote with negative VAT ($count lines)", async ({ count, unit, discount }) => {
+    const items = Array.from({ length: count }, (_, index) => ({
+      skuCode: `SKU-${index}`, productSlug: `item-${index}`, variantId: `variant-${index}`,
+      sellability: { oneTime: true, subscription: true },
+    }));
+    const port = createQuoteEngine({
+      quoteCatalogReadPort: { listQuoteCatalogItems: async () => items },
+      isStrictD1Quote: false,
+      pricingResolverPort: { resolvePrice: async (query) => price({ variantId: query.variantId, mode: query.mode, unitPriceMinor: unit }) },
+      taxProfile: exampleTaxProfile,
+      supportedTaxProfiles: [exampleTaxProfile],
+      regionCode: "QZ",
+      currency: "XXX",
+      hasPromotionCodePort: false,
+      lineContext: () => ({}),
+      quoteContext: (request) => () => ({ mode: request.mode, cadenceDays: null, promoCodes: [] }),
+      resolveAutomaticQuotePromotions: async () => ({
+        discounts: [{ promotionId: "fixture-promo", appliesTo: "order_total", amountOffMinor: discount, reasonCode: "fixture" }],
+        codeRejections: [],
+      }),
+      applyPromotionCodesV2: async ({ discounts, codeRejections }) => ({ discounts, codeRejections, codeRejectionDetails: [] }),
+    });
+    await expect(port.createQuote({
+      mode: "one_time", promoCodes: [], lines: items.map((item) => ({ sku: item.skuCode, quantity: 1 })),
+    })).rejects.toMatchObject({
+      code: "PRICING_INVARIANT_VIOLATION", details: { reason: "included_vat_quote_total_negative" },
+    });
+  });
+
   it("rejects subscription prices above the active one-time tier", async () => {
     const port = createDbBackedCommerceQuotePort({
       catalogReadPort: createCatalogReadPort(),

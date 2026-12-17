@@ -114,10 +114,10 @@ export function buildLineBreakdown(input: LinePricingInput): PricingComponent[] 
     },
   });
 
-  // 2) Mode discount: negative if subscription got a dedicated entry below `any`.
+  // 2) Subscription adjustment: the charged price can be below the one-time anchor
+  // even when a subscription uses the shared entry.
   if (
     input.mode_at_line === "subscription" &&
-    !input.mode_resolved_via_fallback &&
     input.resolved_unit_price_minor < input.base_unit_price_minor
   ) {
     const delta = (input.resolved_unit_price_minor - input.base_unit_price_minor) * input.line_qty;
@@ -125,7 +125,7 @@ export function buildLineBreakdown(input: LinePricingInput): PricingComponent[] 
       sequence: sequence++,
       component_type: "mode_discount",
       amount_minor: delta,
-      reason_code: "subscription_band",
+      reason_code: input.mode_resolved_via_fallback ? "subscription_price_fallback" : "subscription_band",
       reason_payload: {
         unit_delta_minor: input.resolved_unit_price_minor - input.base_unit_price_minor,
         line_qty: input.line_qty,
