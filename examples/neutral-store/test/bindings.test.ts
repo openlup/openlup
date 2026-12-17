@@ -677,6 +677,35 @@ test('catalogue uses request metadata only for the registered public binding', a
   assert.deepEqual({ requests, authentications }, { requests: 2, authentications: 3 });
 });
 
+test('only the registered public acquisition binding uses requester metadata without loading an actor', async t => {
+  const bindings = pendingBindings();
+  const requesterKey = 'a'.repeat(64);
+  let requests = 0, authentications = 0;
+  bindings.authenticate = async () => {
+    authentications++;
+    return { kind: 'delegate', customerRef: null, operatorRef: null };
+  };
+  const intake: NonNullable<typeof bindings.actions['acquisition.submit']> = async (_payload, context) => {
+    assert.equal(context.actor.requesterKey, requesterKey);
+    return { ok: true, value: { caseRef: 'abcdefab-cdef-4abc-8def-abcdefabcdef' } };
+  };
+  bindings.actions['acquisition.submit'] = intake;
+  bindings.authenticate.publicAcquisition = { action: intake, requester() {
+    requests++;
+    return { customerRef: null, operatorRef: null, requesterKey };
+  } };
+  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  const input = { email: 'synthetic@example.test', consent: true, addressChoiceId: 'demo-location', locale: 'en' };
+  assert.equal((await actionOn(port, 'acquisition.submit', input)).status, 200);
+  assert.equal(JSON.parse((await actionOn(port, 'partners.submit', {})).bytes).code, 'starter_principal_not_admitted');
+  bindings.actions['acquisition.submit'] = async () => assert.fail('replacement must use ordinary actor admission');
+  assert.equal(JSON.parse((await actionOn(port, 'acquisition.submit', input)).bytes).code, 'starter_principal_not_admitted');
+  assert.deepEqual({ requests, authentications }, { requests: 1, authentications: 2 });
+});
+
 test('managed entry refuses malformed create and retry before fixture effects', async t => {
   const owned = structuredClone(config);
   const scenario = 'client_action_pending_reload_return';

@@ -800,7 +800,10 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     const profile = await asCustomer(session.principalId, db => createPostgresCustomerMePort(db).getCustomerMe(session.principalId));
     return profile ? { ...requester, customerRef: profile.clientId, operatorRef: null, principalRef: session.principalId, sessionToken: token } : { ...nobody(), ...requester };
   };
-  authenticate.publicCatalogue = { action: storefront.action, requester: request => ({ ...nobody(), ...requestMetadata(request) }) };
+  const requester = (request: IncomingMessage) => ({ ...nobody(), ...requestMetadata(request) });
+  authenticate.publicCatalogue = { action: storefront.action, requester };
+  const acquisition = actions['acquisition.submit'];
+  if (acquisition) authenticate.publicAcquisition = { action: acquisition, requester };
   return {
     personalData,
     ...(activePaymentRail ? {

@@ -100,6 +100,8 @@ export interface ApplicationBindings {
   authenticate: ((request: IncomingMessage) => Promise<VerifiedActor>) & {
     /** Specific to the native authenticator and its actor-independent catalogue binding. */
     publicCatalogue?: { action: ActionBinding; requester(request: IncomingMessage): VerifiedActor };
+    /** Specific to the native intake binding, whose quota uses request metadata. */
+    publicAcquisition?: { action: ActionBinding; requester(request: IncomingMessage): VerifiedActor };
   };
   close(): Promise<void>;
 }
