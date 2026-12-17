@@ -2026,6 +2026,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/capabilities.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/catalogue-media.ts",
       "class": "public-output"
     },

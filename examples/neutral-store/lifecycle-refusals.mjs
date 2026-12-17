@@ -148,6 +148,36 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   fulfillment_stock_current_idempotency_conflict: owner,
   ...buildGuidance,
   starter_acquisition_seed_conflict: verifySeed,
+  starter_cutover_database_required: {
+    cause: 'Managed startup requires a fixed application build and a runtime database.',
+    fix: 'Supply the runtime database target and remove fixture, static root and development overrides.',
+    recheck: 'Start the packaged host with --managed-cutover-file and the approved database target.',
+  },
+  starter_cutover_record_invalid: {
+    cause: 'The approved record is unavailable or invalid for the selected configuration.',
+    fix: 'Mount the approved read-only record for this configuration outside all client outputs.',
+    recheck: 'Restart the packaged host with --managed-cutover-file.',
+  },
+  starter_cutover_identity_mismatch: {
+    cause: 'The mounted jobs do not match the approved store and build.',
+    fix: 'Keep workers fenced and restore the approved store composition and build together.',
+    recheck: 'Check the store and build identifiers before retrying managed startup.',
+  },
+  starter_cutover_job_missing: {
+    cause: 'A required job has no executable handler in the mounted composition.',
+    fix: 'Keep workers fenced and restore the approved job handlers without dropping required jobs.',
+    recheck: 'Restart with the same approved job list and verify the worker handoff separately.',
+  },
+  starter_cutover_artifact_mismatch: {
+    cause: 'The source or client builds differ from the approved artifacts.',
+    fix: 'Restore the exact approved source and client builds together. Keep the approved record unchanged.',
+    recheck: 'Retry managed startup with the matching immutable release.',
+  },
+  starter_order_evidence_unavailable: {
+    cause: 'The starter could not read this checkout order for the selected store.',
+    fix: 'Verify the original order UUID, configuration, database availability and runtime access. Keep all effects on hold.',
+    recheck: 'Run `./lifecycle order-evidence <order-uuid> --configuration <id>` inside the application container.',
+  },
   starter_activation_repair_refused: {
     cause: 'Activation requires one initial subscription order with a settled sandbox payment in the selected store.',
     fix: 'Check the original order UUID, configuration and capture. Do not retry payment.',

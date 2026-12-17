@@ -328,7 +328,7 @@ Proof diagnostics carry only step names, exit codes, and reason codes.
 
 ## Rehearse a subscription cutover
 
-For a store with scheduled jobs, use the programmatic host entry. On a
+For a store with scheduled jobs, pin the launch command and its inputs. On a
 trusted, immutable candidate build, call `starterArtifacts()` from the host
 server module. Save the result with your release record outside the store.
 It covers the starter build inputs and the discovered client outputs,
@@ -344,7 +344,17 @@ build ID and required job IDs from the operating schedule.
    Verify the inventory with the migration runner and stop on drift.
    Compare the restored checkpoints before writes. Apply the upgrade and migrations. Check each outstanding job lease and reconcile uncertain payments
    with the original provider. Wait for leases to expire before taking over.
-3. Start a fresh process with the same immutable layout. Pass
+3. Start a fresh process with the same immutable layout. For managed CLI
+   launches, mount a trusted read-only JSON record outside the store with
+   `configuration` (the configuration ID), `storeId`, `buildId`,
+   `requiredJobIds` (a non-empty array) and `artifacts` (the saved result).
+   Pin `npm start -- --managed-cutover-file /run/release.json --database-url-file /run/runtime-url`
+   in the supervisor, adding `--configuration` for a non-default configuration.
+   The host checks the record before database composition. Never regenerate
+   it at startup. The supervisor must prevent omission of the flag or
+   replacement of the record. The check does not verify lease expiry,
+   database identity or external scheduler delivery.
+   For programmatic launches pass
    `{ dataMode: 'database', cutover: { storeId, buildId, requiredJobIds, artifacts } }`
    as the fourth argument of `createApplication`. Supply the saved values.
    The opt-in check runs before listen. A missing executable job, different

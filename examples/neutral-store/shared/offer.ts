@@ -325,6 +325,15 @@ export function bundleContents(card: BundleCard, choice: BundleChoice): readonly
   return items;
 }
 
+// Passing this profile gate still requires validation of the actual lines and a fresh quote.
+export function selectionRestriction(config: StoreConfig, mixed: boolean, independent: boolean) {
+  if (config.offer.purchaseSelectionVersion !== 2) return 'v2_disabled';
+  if (config.purchase.taxBasis === 'tax_exclusive') return 'exclusive_tax';
+  if ((mixed || independent) && config.quote.acquisition.enabled) return 'acquisition_enabled';
+  if (independent && config.offer.independentRenewals !== true) return 'independent_disabled';
+  return null;
+}
+
 /** Fresh v2 admission also reuses each mode’s existing catalogue and plan rules. */
 export function validateCheckoutCart(config: StoreConfig, input: unknown,
   products: readonly StarterCatalogueItem[] = config.offer.products): ParsedCheckout {
@@ -334,13 +343,9 @@ export function validateCheckoutCart(config: StoreConfig, input: unknown,
   const { lines, subscription } = parsed.selection;
   const recurring = lines.filter(line => line.mode === 'subscription');
   const mixed = recurring.length > 0 && recurring.length < lines.length;
-  if (config.offer.purchaseSelectionVersion !== 2 || config.purchase.taxBasis === 'tax_exclusive'
-    || (mixed && config.quote.acquisition.enabled)) {
-    return { ok: false, issues: [{ code: 'purchase_mode_unavailable' }] };
-  }
-  let totalUnits = 0;
   const groups = subscription?.groups;
-  if (groups && (config.offer.independentRenewals !== true || config.quote.acquisition.enabled)) return fail('purchase_mode_unavailable');
+  if (selectionRestriction(config, mixed, !!groups)) return fail('purchase_mode_unavailable');
+  let totalUnits = 0;
   const batches = groups ?? [{ cadenceDays: subscription?.cadenceDays ?? null, lineKeys: recurring.map(line => line.lineKey) }];
   for (const batch of [...batches, null]) {
     const mode = batch ? 'subscription' : 'one_time';

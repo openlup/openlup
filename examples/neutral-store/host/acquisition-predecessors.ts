@@ -6,6 +6,7 @@ import { createPostgresSandboxPaymentSimulator } from '@openlup/platform/payment
 import { AcquisitionTermsError, ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import { demoAcquisitionPromotion } from '../shared/quote-config.ts';
 import type { StoreConfig } from '../shared/config.ts';
+import { starterDiagnostic } from '../shared/refusals.ts';
 import { isInitialCheckoutOrder } from './recurring-fence.ts';
 import type { AcquisitionFinancialPolicy, CommerceQuoteDiscount, CreateQuoteResponse } from '@openlup/platform/pricing';
 import type { PromotionRow } from '@openlup/core/promo';
@@ -18,6 +19,35 @@ import { isRecord, isStoredPurchaseSelection, type PurchaseSelection } from '../
 import { MAX_DISCLOSURE_BYTES, ROSCA_DISCLOSURE_VERSION_PREFIX, utf8ByteLength } from '../shared/rosca-disclosure.ts';
 
 type AcceptedQuoteSnapshot = CreateQuoteResponse | CreateExclusiveQuoteResponse;
+
+// This snapshot describes requests and renewal exceptions. It grants no authority to retry or refund.
+export async function orderEvidence(db: Pool, config: StoreConfig, orderRef: string) {
+  const { rows } = await db.query(`WITH target AS (
+    SELECT o.id,o.client_id FROM public.commerce_orders o WHERE o.id=$1
+      AND o.metadata#>>'{quoteSnapshot,quote,context,starterRequest}' IS NOT NULL
+      AND (o.metadata#>>'{catalogAdmissionSubmit,ownerNamespace}'=$2 OR
+        (NOT o.metadata ? 'catalogAdmissionSubmit' AND EXISTS (SELECT 1 FROM public.fulfillment_inventory_reservations f
+          WHERE f.purchase_order_id=o.id AND f.source_key=$2)))
+    ), linked AS (
+      SELECT a.subscription_id FROM target t JOIN public.subscription_activations a ON a.order_id=t.id AND a.client_id=t.client_id
+      UNION SELECT g.subscription_id FROM target t CROSS JOIN LATERAL public.subscription_purchase_group_links(t.id,NULL) g
+    )
+    SELECT t.id AS "orderRef",
+      ARRAY(SELECT jsonb_build_object('requestRef',r.id,'decision',r.status,'refundMode',r.refund_mode)
+        FROM public.commerce_return_requests r WHERE r.order_id=t.id ORDER BY r.requested_at,r.id LIMIT 101) AS requests,
+      ARRAY(SELECT jsonb_build_object('operationRef',op.id,'state',op.state,'nextAction',
+        CASE WHEN op.state='refused' THEN 'merchant_review' ELSE 'reconcile_original_attempt' END)
+        FROM linked JOIN public.subscription_renewal_operations op USING(subscription_id)
+        WHERE op.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed' AND op.state IN ('refused','attempt_prepared')
+        ORDER BY op.scheduled_at,op.id LIMIT 101) AS exceptions
+    FROM target t`, [orderRef, 'starter-demo:' + config.id]);
+  const result = rows[0];
+  if (!result) return null;
+  return { schemaVersion: 1, orderRef: result.orderRef, nextAction: 'manual_review',
+    returnLines: 'unknown', returnRequests: result.requests.slice(0, 100), netFixedExceptions: result.exceptions.slice(0, 100),
+    truncated: result.requests.length > 100 || result.exceptions.length > 100,
+    receipt: 'unknown', inventory: 'unknown', payment: 'unknown', communication: 'unknown' };
+}
 
 // Read only the accepted document. Resuming an order must not consult today's offer.
 function acceptedPurchaseSelection(snapshot: AcceptedQuoteSnapshot): PurchaseSelection | undefined {
@@ -173,27 +203,50 @@ export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string, 
   };
 }
 
+type GapRow = {
+  orderRef: string;
+  ageSeconds: number | null;
+  operation: 'activation' | 'renewal_attachment' | 'purchase_group';
+  nextAction: 'repair-activation' | 'escalate';
+  groups: { cadenceDays: number; status: 'pending' | 'refund_required' }[] | null;
+  position: string;
+};
+
 // Local runtime operators only. Mirror paidOrderState, including a partially
 // attached renewal after activation. Never return customer or payment details.
-export async function listPaidActivationGaps(db: Pool, config: StoreConfig) {
-  const { rows } = await db.query(`SELECT o.id AS "orderRef",
+export async function listPaidActivationGaps(db: Pool, config: StoreConfig, cursor?: string) {
+  // A position never grants authority. Reapply the namespace on every live page.
+  const prefix = 'v1:' + config.id + ':';
+  const position = cursor?.startsWith(prefix) && cursor.length <= 256
+    ? /^(-?[0-9]{1,14}(?:[.][0-9]{1,6})?|-?Infinity):([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/u.exec(cursor.slice(prefix.length))
+    : null;
+  if (cursor !== undefined && !position) throw starterDiagnostic('starter_activation_repair_refused');
+  const { rows } = await db.query<GapRow>(`SELECT o.id AS "orderRef",
+      coalesce(extract(epoch FROM i.settled_at),'Infinity'::numeric)::text AS position, pending.groups,
       CASE WHEN i.settled_at IS NOT NULL THEN greatest(0, floor(extract(epoch FROM statement_timestamp()-i.settled_at)))::int END AS "ageSeconds",
-      CASE WHEN a.state='provisional' THEN 'activation' ELSE 'renewal_attachment' END AS operation,
-      CASE WHEN i.channel_key='sandbox' AND NOT pending.group_pending THEN 'repair-activation' ELSE 'escalate' END AS "nextAction"
+      CASE WHEN a.state='provisional' THEN 'activation'
+           WHEN t.subscription_id IS NULL THEN 'renewal_attachment' ELSE 'purchase_group' END AS operation,
+      CASE WHEN i.channel_key='sandbox' AND pending.groups IS NULL THEN 'repair-activation' ELSE 'escalate' END AS "nextAction"
     FROM public.commerce_orders o
     JOIN public.subscription_activations a ON a.order_id=o.id AND a.client_id=o.client_id
     JOIN public.commerce_settlement_intents i ON i.order_id=o.id AND i.status='settled'
     LEFT JOIN public.subscription_renewal_terms t ON t.subscription_id=a.subscription_id
-    CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM public.subscription_purchase_group_links(o.id,NULL) g
-      WHERE g.order_id=o.id AND g.status IN ('pending','refund_required')) AS group_pending) pending
+    CROSS JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('cadenceDays',g.cadence_days,'status',g.status)
+      ORDER BY g.cadence_days) AS groups FROM public.subscription_purchase_group_links(o.id,NULL) g
+      WHERE g.order_id=o.id AND g.status IN ('pending','refund_required')) pending
     WHERE o.status IN ('paid','fulfillment_pending','fulfilled') AND a.state IN ('provisional','active')
-      AND (t.subscription_id IS NULL OR pending.group_pending)
+      AND (t.subscription_id IS NULL OR pending.groups IS NOT NULL)
+      AND ($2::numeric IS NULL OR (coalesce(extract(epoch FROM i.settled_at),'Infinity'::numeric),o.id) > ($2::numeric,$3::uuid))
       AND o.metadata#>>'{quoteSnapshot,quote,context,starterRequest}' IS NOT NULL
       AND (o.metadata#>>'{catalogAdmissionSubmit,ownerNamespace}'=$1 OR
         (NOT o.metadata ? 'catalogAdmissionSubmit' AND EXISTS (SELECT 1 FROM public.fulfillment_inventory_reservations f
           WHERE f.purchase_order_id=o.id AND f.source_key=$1)))
-    ORDER BY i.settled_at, o.id, i.id LIMIT 101`, [`starter-demo:${config.id}`]);
-  return { gaps: rows.slice(0, 100), truncated: rows.length > 100 };
+    ORDER BY coalesce(extract(epoch FROM i.settled_at),'Infinity'::numeric),o.id LIMIT 101`,
+  [`starter-demo:${config.id}`, position?.[1] ?? null, position?.[2] ?? null]);
+  const last = rows.length > 100 ? rows[99] : undefined;
+  const gaps = rows.slice(0, 100).map(({ orderRef, ageSeconds, operation, nextAction, groups }) =>
+    ({ orderRef, ageSeconds, operation, nextAction, ...(groups ? { groups } : {}) }));
+  return { gaps, truncated: !!last, nextCursor: last ? prefix + last.position + ':' + last.orderRef : null };
 }
 
 /** Operator retry for one initial order. Resolve both the accepted receipt and

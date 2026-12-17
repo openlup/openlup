@@ -46,12 +46,13 @@ const lines = [
 
 // A fresh process has only the original order ID and the installed starter's
 // default configuration (v2 off). Pass only the password-free URL on the command line.
-async function repairCommand(orderId, expectedExit = 0, configuration = config.id) {
+async function repairCommand(orderId, expectedExit = 0, configuration = config.id, cursor) {
   const url = new URL(fixture.runtimeUrl);
   const password = decodeURIComponent(url.password);
   url.password = '';
   url.protocol = 'postgresql:';
   const child = spawn(process.execPath, ['./application/lifecycle.mjs', ...(orderId ? ['repair-activation', orderId] : ['activation-gaps']),
+    ...(cursor ? ['--cursor', cursor] : []),
     '--configuration', configuration, '--database-url', url.href], {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { PGPASSWORD: password, PGOPTIONS: '-c lock_timeout=150ms' },
@@ -316,11 +317,91 @@ async function renew(orderRef, days, today, second, regular) {
   }
 }
 
+async function checkPages(orderRef) {
+  const { listPaidActivationGaps, orderEvidence } = await import('./application/host/acquisition-predecessors.ts');
+  const empty = await orderEvidence(runtime, config, orderRef);
+  assert.deepEqual(empty.returnRequests, []);
+  assert.deepEqual(empty.netFixedExceptions, []);
+  assert.equal(await orderEvidence(runtime, { ...config, id: 'coffee' }, orderRef), null);
+  const db = await owner.connect();
+  try {
+    await db.query('BEGIN');
+    const page = cursor => listPaidActivationGaps(db, config, cursor);
+    assert.deepEqual((await page()).gaps, []);
+    const line = (await db.query('SELECT id FROM public.commerce_order_items WHERE order_id=$1 LIMIT 1', [orderRef])).rows[0].id;
+    const request = randomUUID();
+    await db.query("INSERT INTO public.commerce_return_requests(id,order_id,reason_code,status,refund_mode,customer_note) VALUES ($1,$2,'other','approved','partial','private')", [request,orderRef]);
+    await db.query("INSERT INTO public.commerce_return_lines(return_request_id,order_item_id,quantity,restock_disposition,sku) VALUES ($1,$2,1,'quarantine','frozen')", [request,line]);
+    const seedOperation = state => db.query("INSERT INTO public.subscription_renewal_operations " +
+      "(subscription_id,scheduled_at,cycle_number,identity_key,operation_fingerprint,cycle_snapshot,state,claim_token,claimed_by,claimed_at,lease_expires_at,terminal_at,terminal_outcome) " +
+      "SELECT subscription_id,now()+$2::int*interval '1 day',$2,repeat('a',64)||$3,repeat('a',64),jsonb_build_object('pricingSnapshot',jsonb_build_object('pricingMode','net_fixed'))," +
+      "$3,gen_random_uuid(),'test',now(),now()+interval '1 minute',CASE WHEN $3='refused' THEN now() END,CASE WHEN $3='refused' THEN 'refused' END " +
+      "FROM public.subscription_activations WHERE order_id=$1 RETURNING id", [orderRef,state==='refused'?1:2,state]);
+    const failed = (await seedOperation('refused')).rows[0].id;
+    const pending = (await seedOperation('attempt_prepared')).rows[0].id;
+    for (let attempt=0;attempt<2;attempt++) {
+      const report = await orderEvidence(db,config,orderRef);
+      assert.deepEqual(report.returnLines, 'unknown');
+      assert.deepEqual(report.returnRequests, [{ requestRef: request, decision: 'approved', refundMode: 'partial' }]);
+      assert.deepEqual(report.netFixedExceptions, [
+        { operationRef: failed, state: 'refused', nextAction: 'merchant_review' },
+        { operationRef: pending, state: 'attempt_prepared', nextAction: 'reconcile_original_attempt' },
+      ]);
+      assert.equal(report.payment, 'unknown');
+      assert.equal(report.inventory, 'unknown');
+      assert.equal(report.nextAction, 'manual_review');
+    }
+    // Test group-only gaps on an active subscription with existing terms.
+    await db.query("INSERT INTO public.subscription_purchase_groups(order_id,cadence_days,source_ordinals,status) " +
+      "VALUES ($1,14,'{1}','pending'),($1,56,'{2}','refund_required')", [orderRef]);
+    const [group] = (await page()).gaps;
+    assert.equal(group.operation, 'purchase_group');
+    assert.equal(group.nextAction, 'escalate');
+    assert.deepEqual(group.groups, [{ cadenceDays: 14, status: 'pending' }, { cadenceDays: 56, status: 'refund_required' }]);
+    // The cursor must preserve sub-millisecond precision across equal settlement instants.
+    const add = (count, instant = '2024-01-01T00:00:00.123456Z') => db.query("WITH orders AS (INSERT INTO public.commerce_orders " +
+      "(client_id,currency_code,total_amount_minor,status,metadata) " +
+      "SELECT client_id,currency_code,total_amount_minor,'paid',metadata FROM public.commerce_orders " +
+      "CROSS JOIN generate_series(1,$2::int) WHERE id=$1 RETURNING *), " +
+      "activations AS (INSERT INTO public.subscription_activations(order_id,client_id,cadence_days,declare_idempotency_key) " +
+      "SELECT id,client_id,28,id::text FROM orders) " +
+      "INSERT INTO public.commerce_settlement_intents(order_id,channel_key,status,amount_minor,currency_code,open_idempotency_key,settled_at) " +
+      "SELECT id,'external','settled',total_amount_minor,currency_code,id::text,$3::timestamptz FROM orders", [orderRef,count,instant]);
+    await add(99);
+    assert.equal((await page()).truncated, false);
+    await add(1);
+    const first = await page();
+    assert.equal(first.gaps.length, 100);
+    assert.equal(first.truncated, true);
+    assert.ok(first.nextCursor);
+    assert.equal((await page(first.nextCursor)).gaps[0].orderRef, orderRef);
+    await assert.rejects(listPaidActivationGaps(db, configurations.coffee, first.nextCursor), /starter_activation_repair_refused/);
+    await assert.rejects(page('invalid'));
+    await add(104);
+    const start = await page();
+    const middle = await page(start.nextCursor);
+    const last = await page(middle.nextCursor);
+    assert.deepEqual([start.gaps.length, middle.gaps.length, last.gaps.length], [100, 100, 5]);
+    assert.equal(last.nextCursor, null);
+    const rows = [...start.gaps, ...middle.gaps, ...last.gaps];
+    assert.equal(new Set(rows.map(row => row.orderRef)).size, 205);
+    assert.ok(rows.every(row => row.nextAction === 'escalate'));
+    // Resolving an earlier gap must not shift the next page. Newer rows remain visible.
+    await db.query("DELETE FROM public.subscription_activations WHERE order_id=$1", [start.gaps[0].orderRef]);
+    await add(1, '2025-01-01T00:00:00Z');
+    const resumed = await page(start.nextCursor);
+    assert.deepEqual(resumed.gaps.map(row => row.orderRef), middle.gaps.map(row => row.orderRef));
+    assert.equal((await page(resumed.nextCursor)).gaps.length, 6);
+  } finally { await db.query('ROLLBACK'); db.release(); }
+}
+
 async function proveRecovery() {
   const { orderRef, read, amount } = await capture('mixed-restart@example.test');
   const findGap = async configuration => (await repairCommand(null, 0, configuration)).gaps.find(row => row.orderRef === orderRef);
   assert.equal(await findGap('coffee'), undefined);
-  const gap = await findGap(config.id);
+  const cursor = 'v1:' + config.id + ':0:' + orderRef;
+  await repairCommand(null, 2, 'coffee', cursor);
+  const gap = (await repairCommand(null, 0, config.id, cursor)).gaps.find(row => row.orderRef === orderRef);
   assert.equal(gap.nextAction, 'repair-activation');
   assert.equal(gap.operation, 'activation');
   assert.ok(Number.isInteger(gap.ageSeconds) && gap.ageSeconds >= 0);
@@ -344,6 +425,7 @@ async function proveRecovery() {
   assert.equal((await findGap(config.id)).operation, 'renewal_attachment');
   const runs = await Promise.all([repairCommand(orderRef), repairCommand(orderRef)]);
   assert.equal(await findGap(config.id), undefined);
+  await checkPages(orderRef);
   for (const result of runs) assert.deepEqual(result, { subscriptionId, renewalAttachment: 'complete' });
   assert.deepEqual(await read(), { status: 'paid', orderRef, purchaseLines: lines });
   const counts = async () => (await owner.query("SELECT " +

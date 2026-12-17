@@ -51,6 +51,8 @@ const EXCLUDED_STARTER_POLICY_EXPORTS: Readonly<Record<string, string>> = {
     'Address, phone, and tax-ID normalization and checksum validation behavior, not a data value setting.',
   'quote-shipping.ts#createQuoteShipping':
     'Shipping-policy composition adapter consuming offer.shippingMinor and offer.freeShippingFromMinor, not a standalone setting.',
+  'quote-shipping.ts#ownsDefaultShipping':
+    'Checks whether the default shipping resolver was created for this exact configuration object. It exposes no editable policy value.',
   'renewal-policy.ts#renewalPolicy':
     'Application-owned post-renewal callback hook (behavior, not a data value).',
   'renewal.config.ts#accountPreferencePolicy':
