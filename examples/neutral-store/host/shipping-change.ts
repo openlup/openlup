@@ -60,7 +60,7 @@ export function previewShippingChange({ config, source, base, target, owner }: R
 
 function repository(root: string, index?: string) {
   return (args: string[], input?: string) => execFileSync('git', args, {
-    cwd: root, encoding: 'utf8', input, env: { PATH: env.PATH, HOME: env.HOME, ...(index ? { GIT_INDEX_FILE: index } : {}) },
+    cwd: root, encoding: 'utf8', input, stdio: 'pipe', env: { PATH: env.PATH, HOME: env.HOME, ...(index ? { GIT_INDEX_FILE: index } : {}) },
   });
 }
 
@@ -132,15 +132,17 @@ function createReviewBranch(root: string, request: Request, candidate: string, a
     indexed(['update-index', '--cacheinfo', '100644', blob, file]);
     const tree = indexed(['write-tree']).trim();
     const previous = git(['for-each-ref', '--format=%(objectname)', ref]).trim();
-    if (previous) {
-      if (git(['show', '-s', '--format=%T %P', previous]).trim() !== tree + ' ' + base) {
-        throw new Error('shipping_change_conflict');
-      }
-      recheck();
-    } else {
-      const commit = indexed(['commit-tree', tree, '-p', base, '-m', 'Change free shipping threshold for ' + request.config.id]).trim();
-      recheck();
-      git(['update-ref', '--stdin'], 'verify HEAD ' + base + '\ncreate ' + ref + ' ' + commit + '\n');
+    if (previous && git(['show', '-s', '--format=%T %P', previous]).trim() !== tree + ' ' + base) {
+      throw new Error('shipping_change_conflict');
+    }
+    const commit = previous || indexed(['commit-tree', tree, '-p', base, '-m', 'Change free shipping threshold for ' + request.config.id]).trim();
+    recheck();
+    // Replay must verify the exact branch seen before reauthorization, together with HEAD.
+    const action = previous ? 'verify' : 'create';
+    try {
+      git(['update-ref', '--stdin'], 'verify HEAD ' + base + '\n' + action + ' ' + ref + ' ' + commit + '\n');
+    } catch (cause) {
+      throw new Error('shipping_change_conflict', { cause });
     }
     return ref;
   } finally {
