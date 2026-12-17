@@ -80,6 +80,33 @@ test('shipment list and missing detail use one read-only snapshot and release it
     ['COMMIT', 'release', 'COMMIT', 'release']);
 });
 
+for (const { failure, beforeRollback } of [
+  { failure: 'BEGIN', beforeRollback: ['BEGIN'] },
+  { failure: 'read', beforeRollback: ['BEGIN', 'read'] },
+  { failure: 'COMMIT', beforeRollback: ['BEGIN', 'read', 'COMMIT'] },
+  { failure: 'ROLLBACK', beforeRollback: ['BEGIN', 'read'] },
+]) {
+  test(`shipment read attempts rollback and releases its client when ${failure} rejects`, async () => {
+    const calls: string[] = [];
+    const queryError = new Error('shipment query failed');
+    const rollbackError = new Error('shipment rollback failed');
+    const failedQuery = failure === 'ROLLBACK' ? 'read' : failure;
+    const pool = { async connect() { return {
+      async query(sql: string) {
+        const command = sql === 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' ? 'BEGIN'
+          : sql.startsWith('WITH selected') ? 'read' : sql;
+        calls.push(command);
+        if (command === failedQuery) throw queryError;
+        if (command === 'ROLLBACK' && failure === 'ROLLBACK') throw rollbackError;
+        return { rows: command === 'read' ? [{ total: 0, shipments: null }] : [] };
+      }, release() { calls.push('release'); },
+    }; } } as unknown as Pool;
+    const action = composeE4Capabilities(pool, async () => true)['operator.shipments']!;
+    const expectedError = failure === 'ROLLBACK' ? rollbackError : queryError;
+    await assert.rejects(action({}, context), error => error === expectedError);
+    assert.deepEqual(calls, [...beforeRollback, 'ROLLBACK', 'release']);
+  });
+}
 
 for (const operation of ['operator.paymentLink', 'operator.replacement', 'operator.cancelFulfillment'] as const) {
   test(`${operation} rechecks human admin admission before validation and storage on every replay`, async () => {
