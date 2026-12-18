@@ -1,5 +1,5 @@
 import type { PaymentProviderProfile } from "@openlup/platform/payments/contracts";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { createPostgresInvoiceStore } from "@openlup/platform/invoicing";
 import { createPostgresCustomerOrderHistoryReadStore, readCustomerOrderDetail, toOrderMoneyHeader, toOrderMoneyItem } from "@openlup/platform/account-support";
@@ -11,6 +11,7 @@ import { taxReverseRequestV1Schema } from "@openlup/platform/tax/contracts";
 import { paidOrderState } from "../../examples/neutral-store/host/acquisition-predecessors.ts";
 import { orderRefunds } from "../../examples/neutral-store/shared/account-operation-schemas.ts";
 import { bundleFixture, makeBundleOrder } from "./checkoutBundleFixture.js";
+import { call } from "./subscriptionNativeFixture.js";
 import type { LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
 
 type Payment = (orderId: string, at: string, total: number, currency?: string, profile?: PaymentProviderProfile) => Promise<{
@@ -18,7 +19,66 @@ type Payment = (orderId: string, at: string, total: number, currency?: string, p
   refund(status: "partially_refunded" | "refunded", amount: number, label: string, key?: string, observation?: Record<string, unknown> | null): Promise<unknown>;
 }>;
 
-function harness(env: LifecycleInstallation, orderId: string, loseResponse = false) {
+export async function providerPayment(env: LifecycleInstallation, orderId: string, at: string, total = 190, currency = "XXX", profile?: PaymentProviderProfile) {
+  const channel = profile?.provider ?? "synthetic-provider";
+  const cumulative = profile?.refund_kind === "cumulative-snapshot";
+  function snapshot(amount: number) {
+    if (!profile || !cumulative) return {};
+    const [container, id] = profile.refund_operation_path!;
+    const [money, value] = profile.refund_amount_path!;
+    expect(money).toBe(container);
+    return { eventType: profile.refund_event_type, providerPaymentId: charge,
+      [container!]: { [id!]: charge, [value!]: amount } };
+  }
+  const operation = (name: string, args: unknown[]) => call(env.runtime, name, args);
+  const scope = { livemode: false, providerAccountRef: "fixture" }, key = `provider:${orderId}`, hash = "a".repeat(64);
+  const intent = await operation("payment_provider_intent_create", [
+    `intent:${orderId}`, "one_time_order", orderId, null, null, total, currency, {}, channel, at,
+  ]);
+  const intentId = intent.paymentIntent.id;
+  const prepared = await operation("payment_provider_attempt_prepare", [
+    `prepare:${orderId}`, intentId, channel, key, hash, "one_time_payment", null, {},
+  ]);
+  const attempt = prepared.paymentAttempt.id, charge = `charge_${attempt}`;
+  await operation("payment_provider_attempt_finalize", [
+    `finalize:${orderId}`, intentId, attempt, key, hash, charge, null, "processing", null, {}, {},
+  ]);
+  const event = async (label: string, succeeded: boolean, amount: number, refundIdempotencyKey?: string, observation?: Record<string, unknown> | null) => (await operation("payment_provider_event_ingest", [
+    channel, `evt:${orderId}:${label}`, succeeded ? "payment.succeeded" : "payment.refunded", charge,
+    intentId, attempt, profile?.refund_event_money_original ? total : amount, currency, true,
+    succeeded ? { ...scope, __paymentTruth: { fingerprint: "b".repeat(64), capturedAmountBasis: "provider_capture_v1" } } : {
+      ...scope, ...snapshot(amount),
+      refundIdempotencyKey, openlupEvidence: observation === null ? undefined : { refund: {
+        operationId: `evt:${orderId}:${label}`, originalPaymentMoney: { amountMinor: total, currency },
+        ...(observation ?? { kind: "event-delta", refundedMoney: { amountMinor: amount, currency } }),
+        ...(cumulative && { kind: "cumulative-snapshot", operationId: charge }),
+      } },
+    },
+  ])).paymentEvent.id;
+  const capture = async (label: string) => operation("payment_provider_result_apply", [
+    `apply:${orderId}:${label}`, intentId, await event(label, true, total), "succeeded", at,
+    null, null, null, "dunning", "/recover", "recovered", null,
+  ]);
+  const refund = async (status: "refunded" | "partially_refunded", amount: number, label: string = status, key?: string, observation?: Record<string, unknown> | null) => operation("payment_refund_apply_result", [
+    `apply:${orderId}:${label}`, intentId, await event(label, false, amount, key, observation), status, at, null, null, null,
+  ]);
+  expect(await capture("original")).toMatchObject({ paymentResult: { status: "succeeded", replayed: false } });
+  const settled = (await env.runtime.query("SELECT external_ref,id FROM public.commerce_settlement_intents WHERE id=$1", [intentId])).rows[0];
+  const dispute = async () => {
+    const { paymentEvent } = await operation("payment_provider_event_ingest", [
+      channel, `evt:${orderId}:chargeback`, "payment.disputed", charge, intentId, attempt, total, currency, true,
+      { ...scope, openlupEvidence: { refund: { kind: "full-reversal", reason: "chargeback",
+        operationId: `cb:${orderId}`, originalPaymentMoney: { amountMinor: total, currency } } } },
+    ]);
+    await operation("payment_refund_apply_result", [
+      `apply:${orderId}:chargeback`, intentId, paymentEvent.id, "disputed", at, null, null, null,
+    ]);
+    return paymentEvent.id;
+  };
+  return { capture, refund, dispute, intentId, attempt, fingerprint: createHash("sha256").update(settled.external_ref ?? settled.id).digest("hex") };
+}
+
+export function harness(env: LifecycleInstallation, orderId: string, loseResponse = false) {
   const calls: PaymentRefundCreateRequest[] = [];
   const capabilities = { providerKind: "synthetic-provider", supportedCurrencies: ["XXX", "XTS"],
     refundCreate: "supported", refundObservation: "supported" } as const;
@@ -258,6 +318,32 @@ export function installOrderRefundTests(getEnv: () => LifecycleInstallation, cap
     await payment.refund("refunded", 3899, "1");
     expect(await port.reconcile(evidence(rest, 1))).toMatchObject({ status: "settled", amountMinor: 3899 });
     expect(calls.map(c => c.money.amountMinor)).toEqual([3899]);
+  });
+
+  it("refunds the discounted component of a recurring six-pack once and leaves the loose extra intact", async () => {
+    const env = getEnv(), fixture = await bundleFixture(env, "XTS");
+    const a = await fixture.component(), b = await fixture.component();
+    const code = await fixture.offer({ [a]: 2, [b]: 4 }, 7799, "subscription",
+      { groups: [{ quantity: 2, skus: [a] }, { quantity: 4, skus: [b] }], editable: true, pricing: "fixed" });
+    const basket = await fixture.purchase([
+      { lineKey: "box", quantity: 1, mode: "subscription", bundle: { code, choices: [{ sku: a, quantity: 2 }, { sku: b, quantity: 4 }] } },
+      { lineKey: "extra", quantity: 1, mode: "one_time", sku: a },
+    ]);
+    const { orderId } = await basket.submit();
+    const payment = await capture(orderId, new Date().toISOString(), 11699, "XTS");
+    const { port, command, calls, evidence } = harness(env, orderId);
+    const index = basket.draft.lines.findIndex(line => line.sku === b && line.unitPriceGross.amountMinor === 1299);
+    expect(index).toBeGreaterThanOrEqual(0);
+    const component = command(index + 1);
+    expect(await port.request(component)).toMatchObject({ amountMinor: 1299, positions: [
+      { lineKey: basket.draft.context.purchaseSelection.lines[index]!.lineKey, quantity: 1, amountMinor: 1299 },
+    ] });
+    await payment.refund("partially_refunded", 1299, "1");
+    const settled = await port.reconcile(evidence(component, 1));
+    expect(settled).toMatchObject({ status: "settled", amountMinor: 1299 });
+    expect(await port.request(component)).toEqual({ ...settled, replayed: true });
+    expect(calls).toHaveLength(1);
+    await expect(port.request(command(index + 1))).rejects.toThrow("payment_refund_quantity_exceeded");
   });
 
   it("returns one of two equal bundles by source without consuming a share from its sibling", async () => {

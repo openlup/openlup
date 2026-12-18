@@ -33,7 +33,7 @@ const priorInventories = {
   "qualified-admin": "67f5e319f3724f45e1136ad939b11150a07e64d79bfacf746e05c9e28de46fdf"
 } as const;
 async function prepareLifecycleCluster(profile: LifecycleProfile) {
-  const container = await runPostgresContainer({ name: `lifecycle-closure-${profile}-${process.pid}`, password: "synthetic-conformance" });
+  const container = await runPostgresContainer({ name: `lifecycle-closure-${profile}-${process.pid}-${randomUUID()}`, password: "synthetic-conformance" });
   const pools: Pool[] = [];
   const pool = (connectionString: string, options?: string) => { const p = new Pool({ connectionString, options: `${options ?? ""} -c timezone=${lifecycleTimeZone}` }); pools.push(p); return p; };
   try {

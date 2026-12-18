@@ -249,6 +249,23 @@
       "@src",
       "@starter"
     ],
+    "tests/postgres/checkoutRecoveryStore.test.ts": [
+      "@src",
+      "@starter",
+      "tests/postgres/catalogPublicationFixture.ts",
+      "tests/postgres/checkoutBundleFixture.ts",
+      "tests/postgres/checkoutGroupFixture.ts",
+      "tests/postgres/checkoutOrderRefunds.ts",
+      "tests/postgres/checkoutRecoveryCart.ts",
+      "tests/postgres/checkoutRecoveryCommerce.ts",
+      "tests/postgres/checkoutRecoveryPrivacy.ts",
+      "tests/postgres/connectedStoreTransfer.fixture.ts",
+      "tests/postgres/m14ConnectedCatchup.ts",
+      "tests/postgres/m14OlderSnapshotRecovery.ts",
+      "tests/postgres/m19NoticeFixture.ts",
+      "tests/postgres/subscriptionLifecycleClosureFixture.ts",
+      "tests/postgres/subscriptionNativeFixture.ts"
+    ],
     "tests/postgres/checkoutRecoveryTokenPort.test.ts": [],
     "tests/postgres/checkoutRecoveryWaves.test.ts": [
       "@starter",
@@ -739,7 +756,9 @@
     ],
     "tests/postgres/neutralStorePurchaseContinuation.test.ts": [
       "@starter",
-      "tests/postgres/neutralStoreSavedCart.ts"
+      "tests/postgres/neutralStoreCutoverAccount.ts",
+      "tests/postgres/neutralStoreSavedCart.ts",
+      "tests/postgres/neutralStoreWorkerHandover.ts"
     ],
     "tests/postgres/neutralStoreQuote.test.ts": [
       "@starter",

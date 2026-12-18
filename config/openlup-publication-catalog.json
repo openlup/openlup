@@ -2838,6 +2838,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/templates/configure-box.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/templates/owned-client/manifest.json",
       "class": "public-output"
     },
@@ -32254,6 +32258,14 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/checkoutRecoveryCart.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/checkoutRecoveryCommerce.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/checkoutRecoveryInspection.test.ts",
       "class": "public-output"
     },
@@ -32270,6 +32282,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/checkoutRecoveryPrivacy.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/checkoutRecoveryRecreation.test.ts",
       "class": "public-output"
     },
@@ -32279,6 +32295,10 @@
     },
     {
       "path": "tests/postgres/checkoutRecoveryReminderSchedule.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/checkoutRecoveryStore.test.ts",
       "class": "public-output"
     },
     {
@@ -33074,6 +33094,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/neutralStoreCutoverAccount.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/neutralStoreOwnedAdapters.test.ts",
       "class": "public-output"
     },
@@ -33111,6 +33135,10 @@
     },
     {
       "path": "tests/postgres/neutralStoreUuid.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreWorkerHandover.ts",
       "class": "public-output"
     },
     {

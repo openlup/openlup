@@ -117,7 +117,18 @@ test('host approval follows the running store, resolver, policy and exact propos
     return true;
   }), /interrupted/);
   assert.equal(git('branch', '--list', 'shipping-*'), '');
+  const manual = { ...request, base: runtime.base };
+  const { report } = previewShippingChange(manual);
+  assert.deepEqual(proposal.report, report);
+  // A manual review cannot authorize an automated operation, or vice versa.
+  assert.throws(() => stageShippingChange(() => runtime, change, digest => digest === report.digest), /approval/);
+  assert.throws(() => publishShippingChange(root, manual, proposal.digest), /approval/);
+  assert.equal(git('branch', '--list', 'shipping-*'), '');
+  const manualRef = publishShippingChange(root, manual, report.digest);
   const staged = stageShippingChange(() => runtime, change, approved);
+  assert.notEqual(staged.ref, manualRef);
+  assert.equal(git('rev-parse', staged.ref + '^{tree}'), git('rev-parse', manualRef + '^{tree}'));
+  assert.equal(git('rev-parse', staged.ref + '^'), git('rev-parse', manualRef + '^'));
   assert.equal(staged.state, 'staged');
   assert.equal(staged.ref, 'refs/heads/shipping-' + proposal.digest);
   assert.deepEqual(stageShippingChange(() => runtime, change, approved), staged);

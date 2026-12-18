@@ -336,6 +336,106 @@ including the owned server output when present. Verify the runtime image
 and installed dependencies separately. Keep the approved store ID, job
 build ID and required job IDs from the operating schedule.
 
+### Switch only the application host
+
+Use this shorter rehearsal when both databases stay in place. Keep the public
+origin, application build, package lock, migration set, store configuration
+and provider bindings fixed. Inventory the commerce database, separate saved
+cart database if enabled, private object stores, quote keyring, login delivery,
+HTTP routes and every scheduled writer. Confirm the replacement can read the
+same private resources without the editor or management service. Keep other
+stores, preview environments and their service credentials separate.
+
+1. From the trusted full starter build, inspect the client digests and actual
+   job composition. Compare them with the approved release and schedule.
+   A missing client output, unknown job or unexpected identity stops the switch.
+
+   ```sh
+   node --input-type=module -e "import { starterArtifacts } from './host/server.ts'; console.log(JSON.stringify(starterArtifacts()))"
+   ./node_modules/.bin/openlup jobs doctor --app ./host/store-jobs.ts --runner-mode http-cron --json
+   ```
+
+2. Stage the read-only release record described below. Independently compare
+   each mounted database target with its trusted endpoint and database name.
+   Check the connected role, database and a store-specific checkpoint. A shared
+   SKU or the same database name on two servers cannot identify a store.
+3. Fence incoming writes and scheduler deliveries. Drain or stop the old
+   processes, reconcile uncertain provider results by their original keys and
+   wait for outstanding leases to expire. Never clear a lease to force takeover.
+   Start the replacement with the same configuration, private mounts and port.
+   For a default configuration with a file-backed quote keyring, use
+
+   ```sh
+   npm start -- --managed-cutover-file /run/release.json --database-url-file /run/runtime-url --quote-acceptance-key-file /run/quote-key.json
+   ```
+
+4. Probe through the original origin. Resume an interrupted checkout in the
+   same tab. After a lost payment response, read the original status before
+   any retry. Verify one settlement. Sign in again and check the same order
+   and saved selection. Demo cookies and the captured login mailbox are local
+   to a process and its working directory. Use fresh login delivery. Reject
+   old sessions, expired links and credentials from another store.
+5. Check a fresh sale against its prior review. Confirm the scheduler actually
+   reaches the authenticated route and one due renewal settles for the agreed
+   amount. Replay must leave the next cycle unchanged. Compare the checkpoints
+   and record interruption times. Repeat with management offline. If the
+   checks fail, keep both writers fenced until outstanding effects are known.
+   After any destination write, reconcile against the current databases before
+   routing traffic back.
+
+### Restore checkout on separate databases
+
+Use this checklist when the data must move too. Keep the application build,
+configuration and database profile fixed. Start with a rehearsal on disposable
+targets. Name the source, target, operator, cutover window and recovery time
+limit. A planned move must lose zero accepted obligations.
+
+1. **Inventory first.** Give every populated resource an owner and a disposition.
+   Compare the actual installation with the connected-store inventory. Stop if
+   any resource or outstanding effect lacks a recovery path.
+
+   | Resource | Action |
+   | --- | --- |
+   | Commerce database | Transfer the admitted rows together, including bundle prices and components, paid orders, consent, retry keys, renewal groups, method references, frozen cycles, stock, outbox and private notice records. |
+   | Account carts | Install the same cart schema on a separate empty database. Move every `starter_account_carts` row with its configuration, customer ID, revision, selection and absolute expiry. Preserve cleared rows. |
+   | Documents and private objects | Inventory keys, versions, access, lengths, metadata and checksums. Copy the pinned versions and verify destination bytes and access. |
+   | Target installation | Keep target roles, grants, installation key and migration history. Rebuild derived projections before relying on them. |
+   | Identity and external authority | Keep the same identity mapping, original quote keyring, payment account, signing keys and provider bindings under their owners. Reissue demo sessions. Preserve the existing browser continuation key. Moving data grants no charging authority. |
+
+2. **Freeze the source.** Stop checkout, account and administrative writes,
+   imports, scheduled work, deliveries and callbacks. Buffer incoming events
+   durably. Wait out leases and reconcile pending charges, refunds, notices
+   and shipments with their owners. Keep the destination closed. Take one
+   consistent backup across both databases and objects under that fence.
+   Seal the manifest separately and restrict access to all copies.
+3. **Restore and compare.** Verify the seal. Use a pristine target with the
+   matching release and privacy declaration. Restore the commerce packet,
+   carts and objects. Compare all rows, order and settlement counts, amounts
+   by currency and status, renewal dates, consent, queue entries and object
+   checksums. Use complete refund evidence for the same installation, account,
+   provider, capture and cutoff. Missing coverage leaves the balance unknown.
+4. **Before serving**, reapply later erasures from the independent request log.
+   Recheck campaign retirement against the restored definition and row version.
+   Sign in again and check cart expiry and revision conflicts. Resolve each
+   discrepancy. Admit one writer per operation. Verify a new paid sale, a
+   refund and a due renewal. Repeat their commands and check that each effect
+   occurred once. Record downtime, backup age, recovery time, discrepancies,
+   provider status and costs.
+5. **Practise both returns.** Before the first destination write, stop the
+   target and resume only the source. After a destination write, fence both
+   sides. Repair the target in place or reconcile and copy every later change
+   back before resuming the source. Never replay a stale snapshot over new
+   sales or erasures.
+
+The repository rehearsal lives in `tests/postgres/checkoutRecoveryStore.test.ts`
+in a platform checkout with Docker. It uses two disposable PostgreSQL
+clusters, a private receipt file and synthetic payments. The connected-store
+adapter is repository code. The installed portability helpers cover bounded
+rows or objects only. Repeat the procedure with your own hosts, writers and
+providers before making a recovery commitment.
+
+### Restore or upgrade during a cutover
+
 1. Fence writers and workers. Record the last paid order and account checkpoints
    and back up the database, roles and matching application tree. Keep the
    previous tree available. Test restoration on a separate database host.

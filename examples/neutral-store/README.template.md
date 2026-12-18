@@ -62,6 +62,11 @@ value does not configure either lifecycle command. Use a separate application
 directory, `COMPOSE_PROJECT_NAME`, and port for each concurrent demo.
 A configured `publicOrigin` still governs request authority.
 
+Moving the full starter to a new host with the same databases?
+[Rehearse the host switch](docs/proof.md#switch-only-the-application-host)
+to verify checkout recovery, sign-in and the first scheduled renewal.
+If the data must move too, [restore checkout on separate databases](docs/proof.md#restore-checkout-on-separate-databases).
+
 Read `node_modules/@openlup/core/docs/guide/README.md` after installation.
 `how-to/build/customize-the-starter.md` explains the local demonstration, edit
 loop, owned configuration and application-file upgrades. `docs/proof.md` gives the current verification recipe and links the extraction
@@ -144,6 +149,14 @@ missing required export means you need more evidence before enabling that flow.
 Use the running store to verify the resolver, provider, active catalogue and
 scheduled jobs. A selection marked `requires_quote` still needs a fresh quote
 and buyer acceptance. The native retry schedule skips net-fixed obligations.
+
+When the report includes `declaredOffer`, check its currency before converting
+the requested threshold to minor units. `shippingMinor` and
+`freeShippingFromMinor` describe the local configuration. The counts
+`oneTime` and `subscription` include products that allow both modes.
+`both` counts those products once. Verify the requested SKU and its
+selector on the running store before editing the UI. A choice between
+modes on one product does not imply a mixed checkout.
 
 ## Preview a shipping threshold change
 
