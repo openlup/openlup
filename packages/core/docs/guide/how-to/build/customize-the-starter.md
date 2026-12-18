@@ -1242,30 +1242,54 @@ the owned source. Rebuild and recreate only the application service so the
 running host sees your edits and continues to use the published SKU and live
 price in the existing database.
 
-From the extracted application root, with the original database service
-running, set `CONFIGURATION` and `PORT` to the values used at installation.
-The command below uses the coffee profile on the default loopback port and
-reads the existing project name and runtime credential path. Keep the same
-project, configuration and port for each rebuild in this check.
+From the extracted application root, run `docker compose ls` and set `PROJECT`
+to the existing starter project for that directory. Set `PORT` to the port
+used at installation. The example uses `4319`. Leave the database and application
+running so the rebuild can reuse the application's start command, including
+its active configuration.
 
 ```sh
+export PROJECT=your-starter-project
+export PORT=4319
 (
   set -e
-  PROJECT=$(cat .context/compose-project)
-  : "${PROJECT:?Run this from the installed application directory}"
-  CONFIGURATION=coffee
-  PORT=4319
+  : "${PROJECT:?Set PROJECT to the existing starter project}"
+  : "${PORT:?Set PORT to the installed listener port}"
   RUNTIME_SOURCE="$HOME/.local/state/openlup/neutral-store/$PROJECT/runtime-password"
-  test -r "$RUNTIME_SOURCE"
-  OPENLUP_STARTER_RUNTIME_SOURCE="$RUNTIME_SOURCE" \
-  OPENLUP_STARTER_PREFLIGHT_HANDOFF=/dev/null OPENLUP_STARTER_PORT="$PORT" \
-    docker compose --project-name "$PROJECT" -f compose.yaml -f - \
-      up --build --no-deps --force-recreate --wait application <<EOF
-services:
-  application:
-    command: ['node', '--experimental-strip-types', 'lifecycle.mjs', 'serve-demo',
-      '--configuration', '$CONFIGURATION', '--port', '$PORT', '--listen', '0.0.0.0',
-      '--catalogue-publication-password-file', '/application/.context/catalogue-builds/.publication-password']
+  export OPENLUP_STARTER_RUNTIME_SOURCE="$RUNTIME_SOURCE"
+  export OPENLUP_STARTER_PREFLIGHT_HANDOFF=/dev/null OPENLUP_STARTER_PORT="$PORT"
+  APPLICATION=$(docker compose --project-name "$PROJECT" -f compose.yaml \
+    ps --status running --quiet application)
+  case "$APPLICATION" in
+    ''|*[!0-9a-f]*)
+      printf '%s\n' 'Select a project with exactly one running application container.' >&2
+      exit 1 ;;
+  esac
+  PROJECT_DIR=$(docker inspect --type container --format \
+    '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$APPLICATION")
+  if [ "$PROJECT_DIR" != "$(pwd -P)" ]; then
+    printf '%s\n' 'Run this from the selected project’s application directory.' >&2
+    exit 1
+  fi
+  START_COMMAND=$(docker inspect --type container --format '{{json .Config.Cmd}}' "$APPLICATION")
+  OVERRIDE=$(node -e '
+    const [source, port] = process.argv.slice(1);
+    const args = JSON.parse(source);
+    if (!Array.isArray(args) || !args.includes("serve-demo") ||
+        !args.includes("--port") || args[args.indexOf("--port") + 1] !== port) {
+      console.error("Use the running starter and its installed listener port.");
+      process.exit(1);
+    }
+    const command = args.map(arg => arg.replaceAll("$", () => "$$"));
+    console.log(JSON.stringify({ services: { application: { command } } }));
+  ' "$START_COMMAND" "$PORT")
+  if [ ! -r "$RUNTIME_SOURCE" ]; then
+    printf '%s\n' 'Restore access to the project’s existing runtime credential file.' >&2
+    exit 1
+  fi
+  docker compose --project-name "$PROJECT" -f compose.yaml -f - \
+    up --build --no-deps --force-recreate --wait application <<EOF
+$OVERRIDE
 EOF
 )
 ```
