@@ -1,4 +1,4 @@
-/** @experimental Offline communications adapter conformance and scripted transport fake. */
+/** Test-only re-export of the offline conformance runner from ./communications. */
 export { runCommunicationsAdapterConformance } from "../adapterConformance.js";
 export type {
   CommunicationsAdapterConformanceEvidence,

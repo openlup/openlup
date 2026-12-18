@@ -441,6 +441,25 @@ cycles alone cannot prevent timed resume.
 
 ## Resume a paid renewal after a stock shortage
 
+Use `stockWaitHealth` from `@openlup/platform/subscriptions`
+to compare authorized evidence with your existing alerts. Pass the same
+observation time to both checks. The function returns one result per input
+row in order and a separate stalled count. A secured case without a block
+reason can have `healthy: false` without counting as stalled. Keep your alert
+policy unchanged when comparing results.
+
+```ts
+import { stockWaitHealth } from "@openlup/platform/subscriptions";
+import type { StockWaitReadProjection } from "@openlup/platform/subscriptions/contracts";
+
+export function compare(rows: readonly StockWaitReadProjection[], at: Date, alerted: number) {
+  const { stalledCount } = stockWaitHealth(rows, at);
+  return { stalledCount, alerted, agrees: stalledCount === alerted };
+}
+```
+
+Check the [symbol exceptions](../reference/maturity.md) separately for
+the projection, database reader, admin page, operator summary and timeline.
 Import `createPostgresStockWaitReads` and `stockWaitTimeline` from
 `@openlup/platform/subscriptions`. For a native subscription, set
 `graph: "native"` in `options` and supply the `withReadSnapshot`,

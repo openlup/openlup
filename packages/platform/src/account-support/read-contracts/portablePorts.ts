@@ -7,7 +7,9 @@ import type {
   AdminClientsPortableSummaryResponse,
 } from "./portableContracts.js";
 
-/** Provider-neutral customer index used by the portable operator console. */
+/** Provider-neutral customer index used by the portable operator console.
+ * @experimental
+ */
 export interface ClientsPortableAdminReadPort {
   getPortableSummary(
     request: AdminClientsPortableSummaryRequest,

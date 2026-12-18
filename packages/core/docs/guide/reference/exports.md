@@ -45,7 +45,7 @@ Find an import subpath and its API report. API reports list every exported symbo
 | `./account-support` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/api/account-support.api.md) |
 | `./account-support/contracts` | capability | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/api/account-support-contracts.api.md) |
 | `./account-support/postgres` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/api/account-support-postgres.api.md) |
-| `./account-support/read-contracts` | capability | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/api/account-support-read-contracts.api.md) |
+| `./account-support/read-contracts` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/api/account-support-read-contracts.api.md) |
 | `./accounting` | capability | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/api/accounting.api.md) |
 | `./accounting/contracts` | capability | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/api/accounting-contracts.api.md) |
 | `./accounting/testing` | capability | testing | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/api/accounting-testing.api.md) |

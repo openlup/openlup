@@ -10,6 +10,7 @@ const managedOverlaySchema = z.record(z.string(), z.unknown());
 export const adminClientsPortableLifecycleStageSchema = z.enum([
   "lead", "waitlist", "tester", "customer", "inactive",
 ]);
+/** @experimental */
 export const adminClientsPortableSummaryRequestSchema = z.object({}).strict();
 export const adminClientsPortableSearchRequestSchema = z.object({
   query: z.string().trim().min(1).max(200),
@@ -30,6 +31,7 @@ export const adminClientsPortableSubjectSchema = z.object({
   lastActivityAt: nullableDateTimeSchema,
 }).strict();
 
+/** @experimental */
 export const adminClientsPortableSummaryResponseSchema = z.object({
   contractVersion: z.literal(CLIENTS_PORTABLE_CONTRACT_VERSION),
   summary: z.object({
@@ -62,10 +64,12 @@ export const adminClientsPortableSearchResponseSchema = z.object({
   pageSize: z.number().int().positive(),
 }).strict();
 
+/** @experimental */
 export const adminClientsPortableDetailRequestSchema = z.object({
   subjectId: subjectIdSchema,
 }).strict();
 
+/** @experimental */
 export const adminClientsPortableDetailResponseSchema = z.object({
   contractVersion: z.literal(CLIENTS_PORTABLE_CONTRACT_VERSION),
   subject: adminClientsPortableSubjectSchema,
@@ -78,10 +82,14 @@ export const adminClientsPortableDetailResponseSchema = z.object({
   managedOverlay: managedOverlaySchema.optional(),
 }).strict();
 
+/** @experimental */
 export type AdminClientsPortableSummaryRequest = z.infer<typeof adminClientsPortableSummaryRequestSchema>;
 export type AdminClientsPortableSearchRequest = z.infer<typeof adminClientsPortableSearchRequestSchema>;
 export type AdminClientsPortableSubject = z.infer<typeof adminClientsPortableSubjectSchema>;
+/** @experimental */
 export type AdminClientsPortableSummaryResponse = z.infer<typeof adminClientsPortableSummaryResponseSchema>;
 export type AdminClientsPortableSearchResponse = z.infer<typeof adminClientsPortableSearchResponseSchema>;
+/** @experimental */
 export type AdminClientsPortableDetailRequest = z.infer<typeof adminClientsPortableDetailRequestSchema>;
+/** @experimental */
 export type AdminClientsPortableDetailResponse = z.infer<typeof adminClientsPortableDetailResponseSchema>;

@@ -857,7 +857,10 @@ search, summary, detail and snapshot reads preserve their existing codecs and
 refusals. The existing recovery and lead-absorption commands keep their limits;
 subscription actions and contact correction still refuse by name. The separate
 `./account-support/read-contracts` entry exposes the existing portable-client and
-Customer 360 read schemas with CSP-safe initialization; it selects no Node driver.
+Customer 360 read schemas with CSP-safe initialization. It selects no Node driver.
+[Portable search and Customer 360 reads](../../packages/core/docs/guide/how-to/build/oms-stores.md)
+are stable. Portable summary and detail schemas, their types and
+`ClientsPortableAdminReadPort` remain experimental.
 `./account-support/contracts` remains type-only. Authentication, machine-read
 governance and optional diagnostic ports remain host composition. No diagnostic
 store or HTTP route is installed by these entries.
@@ -3812,7 +3815,11 @@ evidence, and `readOperatorSummary` for totals alone. Use `listEvidence` for up 
 2,000 open cases ordered by check time and `listCustomer` for up to 100 owned
 open cases ordered by opening time. The reader applies eligibility after the
 limit and keeps stock-secured cases visible. Pass evidence and the observation
-time to `stockWaitHealth` to identify stalls and check notice freshness.
+time to the stable `stockWaitHealth` to compare stalls and notice freshness
+with existing alerts. Its input types `StockWaitReadProjection`,
+`StockWaitReadState` and `StockWaitReadNotice` are stable on both
+`./subscriptions` and `./subscriptions/contracts`. The operator summary,
+admin page and timeline remain experimental.
 
 For managed reads, the PostgreSQL executor needs read access to the columns
 used by each method.
@@ -4448,7 +4455,8 @@ canaries, and emits a deterministic `ShippingRateQualification` receipt.
 
 ### Communications conformance (`@openlup/platform/communications/testing`)
 
-`@openlup/platform/communications/testing` exports
+The stable runner is available from `@openlup/platform/communications`.
+For tests only, `@openlup/platform/communications/testing` exports
 `runCommunicationsAdapterConformance`, `createScriptedCommunicationsFake`,
 `ScriptedCommunicationsTransportError`, and `createInMemoryEmailTransport`.
 Existing 1-argument baseline callers remain unchanged on both
@@ -4488,8 +4496,8 @@ Status: current contract (stable; symbols tagged `@experimental` are outside the
 
 `@openlup/platform/storefront` is the browser-side home for the logic that keeps
 a buyer's purchase safe across a lost response, a reload and a decline. It holds
-types, three identity constructors, the recovery functions listed below, an
-experimental continuation controller that composes them, and one constant of
+types, three identity constructors, the recovery functions listed below, a
+continuation controller that composes them, and one constant of
 markup anchor names. The functions and the controller reach storage, requests
 and provider facts only through the host bindings a store passes in.
 
@@ -4505,9 +4513,8 @@ and provider facts only through the host bindings a store passes in.
   names, serialization, wire spelling and provider facts.
 - **Functions.** The first four keep the continuation record through the
   storage and identifier bindings; the fifth recovers a failed submit through
-  the transport and classifier bindings; the last three, which are
-  experimental, resume a pending provider action through the status binding,
-  a clock and the provider facts:
+  the transport and classifier bindings. The last three resume a pending
+  provider action through the status binding, a clock and the provider facts.
   - `getOrCreateContinuationId` reuses the stored identity when the identifier
     binding accepts it, and otherwise mints one and stores it with the
     payload's fingerprint, and, unless told to continue unpersisted, returns
@@ -4521,20 +4528,20 @@ and provider facts only through the host bindings a store passes in.
     after a timeout or a transport failure, sends nothing after an in-flight
     refusal or an unrecognized failure, and returns an
     `AmbiguousSubmitRecovery` saying which happened;
-  - `checkPendingResume` (experimental) keeps an expired marker without a
+  - `checkPendingResume` keeps an expired marker without a
     status read, otherwise reads the status once and decides, and answers
     `unknown` rather than dropping or keeping the marker when the status could
     not be read;
-  - `decidePendingResume` (experimental) turns one status reading into one
-    `PendingResumeDecision` (experimental): drop the marker, reopen or follow
+  - `decidePendingResume` turns one status reading into one
+    `PendingResumeDecision`. It can drop the marker, reopen or follow
     the action, wait, keep the marker, or block a switch to another provider
     while an attempt that was not sent to its provider is still open;
-  - `applyPendingResume` (experimental) runs exactly one effect for a decision
+  - `applyPendingResume` runs exactly one effect for a decision
     and returns whether the submit must stop.
-- **Controller.** `createPurchaseContinuation` (experimental) returns a
-  `PurchaseContinuation` (experimental) that a store's UI renders from in any
+- **Controller.** `createPurchaseContinuation` returns a
+  `PurchaseContinuation` that a store's UI renders from in any
   framework: `getSnapshot()` returns a frozen `PurchaseContinuationSnapshot`
-  (experimental) that never carries the continuation identity, and
+  that never carries the continuation identity, and
   `subscribe()` reports each new snapshot. It holds no timer and never reads on
   its own; each command is one step of the purchase:
   - `begin` reads the stored record into an `idle` snapshot and checks a
@@ -4557,8 +4564,8 @@ and provider facts only through the host bindings a store passes in.
   instead. An answer clears the stored record and pending-action marker only
   while they still belong to the purchase it answers. "Paid, activation
   "Pending" is a status of its own. The bindings object type is exported as
-  `PurchaseContinuationBindings` (`@experimental`), alongside pure clock-injected
-  `isLateCreatePending` (`@experimental`).
+  `PurchaseContinuationBindings`, alongside pure clock-injected
+  `isLateCreatePending`.
 - **Embedded element.** `attachPaymentElement` connects an experimental
   `PaymentElementBinding` to `recordReturn`. The store supplies the provider
   loader, keeps the handoff in memory and reads the order status after the
@@ -4568,13 +4575,10 @@ and provider facts only through the host bindings a store passes in.
   constant (`storefrontAnchor.value` + `StorefrontValueName`, `@experimental`)
   instead of string literals. Names are only added; a wrong one is superseded,
   not renamed.
-- **Maturity.** The entry is `stable`. The identity types and constructors, the
-  continuation record, its storage, transport, identifier and failure-classifier
-  bindings with `SubmitFailureClass`, the four continuation-record functions,
-  `recoverAmbiguousSubmit` with `AmbiguousSubmitRecovery`, and
-  `StorageFailurePolicy` carry the stable promise. Every other symbol is tagged
-  `@experimental` and stays outside it until promoted on its own evidence. As
-  with every export, a name is not removed once a release carries it.
+- **Maturity.** The stable storefront contract includes `decidePendingResume`
+  and `PendingResumeDecision`. Check the [generated symbol exceptions](../../packages/core/docs/guide/reference/maturity.md)
+  before relying on other exports. The optional `report` member of
+  `PurchaseContinuationBindings` remains experimental.
 
 The entry is a leaf: it imports no other platform module and bundles for a
 browser without Node built-ins. The declarations are in the

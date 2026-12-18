@@ -142,6 +142,30 @@ support error constructors from `@openlup/platform/account-support`.
 For browser reads, use `@openlup/platform/account-support/read-contracts` for
 portable-client and Customer 360 schemas and inferred types. It uses CSP-safe
 validation. `@openlup/platform/account-support/contracts` remains type-only.
+
+Before combining portable search with summary or detail reads, check the
+[symbol exceptions](../../reference/maturity.md) for `ClientsPortableAdminReadPort`
+and its request and response types. To open a Customer 360 snapshot, use the
+subject ID from the selected search result. Validate each response with its
+own schema because the two contract versions differ.
+
+```ts
+import {
+  adminClientsPortableSearchRequestSchema, adminClientsPortableSearchResponseSchema,
+  customer360LookupRequestSchema, customer360SnapshotResponseSchema,
+} from "@openlup/platform/account-support/read-contracts";
+
+export const search = adminClientsPortableSearchRequestSchema.parse({ query: "subject-a" });
+export function selectSubject(response: unknown, subjectId: string) {
+  const { candidates } = adminClientsPortableSearchResponseSchema.parse(response);
+  const match = candidates.find(row => row.subject.subjectId === subjectId);
+  return match && customer360LookupRequestSchema.parse({ subjectId: match.subject.subjectId, mode: "snapshot" });
+}
+export function readSubject(response: unknown) {
+  return customer360SnapshotResponseSchema.parse(response).subject;
+}
+```
+
 If composing `createCustomer360ReadFacade` from
 `@openlup/platform/account-support`, provide `authorize`, `journey`, `summary`
 and a separate `diagnostics` port. You own its admission and governance;

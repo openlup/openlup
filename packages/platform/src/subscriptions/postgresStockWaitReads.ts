@@ -178,7 +178,7 @@ export function createPostgresStockWaitReads(options: {
 
 /** Healthy wait evidence requires a current shortage, a recent check and
  * confirmed or fresh notice evidence. The clock is inclusive at 30 minutes.
- * @experimental
+ * Compare the returned evidence against host alerts without changing them.
  */
 export function stockWaitHealth(rows: readonly StockWaitReadProjection[], now: Date) {
   const age = (value: string) => now.getTime() - Date.parse(value);
