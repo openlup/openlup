@@ -14,6 +14,6 @@ already exists. The following online links describe current platform guidance,
 which may be newer than this checkout. Current evaluation and contribution
 instructions live in the public root [README](https://github.com/openlup/openlup/blob/main/README.md)
 and [CONTRIBUTING](https://github.com/openlup/openlup/blob/main/CONTRIBUTING.md);
-current source-preview release rules live in [versioning and end of life](https://github.com/openlup/openlup/blob/main/.github/VERSIONING_AND_EOL.md). Package
+current release rules live in [versioning and end of life](https://github.com/openlup/openlup/blob/main/.github/VERSIONING_AND_EOL.md). Package
 build, packed-import and publish-refusal checks remain package proofs, not a
 supported install or a separate package publication path.

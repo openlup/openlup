@@ -10,7 +10,7 @@ instructions are retired and must not be executed.
 For instructions in this checkout, use the [package guide](../README.md) and
 [package contribution guide](../CONTRIBUTING.md). The public root is active.
 The following online links describe current platform guidance, which may be newer
-than this checkout. Current preview release and upgrade limits are in
+than this checkout. Current release and upgrade rules are in
 [versioning and end of life](https://github.com/openlup/openlup/blob/main/.github/VERSIONING_AND_EOL.md);
 public contribution and setup instructions are in the root
 [CONTRIBUTING](https://github.com/openlup/openlup/blob/main/CONTRIBUTING.md)

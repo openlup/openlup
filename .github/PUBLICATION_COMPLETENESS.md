@@ -60,12 +60,12 @@ Completeness, release identity and support answer different questions:
 
 | Evidence | What it proves | What it does not prove |
 | --- | --- | --- |
-| green completeness checks | every tracked input was classified and the public tree matches the derivation | stable API, production readiness, support, or an upgrade path |
+| green completeness checks | every tracked input was classified and the public tree matches the derivation | the stable API commitment, the supported installation, support, or an upgrade path |
 | immutable source-preview release | exact preview bytes can be reproduced | compatibility, external-adopter support, or stable SemVer |
 | stable platform release/BOM | the named packages, images, composition and thin app form one supported artifact set | support for arbitrary branches, commits, source checkouts, ejected files, or community modules |
 
-The source preview opened by the one final split exists initially for evaluation
-and for the temporary source bridge exclusive to Velipet. That bridge is a first-party
+The one final split opened the source preview, before the stable 1.0.0 package
+line. It initially served evaluation and the temporary source bridge exclusive to Velipet. That bridge is a first-party
 transition necessitated by the fresh-history split, not a public adopter install
 or update channel. A source checkout that happens to build is not promoted into
 a supported artifact by accident.
@@ -77,15 +77,20 @@ publication completeness.
 
 ## What this claim does **not** say
 
-It says nothing about whether the platform is finished or supported.
+It says nothing about the platform's feature scope or support.
 
 Completeness here means *the published tree is the whole of what the derivation
-selects*. It does not mean the platform is feature-complete, production-ready, or
-certified to self-host. Those are measured separately and are currently partial.
+selects*. It is not a statement about feature scope, supported installation or
+self-host certification. The
+[stability reference](../packages/core/docs/guide/reference/stability.md#public-api)
+owns the stable 1.x commitment, and the
+[starter limits](../packages/core/docs/guide/reference/limits.md) list the
+evaluation boundaries and starter refusals.
 The live capability numerator/denominator is source-only pre-act state and is not embedded in the immutable receipt; this policy deliberately embeds no snapshot
 that can drift when the capability registry changes. Use the
 [install support policy](INSTALL_SUPPORT_POLICY.md) to select the supported
 composition rather than inferring it from publication checks.
 
 Reading a green completeness check as a readiness signal would be exactly the
-wrong inference. A tree can be completely published and still be early.
+wrong inference. A tree can be completely published and still lack a capability
+an application needs.

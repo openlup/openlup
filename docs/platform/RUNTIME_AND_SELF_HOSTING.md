@@ -1213,7 +1213,7 @@ deployment before enabling live Tpay settlement: every callback must use HTTPS
 and an exact listed host, without redirects. The watchdog uses the same list to
 detect preview emails linking to production. An empty list admits no live Tpay
 callback and gives the email check no production domains to recognize. See the
-[pending preview upgrade notes](../../.github/VERSIONING_AND_EOL.md#pending-preview-upgrade-notes-public-coordinates)
+[source preview 7 upgrade notes](../../.github/VERSIONING_AND_EOL.md#source-preview-7-upgrade-notes-public-coordinates)
 for the accompanying `OPENLUP_` configuration rename.
 
 The maintained mail client owns its reference sink/drop policy and explicitly

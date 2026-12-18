@@ -533,8 +533,6 @@ and [default conformance tests](../../packages/platform/test/communications/cont
 The measured B2 contracts entry is 8,210 B minified+gzip under the unchanged
 11,776 B cap; this is a local built-entry measurement, not release admission.
 
-<a id="native-communications-operations-development-preview"></a>
-
 ### Native communications operations
 
 The server entry `@openlup/platform/communications` additionally exports

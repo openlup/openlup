@@ -59,7 +59,7 @@ The existing sandbox purchase journey exercises that image; selected-row
 restore/readback reuses the installed recovery witness on the same installation.
 The receipt references the completed adjacent-set and schema-upgrade evidence
 without rerunning it. Results and durations are retained for 90 days. This is
-bounded preview evidence, not whole-store recovery or certification. A
+bounded release-qualification evidence, not whole-store recovery or certification. A
 first-party demo store supplies separate adoption evidence; neither activates
 supported installation or stable maintenance.
 

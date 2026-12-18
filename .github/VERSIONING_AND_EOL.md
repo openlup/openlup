@@ -5,8 +5,9 @@
 OpenLup 1.0.0 begins the stable npm package line. The
 [stability reference](../packages/core/docs/guide/reference/stability.md#public-api)
 owns the compatibility commitment and its experimental and testing exclusions.
-The separate source-preview channel supplies source snapshots, not a supported
-npm installation.
+The separate, optional source-preview channel supplies source snapshots, not a
+supported npm installation. "Preview" in its name describes that snapshot
+channel; it is not a maturity label for the stable 1.x packages.
 
 ## Stable semantic versioning
 
@@ -75,7 +76,13 @@ is unsupported even if it appears to work.
 Database compatibility and code-rollback limits are owned by the
 [database upgrade guide](../packages/core/docs/guide/upgrade/database-migrations.md#check-application-compatibility).
 
-## Pending preview upgrade notes: public coordinates
+## Source preview upgrade notes before 1.0.0
+
+These notes apply only to the numbered source previews that preceded the stable
+1.0.0 package line. Stable package upgrades follow the
+[upgrade guide](../packages/core/docs/guide/upgrade/README.md).
+
+### Source preview 7 upgrade notes: public coordinates
 
 Status: released in `openlup-source-preview/7`; these notes describe the transition
 from `openlup-source-preview/6`.
@@ -99,7 +106,7 @@ The unused appRouteMocks fixture is removed; it has no imports in
 the public tree. The publication catalogue and source release contract reflect
 that deletion. No database schema changes accompany these upgrade actions.
 
-## Pending preview upgrade notes: shared core schemas
+### Source preview 7 upgrade notes: shared core schemas
 
 Status: released in `openlup-source-preview/7`. Stock and ATP contracts now use `@openlup/core/inventory`.
 ATP no longer inserts an implicit country region. Set server-only
@@ -112,7 +119,7 @@ Company identity extensions reuse the neutral core input schema and the public
 optional registry fields remain in the extension layer. The core helper is an
 experimental API outside the SemVer promise.
 
-## Preview 9 upgrade note: moved payment and communications modules
+### Source preview 9 upgrade note: moved payment and communications modules
 
 The old payment paths no longer resolve in `openlup-source-preview/9`. Import
 from their new owners instead:
@@ -138,7 +145,7 @@ registry tests appended to the old payment registry test to
 path intercepts only imports through that path; mock the new path to intercept
 current callers. The newsletter provider registry had no compatibility re-export.
 
-## Pending preview upgrade notes: catalog draft validation
+### Source preview 10 upgrade notes: catalog draft validation
 
 Status: released in `openlup-source-preview/10`. The dark catalog draft command now refuses trade identifiers
 that the previous preview accepted. Correct a refused draft and send it again
@@ -169,7 +176,7 @@ the same quantity as the SKU's `netContent`, or the draft refuses with
 `net_content_option_mismatch`; units are never converted. Types without the
 role validate as before. No database schema change accompanies these notes.
 
-## Pending preview upgrade notes: declared primary SKU and stored sellability
+### Source preview 10 upgrade notes: declared primary SKU and stored sellability
 
 Status: released in `openlup-source-preview/10`. It changes the row-assembled catalog read ports
 (`createSupabaseCatalogReadPort` and `createPostgresCatalogReadPort`, through the

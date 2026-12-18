@@ -2,7 +2,7 @@
 # rules check import paths; these rules check calls, reads and literals inside
 # code. Each rule names the platform rule it enforces and the fix. A new rule
 # needs a test in scripts/ast-grep/rule-tests with at least one valid and one
-# invalid case. See CONTRIBUTING.md, "Development preview checks".
+# invalid case. See CONTRIBUTING.md, "Commands and lint rules".
 ruleDirs:
   - scripts/ast-grep/rules
 testConfigs:
