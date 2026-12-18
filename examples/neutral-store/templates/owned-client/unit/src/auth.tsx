@@ -19,6 +19,7 @@ const { attribute, action, field } = storefrontAnchor;
 const authCopy = {
   signIn: ['Sign in', 'Zaloguj się'],
   email: ['Email', 'Adres e-mail'],
+  fallbackEmail: ['Email for sign-in link', 'Adres e-mail dla linku logowania'],
   otpLabel: ['6-digit code', 'Kod 6-cyfrowy'],
   sendOtp: ['Send 6-digit sign-in code', 'Wyślij 6-cyfrowy kod logowania'],
   verifyOtp: ['Verify 6-digit code', 'Zweryfikuj kod'],
@@ -204,10 +205,11 @@ export function AuthView({ locale, isCallback, onNavigate }: {
               }}
             >
               <label>
-                {tr(locale, 'email')}
+                {customerOtpEnabled ? tr(locale, 'fallbackEmail') : tr(locale, 'email')}
                 <input
                   required
                   type="email"
+                  {...(!customerOtpEnabled ? { [attribute.field]: field.email } : {})}
                   value={email}
                   onChange={event => setEmail(event.target.value)}
                 />
@@ -232,7 +234,7 @@ export function AuthView({ locale, isCallback, onNavigate }: {
                 {tr(locale, 'code')}
                 <input name="token" required type="password" maxLength={43} defaultValue="" />
               </label>
-              <button type="submit">
+              <button type="submit" {...(!customerOtpEnabled ? { [attribute.action]: action.sign_in } : {})}>
                 {tr(locale, 'verify')}
               </button>
             </form>

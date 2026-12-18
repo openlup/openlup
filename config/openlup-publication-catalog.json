@@ -1843,43 +1843,43 @@
     },
     {
       "path": "examples/neutral-store/client/admin/AdminShell.ts",
-      "class": "starter-example"
+      "class": "public-output"
     },
     {
       "path": "examples/neutral-store/client/admin/CustomersView.ts",
-      "class": "starter-example"
+      "class": "public-output"
     },
     {
       "path": "examples/neutral-store/client/admin/DunningAndStaffView.ts",
-      "class": "starter-example"
+      "class": "public-output"
     },
     {
       "path": "examples/neutral-store/client/admin/OperatorAuthGate.ts",
-      "class": "starter-example"
+      "class": "public-output"
     },
     {
       "path": "examples/neutral-store/client/admin/OrderDetailDrawer.ts",
-      "class": "starter-example"
+      "class": "public-output"
     },
     {
       "path": "examples/neutral-store/client/admin/OrdersView.ts",
-      "class": "starter-example"
+      "class": "public-output"
     },
     {
       "path": "examples/neutral-store/client/admin/SecondaryOperationsViews.ts",
-      "class": "starter-example"
+      "class": "public-output"
     },
     {
       "path": "examples/neutral-store/client/admin/admin-extensions.ts",
-      "class": "starter-example"
+      "class": "public-output"
     },
     {
       "path": "examples/neutral-store/client/admin/api.ts",
-      "class": "starter-example"
+      "class": "public-output"
     },
     {
       "path": "examples/neutral-store/client/admin/mount.ts",
-      "class": "starter-example"
+      "class": "public-output"
     },
     {
       "path": "examples/neutral-store/client/api.ts",
@@ -2063,7 +2063,7 @@
     },
     {
       "path": "examples/neutral-store/host/admin-composition.ts",
-      "class": "starter-example"
+      "class": "public-output"
     },
     {
       "path": "examples/neutral-store/host/auth-routes.ts",
@@ -6219,7 +6219,7 @@
     },
     {
       "path": "packages/platform/src/commerce/oms/omsCsvExport.ts",
-      "class": "package-source"
+      "class": "public-output"
     },
     {
       "path": "packages/platform/src/commerce/oms/omsFulfillmentContractSchemas.ts",
@@ -11543,7 +11543,7 @@
     },
     {
       "path": "packages/platform/test/commerce/omsControlPort.test.ts",
-      "class": "package-test"
+      "class": "public-output"
     },
     {
       "path": "packages/platform/test/commerce/omsEnvelopeTestBinding.ts",
