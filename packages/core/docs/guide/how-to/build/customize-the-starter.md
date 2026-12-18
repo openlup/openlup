@@ -1237,10 +1237,41 @@ admits one unit on the coffee profile's 28-day cadence.
 ```
 
 Check that the cadence belongs to the plan's checkout domain and the quantity
-meets the SKU minimum and plan limits. Restart the application against the
-already installed database with the updated owned configuration. The demo
-seed uses those owned entries during installation. Keep the published SKU's
-database identity and pricing intact by restarting without reseeding.
+meets the SKU minimum and plan limits. The Compose image contains a copy of
+the owned source. Rebuild and recreate only the application service so the
+running host sees your edits and continues to use the published SKU and live
+price in the existing database.
+
+From the extracted application root, with the original database service
+running, set `CONFIGURATION` and `PORT` to the values used at installation.
+The command below uses the coffee profile on the default loopback port and
+reads the existing project name and runtime credential path. Keep the same
+project, configuration and port for each rebuild in this check.
+
+```sh
+(
+  set -e
+  PROJECT=$(cat .context/compose-project)
+  : "${PROJECT:?Run this from the installed application directory}"
+  CONFIGURATION=coffee
+  PORT=4319
+  RUNTIME_SOURCE="$HOME/.local/state/openlup/neutral-store/$PROJECT/runtime-password"
+  test -r "$RUNTIME_SOURCE"
+  OPENLUP_STARTER_RUNTIME_SOURCE="$RUNTIME_SOURCE" \
+  OPENLUP_STARTER_PREFLIGHT_HANDOFF=/dev/null OPENLUP_STARTER_PORT="$PORT" \
+    docker compose --project-name "$PROJECT" -f compose.yaml -f - \
+      up --build --no-deps --force-recreate --wait application <<EOF
+services:
+  application:
+    command: ['node', '--experimental-strip-types', 'lifecycle.mjs', 'serve-demo',
+      '--configuration', '$CONFIGURATION', '--port', '$PORT', '--listen', '0.0.0.0',
+      '--catalogue-publication-password-file', '/application/.context/catalogue-builds/.publication-password']
+EOF
+)
+```
+
+This runs the demo host with the project's existing runtime mount and skips
+the one-shot installation and seed.
 
 In the running storefront, put one unit of the new SKU in the cart, then
 request a fresh quote in each mode. In browser network tools, inspect the
@@ -1248,13 +1279,33 @@ response to `POST /api/actions/offer.validate`. Check the exact SKU and
 currency in both replies. The one-time line should have `unitMinor: 1900`.
 The subscription line should have the effective amount shown in the apply
 output and retain 1900 as `baseUnitMinor`. Compare line money separately from
-shipping and promotions.
+shipping and promotions. Copy the full JSON request bodies from the two
+successful requests into `one-time-quote.json` and `subscription-quote.json`
+using fictional demo data.
 
-On a disposable copy, remove only that SKU rule, restart, and repeat the two
-quote requests. Keep both modes in the owned product declaration. One-time
-quoting should still work, while a fresh subscription quote for the same cart
-is refused with `quantity_invalid` because the owned rule cannot admit the
-selection. Restore the rule before offering that mode again.
+On a disposable demo, remove only that SKU rule and rerun the application
+rebuild above. Keep both modes in the owned product declaration. The cart
+validates the subscription selection locally and may stop before it calls
+the server. To check the mounted route independently, send both saved bodies
+to the same origin shown in the browser's successful request URLs. This example
+uses the default loopback origin.
+
+```sh
+ORIGIN=http://127.0.0.1:4319
+for BODY in one-time-quote.json subscription-quote.json; do
+  curl --silent --show-error --request POST "$ORIGIN/api/actions/offer.validate" \
+    --header "Origin: $ORIGIN" \
+    --header 'Content-Type: application/json' --header 'X-Starter-Request: 1' \
+    --header "Idempotency-Key: $(node -p 'require("node:crypto").randomUUID()')" \
+    --data-binary "@$BODY"
+  printf '\n'
+done
+```
+
+The one-time response should still quote the SKU at 1900 minor units. The
+subscription response should have `ok: false` and `code: "quantity_invalid"`
+because the owned rule cannot admit the selection. Restore the rule and
+rebuild again before offering that mode.
 
 For a virtual offer composed of several physical lines, follow the
 [fixed-price bundle recipe](quote-prices.md#price-a-fixed-one-time-offer).
