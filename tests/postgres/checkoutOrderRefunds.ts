@@ -260,6 +260,32 @@ export function installOrderRefundTests(getEnv: () => LifecycleInstallation, cap
     expect(calls.map(c => c.money.amountMinor)).toEqual([3899]);
   });
 
+  it("refunds the discounted component of a recurring six-pack once and leaves the loose extra intact", async () => {
+    const env = getEnv(), fixture = await bundleFixture(env, "XTS");
+    const a = await fixture.component(), b = await fixture.component();
+    const code = await fixture.offer({ [a]: 2, [b]: 4 }, 7799, "subscription",
+      { groups: [{ quantity: 2, skus: [a] }, { quantity: 4, skus: [b] }], editable: true, pricing: "fixed" });
+    const basket = await fixture.purchase([
+      { lineKey: "box", quantity: 1, mode: "subscription", bundle: { code, choices: [{ sku: a, quantity: 2 }, { sku: b, quantity: 4 }] } },
+      { lineKey: "extra", quantity: 1, mode: "one_time", sku: a },
+    ]);
+    const { orderId } = await basket.submit();
+    const payment = await capture(orderId, new Date().toISOString(), 11699, "XTS");
+    const { port, command, calls, evidence } = harness(env, orderId);
+    const index = basket.draft.lines.findIndex(line => line.sku === b && line.unitPriceGross.amountMinor === 1299);
+    expect(index).toBeGreaterThanOrEqual(0);
+    const component = command(index + 1);
+    expect(await port.request(component)).toMatchObject({ amountMinor: 1299, positions: [
+      { lineKey: basket.draft.context.purchaseSelection.lines[index]!.lineKey, quantity: 1, amountMinor: 1299 },
+    ] });
+    await payment.refund("partially_refunded", 1299, "1");
+    const settled = await port.reconcile(evidence(component, 1));
+    expect(settled).toMatchObject({ status: "settled", amountMinor: 1299 });
+    expect(await port.request(component)).toEqual({ ...settled, replayed: true });
+    expect(calls).toHaveLength(1);
+    await expect(port.request(command(index + 1))).rejects.toThrow("payment_refund_quantity_exceeded");
+  });
+
   it("returns one of two equal bundles by source without consuming a share from its sibling", async () => {
     const env = getEnv(), fixture = await bundleFixture(env, "XTS");
     const sku = await fixture.component();

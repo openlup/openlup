@@ -311,6 +311,30 @@ notice. Reconfirm after changes to the composition, price or revision.
 Set `offer.bundleSales` to `false` to stop new bundle sales while retaining
 accepted orders, returns and subscription contracts.
 
+### Finish a six-item quiz
+
+Copy [the quiz template](../templates/configure-box.ts) to
+`owned/configure-box.ts` and remove the generated managed-file comment
+from your copy. Import `pick` from that copy in `owned/store.config.ts`.
+Set `bundleOffers: [pick]` and `purchaseSelectionVersion: 2` on the
+supplements offer. Set `features.acquisition` there and `acquisition.enabled`
+in `owned/quote.config.ts` to `false`. Match the groups and target in the
+native catalogue before taking a sandbox order.
+
+Call `configureBox(config, slots, extraSku)` with one SKU per answer,
+including repeats. Show the fresh selection for review before replacing
+an existing cart. On `undefined`, keep the answers
+and the current cart. Ask for two Dawn or Noon units and four Dusk units,
+and check that any extra can be bought once.
+
+Run the function from a view or a Node test with the same store configuration.
+For two Dawn, four Dusk and a loose Dawn, expect one recurring set every
+28 days and a separate one-time line. With the supplements fixture, the
+first total is 11,699 minor units and the renewal is 7,799. Check five
+and seven answers and a three-three split before handing over the branch.
+Keep these tests in the store. After a merge or starter upgrade, rerun them and request a fresh
+quote. A previous acceptance belongs to the original selection.
+
 ## Save a cart across devices
 
 The native host and managed cart support one selection per configuration

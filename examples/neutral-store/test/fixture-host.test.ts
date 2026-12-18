@@ -31,6 +31,7 @@ import { admitApplicationClient } from '../client-unit.mjs';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import { parseHostArguments, type StoreConfig } from '../shared/config.ts';
+import { configureBox, pick } from '../templates/configure-box.ts';
 import { addBundle, addProduct, bundleSlots } from '../shared/cart-draft.ts';
 import { emptyCart, parseCheckoutCart, validateCheckoutCart } from '../shared/offer.ts';
 import { checkQuoteResponseParity, parseSelectionEntry } from '../shared/selection-entry.ts';
@@ -1174,15 +1175,53 @@ test('a configured card retains its commercial line, split cents and identical c
   assert.equal((await fixtureQuote(owned, cart, clock)).ok, false);
 });
 
+test('the six-item quiz matches the cart and never subscribes an extra', async () => {
+  const config = structuredClone(selectConfiguration('supplements'));
+  config.offer.purchaseSelectionVersion = 2;
+  config.offer.bundleOffers = [pick];
+  config.quote.acquisition.enabled = false;
+  const [a, b, c] = config.offer.products;
+  assert.ok(a && b && c);
+  const slots = [a.sku, b.sku, c.sku, c.sku, c.sku, c.sku];
+  const manual = addBundle(config, emptyCart(config), pick, 'subscription', slots);
+  assert.ok(manual);
+  const expected = addProduct(config, manual, a, 1);
+  assert.equal(expected.schemaVersion, 2);
+  const quiz = configureBox(config, slots, a.sku);
+  assert.ok(quiz);
+  assert.deepEqual(quiz.subscription, expected.subscription);
+  assert.deepEqual(quiz.lines.map(({ lineKey, ...line }) => line),
+    expected.lines.map(({ lineKey, ...line }) => line));
+  const quote = await fixtureQuote(config, quiz, Date.UTC(2035, 0, 1));
+  assert.ok(quote.ok);
+  assert.equal(quote.value.totalMinor, 11699);
+  assert.equal(quote.value.renewalSchedule?.regularTotalMinor, 7799);
+  assert.equal(configureBox(config, slots, 'UNKNOWN'), undefined);
+  config.offer.products = config.offer.products.map(product =>
+    product.sku === a.sku ? { ...product, permittedPurchaseModes: ['subscription'] } : product);
+  assert.equal(configureBox(config, slots, a.sku), undefined);
+  config.offer.maxUnits = 6;
+  assert.ok(configureBox(config, slots));
+  assert.equal(configureBox(config, slots, b.sku), undefined);
+});
+
 test('a selectable subscription enforces 2 + 4 per set and leaves a loose unit out of renewal', async () => {
   const owned = structuredClone(selectConfiguration());
   const [a, b, c] = owned.offer.products.map(product => product.sku) as [string, string, string];
   const kit = { code: 'SIX', title: { en: 'Six', pl: 'Sześć' }, permittedPurchaseModes: ['subscription'] as const,
     contents: { pricing: 'sum' as const, groups: [{ quantity: 2, skus: [a, c] }, { quantity: 4, skus: [b] }] } };
   owned.offer.purchaseSelectionVersion = 2;
-  owned.offer.bundleOffers = [kit];
   owned.quote.acquisition.enabled = false;
   owned.offer.shippingMinor = 0;
+  const previous = { ...kit, contents: { ...kit.contents, groups: [{ quantity: 3, skus: [a, c] }, { quantity: 3, skus: [b] }] } };
+  owned.offer.bundleOffers = [previous];
+  const quiz = (...slots: string[]) => addBundle(owned, emptyCart(owned), previous, 'subscription', slots);
+  const original = quiz(a,a,a,b,b,b);
+  assert.ok(original && validateCheckoutCart(owned, original).ok);
+  owned.offer.bundleOffers = [kit];
+  assert.deepEqual(validateCheckoutCart(owned, original), { ok: false, issues: [{ code: 'cart_invalid' }] });
+  assert.equal(quiz(a,a,a,b,b,b), undefined);
+  assert.ok(quiz(a,c,b,b,b,b));
   assert.deepEqual(bundleSlots(kit), [[a,c],[a,c],[b],[b],[b],[b]]);
   const select = (...slots: string[]) => addBundle(owned, emptyCart(owned), kit, 'subscription', slots);
   for (const slots of [[a,b,b,b,b],[a,a,a,b,b,b,b],[a,a,a,b,b,b]]) assert.equal(select(...slots), undefined);
