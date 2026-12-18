@@ -172,6 +172,12 @@ exercises the native PostgreSQL profile with an isolated cart database and
 a private filesystem object. Follow the [operator checklist](../../../examples/neutral-store/docs/proof.md#restore-checkout-on-separate-databases)
 for resources outside the commerce packet.
 
+With Docker running, run the rehearsal from the platform repository root.
+
+```sh
+npm run test:hosted -- tests/postgres/checkoutRecoveryStore.test.ts
+```
+
 ### Match the installed privacy declaration
 
 Upgrade the source within its existing installation profile and capture it

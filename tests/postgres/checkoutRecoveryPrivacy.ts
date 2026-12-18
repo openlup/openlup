@@ -24,7 +24,7 @@ export async function seedPrivacy(source: LifecycleInstallation) {
     await applyRecoveryPrivacy(runtimeUrl, { admin: subjects.admin, subject: later, completedAt: new Date().toISOString() });
     await assertRecoveryPrivacy(target.owner, runtimeUrl, subjects);
 
-    // Prior approval is never carried across the restore. Review the exact paused row in the new database.
+    // Require a fresh operator check against the restored campaign row before serving.
     await expect(assertNoAcquisitionCampaign(target.runtime, config)).rejects.toThrow("acquisition_terms_not_effective");
     const { rows } = await target.owner.query(`SELECT d.active,d.definition,
       encode(sha256(convert_to(jsonb_build_array(current_database(),d.promotion_id,d.definition_fingerprint,

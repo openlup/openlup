@@ -427,9 +427,8 @@ limit. A planned move must lose zero accepted obligations.
    back before resuming the source. Never replay a stale snapshot over new
    sales or erasures.
 
-The repository rehearsal runs with
-`npm run test:hosted -- tests/postgres/checkoutRecoveryStore.test.ts`
-from a platform checkout with Docker. It uses two disposable PostgreSQL
+The repository rehearsal lives in `tests/postgres/checkoutRecoveryStore.test.ts`
+in a platform checkout with Docker. It uses two disposable PostgreSQL
 clusters, a private receipt file and synthetic payments. The connected-store
 adapter is repository code. The installed portability helpers cover bounded
 rows or objects only. Repeat the procedure with your own hosts, writers and
