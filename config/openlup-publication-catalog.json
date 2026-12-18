@@ -894,6 +894,10 @@
       "class": "public-output"
     },
     {
+      "path": "context7.json",
+      "class": "agent-guidance"
+    },
+    {
       "path": "db/bootstrap/node-supabase/30_rate_limit_buckets.sql",
       "class": "public-output"
     },

@@ -1,0 +1,51 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "OpenLup",
+  "description": "Subscription-first, open-source commerce for physical products: TypeScript npm packages for Node.js and PostgreSQL covering renewals, dunning and payment recovery, checkout, fulfilment, invoicing and customer self-service.",
+  "folders": [
+    "packages/core",
+    "packages/platform",
+    "packages/outbox",
+    "docs/platform",
+    "examples",
+    "deploy"
+  ],
+  "excludeFolders": [
+    "docs/platform/plans",
+    "docs/platform/history",
+    "docs/platform/contributing",
+    "test",
+    "tests",
+    "fixtures",
+    "src",
+    "dist",
+    "node_modules",
+    "scripts",
+    "artifacts",
+    ".github",
+    "archive",
+    "archived",
+    "deprecated",
+    "legacy"
+  ],
+  "excludeFiles": [
+    "CHANGELOG.md",
+    "CHANGELOG-HISTORY.md",
+    "CODE_OF_CONDUCT.md",
+    "LICENSE.md",
+    "MAINTAINERS.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "DOCUMENTATION.md",
+    "DISTRIBUTION_EVIDENCE.md",
+    "LIVE_QUALIFICATION.md"
+  ],
+  "rules": [
+    "Install every @openlup/* package you use at one exact version (npm install --save-exact) and upgrade the set together.",
+    "Follow the docs and AGENTS.md shipped in the installed package (node_modules/@openlup/core/docs/guide); this index tracks main and may describe a newer version.",
+    "Import only declared package exports, never private source or dist paths; extend through documented ports, configuration and events instead of patching or forking the packages.",
+    "Unions and literal sets are open: keep a default branch for unknown values. Symbols tagged @experimental and experimental subpaths are outside the SemVer promise.",
+    "ROADMAP.md lists plans, not shipped features or release commitments; confirm a capability in the installed package's exports before relying on it.",
+    "On a refusal or error code, look it up in the troubleshooting guide and the refusal-codes reference (docs/guide/reference/refusal-codes.md) instead of guessing its meaning."
+  ]
+}
