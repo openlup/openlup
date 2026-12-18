@@ -17,9 +17,6 @@ import { configurations } from '../../examples/neutral-store/owned/store.config.
 import type { StoreConfig } from '../../examples/neutral-store/shared/config.ts';
 import type { OfferQuote } from '../../examples/neutral-store/shared/offer.ts';
 import { buildRoscaDisclosure } from '../../examples/neutral-store/shared/rosca-disclosure.ts';
-import {
-  referenceCardModule, referenceCardProvider, referenceSignatureHeader, type ReferenceCardFactory,
-} from './checkoutUsMixedFixture.js';
 import { packWorkspaceTarballs } from '../helpers/packWorkspaceTarball.js';
 import {
   closePostgres,
@@ -1294,12 +1291,12 @@ it('binds a mixed test card capture to its original card and renews only the rec
   const { composeNativeBindings } = await installed('host/native-composition.ts');
   const { dispatchAction } = await installed('host/bindings.ts');
   const { listPaidActivationGaps, repairPaidActivation, orderEvidence } = await installed('host/acquisition-predecessors.ts');
-  const { createUsTaxLifecycleBridge } = await installed('host/us-exclusive-tax.ts');
+  const { createUsTaxLifecycleBridge, referenceCardProvider } = await installed('host/us-exclusive-tax.ts');
   const { runScheduledRenewal } = await installed('host/scheduled-renewal.ts');
   const { createPrivateCapture } = await installed('host/private-capture.ts');
   const { createCardPaymentIntentClient, CardRejection, ProviderUnavailable } = await installed('host/provider-transport.ts');
   const require = createRequire(join(app, 'package.json'));
-  const { createStripePaymentAdapter } = require(referenceCardModule) as { createStripePaymentAdapter: ReferenceCardFactory };
+  const { createStripePaymentAdapter } = require(`@openlup/platform/payments/${referenceCardProvider}`);
   const { installCommerceMoneyLimitsV2 } = require('@openlup/platform/commerce/server') as typeof import('@openlup/platform/commerce/server');
   const config = buildUsConfiguration();
   config.offer.purchaseSelectionVersion = 2;
@@ -1392,7 +1389,7 @@ it('binds a mixed test card capture to its original card and renews only the rec
           setup_future_usage: 'off_session' } : {}) } } }));
     const signature = createHmac('sha256', webhookSecret).update(created + '.' + rawBody.toString()).digest('hex');
     return () => bindings.paymentWebhook.receive({ rawBody, receivedAt: new Date().toISOString(),
-      headers: { [referenceSignatureHeader]: 't=' + created + ',v1=' + signature } });
+      headers: { [`${referenceCardProvider}-signature`]: 't=' + created + ',v1=' + signature } });
   }
   await installer!.query('UPDATE public.payment_capture_time_test_qualification SET provider_ref=$1', [referenceCardProvider]);
   try {

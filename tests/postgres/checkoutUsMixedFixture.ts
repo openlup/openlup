@@ -1,4 +1,4 @@
-import { type createStripePaymentAdapter, createStripeWebhookVerifyPort, stripePaymentCapabilities } from "@openlup/platform/payments/stripe";
+import { createStripeWebhookVerifyPort, stripePaymentCapabilities } from "@openlup/platform/payments/stripe";
 import { randomUUID } from "node:crypto";
 import { expect } from "vitest";
 import { canonicalCatalogDraftJson } from "@openlup/platform/catalog";
@@ -15,10 +15,8 @@ import { destinationContext, destinationHash, snapshotCommand, snapshotPreimage,
 import type { LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
 
 export type UsMixedInstallation = LifecycleInstallation & { lane: Pick<PostgresRoleFreeTransactionLane<PgQueryExecutor>, "run"> };
-export const referenceCardProvider = stripePaymentCapabilities.providerKind;
-export const referenceCardModule = `@openlup/platform/payments/${referenceCardProvider}`;
+const referenceCardProvider = stripePaymentCapabilities.providerKind;
 export const referenceSignatureHeader = `${referenceCardProvider}-signature`;
-export type ReferenceCardFactory = typeof createStripePaymentAdapter;
 export { createStripeWebhookVerifyPort, stripePaymentCapabilities };
 
 type Options = { scopedCard?: boolean; paidShipping?: boolean; repeatedSku?: boolean; quantity?: number };

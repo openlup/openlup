@@ -276,7 +276,7 @@ export function allowedPaymentAdapterWords(path, contents, category = "ui-13") {
         `import { makeStripeTaxRequestDigest } from '@openlup/platform/tax/${name}';`,
       ],
       "tests/postgres/checkoutUsMixedFixture.ts": [
-        `import { type createStripePaymentAdapter, createStripeWebhookVerifyPort, stripePaymentCapabilities } from "@openlup/platform/payments/${name}";`,
+        `import { createStripeWebhookVerifyPort, stripePaymentCapabilities } from "@openlup/platform/payments/${name}";`,
       ],
       "examples/neutral-store/browser/us-exclusive-tax.spec.ts": [
         `import { createStripeTaxAdapter } from '@openlup/platform/tax/${name}';`,

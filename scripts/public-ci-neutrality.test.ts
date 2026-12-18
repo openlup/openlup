@@ -1018,7 +1018,7 @@ it("limits mixed checkout vocabulary to the published adapter imports in their o
   for (const [file, line] of [
     ["examples/neutral-store/host/us-exclusive-tax.ts", `import { stripePaymentCapabilities } from '@openlup/platform/payments/${vendor}';`],
     ["examples/neutral-store/host/tax-transactions.ts", `import { makeStripeTaxRequestDigest } from '@openlup/platform/tax/${vendor}';`],
-    ["tests/postgres/checkoutUsMixedFixture.ts", `import { type createStripePaymentAdapter, createStripeWebhookVerifyPort, stripePaymentCapabilities } from "@openlup/platform/payments/${vendor}";`],
+    ["tests/postgres/checkoutUsMixedFixture.ts", `import { createStripeWebhookVerifyPort, stripePaymentCapabilities } from "@openlup/platform/payments/${vendor}";`],
   ] as const) {
     expect(allowedPaymentAdapterWords(file, [line, line, vendor].join("\n"))).toBe(1);
     expect(allowedPaymentAdapterWords(file, line.replace("@openlup", "@other"))).toBe(0);
