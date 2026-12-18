@@ -218,8 +218,15 @@ export function AccountView({
   const [supportMessage, setSupportMessage] = useState('');
   const [, bumpTracker] = useState(0);
   const seqRef = useRef(0);
+  const orderDetailSeqRef = useRef(0);
   const trackerRef = useRef<ReturnType<typeof createCareWriteTracker> | null>(null);
   trackerRef.current ??= createCareWriteTracker(undefined, undefined, () => bumpTracker(n => n + 1));
+
+  const closeModal = () => {
+    orderDetailSeqRef.current += 1;
+    setModal(null);
+    setDetailLoading(false);
+  };
 
   async function reload(active = { current: true }) {
     const seq = ++seqRef.current;
@@ -255,15 +262,6 @@ export function AccountView({
     void reload(active);
     return () => { active.current = false; };
   }, []);
-
-  useEffect(() => {
-    if (!modal) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setModal(null);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [modal]);
 
   if (signedOut) {
     const returnHref = `${routes.auth[locale]}?${new URLSearchParams({ returnTo: safeAccountReturn(locale, location.search) })}`;
@@ -307,10 +305,12 @@ export function AccountView({
   ];
 
   const openOrderModal = async (orderRef: string) => {
+    const seq = ++orderDetailSeqRef.current;
     setModal({ kind: 'order_detail', orderRef });
     setDetailLoading(true);
     setDetailOrder(null);
     const res = await readOrderDetail(orderRef, locale);
+    if (orderDetailSeqRef.current !== seq) return;
     setDetailLoading(false);
     if (res.ok) {
       setDetailOrder((res.value as { order: DetailedOrder }).order);
@@ -592,7 +592,7 @@ export function AccountView({
           setupStatus={setupStatus}
           extensions={extensions}
           extensionCtx={extensionCtx}
-          onClose={() => setModal(null)}
+          onClose={closeModal}
           onReload={() => reload()}
           onNotice={setMsg}
           onSetupStatus={setSetupStatus}
@@ -636,6 +636,55 @@ function AccountModal({
   const titleId = `account-modal-title-${modal.kind}`;
   const matchedSub = 'subId' in modal ? subs.find(s => s.subscriptionId === modal.subId) : undefined;
   const matchedEditor = 'subId' in modal ? editors.find(e => e.subscriptionId === modal.subId) : undefined;
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focusablesOf = () => Array.from(dialog.querySelectorAll<HTMLElement>(
+      'a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])',
+    )).filter(el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden');
+    (focusablesOf()[0] ?? dialog).focus();
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const focusables = focusablesOf();
+      if (focusables.length === 0) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (!active || !dialog.contains(active)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+        return;
+      }
+      if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (previousFocus?.isConnected) previousFocus.focus();
+    };
+  }, []);
 
   const [editSession] = useState(() => (
     matchedSub
@@ -657,7 +706,7 @@ function AccountModal({
 
   return (
     <div className="dialog-backdrop" role="presentation" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="dialog-panel" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+      <div ref={dialogRef} tabIndex={-1} className="dialog-panel" role="dialog" aria-modal="true" aria-labelledby={titleId}>
         <div className="actions">
           <h2 id={titleId}>{modal.kind.replaceAll('_', ' ')}</h2>
           <button type="button" className="secondary" onClick={onClose}>{tr(locale, 'close')}</button>

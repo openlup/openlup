@@ -1,7 +1,7 @@
-import { createElement as h, useCallback, useEffect, useState, type FormEvent } from 'react';
+import { createElement as h, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions } from './admin-extensions.ts';
-import { callAdminOp, formatMinorMoney } from './api.ts';
+import { callAdminOp, formatMinorMoney, isAbortedResult } from './api.ts';
 import { OrderDetailDrawer, type OmsOrderDetailPayload } from './OrderDetailDrawer.ts';
 
 interface OrderSummaryItem {
@@ -43,8 +43,29 @@ export function OrdersView({
   const [selectedDetail, setSelectedDetail] = useState<OmsOrderDetailPayload | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const mountedRef = useRef(true);
+  const listAbortRef = useRef<AbortController | null>(null);
+  const listSeqRef = useRef(0);
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const detailSeqRef = useRef(0);
+  const activeOrderIdRef = useRef<string | null>(null);
+  const triggerFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      listAbortRef.current?.abort();
+      detailAbortRef.current?.abort();
+    };
+  }, []);
 
   const loadOrders = useCallback(async (targetPage = page) => {
+    listAbortRef.current?.abort();
+    const controller = new AbortController();
+    listAbortRef.current = controller;
+    const seq = ++listSeqRef.current;
     setLoading(true);
     setMessage(null);
     const res = await callAdminOp('operator.omsListOrders', {
@@ -53,7 +74,8 @@ export function OrdersView({
       ...(search.trim() ? { search: search.trim() } : {}),
       ...(statusFilter ? { status: statusFilter as never } : {}),
       locale,
-    });
+    }, { signal: controller.signal });
+    if (!mountedRef.current || listSeqRef.current !== seq || isAbortedResult(res, controller.signal)) return;
     setLoading(false);
     if (!res.ok) {
       if (res.code === 'operator_required') { onUnauthorized(); return; }
@@ -70,17 +92,36 @@ export function OrdersView({
     void loadOrders(page);
   }, [loadOrders, page]);
 
-  async function openDetail(orderId: string) {
+  async function openDetail(orderId: string, captureTrigger = true) {
+    if (captureTrigger) {
+      triggerFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
+    activeOrderIdRef.current = orderId;
+    detailAbortRef.current?.abort();
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
+    const seq = ++detailSeqRef.current;
     setMessage(null);
-    const res = await callAdminOp('operator.omsGetOrderDetail', { orderId, locale });
+    const res = await callAdminOp('operator.omsGetOrderDetail', { orderId, locale }, { signal: controller.signal });
+    if (!mountedRef.current || detailSeqRef.current !== seq || activeOrderIdRef.current !== orderId || isAbortedResult(res, controller.signal)) return;
     if (!res.ok) {
+      if (res.code === 'operator_required') { onUnauthorized(); return; }
       setMessage(res.code);
       return;
     }
     setSelectedDetail((res.value as { order: OmsOrderDetailPayload }).order);
   }
 
+  function closeDetail() {
+    activeOrderIdRef.current = null;
+    detailAbortRef.current?.abort();
+    detailSeqRef.current += 1;
+    setSelectedDetail(null);
+  }
+
   async function exportCsv() {
+    if (exporting) return;
+    setExporting(true);
     setMessage(null);
     const res = await callAdminOp('operator.omsExportCsv', {
       page: 1,
@@ -89,7 +130,10 @@ export function OrdersView({
       ...(statusFilter ? { status: statusFilter as never } : {}),
       locale,
     });
+    if (!mountedRef.current) return;
+    setExporting(false);
     if (!res.ok) {
+      if (res.code === 'operator_required') { onUnauthorized(); return; }
       setMessage(res.code === 'oms_export_row_limit_exceeded'
         ? ((locale as string) === 'pl' ? 'Przekroczono limit 5 000 wierszy eksportu CSV. Zawęź filtry.' : 'Export exceeds 5,000-row limit. Narrow your filters.')
         : res.code);
@@ -139,7 +183,7 @@ export function OrdersView({
         h('option', { value: 'refunded' }, 'refunded'),
       ),
       h('button', { type: 'submit', disabled: loading }, (locale as string) === 'pl' ? 'Filtruj' : 'Filter'),
-      h('button', { type: 'button', 'data-testid': 'oms-export-csv', onClick: exportCsv }, (locale as string) === 'pl' ? 'Eksport CSV' : 'Export CSV'),
+      h('button', { type: 'button', disabled: exporting, 'data-testid': 'oms-export-csv', onClick: exportCsv }, (locale as string) === 'pl' ? 'Eksport CSV' : 'Export CSV'),
     ),
     message ? h('p', { role: 'status' }, message) : null,
     h('table', { 'data-testid': 'oms-orders-table' },
@@ -172,11 +216,19 @@ export function OrdersView({
     ),
     selectedDetail
       ? h(OrderDetailDrawer, {
+        key: selectedDetail.orderId,
         detail: selectedDetail,
         locale,
         extensions,
-        onClose: () => setSelectedDetail(null),
-        onMutated: async () => { await loadOrders(page); await openDetail(selectedDetail.orderId); },
+        restoreFocusTo: () => triggerFocusRef.current,
+        onClose: closeDetail,
+        onMutated: async () => {
+          const orderId = selectedDetail.orderId;
+          await loadOrders(page);
+          if (mountedRef.current && activeOrderIdRef.current === orderId) {
+            await openDetail(orderId, false);
+          }
+        },
       })
       : null,
   );

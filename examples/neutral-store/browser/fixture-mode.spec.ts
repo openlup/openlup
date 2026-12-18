@@ -1879,6 +1879,27 @@ test('Wave 0 & Wave 1 capabilities, 6-digit OTP session, paginated order history
   const pmJson = await pmRes.json();
   expect(Array.isArray(pmJson.value.methods)).toBe(true);
   expect(pmJson.value.methods.some((m: { last4: string }) => m.last4 === '4242')).toBe(true);
+
+  const lockoutEmail = 'lockout-check@example.test';
+  const lockoutReq = await page.request.post(origin + '/api/auth/customer/otp/request', {
+    headers: reqHeaders,
+    data: { email: lockoutEmail, locale: 'en' },
+  });
+  expect(lockoutReq.status()).toBe(202);
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    const wrong = await page.request.post(origin + '/api/auth/customer/otp/verify', {
+      headers: reqHeaders,
+      data: { email: lockoutEmail, code: '000000' },
+    });
+    const wrongBody = await wrong.json();
+    expect(wrong.status()).toBe(attempt < 5 ? 401 : 429);
+    expect(wrongBody.code).toBe(attempt < 5 ? 'otp_invalid_or_expired' : 'otp_locked');
+    expect(wrongBody.remainingAttempts).toBe(5 - attempt);
+  }
+
+  const unknownOauth = await page.request.get(origin + '/api/auth/oauth/unknown-provider/callback?code=x&state=y');
+  expect(unknownOauth.status()).toBe(404);
+  expect((await unknownOauth.json()).code).toBe('oauth_provider_unknown');
 });
 
 test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP, manages orders/notes/customers/dunning/staff and P1 tabs', async ({ page }) => {
@@ -1905,12 +1926,33 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await expect(page.getByTestId('oms-orders-table')).toContainText('OL-1001');
   await expect(page.getByTestId('oms-orders-table')).toContainText('OL-1002');
 
-  await page.getByTestId('oms-open-order-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1').click();
+  const openOrder1 = page.getByTestId('oms-open-order-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1');
+  await openOrder1.click();
   const drawer = page.getByTestId('oms-order-drawer');
+  await expect(drawer).toBeVisible();
+  await expect(drawer).toHaveAttribute('role', 'dialog');
+  await expect(drawer).toHaveAttribute('aria-modal', 'true');
+  await page.keyboard.press('Tab');
+  expect(await drawer.evaluate(node => node.contains(document.activeElement))).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(drawer).toBeHidden();
+  await expect(openOrder1).toBeFocused();
+
+  await openOrder1.click();
   await expect(drawer).toBeVisible();
   await drawer.getByTestId('oms-note-form').locator('input[type="text"]').fill('Confirmed courier pickup');
   await drawer.getByTestId('oms-note-form').getByRole('button', { name: 'Save note' }).click();
   await expect(drawer.getByTestId('oms-timeline')).toContainText('Confirmed courier pickup');
+
+  const openOrder2 = page.getByTestId('oms-open-order-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2');
+  await openOrder2.click();
+  await expect(drawer).toContainText('OL-1002');
+  await expect(drawer.getByTestId('oms-note-form').locator('input[type="text"]')).toHaveValue('');
+  await expect(drawer.locator('[role="status"]')).toHaveCount(0);
+  expect(await drawer.evaluate(node => node.contains(document.activeElement))).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(drawer).toBeHidden();
+  await expect(openOrder2).toBeFocused();
 
   const csvCapRes = await page.request.post(`${origin}/api/actions/operator.omsExportCsv`, {
     headers: { Origin: origin, 'X-Starter-Request': '1', 'Content-Type': 'application/json', 'Idempotency-Key': 'pw-round2-csv-cap-check-01' },
@@ -1921,12 +1963,18 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
 
   await page.getByTestId('admin-tab-customers').click();
   await expect(page.getByTestId('admin-customers-view')).toContainText('buyer@example.test');
-  await page.getByTestId('inspect-customer-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1').click();
+  const inspectCustomer1 = page.getByTestId('inspect-customer-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1');
+  await inspectCustomer1.click();
   const cDrawer = page.getByTestId('admin-customer-drawer');
   await expect(cDrawer).toBeVisible();
+  await expect(cDrawer).toHaveAttribute('role', 'dialog');
+  await expect(cDrawer).toHaveAttribute('aria-modal', 'true');
   await cDrawer.getByTestId('customer-email-correction-form').locator('input[type="email"]').fill('corrected@example.test');
   await cDrawer.getByTestId('customer-email-correction-form').getByRole('button', { name: 'Correct email & revoke sessions' }).click();
   await expect(page.getByTestId('admin-customers-view')).toContainText('sessions revoked: true');
+  await page.keyboard.press('Escape');
+  await expect(cDrawer).toBeHidden();
+  await expect(inspectCustomer1).toBeFocused();
 
   await page.getByTestId('admin-tab-dunning').click();
   await page.getByTestId('dunning-retry-dddddddd-dddd-4ddd-8ddd-ddddddddddd1').click();

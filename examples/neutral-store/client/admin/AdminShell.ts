@@ -6,7 +6,7 @@ import {
   type AdminWorkspaceExtensions,
   type StoreAdminActionDescriptor,
 } from './admin-extensions.ts';
-import { callAdminOp } from './api.ts';
+import { callAdminOp, isAbortedResult } from './api.ts';
 import { CustomersView } from './CustomersView.ts';
 import { DunningView, StaffAccessView } from './DunningAndStaffView.ts';
 import { OperatorAuthGate } from './OperatorAuthGate.ts';
@@ -56,8 +56,9 @@ export function AdminShell({
   const [authorized, setAuthorized] = useState<boolean | null>(null);
   const [tab, setTab] = useState<AdminTabId>('orders');
 
-  const refreshMetadata = useCallback(async () => {
-    const res = await callAdminOp('operator.workspaceMetadata', { locale });
+  const refreshMetadata = useCallback(async (signal?: AbortSignal) => {
+    const res = await callAdminOp('operator.workspaceMetadata', { locale }, { ...(signal ? { signal } : {}) });
+    if (isAbortedResult(res, signal)) return;
     if (!res.ok) {
       setAuthorized(false);
       setMeta(null);
@@ -67,7 +68,11 @@ export function AdminShell({
     setMeta(res.value as WorkspaceMeta);
   }, [locale]);
 
-  useEffect(() => { void refreshMetadata(); }, [refreshMetadata]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void refreshMetadata(controller.signal);
+    return () => controller.abort();
+  }, [refreshMetadata]);
 
   if (authorized === false) {
     return h(OperatorAuthGate, { locale, onAuthenticated: () => { void refreshMetadata(); } });

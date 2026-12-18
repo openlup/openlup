@@ -1,6 +1,6 @@
 # Customer Account Portal E2E Plan
 
-Status: Approved architectural master plan (consolidated after 3-round review)
+Status: Implemented (PR #1730, merge commit 46648af89, 2026-12-18; FE hardening follow-up in feat/portals-fe-hardening)
 Date: 2026-12-14
 Scope: End-to-end generic Customer Account Portal across database/migrations, backend handlers, starter contracts & host bindings, `@openlup/platform` packages, shared auth/OTP/social seams, React storefront UI, Agent-DX, and E2E verification.
 Baseline: `1.13.0` neutral OpenLup repository.
@@ -130,6 +130,15 @@ Run in full before claiming completion:
 - **Additive Schema & API**: `public.platform_sessions` and salted OTP columns are strictly additive; `MemorySessionStore` remains valid when no Postgres pool is injected (offline/fixture mode).
 - **Capabilities Flagging**: Missing payment/invoice adapters degrade cleanly via `/api/configuration` flags rather than runtime errors.
 - **Rollback**: Reverting frontend blocks falls back cleanly to prior tabs while leaving `platform_sessions` table safely unused.
+
+## Delivery Status & Follow-Up Alignment
+
+- **Delivered in PR #1730 (`46648af89`)**:
+  - **Wave 0**: `public.platform_sessions` (`20261207140024_platform_sessions_and_otp.sql`), salted HMAC-SHA256 6-digit OTP challenges, OIDC PKCE routes (`/api/auth/oauth/:provider/start|callback`), `/api/config` `capabilities` manifest, `SessionStore.revokeByPrincipal`, and CHIPS `partitioned` cookies.
+  - **Wave 1**: `postgresOrderHistory` cursor pagination and batched detail queries, `account.orderDetail`, `account.paymentMethods`, `account.deliveryAlignmentConfirm`, `@openlup/platform/storefront` helpers (`createSubscriptionEditSession`, `createCareWriteTracker`), and `resolveOrderRecoveryRoute`.
+  - **Wave 2**: 7-tab neutral `AccountView`, 7 interactive modals, OTP + dynamic OIDC `auth.tsx`, typed `AccountPortalExtensions` (`extensions.ts`), and synchronized `examples/neutral-store/templates/owned-client`.
+- **Compatibility Note**: `@openlup/platform/storefront/testing` `storefrontFixtureStates` remains unchanged to avoid unnecessary public npm contract churn; end-to-end Customer Account and Admin scenarios run in `examples/neutral-store/browser/fixture-mode.spec.ts`.
+- **FE Hardening Follow-Up (`feat/portals-fe-hardening`)**: Stale-response guard in `openOrderModal`, full modal focus-trap and focus restoration in `AccountModal`, client bundle-isolation guardrail test, and OTP lockout / OIDC refusal browser E2E assertions.
 
 ## Prerequisites Outside This Plan (AI Commerce Builder & OpenLup Cloud)
 
