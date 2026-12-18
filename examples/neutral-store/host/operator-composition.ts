@@ -71,13 +71,13 @@ type PublicationLane = PostgresRoleFreeTransactionLane<PgQueryExecutor>;
 type OperatorTransaction = <T>(actorId: string, work: (db: PgQueryExecutor) => Promise<T>) => Promise<T>;
 
 async function effectivePriceTarget(lane: PublicationLane, marketCurrency: string) {
-  const { rows: [target] } = await lane.run(async db => {
+  const { rows: [target, overlapping] } = await lane.run(async db => {
     await db.query('SET TRANSACTION READ ONLY');
     return db.query(`WITH list AS (
       SELECT id, region_code, currency, amount_basis FROM public.price_lists
       WHERE region_code=public.catalog_price_setup_region_code() AND currency=public.catalog_price_setup_settlement_currency()
         AND status='active' AND valid_from<=statement_timestamp() AND (valid_to IS NULL OR valid_to>statement_timestamp())
-      ORDER BY created_at DESC,id DESC LIMIT 1
+      LIMIT 2
     ) SELECT l.id AS "priceListId", l.currency, l.amount_basis AS basis, p.policies, p.valid FROM list l
     CROSS JOIN LATERAL (
       SELECT jsonb_agg(jsonb_build_object('revisionId', p.id, 'discountBps', p.discount_bps,
@@ -90,6 +90,7 @@ async function effectivePriceTarget(lane: PublicationLane, marketCurrency: strin
         AND p.effective_from<=statement_timestamp() AND (p.effective_to IS NULL OR p.effective_to>statement_timestamp())
     ) p`);
   });
+  if (overlapping) return refused('active_price_list_ambiguous');
   const priceListId = catalogueSchemas.publicationProductId.safeParse(target?.priceListId).data;
   if (!priceListId || typeof target?.currency !== 'string') return refused('price_list_not_active');
   if (target.currency !== marketCurrency) return refused('starter_catalogue_currency_mismatch');
@@ -125,16 +126,19 @@ async function cataloguePrice(payload: Record<string, unknown>, context: ActionC
     if (input.action === 'price-preview') {
       // The actor preview is complete. Use the runtime's existing read grants on this transaction.
       await db.query('RESET ROLE');
-      const { rows: [state] } = await db.query(`SELECT COALESCE($2::uuid = (
+      const { rows: [state] } = await db.query(`WITH lists AS (
         SELECT id FROM public.price_lists WHERE status='active' AND valid_from<=statement_timestamp()
           AND (valid_to IS NULL OR valid_to>statement_timestamp())
           AND region_code=(SELECT value_text FROM public.commerce_settings WHERE key='settlement_region')
           AND currency=(SELECT value_text FROM public.commerce_settings WHERE key='settlement_currency')
-        ORDER BY created_at DESC,id DESC LIMIT 1),false) AS "listEffective",
+        LIMIT 2
+      ) SELECT count(*) > 1 AS "listAmbiguous",
+        count(*)=1 AND coalesce(bool_and(id=$2::uuid),false) AS "listEffective",
         EXISTS(SELECT 1 FROM public.price_entries WHERE variant_id=$1 AND price_list_id=$2
           AND mode='one_time' AND min_qty=1 AND active AND valid_from > $3::timestamptz
-          AND (valid_to IS NULL OR valid_to > $3::timestamptz)) AS "hasPending"`, [query.variantId, query.priceListId, previewAt]);
+          AND (valid_to IS NULL OR valid_to > $3::timestamptz)) AS "hasPending" FROM lists`, [query.variantId, query.priceListId, previewAt]);
       if (!state) return refused('price_setup_dependency_unavailable');
+      if (state.listAmbiguous) return refused('active_price_list_ambiguous');
       return success({ listEffective: state.listEffective, currency, priceSetup: { ...priceSetup, hasPending: state.hasPending } });
     }
     if (typeof input.expected?.entryId === 'string' && priceSetup.inGate !== true)

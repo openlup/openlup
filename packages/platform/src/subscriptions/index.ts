@@ -48,7 +48,7 @@ export type {
   CancelOffer, CancelOfferAvailability, CancelOfferContext, CancelOfferPolicy, CancelOfferSlideWindow, ResolvedCancelOffer,
 } from "./cancelOfferPolicy.js";
 
-export { createPostgresStockWaitReads, stockWaitHealth } from "./postgresStockWaitReads.js";
+export { createPostgresStockWaitReads, stockWaitHealth, stockWaitTimeline } from "./postgresStockWaitReads.js";
 export type { StockWaitReadState, StockWaitReadNotice, StockWaitReadProjection, StockWaitOperatorSummary, StockWaitAdminPage } from "./contracts/stockWaitReads.js";
 export { createPostgresStockWaitStore } from "./postgresStockWaitStore.js";
 export type { NativeStockWaitBinding, NativeStockWaitAdmission } from "./postgresStockWaitStore.js";

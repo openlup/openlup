@@ -204,6 +204,39 @@ export function createNativeSubscriptionBinding(input: {
     },
   });
   return { services, schema,
+    /** Commit native shipment admission and the wait transition on one connection. */
+    async admitStockWaitShipment(request: {
+      caseId: string;
+      orderId: string;
+      portKey: string;
+      /** Supply createPostgresFulfillmentShipmentSpinePort. Only local transactional work is allowed. */
+      shipmentPort(db: SubscriptionQueryExecutor, options: { portKey: string }): {
+        createShipment(command: { orderId: string; idempotencyKey: string; requestedAt: string }): Promise<{
+          shipmentId: string; orderId: string; status: string; replayed: boolean;
+        }>;
+      };
+    }) {
+      const state = await services.readiness();
+      if (state.kind !== "ready") return state;
+      return input.withTransaction(async db => {
+        const row = (await db.query(`SELECT c.id, o.id AS order_id FROM public.subscriptions s
+          JOIN public.subscription_stock_wait_cases c ON c.subscription_id=s.id AND c.client_id=s.client_id
+          JOIN public.commerce_orders o ON o.renewal_operation_id=c.renewal_operation_id
+            AND o.client_id=c.client_id AND o.renewal_operation_fingerprint=c.fingerprint
+          WHERE c.id=$1::uuid AND o.id=$2::uuid AND c.state IN ('stock_secured','resumed')
+          FOR UPDATE OF s`, [request.caseId, request.orderId])).rows[0];
+        if (!row) throw new Error("stock_wait_shipment_mismatch");
+        const orderId = String(row.order_id);
+        const shipment = await request.shipmentPort(db, { portKey: request.portKey })
+          .createShipment({ orderId, idempotencyKey: `stock-wait:${row.id}`, requestedAt: input.now() });
+        const bound = createPostgresStockWaitStore({ ...input, executor: db, withTransaction: work => work(db) });
+        const resumed = await bound.markResumed(orderId);
+        if (shipment.orderId !== orderId || resumed?.state !== "resumed" || resumed.caseId !== row.id || resumed.fulfillmentRef !== shipment.shipmentId) {
+          throw new Error("stock_wait_shipment_mismatch");
+        }
+        return { ...shipment };
+      });
+    },
     /** Called only after the host's actual paid-realization admission, never on stock arrival alone. */
     async realizationAdmitted(orderId: string) {
       const state = await services.readiness();

@@ -926,7 +926,7 @@
       "class": "public-output"
     },
     {
-      "path": "db/platform/migrations/20261207140022_platform_sessions_and_otp.sql",
+      "path": "db/platform/migrations/20261207140024_platform_sessions_and_otp.sql",
       "class": "public-output"
     },
     {
@@ -2042,6 +2042,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/capabilities.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/catalogue-media.ts",
       "class": "public-output"
     },
@@ -2215,6 +2219,10 @@
     },
     {
       "path": "examples/neutral-store/host/sessions.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/shipping-change.ts",
       "class": "public-output"
     },
     {
@@ -2531,6 +2539,18 @@
     },
     {
       "path": "examples/neutral-store/release-inputs/openlup-core-v1.14.0/snapshot.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.15.0/manifest.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.15.0/package-lock.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.15.0/snapshot.json",
       "class": "public-output"
     },
     {
@@ -3139,6 +3159,10 @@
     },
     {
       "path": "examples/neutral-store/test/sessions.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/shipping-change.test.ts",
       "class": "public-output"
     },
     {
@@ -4958,7 +4982,7 @@
       "class": "public-output"
     },
     {
-      "path": "packages/platform/sql/20261207140022_platform_sessions_and_otp.sql",
+      "path": "packages/platform/sql/20261207140024_platform_sessions_and_otp.sql",
       "class": "public-output"
     },
     {
@@ -4971,6 +4995,10 @@
     },
     {
       "path": "packages/platform/src/_internal/conformanceGuards.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/_internal/hasCronSecret.ts",
       "class": "public-output"
     },
     {
@@ -6658,7 +6686,15 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/commerce/server/postgres/refundCoverage.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/commerce/server/postgres/returnsControl.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/commerce/server/postgres/settlementAdjustments.ts",
       "class": "public-output"
     },
     {

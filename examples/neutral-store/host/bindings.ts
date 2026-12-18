@@ -103,6 +103,8 @@ export interface ApplicationBindings {
   authenticate: ((request: IncomingMessage) => Promise<VerifiedActor>) & {
     /** Specific to the native authenticator and its actor-independent catalogue binding. */
     publicCatalogue?: { action: ActionBinding; requester(request: IncomingMessage): VerifiedActor };
+    /** Specific to the native intake binding, whose quota uses request metadata. */
+    publicAcquisition?: { action: ActionBinding; requester(request: IncomingMessage): VerifiedActor };
   };
   close(): Promise<void>;
 }
@@ -387,7 +389,8 @@ export async function dispatchAction(
   }
   if (action && bindings.sandboxPayments === false
     && (operation === 'checkout.inlineRetry' || operation === 'checkout.tokenPay')) return sandboxDisabledRefusal;
-  if (action || operation === 'offer.validate') {
+  // The quote request has already passed this schema before catalogue resolution.
+  if (action && operation !== 'offer.validate') {
     const invalid = validateActionInput(operation, originalInput);
     if (invalid) return invalid;
   }

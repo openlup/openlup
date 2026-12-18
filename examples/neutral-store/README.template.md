@@ -24,9 +24,35 @@ to this directory until `./lifecycle down` stops it and clears the record.
 See “Run a bounded background pass” in the installed starter guide for the
 project-qualified maintenance commands.
 
-If a paid sandbox order shows `activationPending`, run `./lifecycle repair-activation`
-for that order inside the application container. See “Repair a paid sandbox
-subscription” in `node_modules/@openlup/core/docs/guide/concepts/checkout.md`.
+With runtime database access, run
+`./lifecycle activation-gaps --configuration supplements` for the selected profile.
+If `truncated` is true, repeat the command with `--cursor` and the returned
+`nextCursor`. Pages reflect live state. Restart the scan to catch earlier changes.
+Escalate unresolved purchase groups using their cadence and status.
+Use sandbox repair only when `nextAction` is `repair-activation`.
+
+For a read-only history, run
+`./lifecycle order-evidence <order-uuid> --configuration supplements`
+with the original checkout order. The runtime cannot read return lines.
+Use `orderItems` to match the operator’s return records by `orderItemId`.
+`lineOrdinal` and `orderedQuantity` describe the original purchase.
+Keep `returnLines` unknown until the operator verifies which items came back.
+For an approved partial refund, `decisionAmountMinor` gives the recorded
+amount as a decimal string in minor units of the order’s `currency`.
+A null amount supplies no payment evidence. Never infer a payout from it.
+Check actual receipt, disposition, stock movement, payment and notification
+separately before acting. An approved request records a decision only.
+For linked net-fixed renewals, reconcile a prepared attempt with its original
+provider. Route a refusal to the merchant for review. Native retries exclude
+these renewals. Historical exceptions can already be resolved.
+The report shows the first 100 rows per list. If `truncated` is true, inspect
+the remaining records with the operator. Never charge, refund or restock
+from this report alone.
+
+For eligible sandbox orders, run `./lifecycle repair-activation` inside the
+application container with the original order ID and configuration. See
+“Repair a paid sandbox subscription” in
+`node_modules/@openlup/core/docs/guide/concepts/checkout.md`.
 
 To use another free local port, export `OPENLUP_STARTER_PORT=4320` in the shell
 that runs `./lifecycle up` and `npm run catalogue:apply`. Use a decimal port
@@ -107,3 +133,63 @@ configuration, validate it offline with
 read-only discovery, check and preview operations to an MCP client, run
 `npm --silent run settings -- mcp`. See
 `node_modules/@openlup/core/docs/guide/how-to/operate/configure-settings.md`.
+
+## Check a store profile before proposing a change
+
+Run `node host/capabilities.ts supplements --json` in the installed application.
+Replace `supplements` with the exact profile ID. A successful report describes
+local declarations and installed package versions. Check individual exports
+even when versions match. An unavailable report, an unknown runtime value or a
+missing required export means you need more evidence before enabling that flow.
+Use the running store to verify the resolver, provider, active catalogue and
+scheduled jobs. A selection marked `requires_quote` still needs a fresh quote
+and buyer acceptance. The native retry schedule skips net-fixed obligations.
+
+## Preview a shipping threshold change
+
+For a supervised edit in a clean, trusted standalone starter Git checkout
+with development dependencies installed, first confirm that the active
+resolver uses the default code policy. Inspect the host composition and
+`owned/quote-shipping.ts`. If another resolver owns delivery pricing, ask its
+owner for a preview. Use the settings CLI with a connected revision for a
+database policy. Stop if the request, store or effective source is unclear.
+Never combine a database edit with this branch operation.
+
+Commit the initial application files before previewing a change.
+Run `node host/shipping-change.ts supplements 6500 default` with your profile
+and target minor units. The last argument confirms your inspection. The tool
+only supports literal thresholds in the starter's `inputs` object.
+Each sample shows the discounted product subtotal, old shipping and proposed
+shipping in minor units. These estimates exclude any additional promotions,
+carrier adjustments and tax. Verify the profile, currency, policy date, base
+commit and proposed change with the owner. The digest identifies that review
+and carries no permission by itself.
+
+After approval, repeat the command with the digest as a fourth argument.
+The tool creates a local review branch and prints its ref. A retry from the
+same clean base returns the same branch. It leaves the checkout, database
+and deployed store untouched. On conflict, inspect the edits and obtain new
+approval. Check the branch diff and build it in isolation. Repeat fresh
+quotes with and without discounts in each supported market and purchase
+mode. Confirm retained orders and renewal terms before normal review and
+deployment. Recheck the approved revision at merge. To reverse a published
+change, review a fresh proposal against the current revision.
+
+Upgrades retain your `owned/quote-shipping.ts`. If it lacks the
+`ownsDefaultShipping` export, manual staging still works after you confirm
+default ownership. Automated proposals and staging refuse with
+`shipping_change_owner_required`. To opt in, review the current starter
+factory and merge its resolver tracking only for the default shipping path.
+
+For automated staging, use the server exports `proposeShippingChange` and
+`stageShippingChange` in the same process as the active default resolver.
+Supply its actual callback and configuration, the running base commit,
+store, installation, environment, authenticated actor, policy and resolver
+revisions, and exclusive Git ownership from a trusted host. Reject mixed
+writers. Bind a unique operation ID, target and expiry in Unix milliseconds.
+Record the outer proposal digest in a merchant-controlled approval store.
+Provide a synchronous lookup that returns true only for the current approval.
+Keep the composition stable during staging and supply fresh observations on
+each read. Never accept these callbacks or runtime facts from the worker.
+The result only confirms a staged branch. Verify fresh quotes separately
+and observe deployment before recording activation.

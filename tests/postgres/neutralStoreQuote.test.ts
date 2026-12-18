@@ -888,10 +888,19 @@ describe.sequential('installed quote proofs', () => {
   };
   let templateCluster: QuoteTemplateCluster | undefined;
 
-  async function setupQuoteTemplateCluster() {
+  const selection = {
+    generation: 'qualified-v2',
+    roleMode: 'installer-managed',
+    migrationLogin: 'postgres',
+    bootstrapLogin: 'postgres',
+    runtimeLogin: 'starter_runtime',
+    restoreLogin: 'starter_restore',
+  } as const;
+
+  async function setupQuoteTemplateCluster(name = `starter-quote-template-${process.pid}`) {
     const bootStarted = performance.now();
     const container = await runPostgresContainer({
-      name: `starter-quote-template-${process.pid}`,
+      name,
       password: 'synthetic-conformance',
       tmpfsSizeMb: 768,
     });
@@ -910,14 +919,6 @@ describe.sequential('installed quote proofs', () => {
       }
       await bootstrap.query('CREATE DATABASE template_migrated');
       const templateUrl = container.connectionStringFor('template_migrated');
-      const selection = {
-        generation: 'qualified-v2',
-        roleMode: 'installer-managed',
-        migrationLogin: 'postgres',
-        bootstrapLogin: 'postgres',
-        runtimeLogin: 'starter_runtime',
-        restoreLogin: 'starter_restore',
-      } as const;
       const migration = new Pool({
         connectionString: templateUrl,
         options: migrations.qualifiedPostgresStartupOptions(selection),
@@ -945,10 +946,61 @@ describe.sequential('installed quote proofs', () => {
         readyMs: migrationStarted - readyStarted,
         migrationMs: migrationFinished - migrationStarted,
       }));
-      templateCluster = { container, bootstrap, baselineRoleDigest };
+      return { container, bootstrap, baselineRoleDigest };
     } catch (error) {
       await closePostgres(container, pools);
       throw error;
+    }
+  }
+
+  async function checkpoint(connectionString: string) {
+    const pool = new Pool({ connectionString });
+    try {
+      const orders = await pool.query('SELECT id, client_id, status, total_amount_minor FROM public.commerce_orders ORDER BY id');
+      const accounts = await pool.query('SELECT id, principal_id FROM public.clients ORDER BY id');
+      expect(orders.rows.filter(row => row.status === 'paid')).toHaveLength(1);
+      const login = await pool.query('SELECT id, client_id, principal_id, expires_at FROM public.customer_identity_challenges ORDER BY id');
+      expect(login.rows).toHaveLength(1);
+      expect(login.rows[0].client_id).toBe(orders.rows.find(row => row.status === 'paid').client_id);
+      expect(accounts.rows.map(row => row.id)).toContain(login.rows[0].client_id);
+      return { accounts: accounts.rows, orders: orders.rows, challenges: login.rows };
+    } finally { await pool.end(); }
+  }
+
+  // Schema replay through pg_restore normalizes ACLs and column positions.
+  // Restore data into the exact installed schema on a disposable target only.
+  async function restorePaidStore(source: string, resume: (ownerUrl: string, runtimeUrl: string, started: number) => void) {
+    const before = await checkpoint(source);
+    const started = Date.now();
+    const name = `starter-quote-recovery-${process.pid}`;
+    const archive = execFileSync('docker', ['exec', `starter-quote-template-${process.pid}`,
+      'pg_dump', '-U', 'postgres', '-Fc', '--no-subscriptions', '--no-publications', 'neutral_store'],
+      { maxBuffer: 64 * 1024 * 1024, timeout: 30_000 });
+    const target = await setupQuoteTemplateCluster(name);
+    try {
+      await target.bootstrap.query('CREATE DATABASE neutral_store TEMPLATE template_migrated');
+      await target.bootstrap.query("COMMENT ON DATABASE neutral_store IS 'openlup-neutral-store-demo-v1'");
+      const ownerUrl = target.container.connectionStringFor('neutral_store');
+      const empty = new Pool({ connectionString: ownerUrl });
+      try {
+        const { rows } = await empty.query<{ relation: string }>(`SELECT format('%I.%I', schemaname, tablename) AS relation
+          FROM pg_tables WHERE schemaname NOT IN ('information_schema','pg_catalog') ORDER BY 1`);
+        await empty.query(`BEGIN; SET LOCAL session_replication_role=replica;
+          TRUNCATE ${rows.map(row => row.relation).join(',')}; COMMIT`);
+      } finally { await empty.end(); }
+      execFileSync('docker', ['exec', '-i', '--env', 'PGOPTIONS=-c session_replication_role=replica', name,
+        'pg_restore', '-U', 'postgres', '--data-only', '--single-transaction', '--exit-on-error', '-d', 'neutral_store'],
+        { input: archive, timeout: 30_000 });
+      expect(await checkpoint(ownerUrl)).toEqual(before);
+      const runner = migrations.createPlatformPostgresMigrationRunner({ connectionString: ownerUrl }, { installation: selection });
+      await runner.apply();
+      expect((await runner.status()).pending).toEqual([]);
+      const runtime = new URL(ownerUrl);
+      runtime.username = 'starter_runtime';
+      runtime.password = 'synthetic-conformance';
+      resume(ownerUrl, runtime.toString(), started);
+    } finally {
+      await closePostgres(target.container, target.bootstrap);
     }
   }
 
@@ -1013,7 +1065,7 @@ describe.sequential('installed quote proofs', () => {
 
   beforeAll(async () => {
     await prepareQuoteConsumer();
-    await setupQuoteTemplateCluster();
+    templateCluster = await setupQuoteTemplateCluster();
   }, postgresSetupTimeoutMs);
   afterAll(async () => {
     try {
@@ -1319,9 +1371,25 @@ describe.sequential('installed quote proofs', () => {
     const database = clonedQuoteCaseFixture('supplements', false);
     try {
       const { ownerUrl, runtimeUrl } = await database.setup();
-      runPurchaseProof({ consumer, ownerUrl, runtimeUrl, scenarioHelper, ...(promotion ? { promotion } : {}) });
+      const cutover = promotion?.days === 56 && promotion.units === 1;
+      const input = { consumer, ownerUrl, runtimeUrl, scenarioHelper, ...(promotion ? { promotion } : {}) };
+      if (!cutover) return runPurchaseProof(input);
+      // Exercise the file transition separately from SQL version admission.
+      const root = join(consumer, 'application');
+      const entry = 'host/scheduled-renewal.ts';
+      const current = readFileSync(join(root, entry), 'utf8');
+      const schema = { min: 0, max: 0 };
+      const from = { version: '1.15.0', schema, files: { [entry]: current + '\n// prior build\n' } };
+      const to = { version: '1.15.1', schema, files: { [entry]: current } };
+      writeFileSync(join(root, entry), from.files[entry]);
+      runPurchaseProof({ ...input, checkpoint: true });
+      const { applyAppUpgrade } = await import('@openlup/platform/lifecycle');
+      expect((await applyAppUpgrade({ root, from, to, schemaVersion: 0 })).applied).toContain(entry);
+      await restorePaidStore(ownerUrl, (ownerUrl, runtimeUrl, started) => {
+        runPurchaseProof({ ...input, ownerUrl, runtimeUrl, restoredAt: started });
+      });
     } finally { await database.teardown(); }
-  }, 60_000);
+  }, 120_000);
 
   it('recovers the original gross v1 acquisition acceptance once before the next renewal', async () => {
     const database = clonedQuoteCaseFixture('supplements', false);
@@ -1601,7 +1669,7 @@ describe.sequential('installed quote proofs', () => {
     beforeAll(async () => { fixture = await database.setup(); }, postgresSetupTimeoutMs);
     afterAll(database.teardown, postgresTeardownTimeoutMs);
 
-    it('seeded_product_quote_succeeds_with_active_published_product', () => {
+    it('quotes a released and activated SKU in both modes through the installed host', () => {
       const script = String.raw`
         import assert from 'node:assert/strict';
         import { createHash, randomUUID } from 'node:crypto';
@@ -1622,6 +1690,11 @@ describe.sequential('installed quote proofs', () => {
         import { dispatchAction, pendingBindings } from './application/host/bindings.ts';
         import { editorQuotePorts } from './application/host/editor-ports.ts';
         import { createPostgresRoleFreeTransactionLane } from '@openlup/platform/data';
+        import { bindScenarioServer } from ${JSON.stringify(scenarioHelper)};
+        import { composeNativeBindings } from './application/host/native-composition.ts';
+        import { createOriginPolicy } from './application/host/origin-policy.ts';
+        import { createApplication } from './application/host/server.ts';
+        import { set } from './application/shared/policy.ts';
         const config = configurations.coffee;
         const owner = new pg.Pool({connectionString:fixture.ownerUrl});
         const runtime = new pg.Pool({connectionString:fixture.runtimeUrl});
@@ -1671,12 +1744,12 @@ describe.sequential('installed quote proofs', () => {
           const operator = await commands.authorize(actorId);
           assert.ok(operator);
           const netContent = { dimension:'mass',unit:'openlup:g',scale:0,unscaled:'100' };
-          const build = (slug,sku,sequence,presentation={title:'Published article',routePath:{en:'/products/'+slug}}) =>
+          const build = (slug,sku,sequence,presentation={title:'Published article',routePath:{en:'/products/'+slug}}, subscription=false) =>
             buildCatalogReleaseDraftV3({ namespace:'fixture', type, slug, name:'Published article', presentation,
             document:{details:{z:'Zażółć',a:['曲', '🌿']}}, skus:[{
               code:sku,title:'Published article',options:{},netContent,grossMass:{...netContent,unscaled:'120'},
               identifiers:[{scheme:'gs1:gtin',issuer:'fixture',value:catalogInternalGtin(sequence),packagingLevel:'unit'}],
-              sell:{oneTime:true,subscription:false},logisticsRef:'fixture:logistics/article',
+              sell:{oneTime:true,subscription},logisticsRef:'fixture:logistics/article',
             }] });
           async function publish(draftId,revision,payload,expectedHead,changes=[]) {
             const canonicalCommand = canonicalCatalogDraftJson({schemaVersion:payload.schemaVersion,action:revision === 1 ? 'create' : 'revise',
@@ -1708,7 +1781,7 @@ describe.sequential('installed quote proofs', () => {
           const seedQuote = async () => (await quotes.quote(seedRequest,context,undefined,at)).snapshot.quote.totalGross;
           const original = await seedQuote();
           const draftId = randomUUID(), slug = 'published-article', sku = 'PUBLISHED-ARTICLE';
-          const {release,activation} = build(slug,sku,1020);
+          const {release,activation} = build(slug,sku,1020,undefined,true);
           const released = await publish(draftId,1,release.payload,null);
           assert.deepEqual(await dispatchAction(bindings,'storefront.catalogue',{},context), {ok:true,value:{products:config.offer.products}});
           assert.deepEqual(await seedQuote(),original);
@@ -1734,6 +1807,51 @@ describe.sequential('installed quote proofs', () => {
           assert.equal(answer.ok,true,JSON.stringify(answer));
           assert.deepEqual(answer.value.lines,[{sku,quantity:1,baseUnitMinor:2700,unitMinor:2700,lineMinor:2700}]);
           assert.equal(answer.value.currency,config.market.currency);
+          async function withMountedQuote(quoteConfig, check) {
+            const {server,port,base} = await bindScenarioServer();
+            let mounted;
+            try {
+              mounted = await composeNativeBindings(fixture.runtimeUrl,createOriginPolicy(quoteConfig,port),quoteConfig,
+                {current:'fixture-only-acceptance-key-00000000000000'});
+              server.on('request',createApplication(mounted,quoteConfig,port).listeners('request')[0]);
+              await check(async payload => (await fetch(base+'/api/actions/offer.validate',{
+                method:'POST',headers:{Origin:base,'Content-Type':'application/json','X-Starter-Request':'1',
+                  'Idempotency-Key':randomUUID()},body:JSON.stringify(payload),
+              })).json());
+            } finally {
+              await new Promise(resolve=>{server.close(resolve);server.closeIdleConnections();});
+              await mounted?.close();
+            }
+          }
+          const quoteConfig = structuredClone(config);
+          // The owned declarations admit the selection. The published DB price still owns the quote.
+          const editor = quoteConfig.subscriptionEditing.catalogue[0];
+          const mapped = { ...editor, sku, slug, groupKey:sku,
+            permittedPurchaseModes:['one_time','subscription'],unitPrice:{...editor.unitPrice,amountMinor:2500},
+            physical:{...editor.physical,primaryUnitIdentifier:{...editor.physical.primaryUnitIdentifier,
+              value:catalogInternalGtin(1020)}} };
+          quoteConfig.offer.products = [...quoteConfig.offer.products,mapped];
+          quoteConfig.subscriptionEditing.catalogue = [...quoteConfig.subscriptionEditing.catalogue,mapped];
+          quoteConfig.purchase.stock.quantities = {...quoteConfig.purchase.stock.quantities,[sku]:0};
+          const classic = quoteConfig.subscriptionOffers.classic;
+          const subscriptionRequest = { acquisitionCapability:'subscription-acquisition.v1', cart:{
+            ...publishedRequest.cart,mode:'subscription',cadenceDays:classic.defaultDays,
+          } };
+          await withMountedQuote(quoteConfig,async validate => {
+            assert.deepEqual(await validate(subscriptionRequest),{ok:false,code:'quantity_invalid'});
+            const buy = await validate(publishedRequest);
+            assert.equal(buy.ok,true,JSON.stringify(buy));
+            assert.equal(buy.value.currency,config.market.currency);
+            assert.deepEqual(buy.value.lines,[{sku,quantity:1,baseUnitMinor:2700,unitMinor:2700,lineMinor:2700}]);
+          });
+          classic.bySku = { ...classic.bySku,[sku]:[{ days:set(classic.defaultDays),quantities:set(1) }] };
+          await withMountedQuote(quoteConfig,async validate => {
+            const subscribe = await validate(subscriptionRequest);
+            assert.equal(subscribe.ok,true,JSON.stringify(subscribe));
+            assert.equal(subscribe.value.mode,'subscription');
+            assert.equal(subscribe.value.currency,config.market.currency);
+            assert.deepEqual(subscribe.value.lines,[{sku,quantity:1,baseUnitMinor:2700,unitMinor:2560,lineMinor:2560}]);
+          });
           const cart = seedRequest.cart;
           const servicing = await editorQuotePorts(runtime,config).quotePort.createServerAuthoritativeQuote({
             mode:'one_time',cadenceDays:null,promoCodes:[],lines:cart.lines,

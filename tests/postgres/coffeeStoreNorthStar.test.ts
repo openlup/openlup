@@ -36,6 +36,7 @@ import { loadStoreMount } from "../../examples/neutral-store/host/store-operatio
 import { createApplication } from "../../examples/neutral-store/host/server.ts";
 import { selectConfiguration } from "../../examples/neutral-store/owned/store.config.ts";
 import { starterUpgradeSnapshot } from "../../scripts/packages/starter-snapshot.ts";
+import { packWorkspaceTarballs } from "../helpers/packWorkspaceTarball.js";
 import {
   closePostgres,
   postgresSetupTimeoutMs,
@@ -130,19 +131,10 @@ describe("Coffee Store North Star E2E & Verified Upgrade Survival", () => {
   beforeAll(async () => {
     tempDir = await realpath(await mkdtemp(join(tmpdir(), "openlup-coffee-north-star-")));
     const packDir = join(tempDir, "packs");
-    await mkdir(packDir, { recursive: true });
-    tarballs = {};
-    for (const [shortName, workspace] of [
-      ["core", "@openlup/core"],
-      ["outbox", "@openlup/outbox"],
-      ["platform", "@openlup/platform"],
-    ] as const) {
-      const packed = execFileSync("npm", ["pack", "--workspace", workspace, "--pack-destination", packDir, "--silent"], {
-        cwd: REPO_ROOT,
-        encoding: "utf8",
-      }).trim().split("\n").at(-1)!;
-      tarballs[shortName] = join(packDir, packed);
-    }
+    const packages = ["core", "outbox", "platform"] as const;
+    // The test runner builds these packages before starting workers. Packing must not rebuild their shared dist trees.
+    const packed = await packWorkspaceTarballs(packages.map(name => join(REPO_ROOT, "packages", name)), packDir);
+    tarballs = Object.fromEntries(packages.map((name, index) => [name, packed[index]!]));
 
     container = await runPostgresContainer({ name: `coffee-north-star-${process.pid}`, password: PASSWORD });
     if (!(await waitForPostgresTcpReady(container.connectionString))) {
@@ -479,7 +471,26 @@ describe("Coffee Store North Star E2E & Verified Upgrade Survival", () => {
       invocationSource: "coffee-worker",
     });
     try {
-      await worker.runOnce("coffee-roast-reminder");
+      const job = "coffee-roast-reminder";
+      const cron = { triggerKind: "scheduler" as const, invocationSource: "starter-http-cron" };
+      const successor = { triggerKind: "worker" as const, invocationSource: "coffee-worker" };
+      const summary = { checked: 0, updated: 0, failures: 0, skipped: false };
+      const held = await v4Ledger.claimJobRun(job, cron, 120);
+      expect(held.acquired).toBe(true);
+      expect(await worker.runOnce(job)).toEqual({ status: "skipped", reason: "lease_active" });
+      expect(reminderRuns).toBe(1);
+
+      // Simulate the old host disappearing. Only the fixture owner advances the lease past expiry.
+      expect((await owner.query(`UPDATE public.platform_job_controls SET lease_until = now() - interval '1 second'
+        WHERE job_name = $1 AND lease_token = $2`, [job, held.runId])).rowCount).toBe(1);
+      const next = await v4Ledger.claimJobRun(job, successor, 120);
+      expect(next.acquired).toBe(true);
+      // A late finish from the old host must leave the new lease intact.
+      expect(await v4Ledger.finishJobRun(job, held.runId!, cron, "success", summary)).toBe(false);
+      expect(await worker.runOnce(job)).toEqual({ status: "skipped", reason: "lease_active" });
+      expect(reminderRuns).toBe(1);
+      expect(await v4Ledger.finishJobRun(job, next.runId!, successor, "success", summary)).toBe(true);
+      expect(await worker.runOnce(job)).toMatchObject({ status: "completed" });
     } finally {
       await worker.stop();
     }
@@ -747,9 +758,9 @@ describe("Coffee Store North Star E2E & Verified Upgrade Survival", () => {
       const docBody = JSON.parse(doctor.stdout) as { report: { jobs: Array<{ instanceKey: string }> } };
       expect(docBody.report.jobs.map(j => j.instanceKey)).toEqual(["coffee-roast-reminder"]);
 
+      await mkdir(join(dir, "dist"), { recursive: true });
+      await writeFile(join(dir, "dist/index.html"), "<!doctype html><html><body></body></html>\n");
       if (label === "skeleton") {
-        await mkdir(join(dir, "dist"), { recursive: true });
-        await writeFile(join(dir, "dist/index.html"), "<!doctype html><html><body></body></html>\n");
         await mkdir(join(dir, "owned/client/dist"), { recursive: true });
         await writeFile(join(dir, "owned/client/dist/index.html"), "<!doctype html><html><body></body></html>\n");
       }
@@ -757,9 +768,50 @@ describe("Coffee Store North Star E2E & Verified Upgrade Survival", () => {
       // Verify upgraded HTTP /api/cron/coffee-roast-reminder serves 200 through host/server.ts or _managed/host/server.ts
       const srvMod = await import(pathToFileURL(join(dir, serverRel)).href) as {
         createApplication: typeof createApplication;
+        starterArtifacts: typeof import("../../examples/neutral-store/host/server.ts").starterArtifacts;
       };
       const mountMod = await import(pathToFileURL(join(dir, "owned/host-mount.ts")).href);
-      const server = srvMod.createApplication(undefined, selectConfiguration(), 0, { dataMode: "preview" }, mountMod).listen(0, "127.0.0.1");
+      const adapterRel = label === "skeleton" ? "owned/adapters.ts" : "owned/fulfillment-adapter.ts";
+      const carrier = await import(pathToFileURL(join(dir, adapterRel)).href);
+      let rates = 0;
+      const recipe = {
+        providerRef: "carrier", country: "US", currency: "USD",
+        packageFor: (grams: number) => grams > 1000 ? "box" : "mailer",
+        rate: async () => { rates++; return { currency: "USD", amountMinor: 500 }; },
+      };
+      for (const grams of [999, 1000, 1001]) {
+        await expect(carrier.quoteCarrierParcel(recipe, { country: "US", currency: "USD", grams }))
+          .resolves.toMatchObject({ packaging: grams > 1000 ? "box" : "mailer", amountMinor: 500 });
+      }
+      await expect(carrier.quoteCarrierParcel(recipe, { country: "CA", currency: "USD", grams: 1000 }))
+        .rejects.toThrow("carrier_route_unsupported");
+      expect(rates).toBe(3);
+      await expect(carrier.quoteCarrierParcel({ ...recipe, rate: async () => ({ currency: "CAD", amountMinor: 500 }) },
+        { country: "US", currency: "USD", grams: 1000 })).rejects.toThrow("carrier_rate_invalid");
+      const artifacts = srvMod.starterArtifacts();
+      const cutover = { storeId: "coffee-upgrade-store", buildId: "coffee-rc-1",
+        requiredJobIds: ["coffee-roast-reminder"], artifacts };
+      const configuration = (await import(pathToFileURL(join(dir, "owned/store.config.ts")).href)).selectConfiguration().id;
+      const launch = async (expected: typeof cutover, code: string) => {
+        await writeFile(join(dir, "release.json"), JSON.stringify({ configuration, ...expected }));
+        await expect(execFileAsync(process.execPath, [serverRel, "--managed-cutover-file", "release.json",
+          "--database-url-file", "absent-url"], { cwd: dir, timeout: 15000 }))
+          .rejects.toMatchObject({ stderr: expect.stringContaining(`Error: ${code}`) });
+      };
+      await launch({ ...cutover, requiredJobIds: ["removed"] }, "starter_cutover_job_missing");
+      await launch({ ...cutover, artifacts: { ...artifacts, clients: {} } }, "starter_cutover_artifact_mismatch");
+      // A matched launch advances to credential loading without a real runtime target.
+      await launch(cutover, "starter_database_url_file_unreadable");
+      const start = (expected: typeof cutover) => srvMod.createApplication(undefined, selectConfiguration(), 0,
+        { dataMode: "preview", cutover: expected }, mountMod);
+      expect(() => start({ ...cutover, storeId: "another" })).toThrow("starter_cutover_identity_mismatch");
+      expect(() => start({ ...cutover, requiredJobIds: [...cutover.requiredJobIds, "removed"] }))
+        .toThrow("starter_cutover_job_missing");
+      expect(() => start({ ...cutover, artifacts: { ...artifacts, clients: {} } })).toThrow("starter_cutover_artifact_mismatch");
+      await writeFile(join(dir, serverRel), rc1Server);
+      expect(() => start(cutover)).toThrow("starter_cutover_artifact_mismatch");
+      await writeFile(join(dir, serverRel), rc2.files[serverRel]!);
+      const server = start(cutover).listen(0, "127.0.0.1");
       try {
         await new Promise<void>(ok => server.once("listening", ok));
         const port = (server.address() as { port: number }).port;

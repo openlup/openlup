@@ -330,7 +330,7 @@ it("checks template freshness after a concurrent accepted edit releases the subs
   }
 }, 30_000);
 
-it("waits for stock and resumes the same frozen obligation through the installed public composition", async () => {
+async function paidStockWait() {
   const f = await active(), d = await deps(f.subscriptionId, "succeeded");
   let clock = now;
   await stock(0);
@@ -354,12 +354,117 @@ it("waits for stock and resumes the same frozen obligation through the installed
   expect(JSON.stringify((await runtime.query("SELECT cycle_snapshot FROM public.subscription_stock_wait_cases WHERE id=$1", [waiting.id])).rows[0].cycle_snapshot)).toBe(frozen);
   const operation = (await d.input.store.readRenewal(d.codec.identity(d.codec.decode(waiting.cycle_snapshot))))!;
   await expect(b.realizationAdmitted(operation.orderId!)).rejects.toThrow("realization_admission_missing");
+  return { f, b, d, waiting, operation, clock };
+}
+
+it("waits for stock and resumes the same frozen obligation through the installed public composition", async () => {
+  const { f, b, operation } = await paidStockWait();
   await parcel(operation.orderId!);
   expect(await b.realizationAdmitted(operation.orderId!)).toMatchObject({ state: "resumed" });
   expect(await b.realizationAdmitted(operation.orderId!)).toMatchObject({ state: "resumed" });
   expect((await runtime.query("SELECT status FROM public.subscriptions WHERE id=$1", [f.subscriptionId])).rows[0].status).toBe("active");
 });
 
+it("commits shipment and wait together before aligning a late arrival once", async () => {
+  const { f, b, d, waiting, operation, clock } = await paidStockWait();
+  const request = { caseId: waiting.id, orderId: operation.orderId!, portKey: "g7-parcels",
+    shipmentPort: fulfillment.createPostgresFulfillmentShipmentSpinePort };
+  const page = api.createPostgresStockWaitReads({ graph: "native", authorizeOperator: async () => true,
+    authorizeEvidence: async () => false, readOwnedAccount: async () => null, withReadSnapshot: transaction });
+  const timeline = async () => api.stockWaitTimeline((await page.listAdmin({ state: "all", page: 1, pageSize: 100 }))
+    .cases.find(row => row.id === waiting.id)!);
+  expect(await timeline()).toMatchObject({ next: "review_shipment_admission", orderId: request.orderId });
+  const due = async () => (await runtime.query<{ next_cycle_at: Date }>(
+    "SELECT next_cycle_at FROM public.subscriptions WHERE id=$1", [f.subscriptionId])).rows[0]!.next_cycle_at.toISOString();
+  const originalDue = await due();
+  const paid = await allPublicRows(admin);
+  await expect(b.admitStockWaitShipment({ ...request, caseId: randomUUID() })).rejects.toThrow("stock_wait_shipment_mismatch");
+  const interrupted = binding(d, () => clock, work => transaction(async db => {
+    await work(db);
+    throw new Error("disconnect_before_commit");
+  }));
+  await expect(interrupted.admitStockWaitShipment(request)).rejects.toThrow("disconnect_before_commit");
+  expect(await allPublicRows(admin)).toEqual(paid);
+  const lost = binding(d, () => clock, async work => {
+    await transaction(work);
+    throw new Error("response_lost");
+  });
+  await expect(lost.admitStockWaitShipment(request)).rejects.toThrow("response_lost");
+  const committed = await allPublicRows(admin);
+  const replay = await binding(d, () => clock).admitStockWaitShipment(request);
+  expect(replay).toMatchObject({ replayed: true, orderId: request.orderId });
+  if (!("shipmentId" in replay)) throw new Error("shipment_missing");
+  await expect(b.admitStockWaitShipment({ ...request, portKey: "changed-port" })).rejects.toThrow();
+  expect(await b.realizationAdmitted(request.orderId)).toMatchObject({ state: "resumed", fulfillmentRef: replay.shipmentId });
+  expect(await b.realizationAdmitted(request.orderId)).toMatchObject({ state: "resumed" });
+  expect(await timeline()).toMatchObject({ next: "check_delivery", fulfillmentId: replay.shipmentId,
+    events: [{ state: "waiting" }, { state: "stock_secured" }, { state: "resumed" }] });
+  expect(await allPublicRows(admin)).toEqual(committed);
+  expect((await runtime.query("SELECT id, delivered_at FROM public.fulfillment_shipments WHERE order_id=$1", [request.orderId])).rows)
+    .toEqual([{ id: replay.shipmentId, delivered_at: null }]);
+  expect((await runtime.query("SELECT id FROM public.outbox_events WHERE aggregate_id=$1 AND event_type='subscription_stock_wait.resumed'", [waiting.id])).rows).toHaveLength(1);
+  expect((await runtime.query("SELECT status FROM public.subscriptions WHERE id=$1", [f.subscriptionId])).rows[0].status).toBe("active");
+  await rpc("subscription_delivery_alignment_set_mode", ["auto_align"], admin);
+  const arrival = fulfillment.createPostgresDeliveryAlignmentPort(executor);
+  expect(await due()).toBe(originalDue);
+  const deliveredAt = days(originalDue, 7);
+  const evidence = { requestKey: `verified:${replay.shipmentId}`, parcelRef: replay.shipmentId,
+    deliveredAt, evidenceRef: `evidence:${replay.shipmentId}` as const };
+  const nextCycleAt = days(deliveredAt, facts.cadenceDays);
+  expect(await arrival.recordArrival(evidence)).toMatchObject({ disposition: "aligned", nextCycleAt });
+  expect(await arrival.recordArrival(evidence)).toMatchObject({ replayed: true, nextCycleAt });
+  expect(await due()).toBe(nextCycleAt);
+  expect(d.execute).toHaveBeenCalledTimes(1);
+});
+
+it("recovers a provider acceptance lost before local acknowledgement through a rail outage without a second charge", async () => {
+  const f = await active(), first = await deps(f.subscriptionId, "ambiguous");
+  const snapshot = await first.input.store.buildCycleSnapshots(first.due);
+  const claim = await first.input.store.claimDue({ snapshot, workerId: "before-edit", leaseSeconds: 30, now });
+  await resizeForRenewal(f);
+  // An external owner accepts the frozen charge and retains its receipt independently of the shop.
+  const provider = new Map<string, string>();
+  first.execute.mockImplementationOnce(async input => {
+    provider.set(input.paymentIntentId, `sandbox-renewal:${claim.operationId}:accepted`);
+    throw new Error("reply lost before acknowledgement");
+  });
+  const tick = (minutes: number) => days(now, minutes / 1440);
+  const lost = await api.runOneAutomaticSubscriptionRenewal(first.input, first.due, tick(1));
+  expect(lost).toMatchObject({ operationId: claim.operationId, status: "awaiting_provider", reason: "provider_execution_indeterminate" });
+  expect(first.execute).toHaveBeenCalledTimes(1);
+  const [charge] = first.execute.mock.calls[0];
+  expect(charge).toMatchObject({ amountMinor: 200, requestFingerprint: claim.operationFingerprint });
+  const attempt = provider.get(charge.paymentIntentId)!;
+  await restartDatabase();
+  const recovered = await deps(f.subscriptionId, "ambiguous", tick(10));
+  const disconnected = { ...recovered.input, paymentRails: { resolve: () => null } };
+  expect(await api.runOneAutomaticSubscriptionRenewal(disconnected, recovered.due, tick(10)))
+    .toMatchObject({ operationId: claim.operationId, status: "awaiting_provider", reason: "settlement_channel_not_configured" });
+  const run = (minutes: number) => api.runOneAutomaticSubscriptionRenewal(recovered.input, recovered.due, tick(minutes));
+  expect(await run(20)).toMatchObject({ status: "awaiting_provider", reason: "prepared_attempt_ack_missing" });
+  const lookup = vi.spyOn(recovered.rail, "findExternalAttempt").mockImplementation(async input => provider.get(input.settlementIntentId) ?? null);
+  expect(await run(30)).toMatchObject({ status: "awaiting_provider" });
+  expect(lookup).toHaveBeenCalledWith({ settlementIntentId: charge.paymentIntentId });
+  const observation = { operationId: claim.operationId, fingerprint: claim.operationFingerprint,
+    externalAttemptRef: attempt, outcome: "succeeded" as const, occurredAt: tick(1) };
+  await Promise.all([recovered.rail.observe(observation), recovered.rail.observe(observation)]);
+  expect(await run(40)).toMatchObject({ operationId: claim.operationId, status: "succeeded" });
+  await recovered.rail.observe(observation);
+  await expect(recovered.rail.observe({ ...observation, outcome: "refused" })).rejects.toThrow("subscription_sandbox_observation_conflict");
+  expect(await run(50)).toMatchObject({ status: "terminal_replay" });
+  expect(recovered.execute).not.toHaveBeenCalled();
+  expect((await admin.query(`SELECT i.id, i.order_id, i.status, i.amount_minor, r.external_attempt_ref, s.next_cycle_at,
+    (SELECT count(*)::int FROM public.commerce_settlement_transitions WHERE intent_id=i.id AND outcome='succeeded') AS settlements,
+    (SELECT count(*)::int FROM public.subscription_renewal_outcomes WHERE renewal_operation_id=r.id AND outcome='succeeded'
+      AND event_key='sandbox-observation:'||r.id::text AND external_ref=r.external_attempt_ref) AS observations,
+    (SELECT count(*)::int FROM public.subscription_cycles WHERE renewal_operation_id=r.id AND status='paid') AS cycles,
+    (SELECT count(*)::int FROM public.fulfillment_inventory_reservations WHERE renewal_operation_id=r.id AND status='consumed') AS consumed
+    FROM public.subscription_renewal_operations r JOIN public.commerce_settlement_intents i ON i.renewal_operation_id=r.id
+    JOIN public.subscriptions s ON s.id=r.subscription_id WHERE r.id=$1`, [claim.operationId])).rows)
+    .toEqual([{ id: charge.paymentIntentId, order_id: charge.orderId, status: "settled", amount_minor: "200",
+      external_attempt_ref: attempt, next_cycle_at: new Date(days(first.due.scheduledAt, facts.cadenceDays)),
+      settlements: 1, observations: 1, cycles: 1, consumed: 1 }]);
+}, 30_000);
 it.each(["SIGKILL", "disconnect"] as const)("resumes an acknowledged normal renewal without redispatch after %s", async stopAfterDispatch => {
   const { subscriptionId } = await active();
   const operations = () => admin.query(`SELECT id, identity_key, state, operation_fingerprint, external_attempt_ref, scheduled_at,
@@ -451,7 +556,12 @@ const deliveryArrivalCases = [
   { parcels: "single", shadow: false, retained: true, columnGrants: false },
 ] as const;
 
-it.each(deliveryArrivalCases)("aligns after a mounted stale refusal (parcels=$parcels, shadow=$shadow, retained=$retained, columnGrants=$columnGrants)", async ({ parcels, shadow, retained, columnGrants }) => {
+it.each([
+  ...deliveryArrivalCases.map(row => ({ ...row, originalFirst: false })),
+  ...deliveryArrivalCases.filter(row => row.parcels === "replacement").map(row => ({ ...row, originalFirst: true })),
+])(
+  "aligns after a mounted stale refusal (parcels=$parcels, shadow=$shadow, retained=$retained, columnGrants=$columnGrants, originalFirst=$originalFirst)",
+  async ({ parcels, shadow, retained, columnGrants, originalFirst }) => {
   const f = await renewalPurchase(retained), d = await deps(f.subscriptionId, "succeeded");
   const held = await d.input.store.buildCycleSnapshots(d.due);
   const original = await parcel(f.orderId);
@@ -522,6 +632,11 @@ it.each(deliveryArrivalCases)("aligns after a mounted stale refusal (parcels=$pa
       await arrival.recordArrival(evidence(earlier, days(deliveredAt, -1)));
       expect(await due()).toBe(originalDue);
     }
+    if (originalFirst) {
+      // The superseded parcel arrived later but its webhook was processed first.
+      await arrival.recordArrival(evidence(original, days(deliveredAt, 1)));
+      expect(await due()).toBe(originalDue);
+    }
     const verified = evidence(final, deliveredAt);
     expect(await arrival.recordArrival(verified)).toMatchObject({ disposition: "aligned", nextCycleAt: shifted });
     expect(await due()).toBe(shifted);
@@ -529,9 +644,12 @@ it.each(deliveryArrivalCases)("aligns after a mounted stale refusal (parcels=$pa
     expect(await arrival.recordArrival({ ...verified, requestKey: `older:${final}`, deliveredAt: days(deliveredAt, -1) }))
       .toMatchObject({ nextCycleAt: shifted });
     expect(await due()).toBe(shifted);
-    if (final !== original) {
+    if (final !== original && !originalFirst) {
       expect((await runtime.query("SELECT delivered_at FROM public.fulfillment_shipments WHERE id=$1", [original])).rows)
         .toEqual([{ delivered_at: null }]);
+      // A late report on the superseded original must not shift the replacement's schedule again.
+      await arrival.recordArrival(evidence(original, days(deliveredAt, 1)));
+      expect(await due()).toBe(shifted);
     }
   } finally {
     if (direct) {
@@ -640,6 +758,43 @@ it("refuses an invalid operation UUID in outcome evidence without settlement or 
   expect(await next.driver.run(retryAt, 50)).toEqual([]);
   expect(await next.driver.run(readbackAt, 50)).toEqual([{ operationId: first.operationId, status: "succeeded" }]);
   expect(next.execute).not.toHaveBeenCalled();
+});
+
+it.each(["declined", "succeeded"] as const)("runs the 96-hour slot only after retry two fails on a 24/48/96-hour ladder (%s)", async outcome => {
+  const f = await active(), d = await deps(f.subscriptionId, "declined");
+  const retryCadence = { backoffHours: [24, 48, 96] };
+  const failed = retryDriver(d, "declined", days(now, 1));
+  const options = { ...failed.options, retryCadence };
+  const mounted = binding(d, () => now, transaction, runtime, options);
+  expect(await mounted.services.run()).toMatchObject({ renewals: [{ status: "refused" }] });
+  const operationId = (await runtime.query("SELECT id FROM public.subscription_renewal_operations WHERE subscription_id=$1",
+    [f.subscriptionId])).rows[0].id;
+  const store = api.createPostgresRetryStore(executor, retryCadence);
+  const due = async () => new Date((await store.read(operationId))!.nextRetryAt!).toISOString();
+  expect(await due()).toBe(days(now, 1));
+  expect(await api.createNativeRetryDriver(options).run(days(now, 1), 50)).toEqual([{ operationId, status: "refused" }]);
+  expect(failed.execute).toHaveBeenCalledTimes(1);
+  expect(await due()).toBe(days(now, 3));
+  const recovered = retryDriver(d, outcome, days(now, 3));
+  const driver = api.createNativeRetryDriver({ ...recovered.options, retryCadence });
+  if (outcome === "declined") {
+    expect(await driver.run(days(now, 3), 50)).toEqual([{ operationId, status: "refused" }]);
+    expect(await due()).toBe(days(now, 7));
+    const last = retryDriver(d, "declined", days(now, 7));
+    const finalDriver = api.createNativeRetryDriver({ ...last.options, retryCadence });
+    expect(await finalDriver.run(days(now, 6), 50)).toEqual([]);
+    expect(await finalDriver.run(days(now, 7), 50)).toEqual([{ operationId, status: "refused" }]);
+    expect(last.execute).toHaveBeenCalledTimes(1);
+    expect((await store.read(operationId))!.nextRetryAt).toBeNull();
+    return;
+  }
+  expect(await driver.run(days(now, 2), 50)).toEqual([]);
+  expect(await driver.run(days(now, 3), 50)).toEqual([{ operationId, status: "succeeded" }]);
+  expect(await store.read(operationId)).toMatchObject({ state: "recovered", externalAttemptSequence: 2, nextRetryAt: null });
+  const after = await allPublicRows(admin);
+  expect(await driver.run(days(now, 7), 50)).toEqual([]);
+  expect(recovered.execute).toHaveBeenCalledTimes(1);
+  expect(await allPublicRows(admin)).toEqual(after);
 });
 
 it("exhausts the real retry ladder without pausing, refuses unhealthy recovery, and authorizes only after bounded method repair", async () => {

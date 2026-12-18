@@ -164,11 +164,23 @@ async function projectProduct<Item extends CommerceQuoteCatalogItem>(
   pricingPolicy?: PricingPolicySnapshot,
 ): Promise<CommerceProductOfferPricing> {
   const options = pricingPolicy ? { pricingPolicy } : undefined;
+  // Only a missing price can wait for its siblings. All other failures stay fatal.
+  async function quote(port: CommerceQuotePort, mode: "one_time" | "subscription") {
+    try {
+      return await port.createQuote(requestFor(product, mode), options);
+    } catch (error) {
+      if (error instanceof CommerceQuoteError && error.code === "PRICE_NOT_CONFIGURED") return error;
+      throw error;
+    }
+  }
   const [oneTime, subscriptionInitial, subscriptionRecurring] = await Promise.all([
-    quoteWithPromotions.createQuote(requestFor(product, "one_time"), options),
-    quoteWithPromotions.createQuote(requestFor(product, "subscription"), options),
-    quoteWithoutPromotions.createQuote(requestFor(product, "subscription"), options),
+    quote(quoteWithPromotions, "one_time"),
+    quote(quoteWithPromotions, "subscription"),
+    quote(quoteWithoutPromotions, "subscription"),
   ]);
+  if (oneTime instanceof CommerceQuoteError) throw oneTime;
+  if (subscriptionInitial instanceof CommerceQuoteError) throw subscriptionInitial;
+  if (subscriptionRecurring instanceof CommerceQuoteError) throw subscriptionRecurring;
   const oneTimeProductGross = productGross(oneTime.quote);
   const initialProductGross = productGross(subscriptionInitial.quote);
   const recurringProductGross = productGross(subscriptionRecurring.quote);

@@ -444,6 +444,39 @@ test('only a structured published quote or checkout request resolves a fresh pri
   assert.deepEqual(await dispatchAction(bindings, 'storefront.catalogue', {}, context), { ok: false, code: 'host_binding_required' });
 });
 
+test('offer.validate validates the HTTP request schema once before pricing', async t => {
+  const request = managedOperations['offer.validate'].request;
+  assert.ok(request);
+  const parse = request.safeParse.bind(request);
+  const validate = t.mock.method(request, 'safeParse', parse);
+  const bindings = pendingBindings();
+  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+
+  const preview = await actionOn(port, 'offer.validate', { cart });
+  assert.equal(preview.status, 200);
+  assert.equal(validate.mock.callCount(), 1);
+  validate.mock.resetCalls();
+
+  bindings.actions['offer.validate'] = async () => ({ ok: false, code: 'starter_quote_unavailable' });
+  const bound = await actionOn(port, 'offer.validate', { cart });
+  assert.equal(JSON.parse(bound.bytes).code, 'starter_quote_unavailable');
+  assert.equal(validate.mock.callCount(), 1);
+  validate.mock.resetCalls();
+
+  const malformed = await actionOn(port, 'offer.validate', { cart, country: false });
+  assert.equal(malformed.status, 400);
+  assert.equal(JSON.parse(malformed.bytes).field, 'country');
+  assert.equal(validate.mock.callCount(), 1);
+  validate.mock.resetCalls();
+
+  const duplicate = await actionOn(port, 'offer.validate', { cart: { ...cart, lines: [cart.lines[0], cart.lines[0]] }, country: false });
+  assert.equal(JSON.parse(duplicate.bytes).code, 'duplicate_sku');
+  assert.equal(validate.mock.callCount(), 0);
+});
+
 test('the requester key is the socket peer digest unless replaced', () => {
   const peer = (remoteAddress: string | undefined) => ({ socket: { remoteAddress } }) as IncomingMessage;
   const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -646,6 +679,35 @@ test('catalogue uses request metadata only for the registered public binding', a
   bindings.authenticate = request => authenticate(request);
   assert.equal(JSON.parse((await actionOn(port, 'storefront.catalogue', {})).bytes).code, 'starter_principal_not_admitted');
   assert.deepEqual({ requests, authentications }, { requests: 2, authentications: 3 });
+});
+
+test('only the registered public acquisition binding uses requester metadata without loading an actor', async t => {
+  const bindings = pendingBindings();
+  const requesterKey = 'a'.repeat(64);
+  let requests = 0, authentications = 0;
+  bindings.authenticate = async () => {
+    authentications++;
+    return { kind: 'delegate', customerRef: null, operatorRef: null };
+  };
+  const intake: NonNullable<typeof bindings.actions['acquisition.submit']> = async (_payload, context) => {
+    assert.equal(context.actor.requesterKey, requesterKey);
+    return { ok: true, value: { caseRef: 'abcdefab-cdef-4abc-8def-abcdefabcdef' } };
+  };
+  bindings.actions['acquisition.submit'] = intake;
+  bindings.authenticate.publicAcquisition = { action: intake, requester() {
+    requests++;
+    return { customerRef: null, operatorRef: null, requesterKey };
+  } };
+  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  const input = { email: 'synthetic@example.test', consent: true, addressChoiceId: 'demo-location', locale: 'en' };
+  assert.equal((await actionOn(port, 'acquisition.submit', input)).status, 200);
+  assert.equal(JSON.parse((await actionOn(port, 'partners.submit', {})).bytes).code, 'starter_principal_not_admitted');
+  bindings.actions['acquisition.submit'] = async () => assert.fail('replacement must use ordinary actor admission');
+  assert.equal(JSON.parse((await actionOn(port, 'acquisition.submit', input)).bytes).code, 'starter_principal_not_admitted');
+  assert.deepEqual({ requests, authentications }, { requests: 1, authentications: 2 });
 });
 
 test('managed entry refuses malformed create and retry before fixture effects', async t => {

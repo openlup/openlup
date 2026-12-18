@@ -507,8 +507,10 @@ if (command === 'refusals') {
   await markDisposable(args);
 } else if (command === 'settings' && args.slice(0, [...args, '--'].indexOf('--')).includes('--help')) {
   delegate(resolve(root, 'node_modules/.bin/openlup'), ['settings', ...args]);
-} else if (['checkout-recovery', 'repair-activation', 'care', 'renewal', 'settings'].includes(command)) {
+} else if (['checkout-recovery', 'order-evidence', 'activation-gaps', 'repair-activation', 'care', 'renewal', 'settings'].includes(command)) {
+  const evidence = command === 'order-evidence';
   const repair = command === 'repair-activation';
+  const gaps = command === 'activation-gaps';
   try {
     if (command === 'settings') {
       if (!runtimeMounted() || !['show', 'preview'].includes(args[0])) throw starterDiagnostic('starter_argument_unknown');
@@ -524,7 +526,17 @@ if (command === 'refusals') {
     } else {
       const { selectConfiguration } = await import('./owned/store.config.ts');
       const { parseHostArguments, assertConfig } = await import('./shared/config.ts');
-      const orderRef = repair ? args.shift() : undefined;
+      let cursor;
+      if (gaps && args.includes('--cursor')) {
+        const index = args.indexOf('--cursor');
+        cursor = args[index + 1];
+        if (!cursor || cursor.startsWith('--') || index !== args.lastIndexOf('--cursor'))
+          throw starterDiagnostic('starter_activation_repair_refused');
+        args.splice(index, 2);
+      }
+      const orderRef = repair || evidence ? args.shift() : undefined;
+      if (evidence && !(await import('./host/recurring-fence.ts')).isUuid(orderRef))
+        throw starterDiagnostic('starter_order_evidence_unavailable');
       if (repair && !(await import('./host/recurring-fence.ts')).isUuid(orderRef))
         throw starterDiagnostic('starter_activation_repair_refused');
       const diagnostics = command === 'renewal' && args.includes('--diagnostics');
@@ -532,17 +544,26 @@ if (command === 'refusals') {
         throw starterDiagnostic('starter_argument_duplicate');
       const hostArgs = diagnostics ? args.filter(arg => arg !== '--diagnostics') : args;
       const options = parseHostArguments(hostArgs, false);
-      if (repair && !options.configuration) throw starterDiagnostic('starter_activation_repair_refused');
+      if (evidence && !options.configuration) throw starterDiagnostic('starter_order_evidence_unavailable');
+      if ((repair || gaps) && !options.configuration) throw starterDiagnostic('starter_activation_repair_refused');
       const config = selectConfiguration(options.configuration);
       assertConfig(config);
       const connectionString = runtimeConnectionString(options.databaseUrl);
       if (!connectionString) throw new Error('starter_runtime_connection_required');
       const publicOrigin = config.publicOrigin ?? `http://127.0.0.1:${options.port}`;
-      if (command === 'checkout-recovery' || repair) {
+      if (command === 'checkout-recovery' || repair || gaps || evidence) {
         const { default: pg } = await import('pg');
         const pool = new pg.Pool({ connectionString });
         try {
-          if (repair) {
+          if (evidence) {
+            const { orderEvidence } = await import('./host/acquisition-predecessors.ts');
+            const result = await orderEvidence(pool, config, orderRef);
+            if (!result) throw starterDiagnostic('starter_order_evidence_unavailable');
+            process.stdout.write(JSON.stringify(result) + '\n');
+          } else if (gaps) {
+            const { listPaidActivationGaps } = await import('./host/acquisition-predecessors.ts');
+            process.stdout.write(JSON.stringify(await listPaidActivationGaps(pool, config, cursor)) + '\n');
+          } else if (repair) {
             const { repairPaidSandboxActivation } = await import('./host/acquisition-predecessors.ts');
             const result = await repairPaidSandboxActivation(pool, config, orderRef);
             if (!result) throw starterDiagnostic('starter_activation_repair_refused');
@@ -565,11 +586,11 @@ if (command === 'refusals') {
       }
     }
   } catch (error) {
-    if (!runtimeMounted() && !repair) throw error;
-    const fallback = repair ? 'starter_activation_repair_failed' : 'starter_installation_failed';
+    if (!runtimeMounted() && !repair && !gaps && !evidence) throw error;
+    const fallback = evidence ? 'starter_order_evidence_unavailable' : repair || gaps ? 'starter_activation_repair_failed' : 'starter_installation_failed';
     const code = runtimeFinding(error) ?? readStarterDiagnostic(error)?.code
       ?? (repair && starterGuidance(error?.message) ? error.message : fallback);
-    const finding = commandRefusal(starterDiagnostic(code), repair ? '/activation' : '/installation');
+    const finding = commandRefusal(starterDiagnostic(code), evidence ? '/order' : repair || gaps ? '/activation' : '/installation');
     if (json) await emit({ command, ...installReport('', [], finding) });
     else {
       process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
@@ -629,7 +650,7 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
 } else {
-  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
+  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
   process.exitCode = 2;
 }
 

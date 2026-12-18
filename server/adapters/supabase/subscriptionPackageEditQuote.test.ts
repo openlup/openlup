@@ -19,6 +19,22 @@ const V_RETIRED = "55550000-0000-0000-0000-000000000077";
 const CURRENCY = "PLN";
 
 describe("subscription package edit quote", () => {
+  it.each(["live", "frozen"])("rejects a %s baseline in a different currency", async source => {
+    const line = frozen(base(L1, source === "live" ? V_LAMB : V_RETIRED, 14), 14000);
+    line.line_metadata.productSnapshot.quoteLine.lineSubtotalGross.currency = "EUR";
+    const quotePort = pricedQuotePort();
+    if (source === "live") {
+      const current = await pricedQuoteResponse({ lines: [{ sku: "LAMB", quantity: 14 }] });
+      current.quote.totalGross.currency = "EUR";
+      quotePort.createQuote.mockResolvedValueOnce(current);
+    }
+    await expect(quotePackageEdit({
+      serviceClient: serviceClient({ cadence_days: 28, size_constraint: null, template_version: 5 }, [line]),
+      quoteCatalogReadPort: quoteCatalog(), quotePort, compositionRulesPort: rulesPort(),
+    }, { subscriptionId: SUB, planDays: 28, recipes: [{ variantId: V_BEEF, qty: 14 }], addons: [] }))
+      .rejects.toThrow("subscription_reprice_current_package_unpriceable");
+  });
+
   // The package editor is the only account surface that can rewrite the core
   // set, so it is the surface a customer holding a retired line must reach. The
   // comparison baseline falls back to the gross that line is actually billed at.
@@ -47,6 +63,7 @@ describe("subscription package edit quote", () => {
     expect(result.currentRecurringPrice).toEqual({ amountMinor: 12_345, currency: CURRENCY });
     expect(result.newRecurringPrice).toEqual({ amountMinor: 14_000, currency: CURRENCY });
     expect(result.delta).toEqual({ amountMinor: 1_655, currency: CURRENCY });
+    expect(result.quoteHash).toBe("fd81e8935ea1ec7748fe121b1dc60624e569b540c662e1eef30335b7c86e79fc");
     // Only the desired quote is priced live; the retired line has no live price.
     expect(quotePort.createQuote).toHaveBeenCalledOnce();
   });

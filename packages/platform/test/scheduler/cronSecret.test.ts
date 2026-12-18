@@ -63,3 +63,16 @@ describe("constant-time cron secret comparison", () => {
     expect(authorizeCron(request(), env)).toEqual({ status: 401, body: { ok: false, error: "unauthorized" } });
   });
 });
+
+it("refuses malformed host inputs before comparison", () => {
+  const valid = request("Bearer fixture");
+  for (const secret of ["   ", Buffer.from("fixture"), 42]) {
+    const env = { CRON_SECRET: secret as string };
+    expect(authorizeCron(valid, env)?.status).toBe(503);
+    expect(verifyCronAuth(valid, env)).toBe(false);
+  }
+  expect(cronSecretMatches("", "")).toBe(false);
+  expect(cronSecretMatches(" ", " ")).toBe(false);
+  expect(cronSecretMatches(Buffer.from("fixture") as unknown as string, "fixture")).toBe(false);
+  expect(crypto.calls).toBe(0);
+});

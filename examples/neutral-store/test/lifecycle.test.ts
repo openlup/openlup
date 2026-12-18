@@ -339,6 +339,35 @@ test('physical findings precede Docker, bootstrap, runtime connection and key pr
   } finally { rmSync(app, { recursive: true, force: true }); }
 });
 
+test('order-evidence refuses missing store, malformed order and absent runtime', () => {
+  const order = '12345678-4321-4123-8123-123456789012';
+  for (const args of [[order], ['invalid', '--configuration', 'supplements'], [order, '--configuration', 'supplements']]) {
+    const run = spawnSync(process.execPath, ['lifecycle.mjs', 'order-evidence', ...args], { cwd: root, encoding: 'utf8', env: {} });
+    assert.equal(run.status, 2, run.stderr);
+    assert.equal(run.stdout, '');
+    assert.match(run.stderr, /starter_order_evidence_unavailable|starter_runtime_connection_required/);
+  }
+});
+
+test('activation-gaps requires a configuration and runtime authority', () => {
+  for (const args of [[], ['--configuration', 'supplements']]) {
+    const run = spawnSync(process.execPath, ['lifecycle.mjs', 'activation-gaps', ...args], { cwd: root, encoding: 'utf8', env: {} });
+    assert.equal(run.status, 2, run.stderr);
+    assert.equal(run.stdout, '');
+    assert.match(run.stderr, args.length ? /starter_runtime_connection_required|starter_activation_repair_failed/ : /starter_activation_repair_refused/);
+  }
+});
+
+test('activation-gaps rejects duplicate and missing cursor values before opening the runtime', () => {
+  for (const args of [['--cursor'], ['--cursor', 'one', '--cursor', 'two']]) {
+    const run = spawnSync(process.execPath, ['lifecycle.mjs', 'activation-gaps', '--configuration', 'supplements', ...args],
+      { cwd: root, encoding: 'utf8', env: {} });
+    assert.equal(run.status, 2, run.stderr);
+    assert.equal(run.stdout, '');
+    assert.match(run.stderr, /starter_activation_repair_refused/);
+  }
+});
+
 test('repair-activation requires one order UUID and its configuration before opening the runtime', () => {
   const order = randomUUID();
   for (const [args, code] of [
@@ -459,6 +488,7 @@ test('catalogue_apply_reports_and_bounds', async () => {
   const policy = { revisionId, discountBps: 500, roundingQuantumMinor: 10, roundingRule: 'FLOOR_TO_QUANTUM' };
   const validTarget = { priceListId, currency: config.market.currency, basis: null as null | 'tax_exclusive', policies: [policy], valid: true };
   let target = validTarget, inGate = false, switchListOnPreview = false, successorStarts: string | undefined;
+  let overlap = false, overlapOnPreview = false;
   const previewAt = '2026-11-25T10:00:00.000123Z';
   const pendingReadAt = '2026-11-25T10:00:02.000Z';
   const predecessor = { entryId: randomUUID(), unitPriceMinor: 11, validFrom: '2026-11-25T09:00:00.000Z' };
@@ -478,7 +508,8 @@ test('catalogue_apply_reports_and_bounds', async () => {
       assert.equal(values, undefined);
       return { rows: [{ marker: demonstrationMarker }] };
     }
-    if (sql.startsWith('WITH list')) return { rows: [target] };
+    if (sql.startsWith('WITH list')) return { rows: overlap && !sql.includes('LIMIT 1')
+      ? [target, { ...target, priceListId: randomUUID() }] : [target] };
     return { rows: [] };
   }
   const operator = composeOperatorCapabilities({ executor: { query }, connectionString: 'postgresql://localhost/demo', publication,
@@ -507,7 +538,8 @@ test('catalogue_apply_reports_and_bounds', async () => {
           assert.deepEqual(trace.slice(-4), ['asActor', 'reference instant', 'preview', 'runtime read']);
           assert.match(sql, /valid_from > \$3::timestamptz/u);
           const hasPending = successorStarts !== undefined && Date.parse(successorStarts) > Date.parse(String(values?.[2]));
-          return { rows: [{ listEffective: target.priceListId === priceListId, hasPending }] };
+          return { rows: [{ listEffective: target.priceListId === priceListId, hasPending,
+            listAmbiguous: overlapOnPreview && !sql.includes('LIMIT 1') }] };
         }
         trace.push('apply');
         commands.push(values!);
@@ -588,6 +620,17 @@ test('catalogue_apply_reports_and_bounds', async () => {
     assert.deepEqual(await price(previewInput, context), { ok: false, code: 'catalog_price_setup_basis_mismatch' });
     assert.equal(trace.includes('asActor'), false);
     target = validTarget;
+    overlap = true;
+    for (const body of [{ action: 'price-target' }, previewInput, apply]) {
+      trace.length = 0;
+      assert.deepEqual(await price(body, context), { ok: false, code: 'active_price_list_ambiguous' });
+      assert.equal(trace.includes('asActor'), false);
+    }
+    overlap = false;
+    overlapOnPreview = true;
+    assert.deepEqual(await price(previewInput, context), { ok: false, code: 'active_price_list_ambiguous' });
+    overlapOnPreview = false;
+    assert.equal((await price({ action: 'price-target' }, context)).ok, true);
     successorStarts = '2026-11-25T10:00:01.000Z';
     assert.ok(Date.parse(previewAt) < Date.parse(successorStarts) && Date.parse(successorStarts) <= Date.parse(pendingReadAt));
     const crossing = await price(previewInput, context);

@@ -364,6 +364,47 @@ const managedHeaderFixtures = [
 
 const ordinaryPackageHash = 'a816cb283413dce81c664802c04532488943100e2b908362ed3d9592fb48e6cf';
 
+for (const layout of ['full', 'skeleton']) test(`shipping change CLI stages only the owned threshold in ${layout}`, async t => {
+  await mkdir(dirname(scratch), { recursive: true });
+  const dir = await mkdtemp(scratch);
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const thin = layout === 'skeleton';
+  execFileSync(process.execPath, ['extract.mjs', dir, ...(thin ? ['--skeleton'] : [])], { cwd: root, stdio: 'pipe' });
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  const entry = thin ? '_managed/host/shipping-change.ts' : 'host/shipping-change.ts';
+  const report = JSON.parse(execFileSync(process.execPath, [
+    thin ? '_managed/host/capabilities.ts' : 'host/capabilities.ts', 'supplements', '--json',
+  ], { cwd: dir, encoding: 'utf8' }));
+  assert.equal(report.layout, layout);
+  assert.equal(report.runtime.shippingResolver, 'unknown');
+  const args = [entry, 'supplements', '1001', 'default'];
+  const run = (...extra: string[]) => JSON.parse(execFileSync(process.execPath, [...args, ...extra], {
+    cwd: dir, encoding: 'utf8', stdio: 'pipe',
+  }));
+  const uncommitted = spawnSync(process.execPath, args, { cwd: dir, encoding: 'utf8' });
+  assert.notEqual(uncommitted.status, 0);
+  assert.match(uncommitted.stderr, /shipping_change_base_required/);
+  git('config', 'user.name', 'Starter test');
+  git('config', 'user.email', 'fixture@localhost');
+  git('config', 'commit.gpgsign', 'false');
+  git('add', '.');
+  git('commit', '-qm', 'Initial store');
+  const before = git('rev-parse', 'HEAD');
+  const preview = run();
+  assert.equal(preview.base, before);
+  assert.equal(preview.current, 1000);
+  assert.equal(preview.target, 1001);
+  const { ref } = run(preview.digest);
+  const staged = git('rev-parse', ref);
+  assert.equal(git('rev-parse', ref + '^'), before);
+  assert.equal(git('diff', '--name-only', before, ref), 'owned/store.config.ts');
+  assert.match(git('show', ref + ':owned/store.config.ts'), /freeShippingFromMinor: 1001/);
+  assert.equal(run(preview.digest).ref, ref);
+  assert.equal(git('rev-parse', ref), staged);
+  assert.equal(git('rev-parse', 'HEAD'), before);
+  assert.equal(git('status', '--porcelain'), '');
+});
+
 test('extract creates an independent repository and refuses to overwrite an existing one', async () => {
   const { mkdir } = await import('node:fs/promises');
   await mkdir(dirname(scratch), { recursive: true });
@@ -587,13 +628,32 @@ test('scaffold prints the declaration for an edited proof file and preserves its
   assert.equal(await readFile(path, 'utf8'), proof);
 }));
 
-function checkScaffoldedClient(target: string) {
+async function checkScaffoldedClient(target: string) {
+  const cases = resolve(target, 'owned/commerce-expectations.json');
+  const spec = resolve(target, 'browser/commerce-expectations.spec.ts');
+  const managed = await readFile(spec);
+  assert.ok(managed.toString().endsWith(await readFile(resolve(root, 'browser/commerce-expectations.spec.ts'), 'utf8')));
+  const local = JSON.parse(await readFile(cases, 'utf8'));
+  local.profiles[Object.keys(local.profiles)[0]].cases[0].id = 'merchant-owned';
+  await writeFile(cases, JSON.stringify(local));
   const scaffold = spawnSync('./lifecycle', ['scaffold', 'client'], { cwd: target, encoding: 'utf8' });
   assert.equal(scaffold.status, 0, scaffold.stderr);
   const tsc = resolve(dirname(fileURLToPath(import.meta.resolve('typescript/package.json'))), 'bin/tsc');
   const declarations = spawnSync(process.execPath, [tsc, '-p', 'tsconfig.client-types.json'], { cwd: target, encoding: 'utf8' });
   assert.equal(declarations.status, 0, declarations.stderr + declarations.stdout);
-  const check = spawnSync(process.execPath, [tsc, '--noEmit', '-p', 'owned/client/tsconfig.json'], { cwd: target, encoding: 'utf8' });
+  assert.deepEqual(await readFile(spec), managed);
+  assert.equal(await readFile(cases, 'utf8'), JSON.stringify(local));
+  const typecheck = () => spawnSync(process.execPath, [tsc, '--noEmit', '-p', 'owned/client/tsconfig.json'], { cwd: target, encoding: 'utf8' });
+  // Simulate a copied client that still narrows a saved selection to the legacy cart.
+  const path = resolve(target, 'owned/client/src/cart.tsx');
+  const current = await readFile(path, 'utf8');
+  await writeFile(path, current.replace('type CheckoutSelection,', 'type Cart, type CheckoutSelection,')
+    .replace('cart: CheckoutSelection;', 'cart: Cart;'));
+  const stale = typecheck();
+  assert.equal(stale.status, 2, stale.stderr + stale.stdout);
+  assert.match(stale.stdout, /cart\.tsx.*TS2322:.*CheckoutSelection.*Cart/u);
+  await writeFile(path, current);
+  const check = typecheck();
   assert.equal(check.status, 0, check.stderr + check.stdout);
 }
 
@@ -607,7 +667,7 @@ export function checkoutLabel(locale: Locale): ['en', string] {
 }
 `);
   await execFileAsync('npm', ['run', 'typecheck'], { cwd: target, encoding: 'utf8' });
-  checkScaffoldedClient(target);
+  await checkScaffoldedClient(target);
 }));
 
 test('scaffold creates a complete declaration when the proof file is absent', () => withScaffold(async (target, run) => {

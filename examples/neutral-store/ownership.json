@@ -148,6 +148,7 @@
     "host/catalogue-media.ts",
     "host/demonstration-marker.ts",
     "host/catalogue-readiness-jobs.ts",
+    "host/capabilities.ts",
     "host/catalogue-storefront.ts",
     "host/e-composition.ts",
     "host/fixture-actions.ts",
@@ -250,6 +251,7 @@
     "browser/renewal.proof.ts",
     "host/acquisition-predecessors.ts",
     "host/quote-composition.ts",
+    "host/shipping-change.ts",
     "host/quote-view.ts",
     "host/tax-transactions.ts",
     "host/us-exclusive-tax.ts",
@@ -292,6 +294,7 @@
     "test/us-exclusive-tax.test.ts",
     "test/quote-acceptance.test.ts",
     "test/quote-shipping.test.ts",
+    "test/shipping-change.test.ts",
     "client/live-quote.ts",
     "host/paid-mail-artifact.ts",
     "host/paid-mail.ts",
@@ -448,6 +451,9 @@
     "release-inputs/openlup-core-v1.13.0/snapshot.json",
     "release-inputs/openlup-core-v1.14.0/manifest.json",
     "release-inputs/openlup-core-v1.14.0/package-lock.json",
-    "release-inputs/openlup-core-v1.14.0/snapshot.json"
+    "release-inputs/openlup-core-v1.14.0/snapshot.json",
+    "release-inputs/openlup-core-v1.15.0/manifest.json",
+    "release-inputs/openlup-core-v1.15.0/package-lock.json",
+    "release-inputs/openlup-core-v1.15.0/snapshot.json"
   ]
 }

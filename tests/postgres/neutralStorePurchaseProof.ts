@@ -3,11 +3,12 @@ import { execFileSync } from 'node:child_process';
 /** An isolated, installed starter. Fixture connections travel on stdin only. */
 export function runPurchaseProof({ consumer, ...fixture }: {
   consumer: string; ownerUrl: string; runtimeUrl: string; scenarioHelper: string;
+  checkpoint?: boolean; restoredAt?: number;
   promotion?: { units: number; days: number; today: number; second: number; regular: number };
 }) {
   execFileSync(process.execPath, ['--input-type=module', '-', '--configuration', 'supplements'], {
     cwd: consumer, input: 'const fixture = ' + JSON.stringify(fixture) + ';\n' + recovery,
-    stdio: ['pipe', 'pipe', 'inherit'], timeout: 45_000,
+    stdio: ['pipe', 'inherit', 'inherit'], timeout: 45_000,
   });
 }
 
@@ -45,12 +46,13 @@ const lines = [
 
 // A fresh process has only the original order ID and the installed starter's
 // default configuration (v2 off). Pass only the password-free URL on the command line.
-async function repairCommand(orderId, expectedExit = 0, configuration = config.id) {
+async function repairCommand(orderId, expectedExit = 0, configuration = config.id, cursor) {
   const url = new URL(fixture.runtimeUrl);
   const password = decodeURIComponent(url.password);
   url.password = '';
   url.protocol = 'postgresql:';
-  const child = spawn(process.execPath, ['./application/lifecycle.mjs', 'repair-activation', orderId,
+  const child = spawn(process.execPath, ['./application/lifecycle.mjs', ...(orderId ? ['repair-activation', orderId] : ['activation-gaps']),
+    ...(cursor ? ['--cursor', cursor] : []),
     '--configuration', configuration, '--database-url', url.href], {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { PGPASSWORD: password, PGOPTIONS: '-c lock_timeout=150ms' },
@@ -197,7 +199,39 @@ async function provePromotion({ days, today, second, regular }) {
     assert.equal((await repairCommand(orderRef)).renewalAttachment, 'complete');
     assert.equal((await owner.query("SELECT id FROM public.subscription_terms_acceptances WHERE order_id=$1", [orderRef])).rowCount, 1);
   }
+  if (fixture.checkpoint) {
+    // Carry an outstanding login across the interruption, including its original expiry.
+    await exchange('auth.request', { email: 'promo-renewal@example.test' });
+    const { createPostgresPlatformJobRunLedger } = await import('@openlup/platform/job-ledger');
+    const ledger = createPostgresPlatformJobRunLedger(runtime, {
+      releaseCorrelation: () => ({}), defaultFailureReason: 'renewal_run_failed',
+    });
+    const claim = await ledger.claimJobRun('subscription-renewal:' + config.renewal.population,
+      { triggerKind: 'scheduler', invocationSource: 'starter-lifecycle' }, 600);
+    assert.ok(claim.acquired && claim.runId);
+    return;
+  }
+  await renew(orderRef, days, today, second, regular);
+}
+
+async function renew(orderRef, days, today, second, regular) {
   const current = async () => (await owner.query("SELECT s.id,s.next_cycle_at AS due FROM public.subscriptions s JOIN public.subscription_activations a ON a.subscription_id=s.id WHERE a.order_id=$1", [orderRef])).rows[0];
+  if (days === 28) {
+    // Retire the campaign after capture, then upgrade the installation twice.
+    const id = 'demo-acquisition:' + config.id;
+    const paused = await owner.query("UPDATE public.commerce_promotion_definitions SET active=false, " +
+      "definition=definition || '{\"status\":\"paused\"}'::jsonb WHERE promotion_id=$1 AND active", [id]);
+    assert.equal(paused.rowCount, 1);
+    const version = async () => (await owner.query("SELECT encode(sha256(convert_to(jsonb_build_array(current_database(), " +
+      "d.promotion_id,d.definition_fingerprint,extract(epoch from d.created_at),d.revision,d.xmin::text)::text, " +
+      "'UTF8')),'hex') AS row_version FROM public.commerce_promotion_definitions d WHERE promotion_id=$1", [id])).rows[0].row_version;
+    config.quote.acquisition.enabled = false;
+    config.quote.acquisition.retiredVersion = await version();
+    for (let install = 0; install < 2; install++) {
+      await applyDemoSeed(config, { connection: owner, installRole: 'postgres', runtimeRole: 'starter_runtime', close: async () => {} });
+      assert.equal(await version(), config.quote.acquisition.retiredVersion);
+    }
+  }
   const initial = await current();
   const day = 86400000;
   for (const [step, expected] of [[days, second], [28, regular], [28, regular]]) {
@@ -205,6 +239,14 @@ async function provePromotion({ days, today, second, regular }) {
     const run = async () => (await runScheduledRenewal(fixture.runtimeUrl, config, {
       now: () => new Date(due + 1000).toISOString(), diagnostics: true,
     })).diagnostics;
+    if (fixture.restoredAt && due === initial.due.getTime()) {
+      assert.equal((await run()).state, 'busy');
+      assert.equal((await current()).due.getTime(), due);
+      // Advance the abandoned lease only in this isolated clone.
+      const expired = await owner.query("UPDATE public.platform_job_controls SET lease_until=now()-interval '1 second',updated_at=now() WHERE job_name=$1 AND lease_until>now()",
+        ['subscription-renewal:' + config.renewal.population]);
+      assert.equal(expired.rowCount, 1);
+    }
     const pass = await run();
     assert.equal(pass.updated, 1, JSON.stringify(pass));
     assert.equal((await current()).due.getTime(), due + step * day);
@@ -213,10 +255,172 @@ async function provePromotion({ days, today, second, regular }) {
     assert.deepEqual(settled, [{ amount: expected }]);
   }
   assert.equal((await current()).due.getTime(), initial.due.getTime() + (days + 56) * day);
+  if (days === 28) {
+    const { createPostgresCommerceSettlementReadPort } = await import('@openlup/platform/commerce/server/postgres');
+    const report = createPostgresCommerceSettlementReadPort(owner, { installation: 'starter', mode: 'test', provider: 'sandbox' });
+    const renewal = (await owner.query("SELECT o.id FROM public.subscription_cycles c JOIN public.commerce_orders o " +
+      "ON o.subscription_cycle_id=c.id WHERE c.subscription_id=$1 AND c.scheduled_at=$2", [initial.id, initial.due])).rows[0].id;
+    const ids = [orderRef, renewal];
+    const before = await report.read(ids);
+    assert.deepEqual(before.rows.map(row => [row.orderId, row.purchase, row.capturedMinor]).sort(),
+      [[orderRef, 'activation', String(today)], [renewal, 'renewal', String(second)]].sort());
+    assert.equal(before.totals[0].observations, 2);
+    assert.equal(before.totals[0].capturedMinor, String(today + second));
+    const activated = before.rows.find(row => row.orderId === orderRef);
+    const renewed = before.rows.find(row => row.orderId === renewal);
+    assert.ok(activated.attemptId);
+    assert.ok(renewed.evidenceId);
+    assert.equal(renewed.truthId, null);
+    assert.equal(renewed.attemptId, null);
+    const live = createPostgresCommerceSettlementReadPort(owner, { installation: 'starter', mode: 'live', provider: 'sandbox' });
+    assert.deepEqual((await live.read(ids)).totals, []);
+    // Only activation uses the simulator attempt ledger. Native renewals use outcome evidence.
+    const prior = await owner.query("INSERT INTO public.payment_simulator_attempts(settlement_intent_id,request_key,request_fingerprint," +
+      "dispatched_at,updated_at,authorization_ref,unattended_charge_authorized_at,method_ref,method_evidence_ref,is_active) " +
+      "SELECT settlement_intent_id,$2,request_fingerprint,dispatched_at,updated_at,authorization_ref,unattended_charge_authorized_at," +
+      "method_ref,method_evidence_ref,false FROM public.payment_simulator_attempts WHERE id=$1", [activated.attemptId, randomUUID()]);
+    assert.equal(prior.rowCount, 1);
+    await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES('report-proof','simulator',true)");
+    for (const row of before.rows) {
+      const original = randomUUID();
+      await owner.query("INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,create_idempotency_key) " +
+        "VALUES($1,$2,'report-proof','simulator',$3)", [original, row.orderId, randomUUID()]);
+      await owner.query("INSERT INTO public.fulfillment_shipments(order_id,port_key,provider_type,create_idempotency_key,sequence_no,replaces_shipment_id,replacement_reason) " +
+        "VALUES($1,'report-proof','simulator',$2,1,$3,'lost')", [row.orderId, randomUUID(), original]);
+    }
+    assert.equal((await report.read(ids)).digest, before.digest);
+    const tx = await owner.connect();
+    try {
+      await tx.query('BEGIN');
+      const reader = createPostgresCommerceSettlementReadPort(tx, {
+        installation: 'starter', mode: 'test', provider: 'sandbox',
+      });
+      const results = [];
+      for (const [sql, params] of [
+        ["UPDATE public.subscription_renewal_outcomes SET event_key=$2 WHERE id=$1 " +
+          "AND event_key='sandbox-observation:'||renewal_operation_id::text", [renewed.evidenceId, randomUUID()]],
+        ["UPDATE public.subscription_cycles SET renewal_operation_fingerprint=repeat('a',64) WHERE id=$1", [renewed.cycleId]],
+        ["UPDATE public.subscription_cycles SET scheduled_at=scheduled_at+interval '1 second' WHERE id=$1", [renewed.cycleId]],
+        ["UPDATE public.subscription_renewal_operations SET terminal_at=terminal_at+interval '1 second' WHERE id=$1", [renewed.renewalId]],
+        ["UPDATE public.subscription_renewal_operations SET terminal_outcome=NULL WHERE id=$1", [renewed.renewalId]],
+        ["UPDATE public.commerce_settlement_transitions SET to_status='failed' WHERE intent_id=$1 AND outcome='succeeded'", [renewed.intentId]],
+      ]) {
+        await tx.query('SAVEPOINT intact');
+        assert.equal((await tx.query(sql, params)).rowCount, 1, sql);
+        const damaged = await reader.read(ids);
+        results.push([sql, damaged.rows.find(row => row.orderId === renewal).capturedMinor,
+          damaged.totals[0].observations, damaged.totals[0].capturedMinor]);
+        await tx.query('ROLLBACK TO intact');
+      }
+      assert.deepEqual(results, results.map(([sql]) => [sql, null, 1, String(today)]));
+    } finally { await tx.query('ROLLBACK'); tx.release(); }
+  }
+}
+
+async function checkPages(orderRef) {
+  const { listPaidActivationGaps, orderEvidence } = await import('./application/host/acquisition-predecessors.ts');
+  const empty = await orderEvidence(runtime, config, orderRef);
+  const ordered = (await owner.query('SELECT id AS "orderItemId", line_ordinal AS "lineOrdinal", quantity AS "orderedQuantity" ' +
+    'FROM public.commerce_order_items WHERE order_id=$1 ORDER BY line_ordinal', [orderRef])).rows;
+  assert.ok(ordered.length > 0);
+  assert.deepEqual(empty.orderItems, ordered);
+  assert.equal(empty.currency, config.market.currency);
+  assert.equal(empty.truncated, false);
+  assert.deepEqual(empty.returnRequests, []);
+  assert.deepEqual(empty.netFixedExceptions, []);
+  assert.equal(await orderEvidence(runtime, { ...config, id: 'coffee' }, orderRef), null);
+  const db = await owner.connect();
+  try {
+    await db.query('BEGIN');
+    const page = cursor => listPaidActivationGaps(db, config, cursor);
+    assert.deepEqual((await page()).gaps, []);
+    const line = ordered[0].orderItemId;
+    const request = randomUUID();
+    await db.query("INSERT INTO public.commerce_return_requests(id,order_id,reason_code,status,refund_mode,refund_amount_minor,customer_note) VALUES ($1,$2,'other','approved','partial',50,'private')", [request,orderRef]);
+    await db.query("INSERT INTO public.commerce_return_lines(return_request_id,order_item_id,quantity,restock_disposition,sku) VALUES ($1,$2,1,'quarantine','frozen')", [request,line]);
+    const seedOperation = state => db.query("INSERT INTO public.subscription_renewal_operations " +
+      "(subscription_id,scheduled_at,cycle_number,identity_key,operation_fingerprint,cycle_snapshot,state,claim_token,claimed_by,claimed_at,lease_expires_at,terminal_at,terminal_outcome) " +
+      "SELECT subscription_id,now()+$2::int*interval '1 day',$2,repeat('a',64)||$3,repeat('a',64),jsonb_build_object('pricingSnapshot',jsonb_build_object('pricingMode','net_fixed'))," +
+      "$3,gen_random_uuid(),'test',now(),now()+interval '1 minute',CASE WHEN $3='refused' THEN now() END,CASE WHEN $3='refused' THEN 'refused' END " +
+      "FROM public.subscription_activations WHERE order_id=$1 RETURNING id", [orderRef,state==='refused'?1:2,state]);
+    const failed = (await seedOperation('refused')).rows[0].id;
+    const pending = (await seedOperation('attempt_prepared')).rows[0].id;
+    for (let attempt=0;attempt<2;attempt++) {
+      const report = await orderEvidence(db,config,orderRef);
+      assert.deepEqual(report.orderItems, ordered);
+      assert.equal(report.receipt, 'unknown');
+      assert.equal(report.communication, 'unknown');
+      assert.deepEqual(report.returnLines, 'unknown');
+      assert.deepEqual(report.returnRequests, [{ requestRef: request, decision: 'approved', refundMode: 'partial', decisionAmountMinor: '50' }]);
+      assert.deepEqual(report.netFixedExceptions, [
+        { operationRef: failed, state: 'refused', nextAction: 'merchant_review' },
+        { operationRef: pending, state: 'attempt_prepared', nextAction: 'reconcile_original_attempt' },
+      ]);
+      assert.equal(report.payment, 'unknown');
+      assert.equal(report.inventory, 'unknown');
+      assert.equal(report.nextAction, 'manual_review');
+    }
+    await db.query("INSERT INTO public.commerce_order_items(order_id,line_ordinal,quantity,unit_amount_minor,line_amount_minor) " +
+      "SELECT $1,i,1,1,1 FROM generate_series(1001,1101) i", [orderRef]);
+    const capped = await orderEvidence(db,config,orderRef);
+    assert.equal(capped.orderItems.length, 100);
+    assert.deepEqual(capped.orderItems.slice(0, ordered.length), ordered);
+    assert.equal(capped.truncated, true);
+    // Test group-only gaps on an active subscription with existing terms.
+    await db.query("INSERT INTO public.subscription_purchase_groups(order_id,cadence_days,source_ordinals,status) " +
+      "VALUES ($1,14,'{1}','pending'),($1,56,'{2}','refund_required')", [orderRef]);
+    const [group] = (await page()).gaps;
+    assert.equal(group.operation, 'purchase_group');
+    assert.equal(group.nextAction, 'escalate');
+    assert.deepEqual(group.groups, [{ cadenceDays: 14, status: 'pending' }, { cadenceDays: 56, status: 'refund_required' }]);
+    // The cursor must preserve sub-millisecond precision across equal settlement instants.
+    const add = (count, instant = '2024-01-01T00:00:00.123456Z') => db.query("WITH orders AS (INSERT INTO public.commerce_orders " +
+      "(client_id,currency_code,total_amount_minor,status,metadata) " +
+      "SELECT client_id,currency_code,total_amount_minor,'paid',metadata FROM public.commerce_orders " +
+      "CROSS JOIN generate_series(1,$2::int) WHERE id=$1 RETURNING *), " +
+      "activations AS (INSERT INTO public.subscription_activations(order_id,client_id,cadence_days,declare_idempotency_key) " +
+      "SELECT id,client_id,28,id::text FROM orders) " +
+      "INSERT INTO public.commerce_settlement_intents(order_id,channel_key,status,amount_minor,currency_code,open_idempotency_key,settled_at) " +
+      "SELECT id,'external','settled',total_amount_minor,currency_code,id::text,$3::timestamptz FROM orders", [orderRef,count,instant]);
+    await add(99);
+    assert.equal((await page()).truncated, false);
+    await add(1);
+    const first = await page();
+    assert.equal(first.gaps.length, 100);
+    assert.equal(first.truncated, true);
+    assert.ok(first.nextCursor);
+    assert.equal((await page(first.nextCursor)).gaps[0].orderRef, orderRef);
+    await assert.rejects(listPaidActivationGaps(db, configurations.coffee, first.nextCursor), /starter_activation_repair_refused/);
+    await assert.rejects(page('invalid'));
+    await add(104);
+    const start = await page();
+    const middle = await page(start.nextCursor);
+    const last = await page(middle.nextCursor);
+    assert.deepEqual([start.gaps.length, middle.gaps.length, last.gaps.length], [100, 100, 5]);
+    assert.equal(last.nextCursor, null);
+    const rows = [...start.gaps, ...middle.gaps, ...last.gaps];
+    assert.equal(new Set(rows.map(row => row.orderRef)).size, 205);
+    assert.ok(rows.every(row => row.nextAction === 'escalate'));
+    // Resolving an earlier gap must not shift the next page. Newer rows remain visible.
+    await db.query("DELETE FROM public.subscription_activations WHERE order_id=$1", [start.gaps[0].orderRef]);
+    await add(1, '2025-01-01T00:00:00Z');
+    const resumed = await page(start.nextCursor);
+    assert.deepEqual(resumed.gaps.map(row => row.orderRef), middle.gaps.map(row => row.orderRef));
+    assert.equal((await page(resumed.nextCursor)).gaps.length, 6);
+  } finally { await db.query('ROLLBACK'); db.release(); }
 }
 
 async function proveRecovery() {
   const { orderRef, read, amount } = await capture('mixed-restart@example.test');
+  const findGap = async configuration => (await repairCommand(null, 0, configuration)).gaps.find(row => row.orderRef === orderRef);
+  assert.equal(await findGap('coffee'), undefined);
+  const cursor = 'v1:' + config.id + ':0:' + orderRef;
+  await repairCommand(null, 2, 'coffee', cursor);
+  const gap = (await repairCommand(null, 0, config.id, cursor)).gaps.find(row => row.orderRef === orderRef);
+  assert.equal(gap.nextAction, 'repair-activation');
+  assert.equal(gap.operation, 'activation');
+  assert.ok(Number.isInteger(gap.ageSeconds) && gap.ageSeconds >= 0);
+  assert.deepEqual(Object.keys(gap).sort(), ['ageSeconds', 'nextAction', 'operation', 'orderRef']);
   await repairCommand(orderRef, 2, 'coffee');
   const blocker = await owner.connect();
   let subscriptionId;
@@ -233,7 +437,10 @@ async function proveRecovery() {
   }
   assert.equal((await read()).activationPending, true);
   assert.equal((await owner.query("SELECT id FROM public.subscription_terms_acceptances WHERE order_id=$1", [orderRef])).rowCount, 0);
+  assert.equal((await findGap(config.id)).operation, 'renewal_attachment');
   const runs = await Promise.all([repairCommand(orderRef), repairCommand(orderRef)]);
+  assert.equal(await findGap(config.id), undefined);
+  await checkPages(orderRef);
   for (const result of runs) assert.deepEqual(result, { subscriptionId, renewalAttachment: 'complete' });
   assert.deepEqual(await read(), { status: 'paid', orderRef, purchaseLines: lines });
   const counts = async () => (await owner.query("SELECT " +
@@ -293,10 +500,28 @@ async function mount(options) {
     { current: 'fixture-only-acceptance-key-00000000000000' }, undefined, options);
   server.on('request', createApplication(bindings).listeners('request')[0]);
 }
+async function login() {
+  const email = 'promo-renewal@example.test';
+  const messages = await (await import('node:fs/promises')).readFile('.context/captured-messages/identity.jsonl', 'utf8');
+  const challenge = messages.trim().split(String.fromCharCode(10)).map(JSON.parse).filter(m => m.email === email).at(-1);
+  await exchange('auth.verify', { token: challenge.token });
+  assert.equal((await reply('auth.verify', { token: challenge.token })).code, 'starter_auth_invalid');
+}
 try {
-  await applyDemoSeed(config, { connection: owner, installRole: 'postgres', runtimeRole: 'starter_runtime', close: async () => {} });
+  if (!fixture.restoredAt) await applyDemoSeed(config, { connection: owner, installRole: 'postgres', runtimeRole: 'starter_runtime', close: async () => {} });
   await mount();
-  if (fixture.promotion) await provePromotion(fixture.promotion);
+  if (fixture.restoredAt) {
+    const orders = await owner.query("SELECT order_id FROM public.subscription_renewal_attachments WHERE completed_at IS NOT NULL");
+    assert.equal(orders.rowCount, 1);
+    const { days, today, second, regular } = fixture.promotion;
+    await renew(orders.rows[0].order_id, days, today, second, regular);
+    await login();
+    const loginMs = Date.now() - fixture.restoredAt;
+    const { accepted } = await review('post-restore@example.test');
+    const { orderRef, token } = await exchange('checkout.create', accepted);
+    assert.equal((await exchange('payment.simulate', { orderRef, token, outcome: 'captured' })).status, 'paid');
+    console.info(JSON.stringify({ loginMs, saleMs: Date.now() - fixture.restoredAt }));
+  } else if (fixture.promotion) await provePromotion(fixture.promotion);
   else await proveRecovery();
 } finally {
   server.close();
@@ -352,22 +577,30 @@ try {
   await applyDemoSeed(config, { connection: owner, installRole: 'postgres', runtimeRole: 'starter_runtime', close: async () => {} });
   // This profile requires explicit base and subscription prices. The demonstration list uses a derived policy.
   const list = crypto.randomUUID(), id = crypto.randomUUID();
+  // Align the fixture's price windows with both Node (milliseconds) and PostgreSQL (microseconds).
+  const start = (await owner.query("SELECT LEAST(statement_timestamp(),$1::timestamptz) - interval '1 second' AS start",
+    [new Date().toISOString()])).rows[0].start;
   await owner.query("UPDATE public.price_lists SET status='archived'");
-  await owner.query("INSERT INTO public.price_lists(id,name,region_code,currency) VALUES($1,'Pairs','ZZ','XTS')",[list]);
+  await owner.query("INSERT INTO public.price_lists(id,name,region_code,currency,valid_from) VALUES($1,'Pairs','ZZ','XTS',$2)",[list,start]);
   for (const mode of ['one_time','subscription']) {
-    await owner.query("INSERT INTO public.price_entries(price_list_id,variant_id,mode,unit_price_minor) SELECT $1,id,$2,3900 FROM public.catalog_skus WHERE sku IN ($3,$4)",
-      [list,mode,product.sku,alternative.sku]);
+    await owner.query("INSERT INTO public.price_entries(price_list_id,variant_id,mode,unit_price_minor,valid_from) SELECT $1,id,$2,3900,$5 FROM public.catalog_skus WHERE sku IN ($3,$4)",
+      [list,mode,product.sku,alternative.sku,start]);
   }
   await owner.query("INSERT INTO public.catalog_bundles(id,code,title,status) VALUES($1,$2,'Pair','active')",[id,card.code]);
   await owner.query("INSERT INTO public.catalog_bundle_components(bundle_id,catalog_sku_id,quantity) SELECT $1,id,2 FROM public.catalog_skus WHERE sku=$2",[id,product.sku]);
-  await owner.query("INSERT INTO public.catalog_bundle_prices(bundle_id,price_list_id,mode,target_price_minor) VALUES($1,$2,'any',7799)",[id,list]);
+  await owner.query("INSERT INTO public.catalog_bundle_prices(bundle_id,price_list_id,mode,target_price_minor,valid_from) VALUES($1,$2,'any',7799,$3)",[id,list,start]);
   const configurableId = crypto.randomUUID();
   await owner.query("INSERT INTO public.catalog_bundles(id,code,title,status,composition_constraint) VALUES($1,$2,'Pick','active',$3)",
     [configurableId,configurable.code,{kind:'choice',version:1,data:{...configurable.contents,editable:true}}]);
   await owner.query("INSERT INTO public.catalog_bundle_components(bundle_id,catalog_sku_id,quantity) SELECT $1,id,2 FROM public.catalog_skus WHERE sku IN ($2,$3)",
     [configurableId,product.sku,alternative.sku]);
-  await owner.query("INSERT INTO public.catalog_bundle_prices(bundle_id,price_list_id,mode,target_price_minor) VALUES($1,$2,'subscription',7799)",
-    [configurableId,list]);
+  await owner.query("INSERT INTO public.catalog_bundle_prices(bundle_id,price_list_id,mode,target_price_minor,valid_from) VALUES($1,$2,'subscription',7799,$3)",
+    [configurableId,list,start]);
+  const effective = createPostgresBundleCatalogStore(runtime,{priceAuthority:'effective'});
+  const at = atTime => effective.listActiveBundleCompositions({
+    mode:'subscription',currency:config.market.currency,regionCode:config.market.country,atTime });
+  assert.ok(!(await at(new Date(start.getTime()-1).toISOString())).some(row=>row.code===card.code));
+  assert.ok((await at(start.toISOString())).some(row=>row.code===card.code));
   for (const options of [{}, {priceAuthority:'effective'}]) {
     const feed = await createPostgresBundleCatalogStore(runtime,options).listActiveBundleCompositions({
       mode:'subscription',currency:config.market.currency,regionCode:config.market.country });

@@ -1,4 +1,4 @@
-import { createPostgresCommerceSettlementReadPort } from "@openlup/platform/commerce/server/postgres";
+import { createPostgresCommerceReconciliationReadPort, createPostgresCommerceSettlementReadPort } from "@openlup/platform/commerce/server/postgres";
 import { createHmac, randomUUID } from "node:crypto";
 import { rootCertificates } from "node:tls";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -138,6 +138,18 @@ it("admits a verified own-account capture and holds a foreign connected-account 
         expect(full.totals).toMatchObject([{ currency: "XXX", capturedMinor: "200" }]);
         expect((await report.read(ids.reverse())).digest).toBe(full.digest);
         await expect(report.read([...ids, randomUUID()])).rejects.toThrow("settlement_batch_invalid");
+        const dispute = signed("charge.dispute.created", { id: "dp_" + remoteRef, payment_intent: remoteRef,
+          amount: 200, currency: "xxx", metadata: { paymentIntentId: intent } });
+        expect(await rail.ingress.receive(dispute)).toMatchObject({ status: 200 });
+        const foreignDispute = signed("charge.dispute.funds_withdrawn", { id: "dp_other_" + remoteRef,
+          payment_intent: remoteRef, amount: 200, currency: "xxx", metadata: { paymentIntentId: intent } },
+          undefined, undefined, "acct_foreign_fixture");
+        expect(await rail.ingress.receive(foreignDispute)).toMatchObject({ status: 200 });
+        const observed = await createPostgresCommerceReconciliationReadPort(env.owner, {
+          installation: "test-shop", provider: rail.provider, account: ownAccountRef, mode: "test",
+        }).read([order]);
+        expect(observed.rows).toMatchObject([{ eligible: true, capturedMinor: "200", refundedMinor: null,
+          disputeObservations: [{ kind: "dispute", amountMinor: null }], refundAllocations: [] }]);
         const foreignRefund = signed("charge.refunded", { id: "ch_" + remoteRef, payment_intent: remoteRef,
           amount: 200, amount_refunded: 60, currency: "xxx", metadata: { paymentIntentId: intent } },
           undefined, undefined, "acct_foreign_fixture");
@@ -427,6 +439,28 @@ it("observes a cumulative partial refund without cancelling or pausing service",
   });
   const resultRows = await report.read([purchase.order_id]);
   expect(resultRows.rows).toMatchObject([{ capturedMinor: "200", refundedMinor: "60", capturedLessEvidencedRefundMinor: "140" }]);
+  // Retain the signed snapshot while varying only the typed projection in a rolled-back copy.
+  const db = await env.owner.connect();
+  try {
+    await db.query("BEGIN");
+    const reader = createPostgresCommerceSettlementReadPort(db, { installation: "test-shop", provider: rail.provider, account: ownAccountRef, mode: "test" });
+    const id = resultRows.rows[0]!.refundObservations[0]!.id;
+    const { rows: [stored] } = await db.query("SELECT payload#>'{openlupEvidence,refund}' AS typed FROM public.payment_provider_attempt_evidence WHERE id=$1", [id]);
+    const typed = stored.typed;
+    for (const invalid of [
+      { ...typed, operationId: 123 }, { ...typed, operationId: " " },
+      { ...typed, originalPaymentMoney: { ...typed.originalPaymentMoney, amountMinor: "200" } },
+      { ...typed, refundedMoney: { ...typed.refundedMoney, amountMinor: "60" } },
+      { ...typed, kind: "event-delta" }, { ...typed, operationId: "different-charge" },
+    ]) {
+      await db.query("UPDATE public.payment_provider_attempt_evidence SET payload=jsonb_set(payload,'{openlupEvidence,refund}',$2) WHERE id=$1", [id, invalid]);
+      const rejected = await reader.read([purchase.order_id]);
+      expect(rejected.rows).toMatchObject([{ capturedMinor: "200", refundStatus: "conflict", refundedMinor: null }]);
+      expect(rejected.totals).toMatchObject([{ capturedLessEvidencedRefundMinor: null }]);
+    }
+    await db.query("UPDATE public.payment_provider_attempt_evidence SET payload=payload #- '{openlupEvidence,refund}' WHERE id=$1", [id]);
+    expect((await reader.read([purchase.order_id])).rows).toMatchObject([{ refundedMinor: "60" }]);
+  } finally { await db.query("ROLLBACK"); db.release(); }
   expect((await env.owner.query("SELECT status FROM public.subscriptions WHERE id=$1", [subscriptionId])).rows).toEqual([{ status: "active" }]);
 });
 it("takes the maximum cumulative refund and emits one evidence-gated financial notice", async () => {

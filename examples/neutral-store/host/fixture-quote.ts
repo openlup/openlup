@@ -3,12 +3,13 @@ import { expandCheckoutBundles, type CheckoutBundleExpansion, type CheckoutBundl
 import { evaluatePromos, evaluatePromotionAdjustmentsV2, promoEligibilityFailure, type PromoEvaluationCart } from '@openlup/core/promo';
 import { ACQUISITION_TERMS_CAPABILITY, calculateIncludedVat, composeCommerceQuoteMoneyV2, planCommerceQuoteMoneyV2, quoteDigest,
   type CommerceQuoteMoneyV2Plan, type PlanCommerceQuoteMoneyV2Input } from '@openlup/platform/pricing';
+import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
 import { resolveThresholdShipping } from '@openlup/platform/shipping';
 import type { QuoteNotAcceptableReason } from '@openlup/platform/storefront';
 import { localRateTable, makeTaxQuoteRequest, verifyTaxQuoteResult } from '@openlup/platform/tax';
 import type { StoreConfig } from '../shared/config.ts';
 import { resolveLocale } from '../shared/locales.ts';
-import { evaluateOffer, isRecord, validateCheckoutCart, type OfferEstimate, type OfferResult, type RenewalSchedule } from '../shared/offer.ts';
+import { evaluateOffer, isRecord, parseCheckoutCart, validateCheckoutCart, type OfferEstimate, type OfferResult, type RenewalSchedule } from '../shared/offer.ts';
 import { estimateOffer } from '../shared/offer-estimate.ts';
 import { demoAcquisitionPromotion, demoBundlePromotion } from '../shared/quote-config.ts';
 import { projectBundleAllocation, makeRenewalSchedule, renewalNotice } from './quote-composition.ts';
@@ -306,4 +307,57 @@ export async function fixtureQuote(config: StoreConfig, cart: unknown, clock: nu
       }),
     },
   };
+}
+
+/** Planning only. Never returns an acceptance token or authorizes a split or a live checkout. */
+export async function previewCheckoutOptions(config: StoreConfig, input: unknown, clock: number) {
+  const profile = { scope: 'fixture' as const, configuration: config.id, country: config.market.country,
+    currency: config.market.currency, taxBasis: config.purchase.taxBasis, acquisition: config.quote.acquisition.enabled,
+    selectionVersion: config.offer.purchaseSelectionVersion ?? 1 };
+  const parsed = parseCheckoutCart(config.id, input);
+  if (!parsed.ok) return { ...profile, code: parsed.issues[0]!.code, options: [] };
+  const selection = parsed.selection;
+  const mixed = selection?.subscription && selection.lines.some(line => line.mode === 'one_time');
+  const orders = async (carts: unknown[]) => {
+    const demand = new Map<string, number>();
+    const summaries: { totalMinor: number; shippingMinor: number; recurringConsentRequired: boolean; disclosure: string | undefined }[] = [];
+    for (const cart of carts) {
+      const admitted = validateCheckoutCart(config, cart);
+      if (!admitted.ok) return { code: admitted.issues[0]!.code };
+      if (admitted.cart.mode === 'subscription' && config.purchase.taxBasis === 'tax_exclusive') {
+        try {
+          assertGovernedSubscriptionOffer({ pricingMode: 'net_fixed', cadenceDays: admitted.cart.cadenceDays ?? 0,
+            hasAcquisitionTerms: config.quote.acquisition.enabled });
+        } catch (error) {
+          if (error instanceof GovernedSubscriptionPolicyError) return { code: error.code };
+          throw error;
+        }
+      }
+      const quote = await fixtureQuote(config, cart, clock, 0, localRateTable, { hasSubdivision: true });
+      if (!quote.ok) return { code: quote.code };
+      for (const line of quote.value.lines) {
+        const count = (demand.get(line.sku) ?? 0) + line.quantity;
+        const stock = config.purchase.stock.quantities[line.sku];
+        if (stock === undefined || count > stock) return { code: 'stock_unavailable' };
+        demand.set(line.sku, count);
+      }
+      summaries.push({ totalMinor: quote.value.totalMinor, shippingMinor: quote.value.shippingMinor,
+        recurringConsentRequired: admitted.cart.mode === 'subscription',
+        disclosure: quote.value.renewalNotice?.renderedDisclosure });
+    }
+    return { option: { orderCount: carts.length, orders: summaries } };
+  };
+  const single = await orders([input]);
+  const options = single.option ? [single.option] : [];
+  // A v1 alternative cannot preserve box choices or independent schedules.
+  if (mixed && selection && !selection.subscription?.groups && !selection.lines.some(line => line.bundle)) {
+    const separate = await orders((['subscription', 'one_time'] as const).map(mode => ({
+      schemaVersion: 1, configuration: config.id, mode,
+      cadenceDays: mode === 'subscription' ? selection.subscription!.cadenceDays : null,
+      lines: selection.lines.flatMap(line => !line.bundle && line.mode === mode ? [{ sku: line.sku, quantity: line.quantity }] : []),
+    })));
+    if (separate.option) options.push(separate.option);
+  }
+  return { ...profile, ...(single.code ? { code: single.code } : {}), options,
+    splitRequiresApproval: options.some(option => option.orderCount > 1) };
 }

@@ -201,6 +201,11 @@ for (const state of storefrontFixtureStates) {
       const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('subscription'))!;
       await expect(page.locator('[data-care-state="active"]')).toHaveCount(1);
       await expect(page.getByTestId('subscription-editor-entries')).toContainText(product.name[config.market.defaultLocale]);
+      const { amountMinor, currency } = product.unitPrice;
+      const price = new Intl.NumberFormat(config.market.defaultLocale, { style: 'currency', currency }).format(amountMinor / 100);
+      const recurring = page.getByTestId('subscription-editor-entries').locator('[data-editor-subscription] > p').nth(1);
+      await expect(recurring, 'account.signed_in recurring_price_missing').toBeVisible();
+      await expect(recurring, 'account.signed_in stale_recurring_price').toHaveText(price);
     }
   });
 }

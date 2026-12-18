@@ -1,6 +1,6 @@
 import { Pool, type PoolClient } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
-import { createPostgresStockWaitReads, stockWaitHealth, type SubscriptionQueryExecutor } from "@openlup/platform/subscriptions";
+import { createPostgresStockWaitReads, stockWaitHealth, stockWaitTimeline, type SubscriptionQueryExecutor } from "@openlup/platform/subscriptions";
 import type { StockWaitReadProjection } from "@openlup/platform/subscriptions/contracts";
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
 import { closePostgres, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer, waitForPostgresTcpReady, type PostgresContainer } from "../helpers/postgresContainer.js";
@@ -63,6 +63,7 @@ const cases = [
     }));
     const result = await port.listAdmin(page("all", 1, 3));
     expect(lookedUp).toEqual([caseB]);
+    expect(stockWaitTimeline(result.cases[0]!).next).toBe("check_inventory");
     expect(result.cases.map(({ paymentStatus, paymentEvidence }) => [paymentStatus, paymentEvidence]))
       .toEqual([["not_started", "not_applicable"], ["succeeded", "recorded"], ["not_started", "missing"]]);
   }],
@@ -75,6 +76,7 @@ const cases = [
     expect(result).toMatchObject({ totalCount: 4, productTotals: total(8, 3), cases: [{
       ...links, paymentStatus: phase === "paid" ? "succeeded" : "created", paymentEvidence: "recorded",
     }] });
+    expect(stockWaitTimeline(result.cases[0]!).next).toBe(phase === "paid" ? "review_shipment_admission" : "reconcile_payment");
     for (const list of [await port.listEvidence(), await port.listCustomer()]) {
       const secured = list.find(row => row.id === caseB);
       expect(secured).toMatchObject(links);
@@ -182,6 +184,7 @@ const cases = [
     await seed();
     await db.query(`UPDATE public.subscriptions SET status=$2,next_cycle_at=${anchor} WHERE id=ANY($1::uuid[])`, [[subscription, securedSubscription], status]);
     const rows = (await readers().listAdmin(page())).cases;
+    expect(stockWaitTimeline(rows[0]!).next).toBe("review_block");
     expect(rows[0]).toMatchObject({ id: caseA, automaticRecoveryEligible: false, independentBlock: reason });
     expect(rows[1]).toMatchObject({ id: caseB, automaticRecoveryEligible: false, independentBlock: null });
     expect(ids(await readers().listCustomer())).toEqual([["legacy", caseB]]);
@@ -189,6 +192,8 @@ const cases = [
   ["LC10-D-295 superseded case remains in operator view when its anchor matches again", async () => {
     await seed();
     await db.query("UPDATE public.subscription_stock_wait_cases SET state='closed',block_reason='schedule_superseded' WHERE id=$1", [caseA]);
+    const closed = (await readers().listAdmin(page())).cases[0]!;
+    expect(stockWaitTimeline(closed).next).toBe("none");
     expect((await readers().listAdmin(page())).cases[0]).toMatchObject({
       id: caseA, automaticRecoveryEligible: false, independentBlock: "schedule_superseded",
     });

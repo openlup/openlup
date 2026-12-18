@@ -266,7 +266,66 @@ it("price_schedule_refuses_concurrent_overlap", async () => {
     expect((await owner.query("SELECT count(*)::integer AS n FROM public.catalog_price_setup_receipts WHERE idempotency_key=$1", [b.commandKey])).rows).toEqual([{ n: 0 }]);
   } finally { await first.query("ROLLBACK"); await second.query("ROLLBACK"); first.release(); second.release(); }
 });
-it("known_second_invalid_SKU_aggregation_defect_is_preserved", async () => transaction(async db => {
+async function applyCurrentWriterForwards(db: PoolClient, options: { beforeTargetGuard?: boolean } = {}) {
+  const start = manifest.forward.findIndex((unit: { file: string }) => unit.file === writerPath);
+  for (const unit of manifest.forward.slice(start + 1)) {
+    if (options.beforeTargetGuard && unit.file.endsWith("_catalog_price_setup_v1_target_readiness.sql")) break;
+    if (unit.file === commandsPath || unit.file.endsWith("_catalog_publication.sql")) continue;
+    await db.query(readFileSync(unit.file, "utf8"));
+  }
+}
+
+it.each([false, true])("direct v1 refuses an additional invalid SKU (overlapping price lists: %s)", async overlap => transaction(async db => {
+  await applyCurrentWriterForwards(db);
+  const otherSku = randomUUID();
+  await db.query("INSERT INTO public.catalog_skus(id,product_id,sku,title) VALUES($1::uuid,$2::uuid,$1::text,'Unpriced SKU')", [otherSku, genuine.sku]);
+  if (overlap) await db.query(`INSERT INTO public.price_lists(name,region_code,currency,created_at,valid_from)
+    VALUES('Older active list','ZZ','XXX',statement_timestamp()-interval '2 hours',statement_timestamp()-interval '2 hours')`);
+  expect(await rpc(db, "commerce_offer_policy_v2_readiness")).toMatchObject({ evidence: { priceMismatchCount: 1 } });
+  const preview = await rpc(db, "catalog_price_setup_preview", [genuine.sku, genuine.list, 5]);
+  expect(preview.readiness.reasons).toContain("catalog_1490_legacy_1340_invalid");
+  expect(preview.proposed.readiness.reasons).toEqual(preview.readiness.reasons);
+  await unchangedRefusal(db, await command(db, { unitPriceMinor: 5 }), {
+    code: "55000", message: "catalog_price_setup_readiness_would_fail",
+    detail: '["catalog_1490_legacy_1340_invalid"]',
+  });
+}));
+
+it("direct v1 repairs its target and preserves pre-forward replay with unrelated invalid prices", async () => transaction(async db => {
+  await applyCurrentWriterForwards(db, { beforeTargetGuard: true });
+  const original = await command(db);
+  expect(await apply(db, original)).toMatchObject({ outcome: "committed" });
+  const bytes = canonicalCatalogPriceSetupCommand(original);
+  const fingerprint = createHash("sha256").update(bytes).digest("hex");
+  const replay = async () => (await db.query("SELECT public.catalog_price_setup_apply($1,$2)::text AS response", [bytes, fingerprint])).rows[0].response;
+  const beforeUpgrade = await replay();
+  expect(JSON.parse(beforeUpgrade)).toMatchObject({ outcome: "replayed" });
+
+  const guard = manifest.forward.find((unit: { file: string }) => unit.file.endsWith("_catalog_price_setup_v1_target_readiness.sql"));
+  await db.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA public
+    GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role`);
+  await db.query(readFileSync(guard.file, "utf8"));
+  expect((await db.query(`SELECT role_name, signature
+    FROM unnest(ARRAY['anon','authenticated','service_role']) r(role_name)
+    CROSS JOIN unnest(ARRAY['public.catalog_legacy_gross_price_reasons(uuid[],uuid,text,text,timestamptz)',
+      'public.catalog_publication_price_reasons(uuid[],timestamptz)']) f(signature)
+    WHERE has_function_privilege(role_name,signature::regprocedure,'EXECUTE')
+    ORDER BY role_name, signature`)).rows).toEqual([]);
+  const otherSku = randomUUID();
+  await db.query("INSERT INTO public.catalog_skus(id,product_id,sku,title) VALUES($1::uuid,$2::uuid,$1::text,'Unpriced SKU')", [otherSku, genuine.sku]);
+  await db.query("UPDATE public.price_entries SET unit_price_minor=5 WHERE variant_id=$1 AND active", [genuine.sku]);
+  expect(await rpc(db, "commerce_offer_policy_v2_readiness")).toMatchObject({ evidence: { priceMismatchCount: 2 } });
+  const beforeReplay = await priceSnapshot(db);
+  expect(await replay()).toBe(beforeUpgrade);
+  expect(await priceSnapshot(db)).toEqual(beforeReplay);
+  const repair = await command(db, { unitPriceMinor: 1300 });
+  await db.query("SET LOCAL ROLE authenticated");
+  expect(await apply(db, repair)).toMatchObject({ outcome: "committed", receipt: { current: { unitPriceMinor: 1300 } } });
+  await db.query("RESET ROLE");
+  expect(await rpc(db, "commerce_offer_policy_v2_readiness")).toMatchObject({ evidence: { priceMismatchCount: 1 } });
+}));
+
+it("historical writer exhibits the second invalid SKU aggregation defect", async () => transaction(async db => {
   const id = randomUUID();
   await db.query("INSERT INTO public.catalog_skus(id,product_id,sku,title) VALUES($1::uuid,$2::uuid,($1::uuid)::text,'Synthetic invalid SKU')", [id, genuine.sku]);
   expect((await rpc(db, "commerce_offer_policy_v2_readiness")).reasons).toContain("catalog_1490_legacy_1340_invalid");
@@ -1314,11 +1373,7 @@ it.each(["claimed", "wrapper"] as const)("serializes distinct keys when %s owns 
 });
 
 it("opens both previews on an occupied store and exposes the existing readiness remedies", async () => transaction(async db => {
-  const start = manifest.forward.findIndex((unit: {file:string}) => unit.file === writerPath);
-  for (const unit of manifest.forward.slice(start + 1)) {
-    if (unit.file === commandsPath || unit.file.endsWith("_catalog_publication.sql")) continue;
-    await db.query(readFileSync(unit.file,"utf8"));
-  }
+  await applyCurrentWriterForwards(db);
   await db.query(successfulControls);
   const order = await boundOneTimePurchase(db,"READINESS-AGREED",(await current(db)).unit_price_minor,"XXX","readiness-agreed");
   const reader = "price_setup_preview_witness";

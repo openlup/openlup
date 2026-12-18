@@ -194,6 +194,11 @@ at `node_modules/@openlup/core/docs/guide/reference/limits.md`.
 ## Check the store’s expected prices
 
 An upgrade preserves your expectations and leaves a missing file absent.
+If an older owned client reports that `CheckoutSelection` cannot be assigned
+to `Cart`, compare `owned/client/src/cart.tsx` with the current
+`templates/owned-client/unit/src/cart.tsx`. Port your local edits while
+preserving both selection versions. Narrow by `schemaVersion` before using
+legacy fields. Run `npm run typecheck` and check both cart modes again.
 If needed, copy the template from a fresh extraction of the target version.
 Before running full checkout proof, write the agreed amounts in
 `owned/commerce-expectations.json` independently of the quote output. Keep at
@@ -320,6 +325,47 @@ the mounted renewal, care and checkout recovery commands.
 The same check refuses the original order and receipt on a separately initialized
 empty store and refuses a second paid receipt paired with the original records.
 Proof diagnostics carry only step names, exit codes, and reason codes.
+
+## Rehearse a subscription cutover
+
+For a store with scheduled jobs, pin the launch command and its inputs. On a
+trusted, immutable candidate build, call `starterArtifacts()` from the host
+server module. Save the result with your release record outside the store.
+It covers the starter build inputs and the discovered client outputs,
+including the owned server output when present. Verify the runtime image
+and installed dependencies separately. Keep the approved store ID, job
+build ID and required job IDs from the operating schedule.
+
+1. Fence writers and workers. Record the last paid order and account checkpoints
+   and back up the database, roles and matching application tree. Keep the
+   previous tree available. Test restoration on a separate database host.
+2. Restore data into the matching installed schema. Replaying a dump's DDL
+   can normalize column positions and grants and fail the inventory check.
+   Verify the inventory with the migration runner and stop on drift.
+   Compare the restored checkpoints before writes. Apply the upgrade and migrations. Check each outstanding job lease and reconcile uncertain payments
+   with the original provider. Wait for leases to expire before taking over.
+3. Start a fresh process with the same immutable layout. For managed CLI
+   launches, mount a trusted read-only JSON record outside the store with
+   `configuration` (the configuration ID), `storeId`, `buildId`,
+   `requiredJobIds` (a non-empty array) and `artifacts` (the saved result).
+   Pin `npm start -- --managed-cutover-file /run/release.json --database-url-file /run/runtime-url`
+   in the supervisor, adding `--configuration` for a non-default configuration.
+   The host checks the record before database composition. Never regenerate
+   it at startup. The supervisor must prevent omission of the flag or
+   replacement of the record. The check does not verify lease expiry,
+   database identity or external scheduler delivery.
+   For programmatic launches pass
+   `{ dataMode: 'database', cutover: { storeId, buildId, requiredJobIds, artifacts } }`
+   as the fourth argument of `createApplication`. Supply the saved values.
+   The opt-in check runs before listen. A missing executable job, different
+   identity or changed digest stops startup. Run jobs doctor and probe the
+   actual scheduler as well. The default CLI does not enable this check.
+4. Verify one renewal at the accepted price and replay it. Check the original
+   customer login and a new paid sale separately. For each, record the gap
+   from the last acknowledged write to the recovered checkpoint (RPO) and
+   elapsed time from interruption to first success (RTO).
+5. If checks fail, keep traffic fenced and restore the previous matching set.
+   Reconcile any post-backup writes before reopening. Avoid down migrations.
 
 ## Published product and quote proof
 

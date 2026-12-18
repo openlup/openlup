@@ -80,7 +80,36 @@ describe("scheduled job HTTP entry", () => {
     configured = { CRON_SECRET: "second-secret" };
     const second = response();
     await entry(request("Bearer first-secret"), second.res);
-    expect([first.sent.status, second.sent.status]).toEqual([200, 401]);
+    const third = response();
+    await entry(request("Bearer second-secret"), third.res);
+    expect([first.sent.status, second.sent.status, third.sent.status]).toEqual([200, 401, 200]);
+  });
+
+  it("refuses malformed credentials and signature-only requests before resolving invocation", async () => {
+    const target = job();
+    const resolveInvocation = vi.fn();
+    const entry = createScheduledJobHttpEntry(target, { env: () => env, invocationSource: "host", resolveInvocation });
+    for (const authorization of [undefined, 42, [42, "Bearer cron-secret"], "Bearer   "]) {
+      const { res, sent } = response();
+      await entry({ method: "POST", headers: { authorization, "x-signature": "fixture" } } as unknown as HttpRequest, res);
+      expect(sent).toEqual({ status: 401, body: { ok: false, error: "unauthorized" } });
+    }
+    expect(resolveInvocation).not.toHaveBeenCalled();
+    expect(target.run).not.toHaveBeenCalled();
+  });
+
+  it("reports completed summaries separately from mandatory alarm rejection", async () => {
+    const failed = { ...summary, failures: 1 };
+    const alarm = vi.fn(async () => { throw new Error("sink unavailable"); });
+    const options = { env: () => env, invocationSource: "host", onError: vi.fn() };
+    const req = request("Bearer cron-secret");
+    const soft = response();
+    await createScheduledJobHttpEntry(job(async () => failed), options)(req, soft.res);
+    expect(soft.sent).toEqual({ status: 200, body: { ok: true, result: failed } });
+    const mandatory = response();
+    await createScheduledJobHttpEntry(job(alarm), options)(req, mandatory.res);
+    expect(alarm).toHaveBeenCalledTimes(1);
+    expect(mandatory.sent).toEqual({ status: 500, body: { ok: false, error: "scheduled_job_failed" } });
   });
 
   it("supports resolveInvocation, timeoutMs abort signal, and backstop state without failing completed runs", async () => {

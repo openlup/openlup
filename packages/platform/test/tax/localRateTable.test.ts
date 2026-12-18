@@ -73,10 +73,43 @@ describe("local rate table", () => {
     expect(result.evidence.positions.tax.filter(row => row.cell.target.kind === "delivery")).toHaveLength(initial);
     expect(result.evidence.coverage.vector.find(row => row.cell.target.kind === "delivery")?.decision).toBe("in_scope_taxed");
     expect(result.money.feeTotal).toBe(25);
+    if (amount === 1) {
+      expect(charge.final.taxPositions).toMatchObject([{ taxableMinor: 1, taxMinor: 0 }]);
+      expect(charge.final.taxPositions).toStrictEqual(charge.initial.taxPositions);
+    }
     if (discount) {
       expect(charge.allocations[0].before.taxPositions).toMatchObject([{ taxableMinor: 500, taxMinor: 50 }]);
       expect(charge.allocations[0].after.taxPositions).toEqual([]);
     }
+  });
+
+  it("isolates free shipping from paid shipping, goods and a fee across two jurisdictions", async () => {
+    const input = feeInput();
+    const district = "district-b";
+    const paid = "shipping-b";
+    const request = makeTaxQuoteRequest("split-shipping", {
+      ...input,
+      money: { ...input.money, delivery: [...input.money.delivery, { bucketKey: paid, deliveryKind: "shipping", amountMinor: 500 }] },
+      delivery: [...input.delivery, { ...input.delivery[0], bucketKey: paid, serviceRef: "service-b" }],
+      coverage: { ...input.coverage, declarations: [...input.coverage.declarations, { ...input.coverage.declarations[0], jurisdiction: district }] },
+      required: [...input.required, { ...input.required[1], jurisdiction: district },
+        ...["district-a", district].map(jurisdiction => ({ ...cell(), jurisdiction, target: { kind: "delivery" as const, key: paid } }))],
+    });
+    const adapter = localRateTable({ ...feeOptions,
+      registrations: [...feeOptions.registrations, { ...localRegistration, jurisdiction: district }],
+      rules: [rateRule, feeRule,
+        { ...rateRule, taxClass: "delivery-a", ruleRef: "state", ratePercent: "8" },
+        { ...rateRule, jurisdiction: district, taxClass: "delivery-a", ruleRef: "local", ratePercent: "2" }],
+    });
+    const result = success(await adapter.quote(request));
+    expect(verifyTaxQuoteResult(request, result)).toBeUndefined();
+    const shipping = result.money.components.filter(row => row.ref.kind === "delivery");
+    expect(shipping.find(row => row.ref.kind === "delivery" && row.ref.bucketKey !== paid)?.final.taxPositions).toEqual([]);
+    expect(shipping.find(row => row.ref.kind === "delivery" && row.ref.bucketKey === paid)?.final.taxPositions)
+      .toEqual(expect.arrayContaining([expect.objectContaining({ jurisdictionRef: "district-a", taxableMinor: 500, taxMinor: 40 }),
+        expect.objectContaining({ jurisdictionRef: district, taxableMinor: 500, taxMinor: 10 })]));
+    expect(result.evidence.coverage.vector.filter(row => row.cell.target.kind === "delivery")).toHaveLength(4);
+    expect(result.money).toMatchObject({ feeTotal: 25, payableMinor: 675 });
   });
 
   it.each([

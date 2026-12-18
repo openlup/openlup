@@ -5,12 +5,24 @@ Status: historical record, 2026-11-09.
 Status: qualification evidence for the one supported stable 1.x installation
 composition: the npm starter, PostgreSQL and the qualified image.
 
+On 2026-12-16, [publish run 49886658836](https://github.com/openlup/openlup/actions/runs/49886658836)
+published the 1.14.0 npm set from `openlup-core-v1.14.0` (`f9f4898d9`). In
+[qualification run 49890829313](https://github.com/openlup/openlup/actions/runs/49890829313),
+the 1.13.0→1.14.0 upgrade, schema and canary passed on attempt 2 after a
+transient `npm test` failure on attempt 1 and only the failed jobs were rerun.
+1.14.0 is the current qualified stable set.
+The starter image `ghcr.io/openlup/neutral-store-starter:1.14.0` is at
+`sha256:fa1ed606f69f7a0d2929f89459dcf5f0f5363b52c676fe7b4b72f5e8f0919373`.
+Its evidence image, `ghcr.io/openlup/neutral-store-starter:1.14.0-evidence`, is at
+`sha256:e1c20a78e2c28acf853e679dcdeefc7de090fc6b6a2cd89b7ef73637f85b2765`.
+Both are attested by `registry-tutorial.yml` on `main`.
+
 On 2026-11-18, [publish run 44322984904](https://github.com/openlup/openlup/actions/runs/44322984904)
 published the 1.2.0 npm set from `openlup-core-v1.2.0` (`c6419ad88`). In
 [qualification run 44325169458](https://github.com/openlup/openlup/actions/runs/44325169458),
 the 1.1.0→1.2.0 upgrade, schema and canary passed on attempt 2 after npm
 returned E404 for the Core tarball despite visible version metadata on attempt 1
-and only the failed jobs were rerun. 1.2.0 is the current qualified stable set.
+and only the failed jobs were rerun. 1.2.0 is superseded by later qualified stable sets.
 The starter image `ghcr.io/openlup/neutral-store-starter:1.2.0` is at
 `sha256:05c01e28d5a4df9acc6f9edfa9940461d28ef63a33d10d849c736b9c61ad17e8`.
 Its evidence image, `ghcr.io/openlup/neutral-store-starter:1.2.0-evidence`, is at

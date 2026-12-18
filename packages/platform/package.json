@@ -1,6 +1,6 @@
 {
   "name": "@openlup/platform",
-  "version": "1.14.0",
+  "version": "1.15.0",
   "private": false,
   "description": "Node.js and PostgreSQL runtime for subscription-first commerce: checkout, renewals, dunning, payments, fulfilment, invoicing, catalogue, tax and migrations.",
   "keywords": [
@@ -63,7 +63,7 @@
     "api:update": "npm run build && node --experimental-strip-types ../core/scripts/api-contract.ts --package . --update"
   },
   "peerDependencies": {
-    "@openlup/core": "1.14.0",
+    "@openlup/core": "1.15.0",
     "pg": "^8.22.0",
     "@aws-sdk/client-s3": "^3.1144.0",
     "@aws-sdk/s3-request-presigner": "^3.1144.0",
@@ -584,6 +584,10 @@
     },
     "1.14.0": {
       "snapshot": "7fd7c67bb0e757723fed99d7593c22f03da317c524e86c663e42fed6f8d5705f",
+      "rules": "40ebff7e35c834da1513bf34a5c493076965a91ff019f3b944230a542a2ffa12"
+    },
+    "1.15.0": {
+      "snapshot": "8494644978a599171d881299f870f72f80d6288d837d09ace29e05d627b40cb1",
       "rules": "40ebff7e35c834da1513bf34a5c493076965a91ff019f3b944230a542a2ffa12"
     },
     "1.2.0": {

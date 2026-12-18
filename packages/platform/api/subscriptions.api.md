@@ -29,6 +29,10 @@ export declare function agreedSubscriptionTotal(lines: readonly Pick<SizedAgreed
 export declare function mergeSubscriptionAgreedQuote(input: {
     request: SizedQuoteRequest;
     currency: string;
+    /** Host-supplied context for a quote without live context. No sizing facts are inferred. */
+    fallbackContext?: SizedRecurringQuote["context"] & {
+        mode: "subscription";
+    } & Record<string, unknown>;
     unchanged: ReturnType<typeof splitBySubscriptionAgreement>["unchanged"];
     changedQuote: SizedRecurringQuote | null;
 }): SizedRecurringQuote;
@@ -877,7 +881,7 @@ export { createPostgresSubscriptionSaveOfferAcceptor } from "./postgresCommandSt
 export type { NativeSubscriptionCommand, NativeSubscriptionCommandBinding } from "./postgresCommandStore.js";
 export { resolveCancelOffers, slideTarget } from "./cancelOfferPolicy.js";
 export type { CancelOffer, CancelOfferAvailability, CancelOfferContext, CancelOfferPolicy, CancelOfferSlideWindow, ResolvedCancelOffer, } from "./cancelOfferPolicy.js";
-export { createPostgresStockWaitReads, stockWaitHealth } from "./postgresStockWaitReads.js";
+export { createPostgresStockWaitReads, stockWaitHealth, stockWaitTimeline } from "./postgresStockWaitReads.js";
 export type { StockWaitReadState, StockWaitReadNotice, StockWaitReadProjection, StockWaitOperatorSummary, StockWaitAdminPage } from "./contracts/stockWaitReads.js";
 export { createPostgresStockWaitStore } from "./postgresStockWaitStore.js";
 export type { NativeStockWaitBinding, NativeStockWaitAdmission } from "./postgresStockWaitStore.js";
@@ -1246,6 +1250,38 @@ export declare function createNativeSubscriptionBinding(input: {
         } | null>;
     };
     schema: RequiredSchema;
+    /** Commit native shipment admission and the wait transition on one connection. */
+    admitStockWaitShipment(request: {
+        caseId: string;
+        orderId: string;
+        portKey: string;
+        /** Supply createPostgresFulfillmentShipmentSpinePort. Only local transactional work is allowed. */
+        shipmentPort(db: SubscriptionQueryExecutor, options: {
+            portKey: string;
+        }): {
+            createShipment(command: {
+                orderId: string;
+                idempotencyKey: string;
+                requestedAt: string;
+            }): Promise<{
+                shipmentId: string;
+                orderId: string;
+                status: string;
+                replayed: boolean;
+            }>;
+        };
+    }): Promise<{
+        kind: "refused";
+        code: string;
+    } | {
+        readonly kind: "refused";
+        readonly code: "disabled";
+    } | {
+        shipmentId: string;
+        orderId: string;
+        status: string;
+        replayed: boolean;
+    }>;
     /** Called only after the host's actual paid-realization admission, never on stock arrival alone. */
     realizationAdmitted(orderId: string): Promise<{
         kind: "refused";
@@ -2067,6 +2103,17 @@ export declare function stockWaitHealth(rows: readonly StockWaitReadProjection[]
         healthy: boolean;
     }[];
     stalledCount: number;
+};
+/** Read-only guidance from an already authorized operator page. @experimental */
+export declare function stockWaitTimeline(row: StockWaitAdminPage["cases"][number]): {
+    readonly caseId: string;
+    readonly orderId: string | null;
+    readonly fulfillmentId: string | null;
+    readonly events: {
+        state: string;
+        at: string | null;
+    }[];
+    readonly next: "none" | "review_block" | "check_delivery" | "check_inventory" | "review_shipment_admission" | "reconcile_payment";
 };
 ```
 ## dist/subscriptions/postgresStockWaitStore.d.ts

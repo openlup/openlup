@@ -2,6 +2,7 @@ import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import * as operatorSchemas from '../shared/operator-operation-schemas.ts';
 import { createPostgresCustomerSavedAddressPort, CustomerSavedAddressRefused, createPostgresCustomerPreferencePort, createCustomerPreferenceSchemas } from '@openlup/platform/shipping';
 import { accountPreferencePolicy } from '../owned/renewal.config.ts';
+import * as acquisitionPolicy from '../owned/acquisition-policy.ts';
 import { savedAddressValidation, billingTaxPolicy } from '../owned/acquisition-policy.ts';
 import { createPostgresCommerceReturnsPort, createPostgresCommerceOmsPort, createPostgresCommerceOmsControlPlane } from '@openlup/platform/commerce/server/postgres';
 import { createCommerceReturnsSchemas, CommerceOmsConflictError } from '@openlup/platform/commerce';
@@ -16,7 +17,7 @@ import { createPostgresBillingInvoiceStore } from '@openlup/platform/invoicing';
 import { createAdminCheckoutPaymentLinkHandler, createPostgresOperatorCheckoutLinkStore, type OperatorCheckoutLinkOrder } from '@openlup/platform/commerce/server';
 import { createPostgresFulfillmentOperatorPort } from '@openlup/platform/fulfillment/native';
 import { createAdminCommerceFulfillmentRecordLabelHandler, createAdminCommerceFulfillmentHandOffHandler, createAdminCommerceFulfillmentTrackingEventHandler, CommerceFulfillmentConflictError } from '@openlup/platform/fulfillment';
-import { customerAccountPolicy, checkoutLinkPolicy } from '../owned/acquisition-policy.ts';
+import { checkoutLinkPolicy } from '../owned/acquisition-policy.ts';
 import type { Pool } from 'pg';
 import { evaluateCommerceFulfillmentEligibility } from '@openlup/platform/commerce';
 import { createInvoiceAccess } from '@openlup/platform/account-support';
@@ -35,6 +36,7 @@ ApplicationBindings['actions'] {
     const parsed = (detail ? operatorSchemas.shipmentInput : operatorSchemas.shipmentsInput).safeParse(payload);
     if (!parsed.success) return refused('starter_input_invalid');
     const db = await pool.connect();
+    let committed = false;
     try {
       await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const port = createPostgresFulfillmentCommerceReadPort({ executor: db,
@@ -57,9 +59,10 @@ ApplicationBindings['actions'] {
       const value = result === null ? null : (detail ? nativeFulfillmentCommerceResponseSchemas.detail
         : nativeFulfillmentCommerceResponseSchemas.list).parse(result);
       await db.query('COMMIT');
+      committed = true;
       return value === null ? refused('starter_shipment_not_found') : { ok: true, value };
     } finally {
-      try { await db.query('ROLLBACK'); } finally { db.release(); }
+      try { if (!committed) await db.query('ROLLBACK'); } finally { db.release(); }
     }
   };
   return {
@@ -96,23 +99,34 @@ ApplicationBindings['actions'] {
       const input = operatorSchemas.invoiceInput.safeParse(payload);
       if (!input.success) return refused('starter_input_invalid');
       const db = await pool.connect();
+      let committed = false;
       try {
         await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
         const value = await readOperatorInvoiceSummary(db, input.data.orderRef);
         await db.query('COMMIT');
+        committed = true;
         return value.kind === 'found' ? { ok: true, value: value.summary } : refused(`starter_invoice_${value.kind}`);
       } catch {
         return refused('starter_invoice_unknown');
       } finally {
-        try { await db.query('ROLLBACK'); } finally { db.release(); }
+        try { if (!committed) await db.query('ROLLBACK'); } finally { db.release(); }
       }
     },
   };
 }
 
+type AccountPolicy = Parameters<typeof createCustomerAccountMutationSchemas>[0];
+
+// Upgrades preserve the merchant's owned module. Older stores export only the fixed policy.
+export function accountPolicyForMarket(country: string, owned: {
+  customerAccountPolicy: AccountPolicy;
+  accountPolicyForMarket?: (country: string) => AccountPolicy;
+} = acquisitionPolicy): AccountPolicy {
+  return typeof owned.accountPolicyForMarket === 'function' ? owned.accountPolicyForMarket(country) : owned.customerAccountPolicy;
+}
+
 /** Narrow account and operator bindings; installed ports own writes and receipts. */
 export function composePortalCapabilities(pool: Pool, authorizeOperator: (context: ActionContext) => Promise<boolean>, keyring?: PromotionAcceptanceKeyring): ApplicationBindings['actions'] {
-  const mutationSchemas = createCustomerAccountMutationSchemas(customerAccountPolicy);
   const account = (correction: boolean): ActionBinding => async (payload, context) => {
     const { principalRef, customerRef } = context.actor;
     if (!principalRef || !customerRef) return refused('customer_session_required');
@@ -122,6 +136,7 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
     if (!declared.success) return refused('starter_input_invalid');
     const { locale: _locale, ...fields } = declared.data;
     const input = { ...fields, idempotencyKey: context.commandKey };
+    const mutationSchemas = createCustomerAccountMutationSchemas(accountPolicyForMarket(context.config.market.country));
     const port = createPostgresCustomerAccountMutationPort(pool, { principalId: principalRef, clientId: customerRef }, mutationSchemas, () => new Date().toISOString());
     // Intentionally separate native calls: profile writes and account-event append are not atomic.
     let value;

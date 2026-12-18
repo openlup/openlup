@@ -23,7 +23,7 @@ import { createFixtureProofObserver } from '../browser/storefront-proof-kit.ts';
 import { dispatchAction } from '../host/bindings.ts';
 import { fixtureActions } from '../host/fixture-actions.ts';
 import { createFixtureHost, fixtureObserverAddress, fixtureScenarioAddress, fixtureStateList, readFixtureProof } from '../host/fixture-mode.ts';
-import { fixtureQuote } from '../host/fixture-quote.ts';
+import { fixtureQuote, previewCheckoutOptions } from '../host/fixture-quote.ts';
 import { actionAdmissionDocs } from '../host/origin-policy.ts';
 import { createApplication, type ViteDevSlot } from '../host/server.ts';
 import { fixtureBuildInputDigest, fixtureBuildOutputsPresent } from '../host/client-builds.ts';
@@ -1931,4 +1931,49 @@ test('fixtureQuote computes grouped renewalSchedule and ROSCA disclosure for mul
   });
   assert.match(result.value.renewalNotice?.renderedDisclosure ?? '', /GROUP-PAIR/u);
   assert.ok(checkQuoteResponseParity(result.value, cart).ok);
+});
+
+test('planning projects fixture orders before generation and never silently splits or double-counts stock', async () => {
+  const owned = structuredClone(selectConfiguration());
+  const { set } = await import('../shared/policy.ts');
+  const clock = Date.parse(owned.quote.policy.effectiveFrom) + 60_000;
+  const sku = 'PLAN-ONE';
+  const days = set(28);
+  owned.market = { ...owned.market, currency: 'USD', country: 'US' };
+  owned.offer = { ...owned.offer, minUnits: 1, maxUnits: 5, defaultCadenceDays: 28, cadenceDays: [28],
+    subscriptionDiscountBps: 0, subscriptionRoundingQuantumMinor: 1, shippingMinor: 500, freeShippingFromMinor: 6000,
+    products: [{ ...owned.offer.products[0]!, sku, permittedPurchaseModes: ['one_time', 'subscription'],
+      unitPrice: { amountMinor: 3900, currency: 'USD' } }] };
+  owned.subscriptionOffers = { ...owned.subscriptionOffers, classic: {
+    days, defaultDays: 28, maximumUnits: 5, maximumBaseLines: 1, maximumAddonLines: 1, minimumBaseUnits: 1,
+    bySku: { [sku]: [{ days, quantities: set(1) }] },
+  } };
+  owned.purchase.taxBasis = 'tax_inclusive';
+  owned.purchase.stock.quantities = { [sku]: 2 };
+  const cart = { schemaVersion: 2, configuration: owned.id, lines: [
+    { lineKey: 'a', mode: 'subscription', sku, quantity: 1 },
+    { lineKey: 'b', mode: 'one_time', sku, quantity: 1 },
+  ], subscription: { offerVersion: 'classic', cadenceDays: owned.offer.defaultCadenceDays } };
+  owned.offer.purchaseSelectionVersion = 2;
+  owned.quote.acquisition.enabled = false;
+  const preview = () => previewCheckoutOptions(owned, cart, clock);
+  const allowed = await preview();
+  assert.equal(allowed.scope, 'fixture');
+  assert.equal(allowed.options[0]?.orderCount, 1);
+  assert.ok(!JSON.stringify(allowed).includes('quoteAcceptance'));
+  owned.purchase.taxBasis = 'tax_exclusive';
+  const refused = await preview();
+  assert.equal(refused.code, 'purchase_mode_unavailable');
+  assert.deepEqual(refused.options.map(option => option.orderCount), [2]);
+  assert.ok('splitRequiresApproval' in refused && refused.splitRequiresApproval);
+  assert.deepEqual(refused.options[0]!.orders.map(order => order.recurringConsentRequired), [true, false]);
+  assert.ok(refused.options[0]!.orders.every(order => order.totalMinor > 0 && order.shippingMinor >= 0));
+  owned.purchase.taxBasis = 'tax_inclusive';
+  owned.quote.acquisition.enabled = true;
+  assert.equal((await preview()).code, 'purchase_mode_unavailable');
+  owned.quote.acquisition.enabled = false;
+  owned.purchase.stock.quantities[sku] = 1;
+  assert.deepEqual((await preview()).options, []);
+  cart.subscription.cadenceDays = -1;
+  assert.deepEqual((await preview()).options, []);
 });

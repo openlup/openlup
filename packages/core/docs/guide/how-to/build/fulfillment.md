@@ -9,12 +9,12 @@ operator handlers.
 ## Choose the imports
 
 Use `@openlup/platform/fulfillment/native` for native bindings and stores; see
-its [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.14.0/packages/platform/api/fulfillment-native.api.md). Use
+its [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/api/fulfillment-native.api.md). Use
 `@openlup/platform/fulfillment` for dispatch composition and captures,
 `@openlup/platform/fulfillment/contracts` for request and port types, and
 `@openlup/platform/composition` for contribution composition. Consult the
-[API report](https://github.com/openlup/openlup/blob/openlup-core-v1.14.0/packages/platform/api/fulfillment.api.md), [contracts report](https://github.com/openlup/openlup/blob/openlup-core-v1.14.0/packages/platform/api/fulfillment-contracts.api.md)
-and [composition report](https://github.com/openlup/openlup/blob/openlup-core-v1.14.0/packages/platform/api/composition.api.md) for those inventories. Install the
+[API report](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/api/fulfillment.api.md), [contracts report](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/api/fulfillment-contracts.api.md)
+and [composition report](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/api/composition.api.md) for those inventories. Install the
 [complete selected catalogue](../../upgrade/database-migrations.md#check-application-compatibility),
 including the native dispatch outcome routines, before selecting native commands.
 
@@ -59,6 +59,36 @@ points, labels and shipment execution. For checkout carrier rates, use the
 [carrier shipping quote recipe](../extend/provider-adapters.md#quote-a-carrier-shipping-rate-by-weight-at-checkout)
 and `resolveQuoteShippingPromotions`; `ShippingRateDataPort` manages an
 administrative flat rate. Continue below to compose shipment effects.
+
+### Change carriers with open orders
+
+The neutral starter's application-owned fulfilment adapter includes an opt-in
+recipe for one parcel per order and one label per parcel. Existing stores can
+review and copy these helpers into their owned code. Installing a package
+does not update that code or activate a carrier.
+
+1. Supply a `CarrierRecipe` for each supported route. Give each provider a
+   stable public reference. Call `quoteCarrierParcel` on the server with the
+   destination country, currency and whole grams computed from your catalogue.
+   Unsupported routes and missing packaging stop before the rate request.
+   Use the returned rate in shipping calculations before discounts and put
+   the same projection in `context.carrierParcel` on the quote and order draft.
+   Keep names, addresses, credentials and provider responses out of this context.
+2. Change the default recipe for new quotes only. After authorizing access to
+   the paid order and its shipment, call `readCarrierParcel` with both IDs.
+   Use the saved provider and packaging for dispatch. Keep the old adapter
+   and decoder until its open orders settle. If the projection is missing
+   or invalid, stop for reconciliation. Never guess from the current default.
+3. Authenticate the provider response and authorize the operator before
+   calling `recordCarrierLabel`. It commits the label with two separate
+   [outbox](outbox.md) events, `carrier.label.v1.operator` and
+   `carrier.label.v1.export`. Register one handler for each. Each receives
+   the order ID, shipment ID and accepted parcel. Deduplicate downstream
+   effects by event type and shipment ID before acknowledging each event.
+4. Retry a lost database response with the same verified receipt. On a
+   provider or tracking conflict, reconcile the original operation before
+   taking further action. Replaying a receipt must never buy another label.
+   Qualify live dispatch and provider retries separately.
 
 ## Provide preparation and dispatch ports
 

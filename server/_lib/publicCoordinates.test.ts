@@ -74,6 +74,14 @@ describe("configured public coordinates", () => {
     expect(createPaymentProviderReadbackRegistry({ ...env, TPAY_PRODUCTION_CONFIRMED: "false" })[codeKind]).toBeUndefined();
   });
 
+  it("refuses malformed watchdog authorization before reading evidence", async () => {
+    const result = await runPlatformWatchdogRoute(
+      { method: "GET", headers: { authorization: 42 }, query: {} } as never,
+      { CRON_SECRET: "fixture-cron" },
+    );
+    expect(result).toEqual({ status: 401, body: { ok: false, error: "unauthorized" } });
+  });
+
   it("passes configured production hosts into watchdog email evidence", async () => {
     const result = await runPlatformWatchdogRoute(
       { method: "GET", headers: { authorization: "Bearer fixture-cron" }, query: { checkOnly: "true" } } as never,

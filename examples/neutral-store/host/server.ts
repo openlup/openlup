@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { addFixtureBanner } from '../shared/fixture-banner.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { existsSync, realpathSync } from 'node:fs';
@@ -12,7 +13,7 @@ import { evaluateOffer, isRecord } from '../shared/offer.ts';
 import { nonSsrOwnedPaths, resolveRoute } from '../shared/routes.ts';
 import { selectionEntryPath } from '../shared/selection-entry.ts';
 import { applicationRoot, clientRefusal, isWithin, matchesClientPrefix, readClientUnit } from '../client-unit.mjs';
-import { clientAssetCandidate, clientBuildHeader, clientForPath, inspectClientBuilds } from './client-builds.ts';
+import { fixtureBuildInputDigest, clientAssetCandidate, clientBuildHeader, clientForPath, inspectClientBuilds } from './client-builds.ts';
 import { addHostPolicy, readHostPolicy } from './content-policy.ts';
 import { readQuoteAcceptanceKeyring } from './quote-secret.ts';
 import { runtimeConnectionString, runtimeMounted, runtimeTarget } from './runtime-database.ts';
@@ -22,7 +23,7 @@ import { selectConfiguration } from '../owned/store.config.ts';
 import { dispatchAction, inspectActionEnvelope, isHostFailure, malformedEnvelopeResponse, pendingBindings, prepareActionSuccess, prepareWireRefusal,
   prepareWireSuccess, requesterKeyFor, validateActionInput, type ActionContext, type ApplicationBindings } from './bindings.ts';
 import { composeStoreOperations, loadStoreMount, resolveStoreMountInput, storeMountPath, type ProviderWebhookRoute } from './store-operations.ts';
-import { createStarterCronRoutes, type StarterCronRoute } from './store-jobs.ts';
+import { normalizeStoreJobsMount, createStarterCronRoutes, type StarterCronRoute } from './store-jobs.ts';
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
 import { actionAdmissionDocs, createOriginPolicy, admitHost, admitRequest, previewOriginOptions } from './origin-policy.ts';
 import { readRawBody, WebhookBodyTooLargeError } from '@openlup/platform/http';
@@ -34,7 +35,13 @@ const fixturePaymentElement = '/assets/fixture-payment-element.js';
 const fixturePaymentRoot = resolve(applicationRoot, '.context/fixture-browser');
 const fixturePaymentFile = resolve(fixturePaymentRoot, 'fixture-payment-element.js');
 const defaultStaticRoot = resolve(applicationRoot, 'dist');
-type ApplicationMode = { dataMode: 'preview' | 'database' }
+export interface StarterCutover {
+  readonly storeId: string;
+  readonly buildId: string;
+  readonly requiredJobIds: readonly string[];
+  readonly artifacts: ReturnType<typeof starterArtifacts>;
+}
+type ApplicationMode = { dataMode: 'preview' | 'database'; cutover?: StarterCutover }
   | { dataMode: 'fixture'; fixture: Awaited<ReturnType<typeof createFixtureHost>> };
 const rawHostArgs = process.argv.slice(2);
 const canonicalEntryPath = (path: string): string => {
@@ -219,12 +226,40 @@ export interface ViteDevSlot {
   current?: ViteDevHandle;
 }
 
+/** Capture in a trusted, immutable build before promoting that same tree. */
+export function starterArtifacts() {
+  return {
+    source: fixtureBuildInputDigest(applicationRoot),
+    clients: Object.fromEntries(clientBuilds.map(build => [build.name, build.digest])),
+  };
+}
+
+function checkCutover(expected: StarterCutover, jobs: ReturnType<typeof resolveStoreMountInput>['storeJobs']) {
+  const composition = jobs && normalizeStoreJobsMount(jobs).composition;
+  if (!composition || !expected.storeId || !expected.buildId ||
+      composition.projection.storeId !== expected.storeId ||
+      composition.projection.buildIdentity.buildId !== expected.buildId) {
+    throw new Error('starter_cutover_identity_mismatch');
+  }
+  if (!Array.isArray(expected.requiredJobIds) || !expected.requiredJobIds.length ||
+      expected.requiredJobIds.some(id => !composition.jobs.some(job => job.id === id && typeof job.run === 'function'))) {
+    throw new Error('starter_cutover_job_missing');
+  }
+  const actual = starterArtifacts();
+  if (actual.source !== expected.artifacts.source || !clientBuilds.length ||
+      Object.keys(expected.artifacts.clients).length !== clientBuilds.length ||
+      clientBuilds.some(build => expected.artifacts.clients[build.name] !== build.digest)) {
+    throw new Error('starter_cutover_artifact_mismatch');
+  }
+}
+
 export function createApplication(bindings: ApplicationBindings = pendingBindings(), overrideConfig?: StoreConfig, overridePort?: number,
   mode: ApplicationMode = { dataMode: 'preview' }, mount: unknown = ownedStoreMount, viteDevSlot?: ViteDevSlot) {
   const activeConfig = overrideConfig ?? config;
   if (overrideConfig) assertConfig(activeConfig);
   const activeBindings = mode.dataMode === 'fixture' ? pendingBindings() : bindings;
   const { operations: mountOperations, providerBindings, providerWebhookRoutes, storeJobs } = resolveStoreMountInput(mount);
+  if (mode.dataMode !== 'fixture' && mode.cutover !== undefined) checkCutover(mode.cutover, storeJobs);
   const cronRoutes = storeJobs !== undefined && mode.dataMode !== 'fixture' ? createStarterCronRoutes(storeJobs) : [];
   if (activeBindings.paymentWebhook && providerWebhookRoutes.some(route => route.path === activeBindings.paymentWebhook!.path)) {
     throw hostOptionRefusal('starter_store_mount_invalid',
@@ -294,11 +329,17 @@ type SsrRenderFn = (input: { url: string; origin: string; config: StoreConfig; c
 export function buildSsrOffersBySku(activeConfig: StoreConfig, origin: string, path: string, products: readonly StarterCatalogueItem[]) {
   const locale = resolveRoute(path, activeConfig.market).locale;
   const offersBySku: Record<string, readonly ProductOfferFacts[]> = {};
+  const firstProductBySku = new Map<string, StarterCatalogueItem>();
+  for (const product of products) {
+    if (!firstProductBySku.has(product.sku)) firstProductBySku.set(product.sku, product);
+  }
   const subMin = Math.max(
     activeConfig.offer.minUnits,
     activeConfig.subscriptionOffers.classic.checkoutMinimumBaseUnits ?? activeConfig.subscriptionOffers.classic.minimumBaseUnits,
   );
   for (const product of products) {
+    // A single-SKU estimate can only resolve this product by its first catalogue match.
+    const matchingProducts = [firstProductBySku.get(product.sku)!];
     offersBySku[product.sku] = product.permittedPurchaseModes.map((mode): ProductOfferFacts => {
       const minOrderQty = mode === 'subscription' ? subMin : activeConfig.offer.minUnits;
       const quantity = Math.max(product.minQuantity ?? 1, minOrderQty);
@@ -308,7 +349,7 @@ export function buildSsrOffersBySku(activeConfig: StoreConfig, origin: string, p
         mode,
         cadenceDays: mode === 'subscription' ? activeConfig.offer.defaultCadenceDays : null,
         lines: [{ sku: product.sku, quantity }],
-      }, products);
+      }, matchingProducts);
       const unitMinor = evaluated.ok
         ? (evaluated.quote.lines[0]?.unitMinor ?? product.unitPrice.amountMinor)
         : product.unitPrice.amountMinor;
@@ -523,10 +564,10 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       } });
       return;
     }
-    const publicCatalogue = activeBindings.authenticate.publicCatalogue;
-    const actor = operation === 'storefront.catalogue' && publicCatalogue
-      && publicCatalogue.action === activeBindings.actions[operation]
-      ? publicCatalogue.requester(request)
+    const publicBinding = operation === 'storefront.catalogue' ? activeBindings.authenticate.publicCatalogue
+      : operation === 'acquisition.submit' ? activeBindings.authenticate.publicAcquisition : undefined;
+    const actor = publicBinding && !isStoreOperation(operation) && publicBinding.action === activeBindings.actions[operation]
+      ? publicBinding.requester(request)
       : await activeBindings.authenticate(request);
     const scope = request.headers[checkoutScopeHeader];
     const checkedOperation = !isStoreOperation(operation) || ownedResult !== undefined;
@@ -738,7 +779,31 @@ export type ViteDevAttach = (context: {
   applicationRoot: string;
 }) => Promise<ViteDevHandle>;
 
+const managedCutover = z.object({
+  configuration: z.literal(config.id),
+  storeId: z.string().min(1),
+  buildId: z.string().min(1),
+  requiredJobIds: z.array(z.string().min(1)).min(1),
+  artifacts: z.object({ source: z.string().min(1), clients: z.record(z.string(), z.string().min(1)) }),
+});
+
+async function readManagedCutover(file: string): Promise<StarterCutover> {
+  await assertPrivateHostFiles([file]);
+  try {
+    return managedCutover.parse(JSON.parse(await readFile(file, 'utf8')));
+  } catch {
+    throw hostOptionRefusal('starter_cutover_record_invalid', 'The approved record is unavailable or invalid for this configuration.',
+      'The host needs the release record from the approved immutable build.',
+      'Mount the matching read-only record outside all client outputs.', 'Restart with --managed-cutover-file.');
+  }
+}
+
 export async function startHostApplication(attachViteDev?: ViteDevAttach) {
+  const cutover = options.managedCutoverFile ? await readManagedCutover(options.managedCutoverFile) : undefined;
+  if (cutover) {
+    if (attachViteDev) throw new Error('starter_cutover_database_required');
+    checkCutover(cutover, ownedStoreMount.storeJobs);
+  }
   const started = performance.now();
   let bindings = pendingBindings();
   let mode: ApplicationMode;
@@ -756,6 +821,7 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       : undefined;
     const connectionString = options.databaseUrlFile === undefined
       ? runtimeConnectionString(options.databaseUrl) : await readDatabaseUrl(options.databaseUrlFile);
+    if (cutover && !connectionString) throw new Error('starter_cutover_database_required');
     if (connectionString) {
       const { composeNativeBindings, loadOwnedTaxQuoteAdapter } = await import('./native-composition.ts');
       const slot = ownedStoreMount.providerBindings;
@@ -778,7 +844,7 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
         options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined,
         publicationPassword, { readinessJobs: true, ...slotOptions, ...taxBindingOption });
     }
-    mode = { dataMode: connectionString ? 'database' : 'preview' };
+    mode = { dataMode: connectionString ? 'database' : 'preview', ...(cutover ? { cutover } : {}) };
   }
   const viteDevSlot: ViteDevSlot | undefined = attachViteDev ? {} : undefined;
   const server = createApplication(bindings, undefined, undefined, mode, ownedStoreMount, viteDevSlot);

@@ -4,4 +4,7 @@ export { createPostgresCommerceOmsControlPlane } from "./omsControlPlane.js";
 export { createPostgresCommerceReturnsPort } from "./returnsControl.js";
 export type { BackfillRow, HealCandidate } from "./providerExceptionHoldTypes.js";
 export { createPostgresCommercePriceAuthorityReadPort } from "./commercePriceRead.js";
-export { createPostgresCommerceSettlementReadPort } from "./settlementRead.js";
+export type { CaptureScope, RefundCoverage } from "./refundCoverage.js";
+export {
+  createPostgresCommerceSettlementReadPort, createPostgresCommerceReconciliationReadPort, type RefundCoverageSource, type ReconciliationRow,
+} from "./settlementRead.js";

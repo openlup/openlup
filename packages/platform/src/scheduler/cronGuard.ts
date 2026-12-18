@@ -1,3 +1,4 @@
+import { hasCronSecret } from "../_internal/hasCronSecret.js";
 import type { HttpRequest } from "../http/index.js";
 import { bearerToken, cronSecretMatches } from "./cronSecret.js";
 
@@ -20,10 +21,11 @@ export function authorizeCron(
   if (req.method !== "GET" && req.method !== "POST") {
     return { status: 405, body: { ok: false, error: "method_not_allowed" } };
   }
-  if (!env.CRON_SECRET) {
+  const secret = env.CRON_SECRET;
+  if (!hasCronSecret(secret)) {
     return { status: 503, body: { ok: false, error: "cron_secret_required" } };
   }
-  if (!cronSecretMatches(bearerToken(req), env.CRON_SECRET)) {
+  if (!cronSecretMatches(bearerToken(req), secret)) {
     return { status: 401, body: { ok: false, error: "unauthorized" } };
   }
   return null;

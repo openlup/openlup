@@ -2,13 +2,21 @@
   "current": {
     "profiles": {
       "legacy": {
-        "count": 276,
-        "exactTailCount": 166,
-        "objectInventorySha256": "7a2195f073aafd4efa4b5fec90c0ef32da4695efbc8c70f5f768685dba359b42",
+        "count": 278,
+        "exactTailCount": 168,
+        "objectInventorySha256": "0ea8285bd8fa04693e032fe7bfc5120c76d64cf93d04f3192cac61b6d801765e",
         "tail": [
           {
-            "file": "db/platform/migrations/20261207140022_platform_sessions_and_otp.sql",
+            "file": "db/platform/migrations/20261207140024_platform_sessions_and_otp.sql",
             "sha256": "55ca226d3f025f177f545aac53261a17daf5648a64d0e7f285b8cf5b7f95fce0"
+          },
+          {
+            "file": "db/platform/migrations/20261207140023_catalog_price_setup_v1_target_readiness.sql",
+            "sha256": "7b377818223aa22e8a9815b4cefaca2b5f48b04cdcd7238099245d88b47d297f"
+          },
+          {
+            "file": "db/platform/migrations/20261207140022_promotion_scope_lock.sql",
+            "sha256": "86ef005ec42f32433b01b11b6750493f9e5cff0926e9b5b98ae0b83783498b01"
           },
           {
             "file": "db/platform/migrations/20261207140021_tax_calculation_posting.sql",
@@ -1113,13 +1121,21 @@
         ]
       },
       "bootstrap": {
-        "count": 282,
-        "exactTailCount": 167,
-        "objectInventorySha256": "923340d7c3be6ba81a96429c414def1c1611a79d15198b20f2b4523864928d2e",
+        "count": 284,
+        "exactTailCount": 169,
+        "objectInventorySha256": "7a39d297e59a71d662773061466375ff0293b5916dc7fc8aab54d147a252b899",
         "tail": [
           {
-            "file": "db/platform/migrations/20261207140022_platform_sessions_and_otp.sql",
+            "file": "db/platform/migrations/20261207140024_platform_sessions_and_otp.sql",
             "sha256": "55ca226d3f025f177f545aac53261a17daf5648a64d0e7f285b8cf5b7f95fce0"
+          },
+          {
+            "file": "db/platform/migrations/20261207140023_catalog_price_setup_v1_target_readiness.sql",
+            "sha256": "7b377818223aa22e8a9815b4cefaca2b5f48b04cdcd7238099245d88b47d297f"
+          },
+          {
+            "file": "db/platform/migrations/20261207140022_promotion_scope_lock.sql",
+            "sha256": "86ef005ec42f32433b01b11b6750493f9e5cff0926e9b5b98ae0b83783498b01"
           },
           {
             "file": "db/platform/migrations/20261207140021_tax_calculation_posting.sql",
@@ -2248,13 +2264,21 @@
         ]
       },
       "separate": {
-        "count": 282,
-        "exactTailCount": 167,
-        "objectInventorySha256": "45ed674ccf1cd9d167ae73b1622439413a4fe74d6b11626239bdae72fc283e15",
+        "count": 284,
+        "exactTailCount": 169,
+        "objectInventorySha256": "8a989557d2679faefb0a9f1060b9920627db3837e4faef929c0ef5e4fb0948b7",
         "tail": [
           {
-            "file": "db/platform/migrations/20261207140022_platform_sessions_and_otp.sql",
+            "file": "db/platform/migrations/20261207140024_platform_sessions_and_otp.sql",
             "sha256": "55ca226d3f025f177f545aac53261a17daf5648a64d0e7f285b8cf5b7f95fce0"
+          },
+          {
+            "file": "db/platform/migrations/20261207140023_catalog_price_setup_v1_target_readiness.sql",
+            "sha256": "7b377818223aa22e8a9815b4cefaca2b5f48b04cdcd7238099245d88b47d297f"
+          },
+          {
+            "file": "db/platform/migrations/20261207140022_promotion_scope_lock.sql",
+            "sha256": "86ef005ec42f32433b01b11b6750493f9e5cff0926e9b5b98ae0b83783498b01"
           },
           {
             "file": "db/platform/migrations/20261207140021_tax_calculation_posting.sql",
@@ -3383,13 +3407,21 @@
         ]
       },
       "admin-managed": {
-        "count": 280,
-        "exactTailCount": 166,
-        "objectInventorySha256": "8723af83408f29514fd0b10b93c0c58e7b246a540e149a4c454d36c4d1aa8e3b",
+        "count": 282,
+        "exactTailCount": 168,
+        "objectInventorySha256": "9028307535c6ceed1f62988d9688b6f3d94d86393c0c8b778d3470237aba52ca",
         "tail": [
           {
-            "file": "db/platform/migrations/20261207140022_platform_sessions_and_otp.sql",
+            "file": "db/platform/migrations/20261207140024_platform_sessions_and_otp.sql",
             "sha256": "55ca226d3f025f177f545aac53261a17daf5648a64d0e7f285b8cf5b7f95fce0"
+          },
+          {
+            "file": "db/platform/migrations/20261207140023_catalog_price_setup_v1_target_readiness.sql",
+            "sha256": "7b377818223aa22e8a9815b4cefaca2b5f48b04cdcd7238099245d88b47d297f"
+          },
+          {
+            "file": "db/platform/migrations/20261207140022_promotion_scope_lock.sql",
+            "sha256": "86ef005ec42f32433b01b11b6750493f9e5cff0926e9b5b98ae0b83783498b01"
           },
           {
             "file": "db/platform/migrations/20261207140021_tax_calculation_posting.sql",
@@ -4510,13 +4542,21 @@
         ]
       },
       "admin-operator": {
-        "count": 280,
-        "exactTailCount": 166,
-        "objectInventorySha256": "e3e67e6839c3e7330c0e69ba9d6604361a2528c3e07272c77742d4627e5124e6",
+        "count": 282,
+        "exactTailCount": 168,
+        "objectInventorySha256": "d169d2689e453409dce4c15b26c2619d066651b8316d76f82365427c69f4da31",
         "tail": [
           {
-            "file": "db/platform/migrations/20261207140022_platform_sessions_and_otp.sql",
+            "file": "db/platform/migrations/20261207140024_platform_sessions_and_otp.sql",
             "sha256": "55ca226d3f025f177f545aac53261a17daf5648a64d0e7f285b8cf5b7f95fce0"
+          },
+          {
+            "file": "db/platform/migrations/20261207140023_catalog_price_setup_v1_target_readiness.sql",
+            "sha256": "7b377818223aa22e8a9815b4cefaca2b5f48b04cdcd7238099245d88b47d297f"
+          },
+          {
+            "file": "db/platform/migrations/20261207140022_promotion_scope_lock.sql",
+            "sha256": "86ef005ec42f32433b01b11b6750493f9e5cff0926e9b5b98ae0b83783498b01"
           },
           {
             "file": "db/platform/migrations/20261207140021_tax_calculation_posting.sql",

@@ -142,6 +142,12 @@ describe("evaluateStorefrontPublishGate", () => {
     expect(wrongServerDigest.ok).toBe(false);
     expect(wrongServerDigest.findings.some(f => f.code === "publish_gate_build_mismatch")).toBe(true);
 
+    const singleScenario = base.filter(v => v.scenario === "lost_response_reload");
+    expect(singleScenario.length).toBeGreaterThan(0);
+    const partial = evaluateStorefrontPublishGate({ verdicts: singleScenario, expectedBuild, configuration: "supplements" });
+    expect(partial.ok).toBe(false);
+    expect(partial.findings.some(f => f.code === "publish_gate_flow_unmet")).toBe(true);
+
     const missingScenario = evaluateStorefrontPublishGate({
       verdicts: base.filter(v => v.scenario !== "lost_response_reload"),
       expectedBuild,
