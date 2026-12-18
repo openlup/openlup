@@ -25,11 +25,23 @@ export function profileCapabilities(config: StoreConfig, versions: Versions, tim
     typeof config.quote.acquisition.enabled !== 'boolean' || typeof config.renewal.enabled !== 'boolean') {
     throw new Error('starter_configuration_invalid');
   }
+  const { products, shippingMinor, freeShippingFromMinor } = config.offer;
+  const declaredOffer = {
+    currency: config.market.currency, shippingMinor, freeShippingFromMinor,
+    products: products.length, oneTime: 0, subscription: 0, both: 0,
+  };
+  for (const product of products) {
+    const once = product.permittedPurchaseModes.includes('one_time');
+    const recurring = product.permittedPurchaseModes.includes('subscription');
+    if (once) declaredOffer.oneTime++;
+    if (recurring) declaredOffer.subscription++;
+    if (once && recurring) declaredOffer.both++;
+  }
   return {
     schemaVersion: 1, scope: 'local_profile', configuration: config.id,
     layout: applicationRoot === managedRoot ? 'full' : 'skeleton',
     packages: { versions, stockWaitTimeline: timeline ? 'observed' : 'missing' },
-    taxBasis, acquisition: config.quote.acquisition.enabled,
+    declaredOffer, taxBasis, acquisition: config.quote.acquisition.enabled,
     selection: {
       version: config.offer.purchaseSelectionVersion ?? 1,
       mixed: offer.selectionRestriction(config, true, false) ?? 'requires_quote',

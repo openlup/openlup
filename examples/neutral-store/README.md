@@ -968,6 +968,14 @@ Use the running store to verify the resolver, provider, active catalogue and
 scheduled jobs. A selection marked `requires_quote` still needs a fresh quote
 and buyer acceptance. The native retry schedule skips net-fixed obligations.
 
+When the report includes `declaredOffer`, check its currency before converting
+the requested threshold to minor units. `shippingMinor` and
+`freeShippingFromMinor` describe the local configuration. The counts
+`oneTime` and `subscription` include products that allow both modes.
+`both` counts those products once. Verify the requested SKU and its
+selector on the running store before editing the UI. A choice between
+modes on one product does not imply a mixed checkout.
+
 ## Preview a shipping threshold change
 
 For a supervised edit in a clean, trusted standalone starter Git checkout

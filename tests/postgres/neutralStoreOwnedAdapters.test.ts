@@ -203,14 +203,13 @@ beforeAll(async () => {
   runCommand('npm', ['install', '--prefer-offline', '--ignore-scripts', '--legacy-peer-deps', '--no-audit', '--fund=false']);
 
   const usConfig = buildUsConfiguration();
-  const originalStoreConfig = readFileSync(join(app, 'owned/store.config.ts'), 'utf8');
-  writeFileSync(
-    join(app, 'owned/store.config.ts'),
-    originalStoreConfig.replace(
-      '/** The application owns its default identity and registry',
-      `configurations['us-owned'] = ${JSON.stringify(usConfig, null, 2)};\n\n/** The application owns its default identity and registry`,
-    ),
-  );
+  // A literal input needs the optional checkout cadence to be visible to TypeScript.
+  usConfig.subscriptionOffers.classic.checkoutDays = usConfig.subscriptionOffers.classic.days;
+  const { subscriptionEditing: _editing, offer: { cadenceDays: _days, defaultCadenceDays: _default, ...offer }, ...store } = usConfig;
+  const configPath = join(app, 'owned/store.config.ts');
+  writeFileSync(configPath, readFileSync(configPath, 'utf8').replace(
+    'const inputs = {', `const inputs = {\n  'us-owned': ${JSON.stringify({ ...store, offer })},`,
+  ));
 
   writeFileSync(
     join(app, 'owned/tax-adapter.ts'),
@@ -493,7 +492,9 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
     await accounts.close();
   }
 
-  baseURL = await startOwnedApp('us-owned', runtimeUrl);
+  const keyring = join(scratch, 'us-quote-key.json');
+  writeFileSync(keyring, JSON.stringify({ current: randomUUID() }), { mode: 0o600 });
+  baseURL = await startOwnedApp('us-owned', runtimeUrl, keyring);
 }, postgresSetupTimeoutMs);
 
 async function installCatalogue(container: PostgresContainer, config: StoreConfig) {
@@ -594,7 +595,7 @@ it('wires owned tax and payment adapters automatically in host startup and lifec
       configuration: usConfig.id,
       mode: 'subscription',
       cadenceDays: usConfig.offer.defaultCadenceDays,
-      lines: [{ sku: firstSku, quantity: 1 }],
+      lines: [{ sku: firstSku, quantity: 2 }],
     },
   };
 
@@ -722,6 +723,17 @@ it('wires owned tax and payment adapters automatically in host startup and lifec
     [activated!.subscription_id, dueCycleAt],
   );
 
+  // Run the renewal and the next host against the proposed threshold. The original host stays on $100.
+  runCommand(process.execPath, ['--input-type=module', '-e', `
+    import { readFileSync, writeFileSync } from 'node:fs';
+    import { previewShippingChange } from './host/shipping-change.ts';
+    import { selectConfiguration } from './owned/store.config.ts';
+    const file = 'owned/store.config.ts';
+    const { candidate } = previewShippingChange({ config: selectConfiguration('us-owned'),
+      source: readFileSync(file, 'utf8'), owner: 'default', base: 'fixture', target: 6000 });
+    writeFileSync(file, candidate);
+  `]);
+  expect(quoteValue.shippingMinor).toBe(500);
   const logCountBeforeRenewal = readAdapterLog().length;
   const renewalStdout = runCommand(
     process.execPath,
@@ -745,6 +757,7 @@ it('wires owned tax and payment adapters automatically in host startup and lifec
   const renewalLogs = readAdapterLog().slice(logCountBeforeRenewal);
   const renewalIntentLog = renewalLogs.find(entry => entry.seam === 'payment' && entry.op === 'execute' && entry.flow === 'off_session');
   expect(renewalIntentLog?.id).toBeTruthy();
+  expect(renewalIntentLog?.amount).toBe(quoteValue.totalMinor);
   expect(renewalLogs.some(entry => entry.seam === 'tax' && entry.op === 'quote')).toBe(true);
 
   if (renewalStatus === 'awaiting_provider') {
@@ -841,7 +854,8 @@ export const providerBindings = {
   const slotPort = await freePort();
   const slotChild = spawn(
     process.execPath,
-    ['--experimental-strip-types', 'host/server.ts', '--configuration', 'us-owned', '--port', String(slotPort), '--database-url', runtimeUrl],
+    ['--experimental-strip-types', 'host/server.ts', '--configuration', 'us-owned', '--port', String(slotPort), '--database-url', runtimeUrl,
+      '--quote-acceptance-key-file', join(scratch, 'us-quote-key.json')],
     {
       cwd: slotApp,
       env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' },
@@ -878,7 +892,7 @@ export const providerBindings = {
       configuration: usConfig.id,
       mode: 'subscription',
       cadenceDays: usConfig.offer.defaultCadenceDays,
-      lines: [{ sku: firstSku, quantity: 1 }],
+      lines: [{ sku: firstSku, quantity: 2 }],
     },
   };
 
@@ -908,6 +922,7 @@ export const providerBindings = {
     renderedDisclosure: disclosure.renderedDisclosure,
   }, '', randomUUID(), slotOrigin);
   expect(created.body, JSON.stringify({ status: created.response.status, body: created.body, stderr: errorText.slice(-1200) })).toMatchObject({ ok: true });
+  expect(quoteValue.shippingMinor).toBe(0);
   const slotOrderId = String(created.body.value!.orderRef);
   expect(readAdapterLog().some(entry => entry.seam === 'tax' && entry.op === 'quote')).toBe(true);
   expect(readAdapterLog().some(entry => entry.seam === 'payment' && entry.op === 'execute' && entry.flow === 'initial' && entry.mode === 'live')).toBe(true);
@@ -976,6 +991,36 @@ export const providerBindings = {
   const afterRenewalLogs = readAdapterLog().slice(beforeRenewalLogs);
   expect(afterRenewalLogs.some(entry => entry.seam === 'tax' && entry.op === 'quote')).toBe(true);
   expect(afterRenewalLogs.some(entry => entry.seam === 'payment' && entry.op === 'execute' && entry.flow === 'off_session' && entry.mode === 'live')).toBe(true);
+
+  // The CA fixture taxes merchandise and shipping at 7.25%. A $1 saving cannot offset $5 in shipping.
+  const oneTime = { ...payload, cart: { ...payload.cart, mode: 'one_time', cadenceDays: null, lines: [{ sku: firstSku, quantity: 1 }] } };
+  for (const [price, benefit, discountMinor, shippingMinor, taxMinor] of [
+    [6499, 500, 500, 500, 471], [6500, 500, 500, 0, 435], [6501, 500, 500, 0, 435], [6000, 100, 0, 0, 435],
+  ] as const) {
+    const id = randomUUID();
+    const definition = { id, name: 'Fixed saving', status: 'active', code: null, trigger_type: 'automatic',
+      discount_type: 'fixed_amount', discount_value: benefit, applies_to_kind: 'order_total', applies_to_payload: { cart_mode: 'one_time' },
+      stacking_rule: 'exclusive', eligibility: {}, region_availability: ['US'], valid_from: '2000-01-01T00:00:00.000Z',
+      valid_to: null, redemption_limit_global: null, redemption_limit_per_customer: null, promotion_engine_version: 'promotion-engine.v2',
+      benefit_lane: 'product', benefit_kind: 'fixed_amount', benefit_value_bps: null, benefit_value_minor: benefit, v2_mirror_of: null };
+    expect((await installer!.query(`UPDATE public.price_entries p SET unit_price_minor = $2
+      FROM public.price_lists l, public.catalog_skus sku WHERE p.price_list_id = l.id AND l.region_code = 'US' AND l.status = 'active'
+      AND p.variant_id = sku.id AND p.mode = 'one_time' AND sku.sku = $1`, [firstSku, price])).rowCount).toBe(1);
+    await installer!.query('INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,active) VALUES($1,$2,true)', [id, definition]);
+    try {
+      expect((await callAction('offer.validate', oneTime)).body).toMatchObject({ ok: true, value: { shippingMinor: 500, discountMinor: benefit } });
+      const { body } = await callAction('offer.validate', oneTime, '', randomUUID(), slotOrigin);
+      const totalMinor = price - discountMinor + shippingMinor + taxMinor;
+      expect(body).toMatchObject({ ok: true, value: { subtotalMinor: price, discountMinor, shippingMinor, taxMinor, totalMinor } });
+      const { expectedTotal, quoteAcceptance } = body.value!;
+      const order = await callAction('checkout.create', { ...oneTime, expectedTotal, quoteAcceptance }, '', randomUUID(), slotOrigin);
+      expect(order.body).toMatchObject({ ok: true, value: { total: { amountMinor: totalMinor, currency: 'USD' } } });
+      expect((await installer!.query(`SELECT total_amount_minor::int AS total, tax_minor FROM public.commerce_orders WHERE id=$1`,
+        [order.body.value!.orderRef])).rows).toEqual([{ total: totalMinor, tax_minor: taxMinor }]);
+    } finally {
+      await installer!.query('UPDATE public.commerce_promotion_definitions SET active=false WHERE promotion_id=$1', [id]);
+    }
+  }
 }, 120_000);
 
 it('retains the verified channel and one consent through a promotional purchase, restart and provider redelivery', async () => {
