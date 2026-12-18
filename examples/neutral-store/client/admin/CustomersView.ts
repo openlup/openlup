@@ -1,7 +1,7 @@
 import { createElement as h, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions } from './admin-extensions.ts';
-import { attachDialogFocusTrap, callAdminOp, formatMinorMoney, isAbortedResult } from './api.ts';
+import { attachDialogFocusTrap, callAdminOp, focusFirstInDialog, formatMinorMoney, isAbortedResult } from './api.ts';
 
 interface CustomerListRow {
   readonly customerId: string;
@@ -54,13 +54,15 @@ export function CustomersView({
   const [emailReason, setEmailReason] = useState('Customer requested correction');
   const [nextDateIso, setNextDateIso] = useState('2027-02-15T12:00:00.000Z');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busyCustomerId, setBusyCustomerId] = useState<string | null>(null);
+  const busy = detail !== null && busyCustomerId === detail.customer.customerId;
   const mountedRef = useRef(true);
   const listAbortRef = useRef<AbortController | null>(null);
   const listSeqRef = useRef(0);
   const detailAbortRef = useRef<AbortController | null>(null);
   const detailSeqRef = useRef(0);
   const activeCustomerIdRef = useRef<string | null>(null);
+  const triggerFocusRef = useRef<HTMLElement | null>(null);
   const drawerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -82,8 +84,16 @@ export function CustomersView({
   const isDrawerOpen = Boolean(detail);
   useEffect(() => {
     if (!isDrawerOpen || !drawerRef.current) return;
-    return attachDialogFocusTrap(drawerRef.current, closeDrawer);
+    return attachDialogFocusTrap(drawerRef.current, closeDrawer, {
+      restoreFocusTo: () => triggerFocusRef.current,
+    });
   }, [isDrawerOpen, closeDrawer]);
+
+  const activeDetailId = detail?.customer.customerId ?? null;
+  useEffect(() => {
+    if (!activeDetailId || !drawerRef.current) return;
+    focusFirstInDialog(drawerRef.current);
+  }, [activeDetailId]);
 
   const loadCustomers = useCallback(async () => {
     listAbortRef.current?.abort();
@@ -108,11 +118,14 @@ export function CustomersView({
   useEffect(() => { void loadCustomers(); }, [loadCustomers]);
 
   async function inspectCustomer(customerId: string, clearStatus = true) {
+    if (clearStatus) {
+      triggerFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setStatusMsg(null);
+    }
     detailAbortRef.current?.abort();
     const controller = new AbortController();
     detailAbortRef.current = controller;
     const seq = ++detailSeqRef.current;
-    if (clearStatus) setStatusMsg(null);
     const res = await callAdminOp('operator.customerDetail', { customerId, locale }, { signal: controller.signal });
     if (!mountedRef.current || detailSeqRef.current !== seq || isAbortedResult(res, controller.signal)) return;
     if (!res.ok) {
@@ -128,27 +141,32 @@ export function CustomersView({
 
   async function submitEmailCorrection(event: FormEvent) {
     event.preventDefault();
-    if (busy || !detail) return;
+    if (!detail || busyCustomerId === detail.customer.customerId) return;
     const customerId = detail.customer.customerId;
-    setBusy(true);
-    const res = await callAdminOp('operator.customerCorrectEmail', {
-      customerId,
-      newEmail: newEmail.trim(),
-      reason: emailReason.trim() || 'correction',
-      locale,
-    });
-    if (!mountedRef.current || activeCustomerIdRef.current !== customerId) return;
-    setBusy(false);
-    if (!res.ok) {
-      if (res.code === 'operator_required') { onUnauthorized(); return; }
-      setStatusMsg(res.code);
-      return;
-    }
-    const val = res.value as { email: string; sessionsRevoked: boolean };
-    setStatusMsg(`Email updated to ${val.email} (sessions revoked: ${String(val.sessionsRevoked)})`);
-    await loadCustomers();
-    if (mountedRef.current && activeCustomerIdRef.current === customerId) {
-      await inspectCustomer(customerId, false);
+    setBusyCustomerId(customerId);
+    try {
+      const res = await callAdminOp('operator.customerCorrectEmail', {
+        customerId,
+        newEmail: newEmail.trim(),
+        reason: emailReason.trim() || 'correction',
+        locale,
+      });
+      if (!mountedRef.current || activeCustomerIdRef.current !== customerId) return;
+      if (!res.ok) {
+        if (res.code === 'operator_required') { onUnauthorized(); return; }
+        setStatusMsg(res.code);
+        return;
+      }
+      const val = res.value as { email: string; sessionsRevoked: boolean };
+      setStatusMsg(`Email updated to ${val.email} (sessions revoked: ${String(val.sessionsRevoked)})`);
+      await loadCustomers();
+      if (mountedRef.current && activeCustomerIdRef.current === customerId) {
+        await inspectCustomer(customerId, false);
+      }
+    } finally {
+      if (mountedRef.current) {
+        setBusyCustomerId(current => current === customerId ? null : current);
+      }
     }
   }
 
@@ -156,22 +174,27 @@ export function CustomersView({
     op: 'operator.subscriptionPause' | 'operator.subscriptionResume' | 'operator.subscriptionCancel' | 'operator.subscriptionNextDate',
     subscriptionId: string,
   ) {
-    if (busy || !detail) return;
+    if (!detail || busyCustomerId === detail.customer.customerId) return;
     const customerId = detail.customer.customerId;
-    setBusy(true);
+    setBusyCustomerId(customerId);
     setStatusMsg(null);
-    const res = op === 'operator.subscriptionNextDate'
-      ? await callAdminOp(op, { subscriptionId, nextCycleAt: nextDateIso, reason: 'Operator schedule shift', locale })
-      : await callAdminOp(op, { subscriptionId, reason: 'Operator support action', locale });
-    if (!mountedRef.current || activeCustomerIdRef.current !== customerId) return;
-    setBusy(false);
-    if (!res.ok) {
-      if (res.code === 'operator_required') { onUnauthorized(); return; }
-      setStatusMsg(res.code);
-      return;
+    try {
+      const res = op === 'operator.subscriptionNextDate'
+        ? await callAdminOp(op, { subscriptionId, nextCycleAt: nextDateIso, reason: 'Operator schedule shift', locale })
+        : await callAdminOp(op, { subscriptionId, reason: 'Operator support action', locale });
+      if (!mountedRef.current || activeCustomerIdRef.current !== customerId) return;
+      if (!res.ok) {
+        if (res.code === 'operator_required') { onUnauthorized(); return; }
+        setStatusMsg(res.code);
+        return;
+      }
+      setStatusMsg((locale as string) === 'pl' ? 'Subskrypcja zaktualizowana.' : 'Subscription updated.');
+      await inspectCustomer(customerId, false);
+    } finally {
+      if (mountedRef.current) {
+        setBusyCustomerId(current => current === customerId ? null : current);
+      }
     }
-    setStatusMsg((locale as string) === 'pl' ? 'Subskrypcja zaktualizowana.' : 'Subscription updated.');
-    await inspectCustomer(customerId, false);
   }
 
   return h('section', { className: 'panel', 'data-testid': 'admin-customers-view' },

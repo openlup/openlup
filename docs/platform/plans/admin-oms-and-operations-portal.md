@@ -100,7 +100,7 @@ Run at both P0 and P1 checkpoints:
 
 - **Delivered in PR #1730 (`46648af89`)**:
   - `public.commerce_order_notes` (`20261207140025_commerce_order_notes.sql`) with DSAR redaction and Cloud first-admin bootstrap seam.
-  - PostgreSQL OMS `listOrders`/`getOrderDetail`/`addNote` (`createPostgresCommerceOmsControlPlane`) + 5,000-row server-side RFC-4180 CSV export.
+  - PostgreSQL OMS `listOrders`/`getOrderDetail`/`addNote` (`createPostgresCommerceOmsPort`) + 5,000-row server-side RFC-4180 CSV export.
   - 30 starter `operator.*` actions with synchronous `revokeByPrincipal` on customer email correction and admin removal, plus lazy-loaded React 18 Admin OMS workspace (`examples/neutral-store/client/admin/`).
 - **Compatibility Notes**:
   - Legacy `#operator-sign-in`, `#orders`, and `#customers` forms in `examples/neutral-store/client/pages/operator.ts` stay mounted alongside `#admin-workspace-root` because existing required browser suites (`acquisition.spec.ts`, `native-operator.proof.ts`, `native-intake.proof.ts`, `native-acquisition.proof.ts`, `journey.spec.ts`, `e4.spec.ts`) exercise them directly.

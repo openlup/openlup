@@ -136,9 +136,9 @@ Run in full before claiming completion:
 - **Delivered in PR #1730 (`46648af89`)**:
   - **Wave 0**: `public.platform_sessions` (`20261207140024_platform_sessions_and_otp.sql`), salted HMAC-SHA256 6-digit OTP challenges, OIDC PKCE routes (`/api/auth/oauth/:provider/start|callback`), `/api/config` `capabilities` manifest, `SessionStore.revokeByPrincipal`, and CHIPS `partitioned` cookies.
   - **Wave 1**: `postgresOrderHistory` cursor pagination and batched detail queries, `account.orderDetail`, `account.paymentMethods`, `account.deliveryAlignmentConfirm`, `@openlup/platform/storefront` helpers (`createSubscriptionEditSession`, `createCareWriteTracker`), and `resolveOrderRecoveryRoute`.
-  - **Wave 2**: 7-tab neutral `AccountShell`, 7 interactive modals, OTP + dynamic OIDC `auth.tsx`, typed `AccountPortalExtensions` (`extensions.ts`), and synchronized `examples/neutral-store/templates/owned-client`.
+  - **Wave 2**: 7-tab neutral `AccountView`, 7 interactive modals, OTP + dynamic OIDC `auth.tsx`, typed `AccountPortalExtensions` (`extensions.ts`), and synchronized `examples/neutral-store/templates/owned-client`.
 - **Compatibility Note**: `@openlup/platform/storefront/testing` `storefrontFixtureStates` remains unchanged to avoid unnecessary public npm contract churn; end-to-end Customer Account and Admin scenarios run in `examples/neutral-store/browser/fixture-mode.spec.ts`.
-- **FE Hardening Follow-Up (`feat/portals-fe-hardening`)**: Stale-response guard in `openOrderModal`, full modal focus-trap and focus restoration in `AccountActionModal`, client bundle-isolation guardrail test, and OTP lockout / OIDC refusal browser E2E assertions.
+- **FE Hardening Follow-Up (`feat/portals-fe-hardening`)**: Stale-response guard in `openOrderModal`, full modal focus-trap and focus restoration in `AccountModal`, client bundle-isolation guardrail test, and OTP lockout / OIDC refusal browser E2E assertions.
 
 ## Prerequisites Outside This Plan (AI Commerce Builder & OpenLup Cloud)
 

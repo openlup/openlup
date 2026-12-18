@@ -1944,12 +1944,15 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await drawer.getByTestId('oms-note-form').getByRole('button', { name: 'Save note' }).click();
   await expect(drawer.getByTestId('oms-timeline')).toContainText('Confirmed courier pickup');
 
-  await page.getByTestId('oms-open-order-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2').click();
+  const openOrder2 = page.getByTestId('oms-open-order-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2');
+  await openOrder2.click();
   await expect(drawer).toContainText('OL-1002');
   await expect(drawer.getByTestId('oms-note-form').locator('input[type="text"]')).toHaveValue('');
   await expect(drawer.locator('[role="status"]')).toHaveCount(0);
+  expect(await drawer.evaluate(node => node.contains(document.activeElement))).toBe(true);
   await page.keyboard.press('Escape');
   await expect(drawer).toBeHidden();
+  await expect(openOrder2).toBeFocused();
 
   const csvCapRes = await page.request.post(`${origin}/api/actions/operator.omsExportCsv`, {
     headers: { Origin: origin, 'X-Starter-Request': '1', 'Content-Type': 'application/json', 'Idempotency-Key': 'pw-round2-csv-cap-check-01' },

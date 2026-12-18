@@ -49,6 +49,8 @@ export function OrdersView({
   const listSeqRef = useRef(0);
   const detailAbortRef = useRef<AbortController | null>(null);
   const detailSeqRef = useRef(0);
+  const activeOrderIdRef = useRef<string | null>(null);
+  const triggerFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -90,14 +92,18 @@ export function OrdersView({
     void loadOrders(page);
   }, [loadOrders, page]);
 
-  async function openDetail(orderId: string) {
+  async function openDetail(orderId: string, captureTrigger = true) {
+    if (captureTrigger) {
+      triggerFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
+    activeOrderIdRef.current = orderId;
     detailAbortRef.current?.abort();
     const controller = new AbortController();
     detailAbortRef.current = controller;
     const seq = ++detailSeqRef.current;
     setMessage(null);
     const res = await callAdminOp('operator.omsGetOrderDetail', { orderId, locale }, { signal: controller.signal });
-    if (!mountedRef.current || detailSeqRef.current !== seq || isAbortedResult(res, controller.signal)) return;
+    if (!mountedRef.current || detailSeqRef.current !== seq || activeOrderIdRef.current !== orderId || isAbortedResult(res, controller.signal)) return;
     if (!res.ok) {
       if (res.code === 'operator_required') { onUnauthorized(); return; }
       setMessage(res.code);
@@ -107,6 +113,7 @@ export function OrdersView({
   }
 
   function closeDetail() {
+    activeOrderIdRef.current = null;
     detailAbortRef.current?.abort();
     detailSeqRef.current += 1;
     setSelectedDetail(null);
@@ -213,11 +220,14 @@ export function OrdersView({
         detail: selectedDetail,
         locale,
         extensions,
+        restoreFocusTo: () => triggerFocusRef.current,
         onClose: closeDetail,
         onMutated: async () => {
           const orderId = selectedDetail.orderId;
           await loadOrders(page);
-          if (mountedRef.current) await openDetail(orderId);
+          if (mountedRef.current && activeOrderIdRef.current === orderId) {
+            await openDetail(orderId, false);
+          }
         },
       })
       : null,

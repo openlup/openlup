@@ -29,11 +29,18 @@ function visibleFocusables(container: HTMLElement): HTMLElement[] {
     .filter(el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden');
 }
 
-export function attachDialogFocusTrap(dialog: HTMLElement, onClose: () => void): () => void {
-  const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+export function focusFirstInDialog(dialog: HTMLElement): void {
   if (!dialog.hasAttribute('tabindex')) dialog.tabIndex = -1;
-  const initial = visibleFocusables(dialog)[0] ?? dialog;
-  initial.focus();
+  (visibleFocusables(dialog)[0] ?? dialog).focus();
+}
+
+export function attachDialogFocusTrap(
+  dialog: HTMLElement,
+  onClose: () => void,
+  options?: { readonly restoreFocusTo?: () => HTMLElement | null },
+): () => void {
+  const fallbackFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  focusFirstInDialog(dialog);
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key === 'Escape') {
@@ -68,7 +75,8 @@ export function attachDialogFocusTrap(dialog: HTMLElement, onClose: () => void):
   window.addEventListener('keydown', onKeyDown);
   return () => {
     window.removeEventListener('keydown', onKeyDown);
-    if (previousFocus?.isConnected) previousFocus.focus();
+    const target = options?.restoreFocusTo ? options.restoreFocusTo() : fallbackFocus;
+    if (target?.isConnected) target.focus();
   };
 }
 

@@ -50,12 +50,14 @@ export function OrderDetailDrawer({
   detail,
   locale,
   extensions,
+  restoreFocusTo,
   onClose,
   onMutated,
 }: {
   readonly detail: OmsOrderDetailPayload;
   readonly locale: Locale;
   readonly extensions: AdminWorkspaceExtensions;
+  readonly restoreFocusTo?: () => HTMLElement | null;
   readonly onClose: () => void;
   readonly onMutated: () => Promise<void>;
 }) {
@@ -68,7 +70,9 @@ export function OrderDetailDrawer({
   const mountedRef = useRef(true);
   const activeOrderIdRef = useRef(detail.orderId);
   const onCloseRef = useRef(onClose);
+  const restoreFocusToRef = useRef(restoreFocusTo);
   onCloseRef.current = onClose;
+  restoreFocusToRef.current = restoreFocusTo;
 
   useEffect(() => {
     activeOrderIdRef.current = detail.orderId;
@@ -82,7 +86,11 @@ export function OrderDetailDrawer({
   useEffect(() => {
     const node = drawerRef.current;
     if (!node) return;
-    return attachDialogFocusTrap(node, () => onCloseRef.current());
+    return attachDialogFocusTrap(
+      node,
+      () => onCloseRef.current(),
+      restoreFocusToRef.current ? { restoreFocusTo: () => restoreFocusToRef.current?.() ?? null } : undefined,
+    );
   }, []);
 
   const activeHold = detail.holds.find(item => item.status === 'active') ?? null;
