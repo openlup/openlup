@@ -31,7 +31,7 @@ import {
   createStarterPersonalDataRegistry, loadOwnedPaymentRailModule, loadOwnedTaxQuoteAdapter, resolveOwnedPaymentComposition,
 } from './native-composition.ts';
 import { composePortablePaymentRail } from './portable-rail-composition.ts';
-import { createUsRenewalDynamicTaxPort, createUsTaxLifecycleBridge, matchesMixedPaymentScope, mixedPaymentScope, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
+import { referenceCardProvider, createUsRenewalDynamicTaxPort, createUsTaxLifecycleBridge, matchesMixedPaymentScope, mixedPaymentScope, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
 import { renewalPolicy } from '../owned/renewal-policy.ts';
 
 /** Structural contract satisfied by composePortablePaymentRail and direct provider bindings. */
@@ -148,7 +148,7 @@ export async function runScheduledRenewal(
         withTransaction,
         adapter: configuredPaymentAdapter,
         mode,
-        ...(configuredPaymentAdapter.capabilities.providerKind === 'stripe' ? {
+        ...(configuredPaymentAdapter.capabilities.providerKind === referenceCardProvider ? {
           async renewalCardScope(intent: string) {
             const original = await mixedOperation(intent);
             if (!original) return undefined;
@@ -175,7 +175,7 @@ export async function runScheduledRenewal(
       offlineMixedCard = options.paymentAdapter?.offlineMixedCard === true && options.paymentRailMode === 'test'
         && composed.paymentRail.adapter === options.paymentAdapter && composed.paymentRail.provider === 'card_gateway'
         && configuredPaymentAdapter.capabilities.unattended === 'supported' && configuredPaymentAdapter.capabilities.readback === 'supported';
-      if (mode === 'test' && composed.paymentRail.provider === 'stripe') stripeAdapter = composed.paymentRail.adapter;
+      if (mode === 'test' && composed.paymentRail.provider === referenceCardProvider) stripeAdapter = composed.paymentRail.adapter;
       providerRail = {
         subscriptionPorts: {
           paymentRails: composed.subscriptionPorts.paymentRails,
@@ -259,7 +259,8 @@ export async function runScheduledRenewal(
         JOIN public.subscription_renewal_operations op ON op.id=i.renewal_operation_id
         JOIN public.subscription_activations a ON a.subscription_id=op.subscription_id
         JOIN public.commerce_orders o ON o.id=a.order_id
-        WHERE i.id=$1::uuid AND o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}' IN ('offline_card','stripe')`, [intent])).rows[0];
+        WHERE i.id=$1::uuid AND (o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='offline_card'
+          OR o.metadata#>'{quoteSnapshot,quote,context,paymentScope}' IS NOT NULL)`, [intent])).rows[0];
       if (!row) return null;
       if (row.channel === 'offline_card') {
         return { ...row, scope: undefined, reason: offlineReady ? null : 'starter_offline_renewal_rail_required' };
@@ -274,7 +275,7 @@ export async function runScheduledRenewal(
       resolve(channelKey: string): RenewalPaymentRail | null {
         const rail = providerRail?.subscriptionPorts.paymentRails.resolve(channelKey);
         if (!rail) return sandbox.paymentRails.resolve(channelKey);
-        if (channelKey !== 'stripe' && (offlineReady || channelKey !== 'card_gateway')) return rail;
+        if (channelKey !== referenceCardProvider && (offlineReady || channelKey !== 'card_gateway')) return rail;
         return {
           execute: request => rail.execute(request),
           async findExternalAttempt(request) {

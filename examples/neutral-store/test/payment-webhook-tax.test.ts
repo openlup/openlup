@@ -10,7 +10,7 @@ import { buildContentSecurityPolicy, createApplication } from '../host/server.ts
 import { pendingBindings, type ApplicationBindings } from '../host/bindings.ts';
 import { admitHost, createOriginPolicy } from '../host/origin-policy.ts';
 import { composePurchaseCapabilities } from '../host/purchase-composition.ts';
-import { buildTaxPostingSnapshot, createUsTaxLifecycleBridge } from '../host/us-exclusive-tax.ts';
+import { buildTaxPostingSnapshot, createUsTaxLifecycleBridge, referenceCardProvider } from '../host/us-exclusive-tax.ts';
 import {
   createTaxTransactionWebhookProcessor,
   reconcileStripeOrderRefund,
@@ -649,7 +649,7 @@ test('mixed card webhooks retain posted IDs and wait for an explicit allocation 
     id: orderId, status: 'paid', currency_code: 'USD', total_amount_minor: 214, tax_calculation_id: taxCalculationId,
     subscription_cycle_id: null, metadata: { quoteSnapshot: { quote: {
       taxTotal: { amountMinor: 14, currency: 'USD' },
-      context: { mode: 'subscription', taxCalculationId, taxPostingSnapshot, paymentChannel: 'stripe',
+      context: { mode: 'subscription', taxCalculationId, taxPostingSnapshot, paymentChannel: referenceCardProvider,
         purchaseSelection: { lines: [{ mode: 'one_time' }, { mode: 'subscription' }] } },
     } } },
   };

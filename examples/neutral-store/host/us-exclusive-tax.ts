@@ -21,11 +21,15 @@ import { assertGovernedSubscriptionOffer } from '@openlup/platform/subscriptions
 import type { RenewalDynamicTaxPort, RenewalDynamicTaxResult } from '@openlup/platform/subscriptions/contracts';
 
 import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
+import { stripePaymentCapabilities } from '@openlup/platform/payments/stripe';
+
+export const referenceCardProvider = stripePaymentCapabilities.providerKind;
+export { stripePaymentCapabilities };
 
 export function mixedPaymentScope(config: StoreConfig) {
   const cfg = config.purchase.taxExclusive;
   if (config.purchase.taxBasis !== 'tax_exclusive' || config.market.country !== 'US' || config.market.currency !== 'USD'
-    || cfg?.mode !== 'test' || cfg.channelKey !== 'stripe' || cfg.providerKey !== cfg.channelKey
+    || cfg?.mode !== 'test' || cfg.channelKey !== referenceCardProvider || cfg.providerKey !== cfg.channelKey
     || !cfg.installationRef?.trim() || !cfg.paymentAccountRef?.trim()) return undefined;
   return { installationRef: cfg.installationRef, channelKey: cfg.channelKey, methodKey: 'card', providerKey: cfg.providerKey,
     accountRef: cfg.paymentAccountRef, mode: cfg.mode, currency: config.market.currency } as const;
@@ -38,7 +42,7 @@ export function matchesMixedConfiguration(context: Record<string, unknown>, conf
 }
 
 export function matchesMixedPaymentScope(context: Record<string, unknown>, config: StoreConfig, adapter?: PaymentAdapter): boolean {
-  return matchesMixedConfiguration(context, config) && adapter?.capabilities.providerKind === 'stripe'
+  return matchesMixedConfiguration(context, config) && adapter?.capabilities.providerKind === referenceCardProvider
     && adapter.accountScope?.mode === 'test' && adapter.accountScope.accountRef === config.purchase.taxExclusive?.paymentAccountRef
     && adapter.capabilities.supportedCurrencies.includes(config.market.currency)
     && adapter.capabilities.unattended === 'supported' && adapter.capabilities.readback === 'supported';
@@ -1555,7 +1559,7 @@ export async function executeUsExclusiveQuote(input: {
     offerContext: discounts.length || selection ? {
       ...offerContext, exclusiveOffer: exclusiveOfferDigest(requestIdentity, priceContextDigest, outcome.quote),
       ...(selection ? { purchaseSelection: selection, reviewExpiresAt: outcome.quote.taxEvidence.expiresAt,
-        ...(cfg.channelKey === 'stripe' ? { paymentChannel: cfg.channelKey, paymentScope: rail }
+        ...(cfg.channelKey === referenceCardProvider ? { paymentChannel: cfg.channelKey, paymentScope: rail }
           : bindings.offline ? { paymentChannel: 'offline_card' } : {}) } : {}),
     } : offerContext,
     ...(taxPostingSnapshot ? { taxPostingSnapshot } : {}),

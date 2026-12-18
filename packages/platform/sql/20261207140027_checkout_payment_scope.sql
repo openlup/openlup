@@ -7,7 +7,7 @@ RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog,
     JOIN public.commerce_orders o ON o.id=CASE WHEN ps.target_kind='subscription_cycle' THEN
       (SELECT a.order_id FROM public.subscription_activations a WHERE a.subscription_id=ps.subscription_id)
       ELSE i.order_id END
-    WHERE i.id=p_intent AND o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='stripe'
+    WHERE i.id=p_intent AND o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'=o.metadata#>>'{quoteSnapshot,quote,context,paymentScope,channelKey}'
       AND o.metadata#>'{quoteSnapshot,quote,context,purchaseSelection}' IS NOT NULL
 $$;
 REVOKE ALL ON FUNCTION public.commerce_checkout_payment_scope_v1(uuid) FROM PUBLIC;
@@ -25,7 +25,10 @@ DECLARE
   posted_lines jsonb;
   disclosure jsonb:=ctx->'termsDisclosure';
 BEGIN
-  IF calculation IS NULL OR p_client IS NULL OR coalesce(ctx->>'paymentChannel','') NOT IN ('offline_card','stripe')
+  IF calculation IS NULL OR p_client IS NULL OR (ctx->>'paymentChannel' IS DISTINCT FROM 'offline_card'
+    AND NOT EXISTS (SELECT FROM public.payment_provider_profile(ctx->>'paymentChannel') profile
+      WHERE profile.provider=ctx->>'paymentChannel' AND profile.refund_kind='cumulative-snapshot'
+        AND profile.refund_event_money_original AND profile.requires_attempt_truth))
     OR ctx->>'pricingMode' IS DISTINCT FROM 'net_fixed' OR ctx->>'amountBasis' IS DISTINCT FROM 'exclusive'
     OR ctx ?| ARRAY['bundleAllocations','renewalGroups','allocations']
     OR NOT coalesce(ctx#>'{purchaseSelection,lines}' @> '[{"mode":"one_time"},{"mode":"subscription"}]',false)
@@ -48,10 +51,10 @@ BEGIN
     OR proof#>>'{scope,mode}' IS DISTINCT FROM 'test'
     OR pin#>>'{request,input,market}' IS DISTINCT FROM 'US'
     OR NOT coalesce(pin#>'{composition,limits}' @> '{"mode":"test","methodKey":"card","currency":"USD"}',false)
-    OR (CASE WHEN ctx->>'paymentChannel'='stripe' THEN
+    OR (CASE WHEN ctx->>'paymentChannel'<>'offline_card' THEN
       (ctx->'paymentScope') IS DISTINCT FROM jsonb_build_object(
         'installationRef',pin#>'{composition,limits,installationRef}','accountRef',pin#>'{composition,limits,accountRef}',
-        'providerKey','stripe','channelKey','stripe','methodKey','card','currency','USD','mode','test')
+        'providerKey',ctx->>'paymentChannel','channelKey',ctx->>'paymentChannel','methodKey','card','currency','USD','mode','test')
       OR nullif(btrim(ctx#>>'{paymentScope,accountRef}'),'') IS NULL
       OR nullif(btrim(ctx#>>'{paymentScope,installationRef}'),'') IS NULL
       OR NOT ((pin#>'{composition,limits}') @> (ctx->'paymentScope'))
@@ -117,9 +120,9 @@ BEGIN
   IF jsonb_typeof(selection) IS DISTINCT FROM 'object'
     OR selection->'schemaVersion' IS DISTINCT FROM '2'::jsonb
     OR (p_draft->'taxIncluded' IS DISTINCT FROM 'true'::jsonb AND NOT coalesce(
-      p_draft->'taxIncluded'='false'::jsonb AND context->>'paymentChannel' IN ('offline_card','stripe')
+      p_draft->'taxIncluded'='false'::jsonb AND (context->>'paymentChannel'='offline_card' OR context ? 'paymentScope')
         AND context->>'pricingMode'='net_fixed' AND p_draft->>'currency'='USD',false))
-    OR (p_draft->'taxIncluded'='true'::jsonb AND context->>'paymentChannel' IN ('offline_card','stripe'))
+    OR (p_draft->'taxIncluded'='true'::jsonb AND (context->>'paymentChannel'='offline_card' OR context ? 'paymentScope'))
     OR selection - ARRAY['schemaVersion','configuration','lines','subscription'] <> '{}'::jsonb
     OR jsonb_typeof(selection->'configuration') IS DISTINCT FROM 'string'
     OR selection->>'configuration' !~ '^[A-Za-z0-9_-]{1,64}$'
@@ -218,7 +221,7 @@ BEGIN
     OR (CASE WHEN draft->'taxIncluded'='false'::jsonb THEN
          p_facts#>>'{renewalTerms,pricingMode}' IS DISTINCT FROM 'net_fixed'
          OR p_facts->>'settlementChannelKey' IS DISTINCT FROM
-           CASE WHEN draft#>>'{context,paymentChannel}'='stripe' THEN 'stripe' ELSE 'card_gateway' END
+           coalesce(draft#>>'{context,paymentScope,channelKey}','card_gateway')
        ELSE coalesce(p_facts#>'{renewalTerms,pricingMode}','"gross_fixed"'::jsonb) <> '"gross_fixed"'::jsonb END)
     OR p_facts#>'{renewalTerms,shippingTerms}' IS DISTINCT FROM shipping_terms
     OR p_facts->'cadenceDays' IS DISTINCT FROM selection#>'{subscription,cadenceDays}'
@@ -301,7 +304,8 @@ RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, 
     AND m.provider_kind=i.channel_key AND m.client_id=o.client_id AND m.method_kind='card'
     AND m.status='active' AND m.active AND (m.expires_at IS NULL OR m.expires_at>now())
   WHERE i.id=p_intent AND i.status='settled' AND ((i.channel_key='card_gateway' AND o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='offline_card')
-      OR (i.channel_key='stripe' AND o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='stripe'
+      OR (i.channel_key=o.metadata#>>'{quoteSnapshot,quote,context,paymentScope,channelKey}'
+        AND i.channel_key=o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'
         AND a.request_payload->'paymentScope'=o.metadata#>'{quoteSnapshot,quote,context,paymentScope}'
         AND e.payload->>'providerAccountRef'=a.request_payload#>>'{paymentScope,accountRef}'
         AND e.payload->'livemode'='false'::jsonb))
@@ -323,7 +327,7 @@ DECLARE
 BEGIN
   SELECT metadata#>'{quoteSnapshot,quote}',total_amount_minor INTO quote,charge
     FROM public.commerce_orders WHERE id=p_order_id;
-  IF quote->'taxIncluded'='false'::jsonb AND quote#>>'{context,paymentChannel}' IN ('offline_card','stripe') THEN
+  IF quote->'taxIncluded'='false'::jsonb AND (quote#>>'{context,paymentChannel}'='offline_card' OR quote#>'{context,paymentScope}' IS NOT NULL) THEN
     posting := quote#>'{context,taxPostingSnapshot}';
     IF jsonb_typeof(posting->'lines') IS DISTINCT FROM 'array'
       OR (posting->>'payableMinor')::bigint IS DISTINCT FROM charge THEN

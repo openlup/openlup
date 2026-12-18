@@ -1,3 +1,4 @@
+import { type createStripePaymentAdapter, createStripeWebhookVerifyPort, stripePaymentCapabilities } from "@openlup/platform/payments/stripe";
 import { randomUUID } from "node:crypto";
 import { expect } from "vitest";
 import { canonicalCatalogDraftJson } from "@openlup/platform/catalog";
@@ -14,7 +15,13 @@ import { destinationContext, destinationHash, snapshotCommand, snapshotPreimage,
 import type { LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
 
 export type UsMixedInstallation = LifecycleInstallation & { lane: Pick<PostgresRoleFreeTransactionLane<PgQueryExecutor>, "run"> };
-type Options = { stripe?: boolean; paidShipping?: boolean; repeatedSku?: boolean; quantity?: number };
+export const referenceCardProvider = stripePaymentCapabilities.providerKind;
+export const referenceCardModule = `@openlup/platform/payments/${referenceCardProvider}`;
+export const referenceSignatureHeader = `${referenceCardProvider}-signature`;
+export type ReferenceCardFactory = typeof createStripePaymentAdapter;
+export { createStripeWebhookVerifyPort, stripePaymentCapabilities };
+
+type Options = { scopedCard?: boolean; paidShipping?: boolean; repeatedSku?: boolean; quantity?: number };
 
 export async function usMixedQuote(env: UsMixedInstallation, options: Options = {}) {
   const { owner, runtime, lane } = env;
@@ -52,9 +59,9 @@ export async function usMixedQuote(env: UsMixedInstallation, options: Options = 
       declarations: [{ ...rule, status: "registered", actorRef: "operator-a", recordedAt: effective.from }] },
   } });
   if (!("coverageDigest" in coverage)) throw new Error("Missing test tax coverage");
-  const providerKey = options.stripe ? "stripe" : "card_gateway";
+  const providerKey = options.scopedCard ? referenceCardProvider : "card_gateway";
   const rail = { installationRef, channelKey: providerKey, providerKey, methodKey: "card",
-    accountRef: options.stripe ? "acct_test" + randomUUID().replaceAll("-", "") : accountRef, currency, mode: "test" as const };
+    accountRef: options.scopedCard ? "acct_test" + randomUUID().replaceAll("-", "") : accountRef, currency, mode: "test" as const };
   const range = { minMinor: 1, maxMinor: 999999 };
   expect(await installCommerceMoneyLimitsV2(owner, { expectedRevision: null, value: {
     schemaVersion: 2, active: true, profileRef: "standard", ...range, ...rail,
@@ -109,7 +116,7 @@ export async function usMixedQuote(env: UsMixedInstallation, options: Options = 
   const config = { ...base, offer: { ...base.offer, shippingMinor: threshold.flatMinor, freeShippingFromMinor: threshold.freeThresholdMinor } };
   const snapshot = projectCommerceQuoteV2ToV0({ config, v2: outcome.quote, products: [], mode: "subscription", cadenceDays: 28,
     starterRequest: randomUUID(), country: "US", subdivisionCode: "CA", taxPostingSnapshot,
-    offerContext: { purchaseSelection: selection, ...(options.stripe ? { paymentChannel: providerKey, paymentScope: rail } : { paymentChannel: "offline_card" }), termsDisclosure: {
+    offerContext: { purchaseSelection: selection, ...(options.scopedCard ? { paymentChannel: providerKey, paymentScope: rail } : { paymentChannel: "offline_card" }), termsDisclosure: {
       pricingMode: "net_fixed", acceptedAt: new Date().toISOString(), disclosureVersion: "test-v1", renderedDisclosure: "Every 28 days" } } });
   const key = randomUUID();
   const submit = async (quoteSnapshot = snapshot, idempotencyKey = key) => {

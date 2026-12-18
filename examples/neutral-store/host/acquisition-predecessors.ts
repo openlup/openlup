@@ -7,7 +7,7 @@ import { AcquisitionTermsError, ACQUISITION_TERMS_CAPABILITY } from '@openlup/pl
 import { demoAcquisitionPromotion } from '../shared/quote-config.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { starterDiagnostic } from '../shared/refusals.ts';
-import { matchesMixedConfiguration, mixedPaymentScope } from './us-exclusive-tax.ts';
+import { referenceCardProvider, matchesMixedConfiguration, mixedPaymentScope } from './us-exclusive-tax.ts';
 import { isInitialCheckoutOrder } from './recurring-fence.ts';
 import type { AcquisitionFinancialPolicy, CommerceQuoteDiscount, CreateQuoteResponse } from '@openlup/platform/pricing';
 import type { PromotionRow } from '@openlup/core/promo';
@@ -233,7 +233,8 @@ export async function listPaidActivationGaps(db: Pool, config: StoreConfig, curs
            WHEN t.subscription_id IS NULL THEN 'renewal_attachment' ELSE 'purchase_group' END AS operation,
       CASE WHEN pending.groups IS NULL AND (i.channel_key='sandbox' OR (i.channel_key='card_gateway'
         AND o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='offline_card')
-        OR (i.channel_key='stripe' AND o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='stripe'
+        OR (i.channel_key=o.metadata#>>'{quoteSnapshot,quote,context,paymentScope,channelKey}'
+          AND i.channel_key=o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'
           AND o.metadata#>'{quoteSnapshot,quote,context,paymentScope}'=$4::jsonb))
         THEN 'repair-activation' ELSE 'escalate' END AS "nextAction"
     FROM public.commerce_orders o
@@ -276,7 +277,8 @@ export async function repairPaidActivation(db: Pool, config: StoreConfig, orderR
       AND i.status='settled' AND e.state='settled' AND e.outcome='captured'
       AND (i.channel_key='sandbox' OR (i.channel_key='card_gateway'
         AND o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='offline_card')
-        OR (i.channel_key='stripe' AND o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='stripe'))
+        OR (i.channel_key=o.metadata#>>'{quoteSnapshot,quote,context,paymentScope,channelKey}'
+          AND i.channel_key=o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'))
       AND o.metadata#>>'{quoteSnapshot,quote,context,starterRequest}' IS NOT NULL
       AND (o.metadata#>>'{catalogAdmissionSubmit,ownerNamespace}'=$2 OR
         (NOT o.metadata ? 'catalogAdmissionSubmit' AND EXISTS (SELECT 1 FROM public.fulfillment_inventory_reservations f
@@ -288,10 +290,10 @@ export async function repairPaidActivation(db: Pool, config: StoreConfig, orderR
     capturedReference: order.reference, settlementChannelKey: order.channel_key,
     editWindowHours: config.subscriptionCreation.editWindowHours, stockSourceKey, templateId: `starter:${config.id}`,
   };
-  if (order.channel_key === 'stripe' || order.channel_key === 'card_gateway') {
+  if (order.channel_key === referenceCardProvider || order.channel_key === 'card_gateway') {
     // Operator repair uses only the accepted scope and durable payment evidence.
     // It neither constructs a provider client nor asks for a replacement card.
-    if (order.channel_key === 'stripe' && !matchesMixedConfiguration(order.quote.quote.context, config)) return null;
+    if (order.channel_key === referenceCardProvider && !matchesMixedConfiguration(order.quote.quote.context, config)) return null;
     const disclosure = readStoredTermsDisclosure(order.quote.quote.context?.termsDisclosure);
     if (!disclosure || !hasOriginalCardReview(order.quote)) return null;
     const { rows: [saved] } = await db.query('SELECT public.commerce_checkout_offline_card_method($1) AS ref', [order.intent]);
@@ -367,7 +369,7 @@ export async function ensureStarterRenewalEvidence(db: NativeCheckoutQuery, subs
   if (purchase.payment_channel === 'offline_card' && (!offlineMixedCard || purchase.channel_key !== 'card_gateway')) {
     return 'starter_offline_renewal_rail_required';
   }
-  if (purchase.payment_channel === 'stripe' && (purchase.channel_key !== 'stripe'
+  if (purchase.payment_channel === referenceCardProvider && (purchase.channel_key !== referenceCardProvider
     || !acceptsStripe?.({ paymentChannel: purchase.payment_channel, paymentScope: purchase.payment_scope }))) {
     return 'starter_subscription_settlement_mismatch';
   }
@@ -493,7 +495,7 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
     const quote = input.acceptedQuote.quote;
     const quoteContext = quote.context as { shippingTerms?: ShippingTerms; pricingMode?: GovernedPricingMode; paymentChannel?: string } | undefined;
     const cardChannel = quoteContext?.paymentChannel === 'offline_card' ? 'card_gateway'
-      : quoteContext?.paymentChannel === 'stripe' ? 'stripe' : null;
+      : quoteContext?.paymentChannel === referenceCardProvider ? referenceCardProvider : null;
     if (selection && cardChannel && (payment.channel_key !== cardChannel || quote.taxIncluded !== false)) {
       throw new Error('starter_subscription_settlement_mismatch');
     }

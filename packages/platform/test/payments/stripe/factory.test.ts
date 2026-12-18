@@ -43,6 +43,19 @@ describe("opt-in payment factory", () => {
       responsePayload: { providerStatus: "requires_action" } });
     expect(JSON.stringify(result.persistence)).not.toContain("transient_fixture");
   });
+  it("requires the requested amount and currency on scoped creates while preserving legacy clients", async () => {
+    const { config } = subject();
+    const intent = { id: "pi_fixture", status: "requires_payment_method", client_secret: "transient_fixture" };
+    const client = { ...config.client, createPaymentIntent: async () => intent };
+    const legacy = createStripePaymentAdapter({ ...config, client });
+    expect(await legacy.attemptPort.execute(request)).toHaveProperty("handoff.kind", "client-confirmed");
+    for (const money of [{ amount: 2599 }, { currency: "eur", amount_received: 2599 },
+      { amount: 2600, currency: "eur" }, { amount: 2599, currency: "usd" }]) {
+      const scoped = createStripePaymentAdapter({ ...config, client: { ...client, ownAccountRef: "acct_fixture",
+        createPaymentIntent: async () => ({ ...intent, ...money }) } });
+      await expect(scoped.attemptPort.execute(request)).rejects.toThrow("PaymentIntent money mismatch");
+    }
+  });
   it("validates host-declared currencies and refuses unsupported input before provider dispatch", async () => {
     const { adapter, client, config } = subject();
     const supportedCurrencies = ["EUR", "USD"];

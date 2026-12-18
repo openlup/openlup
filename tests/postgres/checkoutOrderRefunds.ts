@@ -7,13 +7,12 @@ import { createPostgresCommerceReconciliationReadPort } from "@openlup/platform/
 import { deriveOrderMoney } from "@openlup/platform/commerce";
 import { createPostgresOrderRefunds, createPostgresPaymentWebhookControlPort, createVerifiedPaymentIngress,
   type OrderRefundCommand } from "@openlup/platform/payments";
-import { createStripeWebhookVerifyPort, stripePaymentCapabilities } from "@openlup/platform/payments/stripe";
 import type { PaymentRefundCreateRequest } from "@openlup/platform/payments/contracts";
 import { taxReverseRequestV1Schema, type TaxReverseRequestV1 } from "@openlup/platform/tax/contracts";
 import { paidOrderState } from "../../examples/neutral-store/host/acquisition-predecessors.ts";
 import { reconcileStripeOrderRefund } from "../../examples/neutral-store/host/tax-transactions.ts";
 import { orderRefunds } from "../../examples/neutral-store/shared/account-operation-schemas.ts";
-import { makeUsMixedOrder, type UsMixedInstallation } from "./checkoutUsMixedFixture.js";
+import { createStripeWebhookVerifyPort, stripePaymentCapabilities, referenceSignatureHeader, makeUsMixedOrder, type UsMixedInstallation } from "./checkoutUsMixedFixture.js";
 import { bundleFixture, makeBundleOrder } from "./checkoutBundleFixture.js";
 import { call } from "./subscriptionNativeFixture.js";
 import type { LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
@@ -105,7 +104,7 @@ export function harness(env: LifecycleInstallation, orderId: string, loseRespons
 
 async function scopedRefundFixture(env: UsMixedInstallation) {
   const { orderId, clientId, total, paymentScope, taxPostingSnapshot: posted } =
-    await makeUsMixedOrder(env, { stripe: true, paidShipping: true, quantity: 2 });
+    await makeUsMixedOrder(env, { scopedCard: true, paidShipping: true, quantity: 2 });
   const created = Math.floor(Date.now() / 1000), at = new Date(created * 1000).toISOString();
   const request = { mode: "test", purpose: "initial", paymentScope, clientId, orderRef: orderId,
     amountMinor: total, currency: "USD", methodSelection: { family: "card" } };
@@ -135,7 +134,7 @@ async function scopedRefundFixture(env: UsMixedInstallation) {
     const rawBody = Buffer.from(JSON.stringify({ id, type, created, livemode: false, account: paymentScope.accountRef,
       ...scope, data: { object: { currency: "usd", amount: total, ...object } } }));
     const digest = createHmac("sha256", "fixture").update(`${created}.`).update(rawBody).digest("hex");
-    return ingress.receive({ rawBody, headers: { "stripe-signature": `t=${created},v1=${digest}` }, receivedAt: at });
+    return ingress.receive({ rawBody, headers: { [referenceSignatureHeader]: `t=${created},v1=${digest}` }, receivedAt: at });
   };
   expect(await receive(randomUUID(), "payment_intent.succeeded",
     { id: payment, amount_received: total, latest_charge: charge, payment_method_types: ["card"] })).toMatchObject({ status: 200 });

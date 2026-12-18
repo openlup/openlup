@@ -17358,32 +17358,32 @@
     },
     {
       "path": "db/platform/migrations/20261207140027_checkout_payment_scope.sql",
-      "sha256": "19964b468dcb14d673244c19f45c9c869e9c2a31a8ff9712c1ef5de8606ac363",
+      "sha256": "122c459151367b716593954dc019b1caf89e577209ecf4718cc21b7cd43eaf85",
       "functions": [
         {
           "signature": "public.commerce_checkout_us_mixed_v1(jsonb,uuid)",
           "beforeSha256": "b9710f71ca42d0460d2efcc59640875f8a8e32671014fe29844eee316b930d3c",
-          "afterSha256": "8de59c274be296cd0796a018e72ecaa4888cd08399875c060d88ac89f010b17a"
+          "afterSha256": "5737e873f0f9bbca17662f77e6b37330a166b6b47e503352578a91bcd9a7130c"
         },
         {
           "signature": "public.commerce_checkout_purchase_selection_v2(jsonb,jsonb)",
           "beforeSha256": "363d1b51f6a05bd36dd5bc3b41f28868709e7f87974f4511f60bb5a3c34323ab",
-          "afterSha256": "36dc394beb6a5c2f5cdb8db1e08b7cc0cdabc7a1865e8299ebd5575fd7745ae2"
+          "afterSha256": "d3db5d955ead770b31dc7766dc5d5c86696dc3f302bc93c2d67d597a02cfd133"
         },
         {
           "signature": "public.subscription_renewal_registration__purchase_selection(public.commerce_orders,jsonb)",
           "beforeSha256": "9791d5a6f450c20449ce34061b27282a629b510b99e51fb49f4f42b3fc3861e0",
-          "afterSha256": "e703626a073e1fd48476375e8fba8d4d5d58d8e408af37a39eba2048c9384835"
+          "afterSha256": "599b34cdf6a53a9eeff85ec1299f117bd9898365fa307d9d0902c78f29715f0a"
         },
         {
           "signature": "public.commerce_checkout_offline_card_method(uuid)",
           "beforeSha256": "03f957b898d275853eb9abe7b6163048f290b30a99ab827c7ef642eac6592ef5",
-          "afterSha256": "cc86eae0a556c92063450711b884730ad536384abe3a0b446aa26fd8a690998e"
+          "afterSha256": "95d288079d40d49d51092915b9fbf66f3334805aa243b9609ecdb2f640a2a6a0"
         },
         {
           "signature": "public.payment_order_refund_positions(uuid,jsonb)",
           "beforeSha256": "6ab1b863f7eb44b63e5f4aaa324074659775ae1e5efe74ec3913f95aceb1527f",
-          "afterSha256": "14c5ca866efd344e0a3a2fa5b2de8c9134cc3658d673bb52fd3f7857350ec03d"
+          "afterSha256": "75875b4fd85eeaebea7167e2512289b5655a019ed298592d67adc2a3d54aa722"
         },
         {
           "signature": "public.payment_provider_attempt_prepare(text,uuid,text,text,text,text,text,jsonb)",
@@ -17408,7 +17408,7 @@
         {
           "signature": "public.commerce_checkout_payment_scope_v1(uuid)",
           "beforeSha256": null,
-          "afterSha256": "2d4cfebe065959dfe0c449f145fea1ba1eefba8e3ce06bb541ebcd59c5384b05"
+          "afterSha256": "7437cc72621846cae2e0fd440e9ef58d7b8a7ea41f604f9010773c4e6c567727"
         },
         {
           "signature": "public.tax_transaction_commit_positions(uuid,text,timestamptz,uuid,jsonb)",

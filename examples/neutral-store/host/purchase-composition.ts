@@ -12,7 +12,7 @@ import type { PostgresContactClientRegistrar } from '@openlup/platform/identity'
 import { createPostgresCheckoutRateLimit, createCheckoutAttemptBindings, admitCheckoutAttempt, admitCheckoutReplay, type CheckoutRateLimit } from './checkout-attempts.ts';
 import { installedAcquisitionPredecessors, hasOriginalCardReview, paidOrderState, createInitialPurchaseActivation, createAcquisitionRenewalBinding, type AcquisitionPredecessors, type AcquisitionRenewalBinding } from './acquisition-predecessors.ts';
 import { createNativeQuoteService, governedCheckoutRefusal, isInclusiveQuoteSnapshot, quoteDiagnostic, type QuoteDiagnosticSink, quoteFailure } from './quote-composition.ts';
-import { matchesMixedPaymentScope, mixedPaymentScope, validateSubdivisionCode, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
+import { referenceCardProvider, matchesMixedPaymentScope, mixedPaymentScope, validateSubdivisionCode, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import { createPostgresDestinationPort } from '@openlup/platform/commerce/server/destinations';
@@ -72,7 +72,7 @@ function originalSubmit(payload: Record<string, unknown>, context: ActionContext
 }
 
 type QuoteSnapshot = CreateQuoteResponse | CreateExclusiveQuoteResponse;
-type SelectionChannel = 'sandbox' | 'card_gateway' | 'stripe' | null;
+type SelectionChannel = string | null;
 
 async function readOwnedDraft(db: PoolClient, key: string, clientId: string | null, email: string, channelKey = 'sandbox') {
   return (await db.query<{
@@ -84,13 +84,14 @@ async function readOwnedDraft(db: PoolClient, key: string, clientId: string | nu
     purchase.selection_channel,
     EXISTS (SELECT 1 FROM public.commerce_settlement_intents i WHERE i.order_id=o.id
       AND i.channel_key=coalesce(purchase.selection_channel,$4)
-      AND (coalesce(purchase.selection_channel,'') NOT IN ('card_gateway','stripe')
+      AND (coalesce(purchase.selection_channel,'sandbox')='sandbox'
         OR public.payment_provider_attempt_read(i.id,NULL) IS NOT NULL)) AS completed
     FROM public.commerce_order_draft_receipts r JOIN public.commerce_orders o ON o.id=r.order_id
     CROSS JOIN LATERAL (SELECT CASE
       WHEN o.metadata#>'{quoteSnapshot,quote,context,purchaseSelection}' IS NULL THEN NULL
       WHEN o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='offline_card' THEN 'card_gateway'
-      WHEN o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='stripe' THEN 'stripe'
+      WHEN o.metadata#>'{quoteSnapshot,quote,context,paymentScope}' IS NOT NULL
+        THEN o.metadata#>>'{quoteSnapshot,quote,context,paymentScope,channelKey}'
       ELSE 'sandbox' END AS selection_channel) purchase
     LEFT JOIN public.clients c ON c.id=o.client_id WHERE r.idempotency_key=$1`, [key, clientId, email, channelKey])).rows[0];
 }
@@ -201,12 +202,12 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     && paymentRail.adapter.capabilities.unattended === 'supported' && paymentRail.adapter.capabilities.readback === 'supported';
   const stripeReady = (config: ActionContext['config'], context: Record<string, unknown> = {
     paymentChannel: channelKey, paymentScope: mixedPaymentScope(config),
-  }) => channelKey === 'stripe' && paymentRail?.provider === channelKey && paymentRail.mode === 'test'
+  }) => channelKey === referenceCardProvider && paymentRail?.provider === channelKey && paymentRail.mode === 'test'
     && matchesMixedPaymentScope(context, config, paymentRail.adapter);
   type Receipt = { selection_channel: SelectionChannel; snapshot: QuoteSnapshot };
   const matchesReceipt = (order: Receipt, config: ActionContext['config']) => {
     const channel = order.selection_channel;
-    if (channel === 'stripe') return stripeReady(config, { ...order.snapshot.quote.context });
+    if (channel === referenceCardProvider) return stripeReady(config, { ...order.snapshot.quote.context });
     return channel === 'card_gateway' ? offlineCard : !channel || quoteOptions.sandboxWrites;
   };
   const receiptRail = (order: Receipt, config: ActionContext['config']) =>
@@ -279,7 +280,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
   actions['offer.validate'] = async (payload, context) => {
     try {
       const parsed = parseCheckoutCart(context.config.id, payload.cart);
-      if (parsed.ok && parsed.selection && context.config.purchase.taxExclusive?.channelKey === 'stripe'
+      if (parsed.ok && parsed.selection && context.config.purchase.taxExclusive?.channelKey === referenceCardProvider
         && (!stripeReady(context.config) || !quoteOptions.keyring || !quoteOptions.exclusiveTax || !await stripeInstalled(db))) {
         return refused('purchase_mode_unavailable');
       }
@@ -379,7 +380,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
             const tax = context.config.purchase.taxExclusive;
             if (!quoteOptions.keyring || !quoteOptions.exclusiveTax || tax?.mode !== 'test'
               || tax.channelKey !== channelKey || tax.providerKey !== channelKey) return refused('purchase_mode_unavailable');
-            if (channelKey === 'stripe') {
+            if (channelKey === referenceCardProvider) {
               if (!stripeReady(context.config) || !await stripeInstalled(draftSession)) return refused('purchase_mode_unavailable');
             } else {
               if (!offlineCard || !quoteOptions.exclusiveTax.offline) return refused('purchase_mode_unavailable');
@@ -632,7 +633,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         idempotencyKey: `${key}:declare`, orderId, cadenceDays: quote.cadenceDays!, now: new Date().toISOString() });
       let paymentHandoff: { kind: 'client-confirmed'; clientSecret: string; attemptRef: string } | undefined;
       if (paymentRail && current.status === 'pending_payment') {
-        const scoped = quoteContext?.paymentChannel === 'stripe' && quoteContext.purchaseSelection;
+        const scoped = quoteContext?.paymentChannel === referenceCardProvider && quoteContext.purchaseSelection;
         if (scoped && !stripeReady(context.config, quoteContext)) return refused('purchase_mode_unavailable');
         const paymentScope = scoped ? mixedPaymentScope(context.config) : undefined;
         const openedIntent = await paymentRail.controlFor(session).createIntent({

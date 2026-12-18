@@ -1,3 +1,4 @@
+import { referenceCardProvider } from '../host/us-exclusive-tax.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { configurations, selectConfiguration } from '../owned/store.config.ts';
@@ -275,7 +276,7 @@ test('mixed activation uses only the accepted ordinal and re-evaluates the shipp
   assert.throws(() => retainedQuoteTerms(promo.acceptedQuote), /starter_quote_refresh_required/);
 });
 
-for (const [marker, channel] of [['offline_card', 'card_gateway'], ['stripe', 'stripe']] as const)
+for (const [marker, channel] of [['offline_card', 'card_gateway'], [referenceCardProvider, referenceCardProvider]] as const)
 test(`${marker} activation retains only the recurring net price and rejects another settlement channel`, async () => {
   const { purchase, shippingTerms } = acceptedMixedPurchase();
   purchase.settlementChannelKey = channel;

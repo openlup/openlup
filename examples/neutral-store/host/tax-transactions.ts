@@ -9,7 +9,7 @@ import {
   type NormalizedProviderPaymentWebhook,
   type PaymentWebhookControlPort,
 } from '@openlup/platform/payments';
-import { stripePaymentCapabilities } from '@openlup/platform/payments/stripe';
+import { stripePaymentCapabilities } from './us-exclusive-tax.ts';
 import { makeStripeTaxRequestDigest } from '@openlup/platform/tax/stripe';
 import { taxReverseRequestV1Schema, type TaxCapabilitiesV1, type TaxCommitRequestV1, type TaxReverseRequestV1 } from '@openlup/platform/tax/contracts';
 import type { CommittedUsTaxOriginal, CommittedUsTaxUnit, PersistedTaxPostingSnapshot, UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
