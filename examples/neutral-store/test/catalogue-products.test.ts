@@ -272,8 +272,15 @@ test('capability preview distinguishes selection restrictions and never asserts 
     freeShippingFromMinor: current.offer.freeShippingFromMinor,
     products: 2, oneTime: 1, subscription: 1, both: 0,
   });
-  current.offer.products = [{ ...first, permittedPurchaseModes: ['subscription', 'one_time'] }];
-  assert.equal(report().declaredOffer.both, 1);
+  current.offer.products = [
+    { ...first, sku: 'A', permittedPurchaseModes: ['one_time'] },
+    { ...first, sku: 'B', permittedPurchaseModes: ['subscription', 'one_time'] },
+  ];
+  assert.deepEqual(report().declaredOffer, {
+    currency: current.market.currency, shippingMinor: current.offer.shippingMinor,
+    freeShippingFromMinor: current.offer.freeShippingFromMinor,
+    products: 2, oneTime: 2, subscription: 1, both: 1,
+  });
   assert.equal(report().runtime.shippingResolver, 'unknown');
   delete current.offer.purchaseSelectionVersion;
   assert.equal(report().selection.mixed, 'v2_disabled');
