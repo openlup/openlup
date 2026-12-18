@@ -32154,6 +32154,14 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/checkoutRecoveryCart.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/checkoutRecoveryCommerce.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/checkoutRecoveryInspection.test.ts",
       "class": "public-output"
     },
@@ -32170,6 +32178,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/checkoutRecoveryPrivacy.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/checkoutRecoveryRecreation.test.ts",
       "class": "public-output"
     },
@@ -32179,6 +32191,10 @@
     },
     {
       "path": "tests/postgres/checkoutRecoveryReminderSchedule.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/checkoutRecoveryStore.test.ts",
       "class": "public-output"
     },
     {

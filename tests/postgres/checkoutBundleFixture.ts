@@ -72,9 +72,9 @@ export async function bundleFixture(env: LifecycleInstallation, currency = "XXX"
     const key = randomUUID();
     const draft = { contractVersion: "commerce.v0", source: "commerce.order_draft.bff.v0", status: "draft", paymentStatus: "not_started",
       ...shared, totals };
-    async function submit(idempotencyKey: string = key) {
+    async function submit(idempotencyKey: string = key, db = runtime) {
       const snapshot = { contractVersion: "commerce.v0", quote: { ...shared, ...totals } };
-      const row = (await runtime.query(`SELECT public.commerce_create_promoted_order_draft_with_outbox($1,$2,$3,$4) AS result`,
+      const row = (await db.query(`SELECT public.commerce_create_promoted_order_draft_with_outbox($1,$2,$3,$4) AS result`,
         [idempotencyKey, snapshot, draft, clientId])).rows[0].result.orderDraft;
       return { orderId: String(row.orderId).replace(/^order_/, ""), replayed: Boolean(row.replayed), clientId, currency };
     }

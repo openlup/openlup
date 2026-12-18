@@ -152,6 +152,26 @@ continue to ignore nullable values; future V2 readers require publication
 evidence. Publication/digest integration and durable shadow rebuilds remain
 pending, so preparation alone grants no serving or restore-rebuild capability.
 
+### Recover a virtual bundle catalogue
+
+The native connected-store adapter carries `catalog_bundles`,
+`catalog_bundle_components`, `catalog_bundle_prices` and
+`catalog_bundle_write_events`. Components reference the original SKU IDs.
+Prices reference the original price lists. Restore both parents before the
+bundle rows and keep the original operator receipt keys and actor history
+private. Only the existing channel guards may fire on bundle and component
+inserts. Channel-locked compositions remain outside this recovery procedure.
+
+Capture and restore with the same code. A packet without these four entries
+cannot establish that the catalogue was empty. Recapture it with the matching
+version or restore on the matching original version first. The public
+compatible-row helper retains its narrower table list.
+
+The [checkout recovery test](../../../tests/postgres/checkoutRecoveryStore.test.ts)
+exercises the native PostgreSQL profile with an isolated cart database and
+a private filesystem object. Follow the [operator checklist](../../../examples/neutral-store/docs/proof.md#restore-checkout-on-separate-databases)
+for resources outside the commerce packet.
+
 ### Match the installed privacy declaration
 
 Upgrade the source within its existing installation profile and capture it
