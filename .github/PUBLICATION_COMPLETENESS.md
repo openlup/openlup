@@ -64,9 +64,8 @@ Completeness, release identity and support answer different questions:
 | immutable source-preview release | exact preview bytes can be reproduced | compatibility, external-adopter support, or stable SemVer |
 | stable platform release/BOM | the named packages, images, composition and thin app form one supported artifact set | support for arbitrary branches, commits, source checkouts, ejected files, or community modules |
 
-The source preview opened by the one final split existed initially, before the
-stable 1.0.0 package line, for evaluation
-and for the temporary source bridge exclusive to Velipet. That bridge is a first-party
+The one final split opened the source preview, before the stable 1.0.0 package
+line. It initially served evaluation and the temporary source bridge exclusive to Velipet. That bridge is a first-party
 transition necessitated by the fresh-history split, not a public adopter install
 or update channel. A source checkout that happens to build is not promoted into
 a supported artifact by accident.
@@ -84,9 +83,9 @@ Completeness here means *the published tree is the whole of what the derivation
 selects*. It is not a statement about feature scope, supported installation or
 self-host certification. The
 [stability reference](../packages/core/docs/guide/reference/stability.md#public-api)
-owns the stable 1.x commitment, and
-[current limits](../packages/core/docs/guide/reference/limits.md) list what a
-release does not cover.
+owns the stable 1.x commitment, and the
+[starter limits](../packages/core/docs/guide/reference/limits.md) list the
+evaluation boundaries and starter refusals.
 The live capability numerator/denominator is source-only pre-act state and is not embedded in the immutable receipt; this policy deliberately embeds no snapshot
 that can drift when the capability registry changes. Use the
 [install support policy](INSTALL_SUPPORT_POLICY.md) to select the supported
