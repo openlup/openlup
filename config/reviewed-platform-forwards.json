@@ -17076,7 +17076,7 @@
     },
     {
       "path": "db/platform/migrations/20261207140023_catalog_price_setup_v1_target_readiness.sql",
-      "sha256": "afd1f071e115713f52a103be14bb5217d6db3bb949bd48eb223c0749710bf3d8",
+      "sha256": "7b377818223aa22e8a9815b4cefaca2b5f48b04cdcd7238099245d88b47d297f",
       "functions": [
         {
           "signature": "public.catalog_publication_price_reasons(uuid[],timestamptz)",

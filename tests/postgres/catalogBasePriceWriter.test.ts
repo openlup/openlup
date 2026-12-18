@@ -302,7 +302,15 @@ it("direct v1 repairs its target and preserves pre-forward replay with unrelated
   expect(JSON.parse(beforeUpgrade)).toMatchObject({ outcome: "replayed" });
 
   const guard = manifest.forward.find((unit: { file: string }) => unit.file.endsWith("_catalog_price_setup_v1_target_readiness.sql"));
+  await db.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA public
+    GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role`);
   await db.query(readFileSync(guard.file, "utf8"));
+  expect((await db.query(`SELECT role_name, signature
+    FROM unnest(ARRAY['anon','authenticated','service_role']) r(role_name)
+    CROSS JOIN unnest(ARRAY['public.catalog_legacy_gross_price_reasons(uuid[],uuid,text,text,timestamptz)',
+      'public.catalog_publication_price_reasons(uuid[],timestamptz)']) f(signature)
+    WHERE has_function_privilege(role_name,signature::regprocedure,'EXECUTE')
+    ORDER BY role_name, signature`)).rows).toEqual([]);
   const otherSku = randomUUID();
   await db.query("INSERT INTO public.catalog_skus(id,product_id,sku,title) VALUES($1::uuid,$2::uuid,$1::text,'Unpriced SKU')", [otherSku, genuine.sku]);
   await db.query("UPDATE public.price_entries SET unit_price_minor=5 WHERE variant_id=$1 AND active", [genuine.sku]);

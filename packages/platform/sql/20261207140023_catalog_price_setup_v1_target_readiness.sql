@@ -36,6 +36,15 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION public.catalog_legacy_gross_price_reasons(uuid[],uuid,text,text,timestamptz) FROM PUBLIC;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN
+  EXECUTE 'REVOKE ALL ON FUNCTION public.catalog_legacy_gross_price_reasons(uuid[],uuid,text,text,timestamptz) FROM anon';
+END IF; END; $$;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN
+  EXECUTE 'REVOKE ALL ON FUNCTION public.catalog_legacy_gross_price_reasons(uuid[],uuid,text,text,timestamptz) FROM authenticated';
+END IF; END; $$;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN
+  EXECUTE 'REVOKE ALL ON FUNCTION public.catalog_legacy_gross_price_reasons(uuid[],uuid,text,text,timestamptz) FROM service_role';
+END IF; END; $$;
 
 CREATE OR REPLACE FUNCTION public.catalog_publication_price_reasons(p_skus uuid[],p_at timestamptz) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
