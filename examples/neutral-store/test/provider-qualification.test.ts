@@ -542,6 +542,29 @@ PROVIDER_TEST_KEY='${sentinel}' exec "$runner" --import "${pathToFileURL(child).
     }
   });
 
+test('card retrieval preserves the presence of a decline but only exposes an allowlisted code', async () => {
+  const intent = { id: 'pi_test', status: 'requires_payment_method', amount: 4719, amount_received: 0,
+    currency: 'usd', client_secret: 'synthetic_handoff', customer: null, payment_method: null };
+  const expected = { ...intent, latest_charge: 'ch_test', next_action: null };
+  let error: object = {};
+  const client = createCardPaymentIntentClient(await open(async (...request) => {
+    if (!request[2].startsWith('/v1/payment_intents/pi_test')) return health(...request);
+    return reply({ ...intent, latest_charge: { id: 'ch_test' }, ...error });
+  }));
+  for (error of [{}, { last_payment_error: null }]) {
+    const result = await client.retrievePaymentIntent(intent.id);
+    assert.equal(Object.hasOwn(result, 'last_payment_error'), false);
+    assert.equal(JSON.stringify(result), JSON.stringify(expected));
+  }
+  for (const code of ['card_declined', sentinel]) {
+    error = { last_payment_error: { code, message: sentinel, payment_method: { id: sentinel },
+      decline_code: 'insufficient_funds', advice_code: 'try_again_later' } };
+    assert.deepEqual(await client.retrievePaymentIntent(intent.id), {
+      ...expected, last_payment_error: { code: code === sentinel ? null : code },
+    });
+  }
+});
+
 test('createCardPaymentIntentClient pins card-only payment_method_types and automatic capture_method', async () => {
   const calls: Array<{ params: Record<string, unknown>; options: { idempotencyKey: string } }> = [];
   const fakeProvider = {

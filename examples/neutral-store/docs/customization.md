@@ -233,7 +233,10 @@ Apply `20261207140027_checkout_payment_scope.sql` and keep the same offer,
 prices, cart and shipping threshold. Set `purchase.taxExclusive.channelKey`
 and `providerKey` to `stripe` and `mode` to `test`. Match `installationRef` and
 `paymentAccountRef` to the installed USD limits for the `card` method.
-Open the test account with `openTestProvider` in `host/provider-transport.ts`.
+The reference transport is opt-in. When extracting a fresh candidate,
+pass `--mode candidate --provider-qualification enabled` to include it and
+its pinned SDK. Open the test account with `openTestProvider` in
+`host/provider-transport.ts`.
 Pass its result to `createCardPaymentIntentClient`. Supply one
 `createStripePaymentAdapter` with that client's `ownAccountRef`,
 webhook verification and USD support. Use the same account in the worker.

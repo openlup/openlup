@@ -390,6 +390,7 @@ export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
         payment_method: typeof intent.payment_method === 'string' ? intent.payment_method : intent.payment_method?.id ?? null,
         latest_charge: typeof intent.latest_charge === 'string' ? intent.latest_charge : intent.latest_charge?.id ?? null,
         next_action: intent.next_action ? { type: intent.next_action.type ?? null } : null,
+        ...(intent.last_payment_error ? { last_payment_error: { code: declineCode(intent.last_payment_error.code) ?? null } } : {}),
       };
     },
     async cancelPaymentIntent(paymentIntentId: string) {

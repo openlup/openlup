@@ -1282,6 +1282,11 @@ it('resumes one offline US mixed purchase and repairs it only with its captured 
 }, 120_000);
 
 it('binds a mixed test Stripe capture to its original card and renews only the recurring units', async () => {
+  // The default three-package fixture omits the opt-in transport. Load its unchanged
+  // client against the installed platform, with the card calls scripted below.
+  for (const file of ['host/provider-response.ts', 'host/provider-transport.ts']) {
+    cpSync(join('examples/neutral-store', file), join(app, file));
+  }
   const installed = (file: string) => import(/* @vite-ignore */ pathToFileURL(join(app, file)).href);
   const { composeNativeBindings } = await installed('host/native-composition.ts');
   const { dispatchAction } = await installed('host/bindings.ts');
@@ -1289,6 +1294,7 @@ it('binds a mixed test Stripe capture to its original card and renews only the r
   const { createUsTaxLifecycleBridge } = await installed('host/us-exclusive-tax.ts');
   const { runScheduledRenewal } = await installed('host/scheduled-renewal.ts');
   const { createPrivateCapture } = await installed('host/private-capture.ts');
+  const { createCardPaymentIntentClient, CardRejection, ProviderUnavailable } = await installed('host/provider-transport.ts');
   const require = createRequire(join(app, 'package.json'));
   const { createStripePaymentAdapter } = require('@openlup/platform/payments/stripe') as typeof import('@openlup/platform/payments/stripe');
   const { installCommerceMoneyLimitsV2 } = require('@openlup/platform/commerce/server') as typeof import('@openlup/platform/commerce/server');
@@ -1316,33 +1322,36 @@ it('binds a mixed test Stripe capture to its original card and renews only the r
     cart: { schemaVersion: 2, configuration: config.id, subscription: { offerVersion: 'classic', cadenceDays: 28 },
       lines: [{ lineKey: 'extra', sku: config.offer.products[1]!.sku, quantity: 1, mode: 'one_time' }, { lineKey: 'base', sku, quantity: 1, mode: 'subscription' }] },
   };
-  type Intent = Parameters<import('@openlup/platform/payments/stripe').StripePaymentAdapterConfig['client']['createPaymentIntent']>[0];
+  type Intent = { amount: number; currency: string; customer?: string; payment_method?: string;
+    off_session?: boolean; metadata: Record<string, string> };
   const attempts: Array<Intent & { id: string; key: string }> = [];
   const reads: string[] = [];
   const cardFailure = { code: 'card_declined', decline_code: 'insufficient_funds' };
   let decline = false, loseResponse = false, checkoutDeclined = false;
   const adapter = (account: string, currency = 'USD') => createStripePaymentAdapter({
     webhookSigningSecrets: [webhookSecret], mode: 'test', supportedCurrencies: [currency],
-    client: {
-      ownAccountRef: account,
-      async ensureCustomer() { return 'cus_test_mixed'; },
-      async createPaymentIntent(request, options) {
-        const id = 'pi_' + randomUUID();
-        attempts.push({ ...request, id, key: options.idempotencyKey });
-        if (loseResponse) throw new Error('test_connection_dropped');
-        if (decline) throw { type: 'StripeCardError', ...cardFailure };
-        return { id, status: request.offSession ? 'processing' : 'requires_payment_method', amount: request.amount,
-          currency: request.currency, customer: request.customer, payment_method: request.paymentMethod,
-          client_secret: request.offSession ? null : 'synthetic_handoff' };
+    client: createCardPaymentIntentClient({
+      scope: { accountRef: account, mode: 'test' },
+      card: {
+        async customer() { return { id: 'cus_test_mixed' }; },
+        async create(request: Intent, options: { idempotencyKey: string }) {
+          const id = 'pi_' + randomUUID();
+          attempts.push({ ...request, id, key: options.idempotencyKey });
+          if (loseResponse) throw new ProviderUnavailable();
+          if (decline) throw new CardRejection('card_declined');
+          return { id, status: request.off_session ? 'processing' : 'requires_payment_method', amount: request.amount,
+            currency: request.currency, customer: request.customer, payment_method: request.payment_method,
+            client_secret: request.off_session ? null : 'synthetic_handoff' };
+        },
+        async retrieve(id: string) {
+          reads.push(id);
+          const request = attempts.find(row => row.id === id)!;
+          return { id, status: request.off_session ? 'processing' : 'requires_payment_method', amount: request.amount,
+            currency: request.currency, client_secret: request.off_session ? null : 'synthetic_handoff',
+            ...(checkoutDeclined ? { amount_received: 0, latest_charge: { id: 'ch_test' }, last_payment_error: cardFailure } : {}) };
+        },
       },
-      async retrievePaymentIntent(id) {
-        reads.push(id);
-        const request = attempts.find(row => row.id === id)!;
-        return { id, status: request.offSession ? 'processing' : 'requires_payment_method', amount: request.amount,
-          currency: request.currency, client_secret: request.offSession ? null : 'synthetic_handoff',
-          ...(checkoutDeclined ? { amount_received: 0, last_payment_error: cardFailure } : {}) };
-      },
-    },
+    }),
   });
   const incompatible = await composeNativeBindings(connection.href, { secureCookies: false, originFor: () => null },
     config, { current: randomUUID() }, undefined, {
@@ -1392,7 +1401,7 @@ it('binds a mixed test Stripe capture to its original card and renews only the r
     const { orderRef } = made.value;
     expect(await call('checkout.create', purchase)).toMatchObject({ ok: true, replayed: true, value: { orderRef } });
     expect(expectedTotal.amountMinor).toBe(6436);
-    expect(attempts).toMatchObject([{ customer: 'cus_test_mixed', setupFutureUsage: 'off_session', amount: expectedTotal.amountMinor }]);
+    expect(attempts).toMatchObject([{ customer: 'cus_test_mixed', setup_future_usage: 'off_session', amount: expectedTotal.amountMinor }]);
     const scope = { installationRef: cfg.installationRef, channelKey: 'stripe', methodKey: 'card',
       providerKey: 'stripe', accountRef: ownAccountRef, mode: 'test', currency: 'USD' };
     const storedScope = async (id: string) => (await installer!.query(
@@ -1419,8 +1428,11 @@ it('binds a mixed test Stripe capture to its original card and renews only the r
     }
     const failed = paymentEvent(attempts[0]!, false, { failed: true });
     expect(await failed()).toMatchObject({ status: 200 });
+    const beforeDeclineResume = reads.length;
     checkoutDeclined = true;
     expect(await resume()).toMatchObject({ ok: true, value: { orderRef, paymentHandoff: made.value.paymentHandoff } });
+    expect(reads.slice(beforeDeclineResume)).toEqual([attempts[0]!.id]);
+    expect(attempts).toHaveLength(1);
     checkoutDeclined = false;
     const missing = paymentEvent(attempts[0]!);
     expect(await missing()).toMatchObject({ status: 200 });
@@ -1476,8 +1488,9 @@ it('binds a mixed test Stripe capture to its original card and renews only the r
       const request = attempts[index]!;
       expect(await storedScope(request.metadata.paymentIntentId!)).toEqual([{ scope }]);
       expect(quote.value.renewalSchedule).toMatchObject({ nextTotalMinor: 5500, nextShippingMinor: 500 });
-      expect(request).toMatchObject({ offSession: true, paymentMethod: 'pm_test_mixed', customer: 'cus_test_mixed',
-        amount: 5899, currency: 'usd' });
+      expect(request).toMatchObject({ off_session: true, confirm: true, payment_method: 'pm_test_mixed', customer: 'cus_test_mixed',
+        payment_method_types: ['card'], capture_method: 'automatic', amount: 5899, currency: 'usd' });
+      expect(request).not.toHaveProperty('setup_future_usage');
       const { rows: [op] } = await installer!.query(`SELECT op.id, op.lease_expires_at FROM public.subscription_renewal_operations op
         JOIN public.commerce_settlement_intents i ON i.renewal_operation_id=op.id WHERE i.id=$1`, [request.metadata.paymentIntentId]);
       if (index === 1) {
