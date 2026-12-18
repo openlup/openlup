@@ -371,6 +371,10 @@ export interface AccountOrderDetail extends AccountOrderSummary {
     tax: AccountSupportMoney;
     lines: AccountOrderLine[];
     fulfillment: AccountFulfillmentSummary | null;
+    paidActivationGaps?: Array<{
+        orderId: string;
+        paidAt: string | null;
+    }>;
 }
 export interface AccountOrderList {
     contractVersion: "customer.orders.v2";
@@ -2027,8 +2031,8 @@ export type { CustomerAccountReadStage } from "./customerAccountReadDiagnostics.
 export type * from "./contracts/index.js";
 export { CUSTOMER_ACCOUNT_V2_CONTRACT_VERSION, readAccountSnapshot, isCustomerVisibleSubscription, recurringPrice, computeEditState, editCutoff, buildActionRequired } from "./accountReadModels.js";
 export type { AccountReadSources, AccountReadProjectionPolicy, CustomerSubscriptionEligibilityInput, CustomerSubscriptionEligibility, SubscriptionActionState } from "./accountReadModels.js";
-export { CUSTOMER_ORDERS_CONTRACT_VERSION, orderPurchaseLines, readCustomerOrderSummaries, readCustomerOrderDetail, customerOrderMoney, toOrderMoneyHeader, toOrderMoneyItem, mapCustomerOrderLines, lineListTotalMinor } from "./orderHistory.js";
-export type { CustomerOrderHistoryRow, CustomerOrderHistoryReadStore, CustomerOrderLinePresentationPort, CustomerOrderHistoryProjectionPort } from "./orderHistory.js";
+export { CUSTOMER_ORDERS_CONTRACT_VERSION, encodeCustomerOrderCursor, decodeCustomerOrderCursor, orderPurchaseLines, readCustomerOrderSummaries, readCustomerOrderSummariesPage, readCustomerOrderDetail, customerOrderMoney, toOrderMoneyHeader, toOrderMoneyItem, mapCustomerOrderLines, lineListTotalMinor } from "./orderHistory.js";
+export type { CustomerOrderCursorPageInput, CustomerOrderCursorPage, CustomerOrderHistoryRow, CustomerOrderHistoryReadStore, CustomerOrderLinePresentationPort, CustomerOrderHistoryProjectionPort } from "./orderHistory.js";
 export { SUPPORT_CUSTOMER_360_CONTRACT_VERSION, projectCustomer360Snapshot, deriveContactHealth, boundedCustomerJourneyAudit, createCustomer360ReadFacade } from "./customer360.js";
 export type { Customer360ProjectionInput, Customer360ProjectionPolicy, ContactHealthDelivery, CustomerJourneyAuditEvent } from "./customer360.js";
 export { createInvoiceAccess, downloadOwnedInvoicePdf, deriveCustomerDocumentDeliveryStatus } from "./invoiceAccess.js";
@@ -2354,8 +2358,35 @@ export declare const CUSTOMER_ORDERS_CONTRACT_VERSION: "customer.orders.v2";
 export type CustomerOrderHistoryRow = Record<string, unknown>;
 type Row = CustomerOrderHistoryRow;
 type Tracking = Pick<AccountOrderSummary, "trackingReferences" | "trackingNumbers" | "trackingNumber" | "trackingUrl" | "carrierKind" | "service" | "trackingTimeline">;
+export interface CustomerOrderCursorPageInput {
+    limit?: number;
+    cursor?: string | null;
+    statusFilter?: string;
+    hiddenStatuses?: readonly string[];
+}
+export interface CustomerOrderCursorPage extends AccountOrderList {
+    nextCursor: string | null;
+    totalCount: number;
+}
 export interface CustomerOrderHistoryReadStore {
     readCustomerOrders(clientId: string, hiddenStatuses: readonly string[], limit: number): Promise<Row[]>;
+    readCustomerOrdersPage?(clientId: string, input: {
+        hiddenStatuses: readonly string[];
+        limit: number;
+        cursor?: {
+            createdAt: string;
+            id: string;
+        } | null;
+        statusFilter?: string;
+    }): Promise<{
+        rows: Row[];
+        nextCursor: string | null;
+        totalCount: number;
+    }>;
+    readPaidActivationGaps?(orderIds: string[]): Promise<Map<string, {
+        orderId: string;
+        paidAt: string | null;
+    }>>;
     readCustomerOrder(clientId: string, orderId: string): Promise<Row | null>;
     readOrderLines(orderId: string): Promise<Row[]>;
     readPaymentStatuses(orderIds: string[]): Promise<Map<string, string>>;
@@ -2387,8 +2418,17 @@ export interface CustomerOrderHistoryProjectionPort {
     }): Tracking;
     presentation: CustomerOrderLinePresentationPort;
 }
+export declare function encodeCustomerOrderCursor(row: {
+    createdAt: string;
+    id: string;
+}): string;
+export declare function decodeCustomerOrderCursor(cursor: string | null | undefined): {
+    createdAt: string;
+    id: string;
+} | null;
 export declare function readCustomerOrderSummaries(store: CustomerOrderHistoryReadStore, clientId: string, limit: number, projection: CustomerOrderHistoryProjectionPort): Promise<AccountOrderList>;
 export declare function deriveCustomerOrderMoney(row: Row, lines?: Row[]): CanonicalOrderMoney;
+export declare function readCustomerOrderSummariesPage(store: CustomerOrderHistoryReadStore, clientId: string, input: CustomerOrderCursorPageInput, projection: CustomerOrderHistoryProjectionPort): Promise<CustomerOrderCursorPage>;
 export declare function readCustomerOrderDetail(store: CustomerOrderHistoryReadStore, clientId: string, orderId: string, projection: CustomerOrderHistoryProjectionPort): Promise<AccountOrderDetailResponse | null>;
 /** @experimental Only the accepted, logical checkout rows are customer-facing. Never expose the underlying metadata. */
 export declare function orderPurchaseLines(metadata: unknown): AccountOrderSummary["purchaseLines"];

@@ -1,9 +1,16 @@
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/contracts';
+import { COMMERCE_CONTRACT_VERSION } from '@openlup/platform/commerce';
+import {
+  OmsExportRowLimitExceededError,
+  formatOmsOrdersCsv,
+} from '@openlup/platform/commerce/server';
 import type { createFixtureBindings } from '@openlup/platform/storefront/testing';
 import type { ActionBinding, ApplicationBindings } from './bindings.ts';
 import { pendingBindings } from './bindings.ts';
+import { buildHostCapabilities, createMemoryOtpPort, createMockOauthProvider } from './auth-routes.ts';
+import { createSessions } from './sessions.ts';
 import type { ActionInput, ActionResult } from '../shared/api.ts';
 import { fixtureRefusal, type StoreConfig } from '../shared/config.ts';
 import { isRecord, matchesExpectedTotal, parseCart, type Cart } from '../shared/offer.ts';
@@ -184,11 +191,83 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
         accountEvents: buildEvents(subscriptionId), fullProjection: { ok: false, code: 'starter_account_projection_binding_required' },
       } satisfies OperationValue<'account.read'>);
     };
-    actions['account.orders'] = async () => {
+    actions['account.orders'] = async input => {
       const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('subscription')) ?? config.offer.products[0]!;
-      return success({ orders: [{ orderId: '33333333-3333-4333-8333-333333333333',
-        status: effectiveTimeline === 'renewal_refused' ? 'pending_payment' : 'paid',
-        total: product.unitPrice, createdAt: iso(-14), recoverableCheckout: false }] });
+      const allOrders = [
+        { orderId: '33333333-3333-4333-8333-333333333333',
+          status: effectiveTimeline === 'renewal_refused' ? 'pending_payment' : 'paid',
+          total: product.unitPrice, createdAt: iso(-14), recoverableCheckout: effectiveTimeline === 'renewal_refused' },
+        { orderId: '44444444-4444-4444-8444-444444444444',
+          status: 'paid',
+          total: product.unitPrice, createdAt: iso(-44), recoverableCheckout: false },
+      ];
+      const limit = typeof input.limit === 'number' && Number.isInteger(input.limit) ? Math.min(input.limit, 50) : undefined;
+      const offset = typeof input.cursor === 'string' ? Number(input.cursor) || 0 : 0;
+      const filtered = typeof input.statusFilter === 'string' && input.statusFilter
+        ? allOrders.filter(o => o.status === input.statusFilter)
+        : allOrders;
+      if (limit !== undefined) {
+        const slice = filtered.slice(offset, offset + limit);
+        const nextCursor = offset + slice.length < filtered.length ? String(offset + slice.length) : null;
+        return success({ orders: slice, nextCursor, totalCount: filtered.length });
+      }
+      return success({ orders: [allOrders[0]!] });
+    };
+    actions['account.orderDetail'] = async input => {
+      const orderRef = typeof input.orderRef === 'string' ? input.orderRef : '33333333-3333-4333-8333-333333333333';
+      const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('subscription')) ?? config.offer.products[0]!;
+      return success({
+        order: {
+          orderId: orderRef,
+          orderRef,
+          orderNumber: `OL-${orderRef.slice(0, 6).toUpperCase()}`,
+          status: effectiveTimeline === 'renewal_refused' ? 'pending_payment' : 'paid',
+          paymentStatus: effectiveTimeline === 'renewal_refused' ? 'failed' : 'settled',
+          fulfillmentStatus: effectiveTimeline === 'delivery_late' ? 'delivered' : 'in_transit',
+          total: product.unitPrice,
+          subtotal: product.unitPrice,
+          discount: { amountMinor: 0, currency: product.unitPrice.currency },
+          shipping: { amountMinor: 0, currency: product.unitPrice.currency },
+          tax: { amountMinor: 0, currency: product.unitPrice.currency },
+          createdAt: iso(-14),
+          recoverableCheckout: effectiveTimeline === 'renewal_refused',
+          lines: [{
+            lineId: `${orderRef}-line-1`,
+            skuId: product.sku,
+            title: product.name[config.market.defaultLocale],
+            quantity: 1,
+            unitPrice: product.unitPrice,
+            total: product.unitPrice,
+          }],
+          fulfillment: {
+            fulfillmentOrderId: '55555555-5555-4555-8555-555555555555',
+            status: effectiveTimeline === 'delivery_late' ? 'delivered' : 'in_transit',
+            trackingNumber: 'TRK-FIXTURE-001',
+            trackingUrl: null,
+            trackingTimeline: [
+              { eventType: 'label_created', label: 'Label created', occurredAt: iso(-12) },
+              { eventType: effectiveTimeline === 'delivery_late' ? 'delivered' : 'in_transit',
+                label: effectiveTimeline === 'delivery_late' ? 'Delivered' : 'In transit', occurredAt: iso(-2) },
+            ],
+          },
+          ...(effectiveTimeline === 'activation_gap'
+            ? { paidActivationGaps: [{ orderId: orderRef, paidAt: iso(-14) }] } : {}),
+        },
+      });
+    };
+    actions['account.paymentMethods'] = async () => success({
+      methods: [{ id: '66666666-6666-4666-8666-666666666666', brand: 'card', last4: '4242', expMonth: 12, expYear: 2029, isDefault: true }],
+      setupAvailable: true,
+    });
+    actions['account.paymentMethodSetup'] = async () => success({
+      status: 'ready',
+      setupToken: 'fixture-setup-token',
+    });
+    actions['account.deliveryAlignmentConfirm'] = async () => {
+      if (effectiveTimeline !== 'delivery_late') {
+        return refused('delivery_alignment_replacement_not_delivered');
+      }
+      return success({ outcome: 'aligned', state: 'aligned', nextCycleAt: iso(config.offer.defaultCadenceDays) });
     };
     actions['subscription.command'] = async input => {
       if (input.action === 'pause') { localStatus = 'paused'; pauseDetail = { pausePreset: input.pausePreset ?? '1_month', pauseStartedAt: iso(0), pauseEndsAt: iso(30) }; }
@@ -407,8 +486,402 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   actions['payment.simulate'] = simulate;
   actions['checkout.paymentSimulate'] = simulate;
 
+  const fixtureSessions = createSessions(false);
+  const previousAuthenticate = bindings.authenticate;
+  bindings.authenticate = async request => {
+    const found = await Promise.resolve(fixtureSessions.read(request));
+    if (found?.session.kind === 'operator') {
+      return {
+        customerRef: null,
+        operatorRef: found.session.principalId,
+        principalRef: found.session.principalId,
+        sessionToken: found.token,
+      };
+    }
+    if (found?.session.kind === 'customer') {
+      return {
+        customerRef: found.session.principalId,
+        operatorRef: null,
+        principalRef: found.session.principalId,
+        sessionToken: found.token,
+      };
+    }
+    return previousAuthenticate(request);
+  };
+
+  // Fixture-mode stateful in-memory store for Round 2 Admin OMS & Operations Workspace.
+  const fxIso = (offsetDays: number) => new Date(clock + offsetDays * 86_400_000).toISOString();
+  const fxOrder1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+  const fxOrder2 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2';
+  const fxClient1 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1';
+  const fxSub1 = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1';
+  const fxOpId1 = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1';
+  const fxAdmin1 = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1';
+  const fxReturn1 = 'ffffffff-ffff-4fff-8fff-fffffffffff1';
+  const fxOutbox1 = '99999999-9999-4999-8999-999999999991';
+  const fxDsar1 = '77777777-7777-4777-8777-777777777771';
+  const fxCurrency = config.market.currency;
+  const fxProduct = config.offer.products[0]!;
+  const fxUnitMinor = fxProduct.unitPrice.amountMinor;
+
+  const fxHolds: Array<{ id: string; orderId: string; status: 'active' | 'released'; reason: 'manual_support' | 'risk_review'; note: string | null; createdAt: string; releasedAt: string | null }> = [
+    { id: '12121212-1212-4121-8121-121212121212', orderId: fxOrder2, status: 'active', reason: 'manual_support', note: 'Address verification needed', createdAt: fxIso(-2), releasedAt: null },
+  ];
+  const fxOps: Array<{ id: string; orderId: string; type: 'hold_created' | 'support_note'; holdId: string | null; actorUserId: string | null; occurredAt: string; payload: Record<string, unknown> }> = [
+    { id: '23232323-2323-4232-8232-232323232323', orderId: fxOrder2, type: 'hold_created', holdId: '12121212-1212-4121-8121-121212121212', actorUserId: fxAdmin1, occurredAt: fxIso(-2), payload: { reason: 'manual_support' } },
+  ];
+  let fxCustomerEmail = 'buyer@example.test';
+  let fxSubStatus = 'active';
+  let fxSubNextCycleAt: string | null = fxIso(14);
+  let fxDunningQueued = false;
+  let fxReturnStatus: 'requested' | 'approved' | 'rejected' | 'received' | 'refund_recorded' = 'requested';
+  let fxOutboxReplayed = false;
+  let fxDsarStatus = 'pending';
+  const fxOperators: Array<{ principalId: string; email: string; role: string; membershipState: string; invitationPhase: string | null; createdAt: string }> = [
+    { principalId: fxAdmin1, email: 'admin@example.test', role: 'admin', membershipState: 'active', invitationPhase: null, createdAt: fxIso(-30) },
+  ];
+
+  const makeFxMoney = (amountMinor: number) => ({ amountMinor, currency: fxCurrency });
+  const makeFxSummaryCounts = (items: Array<{ activeHoldCount: number; paymentStatus: string }>) => ({
+    needsAttention: items.filter(i => i.activeHoldCount > 0 || i.paymentStatus === 'failed').length,
+    activeHold: items.filter(i => i.activeHoldCount > 0).length,
+    readyForFulfillment: items.filter(i => i.activeHoldCount === 0 && i.paymentStatus === 'succeeded').length,
+    paymentIssues: items.filter(i => i.paymentStatus === 'failed').length,
+    inventoryRisk: 0,
+    fulfillmentBlocked: items.filter(i => i.activeHoldCount > 0).length,
+    fulfillmentExceptions: 0,
+    invoiceIssues: 0,
+  });
+
+  const fxOrdersData = () => {
+    const base: Array<{
+      orderId: string;
+      orderNumber: string;
+      status: 'paid' | 'pending_payment' | 'fulfilled';
+      mode: 'one_time' | 'subscription_cycle';
+      paymentStatus: 'succeeded' | 'failed';
+      fulfillmentStatus: 'packed' | 'label_created' | null;
+      createdAt: string;
+    }> = [
+      { orderId: fxOrder1, orderNumber: 'OL-1001', status: 'paid', mode: 'one_time', paymentStatus: 'succeeded', fulfillmentStatus: 'packed', createdAt: fxIso(-1) },
+      { orderId: fxOrder2, orderNumber: 'OL-1002', status: 'pending_payment', mode: 'subscription_cycle', paymentStatus: 'failed', fulfillmentStatus: null, createdAt: fxIso(-2) },
+    ];
+    return base.map(o => {
+      const holds = fxHolds.filter(h => h.orderId === o.orderId);
+      const activeHolds = holds.filter(h => h.status === 'active');
+      const money = makeFxMoney(fxUnitMinor);
+      return {
+        orderId: o.orderId,
+        orderNumber: o.orderNumber,
+        clientId: fxClient1,
+        customer: { id: fxClient1, email: fxCustomerEmail, firstName: 'Jan', lastName: 'Kowalski', phone: null, lifecycleStage: 'customer' },
+        status: o.status,
+        mode: o.mode,
+        paymentMethodLabel: 'Card',
+        paymentProvider: 'sandbox',
+        paymentStatus: o.paymentStatus,
+        inventoryStatus: 'reserved' as const,
+        fulfillmentStatus: o.fulfillmentStatus,
+        customerFulfillmentStep: o.fulfillmentStatus === 'packed' ? 'packing' as const : 'accepted' as const,
+        accountingStatus: 'not_requested',
+        providerOpsStatus: 'none',
+        providerOpsSla: null,
+        providerOrderId: null,
+        attentionReason: (activeHolds.length > 0 ? 'active_hold' : o.paymentStatus === 'failed' ? 'payment_required' : 'none') as 'active_hold' | 'payment_required' | 'none',
+        nextAction: (activeHolds.length > 0 ? 'release_hold' : o.paymentStatus === 'failed' ? 'review_payment' : 'none') as 'release_hold' | 'review_payment' | 'none',
+        activeHoldCount: activeHolds.length,
+        activeHoldReasons: activeHolds.map(h => h.reason),
+        fulfillmentHealthDigest: { healthStatus: 'ok' as const, attentionReasons: [] },
+        total: money,
+        pricingSummary: {
+          subtotal: money,
+          productDiscount: makeFxMoney(0),
+          shipping: makeFxMoney(0),
+          shippingDiscount: makeFxMoney(0),
+          discountTotal: makeFxMoney(0),
+          finalTotal: money,
+          source: 'order_columns' as const,
+        },
+        createdAt: o.createdAt,
+        updatedAt: o.createdAt,
+      };
+    });
+  };
+
+  actions['operator.omsListOrders'] = async payload => {
+    let items = fxOrdersData();
+    const search = typeof payload.search === 'string' ? payload.search.trim().toLowerCase() : '';
+    const status = typeof payload.status === 'string' ? payload.status : '';
+    if (status) items = items.filter(i => i.status === status);
+    if (search) items = items.filter(i => (i.orderNumber ?? '').toLowerCase().includes(search) || i.orderId.includes(search) || (i.customer?.email ?? '').toLowerCase().includes(search));
+    const totalCount = items.length;
+    return success({
+      contractVersion: COMMERCE_CONTRACT_VERSION,
+      orders: items,
+      summaryCounts: makeFxSummaryCounts(items),
+      summaryTotals: {
+        gmv: makeFxMoney(items.reduce((sum, i) => sum + i.total.amountMinor, 0)),
+        aov: makeFxMoney(items.length ? Math.round(items.reduce((sum, i) => sum + i.total.amountMinor, 0) / items.length) : 0),
+        orderCount: totalCount,
+        paidSubscriptionCycleCount: 0,
+      },
+      totalCount,
+      page: Number(payload.page ?? 1),
+      pageSize: Number(payload.pageSize ?? 25),
+    });
+  };
+
+  actions['operator.omsGetOrderDetail'] = async payload => {
+    const orderId = typeof payload.orderId === 'string' ? payload.orderId : fxOrder1;
+    const item = fxOrdersData().find(o => o.orderId === orderId);
+    if (!item) return refused('starter_order_not_found');
+    const holds = fxHolds.filter(h => h.orderId === orderId);
+    const operations = fxOps.filter(op => op.orderId === orderId);
+    const activeHolds = holds.filter(h => h.status === 'active');
+    const money = item.total;
+    const zero = makeFxMoney(0);
+    return success({
+      contractVersion: COMMERCE_CONTRACT_VERSION,
+      order: {
+        ...item,
+        shippingAddress: { id: '31313131-3131-4313-8313-313131313131', label: 'Home', line1: '100 Fixture Ave', line2: null, city: 'Warsaw', postalCode: '00-001', country: config.market.country, recipientName: 'Jan Kowalski', contactPhone: null, companyName: null, taxId: null, deliveryNotes: null, courierInstructions: null },
+        billingAddress: null,
+        deliverySelection: null,
+        lines: [{
+          id: '41414141-4141-4414-8414-414141414141',
+          skuId: '51515151-5151-4515-8515-515151515151',
+          sku: fxProduct.sku,
+          title: fxProduct.name[config.market.defaultLocale],
+          quantity: 1,
+          unitPrice: money,
+          total: money,
+          discountAllocated: zero,
+          effectiveTotal: money,
+          effectiveNet: money,
+          vatRateBps: 0,
+          productSnapshot: {},
+          variantSnapshot: null,
+        }],
+        subscription: { subscriptionId: item.mode === 'subscription_cycle' ? fxSub1 : null, subscriptionCycleId: null, subscriptionCycleStatus: null, nextCycleAt: fxSubNextCycleAt, cyclePaidAt: null },
+        fulfillmentEligibility: { allowed: activeHolds.length === 0 && item.paymentStatus === 'succeeded', reason: activeHolds.length > 0 ? 'active_hold' : null },
+        inventory: { status: 'reserved' as const, reservationId: null, reservationStatus: 'reserved' as const, expiresAt: null, locationId: null, locationCode: null },
+        fulfillment: {
+          fulfillmentOrderId: item.fulfillmentStatus ? '61616161-6161-4616-8616-616161616161' : null,
+          status: item.fulfillmentStatus,
+          providerKind: item.fulfillmentStatus ? 'standard' : null,
+          latestOperationType: item.fulfillmentStatus ? 'packed' : null,
+          latestOperationAt: item.createdAt,
+          providerTrackingId: null,
+          trackingUrl: null,
+          carrierKind: null,
+          service: null,
+          trackingReferences: [],
+          trackingTimeline: [],
+          providerEvidence: [],
+        },
+        fulfillmentHealth: {
+          healthStatus: 'ok' as const,
+          attentionReasons: [],
+          oldestAgeSeconds: null,
+          opaqueIds: { orderId, fulfillmentOrderId: null, outboxEventId: null, dispatchRefFulfillmentOrderId: null, latestEvidenceFulfillmentOrderId: null },
+        },
+        accounting: { status: 'not_requested', invoiceId: null, invoiceRef: null, providerKind: null, providerInvoiceNumber: null, outboxStatus: null, outboxAttemptCount: null, outboxNextAttemptAt: null, outboxLastError: null, recoveryGuidance: 'none' as const, updatedAt: null },
+        actionEligibility: {
+          addNote: { allowed: true, reason: null },
+          createHold: { allowed: true, reason: null },
+          releaseHold: { allowed: activeHolds.length > 0, reason: activeHolds.length > 0 ? null : 'no_active_hold' },
+          createFulfillment: { allowed: activeHolds.length === 0 && item.paymentStatus === 'succeeded', reason: activeHolds.length > 0 ? 'active_hold' : null },
+          updateShippingAddress: { allowed: item.status !== 'fulfilled', reason: null },
+          recordLabel: { allowed: item.fulfillmentStatus === 'packed', reason: null },
+          handOff: { allowed: item.fulfillmentStatus === 'label_created', reason: null },
+          recordTrackingEvent: { allowed: false, reason: 'not_handed_over' },
+          cancelFulfillment: { allowed: Boolean(item.fulfillmentStatus), reason: null },
+          cancelOrder: { allowed: item.status === 'pending_payment', reason: item.status === 'pending_payment' ? null : 'order_already_paid' },
+          markRefunded: { allowed: item.status === 'paid', reason: item.status === 'paid' ? null : 'not_paid' },
+        },
+        holds,
+        operations,
+        payment: { intentId: null, paymentId: null, status: item.paymentStatus, activeAttemptId: null, providerPaymentId: null, updatedAt: item.createdAt },
+        paymentAttempts: [],
+        paymentTransitions: [],
+        communicationDeliveries: [],
+      },
+    });
+  };
+
+  actions['operator.omsAddNote'] = async (payload, context) => {
+    const orderId = String(payload.orderId);
+    const id = randomUUID();
+    const op = {
+      id,
+      orderId,
+      type: 'support_note' as const,
+      holdId: null,
+      actorUserId: context.actor.operatorRef ?? fxAdmin1,
+      occurredAt: new Date().toISOString(),
+      payload: { note: String(payload.note), visibility: payload.visibility === 'customer' ? 'customer' : 'internal' },
+    };
+    fxOps.unshift(op);
+    return success({ contractVersion: COMMERCE_CONTRACT_VERSION, operation: op, replayed: false });
+  };
+
+  actions['operator.omsExportCsv'] = async payload => {
+    const items = fxOrdersData();
+    const totalCount = payload.mode === 'subscription_cycle' && payload.status === 'refunded' ? 5001 : items.length;
+    try {
+      const csv = formatOmsOrdersCsv(items, { totalCount });
+      return success({ filename: 'oms-orders-fixture.csv', contentType: 'text/csv; charset=utf-8' as const, rowCount: items.length, csv });
+    } catch (error) {
+      if (error instanceof OmsExportRowLimitExceededError) return refused(error.code);
+      throw error;
+    }
+  };
+
+  actions['operator.hold'] = async payload => {
+    const id = randomUUID();
+    const orderId = String(payload.orderRef);
+    fxHolds.unshift({ id, orderId, status: 'active', reason: 'manual_support', note: typeof payload.note === 'string' ? payload.note : null, createdAt: fxIso(0), releasedAt: null });
+    return success({ contractVersion: COMMERCE_CONTRACT_VERSION, hold: { id, orderId, status: 'active', reason: 'manual_support', note: null, createdAt: fxIso(0), releasedAt: null }, operationId: randomUUID(), replayed: false });
+  };
+  actions['operator.release'] = async payload => {
+    const holdRef = String(payload.holdRef);
+    const h = fxHolds.find(item => item.id === holdRef);
+    if (!h) return refused('starter_order_hold_conflict');
+    h.status = 'released';
+    h.releasedAt = fxIso(0);
+    return success({ contractVersion: COMMERCE_CONTRACT_VERSION, hold: h, operationId: randomUUID(), replayed: false });
+  };
+
+  actions['operator.customersList'] = async () => success({
+    customers: [{ customerId: fxClient1, email: fxCustomerEmail, firstName: 'Jan', lastName: 'Kowalski', phone: null, lifecycleStage: 'customer', subscriptionCount: 1, orderCount: 2, createdAt: fxIso(-30) }],
+    totalCount: 1,
+    page: 1,
+    pageSize: 25,
+  });
+  actions['operator.customerDetail'] = async () => success({
+    customer: { customerId: fxClient1, principalId: fxClient1, email: fxCustomerEmail, firstName: 'Jan', lastName: 'Kowalski', phone: null, lifecycleStage: 'customer', createdAt: fxIso(-30) },
+    subscriptions: [{ subscriptionId: fxSub1, status: fxSubStatus, cadenceDays: config.offer.defaultCadenceDays, nextCycleAt: fxSubNextCycleAt }],
+    orders: fxOrdersData().map(o => ({ orderId: o.orderId, orderNumber: o.orderNumber, status: o.status, totalMinor: o.total.amountMinor, currency: o.total.currency, createdAt: o.createdAt })),
+    consent: { marketingEmail: true },
+  });
+  actions['operator.customerCorrectEmail'] = async payload => {
+    const previousEmail = fxCustomerEmail;
+    fxCustomerEmail = String(payload.newEmail).trim().toLowerCase();
+    await Promise.resolve(fixtureSessions.revokeByPrincipal(fxClient1));
+    return success({ customerId: String(payload.customerId), previousEmail, email: fxCustomerEmail, sessionsRevoked: true });
+  };
+
+  actions['operator.subscriptionPause'] = async () => { fxSubStatus = 'paused'; return success({ subscriptionId: fxSub1, status: fxSubStatus, nextCycleAt: fxSubNextCycleAt, updated: true as const }); };
+  actions['operator.subscriptionResume'] = async () => { fxSubStatus = 'active'; return success({ subscriptionId: fxSub1, status: fxSubStatus, nextCycleAt: fxSubNextCycleAt, updated: true as const }); };
+  actions['operator.subscriptionCancel'] = async () => { fxSubStatus = 'cancelled'; return success({ subscriptionId: fxSub1, status: fxSubStatus, nextCycleAt: fxSubNextCycleAt, updated: true as const }); };
+  actions['operator.subscriptionNextDate'] = async payload => { fxSubNextCycleAt = String(payload.nextCycleAt); return success({ subscriptionId: fxSub1, status: fxSubStatus, nextCycleAt: fxSubNextCycleAt, updated: true as const }); };
+
+  actions['operator.dunningList'] = async () => success({
+    items: [{ operationId: fxOpId1, subscriptionId: fxSub1, cycleId: fxSub1, customerEmail: fxCustomerEmail, state: fxDunningQueued ? 'retry_queued' : 'failed', failureCode: 'method_declined', attemptCount: 2, nextRetryAt: fxIso(1), updatedAt: fxIso(-1) }],
+    totalCount: 1,
+    page: 1,
+    pageSize: 25,
+  });
+  actions['operator.dunningRetry'] = async payload => { fxDunningQueued = true; return success({ operationId: String(payload.operationId), status: 'retry_queued', queued: true }); };
+
+  actions['operator.adminList'] = async () => success({ operators: fxOperators });
+  actions['operator.adminInvite'] = async payload => {
+    const item = { principalId: randomUUID(), email: String(payload.email).trim().toLowerCase(), role: String(payload.role ?? 'admin'), membershipState: 'invited', invitationPhase: 'invited', createdAt: fxIso(0) };
+    fxOperators.unshift(item);
+    return success({ principalId: item.principalId, email: item.email, role: item.role, membershipState: 'invited' });
+  };
+  actions['operator.adminRemove'] = async payload => {
+    const idx = fxOperators.findIndex(o => o.principalId === payload.principalId);
+    if (idx >= 0) fxOperators[idx] = { ...fxOperators[idx]!, membershipState: 'revoked' };
+    await Promise.resolve(fixtureSessions.revokeByPrincipal(String(payload.principalId)));
+    return success({ principalId: String(payload.principalId), membershipState: 'revoked', sessionsRevoked: true });
+  };
+  actions['operator.workspaceMetadata'] = async (_payload, context) => success({
+    operator: { principalId: context.actor.operatorRef ?? fxAdmin1, email: 'admin@example.test', role: 'admin' },
+    capabilities: { returns: true, communications: true, privacyDsar: true, settings: true, diagnostics: true },
+    storeAdminActions: [{ id: 'refresh-diagnostics', label: 'Run store health snapshot', operation: 'operator.systemDiagnostics', scope: 'global' }],
+  });
+
+  actions['operator.returnsList'] = async () => success({ returns: [{ returnRequestId: fxReturn1, orderId: fxOrder1, status: fxReturnStatus, reasonCode: 'damaged', requestedAt: fxIso(-3), updatedAt: fxIso(-1) }], totalCount: 1, page: 1, pageSize: 25 });
+  actions['operator.returnInspect'] = async () => success({ returnRequestId: fxReturn1, orderId: fxOrder1, status: fxReturnStatus, reasonCode: 'damaged', customerNote: 'Box crushed', adminNote: null, refundAmountMinor: fxUnitMinor, currency: fxCurrency, requestedAt: fxIso(-3), updatedAt: fxIso(-1) });
+  actions['operator.returnApprove'] = async () => { fxReturnStatus = 'approved'; return success({ returnRequestId: fxReturn1, status: 'approved', replayed: false }); };
+  actions['operator.returnReject'] = async () => { fxReturnStatus = 'rejected'; return success({ returnRequestId: fxReturn1, status: 'rejected', replayed: false }); };
+  actions['operator.returnRecordReceipt'] = async () => { fxReturnStatus = 'received'; return success({ returnRequestId: fxReturn1, status: 'received', receivedAt: fxIso(0) }); };
+  actions['operator.returnIssueRefund'] = async payload => { fxReturnStatus = 'refund_recorded'; return success({ returnRequestId: String(payload.returnRef), status: 'refund_recorded', refundedAmountMinor: Number(payload.amountMinor ?? fxUnitMinor) }); };
+
+  actions['operator.commsPreview'] = async payload => success({ templateKey: String(payload.templateKey), subject: `[${config.id}] ${String(payload.templateKey)}`, textBody: `Rendered template preview for ${String(payload.templateKey)}.` });
+  actions['operator.commsOutboxList'] = async () => success({ items: [{ outboxId: fxOutbox1, eventType: 'order.paid', status: fxOutboxReplayed ? 'pending' : 'failed', attempts: 1, lastError: fxOutboxReplayed ? null : 'smtp_timeout', createdAt: fxIso(-1) }] });
+  actions['operator.commsOutboxReplay'] = async payload => { fxOutboxReplayed = true; return success({ outboxId: String(payload.outboxId), status: 'pending', replayed: true }); };
+
+  actions['operator.privacyListRequests'] = async () => success({ requests: [{ requestId: fxDsar1, kind: 'export', subjectId: fxClient1, status: fxDsarStatus, requestedAt: fxIso(-1), completedAt: fxDsarStatus === 'pending' ? null : fxIso(0) }] });
+  actions['operator.privacyApproveExport'] = async payload => { fxDsarStatus = 'export_approved'; return success({ requestId: String(payload.requestId), status: fxDsarStatus, completedAt: fxIso(0) }); };
+  actions['operator.privacyExecuteErasure'] = async payload => { fxDsarStatus = 'erasure_completed'; return success({ requestId: String(payload.requestId), status: fxDsarStatus, completedAt: fxIso(0) }); };
+
+  actions['operator.settingsRead'] = async () => success({
+    configurationId: config.id,
+    marketCountry: config.market.country,
+    currency: fxCurrency,
+    locales: [...config.market.locales],
+    holdReasons: config.orderControls.holdReasons.map(r => ({ code: r.code })),
+    returnReasons: config.returns.reasons.map(r => ({ code: r.code })),
+    defaultCadenceDays: config.offer.defaultCadenceDays,
+  });
+  actions['operator.catalogStockList'] = async () => success({
+    items: config.offer.products.map(p => ({ sku: p.sku, availableQuantity: config.purchase.stock.quantities[p.sku] ?? 50, stale: false, updatedAt: null })),
+  });
+  actions['operator.systemDiagnostics'] = async () => success({
+    checkedAt: fxIso(0),
+    pendingOutboxCount: fxOutboxReplayed ? 1 : 0,
+    failedRenewalCount: fxDunningQueued ? 0 : 1,
+    activeHoldsCount: fxHolds.filter(h => h.status === 'active').length,
+    activeOperatorsCount: fxOperators.filter(o => o.membershipState === 'active').length,
+  });
+  const fixtureOtpSecret = randomBytes(32).toString('hex');
+  const deliveredFixtureOtps: Array<{ kind: 'customer' | 'operator'; email: string; code: string; expiresAt: string }> = [];
+  const fixtureSocialProviders = [createMockOauthProvider({ id: 'fixture-oidc', label: 'Continue with SSO' })];
+  const customerOtp = createMemoryOtpPort({
+    kind: 'customer',
+    sessions: fixtureSessions,
+    hmacSecret: fixtureOtpSecret,
+    onDelivered: entry => { deliveredFixtureOtps.push(entry); },
+  });
+  const operatorOtp = createMemoryOtpPort({
+    kind: 'operator',
+    sessions: fixtureSessions,
+    hmacSecret: fixtureOtpSecret,
+    defaultRole: 'admin',
+    onDelivered: entry => { deliveredFixtureOtps.push(entry); },
+  });
+  bindings.authHandlers = {
+    customerOtp,
+    operatorOtp,
+    oauthProviders: fixtureSocialProviders,
+    oauthCookieSecret: fixtureOtpSecret,
+    secureCookies: false,
+    capabilities: buildHostCapabilities({
+      paymentMethods: true,
+      invoices: true,
+      consentHistory: true,
+      privacyDsar: true,
+      deliveryAlignment: true,
+      subscriptions: true,
+      customerOtp: true,
+      operatorOtp: true,
+      oauthProviders: elementSelection === 'state:account.social_linked' || elementSelection === 'state:account.otp_challenge'
+        ? fixtureSocialProviders : [],
+    }),
+    async issueOauthSession({ provider, email }) {
+      const issued = await fixtureSessions.issuer('customer').issue({
+        principalId: randomUUID(),
+        email,
+        authMethod: `oauth:${provider}`,
+      });
+      return { ...issued, cookie: fixtureSessions.cookie(issued.accessToken) };
+    },
+  };
   return {
     bindings,
+    deliveredFixtureOtps,
     async produceOutcome(outcome: string, subject: string) {
       await script.outcomes.produce(outcome, { subject });
       if (outcome === 'quote_expired') quoteScriptState.expired = true;

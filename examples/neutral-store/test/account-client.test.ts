@@ -4,7 +4,7 @@ import { configurations } from '../owned/store.config.ts';
 import { routes } from '../shared/routes.ts';
 import {
   createCareWriteTracker, evaluateStarterSubscriptionAction, friendlyAccountError, needsUSAddressRegion,
-  normalizeOptionalFields, requiresChargeTimingConfirmation, resolvePostAuthDestination, safeAccountReturn,
+  normalizeOptionalFields, requiresChargeTimingConfirmation, resolveOrderRecoveryRoute, resolvePostAuthDestination, safeAccountReturn,
   shouldInvalidateSaveOffer, startOrderRecovery, submitCareCommand, timelineEventLabel,
 } from '../shared/account-client.ts';
 import type { PortalSubscription } from '../shared/renewal-config.ts';
@@ -56,6 +56,8 @@ test('post-auth destination rejects external or non-account redirects and priori
   assert.equal(resolvePostAuthDestination(locale, `${cart}?mode=subscription`, null), `${cart}?mode=subscription`);
   assert.equal(resolvePostAuthDestination(locale, `${account}?sub=s1`, 'A'.repeat(43)), routes.repair[locale]);
   assert.equal(safeAccountReturn(locale, '?sub=s1&other=drop'), `${account}?sub=s1`);
+  assert.equal(resolveOrderRecoveryRoute({ orderId: 'o-1', status: 'dunning_retry' }, locale), `${routes.repair[locale]}?orderRef=o-1`);
+  assert.equal(resolveOrderRecoveryRoute({ orderId: 'o-2', status: 'paid', paymentStatus: 'settled' }, locale), null);
 });
 
 test('charge-timing confirmation blocks order_now and reactivate unless explicitly confirmed', async () => {

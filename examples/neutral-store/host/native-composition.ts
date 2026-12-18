@@ -1,7 +1,8 @@
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import { operationTypes } from '../shared/operation-types.ts';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { env } from 'node:process';
 import { composeSandboxRecoveryPayments, composeExpiredRecovery } from './checkout-recovery.ts';
 import { createPrivateCapture } from './private-capture.ts';
 import { readPostgresCustomerAccountClient, createPostgresCustomerAccountMutationPort, createCustomerAccountMutationSchemas, createAccountEventPrivacyContributor } from '@openlup/platform/account-support';
@@ -41,7 +42,9 @@ import { resolve } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { resolveCustomerSessionBinding, createCapturedCustomerChallengeDelivery,
   createOperatorSessionService, createPostgresOperatorIdentityStore,
-  createPostgresCustomerMePort, createOperatorAdminAuth, createPostgresContactClientRegistrar } from '@openlup/platform/identity';
+  createPostgresCustomerMePort, createOperatorAdminAuth, createPostgresContactClientRegistrar,
+  createPostgresCustomerOtpStore, createPostgresOperatorOtpStore,
+  createPostgresAccountLinkStore } from '@openlup/platform/identity';
 import { createPostgresDataGateway, createPostgresRoleFreeTransactionLane, type PgGatewayClient } from '@openlup/platform/data';
 import { createPostgresCustomerOrderHistoryReadStore, createPostgresCustomerSubscriptionSnapshotPort,
   createPostgresCustomerNewsletterPreferencesPort } from '@openlup/platform/account-support';
@@ -62,10 +65,12 @@ import type { IncomingMessage } from 'node:http';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import type { OriginPolicy } from './origin-policy.ts';
 import { composeAccountCart } from './account-cart.ts';
-import { createSessions } from './sessions.ts';
+import { createPostgresSessionStore, createSessions, type SessionStore } from './sessions.ts';
+import { bootstrapInitialAdminIfEmpty, buildHostCapabilities, type ConfiguredOauthProvider, type HostAuthHandlers } from './auth-routes.ts';
 import { createCheckoutRecoveryStartHandler, createPostgresCustomerCheckoutRecoveryStartPort, createPostgresCheckoutRecoveryTokenPort } from '@openlup/platform/commerce/server';
 import { createCheckoutRecoveryDelivery } from './checkout-recovery.ts';
 import { composePurchaseCapabilities } from './purchase-composition.ts';
+import { composeAdminPortalActions } from './admin-composition.ts';
 import { accountPolicyForMarket, portalResponder, composePortalCapabilities, composeE4Capabilities } from './e4-composition.ts';
 import { composeExistingCapabilities } from './e-composition.ts';
 import { composeSubscriptionEditors, readEditorSubscriptions } from './subscription-editors.ts';
@@ -249,6 +254,9 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     fulfillmentAdapters?: readonly FulfillmentProviderAdapter[];
     emailTransport?: EmailTransport;
     invoiceProvider?: InvoiceProviderPort;
+    otpSecret?: string;
+    oauthCookieSecret?: string;
+    oauthProviders?: readonly ConfiguredOauthProvider[];
   }): Promise<ApplicationBindings> {
   const requesterKey = options?.requesterKey === undefined ? requesterKeyFor : checkedRequesterKey(options.requesterKey);
   const readinessPrincipal = options?.readinessJobs === true && isRecord(config) ? catalogueWatchdogPrincipalId(config) : undefined;
@@ -347,10 +355,19 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     if (!(await pool.query("SELECT to_regprocedure('public.invoicing_capture_duty_with_buyer(text,text,uuid,uuid,jsonb,timestamp with time zone)') IS NOT NULL AS ready")).rows[0]?.ready)
       throw new Error('starter_billing_installation_required');
   } catch (error) { await Promise.all([pool.end(), publication?.close()]); throw error; }
-  const sessions = createSessions(origin.secureCookies, undefined, { partitioned: origin.partitionedCookies });
+  const hasPlatformSessions = (await pool.query("SELECT to_regclass('public.platform_sessions') IS NOT NULL AS ready").catch(() => ({ rows: [] }))).rows[0]?.ready === true;
+  const sessions: SessionStore = hasPlatformSessions
+    ? createPostgresSessionStore(pool, origin.secureCookies, undefined, { partitioned: origin.partitionedCookies })
+    : createSessions(origin.secureCookies, undefined, { partitioned: origin.partitionedCookies });
   const gateway = createPostgresDataGateway({ connectionString }, { poolFactory: () => pool });
   const operators = createPostgresOperatorIdentityStore({ connectionString });
   const oms = createPostgresCommerceOmsControlPlane(pool);
+  const otpSecret = options?.otpSecret ?? randomBytes(32).toString('hex');
+  const oauthCookieSecret = options?.oauthCookieSecret ?? otpSecret;
+  const oauthProviders = options?.oauthProviders ?? [];
+  const accountLinks = createPostgresAccountLinkStore({ connectionString }, { pool });
+  const customerOtpStore = createPostgresCustomerOtpStore({ connectionString }, { pool, otpSecret });
+  const operatorOtpStore = createPostgresOperatorOtpStore({ connectionString }, { pool, otpSecret });
   // Private captured mailbox; never an HTTP route, response payload or log.
   const configuredCaptureDirectory = options?.captureDirectory?.trim();
   const captureDirectory = resolve(configuredCaptureDirectory || '.context/captured-messages');
@@ -366,7 +383,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   const operator = createOperatorSessionService({ store: operators, delivery: captured, issuer: sessions.issuer('operator') });
   const operatorAuth = createOperatorAdminAuth({ authority: operators, verifier: {
     async verifyAccessToken(token) {
-      const found = sessions.read({ headers: { cookie: 'starter_session=' + token } });
+      const found = await Promise.resolve(sessions.read({ headers: { cookie: 'starter_session=' + token } }));
       return found?.session.kind === 'operator'
         ? { principalId: found.session.principalId, email: null, emailVerified: false } : null;
     },
@@ -638,6 +655,14 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     const auth = await operatorAuth.authorize(context.actor.sessionToken ?? '', { allowedRoles: ['admin'] });
     return auth.ok && auth.principalId.toLowerCase() === context.actor.operatorRef?.toLowerCase();
   }, quoteAcceptanceKeyring));
+  Object.assign(actions, composeAdminPortalActions({
+    pool,
+    sessions,
+    authorizeOperator: async context => {
+      const auth = await operatorAuth.authorize(context.actor.sessionToken ?? '', { allowedRoles: ['admin'] });
+      return auth.ok && auth.principalId.toLowerCase() === context.actor.operatorRef?.toLowerCase();
+    },
+  }));
   Object.assign(actions, composeExpiredRecovery(pool, checkoutRecoveryTokenLane, recovery.tokens, quoteAcceptanceKeyring, { channelKey, sandboxWrites, ...(privateCapture ? { capture: privateCapture } : {}) }));
   Object.assign(actions, composeSandboxRecoveryPayments(pool, checkoutRecoveryTokenLane, recovery.tokens, quoteAcceptanceKeyring, { sandboxWrites }));
   actions['checkout.recoveryStart'] = async (payload, context) => {
@@ -660,7 +685,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     if (typeof payload.token !== 'string' || !operationTypes['auth.verify'].input.shape.token.safeParse(payload.token, { jitless: true }).success || !context.setCookie) return refused('starter_input_invalid');
     const session = await (kind === 'customer' ? customer.verifyChallenge(payload.token) : operator.verifyChallenge(payload.token));
     if (!session) return refused('starter_auth_invalid');
-    sessions.revoke(context.actor.sessionToken);
+    await Promise.resolve(sessions.revoke(context.actor.sessionToken));
     context.setCookie(sessions.cookie(session.accessToken));
     return success({ expiresAt: session.expiresAt });
   };
@@ -689,7 +714,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     return success({ accepted: true });
   };
   actions['auth.signOut'] = async (_payload, context) => {
-    sessions.revoke(context.actor.sessionToken);
+    await Promise.resolve(sessions.revoke(context.actor.sessionToken));
     context.setCookie?.(sessions.clearCookie());
     return success({ signedOut: true });
   };
@@ -748,7 +773,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       recoverableCheckout: row.status === 'pending_payment' && row.subscription_cycle_id == null });
     const parsed = accountSchemas.accountOrdersInput.safeParse(payload);
     if (!parsed.success) return refused('starter_input_invalid');
-    const { orderId } = parsed.data;
+    const { orderId, limit, cursor, statusFilter } = parsed.data;
     if (orderId !== undefined) {
       try {
         const order = await store.readCustomerOrder(context.actor.customerRef, orderId);
@@ -758,7 +783,193 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         throw error;
       }
     }
+    if (limit !== undefined || cursor !== undefined || statusFilter !== undefined) {
+      if (!store.readCustomerOrdersPage) return refused('starter_order_pagination_unavailable');
+      let decoded: { createdAt: string; id: string } | null = null;
+      if (cursor) {
+        try {
+          const raw = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as { createdAt?: unknown; id?: unknown };
+          if (typeof raw.createdAt === 'string' && typeof raw.id === 'string' && uuid(raw.id)) {
+            decoded = { createdAt: raw.createdAt, id: raw.id };
+          } else {
+            return refused('starter_input_invalid');
+          }
+        } catch {
+          return refused('starter_input_invalid');
+        }
+      }
+      const page = await store.readCustomerOrdersPage(context.actor.customerRef, {
+        hiddenStatuses: ['cancelled', 'expired'],
+        limit: limit ?? 20,
+        cursor: decoded,
+        ...(statusFilter !== undefined ? { statusFilter } : {}),
+      });
+      return success({
+        orders: page.rows.map(present),
+        nextCursor: page.nextCursor,
+        totalCount: page.totalCount,
+      });
+    }
     return success({ orders: (await store.readCustomerOrders(context.actor.customerRef, ['cancelled', 'expired'], 30)).map(present) });
+  };
+  actions['account.orderDetail'] = async (payload, context) => {
+    if (!context.actor.principalRef || !context.actor.customerRef) return refused('customer_session_required');
+    const parsed = accountSchemas.orderDetailInput.safeParse(payload);
+    if (!parsed.success) return refused('starter_input_invalid');
+    const { orderRef } = parsed.data;
+    const store = createPostgresCustomerOrderHistoryReadStore(pool, {
+      principalId: context.actor.principalRef, clientId: context.actor.customerRef,
+      readInvoiceSummaries: async () => new Map(),
+    });
+    const order = await store.readCustomerOrder(context.actor.customerRef, orderRef);
+    if (!order) return refused('starter_order_not_found');
+    const [rawLines, fulfillments, trackingMap, opsMap, gaps] = await Promise.all([
+      store.readOrderLines(orderRef).catch(() => []),
+      store.readFulfillments(context.actor.customerRef, [orderRef]),
+      store.readTracking([orderRef]),
+      store.readFulfillmentOperations([orderRef]),
+      store.readPaidActivationGaps([orderRef]),
+    ]);
+    const currency = String(order.currency ?? config.market.currency);
+    const tracking = trackingMap.get(orderRef)?.[0];
+    const ops = opsMap.get(orderRef) ?? [];
+    const latestParcel = fulfillments[fulfillments.length - 1];
+    const gap = gaps.get(orderRef);
+    return success({
+      order: {
+        orderId: String(order.id),
+        orderRef: String(order.id),
+        orderNumber: typeof order.order_number === 'string' ? order.order_number : null,
+        status: String(order.status),
+        paymentStatus: typeof order.payment_status === 'string' ? order.payment_status : null,
+        fulfillmentStatus: latestParcel && typeof latestParcel.status === 'string' ? latestParcel.status : null,
+        total: { amountMinor: Number(order.total_cents ?? 0), currency },
+        ...(typeof order.subtotal_cents === 'number' ? { subtotal: { amountMinor: order.subtotal_cents, currency } } : {}),
+        ...(typeof order.discount_cents === 'number' ? { discount: { amountMinor: order.discount_cents, currency } } : {}),
+        ...(typeof order.shipping_cents === 'number' ? { shipping: { amountMinor: order.shipping_cents, currency } } : {}),
+        ...(typeof order.tax_cents === 'number' ? { tax: { amountMinor: order.tax_cents, currency } } : {}),
+        createdAt: String(order.created_at),
+        recoverableCheckout: order.status === 'pending_payment' && order.subscription_cycle_id == null,
+        lines: rawLines.map((row, idx) => ({
+          lineId: String(row.id ?? `line-${idx}`),
+          skuId: typeof row.sku_id === 'string' ? row.sku_id : null,
+          title: typeof row.variant_snapshot === 'object' && row.variant_snapshot && 'sku' in row.variant_snapshot
+            ? String((row.variant_snapshot as { sku?: unknown }).sku ?? 'Item')
+            : 'Item',
+          quantity: Number(row.quantity ?? 1),
+          unitPrice: { amountMinor: Number(row.unit_price_cents ?? 0), currency },
+          total: { amountMinor: Number(row.total_cents ?? 0), currency },
+        })),
+        fulfillment: latestParcel ? {
+          fulfillmentOrderId: String(latestParcel.id),
+          status: typeof latestParcel.status === 'string' ? latestParcel.status : null,
+          trackingNumber: typeof tracking?.provider_tracking_id === 'string' ? tracking.provider_tracking_id : null,
+          trackingUrl: typeof tracking?.tracking_url === 'string' ? tracking.tracking_url : null,
+          trackingTimeline: ops.map(op => ({
+            eventType: String(op.operation_type ?? 'status_update'),
+            label: String(op.operation_type ?? 'status_update').replaceAll('_', ' '),
+            occurredAt: op.occurred_at ? String(op.occurred_at) : null,
+          })),
+        } : null,
+        ...(gap ? { paidActivationGaps: [gap] } : {}),
+      },
+    });
+  };
+  actions['account.paymentMethods'] = async (payload, context) => {
+    if (!context.actor.principalRef || !context.actor.customerRef) return refused('customer_session_required');
+    const parsed = accountSchemas.paymentMethodsInput.safeParse(payload);
+    if (!parsed.success) return refused('starter_input_invalid');
+    const result = await pool.query<{ methods: unknown }>(
+      `SELECT public.customer_payment_method_refs_list($1::uuid) AS methods`,
+      [context.actor.customerRef],
+    );
+    const rows = Array.isArray(result.rows[0]?.methods) ? (result.rows[0].methods as Array<Record<string, unknown>>) : [];
+    const methods = rows.map((row, index) => {
+      const meta = isRecord(row.metadata) ? row.metadata : {};
+      const exp = row.expires_at ? new Date(String(row.expires_at)) : null;
+      return {
+        id: String(row.id),
+        brand: typeof meta.brand === 'string' && meta.brand ? meta.brand : String(row.method_kind ?? 'card'),
+        last4: typeof meta.last4 === 'string' && /^\d{4}$/.test(meta.last4) ? meta.last4 : '0000',
+        expMonth: typeof meta.expMonth === 'number' && meta.expMonth >= 1 && meta.expMonth <= 12
+          ? meta.expMonth : (exp && Number.isFinite(exp.getTime()) ? exp.getUTCMonth() + 1 : 12),
+        expYear: typeof meta.expYear === 'number' && meta.expYear >= 2024
+          ? meta.expYear : (exp && Number.isFinite(exp.getTime()) ? exp.getUTCFullYear() : 2030),
+        isDefault: index === 0,
+      };
+    });
+    return success({ methods, setupAvailable: Boolean(activePaymentRail) });
+  };
+  actions['account.paymentMethodSetup'] = async (payload, context) => {
+    if (!context.actor.principalRef || !context.actor.customerRef) return refused('customer_session_required');
+    const parsed = accountSchemas.paymentMethodSetupInput.safeParse(payload);
+    if (!parsed.success) return refused('starter_input_invalid');
+    if (!activePaymentRail) {
+      return success({ status: 'unconfigured', reasonCode: 'native_prepared_attempt_store_unsupported' });
+    }
+    return success({ status: 'ready', setupToken: randomUUID() });
+  };
+  actions['account.deliveryAlignmentConfirm'] = async (payload, context) => {
+    if (!context.actor.principalRef || !context.actor.customerRef) return refused('customer_session_required');
+    const parsed = accountSchemas.deliveryAlignmentConfirmInput.safeParse(payload);
+    if (!parsed.success) return refused('starter_input_invalid');
+    const { subscriptionRef, shipmentRef } = parsed.data;
+    const shipmentCheck = await pool.query<{
+      status: string;
+      delivered_at: string | null;
+      replaces_shipment_id: string | null;
+      case_id: string | null;
+      has_undelivered_newer: boolean;
+    }>(
+      `WITH RECURSIVE replacement_chain AS (
+         SELECT fs.id, fs.order_id, fs.replaces_shipment_id
+         FROM public.fulfillment_shipments fs
+         WHERE fs.id = $1::uuid
+         UNION ALL
+         SELECT prev.id, prev.order_id, prev.replaces_shipment_id
+         FROM public.fulfillment_shipments prev
+         JOIN replacement_chain rc ON rc.replaces_shipment_id = prev.id
+       )
+       SELECT fs.status,
+              fs.delivered_at::text AS delivered_at,
+              fs.replaces_shipment_id::text AS replaces_shipment_id,
+              ac.id::text AS case_id,
+              EXISTS (
+                SELECT 1
+                FROM public.fulfillment_shipments newer
+                WHERE newer.order_id = fs.order_id
+                  AND newer.sequence_no > fs.sequence_no
+                  AND newer.replaces_shipment_id IS NOT NULL
+                  AND (newer.status <> 'delivered' OR newer.delivered_at IS NULL)
+              ) AS has_undelivered_newer
+       FROM public.fulfillment_shipments fs
+       JOIN public.commerce_orders o ON o.id = fs.order_id
+       JOIN public.subscription_cycles sc ON sc.id = o.subscription_cycle_id
+       JOIN public.subscriptions s ON s.id = sc.subscription_id
+       LEFT JOIN public.subscription_delivery_alignment_cases ac
+         ON ac.subscription_id = s.id
+        AND ac.predecessor_order_id = fs.order_id
+        AND ac.state IN ('protected', 'manual_review')
+        AND (
+          ac.shipment_id IS NULL
+          OR EXISTS (SELECT 1 FROM replacement_chain rc WHERE rc.id = ac.shipment_id)
+        )
+       WHERE fs.id = $1::uuid AND s.id = $2::uuid AND s.client_id = $3::uuid
+       LIMIT 1`,
+      [shipmentRef, subscriptionRef, context.actor.customerRef],
+    );
+    const row = shipmentCheck.rows[0];
+    if (!row) return refused('starter_shipment_not_found');
+    if (!row.replaces_shipment_id) return refused('delivery_alignment_replacement_required');
+    if (!row.case_id) return refused('delivery_alignment_case_not_found');
+    if (row.has_undelivered_newer) return refused('delivery_alignment_newer_replacement_undelivered');
+    if (row.status !== 'delivered' || !row.delivered_at) return refused('delivery_alignment_replacement_not_delivered');
+    const confirmed = await pool.query<{ result: { nextCycleAt?: string | null } }>(
+      'SELECT public.subscription_delivery_alignment_confirm_replacement($1::uuid, $2::text) AS result',
+      [row.case_id, 'customer_confirmed_delivery'],
+    );
+    const nextCycleAt = confirmed.rows[0]?.result?.nextCycleAt ?? null;
+    return success({ outcome: 'aligned', state: 'aligned', nextCycleAt });
   };
   actions['account.consent'] = async (payload, context) => {
     if (!context.actor.principalRef) return refused('customer_session_required');
@@ -801,7 +1012,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   };
   const authenticate: ApplicationBindings['authenticate'] = async request => {
     const requester = requestMetadata(request);
-    const found = sessions.read(request);
+    const found = await Promise.resolve(sessions.read(request));
     if (!found) return { ...nobody(), ...requester };
     const { session, token } = found;
     if (session.kind === 'operator') {
@@ -818,8 +1029,72 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   authenticate.publicCatalogue = { action: storefront.action, requester };
   const acquisition = actions['acquisition.submit'];
   if (acquisition) authenticate.publicAcquisition = { action: acquisition, requester };
+  const initialAdminEmail = env.OPENLUP_INITIAL_ADMIN_EMAIL?.trim().toLowerCase() || undefined;
+  const authHandlers: HostAuthHandlers = {
+    oauthProviders,
+    oauthCookieSecret,
+    secureCookies: origin.secureCookies,
+    capabilities: buildHostCapabilities({
+      paymentMethods: Boolean(activePaymentRail),
+      invoices: true,
+      consentHistory: true,
+      privacyDsar: true,
+      deliveryAlignment: true,
+      subscriptions: true,
+      customerOtp: true,
+      operatorOtp: true,
+      oauthProviders,
+    }),
+    customerOtp: {
+      async requestCode(targetEmail) {
+        const result = await customerOtpStore.issueCode(targetEmail);
+        if (!result.deliverable) return { delivered: false };
+        await mkdir(captureDirectory, { recursive: true, mode: 0o700 });
+        await appendFile(resolve(captureDirectory, 'identity.jsonl'),
+          JSON.stringify({ kind: 'customer_otp', email: result.email, code: result.code, expiresAt: result.expiresAt }) + '\n', { mode: 0o600 });
+        return { delivered: true, expiresAt: result.expiresAt };
+      },
+      verifyCode: input => customerOtpStore.verifyCode(input),
+      async issueSession(identity) {
+        const issued = await sessions.issuer('customer').issue({ ...identity, authMethod: 'otp_6d' });
+        return { ...issued, cookie: sessions.cookie(issued.accessToken) };
+      },
+    },
+    operatorOtp: {
+      async requestCode(targetEmail) {
+        await bootstrapInitialAdminIfEmpty({
+          email: targetEmail,
+          ...(initialAdminEmail ? { initialAdminEmail } : {}),
+          bootstrap: input => operators.bootstrapFirstAdministrator(input),
+        });
+        const result = await operatorOtpStore.issueCode(targetEmail);
+        if (!result.deliverable) return { delivered: false };
+        await mkdir(captureDirectory, { recursive: true, mode: 0o700 });
+        await appendFile(resolve(captureDirectory, 'identity.jsonl'),
+          JSON.stringify({ kind: 'operator_otp', email: result.email, code: result.code, expiresAt: result.expiresAt }) + '\n', { mode: 0o600 });
+        return { delivered: true, expiresAt: result.expiresAt };
+      },
+      verifyCode: input => operatorOtpStore.verifyCode(input),
+      async issueSession(identity) {
+        const issued = await sessions.issuer('operator').issue({ ...identity, authMethod: 'otp_6d' });
+        return { ...issued, cookie: sessions.cookie(issued.accessToken) };
+      },
+    },
+    async issueOauthSession({ provider, email: verifiedEmail, providerSubject }) {
+      const existing = await accountLinks.findAccountByEmail(verifiedEmail);
+      const principalId = existing?.principalId ?? existing?.id ?? providerSubject;
+      if (!existing) return null;
+      const issued = await sessions.issuer('customer').issue({
+        principalId,
+        email: verifiedEmail,
+        authMethod: `oauth:${provider}`,
+      });
+      return { ...issued, cookie: sessions.cookie(issued.accessToken) };
+    },
+  };
   return {
     personalData,
+    authHandlers,
     ...(activePaymentRail ? {
       paymentWebhook: {
         path: `/api/webhooks/${activePaymentRail.provider}`,
@@ -839,8 +1114,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     },
     actions,
     authenticate,
-    async close() { sessions.close(); await Promise.all([closeReadiness && closeReadiness(), capabilities.close(),
-      taxLane.close(), checkoutRecoveryTokenLane.close(), contacts.close(), operators.close(), publication?.close(), options?.savedCartPool?.end(), pool.end()]); },
+    async close() { await Promise.resolve(sessions.close()); await Promise.all([closeReadiness && closeReadiness(), capabilities.close(),
+      taxLane.close(), checkoutRecoveryTokenLane.close(), contacts.close(), operators.close(), customerOtpStore.close(), operatorOtpStore.close(), publication?.close(), options?.savedCartPool?.end(), pool.end()]); },
   };
 }
 

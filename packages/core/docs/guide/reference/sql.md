@@ -303,6 +303,8 @@ in [Upgrade the database](../upgrade/database-migrations.md).
 | [`20261207140021_tax_calculation_posting.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/sql/20261207140021_tax_calculation_posting.sql) |
 | [`20261207140022_promotion_scope_lock.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/sql/20261207140022_promotion_scope_lock.sql) |
 | [`20261207140023_catalog_price_setup_v1_target_readiness.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/sql/20261207140023_catalog_price_setup_v1_target_readiness.sql) |
+| [`20261207140024_platform_sessions_and_otp.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/sql/20261207140024_platform_sessions_and_otp.sql) |
+| [`20261207140025_commerce_order_notes.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/sql/20261207140025_commerce_order_notes.sql) |
 | [`20261207140026_checkout_us_mixed.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/sql/20261207140026_checkout_us_mixed.sql) |
 | [`q2_00000000000000_platform_baseline.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/sql/q2_00000000000000_platform_baseline.sql) |
 | [`q2_20260810180001_self_host_actor_auth.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/sql/q2_20260810180001_self_host_actor_auth.sql) |

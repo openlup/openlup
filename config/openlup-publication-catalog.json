@@ -1114,6 +1114,10 @@
       "class": "platform-documentation"
     },
     {
+      "path": "docs/platform/plans/admin-oms-and-operations-portal.md",
+      "class": "platform-documentation"
+    },
+    {
       "path": "docs/platform/plans/agent-context-adaptive-routing.md",
       "class": "public-output"
     },
@@ -1139,6 +1143,10 @@
     },
     {
       "path": "docs/platform/plans/ci-base-move-and-receipts.md",
+      "class": "platform-documentation"
+    },
+    {
+      "path": "docs/platform/plans/customer-account-portal-e2e.md",
       "class": "platform-documentation"
     },
     {
@@ -1838,6 +1846,46 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client/admin/AdminShell.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/client/admin/CustomersView.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/client/admin/DunningAndStaffView.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/client/admin/OperatorAuthGate.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/client/admin/OrderDetailDrawer.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/client/admin/OrdersView.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/client/admin/SecondaryOperationsViews.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/client/admin/admin-extensions.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/client/admin/api.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/client/admin/mount.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/api.ts",
       "class": "public-output"
     },
@@ -2015,6 +2063,14 @@
     },
     {
       "path": "examples/neutral-store/host/acquisition-predecessors.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/admin-composition.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/auth-routes.ts",
       "class": "public-output"
     },
     {
@@ -2830,6 +2886,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/templates/owned-client/unit/src/extensions.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/templates/owned-client/unit/src/main.tsx",
       "class": "public-output"
     },
@@ -3291,6 +3351,10 @@
     },
     {
       "path": "examples/storefront-fixture-ui/blocks/src/env.d.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/blocks/src/extensions.ts",
       "class": "public-output"
     },
     {
@@ -6162,6 +6226,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/commerce/oms/omsCsvExport.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/commerce/oms/omsFulfillmentContractSchemas.ts",
       "class": "public-output"
     },
@@ -7978,6 +8046,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/identity/oidcPkce.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/identity/oidcPrincipal.ts",
       "class": "public-output"
     },
@@ -8011,6 +8083,14 @@
     },
     {
       "path": "packages/platform/src/identity/operatorTokenAdminAuth.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/identity/otpChallenges.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/identity/otpHash.ts",
       "class": "public-output"
     },
     {
@@ -10106,6 +10186,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/storefront/careWriteTracker.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/storefront/continuationRecord.ts",
       "class": "public-output"
     },
@@ -10179,6 +10263,10 @@
     },
     {
       "path": "packages/platform/src/storefront/subscriptionAvailability.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/subscriptionEditSession.ts",
       "class": "public-output"
     },
     {
@@ -11462,6 +11550,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/commerce/omsControlPort.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/commerce/omsEnvelopeTestBinding.ts",
       "class": "public-output"
     },
@@ -12126,6 +12218,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/identity/oidcPkce.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/identity/oidcPrincipal.test.ts",
       "class": "public-output"
     },
@@ -12163,6 +12259,10 @@
     },
     {
       "path": "packages/platform/test/identity/operatorTokenAdminAuth.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/identity/otpHash.test.ts",
       "class": "public-output"
     },
     {
@@ -13411,6 +13511,10 @@
     },
     {
       "path": "packages/platform/test/shipping/trackingAndAddressPorts.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/storefront/accountHooks.test.ts",
       "class": "public-output"
     },
     {

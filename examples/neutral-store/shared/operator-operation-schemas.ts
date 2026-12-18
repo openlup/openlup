@@ -1,6 +1,8 @@
 import { z } from 'zod';
-import { adminCommerceOrderHoldResponseSchema, adminCommerceOrderMarkRefundedResponseSchema, adminCommerceOrderPaymentLinkResponseSchema,
-  adminCommerceOrderRequestReplacementShipmentResponseSchema, omsControlPlaneDetailResponseSchema, omsControlPlaneListResponseSchema,
+import { adminCommerceOrderDetailResponseSchema, adminCommerceOrderHoldResponseSchema, adminCommerceOrderMarkRefundedResponseSchema,
+  adminCommerceOrderNoteResponseSchema, adminCommerceOrderPaymentLinkResponseSchema,
+  adminCommerceOrderRequestReplacementShipmentResponseSchema, adminCommerceOrdersListRequestSchema, adminCommerceOrdersListResponseSchema,
+  omsControlPlaneDetailResponseSchema, omsControlPlaneListResponseSchema,
   omsFulfillmentBlockReasonSchema, omsFulfillmentStatusSchema, omsInventoryStatusSchema, omsPaymentStatusSchema,
 } from '@openlup/platform/commerce';
 import { customer360SearchResponseSchema, customer360SnapshotResponseSchema } from '@openlup/platform/account-support/read-contracts';
@@ -178,3 +180,330 @@ export function shipmentMutationWire(input: Record<string, unknown>, kind: 'labe
     { path: ['fulfillmentOrderId'] })
     .refine(value => value.replayed || value.status === freshStatus, { path: ['status'] }) : z.never();
 }
+
+// Round 2 P0 Admin & OMS Portal schemas
+export const omsListOrdersInput = adminCommerceOrdersListRequestSchema.extend({ locale });
+export const omsListOrdersResult = adminCommerceOrdersListResponseSchema;
+export const omsGetOrderDetailInput = z.strictObject({ orderId: uuid, locale });
+export const omsGetOrderDetailResult = adminCommerceOrderDetailResponseSchema;
+export const omsAddNoteInput = z.strictObject({
+  orderId: uuid,
+  note: text.trim().min(1).max(2000),
+  visibility: z.enum(['internal', 'customer']).default('internal'),
+  locale,
+});
+export const omsAddNoteResult = adminCommerceOrderNoteResponseSchema;
+export const omsExportCsvInput = adminCommerceOrdersListRequestSchema.extend({ locale });
+export const omsExportCsvResult = z.strictObject({
+  filename: bounded(160),
+  contentType: z.literal('text/csv; charset=utf-8'),
+  rowCount: minor,
+  csv: text,
+});
+
+export const customersListInput = z.strictObject({
+  query: text.trim().max(200).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+  locale,
+});
+export const customersListResult = z.strictObject({
+  customers: z.array(z.strictObject({
+    customerId: uuid,
+    email: text,
+    firstName: nullableText,
+    lastName: nullableText,
+    phone: nullableText,
+    lifecycleStage: nullableText,
+    subscriptionCount: minor,
+    orderCount: minor,
+    createdAt: date,
+  })),
+  totalCount: minor,
+  page: count,
+  pageSize: count,
+});
+export const customerDetailInput = z.strictObject({ customerId: uuid, locale });
+export const customerDetailResult = z.strictObject({
+  customer: z.strictObject({
+    customerId: uuid,
+    principalId: uuid.nullable(),
+    email: text,
+    firstName: nullableText,
+    lastName: nullableText,
+    phone: nullableText,
+    lifecycleStage: nullableText,
+    createdAt: date,
+  }),
+  subscriptions: z.array(z.strictObject({
+    subscriptionId: uuid,
+    status: text,
+    cadenceDays: minor,
+    nextCycleAt: date.nullable(),
+  })),
+  orders: z.array(z.strictObject({
+    orderId: uuid,
+    orderNumber: nullableText,
+    status: text,
+    totalMinor: minor,
+    currency: text,
+    createdAt: date,
+  })),
+  consent: z.strictObject({ marketingEmail: z.boolean() }),
+});
+export const customerCorrectEmailInput = z.strictObject({
+  customerId: uuid,
+  newEmail: text.trim().email().max(200),
+  reason: text.trim().min(1).max(500),
+  locale,
+});
+export const customerCorrectEmailResult = z.strictObject({
+  customerId: uuid,
+  previousEmail: text,
+  email: text,
+  sessionsRevoked: z.boolean(),
+});
+
+export const adminSubscriptionPauseInput = z.strictObject({
+  subscriptionId: uuid,
+  reason: text.trim().min(1).max(500),
+  pauseDays: z.coerce.number().int().min(1).max(365).optional(),
+  locale,
+});
+export const adminSubscriptionReasonInput = z.strictObject({
+  subscriptionId: uuid,
+  reason: text.trim().min(1).max(500),
+  locale,
+});
+export const adminSubscriptionNextDateInput = z.strictObject({
+  subscriptionId: uuid,
+  nextCycleAt: date,
+  reason: text.trim().min(1).max(500),
+  locale,
+});
+export const adminSubscriptionMutationResult = z.strictObject({
+  subscriptionId: uuid,
+  status: text,
+  nextCycleAt: date.nullable(),
+  updated: z.literal(true),
+});
+
+export const dunningListInput = z.strictObject({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+  locale,
+});
+export const dunningListResult = z.strictObject({
+  items: z.array(z.strictObject({
+    operationId: uuid,
+    subscriptionId: uuid,
+    cycleId: uuid,
+    customerEmail: nullableText,
+    state: text,
+    failureCode: nullableText,
+    attemptCount: minor,
+    nextRetryAt: date.nullable(),
+    updatedAt: date,
+  })),
+  totalCount: minor,
+  page: count,
+  pageSize: count,
+});
+export const dunningRetryInput = z.strictObject({
+  operationId: uuid,
+  reason: text.trim().min(1).max(500).optional(),
+  locale,
+});
+export const dunningRetryResult = z.strictObject({
+  operationId: uuid,
+  status: text,
+  queued: z.boolean(),
+});
+
+export const adminListInput = z.strictObject({ locale });
+export const adminListResult = z.strictObject({
+  operators: z.array(z.strictObject({
+    principalId: uuid,
+    email: text,
+    role: text,
+    membershipState: text,
+    invitationPhase: nullableText,
+    createdAt: date,
+  })),
+});
+export const adminInviteInput = z.strictObject({
+  email: text.trim().email().max(200),
+  role: z.enum(['admin', 'distributor']).default('admin'),
+  locale,
+});
+export const adminInviteResult = z.strictObject({
+  principalId: uuid,
+  email: text,
+  role: text,
+  membershipState: text,
+});
+export const adminRemoveInput = z.strictObject({
+  principalId: uuid,
+  reason: text.trim().min(1).max(500),
+  locale,
+});
+export const adminRemoveResult = z.strictObject({
+  principalId: uuid,
+  membershipState: text,
+  sessionsRevoked: z.boolean(),
+});
+
+export const workspaceMetadataInput = z.strictObject({ locale });
+export const storeAdminActionSchema = z.strictObject({
+  id: bounded(80),
+  label: bounded(120),
+  description: text.max(300).optional(),
+  operation: bounded(120),
+  scope: z.enum(['global', 'order', 'customer']),
+  confirmText: text.max(200).optional(),
+});
+export const workspaceMetadataResult = z.strictObject({
+  operator: z.strictObject({
+    principalId: uuid,
+    email: nullableText,
+    role: text,
+  }),
+  capabilities: z.strictObject({
+    returns: z.boolean(),
+    communications: z.boolean(),
+    privacyDsar: z.boolean(),
+    settings: z.boolean(),
+    diagnostics: z.boolean(),
+  }),
+  storeAdminActions: z.array(storeAdminActionSchema),
+});
+
+// Round 2 P1 Admin schemas
+export const returnsListInput = z.strictObject({
+  status: text.optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+  locale,
+});
+export const returnsListResult = z.strictObject({
+  returns: z.array(z.strictObject({
+    returnRequestId: uuid,
+    orderId: uuid,
+    status: text,
+    reasonCode: text,
+    requestedAt: date,
+    updatedAt: date,
+  })),
+  totalCount: minor,
+  page: count,
+  pageSize: count,
+});
+export const returnInspectInput = z.strictObject({ returnRef: guid, locale });
+export const returnInspectResult = z.strictObject({
+  returnRequestId: uuid,
+  orderId: uuid,
+  status: text,
+  reasonCode: text,
+  customerNote: nullableText,
+  adminNote: nullableText,
+  refundAmountMinor: minor.nullable(),
+  currency: nullableText,
+  requestedAt: date,
+  updatedAt: date,
+});
+export const returnRecordReceiptInput = z.strictObject({
+  returnRef: guid,
+  receivedCondition: z.enum(['intact', 'opened', 'damaged']).default('intact'),
+  note: text.max(500).optional(),
+  locale,
+});
+export const returnRecordReceiptResult = z.strictObject({
+  returnRequestId: uuid,
+  status: text,
+  receivedAt: date,
+});
+export const returnIssueRefundInput = z.strictObject({
+  returnRef: guid,
+  amountMinor: minor.optional(),
+  reason: text.trim().min(1).max(500),
+  locale,
+});
+export const returnIssueRefundResult = z.strictObject({
+  returnRequestId: uuid,
+  status: text,
+  refundedAmountMinor: minor.nullable(),
+});
+
+export const commsPreviewInput = z.strictObject({ templateKey: bounded(120), locale });
+export const commsPreviewResult = z.strictObject({
+  templateKey: bounded(120),
+  subject: text,
+  textBody: text,
+});
+export const commsOutboxListInput = z.strictObject({
+  status: text.optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+  locale,
+});
+export const commsOutboxListResult = z.strictObject({
+  items: z.array(z.strictObject({
+    outboxId: uuid,
+    eventType: text,
+    status: text,
+    attempts: minor,
+    lastError: nullableText,
+    createdAt: date,
+  })),
+});
+export const commsOutboxReplayInput = z.strictObject({ outboxId: uuid, locale });
+export const commsOutboxReplayResult = z.strictObject({
+  outboxId: uuid,
+  status: text,
+  replayed: z.boolean(),
+});
+
+export const privacyListRequestsInput = z.strictObject({ locale });
+export const privacyListRequestsResult = z.strictObject({
+  requests: z.array(z.strictObject({
+    requestId: uuid,
+    kind: z.enum(['export', 'erasure']),
+    subjectId: uuid,
+    status: text,
+    requestedAt: date,
+    completedAt: date.nullable(),
+  })),
+});
+export const privacyRequestActionInput = z.strictObject({ requestId: uuid, locale });
+export const privacyActionResult = z.strictObject({
+  requestId: uuid,
+  status: text,
+  completedAt: date.nullable(),
+});
+
+export const settingsReadInput = z.strictObject({ locale });
+export const settingsReadResult = z.strictObject({
+  configurationId: text,
+  marketCountry: text,
+  currency: text,
+  locales: z.array(text),
+  holdReasons: z.array(z.strictObject({ code: text })),
+  returnReasons: z.array(z.strictObject({ code: text })),
+  defaultCadenceDays: count,
+});
+export const catalogStockListInput = z.strictObject({ locale });
+export const catalogStockListResult = z.strictObject({
+  items: z.array(z.strictObject({
+    sku: text,
+    availableQuantity: minor.nullable(),
+    stale: z.boolean(),
+    updatedAt: date.nullable(),
+  })),
+});
+export const systemDiagnosticsInput = z.strictObject({ locale });
+export const systemDiagnosticsResult = z.strictObject({
+  checkedAt: date,
+  pendingOutboxCount: minor,
+  failedRenewalCount: minor,
+  activeHoldsCount: minor,
+  activeOperatorsCount: minor,
+});

@@ -36,8 +36,25 @@ type Tracking = Pick<AccountOrderSummary, "trackingReferences"
   | "service"
   | "trackingTimeline">;
 
+export interface CustomerOrderCursorPageInput {
+  limit?: number;
+  cursor?: string | null;
+  statusFilter?: string;
+  hiddenStatuses?: readonly string[];
+}
+
+export interface CustomerOrderCursorPage extends AccountOrderList {
+  nextCursor: string | null;
+  totalCount: number;
+}
+
 export interface CustomerOrderHistoryReadStore {
   readCustomerOrders(clientId: string, hiddenStatuses: readonly string[], limit: number): Promise<Row[]>;
+  readCustomerOrdersPage?(
+    clientId: string,
+    input: { hiddenStatuses: readonly string[]; limit: number; cursor?: { createdAt: string; id: string } | null; statusFilter?: string },
+  ): Promise<{ rows: Row[]; nextCursor: string | null; totalCount: number }>;
+  readPaidActivationGaps?(orderIds: string[]): Promise<Map<string, { orderId: string; paidAt: string | null }>>;
   readCustomerOrder(clientId: string, orderId: string): Promise<Row | null>;
   readOrderLines(orderId: string): Promise<Row[]>;
   readPaymentStatuses(orderIds: string[]): Promise<Map<string, string>>;
@@ -73,6 +90,30 @@ export interface CustomerOrderHistoryProjectionPort {
   presentation: CustomerOrderLinePresentationPort;
 }
 
+const UUID_CURSOR_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
+
+export function encodeCustomerOrderCursor(row: { createdAt: string; id: string }): string {
+  return Buffer.from(JSON.stringify({ createdAt: row.createdAt, id: row.id }), "utf8").toString("base64url");
+}
+
+export function decodeCustomerOrderCursor(cursor: string | null | undefined): { createdAt: string; id: string } | null {
+  if (!cursor || cursor.length > 256) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as { createdAt?: unknown; id?: unknown };
+    if (
+      typeof parsed.createdAt !== "string"
+      || !Number.isFinite(Date.parse(parsed.createdAt))
+      || typeof parsed.id !== "string"
+      || !UUID_CURSOR_RE.test(parsed.id)
+    ) {
+      return null;
+    }
+    return { createdAt: parsed.createdAt, id: parsed.id };
+  } catch {
+    return null;
+  }
+}
+
 export async function readCustomerOrderSummaries(
   store: CustomerOrderHistoryReadStore,
   clientId: string,
@@ -103,6 +144,38 @@ export function deriveCustomerOrderMoney(row: Row, lines?: Row[]) {
   return { ...money, total: header.total_cents, tax: header.tax_cents };
 }
 
+export async function readCustomerOrderSummariesPage(
+  store: CustomerOrderHistoryReadStore,
+  clientId: string,
+  input: CustomerOrderCursorPageInput,
+  projection: CustomerOrderHistoryProjectionPort,
+): Promise<CustomerOrderCursorPage> {
+  const rawLimit = input.limit ?? 20;
+  const limit = Number.isInteger(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 50) : 20;
+  const hiddenStatuses = input.hiddenStatuses ?? ["cancelled", "expired"];
+  const decoded = input.cursor ? decodeCustomerOrderCursor(input.cursor) : null;
+  if (input.cursor && !decoded) {
+    throw new Error("native_account_order_cursor_invalid");
+  }
+  const page = store.readCustomerOrdersPage
+    ? await store.readCustomerOrdersPage(clientId, {
+        hiddenStatuses,
+        limit,
+        cursor: decoded,
+        ...(input.statusFilter !== undefined ? { statusFilter: input.statusFilter } : {}),
+      })
+    : (() => {
+        throw new Error("native_account_order_pagination_unsupported");
+      })();
+  const maps = await companions(store, clientId, page.rows.map(row => text(row.id)), projection);
+  return {
+    contractVersion: CUSTOMER_ORDERS_CONTRACT_VERSION,
+    orders: page.rows.map(row => summary(row, maps, projection)),
+    nextCursor: page.nextCursor,
+    totalCount: page.totalCount,
+  };
+}
+
 export async function readCustomerOrderDetail(
   store: CustomerOrderHistoryReadStore,
   clientId: string,
@@ -111,8 +184,13 @@ export async function readCustomerOrderDetail(
 ): Promise<AccountOrderDetailResponse | null> {
   const row = await store.readCustomerOrder(clientId, orderId);
   if (!row) return null;
-  const [lines, maps] = await Promise.all([store.readOrderLines(orderId), companions(store, clientId, [orderId], projection)]);
+  const [lines, maps, gaps] = await Promise.all([
+    store.readOrderLines(orderId),
+    companions(store, clientId, [orderId], projection),
+    store.readPaidActivationGaps ? store.readPaidActivationGaps([orderId]) : Promise.resolve(new Map()),
+  ]);
   const money = deriveCustomerOrderMoney(row, lines);
+  const gap = gaps.get(orderId);
   return {
     contractVersion: CUSTOMER_ORDERS_CONTRACT_VERSION,
     order: {
@@ -122,7 +200,8 @@ export async function readCustomerOrderDetail(
       shipping: customerOrderMoney(money.shippingEffective, money.currency),
       tax: customerOrderMoney(money.tax, money.currency),
       lines: mapCustomerOrderLines(lines, money.lines, money.currency, projection.presentation),
-      fulfillment: maps.fulfillment.get(orderId) ?? null
+      fulfillment: maps.fulfillment.get(orderId) ?? null,
+      ...(gap ? { paidActivationGaps: [gap] } : {}),
     }
   };
 }

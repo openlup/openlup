@@ -147,6 +147,7 @@ async function erasePostgresIdentity(db: PgQueryExecutor, subject: ResolvedPriva
         throw error;
       }
     }
+    await db.query("SELECT public.platform_session_revoke_by_principal($1::text, clock_timestamp())", [id]);
     await db.query("DELETE FROM public.operator_identity_challenges WHERE principal_id = $1", [id]);
     await db.query("DELETE FROM public.identity_operator_invitations WHERE principal_id = $1 AND phase <> 'accepted'", [id]);
     await db.query("UPDATE public.identity_operator_invitations SET email_key = $2 WHERE principal_id = $1", [id, pseudonym]);
@@ -163,7 +164,17 @@ async function erasePostgresIdentity(db: PgQueryExecutor, subject: ResolvedPriva
     await db.query("UPDATE public.platform_human_principals SET email = $2 WHERE principal_id = $1", [id, pseudonym]);
   }
   if (subject.contactId) {
+    const contactPrincipalId = typeof (subject.identity.contact as Row | null)?.principal_id === "string"
+      ? String((subject.identity.contact as Row).principal_id)
+      : null;
+    if (contactPrincipalId && contactPrincipalId !== id) {
+      await db.query("SELECT public.platform_session_revoke_by_principal($1::text, clock_timestamp())", [contactPrincipalId]);
+    }
+    if (subject.contactId !== id && subject.contactId !== contactPrincipalId) {
+      await db.query("SELECT public.platform_session_revoke_by_principal($1::text, clock_timestamp())", [subject.contactId]);
+    }
     await db.query("DELETE FROM public.customer_identity_challenges WHERE client_id = $1", [subject.contactId]);
+    await db.query("SELECT public.commerce_order_notes_redact_for_client($1::uuid)", [subject.contactId]);
     await db.query(`UPDATE public.clients SET email = $2, first_name = NULL, last_name = NULL, phone = NULL,
       country = NULL, principal_id = NULL, updated_at = clock_timestamp() WHERE id = $1`, [subject.contactId, pseudonym]);
   }

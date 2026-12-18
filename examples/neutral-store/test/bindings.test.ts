@@ -209,6 +209,10 @@ test('mapped action inputs pass the database composition’s request checks', as
       const rows = {
         'account.read': withExtra(accountSchemas.nativeAccountReadInput, {}),
         'account.orders': { gate: accountSchemas.accountOrdersInput, admitted: {}, body: { orderRef: false }, lane: 'FROM owned_orders' },
+        'account.orderDetail': withExtra(accountSchemas.orderDetailInput, { orderRef: reference }, 'FROM owned_orders'),
+        'account.paymentMethods': withExtra(accountSchemas.paymentMethodsInput, {}, 'customer_payment_method_refs_list'),
+        'account.deliveryAlignmentConfirm': withExtra(accountSchemas.deliveryAlignmentConfirmInput,
+          { subscriptionRef: reference, shipmentRef: reference, deliveredConfirmed: true }, 'FROM public.fulfillment_shipments'),
         'account.consent': { gate: accountSchemas.consentInput, admitted: {}, body: { purpose: false }, lane: 'connect', refusal: 'host_binding_required' },
         'account.billing': withExtra(accountSchemas.billingInput, { action: 'delete', profileId: reference }, 'customer_billing_profile_delete'),
         'account.addresses': withExtra(accountSchemas.addressesInput, { action: 'upsert', kind: 'shipping',
@@ -535,7 +539,7 @@ test('managed dispatch retains the original ordered names and admission', async 
   'checkout.recovery', 'checkout.recoverySimulate', 'checkout.create', 'checkout.continuation', 'checkout.read', 'payment.simulate', 'payment.recover',
   'account.billing', 'account.defaults', 'account.addresses', 'account.paymentPreference', 'account.deliveryPreference', 'subscription.savedAddress',
   'account.profile', 'account.invoiceCorrection', 'checkout.recoveryStart', 'operator.paymentLink', 'operator.replacement', 'operator.cancelFulfillment',
-  'account.read', 'account.orders', 'account.invoice', 'account.consent',
+  'account.read', 'account.orders', 'account.orderDetail', 'account.paymentMethods', 'account.paymentMethodSetup', 'account.deliveryAlignmentConfirm', 'account.invoice', 'account.consent',
   'subscription.cancelDirect', 'subscription.cancelFeedback', 'subscription.acceptSaveOffer',
   'subscription.command', 'subscription.preview', 'subscription.catalog', 'subscription.address', 'return.request',
   'auth.request', 'auth.verify', 'auth.callback', 'auth.signOut', 'auth.operator',
@@ -546,6 +550,15 @@ test('managed dispatch retains the original ordered names and admission', async 
   'operator.returnApprove', 'operator.returnReject',
   'operator.bundles', 'operator.bundle', 'operator.bundleCommand', 'operator.catalogDrafts', 'operator.catalogPublication',
   'operator.reviews', 'operator.reviewModerate', 'operator.partners', 'operator.partnerTransition',
+  'operator.omsListOrders', 'operator.omsGetOrderDetail', 'operator.omsAddNote', 'operator.omsExportCsv',
+  'operator.customersList', 'operator.customerDetail', 'operator.customerCorrectEmail',
+  'operator.subscriptionPause', 'operator.subscriptionResume', 'operator.subscriptionCancel', 'operator.subscriptionNextDate',
+  'operator.dunningList', 'operator.dunningRetry',
+  'operator.adminList', 'operator.adminInvite', 'operator.adminRemove', 'operator.workspaceMetadata',
+  'operator.returnsList', 'operator.returnInspect', 'operator.returnRecordReceipt', 'operator.returnIssueRefund',
+  'operator.commsPreview', 'operator.commsOutboxList', 'operator.commsOutboxReplay',
+  'operator.privacyListRequests', 'operator.privacyApproveExport', 'operator.privacyExecuteErasure',
+  'operator.settingsRead', 'operator.catalogStockList', 'operator.systemDiagnostics',
   'review.read', 'review.submit', 'unsubscribe.apply',
   'tracking.read', 'acquisition.submit', 'research.submit', 'partners.submit',
   'ingest.submit', 'application.status', 'offer.validate', 'storefront.catalogue', 'catalogue.demoTarget', 'account.cart',
@@ -553,7 +566,7 @@ test('managed dispatch retains the original ordered names and admission', async 
   const originalCustomers = [
     'account.billing', 'account.defaults', 'account.addresses', 'account.paymentPreference', 'account.deliveryPreference',
     'subscription.savedAddress', 'account.profile', 'account.invoiceCorrection', 'checkout.recoveryStart', 'account.read',
-    'account.orders', 'account.invoice', 'account.consent', 'subscription.cancelDirect', 'subscription.cancelFeedback',
+    'account.orders', 'account.orderDetail', 'account.paymentMethods', 'account.paymentMethodSetup', 'account.deliveryAlignmentConfirm', 'account.invoice', 'account.consent', 'subscription.cancelDirect', 'subscription.cancelFeedback',
     'subscription.acceptSaveOffer', 'subscription.command', 'subscription.preview', 'subscription.catalog', 'subscription.address', 'return.request', 'account.cart',
   ];
   assert.deepEqual(operations, original);
@@ -952,10 +965,41 @@ test('all declared managed wire contracts are enforced', async t => {
     'operator.reviews': {},
     'operator.partners': {},
     'unsubscribe.apply': { token: 'example' },
+    'account.paymentMethodSetup': {},
+    'operator.omsListOrders': {},
+    'operator.omsGetOrderDetail': { orderId: reference },
+    'operator.omsAddNote': { orderId: reference, note: 'Check address' },
+    'operator.omsExportCsv': {},
+    'operator.customersList': {},
+    'operator.customerDetail': { customerId: reference },
+    'operator.customerCorrectEmail': { customerId: reference, newEmail: contact, reason: 'typo' },
+    'operator.subscriptionPause': { subscriptionId: reference, reason: 'pause' },
+    'operator.subscriptionResume': { subscriptionId: reference, reason: 'resume' },
+    'operator.subscriptionCancel': { subscriptionId: reference, reason: 'cancel' },
+    'operator.subscriptionNextDate': { subscriptionId: reference, nextCycleAt: '2027-02-01T00:00:00.000Z', reason: 'shift' },
+    'operator.dunningList': {},
+    'operator.dunningRetry': { operationId: reference },
+    'operator.adminList': {},
+    'operator.adminInvite': { email: contact },
+    'operator.adminRemove': { principalId: reference, reason: 'offboarded' },
+    'operator.workspaceMetadata': {},
+    'operator.returnsList': {},
+    'operator.returnInspect': { returnRef: reference },
+    'operator.returnRecordReceipt': { returnRef: reference },
+    'operator.returnIssueRefund': { returnRef: reference, reason: 'refund' },
+    'operator.commsPreview': { templateKey: 'order.paid' },
+    'operator.commsOutboxList': {},
+    'operator.commsOutboxReplay': { outboxId: reference },
+    'operator.privacyListRequests': {},
+    'operator.privacyApproveExport': { requestId: reference },
+    'operator.privacyExecuteErasure': { requestId: reference },
+    'operator.settingsRead': {},
+    'operator.catalogStockList': {},
+    'operator.systemDiagnostics': {},
   };
   const atBinding = operations.filter(name => managedOperations[name].request === null);
   const limits = Object.keys(operationLimits);
-  assert.equal(operations.length, 80);
+  assert.equal(operations.length, 114);
   assert.deepEqual([...Object.keys(samples), ...limits, ...atBinding].sort(), [...operations].sort());
   t.mock.method(console, 'error', () => {});
   for (const operation of operations) {

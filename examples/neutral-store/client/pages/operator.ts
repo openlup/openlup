@@ -19,12 +19,17 @@ export function operatorPage(context: PageContext): HTMLElement {
     ['returns', 'returns'], ['catalogue', 'bundles'], ['reviews', 'review'],
     ['partners', 'partners'], ['risk', 'risk'], ['market', 'market'], ['ingest', 'ingest'],
   ];
+  const adminRoot = el('div', { id: 'admin-workspace-root', 'data-testid': 'admin-workspace-root' });
+  void import('../admin/mount.ts').then(mod => {
+    mod.mountAdminWorkspace(adminRoot, { locale: context.locale, config: context.config });
+  });
   return el('div', {}, el('h1', {}, context.t('admin')),
     el('p', {}, context.t('operatorBody')),
     el('section', { id: 'operator-sign-in', class: 'panel' },
       actionForm(context, { operation: 'auth.operator', submit: 'operatorRequestSignIn',
         fields: [{ name: 'email', label: 'email', type: 'email', autocomplete: 'email' }] }),
       operatorTokenForm(context)),
+    adminRoot,
     el('nav', { 'aria-label': context.t('admin'), class: 'section-nav' },
       ...navItems.map(([anchor, label]) => link(context.t(label), `${routes.admin[context.locale]}#${anchor}`))),
     readPanel(context, 'bindingStatus', 'application.status'),

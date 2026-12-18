@@ -1112,11 +1112,19 @@
         "sha256": "7b377818223aa22e8a9815b4cefaca2b5f48b04cdcd7238099245d88b47d297f"
       },
       {
+        "file": "db/platform/migrations/20261207140024_platform_sessions_and_otp.sql",
+        "sha256": "da02dd87153745d512af2d2dd786fe8c4aef0487d32642a489fcee36f47a0a3f"
+      },
+      {
+        "file": "db/platform/migrations/20261207140025_commerce_order_notes.sql",
+        "sha256": "35557a17b08ac484f8ee0875efcb4a566b109eb012f58a9ff02cbf4e495064b2"
+      },
+      {
         "file": "db/platform/migrations/20261207140026_checkout_us_mixed.sql",
         "sha256": "730ba4b6818f5bf83ca6ca3b1164281c4404b1dab630e1e3d71f243fe4036a15"
       }
     ],
-    "objectInventorySha256": "840c556165919d4c928dae00a6a6a901a7c4549e5ff9a1df4be14e4892007388",
+    "objectInventorySha256": "25866dde5ca480efcf7af557bbfebb713ff2233f9d1db49ee25d1af25d4f88e5",
     "qualified": {
       "baseline": {
         "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2252,16 +2260,24 @@
           "sha256": "7b377818223aa22e8a9815b4cefaca2b5f48b04cdcd7238099245d88b47d297f"
         },
         {
+          "file": "db/platform/migrations/20261207140024_platform_sessions_and_otp.sql",
+          "sha256": "da02dd87153745d512af2d2dd786fe8c4aef0487d32642a489fcee36f47a0a3f"
+        },
+        {
+          "file": "db/platform/migrations/20261207140025_commerce_order_notes.sql",
+          "sha256": "35557a17b08ac484f8ee0875efcb4a566b109eb012f58a9ff02cbf4e495064b2"
+        },
+        {
           "file": "db/platform/migrations/20261207140026_checkout_us_mixed.sql",
           "sha256": "730ba4b6818f5bf83ca6ca3b1164281c4404b1dab630e1e3d71f243fe4036a15"
         }
       ],
       "objectInventorySha256": {
         "bootstrapMigrator": {
-          "withRestore": "0f9ecda734668a5c1649325338d27707860dd0948fd005f866f87640a5d5a512"
+          "withRestore": "719f047e1a71f3e5c1017e2d3ae4ad34efd24d6240b34668db562a1edacc390e"
         },
         "separateMigrator": {
-          "withRestore": "f18b255ecc3ef84bb7ea80ffc0c36ea4a461d103339acb617ddf2c4d30111203"
+          "withRestore": "bc29dc85c37223334450a2cbb9cdcc224903883551ea8056dbacddd6992de3dc"
         }
       }
     },
@@ -3392,13 +3408,21 @@
           "sha256": "7b377818223aa22e8a9815b4cefaca2b5f48b04cdcd7238099245d88b47d297f"
         },
         {
+          "file": "db/platform/migrations/20261207140024_platform_sessions_and_otp.sql",
+          "sha256": "da02dd87153745d512af2d2dd786fe8c4aef0487d32642a489fcee36f47a0a3f"
+        },
+        {
+          "file": "db/platform/migrations/20261207140025_commerce_order_notes.sql",
+          "sha256": "35557a17b08ac484f8ee0875efcb4a566b109eb012f58a9ff02cbf4e495064b2"
+        },
+        {
           "file": "db/platform/migrations/20261207140026_checkout_us_mixed.sql",
           "sha256": "730ba4b6818f5bf83ca6ca3b1164281c4404b1dab630e1e3d71f243fe4036a15"
         }
       ],
       "objectInventorySha256": {
-        "installerManaged": "6189d5b3ce883a15b1655fb9423fed175c2278d9324807cd4c1d3c5912b11de1",
-        "operatorProvisioned": "7133db06a116085dc5e6ac1c4505b0ad28bbc8eaf8fbf2d695e8425fef3de2b0"
+        "installerManaged": "6bd715312558621cdfdd12fbaea827a9cbe0b3a1ca95f4ff6f94a701effda9f8",
+        "operatorProvisioned": "15bd6b182f5095f377769f483a99000a09e1af0eaa0783acfcb5301d911d3c17"
       }
     }
   },
@@ -4787,6 +4811,16 @@
       "file": "20261207140023_catalog_price_setup_v1_target_readiness.sql",
       "source": "db/platform/migrations/20261207140023_catalog_price_setup_v1_target_readiness.sql",
       "sha256": "7b377818223aa22e8a9815b4cefaca2b5f48b04cdcd7238099245d88b47d297f"
+    },
+    {
+      "file": "20261207140024_platform_sessions_and_otp.sql",
+      "source": "db/platform/migrations/20261207140024_platform_sessions_and_otp.sql",
+      "sha256": "da02dd87153745d512af2d2dd786fe8c4aef0487d32642a489fcee36f47a0a3f"
+    },
+    {
+      "file": "20261207140025_commerce_order_notes.sql",
+      "source": "db/platform/migrations/20261207140025_commerce_order_notes.sql",
+      "sha256": "35557a17b08ac484f8ee0875efcb4a566b109eb012f58a9ff02cbf4e495064b2"
     },
     {
       "file": "20261207140026_checkout_us_mixed.sql",
