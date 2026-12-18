@@ -665,10 +665,11 @@ resolver and the selected SKU's purchase modes. In starters that report
 modes. Inspect the active catalogue and the phone and desktop views.
 Keep an existing selector if it already offers both choices.
 
-1. For a literal threshold controlled by the default resolver, preview
-   `node host/shipping-change.ts <id> 6000 default`. In a skeleton use
-   `_managed/host/shipping-change.ts`. If another source controls shipping,
-   stop and use that source's preview. A review digest alone grants no permission.
+1. For starter 1.15.0 or later, use the shipping preview command from
+   the installed README for your layout. Supply your profile ID and
+   `6000` minor units. Confirm `default` only for a literal threshold
+   controlled by the default resolver. For another source, use its owner's
+   preview. A review digest alone grants no permission.
 2. After approval, repeat with the digest as the fourth argument.
    Compare the parent and tree of each review branch with
    `git show -s --format="%P %T" <ref>`. Manual and automated approvals
