@@ -43,17 +43,45 @@ describe("opt-in payment factory", () => {
       responsePayload: { providerStatus: "requires_action" } });
     expect(JSON.stringify(result.persistence)).not.toContain("transient_fixture");
   });
-  it("requires the requested amount and currency on scoped creates while preserving legacy clients", async () => {
+  const paymentScope = { installationRef: "installation-a", accountRef: "acct_fixture", providerKey: "stripe",
+    channelKey: "stripe", methodKey: "card", mode: request.mode, currency: request.money.currency };
+  it("preserves unscoped create bytes and handoff on an account client interleaved with a scoped create", async () => {
     const { config } = subject();
     const intent = { id: "pi_fixture", status: "requires_payment_method", client_secret: "transient_fixture" };
-    const client = { ...config.client, createPaymentIntent: async () => intent };
+    const createPaymentIntent = vi.fn(async () => intent);
+    const client = { ...config.client, createPaymentIntent, ensureCustomer: async () => "cus_fixture" };
     const legacy = createStripePaymentAdapter({ ...config, client });
-    expect(await legacy.attemptPort.execute(request)).toHaveProperty("handoff.kind", "client-confirmed");
+    const account = createStripePaymentAdapter({ ...config, client: { ...client, ownAccountRef: paymentScope.accountRef } });
+    // All three calls await customer creation before dispatching on the same adapter.
+    const input = { ...request, clientId: "client-a", saveForFutureUse: true };
+    const expected = await legacy.attemptPort.execute(input);
+    expect(expected.handoff).toEqual({ kind: "client-confirmed", payload: "transient_fixture" });
+    const [omitted, , unset] = await Promise.all([
+      account.attemptPort.execute(input),
+      expect(account.attemptPort.execute({ ...input, paymentScope })).rejects.toThrow("PaymentIntent money mismatch"),
+      account.attemptPort.execute({ ...input, paymentScope: undefined }),
+    ]);
+    expect(JSON.stringify(omitted)).toBe(JSON.stringify(expected));
+    expect(JSON.stringify(unset)).toBe(JSON.stringify(expected));
+    expect(createPaymentIntent).toHaveBeenCalledTimes(4);
+    for (const call of createPaymentIntent.mock.calls.slice(1)) {
+      expect(JSON.stringify(call)).toBe(JSON.stringify(createPaymentIntent.mock.calls[0]));
+    }
+  });
+  it("requires the amount and currency sent at dispatch on scoped creates", async () => {
+    const { config, client } = subject();
+    const input = { ...request, paymentScope };
+    const accountClient = { ...client, ownAccountRef: paymentScope.accountRef };
+    const adapter = createStripePaymentAdapter({ ...config, client: accountClient });
+    await expect(adapter.attemptPort.execute(input)).resolves.toHaveProperty("handoff.kind", "client-confirmed");
     for (const money of [{ amount: 2599 }, { currency: "eur", amount_received: 2599 },
       { amount: 2600, currency: "eur" }, { amount: 2599, currency: "usd" }]) {
-      const scoped = createStripePaymentAdapter({ ...config, client: { ...client, ownAccountRef: "acct_fixture",
-        createPaymentIntent: async () => ({ ...intent, ...money }) } });
-      await expect(scoped.attemptPort.execute(request)).rejects.toThrow("PaymentIntent money mismatch");
+      const scoped = createStripePaymentAdapter({ ...config, client: { ...accountClient,
+        createPaymentIntent: async sent => {
+          Object.assign(sent, money);
+          return { id: "pi_fixture", status: "requires_payment_method", client_secret: "transient_fixture", ...money };
+        } } });
+      await expect(scoped.attemptPort.execute(input)).rejects.toThrow("PaymentIntent money mismatch");
     }
   });
   it("validates host-declared currencies and refuses unsupported input before provider dispatch", async () => {

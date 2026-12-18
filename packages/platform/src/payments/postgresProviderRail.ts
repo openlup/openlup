@@ -67,6 +67,8 @@ export function createPostgresProviderPaymentRail(input: {
       return snapshot.parse(value);
     },
     async execute(request: Parameters<PaymentAttemptPort["execute"]>[0]) {
+      // Admission and dispatch must see the same scoped request across the database await.
+      if (request.paymentScope) request = structuredClone(request);
       input.adapter.attemptPort.validateInput(request);
       if (request.mode !== input.mode) throw new Error("payment_provider_mode_mismatch");
       const selected = request.paymentScope;

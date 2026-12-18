@@ -119,19 +119,23 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
     clock: config.clock,
     ownAccountRef,
   });
-  const createPaymentIntent = config.client.createPaymentIntent.bind(config.client);
-  const execution = createStripeSandboxPaymentExecutionAdapter({ client: {
-    createPaymentIntent: ownAccountRef ? async (input, options) => {
+  const client = {
+    createPaymentIntent: config.client.createPaymentIntent.bind(config.client),
+    createSetupIntent: inputSetup,
+    ensureCustomer: config.client.ensureCustomer?.bind(config.client),
+  };
+  const legacyExecution = createStripeSandboxPaymentExecutionAdapter({ client });
+  const scopedExecution = createStripeSandboxPaymentExecutionAdapter({ client: {
+    ...client,
+    async createPaymentIntent(input, options) {
       const { amount, currency } = input;
-      const intent = await createPaymentIntent(input, options);
+      const intent = await client.createPaymentIntent(input, options);
       // Dispatch may have succeeded. Leave the attempt prepared without exposing a handoff.
       if (intent.amount !== amount || intent.currency?.toLowerCase() !== currency) {
         throw new Error("PaymentIntent money mismatch");
       }
       return intent;
-    } : createPaymentIntent,
-    createSetupIntent: inputSetup,
-    ensureCustomer: config.client.ensureCustomer?.bind(config.client),
+    },
   } });
   function inputSetup(...args: Parameters<StripeSandboxClient["createSetupIntent"]>) {
     if (!config.client.createSetupIntent) throw new Error("Method setup unsupported by injected client");
@@ -183,6 +187,7 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
       validateInput,
       async execute(input) {
         validateInput(input);
+        const execution = input.paymentScope === undefined ? legacyExecution : scopedExecution;
         const result = await execution.execute({
           idempotencyKey: input.attemptRef, providerIdempotencyKey: input.providerIdempotencyKey,
           providerRequestFingerprint: input.fingerprint, paymentIntentId: input.intentRef,
