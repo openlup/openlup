@@ -10,6 +10,7 @@ import type { PaymentRefundCreateRequest } from "@openlup/platform/payments/cont
 import { taxReverseRequestV1Schema } from "@openlup/platform/tax/contracts";
 import { paidOrderState } from "../../examples/neutral-store/host/acquisition-predecessors.ts";
 import { orderRefunds } from "../../examples/neutral-store/shared/account-operation-schemas.ts";
+import { makeUsMixedOrder, type UsMixedInstallation } from "./checkoutUsMixedFixture.js";
 import { bundleFixture, makeBundleOrder } from "./checkoutBundleFixture.js";
 import { call } from "./subscriptionNativeFixture.js";
 import type { LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
@@ -78,15 +79,15 @@ export async function providerPayment(env: LifecycleInstallation, orderId: strin
   return { capture, refund, dispute, intentId, attempt, fingerprint: createHash("sha256").update(settled.external_ref ?? settled.id).digest("hex") };
 }
 
-export function harness(env: LifecycleInstallation, orderId: string, loseResponse = false) {
+export function harness(env: LifecycleInstallation, orderId: string, loseResponse = false, priorCalls = 0) {
   const calls: PaymentRefundCreateRequest[] = [];
-  const capabilities = { providerKind: "synthetic-provider", supportedCurrencies: ["XXX", "XTS"],
+  const capabilities = { providerKind: "synthetic-provider", supportedCurrencies: ["XXX", "XTS", "USD"],
     refundCreate: "supported", refundObservation: "supported" } as const;
   const port = createPostgresOrderRefunds({ db: env.runtime, adapter: {
     capabilities, async createRefund(input) {
       calls.push(input);
       if (loseResponse && calls.length === 1) throw new Error("response_lost");
-      return { kind: "accepted", status: "succeeded", providerRefundRef: `evt:${orderId}:${calls.length}`, money: input.money };
+      return { kind: "accepted", status: "succeeded", providerRefundRef: `evt:${orderId}:${priorCalls + calls.length}`, money: input.money };
     },
   } });
   const external = createPostgresOrderRefunds({ db: env.runtime,
@@ -99,7 +100,16 @@ export function harness(env: LifecycleInstallation, orderId: string, loseRespons
   return { calls, port, external, command, evidence };
 }
 
-export function installOrderRefundTests(getEnv: () => LifecycleInstallation, capture: Payment,
+function orderProjection(sku: string) {
+  return {
+    automaticHoldSource: "test.hold", automaticReleaseSource: "test.release", orderReference: (id: string) => id,
+    presentation: { display: () => ({ title: sku, variantName: null, productSlug: sku, displayLabel: null, accentColor: null }) },
+    fulfillmentEvidence: () => ({ trackingReferences: [], trackingNumbers: [], trackingNumber: null,
+      trackingUrl: null, carrierKind: null, service: null, trackingTimeline: [] }),
+  };
+}
+
+export function installOrderRefundTests(getEnv: () => UsMixedInstallation, capture: Payment,
   discountedOrder: () => Promise<{ orderId: string; clientId: string }>) {
   it("keeps a replayed full chargeback separate from refunds and allocations", async () => {
     const env = getEnv();
@@ -157,6 +167,77 @@ export function installOrderRefundTests(getEnv: () => LifecycleInstallation, cap
       expect(conflict.rows).toMatchObject([{ allocationStatus: "conflict", refundAllocations: [],
         evidencedRefundMinor: "7799" }]);
     } finally { await db.query("ROLLBACK"); db.release(); }
+  });
+
+  it.each([false, true])("refunds USD by posted position across restart, including paid shipping %s", async paidShipping => {
+    const env = getEnv();
+    const { orderId, clientId, total, selection, taxPostingSnapshot: posted } = await makeUsMixedOrder(env, { paidShipping });
+    expect(total).toBe(paidShipping ? 6972 : 6436);
+    const payment = await capture(orderId, new Date().toISOString(), total, "USD");
+    const { port, command, calls, evidence } = harness(env, orderId);
+    const sample = command(2);
+    const other = command(2);
+    const results = await Promise.allSettled([port.request(sample), port.request(other)]);
+    expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
+    expect(calls.map(c => c.money.amountMinor)).toEqual([1073]);
+    const accepted = results[0]!.status === "fulfilled" ? sample : other;
+    await payment.refund("partially_refunded", 1073, "1");
+    const restored = harness(env, orderId, false, calls.length);
+    const first = await restored.port.reconcile(evidence(accepted, 1));
+    expect(first.correction).toMatchObject({ fromMinor: 0, toMinor: 1073, positions: [
+      { originalPositionRef: posted.lines[1]!.originalPositionRef, netDeltaMinor: -1000, taxDeltaMinor: -73 },
+    ] });
+    expect(await restored.port.request(accepted)).toEqual({ ...first, replayed: true });
+    const rest = command();
+    const remaining = paidShipping ? 5899 : 5363;
+    expect(await restored.port.request(rest)).toMatchObject({ amountMinor: remaining });
+    await payment.refund("refunded", remaining, "2");
+    const final = await restored.port.reconcile(evidence(rest, 2));
+    expect(final.correction).toMatchObject({ fromMinor: 1073, toMinor: total, positions: [
+      { originalPositionRef: posted.lines[0]!.originalPositionRef, netDeltaMinor: -5000, taxDeltaMinor: -363 },
+      ...(paidShipping ? [{ originalPositionRef: posted.shipping!.originalPositionRef, netDeltaMinor: -500, taxDeltaMinor: -36 }] : []),
+    ] });
+    expect(await restored.port.reconcile(evidence(rest, 2))).toEqual({ ...final, replayed: true });
+    expect(restored.calls.map(c => c.money.amountMinor)).toEqual([remaining]);
+    const principalId = randomUUID();
+    await env.owner.query("UPDATE public.clients SET principal_id=$2 WHERE id=$1", [clientId, principalId]);
+    const buyer = await port.forAccount({ orderId, clientId, principalId });
+    expect(buyer).toEqual(await port.forOperator({ orderId }));
+    expect(orderRefunds.parse(buyer).map(row => row.amountMinor)).toEqual([1073, remaining]);
+    expect(JSON.stringify(buyer)).not.toContain("originalPositionRef");
+    const [{ refunds }] = (await env.runtime.query("SELECT public.payment_order_refunds($1) AS refunds", [orderId])).rows;
+    expect(JSON.stringify(refunds)).not.toContain("originalPositionRef");
+    expect(refunds).toEqual(buyer);
+    expect(await paidOrderState(env.runtime, orderId, true)).toMatchObject({ purchaseLines: selection.lines, refunds });
+    const account = createPostgresCustomerOrderHistoryReadStore(env.runtime, {
+      clientId, principalId, readInvoiceSummaries: async () => new Map(),
+    });
+    expect(await account.readCustomerOrder(clientId, orderId)).toMatchObject({
+      total_cents: total, purchase_lines: selection.lines, refunds,
+    });
+    const detail = await readCustomerOrderDetail(account, clientId, orderId, orderProjection("test"));
+    expect(detail?.order).toMatchObject({
+      subtotal: { amountMinor: 6000 }, shipping: { amountMinor: paidShipping ? 500 : 0 },
+      tax: { amountMinor: paidShipping ? 472 : 436 }, total: { currency: "USD", amountMinor: total },
+      lines: [{ lineKey: "cycle", purchaseMode: "subscription", total: { amountMinor: 5000 } },
+        { lineKey: "today", purchaseMode: "one_time", total: { amountMinor: 1000 } }],
+    });
+  });
+
+  it("exhausts the 73 cents of sales tax across two unit refunds", async () => {
+    const env = getEnv();
+    const { orderId, total } = await makeUsMixedOrder(env, { quantity: 2 });
+    const payment = await capture(orderId, new Date().toISOString(), total, "USD");
+    const { port, command, calls, evidence } = harness(env, orderId);
+    for (const [index, tax] of [[1, 37], [2, 36]] as const) {
+      const unit = command(2);
+      expect(await port.request(unit)).toMatchObject({ amountMinor: 500 + tax });
+      await payment.refund("partially_refunded", 500 + tax, String(index));
+      const settled = await port.reconcile(evidence(unit, index));
+      expect(settled.correction?.positions).toMatchObject([{ netDeltaMinor: -500, taxDeltaMinor: -tax }]);
+    }
+    await expect(port.request(command(2))).rejects.toThrow("payment_refund_quantity_exceeded");
+    expect(calls.map(c => c.money.amountMinor)).toEqual([537, 536]);
   });
 
   it("reverses the actual discounted units, inclusive VAT, then only the remaining payment including shipping", async () => {
@@ -424,12 +505,7 @@ export function installOrderRefundTests(getEnv: () => LifecycleInstallation, cap
     const account = createPostgresCustomerOrderHistoryReadStore(env.runtime, {
       clientId, principalId, readInvoiceSummaries: async () => new Map(),
     });
-    const detail = await readCustomerOrderDetail(account, clientId, orderId, {
-      automaticHoldSource: "test.hold", automaticReleaseSource: "test.release", orderReference: id => id,
-      presentation: { display: () => ({ title: sku, variantName: null, productSlug: sku, displayLabel: null, accentColor: null }) },
-      fulfillmentEvidence: () => ({ trackingReferences: [], trackingNumbers: [], trackingNumber: null,
-        trackingUrl: null, carrierKind: null, service: null, trackingTimeline: [] }),
-    });
+    const detail = await readCustomerOrderDetail(account, clientId, orderId, orderProjection(sku));
     expect(detail?.order).toMatchObject({ total: quote.totalGross, tax: quote.taxTotal, discount: quote.discountTotalGross,
       lines: [{ quantity: 2, total: { amountMinor: 7600 }, listTotal: { amountMinor: 7800 }, discount: { amountMinor: 200 } }] });
     const header = await account.readCustomerOrder(clientId, orderId);

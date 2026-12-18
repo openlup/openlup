@@ -32314,6 +32314,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/checkoutUsMixedFixture.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/coffeeStoreNorthStar.test.ts",
       "class": "public-output"
     },

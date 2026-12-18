@@ -54,6 +54,27 @@ function capture() {
   return { lane, requests, statements };
 }
 
+it("keeps the original ordered mixed lines in the invocation and rejects duplicate or incomplete identities before SQL", async () => {
+  const id = randomUUID();
+  const { lane, requests } = capture();
+  const lines = [
+    { lineKey: "renew", mode: "subscription", sku: "same", quantity: 2 },
+    { lineKey: "once", mode: "one_time", sku: "same", quantity: 1 },
+  ];
+  const command = {
+    operation: "lookup", identity: { installationRef: "shop-a", clientId: id, principalRef: id, scopeRef: id, evaluationKey: "mixed" },
+    invocation: { purpose: "final", mode: "subscription", cadence: { schemaVersion: 1, kind: "fixed_days", days: 28 },
+      lines, deliverySelector: "delivery", paymentSelector: "payment" },
+  };
+  expect(await beginTaxCalculation(lane, bytes(command))).toEqual({ kind: "missing" });
+  expect(requests).toEqual([command]);
+  for (const second of [{ ...lines[1], lineKey: "renew" }, { sku: "same", quantity: 1 }, { ...lines[1], mode: undefined }]) {
+    expectRefusal(await beginTaxCalculation(lane, bytes({ ...command, invocation: { ...command.invocation, lines: [lines[0], second] } })),
+      "/invocation/lines");
+  }
+  expect(requests).toHaveLength(1);
+});
+
 it("reports the invalid legacy pin kind before the destination version without entering the lane", async () => {
   const id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
   const { lane, requests } = capture();

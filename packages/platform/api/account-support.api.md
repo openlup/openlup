@@ -2352,7 +2352,7 @@ export {};
 ## dist/account-support/orderHistory.d.ts
 
 ```ts
-import type { CanonicalOrderMoneyLine, OrderMoneyHeaderRow, OrderMoneyItemRow, ReleasedProviderExceptionHold, ResolvedProviderExceptionRecovery } from "../commerce/contracts/index.js";
+import type { CanonicalOrderMoney, CanonicalOrderMoneyLine, OrderMoneyHeaderRow, OrderMoneyItemRow, ReleasedProviderExceptionHold, ResolvedProviderExceptionRecovery } from "../commerce/contracts/index.js";
 import type { AccountOrderSummary, AccountOrderDetailResponse, AccountOrderList, AccountOrderLine, AccountInvoiceSummary, AccountInvoiceDocument } from "./contracts/account.js";
 export declare const CUSTOMER_ORDERS_CONTRACT_VERSION: "customer.orders.v2";
 export type CustomerOrderHistoryRow = Record<string, unknown>;
@@ -2427,6 +2427,7 @@ export declare function decodeCustomerOrderCursor(cursor: string | null | undefi
     id: string;
 } | null;
 export declare function readCustomerOrderSummaries(store: CustomerOrderHistoryReadStore, clientId: string, limit: number, projection: CustomerOrderHistoryProjectionPort): Promise<AccountOrderList>;
+export declare function deriveCustomerOrderMoney(row: Row, lines?: Row[]): CanonicalOrderMoney;
 export declare function readCustomerOrderSummariesPage(store: CustomerOrderHistoryReadStore, clientId: string, input: CustomerOrderCursorPageInput, projection: CustomerOrderHistoryProjectionPort): Promise<CustomerOrderCursorPage>;
 export declare function readCustomerOrderDetail(store: CustomerOrderHistoryReadStore, clientId: string, orderId: string, projection: CustomerOrderHistoryProjectionPort): Promise<AccountOrderDetailResponse | null>;
 /** @experimental Only the accepted, logical checkout rows are customer-facing. Never expose the underlying metadata. */

@@ -14,10 +14,17 @@ const arm = z.enum(["fiscal_profile", "tax_calculation"]);
 const scope = z.strictObject({ installationRef: text.and(bytes(200)), clientId: uuid, principalRef: uuid, scopeRef: uuid, evaluationKey: text });
 const selectors = bytes(240).refine(value => value.trim() === value);
 const purpose = z.enum(["estimate", "final"]);
-const invocation = z.strictObject({ purpose, mode: z.enum(["one_time", "subscription"]),
+const purchaseMode = z.enum(["one_time", "subscription"]);
+const invocation = z.strictObject({ purpose, mode: purchaseMode,
   cadence: z.strictObject({ schemaVersion: z.literal(1), kind: z.literal("fixed_days"), days: z.number().int().min(1).max(3660) }).optional(),
-  lines: z.array(z.strictObject({ sku: selectors, quantity: z.number().int().min(1).max(99) })).min(1).max(50),
-  deliverySelector: selectors, paymentSelector: selectors });
+  lines: z.array(z.strictObject({ sku: selectors, quantity: z.number().int().min(1).max(99),
+    lineKey: selectors.max(128).optional(), mode: purchaseMode.optional() })).min(1).max(50),
+  deliverySelector: selectors, paymentSelector: selectors }).refine(({ lines, mode }) => {
+    if (lines.every(line => line.lineKey === undefined && line.mode === undefined)) return true;
+    return lines.every(line => line.lineKey !== undefined && line.mode !== undefined)
+      && new Set(lines.map(line => line.lineKey)).size === lines.length
+      && (mode === "subscription") === lines.some(line => line.mode === "subscription");
+  }, { path: ["lines"] });
 const common = { identity: scope, invocation };
 const coverage = z.strictObject({ accountRef: text, revision: text, digest });
 const fiscalRequest = z.strictObject({ basis: z.literal("inclusive"), taxDate: z.iso.datetime({ precision: 3 }) });
@@ -58,7 +65,8 @@ interface EvaluationScope {
     purpose: "final" | "estimate";
     mode: "one_time" | "subscription";
     cadence?: { schemaVersion: 1; kind: "fixed_days"; days: number };
-    lines: readonly { sku: string; quantity: number }[];
+    /** Supply both fields on every line for a keyed selection. Array order fixes source ordinals. */
+    lines: readonly { sku: string; quantity: number; lineKey?: string | undefined; mode?: "one_time" | "subscription" | undefined }[];
     deliverySelector: string;
     paymentSelector: string;
   };

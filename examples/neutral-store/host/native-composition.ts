@@ -57,7 +57,7 @@ import type { EmailTransport } from '@openlup/platform/communications';
 import type { InvoiceProviderPort } from '@openlup/platform/invoicing/contracts';
 import type { CreateExclusiveQuoteResponse } from '@openlup/platform/commerce/server/native-checkout';
 import type { CreateQuoteResponse } from '@openlup/platform/pricing';
-import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, paidOrderState } from './acquisition-predecessors.ts';
+import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, paidOrderState, repairPaidActivation } from './acquisition-predecessors.ts';
 import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type VerifiedActor } from './bindings.ts';
 import { createUsTaxLifecycleBridge, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
 import { composeWebhookWithTaxLifecycle, createTaxTransactionWebhookProcessor } from './tax-transactions.ts';
@@ -247,7 +247,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     taxLifecycle?: UsTaxLifecycleBridge;
     channelKey?: string;
     paymentRail?: PostgresProviderPaymentRail;
-    paymentAdapter?: PaymentAdapter;
+    /** Only the explicitly injected offline card fixture can exercise US mixed purchases. */
+    paymentAdapter?: PaymentAdapter & { offlineMixedCard?: true };
     paymentRailMode?: 'test' | 'live';
     paymentElement?: ApplicationBindings['paymentElement'];
     fulfillmentAdapters?: readonly FulfillmentProviderAdapter[];
@@ -424,6 +425,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       lane: taxLane,
       privacyRegistry: personalData,
       taxAdapter: effectiveTaxAdapter,
+      offline: !options?.taxAdapter && effectiveTaxLifecycle?.offline === true,
       ...(effectiveTaxLifecycle
         ? {
           linkCalculationId: effectiveTaxLifecycle.linkCalculationId,
@@ -528,6 +530,14 @@ export async function composeNativeBindings(connectionString: string, origin: Or
             const context = storedQuote.quote?.context as Record<string, unknown> | undefined;
             if (!context || !isAcceptedSubscriptionPurchase(storedQuote)) return;
             const methodRef = event.reusableMethod?.providerMethodRef?.trim();
+            if (context.purchaseSelection) {
+              // Legacy selections stay on the sandbox. The controlled card and operator
+              // repair share one lookup of the original verified attempt and saved method.
+              if (!methodRef || !offlineMixedCard || context.paymentChannel !== 'offline_card') return;
+              const result = await repairPaidActivation(pool, config, order.id);
+              if (result?.renewalAttachment !== 'complete') throw new Error('starter_renewal_attachment_pending');
+              return;
+            }
             const storedMethod = methodRef ? await paymentMethodStore.read(event.provider, methodRef) : null;
             if (!storedMethod || !storedMethod.active || storedMethod.status !== 'active'
               || storedMethod.client_id !== order.client_id) return;
@@ -614,6 +624,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   const channelKey = options?.channelKey ?? activePaymentRail?.provider ?? 'sandbox';
   // Sandbox simulator writes need the sandbox channel and no mounted provider rail, in test or live mode.
   const sandboxWrites = channelKey === 'sandbox' && !activePaymentRail;
+  const offlineMixedCard = options?.paymentAdapter?.offlineMixedCard === true
+    && options.paymentRailMode === 'test' && !options.paymentRail && activePaymentRail?.adapter === options.paymentAdapter;
   const actions: ApplicationBindings['actions'] = { ...capabilities.actions, 'storefront.catalogue': storefront.action,
     ...composeE4Capabilities(pool, async context => {
       const authorization = await operatorAuth.authorize(context.actor.sessionToken ?? '', { allowedRoles: ['admin'] });
@@ -622,7 +634,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       ...(quoteAcceptanceKeyring ? { keyring: quoteAcceptanceKeyring } : {}),
       ...(exclusiveTax ? { exclusiveTax } : {}),
       ...(options?.onQuoteDiagnostic ? { onQuoteDiagnostic: options.onQuoteDiagnostic } : {}),
-      channelKey, sandboxWrites,
+      channelKey, sandboxWrites, offlineMixedCard,
       ...(activePaymentRail ? { paymentRail: activePaymentRail } : {}),
       bindContact(session) {
         // The contact registrar owns a nested unit of the native draft transaction.
@@ -1092,6 +1104,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     ...(paymentElement ? { paymentElement } : {}),
     ...(Object.keys(ownedSeams).length > 0 ? { ownedSeams } : {}),
     sandboxPayments: sandboxWrites,
+    offlineMixedQuotes: exclusiveTax?.offline === true,
     resolveCatalogue: storefront.resolveCatalogue,
     async readAvailability(config, sku) {
       const stock = await createPostgresStockAvailability(pool, { sourceKey: `starter-demo:${config.id}`,

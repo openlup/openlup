@@ -141,6 +141,34 @@ test('a provider without unattended payments refuses a fresh subscription before
   assert.equal(writes, 0);
 });
 
+test('an older native installation cannot create a mixed US order with only the inclusive selection routine', async () => {
+  const { composePurchaseCapabilities } = await import('../host/purchase-composition.ts');
+  const config = structuredClone(selectConfiguration());
+  Object.assign(config.market, { country: 'US', currency: 'USD' });
+  Object.assign(config.purchase, { taxBasis: 'tax_exclusive', taxExclusive: { mode: 'test', channelKey: 'card_gateway', providerKey: 'card_gateway' } });
+  config.offer.purchaseSelectionVersion = 2;
+  const calls: string[] = [];
+  const db = { async connect() { return { release() {}, async query(sql: string) {
+    if (/pg_advisory|commerce_order_draft_receipts/.test(sql)) return { rows: [] };
+    calls.push(sql);
+    return { rows: [{ installed: sql.includes('commerce_checkout_purchase_selection_v2') }] };
+  } }; } } as unknown as Pool;
+  const actions = composePurchaseCapabilities(db, {} as never, undefined, {} as never, {
+    offlineMixedCard: true, exclusiveTax: { offline: true } as never, keyring: { current: 'x'.repeat(32) },
+    paymentRail: { provider: 'card_gateway', mode: 'test', adapter: {
+      capabilities: { unattended: 'supported', readback: 'supported' },
+    } } as never,
+  });
+  const result = await actions['checkout.create']!({
+    locale: config.market.defaultLocale, configuration: config.id, email: 'test@example.invalid', firstName: 'Example', lastName: 'Buyer',
+    country: 'US', subdivisionCode: 'CA', line1: '1 Example Lane', city: 'Example', postalCode: '94105', phone: '00000',
+    cart: { ...acceptedMixedPurchase().selection, configuration: config.id },
+  }, { config, actor: { customerRef: null, operatorRef: null }, commandKey: 'fixture-old-install' });
+  assert.deepEqual(result, { ok: false, code: 'purchase_mode_unavailable' });
+  assert.equal(calls.length, 1);
+  assert.match(calls[0]!, /commerce_checkout_us_mixed_v1/);
+});
+
 test('a marked purchase cannot finish attaching without the correct accepted schedule', async () => {
   const calls: string[] = [];
   const marked = { renewalScheduleRevision: 'schedule', renewalLegalRevision: 'v1' };
@@ -245,6 +273,35 @@ test('mixed activation uses only the accepted ordinal and re-evaluates the shipp
   Object.assign(promo.acceptedQuote.quote.context!, { purchaseSelection: selection });
   promo.acceptedQuote.quote.lines = purchase.acceptedQuote.quote.lines;
   assert.throws(() => retainedQuoteTerms(promo.acceptedQuote), /starter_quote_refresh_required/);
+});
+
+test('offline card activation retains only the recurring net price and rejects another settlement channel', async () => {
+  const { purchase, shippingTerms } = acceptedMixedPurchase();
+  purchase.settlementChannelKey = 'card_gateway';
+  const quote = purchase.acceptedQuote.quote;
+  const terms = { ...disclosure, pricingMode: 'net_fixed' };
+  Object.assign(quote, { taxIncluded: false });
+  Object.assign(quote.context!, { paymentChannel: 'offline_card', termsDisclosure: terms });
+  let registered;
+  const db = { async query(sql: string, values?: unknown[]) {
+    if (sql.includes('SELECT cadence_days')) return { rows: [{ cadence_days: 56 }] };
+    if (sql.includes('SELECT i.channel_key')) return { rows: [{ channel_key: purchase.settlementChannelKey, client_id: clientId }] };
+    if (sql.includes('subscription_register_renewal_purchase')) registered = JSON.parse(String(values![1]));
+    if (sql.includes('subscription_terms_acceptance_record')) return { rows: [{ row: { clientId, orderId, subscriptionId, ...terms } }] };
+    if (sql.includes('SELECT sku.id')) return { rows: [] };
+    return { rows: [{ response: { subscriptionId } }] };
+  } } as unknown as Pool;
+  assert.equal(await createInitialPurchaseActivation(db).activate(purchase), 'complete');
+  assert.deepEqual(registered, {
+    ...purchase.methodFacts, unattendedChargeAuthorizedAt: '1970-01-01T00:00:00.000000Z',
+    settlementChannelKey: 'card_gateway', stockSourceKey: 'fixture', templateId: 'fixture', cadenceDays: 56, currency: 'XXX',
+    shippingAmountMinor: 30, acquisitionRef: null,
+    renewalTerms: { version: 'native.renewal-terms.v1', shippingTerms, pricingMode: 'net_fixed',
+      linePricing: [{ sku: 'A', quantity: 1, unitAmountMinor: 100, isAddon: false, quoteLine: quote.lines[1] }] },
+    lines: [{ lineOrdinal: 2, sku: 'A', quantity: 1, unitAmountMinor: 100 }],
+  });
+  purchase.settlementChannelKey = 'sandbox';
+  await assert.rejects(createInitialPurchaseActivation(db).activate(purchase), /starter_subscription_settlement_mismatch/);
 });
 
 test('both webhook detection and paid activation refuse inconsistent v2 snapshots before writing', async () => {

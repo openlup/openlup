@@ -209,11 +209,15 @@
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
     "tests/postgres/checkoutPurchaseSelection.test.ts": [
+      "@src",
       "@starter",
       "tests/postgres/catalogPublicationFixture.ts",
       "tests/postgres/checkoutBundleFixture.ts",
       "tests/postgres/checkoutOrderRefunds.ts",
       "tests/postgres/checkoutPurchaseTemplate.ts",
+      "tests/postgres/checkoutUsMixedFixture.ts",
+      "tests/postgres/destinationDocumentFixture.ts",
+      "tests/postgres/destinationReceiptFixture.ts",
       "tests/postgres/subscriptionLifecycleClosureFixture.ts",
       "tests/postgres/subscriptionNativeFixture.ts",
       "tests/postgres/subscriptionRegistrationFixture.ts"
@@ -259,7 +263,10 @@
       "tests/postgres/checkoutRecoveryCart.ts",
       "tests/postgres/checkoutRecoveryCommerce.ts",
       "tests/postgres/checkoutRecoveryPrivacy.ts",
+      "tests/postgres/checkoutUsMixedFixture.ts",
       "tests/postgres/connectedStoreTransfer.fixture.ts",
+      "tests/postgres/destinationDocumentFixture.ts",
+      "tests/postgres/destinationReceiptFixture.ts",
       "tests/postgres/m14ConnectedCatchup.ts",
       "tests/postgres/m14OlderSnapshotRecovery.ts",
       "tests/postgres/m19NoticeFixture.ts",

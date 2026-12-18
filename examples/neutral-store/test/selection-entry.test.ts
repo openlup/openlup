@@ -250,6 +250,16 @@ test('returning through an unkeyed link preserves upgraded checkout keys only fo
   }
 });
 
+test('US single-mode carts retain their wire version when mixed checkout is available', () => {
+  const config = structuredClone(Object.values(configurations)[0]!);
+  config.offer.purchaseSelectionVersion = 2;
+  config.purchase.taxBasis = 'tax_exclusive';
+  for (const mode of ['one_time', 'subscription'] as const) {
+    const initial = selection(config, mode);
+    assert.equal(editableCart(config, initial), initial);
+  }
+});
+
 test('the per-line editor keeps identities across a reload, merges like modes and gives a removed item a new key', t => {
   const config = structuredClone(Object.values(configurations)[0]!);
   const initial = selection(config, 'subscription');

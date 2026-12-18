@@ -95,7 +95,9 @@ export { purchaseLabel } from './offer.ts';
 
 /** Only the cart editor opts a fresh selection into line modes. The order and its replay keep their wire version. */
 export function editableCart(config: StoreConfig, cart: CheckoutSelection): CheckoutSelection {
-  if (config.offer.purchaseSelectionVersion !== 2 || cart.schemaVersion === 2 || !cart.lines.length) return cart;
+  // The US editor accepts explicit mixed selections. A single-mode cart still uses its original checkout.
+  if (config.offer.purchaseSelectionVersion !== 2 || config.purchase.taxBasis === 'tax_exclusive'
+    || cart.schemaVersion === 2 || !cart.lines.length) return cart;
   return withPlan(config, cart.lines.map(line => ({ ...line, mode: cart.mode, lineKey: newLineKey() })), cart.cadenceDays);
 }
 

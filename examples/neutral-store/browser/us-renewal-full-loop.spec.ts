@@ -16,7 +16,7 @@ import { bindOfflineCardElement, offlineCardModule } from './card-payment-elemen
 import { composeNativeBindings } from '../host/native-composition.ts';
 import { createOriginPolicy } from '../host/origin-policy.ts';
 import { createUsTaxLifecycleBridge, resolveSubscriptionDestinationForTax } from '../host/us-exclusive-tax.ts';
-import { listSubscriptionTermsAcceptances } from '../host/acquisition-predecessors.ts';
+import { listSubscriptionTermsAcceptances, repairPaidActivation } from '../host/acquisition-predecessors.ts';
 import { readTaxTransaction } from '../host/tax-transactions.ts';
 import { createPrivateCapture } from '../host/private-capture.ts';
 import { runScheduledCare, runScheduledRenewal } from '../host/scheduled-renewal.ts';
@@ -400,11 +400,18 @@ async function readCapturedArtifacts(dir: string) {
 
 test.use({ storageState: { cookies: [], origins: [] } });
 
-test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> address NY->CA -> net_fixed renewal with CA tax & snapshot reuse -> webhook tax commit -> renewal receipt -> 1-click CX-1 cancel', async ({ page, baseURL }, info) => {
+for (const width of [0, 390, 1440]) test(width ? `US mixed order renews only the subscription twice at ${width}px` : 'US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> address NY->CA -> net_fixed renewal with CA tax & snapshot reuse -> webhook tax commit -> renewal receipt -> 1-click CX-1 cancel', async ({ page, baseURL }, info) => {
   test.skip(info.project.name !== primaryConfig.id, 'Run the full US commerce M1+M2+M3 renewal loop once on a disposable cloned PostgreSQL database');
   test.setTimeout(150_000);
 
   const usConfig = buildUsFullLoopStoreConfig();
+  const sample = usConfig.offer.products[1]!;
+  if (width) {
+    await page.setViewportSize({ width, height: 900 });
+    Object.assign(usConfig.offer, { purchaseSelectionVersion: 2, freeShippingFromMinor: 6000, subscriptionDiscountBps: 0 });
+    usConfig.offer.products[0]!.unitPrice.amountMinor = 5000;
+    sample.unitPrice.amountMinor = 1000;
+  }
   const entries = JSON.parse(readFileSync('.context/care-browser/fixtures.json', 'utf8')) as CareBrowserFixture[];
   const selected = entries.find(row => row.id === info.project.name && row.baseURL === baseURL) ?? entries.find(row => row.id === info.project.name);
   assert.ok(selected && selected.ownerUrl && selected.runtimeUrl, 'care-browser fixtures.json must provide ownerUrl and runtimeUrl');
@@ -461,8 +468,8 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
     usConfig.publicOrigin = usBaseUrl;
 
     const taxLifecycle = createUsTaxLifecycleBridge({ config: usConfig, ratesBps: { NY: 888, CA: 725 } });
-    const { adapter: paymentAdapter, createdIntents, setDeclineNextRenewal } = createOfflineFullLoopCardAdapter(WEBHOOK_SECRET);
-
+    const { adapter: unmarkedAdapter, createdIntents, setDeclineNextRenewal } = createOfflineFullLoopCardAdapter(WEBHOOK_SECRET);
+    const paymentAdapter = width ? { ...unmarkedAdapter, offlineMixedCard: true as const } : unmarkedAdapter;
     bindings = await composeNativeBindings(runtimeUrl, originPolicy, usConfig, keyring, pubPass, {
       taxLifecycle,
       paymentAdapter,
@@ -474,7 +481,7 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
     server.listen(port, '127.0.0.1');
     await once(server, 'listening');
 
-    const postAction = async (operation: string, data: Record<string, unknown>, key = randomUUID()) => {
+    const postAction = async (operation: string, data: Record<string, unknown>, key: string = randomUUID()) => {
       const response = await page.request.post(`${usBaseUrl}/api/actions/${operation}`, {
         headers: { Origin: usBaseUrl, 'X-Starter-Request': '1', 'Idempotency-Key': key },
         data,
@@ -486,24 +493,35 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
     await bindOfflineCardElement(page);
 
     const buyerEmail = `us-m3b-loop-${randomUUID().slice(0, 8)}@example.test`;
-    await page.goto(`${usBaseUrl}${routes.builder[primaryLocale]}`);
-    await page.getByRole('spinbutton').first().fill('1');
-    await page.locator('select[name="mode"]').selectOption('subscription');
-    await page.locator('select[name="cadenceDays"]').selectOption('30');
-    await page.locator('form.builder button[type="submit"]').click();
-    await page.goto(`${usBaseUrl}${routes.checkout[primaryLocale]}`);
-
-    const quotePromise = page.waitForResponse(res => res.url().endsWith('/api/actions/offer.validate'));
+    if (width) {
+      await page.goto(`${usBaseUrl}${routes.checkout[primaryLocale]}?mode=per_line&cadence=28&line=cycle:subscription:${primarySku}:1&line=today:one_time:${sample.sku}:1`);
+    } else {
+      await page.goto(`${usBaseUrl}${routes.builder[primaryLocale]}`);
+      await page.getByRole('spinbutton').first().fill('1');
+      await page.locator('select[name="mode"]').selectOption('subscription');
+      await page.locator('select[name="cadenceDays"]').selectOption('30');
+      await page.locator('form.builder button[type="submit"]').click();
+      await page.goto(`${usBaseUrl}${routes.checkout[primaryLocale]}`);
+    }
+    const state = width ? 'CA' : 'NY';
+    const quotePromise = page.waitForResponse(res => res.url().endsWith('/api/actions/offer.validate')
+      && (!width || res.request().postDataJSON().subdivisionCode === state));
     await page.locator('input[name="email"]').fill(buyerEmail);
     await page.locator('input[name="firstName"]').fill('Jordan');
     await page.locator('input[name="lastName"]').fill('Subscriber');
     await page.locator('input[name="phone"]').fill('+12125550199');
-    await page.locator('input[name="line1"]').fill('350 Fifth Ave');
-    await page.locator('input[name="city"]').fill('New York');
-    await page.locator('input[name="postalCode"]').fill('10118');
-    await page.locator('input[name="subdivisionCode"]').fill('NY');
+    await page.locator('input[name="line1"]').fill(width ? '100 Main St' : '350 Fifth Ave');
+    await page.locator('input[name="city"]').fill(width ? 'Beverly Hills' : 'New York');
+    await page.locator('input[name="postalCode"]').fill(width ? '90210' : '10118');
+    await page.locator('input[name="subdivisionCode"]').fill(state);
     await page.locator('input[name="subdivisionCode"]').press('Tab');
-    await quotePromise;
+    const reviewed = await (await quotePromise).json();
+    if (width) {
+      expect(reviewed).toMatchObject({ ok: true, value: { totalMinor: 6436, taxMinor: 436, shippingMinor: 0,
+        renewalSchedule: { nextTotalMinor: 5500, regularTotalMinor: 5500, regularCadenceDays: 28 } } });
+      await expect(page.locator('[data-rosca-disclosure-text]')).toHaveText(reviewed.value.renewalNotice.renderedDisclosure);
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    }
 
     const consentCheckbox = page.locator('input[name="termsAccepted"]');
     const placeOrderBtn = page.locator('button[data-openlup-action="place_order"]');
@@ -515,7 +533,8 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
     await expect(placeOrderBtn).toBeEnabled();
     const createPromise = page.waitForResponse(res => res.url().endsWith('/api/actions/checkout.create'));
     await placeOrderBtn.click();
-    const createBody = await (await createPromise).json() as {
+    const created = await createPromise;
+    const createBody = await created.json() as {
       ok: boolean;
       value?: { orderRef: string; total?: { amountMinor: number; currency: string } };
     };
@@ -583,7 +602,7 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
     );
     assert.ok(subRow);
     assert.equal(subRow.status, 'active');
-    assert.equal(subRow.cadence_days, 30);
+    assert.equal(subRow.cadence_days, width ? 28 : 30);
     assert.equal(subRow.pricing_mode, 'net_fixed');
     const agreedP1Minor = Number(subRow.agreed_unit_minor);
     const agreedShippingMinor = Number(subRow.shipping_minor);
@@ -597,6 +616,86 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
     assert.equal(acceptances.length, 1);
 
     const initialResolvedDest = await resolveSubscriptionDestinationForTax(ownerPool, subRow.id);
+    if (width) {
+      assert.equal(initialResolvedDest?.subdivisionCode, 'CA');
+      assert.deepEqual([initialPayableMinor, agreedP1Minor, agreedShippingMinor], [6436, 5000, 500]);
+      assert.equal(created.request().postDataJSON().renderedDisclosure, reviewed.value.renewalNotice.renderedDisclosure);
+      const replay = await postAction('checkout.create', created.request().postDataJSON(), created.request().headers()['idempotency-key']!);
+      expect(replay.body).toMatchObject({ ok: true, value: { orderRef: initialOrderId } });
+      assert.equal(createdIntents.length, 1);
+      assert.ok(await repairPaidActivation(ownerPool, usConfig, initialOrderId));
+      const control = await ownerPool.query(`SELECT count(*)::int AS terms FROM public.subscription_renewal_term_lines
+        WHERE subscription_id=$1`, [subRow.id]);
+      assert.deepEqual(control.rows, [{ terms: 1 }]);
+
+      const capture = createPrivateCapture(mailboxDir);
+      const run = () => runScheduledRenewal(runtimeUrl, usConfig, {
+        paymentAdapter, paymentRailMode: 'test', taxLifecycle, capture, publicOrigin: usBaseUrl,
+      });
+      await ownerPool.query("UPDATE public.subscription_cycles SET scheduled_at=now()-interval '29 days' WHERE subscription_id=$1", [subRow.id]);
+      for (const index of [1, 2, 3]) {
+        await ownerPool.query("UPDATE public.subscriptions SET next_cycle_at=now()-$2::int*interval '1 minute' WHERE id=$1",
+          [subRow.id, 4 - index]);
+        if (index === 1) {
+          for (const remount of [
+            { paymentAdapter: unmarkedAdapter, paymentRailMode: 'test', taxLifecycle },
+            { paymentAdapter, paymentRailMode: 'live', taxLifecycle },
+            { paymentAdapter, taxLifecycle },
+            { paymentAdapter, paymentRailMode: 'test', taxLifecycle: { ...taxLifecycle, offline: false } },
+          ] as const) {
+            const blocked = await runScheduledRenewal(runtimeUrl, usConfig, { ...remount, capture, publicOrigin: usBaseUrl });
+            expect(blocked).toMatchObject({ renewals: [{ subscriptionId: subRow.id, status: 'deferred', reason: 'starter_offline_renewal_rail_required' }] });
+            assert.equal(createdIntents.length, 1, 'a mismatched remount must never dispatch a renewal');
+          }
+        }
+        if (index === 3) setDeclineNextRenewal({ code: 'soft_retryable', declineReason: 'card_declined' });
+        const result = await run();
+        const intent: (typeof createdIntents)[number] | undefined = createdIntents[index];
+        assert.ok(intent, JSON.stringify(result));
+        assert.equal(intent.amountMinor, 5899);
+        assert.equal(intent.storedMethodRef, savedPaymentMethodRef);
+        if (index === 3) {
+          expect(result).toMatchObject({ renewals: [{ status: 'refused' }] });
+          break;
+        }
+        if (index === 1) {
+          const expireLease = () => ownerPool!.query(`UPDATE public.subscription_renewal_operations
+            SET claimed_at=now()-interval '10 minutes', lease_expires_at=now()-interval '1 minute'
+            WHERE subscription_id=$1 AND state='attempt_prepared'`, [subRow.id]);
+          await expireLease();
+          let reads = 0;
+          const blocked = await runScheduledRenewal(runtimeUrl, usConfig, {
+            paymentAdapter: { ...unmarkedAdapter, readbackPort: {
+              async readPayment(input) { reads++; return unmarkedAdapter.readbackPort.readPayment(input); },
+            } },
+            paymentRailMode: 'test', taxLifecycle, capture, publicOrigin: usBaseUrl,
+          });
+          expect(blocked).toMatchObject({ renewals: [{ status: 'awaiting_provider', reason: 'provider_unknown' }] });
+          assert.equal(reads, 0);
+          await expireLease();
+        }
+        await run(); // A pending payment cannot be dispatched a second time.
+        assert.equal(createdIntents.length, index + 1);
+        const data = JSON.stringify({ ...JSON.parse(initialWebhookPayload), id: `evt_renewed_${index}`,
+          intentRef: intent.intentRef, providerPaymentRef: intent.providerPaymentRef,
+          amountMinor: 5899, setupFutureUsage: undefined });
+        for (let delivery = 0; delivery < 2; delivery++) {
+          const response = await page.request.post(`${usBaseUrl}/api/webhooks/${PROVIDER_KIND}`, {
+            headers: { 'content-type': 'application/json', ...createSignedWebhookHeaders(data) }, data,
+          });
+          assert.equal(response.status(), 200, await response.text());
+        }
+        assert.equal(taxLifecycle.stats().commits, index + 1);
+      }
+      const orders = await ownerPool.query(`SELECT o.total_amount_minor::int AS charge, o.tax_minor::int AS tax,
+        count(*)::int AS items FROM public.commerce_orders o JOIN public.commerce_order_items i ON i.order_id=o.id
+        WHERE o.client_id=$1 AND o.status='paid' GROUP BY o.id ORDER BY charge DESC`, [subRow.client_id]);
+      assert.deepEqual(orders.rows, [{ charge: 6436, tax: 436, items: 2 },
+        { charge: 5899, tax: 399, items: 1 }, { charge: 5899, tax: 399, items: 1 }]);
+      assert.equal(createdIntents.length, 4);
+      assert.equal(taxLifecycle.stats().commits, 3);
+      return;
+    }
     assert.equal(initialResolvedDest?.subdivisionCode, 'NY');
     assert.equal(initialResolvedDest?.city, 'New York');
 
@@ -843,8 +942,9 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
     assert.ok((sealedUnavailable?.count ?? 0) >= 1, 'transient tax outage must seal an unavailable tax_calculations row');
 
     // Run #1 (immediately after outage clears): computes CA tax on P1, creates renewal order + pending tax_transactions, dispatches off-session charge!
+    // A v1 subscription on the same provider still renews without the mixed checkout marker.
     const renewalRun1 = await runScheduledRenewal(runtimeUrl, usConfig, {
-      paymentAdapter,
+      paymentAdapter: unmarkedAdapter,
       paymentRailMode: 'test',
       taxLifecycle: renewalTaxLifecycle,
       capture: mailboxCapture,

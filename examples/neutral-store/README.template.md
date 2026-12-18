@@ -29,7 +29,7 @@ With runtime database access, run
 If `truncated` is true, repeat the command with `--cursor` and the returned
 `nextCursor`. Pages reflect live state. Restart the scan to catch earlier changes.
 Escalate unresolved purchase groups using their cadence and status.
-Use sandbox repair only when `nextAction` is `repair-activation`.
+Use activation repair only when `nextAction` is `repair-activation`.
 
 For a read-only history, run
 `./lifecycle order-evidence <order-uuid> --configuration supplements`
@@ -49,7 +49,8 @@ The report shows the first 100 rows per list. If `truncated` is true, inspect
 the remaining records with the operator. Never charge, refund or restock
 from this report alone.
 
-For eligible sandbox orders, run `./lifecycle repair-activation` inside the
+For eligible sandbox or offline card test orders, run
+`./lifecycle repair-activation` inside the
 application container with the original order ID and configuration. See
 “Repair a paid sandbox subscription” in
 `node_modules/@openlup/core/docs/guide/concepts/checkout.md`.

@@ -383,7 +383,7 @@ test('US estimates rank product discounts with each candidate’s own shipping t
     return executeUsExclusiveQuote({
       bindings: {} as never,
       db: { async query<Row>() {
-        return { rows: [{ sku, price_entry_id: price, price_list_id: list, unit_price_minor: unit }] as unknown as Row[] };
+        return { rows: [{ line_key: 'line-1', price_entry_id: price, price_list_id: list, unit_price_minor: unit }] as unknown as Row[] };
       } },
       config: { ...config, offer: { ...offer, freeShippingFromMinor: threshold } },
       cart: { schemaVersion: 1, configuration: config.id, lines: [{ sku, quantity }], mode: 'one_time', cadenceDays: null },
@@ -445,7 +445,9 @@ test('US estimates use one store threshold across SKUs after the order discount,
     for (const lines of [items, [...items].reverse()]) {
       const { quote } = await executeUsExclusiveQuote({
         bindings: {} as never,
-        db: { async query<Row>() { return { rows: rows as unknown as Row[] }; } },
+        db: { async query<Row>() {
+          return { rows: rows.map(row => ({ ...row, line_key: `line-${lines.findIndex(line => line.sku === row.sku) + 1}` })) as unknown as Row[] };
+        } },
         config: { ...config, offer: { ...config.offer, shippingMinor, freeShippingFromMinor: threshold } },
         cart: { schemaVersion: 1, configuration: config.id, lines, mode: 'one_time', cadenceDays: null },
         products: [], payload: {}, actor: { customerRef: null },

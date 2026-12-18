@@ -742,7 +742,7 @@ With runtime database access, run
 If `truncated` is true, repeat the command with `--cursor` and the returned
 `nextCursor`. Pages reflect live state. Restart the scan to catch earlier changes.
 Escalate unresolved purchase groups using their cadence and status.
-Use sandbox repair only when `nextAction` is `repair-activation`.
+Use activation repair only when `nextAction` is `repair-activation`.
 
 For a read-only history, run
 `./lifecycle order-evidence <order-uuid> --configuration supplements`
