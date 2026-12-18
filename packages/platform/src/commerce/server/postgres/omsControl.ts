@@ -76,10 +76,16 @@ function mapSettlementStatus(status: unknown): OmsPaymentIntentRow["status"] {
 function mapOrderRow(row: RawRow, fallbackShippingAddressId?: string | null): OmsOrderRow {
   const meta = object(row.metadata);
   const pricing = object(meta.orderDraftSnapshot);
-  const totals = object(pricing.totals);
-  const taxMinor = intOrNull(row.tax_minor) ?? intOrNull(totals.taxTotal && object(totals.taxTotal).amountMinor);
+  const quote = object(object(meta.quoteSnapshot).quote);
+  const totals = object(Object.keys(object(pricing.totals)).length ? pricing.totals : quote);
+  const taxMinor = intOrNull(row.tax_minor) ?? intOrNull(totals.taxTotal && object(totals.taxTotal).amountMinor) ?? 0;
   const totalMinor = intOrZero(row.total_amount_minor ?? row.total_cents);
   const shippingId = nullableString(row.shipping_address_id) ?? nullableString(meta.shippingAddressId) ?? fallbackShippingAddressId ?? null;
+  const subtotalMinor = intOrNull(row.subtotal_cents) ?? intOrNull(totals.subtotalGross && object(totals.subtotalGross).amountMinor);
+  const discountMinor = intOrNull(row.discount_cents) ?? intOrNull(totals.discountTotalGross && object(totals.discountTotalGross).amountMinor);
+  const shippingMinor = intOrNull(row.shipping_cents) ?? intOrNull(totals.shippingGross && object(totals.shippingGross).amountMinor);
+  const shippingDiscountMinor = intOrNull(row.shipping_discount_cents)
+    ?? intOrNull(totals.shippingDiscountGross && object(totals.shippingDiscountGross).amountMinor);
   return {
     id: requiredString(row.id),
     order_number: nullableString(row.order_number) ?? nullableString(meta.orderNumber),
@@ -87,10 +93,10 @@ function mapOrderRow(row: RawRow, fallbackShippingAddressId?: string | null): Om
     status: requiredString(row.status) as OmsOrderRow["status"],
     mode: row.subscription_cycle_id ? "subscription_cycle" : "one_time",
     currency: nullableString(row.currency_code) ?? nullableString(row.currency) ?? "XTS",
-    subtotal_cents: intOrNull(row.subtotal_cents) ?? intOrNull(totals.subtotalGross && object(totals.subtotalGross).amountMinor),
-    discount_cents: intOrNull(row.discount_cents) ?? intOrNull(totals.discountTotalGross && object(totals.discountTotalGross).amountMinor),
-    shipping_cents: intOrNull(row.shipping_cents) ?? intOrNull(totals.shippingGross && object(totals.shippingGross).amountMinor),
-    shipping_discount_cents: intOrNull(row.shipping_discount_cents),
+    subtotal_cents: subtotalMinor,
+    discount_cents: discountMinor,
+    shipping_cents: shippingMinor,
+    shipping_discount_cents: shippingDiscountMinor,
     tax_cents: taxMinor,
     total_cents: totalMinor,
     metadata: Object.keys(meta).length ? meta : null,
@@ -158,18 +164,27 @@ function toContractOperation(row: OmsOperationRow): AdminCommerceOrderNoteRespon
 }
 
 function mapOrderItems(rows: RawRow[]): OmsOrderItemRow[] {
-  return rows.map((row) => ({
-    id: requiredString(row.id),
-    order_id: requiredString(row.order_id),
-    sku_id: nullableString(row.sku_id),
-    sku: nullableString(row.sku),
-    title: nullableString(row.title) ?? nullableString(row.sku),
-    quantity: Math.max(1, intOrZero(row.quantity)),
-    unit_price_cents: intOrNull(row.unit_amount_minor) ?? intOrNull(row.unit_price_cents),
-    total_cents: intOrNull(row.line_amount_minor) ?? intOrNull(row.total_cents),
-    product_snapshot: object(row.product_snapshot),
-    variant_snapshot: row.variant_snapshot ? object(row.variant_snapshot) : null,
-  }));
+  return rows.map((row) => {
+    const lineMinor = intOrNull(row.line_amount_minor) ?? intOrNull(row.total_cents) ?? 0;
+    const discountMinor = intOrNull(row.discount_allocated_cents) ?? intOrNull(row.promotion_discount_allocated_minor) ?? 0;
+    const effectiveTotal = intOrNull(row.effective_total_cents) ?? lineMinor;
+    return {
+      id: requiredString(row.id),
+      order_id: requiredString(row.order_id),
+      sku_id: nullableString(row.sku_id),
+      sku: nullableString(row.sku),
+      title: nullableString(row.title) ?? nullableString(row.sku),
+      quantity: Math.max(1, intOrZero(row.quantity)),
+      unit_price_cents: intOrNull(row.unit_amount_minor) ?? intOrNull(row.unit_price_cents),
+      total_cents: lineMinor,
+      discount_allocated_cents: discountMinor,
+      effective_total_cents: effectiveTotal,
+      effective_net_cents: intOrNull(row.effective_net_cents) ?? effectiveTotal,
+      vat_rate_bps: intOrNull(row.vat_rate_bps) ?? 0,
+      product_snapshot: object(row.product_snapshot),
+      variant_snapshot: row.variant_snapshot ? object(row.variant_snapshot) : null,
+    };
+  });
 }
 
 function mapFulfillmentOrders(rows: RawRow[]): OmsFulfillmentOrderRow[] {
@@ -558,10 +573,14 @@ export function createPostgresCommerceOmsPort(
         const value = object(error);
         const code = typeof value.code === "string" ? value.code : undefined;
         const msg = String(value.message ?? "");
-        if (msg.includes("commerce_oms_order_not_found")) {
+        if (code === "23503" || msg.includes("commerce_oms_order_not_found")) {
           throw new CommerceOmsConflictError("Commerce OMS order not found", { code: "order_not_found" });
         }
-        if (code === "23505" || msg.includes("commerce_oms_note_idempotency_conflict")) {
+        if (
+          code === "23505"
+          || msg.includes("commerce_order_note_idempotency_conflict")
+          || msg.includes("commerce_oms_note_idempotency_conflict")
+        ) {
           throw new CommerceOmsConflictError("Commerce OMS note idempotency conflict", { code: "23505" });
         }
         throw new CommerceOmsPersistenceError("Commerce OMS note insert failed", { code });

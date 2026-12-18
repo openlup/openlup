@@ -170,6 +170,9 @@ async function erasePostgresIdentity(db: PgQueryExecutor, subject: ResolvedPriva
     if (contactPrincipalId && contactPrincipalId !== id) {
       await db.query("SELECT public.platform_session_revoke_by_principal($1::text, clock_timestamp())", [contactPrincipalId]);
     }
+    if (subject.contactId !== id && subject.contactId !== contactPrincipalId) {
+      await db.query("SELECT public.platform_session_revoke_by_principal($1::text, clock_timestamp())", [subject.contactId]);
+    }
     await db.query("DELETE FROM public.customer_identity_challenges WHERE client_id = $1", [subject.contactId]);
     await db.query("SELECT public.commerce_order_notes_redact_for_client($1::uuid)", [subject.contactId]);
     await db.query(`UPDATE public.clients SET email = $2, first_name = NULL, last_name = NULL, phone = NULL,

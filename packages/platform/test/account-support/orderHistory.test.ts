@@ -364,13 +364,13 @@ it("paginates customer orders by cursor with batched companions and attaches pai
   expect(detail?.order.paidActivationGaps).toEqual([{ orderId: orderA, paidAt: createdA }]);
 });
 
-it("preserves sub-second precision when encoding nextCursor from a Postgres Date timestamp", async () => {
+it("preserves sub-second and PostgreSQL microsecond precision on nextCursor", async () => {
   const scope = "11111111-1111-4111-8111-111111111111";
   const orderA = "22222222-2222-4222-8222-222222222222";
   const orderB = "33333333-3333-4333-8333-333333333333";
   const createdA = new Date("2026-12-10T10:00:00.789Z");
   const createdB = new Date("2026-12-10T10:00:00.123Z");
-  const history = createPostgresCustomerOrderHistoryReadStore({
+  const historyDateOnly = createPostgresCustomerOrderHistoryReadStore({
     async query(sql) {
       if (sql.includes("to_regprocedure")) return { rows: [{ supported: false }] };
       if (sql.includes("SELECT count(*)::int AS total")) return { rows: [{ row: { total: 2 } }] };
@@ -383,9 +383,29 @@ it("preserves sub-second precision when encoding nextCursor from a Postgres Date
       return { rows: [] };
     },
   }, { principalId: scope, clientId: scope, readInvoiceSummaries: async () => new Map() });
-  const page = await readCustomerOrderSummariesPage(history, scope, { limit: 1 }, projection);
-  expect(decodeCustomerOrderCursor(page.nextCursor)).toEqual({
+  const datePage = await readCustomerOrderSummariesPage(historyDateOnly, scope, { limit: 1 }, projection);
+  expect(decodeCustomerOrderCursor(datePage.nextCursor)).toEqual({
     createdAt: "2026-12-10T10:00:00.789Z",
+    id: orderA,
+  });
+
+  const microCursor = "2026-12-10 10:00:00.789456+00";
+  const historyMicro = createPostgresCustomerOrderHistoryReadStore({
+    async query(sql) {
+      if (sql.includes("to_regprocedure")) return { rows: [{ supported: false }] };
+      if (sql.includes("SELECT count(*)::int AS total")) return { rows: [{ row: { total: 2 } }] };
+      if (sql.includes("FROM owned_orders o") && sql.includes("LIMIT $5")) {
+        return { rows: [
+          { row: { id: orderA, status: "paid", currency_code: "EUR", total_amount_minor: 1000, created_at: createdA, created_at_cursor: microCursor } },
+          { row: { id: orderB, status: "paid", currency_code: "EUR", total_amount_minor: 2000, created_at: createdB, created_at_cursor: "2026-12-10 10:00:00.123456+00" } },
+        ] };
+      }
+      return { rows: [] };
+    },
+  }, { principalId: scope, clientId: scope, readInvoiceSummaries: async () => new Map() });
+  const microPage = await readCustomerOrderSummariesPage(historyMicro, scope, { limit: 1 }, projection);
+  expect(decodeCustomerOrderCursor(microPage.nextCursor)).toEqual({
+    createdAt: microCursor,
     id: orderA,
   });
 });

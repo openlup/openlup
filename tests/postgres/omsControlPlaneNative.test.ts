@@ -178,7 +178,7 @@ it("executes sessions RPCs, customer payment methods RPC, OMS port notes/destina
   );
   await owner.query(
     `INSERT INTO public.commerce_destinations(id, client_id, address, purchase_order_id, registration_key, registration_fingerprint)
-     VALUES ($1, $2, '{"line1":"Main 1","city":"Warsaw","postalCode":"00-001","country":"PL"}'::jsonb, $3, $4, $5)`,
+     VALUES ($1, $2, '{"line1":"Main 1","city":"Example City","postalCode":"00-001","country":"ZZ"}'::jsonb, $3, $4, $5)`,
     [destinationId, clientId, orderId, `reg:${orderId}`, "c".repeat(64)],
   );
   await owner.query(
@@ -213,10 +213,17 @@ it("executes sessions RPCs, customer payment methods RPC, OMS port notes/destina
   expect(methods).toHaveLength(1);
   expect(methods[0]?.id).toBe(paymentMethodId);
 
-  // 3. OMS port under oms_runtime: listOrders, getOrderDetail (destination + notes), addNote (null actor + operator actor + replay + conflict)
+  // 3. OMS port under oms_runtime: listOrders, getOrderDetail (destination + notes), addNote (null actor + operator actor + replay + conflict + missing order)
   const oms = createPostgresCommerceOmsPort(runtime);
-  const omsList = await oms.listOrders({ page: 1, pageSize: 25, search: "OL-9001" });
+  const omsList = await oms.listOrders({ page: 1, pageSize: 25, search: "OL-9001", sort: "created_desc" });
   expect(omsList.orders.some(o => o.orderId === orderId)).toBe(true);
+
+  await expect(oms.addNote({
+    idempotencyKey: `note-missing-${randomUUID()}`,
+    orderId: randomUUID(),
+    actorUserId: "",
+    note: "Missing order note",
+  })).rejects.toMatchObject({ name: "CommerceOmsConflictError", details: { code: "order_not_found" } });
 
   const nullAuthorKey = `note-null-${randomUUID()}`;
   const noteNullAuthor = await oms.addNote({
@@ -255,7 +262,7 @@ it("executes sessions RPCs, customer payment methods RPC, OMS port notes/destina
   expect(noteWithOperator.operation.actorUserId).toBe(operatorId);
 
   const detail = await oms.getOrderDetail({ orderId });
-  expect(detail?.order.shippingAddress).toMatchObject({ id: destinationId, city: "Warsaw", country: "PL" });
+  expect(detail?.order.shippingAddress).toMatchObject({ id: destinationId, city: "Example City", country: "ZZ" });
   expect(detail?.order.operations.some(op => op.type === "support_note" && op.payload.note === "Operator note")).toBe(true);
 
   // 4. Privacy redaction + principal session revocation via RPCs under runtime

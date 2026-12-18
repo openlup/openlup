@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
+import { CommerceOmsConflictError } from '@openlup/platform/commerce';
 import {
   OMS_CSV_EXPORT_MAX_ROWS,
   formatOmsOrdersCsv,
@@ -99,18 +100,27 @@ export function composeAdminPortalActions(input: {
       if (!actor) return refused('operator_required');
       const parsed = operatorSchemas.omsAddNoteInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      const res = await oms.addNote({
-        idempotencyKey: context.commandKey,
-        orderId: parsed.data.orderId,
-        note: parsed.data.note,
-        actorUserId: actor.commerceOperatorId ?? '',
-        metadata: {
-          visibility: parsed.data.visibility,
-          source: 'admin_workspace',
-          operatorPrincipalId: actor.operatorPrincipalId,
-        },
-      });
-      return success(res, res.replayed);
+      try {
+        const res = await oms.addNote({
+          idempotencyKey: context.commandKey,
+          orderId: parsed.data.orderId,
+          note: parsed.data.note,
+          actorUserId: actor.commerceOperatorId ?? '',
+          metadata: {
+            visibility: parsed.data.visibility,
+            source: 'admin_workspace',
+            operatorPrincipalId: actor.operatorPrincipalId,
+          },
+        });
+        return success(res, res.replayed);
+      } catch (error) {
+        if (error instanceof CommerceOmsConflictError) {
+          return error.details?.code === 'order_not_found'
+            ? refused('starter_order_not_found')
+            : refused('starter_idempotency_conflict');
+        }
+        throw error;
+      }
     },
 
     'operator.omsExportCsv': async (payload, context) => {

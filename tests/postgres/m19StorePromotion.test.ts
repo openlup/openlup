@@ -222,8 +222,8 @@ it("exposes reduced control-plane reads and preserves named rich-projection refu
   expect(await port.getOrderDetail({ view: "control_plane_v1", orderId: value.id })).toMatchObject({ order: { orderId: value.id, money: { amountMinor: 900, currency: "XXX" } } });
   expect(await port.getOrderDetail({ view: "control_plane_v1", orderId: randomUUID() })).toBeNull();
   const rich = commerce.createPostgresCommerceOmsPort(runtime);
-  expect(() => rich.listOrders({} as never)).toThrow("rich managed projection is unavailable");
-  expect(() => rich.getOrderDetail({} as never)).toThrow("rich managed projection is unavailable");
+  expect((await rich.listOrders({ page: 1, pageSize: 100, sort: "created_desc" })).orders.some(row => row.orderId === value.id)).toBe(true);
+  expect(await rich.getOrderDetail({ orderId: randomUUID() })).toBeNull();
 });
 
 it("heals only delivered system holds, refuses human holds and replays without another release", async () => {

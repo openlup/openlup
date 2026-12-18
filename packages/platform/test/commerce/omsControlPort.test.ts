@@ -218,4 +218,20 @@ describe("createPostgresCommerceOmsPort read + notes + CSV export", () => {
       expect((error as { code: string }).code).toBe("oms_export_row_limit_exceeded");
     }
   });
+
+  it("maps SQLSTATE 23503 foreign-key violation in addNote to CommerceOmsConflictError order_not_found", async () => {
+    const port = createPostgresCommerceOmsPort({
+      query: vi.fn(async () => {
+        const err = Object.assign(new Error("insert or update on table \"commerce_order_notes\" violates foreign key constraint"), { code: "23503" });
+        throw err;
+      }),
+    } as unknown as PgQueryExecutor);
+
+    await expect(port.addNote({
+      idempotencyKey: "missing-order-note-key-1",
+      orderId: ORDER_1,
+      actorUserId: ACTOR_1,
+      note: "Order missing",
+    })).rejects.toMatchObject({ name: "CommerceOmsConflictError", details: { code: "order_not_found" } });
+  });
 });

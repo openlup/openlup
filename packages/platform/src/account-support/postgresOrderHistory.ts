@@ -22,7 +22,7 @@ export function createPostgresCustomerOrderHistoryReadStore(
       refundReaderSupported = probe.rows[0]?.supported === true;
     }
     const result = await rows(`
-      SELECT o.*, cycle.subscription_id${refundReaderSupported ? ", public.payment_order_refunds(o.id) AS refunds" : ""} FROM owned_orders o
+      SELECT o.*, o.created_at::text AS created_at_cursor, cycle.subscription_id${refundReaderSupported ? ", public.payment_order_refunds(o.id) AS refunds" : ""} FROM owned_orders o
       LEFT JOIN public.subscription_cycles cycle ON cycle.id=o.subscription_cycle_id ${predicate}`, values);
     return result.map(row => header(row, detail));
   };
@@ -57,7 +57,9 @@ export function createPostgresCustomerOrderHistoryReadStore(
       const tail = pageRows[pageRows.length - 1];
       const nextCursor = hasMore && tail
         ? encodeCustomerOrderCursor({
-          createdAt: tail.created_at instanceof Date ? tail.created_at.toISOString() : text(tail.created_at),
+          createdAt: typeof tail.created_at_cursor === "string" && tail.created_at_cursor.length > 0
+            ? tail.created_at_cursor
+            : tail.created_at instanceof Date ? tail.created_at.toISOString() : text(tail.created_at),
           id: text(tail.id),
         })
         : null;

@@ -673,7 +673,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     if (typeof payload.token !== 'string' || !operationTypes['auth.verify'].input.shape.token.safeParse(payload.token, { jitless: true }).success || !context.setCookie) return refused('starter_input_invalid');
     const session = await (kind === 'customer' ? customer.verifyChallenge(payload.token) : operator.verifyChallenge(payload.token));
     if (!session) return refused('starter_auth_invalid');
-    sessions.revoke(context.actor.sessionToken);
+    await Promise.resolve(sessions.revoke(context.actor.sessionToken));
     context.setCookie(sessions.cookie(session.accessToken));
     return success({ expiresAt: session.expiresAt });
   };
@@ -702,7 +702,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     return success({ accepted: true });
   };
   actions['auth.signOut'] = async (_payload, context) => {
-    sessions.revoke(context.actor.sessionToken);
+    await Promise.resolve(sessions.revoke(context.actor.sessionToken));
     context.setCookie?.(sessions.clearCookie());
     return success({ signedOut: true });
   };

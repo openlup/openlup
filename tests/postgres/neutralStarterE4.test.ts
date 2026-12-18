@@ -509,7 +509,7 @@ it('all three operation limits preserve the complete effect snapshot over replay
   expect(removed.body.code).toBe('starter_operation_unknown');
   for (const host of hosts) {
     const status = (await action('application.status', {}, operatorCookie, randomUUID(), host.baseURL)).body.value.bindings;
-    expect(status.length).toBe(80);
+    expect(status.length).toBe(114);
     expect(status.find((item: { operation: string }) => item.operation === 'account.cart'))
       .toMatchObject({ declared: true, bound: false });
     expect(status.find((item: { operation: string }) => item.operation === 'operator.catalogPublication'))
@@ -518,7 +518,7 @@ it('all three operation limits preserve the complete effect snapshot over replay
       .toMatchObject({ declared: true, bound: true });
     expect(status.find((item: { operation: string }) => item.operation === 'catalogue.demoTarget'))
       .toMatchObject({ declared: true, bound: false });
-    expect(status.filter((item: { bound: boolean }) => item.bound)).toHaveLength(73);
+    expect(status.filter((item: { bound: boolean }) => item.bound)).toHaveLength(107);
     for (const operation of Object.keys(operationLimits)) {
       expect(status.find((item: { operation: string }) => item.operation === operation).bound).toBe(false);
     }

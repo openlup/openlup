@@ -30,12 +30,22 @@ it("pseudonymization preserves contact IDs, auth links and unrelated subjects wh
   expect(other).toEqual(beforeOther);
   const calls = query.mock.calls;
   expect(calls).toContainEqual(["SELECT public.platform_session_revoke_by_principal($1::text, clock_timestamp())", [P]]);
+  expect(calls).toContainEqual(["SELECT public.platform_session_revoke_by_principal($1::text, clock_timestamp())", [C]]);
   expect(calls).toContainEqual(["DELETE FROM public.customer_identity_challenges WHERE client_id = $1", [C]]);
   expect(calls).toContainEqual(["SELECT public.commerce_order_notes_redact_for_client($1::uuid)", [C]]);
   expect(calls).toContainEqual(["DELETE FROM public.operator_identity_challenges WHERE principal_id = $1", [P]]);
   expect(calls.some(([sql]) => /DELETE FROM public.(clients|platform_human_principals)/.test(sql))).toBe(false);
   expect(calls.some(([sql]) => sql.includes("phase <> 'accepted'"))).toBe(true);
   expect(calls.some(([sql]) => sql.includes("old_value - 'email_key'"))).toBe(true);
+
+  const unlinked = executor();
+  await createPostgresPrivacyStore().eraseIdentity(
+    unlinked.db,
+    { contactId: C, principalId: null, identity: { contact: { id: C, principal_id: null, email: "guest@example.com", metadata: {} }, membership: null } },
+    actor,
+    `erased+${K}@identity.invalid`,
+  );
+  expect(unlinked.query.mock.calls).toContainEqual(["SELECT public.platform_session_revoke_by_principal($1::text, clock_timestamp())", [C]]);
 });
 it("self-erasure and machine principals refuse without writes; active membership uses guarded authority", async () => {
   const f = executor(); const store = createPostgresPrivacyStore();
