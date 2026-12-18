@@ -1245,8 +1245,10 @@ price in the existing database.
 From the extracted application root, run `docker compose ls` and set `PROJECT`
 to the existing starter project for that directory. Set `PORT` to the port
 used at installation. The example uses `4319`. Leave the database and application
-running so the rebuild can reuse the application's start command, including
-its active configuration.
+running so the rebuild can reuse the application's start command and healthcheck.
+These keep the active configuration and, when configured, the public origin's
+Host header. The example stops before rebuilding if either contains a dollar
+sign that Compose might interpolate.
 
 ```sh
 export PROJECT=your-starter-project
@@ -1271,18 +1273,37 @@ export PORT=4319
     printf '%s\n' 'Run this from the selected project’s application directory.' >&2
     exit 1
   fi
-  START_COMMAND=$(docker inspect --type container --format '{{json .Config.Cmd}}' "$APPLICATION")
-  OVERRIDE=$(node -e '
-    const [source, port] = process.argv.slice(1);
-    const args = JSON.parse(source);
-    if (!Array.isArray(args) || !args.includes("serve-demo") ||
-        !args.includes("--port") || args[args.indexOf("--port") + 1] !== port) {
-      console.error("Use the running starter and its installed listener port.");
+  APPLICATION_CONFIG=$(docker inspect --type container --format \
+    '{"command":{{json .Config.Cmd}},"test":{{with .Config.Healthcheck}}{{json .Test}}{{else}}null{{end}}}' "$APPLICATION")
+  OVERRIDE=$(printf '%s\n' "$APPLICATION_CONFIG" | node -e '
+    const [port] = process.argv.slice(1);
+    function refuse(message) {
+      console.error(message);
       process.exit(1);
     }
-    const command = args.map(arg => arg.replaceAll("$", () => "$$"));
-    console.log(JSON.stringify({ services: { application: { command } } }));
-  ' "$START_COMMAND" "$PORT")
+    let configuration;
+    try {
+      configuration = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+    } catch {
+      refuse("Could not read the running application command and healthcheck.");
+    }
+    const { command, test } = configuration ?? {};
+    const isVector = value => Array.isArray(value) && value.length > 0 &&
+      value.every(item => typeof item === "string" && item.length > 0);
+    if (!isVector(command) || !isVector(test) || test.length < 2 ||
+        !["CMD", "CMD-SHELL"].includes(test[0])) {
+      refuse("Use a running starter with a command and an active healthcheck.");
+    }
+    const portFlag = command.indexOf("--port");
+    if (!command.includes("serve-demo") || portFlag < 0 ||
+        portFlag !== command.lastIndexOf("--port") || command[portFlag + 1] !== port) {
+      refuse("Use the running starter and its installed listener port.");
+    }
+    if ([...command, ...test].some(item => item.includes("$"))) {
+      refuse("The running command or healthcheck contains a dollar sign that Compose could interpolate.");
+    }
+    console.log(JSON.stringify({ services: { application: { command, healthcheck: { test } } } }));
+  ' "$PORT")
   if [ ! -r "$RUNTIME_SOURCE" ]; then
     printf '%s\n' 'Restore access to the project’s existing runtime credential file.' >&2
     exit 1
