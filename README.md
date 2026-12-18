@@ -26,6 +26,10 @@ subscriptions, renewals, dunning and payment recovery. Your application owns its
 brand, catalogue, policies and integrations; OpenLup supplies the engine and its
 contracts, and takes no share of your revenue.
 
+Shaped by real subscription-commerce work at [Velipet](https://velipet.com/)
+and designed for development with AI agents, OpenLup combines explicit domain
+boundaries, typed ports and executable contract checks.
+
 **Who it is for.** Teams that build with an AI coding agent and run a physical-goods
 business where subscriptions are the lever: consumables, refills, boxes. The code, the
 data and the hosting stay yours. A one-product store
