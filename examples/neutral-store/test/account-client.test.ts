@@ -414,25 +414,35 @@ test('classicEditorPage bundleEditor guards async handlers on dispose and replac
 });
 
 test('shopper entrypoints and storefront blocks remain isolated from admin workspace and host modules', async () => {
-  const { readdirSync, readFileSync } = await import('node:fs');
+  const { existsSync, readdirSync, readFileSync } = await import('node:fs');
   const { join, resolve } = await import('node:path');
   const starterRoot = resolve(import.meta.dirname, '..');
   const pagesDir = join(starterRoot, 'client/pages');
   const adminDir = join(starterRoot, 'client/admin');
-  const blocksDir = resolve(starterRoot, '../storefront-fixture-ui/blocks/src');
+  const templateBlocksDir = join(starterRoot, 'templates/owned-client/unit/src');
+  const repoBlocksDir = resolve(starterRoot, '../storefront-fixture-ui/blocks/src');
 
-  for (const file of readdirSync(pagesDir).filter(name => /\.(?:ts|tsx)$/u.test(name))) {
+  const pageFiles = readdirSync(pagesDir).filter(name => /\.(?:ts|tsx)$/u.test(name));
+  assert.ok(pageFiles.length > 0, 'client/pages must contain source files');
+  for (const file of pageFiles) {
     const text = readFileSync(join(pagesDir, file), 'utf8');
     assert.doesNotMatch(text, /(?:from|import\s*\()\s*['"][^'"]*(?:owned\/host-mount|(?:\.\.\/)+host\/)/u, `${file} must not import host modules`);
     if (file !== 'operator.ts') {
       assert.doesNotMatch(text, /client\/admin|\.\.\/admin\//u, `shopper page ${file} must not import admin workspace`);
     }
   }
-  for (const file of readdirSync(blocksDir).filter(name => /\.(?:ts|tsx)$/u.test(name))) {
-    const text = readFileSync(join(blocksDir, file), 'utf8');
-    assert.doesNotMatch(text, /(?:client\/admin|owned\/host-mount|\/host\/)/u, `storefront block ${file} must remain isolated`);
+  const blockDirs = [templateBlocksDir, ...(existsSync(repoBlocksDir) ? [repoBlocksDir] : [])];
+  for (const dir of blockDirs) {
+    const blockFiles = readdirSync(dir).filter(name => /\.(?:ts|tsx)$/u.test(name));
+    assert.ok(blockFiles.length > 0, `${dir} must contain storefront block files`);
+    for (const file of blockFiles) {
+      const text = readFileSync(join(dir, file), 'utf8');
+      assert.doesNotMatch(text, /(?:client\/admin|owned\/host-mount|\/host\/)/u, `storefront block ${file} must remain isolated`);
+    }
   }
-  for (const file of readdirSync(adminDir).filter(name => /\.ts$/u.test(name))) {
+  const adminFiles = readdirSync(adminDir).filter(name => /\.ts$/u.test(name));
+  assert.ok(adminFiles.length > 0, 'client/admin must contain source files');
+  for (const file of adminFiles) {
     const text = readFileSync(join(adminDir, file), 'utf8');
     assert.doesNotMatch(text, /(?:owned\/host-mount|(?:\.\.\/)+host\/)/u, `admin module ${file} must not import host modules`);
   }
