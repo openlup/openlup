@@ -441,7 +441,7 @@ cycles alone cannot prevent timed resume.
 
 ## Resume a paid renewal after a stock shortage
 
-Use the stable `stockWaitHealth` function from `@openlup/platform/subscriptions`
+Use `stockWaitHealth` from `@openlup/platform/subscriptions`
 to compare authorized evidence with your existing alerts. Pass the same
 observation time to both checks. The function returns one result per input
 row in order and a separate stalled count. A secured case without a block
@@ -458,9 +458,9 @@ export function compare(rows: readonly StockWaitReadProjection[], at: Date, aler
 }
 ```
 
-The projection and its state and notice types are stable on both entries.
-The database reader, admin page, operator summary and timeline remain
-experimental. Import `createPostgresStockWaitReads` and `stockWaitTimeline` from
+Check the [symbol exceptions](../reference/maturity.md) separately for
+the projection, database reader, admin page, operator summary and timeline.
+Import `createPostgresStockWaitReads` and `stockWaitTimeline` from
 `@openlup/platform/subscriptions`. For a native subscription, set
 `graph: "native"` in `options` and supply the `withReadSnapshot`,
 `authorizeOperator`, `authorizeEvidence` and `readOwnedAccount` callbacks.

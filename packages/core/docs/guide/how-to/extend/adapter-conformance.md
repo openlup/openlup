@@ -2,7 +2,7 @@
 
 Check an email or marketing-sync adapter against offline fixtures before
 connecting it to external services. Use `runCommunicationsAdapterConformance`
-from the stable Node-only `@openlup/platform/communications` entry.
+from the Node-only `@openlup/platform/communications` entry.
 Its re-export from `@openlup/platform/communications/testing` is for tests only.
 
 ## Run the example
