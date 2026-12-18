@@ -7,24 +7,28 @@
  * classifier is the starter's. The witness supplies only the transport target,
  * a page's tab storage, the clock and the identifier source.
  */
+import { signInForOrder, verifyAccountRecovery } from './neutralStoreCutoverAccount.js';
+import { cronSecret, holdRenewal, proveWorkerHandover, renewalMount } from './neutralStoreWorkerHandover.js';
+import { installAccountCart } from '../../examples/neutral-store/installation/account-cart.js';
 import { proveSavedCart } from './neutralStoreSavedCart.js';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { env as processEnvironment } from 'node:process';
-import { Pool } from 'pg';
+import { Client, Pool, escapeLiteral } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
 import { createPurchaseContinuation } from '@openlup/platform/storefront';
 import { applyDemoSeed, demonstrationMarker } from '../../examples/neutral-store/installation/install.ts';
+import type { StoreConfig } from '../../examples/neutral-store/shared/config.ts';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
 import { actionRequestTimeoutMs, type ActionInput, type ActionResult, type Operation } from '../../examples/neutral-store/shared/api.ts';
 import { isRecord } from '../../examples/neutral-store/shared/offer.ts';
 import { checkoutRecordKey, createCheckoutBindings } from '../../examples/neutral-store/shared/storefront-bindings.ts';
-import { closePostgres, dockerAvailable, postgresTeardownTimeoutMs, runPostgresContainer,
+import { closePostgres, dockerAvailable, postgresTeardownTimeoutMs, reservePort, runPostgresContainer,
   waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
 
 const config = Object.values(configurations)[0]!;
@@ -39,10 +43,10 @@ let base: string;
 
 /** The starter's action wire against the witness host: an absolute URL and the browser's `Origin`. */
 async function action(operation: Operation, payload: ActionInput, key: string = randomUUID(),
-  timeoutMs: number = actionRequestTimeoutMs): Promise<ActionResult> {
-  const response = await fetch(`${base}/api/actions/${operation}`, {
+  timeoutMs: number = actionRequestTimeoutMs, origin = base): Promise<ActionResult> {
+  const response = await fetch(`${origin}/api/actions/${operation}`, {
     method: 'POST', body: JSON.stringify(payload), signal: AbortSignal.timeout(timeoutMs),
-    headers: { Origin: base, 'Content-Type': 'application/json', 'X-Starter-Request': '1', 'Idempotency-Key': key },
+    headers: { Origin: origin, 'Content-Type': 'application/json', 'X-Starter-Request': '1', 'Idempotency-Key': key },
   });
   return await response.json() as ActionResult;
 }
@@ -69,18 +73,19 @@ async function reviewed(email: string) {
  * One buyer page: the controller over the starter's bindings and real actions, with tab storage that survives
  * the page. `loseAnswers` creates reach the host but their answers are lost in transport.
  */
-function purchase(options: { loseAnswers?: number; tab?: Map<string, string> } = {}) {
+function purchase(options: { loseAnswers?: number; tab?: Map<string, string>; origin?: string; configuration?: string } = {}) {
+  const configuration = options.configuration ?? config.id;
   const tab = options.tab ?? new Map<string, string>();
   const operations: string[] = [];
   const keys = new Set<string>();
   let lose = options.loseAnswers ?? 0;
   const checkout = createCheckoutBindings({
-    configuration: config.id,
+    configuration,
     storage: { getItem: name => tab.get(name) ?? null, setItem: (name, value) => { tab.set(name, value); }, removeItem: name => { tab.delete(name); } },
     act: async (operation, input, commandKey, timeoutMs) => {
       operations.push(operation);
       if (operation === 'checkout.create') keys.add(commandKey);
-      const answer = await action(operation, input, commandKey, timeoutMs);
+      const answer = await action(operation, input, commandKey, timeoutMs, options.origin);
       if (operation !== 'checkout.create' || lose === 0) return answer;
       lose -= 1;
       return { ok: false, code: 'starter_transport_unavailable' };
@@ -91,7 +96,7 @@ function purchase(options: { loseAnswers?: number; tab?: Map<string, string> } =
     locale: () => 'en',
   });
   const c = createPurchaseContinuation(checkout.bindings);
-  const stored = () => { const raw = tab.get(checkoutRecordKey(config.id)); return raw === undefined ? null : JSON.parse(raw) as Record<string, unknown>; };
+  const stored = () => { const raw = tab.get(checkoutRecordKey(configuration)); return raw === undefined ? null : JSON.parse(raw) as Record<string, unknown>; };
   return { c, operations, keys, stored, tab };
 }
 
@@ -103,25 +108,131 @@ const orderStatus = async (orderRef: unknown) => (await owner!.query<{ status: s
   'SELECT status FROM public.commerce_orders WHERE id=$1', [orderRef])).rows[0]?.status;
 const address = (label: string) => `continuation-${label}-${randomUUID().slice(0, 8)}@example.test`;
 
-describe('purchase continuation over the neutral starter', () => {
-  beforeAll(async () => {
-    if (!await dockerAvailable()) throw new Error('Purchase continuation proof requires Docker PostgreSQL');
-    container = await runPostgresContainer({ name: `starter-continuation-${process.pid}`, database: 'neutral_store', password: 'synthetic-conformance' });
+async function seed(container: PostgresContainer, config: StoreConfig) {
+  const pools: Pool[] = [];
+  try {
     if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error('Purchase continuation PostgreSQL unavailable');
-    owner = new Pool({ connectionString: container.connectionString });
+    const owner = new Pool({ connectionString: container.connectionString });
+    pools.push(owner);
     for (const role of ['starter_runtime', 'starter_restore']) {
-      await owner.query(`CREATE ROLE ${role} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance'`);
+      await owner.query(`CREATE ROLE ${role} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD ${escapeLiteral(new URL(container.connectionString).password)}`);
     }
     const installation = { generation: 'qualified-v2', roleMode: 'installer-managed', bootstrapLogin: 'postgres',
       migrationLogin: 'postgres', runtimeLogin: 'starter_runtime', restoreLogin: 'starter_restore' } as const;
-    migration = new Pool({ connectionString: container.connectionString, options: qualifiedPostgresStartupOptions(installation) });
-    const runner = createPlatformPostgresMigrationRunner({ connectionString: container.connectionString }, { installation, poolFactory: () => migration! });
+    const migration = new Pool({ connectionString: container.connectionString, options: qualifiedPostgresStartupOptions(installation) });
+    pools.push(migration);
+    const runner = createPlatformPostgresMigrationRunner({ connectionString: container.connectionString }, { installation, poolFactory: () => migration });
     await runner.apply();
     expect((await runner.status()).pending).toEqual([]);
     await owner.query(`COMMENT ON DATABASE neutral_store IS '${demonstrationMarker}'`);
     await applyDemoSeed(config, { connection: owner, installRole: 'postgres', runtimeRole: 'starter_runtime',
       stock: createPostgresFulfillmentStockSyncPort(owner, { sourceKey: `starter-demo:${config.id}`, readLocalInventoryStock: async () => [] }),
       close: async () => {} });
+    return { owner, migration };
+  } catch (error) {
+    await Promise.all(pools.map(pool => pool.end()));
+    throw error;
+  }
+}
+
+async function stop(host?: ChildProcess) {
+  if (host && host.exitCode === null && host.signalCode === null) {
+    const closed = new Promise(done => host.once('exit', done));
+    host.kill('SIGTERM');
+    const kill = setTimeout(() => host.kill('SIGKILL'), 10_000);
+    await closed;
+    clearTimeout(kill);
+  }
+}
+
+async function listening(child: ChildProcess) {
+  return await new Promise<string>((done, fail) => {
+    let output = '', errors = '';
+    const timer = setTimeout(() => fail(new Error('continuation_host_start_timeout')), 20_000);
+    child.stderr!.setEncoding('utf8').on('data', (chunk: string) => { errors = (errors + chunk).slice(-4096); });
+    child.stdout!.setEncoding('utf8').on('data', (chunk: string) => {
+      output = (output + chunk).slice(-2048);
+      const origin = /Neutral store local candidate: (http:\/\/127\.0\.0\.1:\d+)\n/.exec(output)?.[1];
+      if (origin) { clearTimeout(timer); done(origin); }
+    });
+    child.once('exit', () => { clearTimeout(timer); fail(new Error(`continuation_host_exited: ${errors}`)); });
+  });
+}
+
+async function managedHosts(store: StoreConfig, cluster: PostgresContainer, scratch: string) {
+  const app = join(scratch, 'application');
+  const runtime = new URL(cluster.connectionString);
+  runtime.username = 'starter_runtime';
+  const runtimeUrl = runtime.href;
+  const cartUrl = new URL(runtime);
+  cartUrl.pathname = '/postgres';
+  const clockFile = join(scratch, 'clock');
+  await writeFile(clockFile, new Date().toISOString());
+  const env = { CRON_SECRET: cronSecret, RENEWAL_CLOCK_FILE: clockFile,
+    RUNTIME_URL_FILE: join(scratch, 'commerce'), CART_URL_FILE: join(scratch, 'cart') };
+  const privateFile = (file: string, value: string) => writeFile(file, value, { mode: 0o400, flag: 'wx' });
+  await privateFile(env.RUNTIME_URL_FILE, runtimeUrl);
+  await privateFile(env.CART_URL_FILE, cartUrl.href);
+  const keyFile = join(scratch, 'quote-key.json');
+  await privateFile(keyFile, JSON.stringify({ current: randomUUID() }));
+
+  // Build once. Both hosts receive the same release record and private mounts, with separate working directories.
+  execFileSync(process.execPath, ['examples/neutral-store/extract.mjs', app], { stdio: 'pipe' });
+  await writeFile(join(app, 'owned/host-mount.ts'), renewalMount);
+  await writeFile(join(app, 'owned/store.config.ts'), `
+    export const defaultConfigurationId = 'handover';
+    export const configurations = { handover: ${JSON.stringify(store)} };
+    export function selectConfiguration(id = defaultConfigurationId) {
+      if (id !== defaultConfigurationId) throw new Error('starter_configuration_unknown');
+      return configurations.handover;
+    }
+  `);
+  execFileSync(process.execPath, [resolve('node_modules/.bin/vite'), 'build'], { cwd: app, stdio: 'pipe', timeout: 60_000 });
+  const artifacts = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e',
+    "import { starterArtifacts } from './host/server.ts'; console.log(JSON.stringify(starterArtifacts()))"],
+  { cwd: app, encoding: 'utf8' }));
+  const record = join(scratch, 'release.json');
+  await privateFile(record, JSON.stringify({ configuration: store.id, storeId: store.id, buildId: 'local-cutover',
+    artifacts, requiredJobIds: ['subscription-renewal:' + store.renewal.population] }));
+  const port = await reservePort();
+  const origin = 'http://127.0.0.1:' + port;
+  // The managed record does not attest the database. Pin each private mount separately.
+  const checkTarget = async (file: string, database: string) => {
+    const url = new URL(await readFile(file, 'utf8'));
+    if (url.host !== new URL(cluster.connectionString).host || url.pathname !== '/' + database)
+      throw new Error('unexpected_store_database');
+    const client = new Client({ connectionString: url.href });
+    try {
+      await client.connect();
+      const result = await client.query('SELECT current_database() AS database, current_user AS login');
+      expect(result.rows).toEqual([{ database, login: 'starter_runtime' }]);
+    } finally { await client.end(); }
+  };
+  await expect(checkTarget(env.CART_URL_FILE, 'neutral_store')).rejects.toThrow('unexpected_store_database');
+  let active: ChildProcess | undefined;
+  const launch = async () => {
+    await stop(active);
+    await checkTarget(env.RUNTIME_URL_FILE, 'neutral_store');
+    await checkTarget(env.CART_URL_FILE, 'postgres');
+    const cwd = await mkdtemp(join(scratch, 'host-'));
+    active = spawn(process.execPath, [join(app, 'host/server.ts'), '--port', String(port),
+      '--database-url-file', env.RUNTIME_URL_FILE, '--quote-acceptance-key-file', keyFile, '--managed-cutover-file', record],
+    { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    expect(await listening(active)).toBe(origin);
+    const response = await fetch(origin);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('x-openlup-client-build')).toBe('managed:' + artifacts.clients.managed);
+    await response.arrayBuffer();
+    return cwd;
+  };
+  return { app, origin, launch, runtimeUrl, clockFile, close: () => stop(active) };
+}
+
+describe('purchase continuation over the neutral starter', () => {
+  beforeAll(async () => {
+    if (!await dockerAvailable()) throw new Error('Purchase continuation proof requires Docker PostgreSQL');
+    container = await runPostgresContainer({ name: `starter-continuation-${process.pid}`, database: 'neutral_store', password: 'synthetic-conformance' });
+    ({ owner, migration } = await seed(container, config));
 
     // The starter host as the scenario helper starts it, with its captured messages in a private directory.
     state = await mkdtemp(join(tmpdir(), 'starter-continuation-'));
@@ -135,27 +246,11 @@ describe('purchase continuation over the neutral starter', () => {
       '--database-url', runtime.toString(), '--quote-acceptance-key-file', keyFile],
     { cwd: state, env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' }, stdio: ['ignore', 'pipe', 'pipe'] });
     host = child;
-    base = await new Promise<string>((done, fail) => {
-      let output = '', errors = '';
-      const timer = setTimeout(() => fail(new Error('continuation_host_start_timeout')), 20_000);
-      child.stderr!.setEncoding('utf8').on('data', (chunk: string) => { errors = (errors + chunk).slice(-4096); });
-      child.stdout!.setEncoding('utf8').on('data', (chunk: string) => {
-        output = (output + chunk).slice(-2048);
-        const origin = /Neutral store local candidate: (http:\/\/127\.0\.0\.1:\d+)\n/.exec(output)?.[1];
-        if (origin) { clearTimeout(timer); done(origin); }
-      });
-      child.once('exit', () => { clearTimeout(timer); fail(new Error(`continuation_host_exited: ${errors}`)); });
-    });
+    base = await listening(child);
   }, 300_000);
 
   afterAll(async () => {
-    if (host && host.exitCode === null) {
-      const closed = new Promise(done => host!.once('exit', done));
-      host.kill('SIGTERM');
-      const kill = setTimeout(() => host!.kill('SIGKILL'), 10_000);
-      await closed;
-      clearTimeout(kill);
-    }
+    await stop(host);
     if (state) await rm(state, { recursive: true, force: true });
     await closePostgres(container, [owner, migration].filter((pool): pool is Pool => pool !== undefined));
   }, postgresTeardownTimeoutMs);
@@ -299,6 +394,101 @@ describe('purchase continuation over the neutral starter', () => {
     expect(p.stored()).toEqual(record);
     expect(await orderStatus(String(created.orderRef))).toBe('pending_payment');
   }, 60_000);
+
+  it('hands a lost subscription checkout and due worker to a replacement on the same origin', async () => {
+    const store = structuredClone(config);
+    store.id = 'handover';
+    store.renewal.population = 'demo:handover';
+    store.renewal.enabled = true;
+    store.renewal.sandbox.initial = 'succeeded';
+    store.offer.savedCartDays = 2;
+    store.offer.purchaseSelectionVersion = 2;
+    store.offer.freeShippingFromMinor = 6000;
+    store.features.acquisition = store.quote.acquisition.enabled = false;
+    await mkdir(resolve('.context/scratch'), { recursive: true });
+    const scratch = await mkdtemp(resolve('.context/scratch/handover-'));
+    const cluster = await runPostgresContainer({ name: `starter-handover-${process.pid}`, database: 'neutral_store', password: 'synthetic-handover' });
+    const pools: Pool[] = [];
+    let hosts: Awaited<ReturnType<typeof managedHosts>> | undefined;
+    try {
+      const db = await seed(cluster, store);
+      pools.push(db.owner, db.migration);
+      const cart = new Pool({ connectionString: cluster.connectionStringFor('postgres') });
+      pools.push(cart);
+      await installAccountCart(cart);
+      await cart.query('GRANT SELECT, INSERT, UPDATE ON public.starter_account_carts TO starter_runtime');
+      hosts = await managedHosts(store, cluster, scratch);
+      const { launch, app, runtimeUrl, clockFile, origin } = hosts;
+      const source = await launch();
+      const email = address('cutover');
+      const sku = store.offer.products[0]!.sku;
+      const control = await reviewed(email);
+      const { expectedTotal, ...details } = control.body;
+      expect(expectedTotal).toMatchObject({ amountMinor: 3900 });
+      const input = { ...details, configuration: store.id, acquisitionCapability: 'subscription-acquisition.v1',
+        cart: { schemaVersion: 2, configuration: store.id,
+          lines: [{ lineKey: 'item', sku, mode: 'subscription', quantity: 1 }],
+          subscription: { offerVersion: 'classic', cadenceDays: 28 } } };
+      const call = (operation: Operation, data: ActionInput) => action(operation, data, randomUUID(), actionRequestTimeoutMs, origin);
+      const quote = valueOf(await call('offer.validate', input));
+      expect(quote).toMatchObject({ totalMinor: 4340, renewalSchedule: { nextTotalMinor: 4340 } });
+      const body = { ...input, ...(quote.renewalNotice as object), expectedTotal: quote.expectedTotal, quoteAcceptance: quote.quoteAcceptance };
+      const { locale: _locale, ...accepted } = body;
+      const payload = { body, reviewed: JSON.stringify(accepted) };
+      // A new one-time sale must accept the original signed review, not just replay an existing order.
+      const once = { ...input, email: address('new-sale'), cart: { schemaVersion: 2, configuration: store.id,
+        lines: [{ lineKey: 'item', sku, mode: 'one_time', quantity: 1 }] } };
+      const offer = valueOf(await call('offer.validate', once));
+      expect(offer.totalMinor).toBe(4540);
+      expect(typeof offer.quoteAcceptance).toBe('string');
+      const sale = { ...once, expectedTotal: offer.expectedTotal, quoteAcceptance: offer.quoteAcceptance };
+      const buyer = { origin, configuration: store.id };
+      const first = purchase({ ...buyer, loseAnswers: 2 });
+      expect((await first.c.submit({ payload })).snapshot.status).toBe('unknown');
+      const orders = await db.owner.query<{ id: string }>('SELECT id FROM public.commerce_orders');
+      expect(orders.rows).toHaveLength(1);
+      const orderRef = orders.rows[0]!.id;
+      const previous = await signInForOrder(origin, source, email, orderRef, store);
+      const oldRun = await holdRenewal(runtimeUrl, store);
+
+      const started = performance.now();
+      await launch();
+      const second = purchase({ ...buyer, tab: first.tab });
+      const { snapshot } = await second.c.submit({ payload });
+      expect(snapshot.status).toBe('awaiting_payment');
+      const firstRecoveryMs = Math.round(performance.now() - started);
+      expect([...second.keys]).toEqual([...first.keys]);
+      const { token } = valueOf(snapshot.result);
+      expect(valueOf(snapshot.result).orderRef).toBe(orderRef);
+      expect(await action('checkout.read', { orderRef, token })).toMatchObject({ ok: false, code: 'starter_recovery_unavailable' });
+      expect(await contactOrders(email)).toEqual([]);
+      // The buyer receives no capture response. A second cold start must resolve the outcome by reading it.
+      expect(await call('payment.simulate', { orderRef, token, outcome: 'captured' })).toMatchObject({ ok: true, value: { status: 'paid' } });
+      const paidAt = performance.now();
+      const replacement = await launch();
+      const third = purchase({ ...buyer, tab: first.tab });
+      expect((await third.c.resume()).snapshot).toMatchObject({ status: 'paid', source: 'read', hasContinuation: false });
+      const paymentReadMs = Math.round(performance.now() - paidAt);
+      expect(third.operations).not.toContain('checkout.create');
+      expect((await db.owner.query('SELECT order_id, status, amount_minor::int AS amount FROM public.commerce_settlement_intents')).rows)
+        .toEqual([{ order_id: orderRef, status: 'settled', amount: 4340 }]);
+      await verifyAccountRecovery(origin, replacement, email, orderRef, previous, db.owner, base);
+      const signed = String(sale.quoteAcceptance);
+      const invalid = (signed.startsWith('a') ? 'b' : 'a') + signed.slice(1);
+      expect(await call('checkout.create', { ...sale, quoteAcceptance: invalid })).toMatchObject({ ok: false, code: 'starter_quote_refresh_required' });
+      const fresh = valueOf(await call('checkout.create', sale));
+      expect(fresh.orderRef).toBeTruthy();
+      expect(fresh.orderRef).not.toBe(orderRef);
+      expect(await call('payment.simulate', { orderRef: fresh.orderRef, token: fresh.token, outcome: 'captured' }))
+        .toMatchObject({ ok: true, value: { status: 'paid' } });
+      process.stdout.write(JSON.stringify({ firstRecoveryMs, paymentReadMs, cutoverChecksMs: Math.round(performance.now() - started) }) + '\n');
+      await proveWorkerHandover({ owner: db.owner, app, base: origin, orderRef, amountMinor: 4340, clockFile, config: store, oldRun });
+    } finally {
+      await hosts?.close();
+      await closePostgres(cluster, pools);
+      await rm(scratch, { recursive: true, force: true });
+    }
+  }, 180_000);
 
   it('E10 a second page continues by key: after a lost first answer it sends the same key and gets the first order', async () => {
     const first = purchase({ loseAnswers: 2 });

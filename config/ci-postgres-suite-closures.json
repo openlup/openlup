@@ -739,7 +739,9 @@
     ],
     "tests/postgres/neutralStorePurchaseContinuation.test.ts": [
       "@starter",
-      "tests/postgres/neutralStoreSavedCart.ts"
+      "tests/postgres/neutralStoreCutoverAccount.ts",
+      "tests/postgres/neutralStoreSavedCart.ts",
+      "tests/postgres/neutralStoreWorkerHandover.ts"
     ],
     "tests/postgres/neutralStoreQuote.test.ts": [
       "@starter",
