@@ -177,8 +177,6 @@ React, Vite and Tailwind CSS, but Core does not require that frontend stack. Rea
 
 Install every package you use at the same exact version, and upgrade them together.
 
-<a id="status-development-preview"></a>
-
 ## Status: stable 1.x
 
 OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.15.0
@@ -190,8 +188,9 @@ The [stability reference](packages/core/docs/guide/reference/stability.md#public
 owns the compatibility commitment and links to the generated subpath
 classifications. The [support window](.github/VERSIONING_AND_EOL.md#support-window)
 and [supported installation](.github/INSTALL_SUPPORT_POLICY.md) define what to
-rely on. Source availability and a successful build do not establish production
-readiness, and [nothing in this project carries a service-level agreement](.github/SUPPORT.md).
+rely on: install the published npm packages at one exact version. A source
+checkout is for contributors, not a supported installation, and
+[nothing in this project carries a service-level agreement](.github/SUPPORT.md).
 
 **Current limits.** Selling live in the United States waits on a legal, tax and
 operational pilot gate, and OpenLup makes no legal or tax compliance claim; the
@@ -268,7 +267,7 @@ requires the Supabase CLI. Follow [test scope and diagnostics](CONTRIBUTING.md#t
 for execution and interpretation, and the [guide's evaluation boundaries](packages/core/docs/guide/reference/limits.md#evaluation-boundaries)
 for reader setup.
 
-## Source preview integrity
+## Machine-readable policy inputs
 
 The public tree exposes its [policy registry](config/openlup-policy-registry.json),
 [publication catalogue](config/openlup-publication-catalog.json) and
