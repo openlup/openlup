@@ -3,7 +3,7 @@ import type { Pool } from 'pg';
 import {
   formatOmsOrdersCsv,
   OmsExportRowLimitExceededError,
-} from '@openlup/platform/commerce';
+} from '@openlup/platform/commerce/server';
 import {
   createPostgresCommerceOmsControlPlane,
   createPostgresCommerceOmsPort,

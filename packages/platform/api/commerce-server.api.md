@@ -2169,6 +2169,25 @@ export declare function buildOmsOrderListResponse(input: {
 ```ts
 export type { OmsAccountingInvoiceRow, OmsAccountingOutboxRow, OmsAddressRow, OmsCommunicationDeliveryRow, OmsCustomerRow, OmsHoldRow, OmsInventoryReservationRow, OmsOperationRow, OmsOrderItemRow, OmsOrderRow, OmsOrderRowCore, OmsOrderRowCoreInput, OmsPaymentAttemptRow, OmsPaymentIntentRow, OmsPaymentTransitionRow } from "../contracts/omsTypes.js";
 ```
+## dist/commerce/oms/omsCsvExport.d.ts
+
+```ts
+import type { AdminOmsOrderListItem } from "../contracts/omsTypes.js";
+export declare const OMS_CSV_EXPORT_MAX_ROWS = 5000;
+export declare class OmsExportRowLimitExceededError extends Error {
+    readonly code: "oms_export_row_limit_exceeded";
+    readonly limit = 5000;
+    readonly rowCount: number;
+    constructor(rowCount: number);
+}
+/**
+ * Formats OMS orders as RFC-4180 CSV with formula-injection neutralization and
+ * an explicit 5,000-row safety cap (`oms_export_row_limit_exceeded`).
+ */
+export declare function formatOmsOrdersCsv(orders: readonly AdminOmsOrderListItem[], options?: {
+    totalCount?: number;
+}): string;
+```
 ## dist/commerce/outboxOrderDraftEmailPorts.d.ts
 
 ```ts
@@ -5473,6 +5492,7 @@ export declare const unprojectedOmsReadGate: OmsReadGate;
  * while commerce/contracts stays type-only.
  */
 export { buildOmsOrderDetailResponse } from "../model/omsReadModel.js";
+export * from "../oms/omsCsvExport.js";
 export { createAdminCommerceOrderCancelHandler } from "./commerceOmsCancelOrderHandler.js";
 export { createAdminCommerceOrdersListHandler, createAdminCommerceOrderDetailHandler, createAdminCommerceOrderHoldHandler, createAdminCommerceOrderReleaseHoldHandler, createAdminCommerceOrderNoteHandler, createAdminCommerceOrderUpdateShippingAddressHandler, authorize, parseOmsRequest, sendOmsMutationResponse } from "./commerceOmsHandlers.js";
 export type { AdminAuthResult, BaseDeps } from "./commerceOmsHandlers.js";

@@ -46,7 +46,6 @@ export * from "./oms/omsFulfillmentDebugSchemas.js";
 export * from "./oms/omsFulfillmentHealthSchemas.js";
 export * from "./oms/omsProviderEvidenceSchemas.js";
 export * from "./oms/omsControlPlane.js";
-export * from "./oms/omsCsvExport.js";
 export * from "./oms/omsPorts.js";
 export * from "./model/omsReadModelProjections.js";
 export * from "./model/omsCurrency.js";

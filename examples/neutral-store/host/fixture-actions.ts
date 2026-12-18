@@ -1,11 +1,11 @@
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/contracts';
+import { COMMERCE_CONTRACT_VERSION } from '@openlup/platform/commerce';
 import {
-  COMMERCE_CONTRACT_VERSION,
   OmsExportRowLimitExceededError,
   formatOmsOrdersCsv,
-} from '@openlup/platform/commerce';
+} from '@openlup/platform/commerce/server';
 import type { createFixtureBindings } from '@openlup/platform/storefront/testing';
 import type { ActionBinding, ApplicationBindings } from './bindings.ts';
 import { pendingBindings } from './bindings.ts';
