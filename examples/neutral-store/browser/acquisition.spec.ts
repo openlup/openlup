@@ -2239,22 +2239,39 @@ for (const locale of market.locales) {
     await clock.idle();
     expect(await attemptRows(f.orderRef)).toBe(1);
     // Mid-reading hide: a hidden page starts no further request of the reading in flight and renders nothing late.
-    await page.route('**/api/actions/checkout.recovery', async route => { await new Promise(resolve => setTimeout(resolve, 1_500)); await route.continue(); });
+    let release!: () => void;
+    const hidden = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/actions/checkout.recovery', async route => { await hidden; await route.continue(); });
     const reading = page.waitForRequest(request => request.url().endsWith('/api/actions/checkout.recovery'), { timeout: 6_000 });
-    await clock.advance(4_000);
-    await reading;
-    await hidePage(page);
-    const hiddenAt = Date.now();
+    let hiddenAt: number;
+    try {
+      await clock.advance(4_000);
+      await reading;
+      await hidePage(page);
+      hiddenAt = Date.now();
+    } finally { release(); }
     await clock.advance(3 * 4_000);
     await clock.idle();
     expect(reads.filter(read => read.at > hiddenAt)).toEqual([]);
     await page.unroute('**/api/actions/checkout.recovery');
-    // Shown again: one reading and a new loop, whose next reading shows the late settle.
+    // Shown again: one reading sees the pending attempt. Use its answer so capture
+    // cannot land between the page's recovery and payment reads.
+    const resumed = page.waitForResponse(response => {
+      if (!response.url().endsWith('/api/actions/checkout.payment')) return false;
+      const request = response.request().postDataJSON();
+      return request.action === 'inspect' && request.orderRef === f.orderRef;
+    });
     await showPage(page);
-    const attemptRef = (await call(page, 'checkout.payment', { action: 'inspect', ...input })).value.attemptRef as string;
+    const inspection = await (await resumed).json();
+    expect(inspection).toMatchObject({ ok: true, value: { orderRef: f.orderRef, attemptRef: expect.any(String),
+      state: 'indeterminate', paymentBlocked: false } });
+    const attemptRef = inspection.value.attemptRef as string;
+    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
     expect((await call(page, 'checkout.paymentSimulate', { ...input, attemptRef, outcome: 'captured' })).ok).toBe(true);
+    const beforeGap = reads.length;
     await clock.advance(4_000);
     await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.paid, { timeout: 10_000 });
+    expect(reads[beforeGap]?.path).toBe('/api/actions/checkout.recovery');
     // Leaving through client navigation disposes the loop: no status request over three gaps.
     const other = await pendingCheckout(page, locale);
     expect((await call(page, 'payment.simulate', { orderRef: other.orderRef, token: other.token, outcome: 'indeterminate' })).ok).toBe(true);
