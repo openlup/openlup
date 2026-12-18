@@ -656,6 +656,35 @@ resolver owns this policy. A custom resolver may override the setting.
 Review the effective policy and obtain approval again after any revision
 change. Older starters can use the manual process above.
 
+### Compare an agent change with a manual change
+
+Start both trials from the same committed store and installed versions.
+For a US profile with a $5 flat fee, confirm USD, the active shipping
+resolver and the selected SKU's purchase modes. In starters that report
+`declaredOffer`, `both` counts locally configured products with both
+modes. Inspect the active catalogue and the phone and desktop views.
+Keep an existing selector if it already offers both choices.
+
+1. For a literal threshold controlled by the default resolver, preview
+   `node host/shipping-change.ts <id> 6000 default`. In a skeleton use
+   `_managed/host/shipping-change.ts`. If another source controls shipping,
+   stop and use that source's preview. A review digest alone grants no permission.
+2. After approval, repeat with the digest as the fourth argument.
+   Compare the parent and tree of each review branch with
+   `git show -s --format="%P %T" <ref>`. Manual and automated approvals
+   have different scopes. An automated client must use the active resolver
+   and an independent approval lookup in the trusted host. If either is
+   missing, keep the review manual. Never construct a substitute resolver.
+3. Build the proposed revision separately. On each, check fresh one-time
+   quotes with discounted merchandise of $59.99, $60 and $60.01. Expect
+   $5, $0 and $0 shipping respectively. Verify destination tax and the
+   persisted total. Test a subscription separately without a promotion.
+   Confirm that the next charge retains the terms of a pre-change order.
+   After a lost response resume the original order with the same key.
+4. Cancel an unapproved proposal without changing the store. A changed
+   base needs a new review. To reverse an applied edit, propose the old
+   threshold against the new base. Staging never authorizes deployment.
+
 The default factory wires `createQuoteShippingPromotions` to the host's promotion
 ports and the shipping policy from `offer.shippingMinor`,
 `offer.freeShippingFromMinor` and `quote.policy.effectiveFrom`. The free threshold

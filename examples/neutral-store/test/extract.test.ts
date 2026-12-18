@@ -377,6 +377,8 @@ for (const layout of ['full', 'skeleton']) test(`shipping change CLI stages only
   ], { cwd: dir, encoding: 'utf8' }));
   assert.equal(report.layout, layout);
   assert.equal(report.runtime.shippingResolver, 'unknown');
+  assert.equal(report.declaredOffer.currency, 'XTS');
+  assert.equal(report.declaredOffer.both, 3);
   const args = [entry, 'supplements', '1001', 'default'];
   const run = (...extra: string[]) => JSON.parse(execFileSync(process.execPath, [...args, ...extra], {
     cwd: dir, encoding: 'utf8', stdio: 'pipe',
@@ -393,6 +395,8 @@ for (const layout of ['full', 'skeleton']) test(`shipping change CLI stages only
   const preview = run();
   assert.equal(preview.base, before);
   assert.equal(preview.current, 1000);
+  assert.equal(preview.current, report.declaredOffer.freeShippingFromMinor);
+  assert.equal(preview.flatMinor, report.declaredOffer.shippingMinor);
   assert.equal(preview.target, 1001);
   const { ref } = run(preview.digest);
   const staged = git('rev-parse', ref);

@@ -345,6 +345,8 @@ function skeletonReadmeMd() {
     '',
     'Run `node _managed/host/capabilities.ts supplements --json` using your profile ID.',
     'Check the reported restrictions before quoting. Runtime values marked unknown require independent verification.',
+    'Use declaredOffer to check the currency, shipping amounts and how many configured products allow both modes.',
+    'Confirm the selected SKU and purchase options on the running store. A choice of modes does not imply a mixed cart.',
     'For a committed standalone store using the default shipping resolver, inspect `owned/policies.ts` first.',
     'Preview with `node _managed/host/shipping-change.ts supplements 6500 default` using your profile and target minor units.',
     'After owner approval, append the reviewed digest to stage a branch affecting only `owned/store.config.ts`.',
