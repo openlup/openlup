@@ -10,7 +10,7 @@ import type { PaymentRefundCreateRequest } from "@openlup/platform/payments/cont
 import { taxReverseRequestV1Schema } from "@openlup/platform/tax/contracts";
 import { paidOrderState } from "../../examples/neutral-store/host/acquisition-predecessors.ts";
 import { orderRefunds } from "../../examples/neutral-store/shared/account-operation-schemas.ts";
-import { makeUsMixedOrder } from "./checkoutUsMixedFixture.js";
+import { makeUsMixedOrder, type UsMixedInstallation } from "./checkoutUsMixedFixture.js";
 import { bundleFixture, makeBundleOrder } from "./checkoutBundleFixture.js";
 import { call } from "./subscriptionNativeFixture.js";
 import type { LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
@@ -109,7 +109,7 @@ function orderProjection(sku: string) {
   };
 }
 
-export function installOrderRefundTests(getEnv: () => LifecycleInstallation, capture: Payment,
+export function installOrderRefundTests(getEnv: () => UsMixedInstallation, capture: Payment,
   discountedOrder: () => Promise<{ orderId: string; clientId: string }>) {
   it("keeps a replayed full chargeback separate from refunds and allocations", async () => {
     const env = getEnv();

@@ -4,7 +4,7 @@ import { canonicalCatalogDraftJson } from "@openlup/platform/catalog";
 import { bindCommerceMoneyLimitsV2Reader, createDbBackedCommerceQuotePortV2, installCommerceMoneyLimitsV2 } from "@openlup/platform/commerce/server";
 import { createPostgresDestinationPortV2 } from "@openlup/platform/commerce/server/destinations";
 import { createPostgresNativeCheckoutPersistence } from "@openlup/platform/commerce/server/native-checkout";
-import { createPostgresRoleFreeTransactionLane, type PgQueryExecutor } from "@openlup/platform/data";
+import type { PgQueryExecutor, PostgresRoleFreeTransactionLane } from "@openlup/platform/data";
 import { createPostgresPrivacyStore } from "@openlup/platform/identity";
 import { applyTaxCoverageRevision, localRateTable } from "@openlup/platform/tax";
 import { composeNativePrivacy } from "../../server/runtime/auth/privacyBinding.js";
@@ -13,10 +13,11 @@ import { configurations } from "../../examples/neutral-store/owned/store.config.
 import { destinationContext, destinationHash, snapshotCommand, snapshotPreimage, testServicePin } from "./destinationDocumentFixture.js";
 import type { LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
 
+export type UsMixedInstallation = LifecycleInstallation & { lane: Pick<PostgresRoleFreeTransactionLane<PgQueryExecutor>, "run"> };
 type Options = { paidShipping?: boolean; repeatedSku?: boolean; quantity?: number };
 
-export async function usMixedQuote(env: LifecycleInstallation, options: Options = {}) {
-  const { owner, runtime } = env;
+export async function usMixedQuote(env: UsMixedInstallation, options: Options = {}) {
+  const { owner, runtime, lane } = env;
   const list = randomUUID(), sku = `US-${randomUUID()}`, quantity = options.quantity ?? 1;
   const lines = [
     { lineKey: "cycle", mode: "subscription" as const, sku, quantity: 1 },
@@ -56,7 +57,6 @@ export async function usMixedQuote(env: LifecycleInstallation, options: Options 
   expect(await installCommerceMoneyLimitsV2(owner, { expectedRevision: null, value: {
     schemaVersion: 2, active: true, profileRef: "standard", ...range, ...rail,
   } })).toHaveProperty("kind", "installed");
-  const lane = createPostgresRoleFreeTransactionLane<PgQueryExecutor>({ connectionString: "postgresql://localhost" }, { pool: runtime });
   const privacy = composeNativePrivacy({ unitOfWork: { run: work => lane.run(work) }, store: createPostgresPrivacyStore() },
     { installed: true, issuanceEnabled: true });
   const service = testServicePin;
@@ -118,7 +118,7 @@ export async function usMixedQuote(env: LifecycleInstallation, options: Options 
   return { clientId, snapshot, key, list, selection, submit, total: outcome.quote.payableMinor, taxPostingSnapshot };
 }
 
-export async function makeUsMixedOrder(env: LifecycleInstallation, options: Options = {}) {
+export async function makeUsMixedOrder(env: UsMixedInstallation, options: Options = {}) {
   const quote = await usMixedQuote(env, options);
   return { ...quote, ...await quote.submit() };
 }

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { createPostgresRoleFreeTransactionLane, type PgQueryExecutor } from "@openlup/platform/data";
 import { createPostgresAbandonedCheckoutCompensationPort, createPostgresPurchaseReservationPort } from "@openlup/platform/inventory";
 import { createPostgresNativeCheckoutPersistence } from "@openlup/platform/commerce/server/native-checkout";
 import { createPostgresPurchaseRenewalWriter } from "@openlup/platform/subscriptions";
@@ -9,15 +10,15 @@ import { invoiceResult } from "../../examples/neutral-store/shared/operator-oper
 import { createPostgresSandboxPaymentSimulator } from "@openlup/platform/payments";
 import { captureSandboxPurchase } from "../helpers/captureSandboxPurchase.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
-import { lifecycleInstallation, type LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
+import { lifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
 import { installOrderRefundTests, providerPayment } from "./checkoutOrderRefunds.js";
 import { assertCheckoutPurchaseTemplate } from "./checkoutPurchaseTemplate.js";
 import { fixture, graph, insertGraph, installPublicationActors, transaction } from "./catalogPublicationFixture.js";
-import { usMixedQuote } from "./checkoutUsMixedFixture.js";
+import { usMixedQuote, type UsMixedInstallation } from "./checkoutUsMixedFixture.js";
 import { call } from "./subscriptionNativeFixture.js";
 import { registerRenewal, registrationParents } from "./subscriptionRegistrationFixture.js";
 
-let env: LifecycleInstallation;
+let env: UsMixedInstallation;
 const customer = randomUUID(), priceList = randomUUID();
 const money = (amountMinor: number) => ({ amountMinor, currency: "XXX" });
 type SelectionLine = { lineKey: string; sku: string; quantity: number; mode: "one_time" | "subscription" };
@@ -25,7 +26,9 @@ const recurring: SelectionLine = { lineKey: "cycle", sku: "CHECK-A", quantity: 1
 const once: SelectionLine = { lineKey: "today", sku: "CHECK-B", quantity: 1, mode: "one_time" };
 
 beforeAll(async () => {
-  env = await lifecycleInstallation("qualified-v2");
+  const installation = await lifecycleInstallation("qualified-v2");
+  const lane = createPostgresRoleFreeTransactionLane<PgQueryExecutor>({ connectionString: "postgresql://localhost" }, { pool: installation.runtime });
+  env = { ...installation, lane };
   await env.owner.query("INSERT INTO public.clients(id,email) VALUES($1,$2)", [customer, `${customer}@example.invalid`]);
   await env.owner.query(`INSERT INTO public.price_lists(id,name,region_code,currency,valid_from)
     VALUES($1,'Checkout prices','ZZ','XXX','2026-01-01')`, [priceList]);

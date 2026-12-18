@@ -160,7 +160,7 @@ test('an older native installation cannot create a mixed US order with only the 
     } } as never,
   });
   const result = await actions['checkout.create']!({
-    locale: 'en', configuration: config.id, email: 'test@example.invalid', firstName: 'Example', lastName: 'Buyer',
+    locale: config.market.defaultLocale, configuration: config.id, email: 'test@example.invalid', firstName: 'Example', lastName: 'Buyer',
     country: 'US', subdivisionCode: 'CA', line1: '1 Example Lane', city: 'Example', postalCode: '94105', phone: '00000',
     cart: { ...acceptedMixedPurchase().selection, configuration: config.id },
   }, { config, actor: { customerRef: null, operatorRef: null }, commandKey: 'fixture-old-install' });
