@@ -8,7 +8,7 @@ Your coding agent builds the store. Buying agents get honest terms. Subscription
 <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
 <a href="https://github.com/openlup/openlup/actions/workflows/published-tree-ci.yml"><img alt="Published Tree CI" src="https://github.com/openlup/openlup/actions/workflows/published-tree-ci.yml/badge.svg?branch=main"></a>
 <a href="packages/core/docs/guide/reference/stability.md#public-api"><img alt="Stable 1.x" src="https://img.shields.io/badge/API-stable%201.x-brightgreen"></a>
-<a href="https://nodejs.org"><img alt="Node 24" src="https://img.shields.io/badge/node-%3E%3D24-339933"></a>
+<a href="https://nodejs.org"><img alt="Node 24" src="https://img.shields.io/badge/node-24.x-339933"></a>
 </p>
 
 <p align="center">
@@ -25,6 +25,11 @@ your own code. Checkout, catalogue and one-time orders are in the box, and so ar
 subscriptions, renewals, dunning and payment recovery. Your application owns its
 brand, catalogue, policies and integrations; OpenLup supplies the engine and its
 contracts, and takes no share of your revenue.
+
+**Who it is for.** Teams that build with an AI coding agent and run a physical-goods
+business where subscriptions are the lever: consumables, refills, boxes. The code, the
+data and the hosting stay yours. A one-product store
+that a template already serves well does not need OpenLup.
 
 ## Why OpenLup
 
