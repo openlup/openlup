@@ -362,7 +362,7 @@ const managedHeaderFixtures = [
   ['client/style.css', '', `/* ${managedHint} */`, '@charset "UTF-8";\n:root {}\n'],
 ] as const;
 
-const ordinaryPackageHash = 'a816cb283413dce81c664802c04532488943100e2b908362ed3d9592fb48e6cf';
+const ordinaryPackageHash = 'b797ec6f329b67a98d16ef3d47bec66534bcd20cd49264f421251232587467dd';
 
 for (const layout of ['full', 'skeleton']) test(`shipping change CLI stages only the owned threshold in ${layout}`, async t => {
   await mkdir(dirname(scratch), { recursive: true });
