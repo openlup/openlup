@@ -104,6 +104,29 @@ function mapOrderRow(row: RawRow, fallbackShippingAddressId?: string | null): Om
   };
 }
 
+function mapDestinationToOmsAddress(destination: unknown): OmsAddressRow | null {
+  if (!destination || typeof destination !== "object") return null;
+  const dest = destination as RawRow;
+  const id = nullableString(dest.destinationId ?? dest.id);
+  const address = dest.address && typeof dest.address === "object" ? (dest.address as RawRow) : dest;
+  if (!id) return null;
+  return {
+    id,
+    label: nullableString(address.label),
+    line1: nullableString(address.line1),
+    line2: nullableString(address.line2),
+    city: nullableString(address.city),
+    postal_code: nullableString(address.postalCode ?? address.postal_code),
+    country: nullableString(address.country),
+    recipient_name: nullableString(address.recipientName ?? address.recipient_name),
+    contact_phone: nullableString(address.contactPhone ?? address.contact_phone),
+    company_name: nullableString(address.companyName ?? address.company_name),
+    tax_id: nullableString(address.taxId ?? address.tax_id),
+    delivery_notes: nullableString(address.deliveryNotes ?? address.delivery_notes),
+    courier_instructions: nullableString(address.courierInstructions ?? address.courier_instructions),
+  };
+}
+
 function mapNoteRowToOperation(row: RawRow): OmsOperationRow {
   const metadata = object(row.metadata);
   return {
@@ -368,16 +391,16 @@ export function createPostgresCommerceOmsPort(
             [clientId],
           )
           : Promise.resolve({ rows: [] }),
-        clientId
-          ? executor.query(
-            `SELECT id, label, line1, line2, city, postal_code, country, recipient_name,
-                    contact_phone, company_name, tax_id, delivery_notes, courier_instructions
-               FROM public.customer_saved_addresses
-              WHERE client_id = $1::uuid AND kind IN ('shipping', 'both')
-              ORDER BY is_default DESC, last_used_at DESC NULLS LAST, created_at DESC LIMIT 1`,
-            [clientId],
-          )
-          : Promise.resolve({ rows: [] }),
+        executor.query(
+          `SELECT public.commerce_read_destination('order', $1::uuid) AS destination`,
+          [parsed.orderId],
+        ).catch((error) => {
+          const msg = String((error as { message?: unknown })?.message ?? "");
+          if (msg.includes("commerce_destination_unavailable") || msg.includes("commerce_destination_parent_missing")) {
+            return { rows: [] };
+          }
+          throw error;
+        }),
         executor.query(
           `SELECT i.id, i.order_id, i.sku_id, COALESCE(k.sku, i.sku_id::text) AS sku,
                   i.quantity, i.unit_amount_minor, i.line_amount_minor
@@ -409,10 +432,7 @@ export function createPostgresCommerceOmsPort(
           [parsed.orderId],
         ),
         executor.query(
-          `SELECT id, order_id, author_actor_id, visibility, body, redacted_at, metadata, created_at
-             FROM public.commerce_order_notes
-            WHERE order_id = $1::uuid
-            ORDER BY created_at DESC, id DESC`,
+          `SELECT public.commerce_order_notes_list($1::uuid) AS notes`,
           [parsed.orderId],
         ),
         executor.query(
@@ -437,7 +457,7 @@ export function createPostgresCommerceOmsPort(
         : { rows: [] };
 
       const rawCustomer = customerRes.rows[0] as RawRow | undefined;
-      const rawAddress = addressesRes.rows[0] as RawRow | undefined;
+      const mappedAddress = mapDestinationToOmsAddress((addressesRes.rows[0] as RawRow | undefined)?.destination);
       const rawIntent = settlementsRes.rows[0] as RawRow | undefined;
 
       const opsFromLedger: OmsOperationRow[] = (opsRes.rows as RawRow[]).map((row) => ({
@@ -449,12 +469,15 @@ export function createPostgresCommerceOmsPort(
         occurred_at: date(row.occurred_at),
         payload: object(row.payload),
       }));
-      const opsFromNotes = (notesRes.rows as RawRow[]).map(mapNoteRowToOperation);
+      const rawNotes = Array.isArray((notesRes.rows[0] as RawRow | undefined)?.notes)
+        ? ((notesRes.rows[0] as RawRow).notes as RawRow[])
+        : [];
+      const opsFromNotes = rawNotes.map(mapNoteRowToOperation);
       const combinedOperations = [...opsFromLedger, ...opsFromNotes]
         .sort((a, b) => (a.occurred_at < b.occurred_at ? 1 : a.occurred_at > b.occurred_at ? -1 : 0));
 
       return buildOmsOrderDetailResponse({
-        order: mapOrderRow(rawOrder, rawAddress ? requiredString(rawAddress.id) : null),
+        order: mapOrderRow(rawOrder, mappedAddress ? mappedAddress.id : null),
         customer: rawCustomer
           ? {
             id: requiredString(rawCustomer.id),
@@ -465,23 +488,7 @@ export function createPostgresCommerceOmsPort(
             lifecycle_stage: nullableString(rawCustomer.lifecycle_stage),
           }
           : null,
-        shippingAddress: rawAddress
-          ? {
-            id: requiredString(rawAddress.id),
-            label: nullableString(rawAddress.label),
-            line1: nullableString(rawAddress.line1),
-            line2: nullableString(rawAddress.line2),
-            city: nullableString(rawAddress.city),
-            postal_code: nullableString(rawAddress.postal_code),
-            country: nullableString(rawAddress.country),
-            recipient_name: nullableString(rawAddress.recipient_name),
-            contact_phone: nullableString(rawAddress.contact_phone),
-            company_name: nullableString(rawAddress.company_name),
-            tax_id: nullableString(rawAddress.tax_id),
-            delivery_notes: nullableString(rawAddress.delivery_notes),
-            courier_instructions: nullableString(rawAddress.courier_instructions),
-          } satisfies OmsAddressRow
-          : null,
+        shippingAddress: mappedAddress,
         paymentIntent: rawIntent
           ? {
             id: requiredString(rawIntent.id),
@@ -538,45 +545,27 @@ export function createPostgresCommerceOmsPort(
         note: request.note,
         ...(request.metadata ? { metadata: request.metadata } : {}),
       });
-      const existing = await executor.query(
-        `SELECT id, order_id, author_actor_id, visibility, body, redacted_at, metadata, created_at
-           FROM public.commerce_order_notes
-          WHERE idempotency_key = $1`,
-        [parsed.idempotencyKey],
-      );
-      if (existing.rows[0]) {
-        const row = existing.rows[0] as RawRow;
-        if (requiredString(row.order_id) !== parsed.orderId) {
-          throw new CommerceOmsConflictError("Commerce OMS note idempotency key belongs to another order", { code: "23505" });
-        }
-        return {
-          contractVersion: COMMERCE_CONTRACT_VERSION,
-          operation: toContractOperation(mapNoteRowToOperation(row)),
-          replayed: true,
-        };
-      }
-
-      const orderCheck = await executor.query(
-        `SELECT id FROM public.commerce_orders WHERE id = $1::uuid`,
-        [parsed.orderId],
-      );
-      if (!orderCheck.rows[0]) {
-        throw new CommerceOmsConflictError("Commerce OMS order not found", { code: "order_not_found" });
-      }
-
       const rawMeta = parsed.metadata ?? {};
       const visibility = rawMeta.visibility === "customer" ? "customer" : "internal";
-      const inserted = await executor.query(
-        `INSERT INTO public.commerce_order_notes (
-           order_id, author_actor_id, author_kind, visibility, body, idempotency_key, metadata
-         ) VALUES (
-           $1::uuid, $2::uuid, 'operator', $3::text, $4::text, $5::text, $6::jsonb
-         )
-         ON CONFLICT (idempotency_key) DO UPDATE SET order_id = EXCLUDED.order_id
-         RETURNING id, order_id, author_actor_id, visibility, body, redacted_at, metadata, created_at, (xmax <> 0) AS replayed`,
-        [parsed.orderId, request.actorUserId || null, visibility, parsed.note, parsed.idempotencyKey, JSON.stringify(rawMeta)],
-      );
-      const insertedRow = inserted.rows[0] as RawRow | undefined;
+      let insertedRow: RawRow | undefined;
+      try {
+        const inserted = await executor.query(
+          `SELECT public.commerce_order_note_add($1::uuid, $2::uuid, $3::text, $4::text, $5::text, $6::jsonb) AS note`,
+          [parsed.orderId, request.actorUserId || null, visibility, parsed.note, parsed.idempotencyKey, JSON.stringify(rawMeta)],
+        );
+        insertedRow = (inserted.rows[0] as RawRow | undefined)?.note as RawRow | undefined;
+      } catch (error) {
+        const value = object(error);
+        const code = typeof value.code === "string" ? value.code : undefined;
+        const msg = String(value.message ?? "");
+        if (msg.includes("commerce_oms_order_not_found")) {
+          throw new CommerceOmsConflictError("Commerce OMS order not found", { code: "order_not_found" });
+        }
+        if (code === "23505" || msg.includes("commerce_oms_note_idempotency_conflict")) {
+          throw new CommerceOmsConflictError("Commerce OMS note idempotency conflict", { code: "23505" });
+        }
+        throw new CommerceOmsPersistenceError("Commerce OMS note insert failed", { code });
+      }
       if (!insertedRow) throw new CommerceOmsPersistenceError("Commerce OMS note insert failed");
       if (requiredString(insertedRow.order_id) !== parsed.orderId) {
         throw new CommerceOmsConflictError("Commerce OMS note idempotency conflict", { code: "23505" });

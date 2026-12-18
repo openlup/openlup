@@ -333,7 +333,7 @@ export const adminListResult = z.strictObject({
 });
 export const adminInviteInput = z.strictObject({
   email: text.trim().email().max(200),
-  role: z.enum(['admin', 'support', 'operations']).default('admin'),
+  role: z.enum(['admin', 'distributor']).default('admin'),
   locale,
 });
 export const adminInviteResult = z.strictObject({

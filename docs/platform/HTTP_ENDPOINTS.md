@@ -207,7 +207,7 @@ Use POST for the starter paths below. The general admission class comes from the
 | `/api/actions/operator.subscriptionCancel` | Cancel a customer subscription with reason | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.subscriptionNextDate` | Update a subscription's next billing date | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.dunningList` | List overdue or dunning renewal cases | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
-| `/api/actions/operator.dunningRetry` | Schedule or trigger a dunning payment retry | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
+| `/api/actions/operator.dunningRetry` | Schedule or trigger a dunning payment retry | operator | Host dunning retry rail · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.adminList` | List operator accounts and roles | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.adminInvite` | Invite a new operator account | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.adminRemove` | Revoke an operator account and its sessions | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
@@ -215,13 +215,13 @@ Use POST for the starter paths below. The general admission class comes from the
 | `/api/actions/operator.returnsList` | List return requests in the operator console | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.returnInspect` | Record return inspection details | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.returnRecordReceipt` | Record parcel receipt for a return request | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
-| `/api/actions/operator.returnIssueRefund` | Issue refund settlement for an inspected return | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
+| `/api/actions/operator.returnIssueRefund` | Issue refund settlement for an inspected return | operator | Host return refund settlement rail · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.commsPreview` | Render a communication template preview | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.commsOutboxList` | List queued communication outbox items | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.commsOutboxReplay` | Replay an eligible communication outbox item | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.privacyListRequests` | List personal data export and erasure requests | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
-| `/api/actions/operator.privacyApproveExport` | Approve a pending personal data export request | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
-| `/api/actions/operator.privacyExecuteErasure` | Execute an eligible personal data erasure request | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
+| `/api/actions/operator.privacyApproveExport` | Approve a pending personal data export request | operator | Host privacy export approval handler · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
+| `/api/actions/operator.privacyExecuteErasure` | Execute an eligible personal data erasure request | operator | Host privacy erasure execution handler · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.settingsRead` | Read active workspace settings values | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.catalogStockList` | Read catalogue stock and inventory projections | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.systemDiagnostics` | Read platform health and diagnostic status | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |

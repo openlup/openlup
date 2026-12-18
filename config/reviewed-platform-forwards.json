@@ -11331,15 +11331,57 @@
         "row": "platform-sessions-and-otp",
         "path": "db/platform/migrations/20261207140024_platform_sessions_and_otp.sql",
         "replacedFunctions": [],
-        "createdFunctions": [],
-        "grantOnlyFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.platform_session_issue(text,text,text,text,text,text,timestamptz,timestamptz)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.platform_session_read(text,timestamptz)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.platform_session_revoke(text,timestamptz)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.platform_session_revoke_by_principal(text,timestamptz)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.customer_payment_method_refs_list(uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [
+          {
+            "signature": "public.subscription_delivery_alignment_confirm_replacement(uuid,text)",
+            "grantTo": [
+              "service_role"
+            ],
+            "revokeFrom": []
+          }
+        ],
         "dataStatements": []
       },
       {
         "row": "commerce-order-notes",
         "path": "db/platform/migrations/20261207140025_commerce_order_notes.sql",
         "replacedFunctions": [],
-        "createdFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.commerce_order_note_add(uuid,uuid,text,text,text,jsonb)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.commerce_order_notes_list(uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.commerce_order_notes_redact_for_client(uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
         "grantOnlyFunctions": [],
         "dataStatements": []
       }
@@ -17113,13 +17155,55 @@
     },
     {
       "path": "db/platform/migrations/20261207140024_platform_sessions_and_otp.sql",
-      "sha256": "ea68154e79a9f6eb0c978c66e1720582482d17fbb3f0183b9bcbfa0b4d7a3be8",
-      "functions": []
+      "sha256": "da02dd87153745d512af2d2dd786fe8c4aef0487d32642a489fcee36f47a0a3f",
+      "functions": [
+        {
+          "signature": "public.platform_session_issue(text,text,text,text,text,text,timestamptz,timestamptz)",
+          "beforeSha256": null,
+          "afterSha256": "04a2f79108f24ac21194272cb07d48781168a87734931577f2ffc37e1f992b3b"
+        },
+        {
+          "signature": "public.platform_session_read(text,timestamptz)",
+          "beforeSha256": null,
+          "afterSha256": "ac6cb5c50f3b299d7a9c7ed6b4856469d31d43ac38a0f2c2b5333051ed6967fd"
+        },
+        {
+          "signature": "public.platform_session_revoke(text,timestamptz)",
+          "beforeSha256": null,
+          "afterSha256": "606fbb59805c7333c6177563cf3d31be9be2d3eb3a824e8a3bf26b49a6ecd69d"
+        },
+        {
+          "signature": "public.platform_session_revoke_by_principal(text,timestamptz)",
+          "beforeSha256": null,
+          "afterSha256": "bbe142e69ad0dbad0e35649e61ae296d59611d47cd4c934838b783c555a96706"
+        },
+        {
+          "signature": "public.customer_payment_method_refs_list(uuid)",
+          "beforeSha256": null,
+          "afterSha256": "3a8b8679adc33d7109b6229cefce4814fe391c7287f780fad62e6bdff9b0f9f6"
+        }
+      ]
     },
     {
       "path": "db/platform/migrations/20261207140025_commerce_order_notes.sql",
-      "sha256": "a8e56c5f72b3652a3268e45aaf128a21362521bb8a96c473580f0ffd35640e45",
-      "functions": []
+      "sha256": "35557a17b08ac484f8ee0875efcb4a566b109eb012f58a9ff02cbf4e495064b2",
+      "functions": [
+        {
+          "signature": "public.commerce_order_note_add(uuid,uuid,text,text,text,jsonb)",
+          "beforeSha256": null,
+          "afterSha256": "0657bd6687b8bd4b5ba54ee1e5def22b99be39e0ad38f3ac2c105f1bd9bc5d05"
+        },
+        {
+          "signature": "public.commerce_order_notes_list(uuid)",
+          "beforeSha256": null,
+          "afterSha256": "a54cc1b326a896160e29eef2b941b13ca884442491dfee006e5414ce49336245"
+        },
+        {
+          "signature": "public.commerce_order_notes_redact_for_client(uuid)",
+          "beforeSha256": null,
+          "afterSha256": "a79dc6c39409d4c930a5d7d85ecb46e78e90b668ddc47beb79a7f5c16ae37a05"
+        }
+      ]
     }
   ],
   "managedExactForwards": [

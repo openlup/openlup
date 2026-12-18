@@ -103,17 +103,19 @@ describe("createPostgresCommerceOmsPort read + notes + CSV export", () => {
           }],
         };
       }
-      if (sql.includes("FROM public.commerce_order_notes")) {
+      if (sql.includes("commerce_order_notes_list")) {
         return {
           rows: [{
-            id: NOTE_1,
-            order_id: ORDER_1,
-            author_actor_id: ACTOR_1,
-            visibility: "internal",
-            body: "Called customer",
-            redacted_at: null,
-            metadata: {},
-            created_at: "2026-12-01T10:06:00.000Z",
+            notes: [{
+              id: NOTE_1,
+              order_id: ORDER_1,
+              author_actor_id: ACTOR_1,
+              visibility: "internal",
+              body: "Called customer",
+              redacted_at: null,
+              metadata: {},
+              created_at: "2026-12-01T10:06:00.000Z",
+            }],
           }],
         };
       }
@@ -139,24 +141,20 @@ describe("createPostgresCommerceOmsPort read + notes + CSV export", () => {
   it("writes notes strictly to commerce_order_notes and replays idempotently", async () => {
     const query = vi.fn(async (sql: string) => {
       expect(sql).not.toContain("commerce_order_operations");
-      if (sql.includes("FROM public.commerce_order_notes") && sql.includes("WHERE idempotency_key")) {
-        return { rows: [] };
-      }
-      if (sql.includes("SELECT id FROM public.commerce_orders")) {
-        return { rows: [{ id: ORDER_1 }] };
-      }
-      if (sql.includes("INSERT INTO public.commerce_order_notes")) {
+      if (sql.includes("commerce_order_note_add")) {
         return {
           rows: [{
-            id: NOTE_1,
-            order_id: ORDER_1,
-            author_actor_id: ACTOR_1,
-            visibility: "customer",
-            body: "Parcel left at reception",
-            redacted_at: null,
-            metadata: { visibility: "customer" },
-            created_at: "2026-12-01T11:00:00.000Z",
-            replayed: false,
+            note: {
+              id: NOTE_1,
+              order_id: ORDER_1,
+              author_actor_id: ACTOR_1,
+              visibility: "customer",
+              body: "Parcel left at reception",
+              redacted_at: null,
+              metadata: { visibility: "customer" },
+              created_at: "2026-12-01T11:00:00.000Z",
+              replayed: false,
+            },
           }],
         };
       }

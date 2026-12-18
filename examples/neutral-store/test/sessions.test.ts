@@ -84,20 +84,26 @@ test('revokeByPrincipal invalidates all active sessions for a principal in Memor
   const mockDb = {
     async query(sql: string, values?: unknown[]) {
       queries.push({ sql, values });
-      if (sql.startsWith('INSERT INTO public.platform_sessions')) {
+      if (sql.includes('platform_session_issue')) {
         const [sid, kind, pid, role, method, _csrf, expiresAt] = values as [string, string, string, string | null, string, string, string];
         rows.set(sid, { session_id: sid, actor_kind: kind, principal_id: pid, role, auth_method: method, expires_at: expiresAt, revoked_at: null });
         return { rows: [] };
       }
-      if (sql.includes('FROM public.platform_sessions')) {
+      if (sql.includes('platform_session_read')) {
         const [sid, nowIso] = values as [string, string];
         const found = rows.get(sid);
-        if (!found || found.revoked_at !== null || Date.parse(found.expires_at) <= Date.parse(nowIso)) return { rows: [] };
-        return { rows: [found] };
+        if (!found || found.revoked_at !== null || Date.parse(found.expires_at) <= Date.parse(nowIso)) return { rows: [{ session: null }] };
+        return { rows: [{ session: found }] };
       }
-      if (sql.includes('WHERE principal_id = $1 AND revoked_at IS NULL')) {
+      if (sql.includes('platform_session_revoke_by_principal')) {
         const [pid, nowIso] = values as [string, string];
         for (const r of rows.values()) if (r.principal_id === pid && r.revoked_at === null) r.revoked_at = nowIso;
+        return { rows: [] };
+      }
+      if (sql.includes('platform_session_revoke')) {
+        const [sid, nowIso] = values as [string, string];
+        const found = rows.get(sid);
+        if (found && found.revoked_at === null) found.revoked_at = nowIso;
         return { rows: [] };
       }
       return { rows: [] };
@@ -111,7 +117,7 @@ test('revokeByPrincipal invalidates all active sessions for a principal in Memor
   assert.ok(pgSessions.cookie(pgIssued.accessToken).includes('Partitioned'));
   await pgSessions.revokeByPrincipal(identity.principalId);
   assert.equal(await pgSessions.read({ headers: { cookie: `starter_session=${pgIssued.accessToken}` } }), null);
-  assert.ok(queries.some(q => q.sql.includes('UPDATE public.platform_sessions SET revoked_at')));
+  assert.ok(queries.some(q => q.sql.includes('platform_session_revoke_by_principal')));
 });
 
 test('auth routes enforce 6-digit OTP lockout, capabilities, and OIDC PKCE state & email_verified', async () => {

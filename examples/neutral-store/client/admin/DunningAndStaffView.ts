@@ -72,7 +72,7 @@ export function StaffAccessView({
 }) {
   const [operators, setOperators] = useState<readonly StaffItem[]>([]);
   const [inviteEmail, setInviteEmail] = useState('');
-  const [inviteRole, setInviteRole] = useState<'admin' | 'support' | 'operations'>('admin');
+  const [inviteRole, setInviteRole] = useState<'admin' | 'distributor'>('admin');
   const [msg, setMsg] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -112,11 +112,10 @@ export function StaffAccessView({
       }),
       h('select', {
         value: inviteRole,
-        onChange: (e: { target: { value: string } }) => setInviteRole(e.target.value as 'admin' | 'support' | 'operations'),
+        onChange: (e: { target: { value: string } }) => setInviteRole(e.target.value as 'admin' | 'distributor'),
       },
         h('option', { value: 'admin' }, 'admin'),
-        h('option', { value: 'support' }, 'support'),
-        h('option', { value: 'operations' }, 'operations'),
+        h('option', { value: 'distributor' }, 'distributor'),
       ),
       h('button', { type: 'submit' }, (locale as string) === 'pl' ? 'Zaproś operatora' : 'Invite operator'),
     ),

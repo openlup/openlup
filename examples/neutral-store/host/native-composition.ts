@@ -867,13 +867,12 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     if (!context.actor.principalRef || !context.actor.customerRef) return refused('customer_session_required');
     const parsed = accountSchemas.paymentMethodsInput.safeParse(payload);
     if (!parsed.success) return refused('starter_input_invalid');
-    const result = await pool.query(
-      `SELECT id, method_kind, expires_at, metadata FROM public.payment_method_refs
-       WHERE client_id = $1::uuid AND active = true AND status = 'active'
-       ORDER BY updated_at DESC, id DESC LIMIT 20`,
+    const result = await pool.query<{ methods: unknown }>(
+      `SELECT public.customer_payment_method_refs_list($1::uuid) AS methods`,
       [context.actor.customerRef],
     );
-    const methods = result.rows.map((row, index) => {
+    const rows = Array.isArray(result.rows[0]?.methods) ? (result.rows[0].methods as Array<Record<string, unknown>>) : [];
+    const methods = rows.map((row, index) => {
       const meta = isRecord(row.metadata) ? row.metadata : {};
       const exp = row.expires_at ? new Date(String(row.expires_at)) : null;
       return {
@@ -903,21 +902,56 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     const parsed = accountSchemas.deliveryAlignmentConfirmInput.safeParse(payload);
     if (!parsed.success) return refused('starter_input_invalid');
     const { subscriptionRef, shipmentRef } = parsed.data;
-    const shipmentCheck = await pool.query<{ status: string; case_id: string | null }>(
-      `SELECT fs.status, ac.id AS case_id
+    const shipmentCheck = await pool.query<{
+      status: string;
+      delivered_at: string | null;
+      replaces_shipment_id: string | null;
+      case_id: string | null;
+      has_undelivered_newer: boolean;
+    }>(
+      `WITH RECURSIVE replacement_chain AS (
+         SELECT fs.id, fs.order_id, fs.replaces_shipment_id
+         FROM public.fulfillment_shipments fs
+         WHERE fs.id = $1::uuid
+         UNION ALL
+         SELECT prev.id, prev.order_id, prev.replaces_shipment_id
+         FROM public.fulfillment_shipments prev
+         JOIN replacement_chain rc ON rc.replaces_shipment_id = prev.id
+       )
+       SELECT fs.status,
+              fs.delivered_at::text AS delivered_at,
+              fs.replaces_shipment_id::text AS replaces_shipment_id,
+              ac.id::text AS case_id,
+              EXISTS (
+                SELECT 1
+                FROM public.fulfillment_shipments newer
+                WHERE newer.order_id = fs.order_id
+                  AND newer.sequence_no > fs.sequence_no
+                  AND newer.replaces_shipment_id IS NOT NULL
+                  AND (newer.status <> 'delivered' OR newer.delivered_at IS NULL)
+              ) AS has_undelivered_newer
        FROM public.fulfillment_shipments fs
        JOIN public.commerce_orders o ON o.id = fs.order_id
        JOIN public.subscription_cycles sc ON sc.id = o.subscription_cycle_id
        JOIN public.subscriptions s ON s.id = sc.subscription_id
-       LEFT JOIN public.subscription_delivery_alignment_cases ac ON ac.subscription_id = s.id AND ac.state <> 'aligned'
+       LEFT JOIN public.subscription_delivery_alignment_cases ac
+         ON ac.subscription_id = s.id
+        AND ac.predecessor_order_id = fs.order_id
+        AND ac.state IN ('protected', 'manual_review')
+        AND (
+          ac.shipment_id IS NULL
+          OR EXISTS (SELECT 1 FROM replacement_chain rc WHERE rc.id = ac.shipment_id)
+        )
        WHERE fs.id = $1::uuid AND s.id = $2::uuid AND s.client_id = $3::uuid
        LIMIT 1`,
       [shipmentRef, subscriptionRef, context.actor.customerRef],
     );
     const row = shipmentCheck.rows[0];
     if (!row) return refused('starter_shipment_not_found');
-    if (row.status !== 'delivered') return refused('delivery_alignment_replacement_not_delivered');
+    if (!row.replaces_shipment_id) return refused('delivery_alignment_replacement_required');
     if (!row.case_id) return refused('delivery_alignment_case_not_found');
+    if (row.has_undelivered_newer) return refused('delivery_alignment_newer_replacement_undelivered');
+    if (row.status !== 'delivered' || !row.delivered_at) return refused('delivery_alignment_replacement_not_delivered');
     const confirmed = await pool.query<{ result: { nextCycleAt?: string | null } }>(
       'SELECT public.subscription_delivery_alignment_confirm_replacement($1::uuid, $2::text) AS result',
       [row.case_id, 'customer_confirmed_delivery'],

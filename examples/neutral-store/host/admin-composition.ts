@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import {
+  OMS_CSV_EXPORT_MAX_ROWS,
   formatOmsOrdersCsv,
   OmsExportRowLimitExceededError,
 } from '@openlup/platform/commerce/server';
@@ -31,6 +32,10 @@ export function composeAdminPortalActions(input: {
   sessions: SessionStore;
   authorizeOperator: (context: ActionContext) => Promise<boolean>;
   readStoreAdminActions?: () => readonly StoreAdminActionDescriptor[];
+  retryDunning?: (input: { operationId: string; reason?: string }) => Promise<{ ok: true; status: string; queued: boolean } | { ok: false; code: string }>;
+  issueReturnRefund?: (input: { returnRef: string; reason: string; amountMinor?: number }) => Promise<{ ok: true; status: string; refundedAmountMinor: number | null } | { ok: false; code: string }>;
+  approvePrivacyExport?: (input: { requestId: string; reason?: string; operatorPrincipalId: string }) => Promise<{ ok: true; status: string; completedAt: string } | { ok: false; code: string }>;
+  executePrivacyErasure?: (input: { requestId: string; reason?: string; operatorPrincipalId: string }) => Promise<{ ok: true; status: string; completedAt: string } | { ok: false; code: string }>;
   capabilities?: {
     readonly returns?: boolean;
     readonly communications?: boolean;
@@ -48,10 +53,28 @@ export function composeAdminPortalActions(input: {
     return context.actor.operatorRef;
   };
 
-  const resolveActor = async (context: ActionContext): Promise<string | null> => {
+  const resolveActor = async (context: ActionContext): Promise<{ operatorPrincipalId: string; commerceOperatorId: string | null } | null> => {
     const opRef = await requireOp(context);
     if (!opRef) return null;
-    return (await controlPlane.resolveOperator(opRef)) ?? opRef;
+    return {
+      operatorPrincipalId: opRef,
+      commerceOperatorId: await controlPlane.resolveOperator(opRef),
+    };
+  };
+
+  const withTx = async <T>(work: (db: { query: Pool['query'] }) => Promise<T>): Promise<T> => {
+    const client = await pool.connect();
+    await client.query('BEGIN');
+    try {
+      const value = await work(client);
+      await client.query('COMMIT');
+      return value;
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
   };
 
   return {
@@ -72,16 +95,20 @@ export function composeAdminPortalActions(input: {
     },
 
     'operator.omsAddNote': async (payload, context) => {
-      const actorId = await resolveActor(context);
-      if (!actorId) return refused('operator_required');
+      const actor = await resolveActor(context);
+      if (!actor) return refused('operator_required');
       const parsed = operatorSchemas.omsAddNoteInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
       const res = await oms.addNote({
         idempotencyKey: context.commandKey,
         orderId: parsed.data.orderId,
         note: parsed.data.note,
-        actorUserId: actorId,
-        metadata: { visibility: parsed.data.visibility, source: 'admin_workspace' },
+        actorUserId: actor.commerceOperatorId ?? '',
+        metadata: {
+          visibility: parsed.data.visibility,
+          source: 'admin_workspace',
+          operatorPrincipalId: actor.operatorPrincipalId,
+        },
       });
       return success(res, res.replayed);
     },
@@ -91,13 +118,25 @@ export function composeAdminPortalActions(input: {
       const parsed = operatorSchemas.omsExportCsvInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
       const { locale: _locale, ...req } = parsed.data;
-      const page = await oms.listOrders({ ...req, page: 1, pageSize: 100 });
+      const pageSize = 100;
+      const firstPage = await oms.listOrders({ ...req, page: 1, pageSize });
       try {
-        const csv = formatOmsOrdersCsv(page.orders, { totalCount: page.totalCount });
+        if (firstPage.totalCount > OMS_CSV_EXPORT_MAX_ROWS) {
+          formatOmsOrdersCsv(firstPage.orders, { totalCount: firstPage.totalCount });
+        }
+        const collected = [...firstPage.orders];
+        const maxPages = Math.ceil(OMS_CSV_EXPORT_MAX_ROWS / pageSize);
+        let lastBatchLength = firstPage.orders.length;
+        for (let page = 2; page <= maxPages && collected.length < firstPage.totalCount && lastBatchLength > 0; page++) {
+          const next = await oms.listOrders({ ...req, page, pageSize });
+          lastBatchLength = next.orders.length;
+          collected.push(...next.orders);
+        }
+        const csv = formatOmsOrdersCsv(collected, { totalCount: firstPage.totalCount });
         return success({
           filename: `oms-orders-${new Date().toISOString().slice(0, 10)}.csv`,
           contentType: 'text/csv; charset=utf-8' as const,
-          rowCount: page.orders.length,
+          rowCount: collected.length,
           csv,
         });
       } catch (error) {
@@ -126,7 +165,8 @@ export function composeAdminPortalActions(input: {
         ),
         pool.query(
           `SELECT count(*)::int AS total_count FROM public.clients c
-            WHERE ($1::text IS NULL OR c.email ILIKE $1 OR c.id::text ILIKE $1)`,
+            WHERE ($1::text IS NULL OR c.email ILIKE $1 OR c.id::text ILIKE $1
+                   OR COALESCE(c.first_name, '') ILIKE $1 OR COALESCE(c.last_name, '') ILIKE $1)`,
           [pattern],
         ),
       ]);
@@ -217,7 +257,7 @@ export function composeAdminPortalActions(input: {
       await pool.query(`UPDATE public.clients SET email = $2, updated_at = now() WHERE id = $1::uuid`, [customerId, normalized]);
       let sessionsRevoked = false;
       if (typeof existing.principal_id === 'string') {
-        await pool.query(`UPDATE public.platform_human_principals SET email = $2 WHERE principal_id = $1::uuid`, [existing.principal_id, normalized]).catch(() => {});
+        await pool.query(`UPDATE public.platform_human_principals SET email = $2 WHERE principal_id = $1::uuid`, [existing.principal_id, normalized]);
         await Promise.resolve(sessions.revokeByPrincipal(existing.principal_id));
         sessionsRevoked = true;
       }
@@ -230,64 +270,146 @@ export function composeAdminPortalActions(input: {
       if (!(await requireOp(context))) return refused('operator_required');
       const parsed = operatorSchemas.adminSubscriptionPauseInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      const res = await pool.query(
-        `UPDATE public.subscriptions SET status = 'paused', updated_at = now()
-          WHERE id = $1::uuid AND status = 'active'
-          RETURNING id, status, next_cycle_at`,
-        [parsed.data.subscriptionId],
-      );
-      const row = res.rows[0];
-      return row
-        ? success({ subscriptionId: String(row.id), status: String(row.status), nextCycleAt: row.next_cycle_at ? toIso(row.next_cycle_at) : null, updated: true as const })
-        : refused('starter_subscription_not_found');
+      return withTx(async db => {
+        const locked = (await db.query(
+          `SELECT id, status, next_cycle_at FROM public.subscriptions WHERE id = $1::uuid FOR UPDATE`,
+          [parsed.data.subscriptionId],
+        )).rows[0];
+        if (!locked || locked.status !== 'active') return refused('starter_subscription_not_found');
+        if (locked.next_cycle_at) {
+          try {
+            await db.query(`SELECT public.subscription_lifecycle_assert_unlocked_cycle($1::uuid, $2::timestamptz)`, [locked.id, locked.next_cycle_at]);
+          } catch (error) {
+            if (error instanceof Error && error.message.includes('subscription_lifecycle_payment_blocked')) {
+              return refused('subscription_lifecycle_payment_blocked');
+            }
+            throw error;
+          }
+        }
+        const row = (await db.query(
+          `UPDATE public.subscriptions SET status = 'paused', updated_at = now()
+            WHERE id = $1::uuid AND status = 'active'
+            RETURNING id, status, next_cycle_at`,
+          [parsed.data.subscriptionId],
+        )).rows[0];
+        return row
+          ? success({ subscriptionId: String(row.id), status: String(row.status), nextCycleAt: row.next_cycle_at ? toIso(row.next_cycle_at) : null, updated: true as const })
+          : refused('starter_subscription_not_found');
+      });
     }) satisfies ActionBinding,
 
     'operator.subscriptionResume': async (payload, context) => {
       if (!(await requireOp(context))) return refused('operator_required');
       const parsed = operatorSchemas.adminSubscriptionReasonInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      const res = await pool.query(
-        `UPDATE public.subscriptions SET status = 'active', updated_at = now()
-          WHERE id = $1::uuid AND status = 'paused'
-          RETURNING id, status, next_cycle_at`,
-        [parsed.data.subscriptionId],
-      );
-      const row = res.rows[0];
-      return row
-        ? success({ subscriptionId: String(row.id), status: String(row.status), nextCycleAt: row.next_cycle_at ? toIso(row.next_cycle_at) : null, updated: true as const })
-        : refused('starter_subscription_not_found');
+      return withTx(async db => {
+        const locked = (await db.query(
+          `SELECT id, status, next_cycle_at FROM public.subscriptions WHERE id = $1::uuid FOR UPDATE`,
+          [parsed.data.subscriptionId],
+        )).rows[0];
+        if (!locked || locked.status !== 'paused') return refused('starter_subscription_not_found');
+        if (locked.next_cycle_at) {
+          try {
+            await db.query(`SELECT public.subscription_lifecycle_assert_unlocked_cycle($1::uuid, $2::timestamptz)`, [locked.id, locked.next_cycle_at]);
+          } catch (error) {
+            if (error instanceof Error && error.message.includes('subscription_lifecycle_payment_blocked')) {
+              return refused('subscription_lifecycle_payment_blocked');
+            }
+            throw error;
+          }
+        }
+        const row = (await db.query(
+          `UPDATE public.subscriptions SET status = 'active', updated_at = now()
+            WHERE id = $1::uuid AND status = 'paused'
+            RETURNING id, status, next_cycle_at`,
+          [parsed.data.subscriptionId],
+        )).rows[0];
+        return row
+          ? success({ subscriptionId: String(row.id), status: String(row.status), nextCycleAt: row.next_cycle_at ? toIso(row.next_cycle_at) : null, updated: true as const })
+          : refused('starter_subscription_not_found');
+      });
     },
 
     'operator.subscriptionCancel': async (payload, context) => {
       if (!(await requireOp(context))) return refused('operator_required');
       const parsed = operatorSchemas.adminSubscriptionReasonInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      const res = await pool.query(
-        `UPDATE public.subscriptions SET status = 'cancelled', cancellation_reason = $2, ended_at = now(), updated_at = now()
-          WHERE id = $1::uuid AND status IN ('active', 'paused')
-          RETURNING id, status, next_cycle_at`,
-        [parsed.data.subscriptionId, parsed.data.reason],
-      );
-      const row = res.rows[0];
-      return row
-        ? success({ subscriptionId: String(row.id), status: String(row.status), nextCycleAt: row.next_cycle_at ? toIso(row.next_cycle_at) : null, updated: true as const })
-        : refused('starter_subscription_not_found');
+      return withTx(async db => {
+        const locked = (await db.query(
+          `SELECT id, status, next_cycle_at FROM public.subscriptions WHERE id = $1::uuid FOR UPDATE`,
+          [parsed.data.subscriptionId],
+        )).rows[0];
+        if (!locked || !['active', 'paused'].includes(String(locked.status))) return refused('starter_subscription_not_found');
+        if (locked.next_cycle_at) {
+          try {
+            await db.query(`SELECT public.subscription_lifecycle_assert_unlocked_cycle($1::uuid, $2::timestamptz)`, [locked.id, locked.next_cycle_at]);
+          } catch (error) {
+            if (error instanceof Error && error.message.includes('subscription_lifecycle_payment_blocked')) {
+              return refused('subscription_lifecycle_payment_blocked');
+            }
+            throw error;
+          }
+        }
+        const row = (await db.query(
+          `UPDATE public.subscriptions SET status = 'cancelled', cancellation_reason = $2, ended_at = now(), updated_at = now()
+            WHERE id = $1::uuid AND status IN ('active', 'paused')
+            RETURNING id, status, next_cycle_at`,
+          [parsed.data.subscriptionId, parsed.data.reason],
+        )).rows[0];
+        return row
+          ? success({ subscriptionId: String(row.id), status: String(row.status), nextCycleAt: row.next_cycle_at ? toIso(row.next_cycle_at) : null, updated: true as const })
+          : refused('starter_subscription_not_found');
+      });
     },
 
     'operator.subscriptionNextDate': async (payload, context) => {
       if (!(await requireOp(context))) return refused('operator_required');
       const parsed = operatorSchemas.adminSubscriptionNextDateInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      const res = await pool.query(
-        `UPDATE public.subscriptions SET next_cycle_at = $2::timestamptz, updated_at = now()
-          WHERE id = $1::uuid AND status IN ('active', 'paused')
-          RETURNING id, status, next_cycle_at`,
-        [parsed.data.subscriptionId, parsed.data.nextCycleAt],
-      );
-      const row = res.rows[0];
-      return row
-        ? success({ subscriptionId: String(row.id), status: String(row.status), nextCycleAt: row.next_cycle_at ? toIso(row.next_cycle_at) : null, updated: true as const })
-        : refused('starter_subscription_not_found');
+      const requestedMs = Date.parse(parsed.data.nextCycleAt);
+      if (!Number.isFinite(requestedMs)) return refused('starter_input_invalid');
+      return withTx(async db => {
+        const locked = (await db.query(
+          `SELECT id, status, next_cycle_at FROM public.subscriptions WHERE id = $1::uuid FOR UPDATE`,
+          [parsed.data.subscriptionId],
+        )).rows[0];
+        if (!locked || !['active', 'paused'].includes(String(locked.status))) return refused('starter_subscription_not_found');
+        if (locked.next_cycle_at) {
+          try {
+            await db.query(`SELECT public.subscription_lifecycle_assert_unlocked_cycle($1::uuid, $2::timestamptz)`, [locked.id, locked.next_cycle_at]);
+          } catch (error) {
+            if (error instanceof Error && error.message.includes('subscription_lifecycle_payment_blocked')) {
+              return refused('subscription_lifecycle_payment_blocked');
+            }
+            throw error;
+          }
+        }
+        const alignmentFloorRes = await db.query(
+          `SELECT MAX(aligned_next_cycle_at) AS min_aligned
+             FROM public.subscription_delivery_alignment_cases
+            WHERE subscription_id = $1::uuid
+              AND state IN ('protected', 'manual_review', 'aligned')
+              AND aligned_next_cycle_at IS NOT NULL`,
+          [parsed.data.subscriptionId],
+        );
+        const candidates = [locked.next_cycle_at, alignmentFloorRes.rows[0]?.min_aligned]
+          .filter(Boolean)
+          .map(v => Date.parse(toIso(v)))
+          .filter(Number.isFinite);
+        const monotonicFloor = candidates.length > 0 ? Math.max(...candidates) : null;
+        if (monotonicFloor !== null && requestedMs < monotonicFloor) {
+          return refused('subscription_delivery_alignment_monotonic_violation');
+        }
+        const row = (await db.query(
+          `UPDATE public.subscriptions SET next_cycle_at = $2::timestamptz, updated_at = now()
+            WHERE id = $1::uuid AND status IN ('active', 'paused')
+            RETURNING id, status, next_cycle_at`,
+          [parsed.data.subscriptionId, parsed.data.nextCycleAt],
+        )).rows[0];
+        return row
+          ? success({ subscriptionId: String(row.id), status: String(row.status), nextCycleAt: row.next_cycle_at ? toIso(row.next_cycle_at) : null, updated: true as const })
+          : refused('starter_subscription_not_found');
+      });
     },
 
     'operator.dunningList': async (payload, context) => {
@@ -337,9 +459,11 @@ export function composeAdminPortalActions(input: {
       const row = (await pool.query(
         `SELECT id, state FROM public.subscription_renewal_operations WHERE id = $1::uuid`,
         [parsed.data.operationId],
-      ).catch(() => ({ rows: [] as Record<string, unknown>[] }))).rows[0];
+      )).rows[0];
       if (!row) return refused('starter_dunning_operation_not_found');
-      return success({ operationId: String(row.id), status: 'retry_queued', queued: true });
+      if (!input.retryDunning) return refused('dunning_retry_rail_required');
+      const res = await input.retryDunning({ operationId: String(row.id), ...(parsed.data.reason ? { reason: parsed.data.reason } : {}) });
+      return res.ok ? success({ operationId: String(row.id), status: res.status, queued: res.queued }) : refused(res.code);
     },
 
     'operator.adminList': async (payload, context) => {
@@ -378,15 +502,21 @@ export function composeAdminPortalActions(input: {
          ON CONFLICT ((lower(btrim(email)))) DO UPDATE SET email = EXCLUDED.email
          RETURNING principal_id, email`,
         [randomUUID(), email],
-      ).catch(async () => pool.query(`SELECT principal_id, email FROM public.platform_human_principals WHERE lower(btrim(email)) = $1`, [email]))).rows[0];
+      )).rows[0];
       if (!principalRow) return refused('operator_invite_failed');
       const principalId = String(principalRow.principal_id);
-      await pool.query(
-        `INSERT INTO public.identity_operator_invitations
-           (principal_id, invitation_id, email_key, role, phase, invited_by, invited_at, expires_at)
-         VALUES ($1::uuid, $2::uuid, $3, $4, 'invited', $5::uuid, clock_timestamp(), clock_timestamp() + interval '7 days')`,
-        [principalId, randomUUID(), email, parsed.data.role, actorId],
-      ).catch(() => {});
+      try {
+        await pool.query(
+          `INSERT INTO public.identity_operator_invitations
+             (principal_id, invitation_id, email_key, role, phase, invited_by, invited_at, expires_at)
+           VALUES ($1::uuid, $2::uuid, $3, $4, 'invited', $5::uuid, clock_timestamp(), clock_timestamp() + interval '7 days')`,
+          [principalId, randomUUID(), email, parsed.data.role, actorId],
+        );
+      } catch (error) {
+        const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
+        if (code === '23505') return refused('operator_invite_conflict');
+        throw error;
+      }
       return success({ principalId, email, role: parsed.data.role, membershipState: 'invited' });
     },
 
@@ -397,8 +527,14 @@ export function composeAdminPortalActions(input: {
       if (!parsed.success) return refused('starter_input_invalid');
       const targetId = parsed.data.principalId;
       if (targetId === actorId) return refused('operator_self_revoke_refused');
-      await pool.query(`SELECT public.platform_revoke_human_membership($1::uuid, $2::uuid, $3)`, [actorId, targetId, parsed.data.reason]).catch(() => {});
-      await pool.query(`UPDATE public.identity_operator_invitations SET phase = 'revoked', closed_at = clock_timestamp() WHERE principal_id = $1::uuid AND phase = 'invited'`, [targetId]).catch(() => {});
+      try {
+        await pool.query(`SELECT public.platform_revoke_human_membership($1::uuid, $2::uuid, $3)`, [actorId, targetId, parsed.data.reason]);
+      } catch (error) {
+        const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
+        if (code === 'P0001' || code === '42501') return refused('operator_revoke_forbidden');
+        if (code !== 'P0002') throw error;
+      }
+      await pool.query(`UPDATE public.identity_operator_invitations SET phase = 'cancelled', closed_at = clock_timestamp() WHERE principal_id = $1::uuid AND phase = 'invited'`, [targetId]);
       await Promise.resolve(sessions.revokeByPrincipal(targetId));
       return success({ principalId: targetId, membershipState: 'revoked', sessionsRevoked: true });
     },
@@ -423,7 +559,7 @@ export function composeAdminPortalActions(input: {
         capabilities: {
           returns: input.capabilities?.returns ?? true,
           communications: input.capabilities?.communications ?? true,
-          privacyDsar: input.capabilities?.privacyDsar ?? true,
+          privacyDsar: input.capabilities?.privacyDsar ?? Boolean(input.approvePrivacyExport || input.executePrivacyErasure),
           settings: input.capabilities?.settings ?? true,
           diagnostics: input.capabilities?.diagnostics ?? true,
         },
@@ -438,17 +574,17 @@ export function composeAdminPortalActions(input: {
       const { status, page, pageSize } = parsed.data;
       const [rowsRes, countRes] = await Promise.all([
         pool.query(
-          `SELECT id, order_id, status, reason_code, created_at, updated_at
+          `SELECT id, order_id, status, reason_code, requested_at, updated_at
              FROM public.commerce_return_requests
             WHERE ($1::text IS NULL OR status = $1)
-            ORDER BY created_at DESC
+            ORDER BY requested_at DESC
             LIMIT $2 OFFSET $3`,
           [status ?? null, pageSize, (page - 1) * pageSize],
-        ).catch(() => ({ rows: [] as Record<string, unknown>[] })),
+        ),
         pool.query(
           `SELECT count(*)::int AS total_count FROM public.commerce_return_requests WHERE ($1::text IS NULL OR status = $1)`,
           [status ?? null],
-        ).catch(() => ({ rows: [{ total_count: 0 }] })),
+        ),
       ]);
       return success({
         returns: rowsRes.rows.map(r => ({
@@ -456,7 +592,7 @@ export function composeAdminPortalActions(input: {
           orderId: String(r.order_id),
           status: String(r.status),
           reasonCode: String(r.reason_code ?? 'other'),
-          requestedAt: toIso(r.created_at),
+          requestedAt: toIso(r.requested_at),
           updatedAt: toIso(r.updated_at),
         })),
         totalCount: Number(countRes.rows[0]?.total_count ?? 0),
@@ -470,10 +606,10 @@ export function composeAdminPortalActions(input: {
       const parsed = operatorSchemas.returnInspectInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
       const row = (await pool.query(
-        `SELECT id, order_id, status, reason_code, customer_note, admin_note, refund_amount_cents, created_at, updated_at
+        `SELECT id, order_id, status, reason_code, customer_note, admin_note, refund_amount_minor, requested_at, updated_at
            FROM public.commerce_return_requests WHERE id = $1::uuid`,
         [parsed.data.returnRef],
-      ).catch(() => ({ rows: [] as Record<string, unknown>[] }))).rows[0];
+      )).rows[0];
       if (!row) return refused('starter_return_not_found');
       return success({
         returnRequestId: String(row.id),
@@ -482,9 +618,11 @@ export function composeAdminPortalActions(input: {
         reasonCode: String(row.reason_code ?? 'other'),
         customerNote: typeof row.customer_note === 'string' ? row.customer_note : null,
         adminNote: typeof row.admin_note === 'string' ? row.admin_note : null,
-        refundAmountMinor: typeof row.refund_amount_cents === 'number' ? row.refund_amount_cents : null,
+        refundAmountMinor: typeof row.refund_amount_minor === 'number' || typeof row.refund_amount_minor === 'string'
+          ? Number(row.refund_amount_minor)
+          : null,
         currency: context.config.market.currency,
-        requestedAt: toIso(row.created_at),
+        requestedAt: toIso(row.requested_at),
         updatedAt: toIso(row.updated_at),
       });
     },
@@ -499,9 +637,9 @@ export function composeAdminPortalActions(input: {
           WHERE id = $1::uuid AND status = 'approved'
           RETURNING id, status, updated_at`,
         [parsed.data.returnRef, parsed.data.note ?? `received:${parsed.data.receivedCondition}`],
-      ).catch(() => ({ rows: [] as Record<string, unknown>[] }));
+      );
       const row = res.rows[0];
-      return row ? success({ returnRequestId: String(row.id), status: 'received', receivedAt: toIso(row.updated_at) }) : refused('starter_return_refused');
+      return row ? success({ returnRequestId: String(row.id), status: String(row.status), receivedAt: toIso(row.updated_at) }) : refused('starter_return_refused');
     },
 
     'operator.returnIssueRefund': async (payload, context) => {
@@ -509,15 +647,19 @@ export function composeAdminPortalActions(input: {
       const parsed = operatorSchemas.returnIssueRefundInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
       const row = (await pool.query(
-        `SELECT id, refund_amount_cents FROM public.commerce_return_requests WHERE id = $1::uuid AND status IN ('approved', 'received')`,
+        `SELECT id, refund_amount_minor FROM public.commerce_return_requests WHERE id = $1::uuid AND status = 'approved'`,
         [parsed.data.returnRef],
-      ).catch(() => ({ rows: [] as Record<string, unknown>[] }))).rows[0];
+      )).rows[0];
       if (!row) return refused('starter_return_refused');
-      return success({
-        returnRequestId: String(row.id),
-        status: 'refund_recorded',
-        refundedAmountMinor: parsed.data.amountMinor ?? (typeof row.refund_amount_cents === 'number' ? row.refund_amount_cents : null),
+      if (!input.issueReturnRefund) return refused('return_refund_settlement_rail_required');
+      const res = await input.issueReturnRefund({
+        returnRef: String(row.id),
+        reason: parsed.data.reason,
+        ...(parsed.data.amountMinor !== undefined ? { amountMinor: parsed.data.amountMinor } : {}),
       });
+      return res.ok
+        ? success({ returnRequestId: String(row.id), status: res.status, refundedAmountMinor: res.refundedAmountMinor })
+        : refused(res.code);
     },
 
     'operator.commsPreview': async (payload, context) => {
@@ -542,7 +684,7 @@ export function composeAdminPortalActions(input: {
           WHERE ($1::text IS NULL OR status = $1)
           ORDER BY created_at DESC LIMIT $2`,
         [parsed.data.status ?? null, parsed.data.limit],
-      ).catch(() => ({ rows: [] as Record<string, unknown>[] }));
+      );
       return success({
         items: res.rows.map(r => ({
           outboxId: String(r.id),
@@ -563,7 +705,7 @@ export function composeAdminPortalActions(input: {
         `UPDATE public.outbox_events SET status = 'pending', available_at = now()
           WHERE id = $1::uuid RETURNING id, status`,
         [parsed.data.outboxId],
-      ).catch(() => ({ rows: [] as Record<string, unknown>[] }));
+      );
       const row = res.rows[0];
       return row ? success({ outboxId: String(row.id), status: String(row.status), replayed: true }) : refused('starter_outbox_not_found');
     },
@@ -575,7 +717,7 @@ export function composeAdminPortalActions(input: {
         `SELECT erasure_id, COALESCE(client_id, principal_id) AS subject_id, completed_at
            FROM public.identity_privacy_erasures
           ORDER BY completed_at DESC LIMIT 50`,
-      ).catch(() => ({ rows: [] as Record<string, unknown>[] }));
+      );
       return success({
         requests: res.rows.map(r => ({
           requestId: String(r.erasure_id),
@@ -589,17 +731,29 @@ export function composeAdminPortalActions(input: {
     },
 
     'operator.privacyApproveExport': async (payload, context) => {
-      if (!(await requireOp(context))) return refused('operator_required');
+      const actorId = await requireOp(context);
+      if (!actorId) return refused('operator_required');
       const parsed = operatorSchemas.privacyRequestActionInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      return success({ requestId: parsed.data.requestId, status: 'export_approved', completedAt: new Date().toISOString() });
+      if (!input.approvePrivacyExport) return refused('privacy_dsar_export_approval_unavailable');
+      const res = await input.approvePrivacyExport({
+        requestId: parsed.data.requestId,
+        operatorPrincipalId: actorId,
+      });
+      return res.ok ? success({ requestId: parsed.data.requestId, status: res.status, completedAt: res.completedAt }) : refused(res.code);
     },
 
     'operator.privacyExecuteErasure': async (payload, context) => {
-      if (!(await requireOp(context))) return refused('operator_required');
+      const actorId = await requireOp(context);
+      if (!actorId) return refused('operator_required');
       const parsed = operatorSchemas.privacyRequestActionInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      return success({ requestId: parsed.data.requestId, status: 'erasure_completed', completedAt: new Date().toISOString() });
+      if (!input.executePrivacyErasure) return refused('privacy_dsar_erasure_execution_unavailable');
+      const res = await input.executePrivacyErasure({
+        requestId: parsed.data.requestId,
+        operatorPrincipalId: actorId,
+      });
+      return res.ok ? success({ requestId: parsed.data.requestId, status: res.status, completedAt: res.completedAt }) : refused(res.code);
     },
 
     'operator.settingsRead': async (payload, context) => {

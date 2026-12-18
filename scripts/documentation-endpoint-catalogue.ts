@@ -94,7 +94,7 @@ operator.customerSearch | Search customer support records | Active communication
 operator.customersList | List and filter customer records
 operator.delivery | Record a shipment tracking or delivery event
 operator.dunningList | List overdue or dunning renewal cases
-operator.dunningRetry | Schedule or trigger a dunning payment retry
+operator.dunningRetry | Schedule or trigger a dunning payment retry | Host dunning retry rail
 operator.externalRefund | Record a refund made outside OpenLup | Commerce operator record
 operator.handoff | Record handoff to a carrier
 operator.hold | Place a hold on order fulfillment | Commerce operator record
@@ -109,15 +109,15 @@ operator.orders | List orders in the operator console
 operator.partnerTransition | Move a partner application to another state
 operator.partners | List partner applications
 operator.paymentLink | Copy or queue a checkout payment link
-operator.privacyApproveExport | Approve a pending personal data export request
-operator.privacyExecuteErasure | Execute an eligible personal data erasure request
+operator.privacyApproveExport | Approve a pending personal data export request | Host privacy export approval handler
+operator.privacyExecuteErasure | Execute an eligible personal data erasure request | Host privacy erasure execution handler
 operator.privacyListRequests | List personal data export and erasure requests
 operator.recovery | Issue payment recovery for an eligible failed renewal | Active communications operator record
 operator.release | Release an order fulfillment hold | Commerce operator record
 operator.replacement | Request a replacement shipment
 operator.returnApprove | Approve a return request | Commerce operator record
 operator.returnInspect | Record return inspection details
-operator.returnIssueRefund | Issue refund settlement for an inspected return
+operator.returnIssueRefund | Issue refund settlement for an inspected return | Host return refund settlement rail
 operator.returnRecordReceipt | Record parcel receipt for a return request
 operator.returnReject | Reject a return request | Commerce operator record
 operator.returnsList | List return requests in the operator console

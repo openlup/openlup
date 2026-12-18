@@ -154,6 +154,12 @@ export function DiagnosticsAndActionsView({
   useEffect(() => { void loadDiag(); }, [loadDiag]);
 
   const runAction = async (descriptor: StoreAdminActionDescriptor) => {
+    const res = await callAdminOp(descriptor.operation as never, { locale } as never);
+    if (!res.ok) {
+      if (res.code === 'operator_required') { onUnauthorized(); return; }
+      setMsg(`Action "${descriptor.label}" failed: ${res.code}`);
+      return;
+    }
     setMsg(`Executed action "${descriptor.label}" (${descriptor.operation})`);
     await loadDiag();
   };

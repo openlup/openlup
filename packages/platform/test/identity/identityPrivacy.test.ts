@@ -29,8 +29,9 @@ it("pseudonymization preserves contact IDs, auth links and unrelated subjects wh
   expect(contact).toEqual({ id: C, principal_id: null, auth_user_id: P, email: `erased+${K}@identity.invalid`, first_name: null, last_name: null, phone: null, country: null });
   expect(other).toEqual(beforeOther);
   const calls = query.mock.calls;
+  expect(calls).toContainEqual(["SELECT public.platform_session_revoke_by_principal($1::text, clock_timestamp())", [P]]);
   expect(calls).toContainEqual(["DELETE FROM public.customer_identity_challenges WHERE client_id = $1", [C]]);
-  expect(calls.some(([sql, vals]) => sql.includes("UPDATE public.commerce_order_notes") && sql.includes("'[redacted]'") && Array.isArray(vals) && vals[0] === C)).toBe(true);
+  expect(calls).toContainEqual(["SELECT public.commerce_order_notes_redact_for_client($1::uuid)", [C]]);
   expect(calls).toContainEqual(["DELETE FROM public.operator_identity_challenges WHERE principal_id = $1", [P]]);
   expect(calls.some(([sql]) => /DELETE FROM public.(clients|platform_human_principals)/.test(sql))).toBe(false);
   expect(calls.some(([sql]) => sql.includes("phase <> 'accepted'"))).toBe(true);

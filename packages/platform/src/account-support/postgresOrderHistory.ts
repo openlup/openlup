@@ -56,7 +56,10 @@ export function createPostgresCustomerOrderHistoryReadStore(
       const pageRows = hasMore ? fetched.slice(0, input.limit) : fetched;
       const tail = pageRows[pageRows.length - 1];
       const nextCursor = hasMore && tail
-        ? encodeCustomerOrderCursor({ createdAt: String(tail.created_at), id: text(tail.id) })
+        ? encodeCustomerOrderCursor({
+          createdAt: tail.created_at instanceof Date ? tail.created_at.toISOString() : text(tail.created_at),
+          id: text(tail.id),
+        })
         : null;
       return { rows: pageRows, nextCursor, totalCount: Number(counted[0]?.total ?? 0) };
     },

@@ -106,9 +106,7 @@ export function createPostgresSessionStore(
           const createdAt = new Date(now());
           const expiresAt = new Date(createdAt.getTime() + 3600_000).toISOString();
           await executor.query(
-            `INSERT INTO public.platform_sessions
-               (session_id, actor_kind, principal_id, role, auth_method, csrf_token, expires_at, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz, $8::timestamptz)`,
+            `SELECT public.platform_session_issue($1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::timestamptz, $8::timestamptz)`,
             [
               accessToken,
               kind,
@@ -129,13 +127,10 @@ export function createPostgresSessionStore(
       if (!token) return null;
       const nowIso = new Date(now()).toISOString();
       const row = (await executor.query(
-        `SELECT session_id, actor_kind, principal_id, role, auth_method, expires_at
-           FROM public.platform_sessions
-          WHERE session_id = $1 AND revoked_at IS NULL AND expires_at > $2::timestamptz
-          LIMIT 1`,
+        `SELECT public.platform_session_read($1::text, $2::timestamptz) AS session`,
         [token, nowIso],
-      )).rows[0];
-      if (!row) return null;
+      )).rows[0]?.session as Record<string, unknown> | null | undefined;
+      if (!row || typeof row !== 'object') return null;
       return {
         token,
         session: {
@@ -151,13 +146,13 @@ export function createPostgresSessionStore(
     async revoke(token) {
       if (!token) return;
       await executor.query(
-        `UPDATE public.platform_sessions SET revoked_at = COALESCE(revoked_at, $2::timestamptz) WHERE session_id = $1`,
+        `SELECT public.platform_session_revoke($1::text, $2::timestamptz)`,
         [token, new Date(now()).toISOString()],
       );
     },
     async revokeByPrincipal(principalId) {
       await executor.query(
-        `UPDATE public.platform_sessions SET revoked_at = COALESCE(revoked_at, $2::timestamptz) WHERE principal_id = $1 AND revoked_at IS NULL`,
+        `SELECT public.platform_session_revoke_by_principal($1::text, $2::timestamptz)`,
         [principalId, new Date(now()).toISOString()],
       );
     },

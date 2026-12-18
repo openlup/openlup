@@ -210,7 +210,7 @@ test('mapped action inputs pass the database composition’s request checks', as
         'account.read': withExtra(accountSchemas.nativeAccountReadInput, {}),
         'account.orders': { gate: accountSchemas.accountOrdersInput, admitted: {}, body: { orderRef: false }, lane: 'FROM owned_orders' },
         'account.orderDetail': withExtra(accountSchemas.orderDetailInput, { orderRef: reference }, 'FROM owned_orders'),
-        'account.paymentMethods': withExtra(accountSchemas.paymentMethodsInput, {}, 'FROM public.payment_method_refs'),
+        'account.paymentMethods': withExtra(accountSchemas.paymentMethodsInput, {}, 'customer_payment_method_refs_list'),
         'account.deliveryAlignmentConfirm': withExtra(accountSchemas.deliveryAlignmentConfirmInput,
           { subscriptionRef: reference, shipmentRef: reference, deliveredConfirmed: true }, 'FROM public.fulfillment_shipments'),
         'account.consent': { gate: accountSchemas.consentInput, admitted: {}, body: { purpose: false }, lane: 'connect', refusal: 'host_binding_required' },

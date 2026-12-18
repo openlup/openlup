@@ -66,3 +66,133 @@ ALTER TABLE public.customer_identity_challenges
     CHECK (attempts BETWEEN 0 AND 2147483647),
   ADD CONSTRAINT customer_identity_challenges_max_attempts_check
     CHECK (max_attempts BETWEEN 1 AND 20);
+
+CREATE FUNCTION public.platform_session_issue(
+  p_session_id text,
+  p_actor_kind text,
+  p_principal_id text,
+  p_role text,
+  p_auth_method text,
+  p_csrf_token text,
+  p_expires_at timestamptz,
+  p_created_at timestamptz
+) RETURNS void
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+  INSERT INTO public.platform_sessions (
+    session_id,
+    actor_kind,
+    principal_id,
+    role,
+    auth_method,
+    csrf_token,
+    expires_at,
+    created_at
+  )
+  VALUES (
+    p_session_id,
+    p_actor_kind,
+    p_principal_id,
+    p_role,
+    p_auth_method,
+    p_csrf_token,
+    p_expires_at,
+    p_created_at
+  );
+$$;
+
+CREATE FUNCTION public.platform_session_read(
+  p_session_id text,
+  p_now timestamptz
+) RETURNS jsonb
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT pg_catalog.jsonb_build_object(
+    'session_id', s.session_id,
+    'actor_kind', s.actor_kind,
+    'principal_id', s.principal_id,
+    'role', s.role,
+    'auth_method', s.auth_method,
+    'expires_at', s.expires_at
+  )
+  FROM public.platform_sessions s
+  WHERE s.session_id = p_session_id
+    AND s.revoked_at IS NULL
+    AND s.expires_at > p_now
+  LIMIT 1;
+$$;
+
+CREATE FUNCTION public.platform_session_revoke(
+  p_session_id text,
+  p_now timestamptz
+) RETURNS void
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+  UPDATE public.platform_sessions
+     SET revoked_at = COALESCE(revoked_at, p_now)
+   WHERE session_id = p_session_id;
+$$;
+
+CREATE FUNCTION public.platform_session_revoke_by_principal(
+  p_principal_id text,
+  p_now timestamptz
+) RETURNS void
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+  UPDATE public.platform_sessions
+     SET revoked_at = COALESCE(revoked_at, p_now)
+   WHERE principal_id = p_principal_id
+     AND revoked_at IS NULL;
+$$;
+
+CREATE FUNCTION public.customer_payment_method_refs_list(
+  p_client_id uuid
+) RETURNS jsonb
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT COALESCE(
+    pg_catalog.jsonb_agg(
+      pg_catalog.jsonb_build_object(
+        'id', sub.id,
+        'method_kind', sub.method_kind,
+        'expires_at', sub.expires_at,
+        'metadata', sub.metadata
+      )
+      ORDER BY sub.updated_at DESC, sub.id DESC
+    ),
+    '[]'::jsonb
+  )
+  FROM (
+    SELECT r.id, r.method_kind, r.expires_at, r.metadata, r.updated_at
+      FROM public.payment_method_refs r
+     WHERE r.client_id = p_client_id
+       AND r.active = true
+       AND r.status = 'active'
+     ORDER BY r.updated_at DESC, r.id DESC
+     LIMIT 20
+  ) sub;
+$$;
+
+REVOKE ALL ON FUNCTION public.platform_session_issue(text,text,text,text,text,text,timestamptz,timestamptz), public.platform_session_read(text,timestamptz), public.platform_session_revoke(text,timestamptz), public.platform_session_revoke_by_principal(text,timestamptz), public.customer_payment_method_refs_list(uuid) FROM PUBLIC;
+
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+  EXECUTE 'REVOKE ALL ON FUNCTION public.platform_session_issue(text,text,text,text,text,text,timestamptz,timestamptz), public.platform_session_read(text,timestamptz), public.platform_session_revoke(text,timestamptz), public.platform_session_revoke_by_principal(text,timestamptz), public.customer_payment_method_refs_list(uuid) FROM anon';
+END IF; END; $$;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+  EXECUTE 'REVOKE ALL ON FUNCTION public.platform_session_issue(text,text,text,text,text,text,timestamptz,timestamptz), public.platform_session_read(text,timestamptz), public.platform_session_revoke(text,timestamptz), public.platform_session_revoke_by_principal(text,timestamptz), public.customer_payment_method_refs_list(uuid) FROM authenticated';
+END IF; END; $$;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+  EXECUTE 'GRANT EXECUTE ON FUNCTION public.platform_session_issue(text,text,text,text,text,text,timestamptz,timestamptz), public.platform_session_read(text,timestamptz), public.platform_session_revoke(text,timestamptz), public.platform_session_revoke_by_principal(text,timestamptz), public.customer_payment_method_refs_list(uuid), public.subscription_delivery_alignment_confirm_replacement(uuid,text) TO service_role';
+END IF; END; $$;
