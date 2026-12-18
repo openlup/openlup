@@ -1232,7 +1232,7 @@ the published product. Add a rule to `subscriptionOffers.classic.bySku`
 in `owned/store.config.ts`, preserving the other SKU rules. This example
 admits one unit on the coffee profile's 28-day cadence.
 
-```ts
+```text
 "FIELD-NOTEBOOK": [{ days: set(28), quantities: set(1) }],
 ```
 
