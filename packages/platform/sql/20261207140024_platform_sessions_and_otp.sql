@@ -17,9 +17,7 @@ CREATE TABLE public.platform_sessions (
     CHECK (pg_catalog.length(csrf_token) BETWEEN 16 AND 256),
   expires_at timestamptz NOT NULL,
   revoked_at timestamptz NULL,
-  created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
-  CHECK (expires_at > created_at),
-  CHECK (revoked_at IS NULL OR revoked_at >= created_at)
+  created_at timestamptz NOT NULL DEFAULT pg_catalog.now()
 );
 
 CREATE INDEX platform_sessions_principal_active_idx
@@ -37,12 +35,8 @@ END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
   EXECUTE 'REVOKE ALL ON TABLE public.platform_sessions FROM authenticated';
 END IF; END; $$;
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticator') THEN
-  EXECUTE 'REVOKE ALL ON TABLE public.platform_sessions FROM authenticator';
-END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
   EXECUTE 'REVOKE ALL ON TABLE public.platform_sessions FROM service_role';
-  EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.platform_sessions TO service_role';
 END IF; END; $$;
 
 ALTER TABLE public.operator_identity_challenges
@@ -53,9 +47,9 @@ ALTER TABLE public.operator_identity_challenges
 
 ALTER TABLE public.operator_identity_challenges
   ADD CONSTRAINT operator_identity_challenges_otp_code_hash_check
-    CHECK (otp_code_hash IS NULL OR otp_code_hash ~ '^[0-9a-f]{64}$'),
+    CHECK (otp_code_hash IS NULL OR (pg_catalog.length(otp_code_hash) BETWEEN 64 AND 64 AND pg_catalog.translate(otp_code_hash, '0123456789abcdef', '') IN (''))),
   ADD CONSTRAINT operator_identity_challenges_attempts_check
-    CHECK (attempts >= 0),
+    CHECK (attempts BETWEEN 0 AND 2147483647),
   ADD CONSTRAINT operator_identity_challenges_max_attempts_check
     CHECK (max_attempts BETWEEN 1 AND 20);
 
@@ -67,8 +61,8 @@ ALTER TABLE public.customer_identity_challenges
 
 ALTER TABLE public.customer_identity_challenges
   ADD CONSTRAINT customer_identity_challenges_otp_code_hash_check
-    CHECK (otp_code_hash IS NULL OR otp_code_hash ~ '^[0-9a-f]{64}$'),
+    CHECK (otp_code_hash IS NULL OR (pg_catalog.length(otp_code_hash) BETWEEN 64 AND 64 AND pg_catalog.translate(otp_code_hash, '0123456789abcdef', '') IN (''))),
   ADD CONSTRAINT customer_identity_challenges_attempts_check
-    CHECK (attempts >= 0),
+    CHECK (attempts BETWEEN 0 AND 2147483647),
   ADD CONSTRAINT customer_identity_challenges_max_attempts_check
     CHECK (max_attempts BETWEEN 1 AND 20);

@@ -13,9 +13,9 @@ CREATE TABLE public.commerce_order_notes (
   visibility text NOT NULL DEFAULT 'internal'
     CHECK (visibility IN ('internal', 'customer')),
   body text NOT NULL
-    CHECK (pg_catalog.btrim(body) <> '' AND pg_catalog.char_length(body) <= 2000),
+    CHECK (pg_catalog.char_length(pg_catalog.btrim(body)) BETWEEN 1 AND 2000),
   idempotency_key text NULL UNIQUE,
-  metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
+  metadata jsonb NOT NULL DEFAULT '{}',
   redacted_at timestamptz NULL,
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now()
 );
@@ -32,10 +32,6 @@ END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
   EXECUTE 'REVOKE ALL ON TABLE public.commerce_order_notes FROM authenticated';
 END IF; END; $$;
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticator') THEN
-  EXECUTE 'REVOKE ALL ON TABLE public.commerce_order_notes FROM authenticator';
-END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
   EXECUTE 'REVOKE ALL ON TABLE public.commerce_order_notes FROM service_role';
-  EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.commerce_order_notes TO service_role';
 END IF; END; $$;

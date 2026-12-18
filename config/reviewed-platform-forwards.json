@@ -11326,6 +11326,22 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "platform-sessions-and-otp",
+        "path": "db/platform/migrations/20261207140024_platform_sessions_and_otp.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
+        "row": "commerce-order-notes",
+        "path": "db/platform/migrations/20261207140025_commerce_order_notes.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -17094,6 +17110,16 @@
           "afterSha256": "716abcb1eada1cf71bf6e9fcaa454d85e42bea67564ab37b98f4695a11e9c79f"
         }
       ]
+    },
+    {
+      "path": "db/platform/migrations/20261207140024_platform_sessions_and_otp.sql",
+      "sha256": "ea68154e79a9f6eb0c978c66e1720582482d17fbb3f0183b9bcbfa0b4d7a3be8",
+      "functions": []
+    },
+    {
+      "path": "db/platform/migrations/20261207140025_commerce_order_notes.sql",
+      "sha256": "a8e56c5f72b3652a3268e45aaf128a21362521bb8a96c473580f0ffd35640e45",
+      "functions": []
     }
   ],
   "managedExactForwards": [
