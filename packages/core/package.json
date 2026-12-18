@@ -99,7 +99,7 @@
     "@types/node": "^24.13.3",
     "@vitest/coverage-v8": "^4.1.12",
     "typescript": "^6.0.3",
-    "vite": "^8.1.6",
+    "vite": "^8.1.7",
     "vitest": "^4.1.12"
   },
   "exports": {
