@@ -135,6 +135,31 @@ the same server-bound re-quote. Standard checkout skips generic cross-order
 matching for an offer that requires review. Use the accepted order's own
 journey for payment continuation.
 
+### Verify and save a fixed-price quote
+
+Try a target of 1900 minor units for an offer containing two units of one
+SKU with a retail unit price of 1000. Use a single gross allocation of 950
+per unit. With shipping and promotions disabled, the buyer should see 1900.
+On submit, resolve the offer again and quote with the same server-owned
+allocation. Check the acceptance token against the resolved revision before
+creating an order. Change the revision while leaving the target at 1900 and
+confirm that the old token calls for a fresh review.
+
+For standalone snapshot verification, wrap the verifier's quote port so its
+`createQuote` calls the authoritative quote function with the current
+server-resolved `oneTimeOfferPricing`. Use the original quote inputs needed
+for the comparison. A verifier wired straight to the retail port prices the
+units at 1000 and refuses the offered snapshot. Persist the verified
+server-authoritative snapshot with the order and compare the retained line
+quantity, unit amount and subtotal with 2, 950 and 1900 respectively.
+
+A target of 1899 across the same two units requires different shares for
+one SKU. The unique-SKU `oneTimeOfferPricing` contract refuses that shape.
+For position-keyed shares, use the
+[native virtual bundle composition](bundles.md#sell-a-virtual-bundle).
+That path carries each allocation with its position and binds the revision
+through checkout, so the two shares can be saved as 950 and 949.
+
 ## Accept a final v2 quote
 
 Use the experimental server helpers in `@openlup/platform/promotions` to bind

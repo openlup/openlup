@@ -1187,7 +1187,9 @@ minute and five per hour per address.
   confirm the selected price list and affected SKU before resuming.
 
 After Activation, the default command verifies the publication receipts and
-live prices and reports the effective subscription figures.
+live prices and reports the effective subscription figures. Verification
+checks those saved receipts and amounts. To confirm that the SKU can be
+purchased now, request a quote from the running storefront.
 Use `--copy` to review and publish the first presentation-only successor.
 Declared amounts must match the live amounts. To keep the live prices, restore
 those declarations and retry. To change them, follow the
@@ -1211,6 +1213,147 @@ Publish body and key once the intended price is ready.
   `public/media` that matches the reference and its case. For
   `catalog_publication_media_validation_unavailable`, check file access and
   retry once verification is available.
+
+### Quote the same published SKU in both modes
+
+Use the [Release and Activation procedure](#release-price-and-activate-a-demo-product)
+with `sell: { oneTime: true, subscription: true }` for `FIELD-NOTEBOOK`.
+Keep the initial gross one-time amount at 1900 minor units. With an effective
+subscription price policy for the selected list and channel, the starter
+derives the subscription amount from that base. Read the effective figure
+and policy revision in the catalogue apply output.
+
+After Activation, add `FIELD-NOTEBOOK` to the host's owned `offer.products`
+with both purchase modes, its published SKU and product facts, and a quantity
+in `purchase.stock.quantities`. Use the same SKU in the editor catalogue.
+The demonstration's `subscriptionEditing` helper derives that entry from
+`offer.products`. Keep physical identity and localized fields consistent with
+the published product. Add a rule to `subscriptionOffers.classic.bySku`
+in `owned/store.config.ts`, preserving the other SKU rules. This example
+admits one unit on the coffee profile's 28-day cadence.
+
+```text
+"FIELD-NOTEBOOK": [{ days: set(28), quantities: set(1) }],
+```
+
+Check that the cadence belongs to the plan's checkout domain and the quantity
+meets the SKU minimum and plan limits. The Compose image contains a copy of
+the owned source. Rebuild and recreate only the application service so the
+running host sees your edits and continues to use the published SKU and live
+price in the existing database.
+
+From the extracted application root, run `docker compose ls` and set `PROJECT`
+to the existing starter project for that directory. Set `PORT` to the port
+used at installation. The example uses `4319`. Leave the database and application
+running so the rebuild can reuse the application's start command and healthcheck.
+These keep the active configuration and, when configured, the public origin's
+Host header. The example stops before rebuilding if either contains a dollar
+sign that Compose might interpolate.
+
+```sh
+export PROJECT=your-starter-project
+export PORT=4319
+(
+  set -e
+  : "${PROJECT:?Set PROJECT to the existing starter project}"
+  : "${PORT:?Set PORT to the installed listener port}"
+  RUNTIME_SOURCE="$HOME/.local/state/openlup/neutral-store/$PROJECT/runtime-password"
+  export OPENLUP_STARTER_RUNTIME_SOURCE="$RUNTIME_SOURCE"
+  export OPENLUP_STARTER_PREFLIGHT_HANDOFF=/dev/null OPENLUP_STARTER_PORT="$PORT"
+  APPLICATION=$(docker compose --project-name "$PROJECT" -f compose.yaml \
+    ps --status running --quiet application)
+  case "$APPLICATION" in
+    ''|*[!0-9a-f]*)
+      printf '%s\n' 'Select a project with exactly one running application container.' >&2
+      exit 1 ;;
+  esac
+  PROJECT_DIR=$(docker inspect --type container --format \
+    '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$APPLICATION")
+  if [ "$PROJECT_DIR" != "$(pwd -P)" ]; then
+    printf '%s\n' 'Run this from the selected project’s application directory.' >&2
+    exit 1
+  fi
+  APPLICATION_CONFIG=$(docker inspect --type container --format \
+    '{"command":{{json .Config.Cmd}},"test":{{with .Config.Healthcheck}}{{json .Test}}{{else}}null{{end}}}' "$APPLICATION")
+  OVERRIDE=$(printf '%s\n' "$APPLICATION_CONFIG" | node -e '
+    const [port] = process.argv.slice(1);
+    function refuse(message) {
+      console.error(message);
+      process.exit(1);
+    }
+    let configuration;
+    try {
+      configuration = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+    } catch {
+      refuse("Could not read the running application command and healthcheck.");
+    }
+    const { command, test } = configuration ?? {};
+    const isVector = value => Array.isArray(value) && value.length > 0 &&
+      value.every(item => typeof item === "string" && item.length > 0);
+    if (!isVector(command) || !isVector(test) || test.length < 2 ||
+        !["CMD", "CMD-SHELL"].includes(test[0])) {
+      refuse("Use a running starter with a command and an active healthcheck.");
+    }
+    const portFlag = command.indexOf("--port");
+    if (!command.includes("serve-demo") || portFlag < 0 ||
+        portFlag !== command.lastIndexOf("--port") || command[portFlag + 1] !== port) {
+      refuse("Use the running starter and its installed listener port.");
+    }
+    if ([...command, ...test].some(item => item.includes("$"))) {
+      refuse("The running command or healthcheck contains a dollar sign that Compose could interpolate.");
+    }
+    console.log(JSON.stringify({ services: { application: { command, healthcheck: { test } } } }));
+  ' "$PORT")
+  if [ ! -r "$RUNTIME_SOURCE" ]; then
+    printf '%s\n' 'Restore access to the project’s existing runtime credential file.' >&2
+    exit 1
+  fi
+  docker compose --project-name "$PROJECT" -f compose.yaml -f - \
+    up --build --no-deps --force-recreate --wait application <<EOF
+$OVERRIDE
+EOF
+)
+```
+
+This runs the demo host with the project's existing runtime mount and skips
+the one-shot installation and seed.
+
+In the running storefront, put one unit of the new SKU in the cart, then
+request a fresh quote in each mode. In browser network tools, inspect the
+response to `POST /api/actions/offer.validate`. Check the exact SKU and
+currency in both replies. The one-time line should have `unitMinor: 1900`.
+The subscription line should have the effective amount shown in the apply
+output and retain 1900 as `baseUnitMinor`. Compare line money separately from
+shipping and promotions. Copy the full JSON request bodies from the two
+successful requests into `one-time-quote.json` and `subscription-quote.json`
+using fictional demo data.
+
+On a disposable demo, remove only that SKU rule and rerun the application
+rebuild above. Keep both modes in the owned product declaration. The cart
+validates the subscription selection locally and may stop before it calls
+the server. To check the mounted route independently, send both saved bodies
+to the same origin shown in the browser's successful request URLs. This example
+uses the default loopback origin.
+
+```sh
+ORIGIN=http://127.0.0.1:4319
+for BODY in one-time-quote.json subscription-quote.json; do
+  curl --silent --show-error --request POST "$ORIGIN/api/actions/offer.validate" \
+    --header "Origin: $ORIGIN" \
+    --header 'Content-Type: application/json' --header 'X-Starter-Request: 1' \
+    --header "Idempotency-Key: $(node -p 'require("node:crypto").randomUUID()')" \
+    --data-binary "@$BODY"
+  printf '\n'
+done
+```
+
+The one-time response should still quote the SKU at 1900 minor units. The
+subscription response should have `ok: false` and `code: "quantity_invalid"`
+because the owned rule cannot admit the selection. Restore the rule and
+rebuild again before offering that mode.
+
+For a virtual offer composed of several physical lines, follow the
+[fixed-price bundle recipe](quote-prices.md#price-a-fixed-one-time-offer).
 
 ### Change a product's price
 
