@@ -1176,7 +1176,7 @@ test('a configured card retains its commercial line, split cents and identical c
 });
 
 test('the six-item quiz matches the cart and never subscribes an extra', async () => {
-  const config = structuredClone(selectConfiguration('supplements'));
+  const config = structuredClone(selectConfiguration());
   config.offer.purchaseSelectionVersion = 2;
   config.offer.bundleOffers = [pick];
   config.quote.acquisition.enabled = false;
