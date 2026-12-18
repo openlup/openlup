@@ -40,13 +40,14 @@ that a template already serves well does not need OpenLup.
 **Your coding agent builds the store.** The agent works in your repository, on
 your code. `openlup-context` tells it what is installed and which guide matches
 that version, and the installed guide ships offline with the packages. When it
-gets something wrong, the engine refuses by name, with the cause, the fix and
-the recheck. Money and delivery rules are proven by database tests, so a fast
-agent cannot quietly break them. Providers reach your repository as code you
+gets something wrong, runtime refusals carry stable codes, and the `openlup`
+verify and upgrade checks name each finding with its cause, fix and recheck. The
+engine's money and delivery rules are proven by database tests, so a fast agent
+cannot quietly break them. Providers reach your repository as code you
 read and review, from [provider recipes](https://github.com/openlup/recipes).
 
-**Buying agents get honest terms.** A customer's AI agent is told one total from
-the server, and a renewal charges the agreed, frozen terms. A change applies
+**Buying agents get honest terms.** The engine gives a customer, or the AI agent
+buying for them, one total from the server, and a renewal charges the agreed, frozen terms. A change applies
 only at the price it was shown, a retry never becomes a second order, nothing
 is charged without consent on record, and cancel, pause, skip and resume are
 commands rather than phone calls. Guest checkout has no account wall, and every
@@ -89,7 +90,8 @@ each subpath.
 Requires Node 24 and npm 11.19.0.
 
 **Try the demo store.** The [demo store](https://github.com/openlup/demo-store) is a
-first-party store built only from the published npm packages. With Docker Compose
+first-party store built only from the published npm packages. It pins its own
+package set, which can trail the latest release. With Docker Compose
 available:
 
 ```sh
