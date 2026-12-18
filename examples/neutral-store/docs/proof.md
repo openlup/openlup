@@ -336,6 +336,55 @@ including the owned server output when present. Verify the runtime image
 and installed dependencies separately. Keep the approved store ID, job
 build ID and required job IDs from the operating schedule.
 
+### Switch only the application host
+
+Use this shorter rehearsal when both databases stay in place. Keep the public
+origin, application build, package lock, migration set, store configuration
+and provider bindings fixed. Inventory the commerce database, separate saved
+cart database if enabled, private object stores, quote keyring, login delivery,
+HTTP routes and every scheduled writer. Confirm the replacement can read the
+same private resources without the editor or management service. Keep other
+stores, preview environments and their service credentials separate.
+
+1. From the trusted full starter build, inspect the client digests and actual
+   job composition. Compare them with the approved release and schedule.
+   A missing client output, unknown job or unexpected identity stops the switch.
+
+   ```sh
+   node --input-type=module -e "import { starterArtifacts } from './host/server.ts'; console.log(JSON.stringify(starterArtifacts()))"
+   ./node_modules/.bin/openlup jobs doctor --app ./host/store-jobs.ts --runner-mode http-cron --json
+   ```
+
+2. Stage the read-only release record described below. Independently compare
+   each mounted database target with its trusted endpoint and database name.
+   Check the connected role, database and a store-specific checkpoint. A shared
+   SKU or the same database name on two servers cannot identify a store.
+3. Fence incoming writes and scheduler deliveries. Drain or stop the old
+   processes, reconcile uncertain provider results by their original keys and
+   wait for outstanding leases to expire. Never clear a lease to force takeover.
+   Start the replacement with the same configuration, private mounts and port.
+   For a default configuration with a file-backed quote keyring, use
+
+   ```sh
+   npm start -- --managed-cutover-file /run/release.json --database-url-file /run/runtime-url --quote-acceptance-key-file /run/quote-key.json
+   ```
+
+4. Probe through the original origin. Resume an interrupted checkout in the
+   same tab. After a lost payment response, read the original status before
+   any retry. Verify one settlement. Sign in again and check the same order
+   and saved selection. Demo cookies and the captured login mailbox are local
+   to a process and its working directory. Use fresh login delivery. Reject
+   old sessions, expired links and credentials from another store.
+5. Check a fresh sale against its prior review. Confirm the scheduler actually
+   reaches the authenticated route and one due renewal settles for the agreed
+   amount. Replay must leave the next cycle unchanged. Compare the checkpoints
+   and record interruption times. Repeat with management offline. If the
+   checks fail, keep both writers fenced until outstanding effects are known.
+   After any destination write, reconcile against the current databases before
+   routing traffic back.
+
+### Restore or upgrade during a cutover
+
 1. Fence writers and workers. Record the last paid order and account checkpoints
    and back up the database, roles and matching application tree. Keep the
    previous tree available. Test restoration on a separate database host.

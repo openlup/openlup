@@ -62,6 +62,10 @@ value does not configure either lifecycle command. Use a separate application
 directory, `COMPOSE_PROJECT_NAME`, and port for each concurrent demo.
 A configured `publicOrigin` still governs request authority.
 
+Moving the full starter to a new host with the same databases?
+[Rehearse the host switch](docs/proof.md#switch-only-the-application-host)
+to verify checkout recovery, sign-in and the first scheduled renewal.
+
 Read `node_modules/@openlup/core/docs/guide/README.md` after installation.
 `how-to/build/customize-the-starter.md` explains the local demonstration, edit
 loop, owned configuration and application-file upgrades. `docs/proof.md` gives the current verification recipe and links the extraction

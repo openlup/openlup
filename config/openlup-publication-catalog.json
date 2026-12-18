@@ -32974,6 +32974,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/neutralStoreCutoverAccount.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/neutralStoreOwnedAdapters.test.ts",
       "class": "public-output"
     },
@@ -33011,6 +33015,10 @@
     },
     {
       "path": "tests/postgres/neutralStoreUuid.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreWorkerHandover.ts",
       "class": "public-output"
     },
     {
