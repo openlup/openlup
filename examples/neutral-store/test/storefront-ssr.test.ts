@@ -357,6 +357,22 @@ test('React CheckoutView SSR respects catalogueUnavailable, refusal rendering, a
     }));
     assert.match(emptyHtml, /Choose items in your/u);
     assert.match(emptyHtml, /data-payment-element-host=""/u);
+
+    const { AuthView } = await vite.ssrLoadModule('/src/auth.tsx') as {
+      AuthView: (props: Record<string, unknown>) => React.ReactElement;
+    };
+    const { AccountView } = await vite.ssrLoadModule('/src/account.tsx') as {
+      AccountView: (props: Record<string, unknown>) => React.ReactElement;
+    };
+    const { defaultAccountExtensions } = await vite.ssrLoadModule('/src/extensions.ts') as {
+      defaultAccountExtensions: Record<string, unknown>;
+    };
+    assert.equal(typeof AccountView, 'function');
+    assert.ok(defaultAccountExtensions);
+    const authHtml = renderToString(createElement(AuthView, {
+      config: cfg, locale, isCallback: false, onNavigate: () => {},
+    }));
+    assert.match(authHtml, /data-testid="customer-otp-auth"/u);
   } finally {
     for (const [k, d] of saved) {
       if (d) Object.defineProperty(globalThis, k, d); else Reflect.deleteProperty(globalThis, k);

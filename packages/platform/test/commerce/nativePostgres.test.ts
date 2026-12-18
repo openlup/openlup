@@ -6,12 +6,19 @@ import {
   createPostgresProviderExceptionHealPort,
 } from "@openlup/platform/commerce/server/postgres";
 
-it("keeps rich OMS reads as named refusals without querying the executor", () => {
+it("exposes Postgres OMS read and note methods alongside control-plane and heal ports", async () => {
   const query = vi.fn(async () => ({ rows: [] }));
   const port = createPostgresCommerceOmsPort({ query });
-  expect(() => port.listOrders({} as never)).toThrow("rich managed projection is unavailable");
-  expect(() => port.getOrderDetail({} as never)).toThrow("rich managed projection is unavailable");
+  await expect(port.requestReplacementShipment({} as never)).rejects.toThrow("rich managed projection is unavailable");
   expect(query).not.toHaveBeenCalled();
+  await expect(port.listOrders({ page: 1, pageSize: 25 })).resolves.toMatchObject({
+    orders: [],
+    totalCount: 0,
+    page: 1,
+    pageSize: 25,
+  });
+  await expect(port.getOrderDetail({ orderId: "11111111-1111-4111-8111-111111111111" })).resolves.toBeNull();
+  expect(port.addNote).toBeTypeOf("function");
   expect(createPostgresCommerceOmsControlPlane({ query }).resolveOperator).toBeTypeOf("function");
   expect(createPostgresProviderExceptionHealPort({ query }).releaseDelivered).toBeTypeOf("function");
 });

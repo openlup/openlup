@@ -259,6 +259,10 @@ export interface AccountOrderDetail extends AccountOrderSummary {
     tax: AccountSupportMoney;
     lines: AccountOrderLine[];
     fulfillment: AccountFulfillmentSummary | null;
+    paidActivationGaps?: Array<{
+        orderId: string;
+        paidAt: string | null;
+    }>;
 }
 export interface AccountOrderList {
     contractVersion: "customer.orders.v2";

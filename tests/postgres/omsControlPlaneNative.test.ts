@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Pool } from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { createPostgresCommerceOmsControlPlane } from "@openlup/platform/commerce/server/postgres";
+import {
+  createPostgresCommerceOmsControlPlane,
+  createPostgresCommerceOmsPort,
+} from "@openlup/platform/commerce/server/postgres";
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
 import { qualifiedPostgresStartupOptions, type QualifiedPostgresInstallation } from "../../server/adapters/postgres/qualifiedInstall.js";
 import { selectPlatformMigrationManifest } from "../../scripts/platform-migration-manifest.js";
@@ -134,4 +137,143 @@ it("reads reduced native detail by id including a hidden marker and returns null
     order: { orderId: hidden[0], status: "cancelled", money: { amountMinor: 1000, currency: "XTS" }, activeHoldCount: 0 },
     holds: [], operations: [] });
   expect(await port.getOrderDetail({ view: "control_plane_v1", orderId: randomUUID() })).toBeNull();
+});
+
+it("executes sessions RPCs, customer payment methods RPC, OMS port notes/destination RPCs, redaction, and alignment execute privilege under oms_runtime NOBYPASSRLS", async () => {
+  const clientId = randomUUID();
+  const principalId = randomUUID();
+  const operatorId = randomUUID();
+  const orderId = randomUUID();
+  const otherOrderId = randomUUID();
+  const paymentMethodId = randomUUID();
+  const destinationId = randomUUID();
+  const sessionId1 = `sess-1-${randomUUID()}`;
+  const sessionId2 = `sess-2-${randomUUID()}`;
+  const nowIso = "2026-12-10T12:00:00.000Z";
+  const futureIso = "2026-12-10T13:00:00.000Z";
+
+  await owner.query("INSERT INTO public.clients(id, email) VALUES($1, $2)", [clientId, `${clientId}@example.invalid`]);
+  await owner.query("INSERT INTO public.commerce_operators(id, label) VALUES($1, $2)", [operatorId, "synthetic-operator"]);
+  const db = await owner.connect();
+  try {
+    await db.query("BEGIN");
+    await db.query(
+      `INSERT INTO public.commerce_orders(id, client_id, status, currency_code, total_amount_minor, metadata)
+       VALUES ($1, $2, 'paid', 'XTS', 2400, '{"orderNumber":"OL-9001"}'::jsonb),
+              ($3, $2, 'paid', 'XTS', 1200, '{"orderNumber":"OL-9002"}'::jsonb)`,
+      [orderId, clientId, otherOrderId],
+    );
+    await db.query(
+      `INSERT INTO public.commerce_order_items(order_id, line_ordinal, quantity, unit_amount_minor, line_amount_minor)
+       VALUES ($1, 1, 1, 2400, 2400), ($2, 1, 1, 1200, 1200)`,
+      [orderId, otherOrderId],
+    );
+    await db.query("COMMIT");
+  } catch (error) { await db.query("ROLLBACK"); throw error; } finally { db.release(); }
+  await owner.query(
+    `INSERT INTO public.commerce_settlement_intents(id, order_id, channel_key, status, amount_minor, currency_code, open_idempotency_key, settled_at)
+     VALUES ($1, $2, 'synthetic-oms', 'settled', 2400, 'XTS', $3, now()),
+            ($4, $5, 'synthetic-oms', 'settled', 1200, 'XTS', $6, now())`,
+    [randomUUID(), orderId, `s:${orderId}`, randomUUID(), otherOrderId, `s:${otherOrderId}`],
+  );
+  await owner.query(
+    `INSERT INTO public.commerce_destinations(id, client_id, address, purchase_order_id, registration_key, registration_fingerprint)
+     VALUES ($1, $2, '{"line1":"Main 1","city":"Example City","postalCode":"00-001","country":"ZZ"}'::jsonb, $3, $4, $5)`,
+    [destinationId, clientId, orderId, `reg:${orderId}`, "c".repeat(64)],
+  );
+  await owner.query(
+    `INSERT INTO public.payment_method_refs(id, client_id, provider_kind, method_kind, provider_method_ref, status, active, metadata)
+     VALUES ($1, $2, 'sandbox', 'card', $3, 'active', true, '{"brand":"visa","last4":"4242"}'::jsonb)`,
+    [paymentMethodId, clientId, `pm_${paymentMethodId}`],
+  );
+
+  // 1. Direct runtime table access to platform_sessions / commerce_order_notes is blocked; SECURITY DEFINER RPCs work.
+  await expect(runtime.query("SELECT * FROM public.platform_sessions LIMIT 1")).rejects.toThrow();
+  await expect(runtime.query("SELECT * FROM public.commerce_order_notes LIMIT 1")).rejects.toThrow();
+
+  await runtime.query(
+    `SELECT public.platform_session_issue($1::text, 'customer', $2::text, NULL, 'otp_6d', 'csrf-token-00000001', $3::timestamptz, $4::timestamptz)`,
+    [sessionId1, principalId, futureIso, nowIso],
+  );
+  await runtime.query(
+    `SELECT public.platform_session_issue($1::text, 'customer', $2::text, NULL, 'otp_6d', 'csrf-token-00000002', $3::timestamptz, $4::timestamptz)`,
+    [sessionId2, principalId, futureIso, nowIso],
+  );
+  const readSess1 = (await runtime.query(
+    `SELECT public.platform_session_read($1::text, $2::timestamptz) AS session`,
+    [sessionId1, nowIso],
+  )).rows[0]?.session as Record<string, unknown>;
+  expect(readSess1).toMatchObject({ session_id: sessionId1, principal_id: principalId, actor_kind: "customer" });
+
+  await runtime.query(`SELECT public.platform_session_revoke($1::text, $2::timestamptz)`, [sessionId1, nowIso]);
+  expect((await runtime.query(`SELECT public.platform_session_read($1::text, $2::timestamptz) AS session`, [sessionId1, nowIso])).rows[0]?.session).toBeNull();
+
+  // 2. Customer payment methods list via RPC
+  const methods = (await runtime.query(`SELECT public.customer_payment_method_refs_list($1::uuid) AS methods`, [clientId])).rows[0]?.methods as Array<Record<string, unknown>>;
+  expect(methods).toHaveLength(1);
+  expect(methods[0]?.id).toBe(paymentMethodId);
+
+  // 3. OMS port under oms_runtime: listOrders, getOrderDetail (destination + notes), addNote (null actor + operator actor + replay + conflict + missing order)
+  const oms = createPostgresCommerceOmsPort(runtime);
+  const omsList = await oms.listOrders({ page: 1, pageSize: 25, search: "OL-9001", sort: "created_desc" });
+  expect(omsList.orders.some(o => o.orderId === orderId)).toBe(true);
+
+  await expect(oms.addNote({
+    idempotencyKey: `note-missing-${randomUUID()}`,
+    orderId: randomUUID(),
+    actorUserId: "",
+    note: "Missing order note",
+  })).rejects.toMatchObject({ name: "CommerceOmsConflictError", details: { code: "order_not_found" } });
+
+  const nullAuthorKey = `note-null-${randomUUID()}`;
+  const noteNullAuthor = await oms.addNote({
+    idempotencyKey: nullAuthorKey,
+    orderId,
+    actorUserId: "",
+    note: "Customer note without commerce_operators row",
+    metadata: { visibility: "internal" },
+  });
+  expect(noteNullAuthor.replayed).toBe(false);
+  expect(noteNullAuthor.operation.actorUserId).toBeNull();
+
+  const noteReplay = await oms.addNote({
+    idempotencyKey: nullAuthorKey,
+    orderId,
+    actorUserId: "",
+    note: "Customer note without commerce_operators row",
+    metadata: { visibility: "internal" },
+  });
+  expect(noteReplay.replayed).toBe(true);
+
+  await expect(oms.addNote({
+    idempotencyKey: nullAuthorKey,
+    orderId: otherOrderId,
+    actorUserId: "",
+    note: "Cross-order key collision",
+  })).rejects.toMatchObject({ details: { code: "23505" } });
+
+  const noteWithOperator = await oms.addNote({
+    idempotencyKey: `note-op-${randomUUID()}`,
+    orderId,
+    actorUserId: operatorId,
+    note: "Operator note",
+    metadata: { visibility: "customer" },
+  });
+  expect(noteWithOperator.operation.actorUserId).toBe(operatorId);
+
+  const detail = await oms.getOrderDetail({ orderId });
+  expect(detail?.order.shippingAddress).toMatchObject({ id: destinationId, city: "Example City", country: "ZZ" });
+  expect(detail?.order.operations.some(op => op.type === "support_note" && op.payload.note === "Operator note")).toBe(true);
+
+  // 4. Privacy redaction + principal session revocation via RPCs under runtime
+  const redactedCount = (await runtime.query(`SELECT public.commerce_order_notes_redact_for_client($1::uuid) AS redacted`, [clientId])).rows[0]?.redacted;
+  expect(redactedCount).toBe(2);
+  await runtime.query(`SELECT public.platform_session_revoke_by_principal($1::text, $2::timestamptz)`, [principalId, nowIso]);
+  expect((await runtime.query(`SELECT public.platform_session_read($1::text, $2::timestamptz) AS session`, [sessionId2, nowIso])).rows[0]?.session).toBeNull();
+
+  // 5. Delivery alignment replacement confirmation RPC privilege under oms_runtime
+  const priv = (await runtime.query(
+    `SELECT has_function_privilege(current_user, 'public.subscription_delivery_alignment_confirm_replacement(uuid,text)', 'EXECUTE') AS allowed`,
+  )).rows[0];
+  expect(priv?.allowed).toBe(true);
 });

@@ -429,6 +429,51 @@ export type SubmitOutcomeClass = "settled" | "needs_client_action" | "awaiting_a
  */
 export type SubmitOutcomeClassifier<TResult = unknown> = (result: TResult) => SubmitOutcomeClass;
 ```
+## dist/storefront/careWriteTracker.d.ts
+
+```ts
+/** @experimental */
+export interface CareWritePendingEntry<Op extends string = string, Input = unknown> {
+    readonly op: Op;
+    readonly input: Input;
+    readonly key: string;
+    readonly running: boolean;
+}
+/** @experimental */
+export type CareWriteSubmitResult<Result> = {
+    readonly ok: false;
+    readonly busy: true;
+} | {
+    readonly ok: false;
+    readonly busy: false;
+    readonly result: Result;
+} | {
+    readonly ok: true;
+    readonly uncertain: boolean;
+    readonly key: string;
+    readonly result: Result;
+};
+/** @experimental */
+export interface CareWriteTrackerOptions<Op extends string, Input, Result> {
+    readonly send: (op: Op, input: Input, key: string) => Promise<Result>;
+    readonly makeKey: () => string | undefined;
+    readonly isUncertain?: (result: Result) => boolean;
+    readonly unavailableResult: () => Result;
+    readonly subjectOf?: (input: Input) => string | undefined;
+    readonly onChange?: () => void;
+}
+/**
+ * In-flight write lock and idempotent retry tracker for customer care mutations.
+ *
+ * @experimental
+ */
+export declare function createCareWriteTracker<Op extends string = string, Input = unknown, Result = unknown>(options: CareWriteTrackerOptions<Op, Input, Result>): {
+    pending(): readonly CareWritePendingEntry<Op, Input>[];
+    has(op: Op, subjectRef?: string): boolean;
+    submit(op: Op, input: Input): Promise<CareWriteSubmitResult<Result>>;
+    retry(op: Op, subjectRef?: string): Promise<CareWriteSubmitResult<Result>> | undefined;
+};
+```
 ## dist/storefront/continuationRecord.d.ts
 
 ```ts
@@ -619,6 +664,8 @@ export { displayAmountSchema, formatAmount, formatDecimalAmount, toDisplayAmount
 export { projectQuoteView, quoteViewSchema, type QuoteDisclosure, type QuoteDisclosureKind, type QuoteNotAcceptableReason, type QuoteView, } from "./quoteView.js";
 export { createQuoteSession, type QuoteSession, type QuoteSessionBindings, type QuoteSessionSnapshot, } from "./quoteSession.js";
 export { evaluateSubscriptionActionAvailability, subscriptionFactsSchema, type SubscriptionActionAvailability, type SubscriptionActionName, type SubscriptionActionPolicy, type SubscriptionFacts, type SubscriptionLifecycleStatus, } from "./subscriptionAvailability.js";
+export { createSubscriptionEditSession, type SubscriptionEditBaseline, type SubscriptionEditDiff, type SubscriptionEditLine, type SubscriptionEditSession, } from "./subscriptionEditSession.js";
+export { createCareWriteTracker, type CareWritePendingEntry, type CareWriteSubmitResult, type CareWriteTrackerOptions, } from "./careWriteTracker.js";
 ```
 ## dist/storefront/paymentElement.d.ts
 
@@ -1264,4 +1311,51 @@ export declare function evaluateSubscriptionActionAvailability(facts: Subscripti
     readonly actorAuthority?: readonly string[];
     readonly now?: string;
 }): SubscriptionActionAvailability;
+```
+## dist/storefront/subscriptionEditSession.d.ts
+
+```ts
+/** @experimental */
+export interface SubscriptionEditLine {
+    readonly lineId?: string;
+    readonly sku: string;
+    readonly title?: string | null;
+    readonly quantity: number;
+    readonly isAddon?: boolean;
+    readonly unitPriceMinor?: number | null;
+}
+/** @experimental */
+export interface SubscriptionEditBaseline {
+    readonly subscriptionId: string;
+    readonly cadenceDays: number;
+    readonly nextCycleAt: string | null;
+    readonly lines: readonly SubscriptionEditLine[];
+}
+/** @experimental */
+export interface SubscriptionEditDiff {
+    readonly cadenceChanged: boolean;
+    readonly nextCycleChanged: boolean;
+    readonly linesChanged: boolean;
+    readonly estimatedSubtotalMinor: number | null;
+}
+/** @experimental */
+export interface SubscriptionEditSession {
+    readonly subscriptionId: string;
+    snapshot(): SubscriptionEditBaseline;
+    baseline(): SubscriptionEditBaseline;
+    isDirty(): boolean;
+    diff(): SubscriptionEditDiff;
+    setCadenceDays(cadenceDays: number): SubscriptionEditBaseline;
+    setNextCycleAt(nextCycleAt: string | null): SubscriptionEditBaseline;
+    setLineQuantity(sku: string, quantity: number): SubscriptionEditBaseline;
+    discard(): SubscriptionEditBaseline;
+    markCommitted(nextBaseline?: SubscriptionEditBaseline): SubscriptionEditBaseline;
+    subscribe(listener: () => void): () => void;
+}
+/**
+ * Dirty-state tracker and optimistic diff calculator for customer subscription edits.
+ *
+ * @experimental
+ */
+export declare function createSubscriptionEditSession(initial: SubscriptionEditBaseline): SubscriptionEditSession;
 ```

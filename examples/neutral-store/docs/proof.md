@@ -371,10 +371,13 @@ stores, preview environments and their service credentials separate.
 
 4. Probe through the original origin. Resume an interrupted checkout in the
    same tab. After a lost payment response, read the original status before
-   any retry. Verify one settlement. Sign in again and check the same order
-   and saved selection. Demo cookies and the captured login mailbox are local
-   to a process and its working directory. Use fresh login delivery. Reject
-   old sessions, expired links and credentials from another store.
+   any retry. Verify one settlement. Confirm that a persistent PostgreSQL
+   session (`public.platform_sessions`) still reads the paid order and saved
+   selection after the host switch and stops working after `auth.signOut`.
+   The captured login mailbox stays local to a process and its working
+   directory, so fresh sign-in uses the replacement host's delivery. Reject
+   expired links, a previous login's cart review scope under a new session,
+   signed-out sessions and credentials from another store.
 5. Check a fresh sale against its prior review. Confirm the scheduler actually
    reaches the authenticated route and one due renewal settles for the agreed
    amount. Replay must leave the next cycle unchanged. Compare the checkpoints

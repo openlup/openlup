@@ -64,3 +64,16 @@ export {
   type SubscriptionFacts,
   type SubscriptionLifecycleStatus,
 } from "./subscriptionAvailability.js";
+export {
+  createSubscriptionEditSession,
+  type SubscriptionEditBaseline,
+  type SubscriptionEditDiff,
+  type SubscriptionEditLine,
+  type SubscriptionEditSession,
+} from "./subscriptionEditSession.js";
+export {
+  createCareWriteTracker,
+  type CareWritePendingEntry,
+  type CareWriteSubmitResult,
+  type CareWriteTrackerOptions,
+} from "./careWriteTracker.js";

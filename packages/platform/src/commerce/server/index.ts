@@ -5,6 +5,7 @@
  * while commerce/contracts stays type-only.
  */
 export { buildOmsOrderDetailResponse } from "../model/omsReadModel.js";
+export * from "../oms/omsCsvExport.js";
 export { createAdminCommerceOrderCancelHandler } from "./commerceOmsCancelOrderHandler.js";
 export { createAdminCommerceOrdersListHandler, createAdminCommerceOrderDetailHandler, createAdminCommerceOrderHoldHandler, createAdminCommerceOrderReleaseHoldHandler, createAdminCommerceOrderNoteHandler, createAdminCommerceOrderUpdateShippingAddressHandler, authorize, parseOmsRequest, sendOmsMutationResponse } from "./commerceOmsHandlers.js";
 export type { AdminAuthResult, BaseDeps } from "./commerceOmsHandlers.js";

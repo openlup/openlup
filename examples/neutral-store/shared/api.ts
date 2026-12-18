@@ -24,12 +24,36 @@ export type ActionResult =
   | { ok: false; code: string; fix?: string; docs?: string; field?: string; status?: 400 | 403 | 409 | 429 | 503; message?: string; reason?: string; path?: string; subject?: string;
     issues?: readonly { path: string; code: string; message?: string; subject?: string; failedJobs?: readonly string[] }[] };
 
+export interface SocialAuthProviderCapability {
+  readonly id: string;
+  readonly label: string;
+  readonly kind: 'oidc' | 'oauth2';
+  readonly flow: 'pkce';
+}
+
+export interface HostCapabilities {
+  readonly account: {
+    readonly paymentMethods: boolean;
+    readonly invoices: boolean;
+    readonly consentHistory: boolean;
+    readonly privacyDsar: boolean;
+    readonly deliveryAlignment: boolean;
+    readonly subscriptions: boolean;
+  };
+  readonly auth: {
+    readonly customerOtp: boolean;
+    readonly operatorOtp: boolean;
+    readonly socialProviders: readonly SocialAuthProviderCapability[];
+  };
+}
+
 export interface AppConfigurationResponse {
   config: StoreConfig;
   artifact: { kind: 'local-candidate'; setVersion: string | null; verified: false };
   ownedClientPaths?: readonly string[];
   sandboxPayments?: true;
   accountCart?: true;
+  capabilities?: HostCapabilities;
 }
 
 export function isOperation(value: string): value is Operation {

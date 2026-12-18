@@ -30,6 +30,7 @@ export function deriveOmsOrderMoney(
       effective_net_cents: item.effective_net_cents,
       vat_rate_bps: item.vat_rate_bps ?? 0,
     })),
+    () => {},
   );
 }
 

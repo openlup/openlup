@@ -2,13 +2,13 @@ import { createHmac } from 'node:crypto';
 import type { Pool } from 'pg';
 import { operationTypes } from '../shared/operation-types.ts';
 import type { ActionBinding } from './bindings.ts';
-import type { createSessions } from './sessions.ts';
+import type { SessionStore } from './sessions.ts';
 
 const signedOut = { ok: false, code: 'customer_session_required' } as const;
 const changed = { ok: false, code: 'starter_cart_conflict', status: 409 } as const;
 
 /** A revision belongs to the account, while the review scope belongs to one login. */
-export function composeAccountCart(pool: Pool, sessions: Pick<ReturnType<typeof createSessions>, 'read'>): ActionBinding {
+export function composeAccountCart(pool: Pool, sessions: Pick<SessionStore, 'read'>): ActionBinding {
   return async (input, { actor, config, requestCookie }) => {
     const days = config.offer.savedCartDays;
     if (!days) return { ok: false, code: 'host_binding_required' };
@@ -36,7 +36,7 @@ export function composeAccountCart(pool: Pool, sessions: Pick<ReturnType<typeof 
         WHERE configuration = $1 AND customer_id = $2 FOR UPDATE`, owner);
       // A tab can sign out while waiting for the row. Check the live session
       // under the lock, and evaluate expiry on the database clock after waiting.
-      const current = sessions.read({ headers: { cookie: requestCookie } });
+      const current = await Promise.resolve(sessions.read({ headers: { cookie: requestCookie } }));
       if (!current || current.token !== sessionToken || current.session.kind !== 'customer'
         || current.session.principalId !== principalRef) {
         await db.query('ROLLBACK');

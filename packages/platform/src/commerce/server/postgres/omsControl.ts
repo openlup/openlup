@@ -1,8 +1,28 @@
+import type { SubscriptionCycleStatus } from "@openlup/core/subscription";
+import { buildOmsOrderDetailResponse, buildOmsOrderListResponse } from "../../model/omsReadModel.js";
 import type {
+  OmsAddressRow,
+  OmsCustomerRow,
+  OmsHoldRow,
+  OmsOperationRow,
+  OmsOrderItemRow,
+  OmsOrderRow,
+  OmsPaymentIntentRow,
+} from "../../model/omsReadModelRows.js";
+import type { OmsFulfillmentOperationRow, OmsFulfillmentOrderRow } from "../../model/omsFulfillmentSummary.js";
+import type {
+  AdminCommerceOrderDetailResponse,
   AdminCommerceOrderHoldResponse,
+  AdminCommerceOrderNoteResponse,
+  AdminCommerceOrdersListResponse,
   AdminCommerceOrderUpdateShippingAddressResponse,
   AdminCommerceOrderMarkRefundedResponse,
 } from "../../oms/omsContracts.js";
+import {
+  adminCommerceOrderDetailRequestSchema,
+  adminCommerceOrderNoteRequestSchema,
+  adminCommerceOrdersListRequestSchema,
+} from "../../oms/omsContractRequests.js";
 import {
   CommerceOmsConflictError,
   CommerceOmsPersistenceError,
@@ -20,13 +40,499 @@ type PublicHoldResponse = {
   replayed?: unknown;
 };
 
+type RawRow = Record<string, unknown>;
+
+const NOT_WITHDRAWN_PREDICATE = `NOT (
+  (o.status = 'cancelled' AND (
+    o.metadata ? 'supersededByStableJourneyKey'
+    OR o.metadata ->> 'checkoutAbandoned' = 'checkout_journey_consumed'
+  )) IS TRUE
+  AND o.renewal_operation_id IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM public.commerce_settlement_intents si
+    WHERE si.order_id = o.id AND si.status = 'settled'
+  )
+)`;
+
+function intOrZero(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value)) return Math.trunc(value);
+  if (typeof value === "string" && value !== "" && Number.isFinite(Number(value))) return Math.trunc(Number(value));
+  return 0;
+}
+
+function intOrNull(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "number" && Number.isFinite(value)) return Math.trunc(value);
+  if (typeof value === "string" && value !== "" && Number.isFinite(Number(value))) return Math.trunc(Number(value));
+  return null;
+}
+
+function mapSettlementStatus(status: unknown): OmsPaymentIntentRow["status"] {
+  if (status === "settled") return "succeeded";
+  if (status === "failed") return "failed";
+  return "created";
+}
+
+function mapOrderRow(row: RawRow, fallbackShippingAddressId?: string | null): OmsOrderRow {
+  const meta = object(row.metadata);
+  const pricing = object(meta.orderDraftSnapshot);
+  const quote = object(object(meta.quoteSnapshot).quote);
+  const totals = object(Object.keys(object(pricing.totals)).length ? pricing.totals : quote);
+  const taxMinor = intOrNull(row.tax_minor) ?? intOrNull(totals.taxTotal && object(totals.taxTotal).amountMinor) ?? 0;
+  const totalMinor = intOrZero(row.total_amount_minor ?? row.total_cents);
+  const shippingId = nullableString(row.shipping_address_id) ?? nullableString(meta.shippingAddressId) ?? fallbackShippingAddressId ?? null;
+  const subtotalMinor = intOrNull(row.subtotal_cents) ?? intOrNull(totals.subtotalGross && object(totals.subtotalGross).amountMinor);
+  const discountMinor = intOrNull(row.discount_cents) ?? intOrNull(totals.discountTotalGross && object(totals.discountTotalGross).amountMinor);
+  const shippingMinor = intOrNull(row.shipping_cents) ?? intOrNull(totals.shippingGross && object(totals.shippingGross).amountMinor);
+  const shippingDiscountMinor = intOrNull(row.shipping_discount_cents)
+    ?? intOrNull(totals.shippingDiscountGross && object(totals.shippingDiscountGross).amountMinor);
+  return {
+    id: requiredString(row.id),
+    order_number: nullableString(row.order_number) ?? nullableString(meta.orderNumber),
+    client_id: nullableString(row.client_id),
+    status: requiredString(row.status) as OmsOrderRow["status"],
+    mode: row.subscription_cycle_id ? "subscription_cycle" : "one_time",
+    currency: nullableString(row.currency_code) ?? nullableString(row.currency) ?? "XTS",
+    subtotal_cents: subtotalMinor,
+    discount_cents: discountMinor,
+    shipping_cents: shippingMinor,
+    shipping_discount_cents: shippingDiscountMinor,
+    tax_cents: taxMinor,
+    total_cents: totalMinor,
+    metadata: Object.keys(meta).length ? meta : null,
+    created_at: date(row.created_at),
+    updated_at: date(row.updated_at),
+    subscription_id: nullableString(row.subscription_id),
+    subscription_cycle_id: nullableString(row.subscription_cycle_id),
+    shipping_address_id: shippingId,
+    source_kind: nullableString(row.source_kind),
+    source_order_ref: nullableString(row.source_order_ref),
+  };
+}
+
+function mapDestinationToOmsAddress(destination: unknown): OmsAddressRow | null {
+  if (!destination || typeof destination !== "object") return null;
+  const dest = destination as RawRow;
+  const id = nullableString(dest.destinationId ?? dest.id);
+  const address = dest.address && typeof dest.address === "object" ? (dest.address as RawRow) : dest;
+  if (!id) return null;
+  return {
+    id,
+    label: nullableString(address.label),
+    line1: nullableString(address.line1),
+    line2: nullableString(address.line2),
+    city: nullableString(address.city),
+    postal_code: nullableString(address.postalCode ?? address.postal_code),
+    country: nullableString(address.country),
+    recipient_name: nullableString(address.recipientName ?? address.recipient_name),
+    contact_phone: nullableString(address.contactPhone ?? address.contact_phone),
+    company_name: nullableString(address.companyName ?? address.company_name),
+    tax_id: nullableString(address.taxId ?? address.tax_id),
+    delivery_notes: nullableString(address.deliveryNotes ?? address.delivery_notes),
+    courier_instructions: nullableString(address.courierInstructions ?? address.courier_instructions),
+  };
+}
+
+function mapNoteRowToOperation(row: RawRow): OmsOperationRow {
+  const metadata = object(row.metadata);
+  return {
+    id: requiredString(row.id),
+    order_id: requiredString(row.order_id),
+    operation_type: "support_note",
+    hold_id: null,
+    actor_user_id: nullableString(row.author_actor_id),
+    occurred_at: date(row.created_at),
+    payload: {
+      ...metadata,
+      note: nullableString(row.body) ?? "",
+      visibility: nullableString(row.visibility) ?? "internal",
+      ...(row.redacted_at ? { redactedAt: date(row.redacted_at) } : {}),
+    },
+  };
+}
+
+function toContractOperation(row: OmsOperationRow): AdminCommerceOrderNoteResponse["operation"] {
+  return {
+    id: row.id,
+    orderId: row.order_id,
+    type: row.operation_type,
+    holdId: row.hold_id,
+    actorUserId: row.actor_user_id,
+    occurredAt: row.occurred_at,
+    payload: row.payload,
+  };
+}
+
+function mapOrderItems(rows: RawRow[]): OmsOrderItemRow[] {
+  return rows.map((row) => {
+    const lineMinor = intOrNull(row.line_amount_minor) ?? intOrNull(row.total_cents) ?? 0;
+    const discountMinor = intOrNull(row.discount_allocated_cents) ?? intOrNull(row.promotion_discount_allocated_minor) ?? 0;
+    const effectiveTotal = intOrNull(row.effective_total_cents) ?? lineMinor;
+    return {
+      id: requiredString(row.id),
+      order_id: requiredString(row.order_id),
+      sku_id: nullableString(row.sku_id),
+      sku: nullableString(row.sku),
+      title: nullableString(row.title) ?? nullableString(row.sku),
+      quantity: Math.max(1, intOrZero(row.quantity)),
+      unit_price_cents: intOrNull(row.unit_amount_minor) ?? intOrNull(row.unit_price_cents),
+      total_cents: lineMinor,
+      discount_allocated_cents: discountMinor,
+      effective_total_cents: effectiveTotal,
+      effective_net_cents: intOrNull(row.effective_net_cents) ?? effectiveTotal,
+      vat_rate_bps: intOrNull(row.vat_rate_bps) ?? 0,
+      product_snapshot: object(row.product_snapshot),
+      variant_snapshot: row.variant_snapshot ? object(row.variant_snapshot) : null,
+    };
+  });
+}
+
+function mapFulfillmentOrders(rows: RawRow[]): OmsFulfillmentOrderRow[] {
+  return rows.map((row) => ({
+    id: requiredString(row.id),
+    order_id: requiredString(row.order_id),
+    status: requiredString(row.status) as OmsFulfillmentOrderRow["status"],
+    provider_kind: nullableString(row.provider_type) ?? nullableString(row.provider_kind),
+    sequence_no: intOrNull(row.sequence_no) ?? 1,
+    replaces_fulfillment_order_id: nullableString(row.replaces_shipment_id),
+    delivered_at: row.delivered_at ? date(row.delivered_at) : null,
+    created_at: date(row.created_at),
+    updated_at: date(row.updated_at),
+  }));
+}
+
+function mapFulfillmentOperations(rows: RawRow[]): OmsFulfillmentOperationRow[] {
+  return rows.map((row) => ({
+    id: requiredString(row.id),
+    fulfillment_order_id: requiredString(row.shipment_id),
+    operation_type: requiredString(row.operation_type) as OmsFulfillmentOperationRow["operation_type"],
+    occurred_at: date(row.occurred_at),
+    payload: object(row.payload),
+  }));
+}
+
+function buildWhereClause(parsed: ReturnType<typeof adminCommerceOrdersListRequestSchema.parse>): {
+  sql: string;
+  params: unknown[];
+} {
+  const conditions: string[] = [];
+  const params: unknown[] = [];
+  const push = (value: unknown) => {
+    params.push(value);
+    return `$${params.length}`;
+  };
+  if (!parsed.includeWithdrawn) conditions.push(NOT_WITHDRAWN_PREDICATE);
+  if (parsed.status) conditions.push(`o.status = ${push(parsed.status)}`);
+  if (parsed.mode === "subscription_cycle") conditions.push(`o.subscription_cycle_id IS NOT NULL`);
+  else if (parsed.mode === "one_time") conditions.push(`o.subscription_cycle_id IS NULL`);
+  if (parsed.from) conditions.push(`o.created_at >= ${push(parsed.from)}::timestamptz`);
+  if (parsed.to) conditions.push(`o.created_at <= ${push(parsed.to)}::timestamptz`);
+  if (parsed.search) {
+    const p = push(`%${parsed.search}%`);
+    conditions.push(`(o.id::text ILIKE ${p} OR COALESCE(o.source_order_ref, '') ILIKE ${p} OR COALESCE(o.metadata->>'orderNumber', '') ILIKE ${p} OR COALESCE(c.email, '') ILIKE ${p})`);
+  }
+  return { sql: conditions.length ? `WHERE ${conditions.join(" AND ")}` : "", params };
+}
+
 export function createPostgresCommerceOmsPort(
   executor: PgQueryExecutor,
   replacement?: Pick<CommerceOmsHoldPort, 'requestReplacementShipment'>,
 ): CommerceOmsReadPort & CommerceOmsHoldPort {
   return {
-    listOrders: unsupported,
-    getOrderDetail: unsupported,
+    async listOrders(request): Promise<AdminCommerceOrdersListResponse> {
+      const parsed = adminCommerceOrdersListRequestSchema.parse(request);
+      const { sql: whereSql, params } = buildWhereClause(parsed);
+      const sortExpr = parsed.sort === "created_asc"
+        ? "o.created_at ASC, o.id ASC"
+        : parsed.sort === "updated_desc"
+          ? "o.updated_at DESC, o.id DESC"
+          : parsed.sort === "updated_asc"
+            ? "o.updated_at ASC, o.id ASC"
+            : "o.created_at DESC, o.id DESC";
+      const limitIdx = params.length + 1;
+      const offsetIdx = params.length + 2;
+
+      const [orderRes, countRes] = await Promise.all([
+        executor.query(
+          `SELECT o.id, o.client_id, o.status, o.source_kind, o.source_order_ref,
+                  o.total_amount_minor, o.currency_code, o.subscription_cycle_id,
+                  o.metadata, o.created_at, o.updated_at,
+                  sc.subscription_id, sc.status AS cycle_status
+             FROM public.commerce_orders o
+             LEFT JOIN public.clients c ON c.id = o.client_id
+             LEFT JOIN public.subscription_cycles sc ON sc.id = o.subscription_cycle_id
+             ${whereSql}
+             ORDER BY ${sortExpr}
+             LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
+          [...params, parsed.pageSize, (parsed.page - 1) * parsed.pageSize],
+        ),
+        executor.query(
+          `SELECT count(*)::integer AS total_count
+             FROM public.commerce_orders o
+             LEFT JOIN public.clients c ON c.id = o.client_id
+             ${whereSql}`,
+          params,
+        ),
+      ]);
+
+      const rawOrders = orderRes.rows as RawRow[];
+      const totalCount = intOrZero((countRes.rows[0] as RawRow | undefined)?.total_count);
+      const orderIds = rawOrders.map((r) => requiredString(r.id));
+      const clientIds = [...new Set(rawOrders.map((r) => nullableString(r.client_id)).filter((v): v is string => Boolean(v)))];
+
+      const [clientsRes, holdsRes, settlementsRes, itemsRes, shipmentsRes] = orderIds.length > 0
+        ? await Promise.all([
+          clientIds.length > 0
+            ? executor.query(
+              `SELECT id, email, first_name, last_name, phone, lifecycle_stage
+                 FROM public.clients WHERE id = ANY($1::uuid[])`,
+              [clientIds],
+            )
+            : Promise.resolve({ rows: [] }),
+          executor.query(
+            `SELECT id, order_id, status, reason, note, created_at, released_at
+               FROM public.commerce_order_holds
+              WHERE order_id = ANY($1::uuid[]) AND status = 'active'`,
+            [orderIds],
+          ),
+          executor.query(
+            `SELECT id, order_id, status, external_ref, updated_at
+               FROM public.commerce_settlement_intents
+              WHERE order_id = ANY($1::uuid[])
+              ORDER BY updated_at DESC`,
+            [orderIds],
+          ),
+          executor.query(
+            `SELECT i.id, i.order_id, i.sku_id, COALESCE(k.sku, i.sku_id::text) AS sku,
+                    i.quantity, i.unit_amount_minor, i.line_amount_minor
+               FROM public.commerce_order_items i
+               LEFT JOIN public.catalog_skus k ON k.id = i.sku_id
+              WHERE i.order_id = ANY($1::uuid[])
+              ORDER BY i.order_id, i.line_ordinal ASC`,
+            [orderIds],
+          ),
+          executor.query(
+            `SELECT id, order_id, port_key, provider_type, status, replaces_shipment_id,
+                    sequence_no, delivered_at, created_at, updated_at
+               FROM public.fulfillment_shipments
+              WHERE order_id = ANY($1::uuid[])
+              ORDER BY sequence_no DESC, id DESC`,
+            [orderIds],
+          ),
+        ])
+        : [{ rows: [] }, { rows: [] }, { rows: [] }, { rows: [] }, { rows: [] }];
+
+      const shipmentIds = (shipmentsRes.rows as RawRow[]).map((s) => requiredString(s.id));
+      const shipmentOpsRes = shipmentIds.length > 0
+        ? await executor.query(
+          `SELECT id, shipment_id, operation_type, occurred_at, payload
+             FROM public.fulfillment_shipment_operations
+            WHERE shipment_id = ANY($1::uuid[])
+            ORDER BY occurred_at DESC`,
+          [shipmentIds],
+        )
+        : { rows: [] };
+
+      const activeHoldCounts: Record<string, number> = {};
+      const activeHoldReasons: Record<string, OmsHoldRow["reason"][]> = {};
+      for (const h of holdsRes.rows as RawRow[]) {
+        const oid = requiredString(h.order_id);
+        activeHoldCounts[oid] = (activeHoldCounts[oid] ?? 0) + 1;
+        const reason = requiredString(h.reason) as OmsHoldRow["reason"];
+        (activeHoldReasons[oid] ??= []).push(reason);
+      }
+
+      const cycleStatuses: Record<string, SubscriptionCycleStatus | null> = {};
+      for (const r of rawOrders) {
+        const cid = nullableString(r.subscription_cycle_id);
+        if (cid) cycleStatuses[cid] = (nullableString(r.cycle_status) as SubscriptionCycleStatus | null) ?? null;
+      }
+
+      const paymentIntents: OmsPaymentIntentRow[] = (settlementsRes.rows as RawRow[]).map((s) => ({
+        id: requiredString(s.id),
+        order_id: requiredString(s.order_id),
+        payment_id: requiredString(s.id),
+        status: mapSettlementStatus(s.status),
+        active_attempt_id: null,
+        provider_payment_id: nullableString(s.external_ref),
+        updated_at: date(s.updated_at),
+      }));
+
+      return buildOmsOrderListResponse({
+        orders: rawOrders.map((r) => mapOrderRow(r)),
+        customers: (clientsRes.rows as RawRow[]).map((c) => ({
+          id: requiredString(c.id),
+          email: requiredString(c.email),
+          first_name: nullableString(c.first_name),
+          last_name: nullableString(c.last_name),
+          phone: nullableString(c.phone),
+          lifecycle_stage: nullableString(c.lifecycle_stage),
+        } satisfies OmsCustomerRow)),
+        orderItems: mapOrderItems(itemsRes.rows as RawRow[]),
+        paymentIntents,
+        activeHoldCounts,
+        activeHoldReasons,
+        fulfillmentOrders: mapFulfillmentOrders(shipmentsRes.rows as RawRow[]),
+        fulfillmentOperations: mapFulfillmentOperations(shipmentOpsRes.rows as RawRow[]),
+        inventoryReservations: [],
+        subscriptionCycleStatuses: cycleStatuses,
+        totalCount,
+        page: parsed.page,
+        pageSize: parsed.pageSize,
+      });
+    },
+
+    async getOrderDetail(request): Promise<AdminCommerceOrderDetailResponse | null> {
+      const parsed = adminCommerceOrderDetailRequestSchema.parse(request);
+      const orderRes = await executor.query(
+        `SELECT o.id, o.client_id, o.status, o.source_kind, o.source_order_ref,
+                o.total_amount_minor, o.currency_code, o.subscription_cycle_id,
+                o.metadata, o.created_at, o.updated_at,
+                sc.subscription_id, sc.status AS cycle_status
+           FROM public.commerce_orders o
+           LEFT JOIN public.subscription_cycles sc ON sc.id = o.subscription_cycle_id
+          WHERE o.id = $1::uuid`,
+        [parsed.orderId],
+      );
+      const rawOrder = orderRes.rows[0] as RawRow | undefined;
+      if (!rawOrder) return null;
+
+      const clientId = nullableString(rawOrder.client_id);
+      const [customerRes, addressesRes, itemsRes, settlementsRes, holdsRes, opsRes, notesRes, shipmentsRes] = await Promise.all([
+        clientId
+          ? executor.query(
+            `SELECT id, email, first_name, last_name, phone, lifecycle_stage
+               FROM public.clients WHERE id = $1::uuid`,
+            [clientId],
+          )
+          : Promise.resolve({ rows: [] }),
+        executor.query(
+          `SELECT public.commerce_read_destination('order', $1::uuid) AS destination`,
+          [parsed.orderId],
+        ).catch((error) => {
+          const msg = String((error as { message?: unknown })?.message ?? "");
+          if (msg.includes("commerce_destination_unavailable") || msg.includes("commerce_destination_parent_missing")) {
+            return { rows: [] };
+          }
+          throw error;
+        }),
+        executor.query(
+          `SELECT i.id, i.order_id, i.sku_id, COALESCE(k.sku, i.sku_id::text) AS sku,
+                  i.quantity, i.unit_amount_minor, i.line_amount_minor
+             FROM public.commerce_order_items i
+             LEFT JOIN public.catalog_skus k ON k.id = i.sku_id
+            WHERE i.order_id = $1::uuid
+            ORDER BY i.line_ordinal ASC`,
+          [parsed.orderId],
+        ),
+        executor.query(
+          `SELECT id, order_id, status, external_ref, updated_at
+             FROM public.commerce_settlement_intents
+            WHERE order_id = $1::uuid
+            ORDER BY updated_at DESC LIMIT 1`,
+          [parsed.orderId],
+        ),
+        executor.query(
+          `SELECT id, order_id, status, reason, note, created_at, released_at
+             FROM public.commerce_order_holds
+            WHERE order_id = $1::uuid
+            ORDER BY created_at DESC, id DESC`,
+          [parsed.orderId],
+        ),
+        executor.query(
+          `SELECT id, order_id, operation_type, hold_id, actor_id, occurred_at, payload
+             FROM public.commerce_order_operations
+            WHERE order_id = $1::uuid
+            ORDER BY occurred_at DESC, id DESC`,
+          [parsed.orderId],
+        ),
+        executor.query(
+          `SELECT public.commerce_order_notes_list($1::uuid) AS notes`,
+          [parsed.orderId],
+        ),
+        executor.query(
+          `SELECT id, order_id, port_key, provider_type, status, replaces_shipment_id,
+                  sequence_no, delivered_at, created_at, updated_at
+             FROM public.fulfillment_shipments
+            WHERE order_id = $1::uuid
+            ORDER BY sequence_no DESC, id DESC`,
+          [parsed.orderId],
+        ),
+      ]);
+
+      const shipmentIds = (shipmentsRes.rows as RawRow[]).map((s) => requiredString(s.id));
+      const shipmentOpsRes = shipmentIds.length > 0
+        ? await executor.query(
+          `SELECT id, shipment_id, operation_type, occurred_at, payload
+             FROM public.fulfillment_shipment_operations
+            WHERE shipment_id = ANY($1::uuid[])
+            ORDER BY occurred_at DESC`,
+          [shipmentIds],
+        )
+        : { rows: [] };
+
+      const rawCustomer = customerRes.rows[0] as RawRow | undefined;
+      const mappedAddress = mapDestinationToOmsAddress((addressesRes.rows[0] as RawRow | undefined)?.destination);
+      const rawIntent = settlementsRes.rows[0] as RawRow | undefined;
+
+      const opsFromLedger: OmsOperationRow[] = (opsRes.rows as RawRow[]).map((row) => ({
+        id: requiredString(row.id),
+        order_id: requiredString(row.order_id),
+        operation_type: requiredString(row.operation_type) as OmsOperationRow["operation_type"],
+        hold_id: nullableString(row.hold_id),
+        actor_user_id: nullableString(row.actor_id),
+        occurred_at: date(row.occurred_at),
+        payload: object(row.payload),
+      }));
+      const rawNotes = Array.isArray((notesRes.rows[0] as RawRow | undefined)?.notes)
+        ? ((notesRes.rows[0] as RawRow).notes as RawRow[])
+        : [];
+      const opsFromNotes = rawNotes.map(mapNoteRowToOperation);
+      const combinedOperations = [...opsFromLedger, ...opsFromNotes]
+        .sort((a, b) => (a.occurred_at < b.occurred_at ? 1 : a.occurred_at > b.occurred_at ? -1 : 0));
+
+      return buildOmsOrderDetailResponse({
+        order: mapOrderRow(rawOrder, mappedAddress ? mappedAddress.id : null),
+        customer: rawCustomer
+          ? {
+            id: requiredString(rawCustomer.id),
+            email: requiredString(rawCustomer.email),
+            first_name: nullableString(rawCustomer.first_name),
+            last_name: nullableString(rawCustomer.last_name),
+            phone: nullableString(rawCustomer.phone),
+            lifecycle_stage: nullableString(rawCustomer.lifecycle_stage),
+          }
+          : null,
+        shippingAddress: mappedAddress,
+        paymentIntent: rawIntent
+          ? {
+            id: requiredString(rawIntent.id),
+            order_id: requiredString(rawIntent.order_id),
+            payment_id: requiredString(rawIntent.id),
+            status: mapSettlementStatus(rawIntent.status),
+            active_attempt_id: null,
+            provider_payment_id: nullableString(rawIntent.external_ref),
+            updated_at: date(rawIntent.updated_at),
+          }
+          : null,
+        paymentAttempts: [],
+        paymentTransitions: [],
+        holds: (holdsRes.rows as RawRow[]).map((h) => ({
+          id: requiredString(h.id),
+          order_id: requiredString(h.order_id),
+          status: requiredString(h.status) as OmsHoldRow["status"],
+          reason: requiredString(h.reason) as OmsHoldRow["reason"],
+          note: nullableString(h.note),
+          created_at: date(h.created_at),
+          released_at: h.released_at ? date(h.released_at) : null,
+        })),
+        operations: combinedOperations,
+        orderItems: mapOrderItems(itemsRes.rows as RawRow[]),
+        fulfillmentOrders: mapFulfillmentOrders(shipmentsRes.rows as RawRow[]),
+        fulfillmentOperations: mapFulfillmentOperations(shipmentOpsRes.rows as RawRow[]),
+        subscriptionCycleStatus: (nullableString(rawOrder.cycle_status) as SubscriptionCycleStatus | null) ?? null,
+      });
+    },
     async createHold(request) {
       return holdResponse(executor, await call(executor, "oms_create_hold", {
         p_idempotency_key: request.idempotencyKey,
@@ -47,7 +553,48 @@ export function createPostgresCommerceOmsPort(
         p_metadata: request.metadata ?? {},
       }));
     },
-    addNote: unsupported,
+    async addNote(request): Promise<AdminCommerceOrderNoteResponse> {
+      const parsed = adminCommerceOrderNoteRequestSchema.parse({
+        idempotencyKey: request.idempotencyKey,
+        orderId: request.orderId,
+        note: request.note,
+        ...(request.metadata ? { metadata: request.metadata } : {}),
+      });
+      const rawMeta = parsed.metadata ?? {};
+      const visibility = rawMeta.visibility === "customer" ? "customer" : "internal";
+      let insertedRow: RawRow | undefined;
+      try {
+        const inserted = await executor.query(
+          `SELECT public.commerce_order_note_add($1::uuid, $2::uuid, $3::text, $4::text, $5::text, $6::jsonb) AS note`,
+          [parsed.orderId, request.actorUserId || null, visibility, parsed.note, parsed.idempotencyKey, JSON.stringify(rawMeta)],
+        );
+        insertedRow = (inserted.rows[0] as RawRow | undefined)?.note as RawRow | undefined;
+      } catch (error) {
+        const value = object(error);
+        const code = typeof value.code === "string" ? value.code : undefined;
+        const msg = String(value.message ?? "");
+        if (code === "23503" || msg.includes("commerce_oms_order_not_found")) {
+          throw new CommerceOmsConflictError("Commerce OMS order not found", { code: "order_not_found" });
+        }
+        if (
+          code === "23505"
+          || msg.includes("commerce_order_note_idempotency_conflict")
+          || msg.includes("commerce_oms_note_idempotency_conflict")
+        ) {
+          throw new CommerceOmsConflictError("Commerce OMS note idempotency conflict", { code: "23505" });
+        }
+        throw new CommerceOmsPersistenceError("Commerce OMS note insert failed", { code });
+      }
+      if (!insertedRow) throw new CommerceOmsPersistenceError("Commerce OMS note insert failed");
+      if (requiredString(insertedRow.order_id) !== parsed.orderId) {
+        throw new CommerceOmsConflictError("Commerce OMS note idempotency conflict", { code: "23505" });
+      }
+      return {
+        contractVersion: COMMERCE_CONTRACT_VERSION,
+        operation: toContractOperation(mapNoteRowToOperation(insertedRow)),
+        replayed: insertedRow.replayed === true,
+      };
+    },
     async updateShippingAddress(request): Promise<AdminCommerceOrderUpdateShippingAddressResponse> {
       try {
         const { rows } = await executor.query('SELECT public.commerce_oms_update_shipping_address($1::text,$2::uuid,$3::jsonb,$4::uuid,$5::jsonb) AS value', [

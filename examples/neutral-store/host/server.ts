@@ -27,6 +27,7 @@ import { normalizeStoreJobsMount, createStarterCronRoutes, type StarterCronRoute
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
 import { actionAdmissionDocs, createOriginPolicy, admitHost, admitRequest, previewOriginOptions } from './origin-policy.ts';
 import { readRawBody, WebhookBodyTooLargeError } from '@openlup/platform/http';
+import { handleAuthHttpRequest } from './auth-routes.ts';
 import type { createFixtureHost } from './fixture-mode.ts';
 
 const paymentElementPath = '/api/payment-element.js';
@@ -486,11 +487,23 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     return;
   }
   if (url.pathname === '/api/config' && request.method === 'GET') {
+    const activeAuthHandlers = mode.dataMode === 'fixture'
+      ? mode.fixture.selection(request, origin).bindings.authHandlers
+      : bindings.authHandlers;
+    const capabilities = activeAuthHandlers?.capabilities;
     sendJson(response, 200, { config: activeConfig, artifact: { kind: 'local-candidate', setVersion: null, verified: false },
       ...(unit && unit.paths !== 'all' ? { ownedClientPaths: unit.paths } : {}),
       ...(bindings.actions['account.cart'] ? { accountCart: true } : {}),
-      ...(unit && bindings.sandboxPayments ? { sandboxPayments: true } : {}) });
+      ...(unit && bindings.sandboxPayments ? { sandboxPayments: true } : {}),
+      ...(capabilities ? { capabilities } : {}) });
     return;
+  }
+  if (url.pathname.startsWith('/api/auth/')) {
+    const activeAuthHandlers = mode.dataMode === 'fixture'
+      ? mode.fixture.selection(request, origin).bindings.authHandlers
+      : bindings.authHandlers;
+    if (await handleAuthHttpRequest(request, response, url, activeAuthHandlers,
+      { padMs: mode.dataMode === 'fixture' ? 0 : activeConfig.purchase.responseFloorMs })) return;
   }
   if (url.pathname.startsWith('/api/actions/')) {
     if (request.method !== 'POST') { sendJson(response, 405, { ok: false, code: 'method_not_allowed' }); return; }

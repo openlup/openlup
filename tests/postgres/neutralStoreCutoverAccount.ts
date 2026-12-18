@@ -59,7 +59,19 @@ export async function signInForOrder(base: string, state: string, email: string,
 
 export async function verifyAccountRecovery(base: string, state: string, email: string, orderRef: string,
   previous: Awaited<ReturnType<typeof signInForOrder>>, owner: Pool, otherBase: string) {
+  const { saved, revision, scope } = previous.draft;
+  // Persistent PostgreSQL sessions (`public.platform_sessions`) survive host restarts on the same database.
+  expect((await call(base, 'account.orders', { orderRef }, previous.cookie)).result).toMatchObject({
+    ok: true, value: { order: { orderId: orderRef, status: 'paid', recoverableCheckout: false } },
+  });
+  const resumedCart = await accountCart(base, previous.cookie, { action: 'read', scope });
+  expect(resumedCart.scope).toBe(scope);
+  expect(resumedCart.revision).toBe(revision);
+  expect(resumedCart.saved).toEqual(saved);
+  await expectSignedOut(otherBase, orderRef, previous.cookie);
+  expect((await call(base, 'auth.signOut', {}, previous.cookie)).result.ok).toBe(true);
   await expectSignedOut(base, orderRef, previous.cookie);
+
   // Advance only this fixture buyer's challenges past the cooldown and expiry.
   const age = async (used: boolean) => {
     const changed = await owner.query(`UPDATE public.customer_identity_challenges
@@ -80,9 +92,9 @@ export async function verifyAccountRecovery(base: string, state: string, email: 
     ok: true, value: { order: { orderId: orderRef, status: 'paid', recoverableCheckout: false } },
   });
   // Only the saved selection survives. The review scope belongs to the old login.
-  const { saved, revision, scope } = previous.draft;
   expect((await call(base, 'account.cart', { action: 'read', scope }, cookie)).result).toMatchObject(denied);
   const current = await accountCart(base, cookie);
+  expect(current.scope).not.toBe(scope);
   expect(current.revision).toBe(revision);
   expect(current.saved).toEqual(saved);
   await expectSignedOut(otherBase, orderRef, cookie);
