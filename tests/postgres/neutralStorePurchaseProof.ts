@@ -743,10 +743,15 @@ try {
         assert.deepEqual(settled.rows.map(line=>[line.sku,line.quantity,line.unit,line.total]),box(sku).map(part=>[...part,7799]));
       }
       await renewBox(product.sku);
+      // Preview and apply must accept exactly the six-unit servicing minimum.
+      classic.minimumBaseUnits = 6;
+      await installMinimum('6');
       const swap = { ...request,expectedTemplateVersion:restored.templateVersion };
       const refreshed = await actions['subscription.preview']({request:swap,locale:'en'},context);
       assert.equal(refreshed.ok,true,refreshed.code);
       assert.equal((await applyFresh({...swap,quoteAcceptance:refreshed.value.quoteAcceptance})).ok,true);
+      classic.minimumBaseUnits = 2;
+      await installMinimum('2');
       await renewBox(alternative.sku);
       // The simulator cannot settle refunds. Price the discounted Dusk unit from the original paid order.
       const target = {kind:'lines',lines:[{sourceOrdinal:3,quantity:1}]};
