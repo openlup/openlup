@@ -13,7 +13,8 @@ import { installAccountCart } from '../../examples/neutral-store/installation/ac
 import { proveSavedCart } from './neutralStoreSavedCart.js';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { env as processEnvironment } from 'node:process';
@@ -28,6 +29,7 @@ import { configurations } from '../../examples/neutral-store/owned/store.config.
 import { actionRequestTimeoutMs, type ActionInput, type ActionResult, type Operation } from '../../examples/neutral-store/shared/api.ts';
 import { isRecord } from '../../examples/neutral-store/shared/offer.ts';
 import { checkoutRecordKey, createCheckoutBindings } from '../../examples/neutral-store/shared/storefront-bindings.ts';
+import { packWorkspaceTarballs } from '../helpers/packWorkspaceTarball.js';
 import { closePostgres, dockerAvailable, postgresTeardownTimeoutMs, reservePort, runPostgresContainer,
   waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
 
@@ -161,6 +163,21 @@ async function listening(child: ChildProcess) {
 
 async function managedHosts(store: StoreConfig, cluster: PostgresContainer, scratch: string) {
   const app = join(scratch, 'application');
+  execFileSync(process.execPath, ['examples/neutral-store/extract.mjs', app], { stdio: 'pipe' });
+  const packages = ['core', 'outbox', 'platform'];
+  const tarballs = await packWorkspaceTarballs(packages.map(name => `packages/${name}`), scratch);
+  for (const [i, name] of packages.entries()) {
+    await copyFile(tarballs[i]!, join(app, 'artifacts', `openlup-${name}.tgz`));
+  }
+  execFileSync('npm', ['install', '--prefer-offline', '--ignore-scripts', '--legacy-peer-deps', '--no-audit', '--fund=false'],
+    { cwd: app, stdio: 'pipe', timeout: 60_000 });
+  const installed = createRequire(join(app, 'package.json'));
+  const modules = join(await realpath(app), 'node_modules');
+  for (const name of packages) {
+    const manifest = `@openlup/${name}/package.json`;
+    expect(installed.resolve(manifest)).toBe(join(modules, manifest));
+  }
+
   const runtime = new URL(cluster.connectionString);
   runtime.username = 'starter_runtime';
   const runtimeUrl = runtime.href;
@@ -177,7 +194,6 @@ async function managedHosts(store: StoreConfig, cluster: PostgresContainer, scra
   await privateFile(keyFile, JSON.stringify({ current: randomUUID() }));
 
   // Build once. Both hosts receive the same release record and private mounts, with separate working directories.
-  execFileSync(process.execPath, ['examples/neutral-store/extract.mjs', app], { stdio: 'pipe' });
   await writeFile(join(app, 'owned/host-mount.ts'), renewalMount);
   await writeFile(join(app, 'owned/store.config.ts'), `
     export const defaultConfigurationId = 'handover';
@@ -187,7 +203,7 @@ async function managedHosts(store: StoreConfig, cluster: PostgresContainer, scra
       return configurations.handover;
     }
   `);
-  execFileSync(process.execPath, [resolve('node_modules/.bin/vite'), 'build'], { cwd: app, stdio: 'pipe', timeout: 60_000 });
+  execFileSync(process.execPath, [join(app, 'node_modules/.bin/vite'), 'build'], { cwd: app, stdio: 'pipe', timeout: 60_000 });
   const artifacts = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e',
     "import { starterArtifacts } from './host/server.ts'; console.log(JSON.stringify(starterArtifacts()))"],
   { cwd: app, encoding: 'utf8' }));
@@ -405,8 +421,7 @@ describe('purchase continuation over the neutral starter', () => {
     store.offer.purchaseSelectionVersion = 2;
     store.offer.freeShippingFromMinor = 6000;
     store.features.acquisition = store.quote.acquisition.enabled = false;
-    await mkdir(resolve('.context/scratch'), { recursive: true });
-    const scratch = await mkdtemp(resolve('.context/scratch/handover-'));
+    const scratch = await mkdtemp(join(tmpdir(), 'starter-handover-'));
     const cluster = await runPostgresContainer({ name: `starter-handover-${process.pid}`, database: 'neutral_store', password: 'synthetic-handover' });
     const pools: Pool[] = [];
     let hosts: Awaited<ReturnType<typeof managedHosts>> | undefined;

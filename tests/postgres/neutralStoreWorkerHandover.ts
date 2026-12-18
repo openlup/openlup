@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { join } from 'node:path';
 import { Pool } from 'pg';
 import { expect } from 'vitest';
 import { createPostgresPlatformJobRunLedger } from '@openlup/platform/job-ledger';
@@ -57,7 +57,7 @@ export async function proveWorkerHandover({ owner, app, base, orderRef, amountMi
   clockFile: string; config: StoreConfig; oldRun: string;
 }) {
   const job = renewalJob(config), path = '/api/cron/' + job;
-  const doctor = JSON.parse(execFileSync(process.execPath, [resolve('node_modules/.bin/openlup'),
+  const doctor = JSON.parse(execFileSync(process.execPath, [join(app, 'node_modules/.bin/openlup'),
     'jobs', 'doctor', '--app', './host/store-jobs.ts', '--runner-mode', 'http-cron', '--json'],
     { cwd: app, encoding: 'utf8', timeout: 15_000 }));
   expect(doctor.report.jobs).toMatchObject([{ instanceKey: job, supported: 'met', proven: 'unknown' }]);
@@ -78,6 +78,8 @@ export async function proveWorkerHandover({ owner, app, base, orderRef, amountMi
   expect((await fetch(base + path, { method: 'POST' })).status).toBe(401);
   expect(await tick()).toMatchObject({ ok: true, skipped: true, reason: 'busy' });
   expect(await current()).toEqual(initial);
+  expect((await owner.query('SELECT id FROM public.subscription_renewal_operations WHERE subscription_id=$1', [id])).rows)
+    .toEqual([]);
 
   // Only the isolated fixture owner advances the abandoned source lease.
   expect((await owner.query(`UPDATE public.platform_job_controls SET lease_until=now()-interval '1 second'
