@@ -224,10 +224,16 @@ outside browser logs and keep each store's records separate.
 
 ### Check a mixed US cart offline
 
-Use the starter's [US mixed order exercise](https://github.com/openlup/openlup/blob/main/examples/neutral-store/docs/customization.md#check-a-mixed-us-order-offline)
-on a matching candidate installation. Use one subscription interval, plain
-SKU lines and an explicit per-line selection. Keep the original cart for a
-single mode. The controlled adapter accepts USD net prices with a separate
+Use a fresh starter candidate with the packaged PostgreSQL migrations
+and Chromium installed. Run the offline exercise from the application root.
+
+```sh
+./lifecycle browser browser/us-renewal-full-loop.spec.ts --project=supplements --grep 'US mixed order'
+```
+
+Use one subscription interval, plain SKU lines and an explicit per-line
+selection. Keep the original cart for a single mode. The controlled
+adapter accepts USD net prices with a separate
 destination tax calculation. Review the current charge and later pre-tax
 totals with the customer. Each renewal uses the agreed net prices and
 shipping rule, then calculates destination tax again. A refusal with
