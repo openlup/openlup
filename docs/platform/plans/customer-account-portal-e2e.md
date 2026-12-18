@@ -8,7 +8,7 @@ Baseline: `1.13.0` neutral OpenLup repository.
 ## Strategic Alignment
 
 - **80/20 Commerce Completeness**: Deliver a turnkey customer self-service workspace out of the box (orders, invoices, timeline, subscriptions with frequency/next-date/cadence adjustments, paused/dunning/payment-repair recovery, delivery alignment & confirmation, addresses, saved payment methods, consent & DSAR privacy, 6-digit OTP sign-in, and OIDC/social login seam) using strictly domain-neutral terminology.
-- **Zero Ejection Customization**: Adopters swap copy (`copy` / `@openlup/platform/communications`), styling (CSS custom properties in `owned/theme.css`), and extra UI blocks via a typed `accountExtensions` slot registry (`extensions.ts`), leaving `_managed/` updatable via `npm run upgrade`.
+- **Zero Ejection Customization**: Adopters swap copy (`copy` / `@openlup/platform/communications`), styling (CSS custom properties in `owned/theme.css`), and extra UI blocks via a typed `accountExtensions` slot registry (`extensions.ts`), leaving `_managed/` cleanly updatable across `@openlup/platform` upgrades.
 - **Single-Source Auth & Session Foundation**: This plan owns **Wave 0** (DB-backed sessions, salted HMAC-SHA256 6-digit OTP, OIDC PKCE provider seam, and capability flags) consumed identically by both `/account` and the [Admin OMS and Operations Portal](admin-oms-and-operations-portal.md).
 
 ## Target Architecture & Key Simplifications
@@ -102,7 +102,7 @@ Implement accessible (`role="dialog"`, focus trap, `Escape` close, deterministic
 ### W2.3 Auth UI Upgrade (`examples/storefront-fixture-ui/blocks/src/auth.tsx`)
 - Replace/augment magic-link-only UI with **Passwordless 6-Digit OTP**:
   - Step 1: Email input -> calls `/api/auth/customer/otp/request`.
-  - Step 2: Accessible 6-digit code input (`inputMode="numeric"`, `autoComplete="one-time-code"`) + cooldown resend timer -> calls `/api/auth/customer/otp/verify`.
+  - Step 2: Accessible 6-digit code input (`inputMode="numeric"`, `autoComplete="one-time-code"`) + cooldown retry timer -> calls `/api/auth/customer/otp/verify`.
 - Render **Social / OIDC Login Buttons** dynamically from `/api/configuration` `capabilities.auth.socialProviders` (`GET /api/auth/oauth/:provider/start?next=...`). When `socialProviders` is empty, render zero dead social buttons so offline starters stay 100% honest.
 
 ### W2.4 Zero-Ejection Extension Registry & Agent-DX Polish

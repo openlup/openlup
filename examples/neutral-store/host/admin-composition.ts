@@ -194,7 +194,7 @@ export function composeAdminPortalActions(input: {
           orderNumber: typeof o.metadata?.orderNumber === 'string' ? o.metadata.orderNumber : null,
           status: String(o.status),
           totalMinor: Number(o.total_amount_minor ?? 0),
-          currency: String(o.currency_code ?? 'PLN'),
+          currency: String(o.currency_code ?? 'XTS'),
           createdAt: toIso(o.created_at),
         })),
         consent: { marketingEmail: false },

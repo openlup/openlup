@@ -40,10 +40,14 @@ account.addresses | List and manage saved delivery and billing addresses
 account.billing | List and manage billing profiles
 account.consent | Read or withdraw newsletter consent
 account.defaults | Read defaults for a checkout kind
+account.deliveryAlignmentConfirm | Confirm receipt of an aligned replacement shipment
 account.deliveryPreference | Read or save delivery preferences
 account.invoice | List invoices for an order or download a document
 account.invoiceCorrection | Request a correction to an invoice
+account.orderDetail | Read detail for a customer order
 account.orders | List customer orders or read an owned order
+account.paymentMethodSetup | Prepare a saved payment method setup intent
+account.paymentMethods | List saved customer payment methods
 account.paymentPreference | Read or save payment preferences
 account.profile | Update the customer profile
 account.cart | Read or replace the signed-in customer’s saved selection | Native host with a cart pool and savedCartDays enabled
@@ -69,6 +73,9 @@ checkout.recoveryStart | Start recovery for an owned order or subscription
 checkout.tokenPay | Start payment using a checkout recovery token | Sandbox payment rail
 ingest.submit | Order import placeholder | Declared refusal
 offer.validate | Validate a cart and quote an offer | Preview estimate or composed quote handler
+operator.adminInvite | Invite a new operator account
+operator.adminList | List operator accounts and roles
+operator.adminRemove | Revoke an operator account and its sessions
 operator.bundle | Read one product bundle
 operator.bundleCommand | Edit a bundle, its target price or its lifecycle state
 operator.bundles | List bundles
@@ -76,28 +83,55 @@ operator.cancelFulfillment | Cancel a fulfillment order
 operator.cancelUnpaid | Cancel an unpaid order | Commerce operator record
 operator.catalogDrafts | Read, write or prepare catalogue drafts | Publication preparation can require the catalogue publication connection
 operator.catalogPublication | Read or operate catalogue publication and price setup | Catalogue publication connection
+operator.catalogStockList | Read catalogue stock and inventory projections
+operator.commsOutboxList | List queued communication outbox items
+operator.commsOutboxReplay | Replay an eligible communication outbox item
+operator.commsPreview | Render a communication template preview
 operator.customer | Read a customer support record | Active communications operator record
+operator.customerCorrectEmail | Correct a customer email and revoke active sessions
+operator.customerDetail | Read customer summary, orders and subscriptions
 operator.customerSearch | Search customer support records | Active communications operator record
+operator.customersList | List and filter customer records
 operator.delivery | Record a shipment tracking or delivery event
+operator.dunningList | List overdue or dunning renewal cases
+operator.dunningRetry | Schedule or trigger a dunning payment retry
 operator.externalRefund | Record a refund made outside OpenLup | Commerce operator record
 operator.handoff | Record handoff to a carrier
 operator.hold | Place a hold on order fulfillment | Commerce operator record
 operator.invoice | Read the invoice state for an order
 operator.label | Record parcel label information
+operator.omsAddNote | Add an internal operator note to an order
+operator.omsExportCsv | Export filtered OMS orders as CSV
+operator.omsGetOrderDetail | Read detailed OMS order view and notes
+operator.omsListOrders | List and filter OMS orders
 operator.order | Read details for an order
 operator.orders | List orders in the operator console
 operator.partnerTransition | Move a partner application to another state
 operator.partners | List partner applications
 operator.paymentLink | Copy or queue a checkout payment link
+operator.privacyApproveExport | Approve a pending personal data export request
+operator.privacyExecuteErasure | Execute an eligible personal data erasure request
+operator.privacyListRequests | List personal data export and erasure requests
 operator.recovery | Issue payment recovery for an eligible failed renewal | Active communications operator record
 operator.release | Release an order fulfillment hold | Commerce operator record
 operator.replacement | Request a replacement shipment
 operator.returnApprove | Approve a return request | Commerce operator record
+operator.returnInspect | Record return inspection details
+operator.returnIssueRefund | Issue refund settlement for an inspected return
+operator.returnRecordReceipt | Record parcel receipt for a return request
 operator.returnReject | Reject a return request | Commerce operator record
+operator.returnsList | List return requests in the operator console
 operator.reviewModerate | Publish or hide an order review
 operator.reviews | List order reviews
+operator.settingsRead | Read active workspace settings values
 operator.shipment | Read details for a shipment
 operator.shipments | List shipments
+operator.subscriptionCancel | Cancel a customer subscription with reason
+operator.subscriptionNextDate | Update a subscription's next billing date
+operator.subscriptionPause | Pause a customer subscription with reason
+operator.subscriptionResume | Resume a paused customer subscription
+operator.systemDiagnostics | Read platform health and diagnostic status
+operator.workspaceMetadata | Read workspace capabilities and custom admin actions
 partners.submit | Submit a partner inquiry
 payment.recover | Read a failed-renewal case or authorize a later retry | Customer session and eligible recovery token
 payment.simulate | Start a sandbox attempt and apply a simulated outcome | Sandbox payment rail

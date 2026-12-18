@@ -2,6 +2,7 @@ import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import { operationTypes } from '../shared/operation-types.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { env } from 'node:process';
 import { composeSandboxRecoveryPayments, composeExpiredRecovery } from './checkout-recovery.ts';
 import { createPrivateCapture } from './private-capture.ts';
 import { readPostgresCustomerAccountClient, createPostgresCustomerAccountMutationPort, createCustomerAccountMutationSchemas, createAccountEventPrivacyContributor } from '@openlup/platform/account-support';
@@ -982,7 +983,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   authenticate.publicCatalogue = { action: storefront.action, requester };
   const acquisition = actions['acquisition.submit'];
   if (acquisition) authenticate.publicAcquisition = { action: acquisition, requester };
-  const initialAdminEmail = process.env.OPENLUP_INITIAL_ADMIN_EMAIL?.trim().toLowerCase() || undefined;
+  const initialAdminEmail = env.OPENLUP_INITIAL_ADMIN_EMAIL?.trim().toLowerCase() || undefined;
   const authHandlers: HostAuthHandlers = {
     oauthProviders,
     oauthCookieSecret,

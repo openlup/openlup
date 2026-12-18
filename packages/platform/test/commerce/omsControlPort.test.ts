@@ -32,7 +32,7 @@ describe("createPostgresCommerceOmsPort read + notes + CSV export", () => {
             source_kind: "web",
             source_order_ref: null,
             total_amount_minor: 4900,
-            currency_code: "PLN",
+            currency_code: "XTS",
             subscription_cycle_id: null,
             metadata: { orderNumber: "OL-1001" },
             created_at: "2026-12-01T10:00:00.000Z",
@@ -65,7 +65,7 @@ describe("createPostgresCommerceOmsPort read + notes + CSV export", () => {
     expect(list.orders).toHaveLength(1);
     expect(list.orders[0]?.orderNumber).toBe("OL-1001");
     expect(list.orders[0]?.customer?.email).toBe("buyer@example.test");
-    expect(list.orders[0]?.total).toEqual({ amountMinor: 4900, currency: "PLN" });
+    expect(list.orders[0]?.total).toEqual({ amountMinor: 4900, currency: "XTS" });
     expect(list.orders[0]?.paymentStatus).toBe("succeeded");
   });
 
@@ -80,7 +80,7 @@ describe("createPostgresCommerceOmsPort read + notes + CSV export", () => {
             source_kind: "web",
             source_order_ref: null,
             total_amount_minor: 4900,
-            currency_code: "PLN",
+            currency_code: "XTS",
             subscription_cycle_id: null,
             metadata: { orderNumber: "OL-1001" },
             created_at: "2026-12-01T10:00:00.000Z",
@@ -131,7 +131,7 @@ describe("createPostgresCommerceOmsPort read + notes + CSV export", () => {
 
     expect(detail).not.toBeNull();
     expect(detail?.order.lines).toHaveLength(1);
-    expect(detail?.order.lines[0]?.effectiveTotal).toEqual({ amountMinor: 4900, currency: "PLN" });
+    expect(detail?.order.lines[0]?.effectiveTotal).toEqual({ amountMinor: 4900, currency: "XTS" });
     expect(detail?.order.actionEligibility.releaseHold.allowed).toBe(true);
     expect(detail?.order.operations.some((op) => op.type === "support_note" && op.payload.note === "Called customer")).toBe(true);
   });

@@ -644,7 +644,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
       contractVersion: COMMERCE_CONTRACT_VERSION,
       order: {
         ...item,
-        shippingAddress: { id: '31313131-3131-4313-8313-313131313131', label: 'Home', line1: '100 Fixture Ave', line2: null, city: 'Warsaw', postalCode: '00-001', country: 'PL', recipientName: 'Jan Kowalski', contactPhone: null, companyName: null, taxId: null, deliveryNotes: null, courierInstructions: null },
+        shippingAddress: { id: '31313131-3131-4313-8313-313131313131', label: 'Home', line1: '100 Fixture Ave', line2: null, city: 'Warsaw', postalCode: '00-001', country: config.market.country, recipientName: 'Jan Kowalski', contactPhone: null, companyName: null, taxId: null, deliveryNotes: null, courierInstructions: null },
         billingAddress: null,
         deliverySelection: null,
         lines: [{

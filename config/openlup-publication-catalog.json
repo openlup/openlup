@@ -926,14 +926,6 @@
       "class": "public-output"
     },
     {
-      "path": "db/platform/migrations/20261207140024_platform_sessions_and_otp.sql",
-      "class": "public-output"
-    },
-    {
-      "path": "db/platform/migrations/20261207140025_commerce_order_notes.sql",
-      "class": "sql-migration"
-    },
-    {
       "path": "deploy/neutral-store/README.md",
       "class": "public-output"
     },
@@ -3682,18 +3674,6 @@
       "class": "public-output"
     },
     {
-      "path": "packages/core/docs/guide/how-to/build/account-and-support.md",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/core/docs/guide/reference/limits.md",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/core/docs/guide/reference/sql.md",
-      "class": "public-output"
-    },
-    {
       "path": "packages/core/meta/release-index.json",
       "class": "public-output"
     },
@@ -5028,14 +5008,6 @@
     {
       "path": "packages/platform/sql/20260809150001_job_run_ledger_v3.sql",
       "class": "public-output"
-    },
-    {
-      "path": "packages/platform/sql/20261207140024_platform_sessions_and_otp.sql",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/sql/20261207140025_commerce_order_notes.sql",
-      "class": "sql-migration"
     },
     {
       "path": "packages/platform/sql/manifest.json",

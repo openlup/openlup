@@ -22,7 +22,7 @@ const authCopy = {
   otpLabel: ['6-digit code', 'Kod 6-cyfrowy'],
   sendOtp: ['Send 6-digit sign-in code', 'Wyślij 6-cyfrowy kod logowania'],
   verifyOtp: ['Verify 6-digit code', 'Zweryfikuj kod'],
-  resendIn: ['Resend available in', 'Ponowne wysłanie za'],
+  retryIn: ['Send a new code in', 'Ponowne wysłanie za'],
   otpSent: ['If an account exists for that email, a 6-digit code was sent (valid for 10 minutes).', 'Jeśli istnieje konto dla tego adresu, wysłano 6-cyfrowy kod (ważny 10 minut).'],
   otpLocked: ['Too many incorrect attempts. Request a new code after waiting.', 'Zbyt wiele błędnych prób. Odczekaj przed wygenerowaniem nowego kodu.'],
   code: ['Sign-in token', 'Token logowania'],
@@ -139,7 +139,7 @@ export function AuthView({ locale, isCallback, onNavigate }: {
                   />
                 </label>
                 <button type="submit" disabled={cooldown > 0} {...(!otpRequested ? { [attribute.action]: action.sign_in } : {})}>
-                  {cooldown > 0 ? `${tr(locale, 'resendIn')} ${cooldown}s` : tr(locale, 'sendOtp')}
+                  {cooldown > 0 ? `${tr(locale, 'retryIn')} ${cooldown}s` : tr(locale, 'sendOtp')}
                 </button>
               </form>
               {otpRequested && (

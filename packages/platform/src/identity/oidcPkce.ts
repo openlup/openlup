@@ -3,6 +3,7 @@ import { assessEmailTrust, type EmailTrustPolicy } from "./emailTrustPolicy.js";
 import type { EmailTrustFailureCode } from "./contracts/emailTrust.js";
 
 export const OAUTH_FLOW_COOKIE_NAME = "openlup_oauth_flow";
+// settings-candidate: excluded (ephemeral 5-minute OIDC PKCE state cookie lifetime; not a merchant policy setting)
 export const OAUTH_FLOW_TTL_SECONDS = 300;
 
 export interface PkcePair {

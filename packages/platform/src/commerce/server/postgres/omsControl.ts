@@ -86,7 +86,7 @@ function mapOrderRow(row: RawRow, fallbackShippingAddressId?: string | null): Om
     client_id: nullableString(row.client_id),
     status: requiredString(row.status) as OmsOrderRow["status"],
     mode: row.subscription_cycle_id ? "subscription_cycle" : "one_time",
-    currency: nullableString(row.currency_code) ?? nullableString(row.currency) ?? "PLN",
+    currency: nullableString(row.currency_code) ?? nullableString(row.currency) ?? "XTS",
     subtotal_cents: intOrNull(row.subtotal_cents) ?? intOrNull(totals.subtotalGross && object(totals.subtotalGross).amountMinor),
     discount_cents: intOrNull(row.discount_cents) ?? intOrNull(totals.discountTotalGross && object(totals.discountTotalGross).amountMinor),
     shipping_cents: intOrNull(row.shipping_cents) ?? intOrNull(totals.shippingGross && object(totals.shippingGross).amountMinor),
