@@ -1,8 +1,6 @@
 /**
- * Node-native Standard Webhooks verifier for the inactive Auth email candidate.
- * It intentionally mirrors the deployed Edge algorithm: `id.timestamp.rawBody`
- * is signed with a decoded `whsec_` key and any space-separated v1 signature may
- * match. Keep this independent of deployable Edge packaging.
+ * Verify HMAC-SHA256 over `id.timestamp.rawBody` for the Auth email hook.
+ * Accept complete v1 members and legacy bare digests during key rotation.
  */
 import { createHmac } from "node:crypto";
 import { timingSafeEqualString } from "../_internal/timingSafeEqual.js";
@@ -75,8 +73,7 @@ export async function verifyStandardWebhookSignature(opts: {
     // to bypass signature verification or surface an unhandled request error.
     return false;
   }
-  return headers.signature
-    .split(" ")
-    .map((part) => (part.includes(",") ? part.slice(part.indexOf(",") + 1) : part))
-    .some((candidate) => timingSafeEqual(candidate, expected));
+  const versioned = `v1,${expected}`;
+  return headers.signature.split(" ").some((member) =>
+    timingSafeEqual(member, versioned) || timingSafeEqual(member, expected));
 }
