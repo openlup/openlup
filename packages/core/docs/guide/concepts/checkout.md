@@ -222,9 +222,26 @@ renew consent. For a checkout failure, reconcile the original order before
 any retry. Sink failures do not change buyer responses. Store these events
 outside browser logs and keep each store's records separate.
 
+### Check a mixed US cart offline
+
+Use the starter's [US mixed order exercise](https://github.com/openlup/openlup/blob/main/examples/neutral-store/docs/customization.md#check-a-mixed-us-order-offline)
+on a matching candidate installation. Use one subscription interval, plain
+SKU lines and an explicit per-line selection. Keep the original cart for a
+single mode. The controlled adapter accepts USD net prices with a separate
+destination tax calculation. Review the current charge and later pre-tax
+totals with the customer. Each renewal uses the agreed net prices and
+shipping rule, then calculates destination tax again. A refusal with
+`purchase_mode_unavailable` means you should check the store profile,
+migration and original payment channel before retrying.
+
+Only the offline card fixture exercises this flow. The installed sandbox
+goal cannot certify a US payment. An interrupted or declined renewal needs
+reconciliation before another attempt. The automatic retry driver skips
+these net-price agreements.
+
 ### Limits of the mixed checkout exercise
 
-This exercise covers a single plan, one address, one currency, tax-inclusive
+The sandbox exercise covers a single plan, one address, one currency, tax-inclusive
 catalogue prices and sandbox payments. For fixed or configurable boxes
 and component refunds, follow [Sell a virtual bundle](../how-to/build/bundles.md#sell-a-virtual-bundle).
 The checkout verification goal still accepts SKU lines only. Test a bundle
@@ -299,17 +316,23 @@ docker compose --project-name "$PROJECT" exec -T application \
   ./lifecycle repair-activation "$ORDER_UUID" --configuration "$CONFIGURATION"
 ```
 
-The command uses the recorded sandbox capture and the accepted quote,
-including the original consent. It can complete an accepted purchase after
-you disable new v2 purchases. It never requests another payment.
+The command uses the original capture, accepted quote and consent. It can
+complete an accepted purchase after you disable new v2 purchases. It never
+requests another payment.
+
+The local US mixed checkout test also supports repair for its offline card.
+Repair requires the active card saved by a verified capture on the original
+attempt. If the capture arrived without a reusable card, wait for the signed
+event that supplies it before running repair. Keep the original order and key.
 
 - For `renewalAttachment: "complete"`, read the original order again.
   The pending flag should be absent.
 - For `pending`, resolve the interruption and run the same command again.
   You can also repeat the command after a lost response.
 - For `starter_activation_repair_refused`, check the original configuration,
-  order and payment evidence. Only paid initial sandbox subscriptions are
-  eligible. Use the provider's reconciliation path for provider payments.
+  order and payment evidence. Only initial subscriptions paid through the
+  sandbox or the controlled offline card test are eligible. Use the provider's
+  reconciliation path for other payments.
 
 ## Purchase admission and replay
 

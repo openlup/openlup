@@ -180,7 +180,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
     recheck: 'Run `./lifecycle order-evidence <order-uuid> --configuration <id>` inside the application container.',
   },
   starter_activation_repair_refused: {
-    cause: 'Activation requires one initial subscription order with a settled sandbox payment in the selected store.',
+    cause: 'Activation requires a paid initial subscription in this store and evidence of the original sandbox payment or offline test card.',
     fix: 'Check the original order UUID, configuration and capture. Do not retry payment.',
     recheck: 'For an eligible order, run `./lifecycle repair-activation <order-uuid> --configuration <id>` inside the application container.',
   },

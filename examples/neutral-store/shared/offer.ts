@@ -328,7 +328,8 @@ export function bundleContents(card: BundleCard, choice: BundleChoice): readonly
 // Passing this profile gate still requires validation of the actual lines and a fresh quote.
 export function selectionRestriction(config: StoreConfig, mixed: boolean, independent: boolean) {
   if (config.offer.purchaseSelectionVersion !== 2) return 'v2_disabled';
-  if (config.purchase.taxBasis === 'tax_exclusive') return 'exclusive_tax';
+  if (config.purchase.taxBasis === 'tax_exclusive' && (!mixed || independent || config.market.country !== 'US'
+    || config.market.currency !== 'USD' || config.purchase.taxExclusive?.mode !== 'test')) return 'exclusive_tax';
   if ((mixed || independent) && config.quote.acquisition.enabled) return 'acquisition_enabled';
   if (independent && config.offer.independentRenewals !== true) return 'independent_disabled';
   return null;
@@ -344,7 +345,8 @@ export function validateCheckoutCart(config: StoreConfig, input: unknown,
   const recurring = lines.filter(line => line.mode === 'subscription');
   const mixed = recurring.length > 0 && recurring.length < lines.length;
   const groups = subscription?.groups;
-  if (selectionRestriction(config, mixed, !!groups)) return fail('purchase_mode_unavailable');
+  if (selectionRestriction(config, mixed, !!groups) || (config.purchase.taxBasis === 'tax_exclusive'
+    && lines.some(line => line.bundle))) return fail('purchase_mode_unavailable');
   let totalUnits = 0;
   const batches = groups ?? [{ cadenceDays: subscription?.cadenceDays ?? null, lineKeys: recurring.map(line => line.lineKey) }];
   for (const batch of [...batches, null]) {

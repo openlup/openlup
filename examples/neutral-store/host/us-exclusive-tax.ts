@@ -45,7 +45,7 @@ import {
   type TaxScopeV1,
 } from '@openlup/platform/tax/contracts';
 import type { StarterExclusiveTaxConfig, StoreConfig } from '../shared/config.ts';
-import type { Cart } from '../shared/offer.ts';
+import type { Cart, PurchaseSelection } from '../shared/offer.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 
 export const SUBDIVISION_CODE_PATTERN = /^[A-Z0-9-]{1,16}$/;
@@ -632,6 +632,7 @@ export interface CommittedUsTaxOriginal {
 }
 
 export interface UsTaxLifecycleBridge {
+  readonly offline?: boolean;
   readonly taxAdapter: TaxCalculationPortV1;
   readonly marketPack: ReturnType<typeof buildUsTaxMarketPack>;
   stats(): { commits: number; reversals: number };
@@ -795,6 +796,7 @@ export function createUsTaxLifecycleBridge(input: {
   };
 
   return {
+    offline: !adapter && cfg.mode === 'test',
     taxAdapter,
     marketPack,
     stats: () => ({ commits: commitCount, reversals: reversalCount }),
@@ -875,12 +877,12 @@ export function projectCommerceQuoteV2ToV0(input: {
   country: string;
   subdivisionCode: string;
   atTime?: string;
-  derivedFactsBySku?: ReadonlyMap<string, DerivedSubscriptionCatalogFacts>;
+  derivedFactsByLine?: ReadonlyMap<string, DerivedSubscriptionCatalogFacts>;
   offerContext?: Record<string, unknown> | undefined;
   taxPostingSnapshot?: PersistedTaxPostingSnapshot;
   discounts?: QuoteShippingPromotionResult['discounts'];
 }): ExclusiveQuoteSnapshot {
-  const { v2, config, products, mode, cadenceDays, starterRequest, country, subdivisionCode, atTime, derivedFactsBySku, offerContext, taxPostingSnapshot } = input;
+  const { v2, config, products, mode, cadenceDays, starterRequest, country, subdivisionCode, atTime, derivedFactsByLine, offerContext, taxPostingSnapshot } = input;
   const currency = v2.currency;
   const money = (amountMinor: number) => ({ amountMinor, currency });
   const shippingParts = v2.deliveryBuckets.flatMap(bucket => bucket.parts);
@@ -894,7 +896,7 @@ export function projectCommerceQuoteV2ToV0(input: {
     const unitNetMinor = Math.trunc(line.preDiscountMinor / line.quantity);
     const lineTaxMinor = line.taxMinor;
     const rateBps = line.netMinor > 0 ? Math.min(10_000, Math.round((lineTaxMinor * 10_000) / line.netMinor)) : 0;
-    const derived = mode === 'subscription' ? derivedFactsBySku?.get(line.sku) : undefined;
+    const derived = line.mode === 'subscription' ? derivedFactsByLine?.get(line.lineKey) : undefined;
     return {
       sku: line.sku,
       productSlug,
@@ -1045,6 +1047,7 @@ export function exclusiveOfferDigest(requestIdentity: string, priceContextDigest
 }
 
 export interface UsExclusiveQuoteBindings {
+  offline?: boolean;
   pool: Pool;
   lane: TaxCalculationTransactionLane;
   privacyRegistry: PersonalDataContributorRegistry<PgQueryExecutor>;
@@ -1059,6 +1062,7 @@ export async function executeUsExclusiveQuote(input: {
   db: NativeCheckoutQuery;
   config: StoreConfig;
   cart: Cart;
+  selection?: PurchaseSelection;
   products: readonly StarterCatalogueItem[];
   payload: Record<string, unknown>;
   actor: { customerRef: string | null; principalRef?: string };
@@ -1096,19 +1100,24 @@ export async function executeUsExclusiveQuote(input: {
   }
 
   // Read authoritative net prices from active tax_exclusive price list in PostgreSQL.
-  const skus = cart.lines.map(line => line.sku);
-  const priceBySku = new Map<string, { priceEntryId: string; unitPriceMinor: number; priceListId: string }>();
-  const derivedFactsBySku = new Map<string, DerivedSubscriptionCatalogFacts>();
-  if (cart.mode === 'subscription') {
-    const quantities = skus.map(code => cart.lines.find(line => line.sku === code)?.quantity ?? 1);
+  const { selection } = input;
+  const items = cart.lines.map(({ sku, quantity }, index) => {
+    const selected = selection?.lines[index];
+    return { sku, quantity, mode: selected?.mode ?? cart.mode, lineKey: selected?.lineKey ?? `line-${index + 1}` };
+  });
+  const recurring = items.filter(line => line.mode === 'subscription');
+  const once = items.filter(line => line.mode === 'one_time');
+  const priceByLine = new Map<string, { priceEntryId: string; unitPriceMinor: number; priceListId: string }>();
+  const derivedFactsByLine = new Map<string, DerivedSubscriptionCatalogFacts>();
+  if (recurring.length) {
     const { rows: derivedRows } = await db.query(
-      `SELECT sku.sku, sku.id AS sku_id,
+      `SELECT req.line_key, sku.id AS sku_id,
               doc.id AS document_revision_id, doc.digest AS document_digest,
               list.id AS price_list_id,
               derived.base_price_entry_id, derived.base_unit_minor,
               derived.policy_revision_id, derived.policy_digest,
               derived.unit_price_minor
-       FROM unnest($3::text[], $5::integer[]) AS req(sku_code, qty)
+       FROM unnest($3::text[], $5::integer[], $6::text[]) AS req(sku_code, qty, line_key)
        JOIN public.catalog_skus sku ON sku.sku = req.sku_code AND sku.status = 'active' AND sku.sellable_in_subscription = true
        JOIN public.catalog_products product ON product.id = sku.product_id AND product.status = 'active'
        JOIN public.catalog_product_document_revisions doc ON doc.id = product.current_document_revision_id
@@ -1119,11 +1128,12 @@ export async function executeUsExclusiveQuote(input: {
        CROSS JOIN LATERAL public.catalog_admission_derived_subscription_prices(
          list.id, $1, sku.id, GREATEST(1, req.qty), $4::timestamptz
        ) derived`,
-      [config.market.currency, config.market.country, skus, atTime, quantities],
+      [config.market.currency, config.market.country, recurring.map(line => line.sku), atTime, recurring.map(line => line.quantity),
+        recurring.map(line => line.lineKey)],
     );
     for (const row of derivedRows) {
-      const code = String(row.sku);
-      if (!priceBySku.has(code)) {
+      const key = String(row.line_key);
+      if (!priceByLine.has(key)) {
         const fact: DerivedSubscriptionCatalogFacts = {
           skuId: String(row.sku_id),
           documentRevisionId: String(row.document_revision_id),
@@ -1135,36 +1145,40 @@ export async function executeUsExclusiveQuote(input: {
           unitPriceMinor: Number(row.unit_price_minor),
           priceListId: String(row.price_list_id),
         };
-        derivedFactsBySku.set(code, fact);
-        priceBySku.set(code, {
+        derivedFactsByLine.set(key, fact);
+        priceByLine.set(key, {
           priceEntryId: fact.basePriceEntryId,
           unitPriceMinor: fact.unitPriceMinor,
           priceListId: fact.priceListId,
         });
       }
     }
-  } else {
+  }
+  if (once.length) {
     const { rows: priceRows } = await db.query(
-      `SELECT sku.sku, price.id AS price_entry_id, price.unit_price_minor, list.id AS price_list_id
-       FROM public.catalog_skus sku
+      `SELECT req.line_key, price.id AS price_entry_id, price.unit_price_minor, list.id AS price_list_id
+       FROM unnest($3::text[], $4::integer[], $5::text[]) AS req(sku_code, qty, line_key)
+       JOIN public.catalog_skus sku ON sku.sku = req.sku_code
        JOIN public.catalog_products product ON product.id = sku.product_id AND product.status = 'active'
        JOIN public.price_entries price
          ON price.variant_id = sku.id AND price.active AND price.mode IN ('one_time', 'any')
-        AND price.min_qty <= 1 AND price.amount_kind = 'net'
+        AND price.min_qty <= req.qty AND price.amount_kind = 'net'
         AND price.valid_from <= now() AND (price.valid_to IS NULL OR price.valid_to > now())
        JOIN public.price_lists list
          ON list.id = price.price_list_id AND list.status = 'active'
         AND list.currency = $1 AND list.region_code = $2 AND list.amount_basis = 'tax_exclusive'
         AND list.valid_from <= now() AND (list.valid_to IS NULL OR list.valid_to > now())
-       WHERE sku.sku = ANY($3::text[]) AND sku.status = 'active'
+       WHERE sku.status = 'active'
          AND sku.sellable_standalone = true
        ORDER BY (price.mode = 'one_time') DESC, price.min_qty DESC, price.id`,
-      [config.market.currency, config.market.country, skus],
+      // The v1 storefront always uses the base tier.
+      [config.market.currency, config.market.country, once.map(line => line.sku), once.map(line => selection ? line.quantity : 1),
+        once.map(line => line.lineKey)],
     );
     for (const row of priceRows) {
-      const code = String(row.sku);
-      if (!priceBySku.has(code)) {
-        priceBySku.set(code, {
+      const key = String(row.line_key);
+      if (!priceByLine.has(key)) {
+        priceByLine.set(key, {
           priceEntryId: String(row.price_entry_id),
           unitPriceMinor: Number(row.unit_price_minor),
           priceListId: String(row.price_list_id),
@@ -1172,13 +1186,14 @@ export async function executeUsExclusiveQuote(input: {
       }
     }
   }
-  if (skus.some(sku => !priceBySku.has(sku))) {
+  if (items.some(line => !priceByLine.has(line.lineKey))) {
     throw new Error('base_price_not_found');
   }
-  const priceListId = priceBySku.get(skus[0]!)!.priceListId;
+  const priceListId = priceByLine.get(items[0]!.lineKey)!.priceListId;
+  if (selection && items.some(line => priceByLine.get(line.lineKey)!.priceListId !== priceListId)) throw new Error('base_price_not_found');
 
-  const subtotalMinor = cart.lines.reduce(
-    (sum, line) => sum + priceBySku.get(line.sku)!.unitPriceMinor * line.quantity,
+  const subtotalMinor = items.reduce(
+    (sum, line) => sum + priceByLine.get(line.lineKey)!.unitPriceMinor * line.quantity,
     0,
   );
   const threshold = { flatMinor: config.offer.shippingMinor, freeThresholdMinor: config.offer.freeShippingFromMinor };
@@ -1195,15 +1210,15 @@ export async function executeUsExclusiveQuote(input: {
     ...(candidate ? { definitionDigest: resolved!.definitionDigest } : {}),
     policyRevision: cfg.policyRevision, classMapRevision: cfg.classMapRevision,
     taxClasses: [cfg.defaultTaxClassKey, cfg.shippingTaxClassKey],
-    lines: cart.lines.map(line => ({ sku: line.sku, entryId: priceBySku.get(line.sku)!.priceEntryId, unitMinor: priceBySku.get(line.sku)!.unitPriceMinor })),
+    lines: items.map(line => ({ sku: line.sku, entryId: priceByLine.get(line.lineKey)!.priceEntryId, unitMinor: priceByLine.get(line.lineKey)!.unitPriceMinor })),
   });
-  const planLines: PlanCommerceQuoteMoneyV2Input['lines'] = cart.lines.map((line, index) => ({
-    lineKey: `line-${index + 1}`,
+  const planLines: PlanCommerceQuoteMoneyV2Input['lines'] = items.map((line, index) => ({
+    lineKey: line.lineKey,
     sourceOrdinal: index + 1,
     sku: line.sku,
-    mode: cart.mode,
+    mode: line.mode,
     quantity: line.quantity,
-    unitBasisMinor: priceBySku.get(line.sku)!.unitPriceMinor,
+    unitBasisMinor: priceByLine.get(line.lineKey)!.unitPriceMinor,
     amountKind: 'net',
     taxClassKey: cfg.defaultTaxClassKey,
     assignmentRef: `assign:sku:${line.sku}`,
@@ -1253,8 +1268,8 @@ export async function executeUsExclusiveQuote(input: {
   if (!requireDestination && !hasSubdivision) {
     const currency = config.market.currency;
     const money = (amountMinor: number) => ({ amountMinor, currency });
-    const lines = cart.lines.map((line) => {
-      const unitMinor = priceBySku.get(line.sku)!.unitPriceMinor;
+    const lines = items.map((line) => {
+      const unitMinor = priceByLine.get(line.lineKey)!.unitPriceMinor;
       const lineMinor = unitMinor * line.quantity;
       const product = products.find(item => item.sku === line.sku)
         ?? config.offer.products.find(item => item.sku === line.sku);
@@ -1286,6 +1301,7 @@ export async function executeUsExclusiveQuote(input: {
         discounts,
         context: {
           ...(offerContext ?? {}),
+          ...(selection ? { purchaseSelection: selection, shippingTerms: { version: 'shipping-threshold.v1', currency, ...threshold } } : {}),
           mode: cart.mode,
           cadenceDays: cart.cadenceDays,
           promoCodes: [],
@@ -1486,7 +1502,7 @@ export async function executeUsExclusiveQuote(input: {
     purpose: 'final',
     mode: cart.mode,
     ...(cart.mode === 'subscription' ? { cadence: { schemaVersion: 1, kind: 'fixed_days' as const, days: cart.cadenceDays! } } : {}),
-    lines: cart.lines.map(line => ({ sku: line.sku, quantity: line.quantity })),
+    lines: selection ? items : cart.lines.map(line => ({ sku: line.sku, quantity: line.quantity })),
     deliverySelector: deliverySelectionRef,
     paymentSelector: `${cfg.channelKey}:card`,
   };
@@ -1511,8 +1527,12 @@ export async function executeUsExclusiveQuote(input: {
     country,
     subdivisionCode: state,
     atTime,
-    ...(derivedFactsBySku.size > 0 ? { derivedFactsBySku } : {}),
-    offerContext: discounts.length ? { ...offerContext, exclusiveOffer: exclusiveOfferDigest(requestIdentity, priceContextDigest, outcome.quote) } : offerContext,
+    ...(derivedFactsByLine.size > 0 ? { derivedFactsByLine } : {}),
+    offerContext: discounts.length || selection ? {
+      ...offerContext, exclusiveOffer: exclusiveOfferDigest(requestIdentity, priceContextDigest, outcome.quote),
+      ...(selection ? { purchaseSelection: selection, reviewExpiresAt: outcome.quote.taxEvidence.expiresAt,
+        ...(bindings.offline ? { paymentChannel: 'offline_card' } : {}) } : {}),
+    } : offerContext,
     ...(taxPostingSnapshot ? { taxPostingSnapshot } : {}),
   });
 }

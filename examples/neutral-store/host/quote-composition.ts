@@ -154,7 +154,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     }
     const admitted = validateCheckoutCart(config, payload.cart, context.quoteProducts);
     if (!admitted.ok) throw new Error(admitted.issues[0]!.code);
-    if (admitted.selection) {
+    if (admitted.selection && config.purchase.taxBasis !== 'tax_exclusive') {
       // Existing installations may still have the v1 writer, which prices the entire cart in one mode.
       const supported = await db.query("SELECT to_regprocedure('public.commerce_checkout_purchase_selection_v2(jsonb,jsonb)') IS NOT NULL AS installed");
       if (supported.rows[0]?.installed !== true) throw new Error('purchase_mode_unavailable');
@@ -192,7 +192,8 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         },
         db,
         config,
-        cart: selected.cart,
+        cart: admitted.cart,
+        ...(admitted.selection ? { selection: admitted.selection } : {}),
         products: context.quoteProducts ?? config.offer.products,
         payload,
         actor: context.actor,
@@ -206,7 +207,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         request: accepted,
         snapshot,
         expectedOneTimePromotion: snapshot.quote.discounts.length ? reviewedDefinition : undefined,
-        token: snapshot.quote.discounts.length && snapshot.quote.context?.taxCalculationId
+        token: (admitted.selection || snapshot.quote.discounts.length) && snapshot.quote.context?.taxCalculationId
           ? exclusiveReview(snapshot, requireKeyring(keyring).current) : null,
         terms: undefined,
         projection: projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor),
@@ -320,13 +321,16 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
   return { quote, verify(observed: Awaited<ReturnType<typeof quote>>, payload: Record<string, unknown>) {
     const v2 = observed.request.purchaseSelection !== undefined;
     if (!isInclusiveQuoteSnapshot(observed.snapshot)) {
-      if (!observed.snapshot.quote.discounts.length) {
+      if (!v2 && !observed.snapshot.quote.discounts.length) {
         if (payload.quoteAcceptance != null) throw new Error('starter_quote_refresh_required');
         return;
       }
       const keys = requireKeyring(keyring);
-      if (payload.quoteAcceptance !== exclusiveReview(observed.snapshot, keys.current)
-        && (!keys.previous || payload.quoteAcceptance !== exclusiveReview(observed.snapshot, keys.previous))) {
+      const expiry = v2 && typeof payload.quoteAcceptance === 'string'
+        ? /^us-mixed-v1\.(\d{13})\.[a-f0-9]{64}$/.exec(payload.quoteAcceptance)?.[1] : undefined;
+      if (v2 && (!expiry || Number(expiry) <= Date.now())) throw new Error('starter_quote_refresh_required');
+      if (payload.quoteAcceptance !== exclusiveReview(observed.snapshot, keys.current, expiry)
+        && (!keys.previous || payload.quoteAcceptance !== exclusiveReview(observed.snapshot, keys.previous, expiry))) {
         throw new Error('starter_quote_refresh_required');
       }
       return;
@@ -360,6 +364,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         delete nextContext.starterRenewalTerms;
         delete nextContext.bundleAllocations;
         delete nextContext.taxPostingSnapshot;
+        delete nextContext.paymentChannel;
       }
       projected = {
         ...snap,
@@ -380,7 +385,9 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       }
       projected = inclusive;
     }
-    const freshness = observed.terms ? acquisitionProjectionFreshness(projectAcquisitionTerms(observed.terms), new Date().toISOString()) : undefined;
+    const expires = !isInclusiveQuoteSnapshot(snap) && snap.quote.context?.reviewExpiresAt;
+    const freshness = observed.terms ? acquisitionProjectionFreshness(projectAcquisitionTerms(observed.terms), new Date().toISOString())
+      : typeof expires === 'string' ? { validUntil: expires } : undefined;
     const { taxMinor: rawTaxMinor, ...projectionWithoutTax } = observed.projection;
     const projectionBase = taxPendingAddress
       ? projectionWithoutTax
@@ -425,7 +432,18 @@ function acceptedRequest(request: Request, snapshot: QuoteSnapshot): Request {
 }
 
 // A fresh tax calculation can have new provider IDs while the reviewed money and policy stay equal.
-function exclusiveReview({ quote }: CreateExclusiveQuoteResponse, key: string): string {
+function exclusiveReview({ quote }: CreateExclusiveQuoteResponse, key: string, expiry?: string): string {
+  if (quote.context?.purchaseSelection) {
+    const until = expiry ?? String(Date.parse(String(quote.context.reviewExpiresAt)));
+    const lines = quote.lines.map(({ catalogFacts, ...line }) => {
+      if (!catalogFacts) return line;
+      const { atTime: _observedAt, ...facts } = catalogFacts;
+      return { ...line, catalogFacts: facts };
+    });
+    const terms = [until, quote.context.exclusiveOffer, quote.context.purchaseSelection, quote.context.shippingTerms,
+      lines, quote.shippingGross ?? null, quote.taxTotal, quote.totalGross];
+    return `us-mixed-v1.${until}.` + createHmac('sha256', key).update(canonicalCatalogDraftJson(terms)).digest('hex');
+  }
   const facts = [quote.context?.exclusiveOffer, quote.context?.subdivisionCode, quote.context?.allocations,
     quote.discounts, quote.lines, quote.shippingGross ?? null, quote.taxTotal, quote.totalGross];
   return 'us-order-v1.' + createHmac('sha256', key).update(canonicalCatalogDraftJson(facts)).digest('hex');

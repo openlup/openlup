@@ -2,7 +2,7 @@ import type { CreateExclusiveQuoteResponse, NativeAcquisitionCheckoutPool, Nativ
 import * as promotions from '@openlup/platform/promotions';
 import * as checkout from '@openlup/platform/commerce/server/native-checkout';
 import type { Pool } from 'pg';
-import { createPostgresSandboxPaymentSimulator } from '@openlup/platform/payments';
+import { createPostgresPaymentMethodStore, createPostgresSandboxPaymentSimulator } from '@openlup/platform/payments';
 import { AcquisitionTermsError, ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import { demoAcquisitionPromotion } from '../shared/quote-config.ts';
 import type { StoreConfig } from '../shared/config.ts';
@@ -230,7 +230,9 @@ export async function listPaidActivationGaps(db: Pool, config: StoreConfig, curs
       CASE WHEN i.settled_at IS NOT NULL THEN greatest(0, floor(extract(epoch FROM statement_timestamp()-i.settled_at)))::int END AS "ageSeconds",
       CASE WHEN a.state='provisional' THEN 'activation'
            WHEN t.subscription_id IS NULL THEN 'renewal_attachment' ELSE 'purchase_group' END AS operation,
-      CASE WHEN i.channel_key='sandbox' AND pending.groups IS NULL THEN 'repair-activation' ELSE 'escalate' END AS "nextAction"
+      CASE WHEN pending.groups IS NULL AND (i.channel_key='sandbox' OR (i.channel_key='card_gateway'
+        AND o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='offline_card'))
+        THEN 'repair-activation' ELSE 'escalate' END AS "nextAction"
     FROM public.commerce_orders o
     JOIN public.subscription_activations a ON a.order_id=o.id AND a.client_id=o.client_id
     JOIN public.commerce_settlement_intents i ON i.order_id=o.id AND i.status='settled'
@@ -255,10 +257,10 @@ export async function listPaidActivationGaps(db: Pool, config: StoreConfig, curs
 
 /** Operator retry for one initial order. Resolve both the accepted receipt and
  * the captured method on the server. No quote, payment or dispatch is started. */
-export async function repairPaidSandboxActivation(db: Pool, config: StoreConfig, orderRef: string) {
+export async function repairPaidActivation(db: Pool, config: StoreConfig, orderRef: string) {
   if (!await isInitialCheckoutOrder(db, orderRef)) return null;
   const stockSourceKey = `starter-demo:${config.id}`;
-  const { rows } = await db.query(`SELECT DISTINCT o.id, o.client_id, o.currency_code, i.id AS intent,
+  const { rows } = await db.query(`SELECT DISTINCT o.id, o.client_id, o.currency_code, i.id AS intent, i.channel_key,
       coalesce(i.external_ref,i.id::text) AS reference, e.source_evidence->>'attemptRef' AS attempt,
       public.catalog_admission_replay_order_draft(r.idempotency_key,o.client_id,'starter-checkout',
         coalesce(o.metadata#>>'{catalogAdmissionSubmit,submitDigest}',r.request_fingerprint))#>'{orderDraft,quoteSnapshot}' AS quote
@@ -268,21 +270,36 @@ export async function repairPaidSandboxActivation(db: Pool, config: StoreConfig,
     JOIN public.commerce_settlement_intents i ON i.order_id=o.id
     JOIN public.payment_truth_events e ON e.settlement_intent_id=i.id
     WHERE o.id=$1 AND o.status IN ('paid','fulfillment_pending','fulfilled') AND a.state IN ('provisional','active')
-      AND i.status='settled' AND i.channel_key='sandbox' AND e.state='settled' AND e.outcome='captured'
+      AND i.status='settled' AND e.state='settled' AND e.outcome='captured'
+      AND (i.channel_key='sandbox' OR (i.channel_key='card_gateway'
+        AND o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='offline_card'))
       AND o.metadata#>>'{quoteSnapshot,quote,context,starterRequest}' IS NOT NULL
       AND (o.metadata#>>'{catalogAdmissionSubmit,ownerNamespace}'=$2 OR
         (NOT o.metadata ? 'catalogAdmissionSubmit' AND EXISTS (SELECT 1 FROM public.fulfillment_inventory_reservations f
           WHERE f.purchase_order_id=o.id AND f.source_key=$2)))`, [orderRef, stockSourceKey]);
   const order = rows[0];
   if (rows.length !== 1 || !order?.quote || !isAcceptedSubscriptionPurchase(order.quote)) return null;
+  const accepted = {
+    orderId: order.id, clientId: order.client_id, currency: order.currency_code, acceptedQuote: order.quote,
+    capturedReference: order.reference, settlementChannelKey: order.channel_key,
+    editWindowHours: config.subscriptionCreation.editWindowHours, stockSourceKey, templateId: `starter:${config.id}`,
+  };
+  if (order.channel_key === 'card_gateway') {
+    const disclosure = readStoredTermsDisclosure(order.quote.quote.context?.termsDisclosure);
+    if (!disclosure || !hasOriginalCardReview(order.quote)) return null;
+    const { rows: [saved] } = await db.query('SELECT public.commerce_checkout_offline_card_method($1) AS ref', [order.intent]);
+    if (!saved?.ref) return null;
+    const method = await createPostgresPaymentMethodStore(db).read(order.channel_key, saved.ref);
+    if (!method?.active || method.status !== 'active' || method.client_id !== order.client_id) return null;
+    return createInitialPurchaseActivation(db).activateWithResult({ ...accepted, methodFacts: {
+      authorizationRef: `payment-intent:${order.intent}`, unattendedChargeAuthorizedAt: disclosure.acceptedAt,
+      payerAccountRef: method.provider_customer_ref, methodRef: method.provider_method_ref, methodEvidenceRef: method.id,
+    } });
+  }
   const attempt = await createPostgresSandboxPaymentSimulator(db, config.purchase.sandbox)
     .readAttempt({ settlementIntentId: order.intent });
   if (attempt?.state !== 'captured' || attempt.id !== order.attempt || attempt.orderId !== order.id) return null;
-  return createInitialPurchaseActivation(db).activateWithResult({
-    orderId: order.id, clientId: order.client_id, currency: order.currency_code, acceptedQuote: order.quote,
-    capturedReference: order.reference, settlementChannelKey: 'sandbox', methodFacts: attempt.methodFacts,
-    editWindowHours: config.subscriptionCreation.editWindowHours, stockSourceKey, templateId: `starter:${config.id}`,
-  });
+  return createInitialPurchaseActivation(db).activateWithResult({ ...accepted, methodFacts: attempt.methodFacts });
 }
 
 // Before renewal schedules, a paid starter promotion kept the accepted notice
@@ -457,7 +474,11 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
     if (!payment?.channel_key || (input.settlementChannelKey !== undefined && input.settlementChannelKey !== payment.channel_key)
       || (input.clientId !== undefined && input.clientId !== payment.client_id)) throw new Error('starter_subscription_settlement_mismatch');
     const quote = input.acceptedQuote.quote;
-    const quoteContext = quote.context as { shippingTerms?: ShippingTerms; pricingMode?: GovernedPricingMode } | undefined;
+    const quoteContext = quote.context as { shippingTerms?: ShippingTerms; pricingMode?: GovernedPricingMode; paymentChannel?: string } | undefined;
+    const offlineCard = selection && quoteContext?.paymentChannel === 'offline_card';
+    if (offlineCard && (payment.channel_key !== 'card_gateway' || quote.taxIncluded !== false)) {
+      throw new Error('starter_subscription_settlement_mismatch');
+    }
     const shippingTerms = selection ? parseShippingTerms(quoteContext?.shippingTerms) : quoteContext?.shippingTerms;
     if (selection && (input.currency !== quote.currency || (shippingTerms && shippingTerms.currency !== quote.currency))) {
       throw new Error('starter_quote_refresh_required');
@@ -502,6 +523,9 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
       renewalTerms: {
         version: 'native.renewal-terms.v1',
         ...(explicitPricingMode ? { pricingMode: explicitPricingMode } : {}),
+        ...(offlineCard ? { linePricing: lines.map(({ lineOrdinal, ...line }) => ({
+          ...line, isAddon: false, quoteLine: { ...quote.lines[lineOrdinal - 1]! },
+        })) } : {}),
         ...(shippingTerms === undefined ? {} : { shippingTerms }),
       },
       lines,

@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { env as processEnvironment } from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { Pool } from 'pg';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type * as Identity from '@openlup/platform/identity';
 import type * as Migrations from '@openlup/platform/migrations';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
@@ -1023,6 +1023,79 @@ export const providerBindings = {
   }
 }, 120_000);
 
+it('reviews mixed US lines with separate CA tax, net renewals and no order or payment', async () => {
+  const config = buildUsConfiguration();
+  config.offer.purchaseSelectionVersion = 2;
+  config.offer.freeShippingFromMinor = 6000;
+  const [main, sample] = config.offer.products.map(product => product.sku);
+  const require = createRequire(join(app, 'package.json'));
+  const load = (file: string) => import(/* @vite-ignore */ pathToFileURL(file).href);
+  const { createNativeQuoteService } = await load(join(app, 'host/quote-composition.ts'));
+  const { createUsTaxLifecycleBridge } = await load(join(app, 'host/us-exclusive-tax.ts'));
+  const { createStarterPersonalDataRegistry } = await load(join(app, 'host/native-composition.ts'));
+  const { createPostgresRoleFreeTransactionLane } = await load(require.resolve('@openlup/platform/data'));
+  const lifecycle = createUsTaxLifecycleBridge({ config });
+  const bindings = { ...lifecycle, pool: runtime, privacyRegistry: createStarterPersonalDataRegistry(),
+    lane: createPostgresRoleFreeTransactionLane({ connectionString: runtimeUrl }, { pool: runtime }) };
+  const quotes = createNativeQuoteService(runtime, {}, { current: randomUUID() }, bindings);
+  const context = { config, actor: { customerRef: null } };
+  const subscription = { offerVersion: 'classic', cadenceDays: 28 };
+  const renew = { sku: main, mode: 'subscription', lineKey: 'renew', quantity: 1 };
+  const once = { sku: sample, mode: 'one_time', lineKey: 'extra', quantity: 1 };
+  const payload = { configuration: config.id, email: customerEmail, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY,
+    country: 'US', subdivisionCode: 'CA', line1: '200 Market St', city: 'San Francisco', postalCode: '94105',
+    cart: { schemaVersion: 2, configuration: config.id, subscription, lines: [renew, once] } };
+  const counters = async () => (await installer!.query(`SELECT (SELECT count(*) FROM public.commerce_orders) AS orders,
+    (SELECT count(*) FROM public.fulfillment_inventory_reservations) AS holds`)).rows[0];
+  const before = await counters(), payments = readAdapterLog().length;
+  const setPrice = async (sku: string, price: number) => {
+    expect((await installer!.query(`UPDATE public.price_entries p SET unit_price_minor = $2
+      FROM public.price_lists l, public.catalog_skus sku WHERE p.price_list_id = l.id AND l.region_code = 'US' AND l.status = 'active'
+      AND p.variant_id = sku.id AND p.mode = 'one_time' AND sku.sku = $1`, [sku, price])).rowCount).toBe(1);
+  };
+  await setPrice(main!, 5264); // 5% off, rounded down to the nearest 10 cents.
+  for (const [extra, shipping, extraTax, shippingTax, total] of [
+    [999, 500, 72, 36, 6970], [1000, 0, 73, 0, 6436], [1001, 0, 73, 0, 6437],
+  ] as const) {
+    await setPrice(sample!, extra);
+    const observed = await quotes.quote(payload, context);
+    expect(quotes.public(observed)).toMatchObject({
+      lines: [{ ...renew, unitMinor: 5000 }, { ...once, unitMinor: extra }],
+      subtotalMinor: 5000 + extra, shippingMinor: shipping, taxMinor: 363 + extraTax + shippingTax, totalMinor: total,
+      renewalSchedule: { nextTotalMinor: 5500, nextShippingMinor: 500, regularTotalMinor: 5500, regularShippingMinor: 500 },
+    });
+    expect(observed.snapshot.quote.context.taxPostingSnapshot).toMatchObject({
+      lines: [{ lineKey: 'renew', taxMinor: 363 }, { lineKey: 'extra', taxMinor: extraTax }], shipping: { taxMinor: shippingTax },
+    });
+  }
+  const both = { ...payload, cart: { ...payload.cart, lines: [renew, { ...once, sku: main }] } };
+  const original = await quotes.quote(both, context);
+  expect(original.projection.lines).toMatchObject([{ ...renew, unitMinor: 5000 }, { ...once, sku: main, unitMinor: 5264 }]);
+  const reviewed = { quoteAcceptance: original.token };
+  quotes.verify(await quotes.quote(both, context, undefined, new Date(Date.now() + 1000).toISOString()), reviewed);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(quotes.public(original).validUntil));
+  try {
+    expect(() => quotes.verify(original, reviewed)).toThrow('starter_quote_refresh_required');
+  } finally { clock.mockRestore(); }
+  for (const change of [{ ...both, line1: '202 Market St' }, { ...both, cart: { ...both.cart, lines: [
+    { ...renew, mode: 'one_time' }, { ...once, sku: main, mode: 'subscription' },
+  ] } }]) {
+    const next = await quotes.quote(change, context);
+    expect(next.projection.totalMinor).toBe(original.projection.totalMinor);
+    expect(() => quotes.verify(next, reviewed)).toThrow('starter_quote_refresh_required');
+  }
+  const preview = quotes.public(await quotes.quote({ ...both, subdivisionCode: undefined }, context));
+  expect(preview).toMatchObject({ quoteAcceptance: null, subtotalMinor: 10264, renewalSchedule: { nextTotalMinor: 5500 } });
+  expect(preview).not.toHaveProperty('taxMinor');
+  await expect(quotes.quote({ ...payload, cart: { ...payload.cart, lines: [renew, { ...once, lineKey: 'renew' }] } }, context))
+    .rejects.toThrow('cart_invalid');
+  bindings.taxAdapter = { ...bindings.taxAdapter, quote: async () => ({ kind: 'unavailable', code: 'tax_adapter_unavailable', effect: 'none' }) };
+  await expect(quotes.quote({ ...payload, line1: '204 Market St' }, context)).rejects.toThrow('tax_adapter_unavailable');
+  expect(await counters()).toEqual(before);
+  expect(readAdapterLog()).toHaveLength(payments);
+  expect(lifecycle.stats().commits).toBe(0);
+});
+
 it('retains the verified channel and one consent through a promotional purchase, restart and provider redelivery', async () => {
   // The US fixture bars acquisition discounts. The second local database keeps the
   // tax-inclusive catalogue and its scheduled population independent.
@@ -1096,4 +1169,113 @@ it('retains the verified channel and one consent through a promotional purchase,
   expect(attached.rows).toEqual([{ settlement_channel_key: providerKind, disclosure_version: notice.disclosureVersion,
     rendered_disclosure: notice.renderedDisclosure, cadence_days: 56 }]);
   expect(readAdapterLog().slice(before).filter(row => row.op === 'execute').map(row => row.amount)).toEqual([6384]);
+}, 120_000);
+
+it('resumes one offline US mixed purchase and repairs it only with its captured card', async () => {
+  const installed = (file: string) => import(/* @vite-ignore */ pathToFileURL(join(app, file)).href);
+  const { composeNativeBindings } = await installed('host/native-composition.ts');
+  const { dispatchAction } = await installed('host/bindings.ts');
+  const { repairPaidActivation, listPaidActivationGaps } = await installed('host/acquisition-predecessors.ts');
+  const { createUsTaxLifecycleBridge } = await installed('host/us-exclusive-tax.ts');
+  const { ownedPaymentAdapters: [adapter] } = await installed('owned/payment-rail.ts');
+  const config = buildUsConfiguration();
+  config.offer.purchaseSelectionVersion = 2;
+  config.offer.freeShippingFromMinor = 6000;
+  const sku = config.offer.products[0]!.sku;
+  const input = {
+    configuration: config.id, locale: 'en', acquisitionCapability: ACQUISITION_TERMS_CAPABILITY,
+    country: 'US', subdivisionCode: 'CA', email: 'offline-mixed@example.test', phone: '4155550123',
+    firstName: 'Example', lastName: 'Buyer', line1: '1 Market Street', city: 'San Francisco', postalCode: '94105',
+    termsAccepted: true, termsRevision: config.legal.revision,
+    cart: { schemaVersion: 2, configuration: config.id, subscription: { offerVersion: 'classic', cadenceDays: 28 },
+      lines: [{ lineKey: 'extra', sku, quantity: 1, mode: 'one_time' }, { lineKey: 'base', sku, quantity: 1, mode: 'subscription' }] },
+  };
+  const connection = new URL(runtimeUrl);
+  connection.password = 'synthetic-conformance';
+  const keyring = { current: randomUUID() };
+  const actor = { customerRef: null, operatorRef: null, requesterKey: 'a'.repeat(64), requestOrigin: baseURL };
+  const key = randomUUID();
+  const mount = (offlineMixedCard: boolean, paymentRailMode = 'test') => composeNativeBindings(connection.href,
+    { secureCookies: false, originFor: () => null }, config, keyring, undefined, {
+      taxLifecycle: createUsTaxLifecycleBridge({ config }), paymentRailMode,
+      paymentAdapter: { ...adapter, offlineMixedCard }, captureDirectory: join(scratch, 'offline-capture'),
+    });
+  let bindings = await mount(false);
+  const call = (operation: string, payload: object) => dispatchAction(bindings, operation, payload, { actor, commandKey: key, config });
+  const calls = () => readAdapterLog().filter(entry => entry.op === 'execute').length;
+  const before = calls();
+  try {
+    const quote = await call('offer.validate', input);
+    expect(quote).toMatchObject({ ok: true, value: { quoteAcceptance: expect.stringMatching(/^us-mixed-v1\./) } });
+    const { expectedTotal, quoteAcceptance, renewalNotice: { disclosureVersion, renderedDisclosure } } = quote.value;
+    const purchase = { ...input, expectedTotal, quoteAcceptance, disclosureVersion, renderedDisclosure };
+    const refusal = { ok: false, code: 'purchase_mode_unavailable' };
+    expect(await call('checkout.create', purchase)).toMatchObject(refusal);
+    await bindings.close();
+    bindings = await mount(true, 'live');
+    expect(await call('checkout.create', purchase)).toMatchObject(refusal);
+    await bindings.close();
+    bindings = await mount(true);
+    expect(await call('checkout.create', { ...purchase, quoteAcceptance: quoteAcceptance + 'x' }))
+      .toMatchObject({ ok: false, code: 'starter_quote_refresh_required' });
+    expect(calls()).toBe(before);
+    const results = await Promise.all([call('checkout.create', purchase), call('checkout.create', purchase)]);
+    expect(results.map(result => result.code)).toEqual([undefined, undefined]);
+    const { orderRef } = results[0].value;
+    expect(results[1].value.orderRef).toBe(orderRef);
+    expect(results.map(response => response.replayed).sort()).toEqual([false, true]);
+    const { rows: [attempt] } = await installer!.query(`SELECT i.id, pa.provider_attempt_id,
+      (SELECT count(*)::int FROM public.fulfillment_inventory_reservations f WHERE f.purchase_order_id=i.order_id) AS holds,
+      (SELECT count(*)::int FROM public.fulfillment_purchase_reservation_receipts r WHERE r.command->>'orderId'=i.order_id::text) AS receipts
+      FROM public.commerce_settlement_intents i JOIN public.payment_provider_attempts pa ON pa.settlement_intent_id=i.id
+      WHERE i.order_id=$1`, [orderRef]);
+    expect(attempt).toMatchObject({ holds: 2, receipts: 1 });
+    delete config.offer.purchaseSelectionVersion;
+    await bindings.close();
+    bindings = await mount(false);
+    const disabled = await call('checkout.create', purchase);
+    expect(disabled).toMatchObject({ ok: true, replayed: true, value: { orderRef } });
+    expect(disabled.value).not.toHaveProperty('paymentHandoff');
+    await bindings.close();
+    connection.searchParams.set('options', '-c lock_timeout=500ms');
+    bindings = await mount(true);
+    expect(await call('checkout.continuation', { locale: 'en', action: 'resume' }))
+      .toMatchObject({ ok: true, value: { orderRef, paymentHandoff: { kind: 'client-confirmed' }, originalReviewAccepted: true } });
+    expect(await call('checkout.create', { ...purchase, line1: '2 Market Street' }))
+      .toMatchObject({ ok: false, code: 'starter_checkout_changed' });
+    const capture = { id: 'evt_mixed', type: 'payment.succeeded', createdAt: new Date().toISOString(),
+      providerPaymentRef: attempt.provider_attempt_id, intentRef: attempt.id, amountMinor: expectedTotal.amountMinor, currency: 'USD' };
+    const deliver = async (event: object, status = 200) => {
+      const { rawBody, signature } = signGatewayWebhook({ ...event });
+      const result = await bindings.paymentWebhook.receive({
+        rawBody, headers: { 'x-card-gateway-signature': signature }, receivedAt: new Date().toISOString(),
+      });
+      expect(result.status).toBe(status);
+    };
+    await deliver(capture);
+    expect((await listPaidActivationGaps(runtime, config)).gaps).toContainEqual(
+      expect.objectContaining({ orderRef, operation: 'activation', nextAction: 'repair-activation' }));
+    expect(await repairPaidActivation(runtime, config, orderRef)).toBeNull();
+    const card = { ...capture, id: 'evt_mixed_card', customerRef: 'cus_mixed',
+      paymentMethodRef: 'pm_mixed', setupFutureUsage: 'off_session' };
+    // Lose the consent write after the verified payment and saved method have committed.
+    const blocker = await installer!.connect();
+    try {
+      await blocker.query('BEGIN');
+      await blocker.query('LOCK TABLE public.subscription_terms_acceptances IN SHARE MODE');
+      await deliver(card, 503);
+    } finally {
+      await blocker.query('ROLLBACK');
+      blocker.release();
+    }
+    const repaired = await repairPaidActivation(runtime, config, orderRef);
+    expect(repaired).toMatchObject({ renewalAttachment: 'complete' });
+    expect(await repairPaidActivation(runtime, config, orderRef)).toEqual(repaired);
+    await deliver(card);
+    expect((await installer!.query(`SELECT t.settlement_channel_key, a.rendered_disclosure, a.pricing_mode
+       FROM public.subscription_activations s JOIN public.subscription_renewal_terms t USING (subscription_id)
+       JOIN public.subscription_terms_acceptances a USING (subscription_id,order_id) WHERE s.order_id=$1`, [orderRef])).rows)
+      .toEqual([{ settlement_channel_key: providerKind, rendered_disclosure: renderedDisclosure, pricing_mode: 'net_fixed' }]);
+    expect(calls()).toBe(before + 1);
+  } finally { await bindings.close(); }
 }, 120_000);

@@ -360,7 +360,7 @@ function skeletonReadmeMd() {
     'For a truncated page append `--cursor` and its `nextCursor`. Restart the scan to see earlier changes.',
     'Run `./lifecycle order-evidence <order-uuid> --configuration supplements` for the original checkout.',
     'Reconcile uncertain payments with the original provider. A return decision alone cannot confirm a refund or restock.',
-    'Escalate unresolved groups. Use sandbox repair only for orders whose `nextAction` is `repair-activation`.',
+    'Escalate unresolved groups. Use activation repair only for orders whose `nextAction` is `repair-activation`.',
     'See “Repair a paid sandbox subscription” in `node_modules/@openlup/core/docs/guide/concepts/checkout.md`.',
     '',
   ].join('\n');

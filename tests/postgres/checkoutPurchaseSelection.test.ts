@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createPostgresAbandonedCheckoutCompensationPort, createPostgresPurchaseReservationPort } from "@openlup/platform/inventory";
+import { createPostgresNativeCheckoutPersistence } from "@openlup/platform/commerce/server/native-checkout";
 import { createPostgresPurchaseRenewalWriter } from "@openlup/platform/subscriptions";
 import { createPostgresInvoiceStore } from "@openlup/platform/invoicing";
 import { readOperatorInvoiceSummary } from "../../examples/neutral-store/host/e4-invoice-summary.ts";
@@ -12,6 +13,7 @@ import { lifecycleInstallation, type LifecycleInstallation } from "./subscriptio
 import { installOrderRefundTests, providerPayment } from "./checkoutOrderRefunds.js";
 import { assertCheckoutPurchaseTemplate } from "./checkoutPurchaseTemplate.js";
 import { fixture, graph, insertGraph, installPublicationActors, transaction } from "./catalogPublicationFixture.js";
+import { usMixedQuote } from "./checkoutUsMixedFixture.js";
 import { call } from "./subscriptionNativeFixture.js";
 import { registerRenewal, registrationParents } from "./subscriptionRegistrationFixture.js";
 
@@ -486,4 +488,55 @@ it("reassembles an allocated homogeneous promotion by source, requiring both rec
   expect((await env.runtime.query(`SELECT line_ordinal AS ordinal,sku,quantity,unit_amount_minor::int AS price
     FROM public.subscription_renewal_term_lines WHERE subscription_id=$1 ORDER BY line_ordinal`, [subscriptionId])).rows)
     .toEqual([{ ordinal: 1, sku: "CHECK-A", quantity: 2, price: 90 }, { ordinal: 2, sku: "CHECK-C", quantity: 2, price: 90 }]);
+});
+
+it.each([false, true])("replays one sealed USD purchase and retains only its net agreement (repeated SKU %s)", async repeatedSku => {
+  const { clientId, total, snapshot, submit, selection, key, list, taxPostingSnapshot } = await usMixedQuote(env, { repeatedSku });
+  expect(total).toBe(6436);
+  if (!repeatedSku) {
+    const db = await env.owner.connect();
+    try {
+      await db.query("BEGIN");
+      await db.query("ALTER FUNCTION public.commerce_checkout_us_mixed_v1(jsonb,uuid) RENAME TO absent_for_upgrade_test");
+      await db.query("SET LOCAL ROLE service_role");
+      await expect(createPostgresNativeCheckoutPersistence(db).createExclusiveOrderDraft({ idempotencyKey: key, quoteSnapshot: snapshot }))
+        .rejects.toMatchObject({ details: { reason: "exclusive_purchase_selection_unavailable" } });
+    } finally { await db.query("ROLLBACK"); db.release(); }
+  }
+  if (!repeatedSku) for (const change of [{ paymentChannel: "sandbox" }, { termsDisclosure: null },
+    { taxPostingSnapshot: { ...taxPostingSnapshot, lines: [...taxPostingSnapshot.lines].reverse() } },
+    { purchaseSelection: { ...selection, lines: selection.lines.map(line => ({ ...line, lineKey: randomUUID() })) } },
+    { shippingTerms: { version: "shipping-threshold.v1", currency: "USD", flatMinor: 501, freeThresholdMinor: 6000 } }]) {
+    const altered = structuredClone(snapshot);
+    Object.assign(altered.quote.context, change);
+    await expect(submit(altered)).rejects.toThrow();
+  }
+  expect((await env.runtime.query("SELECT * FROM public.commerce_order_draft_receipts WHERE idempotency_key=$1", [key])).rows).toEqual([]);
+  const results = await Promise.all([submit(), submit()]);
+  const { orderId } = results[0]!;
+  expect(results.map(r => r.replayed).sort()).toEqual([false, true]);
+  expect(results[1]!.orderId).toBe(orderId);
+  const changed = structuredClone(snapshot);
+  changed.quote.context.paymentChannel = "sandbox";
+  await expect(submit(changed)).rejects.toMatchObject({ name: "CommerceOrderDraftConflictError" });
+  await reservePhysicalItems(orderId, selection.lines);
+  await env.owner.query("UPDATE public.price_entries SET unit_price_minor=unit_price_minor+20 WHERE price_list_id=$1", [list]);
+  expect(await submit()).toEqual({ orderId, replayed: true });
+  const at = new Date().toISOString();
+  await env.runtime.query("SELECT public.subscription_declare_provisional_activation($1,$2,28,$3)", [`declare:${key}`, orderId, at]);
+  const { paymentMethodRef } = await call(env.runtime, "payment_method_ref_upsert", [
+    randomUUID(), clientId, null, "card_gateway", "card", null, randomUUID(), null, "active", true, null, {}, {},
+  ]);
+  const facts = { ...renewalFacts(at, [{ lineOrdinal: 1, sku: selection.lines[0]!.sku, quantity: 1, unitAmountMinor: 5000 }]),
+    currency: "USD", settlementChannelKey: "card_gateway", shippingAmountMinor: 500, authorizationRef: key,
+    methodEvidenceRef: paymentMethodRef.id, methodRef: paymentMethodRef.providerMethodRef,
+    renewalTerms: { version: "native.renewal-terms.v1", pricingMode: "net_fixed", shippingTerms: snapshot.quote.context.shippingTerms } };
+  const register = (change: object) => registerRenewal(env.runtime, registrationParents[1], orderId, { ...facts, ...change });
+  for (const change of [{ settlementChannelKey: "sandbox" }, { shippingAmountMinor: 0 },
+    { renewalTerms: { ...facts.renewalTerms, pricingMode: "gross_fixed" } },
+    { lines: [{ ...facts.lines[0], lineOrdinal: 2 }] }]) {
+    await expect(register(change)).rejects.toMatchObject({ message: "subscription_renewal_purchase_selection_mismatch" });
+  }
+  expect(await register({})).toMatchObject({ orderId, replayed: false });
+  expect(await register({})).toMatchObject({ orderId, replayed: true });
 });

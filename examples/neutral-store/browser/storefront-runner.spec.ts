@@ -413,7 +413,7 @@ function purchaseProbe(page: Page, scenario: string, runId: string) {
   }
   async function pending(subject: string) {
     const { createPostgresSandboxPaymentSimulator } = await import('@openlup/platform/payments');
-    const { createInitialPurchaseActivation, repairPaidSandboxActivation } = await import('../host/acquisition-predecessors.ts');
+    const { createInitialPurchaseActivation, repairPaidActivation } = await import('../host/acquisition-predecessors.ts');
     const selected = await pool.query(`SELECT o.id, o.metadata->'quoteSnapshot' AS quote,
       i.id AS intent FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id
       JOIN public.commerce_settlement_intents i ON i.order_id=o.id
@@ -454,7 +454,7 @@ function purchaseProbe(page: Page, scenario: string, runId: string) {
       evidence.pendingCaptures = before.captures;
       evidence.submittedMinor = input.expectedTotal.amountMinor;
       repair = async () => {
-        const result = await repairPaidSandboxActivation(pool, config, reference.orderRef);
+        const result = await repairPaidActivation(pool, config, reference.orderRef);
         if (result?.renewalAttachment !== 'complete') throw new Error('proof_activation_repair_failed');
         const current = await page.request.post(new URL(actionPath('checkout.read'), material.baseURL).href, {
           data: { orderRef: reference.orderRef, token: reference.token },

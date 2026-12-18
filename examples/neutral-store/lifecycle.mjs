@@ -564,8 +564,8 @@ if (command === 'refusals') {
             const { listPaidActivationGaps } = await import('./host/acquisition-predecessors.ts');
             process.stdout.write(JSON.stringify(await listPaidActivationGaps(pool, config, cursor)) + '\n');
           } else if (repair) {
-            const { repairPaidSandboxActivation } = await import('./host/acquisition-predecessors.ts');
-            const result = await repairPaidSandboxActivation(pool, config, orderRef);
+            const { repairPaidActivation } = await import('./host/acquisition-predecessors.ts');
+            const result = await repairPaidActivation(pool, config, orderRef);
             if (!result) throw starterDiagnostic('starter_activation_repair_refused');
             process.stdout.write(JSON.stringify(result) + '\n');
             if (result.renewalAttachment !== 'complete') process.exitCode = 1;

@@ -206,8 +206,11 @@ async function freshPin(deps: DbBackedCommerceQuotePortV2Deps, owner: QuoteOwner
   if (contact) return contact;
   const { rail, service, catalogueEvidenceRef, quoteCutoff, taxDate } = facts;
   const ordered = [...planned.lines].sort((a, b) => a.sourceOrdinal - b.sourceOrdinal);
-  if (ordered.length !== request.lines.length || ordered.some((line, i) => line.sku !== request.lines[i].sku
-    || line.quantity !== request.lines[i].quantity || line.mode !== request.mode)) return invalid("/planInput/lines");
+  if (ordered.length !== request.lines.length || ordered.some((line, i) => {
+    const selected = request.lines[i];
+    return line.sku !== selected.sku || line.quantity !== selected.quantity || line.mode !== (selected.mode ?? request.mode)
+      || (selected.lineKey !== undefined && (line.lineKey !== selected.lineKey || line.sourceOrdinal !== i + 1));
+  })) return invalid("/planInput/lines");
   if (selection.scopeRef !== owner.scopeRef || service.deliverySelectionRef !== planned.winner.deliverySelectionRef ||
     planned.winner.delivery.some(row => row.kind === "shipping" && (row.carrierRef !== service.carrierRef || row.serviceRef !== service.serviceRef)))
     return invalid("/planInput");

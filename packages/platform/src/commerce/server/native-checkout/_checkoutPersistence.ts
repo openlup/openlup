@@ -55,6 +55,16 @@ export function nativeCheckoutPersistence(
       // The writer authenticates original receipts against the exact snapshots and owner.
       const prior = await executor.query("SELECT 1 FROM public.commerce_order_draft_receipts WHERE idempotency_key=$1", [input.idempotencyKey]);
       if (!prior.rows.length) {
+        if (!quote.taxIncluded && quote.context && Object.hasOwn(quote.context, "purchaseSelection")) {
+          const installed = await executor.query(
+            "SELECT to_regprocedure('public.commerce_checkout_us_mixed_v1(jsonb,uuid)') IS NOT NULL AS installed",
+          );
+          if (installed.rows[0]?.installed !== true) {
+            throw new CommerceOrderDraftPersistenceError(
+              "Install the tax-exclusive purchase selection migration before accepting a new order",
+              { reason: "exclusive_purchase_selection_unavailable" });
+          }
+        }
         const cadenceDays = quote.context?.cadenceDays;
         if (typeof cadenceDays === "number" && cadenceDays > MAX_CADENCE_DAYS) {
           throw new CommerceOrderDraftPersistenceError(

@@ -94,6 +94,8 @@ export interface ApplicationBindings {
   };
   /** Native compositions declare sandbox write admission. A true value also opts the owned client in. */
   sandboxPayments?: boolean;
+  /** A controlled tax quote does not authorize opening a payment. */
+  offlineMixedQuotes?: boolean;
   actions: Partial<Record<ManagedOperation, ActionBinding>>;
   resolveCatalogue?: ReturnType<typeof composeCatalogueStorefront>['resolveCatalogue'];
   readAvailability?(config: StoreConfig, sku: string): Promise<number | null>;
@@ -334,7 +336,9 @@ export async function dispatchAction(
     }
     // A native receipt is still recoverable when a store switches off new v2 purchases.
     const receiptReader = operation === 'checkout.create' && action?.readsCheckoutReceipt;
-    if (preCheck.selection && !receiptReader && (context.config.offer.purchaseSelectionVersion !== 2 || !action || !bindings.sandboxPayments)) {
+    const selectionAvailable = context.config.purchase.taxBasis === 'tax_exclusive'
+      ? operation === 'offer.validate' && bindings.offlineMixedQuotes : bindings.sandboxPayments;
+    if (preCheck.selection && !receiptReader && (context.config.offer.purchaseSelectionVersion !== 2 || !action || !selectionAvailable)) {
       return { ok: false, code: 'purchase_mode_unavailable' };
     }
     if (action || operation === 'offer.validate') {

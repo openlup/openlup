@@ -68,16 +68,18 @@ export interface PostgresOrderRefunds {
 }
 
 const minor = z.number().int().nonnegative();
+const position = z.object({
+  sourceOrdinal: minor, lineKey: z.string().min(1), quantity: minor.positive(), amountMinor: minor,
+  vatRateBps: minor.max(10_000), netDeltaMinor: z.number().int().nonpositive(), taxDeltaMinor: z.number().int().nonpositive(),
+});
 const summary = z.object({
   status: z.enum(["unknown", "pending", "settled"]),
   currency: z.string().length(3),
   amountMinor: minor.positive(),
-  positions: z.array(z.object({
-    sourceOrdinal: minor, lineKey: z.string().min(1), quantity: minor.positive(), amountMinor: minor,
-    vatRateBps: minor.max(10_000), netDeltaMinor: z.number().int().nonpositive(), taxDeltaMinor: z.number().int().nonpositive(),
-  })).min(1),
+  positions: z.array(position).min(1),
 });
 const response = summary.extend({
+  positions: z.array(position.extend({ originalPositionRef: z.string().min(1).optional() })).min(1),
   status: z.enum(["unknown", "pending", "settled", "refused"]),
   id: z.guid(), dispatch: z.boolean(), providerPaymentRef: z.string().min(1), fromMinor: minor,
   replayed: z.boolean(), evidenceId: z.guid().nullable(),
@@ -85,11 +87,11 @@ const response = summary.extend({
 
 function receipt(row: z.infer<typeof response>): OrderRefundReceipt {
   const { id, status, currency, amountMinor, positions, replayed, evidenceId, fromMinor } = row;
-  return { id, status, currency, amountMinor, positions, replayed,
+  return { id, status, currency, amountMinor, positions: summary.shape.positions.parse(positions), replayed,
     correction: evidenceId && status === "settled" ? {
       currency, fromMinor, toMinor: fromMinor + amountMinor, refundEvidenceRef: evidenceId, reversalRef: id,
-      positions: positions.map(({ sourceOrdinal, vatRateBps, netDeltaMinor, taxDeltaMinor }) => ({
-        originalPositionRef: sourceOrdinal ? `line:${sourceOrdinal}` : `delivery:${vatRateBps}`,
+      positions: positions.map(({ originalPositionRef, sourceOrdinal, vatRateBps, netDeltaMinor, taxDeltaMinor }) => ({
+        originalPositionRef: originalPositionRef ?? (sourceOrdinal ? `line:${sourceOrdinal}` : `delivery:${vatRateBps}`),
         netDeltaMinor, taxDeltaMinor, feeDeltaMinor: 0,
       })),
     } : null,

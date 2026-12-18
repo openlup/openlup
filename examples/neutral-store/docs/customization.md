@@ -198,6 +198,35 @@ creates verified opaque documents and uses the public stock writer. A real
 application must replace these fictional data and resolvers with its own owned
 facts. Neither a product label nor illustrative coverage is usage advice.
 
+## Check a mixed US order offline
+
+Use a fresh candidate installation with the packaged PostgreSQL migrations.
+Run this exercise from the application root with Chromium installed.
+
+```sh
+./lifecycle browser browser/us-renewal-full-loop.spec.ts --project=supplements --grep 'US mixed order'
+```
+
+The exercise creates a disposable US store. It sets `offer.purchaseSelectionVersion`
+to `2`, uses USD net prices, disables acquisition campaigns and passes an explicit
+per-line cart to checkout. The host mounts the in-memory tax bridge and marks
+only its injected test card adapter with `offlineMixedCard: true`. Leave this
+marker off every external adapter. Changing the offer alone cannot enable payment.
+Keep the original cart for single-mode purchases.
+
+A $50 subscription every 28 days and a $10 one-time item meet the $60 threshold.
+At the fixture rate of 7.25%, the posted lines cost $64.36 in total. Later
+deliveries include $5 shipping and cost $55 before destination tax. Check
+two payments of $58.99 with the unchanged fixture destination. A change to
+the selection or destination requires fresh review. For a missed activation
+use the original order with `activation-gaps` and `repair-activation`.
+A missing verified card requires operator investigation. Never submit the
+order a second time with a new key.
+
+This exercise does not enable live payments, multiple schedules, promotions
+or boxes. Refund evidence produces position corrections for the host.
+External refund dispatch and tax reversal still require separate qualification.
+
 ## Offer separate renewal intervals
 
 Use one plan when every recurring item ships together. For different intervals,
