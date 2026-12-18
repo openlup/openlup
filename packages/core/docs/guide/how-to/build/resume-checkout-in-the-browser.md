@@ -608,34 +608,11 @@ see [`mixed_purchase_modes_per_order`](../../reference/storefront-capabilities.m
 
 ## Maturity
 
-`@openlup/platform/storefront` is a stable subpath. Its identity types and
-their constructors, the continuation record and its four functions, the
-storage, transport, identifier, failure-classifier, outcome-classifier,
-changed-payload-policy, client-event-reporter and `StorageFailurePolicy` bindings,
-`recoverAmbiguousSubmit` with `AmbiguousSubmitRecovery`, the pending-resume
-functions (`checkPendingResume`, `decidePendingResume`, `applyPendingResume`) with
-`PendingResumeDecision`, and the controller (`createPurchaseContinuation`,
-`isLateCreatePending`, `PurchaseContinuation`, `PurchaseContinuationBindings`,
-`PurchaseContinuationSnapshot`), the display amounts (`DisplayAmount`,
-`toDisplayAmount`, `displayAmountSchema`, `formatAmount`, `formatDecimalAmount`,
-`toReportingNumber`), quote projections and sessions (`QuoteView`,
-`quoteViewSchema`, `QuoteDisclosure`, `QuoteDisclosureKind`,
-`QuoteNotAcceptableReason`, `projectQuoteView`, `createQuoteSession`,
-`QuoteSession`, `QuoteSessionBindings`, `QuoteSessionSnapshot`), and
-subscription action availability (`evaluateSubscriptionActionAvailability`,
-`subscriptionFactsSchema`, `SubscriptionFacts`, `SubscriptionActionPolicy`,
-`SubscriptionActionAvailability`, `SubscriptionLifecycleStatus`,
-`SubscriptionActionName`) follow the stable policy.
-Every other symbol of the entry is tagged `@experimental` and may still change
-in a minor release, namely `storefrontAnchor` (`StorefrontAnchor`,
-`StorefrontValueName`) and the payment-element bindings (`attachPaymentElement`,
-`PaymentElementBinding`, `PaymentElementHandle`, `PaymentElementView`,
-`PaymentElementResult`). `@openlup/platform/lifecycle` is an
-experimental subpath, and `@openlup/platform/storefront/testing` is a testing
-subpath whose symbols are experimental. Read the
-[maturity reference](../../reference/maturity.md) of the installed version
-before you rely on a symbol: it lists each symbol whose maturity differs from
-its subpath.
+Use `decidePendingResume` and `PendingResumeDecision` from
+`@openlup/platform/storefront` to decide what to do with a status reading.
+Check the installed [maturity reference](../../reference/maturity.md) for
+the subpath policy and symbol exceptions. Check `@openlup/platform/lifecycle`
+separately and use `@openlup/platform/storefront/testing` only in tests.
 
 The scenarios a storefront proof runs, the verdict it writes and the
 capabilities a store can build are generated references:

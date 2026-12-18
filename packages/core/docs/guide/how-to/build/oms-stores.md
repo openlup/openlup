@@ -159,7 +159,7 @@ export const search = adminClientsPortableSearchRequestSchema.parse({ query: "su
 export function selectSubject(response: unknown, subjectId: string) {
   const { candidates } = adminClientsPortableSearchResponseSchema.parse(response);
   const match = candidates.find(row => row.subject.subjectId === subjectId);
-  return match && customer360LookupRequestSchema.parse({ ...match.journeyLookup, mode: "snapshot" });
+  return match && customer360LookupRequestSchema.parse({ subjectId: match.subject.subjectId, mode: "snapshot" });
 }
 export function readSubject(response: unknown) {
   return customer360SnapshotResponseSchema.parse(response).subject;
