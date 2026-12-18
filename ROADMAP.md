@@ -2,13 +2,13 @@
 
 > OpenLup follows the stable 1.x compatibility policy, and plans are not release commitments: the order and scope of everything below may change. Read the [README status section](README.md#status-stable-1x) before relying on any capability.
 
-Last updated: 2026-12-16 · npm set: 1.14.0
+Last updated: 2026-12-18 · npm set: 1.15.0
 
 ## Current status
 
 | Field | Value |
 | --- | --- |
-| Latest npm set | 1.14.0 |
+| Latest npm set | 1.15.0 |
 | Latest qualified stable set | 1.14.0 |
 | Status | stable 1.x |
 | Stable-framework gate (P1-SF) | closed |

@@ -2,7 +2,8 @@
 
 OpenLup is the open-source AI commerce engine: your coding agent builds the
 store in your own code, buying agents get honest terms, and subscriptions run
-themselves. It is subscription-first commerce for direct-to-consumer brands that
+themselves. Protocol adapters for buying agents are planned, not shipped; see the
+[roadmap](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/ROADMAP.md). It is subscription-first commerce for direct-to-consumer brands that
 sell physical products. This guide explains how to install,
 compose, extend, operate and upgrade the `@openlup/*` packages.
 
