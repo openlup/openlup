@@ -8,7 +8,7 @@ import { parseHostArguments } from '../shared/config.ts';
 import { configurations } from '../owned/store.config.ts';
 import { createApplication } from '../host/server.ts';
 import { pendingBindings } from '../host/bindings.ts';
-import { buildHostCapabilities, createMemoryOtpPort, createMockOauthProvider } from '../host/auth-routes.ts';
+import { bootstrapInitialAdminIfEmpty, buildHostCapabilities, createMemoryOtpPort, createMockOauthProvider } from '../host/auth-routes.ts';
 
 const identity = { principalId: '11111111-1111-4111-8111-111111111111', email: 'customer@example.test' };
 test('opaque sessions preserve native identity, expire, revoke and refuse invented/duplicate cookies', async () => {
@@ -240,4 +240,21 @@ test('auth routes enforce 6-digit OTP lockout, capabilities, and OIDC PKCE state
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
   }
+});
+
+test('bootstrapInitialAdminIfEmpty provisions initial admin once when operator directory is empty and refuses afterwards', async () => {
+  let empty = true;
+  const calls: string[] = [];
+  const bootstrap = async ({ email }: { email: string }) => {
+    calls.push(email);
+    if (!empty) throw new Error('OPERATOR_BOOTSTRAP_ALREADY_INITIALIZED');
+    empty = false;
+    return { principalId: '11111111-1111-4111-8111-111111111111', membershipState: 'invited' };
+  };
+  assert.equal(await bootstrapInitialAdminIfEmpty({ email: 'other@example.test', initialAdminEmail: 'founder@example.test', bootstrap }), false);
+  assert.equal(calls.length, 0);
+  assert.equal(await bootstrapInitialAdminIfEmpty({ email: 'Founder@Example.Test', initialAdminEmail: 'founder@example.test', bootstrap }), true);
+  assert.deepEqual(calls, ['founder@example.test']);
+  assert.equal(await bootstrapInitialAdminIfEmpty({ email: 'founder@example.test', initialAdminEmail: 'founder@example.test', bootstrap }), false);
+  assert.deepEqual(calls, ['founder@example.test', 'founder@example.test']);
 });

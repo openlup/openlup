@@ -30,6 +30,7 @@ it("pseudonymization preserves contact IDs, auth links and unrelated subjects wh
   expect(other).toEqual(beforeOther);
   const calls = query.mock.calls;
   expect(calls).toContainEqual(["DELETE FROM public.customer_identity_challenges WHERE client_id = $1", [C]]);
+  expect(calls.some(([sql, vals]) => sql.includes("UPDATE public.commerce_order_notes") && sql.includes("'[redacted]'") && Array.isArray(vals) && vals[0] === C)).toBe(true);
   expect(calls).toContainEqual(["DELETE FROM public.operator_identity_challenges WHERE principal_id = $1", [P]]);
   expect(calls.some(([sql]) => /DELETE FROM public.(clients|platform_human_principals)/.test(sql))).toBe(false);
   expect(calls.some(([sql]) => sql.includes("phase <> 'accepted'"))).toBe(true);

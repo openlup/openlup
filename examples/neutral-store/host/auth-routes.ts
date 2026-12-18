@@ -170,6 +170,34 @@ export function createMemoryOtpPort(options: {
   };
 }
 
+/**
+ * One-shot Cloud first-admin bootstrap seam: when `OPENLUP_INITIAL_ADMIN_EMAIL` matches
+ * the verified/requesting email and no operators exist yet, creates the initial admin
+ * invitation via `bootstrapFirstAdministrator`; once >= 1 operator exists, refuses/no-ops.
+ */
+export async function bootstrapInitialAdminIfEmpty(input: {
+  email: string;
+  initialAdminEmail?: string;
+  bootstrap: (args: { email: string }) => Promise<{ principalId: string; membershipState: string }>;
+}): Promise<boolean> {
+  const configured = input.initialAdminEmail?.trim().toLowerCase();
+  if (!configured) return false;
+  const candidate = input.email.trim().toLowerCase();
+  if (!candidate || candidate !== configured) return false;
+  try {
+    await input.bootstrap({ email: candidate });
+    return true;
+  } catch (error) {
+    if (error instanceof Error && (
+      error.message === 'OPERATOR_BOOTSTRAP_ALREADY_INITIALIZED'
+      || error.message === 'operator_bootstrap_machine_refused'
+    )) {
+      return false;
+    }
+    throw error;
+  }
+}
+
 /** Deterministic mock OIDC PKCE provider for fixture mode and browser tests (loopback only). */
 export function createMockOauthProvider(options: {
   id?: string;

@@ -930,6 +930,10 @@
       "class": "public-output"
     },
     {
+      "path": "db/platform/migrations/20261207140025_commerce_order_notes.sql",
+      "class": "sql-migration"
+    },
+    {
       "path": "deploy/neutral-store/README.md",
       "class": "public-output"
     },
@@ -1846,6 +1850,46 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client/admin/AdminShell.ts",
+      "class": "starter-example"
+    },
+    {
+      "path": "examples/neutral-store/client/admin/CustomersView.ts",
+      "class": "starter-example"
+    },
+    {
+      "path": "examples/neutral-store/client/admin/DunningAndStaffView.ts",
+      "class": "starter-example"
+    },
+    {
+      "path": "examples/neutral-store/client/admin/OperatorAuthGate.ts",
+      "class": "starter-example"
+    },
+    {
+      "path": "examples/neutral-store/client/admin/OrderDetailDrawer.ts",
+      "class": "starter-example"
+    },
+    {
+      "path": "examples/neutral-store/client/admin/OrdersView.ts",
+      "class": "starter-example"
+    },
+    {
+      "path": "examples/neutral-store/client/admin/SecondaryOperationsViews.ts",
+      "class": "starter-example"
+    },
+    {
+      "path": "examples/neutral-store/client/admin/admin-extensions.ts",
+      "class": "starter-example"
+    },
+    {
+      "path": "examples/neutral-store/client/admin/api.ts",
+      "class": "starter-example"
+    },
+    {
+      "path": "examples/neutral-store/client/admin/mount.ts",
+      "class": "starter-example"
+    },
+    {
       "path": "examples/neutral-store/client/api.ts",
       "class": "public-output"
     },
@@ -2024,6 +2068,10 @@
     {
       "path": "examples/neutral-store/host/acquisition-predecessors.ts",
       "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/admin-composition.ts",
+      "class": "starter-example"
     },
     {
       "path": "examples/neutral-store/host/auth-routes.ts",
@@ -4986,6 +5034,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/sql/20261207140025_commerce_order_notes.sql",
+      "class": "sql-migration"
+    },
+    {
       "path": "packages/platform/sql/manifest.json",
       "class": "public-output"
     },
@@ -6192,6 +6244,10 @@
     {
       "path": "packages/platform/src/commerce/oms/omsControlPlane.ts",
       "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/commerce/oms/omsCsvExport.ts",
+      "class": "package-source"
     },
     {
       "path": "packages/platform/src/commerce/oms/omsFulfillmentContractSchemas.ts",
@@ -11512,6 +11568,10 @@
     {
       "path": "packages/platform/test/commerce/omsControlPlane.test.ts",
       "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/commerce/omsControlPort.test.ts",
+      "class": "package-test"
     },
     {
       "path": "packages/platform/test/commerce/omsEnvelopeTestBinding.ts",

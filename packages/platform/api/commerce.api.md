@@ -2760,6 +2760,7 @@ export * from "./oms/omsFulfillmentDebugSchemas.js";
 export * from "./oms/omsFulfillmentHealthSchemas.js";
 export * from "./oms/omsProviderEvidenceSchemas.js";
 export * from "./oms/omsControlPlane.js";
+export * from "./oms/omsCsvExport.js";
 export * from "./oms/omsPorts.js";
 export * from "./model/omsReadModelProjections.js";
 export * from "./model/omsCurrency.js";
@@ -6492,6 +6493,25 @@ export declare const omsControlPlaneDetailResponseSchema: z.ZodObject<{
     }, z.core.$strict>>;
 }, z.core.$strict>;
 export declare function omsControlPlaneActions(status: OmsControlPlaneOrder["status"], activeHoldCount: number): OmsControlPlaneOrder["actions"];
+```
+## dist/commerce/oms/omsCsvExport.d.ts
+
+```ts
+import type { AdminOmsOrderListItem } from "../contracts/omsTypes.js";
+export declare const OMS_CSV_EXPORT_MAX_ROWS = 5000;
+export declare class OmsExportRowLimitExceededError extends Error {
+    readonly code: "oms_export_row_limit_exceeded";
+    readonly limit = 5000;
+    readonly rowCount: number;
+    constructor(rowCount: number);
+}
+/**
+ * Formats OMS orders as RFC-4180 CSV with formula-injection neutralization and
+ * an explicit 5,000-row safety cap (`oms_export_row_limit_exceeded`).
+ */
+export declare function formatOmsOrdersCsv(orders: readonly AdminOmsOrderListItem[], options?: {
+    totalCount?: number;
+}): string;
 ```
 ## dist/commerce/oms/omsFulfillmentContractSchemas.d.ts
 

@@ -851,7 +851,7 @@ function SubscriptionCard({
       : await tracker.submit(op, input);
     if (!res) return;
     if (!res.ok) {
-      if (!res.busy && res.result) onNotice(friendlyAccountError(res.result.code, locale));
+      if (!res.busy && res.result && !res.result.ok) onNotice(friendlyAccountError(res.result.code, locale));
       return;
     }
     if (res.uncertain) { onNotice(tr(locale, 'uncertain')); return; }

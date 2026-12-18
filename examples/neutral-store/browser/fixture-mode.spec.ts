@@ -1880,3 +1880,72 @@ test('Wave 0 & Wave 1 capabilities, 6-digit OTP session, paginated order history
   expect(Array.isArray(pmJson.value.methods)).toBe(true);
   expect(pmJson.value.methods.some((m: { last4: string }) => m.last4 === '4242')).toBe(true);
 });
+
+test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP, manages orders/notes/customers/dunning/staff and P1 tabs', async ({ page }) => {
+  await page.goto(origin + '/api/fixtures/state/browse.default');
+  await page.goto(origin + '/admin');
+  await expect(page.getByTestId('admin-workspace-root')).toBeVisible();
+  const authGate = page.getByTestId('operator-otp-auth');
+  await expect(authGate).toBeVisible();
+
+  await authGate.locator('input[type="email"]').fill('admin@example.test');
+  await authGate.getByRole('button', { name: 'Send 6-digit operator code' }).click();
+  await expect(authGate.locator('input[inputmode="numeric"]')).toBeVisible();
+
+  const obsRes = await page.request.get(origin + '/api/fixtures/observer', { params: { subject: 'admin@example.test' } });
+  expect(obsRes.ok()).toBe(true);
+  const otps = ((await obsRes.json()).value?.deliveredOtps ?? []) as { kind: string; code: string }[];
+  const lastOpOtp = [...otps].reverse().find(o => o.kind === 'operator');
+  expect(lastOpOtp?.code).toMatch(/^\d{6}$/u);
+
+  await authGate.locator('input[inputmode="numeric"]').fill(lastOpOtp!.code);
+  await authGate.getByRole('button', { name: 'Verify operator code' }).click();
+
+  await expect(page.getByTestId('admin-workspace-shell')).toBeVisible();
+  await expect(page.getByTestId('oms-orders-table')).toContainText('OL-1001');
+  await expect(page.getByTestId('oms-orders-table')).toContainText('OL-1002');
+
+  await page.getByTestId('oms-open-order-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1').click();
+  const drawer = page.getByTestId('oms-order-drawer');
+  await expect(drawer).toBeVisible();
+  await drawer.getByTestId('oms-note-form').locator('input[type="text"]').fill('Confirmed courier pickup');
+  await drawer.getByTestId('oms-note-form').getByRole('button', { name: 'Save note' }).click();
+  await expect(drawer.getByTestId('oms-timeline')).toContainText('Confirmed courier pickup');
+
+  const csvCapRes = await page.request.post(`${origin}/api/actions/operator.omsExportCsv`, {
+    headers: { Origin: origin, 'X-Starter-Request': '1', 'Content-Type': 'application/json', 'Idempotency-Key': 'pw-round2-csv-cap-check-01' },
+    data: { mode: 'subscription_cycle', status: 'refunded' },
+  });
+  expect(csvCapRes.ok()).toBe(false);
+  expect((await csvCapRes.json()).code).toBe('oms_export_row_limit_exceeded');
+
+  await page.getByTestId('admin-tab-customers').click();
+  await expect(page.getByTestId('admin-customers-view')).toContainText('buyer@example.test');
+  await page.getByTestId('inspect-customer-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1').click();
+  const cDrawer = page.getByTestId('admin-customer-drawer');
+  await expect(cDrawer).toBeVisible();
+  await cDrawer.getByTestId('customer-email-correction-form').locator('input[type="email"]').fill('corrected@example.test');
+  await cDrawer.getByTestId('customer-email-correction-form').getByRole('button', { name: 'Correct email & revoke sessions' }).click();
+  await expect(page.getByTestId('admin-customers-view')).toContainText('sessions revoked: true');
+
+  await page.getByTestId('admin-tab-dunning').click();
+  await page.getByTestId('dunning-retry-dddddddd-dddd-4ddd-8ddd-ddddddddddd1').click();
+  await expect(page.getByTestId('admin-dunning-view')).toContainText('Retry queued');
+
+  await page.getByTestId('admin-tab-staff').click();
+  await expect(page.getByTestId('admin-staff-view')).toContainText('admin@example.test');
+  await page.getByTestId('admin-invite-form').locator('input[type="email"]').fill('ops2@example.test');
+  await page.getByTestId('admin-invite-form').getByRole('button', { name: 'Invite operator' }).click();
+  await expect(page.getByTestId('admin-staff-view')).toContainText('ops2@example.test');
+
+  for (const [tab, viewId] of [
+    ['returns', 'admin-returns-view'],
+    ['communications', 'admin-comms-view'],
+    ['privacy', 'admin-privacy-view'],
+    ['settings', 'admin-settings-view'],
+    ['diagnostics', 'admin-diagnostics-view'],
+  ] as const) {
+    await page.getByTestId(`admin-tab-${tab}`).click();
+    await expect(page.getByTestId(viewId)).toBeVisible();
+  }
+});

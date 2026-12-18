@@ -65,10 +65,11 @@ import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import type { OriginPolicy } from './origin-policy.ts';
 import { composeAccountCart } from './account-cart.ts';
 import { createPostgresSessionStore, createSessions, type SessionStore } from './sessions.ts';
-import { buildHostCapabilities, type ConfiguredOauthProvider, type HostAuthHandlers } from './auth-routes.ts';
+import { bootstrapInitialAdminIfEmpty, buildHostCapabilities, type ConfiguredOauthProvider, type HostAuthHandlers } from './auth-routes.ts';
 import { createCheckoutRecoveryStartHandler, createPostgresCustomerCheckoutRecoveryStartPort, createPostgresCheckoutRecoveryTokenPort } from '@openlup/platform/commerce/server';
 import { createCheckoutRecoveryDelivery } from './checkout-recovery.ts';
 import { composePurchaseCapabilities } from './purchase-composition.ts';
+import { composeAdminPortalActions } from './admin-composition.ts';
 import { accountPolicyForMarket, portalResponder, composePortalCapabilities, composeE4Capabilities } from './e4-composition.ts';
 import { composeExistingCapabilities } from './e-composition.ts';
 import { composeSubscriptionEditors, readEditorSubscriptions } from './subscription-editors.ts';
@@ -641,6 +642,14 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     const auth = await operatorAuth.authorize(context.actor.sessionToken ?? '', { allowedRoles: ['admin'] });
     return auth.ok && auth.principalId.toLowerCase() === context.actor.operatorRef?.toLowerCase();
   }, quoteAcceptanceKeyring));
+  Object.assign(actions, composeAdminPortalActions({
+    pool,
+    sessions,
+    authorizeOperator: async context => {
+      const auth = await operatorAuth.authorize(context.actor.sessionToken ?? '', { allowedRoles: ['admin'] });
+      return auth.ok && auth.principalId.toLowerCase() === context.actor.operatorRef?.toLowerCase();
+    },
+  }));
   Object.assign(actions, composeExpiredRecovery(pool, checkoutRecoveryTokenLane, recovery.tokens, quoteAcceptanceKeyring, { channelKey, sandboxWrites, ...(privateCapture ? { capture: privateCapture } : {}) }));
   Object.assign(actions, composeSandboxRecoveryPayments(pool, checkoutRecoveryTokenLane, recovery.tokens, quoteAcceptanceKeyring, { sandboxWrites }));
   actions['checkout.recoveryStart'] = async (payload, context) => {
@@ -973,6 +982,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   authenticate.publicCatalogue = { action: storefront.action, requester };
   const acquisition = actions['acquisition.submit'];
   if (acquisition) authenticate.publicAcquisition = { action: acquisition, requester };
+  const initialAdminEmail = process.env.OPENLUP_INITIAL_ADMIN_EMAIL?.trim().toLowerCase() || undefined;
   const authHandlers: HostAuthHandlers = {
     oauthProviders,
     oauthCookieSecret,
@@ -1005,6 +1015,11 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     },
     operatorOtp: {
       async requestCode(targetEmail) {
+        await bootstrapInitialAdminIfEmpty({
+          email: targetEmail,
+          ...(initialAdminEmail ? { initialAdminEmail } : {}),
+          bootstrap: input => operators.bootstrapFirstAdministrator(input),
+        });
         const result = await operatorOtpStore.issueCode(targetEmail);
         if (!result.deliverable) return { delivered: false };
         await mkdir(captureDirectory, { recursive: true, mode: 0o700 });
