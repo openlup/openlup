@@ -383,6 +383,57 @@ stores, preview environments and their service credentials separate.
    After any destination write, reconcile against the current databases before
    routing traffic back.
 
+### Restore checkout on separate databases
+
+Use this checklist when the data must move too. Keep the application build,
+configuration and database profile fixed. Start with a rehearsal on disposable
+targets. Name the source, target, operator, cutover window and recovery time
+limit. A planned move must lose zero accepted obligations.
+
+1. **Inventory first.** Give every populated resource an owner and a disposition.
+   Compare the actual installation with the connected-store inventory. Stop if
+   any resource or outstanding effect lacks a recovery path.
+
+   | Resource | Action |
+   | --- | --- |
+   | Commerce database | Transfer the admitted rows together, including bundle prices and components, paid orders, consent, retry keys, renewal groups, method references, frozen cycles, stock, outbox and private notice records. |
+   | Account carts | Install the same cart schema on a separate empty database. Move every `starter_account_carts` row with its configuration, customer ID, revision, selection and absolute expiry. Preserve cleared rows. |
+   | Documents and private objects | Inventory keys, versions, access, lengths, metadata and checksums. Copy the pinned versions and verify destination bytes and access. |
+   | Target installation | Keep target roles, grants, installation key and migration history. Rebuild derived projections before relying on them. |
+   | Identity and external authority | Keep the same identity mapping, original quote keyring, payment account, signing keys and provider bindings under their owners. Reissue demo sessions. Preserve the existing browser continuation key. Moving data grants no charging authority. |
+
+2. **Freeze the source.** Stop checkout, account and administrative writes,
+   imports, scheduled work, deliveries and callbacks. Buffer incoming events
+   durably. Wait out leases and reconcile pending charges, refunds, notices
+   and shipments with their owners. Keep the destination closed. Take one
+   consistent backup across both databases and objects under that fence.
+   Seal the manifest separately and restrict access to all copies.
+3. **Restore and compare.** Verify the seal. Use a pristine target with the
+   matching release and privacy declaration. Restore the commerce packet,
+   carts and objects. Compare all rows, order and settlement counts, amounts
+   by currency and status, renewal dates, consent, queue entries and object
+   checksums. Use complete refund evidence for the same installation, account,
+   provider, capture and cutoff. Missing coverage leaves the balance unknown.
+4. **Before serving**, reapply later erasures from the independent request log.
+   Recheck campaign retirement against the restored definition and row version.
+   Sign in again and check cart expiry and revision conflicts. Resolve each
+   discrepancy. Admit one writer per operation. Verify a new paid sale, a
+   refund and a due renewal. Repeat their commands and check that each effect
+   occurred once. Record downtime, backup age, recovery time, discrepancies,
+   provider status and costs.
+5. **Practise both returns.** Before the first destination write, stop the
+   target and resume only the source. After a destination write, fence both
+   sides. Repair the target in place or reconcile and copy every later change
+   back before resuming the source. Never replay a stale snapshot over new
+   sales or erasures.
+
+The repository rehearsal lives in `tests/postgres/checkoutRecoveryStore.test.ts`
+in a platform checkout with Docker. It uses two disposable PostgreSQL
+clusters, a private receipt file and synthetic payments. The connected-store
+adapter is repository code. The installed portability helpers cover bounded
+rows or objects only. Repeat the procedure with your own hosts, writers and
+providers before making a recovery commitment.
+
 ### Restore or upgrade during a cutover
 
 1. Fence writers and workers. Record the last paid order and account checkpoints

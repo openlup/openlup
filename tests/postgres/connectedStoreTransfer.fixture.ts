@@ -78,9 +78,10 @@ export async function capture(
   db: Pool,
   sourceId: string,
   limits = { maximumRows: 10000, maximumBytes: 64 * 1024 * 1024 },
+  catalogueId = selected.objectInventorySha256,
 ): Promise<ConnectedNativeStoreCapture> {
   return captureConnectedNativeStore({
-    sourceId, catalogueId: selected.objectInventorySha256, ...limits,
+    sourceId, catalogueId, ...limits,
     source: {
       async withSnapshot(work) {
         const client = await db.connect();

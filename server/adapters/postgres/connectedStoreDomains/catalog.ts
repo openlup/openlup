@@ -1,4 +1,6 @@
 export const catalogDomain = {
+  // Prices depend on the price list. Restore components only after their bundle and SKUs.
+  bundles: ["catalog_bundles", "catalog_bundle_components", "catalog_bundle_prices", "catalog_bundle_write_events"],
   owned: {
     // AUTHORITATIVE pack metadata; no customer FK or absorption/erasure duty.
     // Authoritative draft history and identity reservations, including abandoned drafts.
@@ -55,6 +57,8 @@ export const catalogDomain = {
   // Publication guards validate restored facts and the complete ledger. The
   // live-write binding triggers are scoped to the dedicated publication login.
   allowedInsertTriggers: {
+    catalog_bundles: ["channel_retained_bundle_guard"],
+    catalog_bundle_components: ["channel_retained_component_guard"],
     catalog_products: ["catalog_products_publication_pointer_fence", "catalog_publication_live_write", "catalog_products_lifecycle_projection_final"],
     catalog_skus: ["catalog_skus_publication_facts_admitted", "catalog_publication_live_write", "catalog_skus_lifecycle_write_fence"],
     catalog_sku_identifiers: ["catalog_publication_live_write"],

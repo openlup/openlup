@@ -65,6 +65,7 @@ A configured `publicOrigin` still governs request authority.
 Moving the full starter to a new host with the same databases?
 [Rehearse the host switch](docs/proof.md#switch-only-the-application-host)
 to verify checkout recovery, sign-in and the first scheduled renewal.
+If the data must move too, [restore checkout on separate databases](docs/proof.md#restore-checkout-on-separate-databases).
 
 Read `node_modules/@openlup/core/docs/guide/README.md` after installation.
 `how-to/build/customize-the-starter.md` explains the local demonstration, edit
