@@ -55,6 +55,7 @@
   "managed": [
     "scaffold-client.mjs",
     "skeleton-extract.mjs",
+    "templates/configure-box.ts",
     "templates/owned-client/manifest.json",
     "templates/owned-client/unit/index.html",
     "templates/owned-client/unit/src/account.tsx",

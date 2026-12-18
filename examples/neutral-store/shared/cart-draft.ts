@@ -179,8 +179,8 @@ export function addBundle(config: StoreConfig, cart: CheckoutSelection, card: Bu
   mode: PurchaseMode, slots: readonly string[]): PurchaseSelection | undefined {
   const choices = bundleChoices(slots);
   const bundle = { code: card.code, ...(choices.length ? { choices } : {}) };
-  if (!bundleCards(config).some(item => item.code === card.code && item.permittedPurchaseModes.includes(mode))
-    || !bundleContents(card, bundle)) return;
+  const offered = bundleCards(config).find(item => item.code === card.code);
+  if (!offered || !offered.permittedPurchaseModes.includes(mode) || !bundleContents(offered, bundle)) return;
   const current = editableCart(config, cart);
   const lines = current.schemaVersion === 2 ? current.lines : [];
   return withPlan(config, [...lines, { bundle, mode, quantity: 1, lineKey: newLineKey() }], current.schemaVersion === 2 ? current.subscription : selectionCadence(current));

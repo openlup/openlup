@@ -1334,6 +1334,8 @@ describe.sequential('installed quote proofs', () => {
     const database = clonedQuoteCaseFixture('supplements', false);
     try {
       const { ownerUrl, runtimeUrl } = await database.setup();
+      const app = join(consumer, 'application');
+      cpSync(join(app, 'templates/configure-box.ts'), join(app, 'owned/configure-box.ts'), { force: false, errorOnExist: true });
       runBundlePurchaseProof({ consumer, ownerUrl, runtimeUrl, scenarioHelper });
     } finally { await database.teardown(); }
   }, postgresSetupTimeoutMs);

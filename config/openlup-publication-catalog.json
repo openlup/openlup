@@ -2782,6 +2782,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/templates/configure-box.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/templates/owned-client/manifest.json",
       "class": "public-output"
     },

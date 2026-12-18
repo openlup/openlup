@@ -550,25 +550,32 @@ import { applyDemoSeed } from './application/installation/install.ts';
 import { composeNativeBindings } from './application/host/native-composition.ts';
 import { createOriginPolicy } from './application/host/origin-policy.ts';
 import { composeSubscriptionEditors, readEditorSubscriptions } from './application/host/subscription-editors.ts';
-import { addBundle, addProduct, withPlan } from './application/shared/cart-draft.ts';
+import { projectBundleAllocation } from './application/host/quote-composition.ts';
+import { runScheduledRenewal } from './application/host/scheduled-renewal.ts';
+import { configureBox, pick as configurable } from './application/owned/configure-box.ts';
+import { addBundle, withPlan } from './application/shared/cart-draft.ts';
 import { emptyCart } from './application/shared/offer.ts';
 import { checkQuoteResponseParity } from './application/shared/selection-entry.ts';
 const { bindScenarioServer } = await import(fixture.scenarioHelper);
 const { server, port, base } = await bindScenarioServer();
 const { createApplication } = await import('./application/host/server.ts');
 const config = configurations.supplements;
-const product = config.offer.products[0], alternative = config.offer.products[1];
+const [product, alternative, dusk] = config.offer.products;
 const card = { code: 'PAIR', title: { en: 'Pair', pl: 'Para' },
   contents: [{ sku: product.sku, quantity: 2 }], permittedPurchaseModes: ['one_time', 'subscription'] };
 config.offer.purchaseSelectionVersion = 2;
 const classic = config.subscriptionOffers.classic;
 classic.minimumBaseUnits = config.subscriptionEditing.minimumBaseUnits = 2;
-const configurable = { ...card, code: 'PICK', contents: { pricing: 'fixed', groups: [
-  { quantity: 2, skus: [product.sku,alternative.sku] },
-] } };
 config.offer.bundleOffers = [card,configurable];
-config.quote.acquisition.enabled = false;
+config.features.acquisition = config.quote.acquisition.enabled = false;
 config.purchase.responseFloorMs = 0;
+config.renewal.enabled = true;
+config.renewal.sandbox.initial = 'succeeded';
+const slots = [product.sku,product.sku,dusk.sku,dusk.sku,dusk.sku,dusk.sku];
+const box = sku => [[sku,2,1300],[dusk.sku,3,1300],[dusk.sku,1,1299]];
+for (const invalid of [slots.slice(1),[...slots,dusk.sku],[product.sku,...slots.slice(0,5)]]) {
+  assert.equal(configureBox(config,invalid,product.sku),undefined);
+}
 const runtime = new pg.Pool({ connectionString: fixture.runtimeUrl });
 const keyring = { current: 'fixture-only-acceptance-key-00000000000000' };
 const owner = new pg.Pool({ connectionString: fixture.ownerUrl });
@@ -583,8 +590,8 @@ try {
   await owner.query("UPDATE public.price_lists SET status='archived'");
   await owner.query("INSERT INTO public.price_lists(id,name,region_code,currency,valid_from) VALUES($1,'Pairs','ZZ','XTS',$2)",[list,start]);
   for (const mode of ['one_time','subscription']) {
-    await owner.query("INSERT INTO public.price_entries(price_list_id,variant_id,mode,unit_price_minor,valid_from) SELECT $1,id,$2,3900,$5 FROM public.catalog_skus WHERE sku IN ($3,$4)",
-      [list,mode,product.sku,alternative.sku,start]);
+    await owner.query("INSERT INTO public.price_entries(price_list_id,variant_id,mode,unit_price_minor,valid_from) SELECT $1,id,$2,3900,$3 FROM public.catalog_skus WHERE sku=ANY($4)",
+      [list,mode,start,[product.sku,alternative.sku,dusk.sku]]);
   }
   await owner.query("INSERT INTO public.catalog_bundles(id,code,title,status) VALUES($1,$2,'Pair','active')",[id,card.code]);
   await owner.query("INSERT INTO public.catalog_bundle_components(bundle_id,catalog_sku_id,quantity) SELECT $1,id,2 FROM public.catalog_skus WHERE sku=$2",[id,product.sku]);
@@ -592,8 +599,10 @@ try {
   const configurableId = crypto.randomUUID();
   await owner.query("INSERT INTO public.catalog_bundles(id,code,title,status,composition_constraint) VALUES($1,$2,'Pick','active',$3)",
     [configurableId,configurable.code,{kind:'choice',version:1,data:{...configurable.contents,editable:true}}]);
-  await owner.query("INSERT INTO public.catalog_bundle_components(bundle_id,catalog_sku_id,quantity) SELECT $1,id,2 FROM public.catalog_skus WHERE sku IN ($2,$3)",
-    [configurableId,product.sku,alternative.sku]);
+  for (const [index,{ quantity,skus }] of configurable.contents.groups.entries()) {
+    await owner.query("INSERT INTO public.catalog_bundle_components(bundle_id,catalog_sku_id,quantity,sort_order) SELECT $1,id,$2,$3 FROM public.catalog_skus WHERE sku=ANY($4)",
+      [configurableId,quantity,index,skus]);
+  }
   await owner.query("INSERT INTO public.catalog_bundle_prices(bundle_id,price_list_id,mode,target_price_minor,valid_from) VALUES($1,$2,'subscription',7799,$3)",
     [configurableId,list,start]);
   const effective = createPostgresBundleCatalogStore(runtime,{priceAuthority:'effective'});
@@ -619,27 +628,34 @@ try {
     return answer;
   };
   for (const mode of ['one_time','subscription']) {
-    // Two recurring units and one one-time extra meet the three-unit purchase minimum.
-    if (mode === 'subscription') config.offer.minUnits = 3;
-    const selected = mode === 'subscription'
-      ? addBundle(config,emptyCart(config),configurable,mode,[product.sku,product.sku])
+    // Six recurring units and one loose extra meet the seven-unit purchase minimum.
+    if (mode === 'subscription') config.offer.minUnits = 7;
+    const cart = mode === 'subscription'
+      ? configureBox(config,slots,product.sku)
       : addBundle(config,emptyCart(config),card,mode,[]);
-    const cart = mode === 'subscription' ? addProduct(config,selected,product,1) : selected;
+    assert.ok(cart);
     const input = { locale:'en',configuration:config.id,country:config.market.country,termsAccepted:true,termsRevision:config.legal.revision,
       email:crypto.randomUUID()+'@example.test',firstName:'Example',lastName:'Buyer',phone:'00000',line1:'1 Example Lane',city:'Example',
       postalCode:'00000',cart,acquisitionCapability:'subscription-acquisition.v1' };
     const quote = (await call('offer.validate',input)).value;
     assert.ok(checkQuoteResponseParity(quote,cart).ok);
-    const units = mode === 'one_time' ? [3900,3899] : [3900,3899,3900];
-    assert.deepEqual(quote.lines.map(item=>item.unitMinor),units);
-    assert.equal(quote.totalMinor,units.reduce((sum,unit)=>sum+unit));
+    const expected = mode === 'one_time'
+      ? [[product.sku,1,3900],[product.sku,1,3899]]
+      : [...box(product.sku),[product.sku,1,3900]];
+    assert.deepEqual(quote.lines.map(item=>[item.sku,item.quantity,item.unitMinor]),expected);
+    assert.equal(quote.totalMinor,mode === 'one_time' ? 7799 : 11699);
     const accepted = {...input,...quote.renewalNotice,quoteAcceptance:quote.quoteAcceptance,expectedTotal:quote.expectedTotal};
     const key = crypto.randomUUID();
     const order = (await call('checkout.create',accepted,key)).value;
-    const details = (await owner.query("SELECT o.metadata,i.unit_amount_minor::int AS unit FROM public.commerce_order_items i JOIN public.commerce_orders o ON o.id=i.order_id WHERE o.id=$1 ORDER BY i.line_ordinal",[order.orderRef])).rows;
-    assert.deepEqual(details.map(item=>item.unit),units);
-    assert.deepEqual(details[0].metadata.orderDraftSnapshot.context.bundleSelection,cart);
-    assert.equal(details[0].metadata.orderDraftSnapshot.context.bundleAllocations.length,2);
+    const details = (await owner.query("SELECT o.metadata,s.sku,i.quantity,i.unit_amount_minor::int AS unit FROM public.commerce_order_items i " +
+      "JOIN public.catalog_skus s ON s.id=i.sku_id JOIN public.commerce_orders o ON o.id=i.order_id WHERE o.id=$1 ORDER BY i.line_ordinal",[order.orderRef])).rows;
+    assert.deepEqual(details.map(item=>[item.sku,item.quantity,item.unit]),expected);
+    const draft = details[0].metadata.orderDraftSnapshot.context;
+    assert.deepEqual(draft.bundleSelection,cart);
+    assert.equal(draft.bundleAllocations.length,mode === 'one_time' ? 2 : 3);
+    assert.deepEqual(draft.bundleAllocations.map(part=>({lineKey:part.lineKey,...projectBundleAllocation(part)})),
+      quote.lines.filter(line=>line.bundleLineKey).map(({lineKey,bundleLineKey,bundleIndex,bundleRevision})=>
+        ({lineKey,bundleLineKey,bundleIndex,bundleRevision})));
     config.offer.bundleSales = false;
     const replay = await call('checkout.create',accepted,key);
     assert.equal(replay.replayed,true);
@@ -647,10 +663,11 @@ try {
     const paid = (await call('payment.simulate',{orderRef:order.orderRef,token:order.token,outcome:'captured'})).value;
     assert.equal(paid.status,'paid');
     if (mode === 'subscription') {
-      assert.equal(quote.renewalSchedule.regularTotalMinor,7799);
+      assert.deepEqual([quote.renewalSchedule.regularCadenceDays,quote.renewalSchedule.nextTotalMinor,
+        quote.renewalSchedule.regularTotalMinor],[28,7799,7799]);
       assert.equal(paid.renewalAttachment,'complete');
       const attachment = (await owner.query('SELECT subscription_id,purchase_facts FROM public.subscription_renewal_attachments WHERE order_id=$1',[order.orderRef])).rows[0];
-      assert.deepEqual(attachment.purchase_facts.lines.map(item=>item.unitAmountMinor),[3900,3899]);
+      assert.deepEqual(attachment.purchase_facts.lines.map(item=>[item.sku,item.quantity,item.unitAmountMinor]),box(product.sku));
       const subscriptionId = attachment.subscription_id;
       const principalRef = crypto.randomUUID();
       const customerRef = (await owner.query("UPDATE public.clients SET principal_id=$2 WHERE id=(SELECT client_id FROM public.subscriptions WHERE id=$1) RETURNING id",
@@ -661,7 +678,7 @@ try {
       const before = await read();
       assert.equal(before.canEditUpcomingPackage,true,before.editBlockedReason);
       const request = { subscriptionId,action:'edit_checkout_bundle',expectedTemplateVersion:before.templateVersion,
-        bundleLineKey:selected.lines[0].lineKey,choices:[{sku:alternative.sku,quantity:2}] };
+        bundleLineKey:cart.lines[0].lineKey,choices:[{sku:alternative.sku,quantity:2},{sku:dusk.sku,quantity:4}] };
       const actions = composeSubscriptionEditors(runtime,keyring);
       // New buyers can now select only 56 days. The accepted 28-day cadence remains serviceable.
       classic.checkoutDays = { kind:'set',values:[56] };
@@ -681,27 +698,27 @@ try {
       // Isolate the servicing floor from all checkout restrictions.
       config.offer.minUnits = 1;
       delete classic.checkoutDays;
-      classic.minimumBaseUnits = 6;
-      await installMinimum('6');
+      classic.minimumBaseUnits = 7;
+      await installMinimum('7');
       await refusedEdit('subscription_reprice_below_minimum_order_units');
       classic.minimumBaseUnits = 2;
       await installMinimum('1');
       await refusedEdit('subscription_reprice_terms_not_admitted');
       await installMinimum('02');
       await refusedEdit('subscription_reprice_minimum_base_units_unavailable');
-      config.offer.minUnits = 3;
+      config.offer.minUnits = 7;
       classic.checkoutDays = { kind:'set',values:[56] };
       await installMinimum('2');
       const saved = await save();
       assert.equal(saved.ok,true,saved.code);
       assert.equal(saved.value.status,'applied');
-      await installMinimum('6');
+      await installMinimum('7');
       assert.equal((await save()).value.status,'replayed');
       await installMinimum('2');
       const after = await read();
-      assert.deepEqual(after.lines.map(line=>[line.sku,line.unitPrice.amountMinor]),[[alternative.sku,3900],[alternative.sku,3899]]);
+      assert.deepEqual(after.lines.map(line=>[line.sku,line.qty,line.unitPrice.amountMinor]),box(alternative.sku));
       // A purchase token or a token for the same cart at an older version cannot authorize this edit.
-      const back = { ...request,expectedTemplateVersion:after.templateVersion,choices:[{sku:product.sku,quantity:2}] };
+      const back = { ...request,expectedTemplateVersion:after.templateVersion,choices:cart.lines[0].bundle.choices };
       const restore = await actions['subscription.preview']({request:back,locale:'en'},context);
       assert.equal(restore.ok,true,restore.code);
       const applyFresh = request => actions['subscription.command']({request,locale:'en'},{...context,commandKey:crypto.randomUUID()});
@@ -712,18 +729,50 @@ try {
       assert.equal(stale.code,'starter_quote_refresh_required');
       assert.equal((await read()).templateVersion,restored.templateVersion);
       assert.equal((await save()).value.status,'replayed');
+      const next = async () => (await owner.query("SELECT next_cycle_at FROM public.subscriptions WHERE id=$1",[subscriptionId])).rows[0].next_cycle_at;
+      async function renewBox(sku) {
+        const due = await next();
+        const run = await runScheduledRenewal(fixture.runtimeUrl,config,{now:()=>new Date(due.getTime()+1000).toISOString(),diagnostics:true});
+        assert.equal(run.diagnostics.updated,1,JSON.stringify(run.diagnostics));
+        assert.equal((await next()).getTime(),due.getTime()+28*86400000);
+        const settled = await owner.query("SELECT k.sku,l.quantity,l.unit_amount_minor::int AS unit,i.amount_minor::int AS total " +
+          "FROM public.subscription_cycles c JOIN public.commerce_orders o ON o.subscription_cycle_id=c.id " +
+          "JOIN public.commerce_settlement_intents i ON i.order_id=o.id JOIN public.commerce_order_items l ON l.order_id=o.id " +
+          "JOIN public.catalog_skus k ON k.id=l.sku_id WHERE c.subscription_id=$1 AND c.scheduled_at=$2 AND i.status='settled' ORDER BY l.line_ordinal",
+          [subscriptionId,due]);
+        assert.deepEqual(settled.rows.map(line=>[line.sku,line.quantity,line.unit,line.total]),box(sku).map(part=>[...part,7799]));
+      }
+      await renewBox(product.sku);
+      // Preview and apply must accept exactly the six-unit servicing minimum.
+      classic.minimumBaseUnits = 6;
+      await installMinimum('6');
+      const swap = { ...request,expectedTemplateVersion:restored.templateVersion };
+      const refreshed = await actions['subscription.preview']({request:swap,locale:'en'},context);
+      assert.equal(refreshed.ok,true,refreshed.code);
+      assert.equal((await applyFresh({...swap,quoteAcceptance:refreshed.value.quoteAcceptance})).ok,true);
+      classic.minimumBaseUnits = 2;
+      await installMinimum('2');
+      await renewBox(alternative.sku);
+      // The simulator cannot settle refunds. Price the discounted Dusk unit from the original paid order.
+      const target = {kind:'lines',lines:[{sourceOrdinal:3,quantity:1}]};
+      const { positions } = (await owner.query("SELECT public.payment_order_refund_positions($1,$2) AS positions",[order.orderRef,target])).rows[0];
+      assert.deepEqual(positions.map(p=>[p.sourceOrdinal,p.lineKey,p.quantity,p.amountMinor]),[[3,quote.lines[2].lineKey,1,1299]]);
+      await assert.rejects(runtime.query("SELECT public.payment_order_refund($1,$2,'sandbox','reserve',$3,NULL,NULL,ARRAY['XTS'])",
+        [order.orderRef,crypto.randomUUID(),target]),{message:'payment_refund_capture_unproven'});
       const history = (await owner.query("SELECT metadata FROM public.commerce_orders WHERE id=$1",[order.orderRef])).rows[0];
       assert.deepEqual(history.metadata.orderDraftSnapshot,details[0].metadata.orderDraftSnapshot);
     }
     config.offer.bundleSales = true;
   }
   // Existing starter, one shipment today, independent future deliveries.
+  config.offer.minUnits = 1;
   config.offer.independentRenewals = true;
   config.offer.freeShippingFromMinor = 9000;
   config.offer.shippingMinor = 500;
   classic.defaultDays = 28;
   delete classic.checkoutDays;
-  const picked = addBundle(config,emptyCart(config),configurable,'subscription',[product.sku,product.sku]);
+  const picked = configureBox(config,slots);
+  assert.ok(picked);
   const loose = { sku:alternative.sku, quantity:3, lineKey:crypto.randomUUID(), mode:'subscription' };
   const cart = withPlan(config,[...picked.lines,loose],28,{key:loose.lineKey,days:56});
   const input = { locale:'en',configuration:config.id,country:config.market.country,termsAccepted:true,termsRevision:config.legal.revision,
@@ -751,11 +800,11 @@ try {
   assert.equal(paid.status,'paid');
   assert.equal(paid.renewalAttachment,'complete');
   const rows = (await owner.query("SELECT * FROM public.subscription_purchase_group_links($1,NULL) ORDER BY cadence_days",[order.orderRef])).rows;
-  assert.deepEqual(rows.map(g=>[g.cadence_days,g.status,g.source_ordinals]),[[28,'active',[1,2]],[56,'active',[3]]]);
+  assert.deepEqual(rows.map(g=>[g.cadence_days,g.status,g.source_ordinals]),[[28,'active',[1,2,3]],[56,'active',[4]]]);
   assert.equal(new Set(rows.map(g=>g.subscription_id)).size,2);
   assert.equal(new Set(rows.map(g=>g.cycle_id)).size,2);
   const receipt = (await call('checkout.read',{orderRef:order.orderRef,token:order.token})).value;
-  assert.deepEqual(receipt.purchaseLines.map(line=>line.cadenceDays),[28,28,56]);
+  assert.deepEqual(receipt.purchaseLines.map(line=>line.cadenceDays),[28,28,28,56]);
   const { ensureStarterRenewalEvidence } = await import('./application/host/acquisition-predecessors.ts');
   for (const row of rows) assert.equal(await ensureStarterRenewalEvidence(runtime,row.subscription_id),null);
 
