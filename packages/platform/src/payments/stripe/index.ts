@@ -119,10 +119,23 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
     clock: config.clock,
     ownAccountRef,
   });
-  const execution = createStripeSandboxPaymentExecutionAdapter({ client: {
+  const client = {
     createPaymentIntent: config.client.createPaymentIntent.bind(config.client),
     createSetupIntent: inputSetup,
     ensureCustomer: config.client.ensureCustomer?.bind(config.client),
+  };
+  const legacyExecution = createStripeSandboxPaymentExecutionAdapter({ client });
+  const scopedExecution = createStripeSandboxPaymentExecutionAdapter({ client: {
+    ...client,
+    async createPaymentIntent(input, options) {
+      const { amount, currency } = input;
+      const intent = await client.createPaymentIntent(input, options);
+      // Dispatch may have succeeded. Leave the attempt prepared without exposing a handoff.
+      if (intent.amount !== amount || intent.currency?.toLowerCase() !== currency) {
+        throw new Error("PaymentIntent money mismatch");
+      }
+      return intent;
+    },
   } });
   function inputSetup(...args: Parameters<StripeSandboxClient["createSetupIntent"]>) {
     if (!config.client.createSetupIntent) throw new Error("Method setup unsupported by injected client");
@@ -168,11 +181,13 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
     } catch { return { ...base, kind: "unknown", reason: "indeterminate" }; }
   };
   return {
+    ...(ownAccountRef ? { accountScope: Object.freeze({ accountRef: ownAccountRef, mode: config.mode }) } : {}),
     capabilities: { ...stripePaymentCapabilities, supportedCurrencies, close: config.client.cancelPaymentIntent ? "supported" : "unsupported" },
     attemptPort: {
       validateInput,
       async execute(input) {
         validateInput(input);
+        const execution = input.paymentScope === undefined ? legacyExecution : scopedExecution;
         const result = await execution.execute({
           idempotencyKey: input.attemptRef, providerIdempotencyKey: input.providerIdempotencyKey,
           providerRequestFingerprint: input.fingerprint, paymentIntentId: input.intentRef,
@@ -333,8 +348,14 @@ function mapVerifiedStripeEvent(raw: Record<string, unknown>, ownAccountRef?: st
     : undefined;
   // The donor normalizer constructs this filtered carrier outside event identity.
   const fingerprint = createHash("sha256").update(JSON.stringify(result)).digest("hex");
+  const providerChargeId = readStripeObjectRef(object.latest_charge);
+  const expandedMethod = object.payment_method && typeof object.payment_method === "object"
+    ? (object.payment_method as { type?: unknown }).type : undefined;
+  const cardOnly = Array.isArray(object.payment_method_types) && object.payment_method_types.length === 1
+    && object.payment_method_types[0] === "card" && (expandedMethod === undefined || expandedMethod === "card");
   const providerAuditPayload = raw.type === "payment_intent.succeeded" && occurred !== null
-    ? { ...normalized.rawPayload, captureTimeBasis: typeof raw.created === "number" && Number.isSafeInteger(raw.created)
+    ? { ...normalized.rawPayload, ...(cardOnly ? { cardOnly } : {}), ...(providerChargeId?.trim() ? { providerChargeId } : {}),
+      captureTimeBasis: typeof raw.created === "number" && Number.isSafeInteger(raw.created)
       ? "signed_event_v1" : "invalid_event_time" }
     : normalized.rawPayload;
   if (result.kind === "method") {

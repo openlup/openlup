@@ -10,9 +10,10 @@ import { buildContentSecurityPolicy, createApplication } from '../host/server.ts
 import { pendingBindings, type ApplicationBindings } from '../host/bindings.ts';
 import { admitHost, createOriginPolicy } from '../host/origin-policy.ts';
 import { composePurchaseCapabilities } from '../host/purchase-composition.ts';
-import { buildTaxPostingSnapshot, createUsTaxLifecycleBridge } from '../host/us-exclusive-tax.ts';
+import { buildTaxPostingSnapshot, createUsTaxLifecycleBridge, referenceCardProvider } from '../host/us-exclusive-tax.ts';
 import {
   createTaxTransactionWebhookProcessor,
+  reconcileStripeOrderRefund,
   recordPendingTaxTransaction,
   type TaxTransactionRecord,
 } from '../host/tax-transactions.ts';
@@ -631,6 +632,53 @@ test('checkout.read TOCTOU recheck refuses concurrently revoked or expired token
     ok: true,
     value: { status: 'paid', orderRef: orderId },
   });
+});
+
+test('mixed card webhooks retain posted IDs and wait for an explicit allocation even at the full charge total', async () => {
+  const config = makeUsConfig();
+  const now = new Date('2026-12-01T15:00:00.000Z');
+  const bridge = createUsTaxLifecycleBridge({ config, now: () => now });
+  const orderId = randomUUID(), taxCalculationId = randomUUID();
+  const taxPostingSnapshot = {
+    scope: bridge.marketPack.scope, calculationRef: 'tax_calc_1', evidenceDigest: 'a'.repeat(64),
+    taxDate: '2026-12-01T14:59:00.000Z', calculatedAt: '2026-12-01T14:59:00.000Z', expiresAt: '2026-12-01T16:00:00.000Z',
+    currency: 'USD', payableMinor: 214, reportable: true, shipping: null,
+    lines: ['today', 'cycle'].map(lineKey => ({ lineKey, originalPositionRef: lineKey, taxClass: 'standard', netMinor: 100, taxMinor: 7 })),
+  };
+  const order = {
+    id: orderId, status: 'paid', currency_code: 'USD', total_amount_minor: 214, tax_calculation_id: taxCalculationId,
+    subscription_cycle_id: null, metadata: { quoteSnapshot: { quote: {
+      taxTotal: { amountMinor: 14, currency: 'USD' },
+      context: { mode: 'subscription', taxCalculationId, taxPostingSnapshot, paymentChannel: referenceCardProvider,
+        purchaseSelection: { lines: [{ mode: 'one_time' }, { mode: 'subscription' }] } },
+    } } },
+  };
+  let positions: unknown;
+  const db = {
+    async query(sql: string, values?: unknown[]) {
+      if (sql.includes('FROM public.commerce_orders')) return { rows: [order] };
+      if (sql.includes('tax_transaction_read')) return { rows: [{ row: null }] };
+      if (sql.includes('tax_transaction_commit_positions')) {
+        positions = JSON.parse(String(values?.[4]));
+        return { rows: [{ row: { status: 'committed' } }] };
+      }
+      throw new Error('unexpected_refund_write');
+    },
+  };
+  const processor = createTaxTransactionWebhookProcessor({ db, taxLifecycle: bridge, includeSubscriptions: true, now: () => now });
+  await processor.onPaymentSucceeded({ orderId, captureEvidenceRef: 'capture:1', occurredAt: now.toISOString() });
+  assert.deepEqual(positions, [
+    { originalPositionRef: 'today', postedPositionRef: 'tax_line_1_0' },
+    { originalPositionRef: 'cycle', postedPositionRef: 'tax_line_1_1' },
+  ]);
+  assert.equal((await processor.onPaymentRefunded({
+    orderId, refundKind: 'full', operationId: 'charge', refundEvidenceRef: 'ref', occurredAt: now.toISOString(),
+  })).action, 'awaiting_refund_positions');
+  const command = { orderId, idempotencyKey: randomUUID(), providerEventId: 'evt', target: { kind: 'remaining' as const } };
+  await assert.rejects(reconcileStripeOrderRefund({ db, command, taxLifecycle: bridge }), /tax_transaction_increment_unsupported/);
+  const fullOnly = createUsTaxLifecycleBridge({ config, adapter: bridge.taxAdapter });
+  await assert.rejects(reconcileStripeOrderRefund({ db, command, taxLifecycle: fullOnly }), /tax_transaction_increment_unsupported/);
+  assert.deepEqual(bridge.stats(), { commits: 1, reversals: 0 });
 });
 
 test('tax transaction commit and full-refund reversal succeed across brand-new empty bridges via persisted posting snapshot', async () => {

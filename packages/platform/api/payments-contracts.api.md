@@ -94,6 +94,16 @@ export interface PaymentAttemptPort {
         /** Purchase context; unattended renewal always uses subscription_cycle. */
         orderMode?: "one_time" | "subscription_cycle";
         orderRef?: string;
+        /** Selected by the host from the accepted purchase, never from browser input. */
+        paymentScope?: {
+            installationRef: string;
+            accountRef: string;
+            providerKey: string;
+            channelKey: string;
+            methodKey: string;
+            mode: "test" | "live";
+            currency: string;
+        };
         clientId?: string;
         customerRef?: string;
         saveForFutureUse?: boolean;
@@ -177,6 +187,11 @@ export type PaymentAuthorizationCaptureResult = {
 };
 /** The neutral bundle an adapter factory returns; optional ports match declared capabilities. */
 export interface PaymentAdapter {
+    /** Non-secret identity of the configured provider connection. */
+    readonly accountScope?: Readonly<{
+        accountRef: string;
+        mode: "test" | "live";
+    }>;
     capabilities: PaymentAdapterCapabilities;
     attemptPort: PaymentAttemptPort;
     verifyPort: PaymentVerifyNormalizePort;

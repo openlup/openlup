@@ -1,11 +1,17 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { PgQueryExecutor } from '@openlup/platform/data';
 import {
   CAPTURE_REVIEW_RESULT_KIND,
+  createPostgresOrderRefunds,
+  type OrderRefundCommand,
+  type OrderRefundReceipt,
   PROTECTED_FAILURE_RESULT_KIND,
   type NormalizedProviderPaymentWebhook,
   type PaymentWebhookControlPort,
 } from '@openlup/platform/payments';
-import type { TaxCommitRequestV1, TaxReverseRequestV1 } from '@openlup/platform/tax/contracts';
+import { stripePaymentCapabilities } from './us-exclusive-tax.ts';
+import { makeStripeTaxRequestDigest } from '@openlup/platform/tax/stripe';
+import { taxReverseRequestV1Schema, type TaxCapabilitiesV1, type TaxCommitRequestV1, type TaxReverseRequestV1 } from '@openlup/platform/tax/contracts';
 import type { CommittedUsTaxOriginal, CommittedUsTaxUnit, PersistedTaxPostingSnapshot, UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
 import { isRecord } from '../shared/offer.ts';
 
@@ -223,7 +229,7 @@ function buildCommittedOriginal(input: {
   providerTransactionRef: string;
   positions?: readonly { originalPositionRef: string; postedPositionRef: string }[];
   snapshot: PersistedTaxPostingSnapshot;
-  marketPack: UsTaxLifecycleBridge['marketPack'];
+  marketPack: Pick<UsTaxLifecycleBridge['marketPack'], 'taxCodes'>;
 }): CommittedUsTaxOriginal {
   const { providerTransactionRef, positions, snapshot, marketPack } = input;
   const postedByOriginal = positions ? new Map(positions.map(pos => [pos.originalPositionRef, pos.postedPositionRef])) : null;
@@ -279,6 +285,104 @@ function buildCommittedOriginal(input: {
   };
 }
 
+async function readOrder(db: PgQueryExecutor, orderId: string): Promise<OrderTaxRow | null> {
+  if (!UUID_PATTERN.test(orderId)) return null;
+  const { rows } = await db.query(
+    `SELECT id, status, currency_code, total_amount_minor, tax_calculation_id, subscription_cycle_id, metadata
+     FROM public.commerce_orders
+     WHERE id = $1::uuid`,
+    [orderId],
+  );
+  return (rows[0] as unknown as OrderTaxRow | undefined) ?? null;
+}
+
+function usesRefundPositions(order: OrderTaxRow) {
+  const snapshot = order.metadata?.quoteSnapshot;
+  const quote = isRecord(snapshot) ? snapshot.quote : null;
+  const context = isRecord(quote) ? quote.context : null;
+  if (!isRecord(context) || context.paymentChannel !== stripePaymentCapabilities.providerKind) return false;
+  const selection = context.purchaseSelection;
+  return isRecord(selection) && Array.isArray(selection.lines)
+    && selection.lines.some(line => isRecord(line) && line.mode === 'one_time')
+    && selection.lines.some(line => isRecord(line) && line.mode === 'subscription');
+}
+
+/**
+ * Authorized operator composition over an auto-committing executor. Only the
+ * refund ledger can allocate a verified increase. Retry the same command after
+ * an interrupted reply so the adapter looks up the original reporting effect.
+ */
+export async function reconcileStripeOrderRefund({ db, command, taxLifecycle }: {
+  db: PgQueryExecutor;
+  command: OrderRefundCommand & { providerEventId: string };
+  taxLifecycle: Pick<UsTaxLifecycleBridge, 'reserveReverse' | 'offline'> & {
+    marketPack: Pick<UsTaxLifecycleBridge['marketPack'], 'taxCodes'>;
+    taxAdapter: Pick<UsTaxLifecycleBridge['taxAdapter'], 'reverse'> & {
+      capabilities(): Pick<TaxCapabilitiesV1, 'scope' | 'posting' | 'reversals' | 'recovery'>;
+    };
+  };
+}): Promise<OrderRefundReceipt> {
+  const order = await readOrder(db, command.orderId);
+  const snapshot = order && readPersistedTaxPostingSnapshot(order);
+  const capabilities = taxLifecycle.taxAdapter.capabilities();
+  if (!order || !usesRefundPositions(order) || !matchesOrderPostingSnapshot(order, snapshot)
+    || !snapshot.reportable || snapshot.currency !== 'USD' || snapshot.scope.mode !== 'test'
+    || taxLifecycle.offline || !isDeepStrictEqual(capabilities.scope, snapshot.scope)
+    || capabilities.posting !== 'provider' || !capabilities.reversals.includes('lines')
+    || !capabilities.recovery.includes('reverse')) {
+    throw new Error('tax_transaction_increment_unsupported');
+  }
+  const receipt = await createPostgresOrderRefunds({ db, adapter: {
+    capabilities: { ...stripePaymentCapabilities, supportedCurrencies: [snapshot.currency] },
+  } }).recordExternal(command);
+  const { correction } = receipt;
+  if (receipt.status !== 'settled' || !correction || correction.currency !== snapshot.currency
+    || correction.toMinor > snapshot.payableMinor) throw new Error('tax_transaction_refund_unproven');
+
+  const advance = async (digest: string | null, reversal: string | null) => {
+    const { rows } = await db.query('SELECT public.tax_transaction_refund_increment($1,$2,$3,$4) AS step',
+      [order.id, receipt.id, digest, reversal]);
+    return rows[0]?.step as { action: 'posted' | 'apply' | 'recover' } | { action: 'prepare'; originalRef: string;
+      positions: { originalPositionRef: string; postedPositionRef: string }[];
+      prior: typeof correction.positions };
+  };
+  const basis = await advance(null, null);
+  if (basis.action === 'posted') return receipt;
+  if (basis.action !== 'prepare') throw new Error('tax_transaction_refund_unproven');
+  const original = buildCommittedOriginal({ providerTransactionRef: basis.originalRef, positions: basis.positions,
+    snapshot, marketPack: taxLifecycle.marketPack });
+  const units = new Map(original.units.map(unit => [unit.originalPositionRef, unit]));
+  for (const delta of basis.prior) {
+    const unit = units.get(delta.originalPositionRef);
+    if (!unit) throw new Error('tax_transaction_position_mapping_incomplete');
+    unit.remainingNetMinor += delta.netDeltaMinor;
+    unit.remainingTaxMinor += delta.taxDeltaMinor;
+  }
+  original.refundedMinor = correction.fromMinor;
+  if (original.units.reduce((sum, u) => sum + u.remainingNetMinor + u.remainingTaxMinor, 0)
+      !== original.payableMinor - original.refundedMinor
+    || original.units.some(u => !nonNegativeMinor(u.remainingNetMinor) || !nonNegativeMinor(u.remainingTaxMinor))
+    || correction.positions.some(delta => {
+      const unit = units.get(delta.originalPositionRef);
+      return !unit || -delta.netDeltaMinor > unit.remainingNetMinor || -delta.taxDeltaMinor > unit.remainingTaxMinor;
+    })) throw new Error('tax_transaction_refund_unproven');
+
+  const request = taxReverseRequestV1Schema.parse({ ...correction, scope: original.scope, originalRef: original.id,
+    mode: 'lines', intent: 'apply' });
+  const digest = makeStripeTaxRequestDigest({ operation: 'reverse', request, refundEvidenceRef: request.refundEvidenceRef, original });
+  const { action } = await advance(digest, null);
+  if (action === 'posted') return receipt;
+  if (action !== 'apply' && action !== 'recover') throw new Error('tax_transaction_refund_unproven');
+  const reserved = { ...request, intent: action };
+  taxLifecycle.reserveReverse(reserved, original, new Date(Date.now() + 60_000).toISOString());
+  const result = await taxLifecycle.taxAdapter.reverse(reserved);
+  if (result.kind !== 'reversed' || !isDeepStrictEqual(result.positions, request.positions)
+    || !nonEmptyText(result.providerReversalRef) || (await advance(digest, result.providerReversalRef)).action !== 'posted') {
+    throw new Error('tax_transaction_reverse_unconfirmed');
+  }
+  return receipt;
+}
+
 export interface TaxTransactionWebhookProcessor {
   onPaymentSucceeded(input: {
     orderId: string;
@@ -297,7 +401,8 @@ export interface TaxTransactionWebhookProcessor {
 /**
  * Idempotent tax transaction lifecycle coordinator driven by verified payment webhooks.
  * - `payment.succeeded`: commits tax calculation once via `taxAdapter.commit` and persists via `tax_transaction_commit`.
- * - `payment.refunded` (`full`): reverses committed tax transaction once via `taxAdapter.reverse` and persists via `tax_transaction_reverse`.
+ * - Mixed provider refunds require explicit reconciliation of each paid increment.
+ * - Other `payment.refunded` (`full`): reverses committed tax transaction once via `taxAdapter.reverse` and persists via `tax_transaction_reverse`.
  * - `payment.refunded` (`partial`): explicit NO-OP (tax transaction remains `committed`, zero provider reversal calls).
  * - Subscription orders: skipped by default; when `includeSubscriptions` is true, commits/reverses both initial and renewal subscription orders idempotently.
  */
@@ -309,20 +414,9 @@ export function createTaxTransactionWebhookProcessor(deps: {
 }): TaxTransactionWebhookProcessor {
   const { db, taxLifecycle, includeSubscriptions = false, now = () => new Date() } = deps;
 
-  async function readOrder(orderId: string): Promise<OrderTaxRow | null> {
-    if (!UUID_PATTERN.test(orderId)) return null;
-    const { rows } = await db.query(
-      `SELECT id, status, currency_code, total_amount_minor, tax_calculation_id, subscription_cycle_id, metadata
-       FROM public.commerce_orders
-       WHERE id = $1::uuid`,
-      [orderId],
-    );
-    return (rows[0] as unknown as OrderTaxRow | undefined) ?? null;
-  }
-
   return {
     async onPaymentSucceeded(input) {
-      const order = await readOrder(input.orderId);
+      const order = await readOrder(db, input.orderId);
       if (!order || (!includeSubscriptions && isSubscriptionOrder(order)) || !order.tax_calculation_id) {
         return { action: 'skipped_ineligible_order' };
       }
@@ -399,10 +493,11 @@ export function createTaxTransactionWebhookProcessor(deps: {
         throw new Error(`tax_transaction_commit_failed:${commitResult.code}`);
       }
 
-      const { rows } = await db.query(
-        'SELECT public.tax_transaction_commit($1::uuid, $2::text, $3::timestamptz, $4::uuid) AS row',
-        [order.id, commitResult.providerTransactionRef, postedAt, order.tax_calculation_id],
-      );
+      const args = [order.id, commitResult.providerTransactionRef, postedAt, order.tax_calculation_id];
+      const { rows } = usesRefundPositions(order)
+        ? await db.query('SELECT public.tax_transaction_commit_positions($1,$2,$3,$4,$5) AS row',
+          [...args, JSON.stringify(commitResult.positions)])
+        : await db.query('SELECT public.tax_transaction_commit($1::uuid, $2::text, $3::timestamptz, $4::uuid) AS row', args);
       const row = rows[0]?.row as TaxTransactionRecord;
 
       taxLifecycle.recordCommitted(
@@ -422,10 +517,12 @@ export function createTaxTransactionWebhookProcessor(deps: {
       if (input.refundKind !== 'full') {
         return { action: 'skipped_partial_refund' };
       }
-      const order = await readOrder(input.orderId);
+      const order = await readOrder(db, input.orderId);
       if (!order || (!includeSubscriptions && isSubscriptionOrder(order)) || !order.tax_calculation_id) {
         return { action: 'skipped_ineligible_order' };
       }
+      // A cumulative charge total alone never identifies the paid positions.
+      if (usesRefundPositions(order)) return { action: 'awaiting_refund_positions' };
       const existing = await readTaxTransaction(db, order.id);
       if (!existing) {
         return { action: 'skipped_no_transaction' };

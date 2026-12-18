@@ -7,6 +7,7 @@ import { AcquisitionTermsError, ACQUISITION_TERMS_CAPABILITY } from '@openlup/pl
 import { demoAcquisitionPromotion } from '../shared/quote-config.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { starterDiagnostic } from '../shared/refusals.ts';
+import { referenceCardProvider, matchesMixedConfiguration, mixedPaymentScope } from './us-exclusive-tax.ts';
 import { isInitialCheckoutOrder } from './recurring-fence.ts';
 import type { AcquisitionFinancialPolicy, CommerceQuoteDiscount, CreateQuoteResponse } from '@openlup/platform/pricing';
 import type { PromotionRow } from '@openlup/core/promo';
@@ -231,7 +232,10 @@ export async function listPaidActivationGaps(db: Pool, config: StoreConfig, curs
       CASE WHEN a.state='provisional' THEN 'activation'
            WHEN t.subscription_id IS NULL THEN 'renewal_attachment' ELSE 'purchase_group' END AS operation,
       CASE WHEN pending.groups IS NULL AND (i.channel_key='sandbox' OR (i.channel_key='card_gateway'
-        AND o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='offline_card'))
+        AND o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='offline_card')
+        OR (i.channel_key=o.metadata#>>'{quoteSnapshot,quote,context,paymentScope,channelKey}'
+          AND i.channel_key=o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'
+          AND o.metadata#>'{quoteSnapshot,quote,context,paymentScope}'=$4::jsonb))
         THEN 'repair-activation' ELSE 'escalate' END AS "nextAction"
     FROM public.commerce_orders o
     JOIN public.subscription_activations a ON a.order_id=o.id AND a.client_id=o.client_id
@@ -248,7 +252,7 @@ export async function listPaidActivationGaps(db: Pool, config: StoreConfig, curs
         (NOT o.metadata ? 'catalogAdmissionSubmit' AND EXISTS (SELECT 1 FROM public.fulfillment_inventory_reservations f
           WHERE f.purchase_order_id=o.id AND f.source_key=$1)))
     ORDER BY coalesce(extract(epoch FROM i.settled_at),'Infinity'::numeric),o.id LIMIT 101`,
-  [`starter-demo:${config.id}`, position?.[1] ?? null, position?.[2] ?? null]);
+  [`starter-demo:${config.id}`, position?.[1] ?? null, position?.[2] ?? null, mixedPaymentScope(config) ?? null]);
   const last = rows.length > 100 ? rows[99] : undefined;
   const gaps = rows.slice(0, 100).map(({ orderRef, ageSeconds, operation, nextAction, groups }) =>
     ({ orderRef, ageSeconds, operation, nextAction, ...(groups ? { groups } : {}) }));
@@ -272,7 +276,9 @@ export async function repairPaidActivation(db: Pool, config: StoreConfig, orderR
     WHERE o.id=$1 AND o.status IN ('paid','fulfillment_pending','fulfilled') AND a.state IN ('provisional','active')
       AND i.status='settled' AND e.state='settled' AND e.outcome='captured'
       AND (i.channel_key='sandbox' OR (i.channel_key='card_gateway'
-        AND o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='offline_card'))
+        AND o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='offline_card')
+        OR (i.channel_key=o.metadata#>>'{quoteSnapshot,quote,context,paymentScope,channelKey}'
+          AND i.channel_key=o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'))
       AND o.metadata#>>'{quoteSnapshot,quote,context,starterRequest}' IS NOT NULL
       AND (o.metadata#>>'{catalogAdmissionSubmit,ownerNamespace}'=$2 OR
         (NOT o.metadata ? 'catalogAdmissionSubmit' AND EXISTS (SELECT 1 FROM public.fulfillment_inventory_reservations f
@@ -284,7 +290,10 @@ export async function repairPaidActivation(db: Pool, config: StoreConfig, orderR
     capturedReference: order.reference, settlementChannelKey: order.channel_key,
     editWindowHours: config.subscriptionCreation.editWindowHours, stockSourceKey, templateId: `starter:${config.id}`,
   };
-  if (order.channel_key === 'card_gateway') {
+  if (order.channel_key === referenceCardProvider || order.channel_key === 'card_gateway') {
+    // Operator repair uses only the accepted scope and durable payment evidence.
+    // It neither constructs a provider client nor asks for a replacement card.
+    if (order.channel_key === referenceCardProvider && !matchesMixedConfiguration(order.quote.quote.context, config)) return null;
     const disclosure = readStoredTermsDisclosure(order.quote.quote.context?.termsDisclosure);
     if (!disclosure || !hasOriginalCardReview(order.quote)) return null;
     const { rows: [saved] } = await db.query('SELECT public.commerce_checkout_offline_card_method($1) AS ref', [order.intent]);
@@ -334,10 +343,12 @@ async function hasLegacyAcquisitionReceipt(db: NativeCheckoutQuery, subscription
 
 /** Defer a charge when purchase evidence conflicts. Repair a missing legacy receipt only from the accepted draft.
  * The catalogue also contains imported subscriptions with no starter checkout contract. */
-export async function ensureStarterRenewalEvidence(db: NativeCheckoutQuery, subscriptionId: string, offlineMixedCard = false) {
+export async function ensureStarterRenewalEvidence(db: NativeCheckoutQuery, subscriptionId: string, offlineMixedCard = false,
+  acceptsStripe?: (context: Record<string, unknown>) => boolean) {
   const { rows: [purchase] } = await db.query(`SELECT a.order_id, s.client_id, s.id AS subscription_id, i.channel_key, t.settlement_channel_key,
       g.order_id IS NOT NULL AS grouped,
       o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}' AS payment_channel,
+      o.metadata#>'{quoteSnapshot,quote,context,paymentScope}' AS payment_scope,
       o.metadata#>'{quoteSnapshot,quote,context,termsDisclosure}' AS disclosure,
       o.metadata#>'{quoteSnapshot,quote,context,renewalScheduleRevision}' AS schedule,
       o.metadata#>'{quoteSnapshot,quote,context,renewalLegalRevision}' AS legal,
@@ -357,6 +368,10 @@ export async function ensureStarterRenewalEvidence(db: NativeCheckoutQuery, subs
   if (!purchase.channel_key || purchase.channel_key !== purchase.settlement_channel_key) return 'starter_subscription_settlement_mismatch';
   if (purchase.payment_channel === 'offline_card' && (!offlineMixedCard || purchase.channel_key !== 'card_gateway')) {
     return 'starter_offline_renewal_rail_required';
+  }
+  if (purchase.payment_channel === referenceCardProvider && (purchase.channel_key !== referenceCardProvider
+    || !acceptsStripe?.({ paymentChannel: purchase.payment_channel, paymentScope: purchase.payment_scope }))) {
+    return 'starter_subscription_settlement_mismatch';
   }
   const original = readStoredTermsDisclosure(purchase.disclosure);
   const issue = disclosureIssue(original, purchase.tax_included === false ? 'net_fixed' : 'gross_fixed',
@@ -479,8 +494,9 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
       || (input.clientId !== undefined && input.clientId !== payment.client_id)) throw new Error('starter_subscription_settlement_mismatch');
     const quote = input.acceptedQuote.quote;
     const quoteContext = quote.context as { shippingTerms?: ShippingTerms; pricingMode?: GovernedPricingMode; paymentChannel?: string } | undefined;
-    const offlineCard = selection && quoteContext?.paymentChannel === 'offline_card';
-    if (offlineCard && (payment.channel_key !== 'card_gateway' || quote.taxIncluded !== false)) {
+    const cardChannel = quoteContext?.paymentChannel === 'offline_card' ? 'card_gateway'
+      : quoteContext?.paymentChannel === referenceCardProvider ? referenceCardProvider : null;
+    if (selection && cardChannel && (payment.channel_key !== cardChannel || quote.taxIncluded !== false)) {
       throw new Error('starter_subscription_settlement_mismatch');
     }
     const shippingTerms = selection ? parseShippingTerms(quoteContext?.shippingTerms) : quoteContext?.shippingTerms;
@@ -527,7 +543,7 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
       renewalTerms: {
         version: 'native.renewal-terms.v1',
         ...(explicitPricingMode ? { pricingMode: explicitPricingMode } : {}),
-        ...(offlineCard ? { linePricing: lines.map(({ lineOrdinal, ...line }) => ({
+        ...(selection && cardChannel ? { linePricing: lines.map(({ lineOrdinal, ...line }) => ({
           ...line, isAddon: false, quoteLine: { ...quote.lines[lineOrdinal - 1]! },
         })) } : {}),
         ...(shippingTerms === undefined ? {} : { shippingTerms }),

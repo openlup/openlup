@@ -227,6 +227,54 @@ This exercise does not enable live payments, multiple schedules, promotions
 or boxes. Refund evidence produces position corrections for the host.
 External refund dispatch and tax reversal still require separate qualification.
 
+## Exercise the same US order with the reference test card adapter
+
+Apply `20261207140027_checkout_payment_scope.sql` and keep the same offer,
+prices, cart and shipping threshold. Set `purchase.taxExclusive.channelKey`
+and `providerKey` to `stripePaymentCapabilities.providerKind` from the payment
+adapter. Set `mode` to `test`. Match `installationRef` and
+`paymentAccountRef` to the installed USD limits for the `card` method.
+The reference transport is opt-in. When extracting a fresh candidate,
+pass `--mode candidate --provider-qualification enabled` to include it and
+its pinned SDK. Open the test account with `openTestProvider` in
+`host/provider-transport.ts`.
+Pass its result to `createCardPaymentIntentClient`. Supply one
+`createStripePaymentAdapter` with that client's `ownAccountRef`,
+webhook verification and USD support. Use the same account in the worker.
+Keep the quote acceptance keyring and tax lifecycle available for recovery.
+Never enable `offlineMixedCard` for an external account.
+
+The platform test `tests/postgres/neutralStoreOwnedAdapters.test.ts` exercises
+the installed starter with scripted transport. Select `mixed test card` in
+that suite to reproduce the checkout.
+
+Check one initial charge of $64.36 and two renewals of $58.99 at the controlled
+rate. For a provider tax calculation, compare the posted lines to the approved
+quote. Resume the original order after interrupted confirmation. A changed
+account or an unknown outcome requires investigation. Never create a second
+charge to recover the first. Keep the original account available after
+disabling new purchases.
+
+For an externally refunded initial order, call `reconcileStripeOrderRefund`
+in `host/tax-transactions.ts` with `db`, `taxLifecycle` and a command containing
+`orderId`, `idempotencyKey`, `providerEventId` and the explicit paid `target`.
+Use the signed cumulative event for that increment and its original capture.
+Include shipping only when refunded. Reuse the command after a lost reply.
+The tax adapter must support line reversals and recovery. When using
+`createStripeTaxAdapter`, connect the host's `reserveReverse` to the same reservation store that
+`effects.reverse` reads by reversal reference. Use the adapter's request
+digest and the original posted positions. Wire `effects.findTransactionIdByReference`
+to the provider transaction lookup for recovery after a lost reply. The
+starter's private in-memory reservations cannot supply these callbacks.
+Pause on disputes, missing evidence or an unconfirmed reversal. Leave the
+balance unknown until reconciled.
+
+Scripted checks do not qualify an external account. Verify browser confirmation,
+signed events, renewals and refunds separately with an authorized test account.
+Keep live sales and store-initiated provider refunds disabled. Escalate renewal
+refunds for manual reconciliation. Cycle orders lack the initial order's
+position evidence and the host refuses automatic application.
+
 ## Offer separate renewal intervals
 
 Use one plan when every recurring item ships together. For different intervals,

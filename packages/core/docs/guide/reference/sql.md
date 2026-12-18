@@ -306,6 +306,7 @@ in [Upgrade the database](../upgrade/database-migrations.md).
 | [`20261207140024_platform_sessions_and_otp.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/sql/20261207140024_platform_sessions_and_otp.sql) |
 | [`20261207140025_commerce_order_notes.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/sql/20261207140025_commerce_order_notes.sql) |
 | [`20261207140026_checkout_us_mixed.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/sql/20261207140026_checkout_us_mixed.sql) |
+| [`20261207140027_checkout_payment_scope.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/sql/20261207140027_checkout_payment_scope.sql) |
 | [`q2_00000000000000_platform_baseline.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/sql/q2_00000000000000_platform_baseline.sql) |
 | [`q2_20260810180001_self_host_actor_auth.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/sql/q2_20260810180001_self_host_actor_auth.sql) |
 | [`q2_20260816140000_acquisition_case_foundation.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/sql/q2_20260816140000_acquisition_case_foundation.sql) |

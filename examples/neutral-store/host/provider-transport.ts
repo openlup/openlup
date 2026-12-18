@@ -26,6 +26,9 @@ export class ProviderUnavailable extends Error {
 
 export class CardRejection extends Error {
   readonly code: ReturnType<typeof declineCode>;
+  get type() {
+    return this.code === 'card_declined' || this.code === 'authentication_required' ? 'StripeCardError' : undefined;
+  }
   constructor(code: ReturnType<typeof declineCode>) {
     super('Check the original test intent in the bound account.');
     this.code = code;
@@ -142,7 +145,8 @@ const cost = { amount: 'integer', tax_code: 'text', tax_behavior: 'text' } as co
 const inputShapes = {
   customer: fields({ metadata: 'metadata' }),
   intent: fields({ amount: 'integer', currency: 'text', payment_method_types: { vector: 'text' }, capture_method: 'text',
-    customer: 'text', metadata: 'metadata', setup_future_usage: 'text' }, 'amount', 'currency'),
+    customer: 'text', metadata: 'metadata', setup_future_usage: 'text', payment_method: 'text',
+    confirm: 'boolean', off_session: 'boolean' }, 'amount', 'currency'),
   confirm: fields({ payment_method: 'text', return_url: 'text', use_stripe_sdk: 'boolean',
     off_session: 'boolean', error_on_requires_action: 'boolean' }),
   retrieve: fields({}),
@@ -344,6 +348,9 @@ export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
       },
       options: { idempotencyKey: string },
     ) {
+      if (input.offSession && (!input.customer || !input.paymentMethod || input.setupFutureUsage)) {
+        throw new Error(integrityRefusal);
+      }
       const intent = await provider.card.create(
         {
           amount: input.amount,
@@ -351,6 +358,7 @@ export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
           payment_method_types: ['card'],
           capture_method: 'automatic',
           ...(input.customer ? { customer: input.customer } : {}),
+          ...(input.offSession ? { off_session: true, confirm: true, payment_method: input.paymentMethod } : {}),
           ...(input.setupFutureUsage ? { setup_future_usage: input.setupFutureUsage } : {}),
           metadata: input.metadata,
         },
@@ -382,6 +390,7 @@ export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
         payment_method: typeof intent.payment_method === 'string' ? intent.payment_method : intent.payment_method?.id ?? null,
         latest_charge: typeof intent.latest_charge === 'string' ? intent.latest_charge : intent.latest_charge?.id ?? null,
         next_action: intent.next_action ? { type: intent.next_action.type ?? null } : null,
+        ...(intent.last_payment_error ? { last_payment_error: { code: declineCode(intent.last_payment_error.code) ?? null } } : {}),
       };
     },
     async cancelPaymentIntent(paymentIntentId: string) {

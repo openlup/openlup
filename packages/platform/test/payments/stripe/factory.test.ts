@@ -43,6 +43,47 @@ describe("opt-in payment factory", () => {
       responsePayload: { providerStatus: "requires_action" } });
     expect(JSON.stringify(result.persistence)).not.toContain("transient_fixture");
   });
+  const paymentScope = { installationRef: "installation-a", accountRef: "acct_fixture", providerKey: "stripe",
+    channelKey: "stripe", methodKey: "card", mode: request.mode, currency: request.money.currency };
+  it("preserves unscoped create bytes and handoff on an account client interleaved with a scoped create", async () => {
+    const { config } = subject();
+    const intent = { id: "pi_fixture", status: "requires_payment_method", client_secret: "transient_fixture" };
+    const createPaymentIntent = vi.fn(async () => intent);
+    const client = { ...config.client, createPaymentIntent, ensureCustomer: async () => "cus_fixture" };
+    const legacy = createStripePaymentAdapter({ ...config, client });
+    const account = createStripePaymentAdapter({ ...config, client: { ...client, ownAccountRef: paymentScope.accountRef } });
+    // All three calls await customer creation before dispatching on the same adapter.
+    const input = { ...request, clientId: "client-a", saveForFutureUse: true };
+    const expected = await legacy.attemptPort.execute(input);
+    expect(expected.handoff).toEqual({ kind: "client-confirmed", payload: "transient_fixture" });
+    const [omitted, , unset] = await Promise.all([
+      account.attemptPort.execute(input),
+      expect(account.attemptPort.execute({ ...input, paymentScope })).rejects.toThrow("PaymentIntent money mismatch"),
+      account.attemptPort.execute({ ...input, paymentScope: undefined }),
+    ]);
+    expect(JSON.stringify(omitted)).toBe(JSON.stringify(expected));
+    expect(JSON.stringify(unset)).toBe(JSON.stringify(expected));
+    expect(createPaymentIntent).toHaveBeenCalledTimes(4);
+    for (const call of createPaymentIntent.mock.calls.slice(1)) {
+      expect(JSON.stringify(call)).toBe(JSON.stringify(createPaymentIntent.mock.calls[0]));
+    }
+  });
+  it("requires the amount and currency sent at dispatch on scoped creates", async () => {
+    const { config, client } = subject();
+    const input = { ...request, paymentScope };
+    const accountClient = { ...client, ownAccountRef: paymentScope.accountRef };
+    const adapter = createStripePaymentAdapter({ ...config, client: accountClient });
+    await expect(adapter.attemptPort.execute(input)).resolves.toHaveProperty("handoff.kind", "client-confirmed");
+    for (const money of [{ amount: 2599 }, { currency: "eur", amount_received: 2599 },
+      { amount: 2600, currency: "eur" }, { amount: 2599, currency: "usd" }]) {
+      const scoped = createStripePaymentAdapter({ ...config, client: { ...accountClient,
+        createPaymentIntent: async sent => {
+          Object.assign(sent, money);
+          return { id: "pi_fixture", status: "requires_payment_method", client_secret: "transient_fixture", ...money };
+        } } });
+      await expect(scoped.attemptPort.execute(input)).rejects.toThrow("PaymentIntent money mismatch");
+    }
+  });
   it("validates host-declared currencies and refuses unsupported input before provider dispatch", async () => {
     const { adapter, client, config } = subject();
     const supportedCurrencies = ["EUR", "USD"];
@@ -101,6 +142,21 @@ describe("opt-in payment factory", () => {
     expect(await adapter.verifyPort.verifyAndNormalize(signed(event("customer.created")))).toEqual({ kind: "refusal", reason: "unsupported-event" });
     expect(await adapter.verifyPort.verifyAndNormalize(signed(event("payment_intent.succeeded", {}, { livemode: true })))).toEqual({ kind: "refusal", reason: "unsupported-event" });
     expect(() => createStripePaymentAdapter({ ...config, toleranceSeconds: NaN })).toThrow();
+  });
+  it("keeps only the successful charge reference for later refund matching", async () => {
+    const { adapter } = subject();
+    const verify = (latest_charge: unknown) =>
+      adapter.verifyPort.verifyAndNormalize(signed(event("payment_intent.succeeded", { latest_charge })));
+    const original = await verify(undefined);
+    for (const reference of ["ch_capture", { id: "ch_capture", receipt_email: "private" }]) {
+      const observed = await verify(reference);
+      expect(observed).toMatchObject({ kind: "money", providerAuditPayload: { providerChargeId: "ch_capture" },
+        fingerprint: "fingerprint" in original ? original.fingerprint : undefined });
+      expect(JSON.stringify(observed)).not.toContain("private");
+    }
+    for (const malformed of [undefined, " ", { id: 1 }]) {
+      expect(await verify(malformed)).not.toHaveProperty("providerAuditPayload.providerChargeId");
+    }
   });
   it("projects capture time from a verified whole-second success event outside event identity", async () => {
     const { adapter, config } = subject();
@@ -193,8 +249,10 @@ describe("opt-in payment factory", () => {
   });
   it("observes explicit cumulative refunds and refuses missing evidence", async () => {
     const { adapter } = subject();
-    const verify = (amount?: number) => adapter.verifyPort.verifyAndNormalize(signed(event("charge.refunded", { id: "ch_fixture", payment_intent: "pi_fixture", amount_refunded: amount })));
+    const verify = (amount?: number) => adapter.verifyPort.verifyAndNormalize(signed(event("charge.refunded",
+      { id: "ch_fixture", payment_intent: "pi_fixture", amount_refunded: amount }, { livemode: false, account: "acct_fixture" })));
     for (const amount of [500, 1200, 2599]) expect(await verify(amount)).toMatchObject({ kind: "money", outcome: "refunded", providerPaymentRef: "pi_fixture",
+      providerAuditPayload: { livemode: false, providerAccountRef: "acct_fixture" },
       refund: { kind: "cumulative-snapshot", operationId: "ch_fixture", originalPaymentMoney: { amountMinor: 2599, currency: "EUR" }, refundedMoney: { amountMinor: amount, currency: "EUR" } } });
     expect(await verify()).toEqual({ kind: "refusal", reason: "malformed" });
     expect(await verify(3000)).toEqual({ kind: "refusal", reason: "malformed" });

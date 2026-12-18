@@ -85,6 +85,29 @@ function buildCustomAdapter(handoff: { kind: "redirect"; url: string } | { kind:
 }
 
 describe("createPostgresProviderPaymentRail persistence fallback", () => {
+  it("dispatches the scoped money that was prepared even when the caller reuses its request", async () => {
+    const { executor } = createRecordingExecutor();
+    const base = buildCustomAdapter({ kind: "client-confirmed", payload: TRANSIENT_HANDOFF });
+    const adapter: PaymentAdapter = { ...base, accountScope: { mode: "test", accountRef: "merchant" },
+      attemptPort: { ...base.attemptPort, async execute(input) {
+        expect(input.money.amountMinor).toBe(6436);
+        expect(input.paymentScope?.accountRef).toBe("merchant");
+        return base.attemptPort.execute(input);
+      } },
+    };
+    const rail = createPostgresProviderPaymentRail({ executor, adapter, mode: "test",
+      truth: { contractVersion: "payment.truth.v1", provider: "custom_psp", providerReference: "test-ref", environment: "test" },
+      resolveMethodOwner: async () => null, resolveSavedMethodOwner: async () => null });
+    const money = { amountMinor: 6436, currency: "USD" };
+    const paymentScope = { installationRef: "shop", channelKey: "custom_psp", providerKey: "custom_psp",
+      mode: "test" as const, methodKey: "card", currency: "USD", accountRef: "merchant" };
+    const result = rail.execute({ attemptRef: "attempt", intentRef: INTENT_ID, fingerprint: "order",
+      providerIdempotencyKey: "key", money, mode: "test", purpose: "initial", methodSelection: { family: "card" }, paymentScope });
+    money.amountMinor++;
+    paymentScope.accountRef = "other";
+    expect((await result).attempt.providerAttemptId).toBe("remote-77");
+  });
+
   it("synthesizes redacted fallback persistence when an adapter omits optional persistence", async () => {
     for (const handoff of [
       { kind: "redirect" as const, url: "https://provider.example.test/checkout/redirect-token" },

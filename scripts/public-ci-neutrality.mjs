@@ -269,6 +269,15 @@ export function allowedPaymentAdapterWords(path, contents, category = "ui-13") {
     path === `packages/platform/${snapshot}` || trees.some((tree) => path.startsWith(tree)))) return [...contents.matchAll(word)].length;
   if (category === "ui-13") {
     const starterWords = {
+      "examples/neutral-store/host/us-exclusive-tax.ts": [
+        `import { stripePaymentCapabilities } from '@openlup/platform/payments/${name}';`,
+      ],
+      "examples/neutral-store/host/tax-transactions.ts": [
+        `import { makeStripeTaxRequestDigest } from '@openlup/platform/tax/${name}';`,
+      ],
+      "tests/postgres/checkoutUsMixedFixture.ts": [
+        `import { createStripeWebhookVerifyPort, stripePaymentCapabilities } from "@openlup/platform/payments/${name}";`,
+      ],
       "examples/neutral-store/browser/us-exclusive-tax.spec.ts": [
         `import { createStripeTaxAdapter } from '@openlup/platform/tax/${name}';`,
       ],

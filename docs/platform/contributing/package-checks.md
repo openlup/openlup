@@ -112,6 +112,12 @@ Core upgrade pages also admit the report filename token. Bare vendor prose in
 shared carriers, subpath lookalikes, casing changes in carrier tokens and
 unrelated categories remain checked.
 
+The native mixed checkout admits one exact published adapter import in each
+of three owners. The starter's `us-exclusive-tax.ts` reads payment capabilities,
+`tax-transactions.ts` uses the request digest and `checkoutUsMixedFixture.ts`
+loads the test adapter and webhook verifier. Duplicates, bare provider names
+and the same statements elsewhere still count.
+
 The opt-in fulfillment example lane subtracts only ui-15 at its exact source,
 test, API-report and [A3 ledger](../../../docs/platform/plans/oss-a3-fulfillment-adapter.md)
 paths. Fixed registration carriers and platform change fragments admit only the
