@@ -11302,6 +11302,30 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "catalog-price-setup-v1-target-readiness",
+        "path": "db/platform/migrations/20261207140023_catalog_price_setup_v1_target_readiness.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.catalog_publication_price_reasons(uuid[],timestamptz)",
+            "beforeSha256": "a89ad2e8130fdfb5b9919c96b149516bfdfe1ced7cada73719486363378a23a8",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.catalog_price_setup_mutate_claimed(jsonb,timestamptz,jsonb)",
+            "beforeSha256": "3947640e6863d844d028cf486d1ca13d2b7f5f4b73b64845ef24400eb0b475ee",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [
+          {
+            "signature": "public.catalog_legacy_gross_price_reasons(uuid[],uuid,text,text,timestamptz)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -17047,6 +17071,27 @@
           "signature": "public.commerce_lock_promotion_scope()",
           "beforeSha256": null,
           "afterSha256": "bd55e8b71b477a031e77fbaca19a80d516a5b86f46fa149bced1cb40eab0aaf6"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261207140023_catalog_price_setup_v1_target_readiness.sql",
+      "sha256": "7b377818223aa22e8a9815b4cefaca2b5f48b04cdcd7238099245d88b47d297f",
+      "functions": [
+        {
+          "signature": "public.catalog_publication_price_reasons(uuid[],timestamptz)",
+          "beforeSha256": "a89ad2e8130fdfb5b9919c96b149516bfdfe1ced7cada73719486363378a23a8",
+          "afterSha256": "d9c07300ededbd851f3e0456636a27795642508c307b9ac075477142819b443a"
+        },
+        {
+          "signature": "public.catalog_price_setup_mutate_claimed(jsonb,timestamptz,jsonb)",
+          "beforeSha256": "3947640e6863d844d028cf486d1ca13d2b7f5f4b73b64845ef24400eb0b475ee",
+          "afterSha256": "a28b1e1c9457bf0d66a117a70430db79e37932f266d44427829d451c3c64060d"
+        },
+        {
+          "signature": "public.catalog_legacy_gross_price_reasons(uuid[],uuid,text,text,timestamptz)",
+          "beforeSha256": null,
+          "afterSha256": "716abcb1eada1cf71bf6e9fcaa454d85e42bea67564ab37b98f4695a11e9c79f"
         }
       ]
     }
