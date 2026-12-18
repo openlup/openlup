@@ -51,6 +51,17 @@ describe("native account persistence boundary", () => {
     expect(await port.readCustomerOrder(orderId, orderId)).toBeNull();
     expect(query).toHaveBeenCalledTimes(calls);
   });
+  it("checks the captured net amount and added tax independently for exclusive detail", async () => {
+    const exclusive = { ...quote, taxIncluded: false, netTotal: money(1100), totalGross: money(1283) };
+    const row = { ...order, total_amount_minor: "1283", metadata: { quoteSnapshot: { quote: exclusive } } };
+    const port = createPostgresCustomerOrderHistoryReadStore({ query: async () => ({ rows: [{ row }] }) },
+      { ...scope, readInvoiceSummaries: async () => new Map() });
+    expect(await port.readCustomerOrder(scope.clientId, orderId)).toMatchObject({ tax_cents: 183, total_cents: 1283 });
+    exclusive.taxTotal = money(182);
+    await expect(port.readCustomerOrder(scope.clientId, orderId)).rejects.toThrow("native_account_order_money_mismatch");
+    exclusive.netTotal = money(1101);
+    await expect(port.readCustomerOrder(scope.clientId, orderId)).rejects.toThrow("native_account_order_money_mismatch");
+  });
   it("uses source ordinals for promoted split lines and retains each effective allocation", async () => {
     const splitQuote = { ...quote, discountTotalGross: money(99), totalGross: money(1101), taxTotal: money(184) };
     const query = vi.fn(async () => ({ rows: [551, 550].map((effective, index) => ({ row: {

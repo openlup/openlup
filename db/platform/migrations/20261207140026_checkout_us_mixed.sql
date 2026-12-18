@@ -498,3 +498,15 @@ BEGIN
   RETURN positions;
 END;
 $$;
+
+-- Keep provider posting references on the private correction receipt only.
+CREATE OR REPLACE FUNCTION public.payment_order_refunds(p_order_id uuid)
+RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT jsonb_agg(jsonb_build_object('status',r.status,'amountMinor',r.amount_minor,
+    'currency',i.currency_code,'positions',(
+      SELECT jsonb_agg(p-'originalPositionRef' ORDER BY n)
+      FROM jsonb_array_elements(r.positions) WITH ORDINALITY AS parts(p,n)
+    )) ORDER BY r.created_at,r.id)
+  FROM public.commerce_settlement_intents i JOIN public.payment_order_refund_requests r ON r.intent_id=i.id
+  WHERE i.order_id=p_order_id AND r.status<>'refused'
+$$;

@@ -54,7 +54,7 @@ export interface ScheduledRenewalOptions {
     codec: ReturnType<typeof createNativeRenewalCodec>;
     now: () => string;
   }) => ScheduledRenewalProviderRail;
-  paymentAdapter?: PaymentAdapter;
+  paymentAdapter?: PaymentAdapter & { offlineMixedCard?: true };
   paymentRailMode?: 'live' | 'test';
   searchPaymentIntentsByMetadata?: (input: { key: string; value: string; limit: number }) => Promise<{ ids: string[] }>;
   dynamicTax?: RenewalDynamicTaxPort;
@@ -138,6 +138,7 @@ export async function runScheduledRenewal(
     });
     let providerRail: ScheduledRenewalProviderRail | undefined = options.stripeRail
       ?? options.composeProviderRail?.({ executor: pool, withTransaction, codec, now });
+    let offlineMixedCard = false;
     if (!providerRail && configuredPaymentAdapter) {
       const mode = options.paymentRailMode ?? slot?.paymentRailMode ?? config.purchase.taxExclusive?.mode ?? 'test';
       const composed = composePortablePaymentRail({
@@ -161,6 +162,10 @@ export async function runScheduledRenewal(
         recoveryPath: config.purchase.sandbox.recoveryUrlPath,
         now,
       });
+      // A matching provider key alone cannot authorize an offline checkout on a remounted rail.
+      offlineMixedCard = options.paymentAdapter?.offlineMixedCard === true && options.paymentRailMode === 'test'
+        && composed.paymentRail.adapter === options.paymentAdapter && composed.paymentRail.provider === 'card_gateway'
+        && configuredPaymentAdapter.capabilities.unattended === 'supported' && configuredPaymentAdapter.capabilities.readback === 'supported';
       providerRail = {
         subscriptionPorts: {
           paymentRails: composed.subscriptionPorts.paymentRails,
@@ -215,12 +220,6 @@ export async function runScheduledRenewal(
         };
       },
     };
-    const paymentRails = {
-      resolve(channelKey: string): RenewalPaymentRail | null {
-        const providerResolved = providerRail?.subscriptionPorts.paymentRails.resolve(channelKey) ?? null;
-        return providerResolved ?? sandbox.paymentRails.resolve(channelKey);
-      },
-    };
     let dynamicTax: RenewalDynamicTaxPort | undefined = options.dynamicTax;
     const ownedTaxAdapter = !dynamicTax && !options.taxLifecycle && config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive
       ? (slot?.taxAdapter as Awaited<ReturnType<typeof loadOwnedTaxQuoteAdapter>>)
@@ -228,7 +227,9 @@ export async function runScheduledRenewal(
       : undefined;
     const effectiveTaxLifecycle = options.taxLifecycle
       ?? (ownedTaxAdapter ? createUsTaxLifecycleBridge({ config, adapter: ownedTaxAdapter }) : undefined);
+    let offlineTax = false;
     if (!dynamicTax && effectiveTaxLifecycle && config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive) {
+      offlineTax = effectiveTaxLifecycle.offline === true && config.purchase.taxExclusive.mode === 'test';
       dynamicTax = createUsRenewalDynamicTaxPort({
         pool,
         lane: { run: withTransaction },
@@ -237,6 +238,39 @@ export async function runScheduledRenewal(
         taxLifecycle: effectiveTaxLifecycle,
       });
     }
+    const offlineReady = offlineMixedCard && offlineTax;
+    // Prepared attempts bypass fresh purchase admission. Check the original order
+    // before searching or reading a provider on a later invocation.
+    async function offlineOperation(intent: string) {
+      return (await pool.query<{ id: string; operation_fingerprint: string }>(`SELECT op.id, op.operation_fingerprint
+        FROM public.commerce_settlement_intents i
+        JOIN public.subscription_renewal_operations op ON op.id=i.renewal_operation_id
+        JOIN public.subscription_activations a ON a.subscription_id=op.subscription_id
+        JOIN public.commerce_orders o ON o.id=a.order_id
+        WHERE i.id=$1::uuid AND o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='offline_card'`, [intent])).rows[0];
+    }
+    const paymentRails = {
+      resolve(channelKey: string): RenewalPaymentRail | null {
+        const rail = providerRail?.subscriptionPorts.paymentRails.resolve(channelKey);
+        if (!rail) return sandbox.paymentRails.resolve(channelKey);
+        if (offlineReady || channelKey !== 'card_gateway') return rail;
+        return {
+          execute: request => rail.execute(request),
+          async findExternalAttempt(request) {
+            return await offlineOperation(request.settlementIntentId) ? null : rail.findExternalAttempt(request);
+          },
+          async readOutcome(request) {
+            const blocked = await offlineOperation(request.settlementIntentId);
+            if (!blocked) return rail.readOutcome(request);
+            const checkedAt = now();
+            return { status: 'unknown', disposition: 'ambiguous', operationId: blocked.id,
+              requestFingerprint: blocked.operation_fingerprint, eventKey: '', verifiedEvidenceRef: '',
+              externalAttemptRef: request.externalAttemptRef, occurredAt: null, observedAt: checkedAt,
+              firstRecordedAt: checkedAt, amountMinor: null, currency: null, reason: 'starter_offline_renewal_rail_required' };
+          },
+        };
+      },
+    };
     const baseRetry = providerRail ? providerRail.subscriptionPorts.retry : sandbox.retry;
     const retry = config.policyAuthority === 'database'
       ? providerRail
@@ -259,7 +293,7 @@ export async function runScheduledRenewal(
       afterRun: renewalPolicy,
       native: {
         executor: pool,
-        initialPurchaseIssue: subscriptionId => ensureStarterRenewalEvidence(pool, subscriptionId),
+        initialPurchaseIssue: subscriptionId => ensureStarterRenewalEvidence(pool, subscriptionId, offlineReady),
         withTransaction,
         codec,
         settlement: db => createPostgresRenewalSettlementPort(db, codec, withTransaction),

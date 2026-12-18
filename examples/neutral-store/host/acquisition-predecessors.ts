@@ -334,9 +334,10 @@ async function hasLegacyAcquisitionReceipt(db: NativeCheckoutQuery, subscription
 
 /** Defer a charge when purchase evidence conflicts. Repair a missing legacy receipt only from the accepted draft.
  * The catalogue also contains imported subscriptions with no starter checkout contract. */
-export async function ensureStarterRenewalEvidence(db: NativeCheckoutQuery, subscriptionId: string) {
+export async function ensureStarterRenewalEvidence(db: NativeCheckoutQuery, subscriptionId: string, offlineMixedCard = false) {
   const { rows: [purchase] } = await db.query(`SELECT a.order_id, s.client_id, s.id AS subscription_id, i.channel_key, t.settlement_channel_key,
       g.order_id IS NOT NULL AS grouped,
+      o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}' AS payment_channel,
       o.metadata#>'{quoteSnapshot,quote,context,termsDisclosure}' AS disclosure,
       o.metadata#>'{quoteSnapshot,quote,context,renewalScheduleRevision}' AS schedule,
       o.metadata#>'{quoteSnapshot,quote,context,renewalLegalRevision}' AS legal,
@@ -354,6 +355,9 @@ export async function ensureStarterRenewalEvidence(db: NativeCheckoutQuery, subs
     WHERE s.id=$1::uuid AND o.metadata#>>'{quoteSnapshot,quote,context,starterRequest}' IS NOT NULL`, [subscriptionId]);
   if (!purchase) return null;
   if (!purchase.channel_key || purchase.channel_key !== purchase.settlement_channel_key) return 'starter_subscription_settlement_mismatch';
+  if (purchase.payment_channel === 'offline_card' && (!offlineMixedCard || purchase.channel_key !== 'card_gateway')) {
+    return 'starter_offline_renewal_rail_required';
+  }
   const original = readStoredTermsDisclosure(purchase.disclosure);
   const issue = disclosureIssue(original, purchase.tax_included === false ? 'net_fixed' : 'gross_fixed',
     purchase.versioned === true, purchase.schedule, purchase.legal, purchase.has_evidence === true);

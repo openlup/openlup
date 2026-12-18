@@ -468,9 +468,8 @@ for (const width of [0, 390, 1440]) test(width ? `US mixed order renews only the
     usConfig.publicOrigin = usBaseUrl;
 
     const taxLifecycle = createUsTaxLifecycleBridge({ config: usConfig, ratesBps: { NY: 888, CA: 725 } });
-    const { adapter: paymentAdapter, createdIntents, setDeclineNextRenewal } = createOfflineFullLoopCardAdapter(WEBHOOK_SECRET);
-
-    if (width) Object.assign(paymentAdapter, { offlineMixedCard: true });
+    const { adapter: unmarkedAdapter, createdIntents, setDeclineNextRenewal } = createOfflineFullLoopCardAdapter(WEBHOOK_SECRET);
+    const paymentAdapter = width ? { ...unmarkedAdapter, offlineMixedCard: true as const } : unmarkedAdapter;
     bindings = await composeNativeBindings(runtimeUrl, originPolicy, usConfig, keyring, pubPass, {
       taxLifecycle,
       paymentAdapter,
@@ -637,15 +636,43 @@ for (const width of [0, 390, 1440]) test(width ? `US mixed order renews only the
       for (const index of [1, 2, 3]) {
         await ownerPool.query("UPDATE public.subscriptions SET next_cycle_at=now()-$2::int*interval '1 minute' WHERE id=$1",
           [subRow.id, 4 - index]);
+        if (index === 1) {
+          for (const remount of [
+            { paymentAdapter: unmarkedAdapter, paymentRailMode: 'test', taxLifecycle },
+            { paymentAdapter, paymentRailMode: 'live', taxLifecycle },
+            { paymentAdapter, taxLifecycle },
+            { paymentAdapter, paymentRailMode: 'test', taxLifecycle: { ...taxLifecycle, offline: false } },
+          ] as const) {
+            const blocked = await runScheduledRenewal(runtimeUrl, usConfig, { ...remount, capture, publicOrigin: usBaseUrl });
+            expect(blocked).toMatchObject({ renewals: [{ subscriptionId: subRow.id, status: 'deferred', reason: 'starter_offline_renewal_rail_required' }] });
+            assert.equal(createdIntents.length, 1, 'a mismatched remount must never dispatch a renewal');
+          }
+        }
         if (index === 3) setDeclineNextRenewal({ code: 'soft_retryable', declineReason: 'card_declined' });
         const result = await run();
-        const intent = createdIntents[index];
+        const intent: (typeof createdIntents)[number] | undefined = createdIntents[index];
         assert.ok(intent, JSON.stringify(result));
         assert.equal(intent.amountMinor, 5899);
         assert.equal(intent.storedMethodRef, savedPaymentMethodRef);
         if (index === 3) {
           expect(result).toMatchObject({ renewals: [{ status: 'refused' }] });
           break;
+        }
+        if (index === 1) {
+          const expireLease = () => ownerPool!.query(`UPDATE public.subscription_renewal_operations
+            SET claimed_at=now()-interval '10 minutes', lease_expires_at=now()-interval '1 minute'
+            WHERE subscription_id=$1 AND state='attempt_prepared'`, [subRow.id]);
+          await expireLease();
+          let reads = 0;
+          const blocked = await runScheduledRenewal(runtimeUrl, usConfig, {
+            paymentAdapter: { ...unmarkedAdapter, readbackPort: {
+              async readPayment(input) { reads++; return unmarkedAdapter.readbackPort.readPayment(input); },
+            } },
+            paymentRailMode: 'test', taxLifecycle, capture, publicOrigin: usBaseUrl,
+          });
+          expect(blocked).toMatchObject({ renewals: [{ status: 'awaiting_provider', reason: 'provider_unknown' }] });
+          assert.equal(reads, 0);
+          await expireLease();
         }
         await run(); // A pending payment cannot be dispatched a second time.
         assert.equal(createdIntents.length, index + 1);
@@ -915,8 +942,9 @@ for (const width of [0, 390, 1440]) test(width ? `US mixed order renews only the
     assert.ok((sealedUnavailable?.count ?? 0) >= 1, 'transient tax outage must seal an unavailable tax_calculations row');
 
     // Run #1 (immediately after outage clears): computes CA tax on P1, creates renewal order + pending tax_transactions, dispatches off-session charge!
+    // A v1 subscription on the same provider still renews without the mixed checkout marker.
     const renewalRun1 = await runScheduledRenewal(runtimeUrl, usConfig, {
-      paymentAdapter,
+      paymentAdapter: unmarkedAdapter,
       paymentRailMode: 'test',
       taxLifecycle: renewalTaxLifecycle,
       capture: mailboxCapture,

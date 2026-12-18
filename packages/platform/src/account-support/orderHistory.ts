@@ -87,6 +87,22 @@ export async function readCustomerOrderSummaries(
   };
 }
 
+// Native exclusive prices are net. Reconcile merchandise and shipping without
+// embedded VAT, then add the captured tax once, including any shipping tax.
+export function deriveCustomerOrderMoney(row: Row, lines?: Row[]) {
+  const header = toOrderMoneyHeader(row), items = lines?.map(toOrderMoneyItem);
+  if (typeof row.native_net_total_cents !== "number") {
+    return deriveOrderMoney(header, items, lines ? undefined : () => {});
+  }
+  const net = row.native_net_total_cents;
+  const money = deriveOrderMoney({ ...header, tax_cents: 0, total_cents: net },
+    items?.map(item => ({ ...item, vat_rate_bps: 0 })), () => {});
+  if (!money.reconciled || net + header.tax_cents !== header.total_cents) {
+    throw new Error("native_account_order_money_mismatch");
+  }
+  return { ...money, total: header.total_cents, tax: header.tax_cents };
+}
+
 export async function readCustomerOrderDetail(
   store: CustomerOrderHistoryReadStore,
   clientId: string,
@@ -96,7 +112,7 @@ export async function readCustomerOrderDetail(
   const row = await store.readCustomerOrder(clientId, orderId);
   if (!row) return null;
   const [lines, maps] = await Promise.all([store.readOrderLines(orderId), companions(store, clientId, [orderId], projection)]);
-  const money = deriveOrderMoney(toOrderMoneyHeader(row), lines.map(toOrderMoneyItem));
+  const money = deriveCustomerOrderMoney(row, lines);
   return {
     contractVersion: CUSTOMER_ORDERS_CONTRACT_VERSION,
     order: {

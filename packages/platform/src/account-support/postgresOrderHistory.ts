@@ -1,5 +1,4 @@
-import { deriveOrderMoney } from "../commerce/index.js";
-import { toOrderMoneyHeader, orderPurchaseLines } from "./orderHistory.js";
+import { deriveCustomerOrderMoney, orderPurchaseLines } from "./orderHistory.js";
 import type { CustomerOrderHistoryReadStore, CustomerOrderHistoryRow } from "./orderHistory.js";
 import type { OperatorQueryExecutor } from "./postgresOperatorAuthority.js";
 import { accountRows, grouped, minor, record, text, readOwnedPaidActivationGaps, type NativeAccountReadScope, type NativePaidActivationGapReadSource } from "./postgresAccountReadScope.js";
@@ -148,9 +147,10 @@ function header(row: CustomerOrderHistoryRow, detail: boolean): CustomerOrderHis
   const total = money("totalGross");
   if (total !== minor(row.total_amount_minor)) throw new Error("native_account_order_money_mismatch");
   const translated = { ...row, currency, total_cents: total, subtotal_cents: money("subtotalGross"),
+    ...(quote.taxIncluded === false ? { native_net_total_cents: money("netTotal") } : {}),
     discount_cents: money("discountTotalGross"), shipping_cents: money("shippingGross", true),
     shipping_discount_cents: money("shippingDiscountGross", true), tax_cents: money("taxTotal") };
-  if (!deriveOrderMoney(toOrderMoneyHeader(translated), undefined, () => {}).reconciled) {
+  if (!deriveCustomerOrderMoney(translated).reconciled) {
     throw new Error("native_account_order_money_mismatch");
   }
   return translated;
@@ -179,7 +179,7 @@ function line(row: CustomerOrderHistoryRow, assignments: ReturnType<typeof order
   return { id: row.id, sku_id: row.sku_id, quantity, unit_price_cents: catalogUnit,
     ...(assignment ? { line_key: assignment.lineKey, purchase_mode: assignment.mode } : {}),
     total_cents: catalogTotal, vat_rate_bps: rate, discount_allocated_cents: discount,
-    effective_total_cents: effective, effective_net_cents: Math.round(effective * 10000 / (10000 + rate)),
+    effective_total_cents: effective, effective_net_cents: quote.taxIncluded === false ? effective : Math.round(effective * 10000 / (10000 + rate)),
     product_snapshot: { quoteLine: captured }, variant_snapshot: { sku: captured.sku } };
 }
 function shouldCoalescePromotedSplits(rows: readonly CustomerOrderHistoryRow[]): boolean {
@@ -193,6 +193,7 @@ function coalescePromotedSplitLines(
   rawRows: readonly CustomerOrderHistoryRow[],
   mappedRows: readonly CustomerOrderHistoryRow[],
 ): CustomerOrderHistoryRow[] {
+  const exclusive = record(record(record(rawRows[0]!.metadata).quoteSnapshot).quote).taxIncluded === false;
   const bySource = new Map<number, CustomerOrderHistoryRow>();
   for (let index = 0; index < rawRows.length; index++) {
     const raw = rawRows[index]!, mapped = mappedRows[index]!;
@@ -206,7 +207,7 @@ function coalescePromotedSplitLines(
       total_cents: minor(existing.total_cents) + minor(mapped.total_cents),
       discount_allocated_cents: minor(existing.discount_allocated_cents) + minor(mapped.discount_allocated_cents),
       effective_total_cents: effective,
-      effective_net_cents: Math.round(effective * 10000 / (10000 + rate)) });
+      effective_net_cents: exclusive ? effective : Math.round(effective * 10000 / (10000 + rate)) });
   }
   return [...bySource.values()];
 }

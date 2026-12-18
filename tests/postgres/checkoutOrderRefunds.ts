@@ -100,6 +100,15 @@ export function harness(env: LifecycleInstallation, orderId: string, loseRespons
   return { calls, port, external, command, evidence };
 }
 
+function orderProjection(sku: string) {
+  return {
+    automaticHoldSource: "test.hold", automaticReleaseSource: "test.release", orderReference: (id: string) => id,
+    presentation: { display: () => ({ title: sku, variantName: null, productSlug: sku, displayLabel: null, accentColor: null }) },
+    fulfillmentEvidence: () => ({ trackingReferences: [], trackingNumbers: [], trackingNumber: null,
+      trackingUrl: null, carrierKind: null, service: null, trackingTimeline: [] }),
+  };
+}
+
 export function installOrderRefundTests(getEnv: () => LifecycleInstallation, capture: Payment,
   discountedOrder: () => Promise<{ orderId: string; clientId: string }>) {
   it("keeps a replayed full chargeback separate from refunds and allocations", async () => {
@@ -162,7 +171,7 @@ export function installOrderRefundTests(getEnv: () => LifecycleInstallation, cap
 
   it.each([false, true])("refunds USD by posted position across restart, including paid shipping %s", async paidShipping => {
     const env = getEnv();
-    const { orderId, clientId, total, taxPostingSnapshot: posted } = await makeUsMixedOrder(env, { paidShipping });
+    const { orderId, clientId, total, selection, taxPostingSnapshot: posted } = await makeUsMixedOrder(env, { paidShipping });
     expect(total).toBe(paidShipping ? 6972 : 6436);
     const payment = await capture(orderId, new Date().toISOString(), total, "USD");
     const { port, command, calls, evidence } = harness(env, orderId);
@@ -196,6 +205,23 @@ export function installOrderRefundTests(getEnv: () => LifecycleInstallation, cap
     expect(buyer).toEqual(await port.forOperator({ orderId }));
     expect(orderRefunds.parse(buyer).map(row => row.amountMinor)).toEqual([1073, remaining]);
     expect(JSON.stringify(buyer)).not.toContain("originalPositionRef");
+    const [{ refunds }] = (await env.runtime.query("SELECT public.payment_order_refunds($1) AS refunds", [orderId])).rows;
+    expect(JSON.stringify(refunds)).not.toContain("originalPositionRef");
+    expect(refunds).toEqual(buyer);
+    expect(await paidOrderState(env.runtime, orderId, true)).toMatchObject({ purchaseLines: selection.lines, refunds });
+    const account = createPostgresCustomerOrderHistoryReadStore(env.runtime, {
+      clientId, principalId, readInvoiceSummaries: async () => new Map(),
+    });
+    expect(await account.readCustomerOrder(clientId, orderId)).toMatchObject({
+      total_cents: total, purchase_lines: selection.lines, refunds,
+    });
+    const detail = await readCustomerOrderDetail(account, clientId, orderId, orderProjection("test"));
+    expect(detail?.order).toMatchObject({
+      subtotal: { amountMinor: 6000 }, shipping: { amountMinor: paidShipping ? 500 : 0 },
+      tax: { amountMinor: paidShipping ? 472 : 436 }, total: { currency: "USD", amountMinor: total },
+      lines: [{ lineKey: "cycle", purchaseMode: "subscription", total: { amountMinor: 5000 } },
+        { lineKey: "today", purchaseMode: "one_time", total: { amountMinor: 1000 } }],
+    });
   });
 
   it("exhausts the 73 cents of sales tax across two unit refunds", async () => {
@@ -479,12 +505,7 @@ export function installOrderRefundTests(getEnv: () => LifecycleInstallation, cap
     const account = createPostgresCustomerOrderHistoryReadStore(env.runtime, {
       clientId, principalId, readInvoiceSummaries: async () => new Map(),
     });
-    const detail = await readCustomerOrderDetail(account, clientId, orderId, {
-      automaticHoldSource: "test.hold", automaticReleaseSource: "test.release", orderReference: id => id,
-      presentation: { display: () => ({ title: sku, variantName: null, productSlug: sku, displayLabel: null, accentColor: null }) },
-      fulfillmentEvidence: () => ({ trackingReferences: [], trackingNumbers: [], trackingNumber: null,
-        trackingUrl: null, carrierKind: null, service: null, trackingTimeline: [] }),
-    });
+    const detail = await readCustomerOrderDetail(account, clientId, orderId, orderProjection(sku));
     expect(detail?.order).toMatchObject({ total: quote.totalGross, tax: quote.taxTotal, discount: quote.discountTotalGross,
       lines: [{ quantity: 2, total: { amountMinor: 7600 }, listTotal: { amountMinor: 7800 }, discount: { amountMinor: 200 } }] });
     const header = await account.readCustomerOrder(clientId, orderId);

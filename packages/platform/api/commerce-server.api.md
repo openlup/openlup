@@ -9323,9 +9323,12 @@ interface EvaluationScope {
             kind: "fixed_days";
             days: number;
         };
+        /** Supply both fields on every line for a keyed selection. Array order fixes source ordinals. */
         lines: readonly {
             sku: string;
             quantity: number;
+            lineKey?: string | undefined;
+            mode?: "one_time" | "subscription" | undefined;
         }[];
         deliverySelector: string;
         paymentSelector: string;
