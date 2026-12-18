@@ -359,6 +359,14 @@ Browser previews retain their reference renderer, content defaults and template
 policy. The Auth hook receives that same renderer through its reference shim.
 The standard Auth webhook and the maintained HTTP mail provider verifiers keep their separate signature
 formats and clocks; the generic helper added to `./http` replaces neither.
+
+For `verifyStandardWebhookSignature` from `@openlup/platform/communications`,
+pass the original body and a timestamp in seconds. An injected `now` returns
+milliseconds. The verifier checks each space-separated signature independently.
+It accepts a matching `v1,<base64>` HMAC-SHA256 signature or a legacy bare
+digest and ignores other versions. The default window includes timestamps
+exactly 300 seconds before or after the observation time.
+
 E2 is applied: the payment webhook module delegates these five generic helpers.
 `readRawBody` is the same package function object with its original declared
 `(req: VercelRequest) => Promise<string>` signature; the other four exports are

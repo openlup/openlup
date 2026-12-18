@@ -36,11 +36,32 @@ describe("independent webhook protocol policies", () => {
   it.each([
     { grammar: "version one", prefix: "v1,", auth: true },
     { grammar: "bare member", prefix: "", auth: true },
-    { grammar: "other version", prefix: "v7,", auth: true },
+    { grammar: "version two", prefix: "v2,", auth: false },
+    { grammar: "asymmetric identifier", prefix: "v2a,", auth: false },
+    { grammar: "other version", prefix: "v7,", auth: false },
+    { grammar: "empty version", prefix: ",", auth: false },
+    { grammar: "nested version", prefix: "v1,v1,", auth: false },
   ])("rotation signature grammar: $grammar", async ({ prefix, auth }) => {
     const digest = sign(String(instant));
     expect(await check(material.toString(), `v1,wrong ${prefix}${digest} v1,also-wrong`)).toEqual({ auth });
     expect(await check(material.toString(), "v1,wrong v1,also-wrong")).toEqual({ auth: false });
+  });
+
+  it("checks complete members independently through the communications export", async () => {
+    const secret = "synthetic-test-only";
+    const id = "synthetic";
+    const timestamp = "1700000000";
+    const rawBody = "{}";
+    const digest = createHmac("sha256", secret).update(`${id}.${timestamp}.${rawBody}`).digest("base64");
+    const verify = (signature: string) => communications.verifyStandardWebhookSignature({
+      headers: { id, timestamp, signature }, secret, rawBody, now: () => 1_700_000_000_000,
+    });
+    expect(await verify(`v2,${digest}`)).toBe(false);
+    expect(await verify(`v1,${digest},extra`)).toBe(false);
+    expect(await verify(`v2,${digest} v1,wrong`)).toBe(false);
+    expect(await verify(`v2,wrong v1,${digest}`)).toBe(true);
+    expect(await verify(`v1,${digest} v2,wrong`)).toBe(true);
+    expect(await verify(`v2,wrong ${digest}`)).toBe(true);
   });
 
   it.each([-300, 300, -301, 301])("replay offset %i with Auth milliseconds", async (offset) => {
