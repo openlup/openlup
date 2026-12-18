@@ -857,7 +857,10 @@ search, summary, detail and snapshot reads preserve their existing codecs and
 refusals. The existing recovery and lead-absorption commands keep their limits;
 subscription actions and contact correction still refuse by name. The separate
 `./account-support/read-contracts` entry exposes the existing portable-client and
-Customer 360 read schemas with CSP-safe initialization; it selects no Node driver.
+Customer 360 read schemas with CSP-safe initialization. It selects no Node driver.
+[Portable search and Customer 360 reads](../../packages/core/docs/guide/how-to/build/oms-stores.md)
+are stable. Portable summary and detail schemas, their types and
+`ClientsPortableAdminReadPort` remain experimental.
 `./account-support/contracts` remains type-only. Authentication, machine-read
 governance and optional diagnostic ports remain host composition. No diagnostic
 store or HTTP route is installed by these entries.
@@ -3812,7 +3815,11 @@ evidence, and `readOperatorSummary` for totals alone. Use `listEvidence` for up 
 2,000 open cases ordered by check time and `listCustomer` for up to 100 owned
 open cases ordered by opening time. The reader applies eligibility after the
 limit and keeps stock-secured cases visible. Pass evidence and the observation
-time to `stockWaitHealth` to identify stalls and check notice freshness.
+time to the stable `stockWaitHealth` to compare stalls and notice freshness
+with existing alerts. Its input types `StockWaitReadProjection`,
+`StockWaitReadState` and `StockWaitReadNotice` are stable on both
+`./subscriptions` and `./subscriptions/contracts`. The operator summary,
+admin page and timeline remain experimental.
 
 For managed reads, the PostgreSQL executor needs read access to the columns
 used by each method.
@@ -4448,7 +4455,8 @@ canaries, and emits a deterministic `ShippingRateQualification` receipt.
 
 ### Communications conformance (`@openlup/platform/communications/testing`)
 
-`@openlup/platform/communications/testing` exports
+The stable runner is available from `@openlup/platform/communications`.
+For tests only, `@openlup/platform/communications/testing` exports
 `runCommunicationsAdapterConformance`, `createScriptedCommunicationsFake`,
 `ScriptedCommunicationsTransportError`, and `createInMemoryEmailTransport`.
 Existing 1-argument baseline callers remain unchanged on both

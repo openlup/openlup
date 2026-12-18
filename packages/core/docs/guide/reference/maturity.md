@@ -155,7 +155,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./account-support` | capability | stable |
 | `./account-support/contracts` | capability | experimental |
 | `./account-support/postgres` | capability | stable |
-| `./account-support/read-contracts` | capability | experimental |
+| `./account-support/read-contracts` | capability | stable |
 | `./accounting` | capability | experimental |
 | `./accounting/contracts` | capability | experimental |
 | `./accounting/testing` | capability | testing |
@@ -253,6 +253,15 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./account-support` | `readAccountSupportOperatorSlideMaxDaysOverride` | experimental | no |
 | `./account-support` | `readAccountSupportOperatorSlideMaxDaysPolicy` | experimental | no |
 | `./account-support` | `validateAccountSupportOperatorSlideMaxDays` | experimental | no |
+| `./account-support/read-contracts` | `AdminClientsPortableDetailRequest` | experimental | no |
+| `./account-support/read-contracts` | `AdminClientsPortableDetailResponse` | experimental | no |
+| `./account-support/read-contracts` | `AdminClientsPortableSummaryRequest` | experimental | no |
+| `./account-support/read-contracts` | `AdminClientsPortableSummaryResponse` | experimental | no |
+| `./account-support/read-contracts` | `ClientsPortableAdminReadPort` | experimental | no |
+| `./account-support/read-contracts` | `adminClientsPortableDetailRequestSchema` | experimental | no |
+| `./account-support/read-contracts` | `adminClientsPortableDetailResponseSchema` | experimental | no |
+| `./account-support/read-contracts` | `adminClientsPortableSummaryRequestSchema` | experimental | no |
+| `./account-support/read-contracts` | `adminClientsPortableSummaryResponseSchema` | experimental | no |
 | `./accounting/testing` | `ScriptedAccountingOutcome` | experimental | no |
 | `./catalog` | `AttributeDefinition` | experimental | no |
 | `./catalog` | `CATALOG_CONFORMANCE_RULES` | experimental | no |
@@ -527,7 +536,6 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./commerce/server/native-checkout` | `NativeCheckoutExclusiveDraftRequest` | experimental | no |
 | `./commerce/server/native-checkout` | `NativeCheckoutExclusiveDraftResponse` | experimental | no |
 | `./commerce/server/native-checkout` | `NativeCheckoutQuoteSnapshot` | experimental | no |
-| `./communications/testing` | `runCommunicationsAdapterConformance` | experimental | no |
 | `./composition` | `CheckoutRecoveryStoreJobOptions` | experimental | no |
 | `./composition` | `ComposeStoreJobsOptions` | experimental | no |
 | `./composition` | `CronManifestEntry` | experimental | no |
@@ -850,9 +858,6 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./subscriptions` | `ResolvedCancelOffer` | experimental | no |
 | `./subscriptions` | `StockWaitAdminPage` | experimental | no |
 | `./subscriptions` | `StockWaitOperatorSummary` | experimental | no |
-| `./subscriptions` | `StockWaitReadNotice` | experimental | no |
-| `./subscriptions` | `StockWaitReadProjection` | experimental | no |
-| `./subscriptions` | `StockWaitReadState` | experimental | no |
 | `./subscriptions` | `SubscriberWinbackPolicy` | experimental | no |
 | `./subscriptions` | `SubscriptionEditQuoteTtlMinutesPolicy` | experimental | no |
 | `./subscriptions` | `SubscriptionRescheduleTimeZonePolicy` | experimental | no |
@@ -879,7 +884,6 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./subscriptions` | `selectCatalogProfileCadence` | experimental | no |
 | `./subscriptions` | `simulateNativePurchaseGroupRefund` | experimental | no |
 | `./subscriptions` | `slideTarget` | experimental | no |
-| `./subscriptions` | `stockWaitHealth` | experimental | no |
 | `./subscriptions` | `stockWaitTimeline` | experimental | no |
 | `./subscriptions` | `validateSubscriptionEditQuoteTtlMinutes` | experimental | no |
 | `./subscriptions` | `validateSubscriptionRescheduleTimeZone` | experimental | no |
@@ -890,9 +894,6 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./subscriptions/contracts` | `RenewalTaxPostingSnapshot` | experimental | no |
 | `./subscriptions/contracts` | `StockWaitAdminPage` | experimental | no |
 | `./subscriptions/contracts` | `StockWaitOperatorSummary` | experimental | no |
-| `./subscriptions/contracts` | `StockWaitReadNotice` | experimental | no |
-| `./subscriptions/contracts` | `StockWaitReadProjection` | experimental | no |
-| `./subscriptions/contracts` | `StockWaitReadState` | experimental | no |
 | `./subscriptions/contracts` | `SubscriptionPauseResumeDate` | experimental | no |
 | `./subscriptions/contracts` | `SubscriptionSaveOfferPresentation` | experimental | no |
 

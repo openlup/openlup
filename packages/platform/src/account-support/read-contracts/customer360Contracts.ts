@@ -3,11 +3,8 @@ import { z } from "./validation.js";
 export const SUPPORT_CUSTOMER_360_CONTRACT_VERSION = "support.customer_360.v2" as const;
 
 /**
- * The wire primitives this contract is built from. They are exported so the
- * command half in ./customerSupportCommandContracts.ts bounds its own ids,
- * timestamps and statuses to exactly these definitions rather than restating
- * them, which is the only way the two halves cannot drift apart. Nothing outside
- * this contract pair should reach for them.
+ * Shared wire primitives for Customer 360 reads. Commands reuse these bounds
+ * for identifiers, timestamps and statuses.
  */
 export const idSchema = z.string().trim().min(1).max(160);
 export const datetimeSchema = z.string().datetime({ offset: true });

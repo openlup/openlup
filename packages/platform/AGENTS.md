@@ -35,12 +35,15 @@ or external-write authority. The application's own instructions govern.
 
 ## Subpath maturity
 
+Check symbol exceptions in the [maturity reference](https://github.com/openlup/openlup/blob/main/packages/core/docs/guide/reference/maturity.md).
+Portable summary, detail and the combined read port remain experimental.
+
 | Export | Role | Maturity |
 | --- | --- | --- |
 | `./account-support` | capability | stable |
 | `./account-support/contracts` | capability | experimental |
 | `./account-support/postgres` | capability | stable |
-| `./account-support/read-contracts` | capability | experimental |
+| `./account-support/read-contracts` | capability | stable |
 | `./accounting` | capability | experimental |
 | `./accounting/contracts` | capability | experimental |
 | `./accounting/testing` | capability | testing |

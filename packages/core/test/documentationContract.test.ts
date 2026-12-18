@@ -1529,6 +1529,47 @@ describe("symbol maturity regions against the real repository", { timeout: 180_0
     const report = readFileSync(join(real, "packages", pkg, gatesOf(pkg)[subpath]!.snapshot), "utf8");
     return report.split(/^## /m).find((section) => section.startsWith(`${file}\n`)) ?? "";
   };
+  const symbolsOf = (pkg: string, subpath: string) => {
+    const gates = gatesOf(pkg);
+    const files = new Map<string, string>();
+    for (const section of readFileSync(join(real, "packages", pkg, gates[subpath]!.snapshot), "utf8").split(/^## (?=dist\/)/m).slice(1)) {
+      const file = section.slice(0, section.indexOf("\n"));
+      files.set(file, section.slice(section.indexOf("```ts\n") + 6, section.lastIndexOf("\n```")));
+    }
+    return declaredSymbolMaturities(files, gates[subpath]!.entrypoint, gates[subpath]!.maturity).symbols;
+  };
+
+  it("keeps stable platform reads separate from experimental operations and test support", () => {
+    const check = (path: string, stable: string[], experimental: string[] = []) => {
+      const symbols = symbolsOf("platform", path);
+      for (const name of stable) expect(symbols.get(name)?.maturity, path + " " + name).toBe("stable");
+      for (const name of experimental) expect(symbols.get(name)?.maturity, path + " " + name).toBe("experimental");
+    };
+    check("./account-support/read-contracts", [
+      "CLIENTS_PORTABLE_CONTRACT_VERSION", "SUPPORT_CUSTOMER_360_CONTRACT_VERSION",
+      "adminClientsPortableLifecycleStageSchema", "adminClientsPortableSubjectSchema", "AdminClientsPortableSubject",
+      "adminClientsPortableSearchRequestSchema", "AdminClientsPortableSearchRequest",
+      "adminClientsPortableSearchResponseSchema", "AdminClientsPortableSearchResponse",
+      "idSchema", "datetimeSchema", "nullableDatetimeSchema", "statusSchema",
+      ...["LifecycleStage", "LookupRequest", "Subject", "ContactHealth", "Address", "SearchResponse", "SnapshotResponse"]
+        .flatMap(name => ["customer360" + name + "Schema", "Customer360" + name]),
+      ...["Order", "Subscription", "PaymentTruth", "DunningCase", "Recovery", "AuditEvent"]
+        .map(name => "customer360" + name + "Schema"),
+    ], [
+      "ClientsPortableAdminReadPort",
+      ...["SummaryRequest", "SummaryResponse", "DetailRequest", "DetailResponse"]
+        .flatMap(name => ["adminClientsPortable" + name + "Schema", "AdminClientsPortable" + name]),
+    ]);
+    const projection = ["StockWaitReadState", "StockWaitReadNotice", "StockWaitReadProjection"];
+    const admin = ["StockWaitAdminPage", "StockWaitOperatorSummary"];
+    check("./subscriptions/contracts", projection, admin);
+    check("./subscriptions", [...projection, "stockWaitHealth"], [...admin, "createPostgresStockWaitReads", "stockWaitTimeline"]);
+    check("./pricing", ["createCommerceOfferPricingCache", "CommerceOfferPricingCache", "acquisitionProjectionFreshness"]);
+    check("./storefront", ["decidePendingResume", "PendingResumeDecision"]);
+    check("./communications", ["verifyStandardWebhookSignature", "StandardWebhookHeaders", "runCommunicationsAdapterConformance"]);
+    expect(symbolsOf("platform", "./communications/testing").get("runCommunicationsAdapterConformance")?.maturity).toBe("testing");
+  });
+
   const rowsOf = (body: string) => [...body.matchAll(/^\| `([^`]+)` \| `([^`]+)` \| ([a-z-]+) \| (yes|no) \|$/gm)].map((match) => ({ subpath: match[1]!, symbol: match[2]!, maturity: match[3]!, deprecated: match[4] === "yes" }));
   // Declarations written in the entry file itself are certainly exported by the subpath.
   const entryTags = (pkg: string, subpath: string) => {
@@ -1593,12 +1634,7 @@ describe("symbol maturity regions against the real repository", { timeout: 180_0
     if (found.length === 0) return;
     for (const { pkg, subpath, names, tag } of found) {
       const gates = gatesOf(pkg);
-      const files = new Map<string, string>();
-      for (const section of readFileSync(join(real, "packages", pkg, gates[subpath]!.snapshot), "utf8").split(/^## (?=dist\/)/m).slice(1)) {
-        const file = section.slice(0, section.indexOf("\n"));
-        files.set(file, section.slice(section.indexOf("```ts\n") + 6, section.lastIndexOf("\n```")));
-      }
-      const { symbols } = declaredSymbolMaturities(files, gates[subpath]!.entrypoint, gates[subpath]!.maturity);
+      const symbols = symbolsOf(pkg, subpath);
       for (const name of names) {
         const read = symbols.get(name);
         if (read === undefined) continue; // declared in another package

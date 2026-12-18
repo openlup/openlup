@@ -107,7 +107,7 @@ Provision your PostgreSQL 16+ host profile first (`qualified-admin` or `qualifie
 | `./account-support` | capability | stable |
 | `./account-support/contracts` | capability | experimental |
 | `./account-support/postgres` | capability | stable |
-| `./account-support/read-contracts` | capability | experimental |
+| `./account-support/read-contracts` | capability | stable |
 | `./accounting` | capability | experimental |
 | `./accounting/contracts` | capability | experimental |
 | `./accounting/testing` | capability | testing |

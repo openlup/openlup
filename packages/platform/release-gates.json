@@ -1060,8 +1060,8 @@
     },
     "./account-support/read-contracts": {
       "role": "capability",
-      "maturity": "experimental",
-      "compatibilityPolicy": "experimental",
+      "maturity": "stable",
+      "compatibilityPolicy": "stable",
       "packageSmokeEvidence": [
         "test/account-support/readContracts.test.ts",
         "test/account-support/readContractsBrowserSafety.test.ts"

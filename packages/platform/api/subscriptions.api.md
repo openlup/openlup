@@ -654,9 +654,9 @@ export {};
 ```ts
 import type { PaymentIntentStatus } from "@openlup/core/payment";
 import type { StockWaitCase, StockWaitDeficit } from "./stockWait.js";
-/** @experimental */
+/** State recorded in the stock wait projection. */
 export type StockWaitReadState = StockWaitCase["state"];
-/** @experimental */
+/** Delivery evidence for a stock wait notice. */
 export interface StockWaitReadNotice {
     templateSlug: "subscription-stock-wait-started" | "subscription-stock-wait-resumed";
     status: string;
@@ -664,7 +664,6 @@ export interface StockWaitReadNotice {
     updatedAt: string;
 }
 /** Compact read evidence. Snapshot, recipient and command bindings stay server-side.
- * @experimental
  */
 export interface StockWaitReadProjection {
     schemaVersion: 2;
@@ -2094,7 +2093,7 @@ export declare function createPostgresStockWaitReads(options: {
 };
 /** Healthy wait evidence requires a current shortage, a recent check and
  * confirmed or fresh notice evidence. The clock is inclusive at 30 minutes.
- * @experimental
+ * Compare the returned evidence against host alerts without changing them.
  */
 export declare function stockWaitHealth(rows: readonly StockWaitReadProjection[], now: Date): {
     evidence: {

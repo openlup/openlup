@@ -335,7 +335,7 @@ export declare function runConsentPushPortConformance(subjects: readonly Consent
 ## dist/communications/testing/index.d.ts
 
 ```ts
-/** @experimental Offline communications adapter conformance and scripted transport fake. */
+/** Test-only re-export of the offline conformance runner from ./communications. */
 export { runCommunicationsAdapterConformance } from "../adapterConformance.js";
 export type { CommunicationsAdapterConformanceEvidence, CommunicationsAdapterConformanceSubject, CommunicationsConformanceOptions, CommunicationsQualification, CommunicationsQualificationLedgerEntry, EmailFaultCertificationHarness, EmailFullCertificationScenarios, } from "../adapterConformance.js";
 export { createInMemoryEmailTransport } from "../emailTransport.js";
