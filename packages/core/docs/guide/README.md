@@ -1,7 +1,9 @@
 # OpenLup guide
 
-OpenLup is subscription-first, open-source commerce for direct-to-consumer
-brands that sell physical products. This guide explains how to install,
+OpenLup is the open-source AI commerce engine: your coding agent builds the
+store in your own code, buying agents get honest terms, and subscriptions run
+themselves. It is subscription-first commerce for direct-to-consumer brands that
+sell physical products. This guide explains how to install,
 compose, extend, operate and upgrade the `@openlup/*` packages.
 
 **Status: stable 1.x.** Read the [API stability policy](reference/stability.md#public-api),

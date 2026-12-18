@@ -4,7 +4,7 @@ Decide whether OpenLup fits the application you want to build.
 
 ## What OpenLup is and who it is for
 
-OpenLup is open-source, subscription-first commerce for physical products. It is for TypeScript developers and commerce teams building replenishment, curated boxes or other recurring purchases who want to own their application. Your application owns its brand, storefront, catalogue, local policies and integrations; OpenLup supplies reusable engines and contracts.
+OpenLup is an open-source AI commerce engine with subscription-first commerce for physical products. It is for TypeScript developers and commerce teams building replenishment, curated boxes or other recurring purchases who want to own their application. Your application owns its brand, storefront, catalogue, local policies and integrations; OpenLup supplies reusable engines and contracts.
 
 ## What it gives you
 
