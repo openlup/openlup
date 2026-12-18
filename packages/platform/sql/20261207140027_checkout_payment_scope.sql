@@ -529,6 +529,7 @@ BEGIN
     RAISE EXCEPTION 'payment_control_provider_attempt_prepare_invalid_flow' USING ERRCODE = '22023';
   END IF;
 
+  PERFORM public.payment_provider_lock_aggregate(p_settlement_intent_id);
   payment_scope:=public.commerce_checkout_payment_scope_v1(p_settlement_intent_id);
   IF payment_scope IS NOT NULL AND (
     payment_scope IS DISTINCT FROM p_request_payload->'paymentScope'
@@ -536,7 +537,11 @@ BEGIN
     OR p_request_payload->>'mode' IS DISTINCT FROM 'test'
     OR NOT EXISTS (
       SELECT FROM public.commerce_settlement_intents i JOIN public.payment_provider_states ps ON ps.id=i.id JOIN public.commerce_orders o ON o.id=i.order_id
-      WHERE i.id=p_settlement_intent_id AND i.channel_key=p_provider AND
+      WHERE i.id=p_settlement_intent_id AND i.channel_key=p_provider
+        AND p_request_payload->'amountMinor'=to_jsonb(i.amount_minor) AND i.amount_minor=o.total_amount_minor
+        AND p_request_payload->>'currency'=i.currency_code AND i.currency_code=o.currency_code
+        AND i.currency_code=payment_scope->>'currency'
+        AND p_request_payload#>>'{methodSelection,family}'=payment_scope->>'methodKey' AND
         (ps.target_kind='subscription_cycle' AND p_request_payload->>'purpose'='renewal-unattended'
          OR ps.target_kind='one_time_order' AND p_request_payload->>'purpose'='initial'
            AND p_request_payload->>'clientId'=o.client_id::text AND p_request_payload->>'orderRef'=o.id::text))
@@ -561,8 +566,6 @@ BEGIN
     COALESCE(p_payment_method_ref, '') || '|' ||
     v_request_payload::text
   );
-
-  PERFORM public.payment_provider_lock_aggregate(p_settlement_intent_id);
 
   IF v_inline_retry AND EXISTS(SELECT 1 FROM public.commerce_settlement_intents i
     JOIN public.commerce_orders o ON o.id=i.order_id WHERE i.id=p_settlement_intent_id
@@ -881,6 +884,7 @@ BEGIN
   payment_scope:=public.commerce_checkout_payment_scope_v1(v_settlement_intent_id);
   IF payment_scope IS NOT NULL AND p_event_type IN ('payment.succeeded','payment.failed','payment.requires_action') AND (
     p_provider IS DISTINCT FROM payment_scope->>'providerKey'
+    OR (p_event_type='payment.succeeded' AND p_payload->'cardOnly' IS DISTINCT FROM 'true'::jsonb)
     OR p_payload->'livemode' IS DISTINCT FROM 'false'::jsonb
     OR p_payload->'providerAccountRef' IS DISTINCT FROM payment_scope->'accountRef'
     OR NOT EXISTS (
@@ -999,7 +1003,10 @@ BEGIN
  IF s.status NOT IN ('succeeded','partially_refunded','refunded','disputed') THEN
   RAISE EXCEPTION 'payment_control_result_refund_or_dispute_requires_success' USING ERRCODE='22023'; END IF;
  SELECT * INTO purchase FROM public.commerce_orders WHERE id=i.order_id;
- payment_scope:=purchase.metadata#>'{quoteSnapshot,quote,context,paymentScope}';
+ payment_scope:=public.commerce_checkout_payment_scope_v1(i.id);
+ -- Renewal cycle snapshots do not carry the initial order's refundable positions.
+ IF payment_scope IS NOT NULL AND s.target_kind='subscription_cycle' AND p_result_status<>'disputed' THEN
+  RAISE EXCEPTION 'payment_renewal_refund_positions_required' USING ERRCODE='22023'; END IF;
  IF payment_scope IS NOT NULL AND p_payment_event_id IS NULL THEN
   RAISE EXCEPTION 'payment_refund_evidence_required' USING ERRCODE='22023'; END IF;
  IF p_payment_event_id IS NOT NULL THEN

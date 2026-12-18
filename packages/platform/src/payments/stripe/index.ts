@@ -335,8 +335,12 @@ function mapVerifiedStripeEvent(raw: Record<string, unknown>, ownAccountRef?: st
   // The donor normalizer constructs this filtered carrier outside event identity.
   const fingerprint = createHash("sha256").update(JSON.stringify(result)).digest("hex");
   const providerChargeId = readStripeObjectRef(object.latest_charge);
+  const expandedMethod = object.payment_method && typeof object.payment_method === "object"
+    ? (object.payment_method as { type?: unknown }).type : undefined;
+  const cardOnly = Array.isArray(object.payment_method_types) && object.payment_method_types.length === 1
+    && object.payment_method_types[0] === "card" && (expandedMethod === undefined || expandedMethod === "card");
   const providerAuditPayload = raw.type === "payment_intent.succeeded" && occurred !== null
-    ? { ...normalized.rawPayload, ...(providerChargeId?.trim() ? { providerChargeId } : {}),
+    ? { ...normalized.rawPayload, ...(cardOnly ? { cardOnly } : {}), ...(providerChargeId?.trim() ? { providerChargeId } : {}),
       captureTimeBasis: typeof raw.created === "number" && Number.isSafeInteger(raw.created)
       ? "signed_event_v1" : "invalid_event_time" }
     : normalized.rawPayload;

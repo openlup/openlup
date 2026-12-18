@@ -1321,8 +1321,8 @@ it('binds a mixed test Stripe capture to its original card and renews only the r
   const reads: string[] = [];
   const cardFailure = { code: 'card_declined', decline_code: 'insufficient_funds' };
   let decline = false, loseResponse = false, checkoutDeclined = false;
-  const adapter = (account: string) => createStripePaymentAdapter({
-    webhookSigningSecrets: [webhookSecret], mode: 'test', supportedCurrencies: ['USD'],
+  const adapter = (account: string, currency = 'USD') => createStripePaymentAdapter({
+    webhookSigningSecrets: [webhookSecret], mode: 'test', supportedCurrencies: [currency],
     client: {
       ownAccountRef: account,
       async ensureCustomer() { return 'cus_test_mixed'; },
@@ -1344,6 +1344,11 @@ it('binds a mixed test Stripe capture to its original card and renews only the r
       },
     },
   });
+  const incompatible = await composeNativeBindings(connection.href, { secureCookies: false, originFor: () => null },
+    config, { current: randomUUID() }, undefined, {
+      taxLifecycle: createUsTaxLifecycleBridge({ config }), paymentAdapter: adapter(ownAccountRef, 'EUR'), paymentRailMode: 'test',
+      captureDirectory: join(scratch, 'stripe-other-currency'),
+    });
   const paymentAdapter = adapter(ownAccountRef);
   const taxLifecycle = createUsTaxLifecycleBridge({ config });
   const bindings = await composeNativeBindings(connection.href, { secureCookies: false, originFor: () => null },
@@ -1353,16 +1358,25 @@ it('binds a mixed test Stripe capture to its original card and renews only the r
   const actor = { customerRef: null, operatorRef: null, requesterKey: 'b'.repeat(64), requestOrigin: baseURL };
   let commandKey = randomUUID();
   const call = (action: string, payload: object) => dispatchAction(bindings, action, payload, { actor, commandKey, config });
+  try {
+    expect(await dispatchAction(incompatible, 'offer.validate', input, { actor, commandKey, config }))
+      .toMatchObject({ ok: false, code: 'purchase_mode_unavailable' });
+    expect(attempts).toHaveLength(0);
+  } finally { await incompatible.close(); }
   function paymentEvent(attempt: typeof attempts[number], withMethod = false,
-    override: { account?: string; live?: boolean; amount?: number; failed?: boolean } = {}) {
+    override: { account?: string; live?: boolean; amount?: number; failed?: boolean; bank?: boolean; refund?: boolean } = {}) {
     const created = Math.floor(Date.now() / 1000);
-    const rawBody = Buffer.from(JSON.stringify({ id: 'evt_' + randomUUID(), type: override.failed ? 'payment_intent.payment_failed' : 'payment_intent.succeeded',
+    const rawBody = Buffer.from(JSON.stringify({ id: 'evt_' + randomUUID(), type: override.refund ? 'charge.refunded' : override.failed ? 'payment_intent.payment_failed' : 'payment_intent.succeeded',
       created, livemode: override.live ?? false, account: override.account,
-      data: { object: { id: attempt.id, latest_charge: 'ch_' + attempt.id, metadata: attempt.metadata, amount: override.amount ?? attempt.amount,
+      data: { object: override.refund ? { id: 'ch_' + attempt.id, payment_intent: attempt.id, currency: attempt.currency,
+        amount: attempt.amount, amount_refunded: attempt.amount } : {
+        id: attempt.id, latest_charge: 'ch_' + attempt.id, metadata: attempt.metadata, amount: override.amount ?? attempt.amount,
+        payment_method_types: ['card'],
         currency: attempt.currency, customer: attempt.customer,
         ...(override.failed ? { amount_received: 0, last_payment_error: cardFailure, status: 'requires_payment_method' }
           : { amount_received: override.amount ?? attempt.amount, status: 'succeeded' }),
-        ...(withMethod ? { payment_method: 'pm_test_mixed', setup_future_usage: 'off_session' } : {}) } } }));
+        ...(withMethod ? { payment_method: override.bank ? { type: 'us_bank_account', id: 'pm_ach' } : 'pm_test_mixed',
+          setup_future_usage: 'off_session' } : {}) } } }));
     const signature = createHmac('sha256', webhookSecret).update(created + '.' + rawBody.toString()).digest('hex');
     return () => bindings.paymentWebhook.receive({ rawBody, receivedAt: new Date().toISOString(),
       headers: { 'stripe-signature': 't=' + created + ',v1=' + signature } });
@@ -1397,7 +1411,7 @@ it('binds a mixed test Stripe capture to its original card and renews only the r
       cfg[field] = prior;
     }
     expect(await resume()).toMatchObject({ ok: true, value: { orderRef, paymentHandoff: made.value.paymentHandoff } });
-    for (const invalid of [{ account: 'acct_other' }, { live: true }, { amount: expectedTotal.amountMinor - 1 }]) {
+    for (const invalid of [{ account: 'acct_other' }, { live: true }, { bank: true }, { amount: expectedTotal.amountMinor - 1 }]) {
       await paymentEvent(attempts[0]!, true, invalid)();
       expect((await installer!.query(`SELECT o.status, EXISTS(SELECT 1 FROM public.payment_method_refs m
         WHERE m.client_id=o.client_id) AS saved FROM public.commerce_orders o WHERE o.id=$1`, [orderRef])).rows)
@@ -1477,6 +1491,10 @@ it('binds a mixed test Stripe capture to its original card and renews only the r
       const settle = paymentEvent(request);
       expect(await settle()).toMatchObject({ status: 200 });
       expect(await settle()).toMatchObject({ status: 200 });
+      const beforeRefund = taxLifecycle.stats();
+      expect(await paymentEvent(request, false, { refund: true, account: 'acct_other' })()).toMatchObject({ status: 503 });
+      expect(await paymentEvent(request, false, { refund: true })()).toMatchObject({ status: 503 });
+      expect(taxLifecycle.stats()).toEqual(beforeRefund);
       expect((await installer!.query(`SELECT op.state, item.quantity FROM public.subscription_renewal_operations op
         JOIN public.commerce_orders o ON o.renewal_operation_id=op.id JOIN public.commerce_order_items item ON item.order_id=o.id
         WHERE op.id=$1`, [op.id])).rows).toEqual([{ state: 'succeeded', quantity: 1 }]);

@@ -40,6 +40,7 @@ export function matchesMixedConfiguration(context: Record<string, unknown>, conf
 export function matchesMixedPaymentScope(context: Record<string, unknown>, config: StoreConfig, adapter?: PaymentAdapter): boolean {
   return matchesMixedConfiguration(context, config) && adapter?.capabilities.providerKind === 'stripe'
     && adapter.accountScope?.mode === 'test' && adapter.accountScope.accountRef === config.purchase.taxExclusive?.paymentAccountRef
+    && adapter.capabilities.supportedCurrencies.includes(config.market.currency)
     && adapter.capabilities.unattended === 'supported' && adapter.capabilities.readback === 'supported';
 }
 

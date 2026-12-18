@@ -254,7 +254,8 @@ If the provider result is unknown, reconcile the prepared attempt. An empty
 lookup cannot authorize another charge. A declined renewal needs merchant
 review. The automatic retry driver skips these net-price agreements.
 
-For a refund made at Stripe, reconcile the verified event with the exact paid
+Escalate refunds of renewals for manual reconciliation. For the initial
+order refunded at Stripe, reconcile the verified event with the exact paid
 units and any refunded shipping. The host needs a matching tax adapter with
 line reversal and recovery support. Reuse the same refund key after an
 interruption. Missing evidence or a dispute requires investigation. Keep the

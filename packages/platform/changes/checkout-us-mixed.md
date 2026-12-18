@@ -14,6 +14,6 @@ For a mixed US order with Stripe test cards, also apply
 `20261207140027_checkout_payment_scope.sql`. Update the host and renewal
 worker together. Set the adapter's own account reference to the test account
 in the store's USD payment limits. Keep that account available for recovery.
-The operator can reconcile signed refunds against explicit paid positions
+The operator can reconcile signed initial-order refunds against paid positions
 with a tax adapter that supports line reversals and recovery. Live sales and
 store-initiated Stripe refunds remain outside this flow.

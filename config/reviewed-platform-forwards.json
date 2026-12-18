@@ -17358,7 +17358,7 @@
     },
     {
       "path": "db/platform/migrations/20261207140027_checkout_payment_scope.sql",
-      "sha256": "a071be595bc0293b0e20cf26ad19b47a0ebfdc2ea5e5a85f2a21bf5da2128353",
+      "sha256": "19964b468dcb14d673244c19f45c9c869e9c2a31a8ff9712c1ef5de8606ac363",
       "functions": [
         {
           "signature": "public.commerce_checkout_us_mixed_v1(jsonb,uuid)",
@@ -17388,17 +17388,17 @@
         {
           "signature": "public.payment_provider_attempt_prepare(text,uuid,text,text,text,text,text,jsonb)",
           "beforeSha256": "62d79901ee8051339d3e68ff7bf59fb53b01371e871329b9855ee4f38ca80d82",
-          "afterSha256": "5f5424d819dd7135658a4e1c14e252fba2f701886971a717a6a2069c33588fcc"
+          "afterSha256": "494ebde16eb75171a05c5174850f642960cd2d3b467173a59e21a6446bef5982"
         },
         {
           "signature": "public.payment_provider_event_ingest(text,text,text,text,uuid,uuid,integer,text,boolean,jsonb)",
           "beforeSha256": "53d87b73a26e7cec4555ce471fafde0766c85dd9741f061b181a99fcccb5fcb3",
-          "afterSha256": "1112a2bdd1be5490117681c2461ddc15fba1f07183130570b06576073aaa2086"
+          "afterSha256": "cb976c2997c39eef2ce5e499a5341e3b93c2c81155ed28054425471955b503e0"
         },
         {
           "signature": "public.payment_refund_apply_result(text,uuid,uuid,text,timestamptz,text,text,text)",
           "beforeSha256": "73b8eef08398798e225f27e6281f3cb23b9114fd7c858c8eee9fd19082d85765",
-          "afterSha256": "812e4edcc9c120b8c3102b4d84f429df2093c883d0dca9e18c8801f69a83d9ba"
+          "afterSha256": "9fd3cc026ba2cc632f635d1cde81017e2fca0a461c876c9f3dd914852120b9cd"
         },
         {
           "signature": "public.payment_order_refund(uuid,text,text,text,jsonb,text,text,text[])",

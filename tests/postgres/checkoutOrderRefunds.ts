@@ -107,15 +107,18 @@ async function scopedRefundFixture(env: UsMixedInstallation) {
   const { orderId, clientId, total, paymentScope, taxPostingSnapshot: posted } =
     await makeUsMixedOrder(env, { stripe: true, paidShipping: true, quantity: 2 });
   const created = Math.floor(Date.now() / 1000), at = new Date(created * 1000).toISOString();
-  const request = { mode: "test", purpose: "initial", paymentScope, clientId, orderRef: orderId };
+  const request = { mode: "test", purpose: "initial", paymentScope, clientId, orderRef: orderId,
+    amountMinor: total, currency: "USD", methodSelection: { family: "card" } };
   const provider = stripePaymentCapabilities.providerKind, key = randomUUID(), hash = "b".repeat(64);
   const { paymentIntent } = await call(env.runtime, "payment_provider_intent_create", [
     `intent:${orderId}`, "one_time_order", orderId, null, null, total, "USD", {}, provider, at,
   ]);
-  await expect(call(env.runtime, "payment_provider_attempt_prepare", [
-    `swapped:${orderId}`, paymentIntent.id, provider, key, hash, "one_time_payment", null,
-    { ...request, paymentScope: { ...paymentScope, installationRef: randomUUID() } },
-  ])).rejects.toThrow("payment_provider_scope_mismatch");
+  for (const mismatch of [{ paymentScope: { ...paymentScope, installationRef: randomUUID() } },
+    { amountMinor: total + 1 }, { amountMinor: undefined }, { currency: "EUR" }, { methodSelection: { family: "wallet" } }]) {
+    await expect(call(env.runtime, "payment_provider_attempt_prepare", [
+      `swapped:${orderId}`, paymentIntent.id, provider, key, hash, "one_time_payment", null, { ...request, ...mismatch },
+    ])).rejects.toThrow("payment_provider_scope_mismatch");
+  }
   const { paymentAttempt } = await call(env.runtime, "payment_provider_attempt_prepare", [
     `prepare:${orderId}`, paymentIntent.id, provider, key, hash, "one_time_payment", null, request,
   ]);
@@ -135,7 +138,7 @@ async function scopedRefundFixture(env: UsMixedInstallation) {
     return ingress.receive({ rawBody, headers: { "stripe-signature": `t=${created},v1=${digest}` }, receivedAt: at });
   };
   expect(await receive(randomUUID(), "payment_intent.succeeded",
-    { id: payment, amount_received: total, latest_charge: charge })).toMatchObject({ status: 200 });
+    { id: payment, amount_received: total, latest_charge: charge, payment_method_types: ["card"] })).toMatchObject({ status: 200 });
   const { command } = harness(env, orderId);
   const link = (...positions: number[]) => ({ ...command(...positions), providerEventId: randomUUID() });
   return { orderId, total, posted, link,

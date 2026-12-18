@@ -578,4 +578,14 @@ test('createCardPaymentIntentClient pins card-only payment_method_types and auto
   assert.equal(calls[0]!.params.capture_method, 'automatic');
   assert.equal('automatic_payment_methods' in calls[0]!.params, false);
   assert.equal(created.client_secret, 'pi_test_1_secret_transient');
+  assert.equal('confirm' in calls[0]!.params, false);
+
+  const renewal = { amount: 5899, currency: 'usd', metadata: { orderRef: 'ord-2' }, customer: 'cus_1', offSession: true };
+  await assert.rejects(client.createPaymentIntent(renewal, { idempotencyKey: 'idem-card-2' }), { message: integrityRefusal });
+  await client.createPaymentIntent({ ...renewal, paymentMethod: 'pm_1' }, { idempotencyKey: 'idem-card-2' });
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1]!.params, { amount: 5899, currency: 'usd', customer: 'cus_1', metadata: renewal.metadata,
+    payment_method_types: ['card'], capture_method: 'automatic', payment_method: 'pm_1', off_session: true, confirm: true });
+  assert.equal(new CardRejection('card_declined').type, 'StripeCardError');
+  assert.equal(new CardRejection('payment_intent_unexpected_state').type, undefined);
 });
