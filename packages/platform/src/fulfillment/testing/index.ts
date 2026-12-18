@@ -1,4 +1,4 @@
-/** @experimental Development-preview, offline fulfillment adapter certification. */
+/** @experimental Offline fulfillment adapter certification. */
 export { runFulfillmentAdapterConformance } from "../adapterConformance.js";
 export { createCapturedFulfillmentAdapter } from "../capturedAdapter.js";
 export type { CapturedFulfillmentCommand } from "../capturedAdapter.js";
