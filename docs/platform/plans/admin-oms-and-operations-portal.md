@@ -1,6 +1,6 @@
 # Admin OMS and Operations Portal Plan
 
-Status: Approved architectural master plan (consolidated after 3-round review)
+Status: Implemented (PR #1730, merge commit 46648af89, 2026-12-18; FE hardening follow-up in feat/portals-fe-hardening)
 Date: 2026-12-14
 Scope: Phased Admin & OMS Control Plane covering P0 (OMS queue, rich order detail over existing `@openlup/platform/commerce` builders, notes rail, holds, shipments, cancellations/refunds, customers, dunning recovery, Vite React admin workspace, operator OTP/OIDC, Agent-DX) and P1 (returns/RMA, communications preview/replay, privacy/DSAR, settings UI, catalog/stock, system diagnostics & cron triggers).
 Baseline: `1.13.0` neutral OpenLup repository.
@@ -95,6 +95,17 @@ Run at both P0 and P1 checkpoints:
 - **No Breaking Changes to `control_plane_v1`**: Existing `omsControlPlane.ts` callers (`hold_created`, `hold_released`, `order_cancelled`, `order_refunded`) keep their exact wire schemas and SQL constraints unchanged.
 - **Additive Tables Only**: `commerce_order_notes` and Wave 0 `platform_sessions` add zero breaking migrations to existing orders or customer tables.
 - **Capability-Driven UI Degradation**: Admin sections backed by optional adapters (returns, communications replay, payment dunning) inspect `/api/configuration` capabilities and render clear "not configured" diagnostics instead of throwing.
+
+## Delivery Status & Follow-Up Alignment
+
+- **Delivered in PR #1730 (`46648af89`)**:
+  - `public.commerce_order_notes` (`20261207140025_commerce_order_notes.sql`) with DSAR redaction and Cloud first-admin bootstrap seam.
+  - PostgreSQL OMS `listOrders`/`getOrderDetail`/`addNote` (`createPostgresCommerceOmsControlPlane`) + 5,000-row server-side RFC-4180 CSV export.
+  - 30 starter `operator.*` actions with synchronous `revokeByPrincipal` on customer email correction and admin removal, plus lazy-loaded React 18 Admin OMS workspace (`examples/neutral-store/client/admin/`).
+- **Compatibility Notes**:
+  - Legacy `#operator-sign-in`, `#orders`, and `#customers` forms in `examples/neutral-store/client/pages/operator.ts` stay mounted alongside `#admin-workspace-root` because existing required browser suites (`acquisition.spec.ts`, `native-operator.proof.ts`, `native-intake.proof.ts`, `native-acquisition.proof.ts`, `journey.spec.ts`, `e4.spec.ts`) exercise them directly.
+  - Code splitting uses dynamic `import('../admin/mount.ts')` with `React.createElement` without adding `@vitejs/plugin-react` overhead to `examples/neutral-store/vite.config.ts`.
+- **FE Hardening Follow-Up (`feat/portals-fe-hardening`)**: `AbortSignal` support in `act`/`actWithNewKey`/`callAdminOp`, stale-response and cross-order/cross-customer async race guards across Admin views, double-submit `busy` guards, `role="dialog"` + `aria-modal="true"` + `Escape` + focus-trap + focus restoration on Order & Customer drawers, bundle-isolation guardrail test, and drawer a11y E2E coverage.
 
 ## Prerequisites Outside This Plan (AI Commerce Builder & OpenLup Cloud)
 
