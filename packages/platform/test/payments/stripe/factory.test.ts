@@ -102,6 +102,21 @@ describe("opt-in payment factory", () => {
     expect(await adapter.verifyPort.verifyAndNormalize(signed(event("payment_intent.succeeded", {}, { livemode: true })))).toEqual({ kind: "refusal", reason: "unsupported-event" });
     expect(() => createStripePaymentAdapter({ ...config, toleranceSeconds: NaN })).toThrow();
   });
+  it("keeps only the successful charge reference for later refund matching", async () => {
+    const { adapter } = subject();
+    const verify = (latest_charge: unknown) =>
+      adapter.verifyPort.verifyAndNormalize(signed(event("payment_intent.succeeded", { latest_charge })));
+    const original = await verify(undefined);
+    for (const reference of ["ch_capture", { id: "ch_capture", receipt_email: "private" }]) {
+      const observed = await verify(reference);
+      expect(observed).toMatchObject({ kind: "money", providerAuditPayload: { providerChargeId: "ch_capture" },
+        fingerprint: "fingerprint" in original ? original.fingerprint : undefined });
+      expect(JSON.stringify(observed)).not.toContain("private");
+    }
+    for (const malformed of [undefined, " ", { id: 1 }]) {
+      expect(await verify(malformed)).not.toHaveProperty("providerAuditPayload.providerChargeId");
+    }
+  });
   it("projects capture time from a verified whole-second success event outside event identity", async () => {
     const { adapter, config } = subject();
     const success = (extra: Record<string, unknown>) => signed(event("payment_intent.succeeded", {}, extra));
@@ -193,8 +208,10 @@ describe("opt-in payment factory", () => {
   });
   it("observes explicit cumulative refunds and refuses missing evidence", async () => {
     const { adapter } = subject();
-    const verify = (amount?: number) => adapter.verifyPort.verifyAndNormalize(signed(event("charge.refunded", { id: "ch_fixture", payment_intent: "pi_fixture", amount_refunded: amount })));
+    const verify = (amount?: number) => adapter.verifyPort.verifyAndNormalize(signed(event("charge.refunded",
+      { id: "ch_fixture", payment_intent: "pi_fixture", amount_refunded: amount }, { livemode: false, account: "acct_fixture" })));
     for (const amount of [500, 1200, 2599]) expect(await verify(amount)).toMatchObject({ kind: "money", outcome: "refunded", providerPaymentRef: "pi_fixture",
+      providerAuditPayload: { livemode: false, providerAccountRef: "acct_fixture" },
       refund: { kind: "cumulative-snapshot", operationId: "ch_fixture", originalPaymentMoney: { amountMinor: 2599, currency: "EUR" }, refundedMoney: { amountMinor: amount, currency: "EUR" } } });
     expect(await verify()).toEqual({ kind: "refusal", reason: "malformed" });
     expect(await verify(3000)).toEqual({ kind: "refusal", reason: "malformed" });

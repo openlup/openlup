@@ -59,7 +59,7 @@ import type { CreateExclusiveQuoteResponse } from '@openlup/platform/commerce/se
 import type { CreateQuoteResponse } from '@openlup/platform/pricing';
 import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, paidOrderState, repairPaidActivation } from './acquisition-predecessors.ts';
 import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type VerifiedActor } from './bindings.ts';
-import { createUsTaxLifecycleBridge, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
+import { createUsTaxLifecycleBridge, matchesMixedPaymentScope, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
 import { composeWebhookWithTaxLifecycle, createTaxTransactionWebhookProcessor } from './tax-transactions.ts';
 import type { IncomingMessage } from 'node:http';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
@@ -247,7 +247,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     taxLifecycle?: UsTaxLifecycleBridge;
     channelKey?: string;
     paymentRail?: PostgresProviderPaymentRail;
-    /** Only the explicitly injected offline card fixture can exercise US mixed purchases. */
+    /** The offline fixture uses an explicit marker. Provider test accounts use the adapter scope. */
     paymentAdapter?: PaymentAdapter & { offlineMixedCard?: true };
     paymentRailMode?: 'test' | 'live';
     paymentElement?: ApplicationBindings['paymentElement'];
@@ -531,9 +531,11 @@ export async function composeNativeBindings(connectionString: string, origin: Or
             if (!context || !isAcceptedSubscriptionPurchase(storedQuote)) return;
             const methodRef = event.reusableMethod?.providerMethodRef?.trim();
             if (context.purchaseSelection) {
-              // Legacy selections stay on the sandbox. The controlled card and operator
-              // repair share one lookup of the original verified attempt and saved method.
-              if (!methodRef || !offlineMixedCard || context.paymentChannel !== 'offline_card') return;
+              // Legacy selections stay on the sandbox. Both card paths and operator
+              // repair share a lookup of the original verified attempt and saved method.
+              const permitted = context.paymentChannel === 'offline_card' ? offlineMixedCard
+                : context.paymentChannel === 'stripe' && mode === 'test' && matchesMixedPaymentScope(context, config, adapter);
+              if (!methodRef || !permitted) return;
               const result = await repairPaidActivation(pool, config, order.id);
               if (result?.renewalAttachment !== 'complete') throw new Error('starter_renewal_attachment_pending');
               return;
@@ -1105,6 +1107,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     ...(Object.keys(ownedSeams).length > 0 ? { ownedSeams } : {}),
     sandboxPayments: sandboxWrites,
     offlineMixedQuotes: exclusiveTax?.offline === true,
+    scopedMixedQuotes: !!exclusiveTax && !!taxProcessor && activePaymentRail?.mode === 'test' && channelKey === 'stripe',
     resolveCatalogue: storefront.resolveCatalogue,
     async readAvailability(config, sku) {
       const stock = await createPostgresStockAvailability(pool, { sourceKey: `starter-demo:${config.id}`,

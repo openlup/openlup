@@ -227,6 +227,43 @@ This exercise does not enable live payments, multiple schedules, promotions
 or boxes. Refund evidence produces position corrections for the host.
 External refund dispatch and tax reversal still require separate qualification.
 
+## Exercise the same US order with Stripe test cards
+
+Apply `20261207140027_checkout_payment_scope.sql` and keep the same offer,
+prices, cart and shipping threshold. Set `purchase.taxExclusive.channelKey`
+and `providerKey` to `stripe` and `mode` to `test`. Match `installationRef` and
+`paymentAccountRef` to the installed USD limits for the `card` method.
+Supply one `createStripePaymentAdapter` with that client's `ownAccountRef`,
+webhook verification and USD support. Use the same account in the worker.
+Keep the quote acceptance keyring and tax lifecycle available for recovery.
+Never enable `offlineMixedCard` for Stripe.
+
+From the platform checkout, run the installed starter with scripted transport.
+
+```sh
+npm run test:hosted -- tests/postgres/neutralStoreOwnedAdapters.test.ts --testNamePattern='mixed test Stripe'
+```
+
+Check one initial charge of $64.36 and two renewals of $58.99 at the controlled
+rate. For a provider tax calculation, compare the posted lines to the approved
+quote. Resume the original order after interrupted confirmation. A changed
+account or an unknown outcome requires investigation. Never create a second
+charge to recover the first. Keep the original account available after
+disabling new purchases.
+
+For a refund already issued externally, call `reconcileStripeOrderRefund`
+in `host/tax-transactions.ts` with `db`, `taxLifecycle` and a command containing
+`orderId`, `idempotencyKey`, `providerEventId` and the explicit paid `target`.
+Use the signed cumulative event for that increment and its original capture.
+Include shipping only when refunded. Reuse the command after a lost reply.
+The tax adapter must support line reversals and recovery. The in-memory
+fixture cannot perform this correction. Pause on disputes, missing evidence
+or an unconfirmed reversal. Leave the balance unknown until reconciled.
+
+Scripted checks do not qualify an external account. Verify browser confirmation,
+signed events, renewals and refunds separately with an authorized test account.
+Keep live sales and store-initiated Stripe refunds disabled.
+
 ## Offer separate renewal intervals
 
 Use one plan when every recurring item ships together. For different intervals,

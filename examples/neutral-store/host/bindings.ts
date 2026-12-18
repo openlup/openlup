@@ -97,6 +97,7 @@ export interface ApplicationBindings {
   sandboxPayments?: boolean;
   /** A controlled tax quote does not authorize opening a payment. */
   offlineMixedQuotes?: boolean;
+  scopedMixedQuotes?: boolean;
   /** Optional programmatic auth handlers & capabilities manifest; never serialized directly over HTTP. */
   authHandlers?: HostAuthHandlers;
   actions: Partial<Record<ManagedOperation, ActionBinding>>;
@@ -340,7 +341,7 @@ export async function dispatchAction(
     // A native receipt is still recoverable when a store switches off new v2 purchases.
     const receiptReader = operation === 'checkout.create' && action?.readsCheckoutReceipt;
     const selectionAvailable = context.config.purchase.taxBasis === 'tax_exclusive'
-      ? operation === 'offer.validate' && bindings.offlineMixedQuotes : bindings.sandboxPayments;
+      ? operation === 'offer.validate' && (bindings.offlineMixedQuotes || bindings.scopedMixedQuotes) : bindings.sandboxPayments;
     if (preCheck.selection && !receiptReader && (context.config.offer.purchaseSelectionVersion !== 2 || !action || !selectionAvailable)) {
       return { ok: false, code: 'purchase_mode_unavailable' };
     }

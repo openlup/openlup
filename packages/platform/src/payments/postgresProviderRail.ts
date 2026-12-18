@@ -69,12 +69,21 @@ export function createPostgresProviderPaymentRail(input: {
     async execute(request: Parameters<PaymentAttemptPort["execute"]>[0]) {
       input.adapter.attemptPort.validateInput(request);
       if (request.mode !== input.mode) throw new Error("payment_provider_mode_mismatch");
+      const selected = request.paymentScope;
+      const scope = selected && {
+        installationRef: selected.installationRef, channelKey: selected.channelKey, methodKey: selected.methodKey,
+        providerKey: selected.providerKey, accountRef: selected.accountRef, mode: selected.mode, currency: selected.currency,
+      };
+      if (scope && (scope.providerKey !== provider || scope.channelKey !== provider || scope.mode !== input.mode
+        || scope.currency !== request.money.currency || scope.methodKey !== request.methodSelection?.family
+        || !scope.installationRef || !scope.accountRef || scope.accountRef !== input.adapter.accountScope?.accountRef
+        || input.adapter.accountScope.mode !== scope.mode)) throw new Error("payment_provider_scope_mismatch");
       const flow = request.purpose === "renewal-unattended"
         ? input.executionFlows?.unattended ?? "off_session_payment"
         : input.executionFlows?.oneTime ?? "one_time_payment";
       // Explicit allowlist: payer, customer authorization and returned handoffs
       // never become request identity, persisted payloads or diagnostics.
-      const requestPayload = { orderRef: request.orderRef ?? request.intentRef, clientId: request.clientId ?? null,
+      const requestPayload = { ...(scope ? { paymentScope: scope } : {}), orderRef: request.orderRef ?? request.intentRef, clientId: request.clientId ?? null,
         customerRef: request.customerRef ?? null, saveForFutureUse: request.saveForFutureUse ?? false,
         purpose: request.purpose, mode: request.mode, amountMinor: request.money.amountMinor, currency: request.money.currency,
         orderMode: request.purpose === "renewal-unattended" ? "subscription_cycle" : request.orderMode ?? "one_time",

@@ -168,6 +168,7 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
     } catch { return { ...base, kind: "unknown", reason: "indeterminate" }; }
   };
   return {
+    ...(ownAccountRef ? { accountScope: Object.freeze({ accountRef: ownAccountRef, mode: config.mode }) } : {}),
     capabilities: { ...stripePaymentCapabilities, supportedCurrencies, close: config.client.cancelPaymentIntent ? "supported" : "unsupported" },
     attemptPort: {
       validateInput,
@@ -333,8 +334,10 @@ function mapVerifiedStripeEvent(raw: Record<string, unknown>, ownAccountRef?: st
     : undefined;
   // The donor normalizer constructs this filtered carrier outside event identity.
   const fingerprint = createHash("sha256").update(JSON.stringify(result)).digest("hex");
+  const providerChargeId = readStripeObjectRef(object.latest_charge);
   const providerAuditPayload = raw.type === "payment_intent.succeeded" && occurred !== null
-    ? { ...normalized.rawPayload, captureTimeBasis: typeof raw.created === "number" && Number.isSafeInteger(raw.created)
+    ? { ...normalized.rawPayload, ...(providerChargeId?.trim() ? { providerChargeId } : {}),
+      captureTimeBasis: typeof raw.created === "number" && Number.isSafeInteger(raw.created)
       ? "signed_event_v1" : "invalid_event_time" }
     : normalized.rawPayload;
   if (result.kind === "method") {

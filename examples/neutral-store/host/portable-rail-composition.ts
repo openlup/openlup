@@ -1,5 +1,5 @@
 import { createPostgresProviderPaymentRail, createPostgresPaymentMethodSetup, type NormalizedProviderPaymentWebhook, type PaymentWebhookControlPort } from '@openlup/platform/payments';
-import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
+import type { PaymentAdapter, PaymentAttemptPort } from '@openlup/platform/payments/contracts';
 import { createNativeRenewalCodec, createPostgresProviderRenewalBinding, createPostgresRenewalSettlementPort } from '@openlup/platform/subscriptions';
 import type { createNativeSubscriptionBinding } from '@openlup/platform/subscriptions';
 
@@ -15,6 +15,8 @@ export function composePortablePaymentRail(input: {
   enabled: boolean;
   executor: Native['executor']; withTransaction: Native['withTransaction'];
   adapter: PaymentAdapter; mode: "live" | "test";
+  /** Where applicable, recheck and carry the accepted card scope into the durable attempt. */
+  renewalCardScope?(intent: string): Promise<Parameters<PaymentAttemptPort['execute']>[0]['paymentScope']>;
   searchPaymentIntentsByMetadata(input: { key: string; value: string; limit: number }): Promise<{ ids: string[] }>;
   ensureCustomer(input: { clientId: string; metadata: Record<string, string>; idempotencyKey: string }): Promise<string>;
   resolveMethodOwner: Payment['resolveMethodOwner']; resolveSavedMethodOwner: Payment['resolveSavedMethodOwner'];
@@ -39,6 +41,10 @@ export function composePortablePaymentRail(input: {
     withTransaction: input.withTransaction, codec, settlement, truth, now: input.now,
     paymentRail: {
       ...paymentRail,
+      async execute(request) {
+        const paymentScope = await input.renewalCardScope?.(request.intentRef);
+        return paymentRail.execute(paymentScope ? { ...request, paymentScope, methodSelection: { family: 'card' } } : request);
+      },
       adapter: { readbackPort: {
         async readPayment(request) {
           const observed = await paymentRail.adapter.readbackPort.readPayment(request);

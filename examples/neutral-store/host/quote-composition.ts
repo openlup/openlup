@@ -365,6 +365,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         delete nextContext.bundleAllocations;
         delete nextContext.taxPostingSnapshot;
         delete nextContext.paymentChannel;
+        delete nextContext.paymentScope;
       }
       projected = {
         ...snap,
@@ -441,7 +442,7 @@ function exclusiveReview({ quote }: CreateExclusiveQuoteResponse, key: string, e
       return { ...line, catalogFacts: facts };
     });
     const terms = [until, quote.context.exclusiveOffer, quote.context.purchaseSelection, quote.context.shippingTerms,
-      lines, quote.shippingGross ?? null, quote.taxTotal, quote.totalGross];
+      lines, quote.shippingGross ?? null, quote.taxTotal, quote.totalGross, ...(quote.context.paymentScope ? [quote.context.paymentScope] : [])];
     return `us-mixed-v1.${until}.` + createHmac('sha256', key).update(canonicalCatalogDraftJson(terms)).digest('hex');
   }
   const facts = [quote.context?.exclusiveOffer, quote.context?.subdivisionCode, quote.context?.allocations,

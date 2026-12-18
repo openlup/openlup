@@ -14,7 +14,7 @@ import { destinationContext, destinationHash, snapshotCommand, snapshotPreimage,
 import type { LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
 
 export type UsMixedInstallation = LifecycleInstallation & { lane: Pick<PostgresRoleFreeTransactionLane<PgQueryExecutor>, "run"> };
-type Options = { paidShipping?: boolean; repeatedSku?: boolean; quantity?: number };
+type Options = { stripe?: boolean; paidShipping?: boolean; repeatedSku?: boolean; quantity?: number };
 
 export async function usMixedQuote(env: UsMixedInstallation, options: Options = {}) {
   const { owner, runtime, lane } = env;
@@ -52,7 +52,9 @@ export async function usMixedQuote(env: UsMixedInstallation, options: Options = 
       declarations: [{ ...rule, status: "registered", actorRef: "operator-a", recordedAt: effective.from }] },
   } });
   if (!("coverageDigest" in coverage)) throw new Error("Missing test tax coverage");
-  const rail = { installationRef, channelKey: "card_gateway", providerKey: "card_gateway", methodKey: "card", accountRef, currency, mode: "test" as const };
+  const providerKey = options.stripe ? "stripe" : "card_gateway";
+  const rail = { installationRef, channelKey: providerKey, providerKey, methodKey: "card",
+    accountRef: options.stripe ? "acct_test" + randomUUID().replaceAll("-", "") : accountRef, currency, mode: "test" as const };
   const range = { minMinor: 1, maxMinor: 999999 };
   expect(await installCommerceMoneyLimitsV2(owner, { expectedRevision: null, value: {
     schemaVersion: 2, active: true, profileRef: "standard", ...range, ...rail,
@@ -98,7 +100,7 @@ export async function usMixedQuote(env: UsMixedInstallation, options: Options = 
   });
   const outcome = await port.createQuote({ installationRef, clientId, principalRef, scopeRef }, {
     key: randomUUID(), purpose: "final", mode: "subscription", cadence: { schemaVersion: 1, kind: "fixed_days", days: 28 },
-    lines, deliverySelector: service.deliverySelectionRef, paymentSelector: "card_gateway:card",
+    lines, deliverySelector: service.deliverySelectionRef, paymentSelector: `${providerKey}:card`,
   });
   if (outcome.kind !== "quoted") throw new Error(JSON.stringify(outcome));
   const taxPostingSnapshot = await readTaxPostingSnapshot(runtime, outcome.quote);
@@ -107,7 +109,7 @@ export async function usMixedQuote(env: UsMixedInstallation, options: Options = 
   const config = { ...base, offer: { ...base.offer, shippingMinor: threshold.flatMinor, freeShippingFromMinor: threshold.freeThresholdMinor } };
   const snapshot = projectCommerceQuoteV2ToV0({ config, v2: outcome.quote, products: [], mode: "subscription", cadenceDays: 28,
     starterRequest: randomUUID(), country: "US", subdivisionCode: "CA", taxPostingSnapshot,
-    offerContext: { purchaseSelection: selection, paymentChannel: "offline_card", termsDisclosure: {
+    offerContext: { purchaseSelection: selection, ...(options.stripe ? { paymentChannel: providerKey, paymentScope: rail } : { paymentChannel: "offline_card" }), termsDisclosure: {
       pricingMode: "net_fixed", acceptedAt: new Date().toISOString(), disclosureVersion: "test-v1", renderedDisclosure: "Every 28 days" } } });
   const key = randomUUID();
   const submit = async (quoteSnapshot = snapshot, idempotencyKey = key) => {
@@ -115,7 +117,7 @@ export async function usMixedQuote(env: UsMixedInstallation, options: Options = 
       { quoteSnapshot, idempotencyKey }, { clientId });
     return { orderId: orderDraft.orderId.replace(/^order_/, ""), replayed: orderDraft.replayed };
   };
-  return { clientId, snapshot, key, list, selection, submit, total: outcome.quote.payableMinor, taxPostingSnapshot };
+  return { clientId, snapshot, key, list, selection, submit, paymentScope: rail, total: outcome.quote.payableMinor, taxPostingSnapshot };
 }
 
 export async function makeUsMixedOrder(env: UsMixedInstallation, options: Options = {}) {

@@ -73,6 +73,7 @@ export function normalizeStripeWebhookEvent(
   const currency = readOptionalString(object, "currency")?.toUpperCase() ?? null;
   const occurredAt = readOccurredAt(rawPayload);
   const retainScope = eventType === "payment_intent.succeeded" || eventType === "charge.refunded"
+    || canonicalEventType === "payment.failed" || canonicalEventType === "payment.requires_action"
     || canonicalEventType === "payment.disputed";
   const accountRef = rawPayload.account == null ? ownAccountRef : readOptionalString(rawPayload, "account");
   const reusableMethod = extractReusableMethod(canonicalEventType, object);

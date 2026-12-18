@@ -1,14 +1,17 @@
 import type { PaymentProviderProfile } from "@openlup/platform/payments/contracts";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { createPostgresInvoiceStore } from "@openlup/platform/invoicing";
 import { createPostgresCustomerOrderHistoryReadStore, readCustomerOrderDetail, toOrderMoneyHeader, toOrderMoneyItem } from "@openlup/platform/account-support";
 import { createPostgresCommerceReconciliationReadPort } from "@openlup/platform/commerce/server/postgres";
 import { deriveOrderMoney } from "@openlup/platform/commerce";
-import { createPostgresOrderRefunds, type OrderRefundCommand } from "@openlup/platform/payments";
+import { createPostgresOrderRefunds, createPostgresPaymentWebhookControlPort, createVerifiedPaymentIngress,
+  type OrderRefundCommand } from "@openlup/platform/payments";
+import { createStripeWebhookVerifyPort, stripePaymentCapabilities } from "@openlup/platform/payments/stripe";
 import type { PaymentRefundCreateRequest } from "@openlup/platform/payments/contracts";
-import { taxReverseRequestV1Schema } from "@openlup/platform/tax/contracts";
+import { taxReverseRequestV1Schema, type TaxReverseRequestV1 } from "@openlup/platform/tax/contracts";
 import { paidOrderState } from "../../examples/neutral-store/host/acquisition-predecessors.ts";
+import { reconcileStripeOrderRefund } from "../../examples/neutral-store/host/tax-transactions.ts";
 import { orderRefunds } from "../../examples/neutral-store/shared/account-operation-schemas.ts";
 import { makeUsMixedOrder, type UsMixedInstallation } from "./checkoutUsMixedFixture.js";
 import { bundleFixture, makeBundleOrder } from "./checkoutBundleFixture.js";
@@ -100,6 +103,49 @@ export function harness(env: LifecycleInstallation, orderId: string, loseRespons
   return { calls, port, external, command, evidence };
 }
 
+async function scopedRefundFixture(env: UsMixedInstallation) {
+  const { orderId, clientId, total, paymentScope, taxPostingSnapshot: posted } =
+    await makeUsMixedOrder(env, { stripe: true, paidShipping: true, quantity: 2 });
+  const created = Math.floor(Date.now() / 1000), at = new Date(created * 1000).toISOString();
+  const request = { mode: "test", purpose: "initial", paymentScope, clientId, orderRef: orderId };
+  const provider = stripePaymentCapabilities.providerKind, key = randomUUID(), hash = "b".repeat(64);
+  const { paymentIntent } = await call(env.runtime, "payment_provider_intent_create", [
+    `intent:${orderId}`, "one_time_order", orderId, null, null, total, "USD", {}, provider, at,
+  ]);
+  await expect(call(env.runtime, "payment_provider_attempt_prepare", [
+    `swapped:${orderId}`, paymentIntent.id, provider, key, hash, "one_time_payment", null,
+    { ...request, paymentScope: { ...paymentScope, installationRef: randomUUID() } },
+  ])).rejects.toThrow("payment_provider_scope_mismatch");
+  const { paymentAttempt } = await call(env.runtime, "payment_provider_attempt_prepare", [
+    `prepare:${orderId}`, paymentIntent.id, provider, key, hash, "one_time_payment", null, request,
+  ]);
+  const payment = `pi_${orderId}`, charge = `ch_${orderId}`;
+  await call(env.runtime, "payment_provider_attempt_finalize", [
+    `finalize:${orderId}`, paymentIntent.id, paymentAttempt.id, key, hash, payment, null, "processing", null, request, {},
+  ]);
+  const ingress = createVerifiedPaymentIngress({ provider,
+    verifyPort: createStripeWebhookVerifyPort({ webhookSigningSecrets: ["fixture"], clock: () => created }),
+    paymentControlPort: createPostgresPaymentWebhookControlPort(env.runtime,
+      { dunningTemplateSlug: "dunning", recoveryUrlPath: "/recover", recoveryTemplateSlug: "recovered" }),
+  });
+  const receive = (id: string, type: string, object: Record<string, unknown>, scope: Record<string, unknown> = {}) => {
+    const rawBody = Buffer.from(JSON.stringify({ id, type, created, livemode: false, account: paymentScope.accountRef,
+      ...scope, data: { object: { currency: "usd", amount: total, ...object } } }));
+    const digest = createHmac("sha256", "fixture").update(`${created}.`).update(rawBody).digest("hex");
+    return ingress.receive({ rawBody, headers: { "stripe-signature": `t=${created},v1=${digest}` }, receivedAt: at });
+  };
+  expect(await receive(randomUUID(), "payment_intent.succeeded",
+    { id: payment, amount_received: total, latest_charge: charge })).toMatchObject({ status: 200 });
+  const { command } = harness(env, orderId);
+  const link = (...positions: number[]) => ({ ...command(...positions), providerEventId: randomUUID() });
+  return { orderId, total, posted, link,
+    external: () => createPostgresOrderRefunds({ db: env.runtime, adapter: { capabilities: stripePaymentCapabilities } }),
+    dispute: (amount = total) => receive(randomUUID(), "charge.dispute.created", { id: randomUUID(), payment_intent: payment, amount }),
+    refund: (input: { providerEventId: string }, amount: number, scope = {}, id = charge) =>
+      receive(input.providerEventId, "charge.refunded", { id, payment_intent: payment, amount_refunded: amount }, scope),
+  };
+}
+
 function orderProjection(sku: string) {
   return {
     automaticHoldSource: "test.hold", automaticReleaseSource: "test.release", orderReference: (id: string) => id,
@@ -111,6 +157,87 @@ function orderProjection(sku: string) {
 
 export function installOrderRefundTests(getEnv: () => UsMixedInstallation, capture: Payment,
   discountedOrder: () => Promise<{ orderId: string; clientId: string }>) {
+  it("allocates only consecutive signed charge increments, including the final shipping balance", async () => {
+    const env = getEnv();
+    const { orderId, total, posted, external, refund, link } = await scopedRefundFixture(env);
+    const first = link(2), second = link(2), stale = link(2), last = link();
+    expect(await external().request(first)).toEqual({ status: "unsupported" });
+    expect(await refund(first, 537)).toMatchObject({ status: 200, data: { replayed: false } });
+    expect(await refund(first, 537)).toMatchObject({ status: 200, data: { replayed: true } });
+    expect(await refund(second, 1073)).toMatchObject({ status: 200 });
+    expect(await refund(stale, 537)).toMatchObject({ status: 200 });
+    expect(await refund(last, total)).toMatchObject({ status: 200 });
+    await expect(external().recordExternal(stale)).rejects.toThrow("payment_refund_evidence_required");
+    await expect(external().recordExternal(second)).rejects.toThrow("payment_refund_increment_out_of_order");
+    await expect(external().recordExternal({ ...first, target: last.target })).rejects.toThrow("payment_refund_evidence_mismatch");
+    const race = await Promise.all([external().recordExternal(first), external().recordExternal(first)]);
+    expect(race.map(r => r.replayed).sort()).toEqual([false, true]);
+    expect(race[0]!.correction).toEqual(race[1]!.correction);
+    expect(race[0]!.correction).toMatchObject({ fromMinor: 0, toMinor: 537, positions: [
+      { originalPositionRef: posted.lines[1]!.originalPositionRef, netDeltaMinor: -500, taxDeltaMinor: -37 },
+    ] });
+    await expect(external().recordExternal({ ...first, target: last.target })).rejects.toThrow("payment_refund_idempotency_conflict");
+    const next = await external().recordExternal(second);
+    expect(next.correction).toMatchObject({ fromMinor: 537, toMinor: 1073, positions: [
+      { originalPositionRef: posted.lines[1]!.originalPositionRef, netDeltaMinor: -500, taxDeltaMinor: -36 },
+    ] });
+    // Drop the reply after PostgreSQL committed, then recover with a fresh port.
+    const disconnected = createPostgresOrderRefunds({ adapter: { capabilities: stripePaymentCapabilities },
+      db: { async query(sql, values) {
+        await env.runtime.query(sql, values);
+        throw new Error("refund_ack_lost");
+      } },
+    });
+    await expect(disconnected.recordExternal(last)).rejects.toThrow("refund_ack_lost");
+    const final = await external().recordExternal(last);
+    expect(final.replayed).toBe(true);
+    expect(final.correction).toMatchObject({ fromMinor: 1073, toMinor: total, positions: [
+      { originalPositionRef: posted.lines[0]!.originalPositionRef, netDeltaMinor: -5000, taxDeltaMinor: -363 },
+      { originalPositionRef: posted.shipping!.originalPositionRef, netDeltaMinor: -500, taxDeltaMinor: -36 },
+    ] });
+    expect(await external().recordExternal(last)).toEqual({ ...final, replayed: true });
+    expect(await external().forOperator({ orderId })).toHaveLength(3);
+    await verifyScopedRefundTax(env, orderId, [first, second, last]);
+  });
+
+  it("rechecks a signed dispute arriving after allocation but before the tax send", async () => {
+    const env = getEnv();
+    const { orderId, link, refund, dispute, external } = await scopedRefundFixture(env);
+    await recordPostedPositions(env, orderId);
+    const first = link(2);
+    expect(await refund(first, 537)).toMatchObject({ status: 200 });
+    const receipt = await external().recordExternal(first);
+    const advance = (digest: string | null) => env.runtime.query(
+      "SELECT public.tax_transaction_refund_increment($1,$2,$3,NULL) AS step", [orderId, receipt.id, digest]);
+    expect((await advance(null)).rows[0].step.action).toBe("prepare");
+    expect(await dispute(537)).toMatchObject({ status: 503 });
+    await expect(advance("a".repeat(64))).rejects.toThrow("tax_transaction_refund_unproven");
+  });
+
+  it("refuses a different account, mode, charge or dispute before applying a scoped refund", async () => {
+    const env = getEnv();
+    const { orderId, total, link, refund, dispute, external } = await scopedRefundFixture(env);
+    for (const scope of [{ account: "acct_other" }, { livemode: true }, { livemode: undefined }]) {
+      expect(await refund(link(), total, scope)).toMatchObject({ status: 503 });
+    }
+    expect(await refund(link(), total, {}, "ch_other")).toMatchObject({ status: 503 });
+    const first = link(2);
+    expect(await refund(first, 537)).toMatchObject({ status: 200 });
+    // A partial dispute can reach ingestion without changing the provider state.
+    expect(await dispute(537)).toMatchObject({ status: 503 });
+    await expect(external().recordExternal(first)).rejects.toThrow("payment_refund_capture_unproven");
+    expect(await refund(link(), total)).toMatchObject({ status: 503 });
+    expect(await dispute()).toMatchObject({ status: 200 });
+    await expect(external().recordExternal(first)).rejects.toThrow("payment_refund_capture_unproven");
+    expect(await refund(link(), total)).toMatchObject({ status: 503 });
+    expect(await external().forOperator({ orderId })).toEqual([]);
+    expect((await env.owner.query(`SELECT r.amount_minor::int AS amount FROM public.payment_refund_evidence r
+      JOIN public.commerce_settlement_intents i ON r.payment_intent_id=i.id WHERE i.order_id=$1`, [orderId])).rows)
+      .toEqual([{ amount: 537 }]);
+    expect((await env.owner.query(`SELECT id FROM public.outbox_events WHERE aggregate_id=$1
+      AND event_type='commerce.order.refund_processed'`, [orderId])).rows).toEqual([]);
+  });
+
   it("keeps a replayed full chargeback separate from refunds and allocations", async () => {
     const env = getEnv();
     const { orderId } = await makeBundleOrder(env, 0, "XTS");
@@ -539,4 +666,71 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     expect(result.correction?.positions).toEqual([1, 2].map(ordinal => ({ originalPositionRef: `line:${ordinal}`,
       netDeltaMinor: -3248, taxDeltaMinor: -649, feeDeltaMinor: 0 })));
   });
+}
+
+async function recordPostedPositions(env: UsMixedInstallation, orderId: string) {
+  const { rows: [order] } = await env.runtime.query(
+    "SELECT tax_calculation_id,metadata#>'{quoteSnapshot,quote,context,taxPostingSnapshot}' AS posting FROM public.commerce_orders WHERE id=$1",
+    [orderId]);
+  const { lines, shipping, scope } = order.posting;
+  const positions = [...lines, shipping].map(({ originalPositionRef }, i) => ({ originalPositionRef, postedPositionRef: "posted_" + i }));
+  const commit = (mapping: unknown) => env.runtime.query(
+    "SELECT public.tax_transaction_commit_positions($1,$2,now(),$3,$4)", [orderId, "sale", order.tax_calculation_id, JSON.stringify(mapping)]);
+  await commit(positions);
+  return { lines, shipping, scope, positions, commit };
+}
+
+async function verifyScopedRefundTax(env: UsMixedInstallation, orderId: string,
+  commands: (OrderRefundCommand & { providerEventId: string })[]) {
+  const { lines, shipping, scope, positions, commit } = await recordPostedPositions(env, orderId);
+  await expect(commit(positions.slice(1))).rejects.toThrow("tax_transaction_conflict");
+
+  const calls: TaxReverseRequestV1[] = [];
+  const sent = new Map<string, string>();
+  const reverse = (index: number) => reconcileStripeOrderRefund({
+    db: env.runtime, command: commands[index]!,
+    taxLifecycle: {
+      marketPack: { taxCodes: { standard: "txcd_99999999" } },
+      reserveReverse(request, original) {
+        expect(original.refundedMinor).toBe(request.fromMinor);
+        expect(original.units.map(unit => unit.postedPositionRef)).toEqual(positions.map(p => p.postedPositionRef));
+        expect(original.units.reduce((sum, u) => sum + u.remainingNetMinor + u.remainingTaxMinor, 0)).toBe(6972 - request.fromMinor);
+      },
+      taxAdapter: {
+        capabilities: () => ({ scope, posting: "provider", reversals: ["lines"], recovery: ["reverse"] }),
+        async reverse(request) {
+          calls.push(request);
+          if (request.intent === "apply") {
+            expect(sent.has(request.reversalRef)).toBe(false);
+            sent.set(request.reversalRef, "rev_" + index);
+            if (index === 0) throw new Error("lost_provider_reply");
+          }
+          return { kind: "reversed", providerReversalRef: sent.get(request.reversalRef)!, positions: request.positions };
+        },
+      },
+    },
+  });
+  const state = async () => (await env.runtime.query("SELECT public.tax_transaction_read($1) AS sale", [orderId])).rows[0].sale;
+  await expect(reverse(1)).rejects.toThrow("tax_transaction_refund_out_of_order");
+  await expect(reverse(0)).rejects.toThrow("lost_provider_reply");
+  await expect(env.runtime.query("SELECT public.tax_transaction_refund_increment($1,$2,$3,NULL)",
+    [orderId, calls[0]!.reversalRef, "a".repeat(64)])).rejects.toThrow("tax_transaction_conflict");
+  await expect(reverse(1)).rejects.toThrow("tax_transaction_refund_out_of_order");
+  const first = await reverse(0);
+  expect(calls[1]).toEqual({ ...calls[0], intent: "recover" });
+  expect((await reverse(0)).id).toBe(first.id);
+  await reverse(1);
+  expect(await state()).toMatchObject({ status: "committed", providerReversalRef: null });
+  await reverse(2);
+  await reverse(2);
+  await reverse(0);
+  expect(await state()).toMatchObject({ status: "reversed", providerReversalRef: "rev_2" });
+  expect(sent.size).toBe(3);
+  expect(calls.map(r => [r.intent, r.mode, r.fromMinor, r.toMinor])).toEqual([
+    ["apply", "lines", 0, 537], ["recover", "lines", 0, 537], ["apply", "lines", 537, 1073], ["apply", "lines", 1073, 6972],
+  ]);
+  expect(calls[3]!.positions).toMatchObject([
+    { originalPositionRef: lines[0].originalPositionRef, netDeltaMinor: -5000, taxDeltaMinor: -363 },
+    { originalPositionRef: shipping.originalPositionRef, netDeltaMinor: -500, taxDeltaMinor: -36 },
+  ]);
 }

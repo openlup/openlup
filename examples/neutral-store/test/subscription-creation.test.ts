@@ -275,13 +275,14 @@ test('mixed activation uses only the accepted ordinal and re-evaluates the shipp
   assert.throws(() => retainedQuoteTerms(promo.acceptedQuote), /starter_quote_refresh_required/);
 });
 
-test('offline card activation retains only the recurring net price and rejects another settlement channel', async () => {
+for (const [marker, channel] of [['offline_card', 'card_gateway'], ['stripe', 'stripe']] as const)
+test(`${marker} activation retains only the recurring net price and rejects another settlement channel`, async () => {
   const { purchase, shippingTerms } = acceptedMixedPurchase();
-  purchase.settlementChannelKey = 'card_gateway';
+  purchase.settlementChannelKey = channel;
   const quote = purchase.acceptedQuote.quote;
   const terms = { ...disclosure, pricingMode: 'net_fixed' };
   Object.assign(quote, { taxIncluded: false });
-  Object.assign(quote.context!, { paymentChannel: 'offline_card', termsDisclosure: terms });
+  Object.assign(quote.context!, { paymentChannel: marker, termsDisclosure: terms });
   let registered;
   const db = { async query(sql: string, values?: unknown[]) {
     if (sql.includes('SELECT cadence_days')) return { rows: [{ cadence_days: 56 }] };
@@ -294,7 +295,7 @@ test('offline card activation retains only the recurring net price and rejects a
   assert.equal(await createInitialPurchaseActivation(db).activate(purchase), 'complete');
   assert.deepEqual(registered, {
     ...purchase.methodFacts, unattendedChargeAuthorizedAt: '1970-01-01T00:00:00.000000Z',
-    settlementChannelKey: 'card_gateway', stockSourceKey: 'fixture', templateId: 'fixture', cadenceDays: 56, currency: 'XXX',
+    settlementChannelKey: channel, stockSourceKey: 'fixture', templateId: 'fixture', cadenceDays: 56, currency: 'XXX',
     shippingAmountMinor: 30, acquisitionRef: null,
     renewalTerms: { version: 'native.renewal-terms.v1', shippingTerms, pricingMode: 'net_fixed',
       linePricing: [{ sku: 'A', quantity: 1, unitAmountMinor: 100, isAddon: false, quoteLine: quote.lines[1] }] },

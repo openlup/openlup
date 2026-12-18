@@ -31,7 +31,7 @@ import {
   createStarterPersonalDataRegistry, loadOwnedPaymentRailModule, loadOwnedTaxQuoteAdapter, resolveOwnedPaymentComposition,
 } from './native-composition.ts';
 import { composePortablePaymentRail } from './portable-rail-composition.ts';
-import { createUsRenewalDynamicTaxPort, createUsTaxLifecycleBridge, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
+import { createUsRenewalDynamicTaxPort, createUsTaxLifecycleBridge, matchesMixedPaymentScope, mixedPaymentScope, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
 import { renewalPolicy } from '../owned/renewal-policy.ts';
 
 /** Structural contract satisfied by composePortablePaymentRail and direct provider bindings. */
@@ -139,6 +139,7 @@ export async function runScheduledRenewal(
     let providerRail: ScheduledRenewalProviderRail | undefined = options.stripeRail
       ?? options.composeProviderRail?.({ executor: pool, withTransaction, codec, now });
     let offlineMixedCard = false;
+    let stripeAdapter: PaymentAdapter | undefined;
     if (!providerRail && configuredPaymentAdapter) {
       const mode = options.paymentRailMode ?? slot?.paymentRailMode ?? config.purchase.taxExclusive?.mode ?? 'test';
       const composed = composePortablePaymentRail({
@@ -147,6 +148,14 @@ export async function runScheduledRenewal(
         withTransaction,
         adapter: configuredPaymentAdapter,
         mode,
+        ...(configuredPaymentAdapter.capabilities.providerKind === 'stripe' ? {
+          async renewalCardScope(intent: string) {
+            const original = await mixedOperation(intent);
+            if (!original) return undefined;
+            if (original.reason || !original.scope) throw new Error('starter_subscription_settlement_mismatch');
+            return original.scope;
+          },
+        } : {}),
         searchPaymentIntentsByMetadata: async query => options.searchPaymentIntentsByMetadata
           ? options.searchPaymentIntentsByMetadata(query)
           : { ids: [] },
@@ -166,6 +175,7 @@ export async function runScheduledRenewal(
       offlineMixedCard = options.paymentAdapter?.offlineMixedCard === true && options.paymentRailMode === 'test'
         && composed.paymentRail.adapter === options.paymentAdapter && composed.paymentRail.provider === 'card_gateway'
         && configuredPaymentAdapter.capabilities.unattended === 'supported' && configuredPaymentAdapter.capabilities.readback === 'supported';
+      if (mode === 'test' && composed.paymentRail.provider === 'stripe') stripeAdapter = composed.paymentRail.adapter;
       providerRail = {
         subscriptionPorts: {
           paymentRails: composed.subscriptionPorts.paymentRails,
@@ -239,34 +249,45 @@ export async function runScheduledRenewal(
       });
     }
     const offlineReady = offlineMixedCard && offlineTax;
+    const acceptsStripe = (context: Record<string, unknown>) => matchesMixedPaymentScope(context, config, stripeAdapter);
     // Prepared attempts bypass fresh purchase admission. Check the original order
     // before searching or reading a provider on a later invocation.
-    async function offlineOperation(intent: string) {
-      return (await pool.query<{ id: string; operation_fingerprint: string }>(`SELECT op.id, op.operation_fingerprint
+    async function mixedOperation(intent: string) {
+      const row = (await pool.query<{ id: string; operation_fingerprint: string; channel: string }>(
+        `SELECT op.id, op.operation_fingerprint, o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}' AS channel
         FROM public.commerce_settlement_intents i
         JOIN public.subscription_renewal_operations op ON op.id=i.renewal_operation_id
         JOIN public.subscription_activations a ON a.subscription_id=op.subscription_id
         JOIN public.commerce_orders o ON o.id=a.order_id
-        WHERE i.id=$1::uuid AND o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='offline_card'`, [intent])).rows[0];
+        WHERE i.id=$1::uuid AND o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}' IN ('offline_card','stripe')`, [intent])).rows[0];
+      if (!row) return null;
+      if (row.channel === 'offline_card') {
+        return { ...row, scope: undefined, reason: offlineReady ? null : 'starter_offline_renewal_rail_required' };
+      }
+      // Only a scoped receipt requires the new SQL owner. Unmarked legacy
+      // provider renewals continue to work against the previous catalogue.
+      const { rows: [accepted] } = await pool.query('SELECT public.commerce_checkout_payment_scope_v1($1::uuid) AS scope', [intent]);
+      const scope = acceptsStripe({ paymentChannel: row.channel, paymentScope: accepted?.scope }) ? mixedPaymentScope(config) : undefined;
+      return { ...row, scope, reason: scope ? null : 'starter_subscription_settlement_mismatch' };
     }
     const paymentRails = {
       resolve(channelKey: string): RenewalPaymentRail | null {
         const rail = providerRail?.subscriptionPorts.paymentRails.resolve(channelKey);
         if (!rail) return sandbox.paymentRails.resolve(channelKey);
-        if (offlineReady || channelKey !== 'card_gateway') return rail;
+        if (channelKey !== 'stripe' && (offlineReady || channelKey !== 'card_gateway')) return rail;
         return {
           execute: request => rail.execute(request),
           async findExternalAttempt(request) {
-            return await offlineOperation(request.settlementIntentId) ? null : rail.findExternalAttempt(request);
+            return (await mixedOperation(request.settlementIntentId))?.reason ? null : rail.findExternalAttempt(request);
           },
           async readOutcome(request) {
-            const blocked = await offlineOperation(request.settlementIntentId);
-            if (!blocked) return rail.readOutcome(request);
+            const blocked = await mixedOperation(request.settlementIntentId);
+            if (!blocked?.reason) return rail.readOutcome(request);
             const checkedAt = now();
             return { status: 'unknown', disposition: 'ambiguous', operationId: blocked.id,
               requestFingerprint: blocked.operation_fingerprint, eventKey: '', verifiedEvidenceRef: '',
               externalAttemptRef: request.externalAttemptRef, occurredAt: null, observedAt: checkedAt,
-              firstRecordedAt: checkedAt, amountMinor: null, currency: null, reason: 'starter_offline_renewal_rail_required' };
+              firstRecordedAt: checkedAt, amountMinor: null, currency: null, reason: blocked.reason };
           },
         };
       },
@@ -293,7 +314,7 @@ export async function runScheduledRenewal(
       afterRun: renewalPolicy,
       native: {
         executor: pool,
-        initialPurchaseIssue: subscriptionId => ensureStarterRenewalEvidence(pool, subscriptionId, offlineReady),
+        initialPurchaseIssue: subscriptionId => ensureStarterRenewalEvidence(pool, subscriptionId, offlineReady, acceptsStripe),
         withTransaction,
         codec,
         settlement: db => createPostgresRenewalSettlementPort(db, codec, withTransaction),

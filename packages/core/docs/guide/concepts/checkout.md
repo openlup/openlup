@@ -240,10 +240,29 @@ shipping rule, then calculates destination tax again. A refusal with
 `purchase_mode_unavailable` means you should check the store profile,
 migration and original payment channel before retrying.
 
-Only the offline card fixture exercises this flow. The installed sandbox
-goal cannot certify a US payment. An interrupted or declined renewal needs
-reconciliation before another attempt. The automatic retry driver skips
-these net-price agreements.
+### Try a mixed order with Stripe test cards
+
+Apply `20261207140027_checkout_payment_scope.sql` and update the native host
+and renewal worker together. Use a single Stripe card adapter in test mode.
+Match its own account reference to the store's payment account and USD
+limits. The accepted quote binds the installation, provider, channel, card,
+account, mode and currency. Keep that configuration available after turning
+off new purchases. Older sandbox and offline receipts keep their own channels.
+
+Resume an interrupted card confirmation with the original checkout key.
+If the provider result is unknown, reconcile the prepared attempt. An empty
+lookup cannot authorize another charge. A declined renewal needs merchant
+review. The automatic retry driver skips these net-price agreements.
+
+For a refund made at Stripe, reconcile the verified event with the exact paid
+units and any refunded shipping. The host needs a matching tax adapter with
+line reversal and recovery support. Reuse the same refund key after an
+interruption. Missing evidence or a dispute requires investigation. Keep the
+remaining balance unknown until the evidence is complete.
+
+The installed exercise uses scripted responses. A browser payment, renewal
+and refund on a Stripe test account require separate qualification. Keep
+live sales and automatic Stripe refund requests disabled.
 
 ### Limits of the mixed checkout exercise
 
@@ -326,7 +345,7 @@ The command uses the original capture, accepted quote and consent. It can
 complete an accepted purchase after you disable new v2 purchases. It never
 requests another payment.
 
-The local US mixed checkout test also supports repair for its offline card.
+The US mixed checkout also supports repair for offline cards and Stripe test cards.
 Repair requires the active card saved by a verified capture on the original
 attempt. If the capture arrived without a reusable card, wait for the signed
 event that supplies it before running repair. Keep the original order and key.

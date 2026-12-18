@@ -12,7 +12,7 @@ import type { PostgresContactClientRegistrar } from '@openlup/platform/identity'
 import { createPostgresCheckoutRateLimit, createCheckoutAttemptBindings, admitCheckoutAttempt, admitCheckoutReplay, type CheckoutRateLimit } from './checkout-attempts.ts';
 import { installedAcquisitionPredecessors, hasOriginalCardReview, paidOrderState, createInitialPurchaseActivation, createAcquisitionRenewalBinding, type AcquisitionPredecessors, type AcquisitionRenewalBinding } from './acquisition-predecessors.ts';
 import { createNativeQuoteService, governedCheckoutRefusal, isInclusiveQuoteSnapshot, quoteDiagnostic, type QuoteDiagnosticSink, quoteFailure } from './quote-composition.ts';
-import { validateSubdivisionCode, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
+import { matchesMixedPaymentScope, mixedPaymentScope, validateSubdivisionCode, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import { createPostgresDestinationPort } from '@openlup/platform/commerce/server/destinations';
@@ -72,7 +72,7 @@ function originalSubmit(payload: Record<string, unknown>, context: ActionContext
 }
 
 type QuoteSnapshot = CreateQuoteResponse | CreateExclusiveQuoteResponse;
-type SelectionChannel = 'sandbox' | 'card_gateway' | null;
+type SelectionChannel = 'sandbox' | 'card_gateway' | 'stripe' | null;
 
 async function readOwnedDraft(db: PoolClient, key: string, clientId: string | null, email: string, channelKey = 'sandbox') {
   return (await db.query<{
@@ -84,12 +84,13 @@ async function readOwnedDraft(db: PoolClient, key: string, clientId: string | nu
     purchase.selection_channel,
     EXISTS (SELECT 1 FROM public.commerce_settlement_intents i WHERE i.order_id=o.id
       AND i.channel_key=coalesce(purchase.selection_channel,$4)
-      AND (purchase.selection_channel IS DISTINCT FROM 'card_gateway'
+      AND (coalesce(purchase.selection_channel,'') NOT IN ('card_gateway','stripe')
         OR public.payment_provider_attempt_read(i.id,NULL) IS NOT NULL)) AS completed
     FROM public.commerce_order_draft_receipts r JOIN public.commerce_orders o ON o.id=r.order_id
     CROSS JOIN LATERAL (SELECT CASE
       WHEN o.metadata#>'{quoteSnapshot,quote,context,purchaseSelection}' IS NULL THEN NULL
       WHEN o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='offline_card' THEN 'card_gateway'
+      WHEN o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='stripe' THEN 'stripe'
       ELSE 'sandbox' END AS selection_channel) purchase
     LEFT JOIN public.clients c ON c.id=o.client_id WHERE r.idempotency_key=$1`, [key, clientId, email, channelKey])).rows[0];
 }
@@ -198,10 +199,20 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
   const offlineCard = quoteOptions.offlineMixedCard === true && channelKey === 'card_gateway'
     && paymentRail?.provider === channelKey && paymentRail.mode === 'test'
     && paymentRail.adapter.capabilities.unattended === 'supported' && paymentRail.adapter.capabilities.readback === 'supported';
-  const matchesReceipt = (channel: SelectionChannel) =>
-    channel === 'card_gateway' ? offlineCard : !channel || quoteOptions.sandboxWrites;
-  const receiptRail = (channel: SelectionChannel) =>
-    channel === 'sandbox' || !matchesReceipt(channel) ? undefined : paymentRail;
+  const stripeReady = (config: ActionContext['config'], context: Record<string, unknown> = {
+    paymentChannel: channelKey, paymentScope: mixedPaymentScope(config),
+  }) => channelKey === 'stripe' && paymentRail?.provider === channelKey && paymentRail.mode === 'test'
+    && matchesMixedPaymentScope(context, config, paymentRail.adapter);
+  type Receipt = { selection_channel: SelectionChannel; snapshot: QuoteSnapshot };
+  const matchesReceipt = (order: Receipt, config: ActionContext['config']) => {
+    const channel = order.selection_channel;
+    if (channel === 'stripe') return stripeReady(config, { ...order.snapshot.quote.context });
+    return channel === 'card_gateway' ? offlineCard : !channel || quoteOptions.sandboxWrites;
+  };
+  const receiptRail = (order: Receipt, config: ActionContext['config']) =>
+    order.selection_channel === 'sandbox' || !matchesReceipt(order, config) ? undefined : paymentRail;
+  const stripeInstalled = async (session: Pick<PoolClient, 'query'>) =>
+    (await session.query("SELECT to_regprocedure('public.commerce_checkout_payment_scope_v1(uuid)') IS NOT NULL AS installed")).rows[0]?.installed === true;
   const predecessors = quoteOptions.predecessors ?? installedAcquisitionPredecessors();
   const renewal = quoteOptions.renewal ?? createAcquisitionRenewalBinding(db);
   const activation = createInitialPurchaseActivation(db, renewal);
@@ -267,6 +278,11 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
   };
   actions['offer.validate'] = async (payload, context) => {
     try {
+      const parsed = parseCheckoutCart(context.config.id, payload.cart);
+      if (parsed.ok && parsed.selection && context.config.purchase.taxExclusive?.channelKey === 'stripe'
+        && (!stripeReady(context.config) || !quoteOptions.keyring || !quoteOptions.exclusiveTax || !await stripeInstalled(db))) {
+        return refused('purchase_mode_unavailable');
+      }
       const quote = quotes.public(await quotes.quote(payload, context));
       return success(payload.checkoutScope === true ? { ...quote, checkoutScope: checkoutScope(context) } : quote);
     } catch (error) { report('offer', error); return refused(quoteFailure(error)); }
@@ -355,19 +371,22 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         await draftSession.query('SELECT public.catalog_admission_replay_order_draft($1,$2,$3,$4)',
           [key, priorOrder.client_id, checkoutLane, priorOrder.submit === null ? priorOrder.fingerprint : submitDigest]);
         // A retained receipt survives a host change. Only its original channel may finish opening payment.
-        if (!priorOrder.completed && !matchesReceipt(priorOrder.selection_channel)) return refused('purchase_mode_unavailable');
+        if (!priorOrder.completed && !matchesReceipt(priorOrder, context.config)) return refused('purchase_mode_unavailable');
       } else {
         if (offer.selection) {
           if (context.config.offer.purchaseSelectionVersion !== 2) return refused('purchase_mode_unavailable');
           if (context.config.purchase.taxBasis === 'tax_exclusive') {
             const tax = context.config.purchase.taxExclusive;
-            if (!offlineCard || !quoteOptions.exclusiveTax?.offline || !quoteOptions.keyring
-              || tax?.mode !== 'test' || tax.channelKey !== channelKey || tax.providerKey !== channelKey) {
-              return refused('purchase_mode_unavailable');
+            if (!quoteOptions.keyring || !quoteOptions.exclusiveTax || tax?.mode !== 'test'
+              || tax.channelKey !== channelKey || tax.providerKey !== channelKey) return refused('purchase_mode_unavailable');
+            if (channelKey === 'stripe') {
+              if (!stripeReady(context.config) || !await stripeInstalled(draftSession)) return refused('purchase_mode_unavailable');
+            } else {
+              if (!offlineCard || !quoteOptions.exclusiveTax.offline) return refused('purchase_mode_unavailable');
+              const { rows: [schema] } = await draftSession.query(
+                "SELECT to_regprocedure('public.commerce_checkout_us_mixed_v1(jsonb,uuid)') IS NOT NULL AS installed");
+              if (!schema?.installed) return refused('purchase_mode_unavailable');
             }
-            const { rows: [schema] } = await draftSession.query(
-              "SELECT to_regprocedure('public.commerce_checkout_us_mixed_v1(jsonb,uuid)') IS NOT NULL AS installed");
-            if (!schema?.installed) return refused('purchase_mode_unavailable');
           } else if (!quoteOptions.sandboxWrites) return refused('purchase_mode_unavailable');
         }
         const unsupported = unsupportedSelection(payload);
@@ -427,7 +446,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         if (issued.refusal) return issued.refusal;
         const paymentHandoff = await readActiveCardHandoff(
           db,
-          receiptRail(priorOrder.selection_channel),
+          receiptRail(priorOrder, context.config),
           priorOrder.id,
           priorOrder.client_id,
           Number(priorOrder.total_amount_minor),
@@ -613,6 +632,9 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         idempotencyKey: `${key}:declare`, orderId, cadenceDays: quote.cadenceDays!, now: new Date().toISOString() });
       let paymentHandoff: { kind: 'client-confirmed'; clientSecret: string; attemptRef: string } | undefined;
       if (paymentRail && current.status === 'pending_payment') {
+        const scoped = quoteContext?.paymentChannel === 'stripe' && quoteContext.purchaseSelection;
+        if (scoped && !stripeReady(context.config, quoteContext)) return refused('purchase_mode_unavailable');
+        const paymentScope = scoped ? mixedPaymentScope(context.config) : undefined;
         const openedIntent = await paymentRail.controlFor(session).createIntent({
           idempotencyKey: `${key}:intent`,
           targetKind: 'one_time_order',
@@ -629,7 +651,8 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
           const { execution, attempt } = await paymentRail.execute({
             attemptRef: `${key}:attempt`,
             intentRef: openedIntent.id,
-            fingerprint: hash([orderId, openedIntent.id, quote.totalMinor, quote.currency]),
+            fingerprint: hash([orderId, openedIntent.id, quote.totalMinor, quote.currency, ...(paymentScope ? [paymentScope] : [])]),
+            ...(paymentScope ? { paymentScope } : {}),
             providerIdempotencyKey: `${key}:attempt`,
             money: { amountMinor: quote.totalMinor, currency: quote.currency },
             mode: paymentRail.mode,
@@ -758,7 +781,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       if (issued.refusal) return issued.refusal;
       const paymentHandoff = await readActiveCardHandoff(
         session,
-        hasOriginalCardReview(order.snapshot) ? receiptRail(order.selection_channel) : undefined,
+        hasOriginalCardReview(order.snapshot) ? receiptRail(order, context.config) : undefined,
         order.id,
         order.client_id,
         Number(order.total_amount_minor),
