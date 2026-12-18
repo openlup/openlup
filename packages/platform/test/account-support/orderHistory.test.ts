@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { createPostgresCustomerOrderHistoryReadStore, readCustomerOrderDetail, readCustomerOrderSummaries, lineListTotalMinor, mapCustomerOrderLines, customerOrderMoney, toOrderMoneyHeader, toOrderMoneyItem } from "../../src/account-support/index.js";
+import { createPostgresCustomerOrderHistoryReadStore, decodeCustomerOrderCursor, encodeCustomerOrderCursor, readCustomerOrderDetail, readCustomerOrderSummaries, readCustomerOrderSummariesPage, lineListTotalMinor, mapCustomerOrderLines, customerOrderMoney, toOrderMoneyHeader, toOrderMoneyItem } from "../../src/account-support/index.js";
 import type { CustomerOrderHistoryReadStore, CustomerOrderHistoryProjectionPort } from "../../src/account-support/index.js";
 
 const projection: CustomerOrderHistoryProjectionPort = {
@@ -313,4 +313,53 @@ it("projects accepted renewal intervals by physical line key, independent of SKU
   expect((await read()).orders[0]?.purchaseLines).toEqual([once, { ...slow, cadenceDays: 56 }, { ...fast, cadenceDays: 28 }]);
   renewalGroups[1]!.lineKeys.push("regular");
   await expect(read()).rejects.toThrow("native_account_order_line_snapshot_mismatch");
+});
+
+it("paginates customer orders by cursor with batched companions and attaches paidActivationGaps on detail", async () => {
+  const scope = "11111111-1111-4111-8111-111111111111";
+  const orderA = "22222222-2222-4222-8222-222222222222";
+  const orderB = "33333333-3333-4333-8333-333333333333";
+  const createdA = "2026-12-10T10:00:00.000Z";
+  const createdB = "2026-12-09T10:00:00.000Z";
+  const cursor = encodeCustomerOrderCursor({ createdAt: createdA, id: orderA });
+  expect(decodeCustomerOrderCursor(cursor)).toEqual({ createdAt: createdA, id: orderA });
+  expect(decodeCustomerOrderCursor("bad-cursor")).toBeNull();
+
+  const history = createPostgresCustomerOrderHistoryReadStore({
+    async query(sql, values) {
+      if (sql.includes("to_regprocedure")) return { rows: [{ supported: false }] };
+      if (sql.includes("SELECT count(*)::int AS total")) return { rows: [{ row: { total: 2 } }] };
+      if (sql.includes("FROM owned_orders o") && sql.includes("LIMIT $5")) {
+        expect(values).toContain(2);
+        return { rows: [
+          { row: { id: orderA, status: "paid", currency_code: "EUR", total_amount_minor: 1000, created_at: createdA } },
+          { row: { id: orderB, status: "paid", currency_code: "EUR", total_amount_minor: 2000, created_at: createdB } },
+        ] };
+      }
+      if (sql.includes("WHERE o.id=$3::uuid") && !sql.includes("commerce_order_items")) {
+        return { rows: [{ row: {
+          id: orderA, status: "paid", currency_code: "EUR", total_amount_minor: 1000, created_at: createdA,
+          metadata: { quoteSnapshot: { quote: {
+            totalGross: { amountMinor: 1000, currency: "EUR" },
+            subtotalGross: { amountMinor: 1000, currency: "EUR" },
+            discountTotalGross: { amountMinor: 0, currency: "EUR" },
+            taxTotal: { amountMinor: 0, currency: "EUR" },
+          } } },
+        } }] };
+      }
+      if (sql.includes("subscription_paid_activation_gaps")) {
+        return { rows: [{ row: { order_id: orderA, paid_at: createdA } }] };
+      }
+      return { rows: [] };
+    },
+  }, { principalId: scope, clientId: scope, readInvoiceSummaries: async () => new Map() });
+
+  const page = await readCustomerOrderSummariesPage(history, scope, { limit: 1 }, projection);
+  expect(page.totalCount).toBe(2);
+  expect(page.orders).toHaveLength(1);
+  expect(page.orders[0]?.orderId).toBe(orderA);
+  expect(decodeCustomerOrderCursor(page.nextCursor)).toEqual({ createdAt: createdA, id: orderA });
+
+  const detail = await readCustomerOrderDetail(history, scope, orderA, projection);
+  expect(detail?.order.paidActivationGaps).toEqual([{ orderId: orderA, paidAt: createdA }]);
 });

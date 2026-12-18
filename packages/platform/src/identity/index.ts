@@ -77,3 +77,34 @@ export { createCustomerPreferencePrivacyContributor } from './customerPreference
 export { createCustomerBillingPrivacyContributor } from './billingProfilePrivacy.js';
 export { createDestinationReceiptPrivacyContributor, createDestinationDocumentPrivacyContributor } from "./destinationPrivacy.js";
 export { createTaxCalculationPrivacyContributor } from "./taxCalculationPrivacy.js";
+export {
+  createOtpRateLimiter,
+  generateOtpSalt,
+  generateSixDigitOtp,
+  hashOtpCode,
+  verifyOtpCode,
+  type OtpRateLimitResult,
+  type OtpRateLimiterOptions,
+} from "./otpHash.js";
+export {
+  OAUTH_FLOW_COOKIE_NAME,
+  OAUTH_FLOW_TTL_SECONDS,
+  assertOauthVerifiedEmail,
+  clearOauthFlowCookie,
+  createPkcePair,
+  sanitizeOauthNextPath,
+  serializeOauthFlowCookie,
+  signOauthFlowCookie,
+  verifyOauthFlowCookie,
+  type OauthFlowStatePayload,
+  type PkcePair,
+  type VerifyOauthFlowCookieResult,
+} from "./oidcPkce.js";
+export {
+  createPostgresCustomerOtpStore,
+  createPostgresOperatorOtpStore,
+  type CustomerOtpChallengePort,
+  type OperatorOtpChallengePort,
+  type OtpIssueResult,
+  type OtpVerifyResult,
+} from "./otpChallenges.js";

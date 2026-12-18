@@ -75,6 +75,15 @@ const STOREFRONT_EXPORTS = {
   SubscriptionActionAvailability: { kind: "type", experimental: false },
   subscriptionFactsSchema: { kind: "value", experimental: false },
   evaluateSubscriptionActionAvailability: { kind: "value", experimental: false },
+  SubscriptionEditLine: { kind: "type", experimental: true },
+  SubscriptionEditBaseline: { kind: "type", experimental: true },
+  SubscriptionEditDiff: { kind: "type", experimental: true },
+  SubscriptionEditSession: { kind: "type", experimental: true },
+  createSubscriptionEditSession: { kind: "value", experimental: true },
+  CareWritePendingEntry: { kind: "type", experimental: true },
+  CareWriteSubmitResult: { kind: "type", experimental: true },
+  CareWriteTrackerOptions: { kind: "type", experimental: true },
+  createCareWriteTracker: { kind: "value", experimental: true },
 } as const satisfies Record<string, { kind: "type" | "value"; experimental: boolean }>;
 
 const entryFile = fileURLToPath(new URL("../../src/storefront/index.ts", import.meta.url));

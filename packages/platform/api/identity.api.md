@@ -969,6 +969,9 @@ export { createCustomerPreferencePrivacyContributor } from './customerPreference
 export { createCustomerBillingPrivacyContributor } from './billingProfilePrivacy.js';
 export { createDestinationReceiptPrivacyContributor, createDestinationDocumentPrivacyContributor } from "./destinationPrivacy.js";
 export { createTaxCalculationPrivacyContributor } from "./taxCalculationPrivacy.js";
+export { createOtpRateLimiter, generateOtpSalt, generateSixDigitOtp, hashOtpCode, verifyOtpCode, type OtpRateLimitResult, type OtpRateLimiterOptions, } from "./otpHash.js";
+export { OAUTH_FLOW_COOKIE_NAME, OAUTH_FLOW_TTL_SECONDS, assertOauthVerifiedEmail, clearOauthFlowCookie, createPkcePair, sanitizeOauthNextPath, serializeOauthFlowCookie, signOauthFlowCookie, verifyOauthFlowCookie, type OauthFlowStatePayload, type PkcePair, type VerifyOauthFlowCookieResult, } from "./oidcPkce.js";
+export { createPostgresCustomerOtpStore, createPostgresOperatorOtpStore, type CustomerOtpChallengePort, type OperatorOtpChallengePort, type OtpIssueResult, type OtpVerifyResult, } from "./otpChallenges.js";
 ```
 ## dist/identity/inviteAdminUserUseCase.d.ts
 
@@ -1534,6 +1537,59 @@ export declare function createOidcIdentityVerifier(config: OidcIdentityVerifierC
     now?: () => number;
 }): OidcIdentityVerifier;
 ```
+## dist/identity/oidcPkce.d.ts
+
+```ts
+import { type EmailTrustPolicy } from "./emailTrustPolicy.js";
+import type { EmailTrustFailureCode } from "./contracts/emailTrust.js";
+export declare const OAUTH_FLOW_COOKIE_NAME = "openlup_oauth_flow";
+export declare const OAUTH_FLOW_TTL_SECONDS = 300;
+export interface PkcePair {
+    readonly codeVerifier: string;
+    readonly codeChallenge: string;
+    readonly codeChallengeMethod: "S256";
+    readonly state: string;
+    readonly nonce: string;
+}
+export interface OauthFlowStatePayload {
+    readonly provider: string;
+    readonly state: string;
+    readonly nonce: string;
+    readonly codeVerifier: string;
+    readonly next: string;
+    readonly expiresAtMs: number;
+}
+/** Generates a PKCE S256 verifier/challenge pair plus CSRF state and OIDC nonce. */
+export declare function createPkcePair(): PkcePair;
+/** Ensures OAuth ?next= targets only safe relative application paths on the admitted host. */
+export declare function sanitizeOauthNextPath(rawNext: string | null | undefined, fallback?: string): string;
+export declare function signOauthFlowCookie(secret: string, payload: Omit<OauthFlowStatePayload, "expiresAtMs">, nowMs?: number, ttlMs?: number): string;
+export type VerifyOauthFlowCookieResult = {
+    readonly ok: true;
+    readonly payload: OauthFlowStatePayload;
+} | {
+    readonly ok: false;
+    readonly code: "oauth_state_missing" | "oauth_state_invalid" | "oauth_state_expired" | "oauth_state_mismatch";
+};
+export declare function verifyOauthFlowCookie(secret: string, rawCookieValue: string | undefined, expectedState: string | undefined, nowMs?: number): VerifyOauthFlowCookieResult;
+export declare function serializeOauthFlowCookie(value: string, options: {
+    secure: boolean;
+    maxAgeSeconds?: number;
+}): string;
+export declare function clearOauthFlowCookie(options: {
+    secure: boolean;
+}): string;
+export declare function assertOauthVerifiedEmail(claims: {
+    email: string | null;
+    emailVerified: boolean;
+}, trustPolicy: EmailTrustPolicy): Promise<{
+    readonly ok: true;
+    readonly email: string;
+} | {
+    readonly ok: false;
+    readonly code: "oauth_email_unverified" | EmailTrustFailureCode;
+}>;
+```
 ## dist/identity/oidcPrincipal.d.ts
 
 ```ts
@@ -1712,6 +1768,85 @@ export type PlatformOperatorAuthConfigResolution = {
 };
 export declare function resolvePlatformOperatorAuthConfig(env: Record<string, string | undefined>): PlatformOperatorAuthConfigResolution;
 export declare function createOperatorTokenAdminAuth(config: PlatformOperatorAuthConfig, isOperatorAllowed: PlatformOperatorAllowlistCheck): AdminAuthPort;
+```
+## dist/identity/otpChallenges.d.ts
+
+```ts
+import { type PostgresDataGatewayEnv, type PostgresDataGatewayOptions } from "../data/index.js";
+export type OtpIssueResult = {
+    readonly deliverable: false;
+} | {
+    readonly deliverable: true;
+    readonly email: string;
+    readonly code: string;
+    readonly expiresAt: string;
+};
+export type OtpVerifyResult = {
+    readonly ok: true;
+    readonly principalId: string;
+    readonly email: string;
+    readonly role?: string;
+} | {
+    readonly ok: false;
+    readonly reason: "invalid_or_expired" | "locked";
+    readonly remainingAttempts?: number;
+};
+export interface CustomerOtpChallengePort {
+    issueCode(email: string): Promise<OtpIssueResult>;
+    verifyCode(input: {
+        email: string;
+        code: string;
+    }): Promise<OtpVerifyResult>;
+    close(): Promise<void>;
+}
+export interface OperatorOtpChallengePort {
+    issueCode(email: string): Promise<OtpIssueResult>;
+    verifyCode(input: {
+        email: string;
+        code: string;
+    }): Promise<OtpVerifyResult>;
+    close(): Promise<void>;
+}
+/** PostgreSQL-backed salted HMAC-SHA256 6-digit OTP store for customers. */
+export declare function createPostgresCustomerOtpStore(env: PostgresDataGatewayEnv, options: PostgresDataGatewayOptions & {
+    readonly otpSecret: string;
+    readonly maxAttempts?: number;
+}): CustomerOtpChallengePort;
+/** PostgreSQL-backed salted HMAC-SHA256 6-digit OTP store for operators. */
+export declare function createPostgresOperatorOtpStore(env: PostgresDataGatewayEnv, options: PostgresDataGatewayOptions & {
+    readonly otpSecret: string;
+    readonly maxAttempts?: number;
+}): OperatorOtpChallengePort;
+```
+## dist/identity/otpHash.d.ts
+
+```ts
+/** Generates a uniformly random 6-digit numeric one-time code. */
+export declare function generateSixDigitOtp(): string;
+/** Generates a 16-byte cryptographic hex salt for OTP HMAC hashing. */
+export declare function generateOtpSalt(): string;
+/** Computes a salted HMAC-SHA256 digest for a 6-digit OTP code. */
+export declare function hashOtpCode(secret: string, salt: string, code: string): string;
+/** Constant-time verification of a 6-digit OTP code against a stored salted HMAC-SHA256 digest. */
+export declare function verifyOtpCode(secret: string, salt: string, code: string, expectedHash: string): boolean;
+export interface OtpRateLimitResult {
+    readonly allowed: boolean;
+    readonly retryAfterSeconds: number;
+}
+export interface OtpRateLimiterOptions {
+    readonly windowMs?: number;
+    readonly maxPerEmail?: number;
+    readonly maxPerIp?: number;
+    readonly now?: () => number;
+}
+/** Sliding-window per-email and per-IP rate limiter for OTP request and verify endpoints. */
+export declare function createOtpRateLimiter(options?: OtpRateLimiterOptions): {
+    consume(input: {
+        email?: string;
+        ip?: string;
+    }): OtpRateLimitResult;
+    clear(): void;
+};
 ```
 ## dist/identity/parcelContactPrivacy.d.ts
 

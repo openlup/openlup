@@ -20,8 +20,11 @@ export type {
 } from "./accountReadModels.js";
 export {
   CUSTOMER_ORDERS_CONTRACT_VERSION,
+  encodeCustomerOrderCursor,
+  decodeCustomerOrderCursor,
   orderPurchaseLines,
   readCustomerOrderSummaries,
+  readCustomerOrderSummariesPage,
   readCustomerOrderDetail,
   customerOrderMoney,
   toOrderMoneyHeader,
@@ -30,6 +33,8 @@ export {
   lineListTotalMinor
 } from "./orderHistory.js";
 export type {
+  CustomerOrderCursorPageInput,
+  CustomerOrderCursorPage,
   CustomerOrderHistoryRow,
   CustomerOrderHistoryReadStore,
   CustomerOrderLinePresentationPort,

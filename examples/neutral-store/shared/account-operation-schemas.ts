@@ -20,12 +20,23 @@ const digest = text.regex(/^[a-f0-9]{64}$/u);
 
 export const accountReadInput = z.strictObject({ saveOfferFor: text.optional() });
 export const nativeAccountReadInput = accountReadInput.extend({ saveOfferFor: uuid.optional() });
-export const accountOrdersInput = z.object({ orderRef: z.unknown().optional(), orderId: z.unknown().optional() })
+export const accountOrdersInput = z.object({
+  orderRef: z.unknown().optional(),
+  orderId: z.unknown().optional(),
+  limit: count.max(50).optional(),
+  cursor: trimmed(1, 256).optional(),
+  statusFilter: trimmed(1, 64).optional(),
+})
   .transform((input, ctx) => {
     const reference = input.orderRef ?? input.orderId;
-    if (reference === undefined) return { orderId: undefined };
+    const pagination = {
+      ...(input.limit !== undefined ? { limit: input.limit } : {}),
+      ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
+      ...(input.statusFilter !== undefined ? { statusFilter: input.statusFilter } : {}),
+    };
+    if (reference === undefined) return { orderId: undefined, ...pagination };
     const parsed = uuid.safeParse(reference);
-    if (parsed.success) return { orderId: parsed.data };
+    if (parsed.success) return { orderId: parsed.data, ...pagination };
     ctx.addIssue({ code: 'custom', path: ['orderRef'], message: 'Expected a UUID' });
     return z.NEVER;
   });
@@ -38,7 +49,88 @@ export const orderRefunds = z.array(money.extend({
 }));
 const orderSummary = z.object({ refunds: orderRefunds.optional(), purchaseLines: purchaseLines.optional(), orderId: guid, status: id, total: money, createdAt: date, recoverableCheckout: z.boolean() });
 export const accountOrder = z.object({ order: orderSummary, orders: z.never().optional() });
-export const accountOrderList = z.object({ orders: z.array(orderSummary), order: z.never().optional() });
+export const accountOrderList = z.object({
+  orders: z.array(orderSummary),
+  nextCursor: nullableText.optional(),
+  totalCount: minor.optional(),
+  order: z.never().optional(),
+});
+
+export const orderDetailInput = z.strictObject({ orderRef: uuid, locale });
+export const orderDetailResult = z.object({
+  order: z.object({
+    orderId: id,
+    orderRef: id,
+    orderNumber: nullableText.optional(),
+    status: id,
+    paymentStatus: nullableText.optional(),
+    fulfillmentStatus: nullableText.optional(),
+    total: money,
+    subtotal: money.optional(),
+    discount: money.optional(),
+    shipping: money.optional(),
+    tax: money.optional(),
+    createdAt: date,
+    recoverableCheckout: z.boolean(),
+    lines: z.array(z.object({
+      lineId: id,
+      skuId: nullableText,
+      title: text,
+      quantity: count,
+      unitPrice: money,
+      total: money,
+    })),
+    fulfillment: z.object({
+      fulfillmentOrderId: nullableText,
+      status: nullableText,
+      trackingNumber: nullableText,
+      trackingUrl: nullableText.optional(),
+      trackingTimeline: z.array(z.object({
+        eventType: id,
+        label: text,
+        occurredAt: nullableText,
+      })),
+    }).nullable(),
+    paidActivationGaps: z.array(z.object({ orderId: id, paidAt: nullableText })).optional(),
+  }),
+});
+
+export const paymentMethodsInput = z.strictObject({ locale });
+export const paymentMethodsResult = z.object({
+  methods: z.array(z.object({
+    id,
+    brand: id,
+    last4: trimmed(4, 4),
+    expMonth: count.max(12),
+    expYear: count,
+    isDefault: z.boolean(),
+  })),
+  setupAvailable: z.boolean().optional(),
+});
+
+export const paymentMethodSetupInput = z.strictObject({
+  returnUrl: trimmed(1, 320).optional(),
+  locale,
+});
+export const paymentMethodSetupResult = z.object({
+  status: z.enum(['ready', 'unconfigured']),
+  setupUrl: nullableText.optional(),
+  setupToken: nullableText.optional(),
+  reasonCode: nullableText.optional(),
+});
+
+export const deliveryAlignmentConfirmInput = z.strictObject({
+  subscriptionRef: uuid,
+  shipmentRef: uuid,
+  deliveredConfirmed: z.literal(true),
+  locale,
+});
+export const deliveryAlignmentConfirmResult = z.object({
+  outcome: z.enum(['aligned', 'refused']),
+  state: z.enum(['aligned', 'protected']),
+  reasonCode: nullableText.optional(),
+  nextCycleAt: date.nullable(),
+});
 
 const newsletter = z.literal('marketing_newsletter');
 export const consentInput = z.object({ purpose: newsletter.optional(), granted: z.literal(false).optional() });

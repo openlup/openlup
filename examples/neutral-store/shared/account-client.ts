@@ -1,4 +1,4 @@
-import { evaluateSubscriptionActionAvailability, storefrontAnchor, type SubscriptionActionAvailability, type SubscriptionActionPolicy, type SubscriptionFacts } from '@openlup/platform/storefront';
+import { createCareWriteTracker as createPlatformCareWriteTracker, evaluateSubscriptionActionAvailability, storefrontAnchor, type SubscriptionActionAvailability, type SubscriptionActionPolicy, type SubscriptionFacts } from '@openlup/platform/storefront';
 import type { ActionInput, ActionResult } from './api.ts';
 import { documentCredentials, handoffToCompletion } from './checkout-credentials.ts';
 import type { StoreConfig } from './config.ts';
@@ -82,41 +82,31 @@ export const shouldInvalidateSaveOffer = (prevGen: string | null | undefined, ne
 export const normalizeOptionalFields = (values: Record<string, unknown>, required: readonly string[]) =>
   Object.fromEntries(Object.entries(values).map(([k, v]) => [k, v === '' && !required.includes(k) ? null : v]));
 export const needsUSAddressRegion = (config: StoreConfig) => config.market.country === 'US' || config.purchase.taxBasis === 'tax_exclusive';
+export function resolveOrderRecoveryRoute(
+  order: { orderId?: string; orderRef?: string; status: string; paymentStatus?: string | null; recoverableCheckout?: boolean },
+  locale: Locale,
+): string | null {
+  const ref = order.orderRef ?? order.orderId;
+  if (!ref) return null;
+  const recoverable = order.recoverableCheckout === true
+    || ['awaiting_payment', 'dunning_retry', 'payment_failed', 'pending_payment'].includes(order.status)
+    || ['failed', 'requires_action'].includes(order.paymentStatus ?? '');
+  if (!recoverable) return null;
+  return `${routes.repair[locale]}?orderRef=${encodeURIComponent(ref)}`;
+}
+
 export function createCareWriteTracker(
   send: (op: CareWriteOp, input: ActionInput, key: string) => Promise<ActionResult> = act as (op: CareWriteOp, input: ActionInput, key: string) => Promise<ActionResult>,
   makeKey: () => string | undefined = createBrowserIdentifier,
   onChange?: () => void,
 ) {
-  const pending = new Map<string, { mapKey: string; op: CareWriteOp; input: ActionInput; key: string; running: boolean }>();
-  const kOf = (op: CareWriteOp, subRef?: unknown) => typeof subRef === 'string' && subRef ? `${op}:${subRef}` : op;
-  const run = async (entry: { mapKey: string; op: CareWriteOp; input: ActionInput; key: string; running: boolean }) => {
-    if (entry.running) return { ok: false as const, busy: true as const };
-    entry.running = true;
-    onChange?.();
-    const result = await send(entry.op, entry.input, entry.key);
-    entry.running = false;
-    const uncertain = uncertainAction(result);
-    if (!uncertain) pending.delete(entry.mapKey);
-    onChange?.();
-    return { ok: true as const, uncertain, key: entry.key, result };
-  };
-  return {
-    pending: () => [...pending.values()].map(({ op, key, running, input }) => ({ op, key, running, input })),
-    has: (op: CareWriteOp, subRef?: string) => subRef ? pending.has(kOf(op, subRef)) : [...pending.values()].some(e => e.op === op),
-    async submit(op: CareWriteOp, input: ActionInput) {
-      const mapKey = kOf(op, (input as { subscriptionRef?: unknown }).subscriptionRef);
-      if (pending.has(mapKey)) return { ok: false as const, busy: true as const };
-      const key = makeKey();
-      if (!key) return { ok: false as const, busy: false as const, result: { ok: false as const, code: browserIdentifierUnavailable } };
-      const entry = { mapKey, op, input, key, running: false };
-      pending.set(mapKey, entry);
-      return run(entry);
-    },
-    retry: (op: CareWriteOp, subRef?: string) => {
-      const entry = subRef ? pending.get(kOf(op, subRef)) : [...pending.values()].find(e => e.op === op);
-      return entry ? run(entry) : undefined;
-    },
-  };
+  return createPlatformCareWriteTracker<CareWriteOp, ActionInput, ActionResult>({
+    send,
+    makeKey,
+    isUncertain: uncertainAction,
+    unavailableResult: () => ({ ok: false, code: browserIdentifierUnavailable }),
+    ...(onChange ? { onChange } : {}),
+  });
 }
 export async function startOrderRecovery(orderRef: string, configId: string, completionPath: string, assign: (path: string) => void,
   send: (op: 'checkout.recoveryStart', input: ActionInput) => Promise<ActionResult> = actWithNewKey as (op: 'checkout.recoveryStart', input: ActionInput) => Promise<ActionResult>) {
@@ -163,7 +153,46 @@ export const friendlyAccountError = (c: string | null | undefined, l: Locale) =>
 export const timelineEventLabel = (e: string, l: Locale) => Object.hasOwn(eventPairs, e) ? pick(eventPairs[e]!, l) : e.replaceAll('_', ' ');
 export const recoveryStateText = (cfg: StoreConfig, s: RecoveryState, l: Locale) => (cfg.recovery ?? demoRecoveryConfiguration).states[s][l];
 export const readAccountData = (saveOfferFor?: string) => actWithNewKey('account.read', saveOfferFor ? { saveOfferFor } : {});
-export const readOrderHistory = () => actWithNewKey('account.orders', {});
+export const readOrderHistory = (params: { limit?: number; cursor?: string; statusFilter?: string } = {}) =>
+  actWithNewKey('account.orders', params);
+export const readOrderDetail = (orderRef: string, locale: Locale) =>
+  actWithNewKey('account.orderDetail', { orderRef, locale });
+export const readPaymentMethods = (locale: Locale) =>
+  actWithNewKey('account.paymentMethods', { locale });
+export const startPaymentMethodSetup = (locale: Locale, returnUrl?: string) =>
+  actWithNewKey('account.paymentMethodSetup', { locale, ...(returnUrl !== undefined ? { returnUrl } : {}) });
+export const confirmDeliveryAlignment = (input: { subscriptionRef: string; shipmentRef: string; locale: Locale }) =>
+  actWithNewKey('account.deliveryAlignmentConfirm', { ...input, deliveredConfirmed: true as const });
+export async function requestCustomerOtp(email: string): Promise<{ ok: boolean; status: number; code?: string; retryAfterSeconds?: number }> {
+  const response = await fetch('/api/auth/customer/otp/request', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Starter-Request': '1' },
+    credentials: 'same-origin',
+    body: JSON.stringify({ email }),
+  });
+  const body = await response.json().catch(() => ({})) as { ok?: boolean; code?: string; retryAfterSeconds?: number };
+  return {
+    ok: response.ok && body.ok === true,
+    status: response.status,
+    ...(typeof body.code === 'string' ? { code: body.code } : {}),
+    ...(typeof body.retryAfterSeconds === 'number' ? { retryAfterSeconds: body.retryAfterSeconds } : {}),
+  };
+}
+export async function verifyCustomerOtp(email: string, code: string): Promise<{ ok: boolean; status: number; code?: string; remainingAttempts?: number }> {
+  const response = await fetch('/api/auth/customer/otp/verify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Starter-Request': '1' },
+    credentials: 'same-origin',
+    body: JSON.stringify({ email, code }),
+  });
+  const body = await response.json().catch(() => ({})) as { ok?: boolean; code?: string; remainingAttempts?: number };
+  return {
+    ok: response.ok && body.ok === true,
+    status: response.status,
+    ...(typeof body.code === 'string' ? { code: body.code } : {}),
+    ...(typeof body.remainingAttempts === 'number' ? { remainingAttempts: body.remainingAttempts } : {}),
+  };
+}
 export const requestAuthCode = (email: string, locale: Locale) => actWithNewKey('auth.request', { email, locale });
 export const verifyAuthCode = (token: string, locale: Locale) => actWithNewKey('auth.verify', { token, locale });
 export const verifyAuthCallback = (token: string, state: string, locale: Locale) => actWithNewKey('auth.callback', { token, state, locale });

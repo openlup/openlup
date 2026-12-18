@@ -52,9 +52,8 @@ grants and choices are outside these account reads. Use
 snapshots and `createPostgresCustomerNewsletterPreferencesPort` for newsletter
 read/withdrawal.
 
-Use `readCustomerOrderSummaries` with the desired limit and projection. It asks
-the store to hide `cancelled` and `expired` orders. `readCustomerOrderDetail`
-resolves the owned order before loading its lines and companions. Money uses
+Use `readCustomerOrderSummaries` with the desired limit and projection, or `readCustomerOrderSummariesPage` for keyset cursor pagination (`limit`, `cursor`, `statusFilter`) backed by batched companion reads. Both hide `cancelled` and `expired` orders unless filtered. `readCustomerOrderDetail`
+resolves the owned order before loading its lines, companions, and `paidActivationGaps`. Money uses
 stored headers and lines, including effective delivery discount and currency;
 fulfillment interpretation and source attribution come from your projection.
 Native detail refuses unavailable captured money with

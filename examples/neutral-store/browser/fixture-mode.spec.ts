@@ -1822,3 +1822,56 @@ test('account cart invalidation in another tab preserves an unrelated guest chec
   await expect(city).toHaveValue('Portland');
   await expect(terms).toBeChecked();
 });
+
+test('Wave 0 & Wave 1 capabilities, 6-digit OTP session, paginated order history, orderDetail, and paymentMethods work end-to-end', async ({ page }) => {
+  await page.goto(origin + '/api/fixtures/state/account.signed_in');
+  const cfgRes = await page.request.get(origin + '/api/config');
+  expect(cfgRes.ok()).toBe(true);
+  const cfgBody = await cfgRes.json();
+  expect(cfgBody.capabilities?.account?.paymentMethods).toBe(true);
+  expect(cfgBody.capabilities?.account?.deliveryAlignment).toBe(true);
+  expect(typeof cfgBody.capabilities?.auth?.customerOtp).toBe('boolean');
+  expect(Array.isArray(cfgBody.capabilities?.auth?.socialProviders)).toBe(true);
+
+  const reqHeaders = { Origin: origin, 'X-Starter-Request': '1', 'Content-Type': 'application/json' };
+  const otpReq = await page.request.post(origin + '/api/auth/customer/otp/request', {
+    headers: reqHeaders,
+    data: { email: 'buyer@example.test', locale: 'en' },
+  });
+  expect(otpReq.status()).toBe(202);
+  const obsRes = await page.request.get(origin + '/api/fixtures/observer', { params: { subject: 'buyer@example.test' } });
+  expect(obsRes.ok()).toBe(true);
+  const otps = ((await obsRes.json()).value?.deliveredOtps ?? []) as { kind: string; code: string }[];
+  const lastCustomerOtp = [...otps].reverse().find(o => o.kind === 'customer');
+  expect(lastCustomerOtp?.code).toMatch(/^\d{6}$/u);
+
+  const otpVerify = await page.request.post(origin + '/api/auth/customer/otp/verify', {
+    headers: reqHeaders,
+    data: { email: 'buyer@example.test', code: lastCustomerOtp!.code },
+  });
+  expect(otpVerify.ok()).toBe(true);
+
+  let keySeq = 0;
+  const opCall = (operation: string, input: Record<string, unknown> = {}) =>
+    page.request.post(`${origin}/api/actions/${operation}`, {
+      headers: { ...reqHeaders, 'Idempotency-Key': `pw-round1-key-00000${++keySeq}` },
+      data: input,
+    });
+
+  const ordersRes = await opCall('account.orders', { limit: 1 });
+  expect(ordersRes.ok()).toBe(true);
+  const ordersJson = await ordersRes.json();
+  expect(ordersJson.value.orders.length).toBe(1);
+  expect(ordersJson.value.nextCursor).toBeTruthy();
+
+  const detailRes = await opCall('account.orderDetail', { orderRef: ordersJson.value.orders[0].orderRef, locale: 'en' });
+  expect(detailRes.ok()).toBe(true);
+  const detailJson = await detailRes.json();
+  expect(detailJson.value.order.lines.length).toBeGreaterThan(0);
+
+  const pmRes = await opCall('account.paymentMethods', { locale: 'en' });
+  expect(pmRes.ok()).toBe(true);
+  const pmJson = await pmRes.json();
+  expect(Array.isArray(pmJson.value.methods)).toBe(true);
+  expect(pmJson.value.methods.some((m: { last4: string }) => m.last4 === '4242')).toBe(true);
+});

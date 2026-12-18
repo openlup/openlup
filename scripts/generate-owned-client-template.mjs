@@ -10,7 +10,7 @@ const starter = 'examples/neutral-store';
 const target = `${starter}/templates/owned-client`;
 const fixture = ['index.html', 'tsconfig.json', 'vite.config.mjs'];
 const files = [...fixture, 'src/account.tsx', 'src/auth.tsx', 'src/bindings.ts', 'src/cart.tsx', 'src/checkout.tsx',
-  'src/configurator.tsx', 'src/entry-server.tsx', 'src/env.d.ts', 'src/main.tsx', 'src/payment-repair.tsx',
+  'src/configurator.tsx', 'src/entry-server.tsx', 'src/env.d.ts', 'src/extensions.ts', 'src/main.tsx', 'src/payment-repair.tsx',
   'src/payment-status.tsx', 'src/recovery.tsx', 'src/storefront-views.tsx', 'src/style.css', 'src/terms.tsx',
   'src/use-snapshot.ts'].sort();
 const blocks = [

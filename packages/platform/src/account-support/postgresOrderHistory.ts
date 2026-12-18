@@ -1,5 +1,5 @@
 import { deriveOrderMoney } from "../commerce/index.js";
-import { toOrderMoneyHeader, orderPurchaseLines } from "./orderHistory.js";
+import { encodeCustomerOrderCursor, toOrderMoneyHeader, orderPurchaseLines } from "./orderHistory.js";
 import type { CustomerOrderHistoryReadStore, CustomerOrderHistoryRow } from "./orderHistory.js";
 import type { OperatorQueryExecutor } from "./postgresOperatorAuthority.js";
 import { accountRows, grouped, minor, record, text, readOwnedPaidActivationGaps, type NativeAccountReadScope, type NativePaidActivationGapReadSource } from "./postgresAccountReadScope.js";
@@ -33,6 +33,32 @@ export function createPostgresCustomerOrderHistoryReadStore(
       if (owner !== clientId) return [];
       if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error("native_account_order_limit_invalid");
       return orderHeaders("WHERE NOT(o.status=ANY($3::text[])) ORDER BY o.created_at DESC,o.id DESC LIMIT $4", [[...hiddenStatuses], limit]);
+    },
+    async readCustomerOrdersPage(owner, input) {
+      if (owner !== clientId) return { rows: [], nextCursor: null, totalCount: 0 };
+      if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 50) throw new Error("native_account_order_limit_invalid");
+      const statusFilter = input.statusFilter?.trim() || null;
+      const hidden = statusFilter ? [] : [...input.hiddenStatuses];
+      const baseValues: unknown[] = [hidden, statusFilter];
+      const baseWhere = `WHERE ($4::text IS NULL OR o.status = $4::text) AND NOT(o.status = ANY($3::text[]))`;
+      const cursorWhere = input.cursor
+        ? `${baseWhere} AND (o.created_at, o.id) < ($5::timestamptz, $6::uuid)`
+        : baseWhere;
+      const pageValues = input.cursor
+        ? [...baseValues, input.cursor.createdAt, input.cursor.id, input.limit + 1]
+        : [...baseValues, input.limit + 1];
+      const limitParam = input.cursor ? "$7" : "$5";
+      const [fetched, counted] = await Promise.all([
+        orderHeaders(`${cursorWhere} ORDER BY o.created_at DESC, o.id DESC LIMIT ${limitParam}`, pageValues),
+        rows(`SELECT count(*)::int AS total FROM owned_orders o ${baseWhere}`, baseValues),
+      ]);
+      const hasMore = fetched.length > input.limit;
+      const pageRows = hasMore ? fetched.slice(0, input.limit) : fetched;
+      const tail = pageRows[pageRows.length - 1];
+      const nextCursor = hasMore && tail
+        ? encodeCustomerOrderCursor({ createdAt: String(tail.created_at), id: text(tail.id) })
+        : null;
+      return { rows: pageRows, nextCursor, totalCount: Number(counted[0]?.total ?? 0) };
     },
     async readCustomerOrder(owner, orderId) {
       if (owner !== clientId) return null;

@@ -20,6 +20,7 @@ import type { FulfillmentProviderRegistry } from '@openlup/platform/fulfillment/
 import type { EmailTransport } from '@openlup/platform/communications';
 import type { InvoiceProviderPort } from '@openlup/platform/invoicing/contracts';
 import { sandboxDisabledRefusal } from './checkout-recovery.ts';
+import type { HostAuthHandlers } from './auth-routes.ts';
 
 export interface VerifiedActor {
   kind?: 'anonymous' | 'customer' | 'operator' | 'delegate';
@@ -94,6 +95,8 @@ export interface ApplicationBindings {
   };
   /** Native compositions declare sandbox write admission. A true value also opts the owned client in. */
   sandboxPayments?: boolean;
+  /** Optional programmatic auth handlers & capabilities manifest; never serialized directly over HTTP. */
+  authHandlers?: HostAuthHandlers;
   actions: Partial<Record<ManagedOperation, ActionBinding>>;
   resolveCatalogue?: ReturnType<typeof composeCatalogueStorefront>['resolveCatalogue'];
   readAvailability?(config: StoreConfig, sku: string): Promise<number | null>;

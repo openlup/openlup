@@ -97,6 +97,7 @@ capability declaration does not activate an adapter or install an execution path
 | Movements on a snapshot-only stock source | `stock_movements_unsupported` in `movementRefusal` | Snapshots may succeed; retain the prior movement watermark. |
 | Independent split allocations | `independent_split_unsupported` | Multiple tracking references may describe one commitment; resolve independent allocations through host operations. |
 | Standalone pickup-point or locker booking/delivery | `pickup_point_delivery_unsupported` | Existing adapter pickup-point selection data remains accepted. |
+| Customer 6-digit OTP request & verification | Rate-limited per email and IP (`otp_rate_limited`, HTTP 429) and locked after 5 wrong guesses (`otp_locked`, 10-minute TTL) | Request a new code after cooldown or use an active OIDC PKCE provider configured in `/api/config`. |
 | Historical dispatch without recorded reservations or order mode | `dispatch_reservations_not_recorded` or `order_mode_unproven`; batch selection withholds unpreparable rows | Authorized manual repair; no backfill or inferred acceptance. |
 | Automatic replacement confirmation | No automatic confirmation or inferred arrival | Replacement creation and dispatch never settle alignment; record actual customer arrival through an admitted command. |
 | Native shipments overview | `host_binding_required` | Bind a reader over host-owned overview data; native shipment rows do not supply that dataset. |

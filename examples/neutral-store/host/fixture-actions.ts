@@ -1,9 +1,11 @@
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/contracts';
 import type { createFixtureBindings } from '@openlup/platform/storefront/testing';
 import type { ActionBinding, ApplicationBindings } from './bindings.ts';
 import { pendingBindings } from './bindings.ts';
+import { buildHostCapabilities, createMemoryOtpPort, createMockOauthProvider } from './auth-routes.ts';
+import { createSessions } from './sessions.ts';
 import type { ActionInput, ActionResult } from '../shared/api.ts';
 import { fixtureRefusal, type StoreConfig } from '../shared/config.ts';
 import { isRecord, matchesExpectedTotal, parseCart, type Cart } from '../shared/offer.ts';
@@ -184,11 +186,83 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
         accountEvents: buildEvents(subscriptionId), fullProjection: { ok: false, code: 'starter_account_projection_binding_required' },
       } satisfies OperationValue<'account.read'>);
     };
-    actions['account.orders'] = async () => {
+    actions['account.orders'] = async input => {
       const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('subscription')) ?? config.offer.products[0]!;
-      return success({ orders: [{ orderId: '33333333-3333-4333-8333-333333333333',
-        status: effectiveTimeline === 'renewal_refused' ? 'pending_payment' : 'paid',
-        total: product.unitPrice, createdAt: iso(-14), recoverableCheckout: false }] });
+      const allOrders = [
+        { orderId: '33333333-3333-4333-8333-333333333333',
+          status: effectiveTimeline === 'renewal_refused' ? 'pending_payment' : 'paid',
+          total: product.unitPrice, createdAt: iso(-14), recoverableCheckout: effectiveTimeline === 'renewal_refused' },
+        { orderId: '44444444-4444-4444-8444-444444444444',
+          status: 'paid',
+          total: product.unitPrice, createdAt: iso(-44), recoverableCheckout: false },
+      ];
+      const limit = typeof input.limit === 'number' && Number.isInteger(input.limit) ? Math.min(input.limit, 50) : undefined;
+      const offset = typeof input.cursor === 'string' ? Number(input.cursor) || 0 : 0;
+      const filtered = typeof input.statusFilter === 'string' && input.statusFilter
+        ? allOrders.filter(o => o.status === input.statusFilter)
+        : allOrders;
+      if (limit !== undefined) {
+        const slice = filtered.slice(offset, offset + limit);
+        const nextCursor = offset + slice.length < filtered.length ? String(offset + slice.length) : null;
+        return success({ orders: slice, nextCursor, totalCount: filtered.length });
+      }
+      return success({ orders: [allOrders[0]!] });
+    };
+    actions['account.orderDetail'] = async input => {
+      const orderRef = typeof input.orderRef === 'string' ? input.orderRef : '33333333-3333-4333-8333-333333333333';
+      const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('subscription')) ?? config.offer.products[0]!;
+      return success({
+        order: {
+          orderId: orderRef,
+          orderRef,
+          orderNumber: `OL-${orderRef.slice(0, 6).toUpperCase()}`,
+          status: effectiveTimeline === 'renewal_refused' ? 'pending_payment' : 'paid',
+          paymentStatus: effectiveTimeline === 'renewal_refused' ? 'failed' : 'settled',
+          fulfillmentStatus: effectiveTimeline === 'delivery_late' ? 'delivered' : 'in_transit',
+          total: product.unitPrice,
+          subtotal: product.unitPrice,
+          discount: { amountMinor: 0, currency: product.unitPrice.currency },
+          shipping: { amountMinor: 0, currency: product.unitPrice.currency },
+          tax: { amountMinor: 0, currency: product.unitPrice.currency },
+          createdAt: iso(-14),
+          recoverableCheckout: effectiveTimeline === 'renewal_refused',
+          lines: [{
+            lineId: `${orderRef}-line-1`,
+            skuId: product.sku,
+            title: product.name[config.market.defaultLocale],
+            quantity: 1,
+            unitPrice: product.unitPrice,
+            total: product.unitPrice,
+          }],
+          fulfillment: {
+            fulfillmentOrderId: '55555555-5555-4555-8555-555555555555',
+            status: effectiveTimeline === 'delivery_late' ? 'delivered' : 'in_transit',
+            trackingNumber: 'TRK-FIXTURE-001',
+            trackingUrl: null,
+            trackingTimeline: [
+              { eventType: 'label_created', label: 'Label created', occurredAt: iso(-12) },
+              { eventType: effectiveTimeline === 'delivery_late' ? 'delivered' : 'in_transit',
+                label: effectiveTimeline === 'delivery_late' ? 'Delivered' : 'In transit', occurredAt: iso(-2) },
+            ],
+          },
+          ...(effectiveTimeline === 'activation_gap'
+            ? { paidActivationGaps: [{ orderId: orderRef, paidAt: iso(-14) }] } : {}),
+        },
+      });
+    };
+    actions['account.paymentMethods'] = async () => success({
+      methods: [{ id: '66666666-6666-4666-8666-666666666666', brand: 'card', last4: '4242', expMonth: 12, expYear: 2029, isDefault: true }],
+      setupAvailable: true,
+    });
+    actions['account.paymentMethodSetup'] = async () => success({
+      status: 'ready',
+      setupToken: 'fixture-setup-token',
+    });
+    actions['account.deliveryAlignmentConfirm'] = async () => {
+      if (effectiveTimeline !== 'delivery_late') {
+        return refused('delivery_alignment_replacement_not_delivered');
+      }
+      return success({ outcome: 'aligned', state: 'aligned', nextCycleAt: iso(config.offer.defaultCadenceDays) });
     };
     actions['subscription.command'] = async input => {
       if (input.action === 'pause') { localStatus = 'paused'; pauseDetail = { pausePreset: input.pausePreset ?? '1_month', pauseStartedAt: iso(0), pauseEndsAt: iso(30) }; }
@@ -407,8 +481,53 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   actions['payment.simulate'] = simulate;
   actions['checkout.paymentSimulate'] = simulate;
 
+  const fixtureSessions = createSessions(false);
+  const fixtureOtpSecret = randomBytes(32).toString('hex');
+  const deliveredFixtureOtps: Array<{ kind: 'customer' | 'operator'; email: string; code: string; expiresAt: string }> = [];
+  const fixtureSocialProviders = [createMockOauthProvider({ id: 'fixture-oidc', label: 'Continue with SSO' })];
+  const customerOtp = createMemoryOtpPort({
+    kind: 'customer',
+    sessions: fixtureSessions,
+    hmacSecret: fixtureOtpSecret,
+    onDelivered: entry => { deliveredFixtureOtps.push(entry); },
+  });
+  const operatorOtp = createMemoryOtpPort({
+    kind: 'operator',
+    sessions: fixtureSessions,
+    hmacSecret: fixtureOtpSecret,
+    defaultRole: 'admin',
+    onDelivered: entry => { deliveredFixtureOtps.push(entry); },
+  });
+  bindings.authHandlers = {
+    customerOtp,
+    operatorOtp,
+    oauthProviders: fixtureSocialProviders,
+    oauthCookieSecret: fixtureOtpSecret,
+    secureCookies: false,
+    capabilities: buildHostCapabilities({
+      paymentMethods: true,
+      invoices: true,
+      consentHistory: true,
+      privacyDsar: true,
+      deliveryAlignment: true,
+      subscriptions: true,
+      customerOtp: true,
+      operatorOtp: true,
+      oauthProviders: elementSelection === 'state:account.social_linked' || elementSelection === 'state:account.otp_challenge'
+        ? fixtureSocialProviders : [],
+    }),
+    async issueOauthSession({ provider, email }) {
+      const issued = await fixtureSessions.issuer('customer').issue({
+        principalId: randomUUID(),
+        email,
+        authMethod: `oauth:${provider}`,
+      });
+      return { ...issued, cookie: fixtureSessions.cookie(issued.accessToken) };
+    },
+  };
   return {
     bindings,
+    deliveredFixtureOtps,
     async produceOutcome(outcome: string, subject: string) {
       await script.outcomes.produce(outcome, { subject });
       if (outcome === 'quote_expired') quoteScriptState.expired = true;

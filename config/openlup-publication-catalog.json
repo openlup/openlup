@@ -926,6 +926,10 @@
       "class": "public-output"
     },
     {
+      "path": "db/platform/migrations/20261207140022_platform_sessions_and_otp.sql",
+      "class": "public-output"
+    },
+    {
       "path": "deploy/neutral-store/README.md",
       "class": "public-output"
     },
@@ -1110,6 +1114,10 @@
       "class": "platform-documentation"
     },
     {
+      "path": "docs/platform/plans/admin-oms-and-operations-portal.md",
+      "class": "platform-documentation"
+    },
+    {
       "path": "docs/platform/plans/agent-context-adaptive-routing.md",
       "class": "public-output"
     },
@@ -1135,6 +1143,10 @@
     },
     {
       "path": "docs/platform/plans/ci-base-move-and-receipts.md",
+      "class": "platform-documentation"
+    },
+    {
+      "path": "docs/platform/plans/customer-account-portal-e2e.md",
       "class": "platform-documentation"
     },
     {
@@ -2014,6 +2026,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/auth-routes.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/authenticated-recovery.ts",
       "class": "public-output"
     },
@@ -2802,6 +2818,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/templates/owned-client/unit/src/extensions.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/templates/owned-client/unit/src/main.tsx",
       "class": "public-output"
     },
@@ -3262,6 +3282,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/storefront-fixture-ui/blocks/src/extensions.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/storefront-fixture-ui/blocks/src/main.tsx",
       "class": "public-output"
     },
@@ -3583,6 +3607,18 @@
     },
     {
       "path": "packages/core/docs/SUBSCRIPTION_ENGINE.md",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/docs/guide/how-to/build/account-and-support.md",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/docs/guide/reference/limits.md",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/docs/guide/reference/sql.md",
       "class": "public-output"
     },
     {
@@ -4919,6 +4955,10 @@
     },
     {
       "path": "packages/platform/sql/20260809150001_job_run_ledger_v3.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/sql/20261207140022_platform_sessions_and_otp.sql",
       "class": "public-output"
     },
     {
@@ -7934,6 +7974,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/identity/oidcPkce.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/identity/oidcPrincipal.ts",
       "class": "public-output"
     },
@@ -7967,6 +8011,14 @@
     },
     {
       "path": "packages/platform/src/identity/operatorTokenAdminAuth.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/identity/otpChallenges.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/identity/otpHash.ts",
       "class": "public-output"
     },
     {
@@ -10062,6 +10114,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/storefront/careWriteTracker.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/storefront/continuationRecord.ts",
       "class": "public-output"
     },
@@ -10135,6 +10191,10 @@
     },
     {
       "path": "packages/platform/src/storefront/subscriptionAvailability.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/subscriptionEditSession.ts",
       "class": "public-output"
     },
     {
@@ -12082,6 +12142,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/identity/oidcPkce.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/identity/oidcPrincipal.test.ts",
       "class": "public-output"
     },
@@ -12119,6 +12183,10 @@
     },
     {
       "path": "packages/platform/test/identity/operatorTokenAdminAuth.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/identity/otpHash.test.ts",
       "class": "public-output"
     },
     {
@@ -13367,6 +13435,10 @@
     },
     {
       "path": "packages/platform/test/shipping/trackingAndAddressPorts.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/storefront/accountHooks.test.ts",
       "class": "public-output"
     },
     {

@@ -269,7 +269,9 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
             'The fixture ledger is keyed by subject.', 'Supply the checkout email in one subject query parameter.', openRecheck));
         } else {
           const value = await session.script.observer.ledger(subjects[0].trim().toLowerCase());
-          response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ ok: true, value }));
+          const deliveredOtps = session.actions.deliveredFixtureOtps.filter(entry => entry.email === subjects[0]!.trim().toLowerCase());
+          response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+            .end(JSON.stringify({ ok: true, value: deliveredOtps.length > 0 ? { ...value, deliveredOtps } : value }));
         }
         return true;
       }
