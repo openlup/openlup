@@ -412,3 +412,58 @@ test('classicEditorPage bundleEditor guards async handlers on dispose and replac
     assert.deepEqual(navigated, []);
   });
 });
+
+test('shopper entrypoints and storefront blocks remain isolated from admin workspace and host modules', async () => {
+  const { readdirSync, readFileSync } = await import('node:fs');
+  const { join, resolve } = await import('node:path');
+  const starterRoot = resolve(import.meta.dirname, '..');
+  const pagesDir = join(starterRoot, 'client/pages');
+  const adminDir = join(starterRoot, 'client/admin');
+  const blocksDir = resolve(starterRoot, '../storefront-fixture-ui/blocks/src');
+
+  for (const file of readdirSync(pagesDir).filter(name => /\.(?:ts|tsx)$/u.test(name))) {
+    const text = readFileSync(join(pagesDir, file), 'utf8');
+    assert.doesNotMatch(text, /(?:from|import\s*\()\s*['"][^'"]*(?:owned\/host-mount|(?:\.\.\/)+host\/)/u, `${file} must not import host modules`);
+    if (file !== 'operator.ts') {
+      assert.doesNotMatch(text, /client\/admin|\.\.\/admin\//u, `shopper page ${file} must not import admin workspace`);
+    }
+  }
+  for (const file of readdirSync(blocksDir).filter(name => /\.(?:ts|tsx)$/u.test(name))) {
+    const text = readFileSync(join(blocksDir, file), 'utf8');
+    assert.doesNotMatch(text, /(?:client\/admin|owned\/host-mount|\/host\/)/u, `storefront block ${file} must remain isolated`);
+  }
+  for (const file of readdirSync(adminDir).filter(name => /\.ts$/u.test(name))) {
+    const text = readFileSync(join(adminDir, file), 'utf8');
+    assert.doesNotMatch(text, /(?:owned\/host-mount|(?:\.\.\/)+host\/)/u, `admin module ${file} must not import host modules`);
+  }
+});
+
+test('actWithNewKey surfaces starter_request_aborted on caller AbortSignal and starter_transport_unavailable otherwise', async () => {
+  const { actWithNewKey } = await import('../shared/transport.ts');
+  const originalFetch = globalThis.fetch;
+  try {
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      value: (_url: unknown, init?: RequestInit) => new Promise((_resolve, reject) => {
+        const signal = init?.signal;
+        if (signal?.aborted) {
+          reject(new DOMException('Aborted', 'AbortError'));
+          return;
+        }
+        signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+      }),
+    });
+    const controller = new AbortController();
+    const pending = actWithNewKey('account.read', {}, undefined, controller.signal);
+    controller.abort();
+    assert.deepEqual(await pending, { ok: false, code: 'starter_request_aborted' });
+
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      value: async () => { throw new Error('network_down'); },
+    });
+    assert.deepEqual(await actWithNewKey('account.read', {}), { ok: false, code: 'starter_transport_unavailable' });
+  } finally {
+    Object.defineProperty(globalThis, 'fetch', { configurable: true, value: originalFetch });
+  }
+});

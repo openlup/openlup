@@ -50,11 +50,11 @@ type TypedActionResult<K extends TypedAction> =
  * replay passes its own deadline. A managed create can carry its reviewed scope in a separate header.
  */
 export function act<K extends TypedAction>(operation: K, input: OperationInput<NoInfer<K>>, commandKey: string,
-  timeoutMs?: number, checkoutScope?: string): Promise<TypedActionResult<K>>;
+  timeoutMs?: number, checkoutScope?: string, signal?: AbortSignal): Promise<TypedActionResult<K>>;
 export function act<K extends Operation>(operation: K, input: NoInfer<K> extends TypedStoreOperation ? never : ActionInput,
-  commandKey: string, timeoutMs?: number, checkoutScope?: string): Promise<ActionResult>;
+  commandKey: string, timeoutMs?: number, checkoutScope?: string, signal?: AbortSignal): Promise<ActionResult>;
 export async function act(operation: Operation, input: unknown, commandKey: string,
-  timeoutMs: number = actionRequestTimeoutMs, checkoutScope?: string): Promise<ActionResult> {
+  timeoutMs: number = actionRequestTimeoutMs, checkoutScope?: string, signal?: AbortSignal): Promise<ActionResult> {
   const changesSession = operation === 'auth.signOut' || operation === 'auth.verify' || operation === 'auth.callback'
     || (operation === 'auth.operator' && isRecord(input) && 'token' in input);
   try {
@@ -65,7 +65,7 @@ export async function act(operation: Operation, input: unknown, commandKey: stri
       credentials: 'same-origin',
       cache: 'no-store',
       body: JSON.stringify(input),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: composeTimeoutSignal(timeoutMs, signal),
     });
     const result: unknown = await response.json();
     if (isRecord(result) && result.ok === false && typeof result.code === 'string') {
@@ -86,7 +86,7 @@ export async function act(operation: Operation, input: unknown, commandKey: stri
     }
     return { ok: false, code: 'starter_response_invalid' };
   } catch {
-    return { ok: false, code: 'starter_transport_unavailable' };
+    return { ok: false, code: signal?.aborted ? 'starter_request_aborted' : 'starter_transport_unavailable' };
   } finally {
     // The browser may already have applied Set-Cookie even if the body was lost.
     if (changesSession) notifyCartSessionChange();
@@ -94,14 +94,14 @@ export async function act(operation: Operation, input: unknown, commandKey: stri
 }
 
 export function actWithNewKey<K extends TypedAction>(operation: K, input: OperationInput<NoInfer<K>>,
-  timeoutMs?: number): Promise<TypedActionResult<K>>;
+  timeoutMs?: number, signal?: AbortSignal): Promise<TypedActionResult<K>>;
 export function actWithNewKey<K extends Operation>(operation: K,
-  input: NoInfer<K> extends TypedStoreOperation ? never : ActionInput, timeoutMs?: number): Promise<ActionResult>;
-export async function actWithNewKey(operation: Operation, input: unknown, timeoutMs?: number): Promise<ActionResult> {
+  input: NoInfer<K> extends TypedStoreOperation ? never : ActionInput, timeoutMs?: number, signal?: AbortSignal): Promise<ActionResult>;
+export async function actWithNewKey(operation: Operation, input: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<ActionResult> {
   const commandKey = createBrowserIdentifier();
   return commandKey === undefined
     ? { ok: false, code: browserIdentifierUnavailable }
-    : act(operation, input as ActionInput, commandKey, timeoutMs);
+    : act(operation, input as ActionInput, commandKey, timeoutMs, undefined, signal);
 }
 
 /** The answer does not say whether the host applied the request. */

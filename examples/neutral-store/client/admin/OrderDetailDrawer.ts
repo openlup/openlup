@@ -1,7 +1,7 @@
-import { createElement as h, useState, type FormEvent } from 'react';
+import { createElement as h, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions } from './admin-extensions.ts';
-import { callAdminOp, formatMinorMoney } from './api.ts';
+import { attachDialogFocusTrap, callAdminOp, formatMinorMoney } from './api.ts';
 
 export interface OmsOrderDetailPayload {
   readonly orderId: string;
@@ -64,20 +64,42 @@ export function OrderDetailDrawer({
   const [holdNote, setHoldNote] = useState('');
   const [actionStatus, setActionStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const mountedRef = useRef(true);
+  const activeOrderIdRef = useRef(detail.orderId);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    activeOrderIdRef.current = detail.orderId;
+  }, [detail.orderId]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  useEffect(() => {
+    const node = drawerRef.current;
+    if (!node) return;
+    return attachDialogFocusTrap(node, () => onCloseRef.current());
+  }, []);
 
   const activeHold = detail.holds.find(item => item.status === 'active') ?? null;
 
   async function submitNote(event: FormEvent) {
     event.preventDefault();
-    if (!noteText.trim()) return;
+    if (busy || !noteText.trim()) return;
+    const orderId = detail.orderId;
     setBusy(true);
     setActionStatus(null);
     const res = await callAdminOp('operator.omsAddNote', {
-      orderId: detail.orderId,
+      orderId,
       note: noteText.trim(),
       visibility,
       locale,
     });
+    if (!mountedRef.current || activeOrderIdRef.current !== orderId) return;
     setBusy(false);
     if (!res.ok) {
       setActionStatus(res.code);
@@ -89,46 +111,56 @@ export function OrderDetailDrawer({
   }
 
   async function handleHold() {
+    if (busy) return;
+    const orderId = detail.orderId;
     setBusy(true);
     setActionStatus(null);
     const res = await callAdminOp('operator.hold', {
-      orderRef: detail.orderId,
+      orderRef: orderId,
       reason: 'manual_support',
       ...(holdNote.trim() ? { note: holdNote.trim() } : {}),
       locale,
     });
+    if (!mountedRef.current || activeOrderIdRef.current !== orderId) return;
     setBusy(false);
     setActionStatus(res.ok ? ((locale as string) === 'pl' ? 'Blokada nałożona.' : 'Hold created.') : res.code);
     if (res.ok) { setHoldNote(''); await onMutated(); }
   }
 
   async function handleRelease() {
-    if (!activeHold) return;
+    if (busy || !activeHold) return;
+    const orderId = detail.orderId;
     setBusy(true);
     setActionStatus(null);
     const res = await callAdminOp('operator.release', { holdRef: activeHold.id, locale });
+    if (!mountedRef.current || activeOrderIdRef.current !== orderId) return;
     setBusy(false);
     setActionStatus(res.ok ? ((locale as string) === 'pl' ? 'Blokada zwolniona.' : 'Hold released.') : res.code);
     if (res.ok) await onMutated();
   }
 
   async function handleTransition(op: 'operator.cancelUnpaid' | 'operator.externalRefund') {
+    if (busy) return;
+    const orderId = detail.orderId;
     setBusy(true);
     setActionStatus(null);
     const res = await callAdminOp(op, {
-      orderRef: detail.orderId,
+      orderRef: orderId,
       confirmed: true,
       reason: op === 'operator.cancelUnpaid' ? 'Cancelled by operator' : 'Refund recorded by operator',
       locale,
     });
+    if (!mountedRef.current || activeOrderIdRef.current !== orderId) return;
     setBusy(false);
     setActionStatus(res.ok ? ((locale as string) === 'pl' ? 'Status zaktualizowany.' : 'Order updated.') : res.code);
     if (res.ok) await onMutated();
   }
 
   return h('aside', {
+    ref: drawerRef,
     className: 'panel',
     role: 'dialog',
+    'aria-modal': 'true',
     'aria-label': `Order ${detail.orderNumber ?? detail.orderId}`,
     'data-testid': 'oms-order-drawer',
   },

@@ -6,8 +6,70 @@ import { configuration } from '../../shared/transport.ts';
 export async function callAdminOp<K extends TypedOperation>(
   operation: K,
   input: OperationInput<K> | Record<string, unknown>,
+  options?: { readonly signal?: AbortSignal },
 ): Promise<ActionResult> {
-  return actWithNewKey(operation, input as never);
+  return actWithNewKey(operation, input as never, undefined, options?.signal);
+}
+
+export function isAbortedResult(result: ActionResult, signal?: AbortSignal): boolean {
+  return Boolean(signal?.aborted) || (!result.ok && result.code === 'starter_request_aborted');
+}
+
+const focusableSelector = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(',');
+
+function visibleFocusables(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(focusableSelector))
+    .filter(el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden');
+}
+
+export function attachDialogFocusTrap(dialog: HTMLElement, onClose: () => void): () => void {
+  const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  if (!dialog.hasAttribute('tabindex')) dialog.tabIndex = -1;
+  const initial = visibleFocusables(dialog)[0] ?? dialog;
+  initial.focus();
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      onClose();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const focusables = visibleFocusables(dialog);
+    if (focusables.length === 0) {
+      event.preventDefault();
+      dialog.focus();
+      return;
+    }
+    const first = focusables[0]!;
+    const last = focusables[focusables.length - 1]!;
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!active || !dialog.contains(active)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+      return;
+    }
+    if (event.shiftKey && active === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
+  window.addEventListener('keydown', onKeyDown);
+  return () => {
+    window.removeEventListener('keydown', onKeyDown);
+    if (previousFocus?.isConnected) previousFocus.focus();
+  };
 }
 
 export async function requestOperatorOtp(email: string): Promise<{ ok: boolean; code?: string }> {

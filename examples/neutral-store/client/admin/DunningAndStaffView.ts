@@ -1,6 +1,6 @@
-import { createElement as h, useCallback, useEffect, useState, type FormEvent } from 'react';
+import { createElement as h, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Locale } from '../../shared/locales.ts';
-import { callAdminOp } from './api.ts';
+import { callAdminOp, isAbortedResult } from './api.ts';
 
 interface DunningItem {
   readonly operationId: string;
@@ -28,9 +28,27 @@ export function DunningView({
 }) {
   const [items, setItems] = useState<readonly DunningItem[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+  const abortRef = useRef<AbortController | null>(null);
 
-  const load = useCallback(async () => {
-    const res = await callAdminOp('operator.dunningList', { page: 1, pageSize: 25, locale });
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const load = useCallback(async (signal?: AbortSignal) => {
+    const controller = signal ? null : new AbortController();
+    const effective = signal ?? controller!.signal;
+    if (controller) {
+      abortRef.current?.abort();
+      abortRef.current = controller;
+    }
+    const res = await callAdminOp('operator.dunningList', { page: 1, pageSize: 25, locale }, { signal: effective });
+    if (!mountedRef.current || isAbortedResult(res, effective)) return;
     if (!res.ok) {
       if (res.code === 'operator_required') { onUnauthorized(); return; }
       setMsg(res.code);
@@ -39,10 +57,18 @@ export function DunningView({
     setItems((res.value as { items: DunningItem[] }).items);
   }, [locale, onUnauthorized]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
 
   async function retry(operationId: string) {
+    if (busy) return;
+    setBusy(true);
     const res = await callAdminOp('operator.dunningRetry', { operationId, reason: 'Manual retry from Admin', locale });
+    if (!mountedRef.current) return;
+    setBusy(false);
     setMsg(res.ok ? `Retry queued (${operationId})` : res.code);
     if (res.ok) await load();
   }
@@ -55,6 +81,7 @@ export function DunningView({
         `${item.customerEmail ?? item.subscriptionId} · ${item.state} · ${item.failureCode ?? 'none'} · attempts: ${item.attemptCount} `,
         h('button', {
           type: 'button',
+          disabled: busy,
           'data-testid': `dunning-retry-${item.operationId}`,
           onClick: () => void retry(item.operationId),
         }, (locale as string) === 'pl' ? 'Ponów próbę' : 'Retry renewal'),
@@ -74,9 +101,27 @@ export function StaffAccessView({
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<'admin' | 'distributor'>('admin');
   const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+  const abortRef = useRef<AbortController | null>(null);
 
-  const load = useCallback(async () => {
-    const res = await callAdminOp('operator.adminList', { locale });
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const load = useCallback(async (signal?: AbortSignal) => {
+    const controller = signal ? null : new AbortController();
+    const effective = signal ?? controller!.signal;
+    if (controller) {
+      abortRef.current?.abort();
+      abortRef.current = controller;
+    }
+    const res = await callAdminOp('operator.adminList', { locale }, { signal: effective });
+    if (!mountedRef.current || isAbortedResult(res, effective)) return;
     if (!res.ok) {
       if (res.code === 'operator_required') { onUnauthorized(); return; }
       setMsg(res.code);
@@ -85,17 +130,29 @@ export function StaffAccessView({
     setOperators((res.value as { operators: StaffItem[] }).operators);
   }, [locale, onUnauthorized]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
 
   async function submitInvite(event: FormEvent) {
     event.preventDefault();
+    if (busy) return;
+    setBusy(true);
     const res = await callAdminOp('operator.adminInvite', { email: inviteEmail.trim(), role: inviteRole, locale });
+    if (!mountedRef.current) return;
+    setBusy(false);
     setMsg(res.ok ? `Invited ${inviteEmail.trim()} (${inviteRole})` : res.code);
     if (res.ok) { setInviteEmail(''); await load(); }
   }
 
   async function removeOperator(principalId: string) {
+    if (busy) return;
+    setBusy(true);
     const res = await callAdminOp('operator.adminRemove', { principalId, reason: 'Revoked from Staff Access panel', locale });
+    if (!mountedRef.current) return;
+    setBusy(false);
     setMsg(res.ok ? `Operator revoked & sessions invalidated` : res.code);
     if (res.ok) await load();
   }
@@ -117,7 +174,7 @@ export function StaffAccessView({
         h('option', { value: 'admin' }, 'admin'),
         h('option', { value: 'distributor' }, 'distributor'),
       ),
-      h('button', { type: 'submit' }, (locale as string) === 'pl' ? 'Zaproś operatora' : 'Invite operator'),
+      h('button', { type: 'submit', disabled: busy }, (locale as string) === 'pl' ? 'Zaproś operatora' : 'Invite operator'),
     ),
     msg ? h('p', { role: 'status' }, msg) : null,
     h('ul', null,
@@ -126,6 +183,7 @@ export function StaffAccessView({
         op.membershipState !== 'revoked'
           ? h('button', {
             type: 'button',
+            disabled: busy,
             onClick: () => void removeOperator(op.principalId),
           }, (locale as string) === 'pl' ? 'Odbierz dostęp' : 'Revoke')
           : null,

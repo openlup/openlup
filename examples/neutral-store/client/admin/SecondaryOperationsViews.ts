@@ -1,27 +1,53 @@
-import { createElement as h, useCallback, useEffect, useState } from 'react';
+import { createElement as h, useCallback, useEffect, useRef, useState } from 'react';
 import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions, StoreAdminActionDescriptor } from './admin-extensions.ts';
-import { callAdminOp } from './api.ts';
+import { callAdminOp, isAbortedResult } from './api.ts';
 
 export function ReturnsView({ locale, onUnauthorized }: { readonly locale: Locale; readonly onUnauthorized: () => void }) {
   const [rows, setRows] = useState<Array<{ returnRequestId: string; orderId: string; status: string; reasonCode: string }>>([]);
   const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+  const abortRef = useRef<AbortController | null>(null);
 
-  const load = useCallback(async () => {
-    const res = await callAdminOp('operator.returnsList', { page: 1, pageSize: 25, locale });
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const load = useCallback(async (signal?: AbortSignal) => {
+    const controller = signal ? null : new AbortController();
+    const effective = signal ?? controller!.signal;
+    if (controller) {
+      abortRef.current?.abort();
+      abortRef.current = controller;
+    }
+    const res = await callAdminOp('operator.returnsList', { page: 1, pageSize: 25, locale }, { signal: effective });
+    if (!mountedRef.current || isAbortedResult(res, effective)) return;
     if (!res.ok) { if (res.code === 'operator_required') onUnauthorized(); else setMsg(res.code); return; }
     setRows((res.value as { returns: typeof rows }).returns);
   }, [locale, onUnauthorized]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
 
   async function transition(op: 'operator.returnApprove' | 'operator.returnRecordReceipt' | 'operator.returnIssueRefund', returnRef: string) {
+    if (busy) return;
+    setBusy(true);
     const input = op === 'operator.returnApprove'
       ? { returnRef, refundMode: 'full' as const, locale }
       : op === 'operator.returnRecordReceipt'
         ? { returnRef, receivedCondition: 'intact' as const, locale }
         : { returnRef, reason: 'Approved return refund', locale };
     const res = await callAdminOp(op, input as never);
+    if (!mountedRef.current) return;
+    setBusy(false);
     setMsg(res.ok ? `${op} succeeded` : res.code);
     if (res.ok) await load();
   }
@@ -32,9 +58,9 @@ export function ReturnsView({ locale, onUnauthorized }: { readonly locale: Local
     h('ul', null,
       rows.map(r => h('li', { key: r.returnRequestId },
         `${r.returnRequestId} · order ${r.orderId.slice(0, 8)} · ${r.status} · ${r.reasonCode} `,
-        h('button', { type: 'button', onClick: () => void transition('operator.returnApprove', r.returnRequestId) }, 'Approve'),
-        h('button', { type: 'button', onClick: () => void transition('operator.returnRecordReceipt', r.returnRequestId) }, 'Record receipt'),
-        h('button', { type: 'button', onClick: () => void transition('operator.returnIssueRefund', r.returnRequestId) }, 'Issue refund'),
+        h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnApprove', r.returnRequestId) }, 'Approve'),
+        h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnRecordReceipt', r.returnRequestId) }, 'Record receipt'),
+        h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnIssueRefund', r.returnRequestId) }, 'Issue refund'),
       )),
     ),
   );
@@ -44,35 +70,65 @@ export function CommunicationsView({ locale, onUnauthorized }: { readonly locale
   const [items, setItems] = useState<Array<{ outboxId: string; eventType: string; status: string; attempts: number }>>([]);
   const [preview, setPreview] = useState<{ subject: string; textBody: string } | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+  const abortRef = useRef<AbortController | null>(null);
 
-  const load = useCallback(async () => {
-    const res = await callAdminOp('operator.commsOutboxList', { limit: 25, locale });
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const load = useCallback(async (signal?: AbortSignal) => {
+    const controller = signal ? null : new AbortController();
+    const effective = signal ?? controller!.signal;
+    if (controller) {
+      abortRef.current?.abort();
+      abortRef.current = controller;
+    }
+    const res = await callAdminOp('operator.commsOutboxList', { limit: 25, locale }, { signal: effective });
+    if (!mountedRef.current || isAbortedResult(res, effective)) return;
     if (!res.ok) { if (res.code === 'operator_required') onUnauthorized(); else setMsg(res.code); return; }
     setItems((res.value as { items: typeof items }).items);
   }, [locale, onUnauthorized]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
 
   async function previewTpl() {
+    if (busy) return;
+    setBusy(true);
     const res = await callAdminOp('operator.commsPreview', { templateKey: 'order.paid', locale });
+    if (!mountedRef.current) return;
+    setBusy(false);
     if (res.ok) setPreview(res.value as { subject: string; textBody: string });
   }
 
   async function replay(outboxId: string) {
+    if (busy) return;
+    setBusy(true);
     const res = await callAdminOp('operator.commsOutboxReplay', { outboxId, locale });
+    if (!mountedRef.current) return;
+    setBusy(false);
     setMsg(res.ok ? `Replayed ${outboxId}` : res.code);
     if (res.ok) await load();
   }
 
   return h('section', { className: 'panel', 'data-testid': 'admin-comms-view' },
     h('h2', null, (locale as string) === 'pl' ? 'Komunikacja i Outbox' : 'Communications & Outbox'),
-    h('button', { type: 'button', onClick: () => void previewTpl() }, 'Preview order.paid template'),
+    h('button', { type: 'button', disabled: busy, onClick: () => void previewTpl() }, 'Preview order.paid template'),
     preview ? h('pre', null, `${preview.subject}\n${preview.textBody}`) : null,
     msg ? h('p', { role: 'status' }, msg) : null,
     h('ul', null,
       items.map(i => h('li', { key: i.outboxId },
         `${i.eventType} · ${i.status} · attempts: ${i.attempts} `,
-        h('button', { type: 'button', onClick: () => void replay(i.outboxId) }, 'Replay'),
+        h('button', { type: 'button', disabled: busy, onClick: () => void replay(i.outboxId) }, 'Replay'),
       )),
     ),
   );
@@ -81,17 +137,43 @@ export function CommunicationsView({ locale, onUnauthorized }: { readonly locale
 export function PrivacyDsarView({ locale, onUnauthorized }: { readonly locale: Locale; readonly onUnauthorized: () => void }) {
   const [requests, setRequests] = useState<Array<{ requestId: string; kind: string; subjectId: string; status: string }>>([]);
   const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+  const abortRef = useRef<AbortController | null>(null);
 
-  const load = useCallback(async () => {
-    const res = await callAdminOp('operator.privacyListRequests', { locale });
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const load = useCallback(async (signal?: AbortSignal) => {
+    const controller = signal ? null : new AbortController();
+    const effective = signal ?? controller!.signal;
+    if (controller) {
+      abortRef.current?.abort();
+      abortRef.current = controller;
+    }
+    const res = await callAdminOp('operator.privacyListRequests', { locale }, { signal: effective });
+    if (!mountedRef.current || isAbortedResult(res, effective)) return;
     if (!res.ok) { if (res.code === 'operator_required') onUnauthorized(); else setMsg(res.code); return; }
     setRequests((res.value as { requests: typeof requests }).requests);
   }, [locale, onUnauthorized]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
 
   async function actRequest(op: 'operator.privacyApproveExport' | 'operator.privacyExecuteErasure', requestId: string) {
+    if (busy) return;
+    setBusy(true);
     const res = await callAdminOp(op, { requestId, locale });
+    if (!mountedRef.current) return;
+    setBusy(false);
     setMsg(res.ok ? `${op} completed` : res.code);
     if (res.ok) await load();
   }
@@ -102,8 +184,8 @@ export function PrivacyDsarView({ locale, onUnauthorized }: { readonly locale: L
     h('ul', null,
       requests.map(r => h('li', { key: r.requestId },
         `${r.kind} · subject ${r.subjectId.slice(0, 8)} · ${r.status} `,
-        h('button', { type: 'button', onClick: () => void actRequest('operator.privacyApproveExport', r.requestId) }, 'Approve export'),
-        h('button', { type: 'button', onClick: () => void actRequest('operator.privacyExecuteErasure', r.requestId) }, 'Execute erasure'),
+        h('button', { type: 'button', disabled: busy, onClick: () => void actRequest('operator.privacyApproveExport', r.requestId) }, 'Approve export'),
+        h('button', { type: 'button', disabled: busy, onClick: () => void actRequest('operator.privacyExecuteErasure', r.requestId) }, 'Execute erasure'),
       )),
     ),
   );
@@ -114,14 +196,17 @@ export function SettingsAndStockView({ locale, onUnauthorized }: { readonly loca
   const [stock, setStock] = useState<Array<{ sku: string; availableQuantity: number | null; stale: boolean }>>([]);
 
   useEffect(() => {
+    const controller = new AbortController();
     void Promise.all([
-      callAdminOp('operator.settingsRead', { locale }),
-      callAdminOp('operator.catalogStockList', { locale }),
+      callAdminOp('operator.settingsRead', { locale }, { signal: controller.signal }),
+      callAdminOp('operator.catalogStockList', { locale }, { signal: controller.signal }),
     ]).then(([sRes, stRes]) => {
+      if (controller.signal.aborted || isAbortedResult(sRes, controller.signal)) return;
       if (!sRes.ok) { if (sRes.code === 'operator_required') onUnauthorized(); return; }
       setSettings(sRes.value as typeof settings);
       if (stRes.ok) setStock((stRes.value as { items: typeof stock }).items);
     });
+    return () => controller.abort();
   }, [locale, onUnauthorized]);
 
   return h('section', { className: 'panel', 'data-testid': 'admin-settings-view' },
@@ -144,17 +229,43 @@ export function DiagnosticsAndActionsView({
 }) {
   const [diag, setDiag] = useState<{ checkedAt: string; pendingOutboxCount: number; failedRenewalCount: number; activeHoldsCount: number; activeOperatorsCount: number } | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+  const abortRef = useRef<AbortController | null>(null);
 
-  const loadDiag = useCallback(async () => {
-    const res = await callAdminOp('operator.systemDiagnostics', { locale });
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const loadDiag = useCallback(async (signal?: AbortSignal) => {
+    const controller = signal ? null : new AbortController();
+    const effective = signal ?? controller!.signal;
+    if (controller) {
+      abortRef.current?.abort();
+      abortRef.current = controller;
+    }
+    const res = await callAdminOp('operator.systemDiagnostics', { locale }, { signal: effective });
+    if (!mountedRef.current || isAbortedResult(res, effective)) return;
     if (!res.ok) { if (res.code === 'operator_required') onUnauthorized(); return; }
     setDiag(res.value as typeof diag);
   }, [locale, onUnauthorized]);
 
-  useEffect(() => { void loadDiag(); }, [loadDiag]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadDiag(controller.signal);
+    return () => controller.abort();
+  }, [loadDiag]);
 
   const runAction = async (descriptor: StoreAdminActionDescriptor) => {
+    if (busy) return;
+    setBusy(true);
     const res = await callAdminOp(descriptor.operation as never, { locale } as never);
+    if (!mountedRef.current) return;
+    setBusy(false);
     if (!res.ok) {
       if (res.code === 'operator_required') { onUnauthorized(); return; }
       setMsg(`Action "${descriptor.label}" failed: ${res.code}`);
@@ -175,6 +286,7 @@ export function DiagnosticsAndActionsView({
         storeAdminActions.map(action => h('button', {
           key: action.id,
           type: 'button',
+          disabled: busy,
           onClick: () => void runAction(action),
         }, action.label)),
       ),
