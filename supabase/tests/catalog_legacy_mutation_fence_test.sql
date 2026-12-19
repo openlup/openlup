@@ -206,7 +206,7 @@ AS $$
       OR pg_get_function_arguments(proc.oid) IS DISTINCT FROM expected.arguments
       OR pg_get_function_result(proc.oid) IS DISTINCT FROM expected.result
       OR proc.prosecdef IS DISTINCT FROM true
-      OR proc.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, public']::text[]
+      OR proc.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, public, pg_temp']::text[]
       OR proc.proowner IS DISTINCT FROM 'postgres'::regrole
       OR EXISTS (
         SELECT 1 FROM aclexplode(coalesce(proc.proacl, acldefault('f', proc.proowner))) acl

@@ -282,11 +282,23 @@ describe("POST /api/bff/customers/magic-link", () => {
     process.env.CUSTOMER_AUTH_REDIRECT_ORIGIN = "https://legacy.example.com/";
     const { default: handler } = await import("./magic-link.js");
     const res = createResponse();
-    await handler(spoofedRequest(), res);
+    await handler(spoofedRequest("https://legacy.example.com"), res);
     expect(mockSignInWithOtp).toHaveBeenCalledWith({
       email: "buyer@example.com",
       options: { shouldCreateUser: false, emailRedirectTo: "https://legacy.example.com/konto/auth/callback" },
     });
+  });
+
+  it("refuses cross-origin Origin and non-JSON Content-Type headers", async () => {
+    enableEnv();
+    const { default: handler } = await import("./magic-link.js");
+    const cross = createResponse();
+    await handler(spoofedRequest("https://evil.example.com"), cross);
+    expect(cross.status).toHaveBeenCalledWith(403);
+    const badCt = createResponse();
+    await handler({ ...spoofedRequest(), headers: { "content-type": "text/plain" } } as unknown as VercelRequest, badCt);
+    expect(badCt.status).toHaveBeenCalledWith(400);
+    expect(mockSignInWithOtp).not.toHaveBeenCalled();
   });
 
   it.each(["not a url", "https://example.com/path", "https://user:secret@example.com", "https://example.com?query=1"])(
@@ -433,7 +445,7 @@ function enableEnv(options: { origin?: boolean } = {}) {
 }
 
 
-function spoofedRequest() {
+function spoofedRequest(origin = "https://example.com") {
   return {
     method: "POST",
     body: { email: "buyer@example.com" },
@@ -442,7 +454,7 @@ function spoofedRequest() {
       "x-forwarded-for": "198.51.100.1",
       "x-forwarded-proto": "https",
       "x-forwarded-host": "spoofed.example.com",
-      host: "host.example.com", origin: "https://origin.example.com", referer: "https://referer.example.com/path",
+      host: "host.example.com", origin, referer: "https://referer.example.com/path",
     },
     socket: { remoteAddress: "192.0.2.10" },
   } as unknown as VercelRequest;

@@ -17,7 +17,7 @@ export const paymentRecoveryRedeemRequestSchema = z
     idempotencyKey: z.string().trim().min(8).max(180),
     recoveryToken: z.string().trim().min(32).max(256),
     paymentMethodRef: z.string().trim().min(1).max(240),
-    paymentMethodKind: z.string().trim().min(1).max(80),
+    paymentMethodKind: z.string().trim().regex(/^[a-z][a-z0-9_-]{0,63}$/),
     requestedAt: datetimeSchema,
   })
   .strict();

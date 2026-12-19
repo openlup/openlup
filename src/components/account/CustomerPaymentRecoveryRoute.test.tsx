@@ -116,4 +116,13 @@ describe("CustomerPaymentRecoveryRoute token continuity across the login redirec
 
     expect(screen.getByTestId("page-token")).toHaveTextContent("no-token");
   });
+
+  it("captures #token= from URL fragment and clears the hash before redirecting", () => {
+    renderAt(`${RECOVERY_PATH}#token=${TOKEN}`, false);
+
+    expect(screen.getByTestId("login-page")).toBeInTheDocument();
+    expect(window.sessionStorage.getItem(PAYMENT_RECOVERY_TOKEN_STORAGE_KEY)).toBe(TOKEN);
+    expect(window.location.hash).toBe("");
+    expect(window.localStorage.length).toBe(0);
+  });
 });

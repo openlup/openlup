@@ -69,9 +69,12 @@ function ManagedAuthCallback() {
   useEffect(() => {
     let cancelled = false;
 
-    async function completeMagicLink(session: Session | null) {
+    let checkSeq = 0;
+
+    async function completeCallback(session: Session | null, navigateWhenAdmin: boolean) {
+      const current = ++checkSeq;
       if (!session) {
-        if (!cancelled) {
+        if (!cancelled && current === checkSeq) {
           setReady(false);
           setChecking(false);
         }
@@ -79,16 +82,21 @@ function ManagedAuthCallback() {
       }
 
       const admin = await refreshAdmin(session);
-      if (cancelled) return;
+      if (cancelled || current !== checkSeq) return;
 
       if (admin.isAdmin) {
-        navigate('/admin', { replace: true });
+        if (navigateWhenAdmin) {
+          navigate('/admin', { replace: true });
+        } else {
+          setReady(true);
+          setChecking(false);
+        }
         return;
       }
 
       const { supabase } = await loadManagedAdminAuth();
       await supabase.auth.signOut();
-      if (!cancelled) {
+      if (!cancelled && current === checkSeq) {
         setError('Nie masz dostępu do panelu admina.');
         setReady(false);
         setChecking(false);
@@ -103,26 +111,15 @@ function ManagedAuthCallback() {
     // We listen for the PASSWORD_RECOVERY or SIGNED_IN event (invite counts as recovery).
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'PASSWORD_RECOVERY' || event === 'SIGNED_IN') {
-        if (isMagicLinkCallback) {
-          void completeMagicLink(session ?? null);
-          return;
-        }
-        setReady(true);
-        setChecking(false);
+        void completeCallback(session ?? null, isMagicLinkCallback);
       }
     });
 
     // Fallback: if there's already a session (token was already exchanged)
+    const fallbackSeq = checkSeq;
     supabase.auth.getSession().then(({ data: { session } }) => {
-      if (cancelled) return;
-      if (isMagicLinkCallback) {
-        void completeMagicLink(session ?? null);
-        return;
-      }
-      if (session) {
-        setReady(true);
-      }
-      setChecking(false);
+      if (cancelled || checkSeq !== fallbackSeq) return;
+      void completeCallback(session ?? null, isMagicLinkCallback);
     });
 
     unsubscribe = () => subscription.unsubscribe();

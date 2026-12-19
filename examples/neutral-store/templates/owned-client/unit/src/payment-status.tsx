@@ -49,6 +49,27 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function toSafeHttpUrl(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || hasAsciiControlChar(trimmed) || /^https?:\/\/\//iu.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    return parsed.hostname ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
 function refusalMessage(code: string, text?: string | undefined): string {
   if (isNonEmptyString(text)) return text;
   switch (code) {
@@ -384,11 +405,12 @@ export function PaymentState({ flow, payment, locale, currency }: {
         {payment.next === 'builder' && <a href={routes.builder[locale]}>Build a new order</a>}
       </div>;
     case 'awaiting_payment': {
-      const hasPayable = Boolean(payment.destination) || payment.actions.some(item => payableActionKinds.has(item.kind));
+      const safeDestination = toSafeHttpUrl(payment.destination);
+      const hasPayable = Boolean(safeDestination) || payment.actions.some(item => payableActionKinds.has(item.kind));
       // The provider's address is the buyer's continuation; a sandbox payment, where the host admits one, follows it.
       if (payment.view === 'redirect') return <>
         <OrderTotal order={payment.order} currency={currency} locale={locale} shown={hasPayable} />
-        {payment.destination && <a className="button-link" {...{ [attribute.action]: action.continue_payment }} href={payment.destination}>Continue payment</a>}
+        {safeDestination && <a className="button-link" {...{ [attribute.action]: action.continue_payment }} href={safeDestination}>Continue payment</a>}
         {actions(payment.actions)}
       </>;
       if (payment.view === 'recreate') return <>

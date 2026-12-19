@@ -1616,4 +1616,46 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     expect((responses[10] as { id: null; error: { code: number } }).id).toBeNull();
     expect((responses[10] as { error: { code: number } }).error.code).toBe(-32700);
   });
+
+  it("enforces an explicit safe node:* allowlist in recipe server/ code (MED-03)", async () => {
+    const { runStaticIsolationScan } = await import("../../src/lifecycle/recipe-cli/staticIsolation.mjs");
+    const scratch = await fs.mkdtemp(join(tmpdir(), "recipe-node-allowlist-"));
+    try {
+      await fs.mkdir(join(scratch, "server"), { recursive: true });
+      await fs.writeFile(
+        join(scratch, "server/safe.ts"),
+        [
+          'import { createHmac } from "node:crypto";',
+          'import { Buffer } from "node:buffer";',
+          'import { URL } from "node:url";',
+          'import { format } from "node:util";',
+          "export { createHmac, Buffer, URL, format };",
+        ].join("\n"),
+        "utf8",
+      );
+      const okScan = await runStaticIsolationScan(scratch, ["server/safe.ts"]);
+      expect(okScan.passed).toBe(true);
+
+      for (const forbidden of [
+        "node:https",
+        "node:http",
+        "node:net",
+        "node:child_process",
+        "node:fs",
+        "node:module",
+        "node:process",
+      ]) {
+        await fs.writeFile(
+          join(scratch, "server/bad.ts"),
+          `import mod from "${forbidden}";\nexport default mod;\n`,
+          "utf8",
+        );
+        const badScan = await runStaticIsolationScan(scratch, ["server/bad.ts"]);
+        expect(badScan.passed, forbidden).toBe(false);
+        expect(badScan.violations.some((v) => v.includes(forbidden))).toBe(true);
+      }
+    } finally {
+      await fs.rm(scratch, { recursive: true, force: true });
+    }
+  });
 });

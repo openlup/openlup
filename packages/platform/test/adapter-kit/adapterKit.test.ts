@@ -535,4 +535,35 @@ describe("@openlup/platform/adapter-kit", () => {
       removeSpy.mockRestore();
     }
   });
+
+  it("blocks private/loopback origins and DNS resolution to private IPs on globalThis.fetch", async () => {
+    for (const bad of [
+      "https://localhost/api",
+      "https://sub.localhost/api",
+      "https://127.0.0.1/api",
+      "https://10.0.0.1/api",
+      "https://172.16.0.1/api",
+      "https://192.168.1.1/api",
+      "https://169.254.169.254/latest/meta-data",
+      "https://[::1]/api",
+      "https://[::ffff:127.0.0.1]/api",
+      "https://[fe80::1]/api",
+    ]) {
+      expect(() => createHardenedFetch({ allowedOrigins: [bad], fetchImpl: async () => new Response() })).toThrow(HardenedFetchError);
+    }
+
+    vi.resetModules();
+    vi.doMock("node:dns/promises", () => ({ lookup: async () => [{ address: "169.254.169.254", family: 4 }] }));
+    try {
+      const { createHardenedFetch: loadFetch } = await import("../../src/adapter-kit/hardenedFetch.js");
+      const client = loadFetch({ allowedOrigins: ["https://api.example.test"], fetchImpl: globalThis.fetch });
+      await expect(client.fetchBytes("https://api.example.test/data")).rejects.toMatchObject({
+        kind: "origin_rejected",
+        diagnosticCode: "PRIVATE_IP_REJECTED",
+      });
+    } finally {
+      vi.doUnmock("node:dns/promises");
+      vi.resetModules();
+    }
+  });
 });

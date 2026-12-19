@@ -51,6 +51,8 @@ export function createCommerceOrderRecapHandler({
       sendMethodNotAllowed(res, ["GET"]);
       return;
     }
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("Referrer-Policy", "no-referrer");
     if (!mutationsEnabled()) {
       sendBffError(res, "UPSTREAM_UNAVAILABLE", "Order recap is disabled", {
         details: {
@@ -87,7 +89,7 @@ export function createCommerceOrderRecapHandler({
         moneyReconciled: recap.moneyReconciled,
         items: recap.items,
       });
-      sendBffSuccess(res, response, { contractVersion: ORDER_RECAP_V3_CONTRACT_VERSION });
+      sendBffSuccess(res, response, { contractVersion: ORDER_RECAP_V3_CONTRACT_VERSION }, { cacheControl: "private, no-store" });
       return;
     }
 
@@ -100,7 +102,7 @@ export function createCommerceOrderRecapHandler({
         items: recap.items,
         firstSubscriptionPricePresentation: recap.firstSubscriptionPricePresentation,
       });
-      sendBffSuccess(res, response, { contractVersion: ORDER_RECAP_V4_CONTRACT_VERSION });
+      sendBffSuccess(res, response, { contractVersion: ORDER_RECAP_V4_CONTRACT_VERSION }, { cacheControl: "private, no-store" });
       return;
     }
 
@@ -109,7 +111,7 @@ export function createCommerceOrderRecapHandler({
       ...projectCommonRecap(recap),
       items: recap.items.map(projectV2Line),
     });
-    sendBffSuccess(res, response, { contractVersion: ORDER_RECAP_CONTRACT_VERSION });
+    sendBffSuccess(res, response, { contractVersion: ORDER_RECAP_CONTRACT_VERSION }, { cacheControl: "private, no-store" });
   };
 }
 

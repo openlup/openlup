@@ -245,4 +245,28 @@ describe("@openlup/platform/recipe-guardrails", () => {
     expect(traversal.ok).toBe(false);
     expect(traversal.errors.some((e) => e.includes("path traversal"))).toBe(true);
   });
+
+  it("rejects broad egressOrigins and multi-label public suffix CSP wildcards (MED-03)", () => {
+    for (const badOrigin of ["https://*", "https://{host}", "https://*.*", "https://*.co.uk", "https://*.github.io"]) {
+      const res = validateRecipeManifest(validManifest({ egressOrigins: [badOrigin] }));
+      expect(res.ok, badOrigin).toBe(false);
+    }
+
+    for (const okOrigin of ["https://api.acme-pay.example", "https://{region}.api.acme-pay.example", "https://*.acme-pay.example"]) {
+      const res = validateRecipeManifest(validManifest({ egressOrigins: [okOrigin] }));
+      expect(res.ok, okOrigin).toBe(true);
+    }
+
+    for (const badCsp of ["https://*.co.uk", "https://*.com.au", "https://*.github.io", "https://*.vercel.app"]) {
+      const res = validateRecipeCspManifest({
+        schemaVersion: 1,
+        providerKind: "acme_pay",
+        environments: { test: { "script-src": [badCsp] }, live: {} },
+      });
+      expect(res.ok, badCsp).toBe(false);
+    }
+
+    expect(RECIPE_AST_GREP_RULES["recipes-no-environment-reads.yml"]).toContain("createRequire");
+    expect(RECIPE_AST_GREP_RULES["recipes-no-ambient-fetch.yml"]).toContain("static-fetch-index");
+  });
 });

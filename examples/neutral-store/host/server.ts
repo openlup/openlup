@@ -519,7 +519,16 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
         fix: 'Supply an Idempotency-Key of 16–100 ASCII letters, digits or hyphens, and reuse it for the same intent.',
         docs: actionAdmissionDocs }); return;
     }
-    const input = await body(request, operation === 'checkout.create' ? 96 * 1024 : maxBodyBytes);
+    let input: unknown;
+    try {
+      input = await body(request, operation === 'checkout.create' ? 96 * 1024 : maxBodyBytes);
+    } catch (error) {
+      if (error instanceof Error && error.message === 'starter_request_too_large') {
+        sendJson(response, 413, { ok: false, code: 'starter_request_too_large' });
+        return;
+      }
+      throw error;
+    }
     if (!isRecord(input)) {
       sendJson(response, 400, { ok: false, code: 'starter_input_invalid',
         fix: 'Send a JSON object matching the operation input. Refer to the operation types for mapped actions.',

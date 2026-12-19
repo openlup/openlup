@@ -7,7 +7,7 @@ SELECT ok(NOT has_function_privilege('anon', 'public.commerce_checkout_payment_g
 SELECT ok(NOT has_function_privilege('authenticated', 'public.commerce_checkout_payment_guidance_snapshot(uuid,uuid,uuid)', 'EXECUTE'), 'browser account cannot execute');
 SELECT ok(has_function_privilege('service_role', 'public.commerce_checkout_payment_guidance_snapshot(uuid,uuid,uuid)', 'EXECUTE'), 'service role can execute');
 SELECT is((SELECT provolatile::text FROM pg_proc WHERE oid = 'public.commerce_checkout_payment_guidance_snapshot(uuid,uuid,uuid)'::regprocedure), 's', 'one stable read snapshot');
-SELECT ok((SELECT prosecdef AND proconfig @> ARRAY['search_path=public, pg_catalog'] FROM pg_proc WHERE oid = 'public.commerce_checkout_payment_guidance_snapshot(uuid,uuid,uuid)'::regprocedure), 'fixed search path and definer');
+SELECT ok((SELECT prosecdef AND proconfig @> ARRAY['search_path=public, pg_catalog, pg_temp'] FROM pg_proc WHERE oid = 'public.commerce_checkout_payment_guidance_snapshot(uuid,uuid,uuid)'::regprocedure), 'fixed search path and definer');
 
 CREATE TEMP TABLE fixture_ids AS
 SELECT n, ('a1100000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid AS order_id,

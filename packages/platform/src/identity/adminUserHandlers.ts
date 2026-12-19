@@ -107,7 +107,11 @@ export function createAdminUserInviteHandler({
       sendBffSuccess(res, response.data);
     } catch (error) {
       const failure = error as { bffCode?: string; inviteDetails?: AdminUserInviteErrorDetails };
-      sendBffError(res, (failure.bffCode ?? "UPSTREAM_UNAVAILABLE") as Parameters<typeof sendBffError>[1], errorMessage(error, "Admin user invite failed"), failure.inviteDetails ? { details: failure.inviteDetails } : {});
+      const bffCode = (failure.bffCode ?? "UPSTREAM_UNAVAILABLE") as Parameters<typeof sendBffError>[1];
+      const safeMessage = !failure.bffCode || failure.inviteDetails?.identityCode === "IDENTITY_ACTION_FAILED"
+        ? "Admin user invite failed"
+        : errorMessage(error, "Admin user invite failed");
+      sendBffError(res, bffCode, safeMessage, failure.inviteDetails ? { details: failure.inviteDetails } : {});
     }
   };
 }
@@ -166,9 +170,9 @@ function errorMessage(error: unknown, fallback: string): string {
 function sendMutationError(res: HttpResponse, error: unknown, fallback: string, responseRequestId: IdentityResponseOptions["responseRequestId"]): void {
   const { sendBffError } = createIdentityResponder({ responseRequestId });
   const bffCode = (error as { bffCode?: string })?.bffCode;
-  if (bffCode) {
+  if (bffCode && bffCode !== "UPSTREAM_UNAVAILABLE") {
     sendBffError(res, bffCode as Parameters<typeof sendBffError>[1], errorMessage(error, fallback));
     return;
   }
-  sendBffError(res, "UPSTREAM_UNAVAILABLE", errorMessage(error, fallback));
+  sendBffError(res, "UPSTREAM_UNAVAILABLE", fallback);
 }

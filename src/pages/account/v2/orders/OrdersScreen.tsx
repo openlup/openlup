@@ -5,6 +5,7 @@ import { ChevronDown, CreditCard, FileText, MapPin, Package, Truck } from "lucid
 
 import type { CustomerAccountV2Response, CustomerInvoiceDownloadArtifact } from "@/domains/customers/accountV2Contracts";
 import { cn, compactParts } from "@/lib/utils";
+import { toSafeHttpUrl } from "@/lib/validation/safeHttpUrl";
 import {
   dateLabel,
   money,
@@ -258,27 +259,30 @@ function TrackingReferenceList({
   if (references.length === 0) return null;
   return (
     <div className="mb-4 space-y-2">
-      {references.map((reference) => (
-        <div key={`${reference.providerKind ?? "provider"}:${reference.trackingNumber}`} className="rounded-control border border-teal-dark/10 bg-card px-3 py-2">
-          <p className="label-text text-foreground/45">
-            {t("account:dashboard.ordersV2.tracking", { number: reference.trackingNumber })}
-          </p>
-          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-foreground/55">
-            {compactParts([reference.carrierKind?.toUpperCase() ?? null, serviceTierLabel(reference.service, t), reference.updatedAt ? dateLabel(reference.updatedAt, lang, "–") : null]).join(" · ")}
+      {references.map((reference) => {
+        const safeTrackingUrl = toSafeHttpUrl(reference.trackingUrl);
+        return (
+          <div key={`${reference.providerKind ?? "provider"}:${reference.trackingNumber}`} className="rounded-control border border-teal-dark/10 bg-card px-3 py-2">
+            <p className="label-text text-foreground/45">
+              {t("account:dashboard.ordersV2.tracking", { number: reference.trackingNumber })}
+            </p>
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-foreground/55">
+              {compactParts([reference.carrierKind?.toUpperCase() ?? null, serviceTierLabel(reference.service, t), reference.updatedAt ? dateLabel(reference.updatedAt, lang, "–") : null]).join(" · ")}
+            </div>
+            {safeTrackingUrl ? (
+              <a
+                href={safeTrackingUrl}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="focus-ring mt-2 inline-flex items-center gap-2 rounded-control border border-teal-dark/10 bg-white px-3 py-2 text-sm font-medium text-foreground hover:border-teal"
+              >
+                <MapPin size={16} />
+                {t("account:dashboard.panels.orders.trackShipment")}
+              </a>
+            ) : null}
           </div>
-          {reference.trackingUrl ? (
-            <a
-              href={reference.trackingUrl}
-              target="_blank"
-              rel="noreferrer noopener"
-              className="focus-ring mt-2 inline-flex items-center gap-2 rounded-control border border-teal-dark/10 bg-white px-3 py-2 text-sm font-medium text-foreground hover:border-teal"
-            >
-              <MapPin size={16} />
-              {t("account:dashboard.panels.orders.trackShipment")}
-            </a>
-          ) : null}
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

@@ -240,4 +240,24 @@ describe("checkAndRecordSignupAttempt", () => {
     expect(result.allowed).toBe(false);
     expect(result.reason).toBeUndefined();
   });
+
+  it("uses HMAC-SHA256 when hmacSecret is provided", async () => {
+    const rpc = vi.fn().mockResolvedValue({
+      data: [{ allowed: true, reason: null, attempts_by_ip: 1, attempts_by_email: 1 }],
+      error: null,
+    });
+
+    await checkAndRecordSignupAttempt({
+      client: { rpc },
+      endpoint: "waitlist",
+      ip: "1.2.3.4",
+      email: "ala@example.com",
+      hmacSecret: "test-hmac-secret",
+    });
+
+    const args = rpc.mock.calls[0]?.[1] as Record<string, string>;
+    expect(args.p_ip_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(args.p_email_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(args.p_ip_hash).not.toBe("6694f73c9f9e9e519101507b96b963d4a7b229498761c61614c1b70400f03e38");
+  });
 });

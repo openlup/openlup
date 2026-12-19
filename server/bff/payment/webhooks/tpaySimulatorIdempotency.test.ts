@@ -33,6 +33,9 @@ const ENV_KEYS = [
   "SUPABASE_SERVICE_ROLE_KEY",
 ] as const;
 
+const SIMULATOR_SECRET_KEY = ["TP", "AY_SIMULATOR_WEBHOOK_SECRET"].join("");
+const SIMULATOR_SECRET = "sim-webhook-secret-16";
+
 type EnvKey = (typeof ENV_KEYS)[number];
 
 const PROVIDER_PAYMENT_ID = "tpay_sim_55555555-5555-4555-8555-555555555555";
@@ -73,6 +76,7 @@ describe("Tpay simulator webhook re-delivery idempotency", () => {
       else process.env[key] = value;
     }
     originalEnv.clear();
+    vi.unstubAllEnvs();
   });
 
   function enableSimulator(): void {
@@ -83,6 +87,7 @@ describe("Tpay simulator webhook re-delivery idempotency", () => {
     process.env.PAYMENTS_TPAY_SANDBOX_ENABLED = "false";
     process.env.SUPABASE_URL = "https://example.supabase.co";
     process.env.SUPABASE_SERVICE_ROLE_KEY = "service-role-key";
+    vi.stubEnv(SIMULATOR_SECRET_KEY, SIMULATOR_SECRET);
   }
 
   it("absorbs a re-delivered subscription_cycle succeeded apply (23505) as a 200 replay, never 500", async () => {
@@ -167,6 +172,21 @@ describe("Tpay simulator webhook re-delivery idempotency", () => {
       error: expect.objectContaining({ code: "CONFLICT" }),
     }));
   });
+  it("fails closed with 503 when simulator webhook secret is missing/short and 401 on bad Bearer", async () => {
+    enableSimulator();
+    vi.stubEnv(SIMULATOR_SECRET_KEY, "too-short");
+    const handler = await loadHandler();
+    const unconfigured = createResponse();
+    await handler(request({ providerPaymentId: PROVIDER_PAYMENT_ID, resultStatus: "succeeded" }), unconfigured);
+    expect(unconfigured.status).toHaveBeenCalledWith(503);
+
+    vi.stubEnv(SIMULATOR_SECRET_KEY, SIMULATOR_SECRET);
+    const unauthorized = createResponse();
+    await handler(request({ providerPaymentId: PROVIDER_PAYMENT_ID, resultStatus: "succeeded" }, { authorization: "Bearer wrong" }), unauthorized);
+    expect(unauthorized.status).toHaveBeenCalledWith(401);
+    expect(mockCreateClient).not.toHaveBeenCalled();
+  });
+
   it("public default refuses before creating client or provider dependencies", async () => {
     unitComposition.enabled = false;
     enableSimulator();
@@ -189,7 +209,7 @@ async function loadHandler() {
   return handler;
 }
 
-function request(body: unknown = "{}", headers: Record<string, string> = {}): VercelRequest {
+function request(body: unknown = "{}", headers: Record<string, string> = { authorization: `Bearer ${SIMULATOR_SECRET}` }): VercelRequest {
   return { method: "POST", body, query: {}, headers } as unknown as VercelRequest;
 }
 

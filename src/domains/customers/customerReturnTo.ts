@@ -35,6 +35,21 @@ export function normalizeCustomerReturnTo(value: unknown): string | null {
     if (!accountPath) return null;
     if (PAYMENT_RECOVERY_PATHS.has(parsed.pathname)) {
       for (const param of PAYMENT_RECOVERY_SENSITIVE_PARAMS) parsed.searchParams.delete(param);
+      const rawHash = parsed.hash.startsWith("#") ? parsed.hash.slice(1) : parsed.hash;
+      if (rawHash.includes("=")) {
+        const hashParams = new URLSearchParams(rawHash);
+        let hashChanged = false;
+        for (const param of PAYMENT_RECOVERY_SENSITIVE_PARAMS) {
+          if (hashParams.has(param)) {
+            hashParams.delete(param);
+            hashChanged = true;
+          }
+        }
+        if (hashChanged) {
+          const nextHash = hashParams.toString();
+          parsed.hash = nextHash ? `#${nextHash}` : "";
+        }
+      }
     }
     return `${parsed.pathname}${parsed.search}${parsed.hash}`;
   } catch {

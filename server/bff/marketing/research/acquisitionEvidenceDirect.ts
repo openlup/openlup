@@ -1,7 +1,9 @@
 import { createAcquisitionSurveySubmitDirectHandler, createAcquisitionSurveyListDirectHandler, createAcquisitionNewsletterConsentDirectHandler } from "@openlup/platform/marketing/server";
 import { bffResponder } from "../../../_lib/bff/response.js";
 import type { HttpRequest, HttpResponse } from "../../../_lib/types/http.js";
-import { authorizeAcquisitionCaseAdmin } from "../../clients/acquisitionCaseDirect.js";
+import * as acquisitionCaseDirect from "../../clients/acquisitionCaseDirect.js";
+import { enforceMachineCustomerRead, wrapMachineReadAudit } from "../../../_lib/admin-domain/agentCustomerReadGuard.js";
+import type { VercelResponse } from "../../../_lib/types/vercel.js";
 import { getBundleDescriptor, resolveBundleId } from "../../../domains/platform-runtime/platformKernel.js";
 import { resolveAcquisitionEvidenceBinding } from "../../../runtime/marketing/acquisitionEvidenceBinding.js";
 import { refuseAcquisitionCommandDuringLegacyDrain } from "../../../runtime/marketing/acquisitionLegacyDrain.js";
@@ -16,10 +18,23 @@ export function isAcquisitionSurveyView(req: HttpRequest): boolean {
 }
 
 function dependencies(env: Env) {
+  let isMachineActor = false;
   return {
     respond: bffResponder,
-    authorize: (req: HttpRequest, res: HttpResponse) => authorizeAcquisitionCaseAdmin(req, res, env),
-    resolveBinding: () => resolveAcquisitionEvidenceBinding(env),
+    authorize: async (req: HttpRequest, res: HttpResponse) => {
+      const actor = Object.hasOwn(acquisitionCaseDirect, "authorizeAcquisitionCaseAdminActor")
+        ? await acquisitionCaseDirect.authorizeAcquisitionCaseAdminActor(req, res as VercelResponse, env)
+        : await acquisitionCaseDirect.authorizeAcquisitionCaseAdmin(req, res as VercelResponse, env).then((p) => p ? { principalId: p, isMachineActor: false } : null);
+      if (!actor) return null;
+      if (!enforceMachineCustomerRead(actor.isMachineActor, env, res as VercelResponse)) return null;
+      isMachineActor = actor.isMachineActor;
+      return actor.principalId;
+    },
+    resolveBinding: async () => {
+      const binding = await resolveAcquisitionEvidenceBinding(env);
+      if (!binding || !isMachineActor) return binding;
+      return { ...binding, listSurveys: wrapMachineReadAudit(isMachineActor, env, "/api/bff/admin/marketing/research/survey-responses", binding.listSurveys, (q) => q.actorReference, (q) => q, (r) => r.ok ? r.value.rows.map((row) => row.contactReference) : null) };
+    },
   };
 }
 export async function handleAcquisitionSurveySubmit(req: HttpRequest, res: HttpResponse, env: Env = process.env): Promise<void> {

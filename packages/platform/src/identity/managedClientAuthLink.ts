@@ -1,3 +1,17 @@
+async function lookupAuthUserByEmailRpc(rawClient: unknown, email: string): Promise<{ handled: true; user: { id: string; email?: string } | null } | { handled: false }> {
+  const rpc = (rawClient as { rpc?: (fn: string, args: Record<string, unknown>) => PromiseLike<{ data: unknown; error: unknown }> }).rpc;
+  if (typeof rpc !== "function") return { handled: false };
+  const { data, error } = await rpc.call(rawClient, "identity_find_auth_user_by_email", { p_email: email });
+  if (error) {
+    const e = error as { code?: unknown; message?: unknown };
+    if (e.code === "PGRST202" || e.code === "42883" || /could not find the function|does not exist/i.test(String(e.message ?? ""))) return { handled: false };
+    throw error;
+  }
+  if (!data) return { handled: true, user: null };
+  if (typeof data === "string") return { handled: true, user: { id: data, email } };
+  const row = (Array.isArray(data) ? data[0] : data) as { id?: unknown; email?: unknown } | undefined;
+  return { handled: true, user: row && typeof row.id === "string" ? { id: row.id, email: typeof row.email === "string" ? row.email : email } : null };
+}
 import type { EmailTrustPolicy } from "./emailTrustPolicy.js";
 import type { ManagedIdentityClient, ManagedIdentityRow, ManagedIdentityUser } from "./managedClient.js";
 import type { ClientAuthLinkStore } from "./ports.js";
@@ -13,6 +27,9 @@ export function createSupabaseClientAuthLinkStore(rawClient: unknown, emailTrust
     },
 
     async findAuthUserIdByEmail(email) {
+      const normalizedEmail = email.trim().toLowerCase();
+      const viaRpc = await lookupAuthUserByEmailRpc(client, normalizedEmail);
+      if (viaRpc.handled) return viaRpc.user?.id ?? null;
       const perPage = 1000;
       const maxUsers = 5000;
       let page = 1;
@@ -23,7 +40,7 @@ export function createSupabaseClientAuthLinkStore(rawClient: unknown, emailTrust
         if (error) throw error;
         const users: ManagedIdentityUser[] = data.users;
         const match = users.find(
-          (u) => (u.email ?? "").trim().toLowerCase() === email,
+          (u) => (u.email ?? "").trim().toLowerCase() === normalizedEmail,
         );
         if (match) return match.id;
         scanned += users.length;

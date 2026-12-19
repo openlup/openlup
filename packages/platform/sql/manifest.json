@@ -1136,7 +1136,7 @@
         "sha256": "6b7d56975a7b415b4526d448f532158632093610ff20f67affff284f55fa9e23"
       },
       {
-        "file": "db/platform/migrations/20261207140030_security_v5_native_remediation.sql",
+        "file": "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",
         "sha256": "09236824bc0b81ec36137fb758754f5018130f7dd17770469ef4fe2bb4fa54a3"
       }
     ],
@@ -2300,7 +2300,7 @@
           "sha256": "6b7d56975a7b415b4526d448f532158632093610ff20f67affff284f55fa9e23"
         },
         {
-          "file": "db/platform/migrations/20261207140030_security_v5_native_remediation.sql",
+          "file": "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",
           "sha256": "09236824bc0b81ec36137fb758754f5018130f7dd17770469ef4fe2bb4fa54a3"
         }
       ],
@@ -3464,7 +3464,7 @@
           "sha256": "6b7d56975a7b415b4526d448f532158632093610ff20f67affff284f55fa9e23"
         },
         {
-          "file": "db/platform/migrations/20261207140030_security_v5_native_remediation.sql",
+          "file": "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",
           "sha256": "09236824bc0b81ec36137fb758754f5018130f7dd17770469ef4fe2bb4fa54a3"
         }
       ],
@@ -4891,8 +4891,8 @@
       "sha256": "6b7d56975a7b415b4526d448f532158632093610ff20f67affff284f55fa9e23"
     },
     {
-      "file": "20261207140030_security_v5_native_remediation.sql",
-      "source": "db/platform/migrations/20261207140030_security_v5_native_remediation.sql",
+      "file": "20261219090001_security_v5_native_remediation.sql",
+      "source": "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",
       "sha256": "09236824bc0b81ec36137fb758754f5018130f7dd17770469ef4fe2bb4fa54a3"
     },
     {

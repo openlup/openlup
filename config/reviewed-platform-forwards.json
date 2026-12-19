@@ -11639,7 +11639,7 @@
       },
       {
         "row": "security-v5-native-remediation",
-        "path": "db/platform/migrations/20261207140030_security_v5_native_remediation.sql",
+        "path": "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",
         "replacedFunctions": [
           {
             "signature": "public.commerce_promotion_paid_order_counts(uuid)",
@@ -17806,7 +17806,7 @@
       ]
     },
     {
-      "path": "db/platform/migrations/20261207140030_security_v5_native_remediation.sql",
+      "path": "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",
       "sha256": "09236824bc0b81ec36137fb758754f5018130f7dd17770469ef4fe2bb4fa54a3",
       "functions": [
         {
@@ -17992,6 +17992,11 @@
       "path": "supabase/migrations/20261207140020_managed_job_ledger_prune_and_finish_v3.sql",
       "sha256": "3fe8186e3a822eaad53e42078e1730e233a92b9b647d2ea3f59304e13bc2ab64",
       "prefixSha256": "caf5c86a2a44ce5296ba3dffbf55db21c1ae9c76cc315ff2187e6b1d1167cbb8"
+    },
+    {
+      "path": "supabase/migrations/20261219090000_security_managed_closure_and_recovery.sql",
+      "sha256": "dc260e25924014c072d07e4576a699bd0662893f03831f28df3df710c8fcdc05",
+      "prefixSha256": "68d9a36f87aa51319dfbc003a4c87ac162428d0a127534020268ed79adf06cee"
     }
   ]
 }

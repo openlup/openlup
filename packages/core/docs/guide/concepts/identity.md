@@ -111,7 +111,11 @@ the scan bound is reached. Existing-link replay precedes
 policy assessment; failed linking retains the provisioned identity. For managed settings assessment,
 `IDENTITY_EMAIL_VERIFYING_PROVIDERS` is a server-only, comma-separated declaration
 with an empty default. Declarations are trimmed and lowercased; wildcards, empty entries and malformed
-identifiers refuse configuration. The managed reference adapter binds the
+identifiers refuse configuration. Never list an OAuth provider in
+`IDENTITY_EMAIL_VERIFYING_PROVIDERS` unless that provider cryptographically
+verifies every returned `email` claim and prevents unverified end-user address
+changes; listing an unverified or user-mutable provider allows account takeover
+by email collision. The managed reference adapter binds the
 settings-reading policy even when its bundle environment selects direct storage.
 The policy reads `/auth/v1/settings`, refuses redirects and requires boolean
 `mailer_autoconfirm` and a boolean `external` map. Unknown enabled providers need

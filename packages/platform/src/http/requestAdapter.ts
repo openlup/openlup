@@ -127,12 +127,19 @@ function reexposeRawStream(req: IncomingMessage, raw: Buffer): void {
     };
 }
 
+const JSON_CONTENT_TYPE_PATTERN = /\bapplication\/(?:[a-z0-9.+-]+\+)?json\b/i;
+
 /** Best-effort JSON parse of a buffered body for handlers that read `req.body`. */
 function parseJsonBody(raw: Buffer, contentType: string): unknown {
   if (raw.length === 0) return undefined;
   const text = raw.toString("utf8").trim();
   if (!text) return undefined;
-  if (contentType.includes("application/json") || text.startsWith("{") || text.startsWith("[")) {
+  const normalizedType = contentType.trim().toLowerCase();
+  const isJsonType =
+    JSON_CONTENT_TYPE_PATTERN.test(normalizedType)
+    || normalizedType.includes("application/csp-report");
+  const isUnlabeledJson = normalizedType === "" && (text.startsWith("{") || text.startsWith("["));
+  if (isJsonType || isUnlabeledJson) {
     try {
       return JSON.parse(text);
     } catch {

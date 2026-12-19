@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { PlatformOperatorChecker } from "../../runtime/auth/adminAuthBinding.js";
+import * as readGuard from "../../_lib/admin-domain/agentCustomerReadGuard.js";
 import type { AcquisitionCaseRuntimeBinding } from "../../runtime/clients/acquisitionCaseBinding.js";
 import {
   createAdminClientsTestersDirectHandler,
@@ -152,5 +153,68 @@ describe("direct acquisition case routes", () => {
     })(request({ query: { view: "acquisition_case_v1", limit: "not-a-number" } }), target.res);
     expect(target.out.status).toBe(400);
     expect(resolveBinding).not.toHaveBeenCalled();
+  });
+
+  it("isolates per-request machine-actor audit state across concurrent calls on a single handler instance", async () => {
+    const humanPrincipal = "22222222-2222-4222-8222-222222222222";
+    const listCalls: string[] = [];
+    const wrapSpy = vi.spyOn(readGuard, "wrapMachineReadAudit");
+    let releaseMachineBinding!: () => void;
+    const machineBindingPaused = new Promise<void>((resolve) => {
+      releaseMachineBinding = resolve;
+    });
+    let resolveCount = 0;
+
+    const handler = createAdminClientsTestersDirectHandler({
+      env: {
+        ...env,
+        COMMERCE_AGENT_CUSTOMER_READ_ENABLED: "true",
+        OPERATOR_IDENTITY_AUDIENCE: "openlup:operator",
+      },
+      resolveBinding: async () => {
+        resolveCount += 1;
+        if (resolveCount === 1) await machineBindingPaused;
+        return binding({
+          list: vi.fn(async (actorRef) => {
+            listCalls.push(actorRef);
+            return { ok: true as const, value: { contractVersion: "tester_application_v1" as const, cases: [], nextCursor: null } };
+          }),
+        });
+      },
+      adminAuthOptions: {
+        checkerFactory: async () => checker(true),
+        humanAuthFactory: () => ({
+          authorize: async () => ({
+            ok: true as const,
+            principalId: humanPrincipal,
+            role: "admin" as const,
+            isMachineActor: false,
+          }),
+          close: async () => undefined,
+        }),
+      },
+    });
+
+    const machineRes = response();
+    const humanRes = response();
+    const machinePromise = handler(
+      request({ headers: { authorization: `Bearer ${TOKEN}` }, query: { view: "acquisition_case_v1" } }),
+      machineRes.res,
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    const humanPromise = handler(
+      request({ headers: { authorization: "Bearer human-jwt" }, query: { view: "acquisition_case_v1" } }),
+      humanRes.res,
+    );
+    await humanPromise;
+    releaseMachineBinding();
+    await machinePromise;
+
+    expect(machineRes.out.status).toBe(200);
+    expect(humanRes.out.status).toBe(200);
+    expect(listCalls).toEqual([humanPrincipal, OPERATOR_ID]);
+    expect(wrapSpy).toHaveBeenCalledTimes(1);
+    expect(wrapSpy.mock.calls[0]?.[0]).toBe(true);
+    wrapSpy.mockRestore();
   });
 });

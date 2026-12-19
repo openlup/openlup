@@ -116,7 +116,7 @@ describe("admin user management handlers", () => {
       ok: false,
       error: {
         code: "UPSTREAM_UNAVAILABLE",
-        message: "Ten użytkownik jest już dodany",
+        message: "Admin user invite failed",
       },
     });
   });
@@ -147,7 +147,7 @@ describe("admin user management handlers", () => {
       ok: false,
       error: {
         code: "UPSTREAM_UNAVAILABLE",
-        message: "Nie możesz odebrać sobie dostępu",
+        message: "Admin user revoke failed",
       },
     });
   });

@@ -7,7 +7,7 @@
         "objectInventorySha256": "927f0e974e0504311b5f9093d37a1f9e6db69d8a9ab2884400883cdf5336eb15",
         "tail": [
           {
-            "file": "db/platform/migrations/20261207140030_security_v5_native_remediation.sql",
+            "file": "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",
             "sha256": "09236824bc0b81ec36137fb758754f5018130f7dd17770469ef4fe2bb4fa54a3"
           },
           {
@@ -1150,7 +1150,7 @@
         "objectInventorySha256": "6cab9b3f7d5b7588a46f16dfbe831ffe76325b2a5590cf1a5478be4a8a4f283c",
         "tail": [
           {
-            "file": "db/platform/migrations/20261207140030_security_v5_native_remediation.sql",
+            "file": "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",
             "sha256": "09236824bc0b81ec36137fb758754f5018130f7dd17770469ef4fe2bb4fa54a3"
           },
           {
@@ -2317,7 +2317,7 @@
         "objectInventorySha256": "0391dabce2de63053c2241de8b1c18f9fdce208be708e6cecb2cb2d647f4af08",
         "tail": [
           {
-            "file": "db/platform/migrations/20261207140030_security_v5_native_remediation.sql",
+            "file": "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",
             "sha256": "09236824bc0b81ec36137fb758754f5018130f7dd17770469ef4fe2bb4fa54a3"
           },
           {
@@ -3484,7 +3484,7 @@
         "objectInventorySha256": "43cc71c763a40e6bf43469237ffb3bdfdef0040a804a7eaf4b9ae85082b9c474",
         "tail": [
           {
-            "file": "db/platform/migrations/20261207140030_security_v5_native_remediation.sql",
+            "file": "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",
             "sha256": "09236824bc0b81ec36137fb758754f5018130f7dd17770469ef4fe2bb4fa54a3"
           },
           {
@@ -4643,7 +4643,7 @@
         "objectInventorySha256": "be8fbc7386a3f6b9888594142c2a0845dafe8158ae3bc3ec143044382123992a",
         "tail": [
           {
-            "file": "db/platform/migrations/20261207140030_security_v5_native_remediation.sql",
+            "file": "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",
             "sha256": "09236824bc0b81ec36137fb758754f5018130f7dd17770469ef4fe2bb4fa54a3"
           },
           {

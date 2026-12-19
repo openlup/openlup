@@ -19,7 +19,10 @@ const ORDERER_COLUMNS =
   "id, label, full_name, email, phone, company_name, tax_id, company_verification_level, company_identity_source, company_identity_evidence_hash, is_default, created_at, updated_at";
 
 /** Managed persistence for customer account read-model rows. Mapping stays in the domain. */
-export function createSupabaseCustomerAccountReadStore(client: SupabaseClient): CustomerAccountStore {
+export function createSupabaseCustomerAccountReadStore(
+  client: SupabaseClient,
+  eventWriteClient: SupabaseClient = client,
+): CustomerAccountStore {
   return {
     async readPets(clientId) {
       return readMany(
@@ -66,7 +69,7 @@ export function createSupabaseCustomerAccountReadStore(client: SupabaseClient): 
       );
     },
     async recordEvent(input) {
-      const { error } = await client.from("customer_account_events").insert({
+      const { error } = await eventWriteClient.from("customer_account_events").insert({
         client_id: input.clientId,
         event_type: input.eventType,
         entity_type: input.entityType,
