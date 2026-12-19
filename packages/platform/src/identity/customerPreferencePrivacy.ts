@@ -1,4 +1,5 @@
-import { PrivacyRefusal, type PersonalDataContributor } from './privacyPorts.js';
+import type { PersonalDataContributor } from './privacyPorts.js';
+import { PrivacyRefusal } from './privacyPorts.js';
 import type { PrivacyJson } from './contracts/privacy.js';
 import type { PgQueryExecutor } from '../data/index.js';
 /** Compose with identity authorization, the subscriptions veto and account-event ownership. */
