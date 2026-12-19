@@ -314,9 +314,20 @@ apply the three purchase group migrations through
 In the native tax-inclusive sandbox set `offer.purchaseSelectionVersion` to
 `2`, `offer.independentRenewals` to `true` and `quote.acquisition.enabled`
 to `false`. Offer both intervals in the catalogue and classic plan.
-Keep promotional codes, acquisition discounts and external payment providers
-out of this flow. The managed cart shows one interval selector per recurring
-line. A bundle stays together.
+Use the sandbox payment adapter for this profile.
+
+For US net prices, apply `20261207140029_checkout_group_obligations.sql`
+before updating the host and renewal worker together. Use the same three
+offer and acquisition settings above with the reference test card
+adapter described in the previous section. Leave `offlineMixedCard` unset.
+Include only subscriptions across two or more intervals. A whole box
+can take one interval and a loose product another. The US grouped flow
+does not accept one-time extras. Keep the existing single plan with an
+extra for mixed purchases.
+
+Both profiles require undiscounted groups. Leave promotions, trials and
+acquisition offers off. The managed cart shows one interval selector per
+recurring line. A bundle stays together.
 
 For a custom configurator, import `withPlan` from `shared/cart-draft.ts`.
 Assign stable line keys and let the helper group equal intervals.
@@ -336,8 +347,8 @@ Use the commercial selection to display bundles and the quoted physical
 line keys to match their contents. Equal intervals collapse to one plan.
 
 The buyer pays once and receives one first parcel, including any one-time
-extras. Later the first group renews every 28 days from payment and the
-second every 56. On day 56 each has its own charge and delivery. Each group
+extras in the sandbox. Later the first group renews every 28 days from
+payment and the second every 56. On day 56 each has its own charge and delivery. Each group
 must meet its plan minimum. Each pays its own shipping after the first
 delivery, using its own subtotal and the accepted shipping threshold.
 When a customer edits one group, show both totals including shipping.
@@ -347,12 +358,15 @@ and send its `quoteHash` as `acceptedQuoteHash` to `subscription.command`
 for the same subscription. For `edit_checkout_bundle`, compare the current
 total in the editor with the preview's `newTotal`. Send the preview's
 `quoteAcceptance` unchanged when the customer confirms.
-Prices include tax. A delayed delivery can move a linked cycle later.
+Sandbox prices include tax. For US orders, show today's tax and explain
+that each group's renewal total includes shipping and excludes tax.
+The worker calculates tax at each renewal using that subscription's
+delivery address. A delayed delivery can move a linked cycle later.
 Manage future addresses, changes, cancellations and payment recovery by
 subscription ID. These intervals count days, without calendar billing or
-prepayment for multiple cycles. Use the native sandbox renewal worker.
-The separate v3 renewal flow cannot register an inherited v2 destination
-for a second subscription on the same initial order.
+prepayment for multiple cycles. For the sandbox use its native renewal
+worker. For US orders keep the original test payment account available
+for each subscription.
 
 Set `offer.independentRenewals` to `false` to stop new grouped purchases.
 Keep the workers and migrations. If activation stops after capture, retry

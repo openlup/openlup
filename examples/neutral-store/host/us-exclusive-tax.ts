@@ -1141,6 +1141,15 @@ export async function executeUsExclusiveQuote(input: {
   const components = new Map(bundle?.expansion.bundlePricing.map(part => [part.lineKey, part]));
   const recurring = items.filter(line => line.mode === 'subscription' && !components.has(line.lineKey));
   const once = items.filter(line => line.mode === 'one_time');
+  const groups = selection?.subscription?.groups;
+  if (groups && (once.length || !mixedPaymentScope(config))) throw new Error('purchase_mode_unavailable');
+  // Seal the cadence in physical source order, including all parts of each box.
+  const groupCadences = groups && items.map(({ lineKey }) => {
+    const key = bundle?.expansion.bundleAllocations.find(part => part.lineKey === lineKey)?.bundleLineKey ?? lineKey;
+    const group = groups.find(item => item.lineKeys.includes(key));
+    if (!group) throw new Error('purchase_mode_unavailable');
+    return group.cadenceDays;
+  });
   const priceByLine = new Map<string, { priceEntryId: string; unitPriceMinor: number; priceListId: string }>();
   const derivedFactsByLine = new Map<string, DerivedSubscriptionCatalogFacts>();
   // A virtual box has one authored target. Never apply the loose subscription policy again.
@@ -1247,6 +1256,7 @@ export async function executeUsExclusiveQuote(input: {
   const deliverySelectionRef = `starter-delivery:${cfg.carrierRef}:${cfg.serviceRef}`;
   const priceContextDigest = sha256({
     ...bundleContext, priceListId, threshold, deliverySelectionRef, promotion: candidate ?? null,
+    ...(groupCadences ? { groupCadences } : {}),
     ...(candidate ? { definitionDigest: resolved!.definitionDigest } : {}),
     policyRevision: cfg.policyRevision, classMapRevision: cfg.classMapRevision,
     taxClasses: [cfg.defaultTaxClassKey, cfg.shippingTaxClassKey],
@@ -1281,9 +1291,10 @@ export async function executeUsExclusiveQuote(input: {
     price: {
       priceListRef: priceListId,
       // SQL rechecks these entry IDs in source order, even when a replacement has the same price.
-      priceEvidenceRef: cart.mode === 'subscription' && once.length && (bundle || candidate)
-        ? `extra-prices:${sha256(once.map(line => priceByLine.get(line.lineKey)!.priceEntryId))}`
-        : `price-list:${priceListId}`,
+      priceEvidenceRef: groupCadences ? `group-cadences:${sha256(groupCadences)}`
+        : cart.mode === 'subscription' && once.length && (bundle || candidate)
+          ? `extra-prices:${sha256(once.map(line => priceByLine.get(line.lineKey)!.priceEntryId))}`
+          : `price-list:${priceListId}`,
       priceContextDigest,
       classMapRevision: cfg.classMapRevision,
     },
@@ -1613,22 +1624,9 @@ export interface SubscriptionTaxDestination {
   readonly contactPhone: string;
 }
 
-/** Resolve a subscription's current shipping destination and US subdivisionCode for dynamic renewal tax. */
-export async function resolveSubscriptionDestinationForTax(
-  db: NativeCheckoutQuery,
-  subscriptionId: string,
-): Promise<SubscriptionTaxDestination | null> {
-  const destRow = (await db.query(
-    "SELECT public.commerce_read_destination('subscription', $1::uuid) AS destination",
-    [subscriptionId],
-  )).rows[0];
-  const dest = destRow?.destination;
-  if (!dest || typeof dest !== 'object' || Array.isArray(dest)) return null;
-  const doc = dest as { destinationId?: unknown; address?: Record<string, unknown> };
-  const destinationId = typeof doc.destinationId === 'string' ? doc.destinationId : null;
-  const addr = doc.address;
-  if (!destinationId || !addr || typeof addr !== 'object') return null;
-
+// Both the live subscription and a frozen renewal order resolve the state
+// for their exact destination. Only the initial order is shared by siblings.
+async function destinationSubdivision(db: NativeCheckoutQuery, subscriptionId: string, destinationId: string) {
   const matchedEvent = (await db.query(
     `SELECT payload->>'subdivisionCode' AS subdivision_code
        FROM public.subscription_events
@@ -1648,7 +1646,8 @@ export async function resolveSubscriptionDestinationForTax(
       `SELECT o.metadata#>>'{quoteSnapshot,quote,context,subdivisionCode}' AS subdivision_code
          FROM public.subscription_activations a
          JOIN public.commerce_orders o ON o.id = a.order_id
-        WHERE a.subscription_id = $1::uuid
+        WHERE (a.subscription_id = $1::uuid
+          OR a.order_id = (public.subscription_renewal_purchase_terms($1::uuid)#>>'{purchaseGroup,orderId}')::uuid)
           AND a.state = 'active'
           AND public.commerce_read_destination('order', a.order_id)->>'destinationId' = $2
         ORDER BY a.activated_at DESC NULLS LAST, a.declared_at DESC
@@ -1659,6 +1658,26 @@ export async function resolveSubscriptionDestinationForTax(
       subdivisionCode = initialRow.subdivision_code.trim().toUpperCase();
     }
   }
+  return subdivisionCode;
+}
+
+/** Resolve a subscription's current shipping destination and US subdivisionCode for dynamic renewal tax. */
+export async function resolveSubscriptionDestinationForTax(
+  db: NativeCheckoutQuery,
+  subscriptionId: string,
+): Promise<SubscriptionTaxDestination | null> {
+  const destRow = (await db.query(
+    "SELECT public.commerce_read_destination('subscription', $1::uuid) AS destination",
+    [subscriptionId],
+  )).rows[0];
+  const dest = destRow?.destination;
+  if (!dest || typeof dest !== 'object' || Array.isArray(dest)) return null;
+  const doc = dest as { destinationId?: unknown; address?: Record<string, unknown> };
+  const destinationId = typeof doc.destinationId === 'string' ? doc.destinationId : null;
+  const addr = doc.address;
+  if (!destinationId || !addr || typeof addr !== 'object') return null;
+
+  const subdivisionCode = await destinationSubdivision(db, subscriptionId, destinationId);
   if (!subdivisionCode) return null;
 
   const countryCode = typeof addr.country === 'string' ? addr.country.trim().toUpperCase() : 'US';
@@ -1695,36 +1714,7 @@ export async function resolveOrderDestinationSubdivision(
   const addr = doc.address;
   if (!destinationId || !addr || typeof addr !== 'object') return null;
 
-  const matchedEvent = (await db.query(
-    `SELECT payload->>'subdivisionCode' AS subdivision_code
-       FROM public.subscription_events
-      WHERE subscription_id = $1::uuid
-        AND event_type = 'subscription.destination_subdivision_updated'
-        AND payload->>'futureDestinationId' = $2
-      ORDER BY occurred_at DESC, id DESC
-      LIMIT 1`,
-    [subscriptionId, destinationId],
-  )).rows[0];
-  let subdivisionCode: string | null = null;
-  if (matchedEvent && typeof matchedEvent.subdivision_code === 'string' && matchedEvent.subdivision_code.trim()) {
-    subdivisionCode = matchedEvent.subdivision_code.trim().toUpperCase();
-  }
-  if (!subdivisionCode) {
-    const initialRow = (await db.query(
-      `SELECT o.metadata#>>'{quoteSnapshot,quote,context,subdivisionCode}' AS subdivision_code
-         FROM public.subscription_activations a
-         JOIN public.commerce_orders o ON o.id = a.order_id
-        WHERE a.subscription_id = $1::uuid
-          AND a.state = 'active'
-          AND public.commerce_read_destination('order', a.order_id)->>'destinationId' = $2
-        ORDER BY a.activated_at DESC NULLS LAST, a.declared_at DESC
-        LIMIT 1`,
-      [subscriptionId, destinationId],
-    )).rows[0];
-    if (typeof initialRow?.subdivision_code === 'string' && initialRow.subdivision_code.trim()) {
-      subdivisionCode = initialRow.subdivision_code.trim().toUpperCase();
-    }
-  }
+  const subdivisionCode = await destinationSubdivision(db, subscriptionId, destinationId);
   if (!subdivisionCode) return null;
   const countryCode = typeof addr.country === 'string' ? addr.country.trim().toUpperCase() : 'US';
   const subCheck = validateSubdivisionCode(countryCode, subdivisionCode);
@@ -1794,11 +1784,11 @@ export function createUsRenewalDynamicTaxPort(input: {
           },
         };
 
-        const priceListRow = (await pool.query<{ price_list_id: string }>(
+        const priceListRow = (await pool.query<{ price_list_id: string; grouped: boolean }>(
           `SELECT COALESCE(
               (SELECT price_list_id FROM public.subscriptions WHERE id = $1::uuid),
               (SELECT id FROM public.price_lists WHERE status = 'active' AND currency = $2 AND region_code = $3 AND amount_basis = 'tax_exclusive' ORDER BY valid_from DESC LIMIT 1)
-            ) AS price_list_id`,
+            ) AS price_list_id, public.subscription_renewal_purchase_terms($1::uuid) ? 'purchaseGroup' AS grouped`,
           [snapshot.subscriptionId, snapshot.pricingSnapshot.currency, destination.countryCode],
         )).rows[0];
         const priceListId = priceListRow?.price_list_id ?? deterministicUuid('starter-renewal-price-list', snapshot.subscriptionId);
@@ -1913,7 +1903,7 @@ export function createUsRenewalDynamicTaxPort(input: {
               price: {
                 priceListRef: priceListId,
                 // The claim checks this sealed reference under the subscription lock.
-                priceEvidenceRef: snapshot.pricingSnapshot.linePricing?.some(line => line.quoteLine.bundleAllocation)
+                priceEvidenceRef: priceListRow?.grouped || snapshot.pricingSnapshot.linePricing?.some(line => line.quoteLine.bundleAllocation)
                   ? `${evaluationKey}:v${snapshot.templateSnapshot.version}:${destination.destinationId}`
                   : `subscription-locked:${snapshot.subscriptionId}:v${snapshot.templateSnapshot.version}`,
                 priceContextDigest,

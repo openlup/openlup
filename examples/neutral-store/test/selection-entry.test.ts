@@ -1,3 +1,4 @@
+import { referenceCardProvider } from '../host/us-exclusive-tax.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -185,6 +186,36 @@ test('group intervals belong to recurring lines only and collapse back to the si
     assert.equal(validateCheckoutCart(config, { ...cart, subscription: candidate }).ok, false);
   }
   config.quote.acquisition.enabled = true;
+  assert.equal(validateCheckoutCart(config, cart).ok, false);
+});
+
+test('US test checkout admits independent recurring products and whole boxes without a sample', () => {
+  const config = withCadences([28, 56], 28);
+  Object.assign(config.market, { country: 'US', currency: 'USD' });
+  Object.assign(config.purchase, { taxBasis: 'tax_exclusive', taxExclusive: {
+    mode: 'test', channelKey: referenceCardProvider, providerKey: referenceCardProvider, installationRef: 'demo', paymentAccountRef: 'test',
+  } });
+  config.offer.purchaseSelectionVersion = 2;
+  config.quote.acquisition.enabled = false;
+  const [a, b] = config.offer.products;
+  const short = { lineKey: 'short', sku: a!.sku, mode: 'subscription', quantity: 2 } as const;
+  const long = { lineKey: 'long', sku: b!.sku, mode: 'subscription', quantity: 2 } as const;
+  const cart = withPlan(config, [short, long], 28, { key: 'long', days: 56 });
+  config.offer.independentRenewals = false;
+  assert.equal(validateCheckoutCart(config, cart).ok, false);
+  config.offer.independentRenewals = true;
+  assert.equal(validateCheckoutCart(config, cart).ok, true);
+  assert.equal(validateCheckoutCart(config, withPlan(config, [short, long], 28)).ok, false);
+  const extra = { ...long, lineKey: 'extra', mode: 'one_time' } as const;
+  assert.equal(validateCheckoutCart(config, { ...cart, lines: [...cart.lines, extra] }).ok, false);
+  config.offer.bundleOffers = [{ code: 'BOX', title: { en: 'Box', pl: 'Box' },
+    permittedPurchaseModes: ['subscription'], contents: [{ sku: b!.sku, quantity: 2 }] }];
+  const box = { lineKey: 'long', bundle: { code: 'BOX' }, mode: 'subscription', quantity: 1 } as const;
+  assert.equal(validateCheckoutCart(config, { ...cart, lines: [short, box] }).ok, true);
+  config.quote.acquisition.enabled = true;
+  assert.equal(validateCheckoutCart(config, cart).ok, false);
+  config.quote.acquisition.enabled = false;
+  config.purchase.taxExclusive!.mode = 'live';
   assert.equal(validateCheckoutCart(config, cart).ok, false);
 });
 

@@ -11538,6 +11538,104 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "checkout-group-obligations",
+        "path": "db/platform/migrations/20261207140029_checkout_group_obligations.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.commerce_checkout_payment_scope_v1(uuid)",
+            "beforeSha256": "7437cc72621846cae2e0fd440e9ef58d7b8a7ea41f604f9010773c4e6c567727",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.commerce_checkout_us_mixed_v1(jsonb,uuid)",
+            "beforeSha256": "30c3ee570d1f06097ce38b973f14eab4b0848da90714684d7adbcc6629be18a1",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_claim_due_renewal(text,text,jsonb,text,integer,timestamptz)",
+            "beforeSha256": "78f45d201abbaa91f3b43b84d2ae5b035024a7c5a23151601881304f4bb4c5cb",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.payment_method_ref_upsert(text,uuid,uuid,text,text,text,text,text,text,boolean,timestamptz,jsonb,jsonb)",
+            "beforeSha256": "838b2132c04e565d5950128242651114174f9e231481be782828e2d922665022",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.payment_method_ref_switch_active(text,uuid,uuid)",
+            "beforeSha256": "c43e61e409303863e3e4879ae0bde655688e09d0cc88552a1caec720a3116a44",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_method_has_recorded_ref(uuid)",
+            "beforeSha256": "1377ab27cefba4cb3e6421538466f5a930f633b67f5819bbd0b1a0b7975b075b",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_method_chargeable_unattended(uuid,timestamptz)",
+            "beforeSha256": "ec0343650b43cbf3e57970e3ac9a002c314c9e5bc84de778da2df241bc48e639",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_method_health_read(uuid)",
+            "beforeSha256": "14c6a586f14717c7e19eaaa2c4e99cea23a1698ad4122942746e8257f28fdf5d",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.payment_method_ref_for_subscription_read(uuid,text,timestamptz)",
+            "beforeSha256": "ef75d3c864f2685de07a7ef1ab6eec807b94421a23289728c66f0054644546a8",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_try_schedule_recovery_retry(uuid,text,timestamptz,text)",
+            "beforeSha256": "d24d36c1adf80466d90ba4017c407ead716137ebe7d6d6a81290a907e09ac0e7",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.payment_method_recovery_authority_bind(uuid,uuid,text,text,timestamptz)",
+            "beforeSha256": "88e7702dd8507a9706cbe090f11d51367796cd55af74820ae75f311fc6c7bff0",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_register_purchase_groups(text,uuid,text,integer,jsonb)",
+            "beforeSha256": "ed0ab1dcd13d8ba14d4408ae603730029b0afff06e983b5232aaa1e00c2f770f",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_write_purchase_group(public.commerce_orders,public.subscription_purchase_groups,timestamptz)",
+            "beforeSha256": "ab3907b1225f7929a421a15a37c2ab4666d9ece2472973a632a34403dff20e24",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_resume_purchase_groups(uuid)",
+            "beforeSha256": "e4c8b22869a52a4f078f22d21d7028660b0141355e5fb46d17c3a532ac4b3a6e",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [
+          {
+            "signature": "public.subscription_guard_group_method()",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_active_method_id(uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": [],
+        "existingTableStatements": [
+          "ALTER TABLE public.subscription_purchase_groups\n  ADD COLUMN payment_method_ref_id uuid REFERENCES public.payment_method_refs(id);"
+        ],
+        "createdTriggers": [
+          {
+            "name": "subscription_guard_group_method",
+            "table": "public.payment_method_refs",
+            "sha256": "0d2786a6db02149cf5eeee36c462eb05a78c98b0021e15f38a236f8b7fd1852b"
+          }
+        ]
       }
     ]
   },
@@ -17504,6 +17602,92 @@
           "signature": "public.subscription_renewal_box_tax_v1(uuid,text,jsonb)",
           "beforeSha256": null,
           "afterSha256": "ed970874c9339fb4f1c97356b294c634a39fa071d650376bd4dbc0cef2ec5f28"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261207140029_checkout_group_obligations.sql",
+      "sha256": "6b7d56975a7b415b4526d448f532158632093610ff20f67affff284f55fa9e23",
+      "functions": [
+        {
+          "signature": "public.commerce_checkout_payment_scope_v1(uuid)",
+          "beforeSha256": "7437cc72621846cae2e0fd440e9ef58d7b8a7ea41f604f9010773c4e6c567727",
+          "afterSha256": "3b531d170deea58e3f0dc1ab598bee9b6156dd7c44b9f9545eb88c9f23ee7885"
+        },
+        {
+          "signature": "public.commerce_checkout_us_mixed_v1(jsonb,uuid)",
+          "beforeSha256": "30c3ee570d1f06097ce38b973f14eab4b0848da90714684d7adbcc6629be18a1",
+          "afterSha256": "41bc42d73717db1dec755ea1037ba374f8751641bb7b89fb6fb07e9f49320fe4"
+        },
+        {
+          "signature": "public.subscription_claim_due_renewal(text,text,jsonb,text,integer,timestamptz)",
+          "beforeSha256": "78f45d201abbaa91f3b43b84d2ae5b035024a7c5a23151601881304f4bb4c5cb",
+          "afterSha256": "f2689e11721e24c9eb17ad9ebc41b7f836ddce5e14a1c78cfb93ae844fd1619d"
+        },
+        {
+          "signature": "public.payment_method_ref_upsert(text,uuid,uuid,text,text,text,text,text,text,boolean,timestamptz,jsonb,jsonb)",
+          "beforeSha256": "838b2132c04e565d5950128242651114174f9e231481be782828e2d922665022",
+          "afterSha256": "9bf4f3cef74dbb5bc7686201ae1fb7bc731b6d91b42cc2c5a00b0cdf26fbf7cc"
+        },
+        {
+          "signature": "public.payment_method_ref_switch_active(text,uuid,uuid)",
+          "beforeSha256": "c43e61e409303863e3e4879ae0bde655688e09d0cc88552a1caec720a3116a44",
+          "afterSha256": "34632da9a0b2ce184668ea1e2818e5e2463d0ac48ce0b3f30254218d938a4d98"
+        },
+        {
+          "signature": "public.subscription_method_has_recorded_ref(uuid)",
+          "beforeSha256": "1377ab27cefba4cb3e6421538466f5a930f633b67f5819bbd0b1a0b7975b075b",
+          "afterSha256": "3f4611903f48ec395d5453b0b21fe45958c3a135fc61585368bbd5f928b08cf5"
+        },
+        {
+          "signature": "public.subscription_method_chargeable_unattended(uuid,timestamptz)",
+          "beforeSha256": "ec0343650b43cbf3e57970e3ac9a002c314c9e5bc84de778da2df241bc48e639",
+          "afterSha256": "641f33cd8b6542ff891e1c9c255655a941923f881344639b77499285a42035d0"
+        },
+        {
+          "signature": "public.subscription_method_health_read(uuid)",
+          "beforeSha256": "14c6a586f14717c7e19eaaa2c4e99cea23a1698ad4122942746e8257f28fdf5d",
+          "afterSha256": "a0e20d63082922c8ad4b100b59993cc3cc4cd27b0e735188e5ec17a960283aad"
+        },
+        {
+          "signature": "public.payment_method_ref_for_subscription_read(uuid,text,timestamptz)",
+          "beforeSha256": "ef75d3c864f2685de07a7ef1ab6eec807b94421a23289728c66f0054644546a8",
+          "afterSha256": "495e4a6d92ec1eec33689b88afb10d5cd4c6036094c07301c67af59b1fff083e"
+        },
+        {
+          "signature": "public.subscription_try_schedule_recovery_retry(uuid,text,timestamptz,text)",
+          "beforeSha256": "d24d36c1adf80466d90ba4017c407ead716137ebe7d6d6a81290a907e09ac0e7",
+          "afterSha256": "195349b58c0d763a34f0fff806ed9df27131cbda86188758ba7ca5eccd660e77"
+        },
+        {
+          "signature": "public.payment_method_recovery_authority_bind(uuid,uuid,text,text,timestamptz)",
+          "beforeSha256": "88e7702dd8507a9706cbe090f11d51367796cd55af74820ae75f311fc6c7bff0",
+          "afterSha256": "283d4583435314fd05e2ea3da07c9ce7b2982e14a7d27c2f3c7fa7e8a2a81a10"
+        },
+        {
+          "signature": "public.subscription_register_purchase_groups(text,uuid,text,integer,jsonb)",
+          "beforeSha256": "ed0ab1dcd13d8ba14d4408ae603730029b0afff06e983b5232aaa1e00c2f770f",
+          "afterSha256": "579f09cf6e08c83f8f2375c9dfdef775a54cd76e4ef0ba09fcae0377a9a0d4f5"
+        },
+        {
+          "signature": "public.subscription_write_purchase_group(public.commerce_orders,public.subscription_purchase_groups,timestamptz)",
+          "beforeSha256": "ab3907b1225f7929a421a15a37c2ab4666d9ece2472973a632a34403dff20e24",
+          "afterSha256": "839c788c0a0b3c85b8884a92c8cb8ac3cc61a97d2e38b47afb7a5fbfd0916460"
+        },
+        {
+          "signature": "public.subscription_resume_purchase_groups(uuid)",
+          "beforeSha256": "e4c8b22869a52a4f078f22d21d7028660b0141355e5fb46d17c3a532ac4b3a6e",
+          "afterSha256": "199712841c60e0e6053212159140d76481ec3f18900427e206908a200474b8dc"
+        },
+        {
+          "signature": "public.subscription_guard_group_method()",
+          "beforeSha256": null,
+          "afterSha256": "27714bea115e4eb2cffbf84fcc7d08ab70869e46fe7ac645c023c601550dda27"
+        },
+        {
+          "signature": "public.subscription_active_method_id(uuid)",
+          "beforeSha256": null,
+          "afterSha256": "ac2277746c4b8eb5d62cf9184c31f92471820906404a78b3db7f859493d52949"
         }
       ]
     }

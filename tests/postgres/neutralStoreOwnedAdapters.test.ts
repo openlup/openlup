@@ -1418,6 +1418,7 @@ it('binds a mixed test card capture to its original card and renews only the rec
   const attempts: Array<Intent & { id: string; key: string }> = [];
   const reads: string[] = [];
   const cardFailure = { code: 'card_declined', decline_code: 'insufficient_funds' };
+  let cardBuyer = 'mixed';
   let decline = false, checkoutDeclined = false;
   let createResponse: 'lost' | Partial<Pick<Intent, 'amount' | 'currency'>> = {};
   const adapter = (account: string, currency = 'USD') => createStripePaymentAdapter({
@@ -1425,7 +1426,7 @@ it('binds a mixed test card capture to its original card and renews only the rec
     client: createCardPaymentIntentClient({
       scope: { accountRef: account, mode: 'test' },
       card: {
-        async customer() { return { id: 'cus_test_mixed' }; },
+        async customer() { return { id: 'cus_test_' + cardBuyer }; },
         async create(request: Intent, options: { idempotencyKey: string }) {
           const id = 'pi_' + randomUUID();
           attempts.push({ ...request, id, key: options.idempotencyKey });
@@ -1476,7 +1477,7 @@ it('binds a mixed test card capture to its original card and renews only the rec
         currency: attempt.currency, customer: attempt.customer,
         ...(override.failed ? { amount_received: 0, last_payment_error: cardFailure, status: 'requires_payment_method' }
           : { amount_received: override.amount ?? attempt.amount, status: 'succeeded' }),
-        ...(withMethod ? { payment_method: override.bank ? { type: 'us_bank_account', id: 'pm_ach' } : 'pm_test_mixed',
+        ...(withMethod ? { payment_method: override.bank ? { type: 'us_bank_account', id: 'pm_ach' } : 'pm_test_' + cardBuyer,
           setup_future_usage: 'off_session' } : {}) } } }));
     const signature = createHmac('sha256', webhookSecret).update(created + '.' + rawBody.toString()).digest('hex');
     return () => bindings.paymentWebhook.receive({ rawBody, receivedAt: new Date().toISOString(),
@@ -1648,6 +1649,207 @@ it('binds a mixed test card capture to its original card and renews only the rec
     }
 
     // Same installed checkout, with a choice box and a discounted loose unit of a component.
+    // The card proof uses one disposable store. Keep different buyer and method
+    // references for each initial capture, then assert the two children share it.
+    async function purchaseGroups(box: boolean, fenceBeforeReceipt = false) {
+      commandKey = randomUUID();
+      const start = attempts.length;
+      cardBuyer = fenceBeforeReceipt ? 'fenced_groups' : box ? 'box_groups' : 'plain_groups';
+      const other = config.offer.products[1]!.sku;
+      await setPrice(other, 1053); // $10 net after the ordinary recurring price adjustment.
+      const base = box ? {
+        bundle: { code: 'PICK', choices: [{ sku, quantity: 2 }, { sku: config.offer.products[2]!.sku, quantity: 4 }] },
+      } : { sku };
+      const groups = [{ cadenceDays: 28, lineKeys: ['short'] }, { cadenceDays: 56, lineKeys: ['long'] }];
+      const cart = { ...input.cart, subscription: { ...input.cart.subscription, groups }, lines: [
+        { ...base, quantity: 1, lineKey: 'short', mode: 'subscription' },
+        { sku: other, quantity: 1, lineKey: 'long', mode: 'subscription' },
+      ] };
+      const request = { ...input, cart, email: cardBuyer + '@example.test' };
+      config.offer.independentRenewals = false;
+      expect(await call('offer.validate', request)).toMatchObject({ ok: false });
+      config.offer.independentRenewals = true;
+      const preview = await call('offer.validate', request);
+      expect(preview, preview.code).toMatchObject({ ok: true, value: {
+        expectedTotal: { amountMinor: box ? 6434 : 6436, currency: 'USD' },
+        renewalSchedule: { groups: [
+          { cadenceDays: 28, productMinor: 5000, shippingMinor: 500, totalMinor: 5500 },
+          { cadenceDays: 56, productMinor: 1000, shippingMinor: 500, totalMinor: 1500 },
+        ] },
+      } });
+      const { quoteAcceptance, expectedTotal, renewalNotice: { disclosureVersion, renderedDisclosure } } = preview.value;
+      const submit = { ...request, quoteAcceptance, expectedTotal, disclosureVersion, renderedDisclosure };
+      const changed = { ...cart, subscription: { ...cart.subscription, groups: [
+        { cadenceDays: 28, lineKeys: ['long'] }, { cadenceDays: 56, lineKeys: ['short'] },
+      ] } };
+      expect(await call('checkout.create', { ...submit, cart: changed })).toMatchObject({ ok: false });
+      expect(attempts).toHaveLength(start);
+      commandKey = randomUUID();
+      const order = await call('checkout.create', submit);
+      expect(order, order.code).toMatchObject({ ok: true, value: { paymentHandoff: { kind: 'client-confirmed' } } });
+      const orderId = order.value.orderRef;
+      const capture = attempts[start]!;
+      expect(capture.amount).toBe(expectedTotal.amountMinor);
+      const event = paymentEvent(capture, true);
+      const duties = async () => (await installer!.query(`SELECT cadence_days AS days, status, subscription_id AS id,
+        payment_method_ref_id AS method, acceptance_id AS consent, source_ordinals AS items
+        FROM public.subscription_purchase_groups WHERE order_id=$1 ORDER BY cadence_days`, [orderId])).rows;
+      if (fenceBeforeReceipt) {
+        const { resolveNativePurchaseGroupRefund } =
+          require('@openlup/platform/subscriptions') as typeof import('@openlup/platform/subscriptions');
+        const captures = async () => (await installer!.query(`SELECT i.id FROM public.commerce_settlement_intents i
+          JOIN public.payment_truth_events e ON e.settlement_intent_id=i.id
+          WHERE i.order_id=$1 AND i.status='settled' AND e.state='settled' AND e.outcome='captured'`, [orderId])).rows;
+        // Settlement commits before the method receipt. Fence only the long group in that gap.
+        await installer!.query(`ALTER TABLE public.payment_method_ref_receipts ADD CONSTRAINT fixture_method_fault
+          CHECK (idempotency_key NOT LIKE 'provider-webhook:%:method-ref') NOT VALID`);
+        try {
+          expect(await event()).toMatchObject({ status: 503 });
+          expect(await captures()).toEqual([{ id: capture.metadata.paymentIntentId }]);
+          expect(await duties()).toMatchObject([28, 56].map(days => ({ days, status: 'pending', method: null, consent: null })));
+          expect(await resolveNativePurchaseGroupRefund(runtime!, orderId, 56)).toEqual({
+            status: 'refund_required', lines: [{ sourceOrdinal: 2, quantity: 1 }],
+          });
+        } finally {
+          await installer!.query('ALTER TABLE public.payment_method_ref_receipts DROP CONSTRAINT fixture_method_fault');
+        }
+        // The host requests redelivery until the refund is reconciled.
+        expect(await event()).toMatchObject({ status: 503 });
+        const [short, long] = await duties();
+        expect(short).toMatchObject({ days: 28, status: 'active', id: expect.any(String),
+          method: expect.any(String), consent: expect.any(String) });
+        expect(long).toMatchObject({ days: 56, status: 'refund_required', id: null, method: short.method, consent: short.consent });
+        expect(await event()).toMatchObject({ status: 503 });
+        expect(await repairPaidActivation(runtime, config, orderId)).toMatchObject({
+          renewalAttachment: 'pending', subscriptionId: short.id,
+        });
+        expect(await duties()).toEqual([short, long]);
+        expect(await captures()).toEqual([{ id: capture.metadata.paymentIntentId }]);
+        expect(attempts).toHaveLength(start + 1);
+        config.offer.independentRenewals = false;
+        return;
+      }
+      const otherMethod = 'pm_test_other_' + cardBuyer;
+      const rotateDefault = () => installer!.query(`SELECT public.payment_method_ref_upsert($1,
+        (SELECT client_id FROM public.commerce_orders WHERE id=$2),NULL,$3,'card',$4,$5,NULL,
+        'active',true,NULL,'{}','{}')`, [randomUUID(), orderId, referenceCardProvider, capture.customer, otherMethod]);
+      if (box) {
+        // The card is saved but the acceptance write has not committed yet.
+        const lock = await installer!.connect();
+        try {
+          await lock.query('BEGIN');
+          await lock.query('LOCK TABLE public.subscription_terms_acceptances IN SHARE MODE');
+          expect(await event()).toMatchObject({ status: 503 });
+        } finally { await lock.query('ROLLBACK'); lock.release(); }
+        await rotateDefault();
+        expect(await repairPaidActivation(runtime, config, orderId)).toMatchObject({ renewalAttachment: 'complete' });
+      } else {
+        // An unchanged initial amount cannot authorize a different second cadence.
+        await expect(installer!.query(`SELECT public.commerce_create_order_draft_with_outbox($1,
+          jsonb_set(metadata->'quoteSnapshot','{quote,context,renewalGroups,1,cadenceDays}','84'),
+          jsonb_set(metadata->'orderDraftSnapshot','{context,renewalGroups,1,cadenceDays}','84'),client_id)
+          FROM public.commerce_orders WHERE id=$2`, [randomUUID(), orderId]))
+          .rejects.toThrow('commerce_order_draft_invalid_renewal_groups');
+        await installer!.query(`ALTER TABLE public.subscription_method_state_events ADD CONSTRAINT fixture_group_fault
+          CHECK (event_key NOT LIKE 'purchase:%:56') NOT VALID`);
+        try {
+          await event();
+          expect(await duties()).toMatchObject([{ days: 28, status: 'active' }, { days: 56, status: 'pending', id: null }]);
+        } finally {
+          await installer!.query('ALTER TABLE public.subscription_method_state_events DROP CONSTRAINT fixture_group_fault');
+        }
+        expect(await repairPaidActivation(runtime, config, orderId)).toMatchObject({ renewalAttachment: 'complete' });
+      }
+      expect(await event()).toMatchObject({ status: 200 });
+      const [short, long] = await duties();
+      expect(short).toMatchObject({ days: 28, status: 'active', method: expect.any(String), consent: expect.any(String) });
+      expect(long).toMatchObject({ days: 56, status: 'active', method: short.method, consent: short.consent });
+      expect(short.id).not.toBe(long.id);
+      expect(short.items).toHaveLength(box ? 4 : 1);
+      expect(long.items).toEqual([short.items.length + 1]);
+      expect((await installer!.query('SELECT subscription_id FROM public.payment_method_refs WHERE id=$1', [short.method])).rows)
+        .toEqual([{ subscription_id: null }]);
+      expect(await call('checkout.create', submit)).toMatchObject({ ok: true, replayed: true, value: { orderRef: orderId } });
+      expect(await event()).toMatchObject({ status: 200 });
+      expect(await duties()).toEqual([short, long]);
+      expect(attempts).toHaveLength(start + 1);
+      const ids = [short.id, long.id];
+      expect((await installer!.query(`SELECT t.settlement_channel_key, s.cadence_days AS days, s.client_id,
+        s.next_cycle_at = c.scheduled_at + s.cadence_days * interval '24 hours' AS aligned
+        FROM public.subscriptions s JOIN public.subscription_renewal_terms t ON t.subscription_id=s.id
+        JOIN public.subscription_cycles c ON c.subscription_id=s.id WHERE s.id=ANY($1) ORDER BY days`, [ids])).rows)
+        .toMatchObject([28, 56].map(days => ({ days, aligned: true, settlement_channel_key: referenceCardProvider })));
+      const principal = randomUUID();
+      const customer = (await installer!.query(`UPDATE public.clients SET principal_id=$2
+        WHERE id=(SELECT client_id FROM public.subscriptions WHERE id=$1) RETURNING id`, [long.id, principal])).rows[0].id;
+      if (!box) {
+        await rotateDefault();
+        expect(await paymentEvent(capture, true)()).toMatchObject({ status: 200 });
+        expect((await installer!.query('SELECT active FROM public.payment_method_refs WHERE provider_method_ref=$1',
+          [otherMethod])).rows).toEqual([{ active: true }]);
+        await expect(runtime!.query('SELECT public.payment_method_ref_switch_active($1,$2,$3)',
+          [randomUUID(), short.method, long.id])).rejects.toThrow('subscription_group_method_bound');
+        expect((await runtime!.query(`SELECT public.subscription_method_health_read(id)->>'payment_method_ref_id' AS current
+          FROM unnest($1::uuid[]) AS u(id)`, [ids])).rows).toEqual(ids.map(() => ({ current: short.method })));
+        const { resolveSubscriptionDestinationForTax } = await installed('host/us-exclusive-tax.ts');
+        const read = (id: string) => resolveSubscriptionDestinationForTax(runtime, id);
+        const first = await read(short.id);
+        expect(first).toMatchObject({ line1: input.line1, subdivisionCode: 'CA' });
+        expect(await read(long.id)).toEqual(first);
+        const address = { subscriptionRef: long.id, recipientName: 'Example Buyer', line1: '2 Market Street',
+          city: input.city, postalCode: input.postalCode, phone: input.phone, countryCode: 'US', subdivisionCode: 'CA' };
+        const customerContext = { config, actor: { ...actor, principalRef: principal, customerRef: customer }, commandKey: randomUUID() };
+        const save = () => bindings.actions['subscription.address'](address, customerContext);
+        expect(await save()).toMatchObject({ ok: true });
+        expect(await save()).toMatchObject({ ok: true });
+        expect(await read(long.id)).toMatchObject({ line1: address.line1, subdivisionCode: 'CA' });
+        expect(await read(short.id)).toEqual(first);
+      }
+      await installer!.query("UPDATE public.subscription_cycles SET scheduled_at=now()-interval '57 days' WHERE subscription_id=ANY($1)", [ids]);
+      const due = (selected: string[], minutes: number) => installer!.query(
+        "UPDATE public.subscriptions SET next_cycle_at=now()-$2::int*interval '1 minute' WHERE id=ANY($1)", [selected, minutes]);
+      // Bring day 28, then day 56 into the current tax validity window.
+      for (const [index, selected] of [[short.id], ids].entries()) {
+        await due(selected, 4 - index);
+        const before = attempts.length;
+        const outcome = await run(Date.now());
+        for (const subscriptionId of selected) expect(outcome.renewals).toContainEqual(
+          expect.objectContaining({ subscriptionId, status: 'awaiting_provider' }));
+        const charges = attempts.slice(before);
+        expect(charges.map(row => row.amount).sort()).toEqual((index ? [1609, box ? 5897 : 5899] : [box ? 5897 : 5899]));
+        for (const charge of charges) {
+          expect(charge).toMatchObject({ customer: capture.customer, payment_method: 'pm_test_' + cardBuyer, off_session: true });
+          expect(await storedScope(charge.metadata.paymentIntentId!)).toEqual([{ scope }]);
+          const settle = paymentEvent(charge);
+          expect(await settle()).toMatchObject({ status: 200 });
+          expect(await settle()).toMatchObject({ status: 200 });
+        }
+        await run(Date.now());
+        expect(attempts).toHaveLength(before + selected.length);
+      }
+      expect(new Set(attempts.slice(start).map(row => row.key)).size).toBe(4);
+      if (!box) {
+        decline = true;
+        await due([long.id], 2);
+        expect((await run(Date.now())).renewals).toContainEqual(expect.objectContaining({ subscriptionId: long.id, status: 'refused' }));
+        decline = false;
+        expect((await runtime!.query("SELECT public.subscription_command_apply($1,$2,$3,$4,'cancel','{}',now()) AS result",
+          [principal, customer, randomUUID(), long.id])).rows[0].result).toMatchObject({ subscriptionStatus: 'cancelled' });
+        await due([short.id], 1);
+        expect((await run(Date.now())).renewals).toContainEqual(expect.objectContaining({ subscriptionId: short.id, status: 'awaiting_provider' }));
+        expect(attempts).toHaveLength(start + 6);
+        expect(await paymentEvent(attempts[start + 5]!)()).toMatchObject({ status: 200 });
+      }
+      await runtime!.query("SELECT public.payment_method_ref_deactivate($1,$2,'test')", [randomUUID(), short.method]);
+      // Neither a replay nor a new event ID can grant new consent.
+      expect(await event()).toMatchObject({ status: 200 });
+      expect(await paymentEvent(capture, true)()).toMatchObject({ status: 200 });
+      expect((await runtime!.query(`SELECT public.subscription_method_has_recorded_ref(id) AS recorded,
+        public.subscription_method_chargeable_unattended(id,now()) AS chargeable,
+        public.subscription_method_health_read(id)->>'payment_method_ref_id' AS current FROM unnest($1::uuid[]) AS u(id)`, [ids])).rows)
+        .toEqual(ids.map(() => ({ recorded: true, chargeable: false, current: null })));
+      config.offer.independentRenewals = false;
+    }
     async function purchaseBox() {
       const sample = config.offer.products[2]!.sku, swapSku = config.offer.products[1]!.sku;
       const groups = [{ quantity: 2, skus: [sku, swapSku] }, { quantity: 4, skus: [sample] }];
@@ -1792,7 +1994,11 @@ it('binds a mixed test card capture to its original card and renews only the rec
       expect(attempts).toHaveLength(start + 3);
     }
     createResponse = {};
+    await purchaseGroups(false);
+    await purchaseGroups(false, true);
+    cardBuyer = 'mixed';
     await purchaseBox();
+    await purchaseGroups(true);
   } finally {
     await installer!.query('UPDATE public.payment_capture_time_test_qualification SET provider_ref=$1', [providerKind]);
     await bindings.close();

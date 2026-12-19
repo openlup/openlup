@@ -353,13 +353,28 @@ it can present a v2 review.
 
 ### Separate renewal intervals
 
-When `offer.purchaseSelectionVersion` is `2` and `offer.independentRenewals` is
-`true` in a migrated native PostgreSQL sandbox (with acquisition promotions off),
-recurring lines with different intervals pay once for a shared first delivery
-and split into separate subscriptions by interval (`renewalSchedule.groups`).
-Each interval group must meet its plan minimum and pays its own shipping after
-the first delivery. Set `offer.independentRenewals` to `false` to stop new
-grouped purchases while keeping existing subscriptions and workers intact.
+In a native PostgreSQL store, set `offer.purchaseSelectionVersion` to `2`,
+`offer.independentRenewals` to `true` and `quote.acquisition.enabled` to
+`false`. Offer both intervals in your catalogue and plan. In the sandbox
+you can include one-time extras. For the [US test card adapter](#try-a-mixed-order-with-the-reference-test-card-adapter),
+apply `20261207140029_checkout_group_obligations.sql` before updating
+the host and renewal worker together. Use only recurring lines, without
+discounts or trials. Keep all components of a box on one schedule.
+
+Show every group in `renewalSchedule.groups` before confirmation.
+Each must meet its plan minimum. A 28-day and a 56-day product share one
+initial charge and delivery. The first renews alone on day 28. On day 56
+both renew separately, each with its own shipping and delivery address.
+US renewal previews exclude tax. The worker calculates tax when due.
+A late delivery can postpone a renewal.
+
+The test card is shared. Changing the account default leaves both
+subscriptions on their accepted card. Revoking that card blocks both.
+Retry interrupted activation against the original paid order.
+Check each subscription and its charges separately. The installed
+single-schedule verification cannot prove the grouped outcome.
+Set `offer.independentRenewals` to `false` to stop new grouped purchases.
+Keep the original payment account, workers and receipts for existing orders.
 
 ### Cross-device saved selections
 
