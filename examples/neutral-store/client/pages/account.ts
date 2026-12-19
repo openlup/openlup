@@ -43,7 +43,7 @@ export function accountPage(context: PageContext): HTMLElement {
     communicationChoices(context),
     limits,
     actionForm(context, { operation: 'auth.signOut', submit: 'signOut' }));
-  watchAccountSession(() => page.isConnected);
+  context.onDispose(watchAccountSession(() => page.isConnected));
   return page;
 }
 

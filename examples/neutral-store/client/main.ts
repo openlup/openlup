@@ -3,6 +3,7 @@ import './style.css';
 import { captureCompletionEntry } from './purchase.ts';
 import { copy, type CopyKey } from '../owned/copy.ts';
 import { fragments } from '../owned/fragments.ts';
+import { watchAccountSession } from '../shared/account-client.ts';
 import { assertConfig } from '../shared/config.ts';
 import { matchesOwnedClientPrefix, productPath, resolveRoute, routes, type RouteKey } from '../shared/routes.ts';
 import { configuration, storefrontCatalogue } from './api.ts';
@@ -120,6 +121,9 @@ async function start(): Promise<void> {
     let content: HTMLElement;
     try {
       content = pages[route.key](context);
+      if (['invoices', 'classicEdit', 'sizedEdit'].includes(route.key)) {
+        context.onDispose(watchAccountSession(() => content.isConnected));
+      }
     } catch {
       for (const dispose of disposers.splice(0)) {
         try { dispose(); } catch { /* ignore cleanup errors during error fallback */ }

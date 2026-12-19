@@ -90,6 +90,7 @@ const accountCopy = {
   renewalDate: ['New renewal date', 'Nowa data odnowienia'],
   renewalDateRefused: ['Choose a different renewal date {range} days from now.', 'Wybierz inną datę odnowienia za {range} dni.'],
   cadenceDays: ['days', 'dni'],
+  editPackage: ['Edit package', 'Edytuj pakiet'],
   protectedCycle: ['Late delivery protection applies to this renewal.', 'To odnowienie jest objęte ochroną w razie opóźnienia dostawy.'],
   paymentIssue: ['There is a problem with this renewal payment.', 'Wystąpił problem z płatnością za odnowienie.'],
   repairLink: ['Resolve payment issue', 'Napraw płatność'],
@@ -117,6 +118,8 @@ const accountCopy = {
   viewOrderDetail: ['View details & timeline', 'Szczegóły i śledzenie'],
   loadMoreOrders: ['Load more orders', 'Pokaż starsze zamówienia'],
   completePayment: ['Complete payment for this order', 'Dokończ płatność za to zamówienie'],
+  tasks: ['Invoices, returns and order again', 'Faktury, zwroty i ponowny zakup'],
+  preferences: ['Edit profile, billing and preferences', 'Edytuj profil, dane do faktur i preferencje'],
   noOrders: ['No orders recorded yet.', 'Brak zapisanych zamówień.'],
   addressTitle: ['Update delivery address', 'Zmień adres dostawy'],
   recipient: ['Recipient name', 'Odbiorca'],
@@ -356,6 +359,9 @@ export function AccountView({
                     >
                       {tr(locale, 'viewOrderDetail')}
                     </button>
+                    <a data-order-tasks="" href={routes.invoices[locale] + '?' + new URLSearchParams({ orderRef: order.orderId })}>
+                      {tr(locale, 'tasks')}
+                    </a>
                     {order.recoverableCheckout && (
                       <button
                         type="button"
@@ -454,6 +460,7 @@ export function AccountView({
       {account.profile && (
         <section className="panel">
           <p><strong>{tr(locale, 'email')}:</strong> {account.profile.email}</p>
+          <a href={routes.invoices[locale] + '?preferences'}>{tr(locale, 'preferences')}</a>
         </section>
       )}
       {msg && <p className="refusal" role="alert">{msg}</p>}
@@ -615,6 +622,7 @@ function OrderDetailModal({
               <strong>{detailOrder.orderNumber ?? detailOrder.orderRef}</strong> — {tr(locale, detailOrder.status)}
             </p>
             <ul>{orderFacts(detailOrder, locale).map((text, i) => <li key={i}>{text}</li>)}</ul>
+            <a href={routes.invoices[locale] + '?' + new URLSearchParams({ orderRef: detailOrder.orderId })}>{tr(locale, 'tasks')}</a>
             {extensions.orderDetailSections?.({ orderId: detailOrder.orderId }, extensionCtx)}
           </>
         )}
@@ -774,6 +782,12 @@ function SubscriptionCard({
               </li>
             ))}
           </ul>
+          {editor.canEditUpcomingPackage && (
+            <a href={routes[editor.offerVersion === 'classic' ? 'classicEdit' : 'sizedEdit'][locale]
+              + '?subscription=' + encodeURIComponent(editor.subscriptionId)}>
+              {tr(locale, 'editPackage')}
+            </a>
+          )}
           {editor.recurringTotal && (
             <p>
               <strong {...{ [attribute.value]: value.recurring_total }}>

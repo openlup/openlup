@@ -1,3 +1,4 @@
+import { stubFirst } from './route-stub.ts';
 import { quoteCopy } from '../owned/quote-copy.ts';
 import { market } from '../owned/market.config.ts';
 import { once } from 'node:events';
@@ -372,6 +373,15 @@ async function signIn(page: Page, email: string, locale: Locale, landing?: strin
   await page.getByLabel(copy[locale].otp, { exact: true }).evaluate((control, value) => { (control as HTMLInputElement).value = value; }, token);
   await page.getByRole('button', { name: copy[locale].verifyOtp, exact: true }).click();
   await expect(page).toHaveURL(new RegExp(routes.account[locale]));
+}
+
+async function newCustomerSession(page: Page, email: string, locale: Locale) {
+  await page.context().clearCookies();
+  // Backdate only consumed fixture challenges so the wait before the next challenge has elapsed.
+  await owner.query(`UPDATE public.customer_identity_challenges SET created_at=created_at-interval '2 minutes',
+    expires_at=expires_at-interval '2 minutes', used_at=used_at-interval '2 minutes'
+    WHERE client_id IN (SELECT id FROM public.clients WHERE email=$1) AND used_at IS NOT NULL`, [email]);
+  await signIn(page, email, locale);
 }
 
 const scaffoldUnderTest = () => env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && Boolean(readClientUnit());
@@ -1482,12 +1492,33 @@ for (const locale of market.locales) {
     await form.locator('[name=reason]').fill('x'); await form.getByRole('button', { name: copy[locale].save, exact: true }).click();
     await expect(form.locator('.action-result')).toContainText('starter_input_invalid'); await expect(form.locator('[name=reason]')).toHaveValue('x');
     await form.locator('[name=reason]').fill('Correct the fictional recipient'); await form.locator('[name=requestedFields]').fill('name, address');
+    await stubFirst(page, '**/api/actions/account.invoiceCorrection', async route => {
+      const response = await route.fetch();
+      await expect(form.locator('[name=note]')).toBeDisabled();
+      await route.fulfill({ response });
+    });
     await form.getByRole('button', { name: copy[locale].save, exact: true }).click(); await expect(form).toContainText(copy[locale].correctionRecorded);
+    await expect(form.getByRole('button', { name: copy[locale].save, exact: true })).toBeDisabled();
+    await page.goto(routes.invoices[locale] + '?' + new URLSearchParams({ orderRef: f.orderRef }));
+    const documents = page.locator('[data-order-documents]');
+    await expect(documents).toContainText(copy[locale].correctionRecorded);
+    await expect(documents).toContainText(copy[locale].invoiceBuyer);
+    await expect(documents.locator('[name=reason]')).toHaveCount(0);
     const key = randomUUID(), input = { invoiceId, reason: 'Correct the fictional recipient', requestedFields: ['name'] };
     const first = await call(page, 'account.invoiceCorrection', input, key), second = await call(page, 'account.invoiceCorrection', input, key);
     expect(first.ok && second.ok).toBe(true); expect(first.value.eventId === second.value.eventId).toBe(false);
     expect((await call(page, 'account.read', {})).value.accountEvents.filter((row: { eventType: string }) => row.eventType === 'customer.invoice_correction_requested')).toHaveLength(3);
     expect((await runtime.query('SELECT to_jsonb(d) AS value FROM public.accounting_documents d WHERE id=$1', [invoiceId])).rows[0].value).toEqual(before);
+    await owner.query("UPDATE public.accounting_documents SET status='corrected', corrected_at=now() WHERE id=$1", [invoiceId]);
+    await page.reload();
+    await expect(documents).toContainText('· corrected');
+    const receipt = copy[locale].correctionRecorded + ' ' + second.value.eventId;
+    await expect(documents).toContainText(receipt);
+    await expect(documents.locator('[name=reason]')).toHaveCount(0);
+    await page.goto(routes.invoices[locale]);
+    await reader.locator('[name=orderRef]').fill(f.orderRef); await reader.getByRole('button', { name: copy[locale].read, exact: true }).click();
+    await expect(page.locator('[data-invoice-corrections]')).toContainText(receipt);
+    await expect(form).toHaveCount(0);
     await context.clearCookies(); const other = await pendingCheckout(page, locale); await signIn(page, other.email, locale);
     expect((await call(page, 'account.invoiceCorrection', input)).code).toBe('starter_invoice_not_found');
   });
@@ -2033,21 +2064,115 @@ for (const locale of market.locales) {
 }
 
 for (const locale of market.locales) {
+  test(`${locale}: returns portal starts from a paid position and restores its receipt in a new session`, async ({ page, context }) => {
+    const f = await pendingCheckout(page, locale);
+    const input = { orderRef: f.orderRef, includeItems: true };
+    await signIn(page, f.email, locale);
+    expect((await call(page, 'account.orders', input)).value.order.items).toEqual([]);
+    expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'captured' })).ok).toBe(true);
+    const [item] = (await runtime.query('SELECT id,quantity FROM public.commerce_order_items WHERE order_id=$1', [f.orderRef])).rows;
+    const before = await attemptRows(f.orderRef);
+    if (scaffoldUnderTest()) {
+      await page.locator(`a[href="${routes.invoices[locale]}?preferences"]`).click();
+      await expect(page.locator('[data-profile-editor]')).toContainText(f.email);
+      await expect(page.locator('[data-billing-profiles]')).toBeVisible();
+    }
+    await page.goto(routes.account[locale]);
+    const open = () => page.locator(`[data-order="${f.orderRef}"] [data-order-tasks]`).click();
+    await open();
+    const position = page.locator(`[data-paid-item="${item.id}"]`);
+    await expect(position).toContainText(configurations[material.id]!.offer.products[0]!.sku);
+    await expect(page.locator('[data-order-documents]')).toContainText(isPolish(locale) ? 'Brak dokumentów.' : 'No documents available.');
+    expect((await call(page, 'account.invoice', { orderRef: f.orderRef, documentRef: randomUUID() })).ok).toBe(false);
+    await expect(page.locator('[data-order-documents] form')).toHaveCount(0);
+    const submit = position.getByRole('button', { name: copy[locale].requestReturn, exact: true });
+    const keys: string[] = [];
+    let requestId = '';
+    await page.route('**/api/actions/return.request', async route => {
+      keys.push(route.request().headers()['idempotency-key']!);
+      const response = await route.fetch();
+      const receipt = await response.json();
+      if (keys.length === 1) {
+        requestId = receipt.value.returnRequestId;
+        await expect(position.locator('[name=note]')).toBeDisabled();
+        await route.abort();
+      } else {
+        expect(receipt.value).toMatchObject({ returnRequestId: requestId, replayed: true });
+        await route.fulfill({ response });
+      }
+    });
+    await position.locator('[name=note]').fill('Sealed');
+    await submit.click();
+    await expect(position).toContainText('starter_transport_unavailable');
+    await expect(position.locator('[name=note]')).toHaveValue('Sealed');
+    await expect(position.locator('[name=quantity]')).toBeDisabled();
+    await expect(position.locator('[name=reasonCode]')).toBeDisabled();
+    await submit.click();
+    await expect(position).toContainText(requestId);
+    expect(keys).toEqual(['return-item-' + item.id, 'return-item-' + item.id]);
+    const requests = await runtime.query('SELECT id FROM public.commerce_return_requests WHERE order_id=$1', [f.orderRef]);
+    expect(requests.rows).toEqual([{ id: requestId }]);
+    await owner.query("UPDATE public.commerce_return_requests SET admin_note='private-operator-note' WHERE id=$1", [requestId]);
+    await newCustomerSession(page, f.email, locale);
+    await open();
+    await expect(page.locator('[data-return-status]')).toHaveText((isPolish(locale) ? 'Zgłoszono' : 'Requested') + ' · ' + requestId);
+    await expect(position.locator('form')).toHaveCount(0);
+    expect(JSON.stringify(await call(page, 'account.orders', input))).not.toContain('private-operator-note');
+    const again = page.locator('[data-order-again]');
+    const path = new URL(await again.getAttribute('href') ?? '', material.baseURL);
+    expect([...path.searchParams]).toEqual([['mode', 'one_time'], ['line', configurations[material.id]!.offer.products[0]!.sku + ':' + item.quantity]]);
+    await again.click();
+    await expect(page).toHaveURL(new URL(routes.cart[locale], material.baseURL).href);
+    const draft = () => page.evaluate(id => JSON.parse(localStorage.getItem('neutral-store:cart:v1:' + id) ?? 'null'), material.id);
+    await expect.poll(draft).toEqual({ schemaVersion: 1, configuration: material.id, mode: 'one_time', cadenceDays: null,
+      lines: [{ sku: configurations[material.id]!.offer.products[0]!.sku, quantity: item.quantity }] });
+    await expect(page.getByRole('spinbutton').first()).toBeEditable();
+    await page.evaluate(() => localStorage.clear());
+    await page.route('**/api/actions/storefront.catalogue', route => route.fulfill({ json: { ok: true, value: { products: [] } } }));
+    await page.goto(path.href);
+    await expect(page).toHaveURL(new URL(routes.cart[locale], material.baseURL).href);
+    expect(await draft()).toBeNull();
+    expect(await attemptRows(f.orderRef)).toBe(before);
+    await context.clearCookies();
+    await preferencesCustomer(page, locale);
+    expect((await call(page, 'account.orders', input)).code).toBe('starter_order_not_found');
+  });
+
   test(`${locale}: returns portal owned paid request, canonical replay and customer refusals`, async ({ page, context }) => {
     const f = await pendingCheckout(page, locale);
     expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'captured' })).ok).toBe(true);
     await signIn(page, f.email, locale);
     const item = (await runtime.query('SELECT id,quantity FROM public.commerce_order_items WHERE order_id=$1 ORDER BY line_ordinal LIMIT 1', [f.orderRef])).rows[0];
     const input = { orderRef: f.orderRef, reasonCode: configurations[material.id]!.returns.reasons[0]!.code, lines: [{ orderItemId: item.id, quantity: 1 }] };
-    await page.goto(routes.returns[locale]);
-    const form = page.locator('main form'); await accessible(form);
-    await form.locator('[name=orderRef]').fill(f.orderRef.toUpperCase());
-    await form.locator('[name=orderItemId]').fill(item.id.toUpperCase()); await form.locator('[name=quantity]').fill('1');
+    const form = page.locator('main form');
+    async function enterPosition() {
+      await page.goto(routes.returns[locale]);
+      await form.locator('[name=orderRef]').fill(f.orderRef.toUpperCase());
+      await form.locator('[name=orderItemId]').fill(item.id.toUpperCase()); await form.locator('[name=quantity]').fill('1');
+    }
+    await enterPosition(); await accessible(form);
+    let requestId = '';
+    await stubFirst(page, '**/api/actions/return.request', async route => {
+      const receipt = await (await route.fetch()).json();
+      requestId = receipt.value.returnRequestId;
+      await expect(form.locator('[name=orderItemId]')).toBeDisabled();
+      await route.abort();
+    });
+    await form.getByRole('button', { name: copy[locale].requestReturn, exact: true }).click();
+    await expect(form.locator('.action-result')).toContainText('starter_transport_unavailable');
+    await page.goto(routes.invoices[locale] + '?' + new URLSearchParams({ orderRef: f.orderRef }));
+    await expect(page.locator('[data-return-status]')).toHaveText((isPolish(locale) ? 'Zgłoszono' : 'Requested') + ' · ' + requestId);
+    await expect(page.locator(`[data-paid-item="${item.id}"] form`)).toHaveCount(0);
+    await enterPosition();
     const response = page.waitForResponse(r => r.url().endsWith('/api/actions/return.request'));
     await form.getByRole('button', { name: copy[locale].requestReturn, exact: true }).click();
     const created = await (await response).json(); expect(created.ok).toBe(true);
     await expect(form.locator('.action-result')).toContainText(created.value.returnRequestId);
+    expect(created.value).toMatchObject({ returnRequestId: requestId, replayed: true });
+    expect((await runtime.query('SELECT id FROM public.commerce_return_requests WHERE order_id=$1', [f.orderRef])).rows)
+      .toEqual([{ id: requestId }]);
     const key = randomUUID(), first = await call(page, 'return.request', input, key); expect(first.ok).toBe(true);
+    expect(first.value.returnRequestId).not.toBe(requestId);
     const replay = await call(page, 'return.request', { ...input, orderRef: f.orderRef.toUpperCase(), customerNote: '' }, key);
     expect(replay.ok).toBe(true); expect(replay.replayed).toBe(true); expect(replay.value.returnRequestId).toBe(first.value.returnRequestId);
     const count = async () => (await runtime.query('SELECT count(*)::int AS n FROM public.commerce_return_requests WHERE order_id=$1', [f.orderRef])).rows[0].n;
@@ -2106,6 +2231,14 @@ for (const locale of market.locales) {
     expect((await runtime.query("SELECT event_type,count(*)::int AS n FROM public.outbox_events WHERE aggregate_id=ANY($1::uuid[]) AND event_type LIKE 'commerce.return.%' GROUP BY event_type ORDER BY event_type", [refs])).rows)
       .toEqual([{ event_type: 'commerce.return.approved', n: 3 }, { event_type: 'commerce.return.rejected', n: 1 }]);
     const removed = await page.request.post(`${material.baseURL}/api/actions/operator.returns`, { data: {}, headers: { Origin: material.baseURL, 'X-Starter-Request': '1' } }); expect(removed.status()).toBe(404);
+    await newCustomerSession(page, f.email, locale);
+    await page.goto(routes.invoices[locale] + '?' + new URLSearchParams({ orderRef: f.orderRef }));
+    const decisions = page.locator('[data-return-status]');
+    await expect(decisions).toHaveCount(refs.length);
+    for (const ref of refs) {
+      const expected = ref === refs[1] ? (isPolish(locale) ? 'Odrzucono' : 'Rejected') : (isPolish(locale) ? 'Zatwierdzono' : 'Approved');
+      await expect(decisions.filter({ hasText: ref })).toHaveText(expected + ' · ' + ref);
+    }
   });
 
   test(`${locale}: returns portal refuses unpaid targets, distributor, revoked and missing Commerce identities`, async ({ page, context }) => {
@@ -2853,6 +2986,18 @@ for (const locale of market.locales) {
         expect((await call(page, operation, { action: 'read', [field]: randomUUID() })).code).toBe('starter_input_invalid');
     }
     expect(await effectSnapshot()).toEqual(before);
+    await newCustomerSession(page, f.email, locale);
+    await page.goto(routes.invoices[locale] + '?preferences');
+    const saved = page.locator('[data-payment-preferences]');
+    await saved.getByRole('button', { name: copy[locale].readStatus, exact: true }).click();
+    await expect(saved.locator('[role=status]').first()).toContainText('demo-card');
+    await expect(page.locator('[data-profile-editor]')).toContainText(f.email);
+    await expect(page.locator('[data-billing-profiles]')).toBeVisible();
+    const newsletter = page.locator('[data-newsletter]');
+    await newsletter.getByRole('button', { name: copy[locale].withdraw, exact: true }).click();
+    await expect(newsletter.locator('[data-consent-state]')).toHaveAttribute('data-consent-state', 'denied');
+    await page.reload();
+    await expect(newsletter.locator('[data-consent-state]')).toHaveAttribute('data-consent-state', 'denied');
     const cookies = await context.cookies(); await context.clearCookies(); await preferencesCustomer(page, locale);
     expect((await call(page, 'account.paymentPreference', { action: 'read' })).value.preferences).toEqual([]);
     expect((await call(page, 'account.deliveryPreference', { action: 'read' })).value.preferences).toEqual([]);

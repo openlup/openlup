@@ -21,6 +21,7 @@ const digest = text.regex(/^[a-f0-9]{64}$/u);
 export const accountReadInput = z.strictObject({ saveOfferFor: text.optional() });
 export const nativeAccountReadInput = accountReadInput.extend({ saveOfferFor: uuid.optional() });
 export const accountOrdersInput = z.object({
+  includeItems: z.boolean().optional(),
   orderRef: z.unknown().optional(),
   orderId: z.unknown().optional(),
   limit: count.max(50).optional(),
@@ -36,7 +37,7 @@ export const accountOrdersInput = z.object({
     };
     if (reference === undefined) return { orderId: undefined, ...pagination };
     const parsed = uuid.safeParse(reference);
-    if (parsed.success) return { orderId: parsed.data, ...pagination };
+    if (parsed.success) return { orderId: parsed.data, ...pagination, ...(input.includeItems && { includeItems: true }) };
     ctx.addIssue({ code: 'custom', path: ['orderRef'], message: 'Expected a UUID' });
     return z.NEVER;
   });
@@ -48,7 +49,10 @@ export const orderRefunds = z.array(money.extend({
     vatRateBps: minor.max(10_000), netDeltaMinor: signedMinor.nonpositive(), taxDeltaMinor: signedMinor.nonpositive() })).min(1),
 }));
 const orderSummary = z.object({ refunds: orderRefunds.optional(), purchaseLines: purchaseLines.optional(), orderId: guid, status: id, total: money, createdAt: date, recoverableCheckout: z.boolean() });
-export const accountOrder = z.object({ order: orderSummary, orders: z.never().optional() });
+export const accountOrder = z.object({ order: orderSummary.extend({
+  items: z.array(z.object({ orderItemId: guid, quantity: count, sku: id.nullable(), requestKey: id.nullable() })).optional(),
+  returns: z.array(z.object({ returnRequestId: guid, status: id })).optional(),
+}), orders: z.never().optional() });
 export const accountOrderList = z.object({
   orders: z.array(orderSummary),
   nextCursor: nullableText.optional(),
@@ -366,9 +370,10 @@ export const subscriptionCommandInput = z.union([previewInput, lifecycleInput]);
 const editAction = z.enum(['update_package_template', 'swap_base_line', 'resize_bundle', 'update_bundle', 'update_base_mix',
   'update_plan_length', 'update_portion', 'add_addon', 'remove_addon', 'update_addon_quantity']);
 const change = money.extend({ amountMinor: signedMinor });
+const editShipping = z.object({ currentMinor: minor, proposedMinor: minor });
 const pricedPreview = { currentTotal: money, newTotal: money, delta: change, packageEdit: z.object({
   currentRecurringPrice: money, newRecurringPrice: money, delta: change, quoteHash: digest,
-  effectiveCycleAt: date.nullable(), priceAgreementPolicy: z.literal('lock_until_edit'),
+  effectiveCycleAt: date.nullable(), priceAgreementPolicy: z.literal('lock_until_edit'), shipping: editShipping.optional(),
 }) };
 const previewHeader = z.object({ subscriptionId: uuid, action: editAction, nextCycleAt: date.nullable(),
   editCutoffAt: date.nullable(), templateVersion: count });
@@ -383,7 +388,9 @@ const absentPreviewPrices = { currentTotal: z.never().optional(), newTotal: z.ne
 const sameMoney = (left: z.infer<typeof money>, right: z.infer<typeof money>) =>
   left.amountMinor === right.amountMinor && left.currency === right.currency;
 export const previewResult = z.union([
-  z.strictObject({ action: z.literal('edit_checkout_bundle'), quoteAcceptance: id, newTotal: money }),
+  z.strictObject({ action: z.literal('edit_checkout_bundle'), quoteAcceptance: id, newTotal: money,
+    subscriptionId: uuid.optional(), templateVersion: count.optional(), effectiveCycleAt: date.nullish(),
+    currentTotal: money.optional(), shipping: editShipping.optional(), taxMinor: minor.nullish() }),
   quotedPreview.extend(pricedPreview).refine(({ currentTotal, newTotal, delta, packageEdit }) =>
     sameMoney(currentTotal, packageEdit.currentRecurringPrice) && sameMoney(newTotal, packageEdit.newRecurringPrice)
     && sameMoney(delta, packageEdit.delta) && delta.currency === newTotal.currency

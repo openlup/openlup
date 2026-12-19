@@ -1,28 +1,51 @@
 import type { PageContext } from '../context.ts';
 import type { CopyKey } from '../../owned/copy.ts';
-import { messageDestinations, routes } from '../../shared/routes.ts';
+import { act, isOperationValue, uncertainAction } from '../api.ts';
+import { returnInput } from '../../shared/account-operation-schemas.ts';
+import { isPolish, messageDestinations, routes } from '../../shared/routes.ts';
 import { nativeLimits, otherLimits, releaseLimits } from '../../shared/limits.ts';
 import { append, el, link } from '../dom.ts';
-import { actionForm, otherRefusal, readPanel, refusedAction } from '../forms.ts';
+import { actionForm, otherRefusal, readPanel, refusedAction, type FieldSpec } from '../forms.ts';
 
 export function returnsPage(context: PageContext): HTMLElement {
   return el('div', {}, el('h1', {}, context.t('returns')),
     el('p', {}, context.t('returnsBody')),
     el('p', {}, context.t('returnIntentBody')),
     el('p', {}, `${context.t('returnDays')}: ${context.config.legal.returnsDays}`),
-    actionForm(context, {
-      operation: 'return.request', submit: 'requestReturn',
-      fields: [{ name: 'orderRef', label: 'orderRef' },
-        { name: 'reasonCode', label: 'reasonCode', type: 'select', options: context.config.returns.reasons.map(choice =>
-          ({ value: choice.code, text: choice.label[context.locale] })) },
-        { name: 'orderItemId', label: 'orderItemRef' }, { name: 'quantity', label: 'quantity', type: 'number', min: 1 },
-        { name: 'note', label: 'note', type: 'textarea', required: false }],
-      transform: values => ({ orderRef: values.orderRef, reasonCode: values.reasonCode, customerNote: values.note,
-        lines: [{ orderItemId: values.orderItemId, quantity: values.quantity }] }),
-    }),
+    returnForm(context),
     el('section', { class: 'panel' },
       ...(['receiveReturn', 'restockReturn', 'refundReturn'] as const).map(key => otherRefusal(context, key))),
     link(context.t('terms'), routes.terms[context.locale]));
+}
+
+export function returnForm(context: PageContext, position?: { orderRef: string; orderItemId: string; quantity: number; requestKey: string }): HTMLElement {
+  const references: FieldSpec[] = position ? [] : [
+    { name: 'orderRef', label: 'orderRef' }, { name: 'orderItemId', label: 'orderItemRef' },
+  ];
+  const form = actionForm(context, { submit: 'requestReturn',
+    fields: [...references, { name: 'reasonCode', label: 'reasonCode', type: 'select', options: context.config.returns.reasons.map(choice =>
+      ({ value: choice.code, text: choice.label[context.locale] })) },
+    { name: 'quantity', label: 'quantity', type: 'number', min: 1, ...(position ? { max: position.quantity, value: '1' } : {}) },
+    { name: 'note', label: 'note', type: 'textarea', required: false }],
+    async send({ body }) {
+      const orderItemId = position?.orderItemId ?? String(body.orderItemId).toLowerCase();
+      const input = returnInput.safeParse({ orderRef: position?.orderRef ?? body.orderRef, reasonCode: body.reasonCode,
+        customerNote: body.note, lines: [{ orderItemId, quantity: body.quantity }] });
+      if (!input.success) return { ok: false, code: 'starter_input_invalid' };
+      // Keep the submitted values available for an unchanged retry after a lost reply.
+      const fields = form.querySelectorAll('input, select, textarea');
+      for (const field of fields) field.toggleAttribute('disabled', true);
+      const result = await act('return.request', input.data, position?.requestKey ?? 'return-item-' + orderItemId);
+      if (!uncertainAction(result)) for (const field of fields) field.toggleAttribute('disabled', false);
+      return result;
+    },
+    answerView: result => result && !result.ok && uncertainAction(result) ? el('p', { role: 'status' }, result.code, ' ', isPolish(context.locale)
+      ? 'Nie znamy wyniku. Ponów bez zmiany danych lub sprawdź stan.' : 'Outcome unknown. Retry unchanged or check current state.') : undefined,
+    onSuccess(value) {
+      if (position && isOperationValue('return.request', value)) form.replaceWith(el('p', { role: 'status' }, value.status, ' · ', value.returnRequestId));
+    },
+  });
+  return form;
 }
 
 export function termsPage(context: PageContext): HTMLElement {

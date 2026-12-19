@@ -225,6 +225,7 @@ const account = z.object({
   saveOffer: saveOffer.nullish(),
   subscriptionEditors: z.array(subscriptionTerms.extend({ compositionConstraint: record.nullable(),
     bundles: z.array(z.object({ lineKey: id, code: id, quantity: count, editable: z.boolean(),
+      groups: z.array(z.object({ quantity: count, skus: z.array(id) })).optional(), limits: z.record(id, count).optional(),
       choices: z.array(z.object({ sku: id, quantity: count })) })).optional(),
     offerVersion: z.enum(['classic', 'sized.v1']), canEditUpcomingPackage: z.boolean(), editBlockedReason: text.nullable(),
     lines: z.array(variant.extend({ lineId: id, qty: count, sku: text.nullable(), title: text.nullable(),

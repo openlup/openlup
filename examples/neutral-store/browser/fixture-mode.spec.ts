@@ -1,3 +1,4 @@
+import { routes } from '../shared/routes.ts';
 import { expect, test, type Browser, type Page, type Request, type Route } from '@playwright/test';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -1534,6 +1535,8 @@ test.describe(() => {
         await expect(card).toContainText('Next charge: Jan 25, 2027');
         await expect(card).toContainText('No arrival date has been promised');
         await expect(card.getByTestId('subscription-editor-entries')).toContainText('× 1');
+        await expect(card.getByRole('link', { name: 'Edit package', exact: true })).toHaveAttribute('href',
+          routes.classicEdit.en + '?subscription=' + await card.getAttribute('data-subscription-card'));
         await expect(card.getByRole('button', { name: /Edit schedule|Modify items|Confirm replacement delivery/u })).toHaveCount(0);
         await expect(card.getByRole('spinbutton')).toHaveCount(0);
         const slide = action(page, 'reschedule_delivery');
@@ -1566,6 +1569,7 @@ test.describe(() => {
         const schedule = /Next renewal|Next charge|Late delivery protection|No arrival date has been promised/u;
         await expect(card).not.toContainText(schedule);
         await expect(card).not.toContainText(/Feb 20, 2027|Jan 25, 2027/u);
+        await expect(card.getByRole('link', { name: 'Edit package', exact: true })).toHaveCount(0);
         expect(writes).toHaveLength(3);
         expect(writes[2]!.url()).toBe(base + actionPath('subscription.cancelDirect'));
         expect(writes[2]!.postDataJSON()).toEqual({ subscriptionRef });

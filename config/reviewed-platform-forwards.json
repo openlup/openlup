@@ -17997,6 +17997,11 @@
       "path": "supabase/migrations/20261219090000_security_managed_closure_and_recovery.sql",
       "sha256": "dc260e25924014c072d07e4576a699bd0662893f03831f28df3df710c8fcdc05",
       "prefixSha256": "68d9a36f87aa51319dfbc003a4c87ac162428d0a127534020268ed79adf06cee"
+    },
+    {
+      "path": "supabase/migrations/20261219220000_revoke_default_browser_select.sql",
+      "sha256": "c59bd6a58827da7705cd2c1ef7603c54f7de97e890ccf1003d3ddef7e8887402",
+      "prefixSha256": "072135b9679ff2e394129e095ef091a7bd0b988197855939e19696fc60cdfef6"
     }
   ]
 }

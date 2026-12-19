@@ -231,6 +231,42 @@ delivery or confirmation may receive 503 and must retry. Test cancellation,
 lost replies, late callbacks and the next eligible renewal on your adapter
 before enabling it.
 
+### Link profile settings and order actions
+
+In this candidate the scaffold owns the exact account path. Keep its orders
+subpage managed. In an existing copy, add these two links beside the signed-in
+profile and each order respectively. Use the existing localized labels.
+
+```tsx
+<a href={routes.invoices[locale] + '?preferences'}>Profile and billing</a>
+<a href={routes.invoices[locale] + '?' + new URLSearchParams({ orderRef: order.orderId })}>
+  Invoices, returns and order again
+</a>
+```
+
+Sign in on a local PostgreSQL store. Save a payment preference and read it
+again after signing back in. Newsletter controls support reading and withdrawal.
+Keep support and privacy on the configured contact route. The starter has no
+customer intake, ticket status or erasure action there.
+
+For a paid order, `account.orders` with `orderRef` and `includeItems: true`
+returns sold positions and order-level return decisions. Use each item's
+`requestKey` for one portal request. The managed returns page uses the same
+key, `return-item-` followed by the lowercase sold item ID. After a lost reply,
+retry unchanged or reopen the order and compare the request ID. Older forms
+and direct API clients can use independent keys. The order-level history
+cannot match those requests to a position. Check with support before repeating
+an earlier request or returning more units from the same position.
+Approval alone proves neither receipt nor refund.
+Corrections show acknowledgements from the last 20 account events. Check with
+the store before resubmitting an uncertain correction since a repeated key can
+append another event. The invoice uses the buyer captured for that order.
+
+Order again opens the individual items for one-time review at current prices.
+The cart refuses unavailable SKUs and asks before replacing a different draft.
+Recheck with `node lifecycle.mjs browser --project=supplements browser/acquisition.spec.ts -g 'en: returns portal starts'`.
+To roll back, remove the links and keep servicing existing requests by ID.
+
 ## Subscription editor values
 
 In the 1.2.0 starter, `subscriptionOffers` in `owned/store.config.ts`
