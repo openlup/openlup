@@ -1702,17 +1702,17 @@ for (const locale of market.locales) {
     return form;
   }
 
-  test(`${locale}: a manual hold allows cancelling the parcel without cancelling the paid order`, async ({ page }) => {
-    const f = await pendingCheckout(page, locale);
-    expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'captured' })).ok).toBe(true);
-    const shipment = await parcel(f.orderRef);
+  test(`${locale}: shipment operations allow cancelling a manually held parcel without cancelling the paid order`, async ({ page }) => {
+    const f = await shipmentSubject(page, locale);
     await portalOperator(page, locale);
     expect((await call(page, 'operator.hold', { orderRef: f.orderRef, reason: 'manual_support' })).ok).toBe(true);
     const form = await reviewCancellation(page, f.orderRef, 'Cancel held parcel');
     await expect(form.getByRole('checkbox')).toHaveAccessibleName(copy[locale].fulfillmentCancelConfirm);
     const response = page.waitForResponse('**/api/actions/operator.cancelFulfillment');
     await form.locator('button[type=submit]').click();
-    expect(await (await response).json()).toMatchObject({ ok: true, value: { fulfillmentOrderId: shipment.shipmentId, status: 'cancelled' } });
+    const sent = await response;
+    expect(sent.request().postDataJSON()).toMatchObject({ shipmentRef: f.shipmentRef, scope: 'parcel', confirmed: true });
+    expect(await sent.json()).toMatchObject({ ok: true, value: { fulfillmentOrderId: f.shipmentRef, status: 'cancelled' } });
     expect((await runtime.query(`SELECT o.status, h.reason FROM public.commerce_orders o JOIN public.commerce_order_holds h
       ON h.order_id=o.id WHERE o.id=$1 AND h.status='active'`, [f.orderRef])).rows).toEqual([{ status: 'paid', reason: 'manual_support' }]);
   });
@@ -1756,7 +1756,7 @@ for (const locale of market.locales) {
     const panel = await operatorDetail(page, f.orderRef, locale);
     const form = panel.locator('form').filter({ has: page.getByRole('button', { name: copy[locale].cancelFulfillment, exact: true }) });
     await expect(form).toBeVisible(); await accessible(form);
-    const effect = locale === 'pl' ? /całe opłacone zamówienie.*rezerwacje.*bez zwrotu pieniędzy/ : /entire paid order.*reservations.*without a refund/;
+    const effect = String(locale) === 'pl' ? /całe opłacone zamówienie.*rezerwacje.*bez zwrotu pieniędzy/ : /entire paid order.*reservations.*without a refund/;
     await expect(form.getByRole('checkbox')).toHaveAccessibleName(effect);
     const current = await reviewCancellation(page, f.orderRef, request.reason);
     await expect(current.getByRole('checkbox')).toHaveAccessibleName(effect);
