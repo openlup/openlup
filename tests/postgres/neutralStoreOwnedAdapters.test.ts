@@ -1421,9 +1421,11 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
   connection.password = 'synthetic-conformance';
   connection.searchParams.set('options', '-c lock_timeout=500ms');
   const sku = config.offer.products[0]!.sku;
+  // The mixed case links its guest to a principal. Keep the next guest's payment identity distinct.
+  let cardBuyer = scenario === 'boxes' ? 'boxes' : 'mixed';
   const input = {
     configuration: config.id, locale: 'en', acquisitionCapability: ACQUISITION_TERMS_CAPABILITY,
-    country: 'US', subdivisionCode: 'CA', email: 'card-mixed@example.test', phone: '4155550123',
+    country: 'US', subdivisionCode: 'CA', email: `card-${cardBuyer}@example.test`, phone: '4155550123',
     firstName: 'Example', lastName: 'Buyer', line1: '1 Market Street', city: 'San Francisco', postalCode: '94105',
     termsAccepted: true, termsRevision: config.legal.revision,
     cart: { schemaVersion: 2, configuration: config.id, subscription: { offerVersion: 'classic', cadenceDays: 28 },
@@ -1434,7 +1436,6 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
   const attempts: Array<Intent & { id: string; key: string }> = [];
   const reads: string[] = [];
   const cardFailure = { code: 'card_declined', decline_code: 'insufficient_funds' };
-  let cardBuyer = 'mixed';
   let decline = false, checkoutDeclined = false;
   let createResponse: 'lost' | Partial<Pick<Intent, 'amount' | 'currency'>> = {};
   const adapter = (account: string, currency = 'USD') => createStripePaymentAdapter({
@@ -2132,7 +2133,8 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         await installer!.query('UPDATE public.commerce_promotion_definitions SET definition=$2 WHERE promotion_id=$1',
           [id, fixedPromotion(id, saving, swapSku)]);
         const cart = { ...input.cart, lines: [{ ...extra, sku: swapSku }, box] };
-        expect(await call('offer.validate', { ...input, cart })).toMatchObject({ ok: true, value: {
+        const offer = await call('offer.validate', { ...input, cart });
+        expect(offer, offer.code).toMatchObject({ ok: true, value: {
           discountMinor: discount, shippingMinor: shipping, totalMinor: total, quoteAcceptance: expect.any(String),
         } });
       }
