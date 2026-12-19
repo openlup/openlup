@@ -103,7 +103,8 @@ For a client mismatch, check `owned/storefront-proof.json` and rebuild
 the client serving checkout.
 
 The example deliberately reports missing evidence even when the host accepts
-the box. The standard browser proof observes SKU lines. It cannot certify
+the box. The optional `mixed_extra` entry asks about discount evidence.
+Its support stays `unknown` because the installed proof has no such capability. The standard browser proof observes SKU lines. It cannot certify
 component allocations, the automatic discount on the loose unit or a
 partition of recurring lines into `groups`. Check those in the installed
 host. To describe multiple schedules, supply `groups` alongside `lines`.

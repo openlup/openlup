@@ -2101,6 +2101,9 @@ test('checkout verification selects one profile and reports the same missing evi
   await writeFile(join(app, 'goal.json'), JSON.stringify(keyed));
   const keyedReport = JSON.parse(verify('--checkout', 'goal.json').stdout).storefront.checkoutGoal;
   assert.equal(keyedReport.recheck, recheck);
+  const text = spawnSync(process.execPath, [cli, 'verify', '--app', './verify.mjs', '--checkout', 'goal.json'],
+    { cwd: app, encoding: 'utf8' });
+  assert.match(text.stdout, /checkout_inventory_incomplete \(package-lock\.json\)/u);
   await writeFile(join(app, 'goal.json'), '{"unrelated":"withheld"}');
   const invalid = verify('--checkout', 'goal.json');
   assert.equal(invalid.status, 64);

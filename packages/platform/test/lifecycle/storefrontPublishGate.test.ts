@@ -332,6 +332,25 @@ describe("opt-in checkout goal", () => {
     }
   });
 
+  function expectSelectionRefusal(requested: CheckoutGoal, malformed: unknown) {
+    const checkoutSelection = malformed as typeof host.checkoutSelection;
+    const verdicts = requested.schemaVersion === 2 ? mixedProof() : fullEvidence();
+    const assessment = evaluateCheckoutGoal(requested, { ...input, checkoutSelection, judgedVerdicts: verdicts });
+    const published = evaluateStorefrontPublishGate({ ...gate, checkoutGoal: requested, checkoutSelection, verdicts });
+    expect(assessment.ok).toBe(false);
+    expect(assessment.findings.map(row => row.code)).toContain("checkout_selection_refused");
+    expect(published.ok).toBe(false);
+    expect(published.checkoutGoal?.findings).toEqual(assessment.findings);
+  }
+
+  it("refuses array-like host lines and malformed groups on otherwise proven purchases", () => {
+    expectSelectionRefusal(goal, { ...host.checkoutSelection, lines: { ...goal.lines, length: 1 } });
+    expectSelectionRefusal(mixedV2, { ...checkoutSelection, lines: { ...mixedV2.lines, length: 2 } });
+    for (const groups of [null, { repeat: 56 }, { cadenceDays: 56, lineKeys: ["repeat"] }]) {
+      expectSelectionRefusal(mixedV2, { ...checkoutSelection, groups });
+    }
+  });
+
   it("compares the expected total with the actual paid purchase, including currency", () => {
     const verdicts = mixedProof();
     const expectedTotal = { amountMinor: 100, currency: "XTS" };
@@ -361,6 +380,13 @@ describe("opt-in checkout goal", () => {
     expect(report.findings.map(row => row.code)).not.toContain("checkout_selection_refused");
     expect(report.requirements.every(row => row.configuration === "bound" && row.action !== "ready")).toBe(true);
     expect(evaluateStorefrontPublishGate({ ...v2Gate, checkoutSelection: accepted, checkoutGoal: requested, verdicts }).ok).toBe(false);
+    const fixed = { ...box, bundle: { code: "FIXED" } };
+    const fixedGoal = { ...requested, lines: [mixedV2.lines[0], fixed] };
+    for (const choices of [null, { A: 2 }]) {
+      expectSelectionRefusal(fixedGoal, { ...accepted, lines: [mixedV2.lines[0], { ...fixed, bundle: { code: "FIXED", choices } }] });
+    }
+    expectSelectionRefusal(requested, { ...accepted, lines: [mixedV2.lines[0],
+      { ...box, bundle: { code: "PICK", choices: { ...choices, length: 2 } } }] });
     for (const changed of [{ code: "OTHER", choices }, { code: "PICK" }, { code: "PICK", choices: [...choices].reverse() }]) {
       const checkoutSelection = { ...accepted, lines: [requested.lines[0]!, { ...box, bundle: changed }] };
       expect(evaluateCheckoutGoal(requested, { ...v2Host, checkoutSelection }).findings.map(row => row.code))
@@ -383,6 +409,10 @@ describe("opt-in checkout goal", () => {
     expect(report.findings.map(row => row.code)).not.toContain("checkout_selection_refused");
     expect(evaluateCheckoutGoal({ ...mixedV2, lines }, { ...v2Host, checkoutSelection: admitted }).findings.map(row => row.code))
       .toContain("checkout_selection_refused");
+    expectSelectionRefusal(grouped, { ...admitted, groups: { ...groups, length: 2 } });
+    for (const lineKeys of [null, { 0: "repeat", length: 1 }]) {
+      expectSelectionRefusal(grouped, { ...admitted, groups: [{ ...groups[0], lineKeys }, groups[1]] });
+    }
     for (const bad of [groups.slice(1), [...groups].reverse(), [groups[0], { ...groups[1], lineKeys: ["repeat"] }]]) {
       expect(checkoutGoalSchema.safeParse({ ...grouped, groups: bad }).success).toBe(false);
     }

@@ -206,7 +206,7 @@ async function main(args) {
         `checkout: ${checkout.ok ? "proven" : "incomplete"}`,
         ...(checkout.recheck ? [...checkout.requirements.map(row => `${row.id}: ${row.support}, ${row.configuration}, ${row.proof} (${row.action})`), checkout.recheck] : []),
         ...(checkout.limitations ?? []),
-        ...checkout.findings.map(row => `${row.code}: ${row.observed}\nCause: ${row.cause}\nFix: ${row.fix}\nRecheck: ${row.recheck}`),
+        ...checkout.findings.map(row => `${row.code}${checkout.recheck && row.file ? " (" + row.file + ")" : ""}: ${row.observed}\nCause: ${row.cause}\nFix: ${row.fix}\nRecheck: ${row.recheck}`),
       ] : [];
       const flowLines = storefront?.flows.flatMap(flow => [
         `${flow.id}: supported ${flow.supported.state}, bound ${flow.bound.state}, proven ${flow.proven.state}. ${flow.bound.scope}`,

@@ -80,23 +80,29 @@ function selectionKey(lines: readonly { sku: string; quantity: number }[]): stri
 type Admission = NonNullable<StorefrontReadinessObservation["checkoutSelection"]>;
 
 function sameCheckoutLines(lines: Admission["lines"] | StorefrontPurchaseEvidence["lines"], goal: CheckoutGoal): boolean {
-  return lines?.length === goal.lines.length && goal.lines.every((item, index) => {
+  if (!lines || lines.length !== goal.lines.length) return false;
+  const observed = lines;
+  return Array.isArray(observed) && goal.lines.every((item, index) => {
     const actual = lines[index];
     if (!actual || actual.quantity !== item.quantity || actual.mode !== item.mode || actual.lineKey !== item.lineKey) return false;
     const bundle = "bundle" in actual ? actual.bundle : undefined;
     if (!("bundle" in item) || !item.bundle) return actual.sku === item.sku && bundle === undefined;
-    const choices = bundle?.choices;
-    return actual.sku === undefined && bundle?.code === item.bundle.code
-      && choices?.length === item.bundle.choices?.length && (item.bundle.choices ?? []).every((choice, i) =>
-        choices?.[i]?.sku === choice.sku && choices[i]?.quantity === choice.quantity);
+    if (actual.sku !== undefined || bundle?.code !== item.bundle.code) return false;
+    const choices = bundle.choices;
+    if (item.bundle.choices === undefined) return choices === undefined;
+    return Array.isArray(choices) && choices.length === item.bundle.choices.length && item.bundle.choices.every((choice, i) =>
+      choices[i]?.sku === choice.sku && choices[i]?.quantity === choice.quantity);
   });
 }
 
 function sameGroups(actual: Admission["groups"], goal: CheckoutGoal): boolean {
   const groups = goal.schemaVersion === 2 ? goal.groups : undefined;
-  return actual?.length === groups?.length && (groups ?? []).every((group, i) =>
-    actual?.[i]?.cadenceDays === group.cadenceDays && actual[i].lineKeys?.length === group.lineKeys.length
-      && group.lineKeys.every((key, j) => actual[i]?.lineKeys[j] === key));
+  if (groups === undefined) return actual === undefined;
+  return Array.isArray(actual) && actual.length === groups.length && groups.every((group, i) => {
+    const observed = actual[i];
+    return observed?.cadenceDays === group.cadenceDays && Array.isArray(observed.lineKeys)
+      && observed.lineKeys.length === group.lineKeys.length && group.lineKeys.every((key, j) => observed.lineKeys[j] === key);
+  });
 }
 
 function proofMismatch(verdict: StorefrontVerdict, goal: CheckoutGoal): string | undefined {
