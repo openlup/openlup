@@ -168,10 +168,19 @@ it.each([
     paymentMethodKind: "card", paymentMethodRefPresent: true
   }, blocked ? new Map([["s", "cycle_locked"]]) : new Map(), policy.canUsePaymentMethodForRenewal).reason).toBe(expected);
 });
-it.each(["2031-03-30T12:00:00Z", null])("retains local cutoff for %s", cycle => {
-  const expected = cycle === null ? null : new Date(cycle);
-  expected?.setHours(expected.getHours() - 72);
-  expect(editCutoff(cycle, cycle === null ? 1 : null)).toBe(expected?.toISOString() ?? null);
+it("retains a missing cycle and defaults a missing edit window to 72 hours", () => {
+  expect(editCutoff(null, 1)).toBeNull();
+  expect(editCutoff("2031-03-30T12:00:00Z", null)).toBe("2031-03-27T12:00:00.000Z");
+});
+it.each([
+  ["2027-03-15T16:00:00Z", "2027-03-12T16:00:00.000Z"],
+  ["2027-11-08T16:00:00Z", "2027-11-05T16:00:00.000Z"]
+])("counts elapsed hours across the New York clock change before %s", (cycle, expected) => {
+  vi.stubEnv("TZ", "America/New_York");
+  try {
+    expect(new Date(cycle).getTimezoneOffset()).not.toBe(new Date(expected).getTimezoneOffset());
+    expect(editCutoff(cycle, 72)).toBe(expected);
+  } finally { vi.unstubAllEnvs(); }
 });
 
 function subscription(id: string, status: AccountSubscription["status"]): AccountSubscription {
@@ -291,9 +300,7 @@ it.each([
   }
 });
 it.each([0])("sweeps explicit cutoff hours: %i", hours => {
-  const cycle = "2031-01-02T12:00:00Z", expected = new Date(cycle);
-  expected.setHours(expected.getHours() - hours);
-  expect(editCutoff(cycle, hours)).toBe(expected.toISOString());
+  expect(editCutoff("2031-01-02T12:00:00Z", hours)).toBe("2031-01-02T12:00:00.000Z");
 });
 it.each(["invalid"])("sweeps invalid cutoff: %s", cycle => expect(() => editCutoff(cycle, null)).toThrow(RangeError));
 it.each(["2030-01-01T00:00:00Z"])("sweeps inclusive cutoff boundary: %s", cutoff => {
@@ -386,11 +393,10 @@ it.each([{}])("sweeps absent profile fields", async client => {
   expect((await readAccountSnapshot(sources(), policy, client)).profile).toEqual({ clientId: "", email: "", firstName: null,
     lastName: null, phone: null, lifecycleStage: "" });
 });
-it.each(["invalid hours"])("sweeps aggregate cutoff default: %s", async editWindow => {
+it.each(["invalid hours", null])("sweeps aggregate cutoff default: %s", async editWindow => {
   const input = sources();
   input.readSubscriptionRows = async () => [{ id: "s", status: "active", next_cycle_at: "2031-01-02T12:00:00Z", edit_window_hours: editWindow }];
-  const date = new Date("2031-01-02T12:00:00Z"); date.setHours(date.getHours() - 72);
-  expect((await readAccountSnapshot(input, policy, { id: "owner" })).subscriptions[0]?.editCutoffAt).toBe(date.toISOString());
+  expect((await readAccountSnapshot(input, policy, { id: "owner" })).subscriptions[0]?.editCutoffAt).toBe("2030-12-30T12:00:00.000Z");
 });
 it.each([
   { name: "blocker before unusable payment", blocker: true, cutoff: null, expected: "cycle_locked" },

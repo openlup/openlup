@@ -7,7 +7,7 @@ import type { Locale } from './locales.ts';
 import { isRecord } from './offer.ts';
 import type { OperationValue } from './operation-types.ts';
 import { demoRecoveryConfiguration, type RecoveryState } from './recovery-config.ts';
-import type { CareAction, PortalSubscription } from './renewal-config.ts';
+import { careAvailability, type CareAction, type PortalSubscription } from './renewal-config.ts';
 import { resolveRoute, routes } from './routes.ts';
 import { cartSessionEvent, act, actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction } from './transport.ts';
 
@@ -22,7 +22,7 @@ export const accountStateAnchors = Object.freeze({
 
 export type AccountReadValue = OperationValue<'account.read'>;
 export type AccountOrderItem = NonNullable<OperationValue<'account.orders'>['orders']>[number];
-export type CareWriteOp = 'subscription.cancelDirect' | 'subscription.cancelFeedback' | 'subscription.acceptSaveOffer';
+export type CareWriteOp = 'subscription.command' | 'subscription.savedAddress' | 'subscription.address' | 'subscription.cancelDirect' | 'subscription.cancelFeedback' | 'subscription.acceptSaveOffer';
 export type AccountTimelineEvent = { eventId: string; eventType: string; entityType: string; entityId: string | null; occurredAt: string };
 
 const repairTokenRe = /^(?:rcv_)?[A-Za-z0-9_-]{43}$/u, repairStorageKey = 'neutral-store:subscription-recovery:v1';
@@ -60,6 +60,58 @@ export function resolvePostAuthDestination(locale: Locale, returnTo: string | nu
 }
 // The date picker supplies a calendar day. Both account views submit browser-local noon.
 export const renewalDateTarget = (day: string) => new Date(`${day}T12:00:00`).toISOString();
+
+export function careTarget(row: PortalSubscription) {
+  return { subscriptionRef: row.subscriptionId, ...(row.careRevision && { careRevision: row.careRevision }) };
+}
+export function addressBlocker(row: PortalSubscription, now = Date.now()) {
+  if (!['active', 'paused'].includes(row.status)) return 'not_active';
+  if (row.blocker === 'cycle_locked' || row.nextCharge?.source === 'frozen_obligation') return 'cycle_locked';
+  if (row.status === 'active' && (!row.editCutoffAt || Date.parse(row.editCutoffAt) <= now)) return 'edit_window_closed';
+  return null;
+}
+export async function savedShippingAddresses() {
+  const result = await actWithNewKey('account.addresses', { action: 'read' });
+  return result.ok ? { ok: true as const, addresses: result.value.addresses.filter(row => row.kind !== 'billing') } : result;
+}
+
+function renewalSchedule(row: PortalSubscription, now: number) {
+  const next = row.nextCycleAt ? Date.parse(row.nextCycleAt) : NaN;
+  const cadence = (row.cadenceDays ?? 0) * 86400000;
+  const scheduled = Number.isFinite(next) && cadence > 0;
+  const resumeAt = scheduled ? next + Math.max(0, Math.floor((now - next) / cadence) + 1) * cadence : null;
+  return { next, cadence, scheduled, resumeAt };
+}
+
+export function chargeTimingDate(row: PortalSubscription, action: CareAction, reactivateDelayDays: number, locale: Locale, now = Date.now()) {
+  const target = action === 'resume' ? renewalSchedule(row, now).resumeAt : now + reactivateDelayDays * 86400000;
+  return target === null ? '—' : new Date(target).toLocaleDateString(locale, { dateStyle: 'medium' });
+}
+
+/** Describe this agreement only. Retained prices are estimates until renewal. */
+export function careEffect(row: PortalSubscription, action: CareAction | 'address', locale: Locale, now = Date.now()) {
+  const localized = (en: string, pl: string) => pick([en, pl], locale);
+  const day = (ms: number) => new Date(ms).toLocaleDateString(locale, { dateStyle: 'medium' });
+  const { next, cadence, scheduled, resumeAt } = renewalSchedule(row, now);
+  const due = scheduled ? day(next) : localized('the next cycle', 'kolejny cykl');
+  const charge = row.nextCharge;
+  const estimate = charge && charge.source !== 'frozen_obligation'
+    ? localized('Estimated renewal', 'Szacowana kwota odnowienia') + ' ' + formatAmount(toDisplayAmount(charge.amountMinor, charge.currency), { locale })
+    : localized('Renewal amount unavailable', 'Kwota odnowienia jest niedostępna');
+  if (action === 'cancel') return localized('Cancel now to stop future renewals. Existing orders stay in place.',
+    'Anuluj teraz, aby zatrzymać kolejne odnowienia. Złożone zamówienia pozostaną bez zmian.');
+  if (action === 'pause') return localized('Pause starts now. Renewals stop during the pause.',
+    'Pauza zaczyna się teraz. W tym czasie nie będzie odnowień.');
+  if (action === 'skip' && scheduled) return localized(`Skip ${due}. Renew on ${day(next + cadence)}. `, `Pomiń ${due}. Odnowienie ${day(next + cadence)}. `) + estimate;
+  if (action === 'resume' && resumeAt !== null) {
+    const target = day(resumeAt);
+    return localized(`Resume now. Renew on ${target}. `, `Wznów teraz. Odnowienie ${target}. `) + estimate;
+  }
+  if (action === 'address') return localized('Only future deliveries on this subscription change. Tax and shipping may change. ',
+    'Zmiana obejmuje tylko przyszłe dostawy tej subskrypcji. Podatek i koszt dostawy mogą się zmienić. ') + estimate;
+  return estimate;
+}
+
 export const requiresChargeTimingConfirmation = (sub: Pick<PortalSubscription, 'action'>, action: CareAction): boolean =>
   action === 'order_now' || action === 'reactivate' || (action === 'resume' && sub.action?.blockedReason === 'payment_expired');
 
@@ -68,11 +120,12 @@ export function evaluateStarterSubscriptionAction(
   action: CareAction, config: StoreConfig, now?: string,
 ): SubscriptionActionAvailability {
   const care = config.renewal.subscriptionCare, blocked = sub.action?.blockedReason;
+  const unavailable = careAvailability(sub, action, care, now ? Date.parse(now) : Date.now());
   const alignment = (sub as { deliveryAlignment?: { state?: unknown } | null }).deliveryAlignment?.state;
   const facts: SubscriptionFacts = {
     status: sub.status, cadenceDays: editor?.cadenceDays ?? config.offer.defaultCadenceDays,
-    nextCycleAt: sub.nextCycleAt ?? null, editCutoffAt: sub.editCutoffAt ?? null, canEditUpcomingCycle: editor?.canEditUpcomingPackage ?? false,
-    editBlockedReason: editor?.editBlockedReason ?? sub.blocker ?? null, paymentMethodChargeable: sub.payment?.healthState === 'healthy',
+    nextCycleAt: sub.nextCycleAt ?? null, editCutoffAt: sub.editCutoffAt ?? null, canEditUpcomingCycle: !unavailable,
+    editBlockedReason: unavailable, paymentMethodChargeable: sub.payment?.healthState === 'healthy',
     paymentState: blocked === 'payment_expired' ? 'payment_expired' : blocked === 'payment_blocked' ? 'payment_blocked' : 'ok',
     ...(alignment === 'aligned' || alignment === 'protected' ? { deliveryAlignment: alignment } : {}),
   };
@@ -80,7 +133,8 @@ export function evaluateStarterSubscriptionAction(
     actionsByStatus: { active: care.actions.active, paused: care.actions.paused, cancelled: care.actions.cancelled },
     whilePaymentBlocked: care.actions.whilePaymentBlocked, whilePaymentExpired: care.actions.whilePaymentExpired, visibleWhenInactive: ['pause', 'resume', 'cancel', 'reactivate'],
   };
-  return evaluateSubscriptionActionAvailability(facts, action, { policy, ...(now ? { now } : {}) });
+  const availability = evaluateSubscriptionActionAvailability(facts, action, { policy, ...(now ? { now } : {}) });
+  return unavailable ? { ...availability, enabled: false, reason: unavailable } : availability;
 }
 export const shouldInvalidateSaveOffer = (prevGen: string | null | undefined, nextGen: string | null | undefined, nextStatus: string) =>
   prevGen !== nextGen || !['active', 'paused'].includes(nextStatus);
@@ -137,6 +191,10 @@ export async function recoverSubscriptionPayment(action: 'read' | 'authorize', l
   return typeof value === 'string' && Object.hasOwn((config.recovery ?? demoRecoveryConfiguration).states, value) ? (value as RecoveryState) : 'unavailable';
 }
 const errorPairs: Record<string, readonly [string, string]> = {
+  starter_subscription_stale: ['This subscription or address changed. Refresh and review it again.', 'Subskrypcja lub adres uległy zmianie. Odśwież dane i sprawdź je ponownie.'],
+  cycle_locked: ['This delivery is already locked. Check again after processing.', 'Ta dostawa jest już zablokowana. Sprawdź ponownie po zakończeniu przetwarzania.'],
+  subscription_edit_window_closed: ['The edit cutoff for this delivery has passed.', 'Okno zmian dla tej dostawy zostało już zamknięte.'],
+  missing_payment_method: ['Check your payment method before continuing.', 'Sprawdź metodę płatności przed kontynuowaniem.'],
   host_binding_required: ['This action requires a live store connection.', 'Ta akcja wymaga połączenia z bazą sklepu.'],
   customer_session_required: ['Sign in to manage your account and subscriptions.', 'Zaloguj się, aby zarządzać kontem i subskrypcjami.'],
   subscription_command_charge_timing_not_confirmed: ['Confirm the upcoming charge timing before continuing.', 'Potwierdź termin obciążenia przed kontynuowaniem.'],
@@ -155,6 +213,18 @@ const eventPairs: Record<string, readonly [string, string]> = {
   delivery_late: ['Shipment delayed', 'Opóźnienie dostawy'], cycle_aligned: ['Next cycle adjusted forward', 'Kolejny cykl przesunięty do przodu'],
 };
 export const friendlyAccountError = (c: string | null | undefined, l: Locale) => pick((c && Object.hasOwn(errorPairs, c) ? errorPairs[c] : undefined) || errorPairs.default!, l);
+export function addressRemedy(op: CareWriteOp | undefined, code: string, locale: Locale) {
+  if (op !== 'subscription.address' && op !== 'subscription.savedAddress') return;
+  if (code === 'payment_blocked' || code === 'starter_payment_blocked') return friendlyAccountError('cycle_locked', locale);
+  if (code === 'starter_address_region_required') return pick(['Enter the full address with a state or region.',
+    'Wpisz pełny adres ze stanem lub regionem.'], locale);
+  if (['starter_input_invalid', 'invalid_address', 'starter_address_invalid'].includes(code)) {
+    return op === 'subscription.savedAddress'
+      ? pick(['Reload your saved addresses and choose a shipping address.', 'Wczytaj zapisane adresy ponownie i wybierz adres dostawy.'], locale)
+      : pick(['Check the delivery address, including the state or region if required, and try again.',
+        'Sprawdź adres dostawy, w tym stan lub region, jeśli jest wymagany, i spróbuj ponownie.'], locale);
+  }
+}
 export const timelineEventLabel = (e: string, l: Locale) => Object.hasOwn(eventPairs, e) ? pick(eventPairs[e]!, l) : e.replaceAll('_', ' ');
 export const recoveryStateText = (cfg: StoreConfig, s: RecoveryState, l: Locale) => (cfg.recovery ?? demoRecoveryConfiguration).states[s][l];
 export const readAccountData = (saveOfferFor?: string) => actWithNewKey('account.read', saveOfferFor ? { saveOfferFor } : {});
@@ -223,8 +293,7 @@ export function orderFacts(order: OperationValue<'account.orderDetail'>['order']
   return rows;
 }
 
-type Renewal = NonNullable<AccountReadValue['renewal']>['subscriptions'][number];
-export function renewalFacts(sub: Pick<Renewal, 'status' | 'editCutoffAt'> & { nextCharge?: Renewal['nextCharge'] }, locale: Locale) {
+export function renewalFacts(sub: Pick<PortalSubscription, 'status' | 'editCutoffAt' | 'nextCharge'>, locale: Locale) {
   const t = (en: string, pl: string) => pick([en, pl], locale);
   const charge = sub.nextCharge;
   const frozen = charge?.source === 'frozen_obligation';

@@ -1,3 +1,4 @@
+import type { OperationValue } from './operation-types.ts';
 import { starterDiagnostic } from './refusals.ts';
 import type { SubscriptionCommandAdmission, SubscriptionLifecycleTerms } from '@openlup/platform/subscriptions/contracts';
 import type { NativeLifecycleMessagesOptions } from '@openlup/platform/subscriptions';
@@ -88,6 +89,8 @@ export function assertSubscriptionCare(config: SubscriptionCareConfig): void {
 
 export interface PortalSubscription {
   subscriptionId: string; status: string; nextCycleAt: string | null; editCutoffAt: string | null;
+  careRevision?: string | undefined; cadenceDays?: number | undefined;
+  nextCharge?: NonNullable<OperationValue<'account.read'>['renewal']>['subscriptions'][number]['nextCharge'];
   saveOfferGeneration?: string | null;
   blocker: string | null; action: { blockedReason?: string } | null;
   payment: { healthState?: string } | null;

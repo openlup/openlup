@@ -275,6 +275,31 @@ accepted session/request. Profile update and event append retain their separate
 native commits; correction requests retain their append-only repeated-key behavior.
 The account reads only owned event metadata, never private event payloads.
 
+### Change one upcoming delivery
+
+In an installed starter, sign in and open `/account?sub=<subscriptionId>`.
+Check the date, estimated cost and cutoff on the chosen card. Skip one
+delivery, refresh and check that only its date moved by one cadence. Cancellation
+stops future renewals and requires neither feedback nor a retention offer.
+
+Editing a saved address changes the address book. Every subscription linked
+to that entry uses its latest values for future unlocked deliveries. Select
+a saved address on a card to link only that subscription. To change one
+destination independently, enter a full address on the card. This also
+collects the required state in US and tax-exclusive stores, where saved
+entries lack that field. Existing orders and parcels retain their destinations.
+Shipping and tax can change at renewal.
+
+For a copied client, merge the changes from `templates/owned-client/unit/src/account.tsx`
+into `owned/client/src/account.tsx`. Keep local edits. Use `careTarget(sub)`
+from `@starter/shared/account-client` for schedule, direct cancellation and
+address writes, and pass the selected address’s `updatedAt` as `savedUpdatedAt`.
+Older clients can omit the revision and retain their previous behavior.
+On `starter_subscription_stale`, reload the card and address book before
+reviewing a fresh change. On a lost reply, retry the same input and key.
+To roll back, restore the previous view and keep the host and receipts
+available to resolve pending requests.
+
 `host/paid-mail.ts` additionally owns a separate bounded checkout-recovery entry
 using the native job lease, producer and scoped outbox authorization. It registers
 only checkout recovery and expiry handlers in that invocation. Paid receipts and

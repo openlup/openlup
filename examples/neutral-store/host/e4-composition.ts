@@ -19,6 +19,7 @@ import { createPostgresFulfillmentOperatorPort } from '@openlup/platform/fulfill
 import { createAdminCommerceFulfillmentRecordLabelHandler, createAdminCommerceFulfillmentHandOffHandler, createAdminCommerceFulfillmentTrackingEventHandler, CommerceFulfillmentConflictError } from '@openlup/platform/fulfillment';
 import { checkoutLinkPolicy } from '../owned/acquisition-policy.ts';
 import type { Pool, PoolClient } from 'pg';
+import { careTransaction, checkCareRevision, CareRefusal } from './account-renewal.ts';
 import { evaluateCommerceFulfillmentEligibility } from '@openlup/platform/commerce';
 import { createInvoiceAccess } from '@openlup/platform/account-support';
 import { createPostgresInvoiceAccountHistory, createCapturedPostgresInvoiceProvider } from '@openlup/platform/invoicing/postgres';
@@ -484,10 +485,19 @@ export function composeAccountPreferences(pool: Pool): ApplicationBindings['acti
         // Do not parse the saved ID here: native admitted-key replay precedes that parsing.
         const parsed = accountSchemas.savedAddressInput.safeParse(payload);
         if (!parsed.success) return refused('starter_input_invalid');
-        const { subscriptionRef, savedAddressId, reason } = parsed.data;
-        const value = await createPostgresDestinationPort(pool).selectSavedShippingAddress({ actorId: principalRef, clientId: customerRef,
-          subscriptionId: subscriptionRef, savedAddressId, idempotencyKey: context.commandKey,
-          ...(reason === undefined ? {} : { reason }), now: new Date().toISOString() });
+        const { subscriptionRef, savedAddressId, reason, careRevision, savedUpdatedAt } = parsed.data;
+        const selection = { actorId: principalRef, clientId: customerRef, subscriptionId: subscriptionRef,
+          savedAddressId, idempotencyKey: context.commandKey, ...(reason === undefined ? {} : { reason }), now: new Date().toISOString() };
+        const value = careRevision ? await careTransaction(pool)(async db => {
+          const verifyAddress = await checkCareRevision(db, { ...selection, revision: careRevision, key: context.commandKey, checkCutoff: true,
+            saved: { id: savedAddressId, updatedAt: savedUpdatedAt,
+              requiresRegion: context.config.market.country === 'US' || context.config.purchase.taxBasis === 'tax_exclusive' } });
+          const result = await createPostgresDestinationPort(db).selectSavedShippingAddress(selection);
+          // The book can change independently of the subscription lock. A fresh
+          // READ COMMITTED snapshot catches intervening edits before we commit.
+          await verifyAddress?.();
+          return result;
+        }) : await createPostgresDestinationPort(pool).selectSavedShippingAddress(selection);
         return { ok: true, value, replayed: value.status === 'replayed' };
       }
       if (kind === 'addresses') {
@@ -523,6 +533,7 @@ export function composeAccountPreferences(pool: Pool): ApplicationBindings['acti
       }
       return value === null ? refused('customer_session_required') : { ok: true, value: verb === 'read' ? { preferences: value } : { preference: value } };
     } catch (error) {
+      if (error instanceof CareRefusal) return refused(error.message);
       if (error instanceof CustomerSavedAddressRefused) {
         return refused(error.code === 'address_invalid_input' ? 'starter_input_invalid' : `starter_${error.code}`);
       }

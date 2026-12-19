@@ -1440,6 +1440,74 @@ test.describe(() => {
   test.describe('owned account', () => {
     test.use({ timezoneId: 'UTC' });
 
+    test('reviews one agreement and retries the same lost skip in both account views', async ({ page }) => {
+      const now = '2027-01-01T10:00:00Z', subscriptionRef = randomUUID(), careRevision = 'a'.repeat(64);
+      await page.clock.setFixedTime(new Date(now));
+      await page.route('**/api/actions/account.read', async route => {
+        const response = await route.fetch(), json = await response.json();
+        const subscriptions = json.value.renewal.subscriptions;
+        subscriptions.push({ ...subscriptions[0], subscriptionId: subscriptionRef, careRevision, cadenceDays: 56,
+          nextCycleAt: '2027-02-26T10:00:00Z', editCutoffAt: '2027-02-23T10:00:00Z',
+          nextCharge: { source: 'retained_terms', currency: 'USD', amountMinor: 1609, chargeAt: '2027-02-26T10:00:00Z' } });
+        await route.fulfill({ response, json });
+      });
+      const attempts: Request[] = [], addresses: Request[] = [];
+      await page.route('**/api/actions/subscription.address', async route => {
+        addresses.push(route.request());
+        if (addresses.length === 1) return route.abort();
+        await route.fulfill({ status: 409, json: { ok: false, code: addresses.length === 2 ? 'payment_blocked' : 'starter_input_invalid' } });
+      });
+      await page.route('**/api/actions/subscription.command', async route => {
+        attempts.push(route.request());
+        if (attempts.length === 1) return route.abort();
+        await route.fulfill({ status: 409, json: { ok: false, code: 'starter_subscription_stale' } });
+      });
+      await withOwnedPreview(async owned => {
+        for (const base of [origin, owned]) {
+          attempts.length = addresses.length = 0;
+          const managed = base === origin;
+          await page.goto(base + '/api/fixtures/state/account.renewal_upcoming');
+          await page.goto(base + '/account?sub=' + subscriptionRef);
+          const card = page.locator(`[data-subscription${managed ? '' : '-card'}="${subscriptionRef}"]`);
+          await expect(card).toBeFocused();
+          await expect(card.getByRole('heading', { name: subscriptionRef })).toBeVisible();
+          await expect(card.locator('[name=subscriptionRef]')).toHaveCount(0);
+          if (managed) await card.getByRole('button', { name: 'Skip one delivery' }).click();
+          const review = managed ? page.getByRole('dialog') : card;
+          await expect(review).toContainText('Skip Feb 26, 2027. Renew on Apr 23, 2027.');
+          await expect(review).toContainText('$16.09');
+          await review.getByRole('button', { name: managed ? 'Skip one delivery' : 'Skip delivery' }).click();
+          const retrySkip = card.getByRole('button', { name: managed ? /Try again — Skip/ : 'Retry pending action — Skip delivery' });
+          await expect(retrySkip).toBeVisible();
+          if (!managed) await card.getByText('Update delivery address', { exact: true }).click();
+          const form = card.locator('form').filter({ has: page.locator('input[type=tel]') });
+          await form.getByLabel(managed ? 'First name' : 'Recipient name').fill('Alex');
+          await form.getByLabel(managed ? 'Street and building' : 'Street address').fill('Main Street 2');
+          await form.getByLabel('Postal code').fill('00-001');
+          await form.getByLabel('City').fill('Example City');
+          await form.getByLabel('Phone').fill('+999123456789');
+          const save = form.getByRole('button', { name: managed ? 'Save' : 'Save address', exact: true });
+          await save.click();
+          const retryAddress = card.getByRole('button', { name: managed ? /Try again — Change subscription destination/ : 'Retry pending action — Update delivery address' });
+          await expect(retryAddress).toBeVisible();
+          await expect(retrySkip).toBeVisible();
+          await retryAddress.click();
+          const notice = managed ? card : page.getByRole('alert').filter({ hasText: /locked|delivery address/ });
+          await expect(notice).toContainText('Check again after processing.');
+          expect(addresses[1]!.headers()['idempotency-key']).toBe(addresses[0]!.headers()['idempotency-key']);
+          expect(addresses[1]!.postDataJSON()).toEqual(addresses[0]!.postDataJSON());
+          await save.click();
+          await expect(notice).toContainText('Check the delivery address');
+          await retrySkip.click();
+          await expect(page.getByText(/This subscription or address changed/).first()).toBeVisible();
+          expect(attempts.map(req => req.postDataJSON())).toEqual([0, 1].map(() => ({
+            subscriptionRef, careRevision, action: 'skip', ...(managed && { locale: 'en' }),
+          })));
+          expect(attempts[1]!.headers()['idempotency-key']).toBe(attempts[0]!.headers()['idempotency-key']);
+        }
+      });
+    });
+
     test('limits date edits to a chosen renewal and keeps direct cancellation', async ({ page }) => {
       await withOwnedPreview(async base => {
         const writes: Request[] = [];

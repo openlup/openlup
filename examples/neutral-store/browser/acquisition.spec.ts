@@ -29,7 +29,7 @@ import { test, expect, type BrowserContext, type Page, type Locator } from '@pla
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { createPageHandle } from '@openlup/platform/storefront/testing';
 import { copy } from '../owned/copy.ts';
-import { routes } from '../shared/routes.ts';
+import { isPolish, routes } from '../shared/routes.ts';
 import { readClientUnit } from '../client-unit.mjs';
 import { clientBuildHeader } from '../host/client-builds.ts';
 import { checkoutScopeHeader } from '../shared/api.ts';
@@ -735,6 +735,7 @@ for (const locale of market.locales) {
     const command = page.waitForRequest(request => request.url().endsWith('/api/actions/subscription.command'));
     await confirm(await open(page, f, locale, copy[locale].careSkip), copy[locale].careSkip);
     const request = await command;
+    expect(request.postDataJSON()).toMatchObject({ subscriptionRef: f.subscriptionId, careRevision: expect.stringMatching(/^[a-f0-9]{64}$/u) });
     expect((await state(f)).next_cycle_at.getTime()).toBe(Date.parse(f.nextCycleAt) + f.cadenceDays * 86400000);
     const replay = await call(page, 'subscription.command', request.postDataJSON(), request.headers()['idempotency-key']!);
     expect(replay.replayed).toBe(true);
@@ -1864,11 +1865,15 @@ for (const locale of market.locales) {
   });
   test(`${locale}: recovery extension locked upcoming cycle refuses address change visibly`, async ({ page }) => {
     const f = await purchase(page); await signIn(page, f.email, locale);
+    const form = cardFor(page, f).locator('form').filter({ has: page.locator('[name=line1]') });
+    await expect(form.locator('[name=subscriptionRef]')).toHaveCount(0);
+    await expect(form).toBeVisible();
     await owner.query('UPDATE public.subscription_cycles SET scheduled_at=$2 WHERE subscription_id=$1 AND status=\'paid\'', [f.subscriptionId,f.nextCycleAt]);
-    const form = page.locator('form').filter({ has: page.locator('[name=subscriptionRef]') }).filter({ has: page.locator('[name=line1]') });
-    for (const [name,value] of Object.entries({ subscriptionRef: f.subscriptionId,recipientName: 'Example Customer',line1: 'Example Street 2',postalCode: '00-001',city: 'Example City',phone: '+999123456789' })) await form.locator(`[name=${name}]`).fill(value);
+    for (const [name,value] of Object.entries({ recipientName: 'Example Customer',line1: 'Example Street 2',postalCode: '00-001',city: 'Example City',phone: '+999123456789' })) await form.locator(`[name=${name}]`).fill(value);
     await form.getByRole('button', { name: copy[locale].save, exact: true }).click();
-    await expect(form).toContainText('payment_blocked'); await accessible(form);
+    await expect(form).toContainText('payment_blocked');
+    await expect(cardFor(page, f)).toContainText(isPolish(locale) ? 'Sprawdź ponownie po zakończeniu przetwarzania.' : 'Check again after processing.');
+    await accessible(form);
   });
   for (const mode of ['one_time','subscription'] as const) test(`${locale}: recovery extension ${mode} expired-policy Pay creates one replacement and one attempt, then pays it`, async ({ page }) => {
     const f = await expiredCheckout(page, locale, mode);
