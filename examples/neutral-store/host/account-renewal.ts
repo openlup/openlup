@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import type pg from 'pg';
+import type { PgQueryExecutor } from '@openlup/platform/data';
 import { editCutoff, createPostgresAccountReadSources, createPostgresCustomerOrderHistoryReadStore } from '@openlup/platform/account-support';
 import { parseShippingTerms, resolveThresholdShipping } from '@openlup/platform/shipping';
 
@@ -10,6 +13,55 @@ export function retainedTotal(value: unknown, currency: string) {
 }
 
 interface Executor { query(sql: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> }
+export const careTransaction = (pool: pg.Pool, begin = 'BEGIN ISOLATION LEVEL READ COMMITTED') => async <T>(work: (db: PgQueryExecutor) => Promise<T>) => {
+  const db = await pool.connect();
+  try { await db.query(begin); const value = await work(db); await db.query('COMMIT'); return value; }
+  catch (error) { await db.query('ROLLBACK'); throw error; }
+  finally { db.release(); }
+};
+
+// Bind the reviewed schedule to its owner, terms and destination. Use the same
+// JSON timestamps as the account projection, including PostgreSQL microseconds.
+function careRevision(row: Record<string, unknown>) {
+  return createHash('sha256').update(JSON.stringify([row.id, row.client_id, row.status, row.updated_at,
+    row.next_cycle_at, row.cadence_days, row.edit_window_hours, row.template_version, row.shipping_saved_address_id])).digest('hex');
+}
+export class CareRefusal extends Error {}
+
+/** Check inside the writer transaction. The native owner decides receipt replay
+ * and payload conflicts even when a successful change made the old view stale. */
+export async function checkCareRevision(db: Executor, review: {
+  actorId: string; clientId: string; subscriptionId: string; revision: string; key: string;
+  checkCutoff: boolean; clock?: () => string; saved?: { id: string; updatedAt: string | undefined; requiresRegion: boolean };
+}) {
+  const { actorId, clientId, subscriptionId, key, saved } = review;
+  // Same lock order as subscription_command_apply and subscription_change_shipping_destination.
+  if (!saved) await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text||':'||$2::text,0))", [actorId, key]);
+  const { rows: [owned] } = await db.query(`SELECT to_jsonb(s) AS agreement FROM public.subscriptions s
+    JOIN public.clients c ON c.id=s.client_id WHERE s.id=$1 AND c.id=$2 AND c.principal_id=$3 FOR UPDATE OF s`,
+  [subscriptionId, clientId, actorId]);
+  if (!owned) throw new CareRefusal('starter_subscription_not_found');
+  const prior = saved
+    ? await db.query('SELECT 1 FROM public.subscription_events WHERE subscription_id=$1 AND idempotency_key=$2', [subscriptionId, key])
+    : await db.query('SELECT 1 FROM public.subscription_command_receipts WHERE actor_id=$1 AND idempotency_key=$2', [actorId, key]);
+  if (prior.rows.length) return;
+  const row = owned.agreement as Record<string, unknown>;
+  if (careRevision(row) !== review.revision) throw new CareRefusal('starter_subscription_stale');
+  if (review.checkCutoff && row.status === 'active') {
+    const cutoff = editCutoff(typeof row.next_cycle_at === 'string' ? row.next_cycle_at : null, Number(row.edit_window_hours));
+    if (!cutoff || Date.parse(cutoff) <= (review.clock ? Date.parse(review.clock()) : Date.now())) {
+      throw new CareRefusal('subscription_edit_window_closed');
+    }
+  }
+  if (saved) {
+    // A book entry carries no subdivision. The full address form collects it.
+    if (saved.requiresRegion) throw new CareRefusal('starter_address_region_required');
+    const selected = await db.query(`SELECT 1 FROM jsonb_array_elements(public.customer_saved_addresses_read($1,$2)) a
+      WHERE a->>'id'=$3 AND (a->>'updated_at')::timestamptz=$4::timestamptz`, [actorId, clientId, saved.id, saved.updatedAt]);
+    if (!selected.rows.length) throw new CareRefusal('starter_subscription_stale');
+  }
+}
+
 const unavailable = async (): Promise<never> => { throw new Error('starter_account_section_unavailable'); };
 
 /** A narrow owned projection, without synthesizing missing rich-account sections. */
@@ -81,6 +133,7 @@ export async function readAccountRenewal(executor: Executor, scope: { principalI
     [ids, clientId, scope.principalId]),
   ]);
   return { subscriptions: rows.map(row => ({ subscriptionId: row.id, status: row.status,
+    careRevision: careRevision(row), cadenceDays: row.cadence_days,
     shippingSavedAddressId: row.shipping_saved_address_id ?? null,
     nextCycleAt: nextCycles.get(String(row.id)) ?? null, editCutoffAt: editCutoff(nextCycles.get(String(row.id)) ?? null, typeof row.edit_window_hours === 'number' ? row.edit_window_hours : null),
     blocker: blockers.get(String(row.id)) ?? null, pause: pauses.get(String(row.id)) ?? null,

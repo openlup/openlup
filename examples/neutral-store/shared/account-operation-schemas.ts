@@ -273,11 +273,11 @@ export const buyerSnapshot = z.object({ name: nullableText, email: nullableText,
 export const invoiceHistory = z.object({ kind: z.literal('found'), accountRef: id, orderId: guid,
   documents: z.array(invoiceDocument), buyerSnapshot: buyerSnapshot.nullable() });
 
-export const savedAddressInput = z.strictObject({ subscriptionRef: guid, savedAddressId: text, reason: text.optional(), locale });
+export const savedAddressInput = z.strictObject({ subscriptionRef: guid, careRevision: digest.optional(), savedUpdatedAt: date.optional(), savedAddressId: text, reason: text.optional(), locale });
 export const savedAddressResult = z.object({ status: z.enum(['applied', 'replayed']), subscriptionId: guid,
   shippingAddressId: guid.nullable(), subscriptionStatus: id, nextCycleAt: date.nullable(), templateVersion: count, eventId: guid });
 const trimmedName = id.refine(value => value.trim() === value);
-export const destinationInput = z.strictObject({ subscriptionRef: uuid, recipientName: trimmedName, phone: trimmedName,
+export const destinationInput = z.strictObject({ subscriptionRef: uuid, careRevision: digest.optional(), recipientName: trimmedName, phone: trimmedName,
   line1: trimmedName, line2: text.optional(), city: trimmedName, postalCode: trimmedName, countryCode: text.regex(/^[A-Z]{2}$/u),
   subdivisionCode: text.nullish(), locale });
 export const destinationResult = z.object({ outcome: z.enum(['applied', 'applied_from_next_parcel']),
@@ -287,7 +287,7 @@ export const destinationResult = z.object({ outcome: z.enum(['applied', 'applied
 
 const lifecycleAction = z.enum(['skip', 'slide', 'pause', 'resume', 'cancel', 'order_now', 'reactivate', 'set_pause_resume_date']);
 const careReference = { subscriptionRef: uuid };
-const careFields = { ...careReference, reason: text.max(2000).nullish(), locale,
+const careFields = { ...careReference, careRevision: digest.optional(), reason: text.max(2000).nullish(), locale,
   // Legacy schedule attribution and ignored fields pass to the lifecycle owner unchanged.
   survey: z.unknown().optional(), saveOffer: z.unknown().optional(), pausePreset: z.unknown().optional(),
   newNextCycleAt: z.unknown().optional(), confirmedChargeTiming: z.unknown().optional() };
@@ -310,7 +310,7 @@ export const lifecycleResult = z.object({ outcome: z.enum(['applied', 'replayed'
   idempotencyKey: id, commandFingerprint: digest, subscriptionId: guid, originalState: id, nextCycleAt: date.nullable(),
   revision: id, eventId: guid.nullable() });
 
-export const cancelDirectInput = z.strictObject(careReference);
+export const cancelDirectInput = z.strictObject({ ...careReference, careRevision: digest.optional() });
 export const feedbackInput = z.strictObject({ ...careReference,
   cancelCommandKey: text.regex(/^[a-zA-Z0-9-]{16,100}$/u), reasonCode: text.regex(/^[a-z][a-z0-9_]{0,119}$/u) });
 export const feedbackEnvelope = feedbackInput.extend({ reasonCode: z.unknown() })

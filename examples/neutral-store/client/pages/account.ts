@@ -3,12 +3,12 @@ import { careAvailability, type CareAction, type PortalSubscription } from '../.
 import type { PageContext } from '../context.ts';
 import type { CopyKey } from '../../owned/copy.ts';
 import { isRecord } from '../../shared/offer.ts';
-import { readAccountData, renewalFacts, watchAccountSession, renewalDateTarget } from '../../shared/account-client.ts';
+import { addressBlocker, careEffect, careTarget, friendlyAccountError, needsUSAddressRegion, readAccountData, renewalFacts, watchAccountSession, renewalDateTarget, savedShippingAddresses, type CareWriteOp } from '../../shared/account-client.ts';
 import type { ActionInput, SubscriptionCancelFeedbackInput } from '../../shared/api.ts';
 import type { SubscriptionSaveOfferPresentation } from '@openlup/platform/subscriptions/contracts';
 import { isPolish, routes } from '../../shared/routes.ts';
 import { el, link, append, button, renderValue } from '../dom.ts';
-import { actionForm, field, nativeActions, readPanel, refusal, type FieldSpec } from '../forms.ts';
+import { actionForm, field, nativeActions, readPanel, refusal, type FieldSpec, type FormSend } from '../forms.ts';
 import { subscriptionEditorEntries } from '../editors/entries.ts';
 import { date } from '../editors/view.ts';
 import {
@@ -34,7 +34,6 @@ export function accountPage(context: PageContext): HTMLElement {
     accountPreferences(context), billingProfiles(context),
     subscriptionPortal(context, initialAccount),
     subscriptionEditorEntries(context, initialAccount),
-    addressForm(context, 'subscription.address'),
     communicationChoices(context),
     nativeActions(context, ['N5', 'N6', 'N8', 'N9']),
     actionForm(context, { operation: 'auth.signOut', submit: 'signOut' }));
@@ -68,8 +67,11 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
   let readSequence = 0;
   type Row = PortalSubscription & { shippingSavedAddressId?: string };
   type Offer = SubscriptionSaveOfferPresentation;
-  type Write = 'subscription.cancelDirect' | 'subscription.cancelFeedback' | 'subscription.acceptSaveOffer';
+  type Write = CareWriteOp;
   const retryAction: Record<Write, CopyKey> = {
+    'subscription.command': 'subscriptions',
+    'subscription.address': 'changeAddress',
+    'subscription.savedAddress': 'savedAddressSelect',
     'subscription.cancelDirect': 'cancelSubscription',
     'subscription.cancelFeedback': 'careFeedbackSubmit',
     'subscription.acceptSaveOffer': 'careAccept',
@@ -90,6 +92,9 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     if (card.interaction?.step === 'reading' || card.interaction?.step === 'offer') card.interaction = undefined;
   }
   function careRefusal(code: string) {
+    if (['starter_subscription_stale', 'subscription_edit_window_closed', 'payment_blocked'].includes(code)) {
+      return refusal(context, code, friendlyAccountError(code, context.locale));
+    }
     const remedy = careRemedies.find(([codes]) => codes.split(' ').includes(code));
     return refusal(context, code, remedy?.[isPolish(context.locale) ? 2 : 1] ?? context.t('careUnavailable'));
   }
@@ -141,11 +146,19 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       renderValue(row.winback), el('p', {}, context.t('careConsent'))));
     const choices = Object.hasOwn(care.actions, row.status) ? care.actions[row.status as keyof typeof care.actions] : [];
     actions.replaceChildren(...choices.filter(action => action !== 'cancel').map(action => {
-      const reason = careAvailability(row, action, care), control = button(context.t(labels[action]), () => openAction(row, action));
+      const reason = careAvailability(row, action, care), control = button(context.t(labels[action]), () => openAction(card, action));
       if (reason) { control.disabled = true; control.title = `${context.t('careUnavailable')} ${reason}`; }
       return control;
     }));
-    if (cancellable(card)) append(evidence, savedSelection(context, row.subscriptionId, row.shippingSavedAddressId ?? null));
+    if (cancellable(card)) {
+      const blocked = addressBlocker(row);
+      append(evidence, el('p', {}, careEffect(row, 'cancel', context.locale)));
+      if (blocked) append(evidence, el('p', {}, context.t('changeAddress') + ' — ' + friendlyAccountError(blocked, context.locale)));
+      else {
+        append(evidence, el('p', {}, careEffect(row, 'address', context.locale)), addressForm(context, row, formSend(card, 'subscription.address')));
+        if (!needsUSAddressRegion(context.config)) append(evidence, savedSelection(context, row, formSend(card, 'subscription.savedAddress')));
+      }
+    }
     renderCare(card);
   }
 
@@ -164,6 +177,9 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     } else if (!result.ok) card.message = careRefusal(result.code);
     renderCare(card);
   }
+  function formSend(card: ReturnType<typeof makeCard>, operation: Write): FormSend {
+    return async ({ body }) => (await write(card, operation, body)) ?? null;
+  }
   async function write(card: ReturnType<typeof makeCard>, operation: Write, input: ActionInput) {
     if (card.pending.has(operation)) return;
     const key = createBrowserIdentifier();
@@ -171,7 +187,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     if (operation === 'subscription.cancelDirect') invalidateOffer(card);
     const pending = { operation, input, key, running: false, interaction: card.interaction };
     card.pending.set(operation, pending);
-    await send(card, pending);
+    return send(card, pending);
   }
   async function send(card: ReturnType<typeof makeCard>, pending: Pending) {
     if (pending.running) return;
@@ -199,7 +215,8 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       }
     }
     renderCare(card);
-    void refresh();
+    if (result.ok || uncertain || result.code === 'starter_subscription_stale') void refresh();
+    return result;
   }
 
   function finishFeedback(card: ReturnType<typeof makeCard>, key: 'careFeedbackSkipped' | 'careFeedbackRecorded') {
@@ -217,12 +234,12 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       append(slot, wrapper, button(context.t('careFeedbackSubmit'), () => {
         if (!card.reason) { finishFeedback(card, 'careFeedbackSkipped'); return; }
         const input: SubscriptionCancelFeedbackInput = { subscriptionRef, cancelCommandKey: card.cancelKey, reasonCode: card.reason };
-        return write(card, 'subscription.cancelFeedback', input);
+        void write(card, 'subscription.cancelFeedback', input);
       }), button(context.t('careFeedbackSkipped'), () => finishFeedback(card, 'careFeedbackSkipped'), 'secondary'));
     }
     if (cancellable(card) && !pending.has('subscription.cancelDirect')) {
       append(slot, button(context.t('cancelSubscription'), () => {
-        if (interaction || !row.saveOfferGeneration) return write(card, 'subscription.cancelDirect', { subscriptionRef });
+        if (interaction || !row.saveOfferGeneration) return void write(card, 'subscription.cancelDirect', careTarget(row));
         card.message = undefined;
         card.interaction = { generation: row.saveOfferGeneration, step: 'permission' };
         renderCare(card);
@@ -257,13 +274,15 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
         if (!pending.size) append(slot, button(context.t('careAccept'), () => {
           const terms = offer.kind === 'pause' ? offer.pausePresets.find(option => option.pausePreset === interaction.preset)
             : offer.kind === 'reschedule' ? { newNextCycleAt: offer.newNextCycleAt } : {};
-          if (terms) return write(card, 'subscription.acceptSaveOffer', { subscriptionRef, generation: offer.generation, kind: offer.kind, ...terms });
+          if (terms) void write(card, 'subscription.acceptSaveOffer', { subscriptionRef, generation: offer.generation, kind: offer.kind, ...terms });
         }));
       }
     }
     for (const operation of pending.values()) {
+      const label = operation.operation === 'subscription.command'
+        ? labels[operation.input.action as CareAction] : retryAction[operation.operation];
       append(slot, operation.running ? el('p', { role: 'status' }, context.t('loading'))
-        : button(`${context.t('retry')} — ${context.t(retryAction[operation.operation])}`, () => send(card, operation), 'secondary'));
+        : button(`${context.t('retry')} — ${context.t(label)}`, () => void send(card, operation), 'secondary'));
     }
     if (card.message) append(slot, card.message);
   }
@@ -276,8 +295,11 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     return { name: 'pausePreset', label: 'careDuration', type: 'select', ...(presets.default && { value: presets.default }),
       options: presets.allowed.map(value => ({ value, text: text[value] })) };
   }
-  function openAction(row: PortalSubscription, action: CareAction) {
+  function openAction(card: ReturnType<typeof makeCard>, action: CareAction) {
+    const { row } = card;
+    if (card.pending.has('subscription.command')) return;
     const dialog = el('dialog', { 'aria-label': context.t(labels[action]) }, el('h2', {}, context.t(labels[action])));
+    append(dialog, el('p', {}, careEffect(row, action, context.locale)));
     const close = () => { dialog.close(); dialog.remove(); };
     const fields: FieldSpec[] = [];
     const timing = action === 'order_now' || action === 'reactivate' || action === 'resume' && row.action?.blockedReason === 'payment_expired';
@@ -289,13 +311,17 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     }
     if (action === 'pause') fields.push(duration());
     if (action === 'slide') fields.push({ name: 'newNextCycleAt', label: 'careNext', type: 'date' });
-    const form = actionForm(context, { operation: 'subscription.command', submit: labels[action], fields,
+    const form = actionForm(context, { send: formSend(card, 'subscription.command'), submit: labels[action], fields,
+      answerView(result) {
+        if (result && (result.ok || uncertainAction(result))) { close(); return null; }
+        return result && !result.ok ? careRefusal(result.code) : null;
+      },
       transform(values) {
-        const common = { subscriptionRef: row.subscriptionId, action, ...values };
+        const common = { ...careTarget(row), action, ...values };
         if (action === 'slide') return { ...common, newNextCycleAt: renewalDateTarget(String(values.newNextCycleAt)) };
         if (action === 'pause') return { ...common, reason: `pause_duration=${String(values.pausePreset)}` };
         return common;
-      }, onSuccess() { close(); void refresh(); },
+      },
     });
     append(dialog, form, button(context.t('cancel'), close, 'secondary'));
     section.append(dialog); dialog.showModal();
@@ -306,26 +332,27 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
   return section;
 }
 
-function savedSelection(context: PageContext, subscriptionRef: string, initial: string | null): HTMLElement {
+function savedSelection(context: PageContext, subscription: PortalSubscription & { shippingSavedAddressId?: string }, send: FormSend): HTMLElement {
+  const { subscriptionId: subscriptionRef, shippingSavedAddressId: initial } = subscription;
   const output = el('div', { 'aria-live': 'polite' });
   const pointer = el('p', { 'data-saved-address-pointer': '' }, initial ?? context.t('savedAddressNone'));
   let generation = 0;
   const section = el('section', { 'data-saved-selection': subscriptionRef }, el('h4', {}, context.t('savedAddressSelect')), pointer);
   const load = button(context.t('savedAddressLoad'), async () => {
     const current = ++generation;
-    const result = await actWithNewKey('account.addresses', { action: 'read' });
+    const result = await savedShippingAddresses();
     if (!section.isConnected || current !== generation) return;
     output.replaceChildren();
     if (!result.ok) { append(output, refusal(context, result.code)); return; }
-    const rows = isRecord(result.value) && Array.isArray(result.value.addresses) ? result.value.addresses.filter(isRecord)
-      .filter(row => ['shipping', 'both'].includes(String(row.kind)) && typeof row.addressId === 'string') : [];
+    const rows = result.addresses;
     if (!rows.length) { append(output, el('p', {}, context.t('savedAddressNone'))); return; }
-    append(output, actionForm(context, { operation: 'subscription.savedAddress', submit: 'savedAddressSelect',
-      input: () => ({ subscriptionRef }), resultMessage: () => 'savedAddressSelected',
+    append(output, actionForm(context, { send, submit: 'savedAddressSelect',
+      transform: values => ({ ...values, ...careTarget(subscription),
+        savedUpdatedAt: rows.find(row => row.addressId === values.savedAddressId)?.updatedAt }), resultMessage: () => 'savedAddressSelected',
       fields: [{ name: 'savedAddressId', label: 'savedAddresses', type: 'select', options: rows.map(row =>
         ({ value: String(row.addressId), text: `${row.label || row.line1} · ${row.city}` })) },
         { name: 'reason', label: 'reason', required: false }],
-      onSuccess: value => { if (isRecord(value)) pointer.textContent = typeof value.shippingAddressId === 'string' ? value.shippingAddressId : context.t('savedAddressNone'); } }));
+    }));
   });
   append(section, el('p', {}, context.t('savedAddressEffect')), load, output);
   return section;

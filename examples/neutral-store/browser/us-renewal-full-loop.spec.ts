@@ -781,9 +781,9 @@ for (const width of [0, 390, 1440]) test(width ? `US mixed order renews only the
     await expect(phone).toHaveValue('+14155550123');
     await page.reload();
     await expect(phone).toHaveValue('+14155550123');
-    const addressSection = page.locator('form').filter({ has: page.locator('input[name="subscriptionRef"]') }).first();
+    const addressSection = page.locator(`[data-subscription="${subRow.id}"] form`).filter({ has: page.locator('input[name="line1"]') });
     await expect(addressSection.locator('input[name="subdivisionCode"]')).toBeVisible();
-    await addressSection.locator('input[name="subscriptionRef"]').fill(subRow.id);
+    await expect(addressSection.locator('input[name="subscriptionRef"]')).toHaveCount(0);
     await addressSection.locator('input[name="recipientName"]').fill('Jordan Subscriber');
     await addressSection.locator('input[name="line1"]').fill('1 Market St');
     await addressSection.locator('input[name="postalCode"]').fill('94105');

@@ -30,7 +30,7 @@ import {
 import type { ActionResult } from '../shared/api.ts';
 import { admitCareCommand, assertSubscriptionCare, nativePauseChoices, type SubscriptionCareConfig } from '../shared/renewal-config.ts';
 import { isRecord } from '../shared/offer.ts';
-import { readAccountRenewal } from './account-renewal.ts';
+import { careTransaction, checkCareRevision, CareRefusal, readAccountRenewal } from './account-renewal.ts';
 import { composeOperatorRecovery } from './operator-recovery.ts';
 import { composeAuthenticatedRecovery } from './authenticated-recovery.ts';
 import pg from 'pg';
@@ -1190,12 +1190,6 @@ async function ownedSubscription(pool: pg.Pool, actor: CareActor, subscriptionRe
   return owner?.id;
 }
 const invalidCareInput = () => ({ ...refused('starter_input_invalid'), status: 400 as const });
-const careTransaction = (pool: pg.Pool, begin = 'BEGIN ISOLATION LEVEL READ COMMITTED') => async <T>(work: (db: PgQueryExecutor) => Promise<T>) => {
-  const db = await pool.connect();
-  try { await db.query(begin); const value = await work(db); await db.query('COMMIT'); return value; }
-  catch (error) { await db.query('ROLLBACK'); throw error; }
-  finally { db.release(); }
-};
 function offerAcceptor(pool: pg.Pool, care: SubscriptionCareConfig) {
   const presets = nativePauseChoices(care);
   const preferred = care.retention.pausePreset ?? presets.default;
@@ -1220,6 +1214,7 @@ const feedbackRefusals = {
   reason_conflict: 'starter_cancel_feedback_conflict',
 } as const;
 function admissionRefusal(error: unknown) {
+  if (error instanceof CareRefusal) return refused(error.message);
   if (error instanceof Error && ['starter_subscription_action_not_admitted', 'starter_pause_preset_not_admitted'].includes(error.message)) return refused(error.message);
   throw error;
 }
@@ -1307,7 +1302,13 @@ export function composeSubscriptionCare(pool: pg.Pool, now = () => new Date().to
       lifecycleTerms: context.config.renewal.subscriptionCare.terms,
       retentionReasonCodes: context.config.renewal.subscriptionCare.retentionReasons,
       admitSubscriptionCommand: facts => { if (!direct) admitCareCommand(context.config.renewal.subscriptionCare, facts); },
-      withTransaction: careTransaction(pool, direct ? undefined : 'BEGIN'),
+      withTransaction: work => careTransaction(pool, direct ? undefined : 'BEGIN')(async db => {
+        if ('careRevision' in input && input.careRevision) {
+          await checkCareRevision(db, { ...actor, subscriptionId, revision: input.careRevision, key: context.commandKey,
+            checkCutoff: ['skip', 'slide', 'order_now'].includes(input.action), clock: now });
+        }
+        return work(db);
+      }),
       async futureTerms() { return { outcome: 'refused', reason: 'subscription_command_unsupported_action' }; },
     });
     const base = { actor, subscriptionId, idempotencyKey: context.commandKey, now: now() };
