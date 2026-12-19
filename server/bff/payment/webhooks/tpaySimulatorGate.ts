@@ -37,8 +37,9 @@ export function verifySimulatorWebhookSecret(req: VercelRequest, res: VercelResp
   }
   const raw = Array.isArray(req.headers?.authorization) ? req.headers.authorization[0] : req.headers?.authorization;
   const match = typeof raw === "string" ? /^Bearer\s+(.+)$/i.exec(raw.trim()) : null;
-  const actual = match ? Buffer.from(match[1]!, "utf8") : null;
-  const expected = Buffer.from(secret, "utf8");
+  const encoder = new TextEncoder();
+  const actual = match ? encoder.encode(match[1]!) : null;
+  const expected = encoder.encode(secret);
   if (!actual || actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
     sendBffError(res, "UNAUTHORIZED", `${label} authorization failed`, { details: { feature: "payment-webhook", provider: "simulator" } });
     return false;
