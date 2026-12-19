@@ -932,7 +932,8 @@ whole order as refunded only after reimbursement elsewhere. It moves no money,
 sends no refund email and creates no fiscal reversal. The database-free
 preview leaves both transitions disabled.
 
-If a reply is lost, retry the same request in the drawer. Reopen the order to
+If you lose the reply after placing or releasing a hold, cancelling an order
+or recording a refund, retry that decision in the drawer. Reopen the order to
 verify its status and timeline before making another change. Missing Commerce
 access leaves order details readable and disables changes, including notes.
 To roll back the UI, restore the previous managed build. Keep the audit rows

@@ -23,6 +23,7 @@ import { makeRenewalSchedule, renewalNotice } from '../host/quote-composition.ts
 import { selectConfiguration } from '../owned/store.config.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import { captureState, writeStatesSheet } from './states-sheet.ts';
+import { stubFirst } from './route-stub.ts';
 
 test.skip(!existsSync(new URL('../owned/storefront-proof.json', import.meta.url)), 'Fixture journeys require the owned proof file.');
 let host: ReturnType<typeof createApplication>;
@@ -1935,7 +1936,10 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
       contractVersion: 'commerce.v0', orderId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', status: 'refunded', replayed: true,
     } } });
   });
+  let answerCancellation!: () => void;
+  const cancellationReply = new Promise<void>(resolve => { answerCancellation = resolve; });
   await page.route('**/api/actions/operator.cancelUnpaid', async route => {
+    await cancellationReply;
     commands.push(route.request());
     await route.fulfill({ json: { ok: false, code: 'starter_order_transition_conflict' } });
   });
@@ -1959,7 +1963,8 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await expect(drawer.getByTestId('oms-timeline')).toContainText('Confirmed courier pickup');
 
   await expect(drawer.getByRole('button', { name: 'Record completed external refund' })).toBeDisabled();
-  await page.route('**/api/actions/operator.omsGetOrderDetail', async route => {
+  const detailPath = '**/api/actions/operator.omsGetOrderDetail';
+  await page.route(detailPath, async route => {
     if (commands.length === 3) return route.abort();
     const response = await route.fetch();
     const json = await response.json();
@@ -2028,7 +2033,20 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await expect(reason).toHaveValue('');
   await reason.fill('Buyer requested cancellation');
   await confirm.check();
+  const cancellation = page.waitForRequest('**/api/actions/operator.cancelUnpaid');
   await submit.click();
+  await cancellation;
+  // An inspection completed before the command reply cannot prove a successful reread.
+  await stubFirst(page, detailPath, async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.value.order.customer.email = 'second-read@example.test';
+    json.value.order.actionEligibility.cancelOrder = { allowed: true, reason: null };
+    await route.fulfill({ response, json });
+  });
+  await openOrder2.click();
+  await expect(drawer).toContainText('second-read@example.test');
+  answerCancellation();
   await expect(drawer.getByRole('status')).toContainText('starter_order_transition_conflict');
   await expect(drawer.getByRole('alert')).toContainText('Reopen it');
   await expect(drawer.getByRole('button', { name: 'Cancel unpaid order' })).toBeDisabled();
@@ -2038,6 +2056,30 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await page.keyboard.press('Escape');
   await expect(drawer).toBeHidden();
   await expect(openOrder2).toBeFocused();
+
+  await page.unroute(detailPath);
+  const saveNote = drawer.getByRole('button', { name: 'Save note' });
+  const hold = drawer.getByRole('button', { name: 'Place manual hold' });
+  for (const denied of [false, true]) {
+    await openOrder1.click();
+    await expect(hold).toBeEnabled();
+    if (denied) await stubFirst(page, '**/api/actions/operator.omsAddNote', route =>
+      route.fulfill({ json: { ok: false, code: 'operator_required' } }));
+    let failReread!: () => void;
+    const reread = new Promise<void>(resolve => { failReread = resolve; });
+    const pending = await stubFirst(page, detailPath, async route => { await reread; await route.abort(); });
+    await drawer.getByTestId('oms-note-form').getByRole('textbox').fill('Review shipping details');
+    await saveNote.click();
+    await expect(drawer.getByRole('status')).toContainText(denied ? 'operator_required' : 'Note added.');
+    await expect.poll(() => pending.hits).toBe(1);
+    await expect(hold).toBeDisabled();
+    failReread();
+    await expect(drawer.getByRole('alert')).toContainText('Reopen it');
+    await expect(hold).toBeDisabled();
+    await expect(saveNote).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(drawer).toBeHidden();
+  }
 
   const csvCapRes = await page.request.post(`${origin}/api/actions/operator.omsExportCsv`, {
     headers: { Origin: origin, 'X-Starter-Request': '1', 'Content-Type': 'application/json', 'Idempotency-Key': 'pw-round2-csv-cap-check-01' },

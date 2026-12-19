@@ -32,14 +32,13 @@ export function OrderDetailDrawer({
   readonly extensions: AdminWorkspaceExtensions;
   readonly restoreFocusTo?: () => HTMLElement | null;
   readonly onClose: () => void;
-  readonly onMutated: () => Promise<void>;
+  readonly onMutated: () => Promise<boolean>;
 }) {
   const [noteText, setNoteText] = useState('');
   const [visibility, setVisibility] = useState<'internal' | 'customer'>('internal');
   const [decision, setDecision] = useState<Decision | null>(null);
   const [actionStatus, setActionStatus] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [submittedDetail, setSubmittedDetail] = useState<OmsOrderDetailPayload | null>(null);
+  const [mutation, setMutation] = useState<'ready' | 'busy' | 'stale'>('ready');
   const drawerRef = useRef<HTMLElement | null>(null);
   const mountedRef = useRef(true);
   const activeOrderIdRef = useRef(detail.orderId);
@@ -77,7 +76,8 @@ export function OrderDetailDrawer({
     markRefunded: [t.externalRefund, t.manualRefundEffect],
   } as const;
   const activeHolds = detail.holds.filter(item => item.status === 'active');
-  const stale = submittedDetail === detail;
+  const busy = mutation === 'busy';
+  const stale = mutation === 'stale';
   const locked = busy || Boolean(decision?.retryKey);
   const canSubmit = decision && detail.actionEligibility[decision.action].allowed && decision.reason.trim().length > 0
     && (decision.action !== 'releaseHold' || activeHolds.some(hold => hold.id === decision.holdId));
@@ -87,11 +87,16 @@ export function OrderDetailDrawer({
     setDecision({ action, reason: '', note: '', holdId: '', confirmed: false });
   }
 
+  async function refreshAfterMutation() {
+    const refreshed = await onMutated();
+    setMutation(refreshed ? 'ready' : 'stale');
+  }
+
   async function submitNote(event: FormEvent) {
     event.preventDefault();
     if (busy || stale || decision || !detail.actionEligibility.addNote.allowed || !noteText.trim()) return;
     const orderId = detail.orderId;
-    setBusy(true);
+    setMutation('busy');
     setActionStatus(null);
     const res = await callAdminOp('operator.omsAddNote', {
       orderId,
@@ -100,15 +105,15 @@ export function OrderDetailDrawer({
       locale,
     });
     if (!mountedRef.current || activeOrderIdRef.current !== orderId) return;
-    setBusy(false);
     if (!res.ok) {
       setActionStatus(res.code);
-      if (res.code === 'operator_required') await onMutated();
+      if (res.code === 'operator_required') await refreshAfterMutation();
+      else setMutation('ready');
       return;
     }
     setNoteText('');
     setActionStatus(pl ? 'Notatka zapisana.' : 'Note added.');
-    await onMutated();
+    await refreshAfterMutation();
   }
 
   async function submitDecision(event: FormEvent) {
@@ -119,7 +124,7 @@ export function OrderDetailDrawer({
     const { action } = decision;
     const orderRef = detail.orderId;
     const reason = decision.reason.trim();
-    setBusy(true);
+    setMutation('busy');
     setActionStatus(null);
     const res = action === 'createHold'
       ? await act('operator.hold', { orderRef, reason, ...(decision.note.trim() ? { note: decision.note.trim() } : {}), locale }, key)
@@ -130,7 +135,7 @@ export function OrderDetailDrawer({
     if (!mountedRef.current || activeOrderIdRef.current !== orderRef) return;
     if (!res.ok && (uncertainAction(res) || res.code === 'starter_order_transition_unavailable')) {
       setDecision({ ...decision, retryKey: key });
-      setBusy(false);
+      setMutation('ready');
       return;
     }
     if (res.ok) {
@@ -141,10 +146,8 @@ export function OrderDetailDrawer({
     } else {
       setActionStatus(res.code);
     }
-    setSubmittedDetail(detail);
     setDecision(null);
-    await onMutated();
-    setBusy(false);
+    await refreshAfterMutation();
   }
 
   return h('aside', {
@@ -176,7 +179,7 @@ export function OrderDetailDrawer({
     h('h4', null, pl ? 'Akcje OMS' : 'OMS actions'),
     detail.actionEligibility.addNote.reason === 'commerce_operator_required'
       ? h('p', null, pl ? 'Zmiany wymagają uprawnień operatora Commerce.' : 'Order changes require a Commerce operator account.') : null,
-    stale && !busy ? h('p', { role: 'alert' },
+    stale ? h('p', { role: 'alert' },
       pl ? 'Nie udało się odświeżyć zamówienia. Otwórz je ponownie.' : 'The order could not be refreshed. Reopen it before making another change.') : null,
     decision ? h('form', { onSubmit: submitDecision, 'data-testid': 'oms-decision' },
       h('h5', null, `${actions[decision.action][0]} · ${detail.orderNumber ?? detail.orderId} · ${amount}`),
