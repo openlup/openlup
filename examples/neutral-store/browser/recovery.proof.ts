@@ -68,5 +68,8 @@ test('recurring link is captured before application requests, signs in and autho
   await expect(page.locator('main')).toContainText(demoRecoveryConfiguration.states.awaiting_confirmation[market.defaultLocale]);
   await page.getByRole('button', { name: copy[market.defaultLocale].repairAction, exact: true }).click();
   await expect(page.locator('main')).toContainText(demoRecoveryConfiguration.states.authorized_retry[market.defaultLocale]);
+  await expect(page.getByRole('button', { name: copy[market.defaultLocale].repairAction, exact: true })).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator('main')).toContainText(demoRecoveryConfiguration.states.authorized_retry[market.defaultLocale]);
   expect(page.url().includes(material.token)).toBe(false);
 });

@@ -27,7 +27,8 @@ const renewalReview = `WITH cases AS (
          r.id AS obligation_id, r.attempt_sequence,
          COALESCE(r.failure_class, op.terminal_reason) AS failure_code,
          GREATEST(op.updated_at, r.updated_at) AS updated_at,
-         CASE WHEN r.id IS NULL THEN 'refused'
+         CASE WHEN r.state = 'prepared' THEN 'retry_processing'
+              WHEN r.id IS NULL THEN 'refused'
               WHEN r.next_retry_at IS NULL OR s.status <> 'active'
                 OR d.status IS DISTINCT FROM 'open' OR d.retry_attempt <> r.retry_attempt
                 OR op.cycle_snapshot->'pricingSnapshot'->>'pricingMode' = 'net_fixed'
@@ -49,8 +50,8 @@ const renewalReview = `WITH cases AS (
                         WHERE w.renewal_operation_id = op.id AND w.state = 'closed'
                           AND w.block_reason = 'schedule_superseded')
      ))
-     AND i.status IS DISTINCT FROM 'settled'
-     AND (r.id IS NULL OR r.state = 'waiting')
+     AND (i.status IS DISTINCT FROM 'settled' OR r.state = 'prepared')
+     AND (r.id IS NULL OR r.state IN ('waiting','prepared'))
      AND (d.id IS NULL OR d.status IN ('open', 'expired'))
 )`;
 

@@ -76,6 +76,7 @@ export function DunningView({
   const unknown = pl ? 'brak danych' : 'unknown';
   const states: Record<string, string> = {
     retry_scheduled: pl ? 'Próba zaplanowana' : 'Retry scheduled',
+    retry_processing: pl ? 'Sprawdź wynik próby przed ponowieniem' : 'Reconcile the pending attempt before retrying',
     retry_queued: pl ? 'Płatność oczekuje' : 'Payment pending',
     refused: pl ? 'Odmowa' : 'Refused',
     review_required: pl ? 'Wymaga weryfikacji' : 'Review required',

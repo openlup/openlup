@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { storefrontAnchor } from '@openlup/platform/storefront';
-import { recoverSubscriptionPayment, recoveryStateText } from '@starter/shared/account-client';
+import { readRecoveryView, recoveryDetail, recoveryStateText, type RecoveryView } from '@starter/shared/account-client';
 import type { StoreConfig } from '@starter/shared/config';
 import type { Locale } from '@starter/shared/locales';
 import { routes } from '@starter/shared/routes';
@@ -23,14 +23,16 @@ const repairCopy = {
 const tr = (locale: Locale, key: keyof typeof repairCopy) => repairCopy[key][(locale as string) === 'pl' ? 1 : 0];
 
 export function PaymentRepairView({ config, locale }: { config: StoreConfig; locale: Locale }) {
-  const [state, setState] = useState<Awaited<ReturnType<typeof recoverSubscriptionPayment>> | null>(null);
+  const [view, setView] = useState<RecoveryView | null>(null);
+  const state = view?.state;
   const reqSeqRef = useRef(0);
   const mountedRef = useRef(true);
 
   const run = (mode: 'read' | 'authorize') => {
     const seq = ++reqSeqRef.current;
-    void recoverSubscriptionPayment(mode, locale, config).then(next => {
-      if (mountedRef.current && seq === reqSeqRef.current) setState(next);
+    setView(null);
+    void readRecoveryView(mode, locale, mode === 'authorize' ? view?.renewal?.orderRef : undefined).then(next => {
+      if (mountedRef.current && seq === reqSeqRef.current) setView(next);
     });
   };
 
@@ -51,6 +53,7 @@ export function PaymentRepairView({ config, locale }: { config: StoreConfig; loc
         {...(state === 'login_required' ? { [attribute.state]: anchorState.sign_in_required } : {})}
       >
         <p>{state ? recoveryStateText(config, state, locale) : tr(locale, 'loading')}</p>
+        {view && recoveryDetail(view, locale) && <p>{recoveryDetail(view, locale)}</p>}
         <div className="actions">
           {state === 'login_required' && (
             <a className="button-link" {...{ [attribute.action]: action.sign_in }} href={routes.auth[locale]}>
@@ -62,7 +65,7 @@ export function PaymentRepairView({ config, locale }: { config: StoreConfig; loc
               {tr(locale, 'authorizeRetry')}
             </button>
           )}
-          <button type="button" className="secondary" onClick={() => run('read')}>
+          <button type="button" className="secondary" disabled={!view} onClick={() => run('read')}>
             {tr(locale, 'refreshStatus')}
           </button>
           <a href={routes.support[locale]}>{tr(locale, 'supportLink')}</a>

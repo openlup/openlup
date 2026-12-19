@@ -6,7 +6,6 @@ import type { ApplicationBindings, ActionContext } from './bindings.ts';
 import { isUuid, sameUuid } from './recurring-fence.ts';
 
 const refused = (code = 'starter_recovery_unavailable') => ({ ok: false as const, code });
-const success = (state: string) => ({ ok: true as const, value: { state } });
 export const isRecoveryToken = (value: unknown): value is string => operationTypes['payment.recover'].input.shape.token.safeParse(value, { jitless: true }).success;
 
 /** Positive ownership chain. Neither URL shape nor order mode establishes it. */
@@ -14,6 +13,11 @@ async function readOwned(db: PoolClient, tokenHash: string, context: ActionConte
   return (await db.query(`SELECT token.id AS token_id, orders.id AS order_id, cases.id AS case_id,
       obligation.id AS obligation_id, operation.id AS operation_id, subscription.id AS subscription_id,
       subscription.status AS subscription_status, cases.status AS case_status, obligation.state,
+      orders.total_amount_minor, orders.currency_code,
+      operation.cycle_snapshot->'pricingSnapshot'->>'pricingMode' AS pricing_mode,
+      CASE WHEN obligation.state='prepared' AND terms.settlement_channel_key='sandbox'
+        THEN public.payment_simulator_read_attempt(intent.id,NULL)->>'requestKey'=prep.receipt_key
+        ELSE false END AS dispatched,
       orders.status AS order_status, intent.status AS intent_status, obligation.next_retry_at,
       token.revoked_at IS NULL AND token.expires_at>now() AS active_token,
       method.health_state,method.method_ref,method.evidence_ref,
@@ -39,6 +43,8 @@ async function readOwned(db: PoolClient, tokenHash: string, context: ActionConte
     LEFT JOIN public.subscription_renewal_terms terms ON terms.subscription_id=subscription.id
     LEFT JOIN public.subscription_retry_recovery_authorizations grant_row ON grant_row.obligation_id=obligation.id
       AND grant_row.token_id=token.id AND grant_row.retry_attempt=obligation.retry_attempt
+    LEFT JOIN public.subscription_retry_receipts prep ON prep.obligation_id=obligation.id
+      AND prep.kind='prepare' AND prep.attempt_sequence=obligation.attempt_sequence
     LEFT JOIN public.subscription_retry_receipts receipt ON receipt.obligation_id=obligation.id
       AND receipt.kind='schedule' AND receipt.receipt_key='starter-recovery:'||grant_row.id::text
       AND receipt.input->>'authorizationId'=grant_row.id::text
@@ -52,7 +58,7 @@ export function composeAuthenticatedRecovery(pool: Pool, options?: { channelKey?
   return {
     'payment.recover': async (payload, context) => {
       if (!context.actor.customerRef || !context.actor.principalRef) return refused('customer_session_required');
-      if (Object.keys(payload).some(key => !['locale', 'token', 'action', 'orderRef', 'caseRef', 'operationRef'].includes(key))
+      if (Object.keys(payload).some(key => !['locale', 'token', 'action', 'orderRef', 'caseRef', 'operationRef', 'includeDetails'].includes(key))
         || !isRecoveryToken(payload.token)
         || !operationTypes['payment.recover'].input.shape.action.safeParse(String(payload.action ?? 'authorize'), { jitless: true }).success
         || ['orderRef', 'caseRef', 'operationRef'].some(key => payload[key] !== undefined && !isUuid(payload[key]))) return refused();
@@ -72,15 +78,19 @@ export function composeAuthenticatedRecovery(pool: Pool, options?: { channelKey?
         if (!row || (payload.orderRef !== undefined && !sameUuid(payload.orderRef, row.order_id))
           || (payload.caseRef !== undefined && !sameUuid(payload.caseRef, row.case_id))
           || (payload.operationRef !== undefined && !sameUuid(payload.operationRef, row.operation_id))) return refused();
+        const success = (state: string, phase?: string) => ({ ok: true as const, value: { state,
+          ...(payload.includeDetails === true ? { renewal: { orderRef: row.order_id, subscriptionRef: row.subscription_id,
+            total: { amountMinor: Number(row.total_amount_minor), currency: row.currency_code }, ...(phase ? { phase } : {}) } } : {}) } });
         // Only an owned durable schedule receipt may reconcile a consumed token.
         if (row.authorization_id && row.scheduled) {
-          const state = row.state === 'recovered' && row.case_status === 'recovered'
-            && ['paid', 'fulfillment_pending'].includes(row.order_status) && row.intent_status === 'settled'
-            ? 'recovered' : row.state === 'prepared' ? 'awaiting_confirmation' : 'authorized_retry';
-          await db.query('COMMIT');
-          return success(state);
+          if (row.state === 'recovered' && row.case_status === 'recovered'
+            && ['paid', 'fulfillment_pending', 'fulfilled'].includes(row.order_status) && row.intent_status === 'settled') return success('recovered');
+          if (row.subscription_status !== 'active' || row.case_status !== 'open' || row.order_status !== 'pending_payment'
+            || row.intent_status === 'settled' || row.pricing_mode === 'net_fixed') return success('authorized_retry', 'review_required');
+          if (row.state === 'prepared') return success('authorized_retry', row.dispatched ? 'dispatched' : 'processing');
+          return success('authorized_retry', row.state === 'waiting' && row.next_retry_at ? 'scheduled' : 'review_required');
         }
-        if (row.active_token !== true || row.subscription_status !== 'active' || row.case_status !== 'open'
+        if (row.pricing_mode === 'net_fixed' || row.active_token !== true || row.subscription_status !== 'active' || row.case_status !== 'open'
           || row.state !== 'waiting' || row.order_status !== 'pending_payment' || row.intent_status !== 'failed') return refused();
         if (row.health_state !== 'healthy' || !row.method_ref || !row.evidence_ref
           || row.settlement_channel_key !== channelKey || !row.authorization_ref || !row.unattended_charge_authorized_at) {
@@ -99,7 +109,7 @@ export function composeAuthenticatedRecovery(pool: Pool, options?: { channelKey?
         const committed = await readOwned(db, hash, context);
         if (committed?.scheduled !== true) return refused();
         await db.query('COMMIT');
-        return success('authorized_retry');
+        return success('authorized_retry', 'scheduled');
       } catch { return refused(); }
       finally { await db.query('ROLLBACK').catch(() => {}); db.release(); }
     },

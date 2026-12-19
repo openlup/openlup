@@ -457,6 +457,10 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
     expect(authorized).toHaveLength(1); expect(authorized[0].method_evidence_ref).toBe('sandbox:repair-evidence');
     expect((await runtime.query('SELECT status FROM public.commerce_orders WHERE id=$1', [f.row.orderId])).rows[0].status).toBe('pending_payment');
     await stopHost(); await startHost(); await signIn(f.email);
+    const details = { token: raw, action: 'read', includeDetails: true, orderRef: f.row.orderId };
+    expect(await call('payment.recover', details, f.email)).toMatchObject({ ok: true, value: {
+      state: 'authorized_retry', renewal: { phase: 'scheduled', orderRef: f.row.orderId, subscriptionRef: f.subscriptionId,
+        total: { amountMinor: expect.any(Number), currency: expect.any(String) } } } });
     const replay = await digest();
     expect(await call('payment.recover', { token: raw }, f.email)).toEqual(result);
     expect(await digest()).toBe(replay);
@@ -478,7 +482,7 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
               unattendedChargeAuthorizedAt: f.due.unattendedChargeAuthorizedAt, payerAccountRef: f.due.payerAccountRef,
               methodRef: String(f.method.methodRef), methodEvidenceRef: 'sandbox:repair-evidence' }, at: new Date().toISOString() });
           await simulator.recordObservation({ attemptId: attempt.id, idempotencyKey: `${input.executionIdempotencyKey}:observation`, outcome: 'captured', occurredAt: attempt.dispatchedAt });
-          return { status: 'pending', externalAttemptRef: attempt.id };
+          throw new Error('test_reply_lost_after_dispatch');
         },
         readOutcome: async (prepared, snapshot) => {
           const attempt = await simulator.readAttempt({ settlementIntentId: prepared.settlementIntentId });
@@ -495,7 +499,14 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
         },
       }, failureTemplate: 'failed', recoveredTemplate: 'recovered', recoveryPath: '/account/payment/recover', classifyFailure: () => 'temporary' };
     const driver = subscriptions.createNativeRetryDriver(options);
-    expect(await driver.run(new Date().toISOString(), 50)).toContainEqual({ operationId: f.operationId, status: 'succeeded' });
+    expect(await driver.run(new Date().toISOString(), 50)).toContainEqual(expect.objectContaining({ operationId: f.operationId, status: 'error' }));
+    for (const action of ['read', 'authorize']) {
+      expect(await call('payment.recover', { ...details, action }, f.email)).toMatchObject({
+        ok: true, value: { state: 'authorized_retry', renewal: { phase: 'dispatched' } } });
+    }
+    const later = new Date(Date.now() + 60_000).toISOString();
+    expect(await driver.run(later, 50)).toContainEqual({ operationId: f.operationId, status: 'succeeded' });
+    await driver.run(later, 50);
     expect(executions).toBe(1);
     expect(await call('payment.recover', { token: raw, action: 'read' }, f.email)).toEqual({ ok: true, value: { state: 'recovered' } });
     expect((await runtime.query('SELECT status FROM public.subscriptions WHERE id=$1', [f.subscriptionId])).rows[0].status).toBe('active');
