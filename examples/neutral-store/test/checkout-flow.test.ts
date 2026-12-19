@@ -5,6 +5,7 @@ import { setImmediate } from 'node:timers/promises';
 import type { ActionInput, ActionResult, ManagedOperation, Operation } from '../shared/api.ts';
 import { createCheckoutFlow, recoveryLineage, type CheckoutFlow, type CheckoutFlowOptions, type PaymentAction, type ReviewInput } from '../shared/checkout-flow.ts';
 import { completionHandoffPath, createCredentialStore, handoffToCompletion, purchaseRecordKey } from '../shared/checkout-credentials.ts';
+import { receiptAccountPath } from '../shared/checkout-browser.ts';
 import { routes } from '../shared/routes.ts';
 import { checkoutRecordKey } from '../shared/storefront-bindings.ts';
 import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
@@ -1095,10 +1096,22 @@ for (const pending of [true, false]) {
         ...(pending ? { activationPending: true } : {}) })] } });
     flow.begin();
     await settle();
-    assert.equal(flow.getSnapshot().payment.kind, pending ? 'paid_pending_activation' : 'paid');
+    const payment = flow.getSnapshot().payment;
+    assert.equal(payment.kind, pending ? 'paid_pending_activation' : 'paid');
+    assert.ok(payment.kind === 'paid' || payment.kind === 'paid_pending_activation');
+    assert.equal(receiptAccountPath(payment.details, '/account'), '/account?order=' + latest);
     assert.deepEqual(ops(), ['checkout.recovery']);
   });
 }
+
+test('the receipt links a direct order or a validated paid recovery only', () => {
+  const recovered = { originalOrderRef: original, latestOrderRef: latest, terminalStatus: 'paid', recoverable: false };
+  assert.equal(receiptAccountPath({ orderRef: original }, '/account'), '/account?order=' + original);
+  for (const change of [{ terminalStatus: 'cancelled' }, { recoverable: true }, { originalOrderRef: undefined },
+    { paidOrder: { orderId: original } }, { latestOrderRef: latest + '&other=1' }]) {
+    assert.equal(receiptAccountPath({ ...recovered, ...change }, '/account'), '/account');
+  }
+});
 
 test('a reply that arrives after disposal changes nothing and sends nothing', async t => {
   let release!: (value: ActionResult) => void;

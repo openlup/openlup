@@ -1394,7 +1394,8 @@ describe.sequential('binds a mixed test card capture to its original card and re
   });
 
   it('resumes and renews a mixed cart', () => exerciseCard('mixed'), 120_000);
-  it('restores partially activated purchase groups', () => exerciseCard('restore'), 120_000);
+  // Only this case provisions a second store and replays its restore before renewing the original.
+  it('restores partially activated purchase groups', () => exerciseCard('restore'), 240_000);
   it('fences a group before its method receipt', () => exerciseCard('fence'), 120_000);
   it('renews choice boxes alone and in groups', () => exerciseCard('boxes'), 120_000);
 });
@@ -1837,6 +1838,25 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
       const principal = randomUUID();
       const customer = (await installer!.query(`UPDATE public.clients SET principal_id=$2
         WHERE id=(SELECT client_id FROM public.subscriptions WHERE id=$1) RETURNING id`, [long.id, principal])).rows[0].id;
+      if (box) {
+        const owner = { config, actor: { ...actor, principalRef: principal, customerRef: customer }, commandKey: randomUUID() };
+        const detail = await bindings.actions['account.orderDetail']({ orderRef: orderId, locale: 'en' }, owner);
+        expect(detail).toMatchObject({ ok: true, value: { order: { orderId, total: { amountMinor: 6434 },
+          groups: [28, 56].map(cadenceDays => ({ cadenceDays, status: 'active' })),
+          purchaseLines: expect.arrayContaining([expect.objectContaining({ mode: 'subscription', cadenceDays: 56 })]),
+        } } });
+        const { orderDetailResult } = await installed('shared/account-operation-schemas.ts');
+        orderDetailResult.parse(detail.value);
+        expect(await bindings.actions['account.orderDetail']({ orderRef: orderId, locale: 'en' },
+          { ...owner, actor: { ...owner.actor, principalRef: randomUUID() } }))
+          .toEqual({ ok: false, code: 'starter_order_not_found' });
+        const { readAccountRenewal } = await installed('host/account-renewal.ts');
+        const { subscriptions } = await readAccountRenewal(runtime, { principalId: principal, clientId: customer });
+        expect(subscriptions).toEqual(expect.arrayContaining([28, 56].map(cadenceDays => expect.objectContaining({
+          nextCharge: expect.objectContaining({ cadenceDays, amountMinor: cadenceDays === 28 ? 5500 : 1500,
+            items: expect.arrayContaining([expect.objectContaining({ sku: expect.any(String) })]) }),
+        }))));
+      }
       if (!box) {
         await rotateDefault();
         expect(await paymentEvent(capture, true)()).toMatchObject({ status: 200 });
@@ -1851,12 +1871,88 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         const first = await read(short.id);
         expect(first).toMatchObject({ line1: input.line1, subdivisionCode: 'CA' });
         expect(await read(long.id)).toEqual(first);
-        const address = { subscriptionRef: long.id, recipientName: 'Example Buyer', line1: '2 Market Street',
-          city: input.city, postalCode: input.postalCode, phone: input.phone, countryCode: 'US', subdivisionCode: 'CA' };
         const customerContext = { config, actor: { ...actor, principalRef: principal, customerRef: customer }, commandKey: randomUUID() };
-        const save = () => bindings.actions['subscription.address'](address, customerContext);
-        expect(await save()).toMatchObject({ ok: true });
-        expect(await save()).toMatchObject({ ok: true });
+        const fresh = () => ({ ...customerContext, commandKey: randomUUID() });
+        const schedules = async () => {
+          const result = await dispatchAction(bindings, 'account.read', {}, fresh());
+          expect(result).toMatchObject({ ok: true });
+          return result.value.renewal.subscriptions;
+        };
+        const before = await schedules();
+        const agreement = (rows: typeof before, id: string) => rows.find((row: { subscriptionId: string }) => row.subscriptionId === id);
+        const original = agreement(before, long.id);
+        expect(original.careRevision).toMatch(/^[a-f0-9]{64}$/);
+        const accepted = async () => (await installer!.query(`SELECT o.*, (SELECT jsonb_agg(p ORDER BY p.id)
+          FROM public.fulfillment_shipments p WHERE p.order_id=o.id) AS parcels
+          FROM public.commerce_orders o WHERE o.id=$1`, [orderId])).rows;
+        const history = await accepted();
+        const address = { subscriptionRef: long.id, careRevision: original.careRevision, recipientName: 'Example Buyer',
+          line1: '2 Market Street', city: input.city, postalCode: input.postalCode, phone: input.phone, countryCode: 'US', subdivisionCode: 'CA' };
+        expect(await bindings.actions['subscription.savedAddress']({ subscriptionRef: long.id, careRevision: original.careRevision,
+          savedAddressId: randomUUID(), savedUpdatedAt: new Date().toISOString() }, fresh()))
+          .toMatchObject({ ok: false, code: 'starter_address_region_required' });
+        // Commit a book edit on a second connection between review and native selection.
+        const { composeAccountPreferences } = await installed('host/e4-composition.ts');
+        const bookContext = () => ({ ...fresh(), config: configurations.supplements! });
+        const writeBook = async (line1: string, addressId?: string) => {
+          const result = await bindings.actions['account.addresses']({ action: 'upsert', kind: 'shipping',
+            ...(addressId && { addressId }), line1, city: 'Example City', postalCode: 'AB1234', country: 'ZZ' }, bookContext());
+          expect(result).toMatchObject({ ok: true });
+          return result.value.addresses[0];
+        };
+        const saved = await writeBook('Saved Street 1');
+        const racing = composeAccountPreferences({ async connect() {
+          const db = await runtime!.connect();
+          return { release: () => db.release(), async query(sql: string, values?: unknown[]) {
+            if (sql.includes('subscription_select_saved_shipping_address')) {
+              await writeBook('Changed Street 2', saved.addressId);
+            }
+            return db.query(sql, values);
+          } };
+        } });
+        const savedInput = { subscriptionRef: long.id, careRevision: original.careRevision,
+          savedAddressId: saved.addressId, savedUpdatedAt: saved.updatedAt };
+        expect(await racing['subscription.savedAddress'](savedInput, bookContext()))
+          .toMatchObject({ ok: false, code: 'starter_subscription_stale' });
+        expect(agreement(await schedules(), long.id)).toEqual(original);
+        const save = () => dispatchAction(bindings, 'subscription.address', address, customerContext);
+        expect(await save()).toMatchObject({ ok: true, value: { appliesFrom: 'next_parcel', replayed: false } });
+        expect(await save()).toMatchObject({ ok: true, value: { replayed: true } });
+        expect(await bindings.actions['subscription.address'](address, fresh())).toMatchObject({ ok: false, code: 'starter_subscription_stale' });
+        const skip = { subscriptionRef: long.id, careRevision: original.careRevision, action: 'skip' };
+        expect(await bindings.actions['subscription.command'](skip, fresh())).toMatchObject({ ok: false, code: 'starter_subscription_stale' });
+        const change = (input: object) => bindings.actions['subscription.command']({ subscriptionRef: long.id, ...input }, fresh());
+        expect(await change({ action: 'pause', pausePreset: '2_weeks' })).toMatchObject({ ok: true });
+        const paused = agreement(await schedules(), long.id);
+        expect(await change({ action: 'set_pause_resume_date', mode: 'extend' })).toMatchObject({ ok: true });
+        expect(await change({ action: 'resume', careRevision: paused.careRevision }))
+          .toMatchObject({ ok: false, code: 'starter_subscription_stale' });
+        const extended = agreement(await schedules(), long.id);
+        expect(Date.parse(extended.pause.pauseEndsAt) - Date.parse(paused.pause.pauseEndsAt)).toBe(14 * 86400000);
+        expect(await change({ action: 'resume', careRevision: extended.careRevision })).toMatchObject({ ok: true });
+        const current = agreement(await schedules(), long.id);
+        expect(current.effectiveAddress).toMatchObject({ appliesFrom: 'next_parcel' });
+        expect(current.nextCharge).toEqual(original.nextCharge);
+        const { composeSubscriptionCare } = await installed('host/native-composition.ts');
+        const at = (delta: number) => composeSubscriptionCare(runtime,
+          () => new Date(Date.parse(current.editCutoffAt) + delta).toISOString());
+        const reviewed = { ...skip, careRevision: current.careRevision };
+        expect(await at(0)(reviewed, fresh())).toMatchObject({ ok: false, code: 'subscription_edit_window_closed' });
+        const key = fresh();
+        expect(await at(-1)(reviewed, key)).toMatchObject({ ok: true, replayed: false });
+        expect(await at(1)(reviewed, key)).toMatchObject({ ok: true, replayed: true });
+        const after = await schedules();
+        expect(agreement(after, short.id)).toEqual(agreement(before, short.id));
+        const skipped = agreement(after, long.id);
+        expect(Date.parse(skipped.nextCycleAt) - Date.parse(original.nextCycleAt)).toBe(56 * 86400000);
+        await installer!.query("UPDATE public.subscription_cycles SET scheduled_at=$2 WHERE subscription_id=$1 AND status='paid'",
+          [long.id, skipped.nextCycleAt]);
+        expect(await bindings.actions['subscription.address']({ ...address, careRevision: skipped.careRevision }, fresh()))
+          .toMatchObject({ ok: false, code: 'payment_blocked' });
+        expect(await bindings.actions['subscription.command']({ ...skip, careRevision: skipped.careRevision }, fresh()))
+          .toMatchObject({ ok: false, code: 'subscription_lifecycle_payment_blocked' });
+        expect(await accepted()).toEqual(history);
+        expect(attempts).toHaveLength(start + 1);
         expect(await read(long.id)).toMatchObject({ line1: address.line1, subdivisionCode: 'CA' });
         expect(await read(short.id)).toEqual(first);
       }
@@ -1883,6 +1979,40 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         expect(attempts).toHaveLength(before + selected.length);
       }
       expect(new Set(attempts.slice(start).map(row => row.key)).size).toBe(4);
+      if (box) {
+        const editor = { config, actor: { ...actor, principalRef: principal, customerRef: customer }, commandKey: randomUUID() };
+        const read = async () => (await bindings.actions['account.read']({}, editor)).value.subscriptionEditors;
+        const before = await read();
+        const find = (rows: typeof before, id: string) => rows.find((row: { subscriptionId: string }) => row.subscriptionId === id);
+        const boxEditor = find(before, short.id);
+        expect(boxEditor).toMatchObject({ canEditUpcomingPackage: true, bundles: [{ editable: true,
+          groups: [{ quantity: 2, skus: [sku, other] }, { quantity: 4, skus: [config.offer.products[2]!.sku] }] }] });
+        const request = { subscriptionId: short.id, expectedTemplateVersion: boxEditor.templateVersion, action: 'edit_checkout_bundle',
+          bundleLineKey: 'short', choices: [{ sku: other, quantity: 2 }, { sku: config.offer.products[2]!.sku, quantity: 4 }] };
+        const review = await bindings.actions['subscription.preview']({ request }, editor);
+        expect(review).toMatchObject({ ok: true, value: { effectiveCycleAt: boxEditor.nextCycleAt,
+          shipping: { currentMinor: 500, proposedMinor: 500 }, taxMinor: null, newTotal: { amountMinor: 5500 } } });
+        const accepted = { request: { ...request, quoteAcceptance: review.value.quoteAcceptance } };
+        expect(await bindings.actions['subscription.command'](accepted, editor)).toMatchObject({ ok: true, value: { status: 'applied' } });
+        expect(await bindings.actions['subscription.command'](accepted, editor)).toMatchObject({ ok: true, value: { status: 'replayed' } });
+        const after = await read();
+        expect(find(after, short.id)).toMatchObject({ templateVersion: boxEditor.templateVersion + 1,
+          bundles: [{ choices: request.choices }] });
+        expect(find(after, long.id)).toEqual(find(before, long.id));
+        expect(await duties()).toEqual([short, long]);
+        // Keep the original day 28 and 56 witnesses above. At day 84 the new allocation
+        // changes per-line tax rounding by one cent while the net agreement is unchanged.
+        await due([short.id], 2);
+        expect((await run(Date.now())).renewals).toContainEqual(
+          expect.objectContaining({ subscriptionId: short.id, status: 'awaiting_provider' }));
+        expect(attempts).toHaveLength(start + 5);
+        const third = attempts[start + 4]!;
+        expect(third.amount).toBe(5898);
+        expect(await bindings.actions['subscription.preview']({ request: { ...request,
+          expectedTemplateVersion: boxEditor.templateVersion + 1 } }, editor)).toMatchObject({ ok: false, code: 'cycle_locked' });
+        expect(await paymentEvent(third)()).toMatchObject({ status: 200 });
+        expect(find(await read(), long.id)).toEqual(find(before, long.id));
+      }
       if (!box) {
         decline = true;
         await due([long.id], 2);
@@ -1976,6 +2106,11 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
       const customerRef = (await installer!.query(`UPDATE public.clients SET principal_id=$2
         WHERE id=(SELECT client_id FROM public.subscriptions WHERE id=$1) RETURNING id`, [sub, principalRef])).rows[0].id;
       const editor = { config, actor: { principalRef, customerRef, operatorRef: null }, commandKey: randomUUID() };
+      const history = await bindings.actions['account.orderDetail']({ orderRef, locale: 'en' }, editor);
+      expect(history).toMatchObject({ ok: true, value: { order: { orderId: orderRef, total: { amountMinor: 6434 },
+        discount: { amountMinor: 500 }, tax: { amountMinor: 434 }, groups: [],
+        purchaseLines: expect.arrayContaining([expect.objectContaining({ mode: 'one_time' })]),
+      } } });
       const edit = (first: string, version: number) => ({
         subscriptionId: sub, expectedTemplateVersion: version, action: 'edit_checkout_bundle', bundleLineKey: 'box',
         choices: [{ sku: first, quantity: 2 }, { sku: sample, quantity: 4 }],
@@ -1986,11 +2121,26 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         expect(review).toMatchObject({ ok: true, value: { newTotal: { currency: 'USD', amountMinor: 5500 } } });
         const confirmed = { request: { ...request, quoteAcceptance: review.value.quoteAcceptance } };
         const save = () => bindings.actions['subscription.command'](confirmed, editor);
+        if (version === 1) {
+          for (const [a, b] of [[2, 3], [2, 5], [3, 3]]) {
+            const invalid = { ...request, choices: [{ sku: first, quantity: a }, { sku: sample, quantity: b }] };
+            expect(await bindings.actions['subscription.preview']({ request: invalid }, editor)).toMatchObject({ ok: false });
+            expect(await bindings.actions['subscription.command']({ request: { ...invalid, quoteAcceptance: review.value.quoteAcceptance } },
+              editor)).toMatchObject({ ok: false });
+          }
+          await installer!.query('UPDATE public.catalog_bundle_prices SET target_price_minor=5100 WHERE bundle_id=$1', [bundleId]);
+          expect(await save()).toMatchObject({ ok: false, code: 'starter_quote_refresh_required' });
+          await installer!.query('UPDATE public.catalog_bundle_prices SET target_price_minor=5000 WHERE bundle_id=$1', [bundleId]);
+          const fresh = await bindings.actions['subscription.preview']({ request }, editor);
+          expect(fresh).toMatchObject({ ok: true });
+          confirmed.request.quoteAcceptance = fresh.value.quoteAcceptance;
+        }
         expect(await bindings.actions['subscription.command']({ request: { ...confirmed.request,
           quoteAcceptance: 'not-a-review' } }, editor)).toMatchObject({ ok: false, code: 'starter_quote_refresh_required' });
         expect(await save()).toMatchObject({ ok: true, value: { status: 'applied', templateVersion: version + 1 } });
         expect(await save()).toMatchObject({ ok: true, value: { status: 'replayed', templateVersion: version + 1 } });
         editor.commandKey = randomUUID();
+        expect(await save()).toMatchObject({ ok: false, code: 'subscription_edit_stale_template' });
       };
       await swap(swapSku, 1);
       await installer!.query("UPDATE public.subscription_cycles SET scheduled_at=now()-interval '29 days' WHERE subscription_id=$1", [sub]);

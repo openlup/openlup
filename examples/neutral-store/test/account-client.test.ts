@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { configurations } from '../owned/store.config.ts';
+import { configuredLocales } from '../shared/locales.ts';
 import { routes } from '../shared/routes.ts';
 import {
-  createCareWriteTracker, evaluateStarterSubscriptionAction, friendlyAccountError, needsUSAddressRegion,
+  addressRemedy, careEffect, chargeTimingDate, createCareWriteTracker, evaluateStarterSubscriptionAction, friendlyAccountError, needsUSAddressRegion,
   normalizeOptionalFields, requiresChargeTimingConfirmation, resolveOrderRecoveryRoute, resolvePostAuthDestination, safeAccountReturn,
   shouldInvalidateSaveOffer, startOrderRecovery, submitCareCommand, timelineEventLabel,
 } from '../shared/account-client.ts';
@@ -14,6 +15,23 @@ const baseSub: PortalSubscription = {
   editCutoffAt: '2026-12-18T12:00:00.000Z', blocker: null, action: null,
   payment: { healthState: 'healthy' }, pause: null, winback: null, saveOfferGeneration: 'a'.repeat(64),
 };
+
+for (const locale of configuredLocales) test(`${locale}: address remedies distinguish cycle locks and invalid inputs from payment and offer errors`, () => {
+  const expected = {
+    en: { lock: /locked.*after processing/u, address: /address/u, saved: /Reload/u, region: /state or region/u, payment: /payment method/u },
+    pl: { lock: /zablokowana.*po zakończeniu przetwarzania/u, address: /adres/u, saved: /Wczytaj/u, region: /stan lub region/u, payment: /metodę płatności/u },
+  }[locale];
+  for (const [op, lock] of [['subscription.address', 'payment_blocked'], ['subscription.savedAddress', 'starter_payment_blocked']] as const) {
+    assert.match(addressRemedy(op, lock, locale)!, expected.lock);
+    assert.match(addressRemedy(op, 'starter_input_invalid', locale)!, expected.address);
+    assert.equal(addressRemedy(op, 'starter_subscription_stale', locale), undefined);
+  }
+  assert.match(addressRemedy('subscription.savedAddress', 'starter_address_invalid', locale)!, expected.saved);
+  assert.match(addressRemedy('subscription.address', 'starter_input_invalid', locale)!, expected.region);
+  assert.equal(addressRemedy('subscription.acceptSaveOffer', 'starter_input_invalid', locale), undefined);
+  assert.equal(addressRemedy('subscription.command', 'payment_blocked', locale), undefined);
+  assert.match(friendlyAccountError('payment_blocked', locale), expected.payment);
+});
 
 test('save-offer invalidates on generation drift or non-cancellable status', () => {
   assert.equal(shouldInvalidateSaveOffer('a'.repeat(64), 'a'.repeat(64), 'active'), false);
@@ -55,9 +73,27 @@ test('post-auth destination rejects external or non-account redirects and priori
   assert.equal(resolvePostAuthDestination(locale, `${account}?sub=s1`, null), `${account}?sub=s1`);
   assert.equal(resolvePostAuthDestination(locale, `${cart}?mode=subscription`, null), `${cart}?mode=subscription`);
   assert.equal(resolvePostAuthDestination(locale, `${account}?sub=s1`, 'A'.repeat(43)), routes.repair[locale]);
+  const order = '44444444-4444-4444-8444-444444444444';
+  const continuation = safeAccountReturn(locale, '?order=' + order + '&token=drop');
+  assert.equal(continuation, account + '?order=' + order);
+  assert.equal(resolvePostAuthDestination(locale, continuation, null), continuation);
+  assert.equal(safeAccountReturn(locale, '?order=invalid'), account);
   assert.equal(safeAccountReturn(locale, '?sub=s1&other=drop'), `${account}?sub=s1`);
   assert.equal(resolveOrderRecoveryRoute({ orderId: 'o-1', status: 'dunning_retry' }, locale), `${routes.repair[locale]}?orderRef=o-1`);
   assert.equal(resolveOrderRecoveryRoute({ orderId: 'o-2', status: 'paid', paymentStatus: 'settled' }, locale), null);
+});
+
+for (const locale of configuredLocales) test(`${locale}: expired-payment resume confirms the same cadence date as the review, even after a missed cycle`, () => {
+  const now = Date.parse('2027-01-01T12:00:00Z');
+  for (const [next, expected] of [['2027-01-08', '2027-01-08'], ['2026-12-25', '2027-02-19']] as const) {
+    const sub = { ...baseSub, status: 'paused', action: { blockedReason: 'payment_expired' },
+      nextCycleAt: next + 'T12:00:00Z', cadenceDays: 56 };
+    const date = new Date(expected + 'T12:00:00Z').toLocaleDateString(locale, { dateStyle: 'medium' });
+    assert.equal(chargeTimingDate(sub, 'resume', 2, locale, now), date);
+    assert.ok(careEffect(sub, 'resume', locale, now).includes(date));
+    assert.equal(chargeTimingDate(sub, 'reactivate', 2, locale, now),
+      new Date('2027-01-03T12:00:00Z').toLocaleDateString(locale, { dateStyle: 'medium' }));
+  }
 });
 
 test('charge-timing confirmation blocks order_now and reactivate unless explicitly confirmed', async () => {
@@ -374,7 +410,8 @@ test('classicEditorPage bundleEditor guards async handlers on dispose and replac
                 templateVersion: 1, compositionConstraint: null, offerVersion: 'classic',
                 canEditUpcomingPackage: true, editBlockedReason: null,
                 recurringTotal: { amountMinor: 5000, currency: cfg.market.currency },
-                bundles: [{ lineKey: 'b1', code: 'PICK', quantity: 1, editable: true, choices: [{ sku: skuA, quantity: 1 }] }],
+                bundles: [{ lineKey: 'b1', code: 'PICK', quantity: 1, editable: true, choices: [{ sku: skuA, quantity: 1 }],
+                  groups: [{ quantity: 1, skus: [skuA, skuB] }], limits: { [skuA]: 1, [skuB]: 1 } }],
                 lines: [],
               }],
             },
@@ -383,7 +420,9 @@ test('classicEditorPage bundleEditor guards async handlers on dispose and replac
         if (String(url).endsWith('subscription.preview')) {
           return Response.json({
             ok: true,
-            value: { quoteAcceptance: 'tok-1', newTotal: { amountMinor: 5000, currency: cfg.market.currency } },
+            value: { action: 'edit_checkout_bundle', subscriptionId: subId, templateVersion: 1, quoteAcceptance: 'tok-1',
+              newTotal: { amountMinor: 5000, currency: cfg.market.currency }, currentTotal: { amountMinor: 5000, currency: cfg.market.currency },
+              shipping: { currentMinor: 0, proposedMinor: 0 }, taxMinor: 0, effectiveCycleAt: '2030-01-15T00:00:00.000Z' },
           });
         }
         if (commandPhase === 'hang') {
@@ -415,14 +454,19 @@ test('classicEditorPage bundleEditor guards async handlers on dispose and replac
     const confirmBtn = findAll(root, n => n.tagName === 'BUTTON').at(-1)!;
     confirmBtn.click();
     await new Promise(r => setTimeout(r, 20));
-    confirmBtn.click();
+    assert.equal(findAll(root, n => n.tagName === 'BUTTON').length, 1);
+    reviewBtn.click();
+    await new Promise(r => setTimeout(r, 20));
+    findAll(root, n => n.tagName === 'BUTTON').at(-1)!.click();
     await new Promise(r => setTimeout(r, 20));
     // Single error slot: repeated save failures never stack multiple alerts.
     assert.equal(findAll(root, n => n.getAttribute('role') === 'alert').length, 1);
 
     // Active guard on dispose prevents navigation after unmount.
     commandPhase = 'hang';
-    confirmBtn.click();
+    reviewBtn.click();
+    await new Promise(r => setTimeout(r, 20));
+    findAll(root, n => n.tagName === 'BUTTON').at(-1)!.click();
     await new Promise(r => setTimeout(r, 10));
     for (const d of disposers) d();
     resolveCommand(Response.json({ ok: true, value: { status: 'applied', subscriptionId: subId, action: 'edit_checkout_bundle', templateVersion: 2 } }));

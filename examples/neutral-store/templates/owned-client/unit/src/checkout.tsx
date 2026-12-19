@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { storefrontAnchor } from '@openlup/platform/storefront';
-import { continuePaymentTarget, continuationMessage } from '@starter/shared/checkout-browser';
+import { continuePaymentTarget, continuationMessage, receiptAccountPath } from '@starter/shared/checkout-browser';
 import type {
   AnswerLines, CheckoutContinuationText, CheckoutEntryView, CheckoutFlow, CheckoutFlowSnapshot, PanelStatus, ReviewBuyer, ReviewSnapshot,
 } from '@starter/shared/checkout-flow';
@@ -170,6 +170,8 @@ function OrderLines({ lines, withLink, text, locale, link = {} }: {
       {order.status !== undefined && <p>{formatOrderStatus(order.status)}</p>}
       {order.total && order.tax && <p data-order-tax="">Sales tax {displayAmount(order.tax.amountMinor, order.tax.currency, locale)}</p>}
       {order.total && <p data-order-total="">{displayAmount(order.total.amountMinor, order.total.currency, locale)}</p>}
+      {!withLink && (lines.copy === 'recoveryPaid' || order.status === 'paid') &&
+        <a href={receiptAccountPath(order, routes.account[locale])}>{isPolish(locale) ? 'Moje zamówienia' : 'My orders'}</a>}
       {withLink && <a className="button-link" href={routes.completion[locale]} {...link}>Complete payment</a>}
     </>}
   </div>;

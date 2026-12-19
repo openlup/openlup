@@ -447,6 +447,22 @@ it.each([1, 2])("refuses classic introductory opt-in with %s paid cycles in both
   await expect(runtime.query("SELECT public.subscription_sized_edit_apply($1,$2,$3,$4,$5,$6)", [f.actor, f.client, randomUUID(), f.subscription, payload, at])).rejects.toMatchObject({ message: "subscription_edit_invalid_intro_fixed" });
   expect(await protectedState(f)).toEqual(before);
 });
+it("requires a fresh sized review after rescheduling but replays a completed edit", async () => {
+  const f = await fixture(), key = randomUUID();
+  await bind(f);
+  const input = request(f, 6, false), old = await accepted(f, input);
+  const reschedule = () => owner.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at+interval '1 day' WHERE id=$1", [f.subscription]);
+  await reschedule();
+  const before = await protectedState(f);
+  await expect(old.editor.apply(actor(f), key, old.input)).rejects.toThrow("subscription_reprice_quote_not_accepted");
+  expect(await protectedState(f)).toEqual(before);
+  const fresh = await accepted(f, input);
+  expect(fresh.preview.newTotal).toEqual(old.preview.newTotal);
+  expect(fresh.preview.quoteHash).not.toBe(old.preview.quoteHash);
+  const result = await fresh.editor.apply(actor(f), key, fresh.input);
+  await reschedule();
+  expect(await fresh.editor.apply(actor(f), key, fresh.input)).toMatchObject({ status: "replayed", eventId: result.eventId });
+});
 it("replays a committed key before changed facts/need/catalogue/quote reads and refuses changed action", async () => {
   const f = await fixture(), value = await accepted(f), key = randomUUID(); const result = await value.editor.apply(actor(f), key, value.input);
   await owner.query("UPDATE public.sized_fixture_subject SET facts='{}',need=0 WHERE subscription_id=$1", [f.subscription]); f.stock = 0;

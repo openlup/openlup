@@ -2,6 +2,8 @@ import type { UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { readBundlePackages, editBundle } from './bundle-editor.ts';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
+import { isDeepStrictEqual } from 'node:util';
+import { listCheckoutBundles } from '@openlup/platform/catalog';
 import { choices } from '../shared/subscription-offer.ts';
 import type { Pool } from 'pg';
 import { createPostgresAccountReadSources, createPostgresCustomerOrderHistoryReadStore,
@@ -20,7 +22,7 @@ const unavailable = () => { throw new Error('starter_account_projection_binding_
 
 /** Narrow account projection, using the package's owned sources and eligibility functions. */
 export async function readEditorSubscriptions(db: SubscriptionQueryExecutor, actor: VerifiedActor,
-  selected?: { id: string; packages: Awaited<ReturnType<typeof readBundlePackages>> }): Promise<EditorSubscription[]> {
+  config?: ActionContext['config'], selected?: { id: string; packages: Awaited<ReturnType<typeof readBundlePackages>> }): Promise<EditorSubscription[]> {
   if (!actor.customerRef || !actor.principalRef) throw new Error('customer_session_required');
   const scope = { clientId: actor.customerRef,principalId: actor.principalRef };
   const sources = createPostgresAccountReadSources(db, { ...scope,now: () => new Date().toISOString(),
@@ -33,6 +35,11 @@ export async function readEditorSubscriptions(db: SubscriptionQueryExecutor, act
   const ids = rows.map(row => String(row.id)), cycles = new Map(rows.map(row => [String(row.id),typeof row.next_cycle_at === 'string' ? row.next_cycle_at : null]));
   const [lines,blockers,methods,packages] = await Promise.all([sources.readSubscriptionLines(ids),
     sources.readSubscriptionBlockers(ids,cycles),sources.readPaymentEvidence(ids),selected?.packages ?? readBundlePackages(db,ids)]);
+  // Only a buyer-facing read needs choices. Preview and apply resolve the selected basket again.
+  const offers = config && !selected && [...packages.values()].some(entry => entry.bundle)
+    ? await listCheckoutBundles(db, { mode: 'subscription', amountKind: config.purchase.taxBasis === 'tax_exclusive' ? 'net' : 'gross',
+      currency: config.market.currency, regionCode: config.market.country, atTime: new Date().toISOString() }).catch(() => [])
+    : undefined;
   return rows.map(row => {
     const id = String(row.id), nextCycleAt = cycles.get(id) ?? null, cutoff = editCutoff(nextCycleAt,Number(row.edit_window_hours));
     if (row.configured_offer_version !== 'classic' && row.configured_offer_version !== 'sized.v1') throw new Error('subscription_edit_invalid_offer_binding');
@@ -42,6 +49,18 @@ export async function readEditorSubscriptions(db: SubscriptionQueryExecutor, act
       ? { ...subtotal, amountMinor: retained.total(subtotal.amountMinor) } : subtotal ?? null);
     const state = computeEditState({ subscriptionId: id,status: row.status as 'active',nextCycleAt,editCutoffAt: cutoff,
       paymentMethodKind: 'native',paymentMethodRefPresent: methods.get(id)?.healthState === 'healthy' },blockers,() => true);
+    if (pkg && offers) for (const bundle of pkg.bundles) {
+      if (!bundle.editable) continue;
+      const offer = offers.find(item => item.code === bundle.code && item.bundleId === pkg.bundleIds.get(bundle.lineKey));
+      const card = config?.offer.bundleOffers?.find(item => item.code === bundle.code);
+      if (!offer?.choice?.editable || !card?.permittedPurchaseModes.includes('subscription') || !('groups' in card.contents)
+        || card.contents.pricing !== offer.choice.pricing || !isDeepStrictEqual(card.contents.groups, offer.choice.groups)) {
+        bundle.editable = false;
+        continue;
+      }
+      bundle.groups = offer.choice.groups;
+      bundle.limits = Object.fromEntries(offer.components.map(item => [item.sku, item.quantity]));
+    }
     const templatePresent = pkg ? pkg.bundles.some(bundle => bundle.editable) : items.some(line => !line.isAddon) && typeof row.price_list_id === 'string' && typeof row.currency_code === 'string';
     return { subscriptionId: id,status: String(row.status),cadenceDays: Number(row.cadence_days),nextCycleAt,editCutoffAt: cutoff,
       templateVersion: Number(row.template_version),compositionConstraint: isRecord(row.size_constraint) ? row.size_constraint : null,
@@ -152,7 +171,7 @@ export function composeSubscriptionEditors(pool: Pool, keyring?: PromotionAccept
         if (request.action === 'edit_checkout_bundle') {
           requireBinding(await owned(db, context, request.subscriptionId, false, true));
           return success(await editBundle(db, context, phase, request, keyring,
-            packages => readEditorSubscriptions(db, context.actor, { id: request.subscriptionId, packages }), exclusiveTax));
+            packages => readEditorSubscriptions(db, context.actor, context.config, { id: request.subscriptionId, packages }), exclusiveTax));
         }
         if (phase === 'preview') {
           requireBinding(await owned(db,context,request.subscriptionId));
@@ -197,10 +216,12 @@ export function composeSubscriptionEditors(pool: Pool, keyring?: PromotionAccept
           if (mode === 'classic') {
             if (binding !== 'classic') return refused('subscription_reprice_configured_offer_action_mismatch',400);
             const candidates: EditorCandidate[] = (await editor.ports.quoteCatalogReadPort.listQuoteCatalogItems())
-              .filter(item => item.sellability.subscription && !item.isAddon).map(item => ({ variantId: item.variantId,sku: item.skuCode,
+              .filter(item => item.sellability.subscription && products.some(product => product.sku === item.skuCode
+                && product.isAddon === item.isAddon && product.permittedPurchaseModes.includes('subscription'))).map(item => ({ variantId: item.variantId,sku: item.skuCode,
                 groupId: products.find(product => product.sku === item.skuCode)?.groupKey ?? item.productSlug,name: name(item.skuCode),
-                isAddon: false,sellable: true,selectable: true,physicalSize: item.netWeightG,demandPerUnit: 0,sellableNow: null }));
-            return success({ candidates });
+                isAddon: item.isAddon,sellable: true,selectable: true,physicalSize: item.netWeightG,demandPerUnit: 0,sellableNow: null }));
+            // Keep the existing base candidate order for clients that append a base line.
+            return success({ candidates: candidates.sort((a, b) => Number(a.isAddon) - Number(b.isAddon)) });
           }
           if (binding === 'classic' && optIn !== true) return refused('subscription_reprice_configured_offer_action_mismatch',400);
           const result = await editor.sized.candidates(actor(context),id,optIn === true);

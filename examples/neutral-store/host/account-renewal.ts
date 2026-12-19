@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import type pg from 'pg';
+import type { PgQueryExecutor } from '@openlup/platform/data';
 import { editCutoff, createPostgresAccountReadSources, createPostgresCustomerOrderHistoryReadStore } from '@openlup/platform/account-support';
 import { parseShippingTerms, resolveThresholdShipping } from '@openlup/platform/shipping';
 
@@ -10,17 +13,71 @@ export function retainedTotal(value: unknown, currency: string) {
 }
 
 interface Executor { query(sql: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> }
+export const careTransaction = (pool: pg.Pool, begin = 'BEGIN ISOLATION LEVEL READ COMMITTED') => async <T>(work: (db: PgQueryExecutor) => Promise<T>) => {
+  const db = await pool.connect();
+  try { await db.query(begin); const value = await work(db); await db.query('COMMIT'); return value; }
+  catch (error) { await db.query('ROLLBACK'); throw error; }
+  finally { db.release(); }
+};
+
+// Bind the reviewed schedule to its owner, terms and destination. Use the same
+// JSON timestamps as the account projection, including PostgreSQL microseconds.
+function careRevision(row: Record<string, unknown>, pause: unknown) {
+  return createHash('sha256').update(JSON.stringify([row.id, row.client_id, row.status, row.updated_at,
+    row.next_cycle_at, row.cadence_days, row.edit_window_hours, row.template_version, row.shipping_saved_address_id, pause])).digest('hex');
+}
+function careCutoff(row: Record<string, unknown>) {
+  return editCutoff(typeof row.next_cycle_at === 'string' ? row.next_cycle_at : null,
+    typeof row.edit_window_hours === 'number' ? row.edit_window_hours : null);
+}
+export class CareRefusal extends Error {}
+
+/** Check inside the writer transaction. The native owner decides receipt replay
+ * and payload conflicts even when a successful change made the old view stale. */
+export async function checkCareRevision(db: Executor, review: {
+  actorId: string; clientId: string; subscriptionId: string; revision: string; key: string;
+  checkCutoff: boolean; clock?: () => string; saved?: { id: string; updatedAt: string | undefined; requiresRegion: boolean };
+}) {
+  const { actorId, clientId, subscriptionId, key, saved } = review;
+  // Same lock order as subscription_command_apply and subscription_change_shipping_destination.
+  if (!saved) await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text||':'||$2::text,0))", [actorId, key]);
+  const { rows: [owned] } = await db.query(`SELECT to_jsonb(s) AS agreement FROM public.subscriptions s
+    JOIN public.clients c ON c.id=s.client_id WHERE s.id=$1 AND c.id=$2 AND c.principal_id=$3 FOR UPDATE OF s`,
+  [subscriptionId, clientId, actorId]);
+  if (!owned) throw new CareRefusal('starter_subscription_not_found');
+  const prior = saved
+    ? await db.query('SELECT 1 FROM public.subscription_events WHERE subscription_id=$1 AND idempotency_key=$2', [subscriptionId, key])
+    : await db.query('SELECT 1 FROM public.subscription_command_receipts WHERE actor_id=$1 AND idempotency_key=$2', [actorId, key]);
+  if (prior.rows.length) return;
+  const row = owned.agreement as Record<string, unknown>;
+  // A date-only pause extension locks the agreement without advancing updated_at.
+  const pause = row.status === 'paused' ? (await accountSources(db, { principalId: actorId, clientId })
+    .readPauseWindows([String(row.id)])).get(String(row.id)) : undefined;
+  if (careRevision(row, pause) !== review.revision) throw new CareRefusal('starter_subscription_stale');
+  if (review.checkCutoff && row.status === 'active') {
+    const cutoff = careCutoff(row);
+    if (!cutoff || Date.parse(cutoff) <= (review.clock ? Date.parse(review.clock()) : Date.now())) {
+      throw new CareRefusal('subscription_edit_window_closed');
+    }
+  }
+  if (saved) {
+    // A book entry carries no subdivision. The full address form collects it.
+    if (saved.requiresRegion) throw new CareRefusal('starter_address_region_required');
+    const verifyAddress = async () => {
+      const selected = await db.query(`SELECT 1 FROM jsonb_array_elements(public.customer_saved_addresses_read($1,$2)) a
+        WHERE a->>'id'=$3 AND (a->>'updated_at')::timestamptz=$4::timestamptz`, [actorId, clientId, saved.id, saved.updatedAt]);
+      if (!selected.rows.length) throw new CareRefusal('starter_subscription_stale');
+    };
+    await verifyAddress();
+    return verifyAddress;
+  }
+}
+
 const unavailable = async (): Promise<never> => { throw new Error('starter_account_section_unavailable'); };
 
-/** A narrow owned projection, without synthesizing missing rich-account sections. */
-export async function readAccountRenewal(executor: Executor, scope: { principalId: string; clientId: string }) {
-  // SQL UUID equality admits equivalent spellings; canonical database identity is
-  // passed to the existing source, whose client entrance compares string identity.
-  const client = (await executor.query(`SELECT id FROM public.clients
-    WHERE id=$1::uuid AND principal_id=$2::uuid`, [scope.clientId, scope.principalId])).rows[0];
-  if (!client) throw new Error('starter_account_owner_required');
-  const clientId = String(client.id);
-  const sources = createPostgresAccountReadSources(executor, { ...scope, clientId,
+function accountSources(executor: Executor, scope: { principalId: string; clientId: string }) {
+  const { clientId } = scope;
+  return createPostgresAccountReadSources(executor, { ...scope, clientId,
     now: () => new Date().toISOString(),
     orders: createPostgresCustomerOrderHistoryReadStore(executor, { ...scope, clientId, readInvoiceSummaries: unavailable }),
     orderProjection: { automaticHoldSource: 'unavailable', automaticReleaseSource: 'unavailable',
@@ -28,7 +85,10 @@ export async function readAccountRenewal(executor: Executor, scope: { principalI
       fulfillmentEvidence: () => { throw new Error('starter_account_section_unavailable'); },
       presentation: { display: () => { throw new Error('starter_account_section_unavailable'); } } },
     additional: { readExtension: unavailable, async readNextCharges(rows) {
-      const result = await executor.query(`SELECT s.id,
+      const result = await executor.query(`SELECT s.id,s.cadence_days,
+        COALESCE(op.cycle_snapshot->'lines',to_jsonb(terms)#>'{bundle_template,lines}',
+          (SELECT jsonb_agg(jsonb_build_object('sku',l.sku,'quantity',l.quantity) ORDER BY l.line_ordinal)
+            FROM public.subscription_renewal_term_lines l WHERE l.subscription_id=s.id)) AS items,
         CASE WHEN op.id IS NULL THEN 'retained_terms' ELSE 'frozen_obligation' END AS source,
         COALESCE(op.cycle_snapshot->'pricingSnapshot'->>'totalAmountMinor',
           (SELECT sum((l->>'quantity')::bigint*(l->>'unitAmountMinor')::bigint)::text
@@ -54,10 +114,22 @@ export async function readAccountRenewal(executor: Executor, scope: { principalI
         const amountMinor = row.facts ? retainedTotal(row.facts, String(row.currency))(Number(row.amount)) : Number(row.amount);
         if (row.amount == null || !Number.isSafeInteger(amountMinor) || amountMinor < 0
           || typeof row.currency !== 'string' || !/^[A-Z]{3}$/.test(row.currency)) throw new Error('starter_account_charge_unavailable');
-        return [String(row.id), { source: row.source, amountMinor, currency: row.currency, chargeAt: row.charge_at }];
+        const items = Array.isArray(row.items) ? row.items.map(({ sku, quantity }) => ({ sku, quantity })) : [];
+        return [String(row.id), { items, cadenceDays: row.cadence_days, source: row.source, amountMinor, currency: row.currency, chargeAt: row.charge_at }];
       }));
     } },
   });
+}
+
+/** A narrow owned projection, without synthesizing missing rich-account sections. */
+export async function readAccountRenewal(executor: Executor, scope: { principalId: string; clientId: string }) {
+  // SQL UUID equality admits equivalent spellings; canonical database identity is
+  // passed to the existing source, whose client entrance compares string identity.
+  const client = (await executor.query(`SELECT id FROM public.clients
+    WHERE id=$1::uuid AND principal_id=$2::uuid`, [scope.clientId, scope.principalId])).rows[0];
+  if (!client) throw new Error('starter_account_owner_required');
+  const clientId = String(client.id);
+  const sources = accountSources(executor, { ...scope, clientId });
   const rows = await sources.readSubscriptionRows(clientId, 50);
   const ids = rows.map(row => String(row.id));
   const nextCycles = new Map(rows.map(row => [String(row.id), typeof row.next_cycle_at === 'string' ? row.next_cycle_at : null]));
@@ -77,8 +149,9 @@ export async function readAccountRenewal(executor: Executor, scope: { principalI
     [ids, clientId, scope.principalId]),
   ]);
   return { subscriptions: rows.map(row => ({ subscriptionId: row.id, status: row.status,
+    careRevision: careRevision(row, row.status === 'paused' ? pauses.get(String(row.id)) : undefined), cadenceDays: row.cadence_days,
     shippingSavedAddressId: row.shipping_saved_address_id ?? null,
-    nextCycleAt: nextCycles.get(String(row.id)) ?? null, editCutoffAt: editCutoff(nextCycles.get(String(row.id)) ?? null, typeof row.edit_window_hours === 'number' ? row.edit_window_hours : null),
+    nextCycleAt: nextCycles.get(String(row.id)) ?? null, editCutoffAt: careCutoff(row),
     blocker: blockers.get(String(row.id)) ?? null, pause: pauses.get(String(row.id)) ?? null,
     winback: winback.rows.find(intent => intent.subscription_id === row.id) ?? null,
     chargeAt: charges.get(String(row.id))?.chargeAt ?? null, nextCharge: charges.get(String(row.id)) ?? null,
