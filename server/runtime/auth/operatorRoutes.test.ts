@@ -276,7 +276,10 @@ it.each(['node-supabase', 'vercel-supabase', ''])('mounted managed export reads 
   await bffRouter(req as VercelRequest, res as unknown as VercelResponse);
   expect(res.status).toHaveBeenCalledWith(200);
   expect(res.json).toHaveBeenCalledWith({ ok: true, data: expect.objectContaining({
-    missingContributors: ['subscriptions'], documents: [expect.objectContaining({ coverage: expect.objectContaining({
+    missingContributors: expect.arrayContaining([
+      'subscriptions', 'fulfillment-parcel-contacts', 'customer-billing', 'communication-events',
+      'destination-receipts', 'destination-documents', 'customer-saved-addresses', 'customer-preferences', 'tax-calculations',
+    ]), documents: [expect.objectContaining({ coverage: expect.objectContaining({
       complete: false, unavailable: expect.arrayContaining(['contact.country', 'identity.erasure-receipts']),
     }) })],
   }) });
