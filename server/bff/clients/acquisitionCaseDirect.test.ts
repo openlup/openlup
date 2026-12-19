@@ -177,7 +177,7 @@ describe("direct acquisition case routes", () => {
         return binding({
           list: vi.fn(async (actorRef) => {
             listCalls.push(actorRef);
-            return { ok: true as const, value: { contractVersion: "tester_application_v1", cases: [], nextCursor: null } };
+            return { ok: true as const, value: { contractVersion: "tester_application_v1" as const, cases: [], nextCursor: null } };
           }),
         });
       },
