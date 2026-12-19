@@ -6,3 +6,5 @@ invalid:
   - 'export function Bad() { void fetch("https://checkout-test.adyen.com/v71/sessions"); return <div />; }'
   - 'export function BadGlobal() { void globalThis.fetch("https://checkout-test.adyen.com/v71/sessions"); return <div />; }'
   - 'export function BadWindow() { void window.fetch("https://checkout-test.adyen.com/v71/sessions"); return <div />; }'
+  - 'export function BadBracket() { void globalThis["fetch"]("https://checkout-test.adyen.com/v71/sessions"); return <div />; }'
+  - 'export function BadDestructure() { const { fetch: f } = window; return <div data-f={typeof f} />; }'

@@ -415,3 +415,15 @@ function trackingReference() {
 function trackingEvent(eventType: string, label: string, source: "reconciliation" | "fulfillment") {
   return { eventType, label, occurredAt: now, source };
 }
+
+describe("accountV2Contracts trackingUrl protocol guard (MED-01)", () => {
+  it("rejects javascript: and data: URLs in trackingUrl", () => {
+    for (const unsafeUrl of ["javascript:alert(1)", "data:text/html,<script>alert(1)</script>"]) {
+      const order = { ...orderSummary(), trackingUrl: unsafeUrl };
+      expect(customerOrderDetailResponseSchema.safeParse({
+        contractVersion: "customer.orders.v1",
+        order: { ...order, subtotal: order.total, discount: order.total, shipping: order.total, tax: order.total, lines: [], fulfillment: null },
+      }).success).toBe(false);
+    }
+  });
+});

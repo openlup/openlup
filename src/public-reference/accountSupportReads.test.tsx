@@ -165,3 +165,37 @@ it(
     detail.mockRestore();
   }
 );
+
+it("does not render unsafe javascript: or data: trackingUrl links as anchors", () => {
+  const accountStrings = {
+    title: "Account", loading: "Loading", error: "Error", unavailable: "Unavailable", unknown: "Unknown",
+    refresh: "Refresh", subscriptions: "Subscriptions", nextCycle: "Next cycle", nextCharge: "Next charge",
+    addresses: "Addresses", billing: "Billing", preferences: "Preferences", orders: "Orders",
+    expand: "Expand", documents: "Documents", download: "Download", tracking: "Tracking", profile: "Profile",
+  } satisfies AccountSupportAccountStrings;
+  const data = {
+    contractVersion: "customer.account.v3",
+    profile: { clientId: "a", email: "a@example.invalid", firstName: null, lastName: null, phone: null, lifecycleStage: "customer" },
+    extension: null, subscriptions: [], addresses: [], ordererProfiles: [], billingProfiles: [],
+    paymentPreferences: [], deliveryPreferences: [], events: [], actionRequired: [],
+    recentOrders: [{
+      orderId: "o", orderRef: "order_o", orderNumber: "REF-o", subscriptionId: null, status: "paid",
+      paymentStatus: null, fulfillmentStatus: null, total: { amountMinor: 17, currency: "EUR" },
+      trackingNumber: null, trackingNumbers: [], trackingUrl: null, carrierKind: null, service: null,
+      trackingReferences: [
+        { providerKind: "carrier-a", trackingNumber: "SAFE-1", trackingUrl: "https://track.example/SAFE-1", carrierKind: "carrier-a", service: null, updatedAt: null },
+        { providerKind: "carrier-a", trackingNumber: "BAD-JS", trackingUrl: "javascript:alert(1)", carrierKind: "carrier-a", service: null, updatedAt: null },
+        { providerKind: "carrier-a", trackingNumber: "BAD-DATA", trackingUrl: "data:text/html,<script>alert(1)</script>", carrierKind: "carrier-a", service: null, updatedAt: null },
+      ],
+      trackingTimeline: [], deliverySelection: null, invoice: null, invoiceDocuments: [],
+      invoiceRequestStatus: "not_requested", createdAt: "", updatedAt: "",
+    }],
+  } satisfies AccountSnapshot<null>;
+
+  const view = render(<AccountSupportAccount data={data} strings={accountStrings} onRefresh={vi.fn()} />);
+  const anchors = view.container.querySelectorAll("a");
+  expect(anchors).toHaveLength(1);
+  expect(anchors[0]).toHaveAttribute("href", "https://track.example/SAFE-1");
+  expect(view.container.textContent).toContain("BAD-JS");
+  expect(view.container.textContent).toContain("BAD-DATA");
+});

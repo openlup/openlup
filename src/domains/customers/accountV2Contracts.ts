@@ -2,6 +2,7 @@ import { MANAGED_DATED_PAUSE_PRESETS } from "../subscription/cancelSurveyContrac
 import { subscriptionPausePresetSchema } from "../subscription/selfServiceContracts.js";
 import { platformCurrencySchema } from "../../lib/currency/platformCurrency.js";
 import { z } from "../../lib/validation/zod.js";
+import { safeHttpUrlSchema } from "../../lib/validation/safeHttpUrl.js";
 import { customerAddressSchema, customerDeliveryPreferenceSchema, customerOrdererProfileSchema, customerPaymentPreferenceSchema } from "./contracts.js";
 import { customerAccountEventSchema, customerAccountPetSchema, customerAccountProfileSchema, customerAccountRequestSchema } from "./selfServiceContracts.js";
 import { customerAccountActionRequiredSchema } from "./accountActionRequiredContracts.js";
@@ -152,7 +153,9 @@ export const customerOrderTrackingReferenceSchema = z
   .object({
     providerKind: z.string().min(1).max(80),
     trackingNumber: z.string().min(1).max(160),
-    trackingUrl: z.string().url().max(500).nullable(),
+    trackingUrl: safeHttpUrlSchema.refine((value) => value.length <= 500, {
+      message: "URL must be at most 500 characters",
+    }).nullable(),
     carrierKind: z.string().max(80).nullable(),
     service: z.string().max(120).nullable(),
     updatedAt: datetimeSchema.nullable(),
@@ -207,7 +210,9 @@ export const customerOrderSummarySchema = z
     total: moneySchema,
     trackingNumber: z.string().max(160).nullable(),
     trackingNumbers: z.array(z.string().min(1).max(160)),
-    trackingUrl: z.string().url().max(500).nullable(),
+    trackingUrl: safeHttpUrlSchema.refine((value) => value.length <= 500, {
+      message: "URL must be at most 500 characters",
+    }).nullable(),
     carrierKind: z.string().max(80).nullable(),
     service: z.string().max(120).nullable(),
     trackingReferences: z.array(customerOrderTrackingReferenceSchema),

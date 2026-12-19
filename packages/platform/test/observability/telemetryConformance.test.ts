@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   createNoopTelemetryPort,
   createSafeTelemetryPort,
+  scrubTelemetryAttributes,
+  scrubTelemetryString,
   TELEMETRY_CONTRACT_VERSION,
   type TelemetryCapabilities,
   type TelemetryEvent,
@@ -201,5 +203,38 @@ describe("@openlup/platform/observability and /testing", () => {
         },
       ]),
     ).rejects.toThrow(/TELEMETRY_CONFORMANCE:redaction_flush_failed/);
+  });
+
+  it("redacts expanded sensitive keys and secret string shapes without false-positive matching shipping", () => {
+    const attributes = scrubTelemetryAttributes({
+      otp: "123456",
+      userPin: "9999",
+      taxId: "1234567890",
+      nip: "1234567890",
+      pesel: "90010112345",
+      magicLink: "https://example.test/callback#token=abc",
+      sessionId: "sess-123",
+      privateKey: "pem-body",
+      shippingMethod: "courier",
+    });
+
+    expect(attributes).toEqual({
+      otp: "[redacted]",
+      userPin: "[redacted]",
+      taxId: "[redacted]",
+      nip: "[redacted]",
+      pesel: "[redacted]",
+      magicLink: "[redacted]",
+      sessionId: "[redacted]",
+      privateKey: "[redacted]",
+      shippingMethod: "courier",
+    });
+
+    const jwt = ["eyJ", "hbGciOiJIUzI1NiJ9"].join("") + "." + "eyJzdWIiOiIxMjMifQ" + "." + "signature123";
+    const apiKey = ["sk", "live", "ExampleSecret12345"].join("_");
+    const whKey = ["whsec", "ExampleSecret12345"].join("_");
+    expect(scrubTelemetryString(`jwt=${jwt} key=${apiKey} wh=${whKey} db=postgres://app:s3cr3t@db.example.invalid/main`)).toBe(
+      "jwt=[redacted_jwt] key=[redacted_key] wh=[redacted_key] db=postgres://app:[redacted]@db.example.invalid/main",
+    );
   });
 });

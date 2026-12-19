@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import type { AccountSnapshot, AccountOrderSummary } from "@openlup/platform/account-support/contracts";
+import { toSafeHttpUrl } from "../lib/validation/safeHttpUrl.js";
 
 export interface AccountSupportAccountStrings {
   title: string;
@@ -104,11 +105,16 @@ export function AccountSupportAccount<Extension>({
             <summary>{s.expand}</summary>
             <p>{order.customerFulfillmentStep ?? s.unknown}</p>
             <p>{s.tracking}: {order.trackingNumber ?? s.unknown}</p>
-            {order.trackingReferences.map((reference, i) =>
-              <p key={i}>
-                {reference.trackingUrl ? <a href={reference.trackingUrl}>{reference.trackingNumber}</a> : reference.trackingNumber}
-              </p>
-            )}
+            {order.trackingReferences.map((reference, i) => {
+              const safeTrackingUrl = toSafeHttpUrl(reference.trackingUrl);
+              return (
+                <p key={i}>
+                  {safeTrackingUrl
+                    ? <a href={safeTrackingUrl} target="_blank" rel="noopener noreferrer">{reference.trackingNumber}</a>
+                    : reference.trackingNumber}
+                </p>
+              );
+            })}
             {order.trackingTimeline.map((event, i) => <p key={i}>{event.label}: {event.occurredAt ?? s.unknown}</p>)}
             <h3>{s.documents}</h3>
             {order.invoiceDocuments.map(document =>

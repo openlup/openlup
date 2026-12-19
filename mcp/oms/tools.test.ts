@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { BffClient } from "../_core/bffClient.js";
 
 import {
   adminCommerceOrderDetailRequestSchema,
@@ -33,5 +34,21 @@ describe("buildOmsReadTools", () => {
     expect(byName.get("oms__get_order_detail")?.inputSchema).toEqual(
       toolInputSchema(adminCommerceOrderDetailRequestSchema),
     );
+  });
+
+  it("strips ASCII control chars and attaches _trustBoundary on OMS read responses", async () => {
+    const get = vi.fn().mockResolvedValue({
+      order: {
+        orderId: "11111111-1111-4111-8111-111111111111",
+        customer: { firstName: "Jan\n\x00", lastName: "Kowalski\x1b" },
+      },
+    });
+    const result = await byName.get("oms__get_order_detail")?.call?.(
+      { orderId: "11111111-1111-4111-8111-111111111111" },
+      { bffClient: { get, post: vi.fn() } as unknown as BffClient },
+    );
+    expect(result?._trustBoundary).toMatchObject({ trustLevel: "untrusted_customer_data" });
+    expect(((result?.order as Record<string, unknown>).customer as Record<string, string>).firstName).toBe("Jan");
+    expect(((result?.order as Record<string, unknown>).customer as Record<string, string>).lastName).toBe("Kowalski");
   });
 });

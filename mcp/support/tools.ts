@@ -6,7 +6,11 @@ import {
   SUPPORT_CUSTOMER_360_CONTRACT_VERSION,
   customer360LookupRequestSchema,
 } from "../../src/domains/support/customer360Contracts.js";
-import { toolInputSchema, type McpToolDefinition } from "../_core/toolFromContract.js";
+import {
+  toolInputSchema,
+  withUntrustedCustomerTrustBoundary,
+  type McpToolDefinition,
+} from "../_core/toolFromContract.js";
 const OMS_BFF_BASE = "/api/bff/admin/commerce/orders";
 const CLIENTS_BFF_BASE = "/api/bff/admin/clients";
 const SUPPORT_BFF_BASE = "/api/bff/admin/support/customer-journey";
@@ -44,14 +48,14 @@ export function buildSupportTools(): McpToolDefinition[] {
             { contractVersion: COMMERCE_CONTRACT_VERSION },
           ),
         ]);
-        return {
+        return withUntrustedCustomerTrustBoundary({
           query,
           customers: readArray(clients, "candidates").map(compactClientCandidate),
           orders: readArray(orders, "orders").map(compactOrderListItem),
           hints: {
             next: "Use support__order_snapshot for an orderId or support__customer_journey_snapshot with journeyLookup.subjectId.",
           },
-        };
+        });
       },
     },
     {
@@ -63,11 +67,12 @@ export function buildSupportTools(): McpToolDefinition[] {
       requestSchema: customer360LookupRequestSchema,
       inputSchema: toolInputSchema(customer360LookupRequestSchema),
       call: async (input, { bffClient }) => {
-        return bffClient.get(
+        const response = await bffClient.get(
           SUPPORT_BFF_BASE,
           { ...toJourneyQuery(input), mode: "search" },
           { contractVersion: SUPPORT_CUSTOMER_360_CONTRACT_VERSION },
         );
+        return withUntrustedCustomerTrustBoundary(response);
       },
     },
     {
@@ -79,11 +84,12 @@ export function buildSupportTools(): McpToolDefinition[] {
       requestSchema: customer360LookupRequestSchema,
       inputSchema: toolInputSchema(customer360LookupRequestSchema),
       call: async (input, { bffClient }) => {
-        return bffClient.get(
+        const response = await bffClient.get(
           SUPPORT_BFF_BASE,
           toJourneyQuery(input),
           { contractVersion: SUPPORT_CUSTOMER_360_CONTRACT_VERSION },
         );
+        return withUntrustedCustomerTrustBoundary(response);
       },
     },
     {
@@ -100,7 +106,7 @@ export function buildSupportTools(): McpToolDefinition[] {
           { orderId: String(input.orderId) },
           { contractVersion: COMMERCE_CONTRACT_VERSION },
         );
-        return buildOrderSnapshot(detail);
+        return withUntrustedCustomerTrustBoundary(buildOrderSnapshot(detail));
       },
     },
     {
@@ -118,10 +124,10 @@ export function buildSupportTools(): McpToolDefinition[] {
           { contractVersion: COMMERCE_CONTRACT_VERSION },
         );
         const snapshot = buildOrderSnapshot(detail);
-        return {
+        return withUntrustedCustomerTrustBoundary({
           ...snapshot,
           explanation: explainSnapshot(snapshot),
-        };
+        });
       },
     },
   ];

@@ -1,4 +1,5 @@
 import { z } from "../../lib/validation/zod.js";
+import { safeHttpUrlSchema } from "../../lib/validation/safeHttpUrl.js";
 import { FULFILLMENT_PROVIDER } from "./types.js";
 
 // Public re-export of the provider notification-ownership policy (W6/W8) so
@@ -30,7 +31,7 @@ export const shipmentStatusReadResponseSchema = z.object({
     provider: z.literal(FULFILLMENT_PROVIDER),
     status: fulfillmentDisplayStatusSchema,
     trackingNumber: z.string().min(1).nullable(),
-    trackingUrl: z.string().url().nullable(),
+    trackingUrl: safeHttpUrlSchema.nullable(),
     statusUpdatedAt: dateTimeStringSchema.nullable(),
     deliveredAt: dateTimeStringSchema.nullable(),
   }),

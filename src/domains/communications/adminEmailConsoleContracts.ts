@@ -1,4 +1,5 @@
 import { z } from "../../lib/validation/zod.js";
+import { safeHttpUrlSchema } from "../../lib/validation/safeHttpUrl.js";
 
 const dateTimeStringSchema = z.string().datetime({ offset: true });
 const communicationsControlKeySchema = z.string().trim().regex(
@@ -128,7 +129,7 @@ export const adminEmailSendSchema = z.object({
 export const adminEmailEventSchema = z.object({
   id: z.string().min(1),
   event_type: z.string().nullable(),
-  link_url: z.string().nullable(),
+  link_url: safeHttpUrlSchema.nullable(),
   metadata: z.unknown().nullable(),
   send_id: z.string().nullable(),
   timestamp: z.string().min(1).nullable(),
@@ -207,7 +208,7 @@ export const adminTesterEmailSendsRequestSchema = z.object({
 export const adminTesterEmailEventSchema = z.object({
   send_id: z.string().nullable(),
   event_type: z.string().nullable(),
-  link_url: z.string().nullable(),
+  link_url: safeHttpUrlSchema.nullable(),
   timestamp: z.string().min(1).nullable(),
 });
 

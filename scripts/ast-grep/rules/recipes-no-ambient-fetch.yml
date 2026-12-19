@@ -1,7 +1,7 @@
 id: recipes-no-ambient-fetch
 language: TypeScript
 severity: error
-message: Provider recipe server and browser code must not call ambient fetch; inject fetchImpl or a narrow client instead (provider recipe contract).
+message: Provider recipe server and browser code must not call ambient fetch or import ambient HTTP clients; inject fetchImpl or a narrow client instead (provider recipe contract).
 note: |
   Architecture rule (provider recipe contract, isolation rule 3, in docs/platform/ARCHITECTURE_AND_EXTENSIONS.md & AGENTS.md): provider recipes must stay
   inert on import and make no ambient network calls. Inject `fetchImpl` or a
@@ -13,21 +13,63 @@ files:
   - recipes/**/browser/**/*.ts
 ignores:
   - "**/*.test.ts"
-rule:
-  kind: call_expression
-  has:
-    field: function
+utils:
+  involves-ambient-global:
     any:
-      - { kind: identifier, regex: "^fetch$" }
-      - kind: member_expression
+      - { kind: identifier, regex: "^(globalThis|window|self)$" }
+      - any: [ { kind: parenthesized_expression }, { kind: as_expression }, { kind: satisfies_expression }, { kind: type_assertion }, { kind: non_null_expression } ]
+        has: { matches: involves-ambient-global }
+  static-fetch-index:
+    any:
+      - kind: string
+        has: { kind: string_fragment, regex: "^fetch$" }
+      - kind: template_string
         all:
-          - has: { field: object, regex: "^(globalThis|window|self)$" }
-          - has: { field: property, regex: "^fetch$" }
+          - has: { kind: string_fragment, regex: "^fetch$" }
+          - not: { has: { kind: template_substitution } }
+      - any: [ { kind: parenthesized_expression }, { kind: as_expression }, { kind: satisfies_expression }, { kind: type_assertion }, { kind: non_null_expression } ]
+        has: { matches: static-fetch-index }
+  fetch-binding:
+    any: [ { kind: object_pattern }, { kind: array_pattern } ]
+    regex: "\\bfetch\\b"
+rule:
+  any:
+    - kind: call_expression
+      has:
+        field: function
+        any:
+          - { kind: identifier, regex: "^fetch$" }
+          - kind: member_expression
+            all:
+              - has: { field: object, matches: involves-ambient-global }
+              - has: { field: property, regex: "^fetch$" }
+          - kind: subscript_expression
+            all:
+              - has: { field: object, matches: involves-ambient-global }
+              - has: { field: index, matches: static-fetch-index }
+    - kind: variable_declarator
+      all:
+        - has: { field: name, matches: fetch-binding }
+        - has: { field: value, matches: involves-ambient-global }
+    - kind: variable_declarator
+      has: { field: value, kind: identifier, regex: "^fetch$" }
+    - kind: import_statement
+      has: { stopBy: end, kind: string_fragment, regex: "^(?:(?:node:)?(?:http|https|net)|undici)$" }
+    - kind: export_statement
+      has: { field: source, has: { kind: string_fragment, regex: "^(?:(?:node:)?(?:http|https|net)|undici)$" } }
+    - kind: call_expression
+      all:
+        - has:
+            field: function
+            any:
+              - regex: "^(import|require)$"
+              - { kind: call_expression, has: { field: function, regex: "(^|\\.)createRequire$" } }
+        - has: { field: arguments, has: { stopBy: end, kind: string_fragment, regex: "^(?:(?:node:)?(?:http|https|net)|undici)$" } }
 ---
 id: recipes-no-ambient-fetch-tsx
 language: Tsx
 severity: error
-message: Provider recipe browser components must not call ambient fetch; inject fetchImpl or a narrow client instead (provider recipe contract).
+message: Provider recipe browser components must not call ambient fetch or import ambient HTTP clients; inject fetchImpl or a narrow client instead (provider recipe contract).
 note: |
   Architecture rule (provider recipe contract, isolation rule 3, in docs/platform/ARCHITECTURE_AND_EXTENSIONS.md & AGENTS.md): provider recipes must stay
   inert on import and make no ambient network calls. Inject `fetchImpl` or a
@@ -37,13 +79,55 @@ files:
   - recipes/**/browser/**/*.tsx
 ignores:
   - "**/*.test.tsx"
-rule:
-  kind: call_expression
-  has:
-    field: function
+utils:
+  involves-ambient-global:
     any:
-      - { kind: identifier, regex: "^fetch$" }
-      - kind: member_expression
+      - { kind: identifier, regex: "^(globalThis|window|self)$" }
+      - any: [ { kind: parenthesized_expression }, { kind: as_expression }, { kind: satisfies_expression }, { kind: non_null_expression } ]
+        has: { matches: involves-ambient-global }
+  static-fetch-index:
+    any:
+      - kind: string
+        has: { kind: string_fragment, regex: "^fetch$" }
+      - kind: template_string
         all:
-          - has: { field: object, regex: "^(globalThis|window|self)$" }
-          - has: { field: property, regex: "^fetch$" }
+          - has: { kind: string_fragment, regex: "^fetch$" }
+          - not: { has: { kind: template_substitution } }
+      - any: [ { kind: parenthesized_expression }, { kind: as_expression }, { kind: satisfies_expression }, { kind: non_null_expression } ]
+        has: { matches: static-fetch-index }
+  fetch-binding:
+    any: [ { kind: object_pattern }, { kind: array_pattern } ]
+    regex: "\\bfetch\\b"
+rule:
+  any:
+    - kind: call_expression
+      has:
+        field: function
+        any:
+          - { kind: identifier, regex: "^fetch$" }
+          - kind: member_expression
+            all:
+              - has: { field: object, matches: involves-ambient-global }
+              - has: { field: property, regex: "^fetch$" }
+          - kind: subscript_expression
+            all:
+              - has: { field: object, matches: involves-ambient-global }
+              - has: { field: index, matches: static-fetch-index }
+    - kind: variable_declarator
+      all:
+        - has: { field: name, matches: fetch-binding }
+        - has: { field: value, matches: involves-ambient-global }
+    - kind: variable_declarator
+      has: { field: value, kind: identifier, regex: "^fetch$" }
+    - kind: import_statement
+      has: { stopBy: end, kind: string_fragment, regex: "^(?:(?:node:)?(?:http|https|net)|undici)$" }
+    - kind: export_statement
+      has: { field: source, has: { kind: string_fragment, regex: "^(?:(?:node:)?(?:http|https|net)|undici)$" } }
+    - kind: call_expression
+      all:
+        - has:
+            field: function
+            any:
+              - regex: "^(import|require)$"
+              - { kind: call_expression, has: { field: function, regex: "(^|\\.)createRequire$" } }
+        - has: { field: arguments, has: { stopBy: end, kind: string_fragment, regex: "^(?:(?:node:)?(?:http|https|net)|undici)$" } }
