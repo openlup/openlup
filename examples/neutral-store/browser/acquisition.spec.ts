@@ -1508,6 +1508,16 @@ for (const locale of market.locales) {
     expect(first.ok && second.ok).toBe(true); expect(first.value.eventId === second.value.eventId).toBe(false);
     expect((await call(page, 'account.read', {})).value.accountEvents.filter((row: { eventType: string }) => row.eventType === 'customer.invoice_correction_requested')).toHaveLength(3);
     expect((await runtime.query('SELECT to_jsonb(d) AS value FROM public.accounting_documents d WHERE id=$1', [invoiceId])).rows[0].value).toEqual(before);
+    await owner.query("UPDATE public.accounting_documents SET status='corrected', corrected_at=now() WHERE id=$1", [invoiceId]);
+    await page.reload();
+    await expect(documents).toContainText('· corrected');
+    const receipt = copy[locale].correctionRecorded + ' ' + second.value.eventId;
+    await expect(documents).toContainText(receipt);
+    await expect(documents.locator('[name=reason]')).toHaveCount(0);
+    await page.goto(routes.invoices[locale]);
+    await reader.locator('[name=orderRef]').fill(f.orderRef); await reader.getByRole('button', { name: copy[locale].read, exact: true }).click();
+    await expect(page.locator('[data-invoice-corrections]')).toContainText(receipt);
+    await expect(form).toHaveCount(0);
     await context.clearCookies(); const other = await pendingCheckout(page, locale); await signIn(page, other.email, locale);
     expect((await call(page, 'account.invoiceCorrection', input)).code).toBe('starter_invoice_not_found');
   });
@@ -2100,7 +2110,7 @@ for (const locale of market.locales) {
     await owner.query("UPDATE public.commerce_return_requests SET admin_note='private-operator-note' WHERE id=$1", [requestId]);
     await newCustomerSession(page, f.email, locale);
     await open();
-    await expect(page.locator('[data-return-status]')).toContainText(requestId);
+    await expect(page.locator('[data-return-status]')).toHaveText((locale === 'pl' ? 'Zgłoszono' : 'Requested') + ' · ' + requestId);
     await expect(position.locator('form')).toHaveCount(0);
     expect(JSON.stringify(await call(page, 'account.orders', input))).not.toContain('private-operator-note');
     const again = page.locator('[data-order-again]');
@@ -2146,7 +2156,7 @@ for (const locale of market.locales) {
     await form.getByRole('button', { name: copy[locale].requestReturn, exact: true }).click();
     await expect(form.locator('.action-result')).toContainText('starter_transport_unavailable');
     await page.goto(routes.invoices[locale] + '?' + new URLSearchParams({ orderRef: f.orderRef }));
-    await expect(page.locator('[data-return-status]')).toContainText(requestId);
+    await expect(page.locator('[data-return-status]')).toHaveText((locale === 'pl' ? 'Zgłoszono' : 'Requested') + ' · ' + requestId);
     await expect(page.locator(`[data-paid-item="${item.id}"] form`)).toHaveCount(0);
     await enterPosition();
     const response = page.waitForResponse(r => r.url().endsWith('/api/actions/return.request'));
@@ -2216,6 +2226,14 @@ for (const locale of market.locales) {
     expect((await runtime.query("SELECT event_type,count(*)::int AS n FROM public.outbox_events WHERE aggregate_id=ANY($1::uuid[]) AND event_type LIKE 'commerce.return.%' GROUP BY event_type ORDER BY event_type", [refs])).rows)
       .toEqual([{ event_type: 'commerce.return.approved', n: 3 }, { event_type: 'commerce.return.rejected', n: 1 }]);
     const removed = await page.request.post(`${material.baseURL}/api/actions/operator.returns`, { data: {}, headers: { Origin: material.baseURL, 'X-Starter-Request': '1' } }); expect(removed.status()).toBe(404);
+    await newCustomerSession(page, f.email, locale);
+    await page.goto(routes.invoices[locale] + '?' + new URLSearchParams({ orderRef: f.orderRef }));
+    const decisions = page.locator('[data-return-status]');
+    await expect(decisions).toHaveCount(refs.length);
+    for (const ref of refs) {
+      const expected = ref === refs[1] ? (locale === 'pl' ? 'Odrzucono' : 'Rejected') : (locale === 'pl' ? 'Zatwierdzono' : 'Approved');
+      await expect(decisions.filter({ hasText: ref })).toHaveText(expected + ' · ' + ref);
+    }
   });
 
   test(`${locale}: returns portal refuses unpaid targets, distributor, revoked and missing Commerce identities`, async ({ page, context }) => {

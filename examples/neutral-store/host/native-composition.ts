@@ -107,6 +107,55 @@ function completeOrderLines(order: CustomerOrderHistoryRow, rows: CustomerOrderH
   return [...remaining.values()].every(quantity => quantity === 0);
 }
 
+// Renewals have no checkout quote. A discount can split a frozen line across
+// multiple paid positions. Keep their IDs and effective amounts for returns.
+async function readRenewalReceipt(pool: pg.Pool, actor: VerifiedActor, orderId: string) {
+  const { rows: [row] } = await pool.query(`SELECT o.id,o.status,o.client_id,to_jsonb(o.created_at) AS created_at,
+    o.currency_code,o.total_amount_minor,o.tax_minor,o.metadata->'cycleSnapshot' AS snapshot,
+    public.payment_order_refunds(o.id) AS refunds,
+    ARRAY(SELECT jsonb_build_object('id',i.id,'sku_id',i.sku_id,'ordinal',coalesce(i.source_line_ordinal,i.line_ordinal),
+      'quantity',i.quantity,'unit_price_cents',i.unit_amount_minor,'total_cents',i.line_amount_minor,
+      'original',coalesce(i.catalog_unit_amount_minor,i.unit_amount_minor),
+      'discount',coalesce(i.promotion_discount_allocated_minor,0))
+      FROM public.commerce_order_items i
+      WHERE i.order_id=o.id ORDER BY i.line_ordinal,i.id) AS items
+    FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id
+    WHERE o.id=$1 AND c.id=$2 AND c.principal_id=$3 AND o.renewal_operation_id IS NOT NULL
+      AND o.status IN ('paid','fulfilled')`, [orderId, actor.customerRef, actor.principalRef]);
+  if (!row) return null;
+  let cycle;
+  try { cycle = createNativeRenewalCodec().decode(row.snapshot); }
+  catch { return refused('native_account_order_money_unavailable'); }
+  const price = cycle.pricingSnapshot;
+  if (cycle.clientId !== row.client_id || price.currency !== row.currency_code
+    || price.totalAmountMinor !== Number(row.total_amount_minor) || (price.taxAmountMinor ?? 0) !== row.tax_minor) {
+    return refused('native_account_order_money_mismatch');
+  }
+  const frozen = cycle.orderSnapshot.lines;
+  // The base writer inserts in array order. The discount writer retains source ordinals.
+  const sources = new Map(frozen.map((line, index) => [price.discountAmountMinor ? line.lineOrdinal : index + 1, { ...line }]));
+  const lines = [];
+  let discount = 0;
+  for (const item of row.items) {
+    const source = sources.get(item.ordinal);
+    if (!source || item.original !== source.unitAmountMinor || item.quantity > source.quantity
+      || item.total_cents !== item.unit_price_cents * item.quantity
+      || item.total_cents + item.discount !== source.unitAmountMinor * item.quantity) return refused('starter_order_lines_unavailable');
+    source.quantity -= item.quantity;
+    discount += item.discount;
+    lines.push({ ...item, variant_snapshot: { sku: source.sku } });
+  }
+  if (sources.size !== frozen.length || [...sources.values()].some(line => line.quantity !== 0)
+    || discount !== (price.discountAmountMinor ?? 0)) return refused('starter_order_lines_unavailable');
+  const order: CustomerOrderHistoryRow = {
+    id: row.id, status: row.status, created_at: row.created_at, refunds: row.refunds,
+    currency: price.currency, total_cents: price.totalAmountMinor, shipping_cents: price.shippingAmountMinor,
+    subtotal_cents: frozen.reduce((sum, line) => sum + line.quantity * line.unitAmountMinor, 0),
+    discount_cents: discount, shipping_discount_cents: 0, tax_cents: price.taxAmountMinor,
+  };
+  return { ok: true as const, order, lines };
+}
+
 // Project the original checkout lines only for an authorized detail read. The OMS list stays a header-only read.
 export async function operatorPurchaseDetail(pool: pg.Pool, detail: OmsControlPlaneDetailResponse) {
   if (!['paid', 'fulfillment_pending', 'fulfilled', 'refunded'].includes(detail.order.status)) return detail;
@@ -811,7 +860,9 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     const { orderId, limit, cursor, statusFilter } = parsed.data;
     if (orderId !== undefined) {
       try {
-        const order = await store.readCustomerOrder(context.actor.customerRef, orderId);
+        const renewal = 'includeItems' in parsed.data ? await readRenewalReceipt(pool, context.actor, orderId) : null;
+        if (renewal && !renewal.ok) return renewal;
+        const order = renewal?.order ?? await store.readCustomerOrder(context.actor.customerRef, orderId);
         if (!order) return refused('starter_order_not_found');
         if (!('includeItems' in parsed.data)) return success({ order: present(order) });
         // Keep paid splits distinct. The cart may group SKUs, a return must name the sold item.
@@ -819,7 +870,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         // second use of the same portal command without attributing other requests to a line.
         const { rows: [details] } = await pool.query(`SELECT
           ARRAY(SELECT jsonb_build_object('orderItemId',i.id,'quantity',i.quantity,'sku',
-            CASE WHEN o.renewal_operation_id IS NOT NULL THEN o.metadata#>>ARRAY['cycleSnapshot','lines',s.idx,'sku']
+            CASE WHEN o.renewal_operation_id IS NOT NULL THEN $4::jsonb->>i.id::text
               ELSE o.metadata#>>ARRAY['orderDraftSnapshot','lines',s.idx,'sku'] END,
             'requestKey',CASE WHEN NOT EXISTS (SELECT FROM public.commerce_return_operations op
               WHERE op.idempotency_key=s.key||':requested' AND op.operation_type='requested') THEN s.key END)
@@ -831,7 +882,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
             FROM public.commerce_return_requests r WHERE r.order_id=o.id AND r.requested_by=c.id
             ORDER BY r.requested_at,r.id) AS returns
           FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id
-          WHERE o.id=$1 AND c.id=$2 AND c.principal_id=$3`, [orderId, context.actor.customerRef, context.actor.principalRef]);
+          WHERE o.id=$1 AND c.id=$2 AND c.principal_id=$3`, [orderId, context.actor.customerRef, context.actor.principalRef,
+          renewal ? Object.fromEntries(renewal.lines.map(line => [line.id, line.variant_snapshot.sku])) : null]);
         return details ? success({ order: { ...present(order), ...details } }) : refused('starter_order_not_found');
       } catch (error) {
         if (error instanceof Error && error.message.startsWith('native_account_order_money_')) return refused(error.message);
@@ -876,10 +928,12 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       principalId: context.actor.principalRef, clientId: context.actor.customerRef,
       readInvoiceSummaries: async () => new Map(),
     });
-    const order = await store.readCustomerOrder(context.actor.customerRef, orderRef);
+    const renewal = await readRenewalReceipt(pool, context.actor, orderRef);
+    if (renewal && !renewal.ok) return renewal;
+    const order = renewal?.order ?? await store.readCustomerOrder(context.actor.customerRef, orderRef);
     if (!order) return refused('starter_order_not_found');
-    const rawLines = await store.readOrderLines(orderRef).catch(() => null);
-    if (!rawLines?.length || !completeOrderLines(order, rawLines)) return refused('starter_order_lines_unavailable');
+    const rawLines: CustomerOrderHistoryRow[] | null = renewal?.lines ?? await store.readOrderLines(orderRef).catch(() => null);
+    if (!rawLines?.length || (!renewal && !completeOrderLines(order, rawLines))) return refused('starter_order_lines_unavailable');
     const [fulfillments, trackingMap, evidence, gaps, groups] = await Promise.all([
       store.readFulfillments(context.actor.customerRef, [orderRef]),
       store.readTracking([orderRef]),

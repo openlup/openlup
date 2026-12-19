@@ -31,12 +31,9 @@ export function invoicesPage(context: PageContext): HTMLElement {
     actionForm(context, { operation: 'account.invoice', title: 'invoiceHistory', submit: 'read',
       fields: [{ name: 'orderRef', label: 'orderRef' }], onSuccess(value) {
         corrections.replaceChildren(); buyer.replaceChildren();
-        if (isRecord(value) && isRecord(value.buyerSnapshot)) append(buyer, el('h2', {}, context.t('invoiceBuyer')), renderValue(value.buyerSnapshot));
-        if (!isRecord(value) || !Array.isArray(value.documents)) return;
-        for (const document of value.documents) {
-          if (!isRecord(document) || document.isCurrent !== true || typeof document.documentRef !== 'string') continue;
-          append(corrections, correctionForm(context, document.documentRef));
-        }
+        if (!isOperationValue('account.invoice', value) || value.kind !== 'found') return;
+        if (value.buyerSnapshot) append(buyer, el('h2', {}, context.t('invoiceBuyer')), renderValue(value.buyerSnapshot));
+        void showInvoiceActions(context, corrections, value.documents);
       } }),
     buyer, corrections,
     actionForm(context, {
@@ -143,20 +140,33 @@ async function showDocuments(context: PageContext, orderRef: string, section: HT
   section.replaceChildren(el('h2', {}, context.t('sandboxInvoice')));
   if (!documents.length) { append(section, el('p', {}, isPolish(context.locale) ? 'Brak dokumentów.' : 'No documents available.')); return; }
   if (buyerSnapshot) append(section, el('h3', {}, context.t('invoiceBuyer')), renderValue(buyerSnapshot));
-  for (const { documentRef, invoiceRef, downloadAvailable, isCurrent, status } of documents) {
-    append(section, el('h3', {}, invoiceRef, ' · ', status));
-    if (downloadAvailable) append(section, actionForm(context, { submit: 'download',
+  await showInvoiceActions(context, section, documents, orderRef);
+}
+
+type InvoiceHistory = Extract<OperationValue<'account.invoice'>, { kind: 'found' }>;
+
+async function showInvoiceActions(context: PageContext, section: HTMLElement, documents: InvoiceHistory['documents'], orderRef?: string) {
+  if (!documents.length) return;
+  const panels = documents.map(({ documentRef, invoiceRef, downloadAvailable, isCurrent, status }) => {
+    const panel = el('div', {}, el('h3', {}, invoiceRef, ' · ', status));
+    if (orderRef && downloadAvailable) append(panel, actionForm(context, { submit: 'download',
       send: () => actWithNewKey('account.invoice', { orderRef, documentRef }), onSuccess: downloadInvoice,
       display: value => isRecord(value) ? value.fileName : null }));
-    if (!isCurrent) continue;
-    const account = await readAccountData();
-    if (!account.ok || !account.value.accountEvents) {
-      append(section, refusal(context, account.ok ? 'starter_account_data_unavailable' : account.code));
-      continue;
-    }
-    const receipt = account.value.accountEvents.find(event => event.eventType === 'customer.invoice_correction_requested'
+    append(section, panel);
+    return { panel, documentRef, isCurrent };
+  });
+  const account = await readAccountData();
+  if (!panels[0]?.panel.isConnected) return;
+  const events = account.ok && account.value.accountEvents;
+  if (!events) {
+    append(section, refusal(context, account.ok ? 'starter_account_data_unavailable' : account.code));
+    return;
+  }
+  for (const { panel, documentRef, isCurrent } of panels) {
+    const receipt = events.find(event => event.eventType === 'customer.invoice_correction_requested'
       && event.entityId === documentRef && typeof event.eventId === 'string');
-    append(section, receipt ? el('p', {}, context.t('correctionRecorded'), ' ', String(receipt.eventId)) : correctionForm(context, documentRef));
+    if (receipt) append(panel, el('p', {}, context.t('correctionRecorded'), ' ', String(receipt.eventId)));
+    else if (isCurrent) append(panel, correctionForm(context, documentRef));
   }
 }
 
