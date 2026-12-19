@@ -55,6 +55,37 @@ describe("explicit OTP handler composition", () => {
     expect(unavailable.status).toBe(503);
     expect(JSON.stringify(unavailable.body)).not.toContain("PRIVATE_JWK");
   });
+
+  it("refuses email mismatch, cross-origin Origin, non-JSON Content-Type, and rate-limits repeated attempts per IP", async () => {
+    const verifyChallenge = vi.fn().mockResolvedValue({
+      accessToken: "signed-session",
+      expiresAt: "2099-01-01T00:00:00.000Z",
+      user: { id: "11111111-1111-4111-8111-111111111111", email: "other@example.invalid" },
+    });
+    const route = createCustomerVerifyOtpRoute(() => ({
+      binding: { requestChallenge: vi.fn(), verifyChallenge },
+    }));
+
+    const mismatch = createResponse();
+    await route({ ...request({ email: "customer@example.invalid", token: "one-time-code-1234" }), socket: { remoteAddress: "203.0.113.10" } } as unknown as VercelRequest, mismatch.res);
+    expect(mismatch.status).toBe(401);
+
+    const badCt = createResponse();
+    await route({ ...request({ email: "customer@example.invalid", token: "one-time-code-1234" }), headers: { "content-type": "text/plain" }, socket: { remoteAddress: "203.0.113.11" } } as unknown as VercelRequest, badCt.res);
+    expect(badCt.status).toBe(400);
+
+    const cross = createResponse();
+    await route({ ...request({ email: "customer@example.invalid", token: "one-time-code-1234" }), headers: { origin: "https://evil.example" }, socket: { remoteAddress: "203.0.113.12" } } as unknown as VercelRequest, cross.res);
+    expect(cross.status).toBe(403);
+
+    for (let i = 0; i < 10; i += 1) {
+      const okAttempt = createResponse();
+      await route({ ...request({ email: "customer@example.invalid", token: "one-time-code-1234" }), socket: { remoteAddress: "203.0.113.13" } } as unknown as VercelRequest, okAttempt.res);
+    }
+    const limited = createResponse();
+    await route({ ...request({ email: "customer@example.invalid", token: "one-time-code-1234" }), socket: { remoteAddress: "203.0.113.13" } } as unknown as VercelRequest, limited.res);
+    expect(limited.status).toBe(429);
+  });
 });
 
 describe("public default OTP availability", () => {

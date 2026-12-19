@@ -10,6 +10,11 @@ export default function bffRouterEntrypoint(
   req: VercelRequest,
   res: VercelResponse,
 ): unknown {
-  rewriteBffRouterRequestUrl(req);
+  try {
+    rewriteBffRouterRequestUrl(req);
+  } catch {
+    res.status(400).json({ ok: false, error: { code: "BAD_REQUEST", message: "Invalid BFF request URL" } });
+    return;
+  }
   return bffRouter(req, res);
 }

@@ -29,4 +29,14 @@ describe("rewriteBffRouterRequestUrl", () => {
     expect(req.url).toBe("/api/bff/health");
     expect(req.query).toEqual({});
   });
+
+  it("throws URIError without mutating on malformed __bffPath", () => {
+    const req = {
+      headers: { host: "evil.test" },
+      query: { __bffPath: "items/%zz" },
+      url: "/api/bff-router",
+    } as unknown as VercelRequest;
+    expect(() => rewriteBffRouterRequestUrl(req)).toThrow(URIError);
+    expect(req.url).toBe("/api/bff-router");
+  });
 });

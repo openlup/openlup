@@ -1,4 +1,17 @@
 import { createMagicLinkOriginResolver } from "./authVerifyUrl.js";
+function rejectUnsafeChallengePost(req: HttpRequest, res: HttpResponse, candidates: readonly (string | undefined)[] | null, sendBffError: (res: HttpResponse, code: "BAD_REQUEST" | "FORBIDDEN", message: string) => void): boolean {
+  const ct = req.headers?.["content-type"];
+  if (ct !== undefined && (typeof ct !== "string" || (ct.trim() !== "" && !/\bapplication\/(?:[a-z0-9.+-]+\+)?json\b/i.test(ct)))) {
+    sendBffError(res, "BAD_REQUEST", "JSON Content-Type required");
+    return true;
+  }
+  const orig = req.headers?.origin;
+  if (!candidates || orig === undefined) return false;
+  const allowed = candidates.flatMap((v) => { try { const u = new URL(v?.trim() ?? ""); return u.protocol === "https:" || u.protocol === "http:" ? [u.origin] : []; } catch { return []; } });
+  if (typeof orig === "string" && allowed.includes(orig)) return false;
+  sendBffError(res, "FORBIDDEN", "Cross-origin request refused");
+  return true;
+}
 import { createIdentityResponder, type IdentityResponseOptions } from "./response.js";
 import type { z } from "zod";
 import type { HttpRequest, HttpResponse } from "../http/index.js";
@@ -31,6 +44,8 @@ return async (req: HttpRequest, res: HttpResponse): Promise<void> => {
     return;
   }
 
+  if (rejectUnsafeChallengePost(req, res, null, sendBffError)) return;
+
   const request = adminMagicLinkRequestSchema.safeParse(req.body);
   if (!request.success) {
     sendBffError(res, "BAD_REQUEST", "Invalid admin magic-link request", {
@@ -48,6 +63,7 @@ return async (req: HttpRequest, res: HttpResponse): Promise<void> => {
     });
     return;
   }
+  if (rejectUnsafeChallengePost(req, res, [origin, ...(options.redirectOrigins ?? [])], sendBffError)) return;
 
   const env = readAdminServiceEnv();
   if (!env) {

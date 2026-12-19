@@ -27,11 +27,15 @@ export const EVENT_TO_STATUS: Record<OmnipackWebhookRouteEvent, NormalizedProvid
   "order.delivered": "delivered",
 };
 
-export function verifyOmnipackWebhookToken(req: VercelRequest, expectedToken: string | undefined): boolean {
+export function verifyOmnipackWebhookToken(
+  req: VercelRequest,
+  expectedToken: string | undefined,
+  expectedUsername?: string | undefined,
+): boolean {
   if (!expectedToken) return false;
   const authorization = readHeader(req, "authorization");
   if (safeEqual(authorization, `Bearer ${expectedToken}`)) return true;
-  if (verifyBasicAuth(authorization, expectedToken)) return true;
+  if (verifyBasicAuth(authorization, expectedToken, expectedUsername)) return true;
   return safeEqual(readHeader(req, "x-omnipack-webhook-token"), expectedToken);
 }
 
@@ -88,7 +92,11 @@ function readHeader(req: VercelRequest, name: string): string | undefined {
   return undefined;
 }
 
-function verifyBasicAuth(authorization: string | undefined, expectedToken: string): boolean {
+function verifyBasicAuth(
+  authorization: string | undefined,
+  expectedToken: string,
+  expectedUsername?: string | undefined,
+): boolean {
   const match = authorization?.match(/^Basic\s+(.+)$/i);
   if (!match) return false;
   const credentials = decodeBase64(match[1]);
@@ -97,6 +105,7 @@ function verifyBasicAuth(authorization: string | undefined, expectedToken: strin
   if (separator <= 0) return false;
   const username = credentials.slice(0, separator);
   if (!username.trim()) return false;
+  if (expectedUsername && !safeEqual(username, expectedUsername)) return false;
   const password = credentials.slice(separator + 1);
   if (!password) return false;
   return safeEqual(password, expectedToken);

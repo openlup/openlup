@@ -19,8 +19,14 @@ function validLiteralAttributes(tag: SaxesTagNS, allowLanguage = false): boolean
     || (allowLanguage && attribute.uri === "http://www.w3.org/XML/1998/namespace" && attribute.local === "lang"));
 }
 
+const MAX_XML_BYTES = 1_048_576;
+const MAX_DEPTH = 32;
+const MAX_TEXT_LENGTH = 16_384;
+const MAX_RESULT_IDS = 1_000;
+
 /** Read one SOAP 1.1 Body member and the operation's string-array result. */
 export function readSoap11Reply(xml: string, contract: ResultContract): Outcome | null {
+  if (Buffer.byteLength(xml, "utf8") > MAX_XML_BYTES) return null;
   const parser = new SaxesParser({ xmlns: true });
   const ids: string[] = [];
   let valid = true;
@@ -43,6 +49,7 @@ export function readSoap11Reply(xml: string, contract: ResultContract): Outcome 
 
   parser.on("opentag", tag => {
     depth++;
+    if (depth > MAX_DEPTH) { invalidate(); return; }
     if (depth === 1) {
       valid &&= tag.local === "Envelope" && tag.uri === envelopeNamespace
         && validLiteralAttributes(tag);
@@ -99,6 +106,10 @@ export function readSoap11Reply(xml: string, contract: ResultContract): Outcome 
       return;
     }
     if (section === "body" && ((member === "fault" && depth === 4) || (member === "result" && depth === 5))) {
+      if (fieldText.length + text.length > MAX_TEXT_LENGTH) {
+        invalidate();
+        return;
+      }
       fieldText += text;
     }
   }
@@ -113,7 +124,7 @@ export function readSoap11Reply(xml: string, contract: ResultContract): Outcome 
     }
     if (section === "body" && member === "result" && depth === 5) {
       const id = fieldText.trim();
-      if (id) ids.push(id);
+      if (id && ids.length < MAX_RESULT_IDS) ids.push(id);
       else invalidate();
     }
     if (depth === 2) section = null;

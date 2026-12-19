@@ -1,12 +1,8 @@
 import { withObservedRoute } from "../../../../_lib/observability/route.js";
 import type { VercelRequest, VercelResponse } from "../../../../_lib/types/vercel.js";
-import { sendBffError } from "../../../../_lib/bff/response.js";
-import {
-  authorizeAdminBooleanWithUser,
-  createAdminAuthClient,
-  readBearerToken,
-  readSupabaseAdminAuthEnv,
-} from "../../../../_lib/admin-domain/auth.js";
+import { sendBffError, sendMethodNotAllowed } from "../../../../_lib/bff/response.js";
+import { readBearerToken, readSupabaseAdminAuthEnv, createAdminAuthClient } from "../../../../_lib/admin-domain/auth.js";
+import { authorizeManagedAdminRead, maskEmail, maskPhone, withMachineJsonMask, wrapMachineReadAudit } from "../../../../_lib/admin-domain/agentCustomerReadGuard.js";
 import { createAdminPrelaunchLeadsHandler } from "../../../../domains/marketing/prelaunch/adminPrelaunchLeadsHandler.js";
 import {
   createSupabaseAdminPrelaunchLeadsPort,
@@ -26,26 +22,35 @@ async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
     sendBffError(res, "NOT_FOUND", "Prelaunch acquisition view unavailable");
     return;
   }
+  if (req.method !== "GET") {
+    sendMethodNotAllowed(res, ["GET"]);
+    return;
+  }
   const env = readSupabaseAdminAuthEnv();
   if (!env) {
     sendBffError(res, "INTERNAL", "Supabase environment is not configured");
     return;
   }
 
-  const accessToken = readBearerToken(req);
-  const client = createAdminAuthClient(env, accessToken);
+  const client = createAdminAuthClient(env, readBearerToken(req));
+  const actor = await authorizeManagedAdminRead(client, readBearerToken(req), res);
+  if (!actor) return;
+  const basePort = createSupabaseAdminPrelaunchLeadsPort(client as unknown as AdminPrelaunchSupabaseClient);
+  const readPort = {
+    ...basePort,
+    listPrelaunchLeads: wrapMachineReadAudit(actor.isMachineActor, undefined, "/api/bff/admin/marketing/prelaunch/leads", (r: Parameters<typeof basePort.listPrelaunchLeads>[0]) => basePort.listPrelaunchLeads(r), () => actor.userId, (r) => r, (out) => out.leads.map((l) => l.primarySourceRef)),
+  };
 
   return createAdminPrelaunchLeadsHandler({
-    readPort: createSupabaseAdminPrelaunchLeadsPort(client as unknown as AdminPrelaunchSupabaseClient),
-    authorizeAdmin: () => authorizeAdmin(client, accessToken),
-  })(req, res);
-}
-
-async function authorizeAdmin(
-  client: Parameters<typeof authorizeAdminBooleanWithUser>[0],
-  accessToken: string | null,
-): Promise<boolean> {
-  return authorizeAdminBooleanWithUser(client, accessToken, { allowedRoles: ["admin"] });
+    readPort,
+    authorizeAdmin: async () => true,
+  })(req, withMachineJsonMask(res, actor.isMachineActor, (data: { leads: Array<{ email: string; phone: string | null; conversionCandidate: { prefill: { email: string; phone: string | null } } }> }) => ({
+    ...data,
+    leads: data.leads.map((lead) => ({
+      ...lead, email: maskEmail(lead.email) ?? lead.email, phone: maskPhone(lead.phone),
+      conversionCandidate: { ...lead.conversionCandidate, prefill: { ...lead.conversionCandidate.prefill, email: maskEmail(lead.conversionCandidate.prefill.email) ?? lead.conversionCandidate.prefill.email, phone: maskPhone(lead.conversionCandidate.prefill.phone) } },
+    })),
+  })));
 }
 
 export default withObservedRoute({
@@ -53,4 +58,5 @@ export default withObservedRoute({
   domain: "marketing",
   surface: "admin",
   risk: "read",
+  featureFlags: ["COMMERCE_AGENT_CUSTOMER_READ_ENABLED"],
 }, handler);

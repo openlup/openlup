@@ -58,7 +58,7 @@ function fixture(existing = false, policy = createVerifierResultOnlyEmailTrustPo
       return query;
     },
   };
-  return { store: createSupabaseClientAuthLinkStore(client, policy), users, contact, otherContact, events, createUser, listUsers, deleteUser,
+  return { store: createSupabaseClientAuthLinkStore(client, policy), client, users, contact, otherContact, events, createUser, listUsers, deleteUser,
     fail: (value: typeof failure) => { failure = value; } };
 }
 
@@ -135,5 +135,14 @@ describe("unconfirmed soft-account provisioning", () => {
     f.fail(null);
     expect(await linkClientAuthUser(f.store, email)).toMatchObject({ ok: true, authUserId: principalId, created: false });
     expect(f.events).toEqual(["create", "link", "create", "lookup", "link"]);
+  });
+
+  it("uses identity_find_auth_user_by_email RPC on duplicate recovery without listUsers", async () => {
+    const f = fixture(true);
+    const rpc = vi.fn(async () => ({ data: principalId, error: null }));
+    const store = createSupabaseClientAuthLinkStore(Object.assign(f.client, { rpc }) as never, createVerifierResultOnlyEmailTrustPolicy());
+    await expect(linkClientAuthUser(store, email)).resolves.toMatchObject({ ok: true, authUserId: principalId, created: false });
+    expect(rpc).toHaveBeenCalledWith("identity_find_auth_user_by_email", { p_email: email });
+    expect(f.listUsers).not.toHaveBeenCalled();
   });
 });

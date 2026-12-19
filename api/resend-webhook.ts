@@ -80,8 +80,6 @@ function firstHeader(value: string | string[] | undefined): string | undefined {
 }
 
 function send(res: VercelResponse, status: number, body: Record<string, unknown> | "ok"): void {
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Headers", "authorization, x-client-info, apikey, content-type");
   if (body === "ok") res.status(status).send(body);
   else res.status(status).json(body);
 }

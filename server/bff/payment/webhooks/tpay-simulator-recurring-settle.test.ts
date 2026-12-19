@@ -89,6 +89,7 @@ describe("sweepSimulatorRecurringSettlements", () => {
     }));
     vi.doMock("./tpaySimulatorGate.js", () => ({
       tpaySimulatorWebhookEnabled: () => true,
+      verifySimulatorWebhookSecret: () => true,
     }));
     vi.doMock("../../../adapters/supabase/dataGatewayClientFactory.js", () => ({
       readSupabaseDataGatewayEnv: () => ({ url: "https://example.supabase.co", serviceRoleKey: "service-role" }),

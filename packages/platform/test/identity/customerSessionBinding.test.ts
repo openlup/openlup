@@ -21,9 +21,10 @@ describe("customer session binding", () => {
       expiresAt: "2030-08-14T09:00:00.000Z",
     }));
     const createStore = vi.fn(() => ({ issue, redeem, close }));
+    const VALID_TOKEN = "a".repeat(43);
     const resolved = resolveCustomerSessionBinding(env(), {
       issuer: { issue: sign },
-      generateToken: () => "one-time-token",
+      generateToken: () => VALID_TOKEN,
       now: () => new Date("2030-08-14T08:00:00.000Z"),
       delivery: { deliver },
       createStore,
@@ -40,7 +41,7 @@ describe("customer session binding", () => {
 
     close.mockClear();
     createStore.mockClear();
-    await expect(resolved.binding.verifyChallenge("one-time-token")).resolves.toEqual({
+    await expect(resolved.binding.verifyChallenge(VALID_TOKEN)).resolves.toEqual({
       accessToken: "signed",
       expiresAt: "2030-08-14T09:00:00.000Z",
       user: {
@@ -51,10 +52,10 @@ describe("customer session binding", () => {
 
     expect(issue).toHaveBeenCalledWith({
       email: "customer@example.invalid",
-      tokenHash: createHash("sha256").update("one-time-token").digest("hex"),
+      tokenHash: createHash("sha256").update(VALID_TOKEN).digest("hex"),
       expiresAt: "2030-08-14T08:10:00.000Z",
     });
-    expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ token: "one-time-token" }));
+    expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ token: VALID_TOKEN }));
     expect(sign).toHaveBeenCalledWith({
       principalId: "11111111-1111-4111-8111-111111111111",
       email: "customer@example.invalid",
@@ -105,15 +106,24 @@ describe("customer session binding", () => {
       redeem: vi.fn(async () => null),
     };
     const deliver = vi.fn(async () => {});
+    const TOK_SHORT_FIXED = "b".repeat(43);
     const withStore = createPostgresCustomerSessionBinding({
       store: borrowedStore,
       issuer: { issue: vi.fn() },
       delivery: { deliver },
-      generateToken: () => "tok-1",
+      generateToken: () => TOK_SHORT_FIXED,
       now: () => new Date("2030-08-14T08:00:00.000Z"),
     });
     await withStore.requestChallenge("a@example.invalid");
-    await withStore.verifyChallenge("tok-1");
+    await withStore.verifyChallenge(TOK_SHORT_FIXED);
+
+    const lowEntropy = createPostgresCustomerSessionBinding({
+      store: borrowedStore,
+      issuer: { issue: vi.fn() },
+      delivery: { deliver },
+      generateToken: () => "too-short",
+    });
+    await expect(lowEntropy.requestChallenge("a@example.invalid")).rejects.toThrow("customer_challenge_token_entropy_insufficient");
     await withStore.close();
     expect(borrowedStore.issue).toHaveBeenCalledTimes(1);
     expect(borrowedStore.redeem).toHaveBeenCalledTimes(1);

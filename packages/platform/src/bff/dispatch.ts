@@ -42,14 +42,22 @@ export interface BffDispatcherOptions {
   preflight: (req: HttpRequest, res: HttpResponse, route: string) => Promise<boolean> | boolean;
 }
 
-// Only the pathname is read, and it does not depend on the URL base; this host only completes a
-// request that carries no Host header.
-const FALLBACK_HOST = "bff.invalid";
+// Only the pathname is read, and it does not depend on the URL base; use a constant host.
+const CONSTANT_BASE_URL = "https://bff.invalid";
 
-function requestPath(req: HttpRequest): string {
+function requestPath(req: HttpRequest): string | null {
   const rawUrl = typeof req.url === "string" ? req.url : "/";
-  const host = typeof req.headers?.host === "string" ? req.headers.host : FALLBACK_HOST;
-  return new URL(rawUrl, "https://" + host).pathname.replace(/\/+$/, "") || "/";
+  if (rawUrl.includes("\\") || rawUrl.startsWith("//")) return null;
+  try {
+    const parsed = new URL(rawUrl, CONSTANT_BASE_URL);
+    if (!/^https?:\/\//.test(rawUrl) && parsed.origin !== CONSTANT_BASE_URL) return null;
+    return parsed.pathname.replace(/\/+$/, "") || "/";
+  } catch { return null; }
+}
+
+function sendInvalidRequestUrl(res: HttpResponse): undefined {
+  res.status(400).json({ ok: false, error: { code: "BAD_REQUEST", message: "Invalid request URL" } });
+  return undefined;
 }
 
 /** Build the dispatcher a deployment mounts on its hosted and Node entrypoints alike. */
@@ -57,6 +65,7 @@ export function createBffDispatcher(options: BffDispatcherOptions): BffDispatch 
   return async function dispatch(routes, req, res) {
     options.beforeDispatch?.();
     const pathname = requestPath(req);
+    if (!pathname) return sendInvalidRequestUrl(res);
     for (const entry of routes) {
       const match = entry.pattern.exec(pathname);
       if (!match) continue;
@@ -67,9 +76,8 @@ export function createBffDispatcher(options: BffDispatcherOptions): BffDispatch 
       }
       if (entry.params.length > 0) {
         const query = { ...(req.query ?? {}) };
-        entry.params.forEach((param, index) => {
-          query[param] = decodeURIComponent(match[index + 1] ?? "");
-        });
+        try { entry.params.forEach((param, index) => { query[param] = decodeURIComponent(match[index + 1] ?? ""); }); }
+        catch { return sendInvalidRequestUrl(res); }
         req.query = query;
       }
       if (!(await options.preflight(req, res, entry.route))) return undefined;

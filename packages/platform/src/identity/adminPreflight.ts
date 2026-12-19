@@ -32,8 +32,7 @@ export function createAdminBffPreflight(options: IdentityResponseOptions & {
         sendBffError(res, authz.code, authz.message);
         return false;
       }
-      if (resolved.binding.identity !== "node-postgres"
-        && refusesMachineActorRequest(route, req.method, authz.isMachineActor, options.machineWriteRoutes)) {
+      if (refusesMachineActorRequest(route, req.method, authz.isMachineActor, options.machineWriteRoutes)) {
         sendMachineActorWriteRefused(res, options);
         return false;
       }
