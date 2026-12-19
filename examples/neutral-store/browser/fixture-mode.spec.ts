@@ -2011,6 +2011,18 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await submit.click();
   await expect(decision).toContainText('outcome is unknown');
   await expect(reason).toBeDisabled();
+  // The lost reply may already be reflected in a new inspection of this order.
+  await stubFirst(page, detailPath, async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.value.order.status = 'refunded';
+    json.value.order.actionEligibility.markRefunded = { allowed: false, reason: 'already_refunded' };
+    await route.fulfill({ response, json });
+  });
+  await openOrder1.click();
+  await expect(drawer.getByRole('heading', { name: 'OL-1001 (refunded)' })).toBeVisible();
+  await expect(reason).toBeDisabled();
+  await expect(submit).toBeEnabled();
   await submit.click();
   await expect(drawer.getByRole('status')).toContainText('refunded');
   expect(commands).toHaveLength(2);

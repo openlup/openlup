@@ -79,8 +79,11 @@ export function OrderDetailDrawer({
   const busy = mutation === 'busy';
   const stale = mutation === 'stale';
   const locked = busy || Boolean(decision?.retryKey);
-  const canSubmit = decision && detail.actionEligibility[decision.action].allowed && decision.reason.trim().length > 0
-    && (decision.action !== 'releaseHold' || activeHolds.some(hold => hold.id === decision.holdId));
+  const selectedHoldActive = activeHolds.some(hold => hold.id === decision?.holdId);
+  // An inspection may already show the effect. The host rechecks the actor on replay.
+  const canSubmit = decision && !busy && !stale && decision.reason.trim().length > 0
+    && (Boolean(decision.retryKey) || (detail.actionEligibility[decision.action].allowed
+      && (decision.action !== 'releaseHold' || selectedHoldActive)));
 
   function review(action: Decision['action']) {
     setActionStatus(null);
@@ -118,7 +121,7 @@ export function OrderDetailDrawer({
 
   async function submitDecision(event: FormEvent) {
     event.preventDefault();
-    if (busy || stale || !canSubmit || !decision?.confirmed) return;
+    if (!canSubmit || !decision?.confirmed) return;
     const key = decision.retryKey ?? createBrowserIdentifier();
     if (!key) { setActionStatus(browserIdentifierUnavailable); return; }
     const { action } = decision;
@@ -187,7 +190,9 @@ export function OrderDetailDrawer({
       decision.action === 'releaseHold' ? h('label', null, t.releaseHold, h('select', {
         required: true, disabled: locked, value: decision.holdId,
         onChange: (e: ChangeEvent<HTMLSelectElement>) => setDecision({ ...decision, holdId: e.currentTarget.value, confirmed: false }),
-      }, h('option', { value: '' }, '—'), activeHolds.map(hold =>
+      }, h('option', { value: '' }, '—'),
+      locked && !selectedHoldActive ? h('option', { value: decision.holdId }, decision.holdId) : null,
+      activeHolds.map(hold =>
         h('option', { key: hold.id, value: hold.id }, `${hold.reason} · ${hold.note ?? ''} · ${hold.id}`)))) : null,
       h('label', null, t.reason, decision.action === 'createHold'
         ? h('select', {
@@ -210,7 +215,7 @@ export function OrderDetailDrawer({
         : pl ? 'Potwierdzam zmianę blokady.' : 'I confirm this hold change.'),
       decision.retryKey ? h('p', { role: 'alert' }, pl ? 'Wynik jest nieznany. Ponów to samo żądanie.' : 'The outcome is unknown. Retry the same request.') : null,
       h('div', { className: 'actions' },
-        h('button', { type: 'submit', disabled: busy || !canSubmit || !decision.confirmed }, decision.retryKey ? t.retry : actions[decision.action][0]),
+        h('button', { type: 'submit', disabled: !canSubmit || !decision.confirmed }, decision.retryKey ? t.retry : actions[decision.action][0]),
         h('button', { type: 'button', disabled: locked, onClick: () => setDecision(null) }, t.cancel),
       ),
     ) : h('div', { className: 'actions' },
