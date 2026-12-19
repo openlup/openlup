@@ -22,8 +22,8 @@ import { fixtureQuote } from '../host/fixture-quote.ts';
 import { makeRenewalSchedule, renewalNotice } from '../host/quote-composition.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
-import { captureState, writeStatesSheet } from './states-sheet.ts';
 import { stubFirst } from './route-stub.ts';
+import { captureState, writeStatesSheet } from './states-sheet.ts';
 
 test.skip(!existsSync(new URL('../owned/storefront-proof.json', import.meta.url)), 'Fixture journeys require the owned proof file.');
 let host: ReturnType<typeof createApplication>;
