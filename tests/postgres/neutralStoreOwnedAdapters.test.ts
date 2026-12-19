@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { env as processEnvironment } from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { Pool } from 'pg';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type * as Identity from '@openlup/platform/identity';
 import type * as Migrations from '@openlup/platform/migrations';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
@@ -1374,12 +1374,32 @@ it('resumes one offline US mixed purchase and repairs it only with its captured 
   } finally { await bindings.close(); }
 }, 120_000);
 
-it('binds a mixed test card capture to its original card and renews only the recurring units', async () => {
-  // The default three-package fixture omits the opt-in transport. Load its unchanged
-  // client against the installed platform, with the card calls scripted below.
-  for (const file of ['host/provider-response.ts', 'host/provider-transport.ts']) {
-    cpSync(join('examples/neutral-store', file), join(app, file));
-  }
+describe.sequential('binds a mixed test card capture to its original card and renews only the recurring units', () => {
+  beforeAll(async () => {
+    // The default three-package fixture omits the opt-in transport. Load its unchanged
+    // client against the installed platform, with the card calls scripted below.
+    for (const file of ['host/provider-response.ts', 'host/provider-transport.ts']) {
+      cpSync(join('examples/neutral-store', file), join(app, file));
+    }
+    const installed = (file: string) => import(/* @vite-ignore */ pathToFileURL(join(app, file)).href);
+    const { referenceCardProvider } = await installed('host/us-exclusive-tax.ts');
+    const require = createRequire(join(app, 'package.json'));
+    const { installCommerceMoneyLimitsV2 } = require('@openlup/platform/commerce/server') as typeof import('@openlup/platform/commerce/server');
+    const cfg = buildUsConfiguration().purchase.taxExclusive!;
+    expect(await installCommerceMoneyLimitsV2(installer!, { expectedRevision: null, value: {
+      schemaVersion: 2, active: true, profileRef: 'standard', minMinor: 50, maxMinor: 99_999_999,
+      installationRef: cfg.installationRef, channelKey: referenceCardProvider, providerKey: referenceCardProvider, accountRef: ownAccountRef,
+      methodKey: 'card', mode: 'test', currency: 'USD',
+    } })).toHaveProperty('kind', 'installed');
+  });
+
+  it('resumes and renews a mixed cart', () => exerciseCard('mixed'), 120_000);
+  it('restores partially activated purchase groups', () => exerciseCard('restore'), 120_000);
+  it('fences a group before its method receipt', () => exerciseCard('fence'), 120_000);
+  it('renews choice boxes alone and in groups', () => exerciseCard('boxes'), 120_000);
+});
+
+async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
   const installed = (file: string) => import(/* @vite-ignore */ pathToFileURL(join(app, file)).href);
   const { composeNativeBindings } = await installed('host/native-composition.ts');
   const { dispatchAction } = await installed('host/bindings.ts');
@@ -1390,19 +1410,11 @@ it('binds a mixed test card capture to its original card and renews only the rec
   const { createCardPaymentIntentClient, CardRejection, ProviderUnavailable } = await installed('host/provider-transport.ts');
   const require = createRequire(join(app, 'package.json'));
   const { createStripePaymentAdapter } = require(`@openlup/platform/payments/${referenceCardProvider}`);
-  const { installCommerceMoneyLimitsV2 } = require('@openlup/platform/commerce/server') as typeof import('@openlup/platform/commerce/server');
   const config = buildUsConfiguration();
   config.offer.purchaseSelectionVersion = 2;
   config.offer.freeShippingFromMinor = 6000;
   const cfg = config.purchase.taxExclusive!;
   cfg.channelKey = cfg.providerKey = referenceCardProvider;
-  await setPrice(config.offer.products[0]!.sku, 5264); // $50 after the starter subscription discount.
-  await setPrice(config.offer.products[1]!.sku, 1000);
-  expect(await installCommerceMoneyLimitsV2(installer!, { expectedRevision: null, value: {
-    schemaVersion: 2, active: true, profileRef: 'standard', minMinor: 50, maxMinor: 99_999_999,
-    installationRef: cfg.installationRef, channelKey: referenceCardProvider, providerKey: referenceCardProvider, accountRef: ownAccountRef,
-    methodKey: 'card', mode: 'test', currency: 'USD',
-  } })).toHaveProperty('kind', 'installed');
   const connection = new URL(runtimeUrl);
   connection.password = 'synthetic-conformance';
   connection.searchParams.set('options', '-c lock_timeout=500ms');
@@ -1448,11 +1460,6 @@ it('binds a mixed test card capture to its original card and renews only the rec
       },
     }),
   });
-  const incompatible = await composeNativeBindings(connection.href, { secureCookies: false, originFor: () => null },
-    config, { current: randomUUID() }, undefined, {
-      taxLifecycle: createUsTaxLifecycleBridge({ config }), paymentAdapter: adapter(ownAccountRef, 'EUR'), paymentRailMode: 'test',
-      captureDirectory: join(scratch, 'card-other-currency'),
-    });
   const paymentAdapter = adapter(ownAccountRef);
   const taxLifecycle = createUsTaxLifecycleBridge({ config });
   const bindings = await composeNativeBindings(connection.href, { secureCookies: false, originFor: () => null },
@@ -1462,11 +1469,6 @@ it('binds a mixed test card capture to its original card and renews only the rec
   const actor = { customerRef: null, operatorRef: null, requesterKey: 'b'.repeat(64), requestOrigin: baseURL };
   let commandKey = randomUUID();
   const call = (action: string, payload: object) => dispatchAction(bindings, action, payload, { actor, commandKey, config });
-  try {
-    expect(await dispatchAction(incompatible, 'offer.validate', input, { actor, commandKey, config }))
-      .toMatchObject({ ok: false, code: 'purchase_mode_unavailable' });
-    expect(attempts).toHaveLength(0);
-  } finally { await incompatible.close(); }
   function paymentEvent(attempt: typeof attempts[number], withMethod = false,
     override: { account?: string; live?: boolean; amount?: number; failed?: boolean; bank?: boolean; refund?: boolean; refundMinor?: number; providerEventId?: string } = {}) {
     const created = Math.floor(Date.now() / 1000);
@@ -1487,6 +1489,36 @@ it('binds a mixed test card capture to its original card and renews only the rec
   }
   await installer!.query('UPDATE public.payment_capture_time_test_qualification SET provider_ref=$1', [referenceCardProvider]);
   try {
+    const scope = { installationRef: cfg.installationRef, channelKey: referenceCardProvider, methodKey: 'card',
+      providerKey: referenceCardProvider, accountRef: ownAccountRef, mode: 'test', currency: 'USD' };
+    const storedScope = async (id: string) => (await installer!.query(
+      "SELECT request_payload->'paymentScope' AS scope FROM public.payment_provider_attempts WHERE settlement_intent_id=$1", [id])).rows;
+    const run = (at: number, selected = paymentAdapter) => runScheduledRenewal(connection.href, config, {
+      paymentAdapter: selected, paymentRailMode: 'test', now: () => new Date(at).toISOString(),
+      capture: createPrivateCapture(join(scratch, 'card-mail')),
+      taxLifecycle: createUsTaxLifecycleBridge({ config, now: () => new Date(at) }), diagnostics: true,
+    });
+    if (scenario === 'boxes') {
+      await purchaseBox();
+      await purchaseGroups(true);
+      return;
+    }
+    await setPrice(config.offer.products[0]!.sku, 5264); // $50 after the starter subscription discount.
+    if (scenario === 'restore' || scenario === 'fence') {
+      await purchaseGroups(false, scenario === 'fence');
+      return;
+    }
+    await setPrice(config.offer.products[1]!.sku, 1000);
+    const incompatible = await composeNativeBindings(connection.href, { secureCookies: false, originFor: () => null },
+      config, { current: randomUUID() }, undefined, {
+        taxLifecycle: createUsTaxLifecycleBridge({ config }), paymentAdapter: adapter(ownAccountRef, 'EUR'), paymentRailMode: 'test',
+        captureDirectory: join(scratch, 'card-other-currency'),
+      });
+    try {
+      expect(await dispatchAction(incompatible, 'offer.validate', input, { actor, commandKey, config }))
+        .toMatchObject({ ok: false, code: 'purchase_mode_unavailable' });
+      expect(attempts).toHaveLength(0);
+    } finally { await incompatible.close(); }
     const quote = await call('offer.validate', input);
     expect(quote).toMatchObject({ ok: true });
     const { expectedTotal, quoteAcceptance, renewalNotice: { disclosureVersion, renderedDisclosure } } = quote.value;
@@ -1497,10 +1529,6 @@ it('binds a mixed test card capture to its original card and renews only the rec
     expect(await call('checkout.create', purchase)).toMatchObject({ ok: true, replayed: true, value: { orderRef } });
     expect(expectedTotal.amountMinor).toBe(6436);
     expect(attempts).toMatchObject([{ customer: 'cus_test_mixed', setup_future_usage: 'off_session', amount: expectedTotal.amountMinor }]);
-    const scope = { installationRef: cfg.installationRef, channelKey: referenceCardProvider, methodKey: 'card',
-      providerKey: referenceCardProvider, accountRef: ownAccountRef, mode: 'test', currency: 'USD' };
-    const storedScope = async (id: string) => (await installer!.query(
-      "SELECT request_payload->'paymentScope' AS scope FROM public.payment_provider_attempts WHERE settlement_intent_id=$1", [id])).rows;
     expect(await storedScope(attempts[0]!.metadata.paymentIntentId!)).toEqual([{ scope }]);
     const resume = () => call('checkout.continuation', { locale: 'en', action: 'resume' });
     delete config.offer.purchaseSelectionVersion;
@@ -1565,11 +1593,6 @@ it('binds a mixed test card capture to its original card and renews only the rec
     await installer!.query("UPDATE public.subscription_cycles SET scheduled_at=now()-interval '29 days' WHERE subscription_id=$1", [sub]);
     const makeDue = (minutes: number) => installer!.query(
       "UPDATE public.subscriptions SET next_cycle_at=now()-$2::int*interval '1 minute' WHERE id=$1", [sub, minutes]);
-    const run = (at: number, selected = paymentAdapter) => runScheduledRenewal(connection.href, config, {
-      paymentAdapter: selected, paymentRailMode: 'test', now: () => new Date(at).toISOString(),
-      capture: createPrivateCapture(join(scratch, 'card-mail')),
-      taxLifecycle: createUsTaxLifecycleBridge({ config, now: () => new Date(at) }), diagnostics: true,
-    });
     const wrong = adapter('acct_other');
     await makeDue(3);
     expect((await run(Date.now(), wrong)).renewals).toContainEqual(
@@ -1650,7 +1673,6 @@ it('binds a mixed test card capture to its original card and renews only the rec
         .toEqual([{ status: 'created', provider_attempt_id: null, scope }]);
     }
 
-    // Same installed checkout, with a choice box and a discounted loose unit of a component.
     // The card proof uses one disposable store. Keep different buyer and method
     // references for each initial capture, then assert the two children share it.
     async function purchaseGroups(box: boolean, fenceBeforeReceipt = false) {
@@ -2026,14 +2048,8 @@ it('binds a mixed test card capture to its original card and renews only the rec
       expect(await refunds.recordExternal(cmd)).toMatchObject({ replayed: true });
       expect(attempts).toHaveLength(start + 3);
     }
-    createResponse = {};
-    await purchaseGroups(false);
-    await purchaseGroups(false, true);
-    cardBuyer = 'mixed';
-    await purchaseBox();
-    await purchaseGroups(true);
   } finally {
     await installer!.query('UPDATE public.payment_capture_time_test_qualification SET provider_ref=$1', [providerKind]);
     await bindings.close();
   }
-}, 120_000);
+}
