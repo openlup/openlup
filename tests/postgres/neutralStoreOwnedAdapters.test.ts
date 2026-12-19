@@ -11,6 +11,7 @@ import { pathToFileURL } from 'node:url';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type * as Identity from '@openlup/platform/identity';
+import type { TaxReverseRequestV1 } from '@openlup/platform/tax/contracts';
 import type * as Migrations from '@openlup/platform/migrations';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
@@ -1487,6 +1488,22 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
     return () => bindings.paymentWebhook.receive({ rawBody, receivedAt: new Date().toISOString(),
       headers: { [`${referenceCardProvider}-signature`]: 't=' + created + ',v1=' + signature } });
   }
+  const { reconcileStripeOrderRefund } = await installed('host/tax-transactions.ts');
+  const corrections = new Map<string, string>();
+  const calls: TaxReverseRequestV1[] = [];
+  const lifecycle = { ...taxLifecycle, offline: false, taxAdapter: {
+    capabilities: () => ({ ...taxLifecycle.taxAdapter.capabilities(), reversals: ['lines'] }),
+    async reverse(request: TaxReverseRequestV1) {
+      calls.push(request);
+      if (request.intent === 'apply') {
+        expect(corrections.has(request.reversalRef)).toBe(false);
+        corrections.set(request.reversalRef, 'rev_' + randomUUID());
+        if (request.toMinor === 6434) throw new Error('lost_tax_reply');
+      }
+      return { kind: 'reversed', providerReversalRef: corrections.get(request.reversalRef), positions: request.positions };
+    },
+  } };
+  const correct = (command: object) => reconcileStripeOrderRefund({ db: runtime, command, taxLifecycle: lifecycle });
   await installer!.query('UPDATE public.payment_capture_time_test_qualification SET provider_ref=$1', [referenceCardProvider]);
   try {
     const scope = { installationRef: cfg.installationRef, channelKey: referenceCardProvider, methodKey: 'card',
@@ -1646,6 +1663,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         } } });
         const receipt = await bindings.actions['account.orderDetail'](detail, owner);
         expect(receipt).toMatchObject({ ok: true, value: { order: {
+          refundBalance: { status: 'payment_review', remainingMinor: null },
           orderId, total, subtotal: { amountMinor: 5000 }, shipping: { amountMinor: 500 }, tax: { amountMinor: 399 },
           lines: [{ lineId: orderItemId, title: sku, quantity: 1, unitPrice: { amountMinor: 5000 }, total: { amountMinor: 5000 } }],
         } } });
@@ -1783,6 +1801,18 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
           renewalAttachment: 'pending', subscriptionId: short.id,
         });
         expect(await duties()).toEqual([short, long]);
+        const balance = async () => (await runtime!.query('SELECT public.payment_order_refund_balance($1) AS b', [orderId])).rows[0].b;
+        expect(await balance()).toEqual({ status: 'confirmed', currency: 'USD', remainingMinor: 6436,
+          groups: [{ cadenceDays: 56, remainingMinor: 1073 }] });
+        const providerEventId = 'evt_' + randomUUID();
+        expect(await paymentEvent(capture, false, { refund: true, refundMinor: 1073, providerEventId })()).toMatchObject({ status: 200 });
+        const command = { orderId, idempotencyKey: randomUUID(), providerEventId,
+          target: { kind: 'lines', lines: [{ sourceOrdinal: 2, quantity: 1 }] } };
+        expect(await correct(command)).toMatchObject({ amountMinor: 1073, status: 'settled' });
+        expect(await resolveNativePurchaseGroupRefund(runtime!, orderId, 56)).toEqual({ status: 'refunded', lines: [] });
+        expect(await balance()).toEqual({ status: 'confirmed', currency: 'USD', remainingMinor: 5363,
+          groups: [{ cadenceDays: 56, remainingMinor: 0 }] });
+        expect(await duties()).toEqual([short, { ...long, status: 'refunded' }]);
         expect(await captures()).toEqual([{ id: capture.metadata.paymentIntentId }]);
         expect(attempts).toHaveLength(start + 1);
         config.offer.independentRenewals = false;
@@ -2096,15 +2126,56 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
           .toEqual(expect.arrayContaining([{ sku: chosen, count: 2 }, { sku: sample, count: 4 }]));
       }
       const { createPostgresOrderRefunds } = require('@openlup/platform/payments');
+      const { orderDetailResult } = await installed('shared/account-operation-schemas.ts');
+      const detail = async () => orderDetailResult.parse((await bindings.actions['account.orderDetail']({ orderRef, locale: 'en' }, editor)).value).order;
+      const { composeAdminPortalActions } = await installed('host/admin-composition.ts');
+      const { omsGetOrderDetailResult } = await installed('shared/operator-operation-schemas.ts');
+      const admin = composeAdminPortalActions({ pool: runtime, authorizeOperator: async () => true });
+      const inspect = async () => omsGetOrderDetailResult.parse((await admin['operator.omsGetOrderDetail'](
+        { orderId: orderRef, locale: 'en' }, { actor: { operatorRef: randomUUID() } })).value).order;
+      const renewals = async () => (await installer!.query(`SELECT s.status,s.template_version,s.next_cycle_at,
+          i.id,i.status AS payment,i.amount_minor,i.settled_at,o.id AS order_id,o.status AS order_status
+        FROM public.subscriptions s JOIN public.subscription_renewal_operations r ON r.subscription_id=s.id
+        JOIN public.commerce_settlement_intents i ON i.renewal_operation_id=r.id
+        JOIN public.commerce_orders o ON o.renewal_operation_id=r.id WHERE s.id=$1 ORDER BY i.id`, [sub])).rows;
+      const before = await renewals();
+      expect(before).toHaveLength(2);
       const refunds = createPostgresOrderRefunds({ db: runtime, adapter: { capabilities: paymentAdapter.capabilities } });
       const providerEventId = 'evt_' + randomUUID();
       const refund = paymentEvent(initial, false, { refund: true, refundMinor: 894, providerEventId });
       expect(await refund()).toMatchObject({ status: 200 });
       const cmd = { orderId: orderRef, idempotencyKey: randomUUID(), providerEventId,
         target: { kind: 'lines', lines: [{ sourceOrdinal: 1, quantity: 1 }] } };
+      expect(await refund()).toMatchObject({ status: 200, data: { replayed: true } });
+      expect(await refunds.request(cmd)).toEqual({ status: 'unsupported' });
+      expect((await detail()).refundBalance).toMatchObject({ status: 'payment_review', remainingMinor: null });
       expect(await refunds.recordExternal(cmd)).toMatchObject({ status: 'settled', correction: {
         fromMinor: 0, toMinor: 894, positions: [{ netDeltaMinor: -834, taxDeltaMinor: -60 }] } });
       expect(await refunds.recordExternal(cmd)).toMatchObject({ replayed: true });
+      expect((await detail()).refundBalance).toMatchObject({ status: 'tax_review', remainingMinor: null });
+      await correct(cmd);
+      await correct(cmd);
+      expect((await detail()).refundBalance).toEqual({ status: 'confirmed', currency: 'USD', remainingMinor: 5540, groups: [] });
+      const rest = { orderId: orderRef, idempotencyKey: randomUUID(), providerEventId: 'evt_' + randomUUID(), target: { kind: 'remaining' } };
+      const finish = paymentEvent(initial, false, { refund: true, providerEventId: rest.providerEventId });
+      expect(await finish()).toMatchObject({ status: 200 });
+      await expect(correct({ ...rest, target: cmd.target })).rejects.toThrow('payment_refund_quantity_exceeded');
+      await expect(correct(rest)).rejects.toThrow('lost_tax_reply');
+      expect((await inspect()).refundBalance).toMatchObject({ status: 'tax_review', remainingMinor: null });
+      expect(await detail()).toMatchObject({ status: 'refunded', refunds: [
+        { amountMinor: 894, status: 'settled' }, { amountMinor: 5540, status: 'settled' },
+      ], refundBalance: { status: 'tax_review', remainingMinor: null } });
+      expect(await correct(rest)).toMatchObject({ replayed: true, amountMinor: 5540 });
+      await correct(rest);
+      expect((await detail()).refundBalance).toEqual({ status: 'confirmed', currency: 'USD', remainingMinor: 0, groups: [] });
+      expect((await inspect()).refundBalance).toEqual((await detail()).refundBalance);
+      expect(corrections.size).toBe(2);
+      expect(calls.map(r => [r.intent, r.fromMinor, r.toMinor])).toEqual([
+        ['apply', 0, 894], ['apply', 894, 6434], ['recover', 894, 6434],
+      ]);
+      expect(calls[2]).toEqual({ ...calls[1], intent: 'recover' });
+      expect(calls.filter(r => r.intent === 'apply').flatMap(r => r.positions)).toHaveLength(5);
+      expect(await renewals()).toEqual(before);
       expect(attempts).toHaveLength(start + 3);
     }
   } finally {

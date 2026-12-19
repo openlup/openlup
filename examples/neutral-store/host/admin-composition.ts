@@ -13,6 +13,7 @@ import {
 import type { OperationValue } from '../shared/api.ts';
 import * as operatorSchemas from '../shared/operator-operation-schemas.ts';
 import type { ActionBinding, ActionContext, ApplicationBindings } from './bindings.ts';
+import { readOrderRefundDetail } from './tax-transactions.ts';
 import type { SessionStore } from './sessions.ts';
 
 const refused = (code: string) => ({ ok: false as const, code });
@@ -124,8 +125,9 @@ export function composeAdminPortalActions(input: {
       if (!actor) return refused('operator_required');
       const parsed = operatorSchemas.omsGetOrderDetailInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      const detail = await oms.getOrderDetail({ orderId: parsed.data.orderId });
-      if (!detail) return refused('starter_order_not_found');
+      const result = await oms.getOrderDetail({ orderId: parsed.data.orderId });
+      if (!result) return refused('starter_order_not_found');
+      const detail = { ...result, order: { ...result.order, ...await readOrderRefundDetail(pool, result.order.orderId) } };
       if (actor.commerceOperatorId) return success(detail);
       const blocked = { allowed: false, reason: 'commerce_operator_required' };
       return success({ ...detail, order: { ...detail.order, actionEligibility: {

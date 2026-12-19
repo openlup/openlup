@@ -357,19 +357,48 @@ account or an unknown outcome requires investigation. Never create a second
 charge to recover the first. Keep the original account available after
 disabling new purchases.
 
-For an externally refunded initial order, call `reconcileStripeOrderRefund`
+## Reconcile a refund against the original order
+
+Apply `20261219231800_order_refund_balance.sql` before updating the host.
+Open the order in the operator workspace or customer account. The balance
+shows how much of the original payment remains after confirmed refunds.
+A held group's balance covers only that group's original items. Neither
+amount changes the subscription or earlier renewals.
+
+- **Record completed external refund** marks the entire order in the OMS.
+  This action moves no money and supplies no settlement or tax evidence.
+- For a separately qualified provider that supports creation and observation,
+  use `createPostgresOrderRefunds` on an authorized server with an
+  auto-committing executor. Call `request` once. Even an accepted response
+  needs verified ingress and `reconcile` with the original command key, event
+  ID and provider refund reference. Resolve an unknown response by matching
+  the provider's idempotency key before any further payment.
+- Use `recordExternal` for a verified payment made outside the store.
+  It assigns the paid positions without requesting money. The reference
+  test card supports only this path. Its tax helper performs this step.
+
+For an externally refunded initial test-card order, call `reconcileStripeOrderRefund`
 in `host/tax-transactions.ts` with `db`, `taxLifecycle` and a command containing
 `orderId`, `idempotencyKey`, `providerEventId` and the explicit paid `target`.
 Use the signed cumulative event for that increment and its original capture.
-Include shipping only when refunded. Reuse the command after a lost reply.
+Use `{ kind: 'lines', lines: [{ sourceOrdinal: 1, quantity: 1 }] }` for one
+unit of the first paid position. Use `{ kind: 'remaining' }` only when the
+whole remainder, including any paid shipping, was actually refunded.
+For the $64.34 choice box example, the first $8.94 refund leaves $55.40.
+The next signed cumulative total is $64.34. Confirm its $55.40 correction
+before showing zero. Reuse the same command after a lost reply.
 The tax adapter must support line reversals and recovery. When using
 `createStripeTaxAdapter`, connect the host's `reserveReverse` to the same reservation store that
 `effects.reverse` reads by reversal reference. Use the adapter's request
 digest and the original posted positions. Wire `effects.findTransactionIdByReference`
 to the provider transaction lookup for recovery after a lost reply. The
 starter's private in-memory reservations cannot supply these callbacks.
-Pause on disputes, missing evidence or an unconfirmed reversal. Leave the
-balance unknown until reconciled.
+Keep manual review open for disputes, missing evidence or an unconfirmed
+reversal. In both detail responses, `refundBalance.remainingMinor` stays
+null during `payment_pending`, `payment_review` and `tax_review`. Reopen the
+order after matching the evidence. Only a confirmed balance can show zero.
+After a held group's correction, call `resolveNativePurchaseGroupRefund`
+again to close that group. Escalate earlier sales without posted position IDs.
 
 Scripted checks do not qualify an external account. Verify browser confirmation,
 signed events, renewals and refunds separately with an authorized test account.

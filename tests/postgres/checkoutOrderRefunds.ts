@@ -102,6 +102,10 @@ export function harness(env: LifecycleInstallation, orderId: string, loseRespons
   return { calls, port, external, command, evidence };
 }
 
+async function refundBalance(env: LifecycleInstallation, orderId: string) {
+  return (await env.runtime.query("SELECT public.payment_order_refund_balance($1) AS balance", [orderId])).rows[0].balance;
+}
+
 async function scopedRefundFixture(env: UsMixedInstallation) {
   const { orderId, clientId, total, paymentScope, taxPostingSnapshot: posted } =
     await makeUsMixedOrder(env, { scopedCard: true, paidShipping: true, quantity: 2 });
@@ -213,6 +217,7 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
       "SELECT public.tax_transaction_refund_increment($1,$2,$3,NULL) AS step", [orderId, receipt.id, digest]);
     expect((await advance(null)).rows[0].step.action).toBe("prepare");
     expect(await dispute(537)).toMatchObject({ status: 503 });
+    expect(await refundBalance(env, orderId)).toMatchObject({ status: "payment_review", remainingMinor: null });
     await expect(advance("a".repeat(64))).rejects.toThrow("tax_transaction_refund_unproven");
   });
 
@@ -378,7 +383,9 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     expect(await external.request(first)).toEqual({ status: "unsupported" });
     await expect(port.request(command(1, 1))).rejects.toThrow("payment_refund_invalid_target");
     await expect(port.request(command(2))).rejects.toThrow("payment_refund_quantity_exceeded");
+    expect(await refundBalance(env, orderId)).toBeNull();
     expect(await port.request(first)).toMatchObject({ status: "pending", amountMinor: 99, correction: null });
+    expect(await refundBalance(env, orderId)).toMatchObject({ status: "payment_pending", remainingMinor: null });
     await expect(port.request(command())).rejects.toThrow("payment_refund_reconciliation_required");
     await expect(port.reconcile(evidence(first, 1))).rejects.toThrow("payment_refund_evidence_required");
     await payment.refund("partially_refunded", 99, "1");
@@ -387,6 +394,7 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     expect(result).toMatchObject({ status: "settled", correction: { fromMinor: 0, toMinor: 99,
       positions: [{ originalPositionRef: "line:1", netDeltaMinor: -83, taxDeltaMinor: -16 }] } });
     expect(await port.reconcile(evidence(first, 1))).toEqual({ ...result, replayed: true });
+    expect(await refundBalance(env, orderId)).toMatchObject({ status: "confirmed", remainingMinor: 129, currency: "XXX" });
     const rest = command();
     expect(await port.request(rest)).toMatchObject({ status: "pending", amountMinor: 129 });
     await payment.refund("refunded", 129, "2");
@@ -424,6 +432,7 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     const first = command(1);
     expect(await port.request(first)).toMatchObject({ status: "unknown", positions: [{ lineKey: "high", amountMinor: 3900 }] });
     expect(await port.request(first)).toMatchObject({ status: "unknown", replayed: true });
+    expect(await refundBalance(env, orderId)).toMatchObject({ status: "payment_review", remainingMinor: null });
     await expect(port.request({ ...first, target: command(2).target })).rejects.toThrow("payment_refund_idempotency_conflict");
     await expect(port.request(command(2))).rejects.toThrow("payment_refund_reconciliation_required");
     expect(calls).toHaveLength(1);
@@ -614,6 +623,7 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     expect(refused).toBe(2);
     await env.runtime.query("SELECT public.oms_mark_refunded($1,$2,'test external refund')", [randomUUID(), orderId]);
     await expect(port.request(command(1))).rejects.toThrow("payment_refund_reconciliation_required");
+    expect(await refundBalance(env, orderId)).toMatchObject({ status: "payment_review", remainingMinor: null });
     expect(calls).toEqual([]);
   });
 

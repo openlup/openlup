@@ -2,10 +2,14 @@
   "current": {
     "profiles": {
       "legacy": {
-        "count": 284,
-        "exactTailCount": 174,
-        "objectInventorySha256": "927f0e974e0504311b5f9093d37a1f9e6db69d8a9ab2884400883cdf5336eb15",
+        "count": 285,
+        "exactTailCount": 175,
+        "objectInventorySha256": "77ae584ced7dbd9faa91c2761449075c470e9c4929c38d595cce003117a18aec",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261219231800_order_refund_balance.sql",
+            "sha256": "26b9cadaa9a4cddff447d83f1f3ea7435d37bd0f2e7fb33e73094eb728aa0510"
+          },
           {
             "file": "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",
             "sha256": "09236824bc0b81ec36137fb758754f5018130f7dd17770469ef4fe2bb4fa54a3"
@@ -1145,10 +1149,14 @@
         ]
       },
       "bootstrap": {
-        "count": 290,
-        "exactTailCount": 175,
-        "objectInventorySha256": "6cab9b3f7d5b7588a46f16dfbe831ffe76325b2a5590cf1a5478be4a8a4f283c",
+        "count": 291,
+        "exactTailCount": 176,
+        "objectInventorySha256": "88c38aa44252bd3dc88ce842b20785d98ce764a43ac4e4612060cceec9b375ea",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261219231800_order_refund_balance.sql",
+            "sha256": "26b9cadaa9a4cddff447d83f1f3ea7435d37bd0f2e7fb33e73094eb728aa0510"
+          },
           {
             "file": "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",
             "sha256": "09236824bc0b81ec36137fb758754f5018130f7dd17770469ef4fe2bb4fa54a3"
@@ -2312,10 +2320,14 @@
         ]
       },
       "separate": {
-        "count": 290,
-        "exactTailCount": 175,
-        "objectInventorySha256": "0391dabce2de63053c2241de8b1c18f9fdce208be708e6cecb2cb2d647f4af08",
+        "count": 291,
+        "exactTailCount": 176,
+        "objectInventorySha256": "59a38ea972a8a06e89671c4627b91c1f2336de76176448822894b01744e4a993",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261219231800_order_refund_balance.sql",
+            "sha256": "26b9cadaa9a4cddff447d83f1f3ea7435d37bd0f2e7fb33e73094eb728aa0510"
+          },
           {
             "file": "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",
             "sha256": "09236824bc0b81ec36137fb758754f5018130f7dd17770469ef4fe2bb4fa54a3"
@@ -3479,10 +3491,14 @@
         ]
       },
       "admin-managed": {
-        "count": 288,
-        "exactTailCount": 174,
-        "objectInventorySha256": "43cc71c763a40e6bf43469237ffb3bdfdef0040a804a7eaf4b9ae85082b9c474",
+        "count": 289,
+        "exactTailCount": 175,
+        "objectInventorySha256": "a3fc062bc57eaf424f98bb09312c76207a81084c4b657ec2bf8b00a18a5b8652",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261219231800_order_refund_balance.sql",
+            "sha256": "26b9cadaa9a4cddff447d83f1f3ea7435d37bd0f2e7fb33e73094eb728aa0510"
+          },
           {
             "file": "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",
             "sha256": "09236824bc0b81ec36137fb758754f5018130f7dd17770469ef4fe2bb4fa54a3"
@@ -4638,10 +4654,14 @@
         ]
       },
       "admin-operator": {
-        "count": 288,
-        "exactTailCount": 174,
-        "objectInventorySha256": "be8fbc7386a3f6b9888594142c2a0845dafe8158ae3bc3ec143044382123992a",
+        "count": 289,
+        "exactTailCount": 175,
+        "objectInventorySha256": "ca797cd8e2b51bf93b97f4c081fe6a6a7a59208b80ade147b794bd7adb7c1112",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261219231800_order_refund_balance.sql",
+            "sha256": "26b9cadaa9a4cddff447d83f1f3ea7435d37bd0f2e7fb33e73094eb728aa0510"
+          },
           {
             "file": "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",
             "sha256": "09236824bc0b81ec36137fb758754f5018130f7dd17770469ef4fe2bb4fa54a3"

@@ -6,7 +6,7 @@ import { adminCommerceOrderDetailResponseSchema, adminCommerceOrderHoldResponseS
   omsFulfillmentBlockReasonSchema, omsFulfillmentStatusSchema, omsInventoryStatusSchema, omsPaymentStatusSchema,
 } from '@openlup/platform/commerce';
 import { customer360SearchResponseSchema, customer360SnapshotResponseSchema } from '@openlup/platform/account-support/read-contracts';
-import { buyerSnapshot, invoiceDate, orderRefunds, purchaseLines, returnResult as returnLifecycleResult } from './account-operation-schemas.ts';
+import { buyerSnapshot, invoiceDate, orderRefunds, purchaseLines, refundBalance, returnResult as returnLifecycleResult } from './account-operation-schemas.ts';
 
 const text = z.string();
 const locale = z.unknown().optional();
@@ -185,7 +185,12 @@ export function shipmentMutationWire(input: Record<string, unknown>, kind: 'labe
 export const omsListOrdersInput = adminCommerceOrdersListRequestSchema.extend({ locale });
 export const omsListOrdersResult = adminCommerceOrdersListResponseSchema;
 export const omsGetOrderDetailInput = z.strictObject({ orderId: uuid, locale });
-export const omsGetOrderDetailResult = adminCommerceOrderDetailResponseSchema;
+export const omsGetOrderDetailResult = adminCommerceOrderDetailResponseSchema.extend({
+  order: adminCommerceOrderDetailResponseSchema.shape.order.extend({
+    refunds: orderRefunds.optional(),
+    refundBalance: refundBalance.optional(),
+  }),
+});
 export const omsAddNoteInput = z.strictObject({
   orderId: uuid,
   note: text.trim().min(1).max(2000),

@@ -1,4 +1,5 @@
 import { createElement as h, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { refundFacts } from '../../shared/account-client.ts';
 import { copy } from '../../owned/copy.ts';
 import { act, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction, type OperationValue } from '../api.ts';
 import type { StoreConfig } from '../../shared/config.ts';
@@ -179,6 +180,7 @@ export function OrderDetailDrawer({
         `${line.title ?? line.sku ?? line.id} × ${line.quantity} — ${formatMinorMoney(line.effectiveTotal.amountMinor, line.effectiveTotal.currency, locale)}`,
       )),
     ),
+    refundFacts(detail, locale).map((text, index) => h('p', { key: index }, text)),
     h('h4', null, pl ? 'Akcje OMS' : 'OMS actions'),
     detail.actionEligibility.addNote.reason === 'commerce_operator_required'
       ? h('p', null, pl ? 'Zmiany wymagają uprawnień operatora Commerce.' : 'Order changes require a Commerce operator account.') : null,

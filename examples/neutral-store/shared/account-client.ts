@@ -190,6 +190,25 @@ export async function readOrderDetail(orderRef: string, locale: Locale) {
 
 type Money = { amountMinor: number; currency: string };
 const price = (value: Money, locale: Locale) => formatAmount(toDisplayAmount(value.amountMinor, value.currency), { locale });
+export function refundFacts(order: Pick<OperationValue<'account.orderDetail'>['order'], 'refunds' | 'refundBalance'>, locale: Locale) {
+  const t = (en: string, pl: string) => pick([en, pl], locale);
+  const label = { pending: t('Refund pending', 'Zwrot w toku'), unknown: t('Refund unconfirmed', 'Zwrot niepotwierdzony'),
+    settled: t('Refunded', 'Zwrócono pieniądze') };
+  const rows = (order.refunds ?? []).map(refund => label[refund.status] + ' ' + price(refund, locale));
+  const balance = order.refundBalance;
+  if (!balance) return rows;
+  if (balance.status === 'payment_review') rows.push(t('Payment requires review', 'Płatność wymaga weryfikacji'));
+  if (balance.status === 'tax_review') rows.push(t('Tax correction unconfirmed', 'Korekta podatku niepotwierdzona'));
+  const amount = (amountMinor: number | null) => amountMinor === null ? t('unknown', 'nieznane')
+    : price({ amountMinor, currency: balance.currency }, locale);
+  rows.push(t('Original order balance', 'Saldo pierwotnego zamówienia') + ' · ' + amount(balance.remainingMinor));
+  for (const group of balance.groups) {
+    rows.push(purchaseLabel('subscription', locale, group.cadenceDays)
+      + t(' · Group balance · ', ' · Saldo grupy · ') + amount(group.remainingMinor));
+  }
+  return rows;
+}
+
 export function orderFacts(order: OperationValue<'account.orderDetail'>['order'], locale: Locale) {
   const t = (en: string, pl: string) => pick([en, pl], locale);
   const rows = order.lines.map(line => {
@@ -211,11 +230,7 @@ export function orderFacts(order: OperationValue<'account.orderDetail'>['order']
       refund_required: t('Awaiting refund', 'Oczekuje na zwrot pieniędzy'), refunded: t('Refunded', 'Zwrócono pieniądze') };
     rows.push(purchaseLabel('subscription', locale, group.cadenceDays) + ' — ' + label[group.status]);
   }
-  for (const refund of order.refunds ?? []) {
-    const label = { pending: t('Refund pending', 'Zwrot w toku'), unknown: t('Refund unconfirmed', 'Zwrot niepotwierdzony'),
-      settled: t('Refunded', 'Zwrócono pieniądze') };
-    add(label[refund.status], refund);
-  }
+  rows.push(...refundFacts(order, locale));
   for (const [i, parcel] of (order.parcels ?? (order.fulfillment ? [order.fulfillment] : [])).entries()) {
     rows.push([`${t('Parcel', 'Paczka')} ${i + 1}`, parcel.status?.replaceAll('_', ' '), parcel.trackingNumber].filter(Boolean).join(' — '));
     for (const event of parcel.trackingTimeline) rows.push([event.label, event.occurredAt].filter(Boolean).join(' · '));

@@ -296,6 +296,16 @@ async function readOrder(db: PgQueryExecutor, orderId: string): Promise<OrderTax
   return (rows[0] as unknown as OrderTaxRow | undefined) ?? null;
 }
 
+// Read both parts at the same database snapshot after the host has authorized this order.
+export async function readOrderRefundDetail(db: PgQueryExecutor, orderId: string) {
+  const { rows: [row] } = await db.query(
+    'SELECT public.payment_order_refunds($1) AS refunds, public.payment_order_refund_balance($1) AS balance', [orderId]);
+  return {
+    ...(Array.isArray(row?.refunds) ? { refunds: row.refunds } : {}),
+    ...(row?.balance ? { refundBalance: row.balance } : {}),
+  };
+}
+
 function usesRefundPositions(order: OrderTaxRow) {
   const snapshot = order.metadata?.quoteSnapshot;
   const quote = isRecord(snapshot) ? snapshot.quote : null;
@@ -303,7 +313,7 @@ function usesRefundPositions(order: OrderTaxRow) {
   if (!isRecord(context) || context.paymentChannel !== stripePaymentCapabilities.providerKind) return false;
   const selection = context.purchaseSelection;
   return isRecord(selection) && Array.isArray(selection.lines)
-    && selection.lines.some(line => isRecord(line) && line.mode === 'one_time')
+    && (Array.isArray(context.renewalGroups) || selection.lines.some(line => isRecord(line) && line.mode === 'one_time'))
     && selection.lines.some(line => isRecord(line) && line.mode === 'subscription');
 }
 
@@ -401,7 +411,7 @@ export interface TaxTransactionWebhookProcessor {
 /**
  * Idempotent tax transaction lifecycle coordinator driven by verified payment webhooks.
  * - `payment.succeeded`: commits tax calculation once via `taxAdapter.commit` and persists via `tax_transaction_commit`.
- * - Mixed provider refunds require explicit reconciliation of each paid increment.
+ * - Mixed and grouped provider refunds require explicit reconciliation of each paid increment.
  * - Other `payment.refunded` (`full`): reverses committed tax transaction once via `taxAdapter.reverse` and persists via `tax_transaction_reverse`.
  * - `payment.refunded` (`partial`): explicit NO-OP (tax transaction remains `committed`, zero provider reversal calls).
  * - Subscription orders: skipped by default; when `includeSubscriptions` is true, commits/reverses both initial and renewal subscription orders idempotently.

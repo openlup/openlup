@@ -5,9 +5,24 @@ import { routes } from '../shared/routes.ts';
 import {
   createCareWriteTracker, evaluateStarterSubscriptionAction, friendlyAccountError, needsUSAddressRegion,
   normalizeOptionalFields, requiresChargeTimingConfirmation, resolveOrderRecoveryRoute, resolvePostAuthDestination, safeAccountReturn,
-  shouldInvalidateSaveOffer, startOrderRecovery, submitCareCommand, timelineEventLabel,
+  refundFacts, shouldInvalidateSaveOffer, startOrderRecovery, submitCareCommand, timelineEventLabel,
 } from '../shared/account-client.ts';
 import type { PortalSubscription } from '../shared/renewal-config.ts';
+
+test('refund balances keep review open and distinguish the original order from the held group', () => {
+  for (const locale of Object.values(configurations)[0]!.market.locales) {
+    const pl = (locale as string) === 'pl';
+    assert.deepEqual(refundFacts({}, locale), []);
+    const order = { currency: 'USD', remainingMinor: null, groups: [] };
+    const pending = refundFacts({ refundBalance: { ...order, status: 'tax_review' } }, locale);
+    assert.match(pending[0]!, pl ? /Korekta/ : /Tax correction/);
+    assert.match(pending[1]!, pl ? /nieznane/ : /unknown/);
+    const groups = [{ cadenceDays: 56, remainingMinor: 1073 }];
+    const lines = refundFacts({ refundBalance: { ...order, status: 'confirmed', remainingMinor: 6436, groups } }, locale);
+    assert.match(lines[0]!, /64[.,]36/);
+    assert.match(lines[1]!, /56.*10[.,]73/);
+  }
+});
 
 const baseSub: PortalSubscription = {
   subscriptionId: 'sub-1', status: 'active', nextCycleAt: '2026-12-20T12:00:00.000Z',
