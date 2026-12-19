@@ -12,6 +12,7 @@ import { closePostgres, runPostgresContainer, waitForPostgresTcpReady, postgresS
 const file = "db/platform/migrations/20261106140000_subscriber_winback_policy.sql";
 const exclusionsFile = "db/platform/migrations/20261202180003_subscriber_winback_exclusions.sql";
 const searchPathFile = "db/platform/migrations/20261125310000_function_search_path_pg_temp.sql";
+const securityV5Suffix = "_security_v5_native_remediation.sql";
 const sql = readFileSync(file, "utf8"), hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 const manifest: PlatformMigrationManifest = JSON.parse(readFileSync("config/platform-migration-manifest.json", "utf8"));
 const signatures = ["public.subscriber_retention_plan_due(text,integer,timestamptz)", "public.subscriber_retention_eligibility_refusal(text,text,timestamptz)",
@@ -73,8 +74,8 @@ describe.each(profiles)("native winback: %s", profile => {
     const db = await owner.connect();
     try {
       await db.query("SELECT pg_advisory_lock(hashtextextended($1,0))", [lock]);
-      // The later search-path forward re-pins these functions, so it stays out of this out-of-order replay.
-      const units = [plan.baseline,...plan.forward].filter(u => ![file, searchPathFile, exclusionsFile].includes(u.file));
+      // The later forwards re-pin these functions, so they stay out of this out-of-order replay.
+      const units = [plan.baseline,...plan.forward].filter(u => ![file, searchPathFile, exclusionsFile].includes(u.file) && !u.file.endsWith(securityV5Suffix));
       for (const [position,unit] of units.entries()) {
         const bytes = readFileSync(unit.file); expect(hash(bytes)).toBe(unit.sha256);
         await db.query("BEGIN");
