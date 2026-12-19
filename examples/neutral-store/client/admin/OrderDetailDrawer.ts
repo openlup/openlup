@@ -1,54 +1,26 @@
-import { createElement as h, useEffect, useRef, useState, type FormEvent } from 'react';
+import { createElement as h, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { copy } from '../../owned/copy.ts';
+import { act, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction, type OperationValue } from '../api.ts';
+import type { StoreConfig } from '../../shared/config.ts';
 import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions } from './admin-extensions.ts';
 import { attachDialogFocusTrap, callAdminOp, formatMinorMoney } from './api.ts';
 
-export interface OmsOrderDetailPayload {
-  readonly orderId: string;
-  readonly orderNumber: string | null;
-  readonly status: string;
-  readonly paymentStatus: string;
-  readonly fulfillmentStatus: string | null;
-  readonly customer: { readonly email: string; readonly firstName: string | null; readonly lastName: string | null } | null;
-  readonly total: { readonly amountMinor: number; readonly currency: string };
-  readonly shippingAddress: {
-    readonly recipientName: string | null;
-    readonly line1: string | null;
-    readonly city: string | null;
-    readonly postalCode: string | null;
-    readonly country: string | null;
-  } | null;
-  readonly lines: ReadonlyArray<{
-    readonly id: string;
-    readonly title: string | null;
-    readonly sku: string | null;
-    readonly quantity: number;
-    readonly effectiveTotal: { readonly amountMinor: number; readonly currency: string };
-  }>;
-  readonly holds: ReadonlyArray<{
-    readonly id: string;
-    readonly status: string;
-    readonly reason: string;
-    readonly note: string | null;
-  }>;
-  readonly operations: ReadonlyArray<{
-    readonly id: string;
-    readonly type: string;
-    readonly occurredAt: string;
-    readonly payload: Record<string, unknown>;
-  }>;
-  readonly actionEligibility: {
-    readonly addNote: { readonly allowed: boolean; readonly reason: string | null };
-    readonly createHold: { readonly allowed: boolean; readonly reason: string | null };
-    readonly releaseHold: { readonly allowed: boolean; readonly reason: string | null };
-    readonly cancelOrder: { readonly allowed: boolean; readonly reason: string | null };
-    readonly markRefunded: { readonly allowed: boolean; readonly reason: string | null };
-  };
+export type OmsOrderDetailPayload = OperationValue<'operator.omsGetOrderDetail'>['order'];
+
+interface Decision {
+  action: 'createHold' | 'releaseHold' | 'cancelOrder' | 'markRefunded';
+  holdId: string;
+  reason: string;
+  note: string;
+  confirmed: boolean;
+  retryKey?: string;
 }
 
 export function OrderDetailDrawer({
   detail,
   locale,
+  orderControls,
   extensions,
   restoreFocusTo,
   onClose,
@@ -56,6 +28,7 @@ export function OrderDetailDrawer({
 }: {
   readonly detail: OmsOrderDetailPayload;
   readonly locale: Locale;
+  readonly orderControls: StoreConfig['orderControls'];
   readonly extensions: AdminWorkspaceExtensions;
   readonly restoreFocusTo?: () => HTMLElement | null;
   readonly onClose: () => void;
@@ -63,9 +36,10 @@ export function OrderDetailDrawer({
 }) {
   const [noteText, setNoteText] = useState('');
   const [visibility, setVisibility] = useState<'internal' | 'customer'>('internal');
-  const [holdNote, setHoldNote] = useState('');
+  const [decision, setDecision] = useState<Decision | null>(null);
   const [actionStatus, setActionStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [submittedDetail, setSubmittedDetail] = useState<OmsOrderDetailPayload | null>(null);
   const drawerRef = useRef<HTMLElement | null>(null);
   const mountedRef = useRef(true);
   const activeOrderIdRef = useRef(detail.orderId);
@@ -93,11 +67,29 @@ export function OrderDetailDrawer({
     );
   }, []);
 
-  const activeHold = detail.holds.find(item => item.status === 'active') ?? null;
+  const t = copy[locale];
+  const pl = (locale as string) === 'pl';
+  const amount = formatMinorMoney(detail.total.amountMinor, detail.total.currency, locale);
+  const actions = {
+    createHold: [t.hold, pl ? 'Blokada wstrzymuje realizację zamówienia.' : 'A hold blocks fulfillment of this order.'],
+    releaseHold: [t.releaseHold, pl ? 'Usuwasz tylko wybraną blokadę. Realizacja może zostać wznowiona.' : 'Only the selected hold is released. Fulfillment may resume.'],
+    cancelOrder: [t.cancelUnpaid, t.cancelOrderEffect],
+    markRefunded: [t.externalRefund, t.manualRefundEffect],
+  } as const;
+  const activeHolds = detail.holds.filter(item => item.status === 'active');
+  const stale = submittedDetail === detail;
+  const locked = busy || Boolean(decision?.retryKey);
+  const canSubmit = decision && detail.actionEligibility[decision.action].allowed && decision.reason.trim().length > 0
+    && (decision.action !== 'releaseHold' || activeHolds.some(hold => hold.id === decision.holdId));
+
+  function review(action: Decision['action']) {
+    setActionStatus(null);
+    setDecision({ action, reason: '', note: '', holdId: '', confirmed: false });
+  }
 
   async function submitNote(event: FormEvent) {
     event.preventDefault();
-    if (busy || !noteText.trim()) return;
+    if (busy || stale || decision || !detail.actionEligibility.addNote.allowed || !noteText.trim()) return;
     const orderId = detail.orderId;
     setBusy(true);
     setActionStatus(null);
@@ -111,57 +103,48 @@ export function OrderDetailDrawer({
     setBusy(false);
     if (!res.ok) {
       setActionStatus(res.code);
+      if (res.code === 'operator_required') await onMutated();
       return;
     }
     setNoteText('');
-    setActionStatus((locale as string) === 'pl' ? 'Notatka zapisana.' : 'Note added.');
+    setActionStatus(pl ? 'Notatka zapisana.' : 'Note added.');
     await onMutated();
   }
 
-  async function handleHold() {
-    if (busy) return;
-    const orderId = detail.orderId;
+  async function submitDecision(event: FormEvent) {
+    event.preventDefault();
+    if (busy || stale || !canSubmit || !decision?.confirmed) return;
+    const key = decision.retryKey ?? createBrowserIdentifier();
+    if (!key) { setActionStatus(browserIdentifierUnavailable); return; }
+    const { action } = decision;
+    const orderRef = detail.orderId;
+    const reason = decision.reason.trim();
     setBusy(true);
     setActionStatus(null);
-    const res = await callAdminOp('operator.hold', {
-      orderRef: orderId,
-      reason: 'manual_support',
-      ...(holdNote.trim() ? { note: holdNote.trim() } : {}),
-      locale,
-    });
-    if (!mountedRef.current || activeOrderIdRef.current !== orderId) return;
+    const res = action === 'createHold'
+      ? await act('operator.hold', { orderRef, reason, ...(decision.note.trim() ? { note: decision.note.trim() } : {}), locale }, key)
+      : action === 'releaseHold'
+        ? await act('operator.release', { holdRef: decision.holdId, note: reason, locale }, key)
+        : await act(action === 'cancelOrder' ? 'operator.cancelUnpaid' : 'operator.externalRefund',
+          { orderRef, reason, confirmed: decision.confirmed, locale }, key);
+    if (!mountedRef.current || activeOrderIdRef.current !== orderRef) return;
+    if (!res.ok && (uncertainAction(res) || res.code === 'starter_order_transition_unavailable')) {
+      setDecision({ ...decision, retryKey: key });
+      setBusy(false);
+      return;
+    }
+    if (res.ok) {
+      // A replay can report a different current status. Show only what the owner returned.
+      setActionStatus('hold' in res.value
+        ? `${pl ? 'Stan blokady' : 'Hold status'} · ${res.value.hold.status}`
+        : `${pl ? 'Stan zamówienia' : 'Order status'} · ${res.value.status}`);
+    } else {
+      setActionStatus(res.code);
+    }
+    setSubmittedDetail(detail);
+    setDecision(null);
+    await onMutated();
     setBusy(false);
-    setActionStatus(res.ok ? ((locale as string) === 'pl' ? 'Blokada nałożona.' : 'Hold created.') : res.code);
-    if (res.ok) { setHoldNote(''); await onMutated(); }
-  }
-
-  async function handleRelease() {
-    if (busy || !activeHold) return;
-    const orderId = detail.orderId;
-    setBusy(true);
-    setActionStatus(null);
-    const res = await callAdminOp('operator.release', { holdRef: activeHold.id, locale });
-    if (!mountedRef.current || activeOrderIdRef.current !== orderId) return;
-    setBusy(false);
-    setActionStatus(res.ok ? ((locale as string) === 'pl' ? 'Blokada zwolniona.' : 'Hold released.') : res.code);
-    if (res.ok) await onMutated();
-  }
-
-  async function handleTransition(op: 'operator.cancelUnpaid' | 'operator.externalRefund') {
-    if (busy) return;
-    const orderId = detail.orderId;
-    setBusy(true);
-    setActionStatus(null);
-    const res = await callAdminOp(op, {
-      orderRef: orderId,
-      confirmed: true,
-      reason: op === 'operator.cancelUnpaid' ? 'Cancelled by operator' : 'Refund recorded by operator',
-      locale,
-    });
-    if (!mountedRef.current || activeOrderIdRef.current !== orderId) return;
-    setBusy(false);
-    setActionStatus(res.ok ? ((locale as string) === 'pl' ? 'Status zaktualizowany.' : 'Order updated.') : res.code);
-    if (res.ok) await onMutated();
   }
 
   return h('aside', {
@@ -174,77 +157,90 @@ export function OrderDetailDrawer({
   },
     h('div', { className: 'actions' },
       h('h3', null, `${detail.orderNumber ?? detail.orderId.slice(0, 8)} (${detail.status})`),
-      h('button', { type: 'button', className: 'button secondary', onClick: onClose }, (locale as string) === 'pl' ? 'Zamknij' : 'Close'),
+      h('button', { type: 'button', className: 'button secondary', onClick: onClose }, pl ? 'Zamknij' : 'Close'),
     ),
     h('p', null,
-      `${detail.customer?.email ?? '—'} · ${formatMinorMoney(detail.total.amountMinor, detail.total.currency, locale)} · payment: ${detail.paymentStatus} · fulfillment: ${detail.fulfillmentStatus ?? 'none'}`,
+      `${detail.customer?.email ?? '—'} · ${amount} · payment: ${detail.paymentStatus} · fulfillment: ${detail.fulfillmentStatus ?? 'none'}`,
     ),
     detail.shippingAddress
       ? h('p', null,
         `${detail.shippingAddress.recipientName ?? ''}, ${detail.shippingAddress.line1 ?? ''}, ${detail.shippingAddress.postalCode ?? ''} ${detail.shippingAddress.city ?? ''}`,
       )
       : null,
-    h('h4', null, (locale as string) === 'pl' ? 'Pozycje zamówienia' : 'Order lines'),
+    h('h4', null, pl ? 'Pozycje zamówienia' : 'Order lines'),
     h('ul', null,
       detail.lines.map(line => h('li', { key: line.id },
         `${line.title ?? line.sku ?? line.id} × ${line.quantity} — ${formatMinorMoney(line.effectiveTotal.amountMinor, line.effectiveTotal.currency, locale)}`,
       )),
     ),
-    h('h4', null, (locale as string) === 'pl' ? 'Akcje OMS' : 'OMS actions'),
-    h('div', { className: 'actions' },
-      h('input', {
-        type: 'text',
-        placeholder: (locale as string) === 'pl' ? 'Powód blokady (opcjonalnie)' : 'Hold note (optional)',
-        value: holdNote,
-        onChange: (e: { target: { value: string } }) => setHoldNote(e.target.value),
-      }),
-      h('button', {
-        type: 'button',
-        disabled: busy || !detail.actionEligibility.createHold.allowed,
-        title: detail.actionEligibility.createHold.reason ?? undefined,
-        onClick: handleHold,
-      }, (locale as string) === 'pl' ? 'Nałóż blokadę' : 'Create hold'),
-      h('button', {
-        type: 'button',
-        disabled: busy || !detail.actionEligibility.releaseHold.allowed || !activeHold,
-        title: detail.actionEligibility.releaseHold.reason ?? undefined,
-        onClick: handleRelease,
-      }, (locale as string) === 'pl' ? 'Zwolnij blokadę' : 'Release hold'),
-      h('button', {
-        type: 'button',
-        disabled: busy || !detail.actionEligibility.cancelOrder.allowed,
-        title: detail.actionEligibility.cancelOrder.reason ?? undefined,
-        onClick: () => handleTransition('operator.cancelUnpaid'),
-      }, (locale as string) === 'pl' ? 'Anuluj nieopłacone' : 'Cancel unpaid'),
-      h('button', {
-        type: 'button',
-        disabled: busy || !detail.actionEligibility.markRefunded.allowed,
-        title: detail.actionEligibility.markRefunded.reason ?? undefined,
-        onClick: () => handleTransition('operator.externalRefund'),
-      }, (locale as string) === 'pl' ? 'Oznacz jako zwrócone' : 'Mark refunded'),
+    h('h4', null, pl ? 'Akcje OMS' : 'OMS actions'),
+    detail.actionEligibility.addNote.reason === 'commerce_operator_required'
+      ? h('p', null, pl ? 'Zmiany wymagają uprawnień operatora Commerce.' : 'Order changes require a Commerce operator account.') : null,
+    stale && !busy ? h('p', { role: 'alert' },
+      pl ? 'Nie udało się odświeżyć zamówienia. Otwórz je ponownie.' : 'The order could not be refreshed. Reopen it before making another change.') : null,
+    decision ? h('form', { onSubmit: submitDecision, 'data-testid': 'oms-decision' },
+      h('h5', null, `${actions[decision.action][0]} · ${detail.orderNumber ?? detail.orderId} · ${amount}`),
+      h('p', null, actions[decision.action][1]),
+      decision.action === 'releaseHold' ? h('label', null, t.releaseHold, h('select', {
+        required: true, disabled: locked, value: decision.holdId,
+        onChange: (e: ChangeEvent<HTMLSelectElement>) => setDecision({ ...decision, holdId: e.currentTarget.value, confirmed: false }),
+      }, h('option', { value: '' }, '—'), activeHolds.map(hold =>
+        h('option', { key: hold.id, value: hold.id }, `${hold.reason} · ${hold.note ?? ''} · ${hold.id}`)))) : null,
+      h('label', null, t.reason, decision.action === 'createHold'
+        ? h('select', {
+          required: true, disabled: locked, value: decision.reason,
+          onChange: (e: ChangeEvent<HTMLSelectElement>) => setDecision({ ...decision, reason: e.currentTarget.value, confirmed: false }),
+        }, h('option', { value: '' }, '—'), orderControls.holdReasons.map(r => h('option', { key: r.code, value: r.code }, r.label[locale])))
+        : h('input', {
+          type: 'text', required: true, maxLength: decision.action === 'releaseHold' ? 1000 : 2000,
+          disabled: locked, value: decision.reason,
+          onChange: e => setDecision({ ...decision, reason: e.currentTarget.value, confirmed: false }),
+        })),
+      decision.action === 'createHold' ? h('label', null, t.note, h('input', {
+        type: 'text', maxLength: 1000, disabled: locked, value: decision.note,
+        onChange: e => setDecision({ ...decision, note: e.currentTarget.value, confirmed: false }),
+      })) : null,
+      h('label', null, h('input', {
+        type: 'checkbox', required: true, checked: decision.confirmed, disabled: locked || !canSubmit,
+        onChange: e => setDecision({ ...decision, confirmed: e.currentTarget.checked }),
+      }), decision.action === 'markRefunded' ? t.manualRefundConfirm : decision.action === 'cancelOrder' ? t.cancelOrderConfirm
+        : pl ? 'Potwierdzam zmianę blokady.' : 'I confirm this hold change.'),
+      decision.retryKey ? h('p', { role: 'alert' }, pl ? 'Wynik jest nieznany. Ponów to samo żądanie.' : 'The outcome is unknown. Retry the same request.') : null,
+      h('div', { className: 'actions' },
+        h('button', { type: 'submit', disabled: busy || !canSubmit || !decision.confirmed }, decision.retryKey ? t.retry : actions[decision.action][0]),
+        h('button', { type: 'button', disabled: locked, onClick: () => setDecision(null) }, t.cancel),
+      ),
+    ) : h('div', { className: 'actions' },
+      (['createHold', 'releaseHold', 'cancelOrder', 'markRefunded'] as const).map(action => h('button', {
+        key: action, type: 'button',
+        disabled: busy || stale || !detail.actionEligibility[action].allowed || (action === 'releaseHold' && !activeHolds.length),
+        title: detail.actionEligibility[action].reason ?? undefined,
+        onClick: () => review(action),
+      }, actions[action][0])),
     ),
-    h('h4', null, (locale as string) === 'pl' ? 'Notatki i oś czasu' : 'Notes & timeline'),
+    h('h4', null, pl ? 'Notatki i oś czasu' : 'Notes & timeline'),
     h('form', { onSubmit: submitNote, 'data-testid': 'oms-note-form' },
       h('select', {
         value: visibility,
         onChange: (e: { target: { value: string } }) => setVisibility(e.target.value === 'customer' ? 'customer' : 'internal'),
       },
-        h('option', { value: 'internal' }, (locale as string) === 'pl' ? 'Wewnętrzna' : 'Internal'),
-        h('option', { value: 'customer' }, (locale as string) === 'pl' ? 'Widoczna dla klienta' : 'Customer-visible'),
+        h('option', { value: 'internal' }, pl ? 'Wewnętrzna' : 'Internal'),
+        h('option', { value: 'customer' }, pl ? 'Widoczna dla klienta' : 'Customer-visible'),
       ),
       h('input', {
         type: 'text',
         required: true,
         value: noteText,
         onChange: (e: { target: { value: string } }) => setNoteText(e.target.value),
-        placeholder: (locale as string) === 'pl' ? 'Dodaj notatkę operacyjną…' : 'Add operational note…',
+        placeholder: pl ? 'Dodaj notatkę operacyjną…' : 'Add operational note…',
       }),
-      h('button', { type: 'submit', disabled: busy || !detail.actionEligibility.addNote.allowed }, (locale as string) === 'pl' ? 'Zapisz notatkę' : 'Save note'),
+      h('button', { type: 'submit', disabled: busy || stale || Boolean(decision) || !detail.actionEligibility.addNote.allowed }, pl ? 'Zapisz notatkę' : 'Save note'),
     ),
     h('ul', { 'data-testid': 'oms-timeline' },
-      detail.operations.map(op => h('li', { key: op.id },
-        `${op.occurredAt} · ${op.type}${typeof op.payload.note === 'string' ? `: ${op.payload.note}` : ''}`,
-      )),
+      detail.operations.map(op => {
+        const text = op.payload.note ?? op.payload.reason;
+        return h('li', { key: op.id }, `${op.occurredAt} · ${op.type}${typeof text === 'string' ? `: ${text}` : ''}`);
+      }),
     ),
     extensions.orderDetailSlot?.({ orderId: detail.orderId, locale }) ?? null,
     actionStatus ? h('p', { role: 'status' }, actionStatus) : null,

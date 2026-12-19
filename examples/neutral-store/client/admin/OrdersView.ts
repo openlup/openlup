@@ -1,4 +1,5 @@
 import { createElement as h, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import type { StoreConfig } from '../../shared/config.ts';
 import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions } from './admin-extensions.ts';
 import { callAdminOp, formatMinorMoney, isAbortedResult } from './api.ts';
@@ -27,10 +28,12 @@ interface SummaryCounts {
 
 export function OrdersView({
   locale,
+  orderControls,
   extensions,
   onUnauthorized,
 }: {
   readonly locale: Locale;
+  readonly orderControls: StoreConfig['orderControls'];
   readonly extensions: AdminWorkspaceExtensions;
   readonly onUnauthorized: () => void;
 }) {
@@ -219,6 +222,7 @@ export function OrdersView({
         key: selectedDetail.orderId,
         detail: selectedDetail,
         locale,
+        orderControls,
         extensions,
         restoreFocusTo: () => triggerFocusRef.current,
         onClose: closeDetail,
