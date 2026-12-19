@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
 import { routes } from '../shared/route-table.ts';
-import { applicationRoot, clientServes, managedRoot, readClientUnit } from '../client-unit.mjs';
+import { applicationRoot, clientServes, managedRoot, proofPath, readClientUnit } from '../client-unit.mjs';
 import type { StoreConfig } from '../shared/config.ts';
 
 type Versions = { core: string; platform: string; outbox: string };
@@ -38,6 +38,7 @@ export function profileCapabilities(config: StoreConfig, versions: Versions, tim
     if (recurring) declaredOffer.subscription++;
     if (once && recurring) declaredOffer.both++;
   }
+  const layout = applicationRoot === managedRoot ? 'full' : 'skeleton';
   const unit = readClientUnit();
   const account = config.market.locales.map(locale => {
     const path = routes.account[locale];
@@ -46,11 +47,12 @@ export function profileCapabilities(config: StoreConfig, versions: Versions, tim
   const slide = config.renewal.subscriptionCare.actions.active.includes('slide');
   return {
     schemaVersion: 1, scope: 'local_profile', configuration: config.id,
-    layout: applicationRoot === managedRoot ? 'full' : 'skeleton',
+    layout,
     customerAccount: {
       routes: account,
-      clientDeclaration: 'owned/storefront-proof.json',
-      activeReschedule: { action: 'slide', policy: slide ? 'declared' : 'disabled', file: 'owned/renewal.config.ts',
+      clientDeclaration: proofPath,
+      activeReschedule: { action: 'slide', policy: slide ? 'declared' : 'disabled',
+        file: layout === 'full' ? 'owned/renewal.config.ts' : 'owned/store.config.ts',
         next: slide ? 'Sign in and read the agreement, payment blocker and edit cutoff before requesting a new date.'
           : 'Check renewal.subscriptionCare.actions.active for this profile before offering a date change.' },
       supportContact: { binding: 'supportEmail', configuration: config.supportEmail ? 'declared' : 'missing',
@@ -88,8 +90,12 @@ if (import.meta.main) {
     assertConfig(config);
     code = 'verify_profile_and_packages';
     console.log(JSON.stringify(profileCapabilities(config, versions, typeof Reflect.get(subscriptions, 'stockWaitTimeline') === 'function')));
-  } catch {
-    console.log(JSON.stringify({ schemaVersion: 1, scope: 'unavailable', code }));
+  } catch (error) {
+    const failure = error instanceof Error && 'code' in error && error.code === 'starter_client_declaration_invalid'
+      && 'observed' in error && 'fix' in error && 'recheck' in error
+      ? { code: error.code, file: proofPath, observed: error.observed, fix: error.fix, recheck: error.recheck }
+      : { code };
+    console.log(JSON.stringify({ schemaVersion: 1, scope: 'unavailable', ...failure }));
     process.exitCode = 1;
   }
 }
