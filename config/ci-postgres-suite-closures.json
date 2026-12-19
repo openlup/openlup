@@ -795,7 +795,13 @@
     "tests/postgres/nodeHostRuntimeDrain.test.ts": [],
     "tests/postgres/offerPolicyReadinessInputs.test.ts": [],
     "tests/postgres/offerPolicyReadinessTransfer.test.ts": [],
-    "tests/postgres/omsControlPlaneNative.test.ts": [],
+    "tests/postgres/omsControlPlaneNative.test.ts": [
+      "@starter",
+      "tests/postgres/checkoutBundleFixture.ts",
+      "tests/postgres/checkoutGroupFixture.ts",
+      "tests/postgres/subscriptionLifecycleClosureFixture.ts",
+      "tests/postgres/subscriptionNativeFixture.ts"
+    ],
     "tests/postgres/omsHumanAdmission.test.ts": [
       "tests/postgres/omsHumanAdmission.fixture.ts",
       "tests/postgres/omsHumanAdmission.host.mjs"
