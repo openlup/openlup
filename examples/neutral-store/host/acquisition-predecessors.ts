@@ -549,7 +549,7 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
     const cadenceDays = await subscriptionHost.readActivationCadenceDays(input.orderId);
     if (selection && (selection.subscription?.cadenceDays ?? null) !== cadenceDays) throw new Error('starter_quote_refresh_required');
     if (cadenceDays === null) return undefined;
-    const payment = (await db.query(`SELECT i.id, i.channel_key, o.client_id
+    const payment = (await db.query(`SELECT i.channel_key, o.client_id, i.id
       FROM public.commerce_settlement_intents i JOIN public.commerce_orders o ON o.id=i.order_id
       WHERE i.order_id=$1::uuid AND i.status='settled' AND coalesce(i.external_ref,i.id::text)=$2`,
     [input.orderId, input.capturedReference])).rows[0];

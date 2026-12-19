@@ -1872,11 +1872,11 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
           await installer!.query('ALTER TABLE public.subscription_method_state_events DROP CONSTRAINT fixture_group_fault');
         }
         // No payment callback or worker runs on the repair target.
-        // Reuse the disposable starter cluster. Both hosts enforce the starter_runtime login.
+        // Reuse the disposable starter cluster. Every host enforces the starter_runtime login.
         const pools: Pool[] = [];
         const hosts: (typeof bindings)[] = [];
-        const clone = async (name: 'repaired' | 'fenced' | 'disputed' | 'refunded') => {
-          await bootstrap!.query(`CREATE DATABASE ${name} TEMPLATE recovery OWNER starter_install`);
+        type Conflict = 'fenced' | 'disputed' | 'refunded';
+        const connect = (name: 'recovery' | Conflict) => {
           const url = new URL(connection.href);
           url.search = ''; url.pathname = '/' + name;
           const runtime = new Pool({ connectionString: url.href });
@@ -1889,11 +1889,17 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         };
         try {
           const packet = await captureStoreJourney(installer!, 'partial-groups');
-          const target = await clone('repaired');
-          const freshTarget = await captureStoreJourney(target.owner, 'destination');
-          const restore = () => restoreConnectedNativeStore({ owner: target.owner, installation: selection, packet, freshTarget });
-          expect(await restore()).toMatchObject({ replayed: false });
-          expect(await restore()).toMatchObject({ replayed: true });
+          const destination = connect('recovery');
+          const freshTarget = await captureStoreJourney(destination.owner, 'destination');
+          const restore = (owner: Pool) => restoreConnectedNativeStore({ owner, installation: selection, packet, freshTarget });
+          expect(await restore(destination.owner)).toMatchObject({ replayed: false });
+          expect(await restore(destination.owner)).toMatchObject({ replayed: true });
+          // Snapshot the disconnected, restored database before repair changes either group.
+          await Promise.all([destination.owner.end(), destination.runtime.end()]);
+          for (const name of ['fenced', 'disputed', 'refunded']) {
+            await bootstrap!.query(`CREATE DATABASE ${name} TEMPLATE recovery OWNER starter_install`);
+          }
+          const target = connect('recovery');
           const [original, pending] = await duties();
           expect(original).toMatchObject({ id: expect.any(String), method: expect.any(String), consent: expect.any(String) });
           expect(pending).toMatchObject({ method: original.method, consent: original.consent });
@@ -1913,7 +1919,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
             FROM public.commerce_settlement_intents i WHERE i.order_id=$1`, [orderId])).rows)
             .toEqual([{ id: capture.metadata.paymentIntentId, status: 'settled', amount: capture.amount, attempts: 1 }]);
           expect(await duties()).toEqual([original, pending]);
-          await expect(restore()).rejects.toMatchObject({ code: 'target_conflict' });
+          await expect(restore(target.owner)).rejects.toMatchObject({ code: 'target_conflict' });
 
           // Keep the transfer witness independent. Operator notes are outside the transfer contract.
           const { composeAdminPortalActions } = await installed('host/admin-composition.ts');
@@ -1985,10 +1991,8 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
           expect(refreshed.activation.groups[1]).toMatchObject({ canHold: false, positions: [{ sourceOrdinal: 2, quantity: 1 }] });
           expect(refreshed.operations.filter((op: { payload: { note?: string } }) =>
             op.payload.note?.includes('activation'))).toHaveLength(1);
-          const conflict = async (name: 'fenced' | 'disputed' | 'refunded') => {
-            const copy = await clone(name);
-            await restoreConnectedNativeStore({ owner: copy.owner, installation: selection, packet,
-              freshTarget: await captureStoreJourney(copy.owner, 'destination') });
+          const conflict = async (name: Conflict) => {
+            const copy = connect(name);
             const panel = await panels(copy);
             const { inspectGroupActivation, repairGroups } = await installed('host/group-activation.ts');
             const prior = await inspectGroupActivation(copy.runtime, config, orderId, true);
@@ -2036,7 +2040,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
           }
         } finally {
           await Promise.all(hosts.map(host => host.close()));
-          await Promise.all(pools.map(db => db.end()));
+          await Promise.all(pools.filter(db => !db.ended).map(db => db.end()));
         }
         expect(await repairPaidActivation(runtime, config, orderId)).toMatchObject({ renewalAttachment: 'complete' });
       }
