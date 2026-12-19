@@ -185,7 +185,25 @@ export function shipmentMutationWire(input: Record<string, unknown>, kind: 'labe
 export const omsListOrdersInput = adminCommerceOrdersListRequestSchema.extend({ locale });
 export const omsListOrdersResult = adminCommerceOrdersListResponseSchema;
 export const omsGetOrderDetailInput = z.strictObject({ orderId: uuid, locale });
-export const omsGetOrderDetailResult = adminCommerceOrderDetailResponseSchema;
+export const groupActivation = z.strictObject({
+  payment: z.strictObject({ intentId: uuid, amountMinor: minor, currency: text, settledAt: date,
+    events: z.array(z.strictObject({ occurredAt: date, outcome: text })).max(20) }),
+  nextAction: z.enum(['repair', 'escalate', 'complete']),
+  blocker: z.enum(['operator_required', 'purchase_evidence_missing', 'refund_required', 'payment_method_unavailable',
+    'refund_reconciliation_required']).nullable(),
+  groups: z.array(z.strictObject({
+    cadenceDays: count, status: z.enum(['pending', 'active', 'refund_required', 'refunded']),
+    subscriptionId: uuid.nullable(), failureCode: nullableText, canHold: z.boolean(),
+    positions: z.array(z.strictObject({ sourceOrdinal: count, quantity: count })).min(1),
+  })).min(2),
+});
+export const omsGetOrderDetailResult = adminCommerceOrderDetailResponseSchema.extend({
+  order: adminCommerceOrderDetailResponseSchema.shape.order.extend({ activation: groupActivation.optional() }),
+});
+export const omsGroupActivationInput = z.discriminatedUnion('action', [
+  z.strictObject({ orderId: uuid, action: z.literal('repair') }),
+  z.strictObject({ orderId: uuid, action: z.literal('hold'), cadenceDays: count, confirmed: z.literal(true) }),
+]);
 export const omsAddNoteInput = z.strictObject({
   orderId: uuid,
   note: text.trim().min(1).max(2000),

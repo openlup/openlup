@@ -262,6 +262,12 @@ export async function listPaidActivationGaps(db: Pool, config: StoreConfig, curs
 /** Operator retry for one initial order. Resolve both the accepted receipt and
  * the captured method on the server. No quote, payment or dispatch is started. */
 export async function repairPaidActivation(db: Pool, config: StoreConfig, orderRef: string) {
+  const activate = await preparePaidActivation(db, config, orderRef);
+  return activate ? activate() : null;
+}
+
+// Inspect the original purchase without registering it on a detail read.
+export async function preparePaidActivation(db: Pool, config: StoreConfig, orderRef: string) {
   if (!await isInitialCheckoutOrder(db, orderRef)) return null;
   const stockSourceKey = `starter-demo:${config.id}`;
   const { rows } = await db.query(`SELECT DISTINCT o.id, o.client_id, o.currency_code, i.id AS intent, i.channel_key,
@@ -300,7 +306,7 @@ export async function repairPaidActivation(db: Pool, config: StoreConfig, orderR
     if (!saved?.ref) return null;
     const method = await createPostgresPaymentMethodStore(db).read(order.channel_key, saved.ref);
     if (!method?.active || method.status !== 'active' || method.client_id !== order.client_id) return null;
-    return createInitialPurchaseActivation(db).activateWithResult({ ...accepted, methodFacts: {
+    return () => createInitialPurchaseActivation(db).activateWithResult({ ...accepted, methodFacts: {
       authorizationRef: `payment-intent:${order.intent}`, unattendedChargeAuthorizedAt: disclosure.acceptedAt,
       payerAccountRef: method.provider_customer_ref, methodRef: method.provider_method_ref, methodEvidenceRef: method.id,
     } });
@@ -308,7 +314,7 @@ export async function repairPaidActivation(db: Pool, config: StoreConfig, orderR
   const attempt = await createPostgresSandboxPaymentSimulator(db, config.purchase.sandbox)
     .readAttempt({ settlementIntentId: order.intent });
   if (attempt?.state !== 'captured' || attempt.id !== order.attempt || attempt.orderId !== order.id) return null;
-  return createInitialPurchaseActivation(db).activateWithResult({ ...accepted, methodFacts: attempt.methodFacts });
+  return () => createInitialPurchaseActivation(db).activateWithResult({ ...accepted, methodFacts: attempt.methodFacts });
 }
 
 // Before renewal schedules, a paid starter promotion kept the accepted notice
