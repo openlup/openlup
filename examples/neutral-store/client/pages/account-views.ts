@@ -90,7 +90,18 @@ function orderTasks(context: PageContext, orderRef: string): HTMLElement {
       const decision = request.status === 'requested' ? (pl ? 'Zgłoszono' : 'Requested')
         : request.status === 'approved' ? (pl ? 'Zatwierdzono' : 'Approved')
         : request.status === 'rejected' ? (pl ? 'Odrzucono' : 'Rejected') : context.t('status');
-      append(section, el('p', { 'data-return-status': '' }, decision + ' · ' + request.returnRequestId));
+      const reason = context.config.returns.reasons.find(choice => choice.code === request.reasonCode);
+      const next = request.receivedAt
+        ? (pl ? 'Przyjęto towar. Sprawdź osobno status refundacji.' : 'Goods received. Check refund status separately.')
+        : request.status === 'requested' ? (pl ? 'Poczekaj na decyzję sklepu.' : 'Wait for the store’s decision.')
+        : request.status === 'approved' ? (pl ? 'Postępuj zgodnie z instrukcjami zwrotu od sklepu.' : 'Follow the store’s return instructions.')
+        : (pl ? 'W razie pytań skontaktuj się ze sklepem.' : 'Contact the store with any questions.');
+      append(section, el('article', { 'data-return-id': request.returnRequestId },
+        el('p', { 'data-return-status': '' }, decision + ' · ' + request.returnRequestId),
+        el('p', {}, reason?.label[context.locale] ?? request.reasonCode),
+        ...request.lines.map(line => el('p', {}, line.sku, ' × ', line.quantity, ' · ', line.orderItemId)),
+        el('p', { 'data-return-next': '' }, next),
+        request.receivedAt ? el('time', { datetime: request.receivedAt }, request.receivedAt) : null));
     }
     if (!items.length) {
       append(section, ['paid', 'fulfilled'].includes(status) ? refusal(context, 'starter_order_items_unavailable')
@@ -118,7 +129,7 @@ function orderTasks(context: PageContext, orderRef: string): HTMLElement {
 function paidItem(context: PageContext, orderRef: string, item: SoldItem) {
   const { orderItemId, quantity, requestKey } = item;
   const section = el('article', { 'data-paid-item': orderItemId },
-    el('h3', {}, item.sku ?? context.t('orderItemRef'), ' × ', quantity), el('p', {}, orderItemId));
+    el('h3', {}, item.sku ?? context.t('orderItemRef'), ' × ', quantity, item.box ? ' · ' + item.box : ''), el('p', {}, orderItemId));
   if (!requestKey || !context.config.returns.reasons.length) {
     append(section, el('p', {}, isPolish(context.locale) ? 'W sprawie dalszych zwrotów skontaktuj się ze sklepem.'
       : 'Contact the store about further returns.'), context.config.supportEmail ?? context.t('supportContactAbsent'));

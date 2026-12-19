@@ -601,10 +601,10 @@ export function composeAdminPortalActions(input: {
       const { status, page, pageSize } = parsed.data;
       const [rowsRes, countRes] = await Promise.all([
         pool.query(
-          `SELECT id, order_id, status, reason_code, requested_at, updated_at
+          `SELECT id, order_id, status, reason_code, requested_at, updated_at, public.commerce_return_contents(id) AS contents
              FROM public.commerce_return_requests
             WHERE ($1::text IS NULL OR status = $1)
-            ORDER BY requested_at DESC
+            ORDER BY requested_at DESC, id DESC
             LIMIT $2 OFFSET $3`,
           [status ?? null, pageSize, (page - 1) * pageSize],
         ),
@@ -615,6 +615,7 @@ export function composeAdminPortalActions(input: {
       ]);
       return success({
         returns: rowsRes.rows.map(r => ({
+          ...r.contents,
           returnRequestId: String(r.id),
           orderId: String(r.order_id),
           status: String(r.status),
@@ -633,12 +634,13 @@ export function composeAdminPortalActions(input: {
       const parsed = operatorSchemas.returnInspectInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
       const row = (await pool.query(
-        `SELECT id, order_id, status, reason_code, customer_note, admin_note, refund_amount_minor, requested_at, updated_at
+        `SELECT id, order_id, status, reason_code, customer_note, admin_note, refund_amount_minor, requested_at, updated_at, public.commerce_return_contents(id) AS contents
            FROM public.commerce_return_requests WHERE id = $1::uuid`,
         [parsed.data.returnRef],
       )).rows[0];
       if (!row) return refused('starter_return_not_found');
       return success({
+        ...row.contents,
         returnRequestId: String(row.id),
         orderId: String(row.order_id),
         status: String(row.status),
@@ -655,18 +657,23 @@ export function composeAdminPortalActions(input: {
     },
 
     'operator.returnRecordReceipt': async (payload, context) => {
-      if (!(await requireOp(context))) return refused('operator_required');
+      const actor = await resolveActor(context);
+      if (!actor?.commerceOperatorId) return refused('operator_required');
       const parsed = operatorSchemas.returnRecordReceiptInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      const res = await pool.query(
-        `UPDATE public.commerce_return_requests
-            SET admin_note = COALESCE($2, admin_note), updated_at = now()
-          WHERE id = $1::uuid AND status = 'approved'
-          RETURNING id, status, updated_at`,
-        [parsed.data.returnRef, parsed.data.note ?? `received:${parsed.data.receivedCondition}`],
-      );
-      const row = res.rows[0];
-      return row ? success({ returnRequestId: String(row.id), status: String(row.status), receivedAt: toIso(row.updated_at) }) : refused('starter_return_refused');
+      const { returnRef, receivedCondition, lines } = parsed.data;
+      const quantities = Object.fromEntries(lines.map(line => [line.orderItemId.toLowerCase(), line.quantity]));
+      try {
+        const { rows: [{ receipt }] } = await pool.query(
+          'SELECT public.commerce_return_receive($1,$2,$3,$4,$5) AS receipt',
+          [returnRef, actor.commerceOperatorId, receivedCondition, quantities, context.commandKey]);
+        const { replayed, ...result } = receipt;
+        return success(result, replayed);
+      } catch (error) {
+        if (error instanceof Error && (error.message.startsWith('commerce_return_receive_')
+          || ('code' in error && error.code === '23505'))) return refused('starter_return_refused');
+        throw error;
+      }
     },
 
     'operator.returnIssueRefund': async (payload, context) => {

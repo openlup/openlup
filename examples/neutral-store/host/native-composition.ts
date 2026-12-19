@@ -866,19 +866,20 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         if (!order) return refused('starter_order_not_found');
         if (!('includeItems' in parsed.data)) return success({ order: present(order) });
         // Keep paid splits distinct. The cart may group SKUs, a return must name the sold item.
-        // Return lines are write-only here. List customer decisions by order and suppress a
-        // second use of the same portal command without attributing other requests to a line.
         const { rows: [details] } = await pool.query(`SELECT
           ARRAY(SELECT jsonb_build_object('orderItemId',i.id,'quantity',i.quantity,'sku',
             CASE WHEN o.renewal_operation_id IS NOT NULL THEN $4::jsonb->>i.id::text
               ELSE o.metadata#>>ARRAY['orderDraftSnapshot','lines',s.idx,'sku'] END,
+            'box',(SELECT (part->>'bundleCode')||' #'||(part->>'bundleIndex')
+              FROM jsonb_array_elements(o.metadata#>'{orderDraftSnapshot,context,bundleAllocations}') part
+              WHERE part->>'lineKey'=o.metadata#>>ARRAY['orderDraftSnapshot','context','purchaseSelection','lines',s.idx,'lineKey']),
             'requestKey',CASE WHEN NOT EXISTS (SELECT FROM public.commerce_return_operations op
               WHERE op.idempotency_key=s.key||':requested' AND op.operation_type='requested') THEN s.key END)
             FROM public.commerce_order_items i
             CROSS JOIN LATERAL (SELECT (coalesce(i.source_line_ordinal,i.line_ordinal)-1)::text AS idx,
               'return-item-'||i.id::text AS key) s
             WHERE i.order_id=o.id AND o.status IN ('paid','fulfilled') ORDER BY i.line_ordinal,i.id) AS items,
-          ARRAY(SELECT jsonb_build_object('returnRequestId',r.id,'status',r.status)
+          ARRAY(SELECT public.commerce_return_contents(r.id)||jsonb_build_object('returnRequestId',r.id,'status',r.status,'reasonCode',r.reason_code)
             FROM public.commerce_return_requests r WHERE r.order_id=o.id AND r.requested_by=c.id
             ORDER BY r.requested_at,r.id) AS returns
           FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id

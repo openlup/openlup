@@ -528,7 +528,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   let fxSubStatus = 'active';
   let fxSubNextCycleAt: string | null = fxIso(14);
   let fxDunningQueued = false;
-  let fxReturnStatus: 'requested' | 'approved' | 'rejected' | 'received' | 'refund_recorded' = 'requested';
+  let fxReturnStatus: 'requested' | 'approved' | 'rejected' | 'refund_recorded' = 'requested';
   let fxOutboxReplayed = false;
   let fxDsarStatus = 'pending';
   const fxOperators: Array<{ principalId: string; email: string; role: string; membershipState: string; invitationPhase: string | null; createdAt: string }> = [
@@ -802,11 +802,11 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     storeAdminActions: [{ id: 'refresh-diagnostics', label: 'Run store health snapshot', operation: 'operator.systemDiagnostics', scope: 'global' }],
   });
 
-  actions['operator.returnsList'] = async () => success({ returns: [{ returnRequestId: fxReturn1, orderId: fxOrder1, status: fxReturnStatus, reasonCode: 'damaged', requestedAt: fxIso(-3), updatedAt: fxIso(-1) }], totalCount: 1, page: 1, pageSize: 25 });
-  actions['operator.returnInspect'] = async () => success({ returnRequestId: fxReturn1, orderId: fxOrder1, status: fxReturnStatus, reasonCode: 'damaged', customerNote: 'Box crushed', adminNote: null, refundAmountMinor: fxUnitMinor, currency: fxCurrency, requestedAt: fxIso(-3), updatedAt: fxIso(-1) });
+  actions['operator.returnsList'] = async () => success({ returns: [{ returnRequestId: fxReturn1, orderId: fxOrder1, lines: [], receivedAt: null, status: fxReturnStatus, reasonCode: 'damaged', requestedAt: fxIso(-3), updatedAt: fxIso(-1) }], totalCount: 1, page: 1, pageSize: 25 });
+  actions['operator.returnInspect'] = async () => success({ returnRequestId: fxReturn1, orderId: fxOrder1, lines: [], receivedAt: null, status: fxReturnStatus, reasonCode: 'damaged', customerNote: 'Box crushed', adminNote: null, refundAmountMinor: fxUnitMinor, currency: fxCurrency, requestedAt: fxIso(-3), updatedAt: fxIso(-1) });
   actions['operator.returnApprove'] = async () => { fxReturnStatus = 'approved'; return success({ returnRequestId: fxReturn1, status: 'approved', replayed: false }); };
   actions['operator.returnReject'] = async () => { fxReturnStatus = 'rejected'; return success({ returnRequestId: fxReturn1, status: 'rejected', replayed: false }); };
-  actions['operator.returnRecordReceipt'] = async () => { fxReturnStatus = 'received'; return success({ returnRequestId: fxReturn1, status: 'received', receivedAt: fxIso(0) }); };
+  actions['operator.returnRecordReceipt'] = async () => refused('starter_return_receive_unavailable');
   actions['operator.returnIssueRefund'] = async payload => { fxReturnStatus = 'refund_recorded'; return success({ returnRequestId: String(payload.returnRef), status: 'refund_recorded', refundedAmountMinor: Number(payload.amountMinor ?? fxUnitMinor) }); };
 
   actions['operator.commsPreview'] = async payload => success({ templateKey: String(payload.templateKey), subject: `[${config.id}] ${String(payload.templateKey)}`, textBody: `Rendered template preview for ${String(payload.templateKey)}.` });

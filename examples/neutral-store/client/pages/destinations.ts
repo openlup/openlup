@@ -42,7 +42,12 @@ export function returnForm(context: PageContext, position?: { orderRef: string; 
     answerView: result => result && !result.ok && uncertainAction(result) ? el('p', { role: 'status' }, result.code, ' ', isPolish(context.locale)
       ? 'Nie znamy wyniku. Ponów bez zmiany danych lub sprawdź stan.' : 'Outcome unknown. Retry unchanged or check current state.') : undefined,
     onSuccess(value) {
-      if (position && isOperationValue('return.request', value)) form.replaceWith(el('p', { role: 'status' }, value.status, ' · ', value.returnRequestId));
+      if (position && isOperationValue('return.request', value)) {
+        const pl = isPolish(context.locale);
+        const status = value.status === 'requested' ? (pl ? 'Zgłoszono' : 'Requested') : value.status;
+        form.replaceWith(el('p', { role: 'status' }, status, ' · ', value.returnRequestId, ' · ',
+          pl ? 'Sprawdź decyzję w historii zamówienia.' : 'Check the order history for the store’s decision.'));
+      }
     },
   });
   return form;
