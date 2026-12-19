@@ -19,3 +19,20 @@ it.each([
   expect(screen.getByText('account:dashboard.ordersV2.steps.accepted')).toHaveTextContent('oczekuje');
   expect(screen.getByText('account:dashboard.ordersV2.steps.packing')).toHaveTextContent('oczekuje');
 });
+
+it('suppresses javascript: and data: trackingUrl anchors while rendering https: tracking links', () => {
+  const account = { subscriptions: [], recentOrders: [{ orderId: 'order', orderRef: 'order_example', orderNumber: '1001',
+    status: 'paid', paymentStatus: 'succeeded', fulfillmentStatus: 'in_transit', customerFulfillmentStep: 'transit',
+    trackingTimeline: [], trackingNumbers: ['TRK-SAFE', 'TRK-JS', 'TRK-DATA'], trackingNumber: 'TRK-SAFE', trackingUrl: null,
+    trackingReferences: [
+      { providerKind: 'carrier-a', trackingNumber: 'TRK-SAFE', trackingUrl: 'https://track.example/TRK-SAFE', carrierKind: 'carrier-a', service: null, updatedAt: null },
+      { providerKind: 'carrier-a', trackingNumber: 'TRK-JS', trackingUrl: 'javascript:alert(1)', carrierKind: 'carrier-a', service: null, updatedAt: null },
+      { providerKind: 'carrier-a', trackingNumber: 'TRK-DATA', trackingUrl: 'data:text/html,<script>alert(1)</script>', carrierKind: 'carrier-a', service: null, updatedAt: null },
+    ],
+    total: { amountMinor: 100, currency: 'XXX' }, createdAt: '2030-10-22T00:00:00Z', invoice: null, deliverySelection: null,
+  }] } as unknown as CustomerAccountV2Response;
+  const view = render(<OrdersScreen account={account} lang="en" onDownloadInvoice={vi.fn()} onCompletePayment={vi.fn()} onRepairSubscriptionPayment={vi.fn()} />);
+  const anchors = view.container.querySelectorAll('a');
+  expect(anchors).toHaveLength(1);
+  expect(anchors[0]).toHaveAttribute('href', 'https://track.example/TRK-SAFE');
+});

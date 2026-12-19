@@ -2,6 +2,25 @@ import { MANAGED_DATED_PAUSE_PRESETS } from "../subscription/cancelSurveyContrac
 import { subscriptionPausePresetSchema } from "../subscription/selfServiceContracts.js";
 import { platformCurrencySchema } from "../../lib/currency/platformCurrency.js";
 import { z } from "../../lib/validation/zod.js";
+
+function isSafeHttpUrl(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || /^https?:\/\/\//iu.test(trimmed)) return false;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return (parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+const safeHttpUrlSchema = z.string().refine(isSafeHttpUrl, {
+  message: "URL must use http: or https:",
+});
 import { customerAddressSchema, customerDeliveryPreferenceSchema, customerOrdererProfileSchema, customerPaymentPreferenceSchema } from "./contracts.js";
 import { customerAccountEventSchema, customerAccountPetSchema, customerAccountProfileSchema, customerAccountRequestSchema } from "./selfServiceContracts.js";
 import { customerAccountActionRequiredSchema } from "./accountActionRequiredContracts.js";
@@ -152,7 +171,9 @@ export const customerOrderTrackingReferenceSchema = z
   .object({
     providerKind: z.string().min(1).max(80),
     trackingNumber: z.string().min(1).max(160),
-    trackingUrl: z.string().url().max(500).nullable(),
+    trackingUrl: safeHttpUrlSchema.refine((value) => value.length <= 500, {
+      message: "URL must be at most 500 characters",
+    }).nullable(),
     carrierKind: z.string().max(80).nullable(),
     service: z.string().max(120).nullable(),
     updatedAt: datetimeSchema.nullable(),
@@ -207,7 +228,9 @@ export const customerOrderSummarySchema = z
     total: moneySchema,
     trackingNumber: z.string().max(160).nullable(),
     trackingNumbers: z.array(z.string().min(1).max(160)),
-    trackingUrl: z.string().url().max(500).nullable(),
+    trackingUrl: safeHttpUrlSchema.refine((value) => value.length <= 500, {
+      message: "URL must be at most 500 characters",
+    }).nullable(),
     carrierKind: z.string().max(80).nullable(),
     service: z.string().max(120).nullable(),
     trackingReferences: z.array(customerOrderTrackingReferenceSchema),

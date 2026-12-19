@@ -191,7 +191,9 @@ read-only in this editor.
 ## Refund paid components
 
 Bind `createPostgresOrderRefunds` from `@openlup/platform/payments` to an
-auto-committing executor and an adapter. Authorize the operator first.
+auto-committing executor and an adapter. Authorize an active human operator at
+the host route before invoking `request` or `recordExternal`; the port enforces
+order and receipt invariants but does not authenticate the HTTP caller.
 Use a provider-backed capture with a recorded payment state and an active
 attempt for that provider. A starter simulator capture has no such provider
 attempt. A provider with cumulative snapshots supports verified external

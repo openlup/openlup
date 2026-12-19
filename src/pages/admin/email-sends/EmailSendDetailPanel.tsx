@@ -1,6 +1,7 @@
 import { ExternalLink } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { buildEmailSupportReport } from '@/domains/communications/emailSupportReport';
+import { toSafeHttpUrl } from '@/lib/validation/safeHttpUrl';
 import { eventTypeColor, eventTypeLabel } from './emailLabels';
 import type { EmailEvent, EmailSendWithTester } from './types';
 
@@ -85,20 +86,27 @@ export function EmailSendDetailPanel({ send, events }: EmailSendDetailPanelProps
                   </span>
                 </div>
 
-                {evt.event_type === 'click' && evt.link_url && (
-                  <div className="mt-1 flex items-center gap-1.5">
-                    <ExternalLink size={12} className="text-text-muted" />
-                    <a
-                      href={evt.link_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-xs text-teal hover:underline truncate max-w-md"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      {evt.link_url}
-                    </a>
-                  </div>
-                )}
+                {evt.event_type === 'click' && evt.link_url && (() => {
+                  const safeLinkUrl = toSafeHttpUrl(evt.link_url);
+                  return (
+                    <div className="mt-1 flex items-center gap-1.5">
+                      <ExternalLink size={12} className="text-text-muted" />
+                      {safeLinkUrl ? (
+                        <a
+                          href={safeLinkUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-xs text-teal hover:underline truncate max-w-md"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {evt.link_url}
+                        </a>
+                      ) : (
+                        <span className="text-xs text-text-muted truncate max-w-md">{evt.link_url}</span>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             ))}
           </div>

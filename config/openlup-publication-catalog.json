@@ -14238,6 +14238,10 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/check-client-secret-boundary.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/check-client-secret-boundary.ts",
       "class": "public-output"
     },
@@ -29531,6 +29535,14 @@
     },
     {
       "path": "src/lib/utils.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "src/lib/validation/safeHttpUrl.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "src/lib/validation/safeHttpUrl.ts",
       "class": "public-output"
     },
     {

@@ -3,7 +3,11 @@ import {
   adminCommerceOrdersListRequestSchema,
 } from "../../src/domains/commerce/omsContracts.js";
 import { COMMERCE_CONTRACT_VERSION } from "../../src/domains/commerce/types.js";
-import { toolInputSchema, type McpToolDefinition } from "../_core/toolFromContract.js";
+import {
+  toolInputSchema,
+  withUntrustedCustomerTrustBoundary,
+  type McpToolDefinition,
+} from "../_core/toolFromContract.js";
 
 const OMS_BFF_BASE = "/api/bff/admin/commerce/orders";
 
@@ -18,6 +22,14 @@ export function buildOmsReadTools(): McpToolDefinition[] {
       contractVersion: COMMERCE_CONTRACT_VERSION,
       requestSchema: adminCommerceOrdersListRequestSchema,
       inputSchema: toolInputSchema(adminCommerceOrdersListRequestSchema),
+      call: async (input, { bffClient }) => {
+        const response = await bffClient.get(
+          OMS_BFF_BASE,
+          input as Record<string, string | number | undefined>,
+          { contractVersion: COMMERCE_CONTRACT_VERSION },
+        );
+        return withUntrustedCustomerTrustBoundary(response);
+      },
     },
     {
       name: "oms__get_order_detail",
@@ -28,6 +40,14 @@ export function buildOmsReadTools(): McpToolDefinition[] {
       contractVersion: COMMERCE_CONTRACT_VERSION,
       requestSchema: adminCommerceOrderDetailRequestSchema,
       inputSchema: toolInputSchema(adminCommerceOrderDetailRequestSchema),
+      call: async (input, { bffClient }) => {
+        const response = await bffClient.get(
+          `${OMS_BFF_BASE}/detail`,
+          input as Record<string, string | number | undefined>,
+          { contractVersion: COMMERCE_CONTRACT_VERSION },
+        );
+        return withUntrustedCustomerTrustBoundary(response);
+      },
     },
   ];
 }

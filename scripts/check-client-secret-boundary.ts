@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import ts from "typescript";
 
 const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx"]);
 const SERVER_SECRET_IDENTIFIER = /\b(?!VITE_SUPABASE_ANON_KEY\b)(?!VITE_SUPABASE_PUBLISHABLE_KEY\b)(?!VITE_STRIPE_PUBLISHABLE_KEY\b)[A-Z][A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|SERVICE_ROLE|API_KEY)[A-Z0-9_]*\b/;
@@ -9,6 +10,21 @@ const PUBLIC_SECRET_IDENTIFIER = /\bVITE_[A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|SERV
 const ALLOWED_CLIENT_IDENTIFIERS = new Set([
   "PAYMENT_RECOVERY_TOKEN_STORAGE_KEY",
 ]);
+
+export const CLIENT_BOUNDARY_DIRS = [
+  "src",
+  "packages/ui/src",
+  "packages/platform/src/storefront",
+  "examples/neutral-store/client",
+  "examples/storefront-fixture-ui",
+] as const;
+
+const CLIENT_EXCLUDED_PREFIXES = [
+  `src${sep}lib${sep}testSupport${sep}`,
+  `packages${sep}platform${sep}src${sep}storefront${sep}testing${sep}`,
+  `examples${sep}storefront-fixture-ui${sep}exclusive-fixture-host.js`,
+  `examples${sep}storefront-fixture-ui${sep}playwright.config.js`,
+];
 
 /**
  * The environment-variable name prefixes Vite is allowed to put in the browser
@@ -131,12 +147,15 @@ function isTestPath(path: string): boolean {
   return /(?:^|[./])(?:test|spec)\.[tj]sx?$/.test(path) || path.includes(`${sep}tests${sep}`);
 }
 
-function isCommentLine(line: string): boolean {
-  const trimmed = line.trim();
-  return trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*");
+function isExcludedClientPath(rel: string): boolean {
+  if (isTestPath(rel)) return true;
+  return CLIENT_EXCLUDED_PREFIXES.some((prefix) =>
+    prefix.endsWith(sep) ? rel.startsWith(prefix) : rel === prefix,
+  );
 }
 
 function listFiles(root: string): string[] {
+  if (!existsSync(root)) return [];
   const out: string[] = [];
   for (const entry of readdirSync(root)) {
     if ([".git", "node_modules", "dist", "coverage", ".vercel"].includes(entry)) continue;
@@ -148,46 +167,186 @@ function listFiles(root: string): string[] {
   return out;
 }
 
-export function checkClientSecretBoundary(root = process.cwd()): BoundaryFinding[] {
-  const findings: BoundaryFinding[] = [];
-  const srcRoot = join(root, "src");
+function scriptKindForPath(filePath: string): ts.ScriptKind {
+  if (filePath.endsWith(".tsx")) return ts.ScriptKind.TSX;
+  if (filePath.endsWith(".jsx")) return ts.ScriptKind.JSX;
+  if (filePath.endsWith(".js")) return ts.ScriptKind.JS;
+  return ts.ScriptKind.TS;
+}
 
-  for (const file of listFiles(srcRoot)) {
-    const rel = relative(root, file);
-    if (isTestPath(rel) || rel.startsWith(`src${sep}lib${sep}testSupport${sep}`)) continue;
-    const lines = readFileSync(file, "utf8").split(/\r?\n/);
-    lines.forEach((line, index) => {
-      if (isCommentLine(line)) return;
-      if (line.includes("process.env")) {
-        findings.push({ file: rel, line: index + 1, message: "client source must not read process.env" });
-      }
-      const publicSecret = line.match(PUBLIC_SECRET_IDENTIFIER)?.[0];
-      if (publicSecret) {
-        findings.push({ file: rel, line: index + 1, message: `public VITE_* env cannot be secret-shaped (${publicSecret})` });
-      }
-      const serverSecret = line.match(SERVER_SECRET_IDENTIFIER)?.[0];
-      if (serverSecret && serverSecret !== publicSecret && !ALLOWED_CLIENT_IDENTIFIERS.has(serverSecret)) {
-        findings.push({ file: rel, line: index + 1, message: `server secret identifier cannot appear in client source (${serverSecret})` });
-      }
-    });
+function lineNumberOf(sourceFile: ts.SourceFile, node: ts.Node): number {
+  return sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
+}
+
+function unwrapParensAndAssertions(expr: ts.Expression): ts.Expression {
+  let current = expr;
+  while (
+    ts.isParenthesizedExpression(current)
+    || ts.isAsExpression(current)
+    || ts.isSatisfiesExpression(current)
+    || ts.isTypeAssertionExpression(current)
+    || ts.isNonNullExpression(current)
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+function isProcessExpression(expr: ts.Expression): boolean {
+  const unwrapped = unwrapParensAndAssertions(expr);
+  return ts.isIdentifier(unwrapped) && unwrapped.text === "process";
+}
+
+function isProcessEnvMemberAccess(node: ts.Node): boolean {
+  if (ts.isPropertyAccessExpression(node) && node.name.text === "env" && isProcessExpression(node.expression)) {
+    return true;
+  }
+  if (
+    ts.isElementAccessExpression(node)
+    && isProcessExpression(node.expression)
+    && ts.isStringLiteralLike(node.argumentExpression)
+    && node.argumentExpression.text === "env"
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function hasEnvDestructuringBinding(pattern: ts.BindingName): boolean {
+  if (!ts.isObjectBindingPattern(pattern)) return false;
+  return pattern.elements.some((element) => {
+    if (element.propertyName) {
+      if (ts.isIdentifier(element.propertyName) && element.propertyName.text === "env") return true;
+      if (ts.isStringLiteralLike(element.propertyName) && element.propertyName.text === "env") return true;
+      return false;
+    }
+    return ts.isIdentifier(element.name) && element.name.text === "env";
+  });
+}
+
+function extractModuleSpecifier(node: ts.Node): string | null {
+  if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+    return node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)
+      ? node.moduleSpecifier.text
+      : null;
+  }
+  if (ts.isCallExpression(node) && node.arguments.length >= 1) {
+    const firstArg = node.arguments[0]!;
+    if (!ts.isStringLiteralLike(firstArg)) return null;
+    const callee = node.expression;
+    if (
+      callee.kind === ts.SyntaxKind.ImportKeyword
+      || (ts.isIdentifier(callee) && callee.text === "require")
+    ) {
+      return firstArg.text;
+    }
+  }
+  return null;
+}
+
+const PROCESS_ENV_MESSAGE = `client source must not read ${["process", "env"].join(".")}`;
+
+function scanClientAstFile(file: string, rel: string): BoundaryFinding[] {
+  const text = readFileSync(file, "utf8");
+  const sourceFile = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindForPath(file));
+  const findings: BoundaryFinding[] = [];
+
+  const checkIdentifierText = (node: ts.Node, candidate: string) => {
+    const line = lineNumberOf(sourceFile, node);
+    const publicSecret = candidate.match(PUBLIC_SECRET_IDENTIFIER)?.[0];
+    if (publicSecret) {
+      findings.push({ file: rel, line, message: `public VITE_* env cannot be secret-shaped (${publicSecret})` });
+    }
+    const serverSecret = candidate.match(SERVER_SECRET_IDENTIFIER)?.[0];
+    if (serverSecret && serverSecret !== publicSecret && !ALLOWED_CLIENT_IDENTIFIERS.has(serverSecret)) {
+      findings.push({ file: rel, line, message: `server secret identifier cannot appear in client source (${serverSecret})` });
+    }
+  };
+
+  function visit(node: ts.Node): void {
+    const line = lineNumberOf(sourceFile, node);
+
+    if (isProcessEnvMemberAccess(node)) {
+      findings.push({ file: rel, line, message: PROCESS_ENV_MESSAGE });
+    } else if (
+      ts.isVariableDeclaration(node)
+      && node.initializer
+      && isProcessExpression(node.initializer)
+      && hasEnvDestructuringBinding(node.name)
+    ) {
+      findings.push({ file: rel, line, message: PROCESS_ENV_MESSAGE });
+    }
+
+    const specifier = extractModuleSpecifier(node);
+    if (specifier === "node:process" || specifier === "process") {
+      findings.push({ file: rel, line, message: PROCESS_ENV_MESSAGE });
+    }
+
+    if (ts.isIdentifier(node)) {
+      checkIdentifierText(node, node.text);
+    } else if (
+      ts.isStringLiteralLike(node)
+      || ts.isTemplateHead(node)
+      || ts.isTemplateMiddle(node)
+      || ts.isTemplateTail(node)
+    ) {
+      checkIdentifierText(node, node.text);
+    }
+
+    ts.forEachChild(node, visit);
   }
 
-  for (const dir of ["src", "server", "api"]) {
-    const absolute = join(root, dir);
-    try {
-      for (const file of listFiles(absolute)) {
-        const rel = relative(root, file);
-        if (isTestPath(rel) || rel.startsWith(`src${sep}lib${sep}testSupport${sep}`)) continue;
-        const lines = readFileSync(file, "utf8").split(/\r?\n/);
-        lines.forEach((line, index) => {
-          if (!/\bimport\b/.test(line)) return;
-          if (line.includes("src/lib/testSupport") || line.includes("/lib/testSupport/") || line.includes("../lib/testSupport")) {
-            findings.push({ file: rel, line: index + 1, message: "production code must not import src/lib/testSupport" });
-          }
-        });
-      }
-    } catch {
-      /* optional source tree absent in small test fixtures */
+  visit(sourceFile);
+  return findings;
+}
+
+function scanTestSupportImports(file: string, rel: string): BoundaryFinding[] {
+  const text = readFileSync(file, "utf8");
+  const sourceFile = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindForPath(file));
+  const findings: BoundaryFinding[] = [];
+
+  function visit(node: ts.Node): void {
+    const specifier = extractModuleSpecifier(node);
+    if (
+      specifier
+      && (
+        specifier.includes("src/lib/testSupport")
+        || specifier.includes("/lib/testSupport/")
+        || specifier.includes("../lib/testSupport")
+        || specifier.endsWith("/lib/testSupport")
+      )
+    ) {
+      findings.push({
+        file: rel,
+        line: lineNumberOf(sourceFile, node),
+        message: "production code must not import src/lib/testSupport",
+      });
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(sourceFile);
+  return findings;
+}
+
+export function checkClientSecretBoundary(root = process.cwd()): BoundaryFinding[] {
+  const findings: BoundaryFinding[] = [];
+
+  for (const dir of CLIENT_BOUNDARY_DIRS) {
+    const dirRoot = join(root, ...dir.split("/"));
+    for (const file of listFiles(dirRoot)) {
+      const rel = relative(root, file);
+      if (isExcludedClientPath(rel)) continue;
+      findings.push(...scanClientAstFile(file, rel));
+    }
+  }
+
+  for (const dir of [...CLIENT_BOUNDARY_DIRS, "server", "api"]) {
+    const absolute = join(root, ...dir.split("/"));
+    for (const file of listFiles(absolute)) {
+      const rel = relative(root, file);
+      if (isExcludedClientPath(rel)) continue;
+      findings.push(...scanTestSupportImports(file, rel));
     }
   }
 

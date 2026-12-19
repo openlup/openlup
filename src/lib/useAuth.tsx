@@ -66,21 +66,34 @@ export function AuthProvider({ children, providerKind }: { children: ReactNode; 
     } else {
       void loadManagedAdminAuth().then(({ supabase }) => {
         if (cancelled) return;
-        void supabase.auth.getSession().then(async ({ data }) => {
-          if (cancelled) return;
-          applySession(data.session);
-          if (data.session?.user) {
-            const result = await checkAdmin(data.session.access_token);
-            if (!cancelled) {
-              setIsAdmin(result.isAdmin);
-              setRole(result.role);
-            }
+        async function acceptManaged(next: Session | null) {
+          const current = ++revision;
+          const nextPrincipal = next?.user?.id ?? null;
+          const principalChanged = principalRef.current !== nextPrincipal;
+          applySession(next);
+          if (!next) {
+            setIsAdmin(false);
+            setRole(null);
+            setLoading(false);
+            return;
           }
-          if (!cancelled) setLoading(false);
+          if (principalChanged) {
+            setIsAdmin(false);
+            setRole(null);
+          }
+          const result = await checkAdmin(next.access_token);
+          if (cancelled || current !== revision) return;
+          setIsAdmin(result.isAdmin);
+          setRole(result.role);
+          setLoading(false);
+        }
+        const initialRevision = revision;
+        void supabase.auth.getSession().then(({ data }) => {
+          if (cancelled || revision !== initialRevision) return;
+          return acceptManaged(data.session);
         });
         const { data } = supabase.auth.onAuthStateChange((_event, next) => {
-          applySession(next);
-          if (!next) { setIsAdmin(false); setRole(null); }
+          void acceptManaged(next);
         });
         unsubscribe = () => data.subscription.unsubscribe();
       });

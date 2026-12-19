@@ -151,3 +151,33 @@ it('sign-in waits for a focus check that supersedes its pending session acceptan
   expect(auth.session?.access_token).toBe('signed');
   await act(async () => auth.signOut());
 });
+
+it('managed onAuthStateChange clears stale role immediately and rechecks admin for a different user', async () => {
+  const adminUser = { access_token: 'admin-tok', user: session('admin-tok').user };
+  const nonAdminUser = {
+    access_token: 'other-tok',
+    user: { id: '22222222-2222-4222-8222-222222222222', email: 'other@example.invalid' },
+  };
+  let changed!: (event: string, next: typeof adminUser | null) => void;
+  f.managed.mockResolvedValueOnce({ supabase: { auth: {
+    getSession: async () => ({ data: { session: adminUser } }),
+    onAuthStateChange: (listener: typeof changed) => { changed = listener; return { data: { subscription: { unsubscribe: vi.fn() } } }; },
+  } } });
+  const secondCheck = deferred<Awaited<ReturnType<typeof getAdminPlatformMe>>>();
+  vi.mocked(getAdminPlatformMe)
+    .mockResolvedValueOnce(allowed)
+    .mockReturnValueOnce(secondCheck.promise);
+
+  render(<AuthProvider><Consumer /></AuthProvider>);
+  await screen.findByText('admin-tok:admin');
+  expect(auth.isAdmin).toBe(true);
+
+  act(() => changed('SIGNED_IN', nonAdminUser));
+  await screen.findByText('other-tok:');
+  expect(auth.isAdmin).toBe(false);
+  expect(auth.role).toBeNull();
+
+  await act(async () => { secondCheck.resolve({ isAdmin: false, role: null }); });
+  expect(auth.isAdmin).toBe(false);
+  expect(auth.role).toBeNull();
+});
