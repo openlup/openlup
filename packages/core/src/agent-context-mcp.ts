@@ -271,7 +271,9 @@ function readCheckoutReport(cwd: string, file: string): ObjectValue {
       const { id, support, configuration, proof, action, guide, flows } = row;
       return { id, support, configuration, proof, action, guide, flows };
     });
-    return { snapshot: true, configuration: report.goal.configuration, ok: report.ok, findings, requirements,
+    return { snapshot: true, currentReadiness: "unverified", configuration: report.goal.configuration, ok: report.ok, findings, requirements,
+      ...(report.goal.client === "managed" || report.goal.client === "owned" ? { client: report.goal.client } : {}),
+      ...(typeof report.recheck === "string" ? { recheck: report.recheck } : {}),
       ...(report.scope ? { scope: report.scope } : {}), ...(report.limitations ? { limitations: report.limitations } : {}) };
   } catch {
     throw new Error("Provide an application-relative JSON report from openlup verify --app <module> --checkout <selection> --json.");

@@ -14,7 +14,7 @@ import { once } from 'node:events';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { runStorefrontScenario, serializeStorefrontVerdict, storefrontFixtureStates, storefrontScenarios,
   type PageHandle, type StorefrontAdapter, type StorefrontCommandMatcher, type StorefrontScenario } from '@openlup/platform/storefront/testing';
-import { digestStorefrontFiles, parseStorefrontVerdict, storefrontSellStatus, verifyApp, type StorefrontVerdict } from '@openlup/platform/lifecycle';
+import { digestStorefrontFiles, parseStorefrontVerdict, storefrontSellStatus, verifyApp, type CheckoutGoal, type StorefrontVerdict } from '@openlup/platform/lifecycle';
 import {
   assertRunnerIsolates, requireCommerceStep, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, fixtureOutcomes, fixtureWidths, formatStorefrontProofSummary,
   judgeStorefrontVerdict, needsPurchaseProbe, postgresProofOutcomes, readStorefrontProof, readStorefrontRunManifest, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
@@ -26,6 +26,7 @@ import { actionPath, act } from '../shared/transport.ts';
 import { sandboxOutcomeAttribute } from '../shared/storefront-bindings.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import { validateCart } from '../shared/offer.ts';
+import { pick } from '../templates/configure-box.ts';
 import { routes } from '../shared/routes.ts';
 import { configurations } from '../owned/store.config.ts';
 import { createVerificationInput } from '../verification-input.ts';
@@ -1991,6 +1992,48 @@ test('fixture build and manifest refusals give the fixture recheck command', asy
   }
 });
 
+test('checkout verification observes validated box choices and independent renewal groups', async t => {
+  const app = await application({ ...verificationPackages, 'dist/index.html': 'managed build',
+    'owned/storefront-proof.json': await shippedText() });
+  const original = configurations[shippedStorefrontProof.configurations[0]!]!;
+  const profile = structuredClone(original);
+  configurations[profile.id] = profile;
+  t.after(() => { configurations[profile.id] = original; });
+  profile.offer.purchaseSelectionVersion = 2;
+  profile.offer.bundleOffers = [pick];
+  profile.offer.bundleSales = true;
+  profile.offer.independentRenewals = false;
+  profile.purchase.taxBasis = 'tax_inclusive';
+  profile.quote.acquisition.enabled = false;
+  const [first, second] = profile.offer.cadenceDays;
+  assert.ok(first && second);
+  const base = { schemaVersion: 2, configuration: profile.id, cadenceDays: first, client: 'managed' } as const;
+  const [a, , b] = profile.offer.products;
+  assert.ok(a && b);
+  const lines = [
+    { lineKey: 'first', sku: a.sku, quantity: 1, mode: 'subscription' },
+    { lineKey: 'second', sku: b.sku, quantity: 1, mode: 'subscription' },
+  ] as const;
+  const groups = [{ cadenceDays: first, lineKeys: ['first'] }, { cadenceDays: second, lineKeys: ['second'] }];
+  const grouped = { ...base, lines, groups };
+  const observe = async (goal: CheckoutGoal) =>
+    (await createVerificationInput(app, undefined, goal)).storefront?.checkoutSelection;
+  assert.deepEqual(await observe(grouped), { accepted: false, schemaVersion: 2, code: 'purchase_mode_unavailable' });
+  profile.offer.independentRenewals = true;
+  const accepted = { accepted: true, schemaVersion: 2, configuration: profile.id, cadenceDays: first };
+  assert.deepEqual(await observe(grouped), { ...accepted, lines, groups });
+
+  Object.assign(profile.market, { country: 'US', currency: 'USD' });
+  Object.assign(profile.purchase, { taxBasis: 'tax_exclusive', taxExclusive: { mode: 'test' } });
+  const box = (count: number) => ({ ...base, lines: [
+    { lineKey: 'box', bundle: { code: pick.code, choices: [{ sku: a.sku, quantity: count }, { sku: b.sku, quantity: 6 - count }] },
+      quantity: 1, mode: 'subscription' },
+    { lineKey: 'extra', sku: b.sku, quantity: 1, mode: 'one_time' },
+  ] } as const);
+  assert.deepEqual(await observe(box(2)), { ...accepted, lines: box(2).lines });
+  assert.deepEqual(await observe(box(3)), { accepted: false, schemaVersion: 2, code: 'cart_invalid' });
+});
+
 test('checkout verification selects one profile and reports the same missing evidence through the installed CLI and MCP', async () => {
   const app = await application({ ...verificationPackages, 'dist/index.html': 'managed build',
     'owned/storefront-proof.json': await shippedText() });
@@ -2055,6 +2098,9 @@ test('checkout verification selects one profile and reports the same missing evi
   assert.deepEqual(snapshot.findings.map((row: { recheck: string }) => row.recheck),
     printed.findings.map((row: { recheck: string }) => row.recheck));
   assert.deepEqual(snapshot.findings.map((row: { code: string }) => row.code), assessment.findings.map(row => row.code));
+  await writeFile(join(app, 'goal.json'), JSON.stringify(keyed));
+  const keyedReport = JSON.parse(verify('--checkout', 'goal.json').stdout).storefront.checkoutGoal;
+  assert.equal(keyedReport.recheck, recheck);
   await writeFile(join(app, 'goal.json'), '{"unrelated":"withheld"}');
   const invalid = verify('--checkout', 'goal.json');
   assert.equal(invalid.status, 64);

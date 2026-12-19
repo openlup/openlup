@@ -199,11 +199,12 @@ async function main(args) {
       const findings = report.findings.map(finding => ({ ...finding, recheck }));
       const exitCode = report.state === "ready" ? 0 : report.state === "unknown" ? 2 : 1;
       const goalReport = report.storefront?.checkoutGoal;
-      const checkout = goalReport && { ...goalReport, findings: goalReport.findings.map(row =>
+      const checkout = goalReport && { ...goalReport, ...(goalReport.goal.schemaVersion === 2 ? { recheck } : {}), findings: goalReport.findings.map(row =>
         row.code === "checkout_proof_missing" ? row : { ...row, recheck }) };
       const storefront = checkout ? { ...report.storefront, checkoutGoal: checkout } : report.storefront;
       const checkoutLines = checkout ? [
         `checkout: ${checkout.ok ? "proven" : "incomplete"}`,
+        ...(checkout.recheck ? [...checkout.requirements.map(row => `${row.id}: ${row.support}, ${row.configuration}, ${row.proof} (${row.action})`), checkout.recheck] : []),
         ...(checkout.limitations ?? []),
         ...checkout.findings.map(row => `${row.code}: ${row.observed}\nCause: ${row.cause}\nFix: ${row.fix}\nRecheck: ${row.recheck}`),
       ] : [];
