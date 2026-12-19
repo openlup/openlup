@@ -674,11 +674,36 @@ hashes, restart and repeat the minimum-unit refusal and successful purchase.
 Record the actual old/new package and schema identities and browser results.
 An unchanged file-copy test alone is not upgrade acceptance.
 
+## Resolve a delivery exception
+
+Open **Orders → Inspect**. Choose **Hold and escalate to support** and
+record an internal reason. This creates a `manual_support` hold for review
+in Orders. It sends no message. The shortcut appears when the store enables
+that reason in `orderControls.holdReasons`. Select the exact hold to release
+and record why work can resume.
+
+Choose **Review current parcel** to check the accepted destination, carrier
+and tracking number. A subscription address edit applies to future orders.
+Record label evidence and handoff only after checking the parcel. Record
+delivery only when the parcel reached the customer. A hold blocks new labels
+and handoffs. Cancellation remains subject to carrier and reservation checks.
+If the response is lost, retry the same request in the open drawer.
+
+A replacement copies the predecessor's destination. The drawer sends
+`expectedShipmentRef` to `operator.replacement` and the host rolls back if
+the native command chose a different parcel. Only delivery-exception holds
+can be released by replacement. To confirm receipt, an account integration
+must submit the delivered replacement's own ID. The host checks ownership,
+arrival and all outstanding parcels again before it settles an open case.
+
 ## Demonstration sessions and mailbox
 
-`host/sessions.ts` owns the process-local session store: one-hour expiry,
-capacity 1000 and no restart persistence. Native stores recheck customer ownership
-and operator membership on requests.
+`host/sessions.ts` uses PostgreSQL when the platform session table is installed.
+The process-local fallback holds up to 1000 sessions and clears them on restart.
+Sessions expire after one hour. Native stores recheck customer ownership and
+operator membership on requests. Customer support journey reads also require
+the active communication roster. An email correction revokes the customer's
+existing sessions.
 
 `host/native-composition.ts` captures messages in the container's
 `/application/.context/captured-messages/identity.jsonl`, mode 0600, owned by

@@ -155,11 +155,29 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
     if (!context.actor.operatorRef || !await authorizeOperator(context)) return refused('operator_required');
     const parsed = (replacement ? operatorSchemas.replacementInput : operatorSchemas.cancelFulfillmentInput).safeParse(payload);
     if (!parsed.success) return refused('starter_input_invalid');
-    const port = createPostgresFulfillmentOperatorPort(pool, { providerRef: context.config.purchase.stock.providerRef,
-      stockSourceKey: `starter-demo:${context.config.id}` });
+    const stock = { providerRef: context.config.purchase.stock.providerRef,
+      stockSourceKey: `starter-demo:${context.config.id}` };
     const base = { actorUserId: context.actor.operatorRef, idempotencyKey: context.commandKey, metadata: { source: 'operator_ui' } };
     try {
       const input = parsed.data;
+      if ('orderRef' in input && input.expectedShipmentRef) {
+        // Check the predecessor selected under the native command's own locks.
+        // On replay compare the receipt, even if a newer parcel exists now.
+        const db = await pool.connect();
+        try {
+          await db.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+          const value = await createPostgresFulfillmentOperatorPort(db, stock).requestReplacementShipment({
+            ...base, orderId: input.orderRef, reason: input.reason,
+          });
+          if (value.replacement.replacesFulfillmentOrderId !== input.expectedShipmentRef.toLowerCase())
+            return refused('starter_fulfillment_stale_parcel');
+          await db.query('COMMIT');
+          return { ok: true, value, replayed: value.replayed };
+        } finally {
+          try { await db.query('ROLLBACK'); } finally { db.release(); }
+        }
+      }
+      const port = createPostgresFulfillmentOperatorPort(pool, stock);
       const value = 'orderRef' in input ? await port.requestReplacementShipment({ ...base, orderId: input.orderRef, reason: input.reason })
         : await port.cancelCommerceFulfillmentOrder({ ...base, fulfillmentOrderId: input.shipmentRef, reason: input.reason });
       return { ok: true, value, replayed: value.replayed };
@@ -373,6 +391,16 @@ export function composeShipmentCapabilities(pool: Pool, authorize: (context: Act
       : kind === 'handoff' ? createAdminCommerceFulfillmentHandOffHandler(deps) : createAdminCommerceFulfillmentTrackingEventHandler(deps);
     try {
       await handler({ method: 'POST', query: {}, body: { ...input, fulfillmentOrderId: shipmentRef, idempotencyKey: context.commandKey } }, response);
+      if (db && kind !== 'tracking' && response.result.ok && !response.result.replayed) {
+        // The native command already holds the parcel. Lock its order next,
+        // like replacement, then read the holds after any waiting writer commits.
+        await db.query(`SELECT o.id FROM public.commerce_orders o JOIN public.fulfillment_shipments s ON o.id=s.order_id
+          WHERE s.id=$1 FOR UPDATE OF o`, [shipmentRef]);
+        const blocked = await db.query(`SELECT 1 FROM public.commerce_order_holds h
+          JOIN public.fulfillment_shipments s ON s.order_id=h.order_id
+          WHERE s.id=$1 AND h.status='active' LIMIT 1`, [shipmentRef]);
+        if (blocked.rows.length) return refused('starter_fulfillment_active_hold');
+      }
       if (db) await db.query(response.result.ok ? 'COMMIT' : 'ROLLBACK');
       return response.result;
     } finally {

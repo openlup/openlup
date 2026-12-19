@@ -967,62 +967,49 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     const parsed = accountSchemas.deliveryAlignmentConfirmInput.safeParse(payload);
     if (!parsed.success) return refused('starter_input_invalid');
     const { subscriptionRef, shipmentRef } = parsed.data;
-    const shipmentCheck = await pool.query<{
-      status: string;
-      delivered_at: string | null;
-      replaces_shipment_id: string | null;
-      case_id: string | null;
-      has_undelivered_newer: boolean;
-    }>(
-      `WITH RECURSIVE replacement_chain AS (
-         SELECT fs.id, fs.order_id, fs.replaces_shipment_id
-         FROM public.fulfillment_shipments fs
-         WHERE fs.id = $1::uuid
-         UNION ALL
-         SELECT prev.id, prev.order_id, prev.replaces_shipment_id
-         FROM public.fulfillment_shipments prev
-         JOIN replacement_chain rc ON rc.replaces_shipment_id = prev.id
-       )
-       SELECT fs.status,
-              fs.delivered_at::text AS delivered_at,
-              fs.replaces_shipment_id::text AS replaces_shipment_id,
-              ac.id::text AS case_id,
-              EXISTS (
-                SELECT 1
-                FROM public.fulfillment_shipments newer
-                WHERE newer.order_id = fs.order_id
-                  AND newer.sequence_no > fs.sequence_no
-                  AND newer.replaces_shipment_id IS NOT NULL
-                  AND (newer.status <> 'delivered' OR newer.delivered_at IS NULL)
-              ) AS has_undelivered_newer
-       FROM public.fulfillment_shipments fs
-       JOIN public.commerce_orders o ON o.id = fs.order_id
-       JOIN public.subscription_cycles sc ON sc.id = o.subscription_cycle_id
-       JOIN public.subscriptions s ON s.id = sc.subscription_id
-       LEFT JOIN public.subscription_delivery_alignment_cases ac
-         ON ac.subscription_id = s.id
-        AND ac.predecessor_order_id = fs.order_id
-        AND ac.state IN ('protected', 'manual_review')
-        AND (
-          ac.shipment_id IS NULL
-          OR EXISTS (SELECT 1 FROM replacement_chain rc WHERE rc.id = ac.shipment_id)
+    const clientId = context.actor.customerRef;
+    return careTransaction(pool)(async db => {
+      // Serialize with the native replacement command. Re-read after the lock
+      // in READ COMMITTED so a replacement created while waiting is visible.
+      const args = [shipmentRef, subscriptionRef, clientId];
+      const ownedOrder = `FROM public.fulfillment_shipments fs
+        JOIN public.commerce_orders o ON o.id = fs.order_id
+        JOIN public.subscription_cycles sc ON sc.id = o.subscription_cycle_id
+        JOIN public.subscriptions s ON s.id = sc.subscription_id
+        WHERE fs.id = $1 AND s.id = $2 AND s.client_id = $3`;
+      await db.query(`SELECT pg_advisory_xact_lock(hashtextextended('commerce-order-delivery|' || o.id::text,0))
+        ${ownedOrder}`, args);
+      const { rows: [row] } = await db.query(`WITH RECURSIVE chain AS (
+          SELECT fs.id, fs.order_id, fs.replaces_shipment_id ${ownedOrder}
+          UNION
+          SELECT p.id, p.order_id, p.replaces_shipment_id FROM public.fulfillment_shipments p
+          JOIN chain ON p.id = chain.replaces_shipment_id AND p.order_id = chain.order_id
         )
-       WHERE fs.id = $1::uuid AND s.id = $2::uuid AND s.client_id = $3::uuid
-       LIMIT 1`,
-      [shipmentRef, subscriptionRef, context.actor.customerRef],
-    );
-    const row = shipmentCheck.rows[0];
-    if (!row) return refused('starter_shipment_not_found');
-    if (!row.replaces_shipment_id) return refused('delivery_alignment_replacement_required');
-    if (!row.case_id) return refused('delivery_alignment_case_not_found');
-    if (row.has_undelivered_newer) return refused('delivery_alignment_newer_replacement_undelivered');
-    if (row.status !== 'delivered' || !row.delivered_at) return refused('delivery_alignment_replacement_not_delivered');
-    const confirmed = await pool.query<{ result: { nextCycleAt?: string | null } }>(
-      'SELECT public.subscription_delivery_alignment_confirm_replacement($1::uuid, $2::text) AS result',
-      [row.case_id, 'customer_confirmed_delivery'],
-    );
-    const nextCycleAt = confirmed.rows[0]?.result?.nextCycleAt ?? null;
-    return success({ outcome: 'aligned', state: 'aligned', nextCycleAt });
+        SELECT fs.status, fs.delivered_at, fs.replaces_shipment_id,
+          EXISTS (SELECT FROM public.fulfillment_shipments r WHERE r.replaces_shipment_id=fs.id) AS superseded,
+          EXISTS (SELECT FROM public.fulfillment_shipments p WHERE p.order_id=fs.order_id
+            AND (p.status <> 'delivered' OR p.delivered_at IS NULL)
+            AND NOT EXISTS (SELECT FROM public.fulfillment_shipments r WHERE r.replaces_shipment_id=p.id)) AS outstanding,
+          (SELECT ac.id FROM public.subscription_delivery_alignment_cases ac
+            WHERE ac.subscription_id=$2 AND ac.predecessor_order_id=fs.order_id
+              AND ac.state IN ('protected','manual_review')
+              AND (ac.shipment_id IS NULL OR ac.shipment_id IN (SELECT id FROM chain))
+            ORDER BY ac.id LIMIT 1) AS case_id
+        FROM public.fulfillment_shipments fs JOIN chain ON chain.id=fs.id WHERE fs.id=$1`, args);
+      if (!row) return refused('starter_shipment_not_found');
+      if (!row.replaces_shipment_id) return refused('delivery_alignment_replacement_required');
+      if (row.superseded) return refused('delivery_alignment_replacement_superseded');
+      if (row.status !== 'delivered' || !row.delivered_at) return refused('delivery_alignment_replacement_not_delivered');
+      // Confirmation settles all open cases on the order for this subscription.
+      if (row.outstanding) return refused('delivery_alignment_newer_replacement_undelivered');
+      if (!row.case_id) return refused('delivery_alignment_case_not_found');
+      const { rows: [confirmed] } = await db.query(
+        "SELECT public.subscription_delivery_alignment_confirm_replacement($1, 'customer_confirmed_delivery') AS result",
+        [row.case_id]);
+      const result = confirmed?.result;
+      if (!isRecord(result) || result.state !== 'aligned') throw new Error('delivery_alignment_confirmation_failed');
+      return success({ outcome: 'aligned', state: 'aligned', nextCycleAt: result.nextCycleAt });
+    });
   };
   actions['account.consent'] = async (payload, context) => {
     if (!context.actor.principalRef) return refused('customer_session_required');

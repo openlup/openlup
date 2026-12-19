@@ -91,7 +91,7 @@ export const deliveryInput = handoffInput.extend({ status: z.enum(['in_transit',
   providerTrackingId: text.trim().min(1).optional(), rawEvent: record.optional() });
 export const cancelFulfillmentInput = z.strictObject({ ...confirmation, reason: text.trim().min(1).max(240) });
 const replacementReason = z.enum(['damaged', 'lost', 'returned_undelivered', 'other']);
-export const replacementInput = z.strictObject({ orderRef: guid, confirmed: z.literal(true), locale, reason: replacementReason });
+export const replacementInput = z.strictObject({ orderRef: guid, expectedShipmentRef: guid.optional(), confirmed: z.literal(true), locale, reason: replacementReason });
 export const fulfillmentMutation = z.object({ contractVersion: fulfillment, fulfillmentOrderId: guid, orderId: guid,
   status: shipmentStatus, replayed: z.boolean(), releasedReservationCount: minor.optional(), consumedReservationCount: minor.optional(),
   reservationDisposition: z.enum(['recorded', 'reservations_not_recorded']).optional() });
@@ -137,7 +137,8 @@ export function paymentLinkWire(input: Record<string, unknown>) {
 export function replacementWire(input: Record<string, unknown>) {
   const request = replacementInput.safeParse(input);
   return request.success ? replacementResult.refine(value => value.replacement.orderId === request.data.orderRef.toLowerCase()
-    && value.replacement.reason === request.data.reason)
+    && value.replacement.reason === request.data.reason
+    && (!request.data.expectedShipmentRef || value.replacement.replacesFulfillmentOrderId === request.data.expectedShipmentRef.toLowerCase()))
     .refine(value => value.replacement.status === 'created', { path: ['replacement', 'status'] }) : z.never();
 }
 

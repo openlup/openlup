@@ -196,6 +196,10 @@ test('native support roster, catalogue administration, replay and operator admis
   }
   await expect.poll(countConnections).toBe(before);
   sql(`UPDATE public.platform_communication_operators SET active=false,updated_at=now() WHERE principal_id='${principal}'::uuid`);
+  // Keep the case open across roster revocation. A failed reread must replace the old customer snapshot.
+  await detailForm.getByRole('button', { name: copy[market.defaultLocale].read, exact: true }).click();
+  await expect(detailForm.locator('.action-result')).toContainText('customer_support_read_failed');
+  await expect(detailForm.locator('.action-result')).not.toContainText('customer@example.test');
   for (let i = 0; i < 12; i++) await support('customer_support_read_failed');
   await expect.poll(countConnections).toBe(before);
   console.log('support closure', JSON.stringify({ before, afterSuccessAndFailure: countConnections(), successCalls: 24, refusedCalls: 24 }));
