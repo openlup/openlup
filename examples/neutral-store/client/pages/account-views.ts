@@ -2,7 +2,7 @@ import { storefrontAnchor } from '@openlup/platform/storefront';
 import { accountPreferencePolicy } from '../../owned/renewal.config.ts';
 import { documentCredentials } from '../purchase.ts';
 import { handoffToCompletion } from '../../shared/checkout-credentials.ts';
-import { act, actWithNewKey, isOperationValue, uncertainAction, type OperationValue } from '../api.ts';
+import { actWithNewKey, isOperationValue, uncertainAction, type OperationValue } from '../api.ts';
 import { currentRecoveryToken } from '../recovery-session.ts';
 import type { PageContext } from '../context.ts';
 import type { CopyKey } from '../../owned/copy.ts';
@@ -12,6 +12,7 @@ import { isRecord } from '../../shared/offer.ts';
 import { orderFacts, orderTarget, readAccountData, readOrderDetail, safeAccountReturn } from '../../shared/account-client.ts';
 import type { Operation } from '../../shared/api.ts';
 import { isPolish, routes } from '../../shared/routes.ts';
+import { returnForm } from './destinations.ts';
 import { downloadInvoice } from '../invoice-download.ts';
 import { el, link, append, button, renderValue } from '../dom.ts';
 import { actionForm, nativeActions, readPanel, refusal, type FieldSpec } from '../forms.ts';
@@ -55,6 +56,7 @@ function correctionForm(context: PageContext, invoiceId: string): HTMLElement {
       { name: 'requestedFields', label: 'correctionFields', required: false, maxLength: 500 },
       { name: 'note', label: 'note', type: 'textarea', required: false, maxLength: 500 }],
     async send({ body }) {
+      fieldset.disabled = true;
       const result = await actWithNewKey('account.invoiceCorrection', { invoiceId, reason: String(body.reason),
         requestedFields: String(body.requestedFields).split(',').map(value => value.trim()).filter(Boolean), note: String(body.note) || null });
       fieldset.disabled = result.ok || uncertainAction(result);
@@ -125,20 +127,7 @@ function paidItem(context: PageContext, orderRef: string, item: SoldItem) {
       : 'Contact the store about further returns.'), context.config.supportEmail ?? context.t('supportContactAbsent'));
     return section;
   }
-  const form = actionForm(context, { submit: 'requestReturn',
-    fields: [{ name: 'reasonCode', label: 'reasonCode', type: 'select', options: context.config.returns.reasons.map(choice =>
-      ({ value: choice.code, text: choice.label[context.locale] })) },
-    { name: 'quantity', label: 'quantity', type: 'number', min: 1, max: quantity, value: '1' },
-    { name: 'note', label: 'note', type: 'textarea', required: false }],
-    send: ({ body }) => act('return.request', { orderRef, reasonCode: String(body.reasonCode), customerNote: String(body.note),
-      lines: [{ orderItemId, quantity: Number(body.quantity) }] }, requestKey),
-    answerView: result => result && !result.ok && uncertainAction(result) ? el('p', { role: 'status' }, result.code, ' ', isPolish(context.locale)
-      ? 'Nie znamy wyniku. Ponów bez zmiany danych lub sprawdź stan.' : 'Outcome unknown. Retry unchanged or check current state.') : undefined,
-    onSuccess(value) {
-      if (isOperationValue('return.request', value)) form.replaceWith(el('p', { role: 'status' }, value.status, ' · ', value.returnRequestId));
-    },
-  });
-  append(section, form);
+  append(section, returnForm(context, { orderRef, orderItemId, quantity, requestKey }));
   return section;
 }
 

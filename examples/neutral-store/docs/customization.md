@@ -210,9 +210,13 @@ customer intake, ticket status or erasure action there.
 
 For a paid order, `account.orders` with `orderRef` and `includeItems: true`
 returns sold positions and order-level return decisions. Use each item's
-`requestKey` for one portal request. After a lost reply, retry unchanged or
-reopen the order and compare the request ID. Further requests for that position
-go through support. Approval alone proves neither receipt nor refund.
+`requestKey` for one portal request. The managed returns page uses the same
+key, `return-item-` followed by the lowercase sold item ID. After a lost reply,
+retry unchanged or reopen the order and compare the request ID. Older forms
+and direct API clients can use independent keys. The order-level history
+cannot match those requests to a position. Check with support before repeating
+an earlier request or returning more units from the same position.
+Approval alone proves neither receipt nor refund.
 Corrections show acknowledgements from the last 20 account events. Check with
 the store before resubmitting an uncertain correction since a repeated key can
 append another event. The invoice uses the buyer captured for that order.

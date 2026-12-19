@@ -1,3 +1,4 @@
+import { stubFirst } from './route-stub.ts';
 import { quoteCopy } from '../owned/quote-copy.ts';
 import { market } from '../owned/market.config.ts';
 import { once } from 'node:events';
@@ -1490,6 +1491,11 @@ for (const locale of market.locales) {
     await form.locator('[name=reason]').fill('x'); await form.getByRole('button', { name: copy[locale].save, exact: true }).click();
     await expect(form.locator('.action-result')).toContainText('starter_input_invalid'); await expect(form.locator('[name=reason]')).toHaveValue('x');
     await form.locator('[name=reason]').fill('Correct the fictional recipient'); await form.locator('[name=requestedFields]').fill('name, address');
+    await stubFirst(page, '**/api/actions/account.invoiceCorrection', async route => {
+      const response = await route.fetch();
+      await expect(form.locator('[name=note]')).toBeDisabled();
+      await route.fulfill({ response });
+    });
     await form.getByRole('button', { name: copy[locale].save, exact: true }).click(); await expect(form).toContainText(copy[locale].correctionRecorded);
     await expect(form.getByRole('button', { name: copy[locale].save, exact: true })).toBeDisabled();
     await page.goto(routes.invoices[locale] + '?' + new URLSearchParams({ orderRef: f.orderRef }));
@@ -2073,6 +2079,7 @@ for (const locale of market.locales) {
       const receipt = await response.json();
       if (keys.length === 1) {
         requestId = receipt.value.returnRequestId;
+        await expect(position.locator('[name=note]')).toBeDisabled();
         await route.abort();
       } else {
         expect(receipt.value).toMatchObject({ returnRequestId: requestId, replayed: true });
@@ -2083,6 +2090,8 @@ for (const locale of market.locales) {
     await submit.click();
     await expect(position).toContainText('starter_transport_unavailable');
     await expect(position.locator('[name=note]')).toHaveValue('Sealed');
+    await expect(position.locator('[name=quantity]')).toBeDisabled();
+    await expect(position.locator('[name=reasonCode]')).toBeDisabled();
     await submit.click();
     await expect(position).toContainText(requestId);
     expect(keys).toEqual(['return-item-' + item.id, 'return-item-' + item.id]);
@@ -2120,15 +2129,35 @@ for (const locale of market.locales) {
     await signIn(page, f.email, locale);
     const item = (await runtime.query('SELECT id,quantity FROM public.commerce_order_items WHERE order_id=$1 ORDER BY line_ordinal LIMIT 1', [f.orderRef])).rows[0];
     const input = { orderRef: f.orderRef, reasonCode: configurations[material.id]!.returns.reasons[0]!.code, lines: [{ orderItemId: item.id, quantity: 1 }] };
-    await page.goto(routes.returns[locale]);
-    const form = page.locator('main form'); await accessible(form);
-    await form.locator('[name=orderRef]').fill(f.orderRef.toUpperCase());
-    await form.locator('[name=orderItemId]').fill(item.id.toUpperCase()); await form.locator('[name=quantity]').fill('1');
+    const form = page.locator('main form');
+    async function enterPosition() {
+      await page.goto(routes.returns[locale]);
+      await form.locator('[name=orderRef]').fill(f.orderRef.toUpperCase());
+      await form.locator('[name=orderItemId]').fill(item.id.toUpperCase()); await form.locator('[name=quantity]').fill('1');
+    }
+    await enterPosition(); await accessible(form);
+    let requestId = '';
+    await stubFirst(page, '**/api/actions/return.request', async route => {
+      const receipt = await (await route.fetch()).json();
+      requestId = receipt.value.returnRequestId;
+      await expect(form.locator('[name=orderItemId]')).toBeDisabled();
+      await route.abort();
+    });
+    await form.getByRole('button', { name: copy[locale].requestReturn, exact: true }).click();
+    await expect(form.locator('.action-result')).toContainText('starter_transport_unavailable');
+    await page.goto(routes.invoices[locale] + '?' + new URLSearchParams({ orderRef: f.orderRef }));
+    await expect(page.locator('[data-return-status]')).toContainText(requestId);
+    await expect(page.locator(`[data-paid-item="${item.id}"] form`)).toHaveCount(0);
+    await enterPosition();
     const response = page.waitForResponse(r => r.url().endsWith('/api/actions/return.request'));
     await form.getByRole('button', { name: copy[locale].requestReturn, exact: true }).click();
     const created = await (await response).json(); expect(created.ok).toBe(true);
     await expect(form.locator('.action-result')).toContainText(created.value.returnRequestId);
+    expect(created.value).toMatchObject({ returnRequestId: requestId, replayed: true });
+    expect((await runtime.query('SELECT id FROM public.commerce_return_requests WHERE order_id=$1', [f.orderRef])).rows)
+      .toEqual([{ id: requestId }]);
     const key = randomUUID(), first = await call(page, 'return.request', input, key); expect(first.ok).toBe(true);
+    expect(first.value.returnRequestId).not.toBe(requestId);
     const replay = await call(page, 'return.request', { ...input, orderRef: f.orderRef.toUpperCase(), customerNote: '' }, key);
     expect(replay.ok).toBe(true); expect(replay.replayed).toBe(true); expect(replay.value.returnRequestId).toBe(first.value.returnRequestId);
     const count = async () => (await runtime.query('SELECT count(*)::int AS n FROM public.commerce_return_requests WHERE order_id=$1', [f.orderRef])).rows[0].n;
