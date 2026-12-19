@@ -601,6 +601,14 @@ and refuses whitespace, HTML and URL schemes with `starter_support_email_invalid
 `client/pages/destinations.ts` renders the optional owned value through text
 nodes, without an email link or form, and links the localized account route.
 
+In the owned React client, open Support & Profile or Privacy while signed in.
+Both show the same plain text contact. Omit `supportEmail` to see the unavailable
+message. Neither panel submits a ticket, requests an export or deletes an account.
+For an existing copy, compare `src/account.tsx` with
+`templates/owned-client/unit/src/account.tsx`. Replace the local success handlers
+and their form state with the contact fallback. Preserve any working store intake
+and custom tabs. To undo the contact change, remove the address and reload both tabs.
+
 ## Public origin
 
 `assertPublicOrigin` in `shared/config.ts` owns the optional `publicOrigin` and

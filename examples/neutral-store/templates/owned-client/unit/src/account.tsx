@@ -86,7 +86,7 @@ const accountCopy = {
   tab_orders: ['Orders', 'Zamówienia'],
   tab_paymentMethods: ['Payment methods', 'Metody płatności'],
   tab_addresses: ['Addresses', 'Adresy'],
-  tab_privacy: ['Consent & Privacy', 'Zgody i prywatność'],
+  tab_privacy: ['Privacy', 'Prywatność'],
   tab_support: ['Support & Profile', 'Wsparcie i profil'],
   subscriptions: ['Subscriptions', 'Subskrypcje'],
   status: ['Status', 'Status'],
@@ -136,15 +136,11 @@ const accountCopy = {
   addPaymentMethod: ['Add or update payment method', 'Dodaj lub zaktualizuj metodę płatności'],
   noPaymentMethods: ['No saved payment methods found.', 'Brak zapisanych metod płatności.'],
   paymentSetupUnavailable: ['Payment method setup requires a live payment provider configuration.', 'Konfiguracja metody płatności wymaga aktywnego dostawcy płatności.'],
-  privacyTitle: ['Communication consent & Privacy (DSAR)', 'Zgody komunikacyjne i prywatność (RODO)'],
-  marketingConsent: ['Marketing newsletter notifications', 'Powiadomienia newslettera marketingowego'],
-  withdrawConsent: ['Withdraw marketing consent', 'Wycofaj zgodę marketingową'],
-  requestExport: ['Request data export', 'Poproś o eksport danych'],
-  requestErasure: ['Request account erasure', 'Zgłoś usunięcie konta'],
+  privacyTitle: ['Data export and account deletion', 'Eksport danych i usunięcie konta'],
+  privacyUnavailable: ['You can’t request a data export or account deletion here.', 'Tutaj nie można zgłosić prośby o eksport danych ani usunięcie konta.'],
   supportTitle: ['Profile & Support', 'Profil i wsparcie'],
-  supportNoteLabel: ['Describe your question or issue', 'Opisz pytanie lub zgłoszenie'],
-  supportSubmit: ['Submit support request', 'Wyślij zgłoszenie'],
-  supportSent: ['Support request recorded.', 'Zgłoszenie zostało zapisane.'],
+  supportUnavailable: ['You can’t send a support request here.', 'Tutaj nie można wysłać zgłoszenia do obsługi sklepu.'],
+  contactStore: ['Contact the store by email', 'Skontaktuj się ze sklepem e-mailem'],
   activationGapNotice: ['Payment was captured; subscription activation is still being finalized.', 'Płatność została pobrana; aktywacja subskrypcji jest w trakcie finalizacji.'],
   alignmentNotice: ['Confirm replacement delivery only after receiving the parcel. Next billing extends monotonically and never moves earlier.', 'Potwierdź doręczenie zamiennika dopiero po odbiorze przesyłki. Kolejny cykl może zostać przesunięty wyłącznie później.'],
   close: ['Close', 'Zamknij'],
@@ -214,8 +210,6 @@ export function AccountView({
   const [detailOrder, setDetailOrder] = useState<DetailedOrder | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [setupStatus, setSetupStatus] = useState<string | null>(null);
-  const [privacyNotice, setPrivacyNotice] = useState<string | null>(null);
-  const [supportMessage, setSupportMessage] = useState('');
   const [, bumpTracker] = useState(0);
   const seqRef = useRef(0);
   const orderDetailSeqRef = useRef(0);
@@ -527,50 +521,17 @@ export function AccountView({
         </section>
       )}
 
-      {activeTab === 'privacy' && (
-        <section className="panel" data-testid="account-privacy">
-          <h2>{tr(locale, 'privacyTitle')}</h2>
-          <p className="small">{tr(locale, 'marketingConsent')}</p>
-          {privacyNotice && <p className="notice" role="status">{privacyNotice}</p>}
-          <div className="actions">
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => setPrivacyNotice((locale as string) === 'pl' ? 'Żądanie eksportu danych zostało zarejestrowane.' : 'Data export request registered.')}
-            >
-              {tr(locale, 'requestExport')}
-            </button>
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => setPrivacyNotice((locale as string) === 'pl' ? 'Żądanie usunięcia konta zostało zarejestrowane.' : 'Account erasure request registered.')}
-            >
-              {tr(locale, 'requestErasure')}
-            </button>
-          </div>
-        </section>
-      )}
-
-      {activeTab === 'support' && (
-        <section className="panel" data-testid="account-support">
-          <h2>{tr(locale, 'supportTitle')}</h2>
-          {account.profile && (
+      {(activeTab === 'privacy' || activeTab === 'support') && (
+        <section className="panel" data-testid={`account-${activeTab}`}>
+          <h2>{tr(locale, activeTab === 'privacy' ? 'privacyTitle' : 'supportTitle')}</h2>
+          {activeTab === 'support' && account.profile && (
             <p>{account.profile.firstName ?? ''} {account.profile.lastName ?? ''} — {account.profile.email}</p>
           )}
-          <form
-            className="fields"
-            onSubmit={e => {
-              e.preventDefault();
-              setSupportMessage('');
-              setMsg(tr(locale, 'supportSent'));
-            }}
-          >
-            <label>
-              {tr(locale, 'supportNoteLabel')}
-              <textarea required rows={3} value={supportMessage} onChange={e => setSupportMessage(e.target.value)} />
-            </label>
-            <button type="submit">{tr(locale, 'supportSubmit')}</button>
-          </form>
+          {config.supportEmail ? (
+            <p>{tr(locale, 'contactStore')} <strong>{config.supportEmail}</strong></p>
+          ) : (
+            <p>{tr(locale, activeTab === 'privacy' ? 'privacyUnavailable' : 'supportUnavailable')}</p>
+          )}
         </section>
       )}
 

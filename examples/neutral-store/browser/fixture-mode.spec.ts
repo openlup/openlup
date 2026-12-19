@@ -1199,6 +1199,37 @@ test.describe(() => {
     }
   }
 
+  test('owned account contact stays read-only across support and privacy tabs', async ({ page }) => {
+    await withOwnedPreview(async base => {
+      const actions: string[] = [];
+      page.on('request', request => {
+        const path = new URL(request.url()).pathname;
+        if (path.startsWith('/api/actions/')) actions.push(path.slice('/api/actions/'.length));
+      });
+      for (const contact of [undefined, 'help@example.test']) {
+        await page.route('**/api/config', async route => {
+          const response = await route.fetch();
+          const body = await response.json();
+          if (contact === undefined) delete body.config.supportEmail;
+          else body.config.supportEmail = contact;
+          await route.fulfill({ response, json: body });
+        });
+        await page.goto(base + '/api/fixtures/state/account.signed_in');
+        for (const tab of ['support', 'privacy', 'support', 'privacy']) {
+          await page.getByTestId(`account-tab-${tab}`).click();
+          const panel = page.getByTestId(`account-${tab}`);
+          await expect(panel).toContainText(contact ?? (tab === 'support'
+            ? 'You can’t send a support request here.'
+            : 'You can’t request a data export or account deletion here.'));
+          await expect(panel.locator('form, textarea, input, button, a, [role="status"]')).toHaveCount(0);
+        }
+        await page.unroute('**/api/config');
+      }
+      expect(actions).toContain('account.read');
+      expect(actions.filter(action => !['account.read', 'account.orders', 'account.paymentMethods'].includes(action))).toEqual([]);
+    });
+  });
+
   test('checkout recipe compares a quiz, cart and direct box before a three-step purchase', async ({ page }) => {
     await withOwnedPreview(async base => {
       const first = config.offer.products[0]!.sku;
