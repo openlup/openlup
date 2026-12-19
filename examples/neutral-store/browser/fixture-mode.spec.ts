@@ -1208,6 +1208,37 @@ test.describe(() => {
     }
   }
 
+  test('owned account reloads the requested order and discards a late response across sessions', async ({ page }) => {
+    await withOwnedPreview(async base => {
+      const id = '44444444-4444-4444-8444-444444444444';
+      const url = base + '/account?order=' + id;
+      const path = '**/api/actions/account.orderDetail';
+      await page.request.get(base + '/api/fixtures/state/account.signed_in', { maxRedirects: 0 });
+      await page.goto(url);
+      const dialog = page.getByRole('dialog');
+      await expect(dialog).toContainText('OL-444444');
+      await page.reload();
+      await expect(dialog).toContainText('OL-444444');
+      await page.keyboard.press('Escape');
+      await expect(page).toHaveURL(base + '/account');
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const late = await stubFirst(page, path, async route => {
+        const response = await route.fetch();
+        await gate;
+        await route.fulfill({ response });
+      });
+      await page.goto(url);
+      await expect.poll(() => late.hits).toBe(1);
+      await page.route('**/api/actions/account.read', route => route.fulfill({ json: { ok: false, code: 'customer_session_required' } }));
+      await page.evaluate(() => new BroadcastChannel('openlup:cart-session-changed').postMessage(null));
+      await expect(page.getByRole('link', { name: 'Sign in', exact: true }).last()).toHaveAttribute('href', new RegExp(id));
+      release();
+      await expect(dialog).toHaveCount(0);
+      await expect(page.locator('body')).not.toContainText('OL-444444');
+    });
+  });
+
   test('owned account contact stays read-only across support and privacy tabs', async ({ page }) => {
     await withOwnedPreview(async base => {
       const actions: string[] = [];

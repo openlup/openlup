@@ -8,12 +8,12 @@ import type { OperationInput, OperationValue, TypedOperation, TypedStoreOperatio
 
 export { actionPath };
 
-// The host opts in through /api/config. Only an invalidation crosses tabs.
+// Account pages and optional account carts share one invalidation. No account data crosses tabs.
 export const cartSessionEvent = 'openlup:cart-session-changed';
 let cartChannel: BroadcastChannel | undefined;
 function notifyCartSessionChange() {
   if (typeof window === 'undefined') return;
-  if (cartChannel) window.dispatchEvent(new Event(cartSessionEvent));
+  window.dispatchEvent(new Event(cartSessionEvent));
   // Older tabs may still have the feature enabled after a configuration change.
   try {
     const sender = cartChannel ?? new BroadcastChannel(cartSessionEvent);
@@ -123,7 +123,7 @@ export async function configuration(
   const response = await fetch('/api/config', { credentials: 'same-origin', cache: 'no-store', signal });
   if (!response.ok) throw new Error('starter_configuration_unavailable');
   const value = await response.json() as AppConfigurationResponse;
-  if (value.accountCart && typeof window !== 'undefined' && !cartChannel) {
+  if (typeof window !== 'undefined' && !cartChannel) {
     try {
       cartChannel = new BroadcastChannel(cartSessionEvent);
       cartChannel.onmessage = () => window.dispatchEvent(new Event(cartSessionEvent));

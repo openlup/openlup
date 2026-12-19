@@ -155,6 +155,21 @@ Host admission revalidates SKU, quantity, purchase mode, cadence and terms.
 colors. The source watcher is `dev.mjs`; its host dependencies and client build
 remain separate restart/build operations.
 
+## Continue a purchase after sign-in
+
+Link a paid receipt to the localized account route with `receiptAccountPath`.
+Only the order UUID travels through sign-in. Keep the checkout credential on
+the completion page. The account host checks both the principal and the customer
+before it reads the order, including when a link opens outside the first page.
+
+Use `readOrderDetail` and `orderFacts` for the original purchase. Render
+`parcels` separately. The legacy `fulfillment` field identifies the last parcel.
+A missing item read fails the request. A group awaiting a refund is still
+unsettled. Use `renewalFacts` for current items and amounts. Retained prices
+can still incur additional tax. Only a frozen payment has a fixed amount.
+Keep `watchAccountSession` mounted on the account page so an authentication
+change in another tab discards pending reads and reloads the account.
+
 ## Update an existing React account page
 
 Upgrades preserve `owned/client/src/account.tsx`. Compare it with the current

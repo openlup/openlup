@@ -74,3 +74,8 @@ export function purchaseSummary(value: unknown, locale: Locale) {
   }
   return { details, lines };
 }
+
+export function receiptAccountPath(value: unknown, account: string) {
+  return isRecord(value) && typeof value.orderRef === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu.test(value.orderRef)
+    ? account + '?order=' + value.orderRef : account;
+}

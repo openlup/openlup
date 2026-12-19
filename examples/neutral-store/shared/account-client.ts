@@ -1,5 +1,6 @@
-import { createCareWriteTracker as createPlatformCareWriteTracker, evaluateSubscriptionActionAvailability, storefrontAnchor, type SubscriptionActionAvailability, type SubscriptionActionPolicy, type SubscriptionFacts } from '@openlup/platform/storefront';
+import { formatAmount, toDisplayAmount, createCareWriteTracker as createPlatformCareWriteTracker, evaluateSubscriptionActionAvailability, storefrontAnchor, type SubscriptionActionAvailability, type SubscriptionActionPolicy, type SubscriptionFacts } from '@openlup/platform/storefront';
 import type { ActionInput, ActionResult } from './api.ts';
+import { purchaseLabel } from './offer.ts';
 import { documentCredentials, handoffToCompletion } from './checkout-credentials.ts';
 import type { StoreConfig } from './config.ts';
 import type { Locale } from './locales.ts';
@@ -8,7 +9,7 @@ import type { OperationValue } from './operation-types.ts';
 import { demoRecoveryConfiguration, type RecoveryState } from './recovery-config.ts';
 import type { CareAction, PortalSubscription } from './renewal-config.ts';
 import { resolveRoute, routes } from './routes.ts';
-import { act, actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction } from './transport.ts';
+import { cartSessionEvent, act, actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction } from './transport.ts';
 
 export const accountStateAnchors = Object.freeze({
   subscription_active: storefrontAnchor.state.subscription_active,
@@ -43,6 +44,8 @@ export function currentRecoveryToken(): string | null {
 export function safeAccountReturn(locale: Locale, search = ''): string {
   const q = new URLSearchParams(search), kept = new URLSearchParams();
   for (const k of ['sub', 'sekcja']) { const v = q.get(k); if (v) kept.set(k, v); }
+  const order = orderTarget(q);
+  if (order) kept.set('order', order);
   return `${routes.account[locale]}${kept.size ? `?${kept}` : ''}`;
 }
 export function resolvePostAuthDestination(locale: Locale, returnTo: string | null, token = currentRecoveryToken()): string {
@@ -157,8 +160,86 @@ export const recoveryStateText = (cfg: StoreConfig, s: RecoveryState, l: Locale)
 export const readAccountData = (saveOfferFor?: string) => actWithNewKey('account.read', saveOfferFor ? { saveOfferFor } : {});
 export const readOrderHistory = (params: { limit?: number; cursor?: string; statusFilter?: string } = {}) =>
   actWithNewKey('account.orders', params);
-export const readOrderDetail = (orderRef: string, locale: Locale) =>
-  actWithNewKey('account.orderDetail', { orderRef, locale });
+export function watchAccountSession(isCurrent: () => boolean) {
+  function invalidate() {
+    if (!isCurrent()) return stop();
+    document.body.hidden = true;
+    location.reload();
+  }
+  function restore(event: PageTransitionEvent) { if (event.persisted) invalidate(); }
+  function stop() {
+    window.removeEventListener(cartSessionEvent, invalidate);
+    window.removeEventListener('pageshow', restore);
+  }
+  window.addEventListener(cartSessionEvent, invalidate);
+  window.addEventListener('pageshow', restore);
+  return stop;
+}
+
+export function orderTarget(query: URLSearchParams) {
+  const order = query.get('order');
+  return order && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu.test(order) ? order.toLowerCase() : null;
+}
+export async function readOrderDetail(orderRef: string, locale: Locale) {
+  const result = await actWithNewKey('account.orderDetail', { orderRef, locale });
+  if (!result.ok) return result;
+  const order = result.value.order;
+  return order?.orderRef === orderRef && order.orderId === orderRef && order.lines?.length
+    ? result : { ok: false as const, code: 'starter_order_detail_unavailable' };
+}
+
+type Money = { amountMinor: number; currency: string };
+const price = (value: Money, locale: Locale) => formatAmount(toDisplayAmount(value.amountMinor, value.currency), { locale });
+export function orderFacts(order: OperationValue<'account.orderDetail'>['order'], locale: Locale) {
+  const t = (en: string, pl: string) => pick([en, pl], locale);
+  const rows = order.lines.map(line => {
+    const term = order.purchaseLines?.find(item => item.lineKey === line.lineKey);
+    return [`${line.quantity} × ${line.title}`, term && purchaseLabel(term.mode, locale, term.cadenceDays),
+      price(line.total, locale)].filter(Boolean).join(' — ');
+  });
+  const add = (label: string, amount?: Money) => { if (amount) rows.push(label + ' ' + price(amount, locale)); };
+  add(t('Subtotal', 'Suma produktów'), order.subtotal);
+  add(t('Discount', 'Rabat'), order.discount);
+  add(t('Shipping', 'Dostawa'), order.shipping);
+  add(t('Shipping discount', 'Rabat na dostawę'), order.shippingDiscount);
+  add(t('Tax', 'Podatek'), order.tax);
+  add(t('Total', 'Razem'), order.total);
+  const activation = t('Activation pending', 'Trwa aktywacja');
+  if (!order.groups?.length && order.paidActivationGaps?.length) rows.push(activation);
+  for (const group of order.groups ?? []) {
+    const label = { pending: activation, active: t('Activated', 'Aktywowano'),
+      refund_required: t('Awaiting refund', 'Oczekuje na zwrot pieniędzy'), refunded: t('Refunded', 'Zwrócono pieniądze') };
+    rows.push(purchaseLabel('subscription', locale, group.cadenceDays) + ' — ' + label[group.status]);
+  }
+  for (const refund of order.refunds ?? []) {
+    const label = { pending: t('Refund pending', 'Zwrot w toku'), unknown: t('Refund unconfirmed', 'Zwrot niepotwierdzony'),
+      settled: t('Refunded', 'Zwrócono pieniądze') };
+    add(label[refund.status], refund);
+  }
+  for (const [i, parcel] of (order.parcels ?? (order.fulfillment ? [order.fulfillment] : [])).entries()) {
+    rows.push([`${t('Parcel', 'Paczka')} ${i + 1}`, parcel.status?.replaceAll('_', ' '), parcel.trackingNumber].filter(Boolean).join(' — '));
+    for (const event of parcel.trackingTimeline) rows.push([event.label, event.occurredAt].filter(Boolean).join(' · '));
+  }
+  return rows;
+}
+
+type Renewal = NonNullable<AccountReadValue['renewal']>['subscriptions'][number];
+export function renewalFacts(sub: Pick<Renewal, 'status' | 'editCutoffAt'> & { nextCharge?: Renewal['nextCharge'] }, locale: Locale) {
+  const t = (en: string, pl: string) => pick([en, pl], locale);
+  const charge = sub.nextCharge;
+  const frozen = charge?.source === 'frozen_obligation';
+  if (!frozen && sub.status !== 'active') return [];
+  const rows: string[] = [];
+  if (charge?.cadenceDays) rows.push(purchaseLabel('subscription', locale, charge.cadenceDays));
+  for (const item of charge?.items ?? []) rows.push(`${item.quantity} × ${item.sku}`);
+  rows.push(charge ? [frozen ? t('Pending payment', 'Oczekująca płatność')
+    : t('Estimate before any additional tax', 'Szacunkowo przed dodatkowym podatkiem'), price(charge, locale)].join(' — ')
+    : t('Next amount unknown', 'Kwota jeszcze nieznana'));
+  if (!frozen && sub.editCutoffAt) rows.push(t('Edit deadline', 'Termin zmian') + ' ' + new Date(sub.editCutoffAt).toLocaleString(locale, { timeZoneName: 'short' }));
+  rows.push(frozen ? t('Check payment status before changing delivery.', 'Sprawdź płatność przed zmianą dostawy.')
+    : t('Review the delivery address and available changes.', 'Sprawdź adres dostawy i dostępne zmiany.'));
+  return rows;
+}
 export const readPaymentMethods = (locale: Locale) =>
   actWithNewKey('account.paymentMethods', { locale });
 export const startPaymentMethodSetup = (locale: Locale, returnUrl?: string) =>

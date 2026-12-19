@@ -56,6 +56,17 @@ export const accountOrderList = z.object({
   order: z.never().optional(),
 });
 
+const parcel = z.object({
+  fulfillmentOrderId: nullableText,
+  status: nullableText,
+  trackingNumber: nullableText,
+  trackingUrl: nullableText.optional(),
+  trackingTimeline: z.array(z.object({
+    eventType: id,
+    label: text,
+    occurredAt: nullableText,
+  })),
+});
 export const orderDetailInput = z.strictObject({ orderRef: uuid, locale });
 export const orderDetailResult = z.object({
   order: z.object({
@@ -72,25 +83,21 @@ export const orderDetailResult = z.object({
     tax: money.optional(),
     createdAt: date,
     recoverableCheckout: z.boolean(),
+    purchaseLines: purchaseLines.optional(),
+    refunds: orderRefunds.optional(),
+    shippingDiscount: money.optional(),
+    groups: z.array(z.object({ cadenceDays: count, status: z.enum(['pending', 'active', 'refund_required', 'refunded']) })).optional(),
     lines: z.array(z.object({
+      lineKey: id.optional(),
       lineId: id,
       skuId: nullableText,
       title: text,
       quantity: count,
       unitPrice: money,
       total: money,
-    })),
-    fulfillment: z.object({
-      fulfillmentOrderId: nullableText,
-      status: nullableText,
-      trackingNumber: nullableText,
-      trackingUrl: nullableText.optional(),
-      trackingTimeline: z.array(z.object({
-        eventType: id,
-        label: text,
-        occurredAt: nullableText,
-      })),
-    }).nullable(),
+    })).min(1),
+    fulfillment: parcel.nullable(),
+    parcels: z.array(parcel).optional(),
     paidActivationGaps: z.array(z.object({ orderId: id, paidAt: nullableText })).optional(),
   }),
 });

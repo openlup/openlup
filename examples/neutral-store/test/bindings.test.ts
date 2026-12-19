@@ -56,6 +56,7 @@ const legacyCataloguePage = async (): Promise<{ protocol: 'legacy'; products: []
 test('mapped action inputs pass the database composition’s request checks', async t => {
   const requestConfig = { ...config, purchase: { ...config.purchase, responseFloorMs: 0 } };
   const statements: string[] = [];
+  let detailLines: 'failed' | 'empty' | 'present' | undefined;
   let admitSubscription = false;
   let methods: unknown = [];
   let stopAt: string | undefined;
@@ -64,6 +65,22 @@ test('mapped action inputs pass the database composition’s request checks', as
     checkout_recovery_reminders: config.checkoutRecoveryReminders };
   async function query(sql: string, values?: unknown[]) {
     statements.push(sql);
+    if (detailLines) {
+      const owned = (rows: unknown[]) => ({ rows: rows.map(row => ({ row })) });
+      const unit = { amountMinor: 100, currency: 'USD' }, zero = { ...unit, amountMinor: 0 };
+      if (sql.includes('FROM owned_orders o')) return owned([{ id: reference, status: 'paid',
+        created_at: '2026-10-10T00:00:00Z', currency_code: 'USD', total_amount_minor: 100,
+        metadata: { quoteSnapshot: { quote: { subtotalGross: unit, totalGross: unit, discountTotalGross: zero, taxTotal: zero } } } }]);
+      if (sql.includes('FROM public.commerce_order_items item')) {
+        if (detailLines === 'failed') throw new Error('incomplete read');
+        return owned(detailLines === 'empty' ? [] : [{ id: reference, quantity: 1, unit_amount_minor: 100, line_amount_minor: 100 }]);
+      }
+      if (sql.includes('SELECT shipment.id,shipment.order_id')) return owned([{ id: 'a' }, { id: 'b' }]);
+      if (sql.includes('FROM public.shipment_external_refs')) return owned(['a','b'].map(id =>
+        ({ order_id: reference, fulfillment_order_id: id, provider_tracking_id: 'track-' + id })));
+      if (sql.includes('subscription_purchase_group_links')) return { rows: [{ cadenceDays: 28, status: 'pending' },
+        { cadenceDays: 56, status: 'refund_required' }] };
+    }
     if (sql.includes('subscription_command_apply(') && values?.[4] === 'pause') {
       assert.equal((values[5] as { pausePreset: unknown }).pausePreset, '2_weeks');
     }
@@ -137,6 +154,21 @@ test('mapped action inputs pass the database composition’s request checks', as
         }
       });
     }
+    await t.test('order lines must load and tracking stays with the correct parcel', async t => {
+      t.after(() => { detailLines = undefined; });
+      const customer = { ...context, actor: { principalRef: reference, customerRef: reference, operatorRef: null } };
+      const read = () => dispatchAction(bindings, 'account.orderDetail', { orderRef: reference }, customer);
+      for (const result of ['failed', 'empty'] as const) {
+        detailLines = result;
+        assert.deepEqual(await read(), { ok: false, code: 'starter_order_lines_unavailable' });
+      }
+      detailLines = 'present';
+      assert.partialDeepStrictEqual(await read(), { ok: true, value: { order: {
+        parcels: [{ fulfillmentOrderId: 'a', trackingNumber: 'track-a' }, { fulfillmentOrderId: 'b', trackingNumber: 'track-b' }],
+        fulfillment: { fulfillmentOrderId: 'b', trackingNumber: 'track-b' },
+        groups: [{ cadenceDays: 28, status: 'pending' }, { cadenceDays: 56, status: 'refund_required' }],
+      } } });
+    });
     await t.test('saved methods expose only known details and a purchase rail cannot set up a replacement', async () => {
       const customer = { ...context, actor: { principalRef: reference, customerRef: reference, operatorRef: null } };
       const rail = await composeNativeBindings('postgresql://unused.invalid/none', { secureCookies: false, originFor: () => null },
