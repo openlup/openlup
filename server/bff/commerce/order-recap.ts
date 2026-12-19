@@ -9,10 +9,15 @@ import {
 import { readCommerceServiceDataGateway } from "./serviceDataGateway.js";
 
 function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
+  const tokenOptions = {
+    recapTokenSecret: process.env.COMMERCE_ORDER_RECAP_TOKEN_SECRET || undefined,
+    requireSignedToken: () => process.env.COMMERCE_ORDER_RECAP_REQUIRE_TOKEN === "true",
+  };
   if (!providerPaymentsEnabled()) {
     return createCommerceOrderRecapHandler({
       recapPort: { async getOrderRecap() { return null; } },
       mutationsEnabled: providerPaymentsEnabled,
+      ...tokenOptions,
     })(req, res);
   }
 
@@ -31,6 +36,7 @@ function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
     createCommerceOrderRecapHandler({
       recapPort: createSupabaseOrderRecapPort(client as unknown as OrderRecapSupabaseClient),
       mutationsEnabled: providerPaymentsEnabled,
+      ...tokenOptions,
     })(req, res),
   );
 }

@@ -21586,6 +21586,10 @@
       "class": "public-output"
     },
     {
+      "path": "server/domains/commerce/orderRecapToken.ts",
+      "class": "public-output"
+    },
+    {
       "path": "server/domains/commerce/outboxAbandonedCartEmailHandler.ts",
       "class": "public-output"
     },
@@ -30775,6 +30779,10 @@
     },
     {
       "path": "supabase/migrations/20261219090000_security_managed_closure_and_recovery.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "supabase/migrations/20261219220000_revoke_default_browser_select.sql",
       "class": "public-output"
     },
     {

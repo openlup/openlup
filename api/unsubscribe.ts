@@ -63,6 +63,54 @@ export type UnsubscribeClient = {
 export interface UnsubscribeRouteDeps {
   createClient: () => UnsubscribeClient;
   tokenSecret?: string;
+  getMode?: "immediate" | "confirm_post";
+}
+
+function escapeHtmlValue(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+function renderConfirmOptOutPage(locale: Locale, fields: Record<string, string>): string {
+  const brandName = emailPresentation.brand.email.copyBrandName;
+  const copy = locale === "en"
+    ? {
+        title: "Confirm unsubscribe",
+        message: "Confirm that you want to unsubscribe from these emails.",
+        button: "Confirm unsubscribe",
+      }
+    : {
+        title: "Potwierdź wypisanie",
+        message: "Potwierdź, że chcesz zrezygnować z otrzymywania tych wiadomości.",
+        button: "Potwierdź rezygnację",
+      };
+  const hiddenInputs = Object.entries(fields)
+    .map(([key, value]) => `<input type="hidden" name="${escapeHtmlValue(key)}" value="${escapeHtmlValue(value)}">`)
+    .join("\n      ");
+  return `<!DOCTYPE html>
+<html lang="${locale}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${escapeHtmlValue(copy.title)} - ${escapeHtmlValue(brandName)}</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0a0a0f; color: #f0efe9; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
+    .card { max-width: 400px; text-align: center; padding: 3rem 2rem; border: 1px solid rgba(240,239,233,0.08); border-radius: 1rem; background: rgba(30,30,40,0.5); }
+    h1 { color: #5de0c0; font-size: 1.5rem; margin-bottom: 0.5rem; }
+    p { color: rgba(240,239,233,0.6); line-height: 1.6; margin-bottom: 1.5rem; }
+    button { background: #5de0c0; color: #0a0a0f; border: 0; border-radius: 0.5rem; padding: 0.75rem 1.5rem; font: inherit; font-weight: 600; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>${escapeHtmlValue(copy.title)}</h1>
+    <p>${escapeHtmlValue(copy.message)}</p>
+    <form method="POST" action="/api/unsubscribe">
+      ${hiddenInputs}
+      <button type="submit">${escapeHtmlValue(copy.button)}</button>
+    </form>
+  </div>
+</body>
+</html>`;
 }
 
 type UnsubscribeResult = { status: "applied" | "already_suppressed" };
@@ -183,14 +231,20 @@ export function createUnsubscribeRouteHandler(deps: UnsubscribeRouteDeps) {
     let lang: Locale = "pl";
     try {
       const params = readSearchParams(req);
-      lang = params.get("lang") === "en" ? "en" : "pl";
       const isPost = req.method === "POST";
+      const postForm = isPost ? await readPostFormParams(req) : null;
+      lang = (params.get("lang") ?? postForm?.get("lang")) === "en" ? "en" : "pl";
+      const confirmGet = !isPost && deps.getMode === "confirm_post";
 
       // Commerce/marketing path: a signed token carrying {email, purpose}. No
       // testers row required (commerce customers are not testers). The token is
       // HMAC-signed by us; we still refuse anything but `marketing_*` purposes.
-      const token = params.get("token") ?? (isPost ? (await readPostFormParams(req)).get("token") : null);
-      if (token || isPost) {
+      const token = params.get("token") ?? postForm?.get("token") ?? null;
+      const testerId = params.get("id") ?? postForm?.get("id") ?? null;
+      const email = params.get("email") ?? postForm?.get("email") ?? null;
+      const rawPurpose = (params.get("purpose") ?? postForm?.get("purpose")) as CommunicationPurpose | null;
+
+      if (token || (isPost && !(testerId && email))) {
         const payload = token && deps.tokenSecret
           ? await verifyUnsubscribeToken(token, deps.tokenSecret)
           : null;
@@ -204,6 +258,12 @@ export function createUnsubscribeRouteHandler(deps: UnsubscribeRouteDeps) {
           return;
         }
 
+        if (confirmGet && token) {
+          logOutcome("token_confirm_rendered", { purpose: payload.purpose });
+          sendPage(res, 200, renderConfirmOptOutPage(lang, { token, lang }));
+          return;
+        }
+
         const result = await applyUnsubscribe(deps.createClient(), {
           email: payload.email,
           purposes: [payload.purpose as CommunicationPurpose],
@@ -214,13 +274,20 @@ export function createUnsubscribeRouteHandler(deps: UnsubscribeRouteDeps) {
         return;
       }
 
-      const testerId = params.get("id");
-      const email = params.get("email");
-      const rawPurpose = params.get("purpose") as CommunicationPurpose | null;
-
       if (!testerId || !email) {
         logOutcome("missing_params");
         sendPage(res, 400, renderReferenceOptOut(lang, "missing_information"));
+        return;
+      }
+
+      if (confirmGet) {
+        logOutcome("tester_confirm_rendered", { ...(rawPurpose ? { purpose: rawPurpose } : {}) });
+        sendPage(res, 200, renderConfirmOptOutPage(lang, {
+          id: testerId,
+          email,
+          lang,
+          ...(rawPurpose ? { purpose: rawPurpose } : {}),
+        }));
         return;
       }
 
@@ -280,9 +347,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   // Read the environment per request rather than at module load: the secret is
   // what makes the signed-token path work at all, and a cold module captured
   // before the runtime bound it would disable every marketing opt-out silently.
+  const env = readProcessEnvironment();
   const route = createUnsubscribeRouteHandler({
     createClient: createRuntimeClient,
-    tokenSecret: process.env.UNSUBSCRIBE_TOKEN_SECRET || "",
+    tokenSecret: env.UNSUBSCRIBE_TOKEN_SECRET || "",
+    getMode: env.UNSUBSCRIBE_GET_MODE === "confirm_post" ? "confirm_post" : "immediate",
   });
   await route(req, res);
 }

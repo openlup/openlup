@@ -527,3 +527,112 @@ it("native signed opt-out refuses missing storage and preserves privacy headers 
  vi.stubEnv("PLATFORM_BUNDLE","node-postgres");vi.stubEnv("DATABASE_URL","");vi.stubEnv("UNSUBSCRIBE_TOKEN_SECRET",TOKEN_SECRET);
  try{const token=await buildUnsubscribeToken({email:"native@example.invalid",purpose:"marketing_newsletter"},TOKEN_SECRET);const out=capture();await handler({method:"GET",headers:{},query:{token,lang:"en"}} as never,out.res);expect(out.status()).toBe(500);expect(out.headers()["cache-control"]).toBe("no-store");expect(out.headers()["referrer-policy"]).toBe("no-referrer");}finally{vi.unstubAllEnvs();}
 });
+
+describe("unsubscribe route - confirm_post GET mode", () => {
+  it("renders a POST confirmation form on GET without mutating when getMode is confirm_post (signed token)", async () => {
+    const rpc = successfulRpc();
+    const route = createUnsubscribeRouteHandler({
+      createClient: () => tokenOnlyClient(rpc),
+      tokenSecret: TOKEN_SECRET,
+      getMode: "confirm_post",
+    });
+    const token = await signedMarketingToken("reader@example.com");
+    const getOut = capture();
+
+    await route(get(`/api/unsubscribe?token=${encodeURIComponent(token)}&lang=en`), getOut.res);
+
+    expect(getOut.status()).toBe(200);
+    expect(getOut.body()).toContain('method="POST"');
+    expect(getOut.body()).toContain('action="/api/unsubscribe"');
+    expect(getOut.body()).toContain(token);
+    expect(rpc).not.toHaveBeenCalled();
+
+    const postOut = capture();
+    await route(
+      { method: "POST", url: "/api/unsubscribe", body: { token, lang: "en" } } as unknown as Req,
+      postOut.res,
+    );
+
+    expect(postOut.status()).toBe(200);
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc).toHaveBeenCalledWith("communication_apply_unsubscribe", expect.objectContaining({
+      p_email: "reader@example.com",
+      p_purposes: ["marketing_newsletter"],
+    }));
+  });
+
+  it("rejects invalid token on confirm_post GET without rendering a form or calling rpc", async () => {
+    const rpc = successfulRpc();
+    const route = createUnsubscribeRouteHandler({
+      createClient: () => tokenOnlyClient(rpc),
+      tokenSecret: TOKEN_SECRET,
+      getMode: "confirm_post",
+    });
+    const out = capture();
+
+    await route(get("/api/unsubscribe?token=tampered.sig&lang=en"), out.res);
+
+    expect(out.status()).toBe(400);
+    expect(out.body()).not.toContain("<form");
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("renders a POST confirmation form for legacy tester links in confirm_post mode and applies on POST", async () => {
+    const { client, maybeSingle, rpc } = legacyClient({
+      tester: { id: "tester-42", email: "tester@example.com" },
+    });
+    const route = createUnsubscribeRouteHandler({
+      createClient: () => client,
+      getMode: "confirm_post",
+    });
+    const getOut = capture();
+
+    await route(
+      get("/api/unsubscribe?id=tester-42&email=tester@example.com&purpose=tester_program"),
+      getOut.res,
+    );
+
+    expect(getOut.status()).toBe(200);
+    expect(getOut.body()).toContain('method="POST"');
+    expect(getOut.body()).toContain("tester-42");
+    expect(maybeSingle).not.toHaveBeenCalled();
+    expect(rpc).not.toHaveBeenCalled();
+
+    const postOut = capture();
+    await route(
+      {
+        method: "POST",
+        url: "/api/unsubscribe",
+        body: "id=tester-42&email=tester%40example.com&purpose=tester_program&lang=en",
+      } as unknown as Req,
+      postOut.res,
+    );
+
+    expect(postOut.status()).toBe(200);
+    expect(maybeSingle).toHaveBeenCalledTimes(1);
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc).toHaveBeenCalledWith("communication_apply_unsubscribe", expect.objectContaining({
+      p_email: "tester@example.com",
+      p_source_table: "testers",
+      p_source_id: "tester-42",
+      p_purposes: ["tester_program"],
+    }));
+  });
+
+  it("honors UNSUBSCRIBE_GET_MODE=confirm_post on the default export without touching storage", async () => {
+    const { default: handler } = await import("./unsubscribe.js");
+    vi.stubEnv("PLATFORM_BUNDLE", "node-postgres");
+    vi.stubEnv("DATABASE_URL", "");
+    vi.stubEnv("UNSUBSCRIBE_TOKEN_SECRET", TOKEN_SECRET);
+    vi.stubEnv("UNSUBSCRIBE_GET_MODE", "confirm_post");
+    try {
+      const token = await signedMarketingToken("env@example.com");
+      const out = capture();
+      await handler({ method: "GET", headers: {}, query: { token, lang: "en" } } as never, out.res);
+      expect(out.status()).toBe(200);
+      expect(out.body()).toContain('method="POST"');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
