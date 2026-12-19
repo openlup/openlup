@@ -1787,7 +1787,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         const captures = async () => (await installer!.query(`SELECT i.id FROM public.commerce_settlement_intents i
           JOIN public.payment_truth_events e ON e.settlement_intent_id=i.id
           WHERE i.order_id=$1 AND i.status='settled' AND e.state='settled' AND e.outcome='captured'`, [orderId])).rows;
-        const { inspectGroupActivation, repairGroups } = await installed('host/group-activation.ts');
+        const { inspectGroupActivation } = await installed('host/group-activation.ts');
         const inspect = () => inspectGroupActivation(runtime, config, orderId, true);
         // Settlement commits before the method receipt. Fence only the long group in that gap.
         await installer!.query(`ALTER TABLE public.payment_method_ref_receipts ADD CONSTRAINT fixture_method_fault
@@ -1805,21 +1805,13 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         } finally {
           await installer!.query('ALTER TABLE public.payment_method_ref_receipts DROP CONSTRAINT fixture_method_fault');
         }
-        // Save the method but interrupt registration. The accepted receipt is now sufficient.
-        await installer!.query(`ALTER TABLE public.subscription_terms_acceptances ADD CONSTRAINT fixture_terms_fault
-          CHECK (false) NOT VALID`);
-        try { expect(await event()).toMatchObject({ status: 503 }); }
-        finally { await installer!.query('ALTER TABLE public.subscription_terms_acceptances DROP CONSTRAINT fixture_terms_fault'); }
-        const ready = await inspect();
-        expect(ready.activation.nextAction).toBe('repair');
-        await repairGroups(runtime, orderId, ready);
-        expect((await inspect()).activation.blocker).toBe('refund_required');
-        // The host requests redelivery until the refund is reconciled.
+        // Redelivery alone must activate the short group despite the unresolved refund.
         expect(await event()).toMatchObject({ status: 503 });
         const [short, long] = await duties();
         expect(short).toMatchObject({ days: 28, status: 'active', id: expect.any(String),
           method: expect.any(String), consent: expect.any(String) });
         expect(long).toMatchObject({ days: 56, status: 'refund_required', id: null, method: short.method, consent: short.consent });
+        expect((await inspect()).activation.blocker).toBe('refund_required');
         expect(await event()).toMatchObject({ status: 503 });
         expect(await repairPaidActivation(runtime, config, orderId)).toMatchObject({
           renewalAttachment: 'pending', subscriptionId: short.id,
@@ -1855,6 +1847,12 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
           expect(await event()).toMatchObject({ status: 503 });
         } finally { await lock.query('ROLLBACK'); lock.release(); }
         await rotateDefault();
+        const { inspectGroupActivation, repairGroups } = await installed('host/group-activation.ts');
+        const ready = await inspectGroupActivation(runtime, config, orderId, true);
+        expect(ready.activation.nextAction).toBe('repair');
+        expect(await duties()).toMatchObject([28, 56].map(days => ({ days, status: 'pending', consent: null })));
+        await repairGroups(runtime, orderId, ready);
+        expect(await duties()).toMatchObject([28, 56].map(days => ({ days, status: 'active', consent: expect.any(String) })));
         expect(await repairPaidActivation(runtime, config, orderId)).toMatchObject({ renewalAttachment: 'complete' });
       } else {
         // An unchanged initial amount cannot authorize a different second cadence.
