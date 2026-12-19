@@ -34,10 +34,15 @@ test('repair entry captures before requests and login, cleans history and surviv
     captureRecoveryEntry();
     assert.equal(currentRecoveryToken() === secret, true);
     location.pathname = routes.repair[market.defaultLocale];
-    location.search = '?orderRef=different';
-    captureRecoveryEntry();
-    assert.equal(currentRecoveryToken(), null);
-    assert.equal(storage.size, 0);
+    for (const key of ['orderRef', 'subscriptionRef']) {
+      location.search = `?token=${secret}`;
+      captureRecoveryEntry();
+      assert.equal(currentRecoveryToken() === secret, true);
+      location.search = `?${key}=different`;
+      captureRecoveryEntry();
+      assert.equal(currentRecoveryToken(), null);
+      assert.equal(storage.size, 0);
+    }
     location.search = `?token=${secret}&token=${secret}`;
     captureRecoveryEntry();
     assert.equal(currentRecoveryToken(), null);

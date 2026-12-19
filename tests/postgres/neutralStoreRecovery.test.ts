@@ -451,17 +451,25 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
     expect(methodResult).toEqual({ ok: true, value: { state: 'method_unavailable' } });
     await writer.transitionMethod({ subscriptionId: f.subscriptionId, eventKey: `healthy:${randomUUID()}`, expectedState: 'method_missing', healthState: 'healthy', methodRef: String(f.method.methodRef), evidenceRef: 'sandbox:repair-evidence' });
     await stopHost(); await startHost(); await signIn(f.email);
+    const details = { token: raw, action: 'read', includeDetails: true, orderRef: f.row.orderId };
+    const order = (await runtime.query('SELECT total_amount_minor, currency_code FROM public.commerce_orders WHERE id=$1', [f.row.orderId])).rows[0];
+    const renewal = { orderRef: f.row.orderId, subscriptionRef: f.subscriptionId,
+      total: { amountMinor: Number(order.total_amount_minor), currency: order.currency_code } };
+    expect(await call('payment.recover', details, f.email)).toEqual({ ok: true, value: { state: 'awaiting_confirmation', renewal } });
     const result = await call('payment.recover', { token: raw, orderRef: upper(f.row.orderId), caseRef: upper(f.row.caseId!), operationRef: upper(f.operationId) }, f.email);
     expect(result).toEqual({ ok: true, value: { state: 'authorized_retry' } });
     const authorized = (await runtime.query('SELECT * FROM public.subscription_retry_recovery_authorizations WHERE obligation_id=(SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1)', [f.operationId])).rows;
     expect(authorized).toHaveLength(1); expect(authorized[0].method_evidence_ref).toBe('sandbox:repair-evidence');
     expect((await runtime.query('SELECT status FROM public.commerce_orders WHERE id=$1', [f.row.orderId])).rows[0].status).toBe('pending_payment');
     await stopHost(); await startHost(); await signIn(f.email);
-    const details = { token: raw, action: 'read', includeDetails: true, orderRef: f.row.orderId };
-    expect(await call('payment.recover', details, f.email)).toMatchObject({ ok: true, value: {
-      state: 'authorized_retry', renewal: { phase: 'scheduled', orderRef: f.row.orderId, subscriptionRef: f.subscriptionId,
-        total: { amountMinor: expect.any(Number), currency: expect.any(String) } } } });
+    const revoked = await issue(f), fresh = await issue(f);
+    const scheduled = { ok: true, value: { state: 'authorized_retry', renewal: { ...renewal, phase: 'scheduled' } } };
     const replay = await digest();
+    expect(await call('payment.recover', details, f.email)).toEqual(scheduled);
+    for (const action of ['read', 'authorize']) {
+      expect(await call('payment.recover', { ...details, token: fresh, action }, f.email)).toEqual(scheduled);
+      expect(await call('payment.recover', { ...details, token: revoked, action }, f.email)).toEqual({ ok: false, code: 'starter_recovery_unavailable' });
+    }
     expect(await call('payment.recover', { token: raw }, f.email)).toEqual(result);
     expect(await digest()).toBe(replay);
     const simulator = createPostgresSandboxPaymentSimulator(runtime, config.purchase.sandbox);
@@ -501,8 +509,10 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
     const driver = subscriptions.createNativeRetryDriver(options);
     expect(await driver.run(new Date().toISOString(), 50)).toContainEqual(expect.objectContaining({ operationId: f.operationId, status: 'error' }));
     for (const action of ['read', 'authorize']) {
-      expect(await call('payment.recover', { ...details, action }, f.email)).toMatchObject({
-        ok: true, value: { state: 'authorized_retry', renewal: { phase: 'dispatched' } } });
+      for (const token of [raw, fresh]) {
+        expect(await call('payment.recover', { ...details, token, action }, f.email)).toMatchObject({
+          ok: true, value: { state: 'authorized_retry', renewal: { phase: 'dispatched' } } });
+      }
     }
     const later = new Date(Date.now() + 60_000).toISOString();
     expect(await driver.run(later, 50)).toContainEqual({ operationId: f.operationId, status: 'succeeded' });

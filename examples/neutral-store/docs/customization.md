@@ -405,12 +405,17 @@ for each subscription.
 
 ### Recover an unpaid renewal
 
-Keep the initial checkout continuation separate. A link from an order
-identifies the order only. Ask support for a fresh recovery link if you
-do not have the one sent for this renewal. A notification alone never
+Keep the initial checkout continuation separate. Opening payment recovery
+from an order or subscription clears any recovery link saved in the tab.
+Ask support for a fresh link if you no longer have the one sent for this
+renewal. A notification alone never
 charges the customer. After sign-in, read `payment.recover` with
 `action: 'read'` and `includeDetails: true`. Show the returned order,
 subscription and amount. Submit the same order reference on confirmation.
+
+A fresh link for the same unpaid renewal shows an existing schedule without
+asking for another confirmation. After a lost authorization reply, both views
+read the status once with the same link and order.
 
 A scheduled retry waits for the worker. A prepared retry needs readback.
 The starter shows dispatch only for a matching simulator attempt. Refresh

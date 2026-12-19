@@ -22,7 +22,7 @@ async function readOwned(db: PoolClient, tokenHash: string, context: ActionConte
       token.revoked_at IS NULL AND token.expires_at>now() AS active_token,
       method.health_state,method.method_ref,method.evidence_ref,
       terms.settlement_channel_key,terms.authorization_ref,terms.unattended_charge_authorized_at,
-      grant_row.id AS authorization_id,grant_row.consumed_at,
+      grant_row.id AS authorization_id,grant_row.token_id=token.id AS grant_token,
       to_char(grant_row.authorized_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS authorized_at,
       receipt.id IS NOT NULL AS scheduled,
       to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS server_now
@@ -42,7 +42,7 @@ async function readOwned(db: PoolClient, tokenHash: string, context: ActionConte
     LEFT JOIN public.subscription_method_states method ON method.subscription_id=subscription.id
     LEFT JOIN public.subscription_renewal_terms terms ON terms.subscription_id=subscription.id
     LEFT JOIN public.subscription_retry_recovery_authorizations grant_row ON grant_row.obligation_id=obligation.id
-      AND grant_row.token_id=token.id AND grant_row.retry_attempt=obligation.retry_attempt
+      AND grant_row.retry_attempt=obligation.retry_attempt
     LEFT JOIN public.subscription_retry_receipts prep ON prep.obligation_id=obligation.id
       AND prep.kind='prepare' AND prep.attempt_sequence=obligation.attempt_sequence
     LEFT JOIN public.subscription_retry_receipts receipt ON receipt.obligation_id=obligation.id
@@ -81,8 +81,9 @@ export function composeAuthenticatedRecovery(pool: Pool, options?: { channelKey?
         const success = (state: string, phase?: string) => ({ ok: true as const, value: { state,
           ...(payload.includeDetails === true ? { renewal: { orderRef: row.order_id, subscriptionRef: row.subscription_id,
             total: { amountMinor: Number(row.total_amount_minor), currency: row.currency_code }, ...(phase ? { phase } : {}) } } : {}) } });
-        // Only an owned durable schedule receipt may reconcile a consumed token.
-        if (row.authorization_id && row.scheduled) {
+        // A fresh link sees the same attempt. Only the original grant can reconcile an inactive link.
+        if (row.authorization_id) {
+          if (!row.scheduled || (!row.grant_token && !row.active_token)) return refused();
           if (row.state === 'recovered' && row.case_status === 'recovered'
             && ['paid', 'fulfillment_pending', 'fulfilled'].includes(row.order_status) && row.intent_status === 'settled') return success('recovered');
           if (row.subscription_status !== 'active' || row.case_status !== 'open' || row.order_status !== 'pending_payment'

@@ -31,9 +31,10 @@ const pick = (pair: readonly [string, string], locale: Locale) => pair[(locale a
 export function captureRecoveryEntry(): void {
   if (resolveRoute(location.pathname).key !== 'repair') return;
   const query = new URLSearchParams(location.search), value = query.get('token');
-  if (value === null && !query.has('orderRef')) return;
-  // A selected order is not authority to reuse a previous tab credential.
-  recoveryToken = !query.has('orderRef') && query.getAll('token').length === 1 && value && repairTokenRe.test(value) ? value : null;
+  const selected = query.has('orderRef') || query.has('subscriptionRef');
+  if (value === null && !selected) return;
+  // An account selection cannot reuse a previous renewal link in this tab.
+  recoveryToken = !selected && query.getAll('token').length === 1 && value && repairTokenRe.test(value) ? value : null;
   try { if (recoveryToken) sessionStorage.setItem(repairStorageKey, recoveryToken); else sessionStorage.removeItem(repairStorageKey); } catch { /* memory holds token */ }
   query.delete('token');
   history.replaceState(null, '', location.pathname + (query.size ? `?${query}` : '') + location.hash);
@@ -196,8 +197,12 @@ export type RecoveryView = { state: RecoveryState; renewal?: RecoveryRenewal };
 export async function readRecoveryView(action: 'read' | 'authorize', locale: Locale, reviewedOrder?: string): Promise<RecoveryView> {
   const token = currentRecoveryToken();
   if (!token || (action === 'authorize' && !reviewedOrder)) return { state: 'unavailable' };
-  const result = await actWithNewKey('payment.recover', { token, action, locale, includeDetails: true,
-    ...(reviewedOrder ? { orderRef: reviewedOrder } : {}) });
+  const input = { token, locale, includeDetails: true, ...(reviewedOrder ? { orderRef: reviewedOrder } : {}) };
+  let result = await actWithNewKey('payment.recover', { ...input, action });
+  // The host may have committed the schedule before the reply was lost.
+  if (action === 'authorize' && uncertainAction(result)) {
+    result = await actWithNewKey('payment.recover', { ...input, action: 'read' });
+  }
   if (!result.ok) return { state: result.code === 'customer_session_required' ? 'login_required' : 'unavailable' };
   const value = result.value as OperationValue<'payment.recover'>;
   return value?.renewal && (!reviewedOrder || value.renewal.orderRef === reviewedOrder) ? { state: value.state, renewal: value.renewal } : { state: 'unavailable' };
