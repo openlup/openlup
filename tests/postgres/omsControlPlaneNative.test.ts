@@ -6,6 +6,13 @@ import {
   createPostgresCommerceOmsControlPlane,
   createPostgresCommerceOmsPort,
 } from "@openlup/platform/commerce/server/postgres";
+import { OMS_CSV_EXPORT_MAX_ROWS } from "@openlup/platform/commerce/server";
+import { composeAdminPortalActions } from "../../examples/neutral-store/host/admin-composition.ts";
+import { customerDetailResult, omsGetOrderDetailResult } from "../../examples/neutral-store/shared/operator-operation-schemas.ts";
+import { activateNativePurchaseGroups } from "@openlup/platform/subscriptions";
+import { paidGroupOrder } from "./checkoutGroupFixture.js";
+import { createSessions } from "../../examples/neutral-store/host/sessions.ts";
+import { configurations } from "../../examples/neutral-store/owned/store.config.ts";
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
 import { qualifiedPostgresStartupOptions, type QualifiedPostgresInstallation } from "../../server/adapters/postgres/qualifiedInstall.js";
 import { selectPlatformMigrationManifest } from "../../scripts/platform-migration-manifest.js";
@@ -119,6 +126,9 @@ it("keeps native settled or possibly captured money visible for both markers wit
   expect(result.totalCount).toBe(visible.length);
   expect(result.totalCount).toBe(result.orders.length);
   expect(await port.listOrders(request)).toEqual(result);
+  const rich = await createPostgresCommerceOmsPort(runtime).listOrders({ page: 1, pageSize: 50, sort: "created_desc" });
+  expect(rich.orders.map(row => row.orderId)).toEqual(result.orders.map(row => row.orderId));
+  expect(rich.totalCount).toBe(result.totalCount);
   const cancelled = await port.listOrders({ ...request, status: "cancelled" });
   expect(cancelled.totalCount).toBe(visible.length - 2);
   expect(cancelled.totalCount).toBe(cancelled.orders.length);
@@ -265,9 +275,15 @@ it("executes sessions RPCs, customer payment methods RPC, OMS port notes/destina
   expect(detail?.order.shippingAddress).toMatchObject({ id: destinationId, city: "Example City", country: "ZZ" });
   expect(detail?.order.operations.some(op => op.type === "support_note" && op.payload.note === "Operator note")).toBe(true);
 
+  expect(detail?.order.operations.map(op => op.payload.visibility).sort()).toEqual(["customer", "internal"]);
+  expect((await port.getOrderDetail({ view: "control_plane_v1", orderId }))?.operations).toEqual([]);
+
   // 4. Privacy redaction + principal session revocation via RPCs under runtime
   const redactedCount = (await runtime.query(`SELECT public.commerce_order_notes_redact_for_client($1::uuid) AS redacted`, [clientId])).rows[0]?.redacted;
   expect(redactedCount).toBe(2);
+  const redacted = await oms.getOrderDetail({ orderId });
+  expect(redacted?.order.operations.map(op => op.payload.note)).toEqual(["[redacted]", "[redacted]"]);
+  expect(JSON.stringify(redacted)).not.toContain("Operator note");
   await runtime.query(`SELECT public.platform_session_revoke_by_principal($1::text, $2::timestamptz)`, [principalId, nowIso]);
   expect((await runtime.query(`SELECT public.platform_session_read($1::text, $2::timestamptz) AS session`, [sessionId2, nowIso])).rows[0]?.session).toBeNull();
 
@@ -276,4 +292,111 @@ it("executes sessions RPCs, customer payment methods RPC, OMS port notes/destina
     `SELECT has_function_privilege(current_user, 'public.subscription_delivery_alignment_confirm_replacement(uuid,text)', 'EXECUTE') AS allowed`,
   )).rows[0];
   expect(priv?.allowed).toBe(true);
+});
+
+function adminActions() {
+  const actions = composeAdminPortalActions({ pool: runtime, sessions: createSessions(false), authorizeOperator: async () => true });
+  const actor = { operatorRef: randomUUID(), customerRef: null };
+  return (key: keyof typeof actions, input: Record<string, unknown>) =>
+    actions[key]!(input, { actor, commandKey: randomUUID(), config: configurations.supplements! });
+}
+
+it("distinguishes captured and indeterminate events from settlement without exposing provider payloads", async () => {
+  const act = adminActions();
+  for (const fact of ["created", "captured", "indeterminate"] as const) {
+    const id = await order(markers[0]);
+    await moneyFact(id, fact);
+    const result = await act("operator.omsGetOrderDetail", { orderId: id });
+    if (!result.ok) throw new Error(result.code);
+    const { order: detail } = omsGetOrderDetailResult.parse(result.value);
+    expect(detail.payment.status).toBe("created");
+    expect(detail.paymentEvents).toEqual(fact === "created" ? [] : [{ outcome: fact, occurredAt: expect.any(String) }]);
+  }
+});
+
+it("joins only accepted bundle lines, group links, payment, returns and parcel-scoped tracking to the admitted order", async () => {
+  const first = randomUUID(), next = randomUUID(), request = randomUUID();
+  const input = await paidGroupOrder({ owner, runtime });
+  const { orderId: id } = input;
+  const { client_id: client } = (await owner.query("SELECT client_id FROM public.commerce_orders WHERE id=$1", [id])).rows[0];
+  await owner.query(`INSERT INTO public.commerce_return_requests(id,order_id,reason_code,customer_note)
+    VALUES($1,$2,'other','private-reason')`, [request, id]);
+  await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES('read-port','3pl',true)");
+  await owner.query(`INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,create_idempotency_key,sequence_no,replaces_shipment_id,replacement_reason)
+    VALUES($1,$2,'read-port','3pl',$1::uuid::text,0,NULL,NULL),($3,$2,'read-port','3pl',$3::uuid::text,1,$1,'lost')`, [first, id, next]);
+  await owner.query(`INSERT INTO public.shipment_external_refs(shipment_id,ref_role,external_id)
+    VALUES($1,'tracking','first'),($2,'tracking','next')`, [first, next]);
+  const act = adminActions();
+  const result = await act("operator.omsGetOrderDetail", { orderId: id });
+  if (!result.ok) throw new Error(result.code);
+  const { order } = omsGetOrderDetailResult.parse(result.value);
+  expect(order).toMatchObject({
+    customer: { id: client }, payment: { status: "succeeded", intentId: expect.any(String) },
+    purchaseLines: [{ lineKey: "extra", mode: "one_time" }, { lineKey: "b3_1_1", cadenceDays: 28 },
+      { lineKey: "b3_1_2", cadenceDays: 28 }, { lineKey: "loose", cadenceDays: 56 }],
+    bundleComponents: [{ lineKey: "b3_1_1", bundleLineKey: "pair" }, { lineKey: "b3_1_2", bundleLineKey: "pair" }],
+    groups: [{ cadenceDays: 28, status: "pending" }, { cadenceDays: 56, status: "pending" }],
+    returns: [{ returnRequestId: request }], fulfillment: { fulfillmentOrderId: next, trackingReferences: [{ trackingNumber: "next" }] },
+    replacementChain: { supersededParcels: [{ fulfillmentOrderId: first, trackingReferences: [{ trackingNumber: "first" }] }] },
+  });
+  expect(JSON.stringify(result.value)).not.toMatch(/private-reason|priceId|quoteSnapshot/);
+  const activated = await activateNativePurchaseGroups(runtime, input);
+  const [short, long] = activated.groups;
+  const inspectGroups = async () => {
+    const current = await act("operator.omsGetOrderDetail", { orderId: id });
+    if (!current.ok) throw new Error(current.code);
+    return omsGetOrderDetailResult.parse(current.value).order.groups;
+  };
+  expect(await inspectGroups()).toMatchObject([
+    { subscriptionStatus: "active", nextCycleAt: expect.any(String) },
+    { subscriptionStatus: "active", nextCycleAt: expect.any(String) },
+  ]);
+  expect(await act("operator.subscriptionPause", { subscriptionId: short!.subscriptionId, reason: "Pause" })).toMatchObject({ ok: true });
+  expect(await act("operator.subscriptionCancel", { subscriptionId: long!.subscriptionId, reason: "Cancel" })).toMatchObject({ ok: true });
+  expect(await inspectGroups()).toMatchObject([
+    { status: "active", subscriptionStatus: "paused", nextCycleAt: null },
+    { status: "active", subscriptionStatus: "cancelled", nextCycleAt: null },
+  ]);
+  const buyer = await act("operator.customerDetail", { customerId: client });
+  if (!buyer.ok) throw new Error(buyer.code);
+  expect(customerDetailResult.parse(buyer.value)).toMatchObject({ orders: [{ orderId: id }], consent: { marketingEmail: null } });
+});
+
+it("refuses unsupported native list and export selectors", async () => {
+  const oms = createPostgresCommerceOmsPort(runtime), act = adminActions();
+  for (const selector of [{ paymentStatus: "failed" as const }, { attentionOnly: true },
+    { sort: "attention_priority_desc" as const }, { accountingStatus: "requested" }]) {
+    await expect(oms.listOrders({ page: 1, pageSize: 25, sort: "created_desc", ...selector })).rejects.toThrow();
+    for (const op of ["operator.omsListOrders", "operator.omsExportCsv"] as const) {
+      expect(await act(op, selector)).toEqual({ ok: false, code: "starter_input_invalid" });
+    }
+  }
+});
+
+it("keeps the filtered count, page summaries and CSV order through the exact export cap", async () => {
+  const oms = createPostgresCommerceOmsPort(runtime), act = adminActions();
+  const search = "Export-" + randomUUID();
+  const seed = async (count: number) => owner.query(`WITH inserted AS (
+    INSERT INTO public.commerce_orders(status,currency_code,total_amount_minor,metadata)
+      SELECT 'pending_payment','XTS',1000,jsonb_build_object('orderNumber',$1::text)
+        FROM generate_series(1,$2::integer) RETURNING id)
+    INSERT INTO public.commerce_order_items(order_id,line_ordinal,quantity,unit_amount_minor,line_amount_minor)
+      SELECT id,1,1,1000,1000 FROM inserted`, [search, count]);
+  await seed(OMS_CSV_EXPORT_MAX_ROWS);
+  const ids = (await owner.query("SELECT id FROM public.commerce_orders WHERE metadata->>'orderNumber'=$1 ORDER BY created_at,id", [search]))
+    .rows.map(row => row.id);
+  const query = { search, status: "pending_payment" as const, sort: "created_asc" as const };
+  for (const page of [1, 2]) {
+    const result = await oms.listOrders({ ...query, pageSize: 25, page });
+    expect(result.totalCount).toBe(OMS_CSV_EXPORT_MAX_ROWS);
+    expect(result.orders.map(row => row.orderId)).toEqual(ids.slice((page - 1) * 25, page * 25));
+    expect(result.summaryCounts).toMatchObject({ needsAttention: 25, paymentIssues: 25 });
+    expect(result.summaryTotals.orderCount).toBe(0);
+  }
+  const csv = await act("operator.omsExportCsv", query);
+  expect(csv).toMatchObject({ ok: true, value: { rowCount: OMS_CSV_EXPORT_MAX_ROWS } });
+  if (!csv.ok) throw new Error(csv.code);
+  expect((csv.value as { csv: string }).csv.trimEnd().split("\r\n").slice(1).map(row => row.split(",")[0])).toEqual(ids);
+  await seed(1);
+  expect(await act("operator.omsExportCsv", query)).toEqual({ ok: false, code: "oms_export_row_limit_exceeded" });
 });

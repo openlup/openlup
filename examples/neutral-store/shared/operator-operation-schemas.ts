@@ -182,7 +182,10 @@ export function shipmentMutationWire(input: Record<string, unknown>, kind: 'labe
 }
 
 // Round 2 P0 Admin & OMS Portal schemas
-export const omsListOrdersInput = adminCommerceOrdersListRequestSchema.extend({ locale });
+export const omsListOrdersInput = adminCommerceOrdersListRequestSchema.pick({
+  page: true, pageSize: true, search: true, status: true, mode: true,
+  from: true, to: true, includeWithdrawn: true,
+}).extend({ locale, sort: z.enum(['created_desc', 'created_asc', 'updated_desc', 'updated_asc']).default('created_desc') });
 export const omsListOrdersResult = adminCommerceOrdersListResponseSchema;
 export const omsGetOrderDetailInput = z.strictObject({ orderId: uuid, locale });
 export const groupActivation = z.strictObject({
@@ -198,7 +201,16 @@ export const groupActivation = z.strictObject({
   })).min(2),
 });
 export const omsGetOrderDetailResult = adminCommerceOrderDetailResponseSchema.extend({
-  order: adminCommerceOrderDetailResponseSchema.shape.order.extend({ activation: groupActivation.optional() }),
+  order: adminCommerceOrderDetailResponseSchema.shape.order.extend({
+    activation: groupActivation.optional(),
+    purchaseLines: purchaseLines.optional(),
+    bundleComponents: z.array(z.strictObject({ lineKey: text, bundleLineKey: text, bundleCode: text, bundleIndex: count })).optional(),
+    refunds: orderRefunds.optional(),
+    paymentEvents: z.array(z.strictObject({ outcome: z.enum(['captured', 'indeterminate']), occurredAt: date })).max(2).optional(),
+    groups: z.array(z.strictObject({ cadenceDays: count, status: nullableText, subscriptionStatus: nullableText, subscriptionId: guid.nullable(),
+      cycleId: guid.nullable(), nextCycleAt: date.nullable() })).optional(),
+    returns: z.array(z.strictObject({ returnRequestId: guid, status: text, requestedAt: date })).optional(),
+  }),
 });
 export const omsGroupActivationInput = z.discriminatedUnion('action', [
   z.strictObject({ orderId: uuid, action: z.literal('repair') }),
@@ -211,7 +223,7 @@ export const omsAddNoteInput = z.strictObject({
   locale,
 });
 export const omsAddNoteResult = adminCommerceOrderNoteResponseSchema;
-export const omsExportCsvInput = adminCommerceOrdersListRequestSchema.extend({ locale });
+export const omsExportCsvInput = omsListOrdersInput;
 export const omsExportCsvResult = z.strictObject({
   filename: bounded(160),
   contentType: z.literal('text/csv; charset=utf-8'),
@@ -267,7 +279,7 @@ export const customerDetailResult = z.strictObject({
     currency: text,
     createdAt: date,
   })),
-  consent: z.strictObject({ marketingEmail: z.boolean() }),
+  consent: z.strictObject({ marketingEmail: z.boolean().nullable() }),
 });
 export const customerCorrectEmailInput = z.strictObject({
   customerId: uuid,

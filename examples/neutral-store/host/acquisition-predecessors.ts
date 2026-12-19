@@ -201,11 +201,27 @@ export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string, 
         AND g.status IN ('pending','refund_required')) AS group_pending
       ${operatorDetail ? ', public.payment_order_refunds(o.id) AS refunds' : ''}
     FROM public.commerce_orders o WHERE o.id=$1::uuid`, [orderRef]);
+  const quote = order?.quote;
+  const allocations = operatorDetail && isRecord(quote) && isRecord(quote.context) && quote.context.bundleAllocations;
+  const { purchaseLines } = purchaseReceipt(quote);
+  const bundleComponents = purchaseLines && Array.isArray(allocations) ? allocations.flatMap(part =>
+    isRecord(part) && purchaseLines.some(line => line.lineKey === part.lineKey)
+      ? [{ lineKey: part.lineKey, bundleLineKey: part.bundleLineKey, bundleIndex: part.bundleIndex, bundleCode: part.bundleCode }]
+      : []) : [];
   return {
     ...(order?.id || order?.group_pending ? { activationPending: true as const } : {}),
     ...(operatorDetail && Array.isArray(order?.refunds) ? { refunds: order.refunds } : {}),
-    ...purchaseReceipt(order?.quote),
+    ...(purchaseLines ? { purchaseLines } : {}),
+    ...(bundleComponents.length ? { bundleComponents } : {}),
   };
+}
+
+// Both operator reads describe the same accepted purchase. No token, quote or provider payload crosses this boundary.
+export async function operatorPurchaseFacts(db: NativeCheckoutQuery, order: { orderId: string; status: string }) {
+  if (!['paid', 'fulfillment_pending', 'fulfilled', 'refunded'].includes(order.status)) return {};
+  const { purchaseLines, bundleComponents, refunds } = await paidOrderState(db, order.orderId, true);
+  return { ...(purchaseLines ? { purchaseLines } : {}), ...(bundleComponents ? { bundleComponents } : {}),
+    ...(refunds ? { refunds } : {}) };
 }
 
 type GapRow = {
