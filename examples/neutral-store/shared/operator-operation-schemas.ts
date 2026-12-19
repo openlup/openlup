@@ -182,15 +182,41 @@ export function shipmentMutationWire(input: Record<string, unknown>, kind: 'labe
 }
 
 // Round 2 P0 Admin & OMS Portal schemas
-export const omsListOrdersInput = adminCommerceOrdersListRequestSchema.extend({ locale });
+export const omsListOrdersInput = adminCommerceOrdersListRequestSchema.pick({
+  page: true, pageSize: true, search: true, status: true, mode: true,
+  from: true, to: true, includeWithdrawn: true,
+}).extend({ locale, sort: z.enum(['created_desc', 'created_asc', 'updated_desc', 'updated_asc']).default('created_desc') });
 export const omsListOrdersResult = adminCommerceOrdersListResponseSchema;
 export const omsGetOrderDetailInput = z.strictObject({ orderId: uuid, locale });
+export const groupActivation = z.strictObject({
+  payment: z.strictObject({ intentId: uuid, amountMinor: minor, currency: text, settledAt: date,
+    events: z.array(z.strictObject({ occurredAt: date, outcome: text })).max(20) }),
+  nextAction: z.enum(['repair', 'escalate', 'complete']),
+  blocker: z.enum(['operator_required', 'purchase_evidence_missing', 'refund_required', 'payment_method_unavailable',
+    'payment_scope_mismatch', 'refund_reconciliation_required']).nullable(),
+  groups: z.array(z.strictObject({
+    cadenceDays: count, status: z.enum(['pending', 'active', 'refund_required', 'refunded']),
+    subscriptionId: uuid.nullable(), failureCode: nullableText, canHold: z.boolean(),
+    positions: z.array(z.strictObject({ sourceOrdinal: count, quantity: count })).min(1),
+  })).min(2),
+});
 export const omsGetOrderDetailResult = adminCommerceOrderDetailResponseSchema.extend({
   order: adminCommerceOrderDetailResponseSchema.shape.order.extend({
+    activation: groupActivation.optional(),
+    purchaseLines: purchaseLines.optional(),
+    bundleComponents: z.array(z.strictObject({ lineKey: text, bundleLineKey: text, bundleCode: text, bundleIndex: count })).optional(),
     refunds: orderRefunds.optional(),
+    paymentEvents: z.array(z.strictObject({ outcome: z.enum(['captured', 'indeterminate']), occurredAt: date })).max(2).optional(),
+    groups: z.array(z.strictObject({ cadenceDays: count, status: nullableText, subscriptionStatus: nullableText, subscriptionId: guid.nullable(),
+      cycleId: guid.nullable(), nextCycleAt: date.nullable() })).optional(),
     refundBalance: refundBalance.optional(),
+    returns: z.array(z.strictObject({ returnRequestId: guid, status: text, requestedAt: date })).optional(),
   }),
 });
+export const omsGroupActivationInput = z.discriminatedUnion('action', [
+  z.strictObject({ orderId: uuid, action: z.literal('repair') }),
+  z.strictObject({ orderId: uuid, action: z.literal('hold'), cadenceDays: count, confirmed: z.literal(true) }),
+]);
 export const omsAddNoteInput = z.strictObject({
   orderId: uuid,
   note: text.trim().min(1).max(2000),
@@ -198,7 +224,7 @@ export const omsAddNoteInput = z.strictObject({
   locale,
 });
 export const omsAddNoteResult = adminCommerceOrderNoteResponseSchema;
-export const omsExportCsvInput = adminCommerceOrdersListRequestSchema.extend({ locale });
+export const omsExportCsvInput = omsListOrdersInput;
 export const omsExportCsvResult = z.strictObject({
   filename: bounded(160),
   contentType: z.literal('text/csv; charset=utf-8'),
@@ -254,7 +280,7 @@ export const customerDetailResult = z.strictObject({
     currency: text,
     createdAt: date,
   })),
-  consent: z.strictObject({ marketingEmail: z.boolean() }),
+  consent: z.strictObject({ marketingEmail: z.boolean().nullable() }),
 });
 export const customerCorrectEmailInput = z.strictObject({
   customerId: uuid,

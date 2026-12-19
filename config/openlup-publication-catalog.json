@@ -2162,6 +2162,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/group-activation.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/healthcheck.ts",
       "class": "public-output"
     },
@@ -6715,6 +6719,10 @@
     },
     {
       "path": "packages/platform/src/commerce/server/postgres/omsControlPlane.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/commerce/server/postgres/omsOrderVisibility.ts",
       "class": "public-output"
     },
     {

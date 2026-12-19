@@ -19,7 +19,7 @@ import type { StoreConfig } from '../../examples/neutral-store/shared/config.ts'
 import type { OfferQuote } from '../../examples/neutral-store/shared/offer.ts';
 import { buildRoscaDisclosure } from '../../examples/neutral-store/shared/rosca-disclosure.ts';
 import { restoreConnectedNativeStore } from '../../server/adapters/postgres/connectedStoreRestore.js';
-import { captureStoreJourney, journeySelection, storeJourneyResources } from '../helpers/storeJourney.js';
+import { captureStoreJourney } from '../helpers/storeJourney.js';
 import { packWorkspaceTarballs } from '../helpers/packWorkspaceTarball.js';
 import {
   closePostgres,
@@ -475,7 +475,7 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
     database: 'neutral_store',
     password: 'synthetic-conformance',
   });
-  const installed = await installCatalogue(container, usConfig);
+  const installed = await installCatalogue(container, usConfig, true);
   bootstrap = installed.bootstrap;
   installer = installed.installer;
   runtimeUrl = installed.runtimeUrl;
@@ -500,7 +500,7 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
   baseURL = await startOwnedApp('us-owned', runtimeUrl, keyring);
 }, postgresSetupTimeoutMs);
 
-async function installCatalogue(container: PostgresContainer, config: StoreConfig) {
+async function installCatalogue(container: PostgresContainer, config: StoreConfig, snapshot = false) {
   if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error('Starter PostgreSQL unavailable');
   const bootstrap = new Pool({ connectionString: container.connectionString });
   await bootstrap.query(`CREATE ROLE starter_install LOGIN INHERIT SUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance';
@@ -513,13 +513,20 @@ async function installCatalogue(container: PostgresContainer, config: StoreConfi
 
   const installUrl = new URL(container.connectionString);
   installUrl.username = 'starter_install';
-  const installer = new Pool({ connectionString: installUrl.toString(), options: migrations.qualifiedPostgresStartupOptions(selection) });
+  const openInstaller = () => new Pool({ connectionString: installUrl.toString(), options: migrations.qualifiedPostgresStartupOptions(selection) });
+  let installer = openInstaller();
   const runner = migrations.createPlatformPostgresMigrationRunner(
     { connectionString: installUrl.toString() },
     { installation: selection, poolFactory: () => installer },
   );
   await runner.apply();
   expect((await runner.status()).pending).toEqual([]);
+  if (snapshot) {
+    // Capture a pristine template before any seed, profile or buyer data.
+    await installer.end();
+    await bootstrap.query('CREATE DATABASE recovery TEMPLATE neutral_store OWNER starter_install');
+    installer = openInstaller();
+  }
   const url = new URL(container.connectionString);
   url.username = 'starter_runtime';
   const runtimeConnection = url.toString();
@@ -1473,11 +1480,12 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
   let commandKey = randomUUID();
   const call = (action: string, payload: object) => dispatchAction(bindings, action, payload, { actor, commandKey, config });
   function paymentEvent(attempt: typeof attempts[number], withMethod = false,
-    override: { account?: string; live?: boolean; amount?: number; failed?: boolean; bank?: boolean; refund?: boolean; refundMinor?: number; providerEventId?: string } = {}) {
+    override: { account?: string; live?: boolean; amount?: number; failed?: boolean; bank?: boolean; refund?: boolean; refundMinor?: number; disputeMinor?: number; providerEventId?: string } = {}) {
     const created = Math.floor(Date.now() / 1000);
-    const rawBody = Buffer.from(JSON.stringify({ id: override.providerEventId ?? 'evt_' + randomUUID(), type: override.refund ? 'charge.refunded' : override.failed ? 'payment_intent.payment_failed' : 'payment_intent.succeeded',
+    const rawBody = Buffer.from(JSON.stringify({ id: override.providerEventId ?? 'evt_' + randomUUID(), type: override.disputeMinor ? 'charge.dispute.created' : override.refund ? 'charge.refunded' : override.failed ? 'payment_intent.payment_failed' : 'payment_intent.succeeded',
       created, livemode: override.live ?? false, account: override.account,
-      data: { object: override.refund ? { id: 'ch_' + attempt.id, payment_intent: attempt.id, currency: attempt.currency,
+      data: { object: override.disputeMinor ? { id: 'dp_' + attempt.id, payment_intent: attempt.id,
+        currency: attempt.currency, amount: override.disputeMinor } : override.refund ? { id: 'ch_' + attempt.id, payment_intent: attempt.id, currency: attempt.currency,
         amount: attempt.amount, amount_refunded: override.refundMinor ?? attempt.amount } : {
         id: attempt.id, latest_charge: 'ch_' + attempt.id, metadata: attempt.metadata, amount: override.amount ?? attempt.amount,
         payment_method_types: ['card'],
@@ -1487,7 +1495,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         ...(withMethod ? { payment_method: override.bank ? { type: 'us_bank_account', id: 'pm_ach' } : 'pm_test_' + cardBuyer,
           setup_future_usage: 'off_session' } : {}) } } }));
     const signature = createHmac('sha256', webhookSecret).update(created + '.' + rawBody.toString()).digest('hex');
-    return () => bindings.paymentWebhook.receive({ rawBody, receivedAt: new Date().toISOString(),
+    return (host = bindings) => host.paymentWebhook.receive({ rawBody, receivedAt: new Date().toISOString(),
       headers: { [`${referenceCardProvider}-signature`]: 't=' + created + ',v1=' + signature } });
   }
   const { reconcileStripeOrderRefund } = await installed('host/tax-transactions.ts');
@@ -1779,6 +1787,8 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         const captures = async () => (await installer!.query(`SELECT i.id FROM public.commerce_settlement_intents i
           JOIN public.payment_truth_events e ON e.settlement_intent_id=i.id
           WHERE i.order_id=$1 AND i.status='settled' AND e.state='settled' AND e.outcome='captured'`, [orderId])).rows;
+        const { inspectGroupActivation, repairGroups } = await installed('host/group-activation.ts');
+        const inspect = () => inspectGroupActivation(runtime, config, orderId, true);
         // Settlement commits before the method receipt. Fence only the long group in that gap.
         await installer!.query(`ALTER TABLE public.payment_method_ref_receipts ADD CONSTRAINT fixture_method_fault
           CHECK (idempotency_key NOT LIKE 'provider-webhook:%:method-ref') NOT VALID`);
@@ -1786,12 +1796,24 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
           expect(await event()).toMatchObject({ status: 503 });
           expect(await captures()).toEqual([{ id: capture.metadata.paymentIntentId }]);
           expect(await duties()).toMatchObject([28, 56].map(days => ({ days, status: 'pending', method: null, consent: null })));
+          expect((await inspect()).activation).toMatchObject({
+            nextAction: 'escalate', blocker: 'purchase_evidence_missing',
+          });
           expect(await resolveNativePurchaseGroupRefund(runtime!, orderId, 56)).toEqual({
             status: 'refund_required', lines: [{ sourceOrdinal: 2, quantity: 1 }],
           });
         } finally {
           await installer!.query('ALTER TABLE public.payment_method_ref_receipts DROP CONSTRAINT fixture_method_fault');
         }
+        // Save the method but interrupt registration. The accepted receipt is now sufficient.
+        await installer!.query(`ALTER TABLE public.subscription_terms_acceptances ADD CONSTRAINT fixture_terms_fault
+          CHECK (false) NOT VALID`);
+        try { expect(await event()).toMatchObject({ status: 503 }); }
+        finally { await installer!.query('ALTER TABLE public.subscription_terms_acceptances DROP CONSTRAINT fixture_terms_fault'); }
+        const ready = await inspect();
+        expect(ready.activation.nextAction).toBe('repair');
+        await repairGroups(runtime, orderId, ready);
+        expect((await inspect()).activation.blocker).toBe('refund_required');
         // The host requests redelivery until the refund is reconciled.
         expect(await event()).toMatchObject({ status: 503 });
         const [short, long] = await duties();
@@ -1849,14 +1871,27 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         } finally {
           await installer!.query('ALTER TABLE public.subscription_method_state_events DROP CONSTRAINT fixture_group_fault');
         }
-        // Recover a copy before repairing the original. No payment callback or worker runs on the target.
-        const resources = storeJourneyResources();
+        // No payment callback or worker runs on the repair target.
+        // Reuse the disposable starter cluster. Both hosts enforce the starter_runtime login.
+        const pools: Pool[] = [];
+        const hosts: (typeof bindings)[] = [];
+        const clone = async (name: 'repaired' | 'fenced' | 'disputed' | 'refunded') => {
+          await bootstrap!.query(`CREATE DATABASE ${name} TEMPLATE recovery OWNER starter_install`);
+          const url = new URL(connection.href);
+          url.search = ''; url.pathname = '/' + name;
+          const runtime = new Pool({ connectionString: url.href });
+          const runtimeUrl = url.href;
+          url.username = 'starter_install';
+          const owner = new Pool({ connectionString: url.href,
+            options: (require('@openlup/platform/migrations') as typeof Migrations).qualifiedPostgresStartupOptions(selection) });
+          pools.push(runtime, owner);
+          return { owner, runtime, runtimeUrl };
+        };
         try {
           const packet = await captureStoreJourney(installer!, 'partial-groups');
-          const template = await resources.targetTemplate('checkout-recovery');
-          const target = await template.clone('checkout');
+          const target = await clone('repaired');
           const freshTarget = await captureStoreJourney(target.owner, 'destination');
-          const restore = () => restoreConnectedNativeStore({ owner: target.owner, installation: journeySelection, packet, freshTarget });
+          const restore = () => restoreConnectedNativeStore({ owner: target.owner, installation: selection, packet, freshTarget });
           expect(await restore()).toMatchObject({ replayed: false });
           expect(await restore()).toMatchObject({ replayed: true });
           const [original, pending] = await duties();
@@ -1879,7 +1914,130 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
             .toEqual([{ id: capture.metadata.paymentIntentId, status: 'settled', amount: capture.amount, attempts: 1 }]);
           expect(await duties()).toEqual([original, pending]);
           await expect(restore()).rejects.toMatchObject({ code: 'target_conflict' });
-        } finally { await resources.close(); }
+
+          // Keep the transfer witness independent. Operator notes are outside the transfer contract.
+          const { composeAdminPortalActions } = await installed('host/admin-composition.ts');
+          const { createSessions } = await installed('host/sessions.ts');
+          const { omsGetOrderDetailResult } = await installed('shared/operator-operation-schemas.ts');
+          const panels = async (copy: typeof target) => {
+            const operatorRef = randomUUID(), principalRef = randomUUID();
+            await copy.owner.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'Operator')", [operatorRef]);
+            for (const id of [operatorRef, principalRef]) {
+              await copy.owner.query('INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)', [id, id + '@example.test']);
+              await copy.owner.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+                VALUES($1,'admin','active','legacy',now())`, [id]);
+            }
+            const { rows: [client] } = await copy.owner.query(`UPDATE public.clients SET principal_id=$2
+              WHERE id=(SELECT client_id FROM public.commerce_orders WHERE id=$1) RETURNING id`, [orderId, principalRef]);
+            const host = copy.runtime === runtime ? bindings : await composeNativeBindings(copy.runtimeUrl, { secureCookies: false, originFor: () => null },
+              config, { current: randomUUID() }, undefined, {
+                taxLifecycle, paymentAdapter, paymentRailMode: 'test', captureDirectory: join(scratch, 'recovery-mail'),
+              });
+            if (host !== bindings) hosts.push(host);
+            const actions = composeAdminPortalActions({ pool: copy.runtime, sessions: createSessions(false), authorizeOperator: async () => true });
+            const context = { config, actor: { ...actor, operatorRef }, commandKey: randomUUID() };
+            const admin = (name: string, input: object, ctx = context) =>
+              dispatchAction({ ...host, actions }, name, { orderId, ...input }, ctx);
+            const retry = { action: 'repair' };
+            const hold = { action: 'hold', cadenceDays: 56, confirmed: true };
+            const decide = (input: object, ctx = context) => admin('operator.omsGroupActivation', input, ctx);
+            const read = async (status: string) => {
+              const result = await admin('operator.omsGetOrderDetail', {});
+              const groups = [{ cadenceDays: 28, status: 'active' }, { cadenceDays: 56, status }];
+              expect(result).toMatchObject({ ok: true, value: { order: { activation: { groups,
+                payment: { amountMinor: capture.amount, currency: 'USD', intentId: capture.metadata.paymentIntentId,
+                  events: [{ outcome: 'captured' }] } } } } });
+              expect(await host.actions['account.orderDetail']({ orderRef: orderId, locale: 'en' },
+                { config, actor: { ...actor, principalRef, customerRef: client.id }, commandKey: randomUUID() }))
+                .toMatchObject({ ok: true, value: { order: { groups } } });
+              return omsGetOrderDetailResult.parse(result.value).order;
+            };
+            const start = await read('pending');
+            expect(start.activation.groups[1]).toMatchObject({ failureCode: '23514', canHold: true,
+              positions: [{ sourceOrdinal: 2, quantity: 1 }] });
+            expect(start.activation.nextAction).toBe('repair');
+            expect(await decide(retry, { ...context, actor: { ...actor, operatorRef: principalRef } }))
+              .toMatchObject({ ok: false, code: 'operator_required' });
+            expect(await decide({ ...hold, confirmed: false })).toMatchObject({ ok: false });
+            expect(await decide({ ...hold, cadenceDays: 28 })).toMatchObject({ ok: false });
+            const foreign = structuredClone(config);
+            foreign.purchase.taxExclusive!.paymentAccountRef = 'acct_other';
+            const changed = { ...context, config: foreign };
+            expect(await admin('operator.omsGetOrderDetail', {}, changed)).toMatchObject({ ok: true, value: { order: {
+              activation: { nextAction: 'escalate', blocker: 'payment_scope_mismatch',
+                groups: [{ canHold: false }, { status: 'pending', canHold: false }] },
+            } } });
+            for (const action of [retry, hold]) expect(await decide(action, changed))
+              .toMatchObject({ ok: false, code: 'starter_activation_repair_refused' });
+            return { host, read, decide, retry, hold };
+          };
+          const source = { owner: installer!, runtime: runtime!, runtimeUrl: connection.href };
+          const repairPanel = await panels(source);
+          // Drop the reply. The same operator request reads the resulting state.
+          await repairPanel.decide(repairPanel.retry);
+          const active = await duties();
+          expect(active).toEqual([original, { ...pending, status: 'active', id: expect.any(String) }]);
+          expect(await repairPanel.decide(repairPanel.retry)).toMatchObject({ ok: true });
+          expect(await duties()).toEqual(active);
+          const refreshed = await repairPanel.read('active');
+          expect(refreshed.activation.nextAction).toBe('complete');
+          expect(refreshed.activation.groups[0].subscriptionId).toBe(original.id);
+          expect(refreshed.activation.groups[1]).toMatchObject({ canHold: false, positions: [{ sourceOrdinal: 2, quantity: 1 }] });
+          expect(refreshed.operations.filter((op: { payload: { note?: string } }) =>
+            op.payload.note?.includes('activation'))).toHaveLength(1);
+          const conflict = async (name: 'fenced' | 'disputed' | 'refunded') => {
+            const copy = await clone(name);
+            await restoreConnectedNativeStore({ owner: copy.owner, installation: selection, packet,
+              freshTarget: await captureStoreJourney(copy.owner, 'destination') });
+            const panel = await panels(copy);
+            const { inspectGroupActivation, repairGroups } = await installed('host/group-activation.ts');
+            const prior = await inspectGroupActivation(copy.runtime, config, orderId, true);
+            // A signed dispute remains in ingress even when application fails.
+            // Only a full refund changes the order status before position allocation.
+            const evidence = name === 'disputed' ? { disputeMinor: 1073 }
+              : name === 'fenced' ? { refund: true, refundMinor: 1073 } : { refund: true };
+            expect(await paymentEvent(capture, false, evidence)(panel.host))
+              .toMatchObject({ status: name === 'disputed' ? 503 : 200 });
+            const detail = await panel.read('pending');
+            expect(detail.activation).toMatchObject({
+              nextAction: 'escalate', blocker: 'refund_reconciliation_required',
+              groups: [{ canHold: false, positions: [{ sourceOrdinal: 1, quantity: 1 }] },
+                { canHold: name !== 'refunded', positions: [{ sourceOrdinal: 2, quantity: 1 }] }],
+            });
+            expect(await panel.decide(panel.retry)).toMatchObject({ ok: false, code: 'starter_activation_repair_refused' });
+            if (name === 'refunded') {
+              expect(detail.status).toBe('refunded');
+              expect(await panel.decide(panel.hold)).toMatchObject({ ok: false, code: 'starter_activation_repair_refused' });
+              // A hold admitted before the refund must also fail at the locked write.
+              await expect(repairGroups(copy.runtime, orderId, prior, 56)).rejects.toThrow('refund_reconciliation_required');
+              expect((await panel.read('pending')).operations).toEqual(detail.operations);
+            } else {
+              expect(await event(panel.host)).toMatchObject({ status: 503 });
+            }
+            expect(await duties(copy.owner)).toEqual([original, pending]);
+            return { copy, panel };
+          };
+          await conflict('disputed');
+          await conflict('refunded');
+          const { copy: fenced, panel: refundPanel } = await conflict('fenced');
+          expect(await refundPanel.decide(refundPanel.hold)).toMatchObject({ ok: true });
+          expect(await refundPanel.decide(refundPanel.hold)).toMatchObject({ ok: true });
+          expect(await refundPanel.decide(refundPanel.retry)).toMatchObject({ ok: false });
+          expect(await event(refundPanel.host)).toMatchObject({ status: 503 });
+          const held = await refundPanel.read('refund_required');
+          expect(held.activation.nextAction).toBe('escalate');
+          expect(await duties(fenced.owner)).toEqual([original, { ...pending, status: 'refund_required' }]);
+          expect(attempts).toHaveLength(start + 1);
+          for (const copy of [source, fenced]) {
+            expect((await copy.owner.query(`SELECT i.id FROM public.commerce_settlement_intents i
+              JOIN public.payment_truth_events e ON e.settlement_intent_id=i.id
+              WHERE i.order_id=$1 AND i.status='settled' AND e.state='settled' AND e.outcome='captured'`, [orderId])).rows)
+              .toEqual([{ id: capture.metadata.paymentIntentId }]);
+          }
+        } finally {
+          await Promise.all(hosts.map(host => host.close()));
+          await Promise.all(pools.map(db => db.end()));
+        }
         expect(await repairPaidActivation(runtime, config, orderId)).toMatchObject({ renewalAttachment: 'complete' });
       }
       expect(await event()).toMatchObject({ status: 200 });

@@ -491,6 +491,7 @@ const declarations = [
   ['operator.partnerTransition', checkedAtBinding('operator', { input: intakeSchemas.partnerTransitionInput, result: intakeSchemas.partnerTransitionResult, select: intakeSchemas.partnerTransitionWire })],
   ['operator.omsListOrders', checked('operator', { input: operatorSchemas.omsListOrdersInput, result: operatorSchemas.omsListOrdersResult })],
   ['operator.omsGetOrderDetail', checked('operator', { input: operatorSchemas.omsGetOrderDetailInput, result: operatorSchemas.omsGetOrderDetailResult })],
+  ['operator.omsGroupActivation', checked('operator', { input: operatorSchemas.omsGroupActivationInput, result: operatorSchemas.groupActivation })],
   ['operator.omsAddNote', checked('operator', { input: operatorSchemas.omsAddNoteInput, result: operatorSchemas.omsAddNoteResult })],
   ['operator.omsExportCsv', checked('operator', { input: operatorSchemas.omsExportCsvInput, result: operatorSchemas.omsExportCsvResult })],
   ['operator.customersList', checked('operator', { input: operatorSchemas.customersListInput, result: operatorSchemas.customersListResult })],

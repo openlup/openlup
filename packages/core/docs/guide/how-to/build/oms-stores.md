@@ -52,12 +52,21 @@ payment history. Bind them as `port` to
 with your responder and `authorizeAdmin` callback. Your router owns dispatch to
 these handlers.
 
-The command port's `listOrders`, `getOrderDetail`, `addNote` and
-`updateShippingAddress` throw `CommerceOmsPersistenceError`. Replacement requests
-also throw that error unless you inject the optional replacement port. There
-is no separate refusal code on these unavailable operations. SQL conflicts
-mapped by the command adapter throw `CommerceOmsConflictError`; other database
-failures throw `CommerceOmsPersistenceError`.
+In the current source checkout, the native command port also implements
+`listOrders`, `getOrderDetail`, `addNote` and `updateShippingAddress`.
+Use the rich detail for customer and payment references, current and
+superseded parcels and the operator timeline. Notes have their own storage
+and visibility. They do not add event types to `control_plane_v1`.
+
+Filter native lists by search, status, mode or creation dates. Use
+`includeWithdrawn` to include abandoned checkouts. Sort on creation or
+update time in either direction. Managed queue filters and attention
+ordering are refused. `totalCount` covers the matching orders.
+`summaryCounts` and `summaryTotals` describe one page.
+
+Replacement requests require the optional replacement port. SQL conflicts
+mapped by the command adapter throw `CommerceOmsConflictError`. Other
+database failures can raise `CommerceOmsPersistenceError`.
 
 For managed rich reads, `createManagedCommerceOmsPort` takes a structural
 `CommerceOmsRpcClient` plus a separate `queries` capability and optional

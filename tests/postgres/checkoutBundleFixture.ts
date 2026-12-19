@@ -3,7 +3,7 @@ import { createDbBackedCommerceQuotePort } from "@openlup/platform/pricing";
 import { expandCheckoutBundles, type CheckoutBundleLine, type CheckoutBundleOffer } from "@openlup/platform/catalog";
 import type { LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
 
-export async function bundleFixture(env: LifecycleInstallation, currency = "XXX") {
+export async function bundleFixture(env: Pick<LifecycleInstallation, "owner" | "runtime">, currency = "XXX") {
   const { owner, runtime } = env;
   const clientId = randomUUID(), priceList = randomUUID(), stockSourceKey = randomUUID();
   await owner.query("INSERT INTO public.clients(id,email) VALUES($1,$2)", [clientId, `${clientId}@example.invalid`]);

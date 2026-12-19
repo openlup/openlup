@@ -1,5 +1,6 @@
 import { createElement as h, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { refundFacts } from '../../shared/account-client.ts';
+import { purchaseSummary } from '../../shared/checkout-browser.ts';
 import { copy } from '../../owned/copy.ts';
 import { act, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction, type OperationValue } from '../api.ts';
 import type { StoreConfig } from '../../shared/config.ts';
@@ -8,6 +9,49 @@ import type { AdminWorkspaceExtensions } from './admin-extensions.ts';
 import { attachDialogFocusTrap, callAdminOp, formatMinorMoney } from './api.ts';
 
 export type OmsOrderDetailPayload = OperationValue<'operator.omsGetOrderDetail'>['order'];
+
+function OrderEvidence({ detail, locale }: { detail: OmsOrderDetailPayload; locale: Locale }) {
+  const pl = (locale as string) === 'pl';
+  const lines = purchaseSummary(detail, locale).lines;
+  const { subscription, payment, fulfillment, replacementChain } = detail;
+  const parcel = (id: string, status: string | null, tracking: { trackingNumber: string }[]) =>
+    h('li', { key: id }, h('a', { href: '?shipment=' + id + '#shipments' }, id),
+      ' · ', [status, ...tracking.map(ref => ref.trackingNumber)].filter(Boolean).join(' · '));
+  return h('section', { 'data-testid': 'oms-evidence' },
+    h('h4', null, pl ? 'Zakup' : 'Purchase'),
+    lines.length ? h('ul', null, lines.map(line => {
+      const part = detail.bundleComponents?.find(component => component.lineKey === line.key);
+      return h('li', { key: line.key, 'data-line-key': line.key },
+        part ? `${part.bundleCode} · ${part.bundleLineKey} #${part.bundleIndex} — ` : '', line.text);
+    })) : null,
+    lines.length ? h('h5', null, pl ? 'Kwoty pozycji zamówienia' : 'Order line totals') : null,
+    h('ul', { 'data-testid': 'oms-line-totals' }, detail.lines.map(line => h('li', { key: line.id },
+      `${line.title ?? line.sku ?? line.id} × ${line.quantity} — ${formatMinorMoney(line.effectiveTotal.amountMinor, line.effectiveTotal.currency, locale)}`))),
+    detail.groups?.map(group => h('p', { key: group.cadenceDays },
+      [pl ? `Co ${group.cadenceDays} dni` : `Every ${group.cadenceDays} days`,
+        group.status && (pl ? 'Aktywacja · ' : 'Activation · ') + group.status,
+        group.subscriptionStatus && (pl ? 'Subskrypcja · ' : 'Subscription · ') + group.subscriptionStatus,
+        group.subscriptionId, group.cycleId,
+        group.subscriptionStatus === 'active' && group.nextCycleAt && (pl ? 'Następny cykl · ' : 'Next cycle · ') + group.nextCycleAt]
+        .filter(Boolean).join(' · '))),
+    subscription.subscriptionCycleId ? h('p', null, [pl ? 'Cykl zamówienia' : 'Order cycle', subscription.subscriptionId,
+      subscription.subscriptionCycleId, subscription.subscriptionCycleStatus].filter(Boolean).join(' · ')) : null,
+    payment.intentId ? h('p', null, [pl ? 'Zlecenie płatności' : 'Payment intent', payment.status, payment.intentId, payment.providerPaymentId, payment.updatedAt]
+      .filter(Boolean).join(' · ')) : null,
+    detail.paymentEvents?.map(event => h('p', { key: event.outcome }, pl ? 'Zdarzenie płatności' : 'Payment event',
+      ' · ', event.outcome, ' · ', event.occurredAt)),
+    refundFacts(detail, locale).map((text, index) => h('p', { key: index }, text)),
+    detail.returns?.map(r => h('p', { key: r.returnRequestId },
+      h('a', { href: '?return=' + r.returnRequestId + '#returns' }, (pl ? 'Zwrot ' : 'Return ') + r.returnRequestId),
+      ' · ', r.status, ' · ', r.requestedAt)),
+    fulfillment.fulfillmentOrderId ? h('section', null,
+      h('h4', null, pl ? 'Przesyłki od najnowszej' : 'Parcels, newest first'),
+      h('ul', null, parcel(fulfillment.fulfillmentOrderId, fulfillment.status, fulfillment.trackingReferences),
+        replacementChain?.supersededParcels.map(row => parcel(row.fulfillmentOrderId, row.status, row.trackingReferences))),
+      fulfillment.trackingTimeline.map((event, index) => h('p', { key: index }, event.occurredAt, ' · ', event.label))) : null,
+    h('a', { href: '?orderTools=' + detail.orderId + '#orders' }, pl ? 'Faktura i odzyskiwanie płatności' : 'Invoice and payment recovery'),
+  );
+}
 
 interface Decision {
   action: 'createHold' | 'releaseHold' | 'cancelOrder' | 'markRefunded';
@@ -96,6 +140,22 @@ export function OrderDetailDrawer({
     setMutation(refreshed ? 'ready' : 'stale');
   }
 
+  const activation = detail.activation;
+  const activationLocked = busy || stale || Boolean(decision);
+  async function requestActivation(cadenceDays?: number) {
+    if (activationLocked || !activation) return;
+    const { orderId } = detail;
+    setMutation('busy');
+    setActionStatus(null);
+    const result = await callAdminOp('operator.omsGroupActivation', cadenceDays === undefined
+      ? { orderId, action: 'repair' } : { orderId, action: 'hold', cadenceDays, confirmed: true });
+    if (!mountedRef.current || activeOrderIdRef.current !== orderId) return;
+    if (!result.ok) setActionStatus(pl
+      ? 'Nie potwierdzono operacji. Sprawdź bieżący stan grup przed kolejną decyzją.'
+      : 'Request unconfirmed. Check the refreshed groups before making another decision.');
+    await refreshAfterMutation();
+  }
+
   async function submitNote(event: FormEvent) {
     event.preventDefault();
     if (busy || stale || decision || !detail.actionEligibility.addNote.allowed || !noteText.trim()) return;
@@ -116,6 +176,7 @@ export function OrderDetailDrawer({
       return;
     }
     setNoteText('');
+    setVisibility('internal');
     setActionStatus(pl ? 'Notatka zapisana.' : 'Note added.');
     await refreshAfterMutation();
   }
@@ -167,20 +228,41 @@ export function OrderDetailDrawer({
       h('button', { type: 'button', className: 'button secondary', onClick: onClose }, pl ? 'Zamknij' : 'Close'),
     ),
     h('p', null,
-      `${detail.customer?.email ?? '—'} · ${amount} · payment: ${detail.paymentStatus} · fulfillment: ${detail.fulfillmentStatus ?? 'none'}`,
+      detail.customer ? h('a', { href: '?customer=' + detail.customer.id }, detail.customer.email) : '—',
+      ` · ${amount} · ${detail.paymentStatus} · ${detail.fulfillmentStatus ?? '—'}`,
     ),
     detail.shippingAddress
       ? h('p', null,
         `${detail.shippingAddress.recipientName ?? ''}, ${detail.shippingAddress.line1 ?? ''}, ${detail.shippingAddress.postalCode ?? ''} ${detail.shippingAddress.city ?? ''}`,
       )
       : null,
-    h('h4', null, pl ? 'Pozycje zamówienia' : 'Order lines'),
-    h('ul', null,
-      detail.lines.map(line => h('li', { key: line.id },
-        `${line.title ?? line.sku ?? line.id} × ${line.quantity} — ${formatMinorMoney(line.effectiveTotal.amountMinor, line.effectiveTotal.currency, locale)}`,
+    h(OrderEvidence, { detail, locale }),
+    activation ? h('section', { 'data-testid': 'group-activation' },
+      h('h4', null, pl ? 'Aktywacja subskrypcji' : 'Subscription activation'),
+      h('p', null, pl ? 'Pierwsza płatność' : 'First payment', ' · ',
+        formatMinorMoney(activation.payment.amountMinor, activation.payment.currency, locale),
+        ' · ', activation.payment.settledAt, ' · ', activation.payment.intentId),
+      activation.payment.events.map((event, index) => h('p', { key: index },
+        pl ? 'Zdarzenie płatności' : 'Payment event', ' · ', event.occurredAt, ' · ', event.outcome)),
+      activation.groups.map(group => h('div', { key: group.cadenceDays },
+        h('p', null, group.cadenceDays, pl ? ' dni' : ' days', ' · ', group.status,
+          ' · ', group.positions.map(p => `#${p.sourceOrdinal} × ${p.quantity}`).join(', '),
+          group.failureCode ? ` · ${pl ? 'Ostatnia próba' : 'Last attempt'} · ${group.failureCode}` : ''),
+        group.canHold ? h('form', { onSubmit: (event: FormEvent<HTMLFormElement>) => {
+          event.preventDefault();
+          event.currentTarget.reset();
+          void requestActivation(group.cadenceDays);
+        } },
+        h('label', null, h('input', { type: 'checkbox', required: true, disabled: activationLocked }),
+          pl ? 'Trwale zablokuj aktywację tej grupy. Zwrot wymaga osobnego rozliczenia.'
+            : 'Permanently block activation of this group. Refund settlement is separate.'),
+        h('button', { type: 'submit', disabled: activationLocked }, pl ? 'Zablokuj do zwrotu' : 'Hold for refund')) : null,
       )),
-    ),
-    refundFacts(detail, locale).map((text, index) => h('p', { key: index }, text)),
+      activation.nextAction === 'repair' ? h('button', { type: 'button', disabled: activationLocked,
+        onClick: () => void requestActivation() }, pl ? 'Ponów aktywację oczekujących grup' : 'Retry pending groups')
+        : activation.nextAction === 'escalate' ? h('p', { role: 'status' },
+          pl ? 'Przekaż do weryfikacji' : 'Escalate for review', ' · ', activation.blocker) : null,
+    ) : null,
     h('h4', null, pl ? 'Akcje OMS' : 'OMS actions'),
     detail.actionEligibility.addNote.reason === 'commerce_operator_required'
       ? h('p', null, pl ? 'Zmiany wymagają uprawnień operatora Commerce.' : 'Order changes require a Commerce operator account.') : null,
@@ -231,11 +313,11 @@ export function OrderDetailDrawer({
     h('h4', null, pl ? 'Notatki i oś czasu' : 'Notes & timeline'),
     h('form', { onSubmit: submitNote, 'data-testid': 'oms-note-form' },
       h('select', {
-        value: visibility,
+        value: visibility, disabled: busy || stale, 'aria-label': pl ? 'Widoczność notatki' : 'Note visibility',
         onChange: (e: { target: { value: string } }) => setVisibility(e.target.value === 'customer' ? 'customer' : 'internal'),
       },
         h('option', { value: 'internal' }, pl ? 'Wewnętrzna' : 'Internal'),
-        h('option', { value: 'customer' }, pl ? 'Widoczna dla klienta' : 'Customer-visible'),
+        h('option', { value: 'customer' }, pl ? 'Dla klienta (bez wysyłki)' : 'Customer-visible (no message sent)'),
       ),
       h('input', {
         type: 'text',
@@ -248,8 +330,10 @@ export function OrderDetailDrawer({
     ),
     h('ul', { 'data-testid': 'oms-timeline' },
       detail.operations.map(op => {
-        const text = op.payload.note ?? op.payload.reason;
-        return h('li', { key: op.id }, `${op.occurredAt} · ${op.type}${typeof text === 'string' ? `: ${text}` : ''}`);
+        const text = op.payload.redactedAt ? '[redacted]' : op.payload.note ?? op.payload.reason;
+        const label = op.type !== 'support_note' ? op.type : op.payload.visibility === 'customer'
+          ? (pl ? 'Dla klienta' : 'Customer-visible') : (pl ? 'Wewnętrzna' : 'Internal');
+        return h('li', { key: op.id }, `${op.occurredAt} · ${label}${typeof text === 'string' ? `: ${text}` : ''}`);
       }),
     ),
     extensions.orderDetailSlot?.({ orderId: detail.orderId, locale }) ?? null,
