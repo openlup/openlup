@@ -22,9 +22,9 @@ export const careTransaction = (pool: pg.Pool, begin = 'BEGIN ISOLATION LEVEL RE
 
 // Bind the reviewed schedule to its owner, terms and destination. Use the same
 // JSON timestamps as the account projection, including PostgreSQL microseconds.
-function careRevision(row: Record<string, unknown>) {
+function careRevision(row: Record<string, unknown>, pause: unknown) {
   return createHash('sha256').update(JSON.stringify([row.id, row.client_id, row.status, row.updated_at,
-    row.next_cycle_at, row.cadence_days, row.edit_window_hours, row.template_version, row.shipping_saved_address_id])).digest('hex');
+    row.next_cycle_at, row.cadence_days, row.edit_window_hours, row.template_version, row.shipping_saved_address_id, pause])).digest('hex');
 }
 export class CareRefusal extends Error {}
 
@@ -46,7 +46,10 @@ export async function checkCareRevision(db: Executor, review: {
     : await db.query('SELECT 1 FROM public.subscription_command_receipts WHERE actor_id=$1 AND idempotency_key=$2', [actorId, key]);
   if (prior.rows.length) return;
   const row = owned.agreement as Record<string, unknown>;
-  if (careRevision(row) !== review.revision) throw new CareRefusal('starter_subscription_stale');
+  // A date-only pause extension locks the agreement without advancing updated_at.
+  const pause = row.status === 'paused' ? (await accountSources(db, { principalId: actorId, clientId })
+    .readPauseWindows([String(row.id)])).get(String(row.id)) : undefined;
+  if (careRevision(row, pause) !== review.revision) throw new CareRefusal('starter_subscription_stale');
   if (review.checkCutoff && row.status === 'active') {
     const cutoff = editCutoff(typeof row.next_cycle_at === 'string' ? row.next_cycle_at : null, Number(row.edit_window_hours));
     if (!cutoff || Date.parse(cutoff) <= (review.clock ? Date.parse(review.clock()) : Date.now())) {
@@ -56,23 +59,21 @@ export async function checkCareRevision(db: Executor, review: {
   if (saved) {
     // A book entry carries no subdivision. The full address form collects it.
     if (saved.requiresRegion) throw new CareRefusal('starter_address_region_required');
-    const selected = await db.query(`SELECT 1 FROM jsonb_array_elements(public.customer_saved_addresses_read($1,$2)) a
-      WHERE a->>'id'=$3 AND (a->>'updated_at')::timestamptz=$4::timestamptz`, [actorId, clientId, saved.id, saved.updatedAt]);
-    if (!selected.rows.length) throw new CareRefusal('starter_subscription_stale');
+    const verifyAddress = async () => {
+      const selected = await db.query(`SELECT 1 FROM jsonb_array_elements(public.customer_saved_addresses_read($1,$2)) a
+        WHERE a->>'id'=$3 AND (a->>'updated_at')::timestamptz=$4::timestamptz`, [actorId, clientId, saved.id, saved.updatedAt]);
+      if (!selected.rows.length) throw new CareRefusal('starter_subscription_stale');
+    };
+    await verifyAddress();
+    return verifyAddress;
   }
 }
 
 const unavailable = async (): Promise<never> => { throw new Error('starter_account_section_unavailable'); };
 
-/** A narrow owned projection, without synthesizing missing rich-account sections. */
-export async function readAccountRenewal(executor: Executor, scope: { principalId: string; clientId: string }) {
-  // SQL UUID equality admits equivalent spellings; canonical database identity is
-  // passed to the existing source, whose client entrance compares string identity.
-  const client = (await executor.query(`SELECT id FROM public.clients
-    WHERE id=$1::uuid AND principal_id=$2::uuid`, [scope.clientId, scope.principalId])).rows[0];
-  if (!client) throw new Error('starter_account_owner_required');
-  const clientId = String(client.id);
-  const sources = createPostgresAccountReadSources(executor, { ...scope, clientId,
+function accountSources(executor: Executor, scope: { principalId: string; clientId: string }) {
+  const { clientId } = scope;
+  return createPostgresAccountReadSources(executor, { ...scope, clientId,
     now: () => new Date().toISOString(),
     orders: createPostgresCustomerOrderHistoryReadStore(executor, { ...scope, clientId, readInvoiceSummaries: unavailable }),
     orderProjection: { automaticHoldSource: 'unavailable', automaticReleaseSource: 'unavailable',
@@ -114,6 +115,17 @@ export async function readAccountRenewal(executor: Executor, scope: { principalI
       }));
     } },
   });
+}
+
+/** A narrow owned projection, without synthesizing missing rich-account sections. */
+export async function readAccountRenewal(executor: Executor, scope: { principalId: string; clientId: string }) {
+  // SQL UUID equality admits equivalent spellings; canonical database identity is
+  // passed to the existing source, whose client entrance compares string identity.
+  const client = (await executor.query(`SELECT id FROM public.clients
+    WHERE id=$1::uuid AND principal_id=$2::uuid`, [scope.clientId, scope.principalId])).rows[0];
+  if (!client) throw new Error('starter_account_owner_required');
+  const clientId = String(client.id);
+  const sources = accountSources(executor, { ...scope, clientId });
   const rows = await sources.readSubscriptionRows(clientId, 50);
   const ids = rows.map(row => String(row.id));
   const nextCycles = new Map(rows.map(row => [String(row.id), typeof row.next_cycle_at === 'string' ? row.next_cycle_at : null]));
@@ -133,7 +145,7 @@ export async function readAccountRenewal(executor: Executor, scope: { principalI
     [ids, clientId, scope.principalId]),
   ]);
   return { subscriptions: rows.map(row => ({ subscriptionId: row.id, status: row.status,
-    careRevision: careRevision(row), cadenceDays: row.cadence_days,
+    careRevision: careRevision(row, row.status === 'paused' ? pauses.get(String(row.id)) : undefined), cadenceDays: row.cadence_days,
     shippingSavedAddressId: row.shipping_saved_address_id ?? null,
     nextCycleAt: nextCycles.get(String(row.id)) ?? null, editCutoffAt: editCutoff(nextCycles.get(String(row.id)) ?? null, typeof row.edit_window_hours === 'number' ? row.edit_window_hours : null),
     blocker: blockers.get(String(row.id)) ?? null, pause: pauses.get(String(row.id)) ?? null,

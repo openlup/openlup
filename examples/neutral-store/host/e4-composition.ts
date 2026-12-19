@@ -437,10 +437,14 @@ export function composeAccountPreferences(pool: Pool): ApplicationBindings['acti
         const selection = { actorId: principalRef, clientId: customerRef, subscriptionId: subscriptionRef,
           savedAddressId, idempotencyKey: context.commandKey, ...(reason === undefined ? {} : { reason }), now: new Date().toISOString() };
         const value = careRevision ? await careTransaction(pool)(async db => {
-          await checkCareRevision(db, { ...selection, revision: careRevision, key: context.commandKey, checkCutoff: true,
+          const verifyAddress = await checkCareRevision(db, { ...selection, revision: careRevision, key: context.commandKey, checkCutoff: true,
             saved: { id: savedAddressId, updatedAt: savedUpdatedAt,
               requiresRegion: context.config.market.country === 'US' || context.config.purchase.taxBasis === 'tax_exclusive' } });
-          return createPostgresDestinationPort(db).selectSavedShippingAddress(selection);
+          const result = await createPostgresDestinationPort(db).selectSavedShippingAddress(selection);
+          // The book can change independently of the subscription lock. A fresh
+          // READ COMMITTED snapshot catches intervening edits before we commit.
+          await verifyAddress?.();
+          return result;
         }) : await createPostgresDestinationPort(pool).selectSavedShippingAddress(selection);
         return { ok: true, value, replayed: value.status === 'replayed' };
       }

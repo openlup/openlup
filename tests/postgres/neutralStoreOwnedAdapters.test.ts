@@ -1890,12 +1890,45 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         expect(await bindings.actions['subscription.savedAddress']({ subscriptionRef: long.id, careRevision: original.careRevision,
           savedAddressId: randomUUID(), savedUpdatedAt: new Date().toISOString() }, fresh()))
           .toMatchObject({ ok: false, code: 'starter_address_region_required' });
+        // Commit a book edit on a second connection between review and native selection.
+        const { composeAccountPreferences } = await installed('host/e4-composition.ts');
+        const bookContext = () => ({ ...fresh(), config: configurations.supplements! });
+        const writeBook = async (line1: string, addressId?: string) => {
+          const result = await bindings.actions['account.addresses']({ action: 'upsert', kind: 'shipping',
+            ...(addressId && { addressId }), line1, city: 'Example City', postalCode: 'AB1234', country: 'ZZ' }, bookContext());
+          expect(result).toMatchObject({ ok: true });
+          return result.value.addresses[0];
+        };
+        const saved = await writeBook('Saved Street 1');
+        const racing = composeAccountPreferences({ async connect() {
+          const db = await runtime!.connect();
+          return { release: () => db.release(), async query(sql: string, values?: unknown[]) {
+            if (sql.includes('subscription_select_saved_shipping_address')) {
+              await writeBook('Changed Street 2', saved.addressId);
+            }
+            return db.query(sql, values);
+          } };
+        } });
+        const savedInput = { subscriptionRef: long.id, careRevision: original.careRevision,
+          savedAddressId: saved.addressId, savedUpdatedAt: saved.updatedAt };
+        expect(await racing['subscription.savedAddress'](savedInput, bookContext()))
+          .toMatchObject({ ok: false, code: 'starter_subscription_stale' });
+        expect(agreement(await schedules(), long.id)).toEqual(original);
         const save = () => dispatchAction(bindings, 'subscription.address', address, customerContext);
         expect(await save()).toMatchObject({ ok: true, value: { appliesFrom: 'next_parcel', replayed: false } });
         expect(await save()).toMatchObject({ ok: true, value: { replayed: true } });
         expect(await bindings.actions['subscription.address'](address, fresh())).toMatchObject({ ok: false, code: 'starter_subscription_stale' });
         const skip = { subscriptionRef: long.id, careRevision: original.careRevision, action: 'skip' };
         expect(await bindings.actions['subscription.command'](skip, fresh())).toMatchObject({ ok: false, code: 'starter_subscription_stale' });
+        const change = (input: object) => bindings.actions['subscription.command']({ subscriptionRef: long.id, ...input }, fresh());
+        expect(await change({ action: 'pause', pausePreset: '2_weeks' })).toMatchObject({ ok: true });
+        const paused = agreement(await schedules(), long.id);
+        expect(await change({ action: 'set_pause_resume_date', mode: 'extend' })).toMatchObject({ ok: true });
+        expect(await change({ action: 'resume', careRevision: paused.careRevision }))
+          .toMatchObject({ ok: false, code: 'starter_subscription_stale' });
+        const extended = agreement(await schedules(), long.id);
+        expect(Date.parse(extended.pause.pauseEndsAt) - Date.parse(paused.pause.pauseEndsAt)).toBe(14 * 86400000);
+        expect(await change({ action: 'resume', careRevision: extended.careRevision })).toMatchObject({ ok: true });
         const current = agreement(await schedules(), long.id);
         expect(current.effectiveAddress).toMatchObject({ appliesFrom: 'next_parcel' });
         expect(current.nextCharge).toEqual(original.nextCharge);

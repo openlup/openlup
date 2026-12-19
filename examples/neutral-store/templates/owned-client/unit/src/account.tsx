@@ -10,6 +10,7 @@ import {
   addressBlocker,
   careEffect,
   careTarget,
+  chargeTimingDate,
   createCareWriteTracker,
   evaluateStarterSubscriptionAction,
   friendlyAccountError,
@@ -634,7 +635,7 @@ function SubscriptionCard({
   const [cancelKey, setCancelKey] = useState('');
   const [reason, setReason] = useState('');
   const [renewalDate, setRenewalDate] = useState('');
-  const [confirmTiming, setConfirmTiming] = useState<string | null>(null);
+  const [confirmTiming, setConfirmTiming] = useState<(typeof care.actions.active)[number] | null>(null);
   const [timingOk, setTimingOk] = useState(false);
   const offerGenRef = useRef<string | null | undefined>(sub.saveOfferGeneration);
   const care = config.renewal.subscriptionCare;
@@ -692,6 +693,7 @@ function SubscriptionCard({
     });
   }
 
+  const now = Date.now();
   const careStateAnchor = statusAnchor(sub.status);
   const scheduled = sub.status === 'active' && sub.nextCycleAt !== null;
   const pendingCharge = sub.nextCharge?.source === 'frozen_obligation' ? sub.nextCharge : null;
@@ -789,7 +791,7 @@ function SubscriptionCard({
                   </option>)}
                 </select>
               </label>}
-              <p className="small">{careEffect(sub, careAction, locale)}</p>
+              <p className="small">{careEffect(sub, careAction, locale, now)}</p>
               {submit}
             </div>
           );
@@ -818,10 +820,10 @@ function SubscriptionCard({
             <span>
               {tr(locale, 'confirmTiming')} ({confirmTiming === 'order_now'
                 ? `${care.terms.orderNowDelayMinutes} min`
-                : fmtDate(new Date(Date.now() + care.terms.reactivateDelayDays * 86_400_000).toISOString(), locale)})
+                : chargeTimingDate(sub, confirmTiming, care.terms.reactivateDelayDays, locale, now)})
             </span>
           </label>
-          <button type="button" onClick={() => void runCare(confirmTiming as (typeof care.actions.active)[number])}>
+          <button type="button" onClick={() => void runCare(confirmTiming)}>
             {tr(locale, confirmTiming)}
           </button>
         </div>

@@ -75,13 +75,24 @@ export async function savedShippingAddresses() {
   return result.ok ? { ok: true as const, addresses: result.value.addresses.filter(row => row.kind !== 'billing') } : result;
 }
 
+function renewalSchedule(row: PortalSubscription, now: number) {
+  const next = row.nextCycleAt ? Date.parse(row.nextCycleAt) : NaN;
+  const cadence = (row.cadenceDays ?? 0) * 86400000;
+  const scheduled = Number.isFinite(next) && cadence > 0;
+  const resumeAt = scheduled ? next + Math.max(0, Math.floor((now - next) / cadence) + 1) * cadence : null;
+  return { next, cadence, scheduled, resumeAt };
+}
+
+export function chargeTimingDate(row: PortalSubscription, action: CareAction, reactivateDelayDays: number, locale: Locale, now = Date.now()) {
+  const target = action === 'resume' ? renewalSchedule(row, now).resumeAt : now + reactivateDelayDays * 86400000;
+  return target === null ? '—' : new Date(target).toLocaleDateString(locale, { dateStyle: 'medium' });
+}
+
 /** Describe this agreement only. Retained prices are estimates until renewal. */
 export function careEffect(row: PortalSubscription, action: CareAction | 'address', locale: Locale, now = Date.now()) {
   const localized = (en: string, pl: string) => pick([en, pl], locale);
   const day = (ms: number) => new Date(ms).toLocaleDateString(locale, { dateStyle: 'medium' });
-  const next = row.nextCycleAt ? Date.parse(row.nextCycleAt) : NaN;
-  const cadence = (row.cadenceDays ?? 0) * 86400000;
-  const scheduled = Number.isFinite(next) && cadence > 0;
+  const { next, cadence, scheduled, resumeAt } = renewalSchedule(row, now);
   const due = scheduled ? day(next) : localized('the next cycle', 'kolejny cykl');
   const charge = row.nextCharge;
   const estimate = charge && charge.source !== 'frozen_obligation'
@@ -92,8 +103,8 @@ export function careEffect(row: PortalSubscription, action: CareAction | 'addres
   if (action === 'pause') return localized('Pause starts now. Renewals stop during the pause.',
     'Pauza zaczyna się teraz. W tym czasie nie będzie odnowień.');
   if (action === 'skip' && scheduled) return localized(`Skip ${due}. Renew on ${day(next + cadence)}. `, `Pomiń ${due}. Odnowienie ${day(next + cadence)}. `) + estimate;
-  if (action === 'resume' && scheduled) {
-    const target = day(next + Math.max(0, Math.floor((now - next) / cadence) + 1) * cadence);
+  if (action === 'resume' && resumeAt !== null) {
+    const target = day(resumeAt);
     return localized(`Resume now. Renew on ${target}. `, `Wznów teraz. Odnowienie ${target}. `) + estimate;
   }
   if (action === 'address') return localized('Only future deliveries on this subscription change. Tax and shipping may change. ',

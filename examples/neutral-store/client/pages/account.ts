@@ -3,7 +3,7 @@ import { careAvailability, type CareAction, type PortalSubscription } from '../.
 import type { PageContext } from '../context.ts';
 import type { CopyKey } from '../../owned/copy.ts';
 import { isRecord } from '../../shared/offer.ts';
-import { addressBlocker, careEffect, careTarget, friendlyAccountError, needsUSAddressRegion, readAccountData, renewalFacts, watchAccountSession, renewalDateTarget, savedShippingAddresses, type CareWriteOp } from '../../shared/account-client.ts';
+import { addressBlocker, careEffect, careTarget, chargeTimingDate, friendlyAccountError, needsUSAddressRegion, readAccountData, renewalFacts, watchAccountSession, renewalDateTarget, requiresChargeTimingConfirmation, savedShippingAddresses, type CareWriteOp } from '../../shared/account-client.ts';
 import type { ActionInput, SubscriptionCancelFeedbackInput } from '../../shared/api.ts';
 import type { SubscriptionSaveOfferPresentation } from '@openlup/platform/subscriptions/contracts';
 import { isPolish, routes } from '../../shared/routes.ts';
@@ -299,14 +299,14 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     const { row } = card;
     if (card.pending.has('subscription.command')) return;
     const dialog = el('dialog', { 'aria-label': context.t(labels[action]) }, el('h2', {}, context.t(labels[action])));
-    append(dialog, el('p', {}, careEffect(row, action, context.locale)));
+    const now = Date.now();
+    append(dialog, el('p', {}, careEffect(row, action, context.locale, now)));
     const close = () => { dialog.close(); dialog.remove(); };
     const fields: FieldSpec[] = [];
-    const timing = action === 'order_now' || action === 'reactivate' || action === 'resume' && row.action?.blockedReason === 'payment_expired';
-    if (timing) {
+    if (requiresChargeTimingConfirmation(row, action)) {
       append(dialog, el('p', {}, action === 'order_now'
         ? `${context.t('careOrderTiming')} ${care.terms.orderNowDelayMinutes}`
-        : `${context.t('careTiming')} ${new Date(Date.now() + care.terms.reactivateDelayDays * 86400000).toLocaleDateString(context.locale)}`));
+        : `${context.t('careTiming')} ${chargeTimingDate(row, action, care.terms.reactivateDelayDays, context.locale, now)}`));
       fields.push({ name: 'confirmedChargeTiming', label: 'careConfirmed', type: 'checkbox' });
     }
     if (action === 'pause') fields.push(duration());

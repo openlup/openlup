@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { configurations } from '../owned/store.config.ts';
 import { routes } from '../shared/routes.ts';
 import {
-  createCareWriteTracker, evaluateStarterSubscriptionAction, friendlyAccountError, needsUSAddressRegion,
+  careEffect, chargeTimingDate, createCareWriteTracker, evaluateStarterSubscriptionAction, friendlyAccountError, needsUSAddressRegion,
   normalizeOptionalFields, requiresChargeTimingConfirmation, resolveOrderRecoveryRoute, resolvePostAuthDestination, safeAccountReturn,
   shouldInvalidateSaveOffer, startOrderRecovery, submitCareCommand, timelineEventLabel,
 } from '../shared/account-client.ts';
@@ -63,6 +63,19 @@ test('post-auth destination rejects external or non-account redirects and priori
   assert.equal(safeAccountReturn(locale, '?sub=s1&other=drop'), `${account}?sub=s1`);
   assert.equal(resolveOrderRecoveryRoute({ orderId: 'o-1', status: 'dunning_retry' }, locale), `${routes.repair[locale]}?orderRef=o-1`);
   assert.equal(resolveOrderRecoveryRoute({ orderId: 'o-2', status: 'paid', paymentStatus: 'settled' }, locale), null);
+});
+
+test('expired-payment resume confirms the same cadence date as the review, even after a missed cycle', () => {
+  const now = Date.parse('2027-01-01T12:00:00Z');
+  for (const [next, expected] of [['2027-01-08', '2027-01-08'], ['2026-12-25', '2027-02-19']] as const) {
+    const sub = { ...baseSub, status: 'paused', action: { blockedReason: 'payment_expired' },
+      nextCycleAt: next + 'T12:00:00Z', cadenceDays: 56 };
+    const date = new Date(expected + 'T12:00:00Z').toLocaleDateString('en', { dateStyle: 'medium' });
+    assert.equal(chargeTimingDate(sub, 'resume', 2, 'en', now), date);
+    assert.ok(careEffect(sub, 'resume', 'en', now).includes(date));
+    assert.equal(chargeTimingDate(sub, 'reactivate', 2, 'en', now),
+      new Date('2027-01-03T12:00:00Z').toLocaleDateString('en', { dateStyle: 'medium' }));
+  }
 });
 
 test('charge-timing confirmation blocks order_now and reactivate unless explicitly confirmed', async () => {
