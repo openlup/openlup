@@ -128,23 +128,34 @@ export function composeAdminPortalActions(input: {
       const { orderId } = parsed.data;
       const result = await oms.getOrderDetail({ orderId });
       if (!result) return refused('starter_order_not_found');
-      const [purchase, groups, returns] = await Promise.all([
+      const [purchase, groups, returns, events] = await Promise.all([
         operatorPurchaseFacts(pool, result.order),
         pool.query(`WITH linked AS (
           SELECT cadence_days, status, subscription_id, cycle_id FROM public.subscription_purchase_group_links($1,NULL)
+        ), purchase AS (
+          SELECT * FROM linked UNION ALL
+          SELECT cadence_days, state, subscription_id, NULL FROM public.subscription_activations
+           WHERE order_id=$1 AND NOT EXISTS (SELECT 1 FROM linked)
         )
         SELECT g.cadence_days AS "cadenceDays", g.status, g.subscription_id AS "subscriptionId", g.cycle_id AS "cycleId",
-               s.next_cycle_at AS "nextCycleAt"
-          FROM (SELECT * FROM linked UNION ALL
-                SELECT cadence_days, state, subscription_id, NULL FROM public.subscription_activations
-                 WHERE order_id=$1 AND NOT EXISTS (SELECT 1 FROM linked)) g
-          LEFT JOIN public.subscriptions s ON s.id=g.subscription_id
-         ORDER BY g.cadence_days`, [orderId]),
+               s.status AS "subscriptionStatus", CASE WHEN s.status='active' THEN s.next_cycle_at END AS "nextCycleAt"
+          FROM (SELECT * FROM purchase UNION ALL
+                SELECT cadence_days, NULL, id, NULL FROM public.subscriptions
+                 WHERE id=$2 AND client_id=$3 AND NOT EXISTS (SELECT 1 FROM purchase)) g
+          LEFT JOIN public.subscriptions s ON s.id=g.subscription_id AND s.client_id=$3
+         ORDER BY g.cadence_days`, [orderId, result.order.subscription.subscriptionId, result.order.clientId]),
         pool.query(`SELECT id AS "returnRequestId", status, requested_at AS "requestedAt"
                       FROM public.commerce_return_requests WHERE order_id=$1 ORDER BY requested_at DESC,id DESC`, [orderId]),
+        pool.query(`SELECT outcome, max(occurred_at) AS "occurredAt" FROM public.payment_truth_events
+                     WHERE settlement_intent_id=$1 AND outcome IN ('captured','indeterminate')
+                     GROUP BY outcome ORDER BY outcome`, [result.order.payment.intentId]),
       ]);
+      const commitments = groups.rows.map(g => ({ ...g, nextCycleAt: g.nextCycleAt ? toIso(g.nextCycleAt) : null }));
+      const { subscription } = result.order;
       const detail = { ...result, order: { ...result.order, ...purchase,
-        groups: groups.rows.map(g => ({ ...g, nextCycleAt: g.nextCycleAt ? toIso(g.nextCycleAt) : null })),
+        groups: commitments,
+        subscription: { ...subscription, nextCycleAt: commitments.find(g => g.subscriptionId === subscription.subscriptionId)?.nextCycleAt ?? null },
+        paymentEvents: events.rows.map(e => ({ outcome: e.outcome, occurredAt: toIso(e.occurredAt) })),
         returns: returns.rows.map(r => ({ ...r, requestedAt: toIso(r.requestedAt) })),
       } };
       if (actor.commerceOperatorId) return success(detail);

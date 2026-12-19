@@ -9,6 +9,7 @@ import {
 import { OMS_CSV_EXPORT_MAX_ROWS } from "@openlup/platform/commerce/server";
 import { composeAdminPortalActions } from "../../examples/neutral-store/host/admin-composition.ts";
 import { customerDetailResult, omsGetOrderDetailResult } from "../../examples/neutral-store/shared/operator-operation-schemas.ts";
+import { activateNativePurchaseGroups } from "@openlup/platform/subscriptions";
 import { paidGroupOrder } from "./checkoutGroupFixture.js";
 import { createSessions } from "../../examples/neutral-store/host/sessions.ts";
 import { configurations } from "../../examples/neutral-store/owned/store.config.ts";
@@ -300,9 +301,23 @@ function adminActions() {
     actions[key]!(input, { actor, commandKey: randomUUID(), config: configurations.supplements! });
 }
 
+it("distinguishes captured and indeterminate events from settlement without exposing provider payloads", async () => {
+  const act = adminActions();
+  for (const fact of ["created", "captured", "indeterminate"] as const) {
+    const id = await order(markers[0]);
+    await moneyFact(id, fact);
+    const result = await act("operator.omsGetOrderDetail", { orderId: id });
+    if (!result.ok) throw new Error(result.code);
+    const { order: detail } = omsGetOrderDetailResult.parse(result.value);
+    expect(detail.payment.status).toBe("created");
+    expect(detail.paymentEvents).toEqual(fact === "created" ? [] : [{ outcome: fact, occurredAt: expect.any(String) }]);
+  }
+});
+
 it("joins only accepted bundle lines, group links, payment, returns and parcel-scoped tracking to the admitted order", async () => {
   const first = randomUUID(), next = randomUUID(), request = randomUUID();
-  const { orderId: id } = await paidGroupOrder({ owner, runtime });
+  const input = await paidGroupOrder({ owner, runtime });
+  const { orderId: id } = input;
   const { client_id: client } = (await owner.query("SELECT client_id FROM public.commerce_orders WHERE id=$1", [id])).rows[0];
   await owner.query(`INSERT INTO public.commerce_return_requests(id,order_id,reason_code,customer_note)
     VALUES($1,$2,'other','private-reason')`, [request, id]);
@@ -325,6 +340,23 @@ it("joins only accepted bundle lines, group links, payment, returns and parcel-s
     replacementChain: { supersededParcels: [{ fulfillmentOrderId: first, trackingReferences: [{ trackingNumber: "first" }] }] },
   });
   expect(JSON.stringify(result.value)).not.toMatch(/private-reason|priceId|quoteSnapshot/);
+  const activated = await activateNativePurchaseGroups(runtime, input);
+  const [short, long] = activated.groups;
+  const inspectGroups = async () => {
+    const current = await act("operator.omsGetOrderDetail", { orderId: id });
+    if (!current.ok) throw new Error(current.code);
+    return omsGetOrderDetailResult.parse(current.value).order.groups;
+  };
+  expect(await inspectGroups()).toMatchObject([
+    { subscriptionStatus: "active", nextCycleAt: expect.any(String) },
+    { subscriptionStatus: "active", nextCycleAt: expect.any(String) },
+  ]);
+  expect(await act("operator.subscriptionPause", { subscriptionId: short!.subscriptionId, reason: "Pause" })).toMatchObject({ ok: true });
+  expect(await act("operator.subscriptionCancel", { subscriptionId: long!.subscriptionId, reason: "Cancel" })).toMatchObject({ ok: true });
+  expect(await inspectGroups()).toMatchObject([
+    { status: "active", subscriptionStatus: "paused", nextCycleAt: null },
+    { status: "active", subscriptionStatus: "cancelled", nextCycleAt: null },
+  ]);
   const buyer = await act("operator.customerDetail", { customerId: client });
   if (!buyer.ok) throw new Error(buyer.code);
   expect(customerDetailResult.parse(buyer.value)).toMatchObject({ orders: [{ orderId: id }], consent: { marketingEmail: null } });

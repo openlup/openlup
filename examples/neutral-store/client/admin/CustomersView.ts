@@ -82,6 +82,7 @@ export function CustomersView({
     if (!mountedRef.current || listSeqRef.current !== seq || isAbortedResult(res, controller.signal)) return;
     if (!res.ok) {
       if (res.code === 'operator_required') { onUnauthorized(); return; }
+      setRows([]);
       setStatusMsg(res.code);
       return;
     }
@@ -233,7 +234,7 @@ export function CustomersView({
         ),
         h('h4', null, (locale as string) === 'pl' ? 'Subskrypcje' : 'Subscriptions'),
         detail.subscriptions.map(sub => h('div', { key: sub.subscriptionId, className: 'panel' },
-          h('p', null, `${sub.subscriptionId} · ${sub.status} · cadence ${sub.cadenceDays}d · next: ${sub.nextCycleAt ?? '—'}`),
+          h('p', null, `${sub.subscriptionId} · ${sub.status} · cadence ${sub.cadenceDays}d · next: ${sub.status === 'active' && sub.nextCycleAt ? sub.nextCycleAt : '—'}`),
           h('div', { className: 'actions' },
             h('button', { type: 'button', disabled: busy, onClick: () => void runSubMutation('operator.subscriptionPause', sub.subscriptionId) }, 'Pause'),
             h('button', { type: 'button', disabled: busy, onClick: () => void runSubMutation('operator.subscriptionResume', sub.subscriptionId) }, 'Resume'),

@@ -557,7 +557,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
       fulfillmentStatus: 'packed' | 'label_created' | null;
       createdAt: string;
     }> = [
-      { orderId: fxOrder1, orderNumber: 'OL-1001', status: 'paid', mode: 'one_time', paymentStatus: 'succeeded', fulfillmentStatus: 'packed', createdAt: fxIso(-1) },
+      { orderId: fxOrder1, orderNumber: 'OL-1001', status: 'paid', mode: 'subscription_cycle', paymentStatus: 'succeeded', fulfillmentStatus: 'packed', createdAt: fxIso(-1) },
       { orderId: fxOrder2, orderNumber: 'OL-1002', status: 'pending_payment', mode: 'subscription_cycle', paymentStatus: 'failed', fulfillmentStatus: null, createdAt: fxIso(-2) },
     ];
     return base.map(o => {
@@ -653,7 +653,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
             { lineKey: 'extra', sku: 'A', quantity: 1, mode: 'one_time' },
           ],
           bundleComponents: ['b1_1_1', 'b1_1_2'].map(lineKey => ({ lineKey, bundleCode: 'PAIR', bundleLineKey: 'set', bundleIndex: 1 })),
-          groups: [{ cadenceDays: 28, subscriptionId: fxSub1, cycleId: null, status: 'active', nextCycleAt: fxSubNextCycleAt }],
+          paymentEvents: [{ outcome: 'captured', occurredAt: item.createdAt }],
         } : {}),
         shippingAddress: { id: '31313131-3131-4313-8313-313131313131', label: 'Home', line1: '100 Fixture Ave', line2: null, city: 'Warsaw', postalCode: '00-001', country: config.market.country, recipientName: 'Jan Kowalski', contactPhone: null, companyName: null, taxId: null, deliveryNotes: null, courierInstructions: null },
         billingAddress: null,
@@ -673,7 +673,11 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
           productSnapshot: {},
           variantSnapshot: null,
         }],
-        subscription: { subscriptionId: item.mode === 'subscription_cycle' ? fxSub1 : null, subscriptionCycleId: null, subscriptionCycleStatus: null, nextCycleAt: fxSubNextCycleAt, cyclePaidAt: null },
+        groups: [{ cadenceDays: 28, subscriptionId: fxSub1, cycleId: null, status: orderId === fxOrder1 ? 'active' : null,
+          subscriptionStatus: fxSubStatus, nextCycleAt: fxSubStatus === 'active' ? fxSubNextCycleAt : null }],
+        subscription: { subscriptionId: fxSub1, subscriptionCycleId: orderId === fxOrder1 ? '71717171-7171-4717-8717-717171717171' : null,
+          subscriptionCycleStatus: orderId === fxOrder1 ? 'paid' : null,
+          nextCycleAt: fxSubStatus === 'active' ? fxSubNextCycleAt : null, cyclePaidAt: null },
         fulfillmentEligibility: { allowed: activeHolds.length === 0 && item.paymentStatus === 'succeeded', reason: activeHolds.length > 0 ? 'active_hold' : null },
         inventory: { status: 'reserved' as const, reservationId: null, reservationStatus: 'reserved' as const, expiresAt: null, locationId: null, locationCode: null },
         fulfillment: {
@@ -712,7 +716,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
         },
         holds,
         operations,
-        payment: { intentId: null, paymentId: null, status: item.paymentStatus, activeAttemptId: null, providerPaymentId: null, updatedAt: item.createdAt },
+        payment: { intentId: orderId === fxOrder1 ? '72727272-7272-4727-8727-727272727272' : null, paymentId: null, status: item.paymentStatus, activeAttemptId: null, providerPaymentId: null, updatedAt: item.createdAt },
         paymentAttempts: [],
         paymentTransitions: [],
         communicationDeliveries: [],

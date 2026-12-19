@@ -6718,6 +6718,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/commerce/server/postgres/omsOrderVisibility.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/commerce/server/postgres/providerExceptionHoldTypes.ts",
       "class": "public-output"
     },

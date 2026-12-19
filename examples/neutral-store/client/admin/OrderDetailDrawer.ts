@@ -18,20 +18,27 @@ function OrderEvidence({ detail, locale }: { detail: OmsOrderDetailPayload; loca
       ' · ', [status, ...tracking.map(ref => ref.trackingNumber)].filter(Boolean).join(' · '));
   return h('section', { 'data-testid': 'oms-evidence' },
     h('h4', null, pl ? 'Zakup' : 'Purchase'),
-    h('ul', null, lines.length ? lines.map(line => {
+    lines.length ? h('ul', null, lines.map(line => {
       const part = detail.bundleComponents?.find(component => component.lineKey === line.key);
       return h('li', { key: line.key, 'data-line-key': line.key },
         part ? `${part.bundleCode} · ${part.bundleLineKey} #${part.bundleIndex} — ` : '', line.text);
-    }) : detail.lines.map(line => h('li', { key: line.id },
+    })) : null,
+    lines.length ? h('h5', null, pl ? 'Kwoty pozycji zamówienia' : 'Order line totals') : null,
+    h('ul', { 'data-testid': 'oms-line-totals' }, detail.lines.map(line => h('li', { key: line.id },
       `${line.title ?? line.sku ?? line.id} × ${line.quantity} — ${formatMinorMoney(line.effectiveTotal.amountMinor, line.effectiveTotal.currency, locale)}`))),
     detail.groups?.map(group => h('p', { key: group.cadenceDays },
-      [pl ? `Co ${group.cadenceDays} dni` : `Every ${group.cadenceDays} days`, group.status,
-        group.subscriptionId, group.cycleId, group.nextCycleAt && (pl ? 'Kolejne obciążenie ' : 'Next charge ') + group.nextCycleAt]
+      [pl ? `Co ${group.cadenceDays} dni` : `Every ${group.cadenceDays} days`,
+        group.status && (pl ? 'Aktywacja · ' : 'Activation · ') + group.status,
+        group.subscriptionStatus && (pl ? 'Subskrypcja · ' : 'Subscription · ') + group.subscriptionStatus,
+        group.subscriptionId, group.cycleId,
+        group.subscriptionStatus === 'active' && group.nextCycleAt && (pl ? 'Następny cykl · ' : 'Next cycle · ') + group.nextCycleAt]
         .filter(Boolean).join(' · '))),
-    subscription.subscriptionId ? h('p', null, [pl ? 'Odnowienie' : 'Renewal', subscription.subscriptionId,
-      subscription.subscriptionCycleId, subscription.subscriptionCycleStatus, subscription.nextCycleAt].filter(Boolean).join(' · ')) : null,
-    payment.intentId ? h('p', null, [pl ? 'Płatność' : 'Payment', payment.intentId, payment.providerPaymentId, payment.updatedAt]
+    subscription.subscriptionCycleId ? h('p', null, [pl ? 'Cykl zamówienia' : 'Order cycle', subscription.subscriptionId,
+      subscription.subscriptionCycleId, subscription.subscriptionCycleStatus].filter(Boolean).join(' · ')) : null,
+    payment.intentId ? h('p', null, [pl ? 'Zlecenie płatności' : 'Payment intent', payment.status, payment.intentId, payment.providerPaymentId, payment.updatedAt]
       .filter(Boolean).join(' · ')) : null,
+    detail.paymentEvents?.map(event => h('p', { key: event.outcome }, pl ? 'Zdarzenie płatności' : 'Payment event',
+      ' · ', event.outcome, ' · ', event.occurredAt)),
     detail.refunds?.map((refund, index) => h('p', { key: index }, pl ? 'Zwrot pieniędzy' : 'Refund',
       ' · ', refund.status, ' · ', formatMinorMoney(refund.amountMinor, refund.currency, locale))),
     detail.returns?.map(r => h('p', { key: r.returnRequestId },

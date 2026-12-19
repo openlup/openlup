@@ -31,7 +31,7 @@ import {
   type CommerceOmsReadPort,
 } from "../../oms/omsPorts.js";
 import { COMMERCE_CONTRACT_VERSION } from "../../../pricing/contracts/index.js";
-import { NOT_WITHDRAWN } from "./omsControlPlane.js";
+import { NOT_WITHDRAWN } from "./omsOrderVisibility.js";
 import type { BackfillRow } from "./providerExceptionHoldTypes.js";
 import type { PgQueryExecutor } from "../../../data/index.js";
 

@@ -952,10 +952,18 @@ In the managed `/admin` workspace, search Orders by order number, ID, source
 reference or customer email. The matching count covers the filtered list.
 Attention, holds, readiness and payment issues describe the displayed page.
 CSV uses the same filters and order across pages in one database snapshot.
-Narrow the search if more than 5,000 orders match.
+Narrow the search if more than 5,000 orders match. If a page fails to load,
+use **Retry** to read that page again with the same filters.
 
 Inspect an order to see its buyer, accepted bundle components and one-time
 items, recurring groups, payments, returns and parcel history when available.
+Compare the accepted items with the order line totals. Activation describes
+the purchase. Subscription shows the current state, with a scheduled next
+cycle only for active subscriptions. An order cycle can be the first paid
+cycle. Check the payment intent status for settlement. The drawer separately
+shows the latest captured and indeterminate events when available, even
+when settlement is still pending.
+
 The buyer link opens recent orders and subscriptions. Consent is unknown
 when the host has no evidence. Order and customer links use `?order=<uuid>`
 and `?customer=<uuid>` and require an operator session. Links to the support,

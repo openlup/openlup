@@ -23,11 +23,12 @@ export function OrdersView({
   const pl = (locale as string) === 'pl';
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
-  const [orders, setOrders] = useState<Orders['orders']>([]);
-  const [summary, setSummary] = useState<Orders['summaryCounts'] | null>(null);
-  const [totalCount, setTotalCount] = useState(0);
   const [page, setPage] = useState(1);
+  const [result, setResult] = useState<{ search: string; statusFilter: string; data: Orders } | null>(null);
+  const current = result?.search === search && result.statusFilter === statusFilter && result.data.page === page ? result.data : null;
+  const { orders = [], summaryCounts: summary, totalCount = 0 } = current ?? {};
   const [selectedDetail, setSelectedDetail] = useState<OmsOrderDetailPayload | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -50,15 +51,16 @@ export function OrdersView({
     };
   }, []);
 
-  const loadOrders = useCallback(async (targetPage = page) => {
+  const loadOrders = useCallback(async () => {
     listAbortRef.current?.abort();
     const controller = new AbortController();
     listAbortRef.current = controller;
     const seq = ++listSeqRef.current;
     setLoading(true);
+    setListError(null);
     setMessage(null);
     const res = await callAdminOp('operator.omsListOrders', {
-      page: targetPage,
+      page,
       pageSize,
       ...(search.trim() ? { search: search.trim() } : {}),
       ...(statusFilter ? { status: statusFilter as never } : {}),
@@ -67,19 +69,23 @@ export function OrdersView({
     if (!mountedRef.current || listSeqRef.current !== seq || isAbortedResult(res, controller.signal)) return;
     setLoading(false);
     if (!res.ok) {
+      setResult(null);
       if (res.code === 'operator_required') { onUnauthorized(); return; }
-      setMessage(res.code);
+      setListError(res.code);
       return;
     }
-    const val = res.value as Orders;
-    setOrders(val.orders);
-    setSummary(val.summaryCounts);
-    setTotalCount(val.totalCount);
+    const data = res.value as Orders;
+    if (data.page !== page || data.pageSize !== pageSize) {
+      setResult(null);
+      setListError('starter_response_invalid');
+      return;
+    }
+    setResult({ search, statusFilter, data });
   }, [locale, onUnauthorized, page, search, statusFilter]);
 
   useEffect(() => {
-    void loadOrders(page);
-  }, [loadOrders, page]);
+    void loadOrders();
+  }, [loadOrders]);
 
   async function openDetail(orderId: string, captureTrigger = true) {
     if (captureTrigger) {
@@ -145,8 +151,8 @@ export function OrdersView({
 
   function submitSearch(event: FormEvent) {
     event.preventDefault();
-    setPage(1);
-    void loadOrders(1);
+    if (page === 1) void loadOrders();
+    else setPage(1);
   }
 
   return h('section', { className: 'panel', 'data-testid': 'oms-orders-view' },
@@ -180,6 +186,8 @@ export function OrdersView({
       h('button', { type: 'button', disabled: exporting, 'data-testid': 'oms-export-csv', onClick: exportCsv }, (locale as string) === 'pl' ? 'Eksport CSV' : 'Export CSV'),
     ),
     message ? h('p', { role: 'status' }, message) : null,
+    listError ? h('p', { role: 'status' }, listError, ' ',
+      h('button', { type: 'button', onClick: () => void loadOrders() }, pl ? 'Ponów' : 'Retry')) : null,
     h('table', { 'data-testid': 'oms-orders-table' },
       h('thead', null,
         h('tr', null,
@@ -222,7 +230,7 @@ export function OrdersView({
         onClose: closeDetail,
         onMutated: async () => {
           const orderId = selectedDetail.orderId;
-          await loadOrders(page);
+          await loadOrders();
           if (!mountedRef.current || activeOrderIdRef.current !== orderId) return false;
           return openDetail(orderId, false);
         },
