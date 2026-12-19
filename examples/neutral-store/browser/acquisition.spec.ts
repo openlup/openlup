@@ -28,7 +28,7 @@ import { test, expect, type BrowserContext, type Page, type Locator } from '@pla
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { createPageHandle } from '@openlup/platform/storefront/testing';
 import { copy } from '../owned/copy.ts';
-import { routes } from '../shared/routes.ts';
+import { isPolish, routes } from '../shared/routes.ts';
 import { readClientUnit } from '../client-unit.mjs';
 import { clientBuildHeader } from '../host/client-builds.ts';
 import { checkoutScopeHeader } from '../shared/api.ts';
@@ -1817,7 +1817,7 @@ for (const locale of market.locales) {
     for (const [name,value] of Object.entries({ recipientName: 'Example Customer',line1: 'Example Street 2',postalCode: '00-001',city: 'Example City',phone: '+999123456789' })) await form.locator(`[name=${name}]`).fill(value);
     await form.getByRole('button', { name: copy[locale].save, exact: true }).click();
     await expect(form).toContainText('payment_blocked');
-    await expect(cardFor(page, f)).toContainText(locale === 'pl' ? 'Sprawdź ponownie po zakończeniu przetwarzania.' : 'Check again after processing.');
+    await expect(cardFor(page, f)).toContainText(isPolish(locale) ? 'Sprawdź ponownie po zakończeniu przetwarzania.' : 'Check again after processing.');
     await accessible(form);
   });
   for (const mode of ['one_time','subscription'] as const) test(`${locale}: recovery extension ${mode} expired-policy Pay creates one replacement and one attempt, then pays it`, async ({ page }) => {

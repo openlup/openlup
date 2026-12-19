@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { configurations } from '../owned/store.config.ts';
+import { configuredLocales } from '../shared/locales.ts';
 import { routes } from '../shared/routes.ts';
 import {
   addressRemedy, careEffect, chargeTimingDate, createCareWriteTracker, evaluateStarterSubscriptionAction, friendlyAccountError, needsUSAddressRegion,
@@ -15,18 +16,21 @@ const baseSub: PortalSubscription = {
   payment: { healthState: 'healthy' }, pause: null, winback: null, saveOfferGeneration: 'a'.repeat(64),
 };
 
-test('address remedies distinguish cycle locks and invalid inputs from payment and offer errors', () => {
+for (const locale of configuredLocales) test(`${locale}: address remedies distinguish cycle locks and invalid inputs from payment and offer errors`, () => {
+  const expected = {
+    en: { lock: /locked.*after processing/u, address: /address/u, saved: /Reload/u, region: /state or region/u, payment: /payment method/u },
+    pl: { lock: /zablokowana.*po zakończeniu przetwarzania/u, address: /adres/u, saved: /Wczytaj/u, region: /stan lub region/u, payment: /metodę płatności/u },
+  }[locale];
   for (const [op, lock] of [['subscription.address', 'payment_blocked'], ['subscription.savedAddress', 'starter_payment_blocked']] as const) {
-    assert.match(addressRemedy(op, lock, 'en')!, /locked.*after processing/u);
-    assert.match(addressRemedy(op, lock, 'pl')!, /zablokowana/u);
-    assert.match(addressRemedy(op, 'starter_input_invalid', 'en')!, /address/u);
-    assert.equal(addressRemedy(op, 'starter_subscription_stale', 'en'), undefined);
+    assert.match(addressRemedy(op, lock, locale)!, expected.lock);
+    assert.match(addressRemedy(op, 'starter_input_invalid', locale)!, expected.address);
+    assert.equal(addressRemedy(op, 'starter_subscription_stale', locale), undefined);
   }
-  assert.match(addressRemedy('subscription.savedAddress', 'starter_address_invalid', 'en')!, /Reload/u);
-  assert.match(addressRemedy('subscription.address', 'starter_input_invalid', 'en')!, /state or region/u);
-  assert.equal(addressRemedy('subscription.acceptSaveOffer', 'starter_input_invalid', 'en'), undefined);
-  assert.equal(addressRemedy('subscription.command', 'payment_blocked', 'en'), undefined);
-  assert.match(friendlyAccountError('payment_blocked', 'en'), /payment method/u);
+  assert.match(addressRemedy('subscription.savedAddress', 'starter_address_invalid', locale)!, expected.saved);
+  assert.match(addressRemedy('subscription.address', 'starter_input_invalid', locale)!, expected.region);
+  assert.equal(addressRemedy('subscription.acceptSaveOffer', 'starter_input_invalid', locale), undefined);
+  assert.equal(addressRemedy('subscription.command', 'payment_blocked', locale), undefined);
+  assert.match(friendlyAccountError('payment_blocked', locale), expected.payment);
 });
 
 test('save-offer invalidates on generation drift or non-cancellable status', () => {
@@ -79,16 +83,16 @@ test('post-auth destination rejects external or non-account redirects and priori
   assert.equal(resolveOrderRecoveryRoute({ orderId: 'o-2', status: 'paid', paymentStatus: 'settled' }, locale), null);
 });
 
-test('expired-payment resume confirms the same cadence date as the review, even after a missed cycle', () => {
+for (const locale of configuredLocales) test(`${locale}: expired-payment resume confirms the same cadence date as the review, even after a missed cycle`, () => {
   const now = Date.parse('2027-01-01T12:00:00Z');
   for (const [next, expected] of [['2027-01-08', '2027-01-08'], ['2026-12-25', '2027-02-19']] as const) {
     const sub = { ...baseSub, status: 'paused', action: { blockedReason: 'payment_expired' },
       nextCycleAt: next + 'T12:00:00Z', cadenceDays: 56 };
-    const date = new Date(expected + 'T12:00:00Z').toLocaleDateString('en', { dateStyle: 'medium' });
-    assert.equal(chargeTimingDate(sub, 'resume', 2, 'en', now), date);
-    assert.ok(careEffect(sub, 'resume', 'en', now).includes(date));
-    assert.equal(chargeTimingDate(sub, 'reactivate', 2, 'en', now),
-      new Date('2027-01-03T12:00:00Z').toLocaleDateString('en', { dateStyle: 'medium' }));
+    const date = new Date(expected + 'T12:00:00Z').toLocaleDateString(locale, { dateStyle: 'medium' });
+    assert.equal(chargeTimingDate(sub, 'resume', 2, locale, now), date);
+    assert.ok(careEffect(sub, 'resume', locale, now).includes(date));
+    assert.equal(chargeTimingDate(sub, 'reactivate', 2, locale, now),
+      new Date('2027-01-03T12:00:00Z').toLocaleDateString(locale, { dateStyle: 'medium' }));
   }
 });
 
