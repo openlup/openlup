@@ -18,7 +18,7 @@ import { destinationV2Capabilities } from '@openlup/platform/commerce/server/des
 import type { TaxCalculationPortV1 } from '@openlup/platform/tax';
 import type { PgQueryExecutor } from '@openlup/platform/data';
 import { sandboxRecoveryPolicy } from '../owned/acquisition-policy.ts';
-import type { SubscriptionCommand } from '@openlup/platform/subscriptions/contracts';
+import type { RenewalFrozenSnapshot, SubscriptionCommand } from '@openlup/platform/subscriptions/contracts';
 import {
   createNativeRenewalCodec,
   createPostgresProviderRenewalBinding,
@@ -123,7 +123,7 @@ async function readRenewalReceipt(pool: pg.Pool, actor: VerifiedActor, orderId: 
     WHERE o.id=$1 AND c.id=$2 AND c.principal_id=$3 AND o.renewal_operation_id IS NOT NULL
       AND o.status IN ('paid','fulfilled')`, [orderId, actor.customerRef, actor.principalRef]);
   if (!row) return null;
-  let cycle;
+  let cycle: RenewalFrozenSnapshot;
   try { cycle = createNativeRenewalCodec().decode(row.snapshot); }
   catch { return refused('native_account_order_money_unavailable'); }
   const price = cycle.pricingSnapshot;
@@ -134,7 +134,7 @@ async function readRenewalReceipt(pool: pg.Pool, actor: VerifiedActor, orderId: 
   const frozen = cycle.orderSnapshot.lines;
   // The base writer inserts in array order. The discount writer retains source ordinals.
   const sources = new Map(frozen.map((line, index) => [price.discountAmountMinor ? line.lineOrdinal : index + 1, { ...line }]));
-  const lines = [];
+  const lines: Array<CustomerOrderHistoryRow & { id: string; variant_snapshot: { sku: string } }> = [];
   let discount = 0;
   for (const item of row.items) {
     const source = sources.get(item.ordinal);
