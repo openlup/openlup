@@ -1627,9 +1627,44 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
       expect(await paymentEvent(request, false, { refund: true, account: 'acct_other' })()).toMatchObject({ status: 503 });
       expect(await paymentEvent(request, false, { refund: true })()).toMatchObject({ status: 503 });
       expect(taxLifecycle.stats()).toEqual(beforeRefund);
-      expect((await installer!.query(`SELECT op.state, item.quantity FROM public.subscription_renewal_operations op
+      const sold = (await installer!.query(`SELECT op.state, item.quantity, item.id, item.order_id FROM public.subscription_renewal_operations op
         JOIN public.commerce_orders o ON o.renewal_operation_id=op.id JOIN public.commerce_order_items item ON item.order_id=o.id
-        WHERE op.id=$1`, [op.id])).rows).toEqual([{ state: 'succeeded', quantity: 1 }]);
+        WHERE op.id=$1`, [op.id])).rows;
+      expect(sold).toEqual([{ state: 'succeeded', quantity: 1, id: expect.any(String), order_id: expect.any(String) }]);
+      if (index === 2) {
+        const { order_id: orderId, id: orderItemId } = sold[0]!;
+        const principalRef = randomUUID();
+        const customerRef = (await installer!.query(`UPDATE public.clients SET principal_id=$2
+          WHERE id=(SELECT client_id FROM public.subscriptions WHERE id=$1) RETURNING id`, [sub, principalRef])).rows[0].id;
+        const owner = { config, actor: { ...actor, principalRef, customerRef }, commandKey: randomUUID() };
+        const other = { ...owner, actor: { ...owner.actor, principalRef: randomUUID() } };
+        const tasks = { orderId, includeItems: true };
+        const detail = { orderRef: orderId, locale: 'en' };
+        const total = { currency: 'USD', amountMinor: 5899 };
+        const selected = await bindings.actions['account.orders'](tasks, owner);
+        expect(selected).toMatchObject({ ok: true, value: { order: {
+          orderId, total, returns: [], items: [{ orderItemId, quantity: 1, sku, requestKey: 'return-item-' + orderItemId }],
+        } } });
+        const receipt = await bindings.actions['account.orderDetail'](detail, owner);
+        expect(receipt).toMatchObject({ ok: true, value: { order: {
+          orderId, total, subtotal: { amountMinor: 5000 }, shipping: { amountMinor: 500 }, tax: { amountMinor: 399 },
+          lines: [{ lineId: orderItemId, title: sku, quantity: 1, unitPrice: { amountMinor: 5000 }, total: { amountMinor: 5000 } }],
+        } } });
+        const schemas = await installed('shared/account-operation-schemas.ts');
+        schemas.accountOrder.parse(selected.value);
+        schemas.orderDetailResult.parse(receipt.value);
+        expect(await bindings.actions['account.orders'](tasks, other)).toEqual({ ok: false, code: 'starter_order_not_found' });
+        expect(await bindings.actions['account.orderDetail'](detail, other)).toEqual({ ok: false, code: 'starter_order_not_found' });
+        // The same paid total cannot excuse a missing original position.
+        await installer!.query('UPDATE public.commerce_order_items SET line_ordinal=2 WHERE id=$1', [orderItemId]);
+        try {
+          const denied = { ok: false, code: 'starter_order_lines_unavailable' };
+          expect(await bindings.actions['account.orders'](tasks, owner)).toEqual(denied);
+          expect(await bindings.actions['account.orderDetail'](detail, owner)).toEqual(denied);
+        } finally {
+          await installer!.query('UPDATE public.commerce_order_items SET line_ordinal=1 WHERE id=$1', [orderItemId]);
+        }
+      }
     }
     decline = true;
     await makeDue(1);

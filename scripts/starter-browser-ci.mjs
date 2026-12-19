@@ -807,6 +807,7 @@ const nativeScaffoldTests = [
   'scaffold sends the current acquisition quote token to native checkout',
   'scaffold refuses native checkout after sign-in changes the buyer scope',
   'scaffold opens the account-selected native order after a recovery link',
+  'en: returns portal starts from a paid position and restores its receipt in a new session',
   'en: recovery extension one_time expired-policy Pay creates one replacement and one attempt, then pays it',
   'scaffold account handoff reaches completion with the just-issued credential while tab storage throws',
 ];

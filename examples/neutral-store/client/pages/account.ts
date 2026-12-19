@@ -37,7 +37,7 @@ export function accountPage(context: PageContext): HTMLElement {
     communicationChoices(context),
     nativeActions(context, ['N5', 'N6', 'N8', 'N9']),
     actionForm(context, { operation: 'auth.signOut', submit: 'signOut' }));
-  watchAccountSession(() => page.isConnected);
+  context.onDispose(watchAccountSession(() => page.isConnected));
   return page;
 }
 
