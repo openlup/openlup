@@ -1394,7 +1394,8 @@ describe.sequential('binds a mixed test card capture to its original card and re
   });
 
   it('resumes and renews a mixed cart', () => exerciseCard('mixed'), 120_000);
-  it('restores partially activated purchase groups', () => exerciseCard('restore'), 120_000);
+  // Only this case provisions a second store and replays its restore before renewing the original.
+  it('restores partially activated purchase groups', () => exerciseCard('restore'), 240_000);
   it('fences a group before its method receipt', () => exerciseCard('fence'), 120_000);
   it('renews choice boxes alone and in groups', () => exerciseCard('boxes'), 120_000);
 });
