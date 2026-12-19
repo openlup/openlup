@@ -61,16 +61,44 @@ it("admin dunning lists only unresolved renewals, with the recorded retry schedu
   const original = await prepareOriginal(h.pool, f);
   const context = { config: configurations.supplements!, actor: { operatorRef: randomUUID(), customerRef: null }, commandKey: randomUUID() };
   let queued = 0;
+  let claimRetry = false;
   const actions = composeAdminPortalActions({ pool: h.pool, sessions: createSessions(false), authorizeOperator: async () => true,
-    retryDunning: async () => { queued++; return { ok: true, queued: true, status: "pending" }; } });
+    retryDunning: async ({ operationId, prepareKey }) => {
+      if (claimRetry) {
+        const prepared = await call(h.pool, "subscription_retry_prepare", [operationId, prepareKey, request({ ...f, original })]);
+        expect(prepared.execute).toBe(true);
+        queued++;
+      }
+      return { ok: true, queued: true, status: "pending" };
+    } });
   const list = async () => {
     const result = await actions["operator.dunningList"]!({}, context);
     if (!result.ok) throw new Error(result.code);
-    return dunningListResult.parse(result.value);
+    const page = dunningListResult.parse(result.value);
+    expect(await actions["operator.systemDiagnostics"]!({}, context)).toMatchObject({ ok: true, value: { failedRenewalCount: page.totalCount } });
+    return page;
   };
   const retry = () => actions["operator.dunningRetry"]!({ operationId: f.operation }, context);
   expect(await list()).toMatchObject({ items: [], totalCount: 0 });
   expect(await retry()).toMatchObject({ ok: false });
+  const stock = await renewal(h.pool, 0);
+  await call(h.pool, "fulfillment_reserve_subscription_renewal", [stock.operation, stock.token, 900, AT]);
+  expect(await call(h.pool, "subscription_stock_wait_recover_refusal", [stock.operation, stock.fingerprint, "worker", later(1)]))
+    .toMatchObject({ waiting: true });
+  expect(await list()).toMatchObject({ items: [{ operationId: stock.operation, state: "refused", failureCode: "inventory_unavailable" }], totalCount: 1 });
+  await h.pool.query("UPDATE public.subscriptions SET next_cycle_at=$2 WHERE id=$1", [stock.subscription, later(24)]);
+  expect(await call(h.pool, "subscription_stock_wait_job_close_stale_bounded", [10, later(2)])).toBe(1);
+  expect(await list()).toMatchObject({ items: [], totalCount: 0 });
+
+  const claimed = await renewal(h.pool);
+  const actor = randomUUID();
+  for (const action of ["pause", "resume"]) {
+    expect(await call(h.pool, "subscription_command_apply", [actor, claimed.client, randomUUID(), claimed.subscription,
+      action, {}, later(action === "pause" ? 1 : 2)])).toMatchObject({ status: "applied" });
+    expect((await h.pool.query("SELECT state, terminal_reason FROM public.subscription_renewal_operations WHERE id=$1", [claimed.operation])).rows)
+      .toEqual([{ state: "refused", terminal_reason: "subscription_paused" }]);
+    expect(await list()).toMatchObject({ items: [], totalCount: 0 });
+  }
   await call(h.pool, "commerce_record_subscription_renewal_outcome",
     [f.operation, randomUUID(), f.fingerprint, "refused", "original-ack", "declined", AT]);
   expect(await list()).toMatchObject({ items: [{ state: "refused", attemptCount: null, nextRetryAt: null }] });
@@ -84,12 +112,13 @@ it("admin dunning lists only unresolved renewals, with the recorded retry schedu
       await h.pool.query("UPDATE public.subscription_retry_obligations SET next_retry_at=now()+interval '1 day' WHERE renewal_operation_id=$1", [f.operation]);
       expect(await retry()).toMatchObject({ ok: false });
       await h.pool.query("UPDATE public.subscription_retry_obligations SET next_retry_at=now() WHERE renewal_operation_id=$1", [f.operation]);
+      expect(await retry()).toMatchObject({ ok: false, code: "starter_dunning_retry_unconfirmed" });
+      claimRetry = true;
       expect(await retry()).toMatchObject({ ok: true, value: { queued: true, status: "pending" } });
-      await h.pool.query("UPDATE public.subscription_retry_obligations SET next_retry_at=$2 WHERE renewal_operation_id=$1", [f.operation, next]);
     }
     if (!next) { expect(sequence).toBe(3); break; }
     at = next;
-    await call(h.pool, "subscription_retry_prepare", [f.operation, randomUUID(), request({ ...f, original }), at]);
+    if (sequence > 0) await call(h.pool, "subscription_retry_prepare", [f.operation, randomUUID(), request({ ...f, original }), at]);
     expect(await list()).toMatchObject({ items: [], totalCount: 0 });
     expect(await retry()).toMatchObject({ ok: false });
   }

@@ -1187,6 +1187,7 @@ test('admin metadata and dunning read failures cannot stand in for an active adm
   for (const [name, code] of [
     ['operator.workspaceMetadata', 'operator_metadata_unavailable'],
     ['operator.dunningList', 'operator_dunning_unavailable'],
+    ['operator.systemDiagnostics', 'operator_diagnostics_unavailable'],
   ] as const) {
     assert.deepEqual(await actions[name]!({}, customer), { ok: false, code: 'operator_required' });
     assert.deepEqual(await actions[name]!({}, operator), { ok: false, code });

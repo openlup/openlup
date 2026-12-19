@@ -18,6 +18,7 @@ export function DunningView({
   const pl = (locale as string) === 'pl';
   const [items, setItems] = useState<readonly DunningItem[] | null>(null);
   const [failed, setFailed] = useState(false);
+  const queuedAttempts = useRef(new Map<string, number | null>());
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const mountedRef = useRef(true);
@@ -44,7 +45,9 @@ export function DunningView({
     if (!mountedRef.current || isAbortedResult(res, effective)) return;
     if (!res.ok && res.code === 'operator_required') return onUnauthorized();
     if (!res.ok || !isOperationValue('operator.dunningList', res.value)) return setFailed(true);
-    setItems(res.value.items);
+    setItems(res.value.items.map(item => queuedAttempts.current.get(item.operationId) === item.attemptCount
+      ? { ...item, state: 'retry_queued', retryEligible: false, nextRetryAt: null }
+      : item));
   }, [locale, onUnauthorized]);
 
   useEffect(() => {
@@ -53,7 +56,7 @@ export function DunningView({
     return () => controller.abort();
   }, [load]);
 
-  async function retry(operationId: string) {
+  async function retry({ operationId, attemptCount }: DunningItem) {
     if (busy || !canRetry) return;
     setBusy(true);
     const res = await callAdminOp('operator.dunningRetry', { operationId, locale });
@@ -64,6 +67,7 @@ export function DunningView({
     if (!isOperationValue('operator.dunningRetry', res.value) || res.value.operationId !== operationId) {
       setMsg(pl ? 'Nie udało się potwierdzić wyniku.' : 'Could not confirm the retry outcome.');
     } else {
+      if (res.value.queued) queuedAttempts.current.set(operationId, attemptCount);
       setMsg(res.value.queued ? (pl ? 'Próbę zlecono. Płatność oczekuje.' : 'Retry queued. Payment pending.') : res.value.status);
     }
     await load();
@@ -94,7 +98,7 @@ export function DunningView({
           type: 'button',
           disabled: busy,
           'data-testid': `dunning-retry-${item.operationId}`,
-          onClick: () => void retry(item.operationId),
+          onClick: () => void retry(item),
         }, pl ? 'Ponów próbę' : 'Retry renewal') : null,
       )),
     ),

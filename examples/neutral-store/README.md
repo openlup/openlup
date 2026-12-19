@@ -377,6 +377,17 @@ until connected. To disable one, remove its binding, restart and reload the
 workspace. Check that the corresponding control explains why it is unavailable.
 The fixture simulates these integrations.
 
+A connected `retryDunning` handler must claim the attempt through
+`subscription_retry_prepare` with the supplied `prepareKey`. Queue work only
+when the owner returns `execute: true`. Reuse the same request for a replay and
+never dispatch it twice. Commit the claim before reporting `queued: true`.
+The portal checks the preparation receipt and reports an unconfirmed retry
+if the claim is missing. Check the owner’s records before trying again.
+
+The native `operator.privacyListRequests` shows completed erasures only.
+To offer export approval or erasure in the workspace, also supply a list
+of pending requests for the corresponding action.
+
 With `publicOrigin` set, a probe using the ordinary loopback Host receives
 `starter_local_host_required`. Lifecycle's internal probe connects privately and
 sends the configured Host; any external health probe must also send that Host.

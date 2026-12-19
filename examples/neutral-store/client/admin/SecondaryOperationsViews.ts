@@ -236,6 +236,8 @@ export function DiagnosticsAndActionsView({
   readonly extensions: AdminWorkspaceExtensions;
   readonly onUnauthorized: () => void;
 }) {
+  const pl = (locale as string) === 'pl';
+  const [diagFailed, setDiagFailed] = useState(false);
   const [diag, setDiag] = useState<{ checkedAt: string; pendingOutboxCount: number; failedRenewalCount: number; activeHoldsCount: number; activeOperatorsCount: number } | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -257,9 +259,12 @@ export function DiagnosticsAndActionsView({
       abortRef.current?.abort();
       abortRef.current = controller;
     }
+    setDiagFailed(false);
+    setDiag(null);
     const res = await callAdminOp('operator.systemDiagnostics', { locale }, { signal: effective });
     if (!mountedRef.current || isAbortedResult(res, effective)) return;
-    if (!res.ok) { if (res.code === 'operator_required') onUnauthorized(); return; }
+    if (!res.ok && res.code === 'operator_required') return onUnauthorized();
+    if (!res.ok) return setDiagFailed(true);
     setDiag(res.value as typeof diag);
   }, [locale, onUnauthorized]);
 
@@ -285,7 +290,10 @@ export function DiagnosticsAndActionsView({
   };
 
   return h('section', { className: 'panel', 'data-testid': 'admin-diagnostics-view' },
-    h('h2', null, (locale as string) === 'pl' ? 'Diagnostyka i akcje sklepu' : 'Operations Diagnostics & Store Actions'),
+    h('h2', null, pl ? 'Diagnostyka i akcje sklepu' : 'Operations Diagnostics & Store Actions'),
+    diagFailed ? h('div', null,
+      h('p', { role: 'alert' }, pl ? 'Nie udało się pobrać diagnostyki.' : 'Could not load diagnostics.'),
+      h('button', { type: 'button', onClick: () => void loadDiag() }, pl ? 'Spróbuj ponownie' : 'Try again')) : null,
     diag
       ? h('p', null, `Outbox pending: ${diag.pendingOutboxCount} · Failed renewals: ${diag.failedRenewalCount} · Active holds: ${diag.activeHoldsCount} · Operators: ${diag.activeOperatorsCount}`)
       : null,

@@ -2004,10 +2004,19 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await expect(inspectCustomer1).toBeFocused();
 
   await page.getByTestId('admin-tab-dunning').click();
-  await page.getByTestId('dunning-retry-dddddddd-dddd-4ddd-8ddd-ddddddddddd1').click();
+  const retryRenewal = page.getByTestId('dunning-retry-dddddddd-dddd-4ddd-8ddd-ddddddddddd1');
+  await expect(retryRenewal).toBeVisible();
+  // A stale list read can still describe the just-queued attempt as due.
+  await stubFirst(page, '**/api/actions/operator.dunningList', async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    Object.assign(data.value.items[0], { state: 'retry_scheduled', retryEligible: true, nextRetryAt: new Date().toISOString() });
+    await route.fulfill({ response, json: data });
+  });
+  await retryRenewal.click();
   const dunning = page.getByTestId('admin-dunning-view');
   await expect(dunning).toContainText('Retry queued');
-  await expect(dunning).toContainText('Payment pending');
+  await expect(dunning.getByRole('listitem')).toContainText('Payment pending');
   await expect(dunning.getByRole('button', { name: 'Retry renewal' })).toHaveCount(0);
 
   await page.getByTestId('admin-tab-staff').click();
@@ -2044,6 +2053,9 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await expect(dunning).toContainText('Payment pending');
   await expect(dunning.getByRole('button', { name: 'Retry renewal' })).toHaveCount(0);
 
+  await stubFirst(page, '**/api/actions/operator.systemDiagnostics', route => route.fulfill({
+    status: 503, json: { ok: false, code: 'operator_diagnostics_unavailable' },
+  }));
   for (const [tab, viewId] of [
     ['returns', 'admin-returns-view'],
     ['communications', 'admin-comms-view'],
@@ -2057,6 +2069,12 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
     if (tab === 'returns') {
       await expect(view).toContainText('Refund settlement is not connected');
       await expect(view.getByRole('button', { name: 'Issue refund' })).toHaveCount(0);
+    }
+    if (tab === 'diagnostics') {
+      await expect(view.getByRole('alert')).toContainText('Could not load diagnostics');
+      await expect(view).not.toContainText('Failed renewals');
+      await view.getByRole('button', { name: 'Try again' }).click();
+      await expect(view).toContainText('Failed renewals');
     }
     if (tab === 'privacy') {
       await expect(view).toContainText('Export approval is not connected');

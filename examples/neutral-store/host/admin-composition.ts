@@ -24,6 +24,7 @@ const toIso = (v: unknown, fallback = new Date().toISOString()) =>
 // obligation can establish a schedule. The retry owner still rechecks at dispatch.
 const renewalReview = `WITH cases AS (
   SELECT op.id, op.subscription_id, sc.id AS cycle_id, c.email, r.retry_attempt,
+         r.id AS obligation_id, r.attempt_sequence,
          COALESCE(r.failure_class, op.terminal_reason) AS failure_code,
          GREATEST(op.updated_at, r.updated_at) AS updated_at,
          CASE WHEN r.id IS NULL THEN 'refused'
@@ -41,7 +42,12 @@ const renewalReview = `WITH cases AS (
     LEFT JOIN public.subscription_dunning_cases d ON d.id = r.case_id
     LEFT JOIN public.commerce_settlement_intents i ON i.renewal_operation_id = op.id
    WHERE op.state = 'refused' AND s.status <> 'cancelled'
-     AND (sc.id IS NULL OR sc.status = 'payment_pending')
+     AND (sc.status = 'payment_pending' OR (
+       sc.id IS NULL AND s.status = 'active' AND op.scheduled_at = s.next_cycle_at
+       AND op.terminal_reason NOT IN ('subscription_paused', 'subscription_resumed', 'subscription_cancelled')
+       AND NOT EXISTS (SELECT 1 FROM public.subscription_stock_wait_cases w
+                        WHERE w.renewal_operation_id = op.id AND w.state = 'closed')
+     ))
      AND i.status IS DISTINCT FROM 'settled'
      AND (r.id IS NULL OR r.state = 'waiting')
      AND (d.id IS NULL OR d.status IN ('open', 'expired'))
@@ -57,7 +63,8 @@ export function composeAdminPortalActions(input: {
   inviteOperator?: (input: { actorPrincipalId: string; email: string; role: 'admin' | 'distributor' }) =>
     Promise<{ ok: true; principalId: string } | { ok: false; code: string }>;
   removeOperator?: OperatorInvitationStore['remove'];
-  retryDunning?: (input: { operationId: string; reason?: string }) => Promise<{ ok: true; status: string; queued: boolean } | { ok: false; code: string }>;
+  // Only enqueue after subscription_retry_prepare grants execute for this key.
+  retryDunning?: (input: { operationId: string; prepareKey: string; reason?: string }) => Promise<{ ok: true; status: string; queued: boolean } | { ok: false; code: string }>;
   issueReturnRefund?: (input: { returnRef: string; reason: string; amountMinor?: number }) => Promise<{ ok: true; status: string; refundedAmountMinor: number | null } | { ok: false; code: string }>;
   approvePrivacyExport?: (input: { requestId: string; reason?: string; operatorPrincipalId: string }) => Promise<{ ok: true; status: string; completedAt: string } | { ok: false; code: string }>;
   executePrivacyErasure?: (input: { requestId: string; reason?: string; operatorPrincipalId: string }) => Promise<{ ok: true; status: string; completedAt: string } | { ok: false; code: string }>;
@@ -479,12 +486,23 @@ export function composeAdminPortalActions(input: {
       if (!parsed.success) return refused('starter_input_invalid');
       if (!input.retryDunning) return refused('dunning_retry_rail_required');
       const row = (await pool.query(
-        `${renewalReview} SELECT id FROM cases WHERE id = $1::uuid AND state = 'retry_scheduled' AND eligible_at <= now()`,
+        `${renewalReview} SELECT id, obligation_id, attempt_sequence + 1 AS next_sequence
+           FROM cases WHERE id = $1::uuid AND state = 'retry_scheduled' AND eligible_at <= now()`,
         [parsed.data.operationId],
       )).rows[0];
       if (!row) return refused('starter_dunning_retry_not_due');
-      const res = await input.retryDunning({ operationId: String(row.id), ...(parsed.data.reason ? { reason: parsed.data.reason } : {}) });
-      return res.ok ? success({ operationId: String(row.id), status: res.status, queued: res.queued }) : refused(res.code);
+      const prepareKey = `operator-dunning:${row.obligation_id}:${row.next_sequence}`;
+      const res = await input.retryDunning({ operationId: String(row.id), prepareKey, ...(parsed.data.reason ? { reason: parsed.data.reason } : {}) });
+      if (!res.ok) return refused(res.code);
+      if (res.queued) {
+        const claim = await pool.query(
+          `SELECT 1 FROM public.subscription_retry_receipts
+            WHERE receipt_key = $1 AND obligation_id = $2 AND kind = 'prepare' AND attempt_sequence = $3`,
+          [prepareKey, row.obligation_id, row.next_sequence],
+        );
+        if (!claim.rowCount) return refused('starter_dunning_retry_unconfirmed');
+      }
+      return success({ operationId: String(row.id), status: res.status, queued: res.queued });
     },
 
     'operator.adminList': async (payload, context) => {
@@ -787,19 +805,15 @@ export function composeAdminPortalActions(input: {
     'operator.systemDiagnostics': async (payload, context) => {
       if (!(await requireOp(context))) return refused('operator_required');
       if (!operatorSchemas.systemDiagnosticsInput.safeParse(payload).success) return refused('starter_input_invalid');
-      const [outboxRes, renewalRes, holdsRes, opsRes] = await Promise.all([
-        pool.query(`SELECT count(*)::int AS c FROM public.outbox_events WHERE status = 'pending'`).catch(() => ({ rows: [{ c: 0 }] })),
-        pool.query(`SELECT count(*)::int AS c FROM public.subscription_renewal_operations WHERE state <> 'succeeded'`).catch(() => ({ rows: [{ c: 0 }] })),
-        pool.query(`SELECT count(*)::int AS c FROM public.commerce_order_holds WHERE status = 'active'`).catch(() => ({ rows: [{ c: 0 }] })),
-        pool.query(`SELECT count(*)::int AS c FROM public.platform_human_memberships WHERE membership_state = 'active'`).catch(() => ({ rows: [{ c: 0 }] })),
-      ]);
-      return success({
-        checkedAt: new Date().toISOString(),
-        pendingOutboxCount: Number(outboxRes.rows[0]?.c ?? 0),
-        failedRenewalCount: Number(renewalRes.rows[0]?.c ?? 0),
-        activeHoldsCount: Number(holdsRes.rows[0]?.c ?? 0),
-        activeOperatorsCount: Number(opsRes.rows[0]?.c ?? 0),
-      });
+      const result = await pool.query(
+        `${renewalReview}
+         SELECT (SELECT count(*)::int FROM public.outbox_events WHERE status = 'pending') AS "pendingOutboxCount",
+                (SELECT count(*)::int FROM cases) AS "failedRenewalCount",
+                (SELECT count(*)::int FROM public.commerce_order_holds WHERE status = 'active') AS "activeHoldsCount",
+                (SELECT count(*)::int FROM public.platform_human_memberships WHERE membership_state = 'active') AS "activeOperatorsCount"`,
+      ).catch(() => null);
+      if (!result?.rows[0]) return refused('operator_diagnostics_unavailable');
+      return success({ checkedAt: new Date().toISOString(), ...result.rows[0] });
     },
   };
 }
