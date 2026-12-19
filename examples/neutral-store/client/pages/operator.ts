@@ -21,7 +21,7 @@ export function operatorPage(context: PageContext): HTMLElement {
   ];
   const adminRoot = el('div', { id: 'admin-workspace-root', 'data-testid': 'admin-workspace-root' });
   void import('../admin/mount.ts').then(mod => {
-    mod.mountAdminWorkspace(adminRoot, { locale: context.locale, config: context.config });
+    if (adminRoot.isConnected) context.onDispose(mod.mountAdminWorkspace(adminRoot, { locale: context.locale, config: context.config }));
   });
   return el('div', {}, el('h1', {}, context.t('admin')),
     el('p', {}, context.t('operatorBody')),
@@ -52,7 +52,7 @@ function operatorTokenForm(context: PageContext): HTMLElement {
 
 function orderActions(context: PageContext): HTMLElement {
   const make = (operation: Operation, title: CopyKey, fields: FieldSpec[]) => actionForm(context, {
-    operation, title, submit: title, fields: [orderRef, ...fields],
+    operation, title, submit: title, fields: [{ ...orderRef, value: context.query.get('orderTools') ?? '' }, ...fields],
   });
   return el('section', { id: 'orders', class: 'panel' }, el('h2', {}, context.t('orders')),
     readPanel(context, 'orders', 'operator.orders'),
@@ -75,7 +75,7 @@ function customerActions(context: PageContext): HTMLElement {
       fields: [{ name: 'query', label: 'search' }],
     }),
     actionForm(context, {
-      operation: 'operator.customer', submit: 'read', fields: [customerRef],
+      operation: 'operator.customer', submit: 'read', fields: [{ ...customerRef, value: context.query.get('support') ?? '' }],
     }),
     actionForm(context, {
       operation: 'operator.recovery', submit: 'repairAction',
@@ -135,7 +135,8 @@ function operatorShipmentPortal(context: PageContext): HTMLElement {
         transform: values => ({ status: values.status, ...(values.providerTrackingId ? { providerTrackingId: values.providerTrackingId } : {}),
           rawEvent: json(values.rawEvent), metadata: json(values.metadata), confirmed: values.confirmed }) }));
   }
-  return el('div', {}, actionForm(context, { operation: 'operator.shipment', submit: 'read', fields: [shipmentRef],
+  return el('div', {}, actionForm(context, { operation: 'operator.shipment', submit: 'read',
+    fields: [{ ...shipmentRef, value: context.query.get('shipment') ?? '' }],
     prepare: async values => { ++generation; controls.replaceChildren(); return values; }, onSuccess: value => { void show(value); } }), outcome, controls);
 }
 
@@ -145,7 +146,7 @@ function returnActions(context: PageContext): HTMLElement {
     el('p', {}, context.t('returnIntentBody')),
     ...(['operator.returnApprove', 'operator.returnReject'] as const).map(operation => actionForm(context, {
       operation, submit: operation === 'operator.returnApprove' ? 'approveReturn' : 'rejectReturn',
-      fields: [{ name: 'returnRef', label: 'returnRef' }, { name: 'note', label: 'note', type: 'textarea', required: false },
+      fields: [{ name: 'returnRef', label: 'returnRef', value: context.query.get('return') ?? '' }, { name: 'note', label: 'note', type: 'textarea', required: false },
         ...(operation === 'operator.returnApprove' ? [
           { name: 'refundMode', label: 'refundMode', type: 'select', options: [
             { value: 'full', text: context.t('refundFull') }, { value: 'partial', text: context.t('refundPartial') },
@@ -163,7 +164,7 @@ function returnActions(context: PageContext): HTMLElement {
             ...(Number.isSafeInteger(values.refundAmountCents) ? { refundAmountCents: values.refundAmountCents } : {}) } : {}) };
       },
     })),
-    ...(['receiveReturn', 'restockReturn', 'refundReturn'] as const).map(key => otherRefusal(context, key)));
+    ...(['restockReturn', 'refundReturn'] as const).map(key => otherRefusal(context, key)));
 }
 
 function bundleActions(context: PageContext): HTMLElement {
@@ -311,7 +312,8 @@ function operatorOrderPortal(context: PageContext): HTMLElement {
       })();
     };
     const summary = purchaseSummary(value, context.locale);
-    append(controls, el('h3', {}, orderId), ...summary.lines.map(line => el('p', { 'data-line-key': line.key }, line.text)),
+    append(controls, el('h3', {}, link(context.t('orders') + ' · ' + orderId, routes.admin[context.locale] + '?order=' + orderId)),
+      ...summary.lines.map(line => el('p', { 'data-line-key': line.key }, line.text)),
       renderValue(summary.details));
     if (!order.activeHoldReasons || !Array.isArray(order.activeHoldReasons)) return;
     const holds = order.activeHoldReasons;
@@ -359,7 +361,7 @@ function operatorOrderPortal(context: PageContext): HTMLElement {
         fields: [{ name: 'reason', label: 'reason', maxLength: 240 }, { name: 'confirmed', label: 'fulfillmentCancelConfirm', type: 'checkbox' }],
         input: () => ({ shipmentRef: parcel.id }), onSuccess: mutationCompleted }));
   }
-  const reader = actionForm(context, { operation: 'operator.order', title: 'read', submit: 'read', fields: [orderRef], onSuccess: value => {
+  const reader = actionForm(context, { operation: 'operator.order', title: 'read', submit: 'read', fields: [{ ...orderRef, value: context.query.get('orderTools') ?? '' }], onSuccess: value => {
     const target = reader.querySelector<HTMLInputElement>('[name=orderRef]')!.value.trim().toLowerCase();
     if (isRecord(value) && isRecord(value.order) && String(value.order.orderId).toLowerCase() === target) void show(value);
   } });

@@ -166,8 +166,8 @@ Last updated: 2026-12-18 · npm set: 1.15.0
 | ID | Name | Status | Release | Summary |
 | --- | --- | --- | --- | --- |
 | deferred-bundle-purchase | Buying an activated bundle | deferred | - | Opt-in virtual-bundle purchase, physical allocation, renewal and sandbox component refunds are available from 1.14.0 in the native tax-inclusive sandbox (`offer.purchaseSelectionVersion: 2`, `offer.bundleSales`). Live payment-provider, acquisition-promo and tax-exclusive bundle checkouts remain deferred. |
-| deferred-returns-reader | Operator returns list on the portable rail | deferred | - | Operators approve or reject a return by its reference, but there is no operator returns list on the portable rail. It is a follow-up after M19. |
-| deferred-return-receipt-refund | Return receipt, restock and refund | deferred | - | Receiving returned goods, restocking them and refunding a return are not built on any rail. Return requests, approval and rejection work. |
+| deferred-returns-reader | Operator returns list on the portable rail | deferred | - | The source starter includes a native operator queue. A standalone portable reader remains deferred. |
+| deferred-return-receipt-refund | Return receipt, restock and refund | deferred | - | The native starter in source can record physical receipt against approved positions. Restocking and executing a return refund remain separate and deferred. |
 | deferred-refund-creation | Creating monetary refunds | deferred | - | OpenLup does not create live monetary refunds through a payment provider; an operator can mark a refund made outside OpenLup. In the native sandbox, `createPostgresOrderRefunds` and `simulateNativePurchaseGroupRefund` record component/group refund evidence without moving real money. |
 | deferred-multi-cycle-prepaid | Multi-cycle prepaid subscriptions | deferred | - | Subscriptions paid in advance for several cycles are not available. |
 | deferred-partner-conversion | Partner conversion, export and deletion | deferred | - | Converting a partner inquiry into a customer, and exporting or deleting partner data, are not built. |

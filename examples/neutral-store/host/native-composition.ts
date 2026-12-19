@@ -58,10 +58,10 @@ import type { EmailTransport } from '@openlup/platform/communications';
 import type { InvoiceProviderPort } from '@openlup/platform/invoicing/contracts';
 import type { CreateExclusiveQuoteResponse } from '@openlup/platform/commerce/server/native-checkout';
 import type { CreateQuoteResponse } from '@openlup/platform/pricing';
-import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, paidOrderState, repairPaidActivation } from './acquisition-predecessors.ts';
+import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, operatorPurchaseFacts, repairPaidActivation } from './acquisition-predecessors.ts';
 import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type VerifiedActor } from './bindings.ts';
 import { referenceCardProvider, createUsTaxLifecycleBridge, matchesMixedPaymentScope, type UsTaxLifecycleBridge, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
-import { composeWebhookWithTaxLifecycle, createTaxTransactionWebhookProcessor } from './tax-transactions.ts';
+import { composeWebhookWithTaxLifecycle, createTaxTransactionWebhookProcessor, readOrderRefundDetail } from './tax-transactions.ts';
 import type { IncomingMessage } from 'node:http';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import type { OriginPolicy } from './origin-policy.ts';
@@ -158,8 +158,7 @@ async function readRenewalReceipt(pool: pg.Pool, actor: VerifiedActor, orderId: 
 
 // Project the original checkout lines only for an authorized detail read. The OMS list stays a header-only read.
 export async function operatorPurchaseDetail(pool: pg.Pool, detail: OmsControlPlaneDetailResponse) {
-  if (!['paid', 'fulfillment_pending', 'fulfilled', 'refunded'].includes(detail.order.status)) return detail;
-  const { purchaseLines, refunds } = await paidOrderState(pool, detail.order.orderId, true);
+  const { purchaseLines, refunds } = await operatorPurchaseFacts(pool, detail.order);
   return purchaseLines ? { ...detail, purchaseLines, ...(refunds ? { refunds } : {}) } : detail;
 }
 
@@ -866,19 +865,20 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         if (!order) return refused('starter_order_not_found');
         if (!('includeItems' in parsed.data)) return success({ order: present(order) });
         // Keep paid splits distinct. The cart may group SKUs, a return must name the sold item.
-        // Return lines are write-only here. List customer decisions by order and suppress a
-        // second use of the same portal command without attributing other requests to a line.
         const { rows: [details] } = await pool.query(`SELECT
           ARRAY(SELECT jsonb_build_object('orderItemId',i.id,'quantity',i.quantity,'sku',
             CASE WHEN o.renewal_operation_id IS NOT NULL THEN $4::jsonb->>i.id::text
               ELSE o.metadata#>>ARRAY['orderDraftSnapshot','lines',s.idx,'sku'] END,
+            'box',(SELECT (part->>'bundleCode')||' #'||(part->>'bundleIndex')
+              FROM jsonb_array_elements(o.metadata#>'{orderDraftSnapshot,context,bundleAllocations}') part
+              WHERE part->>'lineKey'=o.metadata#>>ARRAY['orderDraftSnapshot','context','purchaseSelection','lines',s.idx,'lineKey']),
             'requestKey',CASE WHEN NOT EXISTS (SELECT FROM public.commerce_return_operations op
               WHERE op.idempotency_key=s.key||':requested' AND op.operation_type='requested') THEN s.key END)
             FROM public.commerce_order_items i
             CROSS JOIN LATERAL (SELECT (coalesce(i.source_line_ordinal,i.line_ordinal)-1)::text AS idx,
               'return-item-'||i.id::text AS key) s
             WHERE i.order_id=o.id AND o.status IN ('paid','fulfilled') ORDER BY i.line_ordinal,i.id) AS items,
-          ARRAY(SELECT jsonb_build_object('returnRequestId',r.id,'status',r.status)
+          ARRAY(SELECT public.commerce_return_contents(r.id)||jsonb_build_object('returnRequestId',r.id,'status',r.status,'reasonCode',r.reason_code)
             FROM public.commerce_return_requests r WHERE r.order_id=o.id AND r.requested_by=c.id
             ORDER BY r.requested_at,r.id) AS returns
           FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id
@@ -934,7 +934,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     if (!order) return refused('starter_order_not_found');
     const rawLines: CustomerOrderHistoryRow[] | null = renewal?.lines ?? await store.readOrderLines(orderRef).catch(() => null);
     if (!rawLines?.length || (!renewal && !completeOrderLines(order, rawLines))) return refused('starter_order_lines_unavailable');
-    const [fulfillments, trackingMap, evidence, gaps, groups] = await Promise.all([
+    const [fulfillments, trackingMap, evidence, gaps, groups, refundDetail] = await Promise.all([
       store.readFulfillments(context.actor.customerRef, [orderRef]),
       store.readTracking([orderRef]),
       store.readStatusEvidence([orderRef]),
@@ -944,6 +944,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         CROSS JOIN LATERAL public.subscription_purchase_group_links(o.id,NULL) g
         WHERE o.id=$1 AND c.id=$2 AND c.principal_id=$3 ORDER BY g.cadence_days`,
       [orderRef, context.actor.customerRef, context.actor.principalRef]),
+      readOrderRefundDetail(pool, orderRef),
     ]);
     const currency = String(order.currency);
     const parcels = fulfillments.map(parcel => {
@@ -971,7 +972,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         paymentStatus: typeof order.payment_status === 'string' ? order.payment_status : null,
         fulfillmentStatus: fulfillment?.status ?? null,
         ...(Array.isArray(order.purchase_lines) ? { purchaseLines: order.purchase_lines } : {}),
-        ...(Array.isArray(order.refunds) ? { refunds: order.refunds } : {}),
+        ...refundDetail,
         groups: groups.rows, parcels, fulfillment,
         shippingDiscount: { amountMinor: order.shipping_discount_cents, currency },
         total: { amountMinor: Number(order.total_cents ?? 0), currency },

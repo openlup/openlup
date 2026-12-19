@@ -31,6 +31,7 @@ import {
   type CommerceOmsReadPort,
 } from "../../oms/omsPorts.js";
 import { COMMERCE_CONTRACT_VERSION } from "../../../pricing/contracts/index.js";
+import { NOT_WITHDRAWN } from "./omsOrderVisibility.js";
 import type { BackfillRow } from "./providerExceptionHoldTypes.js";
 import type { PgQueryExecutor } from "../../../data/index.js";
 
@@ -42,17 +43,13 @@ type PublicHoldResponse = {
 
 type RawRow = Record<string, unknown>;
 
-const NOT_WITHDRAWN_PREDICATE = `NOT (
-  (o.status = 'cancelled' AND (
-    o.metadata ? 'supersededByStableJourneyKey'
-    OR o.metadata ->> 'checkoutAbandoned' = 'checkout_journey_consumed'
-  )) IS TRUE
-  AND o.renewal_operation_id IS NULL
-  AND NOT EXISTS (
-    SELECT 1 FROM public.commerce_settlement_intents si
-    WHERE si.order_id = o.id AND si.status = 'settled'
-  )
-)`;
+// The shared contract also describes managed-only queue projections.
+const nativeList = adminCommerceOrdersListRequestSchema.pick({
+  page: true, pageSize: true, search: true, status: true, mode: true,
+  from: true, to: true, includeWithdrawn: true, sort: true,
+}).refine(input => input.sort !== "attention_priority_desc", {
+  path: ["sort"], message: "Native OMS supports created and updated ordering only",
+});
 
 function intOrZero(value: unknown): number {
   if (typeof value === "number" && Number.isFinite(value)) return Math.trunc(value);
@@ -134,7 +131,6 @@ function mapDestinationToOmsAddress(destination: unknown): OmsAddressRow | null 
 }
 
 function mapNoteRowToOperation(row: RawRow): OmsOperationRow {
-  const metadata = object(row.metadata);
   return {
     id: requiredString(row.id),
     order_id: requiredString(row.order_id),
@@ -143,8 +139,8 @@ function mapNoteRowToOperation(row: RawRow): OmsOperationRow {
     actor_user_id: nullableString(row.author_actor_id),
     occurred_at: date(row.created_at),
     payload: {
-      ...metadata,
-      note: nullableString(row.body) ?? "",
+      ...(!row.redacted_at ? object(row.metadata) : {}),
+      note: row.redacted_at ? "[redacted]" : nullableString(row.body) ?? "",
       visibility: nullableString(row.visibility) ?? "internal",
       ...(row.redacted_at ? { redactedAt: date(row.redacted_at) } : {}),
     },
@@ -195,6 +191,7 @@ function mapFulfillmentOrders(rows: RawRow[]): OmsFulfillmentOrderRow[] {
     provider_kind: nullableString(row.provider_type) ?? nullableString(row.provider_kind),
     sequence_no: intOrNull(row.sequence_no) ?? 1,
     replaces_fulfillment_order_id: nullableString(row.replaces_shipment_id),
+    replacement_reason: nullableString(row.replacement_reason),
     delivered_at: row.delivered_at ? date(row.delivered_at) : null,
     created_at: date(row.created_at),
     updated_at: date(row.updated_at),
@@ -221,15 +218,15 @@ function buildWhereClause(parsed: ReturnType<typeof adminCommerceOrdersListReque
     params.push(value);
     return `$${params.length}`;
   };
-  if (!parsed.includeWithdrawn) conditions.push(NOT_WITHDRAWN_PREDICATE);
-  if (parsed.status) conditions.push(`o.status = ${push(parsed.status)}`);
-  if (parsed.mode === "subscription_cycle") conditions.push(`o.subscription_cycle_id IS NOT NULL`);
-  else if (parsed.mode === "one_time") conditions.push(`o.subscription_cycle_id IS NULL`);
-  if (parsed.from) conditions.push(`o.created_at >= ${push(parsed.from)}::timestamptz`);
-  if (parsed.to) conditions.push(`o.created_at <= ${push(parsed.to)}::timestamptz`);
+  if (!parsed.includeWithdrawn) conditions.push(NOT_WITHDRAWN);
+  if (parsed.status) conditions.push(`orders.status = ${push(parsed.status)}`);
+  if (parsed.mode === "subscription_cycle") conditions.push(`orders.subscription_cycle_id IS NOT NULL`);
+  else if (parsed.mode === "one_time") conditions.push(`orders.subscription_cycle_id IS NULL`);
+  if (parsed.from) conditions.push(`orders.created_at >= ${push(parsed.from)}::timestamptz`);
+  if (parsed.to) conditions.push(`orders.created_at <= ${push(parsed.to)}::timestamptz`);
   if (parsed.search) {
     const p = push(`%${parsed.search}%`);
-    conditions.push(`(o.id::text ILIKE ${p} OR COALESCE(o.source_order_ref, '') ILIKE ${p} OR COALESCE(o.metadata->>'orderNumber', '') ILIKE ${p} OR COALESCE(c.email, '') ILIKE ${p})`);
+    conditions.push(`(orders.id::text ILIKE ${p} OR COALESCE(orders.source_order_ref, '') ILIKE ${p} OR COALESCE(orders.metadata->>'orderNumber', '') ILIKE ${p} OR COALESCE(c.email, '') ILIKE ${p})`);
   }
   return { sql: conditions.length ? `WHERE ${conditions.join(" AND ")}` : "", params };
 }
@@ -240,27 +237,27 @@ export function createPostgresCommerceOmsPort(
 ): CommerceOmsReadPort & CommerceOmsHoldPort {
   return {
     async listOrders(request): Promise<AdminCommerceOrdersListResponse> {
-      const parsed = adminCommerceOrdersListRequestSchema.parse(request);
+      const parsed = nativeList.parse(request);
       const { sql: whereSql, params } = buildWhereClause(parsed);
       const sortExpr = parsed.sort === "created_asc"
-        ? "o.created_at ASC, o.id ASC"
+        ? "orders.created_at ASC, orders.id ASC"
         : parsed.sort === "updated_desc"
-          ? "o.updated_at DESC, o.id DESC"
+          ? "orders.updated_at DESC, orders.id DESC"
           : parsed.sort === "updated_asc"
-            ? "o.updated_at ASC, o.id ASC"
-            : "o.created_at DESC, o.id DESC";
+            ? "orders.updated_at ASC, orders.id ASC"
+            : "orders.created_at DESC, orders.id DESC";
       const limitIdx = params.length + 1;
       const offsetIdx = params.length + 2;
 
       const [orderRes, countRes] = await Promise.all([
         executor.query(
-          `SELECT o.id, o.client_id, o.status, o.source_kind, o.source_order_ref,
-                  o.total_amount_minor, o.currency_code, o.subscription_cycle_id,
-                  o.metadata, o.created_at, o.updated_at,
+          `SELECT orders.id, orders.client_id, orders.status, orders.source_kind, orders.source_order_ref,
+                  orders.total_amount_minor, orders.currency_code, orders.subscription_cycle_id,
+                  orders.metadata, orders.created_at, orders.updated_at,
                   sc.subscription_id, sc.status AS cycle_status
-             FROM public.commerce_orders o
-             LEFT JOIN public.clients c ON c.id = o.client_id
-             LEFT JOIN public.subscription_cycles sc ON sc.id = o.subscription_cycle_id
+             FROM public.commerce_orders orders
+             LEFT JOIN public.clients c ON c.id = orders.client_id
+             LEFT JOIN public.subscription_cycles sc ON sc.id = orders.subscription_cycle_id
              ${whereSql}
              ORDER BY ${sortExpr}
              LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
@@ -268,8 +265,8 @@ export function createPostgresCommerceOmsPort(
         ),
         executor.query(
           `SELECT count(*)::integer AS total_count
-             FROM public.commerce_orders o
-             LEFT JOIN public.clients c ON c.id = o.client_id
+             FROM public.commerce_orders orders
+             LEFT JOIN public.clients c ON c.id = orders.client_id
              ${whereSql}`,
           params,
         ),
@@ -299,7 +296,7 @@ export function createPostgresCommerceOmsPort(
             `SELECT id, order_id, status, external_ref, updated_at
                FROM public.commerce_settlement_intents
               WHERE order_id = ANY($1::uuid[])
-              ORDER BY updated_at DESC`,
+              ORDER BY updated_at DESC, id DESC`,
             [orderIds],
           ),
           executor.query(
@@ -388,9 +385,10 @@ export function createPostgresCommerceOmsPort(
         `SELECT o.id, o.client_id, o.status, o.source_kind, o.source_order_ref,
                 o.total_amount_minor, o.currency_code, o.subscription_cycle_id,
                 o.metadata, o.created_at, o.updated_at,
-                sc.subscription_id, sc.status AS cycle_status
+                sc.subscription_id, sc.status AS cycle_status, s.next_cycle_at
            FROM public.commerce_orders o
            LEFT JOIN public.subscription_cycles sc ON sc.id = o.subscription_cycle_id
+           LEFT JOIN public.subscriptions s ON s.id = sc.subscription_id AND s.client_id = o.client_id
           WHERE o.id = $1::uuid`,
         [parsed.orderId],
       );
@@ -429,7 +427,7 @@ export function createPostgresCommerceOmsPort(
           `SELECT id, order_id, status, external_ref, updated_at
              FROM public.commerce_settlement_intents
             WHERE order_id = $1::uuid
-            ORDER BY updated_at DESC LIMIT 1`,
+            ORDER BY updated_at DESC, id DESC LIMIT 1`,
           [parsed.orderId],
         ),
         executor.query(
@@ -452,7 +450,7 @@ export function createPostgresCommerceOmsPort(
         ),
         executor.query(
           `SELECT id, order_id, port_key, provider_type, status, replaces_shipment_id,
-                  sequence_no, delivered_at, created_at, updated_at
+                  sequence_no, replacement_reason, delivered_at, created_at, updated_at
              FROM public.fulfillment_shipments
             WHERE order_id = $1::uuid
             ORDER BY sequence_no DESC, id DESC`,
@@ -470,6 +468,14 @@ export function createPostgresCommerceOmsPort(
           [shipmentIds],
         )
         : { rows: [] };
+
+      const parcels = mapFulfillmentOrders(shipmentsRes.rows as RawRow[]);
+      const tracking = shipmentIds.length ? await executor.query(
+        `SELECT DISTINCT ON (shipment_id) shipment_id, provider_kind, external_id, recorded_at
+           FROM public.shipment_external_refs
+          WHERE shipment_id = ANY($1::uuid[]) AND ref_role = 'tracking'
+          ORDER BY shipment_id, recorded_at DESC, id DESC`, [shipmentIds],
+      ) : { rows: [] };
 
       const rawCustomer = customerRes.rows[0] as RawRow | undefined;
       const mappedAddress = mapDestinationToOmsAddress((addressesRes.rows[0] as RawRow | undefined)?.destination);
@@ -531,8 +537,18 @@ export function createPostgresCommerceOmsPort(
         })),
         operations: combinedOperations,
         orderItems: mapOrderItems(itemsRes.rows as RawRow[]),
-        fulfillmentOrders: mapFulfillmentOrders(shipmentsRes.rows as RawRow[]),
+        fulfillmentOrders: parcels.slice(0, 1),
+        supersededFulfillmentOrders: parcels.slice(1),
+        shipmentExternalRefs: tracking.rows.map(ref => ({
+          order_id: parsed.orderId,
+          fulfillment_order_id: requiredString(ref.shipment_id),
+          provider_tracking_id: requiredString(ref.external_id),
+          provider_kind: nullableString(ref.provider_kind),
+          updated_at: date(ref.recorded_at),
+          active: true,
+        })),
         fulfillmentOperations: mapFulfillmentOperations(shipmentOpsRes.rows as RawRow[]),
+        subscriptionNextCycleAt: rawOrder.next_cycle_at ? date(rawOrder.next_cycle_at) : null,
         subscriptionCycleStatus: (nullableString(rawOrder.cycle_status) as SubscriptionCycleStatus | null) ?? null,
       });
     },

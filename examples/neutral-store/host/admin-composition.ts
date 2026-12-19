@@ -13,6 +13,8 @@ import {
 import type { OperationValue } from '../shared/api.ts';
 import * as operatorSchemas from '../shared/operator-operation-schemas.ts';
 import type { ActionBinding, ActionContext, ApplicationBindings } from './bindings.ts';
+import { inspectGroupActivation, repairGroups } from './group-activation.ts';
+import { operatorPurchaseFacts } from './acquisition-predecessors.ts';
 import type { SessionStore } from './sessions.ts';
 
 const refused = (code: string) => ({ ok: false as const, code });
@@ -124,14 +126,79 @@ export function composeAdminPortalActions(input: {
       if (!actor) return refused('operator_required');
       const parsed = operatorSchemas.omsGetOrderDetailInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      const detail = await oms.getOrderDetail({ orderId: parsed.data.orderId });
-      if (!detail) return refused('starter_order_not_found');
+      const { orderId } = parsed.data;
+      const result = await oms.getOrderDetail({ orderId });
+      if (!result) return refused('starter_order_not_found');
+      const [purchase, groups, returns, events, state] = await Promise.all([
+        operatorPurchaseFacts(pool, result.order),
+        pool.query(`WITH linked AS (
+          SELECT cadence_days, status, subscription_id, cycle_id FROM public.subscription_purchase_group_links($1,NULL)
+        ), purchase AS (
+          SELECT * FROM linked UNION ALL
+          SELECT cadence_days, state, subscription_id, NULL FROM public.subscription_activations
+           WHERE order_id=$1 AND NOT EXISTS (SELECT 1 FROM linked)
+        )
+        SELECT g.cadence_days AS "cadenceDays", g.status, g.subscription_id AS "subscriptionId", g.cycle_id AS "cycleId",
+               s.status AS "subscriptionStatus", CASE WHEN s.status='active' THEN s.next_cycle_at END AS "nextCycleAt"
+          FROM (SELECT * FROM purchase UNION ALL
+                SELECT cadence_days, NULL, id, NULL FROM public.subscriptions
+                 WHERE id=$2 AND client_id=$3 AND NOT EXISTS (SELECT 1 FROM purchase)) g
+          LEFT JOIN public.subscriptions s ON s.id=g.subscription_id AND s.client_id=$3
+         ORDER BY g.cadence_days`, [orderId, result.order.subscription.subscriptionId, result.order.clientId]),
+        pool.query(`SELECT id AS "returnRequestId", status, requested_at AS "requestedAt"
+                      FROM public.commerce_return_requests WHERE order_id=$1 ORDER BY requested_at DESC,id DESC`, [orderId]),
+        pool.query(`SELECT outcome, max(occurred_at) AS "occurredAt" FROM public.payment_truth_events
+                     WHERE settlement_intent_id=$1 AND outcome IN ('captured','indeterminate')
+                     GROUP BY outcome ORDER BY outcome`, [result.order.payment.intentId]),
+        inspectGroupActivation(pool, context.config, orderId, !!actor.commerceOperatorId),
+      ]);
+      const commitments = groups.rows.map(g => ({ ...g, nextCycleAt: g.nextCycleAt ? toIso(g.nextCycleAt) : null }));
+      const { subscription } = result.order;
+      const detail = { ...result, order: { ...result.order, ...purchase,
+        ...(state && { activation: state.activation }),
+        groups: commitments,
+        subscription: { ...subscription, nextCycleAt: commitments.find(g => g.subscriptionId === subscription.subscriptionId)?.nextCycleAt ?? null },
+        paymentEvents: events.rows.map(e => ({ outcome: e.outcome, occurredAt: toIso(e.occurredAt) })),
+        returns: returns.rows.map(r => ({ ...r, requestedAt: toIso(r.requestedAt) })),
+      } };
       if (actor.commerceOperatorId) return success(detail);
       const blocked = { allowed: false, reason: 'commerce_operator_required' };
       return success({ ...detail, order: { ...detail.order, actionEligibility: {
         ...detail.order.actionEligibility, addNote: blocked, createHold: blocked, releaseHold: blocked,
         cancelOrder: blocked, markRefunded: blocked,
       } } });
+    },
+
+    'operator.omsGroupActivation': async (payload, context) => {
+      const actor = await resolveActor(context);
+      if (!actor?.commerceOperatorId) return refused('operator_required');
+      const parsed = operatorSchemas.omsGroupActivationInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      const { orderId } = parsed.data;
+      const inspect = () => inspectGroupActivation(pool, context.config, orderId, true);
+      const before = await inspect();
+      if (!before?.eligible) return refused('starter_activation_repair_refused');
+      const { groups, nextAction } = before.activation;
+      const days = parsed.data.action === 'hold' ? parsed.data.cadenceDays : undefined;
+      const target = groups.find(group => group.cadenceDays === days);
+      if (days !== undefined ? target?.status === 'refund_required' || target?.status === 'refunded' : nextAction === 'complete')
+        return success(before.activation);
+      if (days !== undefined ? !target?.canHold : nextAction !== 'repair') return refused('starter_activation_repair_refused');
+      // Record requests, never infer success from a note. The locked group rows
+      // decide the outcome, including after a lost reply or concurrent callback.
+      const note = target ? `Group activation hold requested for refund · ${days}d · `
+        + target.positions.map(p => `#${p.sourceOrdinal} × ${p.quantity}`).join(', ') : 'Group activation repair requested';
+      try {
+        const { operation } = await oms.addNote({ orderId, actorUserId: actor.commerceOperatorId, note,
+          idempotencyKey: context.commandKey, metadata: { visibility: 'internal', source: 'group_activation' } });
+        if (operation.actorUserId !== actor.commerceOperatorId || operation.payload.note !== note
+          || operation.payload.source !== 'group_activation') return refused('starter_idempotency_conflict');
+        await repairGroups(pool, orderId, before, days);
+      } catch {
+        return refused('starter_activation_repair_refused');
+      }
+      const after = await inspect();
+      return after ? success(after.activation) : refused('starter_activation_repair_refused');
     },
 
     'operator.omsAddNote': async (payload, context) => {
@@ -167,26 +234,34 @@ export function composeAdminPortalActions(input: {
       const parsed = operatorSchemas.omsExportCsvInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
       const { locale: _locale, ...req } = parsed.data;
-      const pageSize = 100;
-      const firstPage = await oms.listOrders({ ...req, page: 1, pageSize });
       try {
-        if (firstPage.totalCount > OMS_CSV_EXPORT_MAX_ROWS) {
-          formatOmsOrdersCsv(firstPage.orders, { totalCount: firstPage.totalCount });
-        }
-        const collected = [...firstPage.orders];
-        const maxPages = Math.ceil(OMS_CSV_EXPORT_MAX_ROWS / pageSize);
-        let lastBatchLength = firstPage.orders.length;
-        for (let page = 2; page <= maxPages && collected.length < firstPage.totalCount && lastBatchLength > 0; page++) {
-          const next = await oms.listOrders({ ...req, page, pageSize });
-          lastBatchLength = next.orders.length;
-          collected.push(...next.orders);
-        }
-        const csv = formatOmsOrdersCsv(collected, { totalCount: firstPage.totalCount });
-        return success({
-          filename: `oms-orders-${new Date().toISOString().slice(0, 10)}.csv`,
-          contentType: 'text/csv; charset=utf-8' as const,
-          rowCount: collected.length,
-          csv,
+        return await withTx(async db => {
+          // A concurrent insert or status change must not shift later pages.
+          await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+          // The port batches independent reads. This snapshot owns a single pg client.
+          let pending: Promise<unknown> = Promise.resolve();
+          const snapshot = createPostgresCommerceOmsPort({
+            query(sql, params) {
+              const query = pending.then(() => db.query(sql, params));
+              pending = query;
+              return query;
+            },
+          });
+          const read = (page: number) => snapshot.listOrders({ ...req, page, pageSize: 100 });
+          const { orders, totalCount } = await read(1);
+          if (totalCount > OMS_CSV_EXPORT_MAX_ROWS) throw new OmsExportRowLimitExceededError(totalCount);
+          const collected = [...orders];
+          for (let page = 2; collected.length < totalCount; page++) {
+            const next = await read(page);
+            if (!next.orders.length) return refused('starter_response_invalid');
+            collected.push(...next.orders);
+          }
+          return success({
+            filename: `oms-orders-${new Date().toISOString().slice(0, 10)}.csv`,
+            contentType: 'text/csv; charset=utf-8' as const,
+            rowCount: collected.length,
+            csv: formatOmsOrdersCsv(collected, { totalCount }),
+          });
         });
       } catch (error) {
         if (error instanceof OmsExportRowLimitExceededError) return refused(error.code);
@@ -286,7 +361,7 @@ export function composeAdminPortalActions(input: {
           currency: String(o.currency_code ?? 'XTS'),
           createdAt: toIso(o.created_at),
         })),
-        consent: { marketingEmail: false },
+        consent: { marketingEmail: null },
       });
     },
 
@@ -601,10 +676,10 @@ export function composeAdminPortalActions(input: {
       const { status, page, pageSize } = parsed.data;
       const [rowsRes, countRes] = await Promise.all([
         pool.query(
-          `SELECT id, order_id, status, reason_code, requested_at, updated_at
+          `SELECT id, order_id, status, reason_code, requested_at, updated_at, public.commerce_return_contents(id) AS contents
              FROM public.commerce_return_requests
             WHERE ($1::text IS NULL OR status = $1)
-            ORDER BY requested_at DESC
+            ORDER BY requested_at DESC, id DESC
             LIMIT $2 OFFSET $3`,
           [status ?? null, pageSize, (page - 1) * pageSize],
         ),
@@ -615,6 +690,7 @@ export function composeAdminPortalActions(input: {
       ]);
       return success({
         returns: rowsRes.rows.map(r => ({
+          ...r.contents,
           returnRequestId: String(r.id),
           orderId: String(r.order_id),
           status: String(r.status),
@@ -633,12 +709,13 @@ export function composeAdminPortalActions(input: {
       const parsed = operatorSchemas.returnInspectInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
       const row = (await pool.query(
-        `SELECT id, order_id, status, reason_code, customer_note, admin_note, refund_amount_minor, requested_at, updated_at
+        `SELECT id, order_id, status, reason_code, customer_note, admin_note, refund_amount_minor, requested_at, updated_at, public.commerce_return_contents(id) AS contents
            FROM public.commerce_return_requests WHERE id = $1::uuid`,
         [parsed.data.returnRef],
       )).rows[0];
       if (!row) return refused('starter_return_not_found');
       return success({
+        ...row.contents,
         returnRequestId: String(row.id),
         orderId: String(row.order_id),
         status: String(row.status),
@@ -655,18 +732,23 @@ export function composeAdminPortalActions(input: {
     },
 
     'operator.returnRecordReceipt': async (payload, context) => {
-      if (!(await requireOp(context))) return refused('operator_required');
+      const actor = await resolveActor(context);
+      if (!actor?.commerceOperatorId) return refused('operator_required');
       const parsed = operatorSchemas.returnRecordReceiptInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      const res = await pool.query(
-        `UPDATE public.commerce_return_requests
-            SET admin_note = COALESCE($2, admin_note), updated_at = now()
-          WHERE id = $1::uuid AND status = 'approved'
-          RETURNING id, status, updated_at`,
-        [parsed.data.returnRef, parsed.data.note ?? `received:${parsed.data.receivedCondition}`],
-      );
-      const row = res.rows[0];
-      return row ? success({ returnRequestId: String(row.id), status: String(row.status), receivedAt: toIso(row.updated_at) }) : refused('starter_return_refused');
+      const { returnRef, receivedCondition, lines } = parsed.data;
+      const quantities = Object.fromEntries(lines.map(line => [line.orderItemId.toLowerCase(), line.quantity]));
+      try {
+        const { rows: [{ receipt }] } = await pool.query(
+          'SELECT public.commerce_return_receive($1,$2,$3,$4,$5) AS receipt',
+          [returnRef, actor.commerceOperatorId, receivedCondition, quantities, context.commandKey]);
+        const { replayed, ...result } = receipt;
+        return success(result, replayed);
+      } catch (error) {
+        if (error instanceof Error && (error.message.startsWith('commerce_return_receive_')
+          || ('code' in error && error.code === '23505'))) return refused('starter_return_refused');
+        throw error;
+      }
     },
 
     'operator.returnIssueRefund': async (payload, context) => {

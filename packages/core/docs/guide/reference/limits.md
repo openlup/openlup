@@ -499,8 +499,8 @@ conflicting commands refuse; native receipts retain replay identity.
 | Action | What happens | Refusal code |
 | --- | --- | --- |
 | Request a return without an owned eligible order and valid quantities/reason | Customer admission and native return validation apply. Approval/rejection records refund intent only. | `customer_session_required`, `starter_input_invalid` or `starter_return_refused` |
-| Open an operator returns list or detail | No reader is mounted. An authorized operator approves or rejects using the exact request reference received by the customer. | `starter_operation_unknown` with HTTP 404 for `operator.returns` |
-| Receive returned goods | The visible action refuses; a return decision does not receive goods. | `starter_return_receive_unavailable` |
+| Open an operator returns list or detail | Authorized operators use `operator.returnsList` and `operator.returnInspect`. The legacy action is absent. | `starter_operation_unknown` with HTTP 404 for `operator.returns` |
+| Receive returned goods | After approval a Commerce operator confirms all listed items and their condition once. Partial or conflicting receipts refuse. Customer and fixture actions cannot confirm receipt. | `starter_return_refused`, `operator_required` or `starter_return_receive_unavailable` |
 | Restock a return | The visible action refuses; a return decision does not restock. | `starter_return_restock_unavailable` |
 | Execute a monetary return refund | The visible action refuses; full, partial and no-refund decisions record intent only. | `starter_monetary_refund_unavailable` |
 

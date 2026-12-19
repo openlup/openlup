@@ -2,6 +2,7 @@ import type { CreateExclusiveQuoteResponse, NativeAcquisitionCheckoutPool, Nativ
 import * as promotions from '@openlup/platform/promotions';
 import * as checkout from '@openlup/platform/commerce/server/native-checkout';
 import type { Pool } from 'pg';
+import { createPostgresTransactionRunner } from '@openlup/platform/data';
 import { createPostgresPaymentMethodStore, createPostgresSandboxPaymentSimulator } from '@openlup/platform/payments';
 import { AcquisitionTermsError, ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import { demoAcquisitionPromotion } from '../shared/quote-config.ts';
@@ -11,7 +12,7 @@ import { referenceCardProvider, matchesMixedConfiguration, mixedPaymentScope } f
 import { isInitialCheckoutOrder } from './recurring-fence.ts';
 import type { AcquisitionFinancialPolicy, CommerceQuoteDiscount, CreateQuoteResponse } from '@openlup/platform/pricing';
 import type { PromotionRow } from '@openlup/core/promo';
-import { activateNativePurchaseGroups, activateNativePurchaseWithRenewal, createPostgresNativeCheckoutSubscriptionPort, type GovernedPricingMode, type NativeRenewalPurchaseFacts } from '@openlup/platform/subscriptions';
+import { activateNativePurchaseGroups, activateNativePurchaseWithRenewal, createPostgresNativeCheckoutSubscriptionPort, type GovernedPricingMode, type NativeRenewalPurchaseFacts, type SubscriptionQueryExecutor } from '@openlup/platform/subscriptions';
 import type { RenewalRetainedTerms } from '@openlup/platform/subscriptions/contracts';
 import { parseShippingTerms, resolveThresholdShipping, type ShippingTerms } from '@openlup/platform/shipping';
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
@@ -199,13 +200,30 @@ export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string, 
     ) AS id, o.metadata#>'{quoteSnapshot,quote}' AS quote,
       EXISTS (SELECT 1 FROM public.subscription_purchase_group_links(o.id,NULL) g WHERE g.order_id=o.id
         AND g.status IN ('pending','refund_required')) AS group_pending
-      ${operatorDetail ? ', public.payment_order_refunds(o.id) AS refunds' : ''}
+      ${operatorDetail ? ', public.payment_order_refunds(o.id) AS refunds, public.payment_order_refund_balance(o.id) AS balance' : ''}
     FROM public.commerce_orders o WHERE o.id=$1::uuid`, [orderRef]);
+  const quote = order?.quote;
+  const allocations = operatorDetail && isRecord(quote) && isRecord(quote.context) && quote.context.bundleAllocations;
+  const { purchaseLines } = purchaseReceipt(quote);
+  const bundleComponents = purchaseLines && Array.isArray(allocations) ? allocations.flatMap(part =>
+    isRecord(part) && purchaseLines.some(line => line.lineKey === part.lineKey)
+      ? [{ lineKey: part.lineKey, bundleLineKey: part.bundleLineKey, bundleIndex: part.bundleIndex, bundleCode: part.bundleCode }]
+      : []) : [];
   return {
     ...(order?.id || order?.group_pending ? { activationPending: true as const } : {}),
+    ...(operatorDetail && order?.balance ? { refundBalance: order.balance } : {}),
     ...(operatorDetail && Array.isArray(order?.refunds) ? { refunds: order.refunds } : {}),
-    ...purchaseReceipt(order?.quote),
+    ...(purchaseLines ? { purchaseLines } : {}),
+    ...(bundleComponents.length ? { bundleComponents } : {}),
   };
+}
+
+// Both operator reads describe the same accepted purchase. No token, quote or provider payload crosses this boundary.
+export async function operatorPurchaseFacts(db: NativeCheckoutQuery, order: { orderId: string; status: string }) {
+  if (!['paid', 'fulfillment_pending', 'fulfilled', 'refunded'].includes(order.status)) return {};
+  const { purchaseLines, bundleComponents, refunds, refundBalance } = await paidOrderState(db, order.orderId, true);
+  return { ...(purchaseLines ? { purchaseLines } : {}), ...(bundleComponents ? { bundleComponents } : {}),
+    ...(refunds ? { refunds } : {}), ...(refundBalance ? { refundBalance } : {}) };
 }
 
 type GapRow = {
@@ -259,9 +277,54 @@ export async function listPaidActivationGaps(db: Pool, config: StoreConfig, curs
   return { gaps, truncated: !!last, nextCursor: last ? prefix + last.position + ':' + last.orderRef : null };
 }
 
+// Signed reversals can precede application. A provider refund can also precede
+// allocation to positions. Never infer either from the original capture alone.
+export async function groupPaymentReconciled(db: SubscriptionQueryExecutor, orderId: string, intentId: string) {
+  const { rows } = await db.query(`SELECT
+      history->'historyComplete'='true'::jsonb
+      AND history#>>'{snapshot,intentStatus}' = CASE WHEN refund IS NULL THEN 'succeeded' ELSE 'partially_refunded' END
+      AND coalesce((refund->>'refundCents')::bigint,0) = (
+        SELECT coalesce(sum((r->>'amountMinor')::bigint),0)
+        FROM jsonb_array_elements(public.payment_order_refunds($1)) r WHERE r->>'status'='settled')
+      AND NOT EXISTS (
+        SELECT FROM jsonb_array_elements(history->'attempts') attempt,
+          jsonb_array_elements(attempt->'evidence') e
+        WHERE e#>>'{openlupEvidence,outcome}'='disputed'
+          OR (e#>>'{openlupEvidence,outcome}'='refunded'
+            AND (refund->'providerEventIds' ? (e#>>'{openlupEvidence,providerEventId}')) IS NOT TRUE)
+      ) AS reconciled
+    FROM public.commerce_checkout_payment_guidance_snapshot($1,$2,NULL) history,
+      public.payment_refund_readback($2) refund`, [orderId, intentId]);
+  return rows[0]?.reconciled === true;
+}
+
+// Keep the native registration and resume commits independent. Serialize each
+// with provider results and allocations, including on a redelivered capture.
+export function groupActivationExecutor(pool: Pool, orderId: string, intentId: string): SubscriptionQueryExecutor {
+  const runner = createPostgresTransactionRunner(pool);
+  return {
+    query: (sql, values) => {
+      // The native template writer probes for an enclosing transaction. This
+      // pool has none. Let PostgreSQL answer the probe on the pool itself.
+      if (sql.startsWith('SAVEPOINT ')) return pool.query(sql, values);
+      return runner.withTransaction(async db => {
+        await db.query('SELECT public.payment_provider_lock_aggregate($1)', [intentId]);
+        if (!await groupPaymentReconciled(db, orderId, intentId)) throw new Error('refund_reconciliation_required');
+        return db.query(sql, values);
+      });
+    },
+  };
+}
+
 /** Operator retry for one initial order. Resolve both the accepted receipt and
  * the captured method on the server. No quote, payment or dispatch is started. */
 export async function repairPaidActivation(db: Pool, config: StoreConfig, orderRef: string) {
+  const activate = await preparePaidActivation(db, config, orderRef);
+  return activate ? activate() : null;
+}
+
+// Inspect the original purchase without registering it on a detail read.
+export async function preparePaidActivation(db: Pool, config: StoreConfig, orderRef: string) {
   if (!await isInitialCheckoutOrder(db, orderRef)) return null;
   const stockSourceKey = `starter-demo:${config.id}`;
   const { rows } = await db.query(`SELECT DISTINCT o.id, o.client_id, o.currency_code, i.id AS intent, i.channel_key,
@@ -300,7 +363,7 @@ export async function repairPaidActivation(db: Pool, config: StoreConfig, orderR
     if (!saved?.ref) return null;
     const method = await createPostgresPaymentMethodStore(db).read(order.channel_key, saved.ref);
     if (!method?.active || method.status !== 'active' || method.client_id !== order.client_id) return null;
-    return createInitialPurchaseActivation(db).activateWithResult({ ...accepted, methodFacts: {
+    return () => createInitialPurchaseActivation(db).activateWithResult({ ...accepted, methodFacts: {
       authorizationRef: `payment-intent:${order.intent}`, unattendedChargeAuthorizedAt: disclosure.acceptedAt,
       payerAccountRef: method.provider_customer_ref, methodRef: method.provider_method_ref, methodEvidenceRef: method.id,
     } });
@@ -308,7 +371,7 @@ export async function repairPaidActivation(db: Pool, config: StoreConfig, orderR
   const attempt = await createPostgresSandboxPaymentSimulator(db, config.purchase.sandbox)
     .readAttempt({ settlementIntentId: order.intent });
   if (attempt?.state !== 'captured' || attempt.id !== order.attempt || attempt.orderId !== order.id) return null;
-  return createInitialPurchaseActivation(db).activateWithResult({ ...accepted, methodFacts: attempt.methodFacts });
+  return () => createInitialPurchaseActivation(db).activateWithResult({ ...accepted, methodFacts: attempt.methodFacts });
 }
 
 // Before renewal schedules, a paid starter promotion kept the accepted notice
@@ -486,7 +549,7 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
     const cadenceDays = await subscriptionHost.readActivationCadenceDays(input.orderId);
     if (selection && (selection.subscription?.cadenceDays ?? null) !== cadenceDays) throw new Error('starter_quote_refresh_required');
     if (cadenceDays === null) return undefined;
-    const payment = (await db.query(`SELECT i.channel_key, o.client_id
+    const payment = (await db.query(`SELECT i.id, i.channel_key, o.client_id
       FROM public.commerce_settlement_intents i JOIN public.commerce_orders o ON o.id=i.order_id
       WHERE i.order_id=$1::uuid AND i.status='settled' AND coalesce(i.external_ref,i.id::text)=$2`,
     [input.orderId, input.capturedReference])).rows[0];
@@ -553,7 +616,8 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
     };
     if ((quote.context as { renewalGroups?: unknown } | undefined)?.renewalGroups) {
       await beforeRenewalCompletion(null);
-      const result = await activateNativePurchaseGroups(db, {
+      const executor = payment.channel_key === 'sandbox' ? db : groupActivationExecutor(db, input.orderId, payment.id);
+      const result = await activateNativePurchaseGroups(executor, {
         orderId: input.orderId, idempotencyKey: `activate:${input.orderId}`, capturedReference: input.capturedReference, facts,
         ...(input.editWindowHours === undefined ? {} : { editWindowHours: input.editWindowHours }),
       });

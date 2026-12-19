@@ -209,21 +209,31 @@ Keep support and privacy on the configured contact route. The starter has no
 customer intake, ticket status or erasure action there.
 
 For a paid order, `account.orders` with `orderRef` and `includeItems: true`
-returns sold positions and order-level return decisions. Use each item's
+returns sold positions, return decisions and receipt times. Use each item's
 `requestKey` for one portal request. The managed returns page uses the same
 key, `return-item-` followed by the lowercase sold item ID. After a lost reply,
 retry unchanged or reopen the order and compare the request ID. Older forms
-and direct API clients can use independent keys. The order-level history
-cannot match those requests to a position. Check with support before repeating
-an earlier request or returning more units from the same position.
-Approval alone proves neither receipt nor refund.
+and direct API clients can use independent keys. Compare the returned item ID
+and quantity against existing requests before submitting another request.
+
+Apply the portable `20261219231500_commerce_return_receipts.sql` migration
+before deploying the host. Add all positions before approving or rejecting a
+request. The decision locks its contents. In **Returns**, use **Next** to find
+older requests. Check the approved request against the parcel, select its
+condition and confirm only if all listed positions
+and counts match. A note or approval leaves the receipt time empty. For a
+discrepancy, keep the request open and contact the buyer. After an uncertain
+response, refresh the list or retry the same contents as the same operator.
+Receipt leaves inventory, money and subscriptions unchanged. To roll back,
+disable receipt entry and keep the recorded facts in PostgreSQL.
+
 Corrections show acknowledgements from the last 20 account events. Check with
 the store before resubmitting an uncertain correction since a repeated key can
 append another event. The invoice uses the buyer captured for that order.
 
 Order again opens the individual items for one-time review at current prices.
 The cart refuses unavailable SKUs and asks before replacing a different draft.
-Recheck with `node lifecycle.mjs browser --project=supplements browser/acquisition.spec.ts -g 'en: returns portal starts'`.
+Recheck with `node lifecycle.mjs browser --project=supplements browser/acquisition.spec.ts -g 'en: returns portal'`.
 To roll back, remove the links and keep servicing existing requests by ID.
 
 ## Subscription editor values
@@ -357,19 +367,48 @@ account or an unknown outcome requires investigation. Never create a second
 charge to recover the first. Keep the original account available after
 disabling new purchases.
 
-For an externally refunded initial order, call `reconcileStripeOrderRefund`
+## Reconcile a refund against the original order
+
+Apply `20261219231800_order_refund_balance.sql` before updating the host.
+Open the order in the operator workspace or customer account. The balance
+shows how much of the original payment remains after confirmed refunds.
+A held group's balance covers only that group's original items. Neither
+amount changes the subscription or earlier renewals.
+
+- **Record completed external refund** marks the entire order in the OMS.
+  This action moves no money and supplies no settlement or tax evidence.
+- For a separately qualified provider that supports creation and observation,
+  use `createPostgresOrderRefunds` on an authorized server with an
+  auto-committing executor. Call `request` once. Even an accepted response
+  needs verified ingress and `reconcile` with the original command key, event
+  ID and provider refund reference. Resolve an unknown response by matching
+  the provider's idempotency key before any further payment.
+- Use `recordExternal` for a verified payment made outside the store.
+  It assigns the paid positions without requesting money. The reference
+  test card supports only this path. Its tax helper performs this step.
+
+For an externally refunded initial test-card order, call `reconcileStripeOrderRefund`
 in `host/tax-transactions.ts` with `db`, `taxLifecycle` and a command containing
 `orderId`, `idempotencyKey`, `providerEventId` and the explicit paid `target`.
 Use the signed cumulative event for that increment and its original capture.
-Include shipping only when refunded. Reuse the command after a lost reply.
+Use `{ kind: 'lines', lines: [{ sourceOrdinal: 1, quantity: 1 }] }` for one
+unit of the first paid position. Use `{ kind: 'remaining' }` only when the
+whole remainder, including any paid shipping, was actually refunded.
+For the $64.34 choice box example, the first $8.94 refund leaves $55.40.
+The next signed cumulative total is $64.34. Confirm its $55.40 correction
+before showing zero. Reuse the same command after a lost reply.
 The tax adapter must support line reversals and recovery. When using
 `createStripeTaxAdapter`, connect the host's `reserveReverse` to the same reservation store that
 `effects.reverse` reads by reversal reference. Use the adapter's request
 digest and the original posted positions. Wire `effects.findTransactionIdByReference`
 to the provider transaction lookup for recovery after a lost reply. The
 starter's private in-memory reservations cannot supply these callbacks.
-Pause on disputes, missing evidence or an unconfirmed reversal. Leave the
-balance unknown until reconciled.
+Keep manual review open for disputes, missing evidence or an unconfirmed
+reversal. In both detail responses, `refundBalance.remainingMinor` stays
+null during `payment_pending`, `payment_review` and `tax_review`. Reopen the
+order after matching the evidence. Only a confirmed balance can show zero.
+After a held group's correction, call `resolveNativePurchaseGroupRefund`
+again to close that group. Escalate earlier sales without posted position IDs.
 
 Scripted checks do not qualify an external account. Verify browser confirmation,
 signed events, renewals and refunds separately with an authorized test account.

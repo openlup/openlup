@@ -790,8 +790,33 @@ With runtime database access, run
 `./lifecycle activation-gaps --configuration supplements` for the selected profile.
 If `truncated` is true, repeat the command with `--cursor` and the returned
 `nextCursor`. Pages reflect live state. Restart the scan to catch earlier changes.
-Escalate unresolved purchase groups using their cadence and status.
-Use activation repair only when `nextAction` is `repair-activation`.
+Use the CLI repair only when `nextAction` is `repair-activation`.
+
+For a grouped purchase, open the order in `/admin`. Review the first payment,
+up to 20 recent payment events, each cadence and its paid line numbers and quantities.
+The timeline records operator requests. Check the current group status for the
+outcome. The latest failed attempt can include a database error code.
+Connected-store transfer does not cover the internal order notes used for
+this history. Retain the source database when planning a transfer.
+
+A Commerce operator can use **Retry pending groups**. The host checks the
+accepted purchase and original payment before registration. Registered groups
+resume from their saved terms. Active groups keep their subscription IDs.
+If the reply is lost, reopen the order and retry only if it still offers repair.
+The paid positions and payment events remain visible after repair.
+If the original payment scope no longer matches, the order is read-only for
+group activation. A dispute or an unallocated provider refund blocks retries.
+After a full refund, unresolved groups still show the original paid positions.
+Both retry and hold are unavailable for a fully refunded order.
+Escalate these cases, missing evidence or unavailable methods with the order ID,
+cadence and blocker. Never submit another checkout to repair activation.
+
+**Hold for refund** permanently blocks activation of the selected pending group,
+including after a delayed payment event. Confirm its paid positions first. Send
+the order ID, cadence and positions to the refund operator for separate settlement.
+`refund_required` means settlement still needs reconciliation. This decision
+sends no payment request.
+Reopen the customer's order history to verify the same group states.
 
 For a read-only history, run
 `./lifecycle order-evidence <order-uuid> --configuration supplements`
@@ -971,6 +996,33 @@ The additional real-PostgreSQL journeys run in the `recovery extension ` group
 from the single shared `browser-groups.mjs` source. Each group uses a fresh
 installation pair, one worker and traces, screenshots and video off. Checkout
 quota and all runner guards remain unchanged.
+
+## Inspect a purchase and follow up
+
+In the managed `/admin` workspace, search Orders by order number, ID, source
+reference or customer email. The matching count covers the filtered list.
+Attention, holds, readiness and payment issues describe the displayed page.
+CSV uses the same filters and order across pages in one database snapshot.
+Narrow the search if more than 5,000 orders match. If a page fails to load,
+use **Retry** to read that page again with the same filters.
+
+Inspect an order to see its buyer, accepted bundle components and one-time
+items, recurring groups, payments, returns and parcel history when available.
+Compare the accepted items with the order line totals. Activation describes
+the purchase. Subscription shows the current state, with a scheduled next
+cycle only for active subscriptions. An order cycle can be the first paid
+cycle. Check the payment intent status for settlement. The drawer separately
+shows the latest captured and indeterminate events when available, even
+when settlement is still pending.
+
+The buyer link opens recent orders and subscriptions. Consent is unknown
+when the host has no evidence. Order and customer links use `?order=<uuid>`
+and `?customer=<uuid>` and require an operator session. Links to the support,
+shipment, return and invoice tools prefill the reference for review.
+
+Internal notes stay in the operator timeline. Marking a note customer-visible
+records a visibility choice only. It sends no message. After an action,
+verify its result and the refreshed order before starting the next one.
 
 ## Unpaid cancellation and manual refund records
 

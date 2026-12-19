@@ -635,7 +635,7 @@ test('managed dispatch retains the original ordered names and admission', async 
   'operator.returnApprove', 'operator.returnReject',
   'operator.bundles', 'operator.bundle', 'operator.bundleCommand', 'operator.catalogDrafts', 'operator.catalogPublication',
   'operator.reviews', 'operator.reviewModerate', 'operator.partners', 'operator.partnerTransition',
-  'operator.omsListOrders', 'operator.omsGetOrderDetail', 'operator.omsAddNote', 'operator.omsExportCsv',
+  'operator.omsListOrders', 'operator.omsGetOrderDetail', 'operator.omsGroupActivation', 'operator.omsAddNote', 'operator.omsExportCsv',
   'operator.customersList', 'operator.customerDetail', 'operator.customerCorrectEmail',
   'operator.subscriptionPause', 'operator.subscriptionResume', 'operator.subscriptionCancel', 'operator.subscriptionNextDate',
   'operator.dunningList', 'operator.dunningRetry',
@@ -1053,6 +1053,7 @@ test('all declared managed wire contracts are enforced', async t => {
     'account.paymentMethodSetup': {},
     'operator.omsListOrders': {},
     'operator.omsGetOrderDetail': { orderId: reference },
+    'operator.omsGroupActivation': { orderId: reference, action: 'repair' },
     'operator.omsAddNote': { orderId: reference, note: 'Check address' },
     'operator.omsExportCsv': {},
     'operator.customersList': {},
@@ -1070,7 +1071,7 @@ test('all declared managed wire contracts are enforced', async t => {
     'operator.workspaceMetadata': {},
     'operator.returnsList': {},
     'operator.returnInspect': { returnRef: reference },
-    'operator.returnRecordReceipt': { returnRef: reference },
+    'operator.returnRecordReceipt': { returnRef: reference, receivedCondition: 'opened', lines: [{ orderItemId: reference, quantity: 1 }] },
     'operator.returnIssueRefund': { returnRef: reference, reason: 'refund' },
     'operator.commsPreview': { templateKey: 'order.paid' },
     'operator.commsOutboxList': {},
@@ -1084,7 +1085,7 @@ test('all declared managed wire contracts are enforced', async t => {
   };
   const atBinding = operations.filter(name => managedOperations[name].request === null);
   const limits = Object.keys(operationLimits);
-  assert.equal(operations.length, 114);
+  assert.equal(operations.length, 115);
   assert.deepEqual([...Object.keys(samples), ...limits, ...atBinding].sort(), [...operations].sort());
   t.mock.method(console, 'error', () => {});
   for (const operation of operations) {
@@ -1259,6 +1260,25 @@ test('HTTP validates the binding envelope before routing and releasing cookies',
   // An unreadable catalogue is a dependency failure, not an invalid offer.validate success.
   assert.equal(JSON.parse(quote.bytes).code, 'starter_dependency_unavailable');
   assert.equal(quote.cookie, undefined);
+});
+
+test('physical return receipt requires the current operator and unambiguous contents', async t => {
+  const pool = new pg.Pool();
+  const query = t.mock.method(pool, 'query', async () => ({ rows: [] }));
+  let authorized = false;
+  const actions = composeAdminPortalActions({ pool, sessions: createSessions(false), authorizeOperator: async () => authorized });
+  const operator = { ...context, actor: { customerRef: null, operatorRef: reference } };
+  const line = { orderItemId: reference, quantity: 1 };
+  const input = { returnRef: reference, receivedCondition: 'opened', lines: [line] };
+  const receive = () => actions['operator.returnRecordReceipt']!(input, operator);
+  assert.deepEqual(await receive(), { ok: false, code: 'operator_required' });
+  assert.equal(query.mock.callCount(), 0);
+  authorized = true;
+  assert.deepEqual(await receive(), { ok: false, code: 'operator_required' });
+  assert.equal(query.mock.callCount(), 1);
+  for (const invalid of [{ returnRef: reference, note: 'received' }, { ...input, lines: [] },
+    { ...input, lines: [line, line] }, { ...input, receivedCondition: undefined }, { ...input, actorUserId: reference }])
+    assert.equal(operatorSchemas.returnRecordReceiptInput.safeParse(invalid).success, false);
 });
 
 test('admin metadata and dunning read failures cannot stand in for an active admin or an empty queue', async t => {

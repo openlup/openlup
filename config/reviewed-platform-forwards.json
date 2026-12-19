@@ -11750,6 +11750,47 @@
           "ALTER TABLE public.subscriber_review_access_grants\n  ADD COLUMN grant_digest text;",
           "ALTER TABLE public.subscriber_review_access_grants\n  ADD CONSTRAINT subscriber_review_access_grants_grant_digest_check\n  CHECK (grant_digest IS NULL OR (octet_length(grant_digest) = 64 AND octet_length(translate(grant_digest, '0123456789abcdef', '')) = 0)) NOT VALID;"
         ]
+      },
+      {
+        "row": "commerce-return-receipts",
+        "path": "db/platform/migrations/20261219231500_commerce_return_receipts.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.commerce_return_guard_lines()",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.commerce_return_receive(uuid,uuid,text,jsonb,text)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.commerce_return_contents(uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": [],
+        "createdTriggers": [
+          {
+            "name": "commerce_return_guard_lines",
+            "table": "public.commerce_return_lines",
+            "sha256": "74ca62967a2bd34cd1da166b65202ce713a7f7e2a12b363776a1aa07d25a2b42"
+          }
+        ]
+      },
+      {
+        "row": "order-refund-balance",
+        "path": "db/platform/migrations/20261219231800_order_refund_balance.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.payment_order_refund_balance(uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -17913,6 +17954,38 @@
           "signature": "public.order_review_resolve_order_by_reference(text,timestamptz)",
           "beforeSha256": null,
           "afterSha256": "deb918fdee3b3fe271c9455ef2761f3488a1b7175e03ade668575984113126c7"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231500_commerce_return_receipts.sql",
+      "sha256": "7ffb5b44eea27543d4d07bb8ed0a4dd329b07ad42b11e969cf6bd2b76acedcab",
+      "functions": [
+        {
+          "signature": "public.commerce_return_guard_lines()",
+          "beforeSha256": null,
+          "afterSha256": "b9f4b1097fc61c67b090ca47418e492bd2ed08bbbe142d7cbb561555f4a74396"
+        },
+        {
+          "signature": "public.commerce_return_receive(uuid,uuid,text,jsonb,text)",
+          "beforeSha256": null,
+          "afterSha256": "7f9c6c8f89dbf404b7554fc8eca2119c02d464f07122141af38ae2a76fbb407e"
+        },
+        {
+          "signature": "public.commerce_return_contents(uuid)",
+          "beforeSha256": null,
+          "afterSha256": "ec67be8cf5289a7134e4960858dd7a430b0baec0f9641b93231d6969b7da16bb"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231800_order_refund_balance.sql",
+      "sha256": "26b9cadaa9a4cddff447d83f1f3ea7435d37bd0f2e7fb33e73094eb728aa0510",
+      "functions": [
+        {
+          "signature": "public.payment_order_refund_balance(uuid)",
+          "beforeSha256": null,
+          "afterSha256": "e686c259a64da85b74e624a6c514d5205890136cc75b81db0f525b79a9259379"
         }
       ]
     }
