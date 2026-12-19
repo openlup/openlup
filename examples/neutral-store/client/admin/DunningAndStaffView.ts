@@ -1,32 +1,23 @@
 import { createElement as h, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { isOperationValue, type OperationValue } from '../api.ts';
 import type { Locale } from '../../shared/locales.ts';
 import { callAdminOp, isAbortedResult } from './api.ts';
 
-interface DunningItem {
-  readonly operationId: string;
-  readonly subscriptionId: string;
-  readonly customerEmail: string | null;
-  readonly state: string;
-  readonly failureCode: string | null;
-  readonly attemptCount: number;
-  readonly nextRetryAt: string | null;
-}
-
-interface StaffItem {
-  readonly principalId: string;
-  readonly email: string;
-  readonly role: string;
-  readonly membershipState: string;
-}
+type DunningItem = OperationValue<'operator.dunningList'>['items'][number];
+type StaffItem = OperationValue<'operator.adminList'>['operators'][number];
 
 export function DunningView({
   locale,
   onUnauthorized,
+  canRetry,
 }: {
   readonly locale: Locale;
+  readonly canRetry: boolean;
   readonly onUnauthorized: () => void;
 }) {
-  const [items, setItems] = useState<readonly DunningItem[]>([]);
+  const pl = (locale as string) === 'pl';
+  const [items, setItems] = useState<readonly DunningItem[] | null>(null);
+  const [failed, setFailed] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const mountedRef = useRef(true);
@@ -47,14 +38,13 @@ export function DunningView({
       abortRef.current?.abort();
       abortRef.current = controller;
     }
+    setFailed(false);
+    setItems(null);
     const res = await callAdminOp('operator.dunningList', { page: 1, pageSize: 25, locale }, { signal: effective });
     if (!mountedRef.current || isAbortedResult(res, effective)) return;
-    if (!res.ok) {
-      if (res.code === 'operator_required') { onUnauthorized(); return; }
-      setMsg(res.code);
-      return;
-    }
-    setItems((res.value as { items: DunningItem[] }).items);
+    if (!res.ok && res.code === 'operator_required') return onUnauthorized();
+    if (!res.ok || !isOperationValue('operator.dunningList', res.value)) return setFailed(true);
+    setItems(res.value.items);
   }, [locale, onUnauthorized]);
 
   useEffect(() => {
@@ -64,27 +54,48 @@ export function DunningView({
   }, [load]);
 
   async function retry(operationId: string) {
-    if (busy) return;
+    if (busy || !canRetry) return;
     setBusy(true);
-    const res = await callAdminOp('operator.dunningRetry', { operationId, reason: 'Manual retry from Admin', locale });
+    const res = await callAdminOp('operator.dunningRetry', { operationId, locale });
     if (!mountedRef.current) return;
     setBusy(false);
-    setMsg(res.ok ? `Retry queued (${operationId})` : res.code);
-    if (res.ok) await load();
+    if (!res.ok && res.code === 'operator_required') return onUnauthorized();
+    if (!res.ok) return setMsg(res.code);
+    if (!isOperationValue('operator.dunningRetry', res.value) || res.value.operationId !== operationId) {
+      setMsg(pl ? 'Nie udało się potwierdzić wyniku.' : 'Could not confirm the retry outcome.');
+    } else {
+      setMsg(res.value.queued ? (pl ? 'Próbę zlecono. Płatność oczekuje.' : 'Retry queued. Payment pending.') : res.value.status);
+    }
+    await load();
   }
 
+  const unknown = pl ? 'brak danych' : 'unknown';
+  const states: Record<string, string> = {
+    retry_scheduled: pl ? 'Próba zaplanowana' : 'Retry scheduled',
+    retry_queued: pl ? 'Płatność oczekuje' : 'Payment pending',
+    refused: pl ? 'Odmowa' : 'Refused',
+    review_required: pl ? 'Wymaga weryfikacji' : 'Review required',
+  };
   return h('section', { className: 'panel', 'data-testid': 'admin-dunning-view' },
-    h('h2', null, (locale as string) === 'pl' ? 'Windykacja i ponawianie płatności (Dunning)' : 'Dunning & Failed Renewals'),
+    h('h2', null, pl ? 'Windykacja i ponawianie płatności' : 'Dunning & Failed Renewals'),
+    !canRetry ? h('p', null, pl ? 'Nie skonfigurowano ręcznego ponawiania.' : 'Manual retry is not connected.') : null,
     msg ? h('p', { role: 'status' }, msg) : null,
+    !failed && !items ? h('p', { role: 'status' }, pl ? 'Wczytywanie odnowień…' : 'Loading renewals…') : null,
+    failed ? h('div', null,
+      h('p', { role: 'alert' }, pl ? 'Nie udało się pobrać odnowień.' : 'Could not load renewals.'),
+      h('button', { type: 'button', onClick: () => void load() }, pl ? 'Spróbuj ponownie' : 'Try again')) : null,
+    items?.length === 0 ? h('p', null, pl ? 'Brak odnowień do sprawdzenia.' : 'No renewals need attention.') : null,
     h('ul', null,
-      items.map(item => h('li', { key: item.operationId },
-        `${item.customerEmail ?? item.subscriptionId} · ${item.state} · ${item.failureCode ?? 'none'} · attempts: ${item.attemptCount} `,
-        h('button', {
+      items?.map(item => h('li', { key: item.operationId },
+        `${item.customerEmail ?? item.subscriptionId} · ${states[item.state] ?? item.state} · ${item.failureCode ?? unknown} · `,
+        `${pl ? 'próby' : 'attempts'}: ${item.attemptCount ?? unknown} · `,
+        `${pl ? 'najbliższa próba' : 'next eligible'}: ${item.nextRetryAt ?? unknown} `,
+        canRetry && item.retryEligible ? h('button', {
           type: 'button',
           disabled: busy,
           'data-testid': `dunning-retry-${item.operationId}`,
           onClick: () => void retry(item.operationId),
-        }, (locale as string) === 'pl' ? 'Ponów próbę' : 'Retry renewal'),
+        }, pl ? 'Ponów próbę' : 'Retry renewal') : null,
       )),
     ),
   );
@@ -93,8 +104,14 @@ export function DunningView({
 export function StaffAccessView({
   locale,
   onUnauthorized,
+  canInvite,
+  canRemove,
+  principalId,
 }: {
   readonly locale: Locale;
+  readonly canInvite: boolean;
+  readonly canRemove: boolean;
+  readonly principalId: string;
   readonly onUnauthorized: () => void;
 }) {
   const [operators, setOperators] = useState<readonly StaffItem[]>([]);
@@ -143,6 +160,7 @@ export function StaffAccessView({
     const res = await callAdminOp('operator.adminInvite', { email: inviteEmail.trim(), role: inviteRole, locale });
     if (!mountedRef.current) return;
     setBusy(false);
+    if (!res.ok && res.code === 'operator_required') return onUnauthorized();
     setMsg(res.ok ? `Invited ${inviteEmail.trim()} (${inviteRole})` : res.code);
     if (res.ok) { setInviteEmail(''); await load(); }
   }
@@ -153,12 +171,15 @@ export function StaffAccessView({
     const res = await callAdminOp('operator.adminRemove', { principalId, reason: 'Revoked from Staff Access panel', locale });
     if (!mountedRef.current) return;
     setBusy(false);
+    if (!res.ok && res.code === 'operator_required') return onUnauthorized();
     setMsg(res.ok ? `Operator revoked & sessions invalidated` : res.code);
     if (res.ok) await load();
   }
 
   return h('section', { className: 'panel', 'data-testid': 'admin-staff-view' },
     h('h2', null, (locale as string) === 'pl' ? 'Personel i uprawnienia' : 'Staff & Access'),
+    !canRemove ? h('p', null, (locale as string) === 'pl' ? 'Nie skonfigurowano odbierania dostępu.' : 'Access revocation is not connected.') : null,
+    !canInvite ? h('p', null, (locale as string) === 'pl' ? 'Nie skonfigurowano zaproszeń.' : 'Invitations are not connected.') :
     h('form', { onSubmit: submitInvite, className: 'actions', 'data-testid': 'admin-invite-form' },
       h('input', {
         type: 'email',
@@ -180,7 +201,7 @@ export function StaffAccessView({
     h('ul', null,
       operators.map(op => h('li', { key: op.principalId },
         `${op.email} · ${op.role} · ${op.membershipState} `,
-        op.membershipState !== 'revoked'
+        canRemove && op.principalId !== principalId && op.membershipState !== 'revoked'
           ? h('button', {
             type: 'button',
             disabled: busy,

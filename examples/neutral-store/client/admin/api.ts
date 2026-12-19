@@ -80,27 +80,23 @@ export function attachDialogFocusTrap(
   };
 }
 
-export async function requestOperatorOtp(email: string): Promise<{ ok: boolean; code?: string }> {
-  const res = await fetch('/api/auth/operator/otp/request', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', 'X-Starter-Request': '1' },
-    body: JSON.stringify({ email }),
-  });
-  return res.json().catch(() => ({ ok: res.ok })) as Promise<{ ok: boolean; code?: string }>;
-}
-
-export async function verifyOperatorOtp(
-  email: string,
-  code: string,
-): Promise<{ ok: boolean; code?: string; remainingAttempts?: number }> {
-  const res = await fetch('/api/auth/operator/otp/verify', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', 'X-Starter-Request': '1' },
-    body: JSON.stringify({ email, code }),
-  });
-  return res.json().catch(() => ({ ok: res.ok })) as Promise<{ ok: boolean; code?: string; remainingAttempts?: number }>;
+export async function operatorOtp(email: string, code?: string): Promise<{ ok: boolean; code?: string }> {
+  const step = code === undefined ? 'request' : 'verify';
+  try {
+    const res = await fetch(`/api/auth/operator/otp/${step}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-Starter-Request': '1' },
+      body: JSON.stringify({ email, code }),
+    });
+    const data = await res.json();
+    if (res.ok && data?.ok === true && (step === 'request' ? data.accepted === true : typeof data.user?.id === 'string')) {
+      return { ok: true };
+    }
+    return { ok: false, code: typeof data?.code === 'string' ? data.code : 'starter_response_invalid' };
+  } catch {
+    return { ok: false, code: 'starter_transport_unavailable' };
+  }
 }
 
 export async function fetchHostAuthCapabilities(): Promise<HostCapabilities['auth'] | null> {

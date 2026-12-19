@@ -1,20 +1,17 @@
 import { createElement as h, useEffect, useState, type FormEvent } from 'react';
 import type { HostCapabilities } from '../../shared/api.ts';
 import type { Locale } from '../../shared/locales.ts';
-import { fetchHostAuthCapabilities, requestOperatorOtp, verifyOperatorOtp } from './api.ts';
+import { fetchHostAuthCapabilities, operatorOtp } from './api.ts';
 
 const copy = {
   heading: ['Operator Sign-In', 'Logowanie operatora'],
-  subtitle: [
-    'Authenticate with a 6-digit operator code or a configured SSO provider to unlock OMS & Operations.',
-    'Zaloguj się 6-cyfrowym kodem operatora lub skonfigurowanym dostawcą SSO, aby otworzyć panel OMS.',
-  ],
+  subtitle: ['Sign in with a 6-digit operator code.', 'Zaloguj się 6-cyfrowym kodem operatora.'],
+  unavailable: ['Operator sign-in is unavailable. Contact your administrator.', 'Logowanie operatora jest niedostępne. Skontaktuj się z administratorem.'],
   emailLabel: ['Operator email', 'E-mail operatora'],
   codeLabel: ['6-digit verification code', '6-cyfrowy kod weryfikacyjny'],
   sendOtp: ['Send 6-digit operator code', 'Wyślij 6-cyfrowy kod'],
   verifyOtp: ['Verify operator code', 'Zweryfikuj kod operatora'],
   otpSent: ['If an authorized operator exists for that email, a 6-digit code has been issued.', 'Jeśli istnieje uprawniony operator, wysłano 6-cyfrowy kod.'],
-  ssoHeading: ['Single Sign-On', 'Logowanie SSO'],
 } as const;
 
 const t = (locale: Locale, key: keyof typeof copy) => copy[key][(locale as string) === 'pl' ? 1 : 0];
@@ -30,12 +27,12 @@ export function OperatorAuthGate({
   const [code, setCode] = useState('');
   const [step, setStep] = useState<'email' | 'code'>('email');
   const [status, setStatus] = useState<string | null>(null);
-  const [authCaps, setAuthCaps] = useState<HostCapabilities['auth'] | null>(null);
+  const [authCaps, setAuthCaps] = useState<HostCapabilities['auth'] | null>();
 
   useEffect(() => {
     let active = true;
     void fetchHostAuthCapabilities().then(caps => {
-      if (active && caps) setAuthCaps(caps);
+      if (active) setAuthCaps(caps);
     });
     return () => { active = false; };
   }, []);
@@ -43,7 +40,7 @@ export function OperatorAuthGate({
   async function handleRequest(event: FormEvent) {
     event.preventDefault();
     setStatus(null);
-    const res = await requestOperatorOtp(email);
+    const res = await operatorOtp(email);
     if (!res.ok) {
       setStatus(res.code ?? 'otp_request_failed');
       return;
@@ -55,7 +52,7 @@ export function OperatorAuthGate({
   async function handleVerify(event: FormEvent) {
     event.preventDefault();
     setStatus(null);
-    const res = await verifyOperatorOtp(email, code);
+    const res = await operatorOtp(email, code);
     if (!res.ok) {
       setStatus(res.code ?? 'otp_invalid_or_expired');
       return;
@@ -63,7 +60,10 @@ export function OperatorAuthGate({
     onAuthenticated();
   }
 
-  const providers = authCaps?.socialProviders ?? [];
+  // OAuth issues customer sessions only.
+  if (authCaps?.operatorOtp !== true) return h('section', { className: 'panel', 'data-testid': 'operator-otp-auth' },
+    h('h2', null, t(locale, 'heading')),
+    authCaps === undefined ? null : h('p', { role: 'status' }, t(locale, 'unavailable')));
 
   return h('section', { className: 'panel', 'data-testid': 'operator-otp-auth' },
     h('h2', null, t(locale, 'heading')),
@@ -97,18 +97,6 @@ export function OperatorAuthGate({
           }),
         ),
         h('button', { type: 'submit', className: 'button' }, t(locale, 'verifyOtp')),
-      )
-      : null,
-    providers.length > 0
-      ? h('div', { 'data-testid': 'operator-social-auth' },
-        h('strong', null, t(locale, 'ssoHeading')),
-        h('div', { className: 'actions' },
-          providers.map(p => h('a', {
-            key: p.id,
-            className: 'button-link secondary',
-            href: `/api/auth/oauth/${encodeURIComponent(p.id)}/start?next=${encodeURIComponent('/admin')}`,
-          }, p.label)),
-        ),
       )
       : null,
     status ? h('p', { role: 'status' }, status) : null,

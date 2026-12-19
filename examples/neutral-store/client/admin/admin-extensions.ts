@@ -1,15 +1,9 @@
 import type { ReactNode } from 'react';
+import type { OperationValue } from '../../shared/api.ts';
 import type { StoreConfig } from '../../shared/config.ts';
 import type { Locale } from '../../shared/locales.ts';
 
-export interface StoreAdminActionDescriptor {
-  readonly id: string;
-  readonly label: string;
-  readonly description?: string;
-  readonly operation: string;
-  readonly scope: 'global' | 'order' | 'customer';
-  readonly confirmText?: string;
-}
+export type StoreAdminActionDescriptor = Readonly<OperationValue<'operator.workspaceMetadata'>['storeAdminActions'][number]>;
 
 export interface AdminWorkspaceTabExtension {
   readonly id: string;

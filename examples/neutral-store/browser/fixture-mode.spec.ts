@@ -22,6 +22,7 @@ import { fixtureQuote } from '../host/fixture-quote.ts';
 import { makeRenewalSchedule, renewalNotice } from '../host/quote-composition.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
+import { stubFirst } from './route-stub.ts';
 import { captureState, writeStatesSheet } from './states-sheet.ts';
 
 test.skip(!existsSync(new URL('../owned/storefront-proof.json', import.meta.url)), 'Fixture journeys require the owned proof file.');
@@ -1902,6 +1903,28 @@ test('Wave 0 & Wave 1 capabilities, 6-digit OTP session, paginated order history
   expect((await unknownOauth.json()).code).toBe('oauth_provider_unknown');
 });
 
+test('Admin metadata errors allow a recheck, and customer sign-in cannot unlock admin', async ({ page }) => {
+  await page.goto(origin + '/api/fixtures/state/account.signed_in');
+  await stubFirst(page, '**/api/actions/operator.workspaceMetadata', route => route.fulfill({
+    status: 503, json: { ok: false, code: 'operator_metadata_unavailable' },
+  }));
+  await page.route('**/api/config', async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.capabilities.auth.operatorOtp = false;
+    data.capabilities.auth.socialProviders = [{ id: 'customer', label: 'Customer login', kind: 'oidc', flow: 'pkce' }];
+    await route.fulfill({ response, json: data });
+  });
+  await page.goto(origin + '/admin');
+  await expect(page.getByRole('alert')).toContainText('Could not load the operator workspace');
+  await expect(page.getByTestId('operator-otp-auth')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Try again' }).click();
+  const gate = page.getByTestId('operator-otp-auth');
+  await expect(gate).toContainText('Operator sign-in is unavailable');
+  await expect(gate.locator('a, form')).toHaveCount(0);
+  await expect(page.getByTestId('admin-workspace-shell')).toHaveCount(0);
+});
+
 test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP, manages orders/notes/customers/dunning/staff and P1 tabs', async ({ page }) => {
   await page.goto(origin + '/api/fixtures/state/browse.default');
   await page.goto(origin + '/admin');
@@ -1910,6 +1933,10 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await expect(authGate).toBeVisible();
 
   await authGate.locator('input[type="email"]').fill('admin@example.test');
+  await stubFirst(page, '**/api/auth/operator/otp/request', route => route.fulfill({ json: { ok: true } }));
+  await authGate.getByRole('button', { name: 'Send 6-digit operator code' }).click();
+  await expect(authGate.getByRole('status')).toContainText('starter_response_invalid');
+  await expect(authGate.locator('input[inputmode="numeric"]')).toHaveCount(0);
   await authGate.getByRole('button', { name: 'Send 6-digit operator code' }).click();
   await expect(authGate.locator('input[inputmode="numeric"]')).toBeVisible();
 
@@ -1978,13 +2005,44 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
 
   await page.getByTestId('admin-tab-dunning').click();
   await page.getByTestId('dunning-retry-dddddddd-dddd-4ddd-8ddd-ddddddddddd1').click();
-  await expect(page.getByTestId('admin-dunning-view')).toContainText('Retry queued');
+  const dunning = page.getByTestId('admin-dunning-view');
+  await expect(dunning).toContainText('Retry queued');
+  await expect(dunning).toContainText('Payment pending');
+  await expect(dunning.getByRole('button', { name: 'Retry renewal' })).toHaveCount(0);
 
   await page.getByTestId('admin-tab-staff').click();
   await expect(page.getByTestId('admin-staff-view')).toContainText('admin@example.test');
   await page.getByTestId('admin-invite-form').locator('input[type="email"]').fill('ops2@example.test');
   await page.getByTestId('admin-invite-form').getByRole('button', { name: 'Invite operator' }).click();
   await expect(page.getByTestId('admin-staff-view')).toContainText('ops2@example.test');
+
+  await page.route('**/api/actions/operator.workspaceMetadata', async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    Object.assign(data.value.capabilities, { dunningRetry: false, returnIssueRefund: false, privacyApproveExport: false,
+      privacyExecuteErasure: false, adminInvite: false, adminRemove: false });
+    await route.fulfill({ response, json: data });
+  });
+  await page.reload();
+  await stubFirst(page, '**/api/actions/operator.dunningList', route => route.fulfill({
+    status: 503, json: { ok: false, code: 'operator_dunning_unavailable' },
+  }));
+  await page.getByTestId('admin-tab-dunning').click();
+  await expect(dunning.getByRole('alert')).toContainText('Could not load renewals');
+  await expect(dunning).not.toContainText('No renewals');
+  await expect(dunning).toContainText('Manual retry is not connected');
+  await stubFirst(page, '**/api/actions/operator.dunningList', route => route.fulfill({
+    json: { ok: true, value: { items: [], totalCount: 0, page: 1, pageSize: 25 } },
+  }));
+  await dunning.getByRole('button', { name: 'Try again' }).click();
+  await expect(dunning).toContainText('No renewals need attention');
+  await page.getByTestId('admin-tab-staff').click();
+  await expect(page.getByTestId('admin-staff-view')).toContainText('Invitations are not connected');
+  await expect(page.getByTestId('admin-staff-view')).toContainText('Access revocation is not connected');
+  await expect(page.getByTestId('admin-staff-view').locator('button')).toHaveCount(0);
+  await page.getByTestId('admin-tab-dunning').click();
+  await expect(dunning).toContainText('Payment pending');
+  await expect(dunning.getByRole('button', { name: 'Retry renewal' })).toHaveCount(0);
 
   for (const [tab, viewId] of [
     ['returns', 'admin-returns-view'],
@@ -1994,6 +2052,16 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
     ['diagnostics', 'admin-diagnostics-view'],
   ] as const) {
     await page.getByTestId(`admin-tab-${tab}`).click();
-    await expect(page.getByTestId(viewId)).toBeVisible();
+    const view = page.getByTestId(viewId);
+    await expect(view).toBeVisible();
+    if (tab === 'returns') {
+      await expect(view).toContainText('Refund settlement is not connected');
+      await expect(view.getByRole('button', { name: 'Issue refund' })).toHaveCount(0);
+    }
+    if (tab === 'privacy') {
+      await expect(view).toContainText('Export approval is not connected');
+      await expect(view).toContainText('Erasure is not connected');
+      await expect(view.locator('button')).toHaveCount(0);
+    }
   }
 });

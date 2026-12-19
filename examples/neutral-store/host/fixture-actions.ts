@@ -777,7 +777,9 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   actions['operator.subscriptionNextDate'] = async payload => { fxSubNextCycleAt = String(payload.nextCycleAt); return success({ subscriptionId: fxSub1, status: fxSubStatus, nextCycleAt: fxSubNextCycleAt, updated: true as const }); };
 
   actions['operator.dunningList'] = async () => success({
-    items: [{ operationId: fxOpId1, subscriptionId: fxSub1, cycleId: fxSub1, customerEmail: fxCustomerEmail, state: fxDunningQueued ? 'retry_queued' : 'failed', failureCode: 'method_declined', attemptCount: 2, nextRetryAt: fxIso(1), updatedAt: fxIso(-1) }],
+    items: [{ operationId: fxOpId1, subscriptionId: fxSub1, cycleId: null, customerEmail: fxCustomerEmail,
+      state: fxDunningQueued ? 'retry_queued' : 'retry_scheduled', failureCode: 'method_declined', attemptCount: 2,
+      retryEligible: !fxDunningQueued, nextRetryAt: fxDunningQueued ? null : fxIso(-1), updatedAt: fxIso(-1) }],
     totalCount: 1,
     page: 1,
     pageSize: 25,
@@ -798,7 +800,9 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   };
   actions['operator.workspaceMetadata'] = async (_payload, context) => success({
     operator: { principalId: context.actor.operatorRef ?? fxAdmin1, email: 'admin@example.test', role: 'admin' },
-    capabilities: { returns: true, communications: true, privacyDsar: true, settings: true, diagnostics: true },
+    capabilities: { returns: true, communications: true, privacyDsar: true, settings: true, diagnostics: true,
+      dunningRetry: true, returnIssueRefund: true, privacyApproveExport: true, privacyExecuteErasure: true,
+      adminInvite: true, adminRemove: true },
     storeAdminActions: [{ id: 'refresh-diagnostics', label: 'Run store health snapshot', operation: 'operator.systemDiagnostics', scope: 'global' }],
   });
 
