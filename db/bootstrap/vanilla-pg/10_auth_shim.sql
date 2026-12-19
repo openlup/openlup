@@ -10,6 +10,7 @@ CREATE SCHEMA IF NOT EXISTS auth;
 CREATE OR REPLACE FUNCTION auth.jwt()
 RETURNS jsonb
 LANGUAGE sql STABLE
+SET search_path = pg_catalog
 AS $$
   SELECT COALESCE(
     NULLIF(current_setting('request.jwt.claims', true), '')::jsonb,
@@ -20,13 +21,19 @@ $$;
 CREATE OR REPLACE FUNCTION auth.uid()
 RETURNS uuid
 LANGUAGE sql STABLE
+SET search_path = pg_catalog
 AS $$
-  SELECT NULLIF(auth.jwt() ->> 'sub', '')::uuid
+  SELECT CASE
+    WHEN (auth.jwt() ->> 'sub') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      THEN (auth.jwt() ->> 'sub')::uuid
+    ELSE NULL::uuid
+  END
 $$;
 
 CREATE OR REPLACE FUNCTION auth.role()
 RETURNS text
 LANGUAGE sql STABLE
+SET search_path = pg_catalog
 AS $$
   SELECT auth.jwt() ->> 'role'
 $$;
@@ -34,6 +41,7 @@ $$;
 CREATE OR REPLACE FUNCTION auth.email()
 RETURNS text
 LANGUAGE sql STABLE
+SET search_path = pg_catalog
 AS $$
   SELECT auth.jwt() ->> 'email'
 $$;

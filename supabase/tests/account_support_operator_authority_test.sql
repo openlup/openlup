@@ -68,11 +68,11 @@ SELECT results_eq(
   'public.customer_support_link_subject_account_v1(uuid,uuid,text,uuid,text,timestamptz)'::regprocedure)
  ORDER BY 1$$,
  $$VALUES
- ('customer_support_admit_subject_email_v1(uuid,uuid,text,text,text,timestamp with time zone)',true,ARRAY['search_path=public, pg_catalog'],ARRAY['service_role'],false),
- ('customer_support_claim_subject_email_v1(text)',true,ARRAY['search_path=public, pg_catalog'],ARRAY['service_role'],false),
- ('customer_support_guard_identity_email_v1()',true,ARRAY['search_path=public, pg_catalog'],ARRAY[]::text[],false),
+ ('customer_support_admit_subject_email_v1(uuid,uuid,text,text,text,timestamp with time zone)',true,ARRAY['search_path=public, pg_catalog, pg_temp'],ARRAY['service_role'],false),
+ ('customer_support_claim_subject_email_v1(text)',true,ARRAY['search_path=public, pg_catalog, pg_temp'],ARRAY['service_role'],false),
+ ('customer_support_guard_identity_email_v1()',true,ARRAY['search_path=public, pg_catalog, pg_temp'],ARRAY[]::text[],false),
  ('customer_support_link_subject_account_v1(uuid,uuid,text,uuid,text,timestamp with time zone)',true,ARRAY['search_path=pg_catalog, pg_temp'],ARRAY['service_role'],false),
- ('customer_support_settle_subject_email_v1(text,uuid,text)',true,ARRAY['search_path=public, pg_catalog'],ARRAY['service_role'],false)$$,
+ ('customer_support_settle_subject_email_v1(text,uuid,text)',true,ARRAY['search_path=public, pg_catalog, pg_temp'],ARRAY['service_role'],false)$$,
  'four donor paths and hardened link preserve service-only EXECUTE; guard is trigger-only');
 
 -- Compare complete rows and tuple versions, including unrelated identities/receipts.

@@ -47,7 +47,7 @@ export function createSupabaseCustomerSelfServicePort({
   genericBundleActionsEnabled = false,
   operationalEvents,
 }: SelfServiceDeps, readDeliveryAlignmentRows?: DeliveryAlignmentRowsReader): SelfServicePort {
-  const accountStore = createSupabaseCustomerAccountReadStore(customerClient);
+  const accountStore = createSupabaseCustomerAccountReadStore(customerClient, serviceClient);
   const orderStore = createSupabaseCustomerOrderHistoryReadStore(customerClient, serviceClient);
   function runMutation<T>(
     clientId: string,
@@ -57,7 +57,7 @@ export function createSupabaseCustomerSelfServicePort({
     mutate: () => Promise<T>,
   ) {
     return runIdempotentCustomerMutation({
-      client: customerClient,
+      client: serviceClient,
       clientId,
       eventType,
       idempotencyKey,

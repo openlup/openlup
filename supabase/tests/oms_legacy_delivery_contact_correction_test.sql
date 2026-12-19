@@ -775,14 +775,14 @@ SELECT ok(
        'public.commerce_oms_resolve_delivery_contact_v1(uuid)'::regprocedure,
        'public.omnipack_prepare_dispatch_contact_v1(uuid)'::regprocedure
      ]::oid[])
-       AND (NOT proc.prosecdef OR proc.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_catalog'])
+       AND (NOT proc.prosecdef OR proc.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_catalog, pg_temp'])
   ),
   'public full-body replacements retain definer ownership and the pinned search path'
 );
 
 SELECT ok(
   (SELECT proc.provolatile = 'v' AND proc.prosecdef
-     AND proc.proconfig = ARRAY['search_path=public, pg_catalog']
+     AND proc.proconfig = ARRAY['search_path=public, pg_catalog, pg_temp']
      FROM pg_proc AS proc
     WHERE proc.oid = 'public.omnipack_dispatch_candidate_ids(integer)'::regprocedure)
   AND (SELECT proc.provolatile = 's' AND proc.proparallel = 's' AND NOT proc.prosecdef
@@ -790,7 +790,7 @@ SELECT ok(
      FROM pg_proc AS proc
     WHERE proc.oid = 'private.commerce_delivery_contact_resolve_v1(jsonb)'::regprocedure)
   AND (SELECT proc.provolatile = 's' AND proc.prosecdef
-     AND proc.proconfig = ARRAY['search_path=public, pg_catalog']
+     AND proc.proconfig = ARRAY['search_path=public, pg_catalog, pg_temp']
      FROM pg_proc AS proc
     WHERE proc.oid = 'public.commerce_oms_resolve_delivery_contact_v1(uuid)'::regprocedure),
   'candidate prepares, the resolver stays pure, and the service read remains stable'

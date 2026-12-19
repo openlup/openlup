@@ -27,7 +27,7 @@ interface Deps {
 type Row = Record<string, unknown>;
 
 export function createSupabaseCustomerAccountV2Port({ customerClient, serviceClient }: Deps) {
-  const accountStore = createSupabaseCustomerAccountReadStore(customerClient);
+  const accountStore = createSupabaseCustomerAccountReadStore(customerClient, serviceClient);
   const orderStore = createSupabaseCustomerOrderHistoryReadStore(customerClient, serviceClient);
   const readClient = (userId: string) => readLinkedClient(customerClient, userId);
   return {
@@ -60,7 +60,7 @@ export function createSupabaseCustomerAccountV2Port({ customerClient, serviceCli
       if (!client) return null;
       const invoice = await readOwnedInvoice(serviceClient, customerClient, text(client.id), input.invoiceId);
       if (!invoice) return null;
-      const { data, error } = await customerClient
+      const { data, error } = await serviceClient
         .from("customer_account_events")
         .insert({
           client_id: text(client.id),
@@ -77,7 +77,22 @@ export function createSupabaseCustomerAccountV2Port({ customerClient, serviceCli
         })
         .select("id")
         .single();
-      if (error) throw error;
+      if (error) {
+        if ((error as { code?: unknown }).code === "23505") {
+          const { data: existing, error: existingError } = await serviceClient
+            .from("customer_account_events")
+            .select("id")
+            .eq("client_id", text(client.id))
+            .eq("event_type", "customer.invoice_correction_requested")
+            .eq("payload->>idempotencyKey", input.idempotencyKey)
+            .maybeSingle();
+          if (existingError) throw existingError;
+          if (existing) {
+            return { contractVersion: CUSTOMER_BILLING_CONTRACT_VERSION, eventId: text(existing.id) };
+          }
+        }
+        throw error;
+      }
       return { contractVersion: CUSTOMER_BILLING_CONTRACT_VERSION, eventId: text(data.id) };
     },
     async getInvoiceDownloadTicket(userId, invoiceId, artifact = "invoice") {

@@ -223,6 +223,29 @@ describe("supabase payment recovery port", () => {
       providerCustomerRef: "custom-customer-1",
     });
   });
+
+  it("returns null when case status does not match token purpose", async () => {
+    const client = fakeClient({
+      subscription_dunning_cases: [
+        { id: "case-1", subscription_id: "sub-1", status: "expired" },
+      ],
+    });
+    const port = createSupabaseSubscriptionRecoveryPort(client);
+
+    const resolution = await port.resolveRecoveryCaseSubscription({
+      tokenEvidence: {
+        tokenId: "token-1",
+        caseId: "case-1",
+        clientId: "client-1",
+        authUserId: "auth-user-1",
+        purpose: "repair_payment",
+        expiresAt: "2026-06-06T13:00:00.000Z",
+        usedAt: null,
+        revokedAt: null,
+      },
+    });
+    expect(resolution).toBeNull();
+  });
 });
 
 /** A port whose only stubbed behaviour is the RPC failing with `message`. */

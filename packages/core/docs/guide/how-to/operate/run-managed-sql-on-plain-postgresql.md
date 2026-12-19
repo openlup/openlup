@@ -120,6 +120,10 @@ ALTER ROLE supabase_auth_admin SET search_path = auth;
 DO $$
 BEGIN
   EXECUTE format('GRANT CREATE ON DATABASE %I TO supabase_auth_admin', current_database());
+  EXECUTE format(
+    'REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC, anon, authenticated, openlup_mcp_reader',
+    current_database()
+  );
 END $$;
 
 GRANT USAGE ON SCHEMA public TO postgres, anon, authenticated, service_role;
