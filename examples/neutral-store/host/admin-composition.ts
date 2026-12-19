@@ -177,7 +177,7 @@ export function composeAdminPortalActions(input: {
       const { orderId } = parsed.data;
       const inspect = () => inspectGroupActivation(pool, context.config, orderId, true);
       const before = await inspect();
-      if (!before) return refused('starter_activation_repair_refused');
+      if (!before?.eligible) return refused('starter_activation_repair_refused');
       const { groups, nextAction } = before.activation;
       const days = parsed.data.action === 'hold' ? parsed.data.cadenceDays : undefined;
       const target = groups.find(group => group.cadenceDays === days);

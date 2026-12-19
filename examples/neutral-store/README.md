@@ -780,6 +780,8 @@ If the reply is lost, reopen the order and retry only if it still offers repair.
 The paid positions and payment events remain visible after repair.
 If the original payment scope no longer matches, the order is read-only for
 group activation. A dispute or an unallocated provider refund blocks retries.
+After a full refund, unresolved groups still show the original paid positions.
+Both retry and hold are unavailable for a fully refunded order.
 Escalate these cases, missing evidence or unavailable methods with the order ID,
 cadence and blocker. Never submit another checkout to repair activation.
 

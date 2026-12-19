@@ -1808,7 +1808,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         // Reuse the disposable starter cluster. Both hosts enforce the starter_runtime login.
         const pools: Pool[] = [];
         const hosts: (typeof bindings)[] = [];
-        const clone = async (name: 'repaired' | 'fenced' | 'disputed') => {
+        const clone = async (name: 'repaired' | 'fenced' | 'disputed' | 'refunded') => {
           await bootstrap!.query(`CREATE DATABASE ${name} TEMPLATE recovery OWNER starter_install`);
           const url = new URL(connection.href);
           url.search = ''; url.pathname = '/' + name;
@@ -1918,25 +1918,40 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
           expect(refreshed.activation.groups[1]).toMatchObject({ canHold: false, positions: [{ sourceOrdinal: 2, quantity: 1 }] });
           expect(refreshed.operations.filter((op: { payload: { note?: string } }) =>
             op.payload.note?.includes('activation'))).toHaveLength(1);
-          const conflict = async (name: 'fenced' | 'disputed') => {
+          const conflict = async (name: 'fenced' | 'disputed' | 'refunded') => {
             const copy = await clone(name);
             await restoreConnectedNativeStore({ owner: copy.owner, installation: selection, packet,
               freshTarget: await captureStoreJourney(copy.owner, 'destination') });
             const panel = await panels(copy);
-            // A signed partial dispute remains in ingress even when application fails.
-            // A partial refund leaves the order paid until its positions are reconciled.
-            const refund = name === 'fenced';
-            expect(await paymentEvent(capture, false, refund ? { refund, refundMinor: 1073 } : { disputeMinor: 1073 })(panel.host))
-              .toMatchObject({ status: refund ? 200 : 503 });
-            expect((await panel.read('pending')).activation).toMatchObject({
+            const { inspectGroupActivation, repairGroups } = await installed('host/group-activation.ts');
+            const prior = await inspectGroupActivation(copy.runtime, config, orderId, true);
+            // A signed dispute remains in ingress even when application fails.
+            // Only a full refund changes the order status before position allocation.
+            const evidence = name === 'disputed' ? { disputeMinor: 1073 }
+              : name === 'fenced' ? { refund: true, refundMinor: 1073 } : { refund: true };
+            expect(await paymentEvent(capture, false, evidence)(panel.host))
+              .toMatchObject({ status: name === 'disputed' ? 503 : 200 });
+            const detail = await panel.read('pending');
+            expect(detail.activation).toMatchObject({
               nextAction: 'escalate', blocker: 'refund_reconciliation_required',
+              groups: [{ canHold: false, positions: [{ sourceOrdinal: 1, quantity: 1 }] },
+                { canHold: name !== 'refunded', positions: [{ sourceOrdinal: 2, quantity: 1 }] }],
             });
             expect(await panel.decide(panel.retry)).toMatchObject({ ok: false, code: 'starter_activation_repair_refused' });
-            expect(await event(panel.host)).toMatchObject({ status: 503 });
+            if (name === 'refunded') {
+              expect(detail.status).toBe('refunded');
+              expect(await panel.decide(panel.hold)).toMatchObject({ ok: false, code: 'starter_activation_repair_refused' });
+              // A hold admitted before the refund must also fail at the locked write.
+              await expect(repairGroups(copy.runtime, orderId, prior, 56)).rejects.toThrow('refund_reconciliation_required');
+              expect((await panel.read('pending')).operations).toEqual(detail.operations);
+            } else {
+              expect(await event(panel.host)).toMatchObject({ status: 503 });
+            }
             expect(await duties(copy.owner)).toEqual([original, pending]);
             return { copy, panel };
           };
           await conflict('disputed');
+          await conflict('refunded');
           const { copy: fenced, panel: refundPanel } = await conflict('fenced');
           expect(await refundPanel.decide(refundPanel.hold)).toMatchObject({ ok: true });
           expect(await refundPanel.decide(refundPanel.hold)).toMatchObject({ ok: true });
