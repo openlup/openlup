@@ -2,11 +2,12 @@ import { storefrontAnchor } from '@openlup/platform/storefront';
 import { accountPreferencePolicy } from '../../owned/renewal.config.ts';
 import { documentCredentials } from '../purchase.ts';
 import { handoffToCompletion } from '../../shared/checkout-credentials.ts';
-import { actWithNewKey } from '../api.ts';
+import { act, actWithNewKey, isOperationValue, uncertainAction, type OperationValue } from '../api.ts';
 import { currentRecoveryToken } from '../recovery-session.ts';
 import type { PageContext } from '../context.ts';
 import type { CopyKey } from '../../owned/copy.ts';
 import { purchaseSummary } from '../../shared/checkout-browser.ts';
+import { selectionEntryPath } from '../../shared/selection-entry.ts';
 import { isRecord } from '../../shared/offer.ts';
 import { orderFacts, orderTarget, readAccountData, readOrderDetail, safeAccountReturn } from '../../shared/account-client.ts';
 import type { Operation } from '../../shared/api.ts';
@@ -16,6 +17,11 @@ import { el, link, append, button, renderValue } from '../dom.ts';
 import { actionForm, nativeActions, readPanel, refusal, type FieldSpec } from '../forms.ts';
 
 export function invoicesPage(context: PageContext): HTMLElement {
+  const back = link(context.t('account'), routes.account[context.locale]);
+  if (context.query.has('preferences')) return el('div', {}, el('h1', {}, context.t('accountPreferences')), back,
+    profileEditor(context, readAccountData()), billingProfiles(context), communicationChoices(context), accountPreferences(context));
+  const orderRef = context.query.get('orderRef');
+  if (orderRef !== null) return el('div', {}, el('h1', {}, context.t('orders')), back, orderTasks(context, orderRef));
   const corrections = el('section', { 'data-invoice-corrections': '' });
   const buyer = el('section', { 'data-invoice-buyer': '' });
   return el('div', {}, el('h1', {}, context.t('orders')),
@@ -28,13 +34,7 @@ export function invoicesPage(context: PageContext): HTMLElement {
         if (!isRecord(value) || !Array.isArray(value.documents)) return;
         for (const document of value.documents) {
           if (!isRecord(document) || document.isCurrent !== true || typeof document.documentRef !== 'string') continue;
-          append(corrections, actionForm(context, { operation: 'account.invoiceCorrection', title: 'invoiceCorrection', submit: 'save',
-            fields: [{ name: 'reason', label: 'reason', type: 'textarea', maxLength: 500 },
-              { name: 'requestedFields', label: 'correctionFields', required: false, maxLength: 500 },
-              { name: 'note', label: 'note', type: 'textarea', required: false, maxLength: 500 }],
-            transform: values => ({ invoiceId: document.documentRef, reason: values.reason,
-              requestedFields: String(values.requestedFields).split(',').map(value => value.trim()).filter(Boolean), note: values.note || null }),
-            resultMessage: () => 'correctionRecorded' }));
+          append(corrections, correctionForm(context, document.documentRef));
         }
       } }),
     buyer, corrections,
@@ -45,6 +45,130 @@ export function invoicesPage(context: PageContext): HTMLElement {
       display: value => isRecord(value) ? { contentType: value.contentType, fileName: value.fileName } : value,
     }),
     link(context.t('account'), routes.account[context.locale]));
+}
+
+function correctionForm(context: PageContext, invoiceId: string): HTMLElement {
+  // Native corrections append a new event even on key reuse. Never auto-retry a lost acknowledgement.
+  const fieldset = el('fieldset');
+  append(fieldset, actionForm(context, { title: 'invoiceCorrection', submit: 'save',
+    fields: [{ name: 'reason', label: 'reason', type: 'textarea', maxLength: 500 },
+      { name: 'requestedFields', label: 'correctionFields', required: false, maxLength: 500 },
+      { name: 'note', label: 'note', type: 'textarea', required: false, maxLength: 500 }],
+    async send({ body }) {
+      const result = await actWithNewKey('account.invoiceCorrection', { invoiceId, reason: String(body.reason),
+        requestedFields: String(body.requestedFields).split(',').map(value => value.trim()).filter(Boolean), note: String(body.note) || null });
+      fieldset.disabled = result.ok || uncertainAction(result);
+      return result;
+    },
+    answerView: result => result && uncertainAction(result) ? el('p', { role: 'status' }, isPolish(context.locale)
+      ? 'Nie znamy wyniku. Sprawdź historię zamówienia przed kolejnym zgłoszeniem.'
+      : 'Outcome unknown. Check the order history before requesting another correction.') : undefined,
+    resultMessage: () => 'correctionRecorded' }));
+  return fieldset;
+}
+
+type SoldItem = NonNullable<NonNullable<OperationValue<'account.orders'>['order']>['items']>[number];
+
+function orderTasks(context: PageContext, orderRef: string): HTMLElement {
+  const section = el('section', { class: 'panel' }, context.t('loading'));
+  const pl = isPolish(context.locale);
+  async function load() {
+    const result = await actWithNewKey('account.orders', { orderRef, includeItems: true });
+    if (!section.isConnected) return;
+    if (!result.ok || !isOperationValue('account.orders', result.value)
+      || result.value.order?.orderId !== orderRef.toLowerCase()) {
+      section.replaceChildren(refusal(context, result.ok ? 'starter_order_not_found' : result.code));
+      return;
+    }
+    const { items, returns, status } = result.value.order;
+    section.replaceChildren(el('h2', {}, orderRef), link(context.t('readStatus'), location.pathname + location.search));
+    const documents = el('section', { 'data-order-documents': '' }, context.t('loading'));
+    append(section, documents);
+    void showDocuments(context, orderRef, documents);
+    if (!items || !returns) { append(section, refusal(context, 'host_binding_required')); return; }
+    append(section, el('h2', {}, context.t('returns')), el('p', {}, context.t('returnIntentBody')));
+    for (const request of returns) {
+      const decision = request.status === 'requested' ? (pl ? 'Zgłoszono' : 'Requested')
+        : request.status === 'approved' ? (pl ? 'Zatwierdzono' : 'Approved')
+        : request.status === 'rejected' ? (pl ? 'Odrzucono' : 'Rejected') : context.t('status');
+      append(section, el('p', { 'data-return-status': '' }, decision + ' · ' + request.returnRequestId));
+    }
+    if (!items.length) {
+      append(section, ['paid', 'fulfilled'].includes(status) ? refusal(context, 'starter_order_items_unavailable')
+        : el('p', {}, pl ? 'Zwrot i ponowny zakup wymagają opłaconego zamówienia.' : 'Returns and repeat purchases require a paid order.'));
+      return;
+    }
+    for (const item of items) append(section, paidItem(context, orderRef, item));
+    // The existing cart route revalidates the whole selection and asks before replacing a draft.
+    const quantities = new Map<string, number>();
+    for (const { sku, quantity } of items) {
+      if (!sku) { append(section, refusal(context, 'starter_order_items_unavailable')); return; }
+      quantities.set(sku, (quantities.get(sku) ?? 0) + quantity);
+    }
+    try {
+      const path = selectionEntryPath(context.locale, { mode: 'one_time',
+        lines: Array.from(quantities, ([sku, quantity]) => ({ sku, quantity })) });
+      append(section, el('a', { href: path, 'data-order-again': '' }, pl
+        ? 'Kup ponownie jako pojedyncze produkty · sprawdź koszyk' : 'Order again as individual one-time items · review cart'));
+    } catch { append(section, refusal(context, 'starter_order_items_unavailable')); }
+  }
+  void load();
+  return section;
+}
+
+function paidItem(context: PageContext, orderRef: string, item: SoldItem) {
+  const { orderItemId, quantity, requestKey } = item;
+  const section = el('article', { 'data-paid-item': orderItemId },
+    el('h3', {}, item.sku ?? context.t('orderItemRef'), ' × ', quantity), el('p', {}, orderItemId));
+  if (!requestKey || !context.config.returns.reasons.length) {
+    append(section, el('p', {}, isPolish(context.locale) ? 'W sprawie dalszych zwrotów skontaktuj się ze sklepem.'
+      : 'Contact the store about further returns.'), context.config.supportEmail ?? context.t('supportContactAbsent'));
+    return section;
+  }
+  const form = actionForm(context, { submit: 'requestReturn',
+    fields: [{ name: 'reasonCode', label: 'reasonCode', type: 'select', options: context.config.returns.reasons.map(choice =>
+      ({ value: choice.code, text: choice.label[context.locale] })) },
+    { name: 'quantity', label: 'quantity', type: 'number', min: 1, max: quantity, value: '1' },
+    { name: 'note', label: 'note', type: 'textarea', required: false }],
+    send: ({ body }) => act('return.request', { orderRef, reasonCode: String(body.reasonCode), customerNote: String(body.note),
+      lines: [{ orderItemId, quantity: Number(body.quantity) }] }, requestKey),
+    answerView: result => result && !result.ok && uncertainAction(result) ? el('p', { role: 'status' }, result.code, ' ', isPolish(context.locale)
+      ? 'Nie znamy wyniku. Ponów bez zmiany danych lub sprawdź stan.' : 'Outcome unknown. Retry unchanged or check current state.') : undefined,
+    onSuccess(value) {
+      if (isOperationValue('return.request', value)) form.replaceWith(el('p', { role: 'status' }, value.status, ' · ', value.returnRequestId));
+    },
+  });
+  append(section, form);
+  return section;
+}
+
+async function showDocuments(context: PageContext, orderRef: string, section: HTMLElement) {
+  const result = await actWithNewKey('account.invoice', { orderRef });
+  if (!section.isConnected) return;
+  if (!result.ok || !isOperationValue('account.invoice', result.value) || result.value.kind !== 'found'
+    || result.value.orderId.toLowerCase() !== orderRef.toLowerCase()) {
+    section.replaceChildren(refusal(context, result.ok ? 'starter_invoice_unknown' : result.code));
+    return;
+  }
+  const { buyerSnapshot, documents } = result.value;
+  section.replaceChildren(el('h2', {}, context.t('sandboxInvoice')));
+  if (!documents.length) { append(section, el('p', {}, isPolish(context.locale) ? 'Brak dokumentów.' : 'No documents available.')); return; }
+  if (buyerSnapshot) append(section, el('h3', {}, context.t('invoiceBuyer')), renderValue(buyerSnapshot));
+  for (const { documentRef, invoiceRef, downloadAvailable, isCurrent, status } of documents) {
+    append(section, el('h3', {}, invoiceRef, ' · ', status));
+    if (downloadAvailable) append(section, actionForm(context, { submit: 'download',
+      send: () => actWithNewKey('account.invoice', { orderRef, documentRef }), onSuccess: downloadInvoice,
+      display: value => isRecord(value) ? value.fileName : null }));
+    if (!isCurrent) continue;
+    const account = await readAccountData();
+    if (!account.ok || !account.value.accountEvents) {
+      append(section, refusal(context, account.ok ? 'starter_account_data_unavailable' : account.code));
+      continue;
+    }
+    const receipt = account.value.accountEvents.find(event => event.eventType === 'customer.invoice_correction_requested'
+      && event.entityId === documentRef && typeof event.eventId === 'string');
+    append(section, receipt ? el('p', {}, context.t('correctionRecorded'), ' ', String(receipt.eventId)) : correctionForm(context, documentRef));
+  }
 }
 
 export function billingProfiles(context: PageContext): HTMLElement {
@@ -86,14 +210,27 @@ export function billingProfiles(context: PageContext): HTMLElement {
 }
 
 export function communicationChoices(context: PageContext): HTMLElement {
-  return el('section', { class: 'panel' }, el('h2', {}, context.t('communication')),
-    ...(['newsletter', 'offersConsent'] as const).map(purpose => el('section', {},
-      el('h3', {}, context.t(purpose)),
-      ...([true, false] as const).map(granted => actionForm(context, {
-        operation: 'account.consent', submit: granted ? 'grant' : 'withdraw',
-        input: () => ({ purpose: purpose === 'newsletter' ? 'marketing_newsletter' : 'marketing_launch_offer',
-          granted, policyVersion: context.config.legal.revision }),
-      })))));
+  const output = el('div', { role: 'status' }, context.t('loading'));
+  const section = el('section', { class: 'panel', 'data-newsletter': '' }, el('h2', {}, context.t('communication')),
+    el('h3', {}, context.t('newsletter')), output);
+  const withdraw = button(context.t('withdraw'), () => refresh(true));
+  async function refresh(submit = false) {
+    withdraw.disabled = true;
+    const result = await actWithNewKey('account.consent', submit ? { purpose: 'marketing_newsletter', granted: false } : {});
+    if (!section.isConnected) return;
+    if (!result.ok || !result.value) {
+      output.replaceChildren(refusal(context, result.ok ? 'host_binding_required' : result.code));
+    } else {
+      const state = result.value.marketingNewsletter.state;
+      const labels = { denied: ['Withdrawn', 'Wycofano'], suppressed: ['Blocked', 'Zablokowano'],
+        unknown: ['No recorded choice', 'Brak zapisanej decyzji'], granted: ['Granted', 'Udzielono'] };
+      output.replaceChildren(el('span', { 'data-consent-state': state }, labels[state][isPolish(context.locale) ? 1 : 0]));
+    }
+    withdraw.disabled = false;
+  }
+  append(section, withdraw, link(context.t('support'), routes.support[context.locale]));
+  void refresh();
+  return section;
 }
 
 export function addressForm(context: PageContext, operation: Operation): HTMLElement {
@@ -157,11 +294,13 @@ export function accountReturn(context: PageContext): string {
 /** The owned pending order supplies the target; the actor port decides recoverability. */
 export function orderPortal(context: PageContext): HTMLElement {
   const output = el('div', { 'aria-live': 'polite' });
+  const tasks = (orderRef: string) => el('a', { 'data-order-tasks': '', href: routes.invoices[context.locale] + '?' + new URLSearchParams({ orderRef }) },
+    isPolish(context.locale) ? 'Faktury, zwroty i ponowny zakup' : 'Invoices, returns and order again');
   const target = orderTarget(context.query);
   const detail = el('div', { 'aria-live': 'polite' });
   if (target) void readOrderDetail(target, context.locale).then(result => {
     if (!result.ok) { append(detail, refusal(context, result.code)); return; }
-    append(detail, el('h3', {}, target), ...orderFacts(result.value.order, context.locale).map(text => el('p', {}, text)));
+    append(detail, el('h3', {}, target), tasks(target), ...orderFacts(result.value.order, context.locale).map(text => el('p', {}, text)));
   });
   const section = el('section', { class: 'panel', 'data-account-orders': '' }, el('h2', {}, context.t('orders')),
     detail, button(context.t('readStatus'), refresh), output);
@@ -176,6 +315,7 @@ export function orderPortal(context: PageContext): HTMLElement {
       const summary = purchaseSummary(order, context.locale);
       const card = el('article', { class: 'panel', 'data-order': order.orderId }, el('h3', {}, link(orderRef, routes.account[context.locale] + '?order=' + encodeURIComponent(orderRef))),
         renderValue(summary.details), ...summary.lines.map(line => el('p', {}, line.text)));
+      append(card, tasks(orderRef));
       if (order.recoverableCheckout === true) append(card, actionForm(context, { operation: 'checkout.recoveryStart', submit: 'completeOrderPayment',
         input: () => ({ orderRef: order.orderId }), onSuccess(value) {
           if (!isRecord(value)) return;

@@ -21,6 +21,7 @@ const digest = text.regex(/^[a-f0-9]{64}$/u);
 export const accountReadInput = z.strictObject({ saveOfferFor: text.optional() });
 export const nativeAccountReadInput = accountReadInput.extend({ saveOfferFor: uuid.optional() });
 export const accountOrdersInput = z.object({
+  includeItems: z.boolean().optional(),
   orderRef: z.unknown().optional(),
   orderId: z.unknown().optional(),
   limit: count.max(50).optional(),
@@ -36,7 +37,7 @@ export const accountOrdersInput = z.object({
     };
     if (reference === undefined) return { orderId: undefined, ...pagination };
     const parsed = uuid.safeParse(reference);
-    if (parsed.success) return { orderId: parsed.data, ...pagination };
+    if (parsed.success) return { orderId: parsed.data, ...pagination, ...(input.includeItems && { includeItems: true }) };
     ctx.addIssue({ code: 'custom', path: ['orderRef'], message: 'Expected a UUID' });
     return z.NEVER;
   });
@@ -48,7 +49,10 @@ export const orderRefunds = z.array(money.extend({
     vatRateBps: minor.max(10_000), netDeltaMinor: signedMinor.nonpositive(), taxDeltaMinor: signedMinor.nonpositive() })).min(1),
 }));
 const orderSummary = z.object({ refunds: orderRefunds.optional(), purchaseLines: purchaseLines.optional(), orderId: guid, status: id, total: money, createdAt: date, recoverableCheckout: z.boolean() });
-export const accountOrder = z.object({ order: orderSummary, orders: z.never().optional() });
+export const accountOrder = z.object({ order: orderSummary.extend({
+  items: z.array(z.object({ orderItemId: guid, quantity: count, sku: id.nullable(), requestKey: id.nullable() })).optional(),
+  returns: z.array(z.object({ returnRequestId: guid, status: id })).optional(),
+}), orders: z.never().optional() });
 export const accountOrderList = z.object({
   orders: z.array(orderSummary),
   nextCursor: nullableText.optional(),

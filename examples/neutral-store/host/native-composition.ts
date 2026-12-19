@@ -812,7 +812,27 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     if (orderId !== undefined) {
       try {
         const order = await store.readCustomerOrder(context.actor.customerRef, orderId);
-        return order ? success({ order: present(order) }) : refused('starter_order_not_found');
+        if (!order) return refused('starter_order_not_found');
+        if (!('includeItems' in parsed.data)) return success({ order: present(order) });
+        // Keep paid splits distinct. The cart may group SKUs, a return must name the sold item.
+        // Return lines are write-only here. List customer decisions by order and suppress a
+        // second use of the same portal command without attributing other requests to a line.
+        const { rows: [details] } = await pool.query(`SELECT
+          ARRAY(SELECT jsonb_build_object('orderItemId',i.id,'quantity',i.quantity,'sku',
+            CASE WHEN o.renewal_operation_id IS NOT NULL THEN o.metadata#>>ARRAY['cycleSnapshot','lines',s.idx,'sku']
+              ELSE o.metadata#>>ARRAY['orderDraftSnapshot','lines',s.idx,'sku'] END,
+            'requestKey',CASE WHEN NOT EXISTS (SELECT FROM public.commerce_return_operations op
+              WHERE op.idempotency_key=s.key||':requested' AND op.operation_type='requested') THEN s.key END)
+            FROM public.commerce_order_items i
+            CROSS JOIN LATERAL (SELECT (coalesce(i.source_line_ordinal,i.line_ordinal)-1)::text AS idx,
+              'return-item-'||i.id::text AS key) s
+            WHERE i.order_id=o.id AND o.status IN ('paid','fulfilled') ORDER BY i.line_ordinal,i.id) AS items,
+          ARRAY(SELECT jsonb_build_object('returnRequestId',r.id,'status',r.status)
+            FROM public.commerce_return_requests r WHERE r.order_id=o.id AND r.requested_by=c.id
+            ORDER BY r.requested_at,r.id) AS returns
+          FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id
+          WHERE o.id=$1 AND c.id=$2 AND c.principal_id=$3`, [orderId, context.actor.customerRef, context.actor.principalRef]);
+        return details ? success({ order: { ...present(order), ...details } }) : refused('starter_order_not_found');
       } catch (error) {
         if (error instanceof Error && error.message.startsWith('native_account_order_money_')) return refused(error.message);
         throw error;
