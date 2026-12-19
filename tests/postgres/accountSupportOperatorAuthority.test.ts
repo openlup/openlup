@@ -128,7 +128,11 @@ it("admin dunning lists only unresolved renewals, with the recorded retry schedu
     if (!next) { expect(sequence).toBe(3); break; }
     at = next;
     if (sequence > 0) await call(h.pool, "subscription_retry_prepare", [f.operation, randomUUID(), request({ ...f, original }), at]);
-    expect(await list()).toMatchObject({ items: [], totalCount: 0 });
+    expect(await list()).toMatchObject({
+      items: [{ operationId: f.operation, cycleId: original.cycleId, state: "retry_processing",
+        attemptCount: sequence + 1, nextRetryAt: null, retryEligible: false }],
+      totalCount: 1,
+    });
     expect(await retry()).toMatchObject({ ok: false });
   }
   expect(await retry()).toMatchObject({ ok: false });
