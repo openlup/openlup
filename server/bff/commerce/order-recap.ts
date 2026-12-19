@@ -1,3 +1,4 @@
+import { readProcessEnvironment } from "../../_lib/observability/runtimeProvenance.js";
 import { withObservedRoute } from "../../_lib/observability/route.js";
 import type { VercelRequest, VercelResponse } from "../../_lib/types/vercel.js";
 import { sendBffError } from "../../_lib/bff/response.js";
@@ -9,9 +10,10 @@ import {
 import { readCommerceServiceDataGateway } from "./serviceDataGateway.js";
 
 function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
+  const env = readProcessEnvironment();
   const tokenOptions = {
-    recapTokenSecret: process.env.COMMERCE_ORDER_RECAP_TOKEN_SECRET || undefined,
-    requireSignedToken: () => process.env.COMMERCE_ORDER_RECAP_REQUIRE_TOKEN === "true",
+    recapTokenSecret: env.COMMERCE_ORDER_RECAP_TOKEN_SECRET || undefined,
+    requireSignedToken: () => readProcessEnvironment().COMMERCE_ORDER_RECAP_REQUIRE_TOKEN === "true",
   };
   if (!providerPaymentsEnabled()) {
     return createCommerceOrderRecapHandler({
@@ -42,7 +44,7 @@ function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
 }
 
 function providerPaymentsEnabled(): boolean {
-  return process.env.COMMERCE_PROVIDER_PAYMENTS_ENABLED === "true";
+  return readProcessEnvironment().COMMERCE_PROVIDER_PAYMENTS_ENABLED === "true";
 }
 
 export default withObservedRoute({
