@@ -823,7 +823,7 @@ describe("HTTP endpoint catalogue", () => {
 
   it("derives standalone methods and requires a note for a renamed neutral entrypoint", () => {
     const root = catalogueFixture();
-    replace(root, unsubscribe, 'req.method !== "GET"', 'req.method !== "POST"');
+    replace(root, unsubscribe, 'req.method !== "GET" && req.method !== "POST"', 'req.method !== "POST"');
     replace(root, managedSweep, 'options.allowedMethods ?? ["GET", "POST"]', 'options.allowedMethods ?? ["POST"]');
     const catalogue = renderHttpEndpointCatalogue(root);
     expect(catalogue).toContain("| `/api/unsubscribe` | POST |");
