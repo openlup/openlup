@@ -405,10 +405,7 @@ $$;
 -- [MED-11] Privacy export & erasure for customer_communication_preferences*.
 -- openlup:allow-security-definer: privacy erasure/export wrappers lock and read/delete restricted communication preference tables only on service_role-authorized privacy runs.
 CREATE OR REPLACE FUNCTION public.customer_preferences_prepare_erasure()
-RETURNS boolean
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = pg_catalog, pg_temp
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
   LOCK TABLE public.customer_payment_preferences,
@@ -495,7 +492,7 @@ ALTER TABLE public.subscriber_review_access_grants
 
 ALTER TABLE public.subscriber_review_access_grants
   ADD CONSTRAINT subscriber_review_access_grants_grant_digest_check
-  CHECK (grant_digest IS NULL OR grant_digest ~ '^[0-9a-f]{64}$') NOT VALID;
+  CHECK (grant_digest IS NULL OR (octet_length(grant_digest) = 64 AND octet_length(translate(grant_digest, '0123456789abcdef', '')) = 0)) NOT VALID;
 
 CREATE INDEX subscriber_review_access_grants_grant_digest_idx
   ON public.subscriber_review_access_grants (grant_digest);
@@ -1017,9 +1014,15 @@ DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
     EXECUTE 'REVOKE ALL ON FUNCTION public.commerce_canonical_customer_email(text), public.customer_communication_preferences_privacy_export(uuid, uuid), public.customer_communication_preferences_privacy_erase(uuid, uuid), public.identity_privacy_clear_client_external_ref(uuid), public.order_review_resolve_order_by_reference(text, timestamptz) FROM anon';
   END IF;
+END; $$;
+
+DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
     EXECUTE 'REVOKE ALL ON FUNCTION public.commerce_canonical_customer_email(text), public.customer_communication_preferences_privacy_export(uuid, uuid), public.customer_communication_preferences_privacy_erase(uuid, uuid), public.identity_privacy_clear_client_external_ref(uuid), public.order_review_resolve_order_by_reference(text, timestamptz) FROM authenticated';
   END IF;
+END; $$;
+
+DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
     EXECUTE 'GRANT EXECUTE ON FUNCTION public.commerce_canonical_customer_email(text), public.customer_communication_preferences_privacy_export(uuid, uuid), public.customer_communication_preferences_privacy_erase(uuid, uuid), public.identity_privacy_clear_client_external_ref(uuid), public.order_review_resolve_order_by_reference(text, timestamptz) TO service_role';
   END IF;
