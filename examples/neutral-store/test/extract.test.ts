@@ -364,6 +364,22 @@ const managedHeaderFixtures = [
 
 const ordinaryPackageHash = 'b797ec6f329b67a98d16ef3d47bec66534bcd20cd49264f421251232587467dd';
 
+test('capabilities recheck customer routes after scaffolding an owned client', async t => {
+  await mkdir(dirname(scratch), { recursive: true });
+  const dir = await mkdtemp(scratch);
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  execFileSync(process.execPath, ['extract.mjs', dir], { cwd: root, stdio: 'pipe' });
+  const inspect = () => JSON.parse(execFileSync(process.execPath, ['host/capabilities.ts', 'supplements', '--json'],
+    { cwd: dir, encoding: 'utf8' })).customerAccount;
+  const before = inspect();
+  assert.ok(before.routes.length > 0);
+  assert.ok(before.routes.every((r: { client: string }) => r.client === 'managed'));
+  execFileSync('./lifecycle', ['scaffold', 'client'], { cwd: dir, stdio: 'pipe' });
+  const after = inspect();
+  assert.equal(after.runtime, 'unknown');
+  assert.deepEqual(after.routes, before.routes.map((r: object) => ({ ...r, client: 'owned' })));
+});
+
 for (const layout of ['full', 'skeleton']) test(`shipping change CLI stages only the owned threshold in ${layout}`, async t => {
   await mkdir(dirname(scratch), { recursive: true });
   const dir = await mkdtemp(scratch);
