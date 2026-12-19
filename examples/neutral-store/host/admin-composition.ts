@@ -46,7 +46,8 @@ const renewalReview = `WITH cases AS (
        sc.id IS NULL AND s.status = 'active' AND op.scheduled_at = s.next_cycle_at
        AND op.terminal_reason NOT IN ('subscription_paused', 'subscription_resumed', 'subscription_cancelled')
        AND NOT EXISTS (SELECT 1 FROM public.subscription_stock_wait_cases w
-                        WHERE w.renewal_operation_id = op.id AND w.state = 'closed')
+                        WHERE w.renewal_operation_id = op.id AND w.state = 'closed'
+                          AND w.block_reason = 'schedule_superseded')
      ))
      AND i.status IS DISTINCT FROM 'settled'
      AND (r.id IS NULL OR r.state = 'waiting')
