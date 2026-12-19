@@ -329,16 +329,18 @@ test('productPage validates via validateCheckoutCart, cartPage uses replace navi
 test('bundle servicing identifies pre-tax amounts only for exclusive pricing', async () => {
   await withDomStub(async ({ findAll }) => {
     const { appendBundleTaxNotice } = await import('../client/editors/view.ts');
-    const config = structuredClone(configurations.supplements!);
-    const card = document.createElement('section');
-    config.purchase.taxBasis = 'tax_inclusive';
-    appendBundleTaxNotice({ config, locale: 'en' }, card);
-    assert.equal(findAll(card, node => node.tagName === 'P').length, 0);
-    config.purchase.taxBasis = 'tax_exclusive';
-    appendBundleTaxNotice({ config, locale: 'en' }, card);
-    appendBundleTaxNotice({ config, locale: 'pl' }, card);
-    assert.equal(findAll(card, node => node.textContent.includes('tax at each renewal')).length, 1);
-    assert.equal(findAll(card, node => node.textContent.includes('przy każdym odnowieniu')).length, 1);
+    const config = structuredClone(Object.values(configurations)[0]!);
+    const notice = { en: 'tax at each renewal', pl: 'przy każdym odnowieniu' };
+    for (const locale of config.market.locales) {
+      const card = document.createElement('section');
+      config.purchase.taxBasis = 'tax_inclusive';
+      appendBundleTaxNotice({ config, locale }, card);
+      assert.equal(findAll(card, node => node.tagName === 'P').length, 0);
+      config.purchase.taxBasis = 'tax_exclusive';
+      appendBundleTaxNotice({ config, locale }, card);
+      assert.equal(findAll(card, node => node.tagName === 'P').length, 1);
+      assert.equal(findAll(card, node => node.textContent.includes(notice[locale])).length, 1);
+    }
   });
 });
 
