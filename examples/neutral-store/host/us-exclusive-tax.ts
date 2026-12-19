@@ -1280,7 +1280,10 @@ export async function executeUsExclusiveQuote(input: {
     engine: 'promotion-engine.v2',
     price: {
       priceListRef: priceListId,
-      priceEvidenceRef: `price-list:${priceListId}`,
+      // SQL rechecks these entry IDs in source order, even when a replacement has the same price.
+      priceEvidenceRef: cart.mode === 'subscription' && once.length && (bundle || candidate)
+        ? `extra-prices:${sha256(once.map(line => priceByLine.get(line.lineKey)!.priceEntryId))}`
+        : `price-list:${priceListId}`,
       priceContextDigest,
       classMapRevision: cfg.classMapRevision,
     },
@@ -1909,7 +1912,10 @@ export function createUsRenewalDynamicTaxPort(input: {
               engine: 'promotion-engine.v2',
               price: {
                 priceListRef: priceListId,
-                priceEvidenceRef: `subscription-locked:${snapshot.subscriptionId}:v${snapshot.templateSnapshot.version}`,
+                // The claim checks this sealed reference under the subscription lock.
+                priceEvidenceRef: snapshot.pricingSnapshot.linePricing?.some(line => line.quoteLine.bundleAllocation)
+                  ? `${evaluationKey}:v${snapshot.templateSnapshot.version}:${destination.destinationId}`
+                  : `subscription-locked:${snapshot.subscriptionId}:v${snapshot.templateSnapshot.version}`,
                 priceContextDigest,
                 classMapRevision: cfg.classMapRevision,
               },

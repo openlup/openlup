@@ -151,6 +151,8 @@ DECLARE
   posted_lines jsonb;
   discount jsonb:=p_draft#>'{discounts,0}';
   extra jsonb;
+  extra_prices uuid[];
+  evaluated_at timestamptz;
   reduction jsonb;
   disclosure jsonb:=ctx->'termsDisclosure';
 BEGIN
@@ -226,6 +228,36 @@ BEGIN
         OR NOT coalesce(q->'tax' @> '{"country":"US","included":false}',false)
     ) THEN
     RAISE EXCEPTION 'commerce_order_draft_tax_quote_mismatch' USING ERRCODE='22023';
+  END IF;
+  -- The quote binds one price list and the ordered one-time entries. Lock before
+  -- resolving the winning tier so a new entry cannot race the order insert.
+  IF ctx ? 'bundleAllocations' OR discount IS NOT NULL OR pin#>'{composition,planInput,selected}' IS NOT NULL THEN
+    IF NOT coalesce(pg_input_is_valid(sealed#>>'{price,priceListRef}','uuid'),false) THEN
+      RAISE EXCEPTION 'commerce_order_draft_catalog_price_changed' USING ERRCODE='22023';
+    END IF;
+    PERFORM public.catalog_admission_lock_checkout_price((sealed#>>'{price,priceListRef}')::uuid,ARRAY(
+      SELECT sku.id FROM public.catalog_skus sku JOIN jsonb_array_elements(sealed->'lines') l
+        ON sku.sku=l->>'sku' WHERE l->>'mode'='one_time' ORDER BY sku.id FOR SHARE OF sku));
+    evaluated_at:=clock_timestamp();
+    SELECT array_agg(winner.id ORDER BY n) INTO extra_prices
+    FROM jsonb_array_elements(sealed->'lines') WITH ORDINALITY AS priced(l,n)
+    LEFT JOIN LATERAL (
+      SELECT p.id,p.unit_price_minor,p.price_list_id FROM public.catalog_skus sku
+      JOIN public.price_entries p ON p.variant_id=sku.id
+      JOIN public.price_lists pl ON pl.id=p.price_list_id
+      WHERE sku.sku=l->>'sku' AND sku.status='active' AND sku.sellable_standalone
+        AND p.active AND p.amount_kind='net' AND p.mode IN ('one_time','any') AND p.min_qty<=(l->>'quantity')::int
+        AND p.valid_from<=evaluated_at AND (p.valid_to IS NULL OR p.valid_to>evaluated_at)
+        AND pl.status='active' AND pl.currency='USD' AND pl.region_code='US' AND pl.amount_basis='tax_exclusive'
+        AND pl.valid_from<=evaluated_at AND (pl.valid_to IS NULL OR pl.valid_to>evaluated_at)
+      ORDER BY (p.mode='one_time') DESC,p.min_qty DESC,p.id LIMIT 1
+    ) winner ON to_jsonb(winner.unit_price_minor)=l->'unitBasisMinor'
+      AND to_jsonb(winner.price_list_id)=sealed#>'{price,priceListRef}'
+    WHERE l->>'mode'='one_time';
+    IF array_position(extra_prices,NULL) IS NOT NULL OR sealed#>>'{price,priceEvidenceRef}' IS DISTINCT FROM
+      'extra-prices:'||encode(sha256(convert_to(array_to_json(extra_prices)::text,'UTF8')),'hex') THEN
+      RAISE EXCEPTION 'commerce_order_draft_catalog_price_changed' USING ERRCODE='22023';
+    END IF;
   END IF;
   IF discount IS NULL THEN
     IF ctx ? 'allocations' THEN
@@ -761,6 +793,78 @@ BEGIN
 END;
 $$;
 
+-- The invoker cannot read terminal tax rows. Return only the totals and
+-- cutoff of a verified final quote for this occurrence and physical basket.
+CREATE FUNCTION public.subscription_renewal_box_tax_v1(p_client_id uuid, p_price_ref text, p_snapshot jsonb)
+RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  pricing jsonb:=p_snapshot->'pricingSnapshot';
+  calculation uuid:=(p_snapshot->>'taxCalculationId')::uuid;
+  sealed jsonb;
+  proof jsonb;
+  delivery jsonb;
+  posted_lines jsonb;
+BEGIN
+  SELECT public.tax_calculation_terminal_v1(t)#>'{outcome,quote}' INTO sealed
+    FROM public.tax_calculations t
+    JOIN public.clients c ON c.id=(t.identity->>'clientId')::uuid
+    JOIN public.clients buyer ON buyer.id=p_client_id
+    WHERE t.calculation_id=calculation AND t.state='terminal'
+      AND (c.id=buyer.id OR (buyer.principal_id IS NULL AND c.acquisition_source='guest-quote'))
+      AND t.pin#>>'{composition,planInput,price,priceEvidenceRef}'=p_price_ref;
+  IF sealed IS NULL THEN RETURN NULL; END IF;
+  -- The posting reader also verifies the adapter money and privacy state.
+  proof:=public.tax_calculation_read_posting_v1(calculation,sealed->>'quoteDigest');
+  delivery:=sealed#>'{deliveryBuckets,0}';
+  IF proof IS NULL OR NOT sealed @> '{"status":"final","amountBasis":"exclusive","mode":"subscription","feeTotal":0}'
+    OR sealed#>>'{price,priceEvidenceRef}' IS DISTINCT FROM p_price_ref
+    OR sealed->'currency' IS DISTINCT FROM pricing->'currency'
+    OR sealed#>'{cadence,days}' IS DISTINCT FROM p_snapshot#>'{templateSnapshot,cadenceDays}'
+    OR jsonb_array_length(sealed->'deliveryBuckets') IS DISTINCT FROM 1
+    OR delivery->>'kind' IS DISTINCT FROM 'shipping'
+    OR jsonb_array_length(delivery->'parts') IS DISTINCT FROM 1
+    OR delivery#>'{parts,0,netMinor}' IS DISTINCT FROM pricing->'shippingAmountMinor'
+    OR jsonb_array_length(sealed->'lines') IS DISTINCT FROM jsonb_array_length(p_snapshot->'lines')
+    OR EXISTS (
+      SELECT FROM jsonb_array_elements(sealed->'lines') WITH ORDINALITY AS priced(l,n)
+      JOIN jsonb_array_elements(p_snapshot->'lines') WITH ORDINALITY AS current_lines(q,n) USING(n)
+      WHERE (l->'sourceOrdinal',l->'sku',l->'quantity',l->'unitBasisMinor',l->>'mode',l->'netMinor')
+        IS DISTINCT FROM (q->'lineOrdinal',q->'sku',q->'quantity',q->'unitAmountMinor','subscription',
+          to_jsonb((q->>'quantity')::bigint*(q->>'unitAmountMinor')::bigint))
+    )
+    OR pricing->'taxCalculationRef' IS DISTINCT FROM proof->'calculationRef'
+    OR pricing->'taxEvidenceDigest' IS DISTINCT FROM proof->'evidenceDigest'
+    OR (pricing->>'taxCalculationExpiresAt')::timestamptz IS DISTINCT FROM (proof->>'expiresAt')::timestamptz
+  THEN RETURN NULL; END IF;
+  SELECT jsonb_agg(jsonb_build_object('lineKey',l->'lineKey','taxClass',l->'taxClassKey',
+    'netMinor',l->'netMinor','taxMinor',l->'taxMinor','originalPositionRef',coalesce(ref->'providerLineRef',l->'lineKey'))
+    ORDER BY n) INTO posted_lines
+    FROM jsonb_array_elements(sealed->'lines') WITH ORDINALITY AS priced(l,n)
+    LEFT JOIN jsonb_array_elements(proof->'providerLines') ref ON ref->'lineKey'=l->'lineKey';
+  IF pricing->'taxPostingSnapshot' IS DISTINCT FROM (proof-'providerLines') || jsonb_build_object(
+      'currency',sealed->'currency','payableMinor',sealed->'payableMinor','lines',posted_lines,'shipping',jsonb_build_object(
+        'taxClass',delivery->'taxClassKey','originalPositionRef','shipping:'||(proof->>'calculationRef'),
+        'netMinor',delivery#>'{parts,0,netMinor}','taxMinor',delivery#>'{parts,0,taxMinor}'))
+  THEN RETURN NULL; END IF;
+  RETURN jsonb_build_object('netTotal',sealed->'netTotal','taxTotal',sealed->'taxTotal',
+    'payableMinor',sealed->'payableMinor','expiresAt',sealed#>'{taxEvidence,expiresAt}');
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.subscription_renewal_box_tax_v1(uuid, text, jsonb) FROM PUBLIC;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+  EXECUTE 'REVOKE ALL ON FUNCTION public.subscription_renewal_box_tax_v1(uuid, text, jsonb) FROM anon';
+END IF; END; $$;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+  EXECUTE 'REVOKE ALL ON FUNCTION public.subscription_renewal_box_tax_v1(uuid, text, jsonb) FROM authenticated';
+END IF; END; $$;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+  EXECUTE 'REVOKE ALL ON FUNCTION public.subscription_renewal_box_tax_v1(uuid, text, jsonb) FROM service_role';
+END IF; END; $$;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+  EXECUTE 'GRANT EXECUTE ON FUNCTION public.subscription_renewal_box_tax_v1(uuid, text, jsonb) TO service_role';
+END IF; END; $$;
+
 CREATE OR REPLACE FUNCTION public.subscription_claim_due_renewal(
   p_identity_key text,
   p_operation_fingerprint text,
@@ -786,6 +890,7 @@ DECLARE
   v_shipping bigint;
   v_tax bigint:=0;
   v_money jsonb;
+  v_destination text;
   v_build_template_version integer;
   v_versioned boolean;
   v_snapshot_version jsonb;
@@ -932,15 +1037,14 @@ BEGIN
     -- The template holds net unit prices. Charge only the tax from a sealed,
     -- final calculation for the current recurring basket and retained shipping.
     IF v_purchase#>>'{renewalTerms,pricingMode}'='net_fixed' THEN
-      v_money:=(public.tax_calculation_read_adapter_money_v1((p_cycle_snapshot->>'taxCalculationId')::uuid)->>'adapterMoneyText')::jsonb;
+      v_destination:=public.commerce_read_destination('subscription',v_subscription_id)->>'destinationId';
+      v_money:=public.subscription_renewal_box_tax_v1(v_subscription.client_id,
+        p_identity_key||':v'||v_subscription.template_version||':'||v_destination,p_cycle_snapshot);
       IF v_money IS NULL OR v_money->'netTotal' IS DISTINCT FROM to_jsonb(v_subtotal+v_shipping)
-        OR v_money->'feeTotal' IS DISTINCT FROM '0'::jsonb
-        OR v_money->>'amountBasis' IS DISTINCT FROM 'exclusive'
-        OR (SELECT jsonb_object_agg(c#>>'{ref,sourceOrdinal}',c#>'{final,netMinor}')
-              FROM jsonb_array_elements(v_money->'components') c WHERE c#>>'{ref,kind}'='merchandise')
-          IS DISTINCT FROM
-           (SELECT jsonb_object_agg(l->>'lineOrdinal',(l->>'quantity')::bigint*(l->>'unitAmountMinor')::bigint)
-              FROM jsonb_array_elements(v_template->'lines') l)
+        OR p_cycle_snapshot->'clientId' IS DISTINCT FROM to_jsonb(v_subscription.client_id)
+        OR p_cycle_snapshot#>>'{orderSnapshot,shippingAddressRef}' IS DISTINCT FROM v_destination
+        OR p_cycle_snapshot#>'{templateSnapshot,cadenceDays}' IS DISTINCT FROM to_jsonb(v_subscription.cadence_days)
+        OR ((v_money->>'expiresAt')::timestamptz > greatest(clock_timestamp(),p_now)) IS NOT TRUE
         OR p_cycle_snapshot->>'pricingMode' IS DISTINCT FROM 'net_fixed'
         OR p_cycle_snapshot#>>'{pricingSnapshot,pricingMode}' IS DISTINCT FROM 'net_fixed'
         OR p_cycle_snapshot#>'{pricingSnapshot,taxCalculationId}' IS DISTINCT FROM p_cycle_snapshot->'taxCalculationId'

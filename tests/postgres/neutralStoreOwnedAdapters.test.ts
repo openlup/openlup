@@ -1100,6 +1100,38 @@ it('reviews mixed US lines with separate CA tax, net renewals and no order or pa
       expect(observed.snapshot.quote.context.allocations ?? []).toMatchObject(discountMinor
         ? [{ lineKey: 'extra', adjustmentRef: id, basisReductionMinor: discountMinor }] : []);
       if (extra === 1500) {
+        // The extra is a different SKU. A same-price replacement must also invalidate this quote.
+        const { quote } = observed.snapshot;
+        const draft = { ...quote, totals: quote, context: { ...quote.context,
+          termsDisclosure: { ...quotes.public(observed).renewalNotice, pricingMode: 'net_fixed', acceptedAt: new Date().toISOString() } } };
+        const admission = await installer!.connect();
+        const admit = () => admission.query(`SELECT public.commerce_checkout_us_mixed_v1($1,(identity->>'clientId')::uuid)
+          FROM public.tax_calculations WHERE calculation_id=$2`, [draft, quote.context.taxCalculationId]);
+        try {
+          await admission.query('BEGIN');
+          expect((await admit()).rowCount).toBe(1);
+          const editor = await installer!.connect();
+          try {
+            await editor.query('BEGIN');
+            await expect(editor.query('LOCK TABLE public.price_entries IN ROW EXCLUSIVE MODE NOWAIT'))
+              .rejects.toMatchObject({ code: '55P03' });
+          } finally {
+            await editor.query('ROLLBACK');
+            editor.release();
+          }
+          for (const replaceEntry of [true, false]) {
+            await admission.query('SAVEPOINT price_change');
+            expect((await admission.query(`UPDATE public.price_entries p
+              SET id=CASE WHEN $2 THEN gen_random_uuid() ELSE p.id END, unit_price_minor=CASE WHEN $2 THEN 1500 ELSE 1501 END
+              FROM public.price_lists l, public.catalog_skus sku WHERE p.price_list_id=l.id AND l.region_code='US' AND l.status='active'
+              AND p.variant_id=sku.id AND p.mode='one_time' AND sku.sku=$1`, [sample, replaceEntry])).rowCount).toBe(1);
+            await expect(admit()).rejects.toMatchObject({ code: '22023', message: 'commerce_order_draft_catalog_price_changed' });
+            await admission.query('ROLLBACK TO SAVEPOINT price_change');
+          }
+        } finally {
+          await admission.query('ROLLBACK');
+          admission.release();
+        }
         expect((await quotes.quote(both, context)).projection.discountMinor).toBe(0);
         const { createPostgresAcquisitionCheckoutPersistence } = await load(require.resolve('@openlup/platform/commerce/server/native-checkout'));
         const { createAcquisitionFinancialPolicy } = await load(join(app, 'owned/acquisition-policy.ts'));
@@ -1710,6 +1742,32 @@ it('binds a mixed test card capture to its original card and renews only the rec
         await installer!.query("UPDATE public.subscriptions SET next_cycle_at=now()-$2::int*interval '1 minute' WHERE id=$1", [sub, 3 - index]);
         if (!index) expect(await bindings.actions['subscription.preview']({ request: edit(sku, 2) }, editor))
           .toMatchObject({ ok: false, code: 'edit_window_closed' });
+        if (index) {
+          // A valid first-cycle seal has the same amount at every ordinal after
+          // this swap. Attach it to the real, freshly built second snapshot.
+          const { createNativeRenewalCodec, createPostgresRenewalStore } =
+            require('@openlup/platform/subscriptions') as typeof import('@openlup/platform/subscriptions');
+          const codec = createNativeRenewalCodec();
+          const db = await runtime!.connect();
+          try {
+            await db.query('BEGIN');
+            const store = createPostgresRenewalStore(db, codec, work => work(db));
+            const now = new Date().toISOString();
+            const due = (await store.listDue(50, now)).find(row => row.subscriptionId === sub)!;
+            const current = await store.buildCycleSnapshots(due);
+            const prior = (await db.query('SELECT cycle_snapshot FROM public.subscription_renewal_operations WHERE subscription_id=$1', [sub])).rows[0].cycle_snapshot;
+            const replay = await store.claimDue({ snapshot: codec.decode(prior), workerId: 'replay', now: prior.pricingSnapshot.taxCalculationExpiresAt });
+            expect(replay).toMatchObject({ state: 'succeeded', replayed: true, acquired: false });
+            const snapshot = codec.withTax!(current, prior.pricingSnapshot);
+            expect(snapshot.orderSnapshot.lines).toContainEqual(expect.objectContaining({ sku }));
+            expect(snapshot.pricingSnapshot.totalAmountMinor).toBe(prior.totalAmountMinor);
+            await expect(store.claimDue({ snapshot, workerId: 'stale-quote', now }))
+              .rejects.toMatchObject({ code: '22023', message: 'subscription_renewal_snapshot_stale' });
+          } finally {
+            await db.query('ROLLBACK');
+            db.release();
+          }
+        }
         const result = await run(Date.now());
         expect(result.renewals).toContainEqual(expect.objectContaining({ subscriptionId: sub, status: 'awaiting_provider' }));
         const charge = attempts[start + index + 1]!;
