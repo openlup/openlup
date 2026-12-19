@@ -56,7 +56,8 @@ const legacyCataloguePage = async (): Promise<{ protocol: 'legacy'; products: []
 test('mapped action inputs pass the database composition’s request checks', async t => {
   const requestConfig = { ...config, purchase: { ...config.purchase, responseFloorMs: 0 } };
   const statements: string[] = [];
-  let detailLines: 'failed' | 'empty' | 'present' | undefined;
+  let detailLines: 'failed' | 'empty' | 'partial' | 'missing-split' | 'present' | undefined;
+  let detailShape: 'v1' | 'repeated' | 'v2' = 'v1';
   let admitSubscription = false;
   let methods: unknown = [];
   let stopAt: string | undefined;
@@ -68,12 +69,22 @@ test('mapped action inputs pass the database composition’s request checks', as
     if (detailLines) {
       const owned = (rows: unknown[]) => ({ rows: rows.map(row => ({ row })) });
       const unit = { amountMinor: 100, currency: 'USD' }, zero = { ...unit, amountMinor: 0 };
+      const total = { ...unit, amountMinor: 300 };
+      const selection = [{ lineKey: 'a', sku: 'A', quantity: 2, mode: 'subscription' },
+        { lineKey: 'b', sku: detailShape === 'v1' ? 'B' : 'A', quantity: 1, mode: 'one_time' }];
+      const metadata = { quoteSnapshot: { quote: { subtotalGross: total, totalGross: total, discountTotalGross: zero, taxTotal: zero,
+        context: detailShape === 'v2' ? { purchaseSelection: { schemaVersion: 2, lines: selection } } : {},
+        lines: selection.map(({ sku, quantity }) => ({ sku, quantity, unitPriceGross: unit,
+          lineSubtotalGross: { ...unit, amountMinor: quantity * 100 }, tax: { vatRateBps: 0 } })) } } };
       if (sql.includes('FROM owned_orders o')) return owned([{ id: reference, status: 'paid',
-        created_at: '2026-10-10T00:00:00Z', currency_code: 'USD', total_amount_minor: 100,
-        metadata: { quoteSnapshot: { quote: { subtotalGross: unit, totalGross: unit, discountTotalGross: zero, taxTotal: zero } } } }]);
+        created_at: '2026-10-10T00:00:00Z', currency_code: 'USD', total_amount_minor: 300, metadata }]);
       if (sql.includes('FROM public.commerce_order_items item')) {
         if (detailLines === 'failed') throw new Error('incomplete read');
-        return owned(detailLines === 'empty' ? [] : [{ id: reference, quantity: 1, unit_amount_minor: 100, line_amount_minor: 100 }]);
+        const sources = detailLines === 'empty' ? [] : detailLines === 'partial' ? [1, 1]
+          : detailLines === 'missing-split' ? [1, 2] : [1, 1, 2];
+        return owned(sources.map((source, i) => ({ id: String(i + 1), metadata, source_line_ordinal: source,
+          quantity: 1, catalog_unit_amount_minor: 100, catalog_line_amount_minor: 100,
+          promotion_discount_allocated_minor: 0, line_amount_minor: 100 })));
       }
       if (sql.includes('SELECT shipment.id,shipment.order_id')) return owned([{ id: 'a' }, { id: 'b' }]);
       if (sql.includes('FROM public.shipment_external_refs')) return owned(['a','b'].map(id =>
@@ -158,16 +169,18 @@ test('mapped action inputs pass the database composition’s request checks', as
       t.after(() => { detailLines = undefined; });
       const customer = { ...context, actor: { principalRef: reference, customerRef: reference, operatorRef: null } };
       const read = () => dispatchAction(bindings, 'account.orderDetail', { orderRef: reference }, customer);
-      for (const result of ['failed', 'empty'] as const) {
-        detailLines = result;
-        assert.deepEqual(await read(), { ok: false, code: 'starter_order_lines_unavailable' });
+      for (detailShape of ['v1', 'repeated', 'v2'] as const) {
+        for (const result of ['failed', 'empty', 'partial', 'missing-split'] as const) {
+          detailLines = result;
+          assert.deepEqual(await read(), { ok: false, code: 'starter_order_lines_unavailable' }, result);
+        }
+        detailLines = 'present';
+        assert.partialDeepStrictEqual(await read(), { ok: true, value: { order: {
+          parcels: [{ fulfillmentOrderId: 'a', trackingNumber: 'track-a' }, { fulfillmentOrderId: 'b', trackingNumber: 'track-b' }],
+          fulfillment: { fulfillmentOrderId: 'b', trackingNumber: 'track-b' },
+          groups: [{ cadenceDays: 28, status: 'pending' }, { cadenceDays: 56, status: 'refund_required' }],
+        } } });
       }
-      detailLines = 'present';
-      assert.partialDeepStrictEqual(await read(), { ok: true, value: { order: {
-        parcels: [{ fulfillmentOrderId: 'a', trackingNumber: 'track-a' }, { fulfillmentOrderId: 'b', trackingNumber: 'track-b' }],
-        fulfillment: { fulfillmentOrderId: 'b', trackingNumber: 'track-b' },
-        groups: [{ cadenceDays: 28, status: 'pending' }, { cadenceDays: 56, status: 'refund_required' }],
-      } } });
     });
     await t.test('saved methods expose only known details and a purchase rail cannot set up a replacement', async () => {
       const customer = { ...context, actor: { principalRef: reference, customerRef: reference, operatorRef: null } };

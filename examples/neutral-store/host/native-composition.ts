@@ -47,7 +47,7 @@ import { resolveCustomerSessionBinding, createCapturedCustomerChallengeDelivery,
   createPostgresCustomerOtpStore, createPostgresOperatorOtpStore,
   createPostgresAccountLinkStore } from '@openlup/platform/identity';
 import { createPostgresDataGateway, createPostgresRoleFreeTransactionLane, type PgGatewayClient } from '@openlup/platform/data';
-import { createPostgresCustomerOrderHistoryReadStore, createPostgresCustomerSubscriptionSnapshotPort,
+import { type CustomerOrderHistoryRow, createPostgresCustomerOrderHistoryReadStore, createPostgresCustomerSubscriptionSnapshotPort,
   createPostgresCustomerNewsletterPreferencesPort } from '@openlup/platform/account-support';
 import type { OmsControlPlaneDetailResponse } from '@openlup/platform/commerce';
 import { createPostgresCommerceOmsControlPlane } from '@openlup/platform/commerce/server/postgres';
@@ -84,6 +84,28 @@ const refused = (code: string) => ({ ok: false as const, code });
 const success = (value: unknown) => ({ ok: true as const, value });
 const uuid = (value: unknown): value is string => typeof value === 'string'
   && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+
+// The store checks each returned row. Sum any promotion splits to check coverage of the original lines.
+function completeOrderLines(order: CustomerOrderHistoryRow, rows: CustomerOrderHistoryRow[]) {
+  const snapshot = isRecord(order.metadata) && order.metadata.quoteSnapshot;
+  const quote = isRecord(snapshot) && snapshot.quote;
+  const keyed = Array.isArray(order.purchase_lines);
+  const expected = keyed ? order.purchase_lines : isRecord(quote) && quote.lines;
+  if (!Array.isArray(expected) || !expected.length) return false;
+  const remaining = new Map<string, number>();
+  for (const line of expected) {
+    if (!isRecord(line)) return false;
+    const key = keyed ? line.lineKey : line.sku;
+    if (typeof key !== 'string' || typeof line.quantity !== 'number') return false;
+    remaining.set(key, (remaining.get(key) ?? 0) + line.quantity);
+  }
+  for (const row of rows) {
+    const key = keyed ? row.line_key : isRecord(row.variant_snapshot) && row.variant_snapshot.sku;
+    if (typeof key !== 'string') return false;
+    remaining.set(key, (remaining.get(key) ?? 0) - Number(row.quantity));
+  }
+  return [...remaining.values()].every(quantity => quantity === 0);
+}
 
 // Project the original checkout lines only for an authorized detail read. The OMS list stays a header-only read.
 export async function operatorPurchaseDetail(pool: pg.Pool, detail: OmsControlPlaneDetailResponse) {
@@ -837,7 +859,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     const order = await store.readCustomerOrder(context.actor.customerRef, orderRef);
     if (!order) return refused('starter_order_not_found');
     const rawLines = await store.readOrderLines(orderRef).catch(() => null);
-    if (!rawLines?.length) return refused('starter_order_lines_unavailable');
+    if (!rawLines?.length || !completeOrderLines(order, rawLines)) return refused('starter_order_lines_unavailable');
     const [fulfillments, trackingMap, evidence, gaps, groups] = await Promise.all([
       store.readFulfillments(context.actor.customerRef, [orderRef]),
       store.readTracking([orderRef]),

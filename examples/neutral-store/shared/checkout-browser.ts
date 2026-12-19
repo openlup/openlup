@@ -8,7 +8,7 @@ import { captureCompletionEntry, documentCredentials } from './checkout-credenti
 import { isRecord } from './offer.ts';
 import { purchaseLabel } from './cart-draft.ts';
 import { isOfferQuoteView } from './checkout-review.ts';
-import { createCheckoutFlow, type CheckoutFlow, type CheckoutFlowOptions } from './checkout-flow.ts';
+import { createCheckoutFlow, recoveryLineage, type CheckoutFlow, type CheckoutFlowOptions } from './checkout-flow.ts';
 import { createBrowserIdentifier } from './transport.ts';
 import { checkoutContinuationCopy } from './limits.ts';
 import type { Locale } from './locales.ts';
@@ -76,6 +76,13 @@ export function purchaseSummary(value: unknown, locale: Locale) {
 }
 
 export function receiptAccountPath(value: unknown, account: string) {
-  return isRecord(value) && typeof value.orderRef === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu.test(value.orderRef)
-    ? account + '?order=' + value.orderRef : account;
+  if (!isRecord(value)) return account;
+  let orderRef = value.orderRef;
+  if (value.terminalStatus === 'paid' && value.recoverable === false) {
+    const lineage = recoveryLineage(value, undefined);
+    if (lineage.kind !== 'valid') return account;
+    orderRef = lineage.latest;
+  }
+  return typeof orderRef === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu.test(orderRef)
+    ? account + '?order=' + orderRef : account;
 }
