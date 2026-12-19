@@ -4,6 +4,7 @@ import { createPostgresCustomerChallengeStore } from "../../src/identity/postgre
 import { expect, it, vi } from "vitest";
 import type { PgQueryExecutor } from "../../src/data/index.js";
 import { createPostgresPrivacyStore } from "../../src/identity/postgresPrivacy.js";
+import { createCustomerPreferencePrivacyContributor } from "../../src/identity/customerPreferencePrivacy.js";
 import { createIdentityPersonalDataContributor } from "../../src/identity/identityPersonalDataContributor.js";
 const C = "11111111-1111-4111-8111-111111111111", P = "22222222-2222-4222-8222-222222222222", A = "33333333-3333-4333-8333-333333333333", K = "44444444-4444-4444-8444-444444444444";
 function executor(respond: (sql: string, values: unknown[]) => Record<string, unknown>[] = () => []) {
@@ -188,4 +189,22 @@ it.each(["contact", "principal"] as const)("customer challenge operations refuse
       expect(transaction).not.toContain("LOCK TABLE public.customer_identity_challenges IN SHARE MODE");
     }
   } finally { await store.close(); }
+});
+it("customer preference contributor fails closed on erasure when communication-preference routine is absent", async () => {
+  const contributor = createCustomerPreferencePrivacyContributor();
+  const missing = executor(sql => sql.includes("to_regprocedure('public.customer_communication_preferences_privacy_erase") ? [{ installed: false }] : []);
+  const assessment = await contributor.assessErasure(missing.db, subject);
+  expect(assessment.obligations).toEqual([
+    { owner: "customer-preferences", resource: "customer.preferences", disposition: "erase", reasonCode: "PRIVATE_CUSTOMER_PREFERENCE", remote: false },
+    { owner: "customer-preferences", resource: "customer.communication_preferences", disposition: "unresolved", reasonCode: "COMMUNICATION_PREFERENCE_ERASURE_UNAVAILABLE", remote: false },
+  ]);
+  await expect(contributor.eraseOrRetain(missing.db, subject, assessment, actor)).rejects.toThrow("PRIVACY_OWNERSHIP_UNDECLARED");
+  expect(missing.query.mock.calls.some(([sql]) => sql.includes("SELECT public.customer_preferences_erase") || sql.includes("SELECT public.customer_communication_preferences_privacy_erase"))).toBe(false);
+
+  const installed = executor(sql => sql.includes("to_regprocedure('public.customer_communication_preferences_privacy_erase") ? [{ installed: true }] : []);
+  const ready = await contributor.assessErasure(installed.db, subject);
+  expect(ready.obligations.every(o => o.disposition === "erase")).toBe(true);
+  await contributor.eraseOrRetain(installed.db, subject, ready, actor);
+  expect(installed.query.mock.calls).toContainEqual(["SELECT public.customer_preferences_erase($1::uuid)", [C]]);
+  expect(installed.query.mock.calls).toContainEqual(["SELECT public.customer_communication_preferences_privacy_erase($1::uuid, $2::uuid)", [C, P]]);
 });
