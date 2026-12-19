@@ -1,5 +1,5 @@
 import type { BundleCard, Locale, PurchaseMode, StoreConfig } from './config.ts';
-import { bundleContents, checkoutSubscriptionOfferVersion, emptyCart, parseCart, parseCheckoutCart, validateCart, type CartLine, type CheckoutSelection, type OfferQuote, type PurchaseSelection } from './offer.ts';
+import { selectionRestriction, bundleContents, checkoutSubscriptionOfferVersion, emptyCart, parseCart, parseCheckoutCart, validateCart, type CartLine, type CheckoutSelection, type OfferQuote, type PurchaseSelection } from './offer.ts';
 import type { StarterCatalogueItem } from './catalogue-products.ts';
 import { browserIdentifierUnavailable, createBrowserIdentifier } from './transport.ts';
 
@@ -154,8 +154,13 @@ export function removeCartLine(config: StoreConfig, cart: CheckoutSelection, key
 }
 
 export function bundleCards(config: StoreConfig): readonly BundleCard[] {
-  if (config.offer.bundleSales === false || config.offer.purchaseSelectionVersion !== 2 || config.purchase.taxBasis === 'tax_exclusive') return [];
+  if (config.offer.bundleSales === false || config.offer.purchaseSelectionVersion !== 2) return [];
   const cards = config.offer.bundleOffers ?? [];
+  if (config.purchase.taxBasis === 'tax_exclusive') {
+    if (selectionRestriction(config, true, false)) return [];
+    return cards.filter(card => card.permittedPurchaseModes.includes('subscription'))
+      .map(card => ({ ...card, permittedPurchaseModes: ['subscription'] }));
+  }
   if (!config.quote.acquisition.enabled) return cards;
   return cards.filter(card => card.permittedPurchaseModes.includes('one_time'))
     .map(card => ({ ...card, permittedPurchaseModes: ['one_time'] }));
@@ -184,8 +189,12 @@ export function addBundle(config: StoreConfig, cart: CheckoutSelection, card: Bu
   const offered = bundleCards(config).find(item => item.code === card.code);
   if (!offered || !offered.permittedPurchaseModes.includes(mode) || !bundleContents(offered, bundle)) return;
   const current = editableCart(config, cart);
-  const lines = current.schemaVersion === 2 ? current.lines : [];
-  return withPlan(config, [...lines, { bundle, mode, quantity: 1, lineKey: newLineKey() }], current.schemaVersion === 2 ? current.subscription : selectionCadence(current));
+  const box = { bundle, mode, quantity: 1, lineKey: newLineKey() };
+  if (current.schemaVersion === 2) return withPlan(config, [...current.lines, box], current.subscription);
+  // Only an explicit box addition upgrades a US single-mode cart. Never reinterpret a recurring line as an extra.
+  if (current.lines.length && current.mode !== 'one_time') return;
+  const extras = current.lines.map(({ sku, quantity }) => ({ sku, quantity, mode: current.mode, lineKey: newLineKey() }));
+  return withPlan(config, [box, ...extras], current.cadenceDays);
 }
 
 export function selectionLineLabel(products: readonly StarterCatalogueItem[], line: CartLine | Line, locale: Locale) {

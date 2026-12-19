@@ -59,7 +59,7 @@ import type { CreateExclusiveQuoteResponse } from '@openlup/platform/commerce/se
 import type { CreateQuoteResponse } from '@openlup/platform/pricing';
 import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, paidOrderState, repairPaidActivation } from './acquisition-predecessors.ts';
 import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type VerifiedActor } from './bindings.ts';
-import { referenceCardProvider, createUsTaxLifecycleBridge, matchesMixedPaymentScope, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
+import { referenceCardProvider, createUsTaxLifecycleBridge, matchesMixedPaymentScope, type UsTaxLifecycleBridge, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { composeWebhookWithTaxLifecycle, createTaxTransactionWebhookProcessor } from './tax-transactions.ts';
 import type { IncomingMessage } from 'node:http';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
@@ -652,7 +652,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         return createPostgresContactClientRegistrar({ connectionString }, { pool: borrowed });
       },
     }),
-    ...composeAuthenticatedRecovery(pool, { channelKey }), ...composeOperatorRecovery(pool, privateCapture), ...composeSubscriptionEditors(pool, quoteAcceptanceKeyring) };
+    ...composeAuthenticatedRecovery(pool, { channelKey }), ...composeOperatorRecovery(pool, privateCapture), ...composeSubscriptionEditors(pool, quoteAcceptanceKeyring, exclusiveTax) };
   Object.assign(actions, composePortalCapabilities(pool, async context => {
     const auth = await operatorAuth.authorize(context.actor.sessionToken ?? '', { allowedRoles: ['admin'] });
     return auth.ok && auth.principalId.toLowerCase() === context.actor.operatorRef?.toLowerCase();
@@ -697,7 +697,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       ? `Native pause save offers use ${fallback} when retention.pausePreset is 2_months.`
       : 'Native pause save offers are unavailable when 2_months is the only allowed preset.');
   }
-  actions['subscription.command'] = composeSubscriptionCommands(pool, quoteAcceptanceKeyring);
+  actions['subscription.command'] = composeSubscriptionCommands(pool, quoteAcceptanceKeyring, exclusiveTax);
   Object.assign(actions, composeCareActions(pool));
   actions['auth.request'] = async (payload, context) => {
     if (!email(payload.email, context.config.purchase.inputLimits.email)) return refused('starter_input_invalid');
@@ -1123,8 +1123,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
 }
 
 /** Keep the editor request envelope and lifecycle commands on their existing owners. */
-export function composeSubscriptionCommands(pool: pg.Pool, keyring?: PromotionAcceptanceKeyring): ActionBinding {
-  const edit = composeSubscriptionEditors(pool, keyring)['subscription.command']!;
+export function composeSubscriptionCommands(pool: pg.Pool, keyring?: PromotionAcceptanceKeyring, exclusiveTax?: UsExclusiveQuoteBindings): ActionBinding {
+  const edit = composeSubscriptionEditors(pool, keyring, exclusiveTax)['subscription.command']!;
   const care = composeSubscriptionCare(pool);
   return (input, context) => Object.hasOwn(input, 'request') ? edit(input, context) : care(input, context);
 }

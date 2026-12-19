@@ -337,7 +337,7 @@ export function selectionRestriction(config: StoreConfig, mixed: boolean, indepe
 
 /** Fresh v2 admission also reuses each mode’s existing catalogue and plan rules. */
 export function validateCheckoutCart(config: StoreConfig, input: unknown,
-  products: readonly StarterCatalogueItem[] = config.offer.products): ParsedCheckout {
+  products: readonly StarterCatalogueItem[] = config.offer.products, purpose: 'checkout' | 'bundle_only' = 'checkout'): ParsedCheckout {
   if (!isRecord(input) || input.schemaVersion !== 2) return validateCart(config, input, 'checkout', products);
   const parsed = parseCheckoutCart(config.id, input);
   if (!parsed.ok || !parsed.selection) return parsed;
@@ -345,8 +345,11 @@ export function validateCheckoutCart(config: StoreConfig, input: unknown,
   const recurring = lines.filter(line => line.mode === 'subscription');
   const mixed = recurring.length > 0 && recurring.length < lines.length;
   const groups = subscription?.groups;
-  if (selectionRestriction(config, mixed, !!groups) || (config.purchase.taxBasis === 'tax_exclusive'
-    && lines.some(line => line.bundle))) return fail('purchase_mode_unavailable');
+  // Composing a draft or editing a future box does not require the initial purchase's one-time extra.
+  const boxOnly = purpose === 'bundle_only' && lines.every(line => line.mode === 'subscription' && line.bundle);
+  if (selectionRestriction(config, mixed || boxOnly, !!groups)) return fail('purchase_mode_unavailable');
+  if (config.purchase.taxBasis === 'tax_exclusive' && lines.some(line => line.bundle)
+    && lines.some(line => Boolean(line.bundle) !== (line.mode === 'subscription'))) return fail('purchase_mode_unavailable');
   let totalUnits = 0;
   const batches = groups ?? [{ cadenceDays: subscription?.cadenceDays ?? null, lineKeys: recurring.map(line => line.lineKey) }];
   for (const batch of [...batches, null]) {

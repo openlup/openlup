@@ -69,7 +69,7 @@ function bundleCard(context: PageContext, card: ReturnType<typeof bundleCards>[n
     const selected = card.permittedPurchaseModes[mode.selectedIndex];
     const cart = selected && addBundle(config, context.getCart(), card, selected, slots.map(slot => slot.value));
     if (!cart) return output.replaceChildren(el('p', {}, context.t('cart_invalid')));
-    const result = validateCheckoutCart(config, cart, catalogueProducts);
+    const result = validateCheckoutCart(config, cart, catalogueProducts, 'bundle_only');
     if (!result.ok && result.issues.some(issue => issue.code !== 'minimum_units')) {
       output.replaceChildren(selectionRefusal(context, result.issues));
       return;

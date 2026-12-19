@@ -69,13 +69,24 @@ command. Transport responses and route mounting remain application-owned.
 ## Sell a virtual bundle
 
 Use a normal SKU for a prepacked product with its own inventory. For a virtual
-bundle, publish the physical SKUs. The native starter needs an active gross
+bundle, publish the physical SKUs. The tax-inclusive starter needs an active gross
 `one_time` price for every component. For recurring boxes, add explicit
 `subscription` prices on the same list. Use a list with no subscription
 discount policy history for this channel. Set an active target price for
 the bundle and activate it. A target with mode `any` covers both modes.
 Keep the target even for sum pricing. It identifies which price list and
 purchase mode admit the offer.
+
+For a US mixed order in test mode, apply
+`20261207140028_checkout_net_box.sql`. Use one recurring box and a loose
+one-time extra. Author a net subscription target and active one-time net
+component prices on the same US tax-exclusive USD list. Call
+`resolveCheckoutBundles` with `amountKind: "net"` to get `unitNetMinor` and
+the catalogue evidence for each physical line. Omitting `amountKind` keeps
+gross pricing. The installed starter resolves the selection once and taxes
+the allocated lines. Preserve separate line keys for split pennies and for
+a loose unit of the same SKU. The box renews at its agreed net price.
+Shipping and destination tax are calculated again on each cycle.
 
 Use an empty composition constraint for fixed contents. For a configurable
 box, store this versioned constraint with the bundle. Every component

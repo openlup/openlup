@@ -265,6 +265,17 @@ The installed exercise uses scripted responses. A browser payment, renewal
 and refund on a provider test account require separate qualification. Keep
 live sales and automatic provider refund requests disabled.
 
+### Add a box to the US test order
+
+Use the [net bundle setup](../how-to/build/bundles.md#sell-a-virtual-bundle)
+and keep one renewal interval. The automatic fixed promotion with
+`applies_to_payload: { cart_mode: "mixed_extra", sku }` targets one loose unit.
+The offer must be exclusive, have no code or other eligibility conditions
+and leave a positive price. The host checks the same campaign again when
+saving the order. Requote if it changed. A discount that costs more in extra
+shipping loses. A tie keeps the discount. Neither the sample nor its saving
+renews. The checkout verification goal still accepts SKU lines only.
+
 ### Limits of the mixed checkout exercise
 
 The sandbox exercise covers a single plan, one address, one currency, tax-inclusive

@@ -227,6 +227,37 @@ This exercise does not enable live payments, multiple schedules, promotions
 or boxes. Refund evidence produces position corrections for the host.
 External refund dispatch and tax reversal still require separate qualification.
 
+## Add a recurring box and a one-time extra
+
+Apply `20261207140028_checkout_net_box.sql` before updating the host and
+renewal worker together. Use the US test configuration with
+`offer.purchaseSelectionVersion = 2` and acquisition disabled. Add the
+`pick` card from `templates/configure-box.ts` to `offer.bundleOffers`. Publish
+the matching virtual bundle and its choice groups. Use active one-time net
+prices for the components on the same tax-exclusive USD list as the
+subscription bundle's net target. Only that target sets the fixed box price.
+
+The cart, product page and quiz can build the same selection. For example,
+pass two Dawn and four Dusk SKUs to `configureBox` and include the extra
+as a separate line. A box alone is an unfinished draft in this profile.
+Keep the original selection and the latest signed review through submission.
+
+For one automatic saving, use an exclusive `promotion-engine.v2` fixed
+product benefit on `order_total`. Set `applies_to_payload` to
+`{"cart_mode":"mixed_extra","sku":"ASTER-DUSK-30"}`, leave `eligibility`
+empty and use no code. Match the fixed amount to `discount_value`. The
+extra must be the only one-time line, contain one unit and retain a positive
+price. Matching units inside the box keep their allocated prices. The
+checkout compares totals including shipping before calculating tax.
+
+With $15 net anchors, a $50 box and a separate $15 Dusk, a $5 saving
+keeps shipping free. The controlled California exercise posts $4.34 in tax.
+Expect $64.34 now and $58.97 on each renewal including $5 shipping.
+A customer can confirm a same-price substitution before the edit cutoff.
+Refund the original paid position even if the customer later changed the box.
+Set `offer.bundleSales` to false to stop new sales. Keep the catalogue
+and original payment account available for servicing and recovery.
+
 ## Exercise the same US order with the reference test card adapter
 
 Apply `20261207140027_checkout_payment_scope.sql` and keep the same offer,

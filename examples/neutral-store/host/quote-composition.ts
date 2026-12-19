@@ -152,7 +152,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         delivery2DiscountBps: config.quote.acquisition.enabled ? config.quote.acquisition.delivery2DiscountBps : 0,
       });
     }
-    const admitted = validateCheckoutCart(config, payload.cart, context.quoteProducts);
+    const admitted = validateCheckoutCart(config, payload.cart, context.quoteProducts, context.bundleEdit ? 'bundle_only' : 'checkout');
     if (!admitted.ok) throw new Error(admitted.issues[0]!.code);
     if (admitted.selection && config.purchase.taxBasis !== 'tax_exclusive') {
       // Existing installations may still have the v1 writer, which prices the entire cart in one mode.
@@ -160,68 +160,13 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       if (supported.rows[0]?.installed !== true) throw new Error('purchase_mode_unavailable');
     }
     if (selected.cart.mode === 'subscription') await assertNoAcquisitionCampaign(db, config);
-    const financialPolicy = createAcquisitionFinancialPolicy();
-    const acquisition = { financialPolicy, capability: (input: AcquisitionQuoteRequest) => input.acquisitionCapability };
-    const promotionCustomerSemantic = () => undefined;
-    const promo = createQuotePromoDiscounts({ acquisition, promotionCustomerSemantic });
-    const v2 = createQuotePromotionV2({ ...promo, acquisition, promotionCustomerSemantic,
-      minimumProductPayableMinor: config.quote.acquisition.minimumProductPayableMinor });
-    const automatic = createQuoteAutomaticPromotions<Request>({ ...promo, ...v2, acquisition, resolveEmailEligibility: () => typeof email === 'string' && email.length > 0 });
-    const codes = createQuotePromotionCodeAdjustments({ minimumProductPayableMinor: config.quote.acquisition.minimumProductPayableMinor });
-    const promotions = createPostgresCommercePromoDataPort(db);
-    if (config.purchase.taxBasis === 'tax_exclusive') {
-      if (!exclusiveTax) throw new Error('host_binding_required');
-      let reviewedDefinition: PromotionRow | undefined;
-      const snapshot: QuoteSnapshot = await executeUsExclusiveQuote({
-        bindings: exclusiveTax,
-        resolvePromotions: async subtotal => {
-          // Bind review and admission to the exact rows used for evaluation. Exclude the legacy inclusive demo bundle.
-          const activeDefinitions = (await promotions.listActivePromotions()).filter(row => row.id !== `demo-bundle:${config.id}`);
-          const promoDataPort = { ...promotions, listActivePromotions: async () => structuredClone(activeDefinitions) };
-          const shipping = createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort });
-          const result = await shipping.resolveQuoteShippingPromotions({
-            request, atTime, regionCode: config.market.country, currency: config.market.currency,
-            referenceProductMinor: subtotal, subtotalGrossMinor: subtotal,
-            options: { clientId: context.actor.customerRef, pricingPolicy },
-          });
-          const candidate = result.discounts[0];
-          if (!candidate) return result;
-          reviewedDefinition = activeDefinitions.find(row => row.id === candidate.promotionId);
-          if (!reviewedDefinition) throw new Error('starter_quote_unavailable');
-          return { ...result, definitionDigest: digest(reviewedDefinition) };
-        },
-        db,
-        config,
-        cart: admitted.cart,
-        ...(admitted.selection ? { selection: admitted.selection } : {}),
-        products: context.quoteProducts ?? config.offer.products,
-        payload,
-        actor: context.actor,
-        requestIdentity,
-        atTime,
-        offerContext,
-        requireDestination: options?.requireDestination === true,
-      });
-      const accepted = acceptedRequest(request, snapshot);
-      return {
-        request: accepted,
-        snapshot,
-        expectedOneTimePromotion: snapshot.quote.discounts.length ? reviewedDefinition : undefined,
-        token: (admitted.selection || snapshot.quote.discounts.length) && snapshot.quote.context?.taxCalculationId
-          ? exclusiveReview(snapshot, requireKeyring(keyring).current) : null,
-        terms: undefined,
-        projection: projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor),
-        termsRevision: config.legal.revision,
-        locale,
-      };
-    }
-    const shipping = createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort: promotions });
     const bundleSelection = admitted.selection?.lines.some(line => line.bundle) ? admitted.selection : undefined;
-    const expansion = bundleSelection && await resolveCheckoutBundles(db, {
-      lines: bundleSelection.lines, regionCode: config.market.country, currency: config.market.currency, atTime,
-      readStock: createPostgresStockAvailability(db, { sourceKey: `starter-demo:${config.id}`, now: () => atTime }).readInstalled,
-    });
-    if (expansion && bundleSelection) {
+    async function expand<K extends 'gross' | 'net'>(amountKind: K) {
+      if (!bundleSelection) return;
+      const expansion = await resolveCheckoutBundles(db, { amountKind,
+        lines: bundleSelection.lines, regionCode: config.market.country, currency: config.market.currency, atTime,
+        readStock: createPostgresStockAvailability(db, { sourceKey: `starter-demo:${config.id}`, now: () => atTime }).readInstalled,
+      });
       // A stale fixed card must not promise a different composition than the catalogue will ship.
       for (const line of bundleSelection.lines) {
         if (!line.bundle) continue;
@@ -236,7 +181,82 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
           throw new Error('starter_quote_refresh_required');
         }
       }
+      return expansion;
     }
+    const financialPolicy = createAcquisitionFinancialPolicy();
+    const acquisition = { financialPolicy, capability: (input: AcquisitionQuoteRequest) => input.acquisitionCapability };
+    const promotionCustomerSemantic = () => undefined;
+    const promo = createQuotePromoDiscounts({ acquisition, promotionCustomerSemantic });
+    const v2 = createQuotePromotionV2({ ...promo, acquisition, promotionCustomerSemantic,
+      minimumProductPayableMinor: config.quote.acquisition.minimumProductPayableMinor });
+    const automatic = createQuoteAutomaticPromotions<Request>({ ...promo, ...v2, acquisition, resolveEmailEligibility: () => typeof email === 'string' && email.length > 0 });
+    const codes = createQuotePromotionCodeAdjustments({ minimumProductPayableMinor: config.quote.acquisition.minimumProductPayableMinor });
+    const promotions = createPostgresCommercePromoDataPort(db);
+    if (config.purchase.taxBasis === 'tax_exclusive') {
+      if (!exclusiveTax) throw new Error('host_binding_required');
+      const expansion = await expand('net');
+      let reviewedDefinition: PromotionRow | undefined;
+      const snapshot: QuoteSnapshot = await executeUsExclusiveQuote({
+        bindings: exclusiveTax,
+        resolvePromotions: async (subtotal, extra) => {
+          // Bind review and admission to the exact rows used for evaluation. Exclude the legacy inclusive demo bundle.
+          const activeDefinitions = (await promotions.listActivePromotions()).filter(row => row.id !== `demo-bundle:${config.id}`);
+          // A mixed extra opts in by SKU. Ordinary one-time campaigns never become subscription incentives.
+          const eligible = extra ? activeDefinitions.filter(row =>
+            row.applies_to_payload.cart_mode === 'mixed_extra' && row.applies_to_payload.sku === extra.sku
+            && Object.keys(row.applies_to_payload).length === 2 && Object.keys(row.eligibility).length === 0
+            && row.trigger_type === 'automatic' && row.code === null && row.stacking_rule === 'exclusive'
+            && row.applies_to_kind === 'order_total' && row.discount_type === 'fixed_amount'
+            && 'promotion_engine_version' in row && row.promotion_engine_version === 'promotion-engine.v2'
+            && 'benefit_kind' in row && row.benefit_kind === 'fixed_amount'
+            && 'benefit_lane' in row && row.benefit_lane === 'product'
+            && 'benefit_value_minor' in row && row.benefit_value_minor === row.discount_value
+            && row.discount_value > 0 && row.discount_value < extra.amountMinor)
+            .map(row => ({ ...row, applies_to_payload: { cart_mode: 'one_time' } })) : activeDefinitions;
+          const promoDataPort = { ...promotions, listActivePromotions: async () => structuredClone(eligible) };
+          const shipping = createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort });
+          const result = await shipping.resolveQuoteShippingPromotions({
+            request: extra ? { ...request, mode: 'one_time' } : request,
+            atTime, regionCode: config.market.country, currency: config.market.currency,
+            referenceProductMinor: subtotal, subtotalGrossMinor: subtotal,
+            options: { clientId: context.actor.customerRef, pricingPolicy },
+          });
+          const candidate = result.discounts[0];
+          if (!candidate) return result;
+          reviewedDefinition = activeDefinitions.find(row => row.id === candidate.promotionId);
+          if (!reviewedDefinition) throw new Error('starter_quote_unavailable');
+          return { ...result, definitionDigest: digest(reviewedDefinition) };
+        },
+        db,
+        config,
+        cart: admitted.cart,
+        ...(expansion && bundleSelection ? {
+          selection: { ...bundleSelection, lines: expansion.lines },
+          bundle: { selection: bundleSelection, expansion, edit: !!context.bundleEdit },
+        } : admitted.selection ? { selection: admitted.selection } : {}),
+        products: context.quoteProducts ?? config.offer.products,
+        payload,
+        actor: context.actor,
+        requestIdentity,
+        atTime,
+        offerContext,
+        requireDestination: options?.requireDestination === true,
+      });
+      const accepted = acceptedRequest(request, snapshot);
+      return {
+        request: accepted,
+        snapshot,
+        expectedOneTimePromotion: snapshot.quote.discounts.length ? reviewedDefinition : undefined,
+        token: (admitted.selection || snapshot.quote.discounts.length) && (snapshot.quote.context?.taxCalculationId || context.bundleEdit)
+          ? exclusiveReview(snapshot, requireKeyring(keyring).current) : null,
+        terms: undefined,
+        projection: projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor),
+        termsRevision: config.legal.revision,
+        locale,
+      };
+    }
+    const shipping = createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort: promotions });
+    const expansion = await expand('gross');
     const eligibility = selected.cart.mode === 'subscription' && email !== null
       ? await predecessors.eligibility(db).resolve(email) : { clientId: context.actor.customerRef };
     const taxProfile = { included: true as const, country: config.market.country, ...config.purchase.tax };

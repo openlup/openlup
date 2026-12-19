@@ -493,7 +493,7 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
     if (!payment?.channel_key || (input.settlementChannelKey !== undefined && input.settlementChannelKey !== payment.channel_key)
       || (input.clientId !== undefined && input.clientId !== payment.client_id)) throw new Error('starter_subscription_settlement_mismatch');
     const quote = input.acceptedQuote.quote;
-    const quoteContext = quote.context as { shippingTerms?: ShippingTerms; pricingMode?: GovernedPricingMode; paymentChannel?: string } | undefined;
+    const quoteContext = quote.context as { shippingTerms?: ShippingTerms; pricingMode?: GovernedPricingMode; paymentChannel?: string; bundleAllocations?: unknown } | undefined;
     const cardChannel = quoteContext?.paymentChannel === 'offline_card' ? 'card_gateway'
       : quoteContext?.paymentChannel === referenceCardProvider ? referenceCardProvider : null;
     if (selection && cardChannel && (payment.channel_key !== cardChannel || quote.taxIncluded !== false)) {
@@ -543,7 +543,8 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
       renewalTerms: {
         version: 'native.renewal-terms.v1',
         ...(explicitPricingMode ? { pricingMode: explicitPricingMode } : {}),
-        ...(selection && cardChannel ? { linePricing: lines.map(({ lineOrdinal, ...line }) => ({
+        // Bundles retain split unit prices by line in the package template.
+        ...(selection && cardChannel && !quoteContext?.bundleAllocations ? { linePricing: lines.map(({ lineOrdinal, ...line }) => ({
           ...line, isAddon: false, quoteLine: { ...quote.lines[lineOrdinal - 1]! },
         })) } : {}),
         ...(shippingTerms === undefined ? {} : { shippingTerms }),

@@ -43,20 +43,26 @@ export function acquisitionCheckoutPersistence(
       const key = commerceIdempotencyKeySchema.parse(idempotencyKey);
       await db.query("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1::text, 0))", [key]);
       const persistence = createPersistence(db, async (input, clientId) => {
-        const context = input.quoteSnapshot.quote.context;
+        const { context, discounts, taxIncluded } = input.quoteSnapshot.quote;
         const expected = options.expectedOneTimePromotion;
-        if (expected) {
-          const applied = input.quoteSnapshot.quote.discounts;
-          if (context?.mode !== "one_time" || applied.length !== 1 || applied[0]?.promotionId !== expected.id) {
+        const mixed = !taxIncluded && context?.mode === "subscription" && Object.hasOwn(context, "purchaseSelection");
+        if (expected || (mixed && discounts.length)) {
+          if (!expected || discounts.length !== 1 || discounts[0]?.promotionId !== expected.id
+            || (context?.mode !== "one_time" && !(mixed && options.requireNoAcquisition))) {
             throw new Error("acquisition_terms_changed");
           }
+        }
+        async function checkDefinition(definition: PromotionRow) {
           const locked = await db.query(
-            "SELECT active AND definition=$2::jsonb AS matches FROM public.commerce_promotion_lock_definition($1)",
-            [expected.id, JSON.stringify(expected)],
+            `SELECT active AND definition=$2::jsonb
+                AND (definition->>'valid_from')::timestamptz <= clock_timestamp()
+                AND ((definition->>'valid_to') IS NULL OR (definition->>'valid_to')::timestamptz >= clock_timestamp()) AS matches
+              FROM public.commerce_promotion_lock_definition($1)`,
+            [definition.id, JSON.stringify(definition)],
           );
           if (locked.rows[0]?.matches !== true) throw new Error("acquisition_terms_changed");
-          return;
         }
+        if (expected && !mixed) return checkDefinition(expected);
         if (context?.mode !== "subscription") return;
         const policy = options.financialPolicy;
         const read = async () => (await db.query('SELECT promotion_id,definition,active FROM public.commerce_promotion_definitions ORDER BY promotion_id COLLATE "C"')).rows;
@@ -68,7 +74,6 @@ export function acquisitionCheckoutPersistence(
         const before = (await read()).filter(scoped);
         // The draft writer also locks discounted rows. Lock them in the same
         // ordered pass before fencing definition writes, including region moves.
-        const { discounts } = input.quoteSnapshot.quote;
         const ids = new Set(before.map(row => row.promotion_id));
         for (const discount of discounts) {
           if (discount.amountOffMinor > 0) ids.add(discount.promotionId);
@@ -88,6 +93,8 @@ export function acquisitionCheckoutPersistence(
           if ((error as { code?: string } | null)?.code === "55P03") throw new Error("acquisition_terms_changed");
           throw error;
         }
+        // A mixed extra never bypasses the subscription campaign fence or reverses its lock order.
+        if (expected) await checkDefinition(expected);
         const protectedRows = await read();
         const current = protectedRows.filter(scoped);
         const changed = () => { throw new Error("acquisition_terms_changed"); };

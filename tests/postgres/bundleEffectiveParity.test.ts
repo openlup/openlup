@@ -1,6 +1,6 @@
 import { Pool, type PoolClient } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
-import { createPostgresBundleCatalogStore } from "@openlup/platform/catalog";
+import { createPostgresBundleCatalogStore, listCheckoutBundles, resolveCheckoutBundles } from "@openlup/platform/catalog";
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
 import { closePostgres, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, dockerAvailable, runPostgresContainer, waitForPostgresTcpReady, type PostgresContainer } from "../helpers/postgresContainer.js";
 
@@ -62,6 +62,34 @@ it("selects own one_time by default and exact modes before any for target and an
   await db.query("DELETE FROM public.price_entries WHERE mode='one_time'");
   expect(await feed()).toMatchObject([{ targetPriceMinor: 1700, mode: "any", components: [{ referenceUnitPriceMinor: 1100 }, { referenceUnitPriceMinor: 1100 }] }]);
   expect(await store().getBundle({ code: "PARITY-SET", atTime: now })).toMatchObject({ resolvedTargetPrice: { mode: "any", targetPriceMinor: 1700 } });
+});
+it("requires net target and net anchors together while retaining gross exact-mode prices", async () => {
+  const market = { ...feedInput, mode: "subscription" as const };
+  const net = { ...market, amountKind: "net" as const };
+  await db.query("UPDATE public.catalog_bundle_components SET is_addon=false WHERE bundle_id=$1", [bundle]);
+  const gross = await listCheckoutBundles(executor(), market);
+  expect(gross).toMatchObject([{ targetPriceMinor: 1400, components: [{ unitPriceMinor: 1000 }, { unitPriceMinor: 1000 }] }]);
+  expect(await listCheckoutBundles(executor(), net)).toEqual([]);
+  await db.query("UPDATE public.catalog_bundle_prices SET amount_kind='net' WHERE mode='any' AND bundle_id=$1", [bundle]);
+  expect(await listCheckoutBundles(executor(), net)).toEqual([]);
+  expect(await listCheckoutBundles(executor(), market)).toEqual(gross);
+  await db.query("UPDATE public.price_lists SET amount_basis='tax_exclusive' WHERE id=$1", [list]);
+  expect(await listCheckoutBundles(executor(), net)).toEqual([]);
+  await db.query("UPDATE public.price_entries SET amount_kind='net' WHERE mode='one_time' AND price_list_id=$1", [list]);
+  expect(await listCheckoutBundles(executor(), net)).toMatchObject([
+    { targetPriceMinor: 1700, amountKind: "net", components: [{ unitPriceMinor: 1200 }, { unitPriceMinor: 1200 }] },
+  ]);
+  const box = { lineKey: "set", mode: net.mode, quantity: 1, bundle: { code: "PARITY-SET" } };
+  const sample = { lineKey: "extra", mode: "one_time" as const, sku: "PARITY-P", quantity: 1 };
+  const readStock = async (skus: readonly string[]) => new Map(skus.map(sku => [sku, { stale: false, availableForNewPurchases: 1 }]));
+  const resolved = await resolveCheckoutBundles(executor(), { ...net, lines: [box], readStock });
+  expect(resolved.bundlePricing.map(p => p.unitNetMinor)).toEqual([850, 850]);
+  const { id } = (await db.query("SELECT id FROM public.price_entries WHERE variant_id=$1 AND mode='one_time'", [part])).rows[0];
+  expect(resolved.bundlePricing[1]).toMatchObject({ priceListId: list, baseUnitAmountMinor: 1200, skuId: part,
+    basePriceEntryId: id, documentRevisionId: expect.any(String), documentDigest: "b".repeat(64) });
+  await expect(resolveCheckoutBundles(executor(), { ...net, lines: [box, sample], readStock })).rejects.toThrow("bundle_stock_unavailable");
+  await db.query("UPDATE public.price_lists SET amount_basis='tax_inclusive' WHERE id=$1", [list]);
+  expect(await listCheckoutBundles(executor(), net)).toEqual([]);
 });
 it("refuses overlapping effective lists in detail and feed instead of choosing creation order", async () => {
   await db.query("INSERT INTO public.price_lists(name,region_code,currency,valid_from,valid_to) VALUES ('Overlapping synthetic list','ZZ','XXX',$1,$2)", [now, after]);

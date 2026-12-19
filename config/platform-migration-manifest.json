@@ -1124,9 +1124,13 @@
     {
       "file": "db/platform/migrations/20261207140027_checkout_payment_scope.sql",
       "sha256": "122c459151367b716593954dc019b1caf89e577209ecf4718cc21b7cd43eaf85"
+    },
+    {
+      "file": "db/platform/migrations/20261207140028_checkout_net_box.sql",
+      "sha256": "eaac69ea08bfb3a51a12d9b2e3114da26d1a9b430bdfe7e0244be3ca577071af"
     }
   ],
-  "objectInventorySha256": "cbc39285bd340d75a9cea9c652d67e059bdcd37d1cd607ea73eae1e2748053fb",
+  "objectInventorySha256": "ad70ae789b82a63abf056cb98cbb2f4542d87b86e34acde32b93087d84cd2373",
   "qualified": {
     "baseline": {
       "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2276,14 +2280,18 @@
       {
         "file": "db/platform/migrations/20261207140027_checkout_payment_scope.sql",
         "sha256": "122c459151367b716593954dc019b1caf89e577209ecf4718cc21b7cd43eaf85"
+      },
+      {
+        "file": "db/platform/migrations/20261207140028_checkout_net_box.sql",
+        "sha256": "eaac69ea08bfb3a51a12d9b2e3114da26d1a9b430bdfe7e0244be3ca577071af"
       }
     ],
     "objectInventorySha256": {
       "bootstrapMigrator": {
-        "withRestore": "c3e855a782267884d93f53e4472d2f63407a872988978bbf739f2872eeac26b9"
+        "withRestore": "318a6c2f0a509f16f8922d0f7cb381f351e07a79e06b53b01e24ceb3e89dfae2"
       },
       "separateMigrator": {
-        "withRestore": "6c4f9aaea7d7da66d4a40bdc4dd00323e2205fdcb1e616a04d74d7b50837d511"
+        "withRestore": "34c50aad25917a8d67b852a7ec04bc6a9522113e125e49636d57a0cd87c6f99e"
       }
     }
   },
@@ -3428,11 +3436,15 @@
       {
         "file": "db/platform/migrations/20261207140027_checkout_payment_scope.sql",
         "sha256": "122c459151367b716593954dc019b1caf89e577209ecf4718cc21b7cd43eaf85"
+      },
+      {
+        "file": "db/platform/migrations/20261207140028_checkout_net_box.sql",
+        "sha256": "eaac69ea08bfb3a51a12d9b2e3114da26d1a9b430bdfe7e0244be3ca577071af"
       }
     ],
     "objectInventorySha256": {
-      "installerManaged": "134bf250cc4040d09bb1f0373ae875e3519f84e5598623779e78264d78e5c838",
-      "operatorProvisioned": "1a0831132035c1870153e070ffc3e1d2efa103587799cf06b68f178ebf363584"
+      "installerManaged": "55d4934b0c8abd94d04579b8bb9c0b6cb6d63fcfd4e522b49f6d2369e35f3831",
+      "operatorProvisioned": "a5e7eff6c70c1244910b5e2aa4d4ad41679f0be241fd5e41a41e518609862390"
     }
   }
 }
