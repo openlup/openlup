@@ -410,10 +410,12 @@ it("tests the delivery threshold against all agreed and changed sized lines", as
   const actor = { actorId: ids.actor, clientId: ids.client };
   const input = { subscriptionId: ids.subscription, action: "update_addon_quantity" as const, variantId: ids.addon, qty: 2 };
   const preview = await editor.preview(actor, input);
-  expect(preview).toMatchObject({ currentTotal: money(550), newTotal: money(674), delta: money(124) });
+  expect(preview).toMatchObject({ currentTotal: money(550), newTotal: money(674), delta: money(124),
+    packageEdit: { shipping: { currentMinor: 50, proposedMinor: 0 } } });
   shippingTerms.freeThresholdMinor++;
   const changed = await editor.preview(actor, input);
   expect(changed.newTotal).toEqual(money(724));
+  expect(changed.packageEdit?.shipping).toEqual({ currentMinor: 50, proposedMinor: 50 });
   expect(changed.quoteHash).not.toBe(preview.quoteHash);
   await expect(editor.apply(actor, "group-sized-key", { ...input, acceptedQuoteHash: preview.quoteHash }))
     .rejects.toThrow("subscription_reprice_quote_not_accepted");
@@ -421,6 +423,7 @@ it("tests the delivery threshold against all agreed and changed sized lines", as
 
 it("refuses direct sized editor operations on virtual bundle subscriptions and maps the refusal cleanly", async () => {
   const query = vi.fn(async (sql: string) => {
+    if (sql.startsWith("SELECT pg_advisory_xact_lock")) return { rows: [] };
     if (sql.startsWith("SELECT s.*")) {
       return { rows: [{ configured_offer_version: "sized.v1", has_bundle: true }] };
     }
@@ -431,6 +434,7 @@ it("refuses direct sized editor operations on virtual bundle subscriptions and m
   await expect(editor.candidates(actor, ids.subscription)).rejects.toThrow("subscription_edit_bundle_not_allowed");
   await expect(editor.preview(actor, parcel())).rejects.toThrow("subscription_edit_bundle_not_allowed");
   await expect(editor.apply(actor, "bundle-sized-key", parcel())).rejects.toThrow("subscription_edit_bundle_not_allowed");
+  expect(query.mock.calls.at(-1)?.[0]).toContain("FOR UPDATE OF s");
   expect(query.mock.calls[0]?.[0]).toContain("to_jsonb(t)->'bundle_template' IS DISTINCT FROM 'null'::jsonb");
   for (const phase of ["preview", "apply"] as const) {
     expect(mapSizedEditError(new Error("subscription_edit_bundle_not_allowed"), phase)).toEqual({

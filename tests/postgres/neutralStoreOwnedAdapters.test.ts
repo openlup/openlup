@@ -1394,7 +1394,8 @@ describe.sequential('binds a mixed test card capture to its original card and re
   });
 
   it('resumes and renews a mixed cart', () => exerciseCard('mixed'), 120_000);
-  it('restores partially activated purchase groups', () => exerciseCard('restore'), 120_000);
+  // Only this case provisions a second store and replays its restore before renewing the original.
+  it('restores partially activated purchase groups', () => exerciseCard('restore'), 240_000);
   it('fences a group before its method receipt', () => exerciseCard('fence'), 120_000);
   it('renews choice boxes alone and in groups', () => exerciseCard('boxes'), 120_000);
 });
@@ -1978,6 +1979,40 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         expect(attempts).toHaveLength(before + selected.length);
       }
       expect(new Set(attempts.slice(start).map(row => row.key)).size).toBe(4);
+      if (box) {
+        const editor = { config, actor: { ...actor, principalRef: principal, customerRef: customer }, commandKey: randomUUID() };
+        const read = async () => (await bindings.actions['account.read']({}, editor)).value.subscriptionEditors;
+        const before = await read();
+        const find = (rows: typeof before, id: string) => rows.find((row: { subscriptionId: string }) => row.subscriptionId === id);
+        const boxEditor = find(before, short.id);
+        expect(boxEditor).toMatchObject({ canEditUpcomingPackage: true, bundles: [{ editable: true,
+          groups: [{ quantity: 2, skus: [sku, other] }, { quantity: 4, skus: [config.offer.products[2]!.sku] }] }] });
+        const request = { subscriptionId: short.id, expectedTemplateVersion: boxEditor.templateVersion, action: 'edit_checkout_bundle',
+          bundleLineKey: 'short', choices: [{ sku: other, quantity: 2 }, { sku: config.offer.products[2]!.sku, quantity: 4 }] };
+        const review = await bindings.actions['subscription.preview']({ request }, editor);
+        expect(review).toMatchObject({ ok: true, value: { effectiveCycleAt: boxEditor.nextCycleAt,
+          shipping: { currentMinor: 500, proposedMinor: 500 }, taxMinor: null, newTotal: { amountMinor: 5500 } } });
+        const accepted = { request: { ...request, quoteAcceptance: review.value.quoteAcceptance } };
+        expect(await bindings.actions['subscription.command'](accepted, editor)).toMatchObject({ ok: true, value: { status: 'applied' } });
+        expect(await bindings.actions['subscription.command'](accepted, editor)).toMatchObject({ ok: true, value: { status: 'replayed' } });
+        const after = await read();
+        expect(find(after, short.id)).toMatchObject({ templateVersion: boxEditor.templateVersion + 1,
+          bundles: [{ choices: request.choices }] });
+        expect(find(after, long.id)).toEqual(find(before, long.id));
+        expect(await duties()).toEqual([short, long]);
+        // Keep the original day 28 and 56 witnesses above. At day 84 the new allocation
+        // changes per-line tax rounding by one cent while the net agreement is unchanged.
+        await due([short.id], 2);
+        expect((await run(Date.now())).renewals).toContainEqual(
+          expect.objectContaining({ subscriptionId: short.id, status: 'awaiting_provider' }));
+        expect(attempts).toHaveLength(start + 5);
+        const third = attempts[start + 4]!;
+        expect(third.amount).toBe(5898);
+        expect(await bindings.actions['subscription.preview']({ request: { ...request,
+          expectedTemplateVersion: boxEditor.templateVersion + 1 } }, editor)).toMatchObject({ ok: false, code: 'cycle_locked' });
+        expect(await paymentEvent(third)()).toMatchObject({ status: 200 });
+        expect(find(await read(), long.id)).toEqual(find(before, long.id));
+      }
       if (!box) {
         decline = true;
         await due([long.id], 2);
@@ -2086,11 +2121,26 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         expect(review).toMatchObject({ ok: true, value: { newTotal: { currency: 'USD', amountMinor: 5500 } } });
         const confirmed = { request: { ...request, quoteAcceptance: review.value.quoteAcceptance } };
         const save = () => bindings.actions['subscription.command'](confirmed, editor);
+        if (version === 1) {
+          for (const [a, b] of [[2, 3], [2, 5], [3, 3]]) {
+            const invalid = { ...request, choices: [{ sku: first, quantity: a }, { sku: sample, quantity: b }] };
+            expect(await bindings.actions['subscription.preview']({ request: invalid }, editor)).toMatchObject({ ok: false });
+            expect(await bindings.actions['subscription.command']({ request: { ...invalid, quoteAcceptance: review.value.quoteAcceptance } },
+              editor)).toMatchObject({ ok: false });
+          }
+          await installer!.query('UPDATE public.catalog_bundle_prices SET target_price_minor=5100 WHERE bundle_id=$1', [bundleId]);
+          expect(await save()).toMatchObject({ ok: false, code: 'starter_quote_refresh_required' });
+          await installer!.query('UPDATE public.catalog_bundle_prices SET target_price_minor=5000 WHERE bundle_id=$1', [bundleId]);
+          const fresh = await bindings.actions['subscription.preview']({ request }, editor);
+          expect(fresh).toMatchObject({ ok: true });
+          confirmed.request.quoteAcceptance = fresh.value.quoteAcceptance;
+        }
         expect(await bindings.actions['subscription.command']({ request: { ...confirmed.request,
           quoteAcceptance: 'not-a-review' } }, editor)).toMatchObject({ ok: false, code: 'starter_quote_refresh_required' });
         expect(await save()).toMatchObject({ ok: true, value: { status: 'applied', templateVersion: version + 1 } });
         expect(await save()).toMatchObject({ ok: true, value: { status: 'replayed', templateVersion: version + 1 } });
         editor.commandKey = randomUUID();
+        expect(await save()).toMatchObject({ ok: false, code: 'subscription_edit_stale_template' });
       };
       await swap(swapSku, 1);
       await installer!.query("UPDATE public.subscription_cycles SET scheduled_at=now()-interval '29 days' WHERE subscription_id=$1", [sub]);

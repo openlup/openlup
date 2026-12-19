@@ -363,9 +363,10 @@ export const subscriptionCommandInput = z.union([previewInput, lifecycleInput]);
 const editAction = z.enum(['update_package_template', 'swap_base_line', 'resize_bundle', 'update_bundle', 'update_base_mix',
   'update_plan_length', 'update_portion', 'add_addon', 'remove_addon', 'update_addon_quantity']);
 const change = money.extend({ amountMinor: signedMinor });
+const editShipping = z.object({ currentMinor: minor, proposedMinor: minor });
 const pricedPreview = { currentTotal: money, newTotal: money, delta: change, packageEdit: z.object({
   currentRecurringPrice: money, newRecurringPrice: money, delta: change, quoteHash: digest,
-  effectiveCycleAt: date.nullable(), priceAgreementPolicy: z.literal('lock_until_edit'),
+  effectiveCycleAt: date.nullable(), priceAgreementPolicy: z.literal('lock_until_edit'), shipping: editShipping.optional(),
 }) };
 const previewHeader = z.object({ subscriptionId: uuid, action: editAction, nextCycleAt: date.nullable(),
   editCutoffAt: date.nullable(), templateVersion: count });
@@ -380,7 +381,9 @@ const absentPreviewPrices = { currentTotal: z.never().optional(), newTotal: z.ne
 const sameMoney = (left: z.infer<typeof money>, right: z.infer<typeof money>) =>
   left.amountMinor === right.amountMinor && left.currency === right.currency;
 export const previewResult = z.union([
-  z.strictObject({ action: z.literal('edit_checkout_bundle'), quoteAcceptance: id, newTotal: money }),
+  z.strictObject({ action: z.literal('edit_checkout_bundle'), quoteAcceptance: id, newTotal: money,
+    subscriptionId: uuid.optional(), templateVersion: count.optional(), effectiveCycleAt: date.nullish(),
+    currentTotal: money.optional(), shipping: editShipping.optional(), taxMinor: minor.nullish() }),
   quotedPreview.extend(pricedPreview).refine(({ currentTotal, newTotal, delta, packageEdit }) =>
     sameMoney(currentTotal, packageEdit.currentRecurringPrice) && sameMoney(newTotal, packageEdit.newRecurringPrice)
     && sameMoney(delta, packageEdit.delta) && delta.currency === newTotal.currency

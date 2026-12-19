@@ -23,7 +23,9 @@ export interface PackageEditPreview<Action extends string = "update_package_temp
   futureTemplate: { templateVersion: number; effectiveCycleAt: string | null; priceAgreementPolicy: "lock_until_edit" };
   quoteHash?: string; quoteExpiresAt?: string; currentTotal?: PackageEditMoney; newTotal?: PackageEditMoney; delta?: PackageEditMoney;
   packageEdit?: Pick<PackageEditQuote, "currentRecurringPrice" | "newRecurringPrice" | "delta" | "quoteHash"> & {
-    effectiveCycleAt: string | null; priceAgreementPolicy: "lock_until_edit" };
+    effectiveCycleAt: string | null; priceAgreementPolicy: "lock_until_edit";
+    /** Retained group shipping included in each respective recurring total, in that total's currency. */
+    shipping?: { currentMinor: number; proposedMinor: number } };
 }
 export interface PackageEditApplyResult<Action extends string = "update_package_template"> {
   status: "applied" | "replayed" | "noop"; subscriptionId: string; action: Action;

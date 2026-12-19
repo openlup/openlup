@@ -410,7 +410,8 @@ test('classicEditorPage bundleEditor guards async handlers on dispose and replac
                 templateVersion: 1, compositionConstraint: null, offerVersion: 'classic',
                 canEditUpcomingPackage: true, editBlockedReason: null,
                 recurringTotal: { amountMinor: 5000, currency: cfg.market.currency },
-                bundles: [{ lineKey: 'b1', code: 'PICK', quantity: 1, editable: true, choices: [{ sku: skuA, quantity: 1 }] }],
+                bundles: [{ lineKey: 'b1', code: 'PICK', quantity: 1, editable: true, choices: [{ sku: skuA, quantity: 1 }],
+                  groups: [{ quantity: 1, skus: [skuA, skuB] }], limits: { [skuA]: 1, [skuB]: 1 } }],
                 lines: [],
               }],
             },
@@ -419,7 +420,9 @@ test('classicEditorPage bundleEditor guards async handlers on dispose and replac
         if (String(url).endsWith('subscription.preview')) {
           return Response.json({
             ok: true,
-            value: { quoteAcceptance: 'tok-1', newTotal: { amountMinor: 5000, currency: cfg.market.currency } },
+            value: { action: 'edit_checkout_bundle', subscriptionId: subId, templateVersion: 1, quoteAcceptance: 'tok-1',
+              newTotal: { amountMinor: 5000, currency: cfg.market.currency }, currentTotal: { amountMinor: 5000, currency: cfg.market.currency },
+              shipping: { currentMinor: 0, proposedMinor: 0 }, taxMinor: 0, effectiveCycleAt: '2030-01-15T00:00:00.000Z' },
           });
         }
         if (commandPhase === 'hang') {
@@ -451,14 +454,19 @@ test('classicEditorPage bundleEditor guards async handlers on dispose and replac
     const confirmBtn = findAll(root, n => n.tagName === 'BUTTON').at(-1)!;
     confirmBtn.click();
     await new Promise(r => setTimeout(r, 20));
-    confirmBtn.click();
+    assert.equal(findAll(root, n => n.tagName === 'BUTTON').length, 1);
+    reviewBtn.click();
+    await new Promise(r => setTimeout(r, 20));
+    findAll(root, n => n.tagName === 'BUTTON').at(-1)!.click();
     await new Promise(r => setTimeout(r, 20));
     // Single error slot: repeated save failures never stack multiple alerts.
     assert.equal(findAll(root, n => n.getAttribute('role') === 'alert').length, 1);
 
     // Active guard on dispose prevents navigation after unmount.
     commandPhase = 'hang';
-    confirmBtn.click();
+    reviewBtn.click();
+    await new Promise(r => setTimeout(r, 20));
+    findAll(root, n => n.tagName === 'BUTTON').at(-1)!.click();
     await new Promise(r => setTimeout(r, 10));
     for (const d of disposers) d();
     resolveCommand(Response.json({ ok: true, value: { status: 'applied', subscriptionId: subId, action: 'edit_checkout_bundle', templateVersion: 2 } }));
