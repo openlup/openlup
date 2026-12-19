@@ -144,7 +144,9 @@ export function createPostgresProviderRenewalBinding(input: {
         if (method.status === "inactive" || method.status === "revoked") throw new Error("payment_method_revoked");
         if (method.status === "pending_verification") throw new Error("payment_method_requires_action");
         if (method.active !== true) throw new Error("missing_provider_method_ref");
-        if (method.status !== "active" || method.subscription_id !== row.subscription_id || authority.chargeable !== true
+        const groupMethod = method.subscription_id === null && typeof method.id === "string"
+          && current?.groupMethod === true && current.subscription_id === row.subscription_id;
+        if (method.status !== "active" || (method.subscription_id !== row.subscription_id && !groupMethod) || authority.chargeable !== true
           || current?.payment_method_ref_id !== method.id || current?.provider_kind !== payments.provider
           || method.provider_customer_ref !== (request.customerRef ?? null)) throw new Error("payment_method_invalid");
       }

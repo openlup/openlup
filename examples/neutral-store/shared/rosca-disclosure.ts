@@ -121,13 +121,17 @@ export function buildRoscaDisclosure(input: {
     return pl ? `${products} co ${group.cadenceDays} dni od płatności za ${charge(group.totalMinor, group.shippingMinor)}.`
       : `${products} every ${group.cadenceDays} days from payment for ${charge(group.totalMinor, group.shippingMinor)}.`;
   }).join(' ');
+  const groupTax = pricingMode === 'net_fixed'
+    ? (pl ? `Dzisiejsza kwota zawiera podatek ${money(taxMinor)}. Do podanych kwot netto doliczymy podatek przy każdym odnowieniu zgodnie z adresem dostawy.`
+      : `Today's payment includes ${money(taxMinor)} tax. We add applicable tax at each renewal to the listed net amounts based on the delivery address.`)
+    : (pl ? 'Kwoty zawierają podatek.' : 'Prices include tax.');
   const once = summary('one_time');
   const renderedDisclosure = independent ? (pl
     ? `Dziś płacisz łącznie ${charge(quote.totalMinor, quote.shippingMinor)}. Wszystkie produkty wyślemy razem.${once ? ' Tylko dziś kupujesz ' + once + '.' : ''} `
-      + `Zgadzasz się na osobne automatyczne obciążenia i dostawy do anulowania. ${independent} Kwoty zawierają podatek. `
+      + `Zgadzasz się na osobne automatyczne obciążenia${pricingMode === 'net_fixed' ? ' karty' : ''} i dostawy do anulowania. ${independent} ${groupTax} `
       + `Opóźniona dostawa może przesunąć kolejny termin. Każdą subskrypcję możesz anulować przed następnym obciążeniem na stronie ${cancelPath}.`
     : `You pay ${charge(quote.totalMinor, quote.shippingMinor)} today. All items ship together.${once ? ' Today only — ' + once + '.' : ''} `
-      + `You authorize separate automatic charges and deliveries until canceled. ${independent} Prices include tax. `
+      + `You authorize separate ${pricingMode === 'net_fixed' ? 'off-session card' : 'automatic'} charges and deliveries until canceled. ${independent} ${groupTax} `
       + `A late delivery may delay the next charge. Cancel each subscription online before its next charge at ${cancelPath}.`)
     : items?.some(line => line.mode === 'one_time')
     ? (pl
