@@ -7,12 +7,14 @@ import { el, link } from '../dom.ts';
 import { routes } from '../../shared/routes.ts';
 import { classicDraft, classicChanged, classicRequest, changeClassicQuantity, removeClassicLine, addClassicLine,
   distributeClassic, toggleClassicAddon, validClassic, units, type ClassicDraft } from '../editors/classic-model.ts';
-import { appendBundleTaxNotice, editorAction, editorAccount, text, notice, control, date, quoteRows, key, replaceEditor } from '../editors/view.ts';
+import { currentPackage, savePackage, appendBundleTaxNotice, editorAction, editorAccount, text, notice, control, date, quoteRows, key, replaceEditor } from '../editors/view.ts';
 import { isRecord } from '../../shared/offer.ts';
 
 export function classicEditorPage(context: PageContext): HTMLElement {
   const root = el('div',{},el('h1',{},text(context,'classic')),el('p',{ role: 'status' },text(context,'loading')));
   const values = context.config.subscriptionEditing;
+  let active = true;
+  context.onDispose(() => { active = false; });
   let subscription: EditorSubscription, baseline: ClassicDraft, draft: ClassicDraft;
   let catalog: EditorCandidate[] = [], catalogLoading = true, catalogFailed = false;
   let preview: PackageEditPreview['packageEdit'] | null = null, previewing = false, applying = false;
@@ -22,18 +24,19 @@ export function classicEditorPage(context: PageContext): HTMLElement {
     ?? subscription.lines.find(line => line.variantId === variantId)?.title ?? variantId;
   const offer = context.config.subscriptionOffers.classic;
   const eligible = (sku: string) => quantityChoices(offer,sku,draft.planDays);
-  const admitted = (value = draft) => validClassic(value,offer,[...catalog,...subscription.lines.map(line => ({ variantId: line.variantId,sku: line.sku ?? '' }))]);
+  const admitted = (value = draft) => validClassic(value,offer,catalog.filter(item => item.sellable && item.selectable));
   const quantity = (id: string, direction: -1 | 1) => changeClassicQuantity(draft,id,direction,values.minimumBaseUnits,values.maximumQuantity,offer,catalog);
   const changed = () => classicChanged(baseline,draft);
   function change(next: ClassicDraft) { draft = next; preview = null; error = ''; lineError = null; render(); }
   function render() {
     const page = el('section',{ class: 'panel','data-testid': 'classic-editor' },el('h1',{},text(context,preview ? 'reviewTitle' : 'classic')));
     if (!subscription.canEditUpcomingPackage) {
-      page.append(el('p',{ role: 'alert' },notice(context,subscription.editBlockedReason ?? 'unavailable')),
+      page.append(el('p',{ role: 'alert','data-testid': 'editor-error' },notice(context,subscription.editBlockedReason ?? 'unavailable')),
         link(text(context,'close'),routes.account[context.locale])); replaceEditor(root,page); return;
     }
     if (preview) {
-      page.append(quoteRows(context,preview.currentRecurringPrice,preview.newRecurringPrice,preview.delta),
+      page.append(currentPackage(context, subscription),
+        quoteRows(context,preview.currentRecurringPrice,preview.newRecurringPrice,preview.delta,preview.shipping),
         el('h2',{},text(context,'proposedPackage')),
         el('ul',{},...draft.base.map(line => el('li',{},`${line.qty} × ${label(line.variantId)}`)),
           ...draft.addons.map(line => el('li',{},`${line.qty} × ${label(line.variantId)}`))),
@@ -81,9 +84,20 @@ export function classicEditorPage(context: PageContext): HTMLElement {
         choice.setAttribute('aria-pressed',String(days === draft.planDays)); plans.append(choice);
       }
       page.append(lines,candidates,plans);
-      if (baseline.addons.length) page.append(el('fieldset',{},el('legend',{},text(context,'addons')),
-        ...baseline.addons.map(line => control(text(context,draft.addons.some(item => item.variantId === line.variantId) ? 'removeAddon' : 'restoreAddon',
-          { name: label(line.variantId),quantity: line.qty }),() => change(toggleClassicAddon(draft,baseline,line.variantId))))));
+      const extras = [...baseline.addons, ...catalog.flatMap(item => {
+        const qty = eligible(item.sku)[0];
+        return item.isAddon && item.sellable && item.selectable && qty && !baseline.addons.some(line => line.variantId === item.variantId)
+          ? [{ variantId: item.variantId, qty }] : [];
+      })];
+      if (extras.length) page.append(el('fieldset',{},el('legend',{},text(context,'addons')),
+        ...extras.flatMap(line => {
+          const included = draft.addons.some(item => item.variantId === line.variantId);
+          const next = toggleClassicAddon(draft,{ ...baseline, addons: extras },line.variantId);
+          if (!included && !admitted(next)) return [];
+          const saved = baseline.addons.some(item => item.variantId === line.variantId);
+          return [control(text(context,included ? 'removeAddon' : saved ? 'restoreAddon' : 'add',
+            { name: label(line.variantId),quantity: line.qty }),() => change(next))];
+        })));
       if (catalogLoading) page.append(el('p',{ role: 'status' },text(context,'catalogLoading')));
       if (catalogFailed) page.append(el('p',{ role: 'alert' },text(context,'catalogUnavailable')));
       page.append(control(text(context,'review'),review,catalogLoading || catalogFailed || previewing || !changed() || !admitted()),
@@ -97,11 +111,15 @@ export function classicEditorPage(context: PageContext): HTMLElement {
   }
   async function review() {
     if (previewing || !changed() || catalogLoading || catalogFailed || !admitted()) return;
+    const reviewed = draft;
     previewing = true; error = ''; render();
     try {
       const result = await editorAction('subscription.preview',{ request: classicRequest(subscription,draft) },key('classic-preview')) as PackageEditPreview;
+      if (!active || reviewed !== draft) return;
+      if (result.preview.subscriptionId !== id || result.preview.templateVersion !== subscription.templateVersion) throw new Error('stale_preview');
       if (!result.preview.canApply) { error = notice(context,result.preview.blockedReason ?? 'unavailable'); return; }
-      if (!result.packageEdit) throw new Error('preview_unavailable');
+      if (!result.packageEdit?.quoteHash || result.quoteHash !== result.packageEdit.quoteHash
+        || !result.packageEdit.effectiveCycleAt || !Number.isFinite(Date.parse(result.packageEdit.effectiveCycleAt))) throw new Error('preview_unavailable');
       preview = result.packageEdit;
     } catch (caught) { error = caught instanceof Error && caught.message === 'subscription_reprice_below_minimum_order_units'
       ? text(context,'belowMinimum') : text(context,'pricingFailed'); }
@@ -111,13 +129,15 @@ export function classicEditorPage(context: PageContext): HTMLElement {
     if (applying || !preview || !changed()) return;
     applying = true; error = ''; render();
     try {
-      await editorAction('subscription.command',{ request: classicRequest(subscription,draft,preview.quoteHash) },key('classic-confirm'));
-      const refreshed = (await editorAccount()).find(item => item.subscriptionId === id);
-      if (!refreshed) throw new Error('account_readback_failed');
+      if (!await savePackage(subscription,classicRequest(subscription,draft,preview.quoteHash),key('classic-confirm'),() => active)) return;
       context.navigate(`${routes.account[context.locale]}?packageSaved=1`);
     } catch (caught) {
       preview = null;
       const code = caught instanceof Error ? caught.message : '';
+      if (code === 'save_unconfirmed') {
+        subscription = { ...subscription,canEditUpcomingPackage: false,editBlockedReason: code };
+        return;
+      }
       error = /window_closed|payment_blocked|cycle_locked/u.test(code) ? notice(context,code) : text(context,'saveFailed');
       if (/stale_template/u.test(code)) {
         try { const refreshed = (await editorAccount()).find(item => item.subscriptionId === id); if (refreshed) { subscription = refreshed; baseline = classicDraft(subscription); } } catch { /* Keep the failed draft visible. */ }
@@ -127,6 +147,7 @@ export function classicEditorPage(context: PageContext): HTMLElement {
   void (async () => {
     try {
       const found = (await editorAccount()).find(item => item.subscriptionId === id && item.offerVersion === 'classic');
+      if (!active) return;
       if (!found) throw new Error('subscription_unavailable');
       if (found.bundles) return replaceEditor(root, bundleEditor(context, found));
       subscription = found; baseline = classicDraft(found); draft = structuredClone(baseline); render();
@@ -156,13 +177,13 @@ function bundleEditor(context: PageContext, subscription: EditorSubscription): H
     const title = card?.title[context.locale] ?? bundle.code;
     const group = el('fieldset', {}, el('legend', {}, `${bundle.quantity} × ${title}`));
     page.append(group);
-    if (!card || !bundle.editable || !('groups' in card.contents)) {
+    if (!card || !bundle.editable || !('groups' in card.contents) || !bundle.groups || !bundle.limits) {
       for (const choice of bundle.choices) group.append(el('p', {},
         `${choice.quantity} × ${lineProductLabel(context.catalogueProducts, choice.sku, context.locale)}`));
       continue;
     }
     const remaining = new Map(bundle.choices.map(item => [item.sku, item.quantity]));
-    const slots = bundleSlots(card).map((allowed, index) => {
+    const slots = bundleSlots({ ...card, contents: { pricing: card.contents.pricing, groups: bundle.groups } }).map((allowed, index) => {
       const currentSku = allowed.find(sku => remaining.get(sku));
       if (!currentSku) throw new Error('subscription_edit_stale_template');
       remaining.set(currentSku, remaining.get(currentSku)! - 1);
@@ -174,30 +195,45 @@ function bundleEditor(context: PageContext, subscription: EditorSubscription): H
     const output = el('div', { role: 'status' });
     const errorSlot = el('div');
     const review = control(text(context, 'review'), async () => {
+      if (group.disabled || review.disabled) return;
       const request = { subscriptionId: subscription.subscriptionId, expectedTemplateVersion: subscription.templateVersion,
         action: 'edit_checkout_bundle', bundleLineKey: bundle.lineKey, choices: bundleChoices(slots.map(slot => slot.value)) };
       group.disabled = true;
       output.replaceChildren();
       errorSlot.replaceChildren();
       try {
-        const { quoteAcceptance, newTotal } = await editorAction('subscription.preview', { request }) as {
-          quoteAcceptance: string; newTotal: typeof current };
+        const result = await editorAction('subscription.preview', { request }) as {
+          action: string; subscriptionId: string; templateVersion: number; effectiveCycleAt: string;
+          quoteAcceptance: string; currentTotal: typeof current; newTotal: typeof current;
+          shipping: { currentMinor: number; proposedMinor: number }; taxMinor: number | null };
         if (!active) return;
+        const { quoteAcceptance, currentTotal, newTotal, shipping, taxMinor, effectiveCycleAt } = result;
+        if (!quoteAcceptance || result.action !== request.action || result.subscriptionId !== request.subscriptionId
+          || result.templateVersion !== request.expectedTemplateVersion || !Number.isFinite(Date.parse(effectiveCycleAt))
+          || !currentTotal || !newTotal || !shipping || taxMinor === undefined) throw new Error('starter_quote_refresh_required');
         const identity = key('bundle-edit');
         const confirm = control(text(context, 'confirm'), async () => {
-          group.disabled = true;
+          if (!active || group.disabled || confirm.disabled) return;
+          confirm.disabled = group.disabled = true;
           errorSlot.replaceChildren();
           try {
-            await editorAction('subscription.command', { request: { ...request, quoteAcceptance } }, identity);
-            if (!active) return;
+            const accepted = { ...request, quoteAcceptance };
+            if (!await savePackage(subscription, accepted, identity, () => active)) return;
             context.navigate(`${routes.account[context.locale]}?packageSaved=1`);
           } catch (error) {
             if (!active) return;
-            group.disabled = false;
+            output.replaceChildren();
+            group.disabled = error instanceof Error && error.message === 'save_unconfirmed';
             errorSlot.replaceChildren(el('p', { role: 'alert' }, error instanceof Error ? notice(context, error.message) : text(context, 'saveFailed')));
           }
         });
-        output.append(quoteRows(context, current, newTotal, { ...newTotal, amountMinor: newTotal.amountMinor - current.amountMinor }), confirm);
+        const contents = (choices: typeof bundle.choices) => el('ul', {}, ...choices.map(item =>
+          el('li', {}, `${item.quantity} × ${lineProductLabel(context.catalogueProducts, item.sku, context.locale)}`)));
+        output.append(el('h3', {}, text(context, 'currentPackage')), contents(bundle.choices),
+          el('h3', {}, text(context, 'proposedPackage')), contents(request.choices),
+          el('p', {}, text(context, 'everyDays', { days: subscription.cadenceDays })),
+          el('p', {}, text(context, 'renewalDate', { date: date(context, effectiveCycleAt) })),
+          quoteRows(context, currentTotal, newTotal, { ...newTotal, amountMinor: newTotal.amountMinor - currentTotal.amountMinor }, shipping, taxMinor), confirm);
       } catch (error) {
         if (!active) return;
         errorSlot.replaceChildren(el('p', { role: 'alert' }, error instanceof Error ? notice(context, error.message) : text(context, 'pricingFailed')));
@@ -207,7 +243,13 @@ function bundleEditor(context: PageContext, subscription: EditorSubscription): H
     const change = () => {
       output.replaceChildren();
       errorSlot.replaceChildren();
-      review.disabled = slots.every((slot, i) => slot.value === original[i]);
+      const quantities = bundleChoices(slots.map(slot => slot.value));
+      for (const slot of slots) for (const option of slot.options ?? []) {
+        const used = quantities.find(item => item.sku === option.value)?.quantity ?? 0;
+        option.disabled = option.value !== slot.value && used >= (bundle.limits![option.value] ?? 0);
+      }
+      review.disabled = quantities.every(item => original.filter(sku => sku === item.sku).length === item.quantity)
+        || quantities.some(item => item.quantity > (bundle.limits![item.sku] ?? 0));
     };
     for (const slot of slots) slot.addEventListener('change', change);
     change();

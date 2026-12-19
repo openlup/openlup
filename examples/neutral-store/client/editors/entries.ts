@@ -2,14 +2,14 @@ import type { PageContext } from '../context.ts';
 import type { readAccountData } from '../../shared/account-client.ts';
 import { el, link } from '../dom.ts';
 import { routes } from '../../shared/routes.ts';
-import { appendBundleTaxNotice, editorAccount, text, notice, date } from './view.ts';
+import { consumeSavedPackage, appendBundleTaxNotice, editorAccount, text, notice, date } from './view.ts';
 
 /** The account owns entry points; editor state lives on its separate pages. */
 export function subscriptionEditorEntries(context: PageContext, initialAccount: ReturnType<typeof readAccountData>): HTMLElement {
   const root = el('section',{ 'data-testid': 'subscription-editor-entries' },el('p',{ role: 'status' },text(context,'loading')));
   void editorAccount(initialAccount).then(subscriptions => {
     root.replaceChildren();
-    if (context.query.get('packageSaved') === '1') root.append(el('p',{ role: 'status' },text(context,'saved')));
+    if (consumeSavedPackage(subscriptions) && context.query.get('packageSaved') === '1') root.append(el('p',{ role: 'status' },text(context,'saved')));
     for (const subscription of subscriptions) {
       const card = el('section',{ class: 'panel','data-editor-subscription': subscription.subscriptionId },el('h3',{},text(context,'currentPackage')),
         el('ul',{},...subscription.lines.map(line => el('li',{},`${line.qty} × ${line.title ?? line.sku ?? line.variantId}`))),

@@ -4,11 +4,11 @@ import type { PageContext } from '../context.ts';
 import { el, link } from '../dom.ts';
 import { routes } from '../../shared/routes.ts';
 import { isRecord } from '../../shared/offer.ts';
-import { admitsLine } from '../../shared/subscription-offer.ts';
+import { admitsLine, admitsTerms } from '../../shared/subscription-offer.ts';
 import { units } from '../editors/classic-model.ts';
 import { sizedBaseline, sizedChanged, sizedFacts, sizedRequest, validSized, changeSizedQuantity, chooseSizedSize,
   toggleSizedGroup, recoverSizedCatalog, sizedSizeAllowed, type SizedDraft } from '../editors/sized-model.ts';
-import { editorAction, editorAccount, text, notice, control, date, quoteRows, key, replaceEditor } from '../editors/view.ts';
+import { currentPackage, savePackage, editorAction, editorAccount, text, notice, control, date, quoteRows, key, replaceEditor } from '../editors/view.ts';
 
 type Preview = { response: SizedEditPreview; request: SizedEditRequest; identity: string; commandKey: string };
 /** A page instance owns its draft and ignores asynchronous replies from an older generation. */
@@ -19,6 +19,7 @@ export function sizedEditorPage(context: PageContext): HTMLElement {
   let catalog: EditorCandidate[] = [],baseline: SizedDraft | null = null,draft: SizedDraft | null = null;
   let identity = '',preview: Preview | null = null,busy = false,loading = false,catalogFailed = false,needsReadback = false;
   let error = '',generation = 0,operation = 0;
+  context.onDispose(() => { operation++; });
   const fixed = () => saved?.marker !== null && saved !== null && (saved.paidCycleCount+1 <= policy.fixedThroughCycle
     || optIn && saved.paidCycleCount+1 === policy.graduationCycle && saved.templateVersion === saved.marker?.basisTemplateVersion);
   function change(next: SizedDraft | null) {
@@ -32,19 +33,29 @@ export function sizedEditorPage(context: PageContext): HTMLElement {
       const result = await editorAction('subscription.catalog',{ subscriptionRef: id,mode: 'sized',...(optIn ? { optIn: true } : {}) });
       if (operation !== currentOperation) return;
       if (!isRecord(result) || !isRecord(result.context) || !Array.isArray(result.candidates)) throw new Error('catalog_unavailable');
-      const priorVersion = saved?.templateVersion;
-      saved = result.context as unknown as SizedEditContext; catalog = result.candidates as EditorCandidate[];
+      const next = result.context as unknown as SizedEditContext;
+      if (next.subscriptionId !== id || next.binding !== (optIn ? 'classic' : 'sized.v1')) throw new Error('subscription_unavailable');
+      if (subscription.templateVersion !== next.templateVersion) {
+        const current = (await editorAccount()).find(item => item.subscriptionId === id && item.offerVersion === next.binding);
+        if (operation !== currentOperation) return;
+        if (!current || current.templateVersion !== next.templateVersion) throw new Error('subscription_edit_stale_template');
+        subscription = current;
+      }
+      const keepDraft = retain && saved?.templateVersion === next.templateVersion;
+      saved = next; catalog = result.candidates as EditorCandidate[];
       identity = JSON.stringify([saved.templateVersion,catalog]);
-      baseline = sizedBaseline(saved,catalog,policy) ?? (retain && priorVersion === saved.templateVersion ? baseline : null);
-      draft = retain && draft ? recoverSizedCatalog(draft,catalog,policy) : baseline ? structuredClone(baseline) : null;
+      baseline = sizedBaseline(saved,catalog,policy) ?? (keepDraft ? baseline : null);
+      draft = keepDraft && draft ? recoverSizedCatalog(draft,catalog,policy) : baseline ? structuredClone(baseline) : null;
     } catch (caught) {
       if (operation !== currentOperation) return;
       catalogFailed = true; error = caught instanceof Error ? notice(context,caught.message) : text(context,'catalogUnavailable');
-    } finally { if (operation === currentOperation) { loading = false; render(); } }
+    } finally { if (operation === currentOperation) { loading = false; busy = false; render(); } }
   }
   function canReview(): boolean {
     if (!draft || !baseline || !saved || loading || busy || needsReadback || catalogFailed || !identity || fixed()
-      || !validSized(draft,policy) || !optIn && !sizedChanged(baseline,draft)) return false;
+      || saved.templateVersion !== subscription.templateVersion || !validSized(draft,policy)
+      || !admitsTerms(policy.offer, draft.cadenceDays, draft.lines, saved.lines.filter(line => line.isAddon))
+      || !optIn && !sizedChanged(baseline,draft)) return false;
     return draft.lines.every(line => {
       const agreed = baseline!.lines.find(item => item.variantId === line.variantId);
       return catalog.find(item => item.variantId === line.variantId)?.selectable !== false
@@ -69,8 +80,10 @@ export function sizedEditorPage(context: PageContext): HTMLElement {
     else if (!draft || !baseline || !saved) page.append(el('p',{ role: 'alert' },text(context,'needUnavailable')));
     else if (preview) {
       const response = preview.response;
-      page.append(quoteRows(context,response.currentTotal!,response.newTotal!,response.delta!),
+      page.append(currentPackage(context, subscription), el('h2', {}, text(context, 'proposedPackage')),
+        quoteRows(context,response.currentTotal!,response.newTotal!,response.delta!,response.packageEdit?.shipping),
         el('ul',{},...draft.lines.map(line => el('li',{},`${line.qty} × ${line.name[context.locale]} · ${line.physicalSize} g`))),
+        ...saved.lines.filter(line => line.isAddon).map(line => el('p', {}, `${line.qty} × ${line.sku}`)),
         el('p',{},text(context,'everyDays',{ days: draft.cadenceDays })),
         el('p',{},text(context,'renewalDate',{ date: date(context,response.packageEdit?.effectiveCycleAt ?? response.futureTemplate.effectiveCycleAt) })));
       if (optIn) page.append(el('p',{ 'data-testid': 'opt-in-consent' },text(context,'consent')));
@@ -82,7 +95,9 @@ export function sizedEditorPage(context: PageContext): HTMLElement {
         el('p',{},text(context,'mass',{ mass: facts.mass })),el('p',{},text(context,'coverage',{ days: facts.coverageDays }))));
       if (draft.constraint.mode !== policy.portionModes.reduced.mode && facts.shortfall) page.append(el('p',{},text(context,'shortfall')));
       const cadence = el('fieldset',{},el('legend',{},text(context,'plan')));
-      for (const days of policy.allowedCadences) {
+      for (const days of policy.allowedCadences.filter(days => days === draft!.cadenceDays ||
+        saved!.lines.filter(line => line.isAddon)
+          .every(line => admitsLine(policy.offer, line.sku, days, line.qty)))) {
         const choice = control(text(context,'everyDays',{ days }),() => change({ ...draft!,cadenceDays: days }),busy);
         choice.setAttribute('aria-pressed',String(days === draft.cadenceDays)); cadence.append(choice);
       }
@@ -134,7 +149,7 @@ export function sizedEditorPage(context: PageContext): HTMLElement {
       const commandKey = key('sized-parcel');
       const response = await editorAction('subscription.preview',{ request },commandKey) as SizedEditPreview;
       if (generation !== currentGeneration || operation !== currentOperation) return;
-      if (response.preview.templateVersion !== saved!.templateVersion) { error = text(context,'saveFailed'); await readback(); return; }
+      if (response.preview.subscriptionId !== id || response.preview.templateVersion !== saved!.templateVersion) { error = text(context,'saveFailed'); await readback(); return; }
       const effective = response.packageEdit?.effectiveCycleAt ?? response.futureTemplate?.effectiveCycleAt;
       if (!response.preview.canApply || !response.quoteHash || !response.currentTotal || !response.newTotal || !response.delta
         || !effective || !Number.isFinite(Date.parse(effective))) { error = notice(context,response.preview.blockedReason ?? 'unavailable'); return; }
@@ -157,14 +172,12 @@ export function sizedEditorPage(context: PageContext): HTMLElement {
     } catch { needsReadback = true; busy = false; error = text(context,'saveUnconfirmed'); render(); }
   }
   async function confirm() {
-    if (!preview || busy || loading || catalogFailed || preview.identity !== identity || preview.request.expectedTemplateVersion !== saved?.templateVersion) return;
+    if (!preview || !canReview() || preview.identity !== identity || preview.request.expectedTemplateVersion !== saved?.templateVersion) return;
     const accepted = preview,currentOperation = ++operation;
     busy = true; error = ''; render();
     try {
-      await editorAction('subscription.command',{ request: { ...accepted.request,acceptedQuoteHash: accepted.response.quoteHash } },accepted.commandKey);
-      if (operation !== currentOperation) return;
-      const found = (await editorAccount()).find(item => item.subscriptionId === id);
-      if (!found) throw new Error('account_readback_failed');
+      const request = { ...accepted.request,acceptedQuoteHash: accepted.response.quoteHash };
+      if (!await savePackage(subscription, request, accepted.commandKey, () => operation === currentOperation)) return;
       context.navigate(`${routes.account[context.locale]}?packageSaved=1`);
     } catch (caught) {
       if (operation !== currentOperation) return;

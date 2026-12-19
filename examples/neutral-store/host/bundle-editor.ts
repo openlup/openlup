@@ -21,6 +21,7 @@ interface Template {
 export function packageFromTemplate(template: Template, editable: string[], currency: string, configurable: string[] = editable) {
   const allocations = new Map(template.bundleAllocations.map(part => [part.lineKey, part]));
   const bundles: NonNullable<EditorSubscription['bundles']> = [];
+  const bundleIds = new Map<string, string>();
   const cart: PurchaseSelection = { ...template.purchaseSelection, lines: [] };
   let subtotal = 0;
   const lines = template.purchaseSelection.lines.map((line, sortOrder) => {
@@ -33,6 +34,7 @@ export function packageFromTemplate(template: Template, editable: string[], curr
       let parent = bundles.find(item => item.lineKey === part.bundleLineKey);
       if (!parent) {
         parent = { lineKey: part.bundleLineKey, code: part.bundleCode, quantity: 0, choices: [], editable: editable.includes(part.bundleId) };
+        bundleIds.set(part.bundleLineKey, part.bundleId);
         bundles.push(parent);
       }
       parent.quantity = Math.max(parent.quantity, part.bundleIndex);
@@ -51,7 +53,7 @@ export function packageFromTemplate(template: Template, editable: string[], curr
     const part = template.bundleAllocations.find(item => item.bundleLineKey === lineKey)!;
     cart.lines.push({ lineKey, mode: 'subscription', quantity, bundle: { code, ...(configurable.includes(part.bundleId) ? { choices } : {}) } });
   }
-  return { cart, bundles, lines, subtotal };
+  return { cart, bundles, bundleIds, lines, subtotal };
 }
 
 /** Only after account ownership has been checked. */
@@ -128,7 +130,11 @@ export async function editBundle(db: SubscriptionQueryExecutor, context: ActionC
   }
   if (quote.discounts.length || quote.totalGross.currency !== pkg.recurringTotal.currency
     || quote.totalGross.amountMinor !== pkg.total(quote.subtotalGross.amountMinor)) throw new Error('subscription_edit_price_context_missing');
-  if (phase === 'preview') return { action, quoteAcceptance: observed.token, newTotal: quote.totalGross };
+  if (phase === 'preview') return { action, quoteAcceptance: observed.token, newTotal: quote.totalGross,
+    subscriptionId, templateVersion: expectedTemplateVersion, effectiveCycleAt: state.nextCycleAt,
+    currentTotal: pkg.recurringTotal, taxMinor: pkg.netFixed ? null : quote.taxTotal.amountMinor,
+    shipping: { currentMinor: pkg.recurringTotal.amountMinor - pkg.subtotal,
+      proposedMinor: quote.totalGross.amountMinor - quote.subtotalGross.amountMinor } };
   service.verify(observed, { quoteAcceptance, expectedTotal: quote.totalGross });
   if (pkg.netFixed) assertActiveSubscriptionRepriceAllowed({
     pricingMode: 'net_fixed', actorKind: context.actor.operatorRef ? 'operator' : 'customer', hasFreshCustomerAcceptance: !!quoteAcceptance,
