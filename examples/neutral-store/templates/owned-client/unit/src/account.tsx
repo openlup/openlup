@@ -82,6 +82,7 @@ const accountCopy = {
   pendingCharge: ['Pending renewal payment', 'Oczekująca płatność za odnowienie'],
   arrivalUnknown: ['No arrival date has been promised.', 'Termin doręczenia nie został potwierdzony.'],
   renewalDate: ['New renewal date', 'Nowa data odnowienia'],
+  renewalDateRefused: ['Choose a different renewal date {range} days from now.', 'Wybierz inną datę odnowienia za {range} dni.'],
   cadenceDays: ['days', 'dni'],
   protectedCycle: ['Late delivery protection applies to this renewal.', 'To odnowienie jest objęte ochroną w razie opóźnienia dostawy.'],
   paymentIssue: ['There is a problem with this renewal payment.', 'Wystąpił problem z płatnością za odnowienie.'],
@@ -706,7 +707,9 @@ function SubscriptionCard({
         : {}),
     }, timingOk);
     if (!res.ok) {
-      onNotice(friendlyAccountError(res.code, locale));
+      onNotice(res.code === 'subscription_lifecycle_invalid_slide'
+        ? tr(locale, 'renewalDateRefused').replace('{range}', `${care.terms.slideMinDays}–${care.terms.slideMaxDays}`)
+        : friendlyAccountError(res.code, locale));
     } else {
       setConfirmTiming(null);
       setRenewalDate('');

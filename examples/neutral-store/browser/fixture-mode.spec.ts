@@ -22,6 +22,7 @@ import { fixtureQuote } from '../host/fixture-quote.ts';
 import { makeRenewalSchedule, renewalNotice } from '../host/quote-composition.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
+import { stubFirst } from './route-stub.ts';
 import { captureState, writeStatesSheet } from './states-sheet.ts';
 
 test.skip(!existsSync(new URL('../owned/storefront-proof.json', import.meta.url)), 'Fixture journeys require the owned proof file.');
@@ -1437,15 +1438,27 @@ test.describe(() => {
         await expect(card.getByRole('button', { name: /Edit schedule|Modify items|Confirm replacement delivery/u })).toHaveCount(0);
         await expect(card.getByRole('spinbutton')).toHaveCount(0);
         const slide = action(page, 'reschedule_delivery');
+        const date = card.getByLabel('New renewal date');
         await expect(slide).toBeDisabled();
-        await card.getByLabel('New renewal date').fill('2027-02-20');
+        await stubFirst(page, '**/api/actions/subscription.command', route => route.fulfill({
+          status: 409, json: { ok: false, code: 'subscription_lifecycle_invalid_slide' },
+        }));
+        await date.fill('2027-01-16');
         expect(writes).toHaveLength(0);
         await slide.click();
+        const guidance = page.getByRole('alert').filter({ hasText: 'Choose a different renewal date' });
+        await expect(guidance).toContainText('3–60 days from now');
+        await expect(date).toHaveValue('2027-01-16');
+        await date.fill('2027-02-20');
+        expect(writes).toHaveLength(1);
+        await slide.click();
         await expect(card).toContainText('Next renewal: Feb 20, 2027');
+        await expect(guidance).toHaveCount(0);
         await expect(card).toContainText('Next charge: Jan 25, 2027');
         await expect(slide).toBeDisabled();
         const subscriptionRef = await card.getAttribute('data-subscription-card');
         expect(writes.map(request => request.postDataJSON())).toEqual([
+          { subscriptionRef, action: 'slide', newNextCycleAt: '2027-01-16T12:00:00.000Z' },
           { subscriptionRef, action: 'slide', newNextCycleAt: '2027-02-20T12:00:00.000Z' },
         ]);
         await card.getByRole('button', { name: 'Cancel subscription' }).click();
@@ -1454,9 +1467,9 @@ test.describe(() => {
         const schedule = /Next renewal|Next charge|Late delivery protection|No arrival date has been promised/u;
         await expect(card).not.toContainText(schedule);
         await expect(card).not.toContainText(/Feb 20, 2027|Jan 25, 2027/u);
-        expect(writes).toHaveLength(2);
-        expect(writes[1]!.url()).toBe(base + actionPath('subscription.cancelDirect'));
-        expect(writes[1]!.postDataJSON()).toEqual({ subscriptionRef });
+        expect(writes).toHaveLength(3);
+        expect(writes[2]!.url()).toBe(base + actionPath('subscription.cancelDirect'));
+        expect(writes[2]!.postDataJSON()).toEqual({ subscriptionRef });
 
         await page.goto(base + '/api/fixtures/state/account.delivery_late');
         await card.getByRole('button', { name: 'Pause', exact: true }).click();
