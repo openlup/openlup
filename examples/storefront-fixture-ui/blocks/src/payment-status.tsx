@@ -387,11 +387,12 @@ export function PaymentState({ flow, payment, locale, currency }: {
       </>;
     case 'paid': case 'paid_pending_activation': {
       const summary = purchaseSummary(payment.details, locale);
+      const receiptPath = receiptAccountPath(payment.details, routes.account[locale]);
       return <>
         {payment.copy && <p>{recoveryCopy.recoveryPaid}</p>}
         <OrderTotal order={payment.order} currency={currency} locale={locale} shown={Boolean(payment.order?.total)} />
         <Details value={summary.details} />
-        <a href={receiptAccountPath(payment.details, routes.account[locale])}>{isPolish(locale) ? 'Moje zamówienia' : 'My orders'}</a>
+        {receiptPath !== routes.account[locale] && <a href={receiptPath}>{isPolish(locale) ? 'Moje zamówienia' : 'My orders'}</a>}
         {summary.lines.map(line => <p key={line.key}>{line.text}</p>)}
       </>;
     }
