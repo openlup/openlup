@@ -25,10 +25,6 @@ $$;
 CREATE INDEX clients_email_lower_btrim_idx
   ON public.clients (lower(btrim(email)));
 
-ALTER TABLE public.clients
-  ADD CONSTRAINT clients_email_canonical_check
-  CHECK (email = lower(btrim(email))) NOT VALID;
-
 CREATE OR REPLACE FUNCTION public.commerce_promotion_paid_order_counts(p_client_id uuid)
 RETURNS jsonb
 LANGUAGE sql

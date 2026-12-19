@@ -275,7 +275,10 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
   const offerValidateBuckets = new Map<string, { count: number; resetAt: number }>();
   const admitOfferValidate = (context: ActionContext): boolean => {
     const now = Date.now(), windowMs = context.config.purchase.attemptLimits.windowMs;
-    const maxRequests = Math.max(context.config.purchase.attemptLimits.maxPerRequester * 4, 60);
+    const isTaxExclusive = context.config.purchase.taxBasis === 'tax_exclusive' || Boolean(context.config.purchase.taxExclusive);
+    const maxRequests = isTaxExclusive
+      ? Math.max(context.config.purchase.attemptLimits.maxPerRequester * 4, 60)
+      : Math.max(context.config.purchase.attemptLimits.maxPerRequester * 40, 1200);
     const maxEntries = Math.max(context.config.purchase.attemptLimits.maxEntries, 256);
     const key = context.actor.requesterKey ?? context.actor.customerRef ?? 'anonymous';
     const current = offerValidateBuckets.get(key);

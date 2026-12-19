@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { validateRequiredPrivacyContributorIds } from "@openlup/platform/identity";
 import { PostgresTransferError } from "@openlup/platform/portability";
 import { connectedNativeStoreTables, type ConnectedNativeStoreCapture } from "./connectedStoreCapture.js";
@@ -69,7 +69,8 @@ export async function replaceTargetRows(
         options.columnMismatchCode === "schema_conflict" ? table : inputErrorTable,
       );
     }
-    const client = await owner.connect();
+    const isPool = typeof (owner as { release?: unknown }).release !== "function";
+    const client = isPool ? await owner.connect() : (owner as unknown as PoolClient);
     try {
       await client.query("BEGIN READ ONLY");
       // Restore compares this text at UTC, so a target session in another zone must not format it.
@@ -90,7 +91,7 @@ export async function replaceTargetRows(
       }
       throw error;
     } finally {
-      client.release();
+      if (isPool) client.release();
     }
   }
   held.rows = normalized.sort();

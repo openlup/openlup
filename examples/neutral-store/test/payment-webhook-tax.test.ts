@@ -1088,14 +1088,24 @@ test('createUsTaxLifecycleBridge evicts least-recently-used entries at maxCacheE
   assert.ok(bridge.getAcceptedByCalculationId('calc-eval-2'));
   assert.ok(bridge.getAcceptedByCalculationId('calc-eval-3'));
 
-  const base = baseConfig();
-  base.purchase.attemptLimits = { ...base.purchase.attemptLimits, maxPerRequester: 1, maxEntries: 256 };
+  const exclusive = makeUsConfig();
+  exclusive.purchase.attemptLimits = { ...exclusive.purchase.attemptLimits, maxPerRequester: 1, maxEntries: 256 };
   const actions = composePurchaseCapabilities({} as never, {} as never, undefined, {} as never);
-  const ctx = { config: base, actor: { customerRef: null, operatorRef: null, requesterKey: 'a'.repeat(64) }, commandKey: 'k', setCookie() {}, async accept() {} };
+  const ctx = { config: exclusive, actor: { customerRef: null, operatorRef: null, requesterKey: 'a'.repeat(64) }, commandKey: 'k', setCookie() {}, async accept() {} };
   for (let i = 0; i < 60; i++) {
     const res = await actions['offer.validate']!({ cart: null }, ctx);
-    assert.notEqual(res.code, 'starter_attempt_limited');
+    assert.notEqual(res.ok ? undefined : res.code, 'starter_attempt_limited');
   }
   const limited = await actions['offer.validate']!({ cart: null }, ctx);
   assert.deepEqual(limited, { ok: false, code: 'starter_attempt_limited' });
+
+  const inclusive = baseConfig();
+  inclusive.purchase.attemptLimits = { ...inclusive.purchase.attemptLimits, maxPerRequester: 1, maxEntries: 256 };
+  const inclusiveCtx = { config: inclusive, actor: { customerRef: null, operatorRef: null, requesterKey: 'b'.repeat(64) }, commandKey: 'k', setCookie() {}, async accept() {} };
+  for (let i = 0; i < 1200; i++) {
+    const res = await actions['offer.validate']!({ cart: null }, inclusiveCtx);
+    assert.notEqual(res.ok ? undefined : res.code, 'starter_attempt_limited');
+  }
+  const inclusiveLimited = await actions['offer.validate']!({ cart: null }, inclusiveCtx);
+  assert.deepEqual(inclusiveLimited, { ok: false, code: 'starter_attempt_limited' });
 });

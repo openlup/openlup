@@ -11747,7 +11747,6 @@
         "grantOnlyFunctions": [],
         "dataStatements": [],
         "existingTableStatements": [
-          "ALTER TABLE public.clients\n  ADD CONSTRAINT clients_email_canonical_check\n  CHECK (email = lower(btrim(email))) NOT VALID;",
           "ALTER TABLE public.subscriber_review_access_grants\n  ADD COLUMN grant_digest text;",
           "ALTER TABLE public.subscriber_review_access_grants\n  ADD CONSTRAINT subscriber_review_access_grants_grant_digest_check\n  CHECK (grant_digest IS NULL OR (octet_length(grant_digest) = 64 AND octet_length(translate(grant_digest, '0123456789abcdef', '')) = 0)) NOT VALID;"
         ]
@@ -17808,7 +17807,7 @@
     },
     {
       "path": "db/platform/migrations/20261207140030_security_v5_native_remediation.sql",
-      "sha256": "5b29b42604add9da1190a480df0a086157b616f21bc62d8f40eccfd827114dea",
+      "sha256": "09236824bc0b81ec36137fb758754f5018130f7dd17770469ef4fe2bb4fa54a3",
       "functions": [
         {
           "signature": "public.commerce_promotion_paid_order_counts(uuid)",

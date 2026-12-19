@@ -224,13 +224,7 @@ it("refuses malformed input before opening a database connection", async () => {
 it.each([false, true])("matches the reference exact email with canonical peer=%s and preserves challenge continuation", async peer => {
   const email = `legacy-${peer}@example.test`;
   // Deliberate malformed legacy identity fixture, not a journey creation path.
-  await owner.query("ALTER TABLE public.clients DROP CONSTRAINT clients_email_canonical_check");
-  let padded: string;
-  try {
-    padded = (await owner.query("INSERT INTO public.clients(email) VALUES($1) RETURNING id", [` ${email} `])).rows[0].id;
-  } finally {
-    await owner.query("ALTER TABLE public.clients ADD CONSTRAINT clients_email_canonical_check CHECK (email = lower(btrim(email))) NOT VALID");
-  }
+  const padded = (await owner.query("INSERT INTO public.clients(email) VALUES($1) RETURNING id", [` ${email} `])).rows[0].id;
   const canonical = peer ? success(await registrar.ensureContactClient(input(email))) : null;
   const before = await row(padded);
   const ensured = success(await registrar.ensureContactClient(input(email)));

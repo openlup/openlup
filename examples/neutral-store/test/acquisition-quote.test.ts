@@ -10,7 +10,7 @@ import { ACQUISITION_TERMS_CAPABILITY, selectAcquisitionTerms, digestSubscriptio
 import { createFixtureBindings, storefrontFixtureStates } from '@openlup/platform/storefront/testing';
 import { createPromotionQuoteAcceptance } from '@openlup/platform/promotions';
 import type { PromotionRow } from '@openlup/core/promo';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { canonicalCatalogDraftJson, type NeutralSkuEnvelopeV1 } from '@openlup/platform/catalog';
 import { documentDigest, editorDocuments, verifySizedProductDocument, type MixedProductRead } from '../host/editor-catalogue.ts';
 import { configurations } from '../owned/store.config.ts';
