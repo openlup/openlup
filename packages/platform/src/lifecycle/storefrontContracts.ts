@@ -14,9 +14,18 @@ export type CheckoutGoal = {
   | { readonly schemaVersion?: undefined; readonly lines: readonly {
       readonly lineKey?: undefined; readonly sku: string; readonly quantity: number; readonly mode: "one_time" | "subscription";
     }[] }
-  | { readonly schemaVersion: 2; readonly lines: readonly {
-      readonly lineKey: string; readonly sku: string; readonly quantity: number; readonly mode: "one_time" | "subscription";
-    }[] }
+  | { readonly schemaVersion: 2;
+    /** Optional comparison against the paid purchase. Never changes the host quote. */
+    readonly expectedTotal?: { readonly amountMinor: number; readonly currency: string } | undefined;
+    readonly lines: readonly ({
+      readonly lineKey: string; readonly quantity: number; readonly mode: "one_time" | "subscription";
+    } & (
+      | { readonly sku: string; readonly bundle?: never }
+      | { readonly sku?: never; readonly bundle: {
+          readonly code: string; readonly choices?: readonly { readonly sku: string; readonly quantity: number }[] | undefined;
+        } }
+    ))[];
+    readonly groups?: readonly { readonly cadenceDays: number; readonly lineKeys: readonly string[] }[] | undefined }
 );
 
 /** One installed capability, its observed configuration and the next step for this selection. @experimental */

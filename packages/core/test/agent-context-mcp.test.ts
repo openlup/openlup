@@ -618,10 +618,22 @@ it("projects only the startup checkout findings and refuses caller-selected file
   stream.on("data", data => { output += String(data); });
   await runMcp(root, Readable.from(requests), stream, {}, file);
   const responses = output.trim().split("\n").map(line => JSON.parse(line));
-  expect(responses[0].result.structuredContent).toEqual({ snapshot: true, configuration: "coffee", ok: false, findings: [finding],
+  expect(responses[0].result.structuredContent).toEqual({ snapshot: true, currentReadiness: "unverified", configuration: "coffee", ok: false, findings: [finding],
     scope: "local_profile", limitations: ["Local only"], requirements: [requirement] });
   expect(output).not.toContain("omit");
   expect(responses[1].error).toBeDefined();
+  writeFileSync(join(root, file), JSON.stringify({ formatVersion: 1, command: "verify", storefront: {
+    checkoutGoal: { goal: { configuration: "coffee", client: "owned" }, ok: true, findings: [], requirements: [],
+      recheck: "openlup verify --app ./app.mjs --checkout ./goal.json --json" },
+  } }));
+  const saved = new PassThrough();
+  let snapshot = "";
+  saved.on("data", data => { snapshot += String(data); });
+  await runMcp(root, Readable.from([requests[0]!]), saved, {}, file);
+  expect(JSON.parse(snapshot).result.structuredContent).toMatchObject({
+    ok: true, currentReadiness: "unverified", snapshot: true, client: "owned",
+    recheck: "openlup verify --app ./app.mjs --checkout ./goal.json --json",
+  });
   writeFileSync(join(root, file), "{}");
   expect(() => runMcp(root, Readable.from([]), stream, {}, file)).toThrow(/openlup verify/);
 });

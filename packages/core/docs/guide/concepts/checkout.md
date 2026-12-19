@@ -67,6 +67,58 @@ To exercise the subscription controls on a disposable starter database,
 run `./lifecycle proof postgres --checkout`. A filtered scenario helps diagnose
 one failure. Check all required tiers and the matching build before publishing.
 
+### Check a recurring box with one extra
+
+Use a starter and platform version that accept bundle lines in
+`checkoutGoalSchema`. In a store with the US net offer and the PICK card,
+save this example as `checkout.json`. Replace the configuration and client
+with the ones your installed store actually serves.
+
+```json
+{
+  "schemaVersion": 2,
+  "configuration": "us-owned",
+  "client": "managed",
+  "cadenceDays": 28,
+  "lines": [
+    {
+      "lineKey": "box", "quantity": 1, "mode": "subscription",
+      "bundle": { "code": "PICK", "choices": [
+        { "sku": "ASTER-DAWN-60", "quantity": 2 },
+        { "sku": "ASTER-DUSK-30", "quantity": 4 }
+      ] }
+    },
+    { "lineKey": "sample", "sku": "ASTER-DUSK-30", "quantity": 1, "mode": "one_time" }
+  ],
+  "capabilities": ["mixed_extra"],
+  "expectedTotal": { "amountMinor": 6434, "currency": "USD" }
+}
+```
+
+Run `./lifecycle verify --checkout checkout.json --json`. Read
+`storefront.checkoutGoal.findings` first. Each refusal gives a file, a fix
+and a recheck. For a selection refusal, check the v2 switch and the box
+choices in `owned/store.config.ts`. Preserve the source keys and order.
+For a client mismatch, check `owned/storefront-proof.json` and rebuild
+the client serving checkout.
+
+The example deliberately reports missing evidence even when the host accepts
+the box. The optional `mixed_extra` entry asks about discount evidence.
+Its support stays `unknown` because the installed proof has no such capability. The standard browser proof observes SKU lines. It cannot certify
+component allocations, the automatic discount on the loose unit or a
+partition of recurring lines into `groups`. Check those in the installed
+host. To describe multiple schedules, supply `groups` alongside `lines`.
+Each group lists `cadenceDays` and `lineKeys`. Assign each recurring key
+once in increasing cadence order, starting at the goal cadence.
+
+For a v2 subscription with SKU lines, the optional `expectedTotal` checks
+the paid order in minor units and its currency. It never sets a price.
+Use an independently agreed amount. A missing payment leaves the goal
+unproven. The example amount assumes the controlled tax and shipping
+settings of the US box exercise. A saved MCP report describes the past
+run, even if `ok` was true. Its `currentReadiness` is `unverified`.
+Use the recorded `recheck` on the intended build and refresh the report.
+
 ### Turn off the starter acquisition offer
 
 For a new demonstration store, set `acquisition.enabled` to `false` for the
@@ -274,14 +326,14 @@ The offer must be exclusive, have no code or other eligibility conditions
 and leave a positive price. The host checks the same campaign again when
 saving the order. Requote if it changed. A discount that costs more in extra
 shipping loses. A tie keeps the discount. Neither the sample nor its saving
-renews. The checkout verification goal still accepts SKU lines only.
+renews.
 
 ### Limits of the mixed checkout exercise
 
 The sandbox exercise covers a single plan, one address, one currency, tax-inclusive
 catalogue prices and sandbox payments. For fixed or configurable boxes
 and component refunds, follow [Sell a virtual bundle](../how-to/build/bundles.md#sell-a-virtual-bundle).
-The checkout verification goal still accepts SKU lines only. Test a bundle
+The checkout goal checks bundle admission. Test a bundle
 through the installed host, including its physical allocations and replay.
 Mixed introductory discounts, tax-exclusive mixed orders and live payment
 adapters remain outside this exercise. Use the original cart for single-mode

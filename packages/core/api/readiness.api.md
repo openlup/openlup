@@ -190,11 +190,26 @@ export interface StorefrontReadinessObservation {
         readonly code?: string;
         readonly configuration?: string;
         readonly cadenceDays?: number;
-        readonly lines?: readonly {
+        readonly lines?: readonly ({
             readonly lineKey?: string;
-            readonly sku: string;
             readonly quantity: number;
             readonly mode: "one_time" | "subscription";
+        } & ({
+            readonly sku: string;
+            readonly bundle?: never;
+        } | {
+            readonly sku?: never;
+            readonly bundle: {
+                readonly code: string;
+                readonly choices?: readonly {
+                    readonly sku: string;
+                    readonly quantity: number;
+                }[] | undefined;
+            };
+        }))[];
+        readonly groups?: readonly {
+            readonly cadenceDays: number;
+            readonly lineKeys: readonly string[];
         }[];
     };
     readonly checkoutInventoryComplete?: boolean;
