@@ -1,6 +1,23 @@
 import { useState, type ReactNode } from "react";
 import type { AccountSnapshot, AccountOrderSummary } from "@openlup/platform/account-support/contracts";
-import { toSafeHttpUrl } from "../lib/validation/safeHttpUrl.js";
+
+function toSafeHttpUrl(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return null;
+  }
+  if (/^https?:\/\/\//iu.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || !parsed.hostname) return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
 
 export interface AccountSupportAccountStrings {
   title: string;

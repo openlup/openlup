@@ -2,7 +2,25 @@ import { MANAGED_DATED_PAUSE_PRESETS } from "../subscription/cancelSurveyContrac
 import { subscriptionPausePresetSchema } from "../subscription/selfServiceContracts.js";
 import { platformCurrencySchema } from "../../lib/currency/platformCurrency.js";
 import { z } from "../../lib/validation/zod.js";
-import { safeHttpUrlSchema } from "../../lib/validation/safeHttpUrl.js";
+
+function isSafeHttpUrl(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || /^https?:\/\/\//iu.test(trimmed)) return false;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return (parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+const safeHttpUrlSchema = z.string().refine(isSafeHttpUrl, {
+  message: "URL must use http: or https:",
+});
 import { customerAddressSchema, customerDeliveryPreferenceSchema, customerOrdererProfileSchema, customerPaymentPreferenceSchema } from "./contracts.js";
 import { customerAccountEventSchema, customerAccountPetSchema, customerAccountProfileSchema, customerAccountRequestSchema } from "./selfServiceContracts.js";
 import { customerAccountActionRequiredSchema } from "./accountActionRequiredContracts.js";
