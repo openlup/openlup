@@ -29,7 +29,7 @@ import { test, expect, type BrowserContext, type Page, type Locator } from '@pla
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { createPageHandle } from '@openlup/platform/storefront/testing';
 import { copy } from '../owned/copy.ts';
-import { routes } from '../shared/routes.ts';
+import { isPolish, routes } from '../shared/routes.ts';
 import { readClientUnit } from '../client-unit.mjs';
 import { clientBuildHeader } from '../host/client-builds.ts';
 import { checkoutScopeHeader } from '../shared/api.ts';
@@ -2077,7 +2077,7 @@ for (const locale of market.locales) {
     await open();
     const position = page.locator(`[data-paid-item="${item.id}"]`);
     await expect(position).toContainText(configurations[material.id]!.offer.products[0]!.sku);
-    await expect(page.locator('[data-order-documents]')).toContainText(locale === 'pl' ? 'Brak dokumentów.' : 'No documents available.');
+    await expect(page.locator('[data-order-documents]')).toContainText(isPolish(locale) ? 'Brak dokumentów.' : 'No documents available.');
     expect((await call(page, 'account.invoice', { orderRef: f.orderRef, documentRef: randomUUID() })).ok).toBe(false);
     await expect(page.locator('[data-order-documents] form')).toHaveCount(0);
     const submit = position.getByRole('button', { name: copy[locale].requestReturn, exact: true });
@@ -2110,7 +2110,7 @@ for (const locale of market.locales) {
     await owner.query("UPDATE public.commerce_return_requests SET admin_note='private-operator-note' WHERE id=$1", [requestId]);
     await newCustomerSession(page, f.email, locale);
     await open();
-    await expect(page.locator('[data-return-status]')).toHaveText((locale === 'pl' ? 'Zgłoszono' : 'Requested') + ' · ' + requestId);
+    await expect(page.locator('[data-return-status]')).toHaveText((isPolish(locale) ? 'Zgłoszono' : 'Requested') + ' · ' + requestId);
     await expect(position.locator('form')).toHaveCount(0);
     expect(JSON.stringify(await call(page, 'account.orders', input))).not.toContain('private-operator-note');
     const again = page.locator('[data-order-again]');
@@ -2156,7 +2156,7 @@ for (const locale of market.locales) {
     await form.getByRole('button', { name: copy[locale].requestReturn, exact: true }).click();
     await expect(form.locator('.action-result')).toContainText('starter_transport_unavailable');
     await page.goto(routes.invoices[locale] + '?' + new URLSearchParams({ orderRef: f.orderRef }));
-    await expect(page.locator('[data-return-status]')).toHaveText((locale === 'pl' ? 'Zgłoszono' : 'Requested') + ' · ' + requestId);
+    await expect(page.locator('[data-return-status]')).toHaveText((isPolish(locale) ? 'Zgłoszono' : 'Requested') + ' · ' + requestId);
     await expect(page.locator(`[data-paid-item="${item.id}"] form`)).toHaveCount(0);
     await enterPosition();
     const response = page.waitForResponse(r => r.url().endsWith('/api/actions/return.request'));
@@ -2231,7 +2231,7 @@ for (const locale of market.locales) {
     const decisions = page.locator('[data-return-status]');
     await expect(decisions).toHaveCount(refs.length);
     for (const ref of refs) {
-      const expected = ref === refs[1] ? (locale === 'pl' ? 'Odrzucono' : 'Rejected') : (locale === 'pl' ? 'Zatwierdzono' : 'Approved');
+      const expected = ref === refs[1] ? (isPolish(locale) ? 'Odrzucono' : 'Rejected') : (isPolish(locale) ? 'Zatwierdzono' : 'Approved');
       await expect(decisions.filter({ hasText: ref })).toHaveText(expected + ' · ' + ref);
     }
   });
