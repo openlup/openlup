@@ -3,7 +3,7 @@ import { careAvailability, type CareAction, type PortalSubscription } from '../.
 import type { PageContext } from '../context.ts';
 import type { CopyKey } from '../../owned/copy.ts';
 import { isRecord } from '../../shared/offer.ts';
-import { readAccountData } from '../../shared/account-client.ts';
+import { readAccountData, renewalDateTarget } from '../../shared/account-client.ts';
 import type { ActionInput, SubscriptionCancelFeedbackInput } from '../../shared/api.ts';
 import type { SubscriptionSaveOfferPresentation } from '@openlup/platform/subscriptions/contracts';
 import { isPolish, routes } from '../../shared/routes.ts';
@@ -287,7 +287,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     const form = actionForm(context, { operation: 'subscription.command', submit: labels[action], fields,
       transform(values) {
         const common = { subscriptionRef: row.subscriptionId, action, ...values };
-        if (action === 'slide') return { ...common, newNextCycleAt: new Date(`${String(values.newNextCycleAt)}T12:00:00`).toISOString() };
+        if (action === 'slide') return { ...common, newNextCycleAt: renewalDateTarget(String(values.newNextCycleAt)) };
         if (action === 'pause') return { ...common, reason: `pause_duration=${String(values.pausePreset)}` };
         return common;
       }, onSuccess() { close(); void refresh(); },

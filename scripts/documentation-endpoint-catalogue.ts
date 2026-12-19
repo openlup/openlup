@@ -40,14 +40,14 @@ account.addresses | List and manage saved delivery and billing addresses
 account.billing | List and manage billing profiles
 account.consent | Read or withdraw newsletter consent
 account.defaults | Read defaults for a checkout kind
-account.deliveryAlignmentConfirm | Confirm receipt of an aligned replacement shipment
+account.deliveryAlignmentConfirm | Confirm a delivered replacement shipment with matching evidence. The fixture refuses confirmation.
 account.deliveryPreference | Read or save delivery preferences
 account.invoice | List invoices for an order or download a document
 account.invoiceCorrection | Request a correction to an invoice
 account.orderDetail | Read detail for a customer order
 account.orders | List customer orders or read an owned order
-account.paymentMethodSetup | Prepare a saved payment method setup intent
-account.paymentMethods | List saved customer payment methods
+account.paymentMethodSetup | Report saved payment method setup as unconfigured
+account.paymentMethods | List saved methods. Unknown card details and default status are null.
 account.paymentPreference | Read or save payment preferences
 account.profile | Update the customer profile
 account.cart | Read or replace the signed-in customer’s saved selection | Native host with a cart pool and savedCartDays enabled

@@ -256,19 +256,13 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
       });
     };
     actions['account.paymentMethods'] = async () => success({
-      methods: [{ id: '66666666-6666-4666-8666-666666666666', brand: 'card', last4: '4242', expMonth: 12, expYear: 2029, isDefault: true }],
-      setupAvailable: true,
+      methods: [{ id: '66666666-6666-4666-8666-666666666666', brand: 'card', last4: '4242', expMonth: 12, expYear: 2029, isDefault: null }],
+      setupAvailable: false,
     });
     actions['account.paymentMethodSetup'] = async () => success({
-      status: 'ready',
-      setupToken: 'fixture-setup-token',
+      status: 'unconfigured', reasonCode: 'native_prepared_attempt_store_unsupported',
     });
-    actions['account.deliveryAlignmentConfirm'] = async () => {
-      if (effectiveTimeline !== 'delivery_late') {
-        return refused('delivery_alignment_replacement_not_delivered');
-      }
-      return success({ outcome: 'aligned', state: 'aligned', nextCycleAt: iso(config.offer.defaultCadenceDays) });
-    };
+    actions['account.deliveryAlignmentConfirm'] = async () => refused('delivery_alignment_replacement_not_delivered');
     actions['subscription.command'] = async input => {
       if (input.action === 'pause') { localStatus = 'paused'; pauseDetail = { pausePreset: input.pausePreset ?? '1_month', pauseStartedAt: iso(0), pauseEndsAt: iso(30) }; }
       else if (input.action === 'resume') { localStatus = 'active'; pauseDetail = null; }

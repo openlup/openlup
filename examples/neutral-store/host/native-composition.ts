@@ -1,4 +1,5 @@
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
+import { expiryInstantFromMonthYear } from '@openlup/core/payment';
 import { operationTypes } from '../shared/operation-types.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -895,31 +896,37 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       `SELECT public.customer_payment_method_refs_list($1::uuid) AS methods`,
       [context.actor.customerRef],
     );
-    const rows = Array.isArray(result.rows[0]?.methods) ? (result.rows[0].methods as Array<Record<string, unknown>>) : [];
-    const methods = rows.map((row, index) => {
+    const rows = result.rows[0]?.methods;
+    if (!Array.isArray(rows)) return refused('starter_payment_methods_unavailable');
+    const methods = [];
+    for (const row of rows) {
+      if (!isRecord(row) || typeof row.id !== 'string' || !row.id || typeof row.method_kind !== 'string' || !row.method_kind) {
+        return refused('starter_payment_methods_unavailable');
+      }
       const meta = isRecord(row.metadata) ? row.metadata : {};
-      const exp = row.expires_at ? new Date(String(row.expires_at)) : null;
-      return {
-        id: String(row.id),
-        brand: typeof meta.brand === 'string' && meta.brand ? meta.brand : String(row.method_kind ?? 'card'),
-        last4: typeof meta.last4 === 'string' && /^\d{4}$/.test(meta.last4) ? meta.last4 : '0000',
-        expMonth: typeof meta.expMonth === 'number' && meta.expMonth >= 1 && meta.expMonth <= 12
-          ? meta.expMonth : (exp && Number.isFinite(exp.getTime()) ? exp.getUTCMonth() + 1 : 12),
-        expYear: typeof meta.expYear === 'number' && meta.expYear >= 2024
-          ? meta.expYear : (exp && Number.isFinite(exp.getTime()) ? exp.getUTCFullYear() : 2030),
-        isDefault: index === 0,
-      };
-    });
-    return success({ methods, setupAvailable: Boolean(activePaymentRail) });
+      const cardExpiry = expiryInstantFromMonthYear(
+        typeof meta.expMonth === 'number' ? meta.expMonth : null,
+        typeof meta.expYear === 'number' ? meta.expYear : null,
+      );
+      const expiry = new Date(cardExpiry ?? (typeof row.expires_at === 'string' ? row.expires_at : NaN));
+      const hasExpiry = Number.isFinite(expiry.getTime());
+      methods.push({
+        id: row.id,
+        brand: typeof meta.brand === 'string' && meta.brand.trim() ? meta.brand.trim() : row.method_kind,
+        last4: typeof meta.last4 === 'string' && /^\d{4}$/u.test(meta.last4) ? meta.last4 : null,
+        expMonth: hasExpiry ? expiry.getUTCMonth() + 1 : null,
+        expYear: hasExpiry ? expiry.getUTCFullYear() : null,
+        // The list is ordered by update time and carries no default designation.
+        isDefault: null,
+      });
+    }
+    return success({ methods, setupAvailable: false });
   };
   actions['account.paymentMethodSetup'] = async (payload, context) => {
     if (!context.actor.principalRef || !context.actor.customerRef) return refused('customer_session_required');
     const parsed = accountSchemas.paymentMethodSetupInput.safeParse(payload);
     if (!parsed.success) return refused('starter_input_invalid');
-    if (!activePaymentRail) {
-      return success({ status: 'unconfigured', reasonCode: 'native_prepared_attempt_store_unsupported' });
-    }
-    return success({ status: 'ready', setupToken: randomUUID() });
+    return success({ status: 'unconfigured', reasonCode: 'native_prepared_attempt_store_unsupported' });
   };
   actions['account.deliveryAlignmentConfirm'] = async (payload, context) => {
     if (!context.actor.principalRef || !context.actor.customerRef) return refused('customer_session_required');

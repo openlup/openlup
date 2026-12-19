@@ -1,13 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  createSubscriptionEditSession,
   formatAmount,
   storefrontAnchor,
   toDisplayAmount,
 } from '@openlup/platform/storefront';
 import {
   accountStateAnchors,
-  confirmDeliveryAlignment,
   createCareWriteTracker,
   evaluateStarterSubscriptionAction,
   friendlyAccountError,
@@ -16,13 +14,13 @@ import {
   readOrderDetail,
   readOrderHistory,
   readPaymentMethods,
+  renewalDateTarget,
   requiresChargeTimingConfirmation,
   resolveOrderRecoveryRoute,
   safeAccountReturn,
   shouldInvalidateSaveOffer,
   signOutSession,
   startOrderRecovery,
-  startPaymentMethodSetup,
   submitCareCommand,
   timelineEventLabel,
   updateSubscriptionAddress,
@@ -31,12 +29,11 @@ import {
   type AccountTimelineEvent,
   type CareWriteOp,
 } from '@starter/shared/account-client';
-import type { HostCapabilities } from '@starter/shared/api';
+import type { OperationValue } from '@starter/shared/api';
 import { purchaseSummary } from '@starter/shared/checkout-browser';
 import type { StoreConfig } from '@starter/shared/config';
 import type { Locale } from '@starter/shared/locales';
 import { routes } from '@starter/shared/routes';
-import { configuration } from '@starter/shared/transport';
 import { defaultAccountExtensions, type AccountPortalExtensions } from './extensions';
 
 const { attribute, action, state: anchorState, field, value } = storefrontAnchor;
@@ -49,16 +46,6 @@ type AccountTabId =
   | 'addresses'
   | 'privacy'
   | 'support';
-
-type ActiveModal =
-  | { readonly kind: 'pause_resume'; readonly subId: string }
-  | { readonly kind: 'cancel'; readonly subId: string }
-  | { readonly kind: 'cadence'; readonly subId: string }
-  | { readonly kind: 'items'; readonly subId: string }
-  | { readonly kind: 'alignment'; readonly subId: string; readonly shipmentRef: string; readonly delivered: boolean }
-  | { readonly kind: 'order_detail'; readonly orderRef: string }
-  | { readonly kind: 'payment_setup' }
-  | null;
 
 const careActionAnchors: Partial<Record<string, string>> = {
   pause: action.pause_subscription,
@@ -90,10 +77,13 @@ const accountCopy = {
   tab_support: ['Support & Profile', 'Wsparcie i profil'],
   subscriptions: ['Subscriptions', 'Subskrypcje'],
   status: ['Status', 'Status'],
-  nextDelivery: ['Next delivery', 'Kolejna dostawa'],
+  nextRenewal: ['Next renewal', 'Kolejne odnowienie'],
+  nextCharge: ['Next charge', 'Kolejne obciążenie'],
+  arrivalUnknown: ['No arrival date has been promised.', 'Termin doręczenia nie został potwierdzony.'],
+  renewalDate: ['New renewal date', 'Nowa data odnowienia'],
   cadenceDays: ['days', 'dni'],
-  protectedCycle: ['Late delivery protection applied — next renewal shifted later monotonically.', 'Aktywna ochrona opóźnionej dostawy — kolejne odnowienie przesunięte później.'],
-  paymentIssue: ['Action needed: update or confirm your payment method to keep renewals active.', 'Wymagane działanie: zaktualizuj metodę płatności, aby utrzymać odnowienia.'],
+  protectedCycle: ['Late delivery protection applies to this renewal.', 'To odnowienie jest objęte ochroną w razie opóźnienia dostawy.'],
+  paymentIssue: ['There is a problem with this renewal payment.', 'Wystąpił problem z płatnością za odnowienie.'],
   repairLink: ['Resolve payment issue', 'Napraw płatność'],
   timeline: ['Subscription timeline', 'Oś czasu subskrypcji'],
   noEvents: ['No subscription events recorded yet.', 'Brak zapisanych zdarzeń subskrypcji.'],
@@ -104,9 +94,6 @@ const accountCopy = {
   order_now: ['Order now', 'Zamów teraz'],
   reactivate: ['Reactivate', 'Aktywuj ponownie'],
   cancel: ['Cancel subscription', 'Anuluj subskrypcję'],
-  editCadence: ['Edit schedule', 'Zmień harmonogram'],
-  editItems: ['Modify items', 'Zmień pozycje'],
-  confirmAlignment: ['Confirm replacement delivery', 'Potwierdź doręczenie zamiennika'],
   confirmTiming: ['I confirm the upcoming charge timing shown above.', 'Potwierdzam przedstawiony termin obciążenia.'],
   offerPrompt: ['Before cancelling, would you like to view an alternative option?', 'Czy przed anulowaniem chcesz zobaczyć alternatywną opcję?'],
   showOffer: ['View option', 'Pokaż opcję'],
@@ -133,18 +120,16 @@ const accountCopy = {
   saveAddress: ['Save address', 'Zapisz adres'],
   addressSaved: ['Delivery address updated.', 'Adres dostawy zaktualizowany.'],
   paymentMethodsTitle: ['Saved payment methods', 'Zapisane metody płatności'],
-  addPaymentMethod: ['Add or update payment method', 'Dodaj lub zaktualizuj metodę płatności'],
+  paymentMethodsUnavailable: ['We could not load your saved payment methods.', 'Nie udało się wczytać zapisanych metod płatności.'],
   noPaymentMethods: ['No saved payment methods found.', 'Brak zapisanych metod płatności.'],
-  paymentSetupUnavailable: ['Payment method setup requires a live payment provider configuration.', 'Konfiguracja metody płatności wymaga aktywnego dostawcy płatności.'],
+  paymentSetupUnavailable: ['You cannot add or replace a payment method here.', 'Nie można tu dodać ani zmienić metody płatności.'],
   privacyTitle: ['Data export and account deletion', 'Eksport danych i usunięcie konta'],
   privacyUnavailable: ['You can’t request a data export or account deletion here.', 'Tutaj nie można zgłosić prośby o eksport danych ani usunięcie konta.'],
   supportTitle: ['Profile & Support', 'Profil i wsparcie'],
   supportUnavailable: ['You can’t send a support request here.', 'Tutaj nie można wysłać zgłoszenia do obsługi sklepu.'],
   contactStore: ['Contact the store by email', 'Skontaktuj się ze sklepem e-mailem'],
   activationGapNotice: ['Payment was captured; subscription activation is still being finalized.', 'Płatność została pobrana; aktywacja subskrypcji jest w trakcie finalizacji.'],
-  alignmentNotice: ['Confirm replacement delivery only after receiving the parcel. Next billing extends monotonically and never moves earlier.', 'Potwierdź doręczenie zamiennika dopiero po odbiorze przesyłki. Kolejny cykl może zostać przesunięty wyłącznie później.'],
   close: ['Close', 'Zamknij'],
-  saveChanges: ['Save changes', 'Zapisz zmiany'],
   active: ['Active', 'Aktywna'],
   paused: ['Paused', 'Wstrzymana'],
   cancelled: ['Cancelled', 'Anulowana'],
@@ -201,15 +186,13 @@ export function AccountView({
   const [orders, setOrders] = useState<AccountOrderItem[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [totalOrders, setTotalOrders] = useState<number | null>(null);
-  const [paymentMethods, setPaymentMethods] = useState<readonly { id: string; brand: string; last4: string; expMonth: number; expYear: number; isDefault: boolean }[]>([]);
-  const [capabilities, setCapabilities] = useState<HostCapabilities | null>(null);
+  const [paymentMethods, setPaymentMethods] = useState<OperationValue<'account.paymentMethods'>['methods'] | null>(null);
   const [signedOut, setSignedOut] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<string>('overview');
-  const [modal, setModal] = useState<ActiveModal>(null);
+  const [detailOpen, setDetailOpen] = useState(false);
   const [detailOrder, setDetailOrder] = useState<DetailedOrder | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
-  const [setupStatus, setSetupStatus] = useState<string | null>(null);
   const [, bumpTracker] = useState(0);
   const seqRef = useRef(0);
   const orderDetailSeqRef = useRef(0);
@@ -218,17 +201,16 @@ export function AccountView({
 
   const closeModal = () => {
     orderDetailSeqRef.current += 1;
-    setModal(null);
+    setDetailOpen(false);
     setDetailLoading(false);
   };
 
   async function reload(active = { current: true }) {
     const seq = ++seqRef.current;
-    const [accRes, ordRes, pmRes, cfgRes] = await Promise.all([
+    const [accRes, ordRes, pmRes] = await Promise.all([
       readAccountData(),
       readOrderHistory({ limit: 10 }),
       readPaymentMethods(locale),
-      configuration().catch(() => null),
     ]);
     if (!active.current || seq !== seqRef.current) return;
     if (!accRes.ok) {
@@ -244,11 +226,7 @@ export function AccountView({
       setNextCursor(val.nextCursor ?? null);
       if (typeof val.totalCount === 'number') setTotalOrders(val.totalCount);
     }
-    if (pmRes.ok) {
-      const val = pmRes.value as { methods?: typeof paymentMethods };
-      if (Array.isArray(val.methods)) setPaymentMethods(val.methods);
-    }
-    if (cfgRes?.capabilities) setCapabilities(cfgRes.capabilities);
+    setPaymentMethods(pmRes.ok && Array.isArray(pmRes.value?.methods) ? pmRes.value.methods : null);
   }
 
   useEffect(() => {
@@ -300,7 +278,7 @@ export function AccountView({
 
   const openOrderModal = async (orderRef: string) => {
     const seq = ++orderDetailSeqRef.current;
-    setModal({ kind: 'order_detail', orderRef });
+    setDetailOpen(true);
     setDetailLoading(true);
     setDetailOrder(null);
     const res = await readOrderDetail(orderRef, locale);
@@ -331,7 +309,6 @@ export function AccountView({
               accountSeqRef={seqRef}
               onReload={() => reload()}
               onNotice={setMsg}
-              onOpenModal={setModal}
             />
             {extensions.subscriptionCardFooter?.(sub, extensionCtx)}
           </div>
@@ -482,11 +459,15 @@ export function AccountView({
       {activeTab === 'paymentMethods' && (
         <section className="panel" data-testid="account-payment-methods">
           <h2>{tr(locale, 'paymentMethodsTitle')}</h2>
-          {paymentMethods.length > 0 ? (
+          {paymentMethods === null ? (
+            <p role="alert">{tr(locale, 'paymentMethodsUnavailable')}</p>
+          ) : paymentMethods.length > 0 ? (
             <ul>
               {paymentMethods.map(method => (
                 <li key={method.id}>
-                  {method.brand.toUpperCase()} •••• {method.last4} ({String(method.expMonth).padStart(2, '0')}/{method.expYear})
+                  {method.brand.toUpperCase()}
+                  {method.last4 && ` •••• ${method.last4}`}
+                  {method.expMonth && method.expYear && ` (${String(method.expMonth).padStart(2, '0')}/${method.expYear})`}
                   {method.isDefault ? ' ★' : ''}
                 </li>
               ))}
@@ -494,21 +475,7 @@ export function AccountView({
           ) : (
             <p className="small">{tr(locale, 'noPaymentMethods')}</p>
           )}
-          <div className="actions">
-            <button
-              type="button"
-              onClick={() => {
-                setSetupStatus(null);
-                setModal({ kind: 'payment_setup' });
-              }}
-            >
-              {tr(locale, 'addPaymentMethod')}
-            </button>
-            <a className="button-link secondary" href={routes.repair[locale]}>{tr(locale, 'repairLink')}</a>
-          </div>
-          {capabilities && !capabilities.account.paymentMethods && (
-            <p className="notice">{tr(locale, 'paymentSetupUnavailable')}</p>
-          )}
+          <p className="notice">{tr(locale, 'paymentSetupUnavailable')}</p>
         </section>
       )}
 
@@ -541,62 +508,36 @@ export function AccountView({
         </section>
       )}
 
-      {modal && (
-        <AccountModal
-          modal={modal}
-          config={config}
+      {detailOpen && (
+        <OrderDetailModal
           locale={locale}
-          subs={subs}
-          editors={account.subscriptionEditors}
           detailOrder={detailOrder}
           detailLoading={detailLoading}
-          setupStatus={setupStatus}
           extensions={extensions}
           extensionCtx={extensionCtx}
           onClose={closeModal}
-          onReload={() => reload()}
-          onNotice={setMsg}
-          onSetupStatus={setSetupStatus}
         />
       )}
     </main>
   );
 }
 
-function AccountModal({
-  modal,
-  config,
+function OrderDetailModal({
   locale,
-  subs,
-  editors,
   detailOrder,
   detailLoading,
-  setupStatus,
   extensions,
   extensionCtx,
   onClose,
-  onReload,
-  onNotice,
-  onSetupStatus,
 }: {
-  modal: NonNullable<ActiveModal>;
-  config: StoreConfig;
   locale: Locale;
-  subs: NonNullable<AccountReadValue['renewal']>['subscriptions'];
-  editors: AccountReadValue['subscriptionEditors'];
   detailOrder: DetailedOrder | null;
   detailLoading: boolean;
-  setupStatus: string | null;
   extensions: AccountPortalExtensions;
   extensionCtx: { locale: Locale; account: AccountReadValue; onReload: () => Promise<void> };
   onClose: () => void;
-  onReload: () => Promise<void>;
-  onNotice: (m: string | null) => void;
-  onSetupStatus: (s: string | null) => void;
 }) {
-  const titleId = `account-modal-title-${modal.kind}`;
-  const matchedSub = 'subId' in modal ? subs.find(s => s.subscriptionId === modal.subId) : undefined;
-  const matchedEditor = 'subId' in modal ? editors.find(e => e.subscriptionId === modal.subId) : undefined;
+  const titleId = 'account-modal-title-order_detail';
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -647,165 +588,39 @@ function AccountModal({
     };
   }, []);
 
-  const [editSession] = useState(() => (
-    matchedSub
-      ? createSubscriptionEditSession({
-          subscriptionId: matchedSub.subscriptionId,
-          cadenceDays: matchedEditor?.cadenceDays ?? config.offer.defaultCadenceDays,
-          nextCycleAt: matchedSub.nextCycleAt ?? null,
-          lines: (matchedEditor?.lines ?? []).map(line => ({
-            lineId: line.lineId,
-            sku: line.sku ?? line.variantId,
-            title: line.title ?? null,
-            quantity: line.qty,
-            unitPriceMinor: line.unitPrice?.amountMinor ?? null,
-          })),
-        })
-      : null
-  ));
-  const [draft, setDraft] = useState(() => editSession?.snapshot() ?? null);
-
   return (
     <div className="dialog-backdrop" role="presentation" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
       <div ref={dialogRef} tabIndex={-1} className="dialog-panel" role="dialog" aria-modal="true" aria-labelledby={titleId}>
         <div className="actions">
-          <h2 id={titleId}>{modal.kind.replaceAll('_', ' ')}</h2>
+          <h2 id={titleId}>{tr(locale, 'viewOrderDetail')}</h2>
           <button type="button" className="secondary" onClick={onClose}>{tr(locale, 'close')}</button>
         </div>
 
-        {modal.kind === 'order_detail' && (
-          <div>
-            {detailLoading && <p>{tr(locale, 'loading')}</p>}
-            {detailOrder && (
-              <>
-                <p>
-                  <strong>{detailOrder.orderNumber ?? detailOrder.orderRef}</strong> — {tr(locale, detailOrder.status)}
-                </p>
-                {detailOrder.paidActivationGaps && detailOrder.paidActivationGaps.length > 0 && (
-                  <p className="notice">{tr(locale, 'activationGapNotice')}</p>
-                )}
-                <ul>
-                  {detailOrder.lines.map(line => (
-                    <li key={line.lineId}>
-                      {line.title} × {line.quantity} — {formatAmount(toDisplayAmount(line.total.amountMinor, line.total.currency), { locale })}
-                    </li>
-                  ))}
-                </ul>
-                {detailOrder.fulfillment && (
-                  <ol>
-                    {detailOrder.fulfillment.trackingTimeline.map((ev, i) => (
-                      <li key={i}>{ev.label} ({fmtDate(ev.occurredAt, locale)})</li>
-                    ))}
-                  </ol>
-                )}
-                {extensions.orderDetailSections?.({ orderId: detailOrder.orderId }, extensionCtx)}
-              </>
+        {detailLoading && <p>{tr(locale, 'loading')}</p>}
+        {detailOrder && (
+          <>
+            <p>
+              <strong>{detailOrder.orderNumber ?? detailOrder.orderRef}</strong> — {tr(locale, detailOrder.status)}
+            </p>
+            {detailOrder.paidActivationGaps && detailOrder.paidActivationGaps.length > 0 && (
+              <p className="notice">{tr(locale, 'activationGapNotice')}</p>
             )}
-          </div>
-        )}
-
-        {(modal.kind === 'cadence' || modal.kind === 'items') && editSession && draft && matchedSub && (
-          <form
-            className="fields"
-            onSubmit={async e => {
-              e.preventDefault();
-              if (!draft.nextCycleAt) return;
-              const res = await submitCareCommand(matchedSub, 'slide', {
-                subscriptionRef: matchedSub.subscriptionId,
-                action: 'slide',
-                newNextCycleAt: draft.nextCycleAt,
-              }, true);
-              if (!res.ok) onNotice(friendlyAccountError(res.code, locale));
-              else {
-                editSession.markCommitted();
-                await onReload();
-                onClose();
-              }
-            }}
-          >
-            {modal.kind === 'cadence' && (
-              <label>
-                {tr(locale, 'cadenceDays')}
-                <input
-                  type="number"
-                  min={7}
-                  max={365}
-                  value={draft.cadenceDays}
-                  onChange={e => setDraft(editSession.setCadenceDays(Number(e.target.value) || config.offer.defaultCadenceDays))}
-                />
-              </label>
-            )}
-            {modal.kind === 'items' && (
-              <ul>
-                {draft.lines.map(line => (
-                  <li key={line.sku}>
-                    <label>
-                      {line.title ?? 'Item'}
-                      <input
-                        type="number"
-                        min={1}
-                        max={20}
-                        value={line.quantity}
-                        onChange={e => setDraft(editSession.setLineQuantity(line.sku, Number(e.target.value) || 1))}
-                      />
-                    </label>
-                  </li>
+            <ul>
+              {detailOrder.lines.map(line => (
+                <li key={line.lineId}>
+                  {line.title} × {line.quantity} — {formatAmount(toDisplayAmount(line.total.amountMinor, line.total.currency), { locale })}
+                </li>
+              ))}
+            </ul>
+            {detailOrder.fulfillment && (
+              <ol>
+                {detailOrder.fulfillment.trackingTimeline.map((ev, i) => (
+                  <li key={i}>{ev.label} ({fmtDate(ev.occurredAt, locale)})</li>
                 ))}
-              </ul>
+              </ol>
             )}
-            <button type="submit" disabled={!editSession.isDirty()}>
-              {tr(locale, 'saveChanges')}
-            </button>
-          </form>
-        )}
-
-        {modal.kind === 'alignment' && (
-          <div className="fields">
-            <p className="notice">{tr(locale, 'alignmentNotice')}</p>
-            <button
-              type="button"
-              disabled={!modal.delivered}
-              onClick={async () => {
-                const res = await confirmDeliveryAlignment({
-                  subscriptionRef: modal.subId,
-                  shipmentRef: modal.shipmentRef,
-                  locale,
-                });
-                if (!res.ok) onNotice(friendlyAccountError(res.code, locale));
-                else {
-                  await onReload();
-                  onClose();
-                }
-              }}
-            >
-              {tr(locale, 'confirmAlignment')}
-            </button>
-          </div>
-        )}
-
-        {modal.kind === 'payment_setup' && (
-          <div className="fields">
-            {setupStatus && <p className="notice">{setupStatus}</p>}
-            <button
-              type="button"
-              onClick={async () => {
-                const res = await startPaymentMethodSetup(locale);
-                if (!res.ok) onNotice(friendlyAccountError(res.code, locale));
-                else {
-                  const val = res.value as { status: 'ready' | 'unconfigured' };
-                  onSetupStatus(val.status === 'ready'
-                    ? (locale as string) === 'pl' ? 'Sesja dodawania metody płatności gotowa.' : 'Payment method setup session ready.'
-                    : tr(locale, 'paymentSetupUnavailable'));
-                }
-              }}
-            >
-              {tr(locale, 'addPaymentMethod')}
-            </button>
-          </div>
-        )}
-
-        {(modal.kind === 'pause_resume' || modal.kind === 'cancel') && matchedSub && (
-          <p>{tr(locale, matchedSub.status)}</p>
+            {extensions.orderDetailSections?.({ orderId: detailOrder.orderId }, extensionCtx)}
+          </>
         )}
       </div>
     </div>
@@ -822,7 +637,6 @@ function SubscriptionCard({
   accountSeqRef,
   onReload,
   onNotice,
-  onOpenModal,
 }: {
   config: StoreConfig;
   locale: Locale;
@@ -833,13 +647,13 @@ function SubscriptionCard({
   accountSeqRef: { current: number };
   onReload: () => Promise<void>;
   onNotice: (m: string | null) => void;
-  onOpenModal: (modal: ActiveModal) => void;
 }) {
   const [offerStep, setOfferStep] = useState<'none' | 'ask' | 'ready' | 'offer'>('none');
   const [preset, setPreset] = useState('1_month');
   const [saveOffer, setSaveOffer] = useState<NonNullable<AccountReadValue['saveOffer']> | null>(null);
   const [cancelKey, setCancelKey] = useState('');
   const [reason, setReason] = useState('');
+  const [renewalDate, setRenewalDate] = useState('');
   const [confirmTiming, setConfirmTiming] = useState<string | null>(null);
   const [timingOk, setTimingOk] = useState(false);
   const offerGenRef = useRef<string | null | undefined>(sub.saveOfferGeneration);
@@ -874,6 +688,7 @@ function SubscriptionCard({
   }
 
   async function runCare(careAction: (typeof care.actions.active)[number]) {
+    if (careAction === 'slide' && !renewalDate) return;
     if (requiresChargeTimingConfirmation(sub, careAction) && confirmTiming !== careAction) {
       setConfirmTiming(careAction);
       setTimingOk(false);
@@ -886,13 +701,14 @@ function SubscriptionCard({
         ? { pausePreset: care.pausePresets.default ?? '1_month', reason: `pause_duration=${care.pausePresets.default ?? '1_month'}` }
         : {}),
       ...(careAction === 'slide'
-        ? { newNextCycleAt: new Date(Date.now() + care.terms.slideMinDays * 86_400_000).toISOString() }
+        ? { newNextCycleAt: renewalDateTarget(renewalDate) }
         : {}),
     }, timingOk);
     if (!res.ok) {
       onNotice(friendlyAccountError(res.code, locale));
     } else {
       setConfirmTiming(null);
+      setRenewalDate('');
       onNotice(null);
       await onReload();
     }
@@ -907,7 +723,9 @@ function SubscriptionCard({
       <p data-care-state={sub.status} {...(careStateAnchor ? { [attribute.state]: careStateAnchor } : {})}>
         <strong>{tr(locale, 'status')}:</strong> {tr(locale, sub.status)}
       </p>
-      <p><strong>{tr(locale, 'nextDelivery')}:</strong> {fmtDate(sub.nextCycleAt, locale)}</p>
+      <p><strong>{tr(locale, 'nextRenewal')}:</strong> {fmtDate(sub.nextCycleAt, locale)}</p>
+      <p><strong>{tr(locale, 'nextCharge')}:</strong> {fmtDate(sub.chargeAt, locale)}</p>
+      {!sub.promisedArrival.available && <p>{tr(locale, 'arrivalUnknown')}</p>}
       {alignmentProtected && (
         <p className="notice" {...{ [attribute.state]: accountStateAnchors.delivery_protected }}>
           {tr(locale, 'protectedCycle')}
@@ -943,11 +761,11 @@ function SubscriptionCard({
           const av = evaluateStarterSubscriptionAction(sub, editor, careAction, config, new Date().toISOString());
           if (!av.visible) return null;
           const mappedAction = careActionAnchors[careAction];
-          return (
+          const submit = (
             <button
               key={careAction}
               type="button"
-              disabled={!av.enabled}
+              disabled={!av.enabled || (careAction === 'slide' && !renewalDate)}
               title={av.reason ? friendlyAccountError(av.reason, locale) : undefined}
               {...(mappedAction ? { [attribute.action]: mappedAction } : {})}
               onClick={() => void runCare(careAction)}
@@ -955,31 +773,17 @@ function SubscriptionCard({
               {tr(locale, careAction)}
             </button>
           );
+          if (careAction !== 'slide' || !av.enabled) return submit;
+          return (
+            <div key={careAction}>
+              <label>
+                {tr(locale, 'renewalDate')}
+                <input type="date" value={renewalDate} onChange={event => setRenewalDate(event.target.value)} />
+              </label>
+              {submit}
+            </div>
+          );
         })}
-        {editor && sub.status === 'active' && (
-          <>
-            <button type="button" className="secondary" onClick={() => onOpenModal({ kind: 'cadence', subId: sub.subscriptionId })}>
-              {tr(locale, 'editCadence')}
-            </button>
-            <button type="button" className="secondary" onClick={() => onOpenModal({ kind: 'items', subId: sub.subscriptionId })}>
-              {tr(locale, 'editItems')}
-            </button>
-          </>
-        )}
-        {alignmentProtected && (
-          <button
-            type="button"
-            className="secondary"
-            onClick={() => onOpenModal({
-              kind: 'alignment',
-              subId: sub.subscriptionId,
-              shipmentRef: '55555555-5555-4555-8555-555555555555',
-              delivered: false,
-            })}
-          >
-            {tr(locale, 'confirmAlignment')}
-          </button>
-        )}
         {['active', 'paused'].includes(sub.status) && !tracker.has('subscription.cancelDirect', sub.subscriptionId) && (
           <button
             type="button"

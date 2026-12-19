@@ -123,9 +123,17 @@ test('fixture HTTP account and catalogue contracts preserve session and binding 
   expect(await (await accountRead({ saveOfferFor: subscriptionId })).json()).toEqual({
     ok: true, value: { ...value, saveOffer: null },
   });
+  expect(await (await post('account.paymentMethodSetup', {})).json()).toEqual({
+    ok: true, value: { status: 'unconfigured', reasonCode: 'native_prepared_attempt_store_unsupported' },
+  });
+  expect((await (await post('account.paymentMethods', {})).json()).value.setupAvailable).toBe(false);
   expect(await (await accountRead({ saveOfferFor: 'foreign-subscription' })).json())
     .toEqual({ ok: false, code: 'starter_subscription_not_found' });
   expect(await (await post('storefront.catalogue', {})).json()).toEqual({ ok: false, code: 'host_binding_required' });
+  await request.get(origin + '/api/fixtures/state/account.delivery_late', { maxRedirects: 0 });
+  expect(await (await post('account.deliveryAlignmentConfirm', {
+    subscriptionRef: randomUUID(), shipmentRef: randomUUID(), deliveredConfirmed: true,
+  })).json()).toEqual({ ok: false, code: 'delivery_alignment_replacement_not_delivered' });
 });
 
 test('fixture HTTP intake retains unavailable bindings and operator admission', async ({ request }) => {
@@ -1393,6 +1401,79 @@ test.describe(() => {
         await expect(page).toHaveURL(base + '/checkout');
         await expect(page.locator('[data-checkout-continuation]')).toBeVisible();
         await expect(page.locator('[data-openlup-action="continue_payment"]')).toBeVisible();
+      });
+    });
+  });
+
+  test.describe('owned account', () => {
+    test.use({ timezoneId: 'UTC' });
+
+    test('limits date edits to a chosen renewal and keeps direct cancellation', async ({ page }) => {
+      await withOwnedPreview(async base => {
+        const writes: Request[] = [];
+        const clock = storefrontFixtureStates.find(state => state.id === 'account.delivery_late')!.clock;
+        await page.clock.setFixedTime(new Date(clock));
+        page.on('request', request => {
+          if (/\/api\/actions\/(subscription\.|account\.(paymentMethodSetup|deliveryAlignmentConfirm))/u.test(request.url())) writes.push(request);
+        });
+        await page.route('**/api/actions/account.read', async route => {
+          const response = await route.fetch();
+          const json = await response.json();
+          const sub = json.value.renewal.subscriptions[0];
+          sub.chargeAt = sub.nextCharge.chargeAt = '2027-01-25T12:00:00.000Z';
+          await route.fulfill({ response, json });
+        });
+        await page.goto(base + '/api/fixtures/state/account.delivery_late');
+        const card = page.locator('[data-subscription-card]');
+        await expect(card).toContainText('Late delivery protection');
+        await page.getByRole('button', { name: 'View details & timeline' }).first().click();
+        await expect(page.getByRole('dialog')).toContainText('Delivered');
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('dialog')).toHaveCount(0);
+        await expect(card).toContainText('Next charge: Jan 25, 2027');
+        await expect(card).toContainText('No arrival date has been promised');
+        await expect(card.getByTestId('subscription-editor-entries')).toContainText('× 1');
+        await expect(card.getByRole('button', { name: /Edit schedule|Modify items|Confirm replacement delivery/u })).toHaveCount(0);
+        await expect(card.getByRole('spinbutton')).toHaveCount(0);
+        const slide = action(page, 'reschedule_delivery');
+        await expect(slide).toBeDisabled();
+        await card.getByLabel('New renewal date').fill('2027-02-20');
+        expect(writes).toHaveLength(0);
+        await slide.click();
+        await expect(card).toContainText('Next renewal: Feb 20, 2027');
+        await expect(card).toContainText('Next charge: Jan 25, 2027');
+        await expect(slide).toBeDisabled();
+        const subscriptionRef = await card.getAttribute('data-subscription-card');
+        expect(writes.map(request => request.postDataJSON())).toEqual([
+          { subscriptionRef, action: 'slide', newNextCycleAt: '2027-02-20T12:00:00.000Z' },
+        ]);
+        await card.getByRole('button', { name: 'Cancel subscription' }).click();
+        await card.getByRole('button', { name: 'Proceed to cancel' }).click();
+        await expect(card.locator('[data-care-state="cancelled"]')).toBeVisible();
+        expect(writes).toHaveLength(2);
+        expect(writes[1]!.url()).toBe(base + actionPath('subscription.cancelDirect'));
+        expect(writes[1]!.postDataJSON()).toEqual({ subscriptionRef });
+      });
+    });
+
+    test('distinguishes partial, empty and failed method reads without offering setup', async ({ page }) => {
+      await withOwnedPreview(async base => {
+        const panel = page.getByTestId('account-payment-methods');
+        const method = { id: 'one', brand: 'wallet', last4: null, expMonth: null, expYear: null, isDefault: null };
+        for (const [result, message] of [
+          [{ ok: true, value: { methods: [method], setupAvailable: true } }, 'WALLET'],
+          [{ ok: true, value: { methods: [] } }, 'No saved payment methods found.'],
+          [{ ok: false, code: 'starter_payment_methods_unavailable' }, 'We could not load your saved payment methods.'],
+        ] as const) {
+          await page.route('**/api/actions/account.paymentMethods', route => route.fulfill({ json: result }));
+          await page.goto(base + '/api/fixtures/state/account.signed_in');
+          await page.getByRole('tab', { name: 'Payment methods' }).click();
+          await expect(panel).toContainText(message);
+          await expect(panel).toContainText('You cannot add or replace a payment method here.');
+          await expect(panel.getByRole('button')).toHaveCount(0);
+          await expect(panel).not.toContainText(/★|••••|null|undefined/u);
+        await page.unroute('**/api/actions/account.paymentMethods');
+        }
       });
     });
   });
