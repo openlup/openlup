@@ -237,7 +237,7 @@ export function OrderDetailDrawer({
       )
       : null,
     h(OrderEvidence, { detail, locale }),
-    activation && activation.nextAction !== 'complete' ? h('section', { 'data-testid': 'group-activation' },
+    activation ? h('section', { 'data-testid': 'group-activation' },
       h('h4', null, pl ? 'Aktywacja subskrypcji' : 'Subscription activation'),
       h('p', null, pl ? 'Pierwsza płatność' : 'First payment', ' · ',
         formatMinorMoney(activation.payment.amountMinor, activation.payment.currency, locale),

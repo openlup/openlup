@@ -193,7 +193,7 @@ export const groupActivation = z.strictObject({
     events: z.array(z.strictObject({ occurredAt: date, outcome: text })).max(20) }),
   nextAction: z.enum(['repair', 'escalate', 'complete']),
   blocker: z.enum(['operator_required', 'purchase_evidence_missing', 'refund_required', 'payment_method_unavailable',
-    'refund_reconciliation_required']).nullable(),
+    'payment_scope_mismatch', 'refund_reconciliation_required']).nullable(),
   groups: z.array(z.strictObject({
     cadenceDays: count, status: z.enum(['pending', 'active', 'refund_required', 'refunded']),
     subscriptionId: uuid.nullable(), failureCode: nullableText, canHold: z.boolean(),

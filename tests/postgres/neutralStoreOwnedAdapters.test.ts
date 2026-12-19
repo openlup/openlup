@@ -1477,11 +1477,12 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
   let commandKey = randomUUID();
   const call = (action: string, payload: object) => dispatchAction(bindings, action, payload, { actor, commandKey, config });
   function paymentEvent(attempt: typeof attempts[number], withMethod = false,
-    override: { account?: string; live?: boolean; amount?: number; failed?: boolean; bank?: boolean; refund?: boolean; refundMinor?: number; providerEventId?: string } = {}) {
+    override: { account?: string; live?: boolean; amount?: number; failed?: boolean; bank?: boolean; refund?: boolean; refundMinor?: number; disputeMinor?: number; providerEventId?: string } = {}) {
     const created = Math.floor(Date.now() / 1000);
-    const rawBody = Buffer.from(JSON.stringify({ id: override.providerEventId ?? 'evt_' + randomUUID(), type: override.refund ? 'charge.refunded' : override.failed ? 'payment_intent.payment_failed' : 'payment_intent.succeeded',
+    const rawBody = Buffer.from(JSON.stringify({ id: override.providerEventId ?? 'evt_' + randomUUID(), type: override.disputeMinor ? 'charge.dispute.created' : override.refund ? 'charge.refunded' : override.failed ? 'payment_intent.payment_failed' : 'payment_intent.succeeded',
       created, livemode: override.live ?? false, account: override.account,
-      data: { object: override.refund ? { id: 'ch_' + attempt.id, payment_intent: attempt.id, currency: attempt.currency,
+      data: { object: override.disputeMinor ? { id: 'dp_' + attempt.id, payment_intent: attempt.id,
+        currency: attempt.currency, amount: override.disputeMinor } : override.refund ? { id: 'ch_' + attempt.id, payment_intent: attempt.id, currency: attempt.currency,
         amount: attempt.amount, amount_refunded: override.refundMinor ?? attempt.amount } : {
         id: attempt.id, latest_charge: 'ch_' + attempt.id, metadata: attempt.metadata, amount: override.amount ?? attempt.amount,
         payment_method_types: ['card'],
@@ -1807,7 +1808,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         // Reuse the disposable starter cluster. Both hosts enforce the starter_runtime login.
         const pools: Pool[] = [];
         const hosts: (typeof bindings)[] = [];
-        const clone = async (name: 'repaired' | 'fenced') => {
+        const clone = async (name: 'repaired' | 'fenced' | 'disputed') => {
           await bootstrap!.query(`CREATE DATABASE ${name} TEMPLATE recovery OWNER starter_install`);
           const url = new URL(connection.href);
           url.search = ''; url.pathname = '/' + name;
@@ -1892,6 +1893,15 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
               .toMatchObject({ ok: false, code: 'operator_required' });
             expect(await decide({ ...hold, confirmed: false })).toMatchObject({ ok: false });
             expect(await decide({ ...hold, cadenceDays: 28 })).toMatchObject({ ok: false });
+            const foreign = structuredClone(config);
+            foreign.purchase.taxExclusive!.paymentAccountRef = 'acct_other';
+            const changed = { ...context, config: foreign };
+            expect(await admin('operator.omsGetOrderDetail', {}, changed)).toMatchObject({ ok: true, value: { order: {
+              activation: { nextAction: 'escalate', blocker: 'payment_scope_mismatch',
+                groups: [{ canHold: false }, { status: 'pending', canHold: false }] },
+            } } });
+            for (const action of [retry, hold]) expect(await decide(action, changed))
+              .toMatchObject({ ok: false, code: 'starter_activation_repair_refused' });
             return { host, read, decide, retry, hold };
           };
           const source = { owner: installer!, runtime: runtime!, runtimeUrl: connection.href };
@@ -1903,13 +1913,31 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
           expect(await repairPanel.decide(repairPanel.retry)).toMatchObject({ ok: true });
           expect(await duties()).toEqual(active);
           const refreshed = await repairPanel.read('active');
+          expect(refreshed.activation.nextAction).toBe('complete');
           expect(refreshed.activation.groups[0].subscriptionId).toBe(original.id);
+          expect(refreshed.activation.groups[1]).toMatchObject({ canHold: false, positions: [{ sourceOrdinal: 2, quantity: 1 }] });
           expect(refreshed.operations.filter((op: { payload: { note?: string } }) =>
             op.payload.note?.includes('activation'))).toHaveLength(1);
-          const fenced = await clone('fenced');
-          await restoreConnectedNativeStore({ owner: fenced.owner, installation: selection, packet,
-            freshTarget: await captureStoreJourney(fenced.owner, 'destination') });
-          const refundPanel = await panels(fenced);
+          const conflict = async (name: 'fenced' | 'disputed') => {
+            const copy = await clone(name);
+            await restoreConnectedNativeStore({ owner: copy.owner, installation: selection, packet,
+              freshTarget: await captureStoreJourney(copy.owner, 'destination') });
+            const panel = await panels(copy);
+            // A signed partial dispute remains in ingress even when application fails.
+            // A partial refund leaves the order paid until its positions are reconciled.
+            const refund = name === 'fenced';
+            expect(await paymentEvent(capture, false, refund ? { refund, refundMinor: 1073 } : { disputeMinor: 1073 })(panel.host))
+              .toMatchObject({ status: refund ? 200 : 503 });
+            expect((await panel.read('pending')).activation).toMatchObject({
+              nextAction: 'escalate', blocker: 'refund_reconciliation_required',
+            });
+            expect(await panel.decide(panel.retry)).toMatchObject({ ok: false, code: 'starter_activation_repair_refused' });
+            expect(await event(panel.host)).toMatchObject({ status: 503 });
+            expect(await duties(copy.owner)).toEqual([original, pending]);
+            return { copy, panel };
+          };
+          await conflict('disputed');
+          const { copy: fenced, panel: refundPanel } = await conflict('fenced');
           expect(await refundPanel.decide(refundPanel.hold)).toMatchObject({ ok: true });
           expect(await refundPanel.decide(refundPanel.hold)).toMatchObject({ ok: true });
           expect(await refundPanel.decide(refundPanel.retry)).toMatchObject({ ok: false });

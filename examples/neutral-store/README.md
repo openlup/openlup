@@ -777,8 +777,11 @@ A Commerce operator can use **Retry pending groups**. The host checks the
 accepted purchase and original payment before registration. Registered groups
 resume from their saved terms. Active groups keep their subscription IDs.
 If the reply is lost, reopen the order and retry only if it still offers repair.
-Escalate missing evidence, unavailable methods or refund conflicts with the
-order ID, cadence and blocker. Never submit another checkout to repair activation.
+The paid positions and payment events remain visible after repair.
+If the original payment scope no longer matches, the order is read-only for
+group activation. A dispute or an unallocated provider refund blocks retries.
+Escalate these cases, missing evidence or unavailable methods with the order ID,
+cadence and blocker. Never submit another checkout to repair activation.
 
 **Hold for refund** permanently blocks activation of the selected pending group,
 including after a delayed payment event. Confirm its paid positions first. Send
