@@ -37,11 +37,10 @@ export async function upsertBillingProfile(
     : customerClient.from("customer_orderer_profiles").insert(row);
   const { error } = await query.select("id").single();
   if (error) throw error;
-  await recordEvent(
+  await recordBillingProfileEvent(
     store,
     clientId,
     "customer.billing_profile_upserted",
-    "customer_orderer_profile",
     input.profileId ?? null,
     input,
   );
@@ -60,15 +59,31 @@ export async function deleteBillingProfile(
     .eq("id", input.profileId)
     .eq("client_id", clientId);
   if (error) throw error;
-  await recordEvent(
+  await recordBillingProfileEvent(
     store,
     clientId,
     "customer.billing_profile_deleted",
-    "customer_orderer_profile",
     input.profileId,
     input,
   );
   return listBillingProfiles(store, clientId);
+}
+
+async function recordBillingProfileEvent(
+  store: CustomerAccountReadStore,
+  clientId: string,
+  eventType: string,
+  entityId: string | null,
+  payload: Record<string, unknown>,
+): Promise<void> {
+  try {
+    await recordEvent(store, clientId, eventType, "customer_orderer_profile", entityId, payload);
+  } catch (error) {
+    if (error && typeof error === "object" && (error as { code?: unknown }).code === "23505") {
+      return;
+    }
+    throw error;
+  }
 }
 
 async function clearDefaultBillingProfile(customerClient: SupabaseClient, clientId: string) {

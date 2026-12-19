@@ -58,7 +58,10 @@ describe("createCustomerPaymentMethodSetupHandler", () => {
     const res = createResponse();
     await createCustomerPaymentMethodSetupHandler(deps)(req(), res);
 
-    expect(deps.ensureCustomer).toHaveBeenCalledWith(expect.objectContaining({ metadata: expect.objectContaining({ clientId: CLIENT }) }));
+    expect(deps.ensureCustomer).toHaveBeenCalledWith(expect.objectContaining({
+      idempotencyKey: `account-card-customer:${CLIENT}`,
+      metadata: expect.objectContaining({ clientId: CLIENT }),
+    }));
     expect(deps.createSetupIntent).toHaveBeenCalledWith(expect.objectContaining({ customer: "cus_new" }));
     expect(res.status).toHaveBeenCalledWith(200);
   });

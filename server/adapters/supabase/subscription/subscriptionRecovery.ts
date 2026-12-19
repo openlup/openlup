@@ -91,6 +91,13 @@ export function createSupabaseSubscriptionRecoveryPort(
       if (caseError) throw new Error(`subscription_dunning_cases lookup failed: ${caseError.message ?? caseError.code ?? "failed"}`);
       if (!caseRow || typeof caseRow !== "object") return null;
       const caseRecord = caseRow as Record<string, unknown>;
+      const expectedStatus =
+        tokenEvidence.purpose === "repair_payment"
+          ? "open"
+          : tokenEvidence.purpose === "resume_subscription"
+            ? "expired"
+            : null;
+      if (!expectedStatus || readNullableString(caseRecord, "status") !== expectedStatus) return null;
       const subscriptionId = readString(caseRecord, "subscription_id");
 
       // Resolve the provider customer ref. The subscription's existing

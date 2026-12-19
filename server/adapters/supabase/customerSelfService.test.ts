@@ -218,7 +218,7 @@ describe("createSupabaseCustomerSelfServicePort pet idempotency", () => {
     const { client, state } = createFakeSelfServiceClient();
     const port = createSupabaseCustomerSelfServicePort({
       customerClient: client,
-      serviceClient: {} as unknown as SupabaseClient,
+      serviceClient: client,
     });
 
     const input = {
@@ -264,7 +264,7 @@ describe("createSupabaseCustomerSelfServicePort pet idempotency", () => {
     });
     const port = createSupabaseCustomerSelfServicePort({
       customerClient: client,
-      serviceClient: {} as unknown as SupabaseClient,
+      serviceClient: client,
     });
 
     await port.updatePet(USER_ID, {
@@ -282,6 +282,21 @@ describe("createSupabaseCustomerSelfServicePort pet idempotency", () => {
       idempotencyKey: "pet-update-1",
       bodyCondition: "ideal",
     });
+  });
+
+  it("writes and checks customer_account_events through serviceClient, never customerClient", async () => {
+    const { client: customerClient } = createFakeSelfServiceClient();
+    const { client: serviceClient, state } = createFakeSelfServiceClient();
+    const origFrom = customerClient.from.bind(customerClient);
+    customerClient.from = (table: string) => {
+      if (table === "customer_account_events") {
+        throw new Error("customerClient must not read or insert customer_account_events directly");
+      }
+      return origFrom(table);
+    };
+    const port = createSupabaseCustomerSelfServicePort({ customerClient, serviceClient });
+    await port.createPet(USER_ID, { idempotencyKey: "pet-svc-1", petType: "dog", name: "Burek" });
+    expect(state.events).toHaveLength(1);
   });
 });
 

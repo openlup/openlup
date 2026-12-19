@@ -95,7 +95,7 @@ export function createCustomerPaymentMethodSetupHandler({
       ?? (await ensureCustomer({
         clientId: resolution.clientId,
         metadata,
-        idempotencyKey: `account-card-customer:${resolution.subscriptionId}:${parsed.data.idempotencyKey}`,
+        idempotencyKey: `account-card-customer:${resolution.clientId}`,
       }));
 
     const setup = await createSetupIntent({

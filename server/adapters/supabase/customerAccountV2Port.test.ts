@@ -159,3 +159,75 @@ it("real ticket resolver denies a foreign order before PDF; native history owner
   expect(await createCustomerInvoiceHistoryReadModel({ ownsOrder: async () => true }).history(input)).toMatchObject({ kind: "unsupported", code: "host_binding_required" });
   expect(await createCustomerInvoiceHistoryReadModel({ ownsOrder: async () => true, readDocuments }).history(input)).toEqual({ kind: "found", ...input, documents: [] });
 });
+
+describe("requestInvoiceCorrection", () => {
+  it("writes customer_account_events via serviceClient and replays 23505 idempotently", async () => {
+    const customerInsert = vi.fn();
+    const customerClient = {
+      from(table: string) {
+        if (table === "customer_account_events") {
+          return { insert: customerInsert };
+        }
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({ maybeSingle: () => Promise.resolve({ data: { id: "ord-1" }, error: null }) }),
+              maybeSingle: () => Promise.resolve({ data: { id: "c1" }, error: null }),
+            }),
+          }),
+        };
+      },
+    } as unknown as SupabaseClient;
+
+    let insertCount = 0;
+    const serviceClient = {
+      from(table: string) {
+        if (table === "accounting_invoices") {
+          return {
+            select: () => ({
+              eq: () => ({
+                maybeSingle: () => Promise.resolve({ data: invoiceRow(), error: null }),
+              }),
+            }),
+          };
+        }
+        if (table === "customer_account_events") {
+          return {
+            insert: () => ({
+              select: () => ({
+                single: async () => {
+                  insertCount += 1;
+                  if (insertCount === 1) return { data: { id: "evt-1" }, error: null };
+                  return { data: null, error: { code: "23505", message: "duplicate key" } };
+                },
+              }),
+            }),
+            select: () => ({
+              eq: () => ({
+                eq: () => ({
+                  eq: () => ({
+                    maybeSingle: async () => ({ data: { id: "evt-1" }, error: null }),
+                  }),
+                }),
+              }),
+            }),
+          };
+        }
+        throw new Error(`unexpected table ${table}`);
+      },
+    } as unknown as SupabaseClient;
+
+    const port = createSupabaseCustomerAccountV2Port({ customerClient, serviceClient });
+    const req = {
+      idempotencyKey: "corr-idem-1",
+      invoiceId: "inv-1",
+      reason: "wrong_tax_id",
+      requestedFields: ["taxId"],
+      note: "NIP update",
+    };
+
+    await expect(port.requestInvoiceCorrection("u1", req)).resolves.toMatchObject({ eventId: "evt-1" });
+    await expect(port.requestInvoiceCorrection("u1", req)).resolves.toMatchObject({ eventId: "evt-1" });
+    expect(customerInsert).not.toHaveBeenCalled();
+  });
+});
