@@ -217,8 +217,10 @@ and direct API clients can use independent keys. Compare the returned item ID
 and quantity against existing requests before submitting another request.
 
 Apply the portable `20261219231500_commerce_return_receipts.sql` migration
-before deploying the host. In **Returns**, check the approved request against
-the parcel, select its condition and confirm only if all listed positions
+before deploying the host. Add all positions before approving or rejecting a
+request. The decision locks its contents. In **Returns**, use **Next** to find
+older requests. Check the approved request against the parcel, select its
+condition and confirm only if all listed positions
 and counts match. A note or approval leaves the receipt time empty. For a
 discrepancy, keep the request open and contact the buyer. After an uncertain
 response, refresh the list or retry the same contents as the same operator.

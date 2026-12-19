@@ -5,8 +5,9 @@ import type { AdminWorkspaceExtensions, StoreAdminActionDescriptor } from './adm
 import { callAdminOp, isAbortedResult } from './api.ts';
 
 export function ReturnsView({ locale, onUnauthorized, canRefund }: { readonly canRefund: boolean; readonly locale: Locale; readonly onUnauthorized: () => void }) {
-  type Request = OperationValue<'operator.returnsList'>['returns'][number];
-  const [rows, setRows] = useState<Request[]>([]);
+  type Queue = OperationValue<'operator.returnsList'>;
+  type Request = Queue['returns'][number];
+  const [queue, setQueue] = useState<Queue>({ returns: [], page: 1, pageSize: 25, totalCount: 0 });
   const pl = (locale as string) === 'pl';
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -21,24 +22,19 @@ export function ReturnsView({ locale, onUnauthorized, canRefund }: { readonly ca
     };
   }, []);
 
-  const load = useCallback(async (signal?: AbortSignal) => {
-    const controller = signal ? null : new AbortController();
-    const effective = signal ?? controller!.signal;
-    if (controller) {
-      abortRef.current?.abort();
-      abortRef.current = controller;
-    }
-    const res = await callAdminOp('operator.returnsList', { page: 1, pageSize: 25, locale }, { signal: effective });
-    if (!mountedRef.current || isAbortedResult(res, effective)) return;
+  const load = useCallback(async (page: number) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setBusy(true);
+    const res = await callAdminOp('operator.returnsList', { page, pageSize: 25, locale }, { signal: controller.signal });
+    if (!mountedRef.current || controller.signal.aborted) return;
+    setBusy(false);
     if (!res.ok) { if (res.code === 'operator_required') onUnauthorized(); else setMsg(res.code); return; }
-    setRows((res.value as { returns: typeof rows }).returns);
+    setQueue(res.value as Queue);
   }, [locale, onUnauthorized]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
-  }, [load]);
+  useEffect(() => { void load(1); }, [load]);
 
   async function transition(op: 'operator.returnApprove' | 'operator.returnReject' | 'operator.returnRecordReceipt' | 'operator.returnIssueRefund',
     row: Request, condition?: string) {
@@ -56,7 +52,7 @@ export function ReturnsView({ locale, onUnauthorized, canRefund }: { readonly ca
     setBusy(false);
     if (!res.ok && res.code === 'operator_required') return onUnauthorized();
     setMsg(res.ok ? (res.value as { status: string }).status : res.code);
-    if (res.ok) await load();
+    if (res.ok) await load(queue.page);
   }
 
   return h('section', { className: 'panel', 'data-testid': 'admin-returns-view' },
@@ -64,7 +60,7 @@ export function ReturnsView({ locale, onUnauthorized, canRefund }: { readonly ca
     !canRefund ? h('p', null, (locale as string) === 'pl' ? 'Nie skonfigurowano zwrotów pieniędzy.' : 'Refund settlement is not connected.') : null,
     msg ? h('p', { role: 'status' }, msg) : null,
     h('ul', null,
-      rows.map(r => h('li', { key: r.returnRequestId, 'data-return-id': r.returnRequestId },
+      queue.returns.map(r => h('li', { key: r.returnRequestId, 'data-return-id': r.returnRequestId },
         `${r.returnRequestId} · ${r.orderId} · ${r.status} · ${r.reasonCode}`,
         r.lines.map(line => h('p', { key: line.orderItemId }, `${line.sku ?? ''} × ${line.quantity} · ${line.orderItemId}`)),
         r.status === 'requested' ? h('div', null,
@@ -89,6 +85,12 @@ export function ReturnsView({ locale, onUnauthorized, canRefund }: { readonly ca
           ? h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnIssueRefund', r) }, 'Issue refund') : null,
       )),
     ),
+    queue.page > 1 || queue.totalCount > queue.pageSize ? h('nav', { className: 'section-nav', 'aria-label': pl ? 'Strony zwrotów' : 'Return pages' },
+      h('button', { type: 'button', disabled: busy || queue.page === 1, onClick: () => void load(queue.page - 1) },
+        pl ? 'Poprzednia' : 'Previous'),
+      h('span', null, queue.page),
+      h('button', { type: 'button', disabled: busy || queue.page * queue.pageSize >= queue.totalCount, onClick: () => void load(queue.page + 1) },
+        pl ? 'Następna' : 'Next')) : null,
   );
 }
 
