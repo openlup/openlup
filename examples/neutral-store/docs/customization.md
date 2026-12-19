@@ -318,7 +318,7 @@ Use the sandbox payment adapter for this profile.
 
 For US net prices, apply `20261207140029_checkout_group_obligations.sql`
 before updating the host and renewal worker together. Use the same three
-offer and acquisition settings above with the reference Stripe test card
+offer and acquisition settings above with the reference test card
 adapter described in the previous section. Leave `offlineMixedCard` unset.
 Include only subscriptions across two or more intervals. A whole box
 can take one interval and a loose product another. The US grouped flow

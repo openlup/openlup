@@ -1694,7 +1694,21 @@ it('binds a mixed test card capture to its original card and renews only the rec
       const duties = async () => (await installer!.query(`SELECT cadence_days AS days, status, subscription_id AS id,
         payment_method_ref_id AS method, acceptance_id AS consent, source_ordinals AS items
         FROM public.subscription_purchase_groups WHERE order_id=$1 ORDER BY cadence_days`, [orderId])).rows;
-      if (!box) {
+      const otherMethod = 'pm_test_other_' + cardBuyer;
+      const rotateDefault = () => installer!.query(`SELECT public.payment_method_ref_upsert($1,
+        (SELECT client_id FROM public.commerce_orders WHERE id=$2),NULL,$3,'card',$4,$5,NULL,
+        'active',true,NULL,'{}','{}')`, [randomUUID(), orderId, referenceCardProvider, capture.customer, otherMethod]);
+      if (box) {
+        // The card is saved but the acceptance write has not committed yet.
+        const lock = await installer!.connect();
+        try {
+          await lock.query('BEGIN');
+          await lock.query('LOCK TABLE public.subscription_terms_acceptances IN SHARE MODE');
+          expect(await event()).toMatchObject({ status: 503 });
+        } finally { await lock.query('ROLLBACK'); lock.release(); }
+        await rotateDefault();
+        expect(await repairPaidActivation(runtime, config, orderId)).toMatchObject({ renewalAttachment: 'complete' });
+      } else {
         // An unchanged initial amount cannot authorize a different second cadence.
         await expect(installer!.query(`SELECT public.commerce_create_order_draft_with_outbox($1,
           jsonb_set(metadata->'quoteSnapshot','{quote,context,renewalGroups,1,cadenceDays}','84'),
@@ -1734,8 +1748,10 @@ it('binds a mixed test card capture to its original card and renews only the rec
       const customer = (await installer!.query(`UPDATE public.clients SET principal_id=$2
         WHERE id=(SELECT client_id FROM public.subscriptions WHERE id=$1) RETURNING id`, [long.id, principal])).rows[0].id;
       if (!box) {
-        await runtime!.query(`SELECT public.payment_method_ref_upsert($1,$2,NULL,$3,'card',$4,$5,NULL,
-          'active',true,NULL,'{}','{}')`, [randomUUID(), customer, referenceCardProvider, capture.customer, 'pm_test_other']);
+        await rotateDefault();
+        expect(await paymentEvent(capture, true)()).toMatchObject({ status: 200 });
+        expect((await installer!.query('SELECT active FROM public.payment_method_refs WHERE provider_method_ref=$1',
+          [otherMethod])).rows).toEqual([{ active: true }]);
         await expect(runtime!.query('SELECT public.payment_method_ref_switch_active($1,$2,$3)',
           [randomUUID(), short.method, long.id])).rejects.toThrow('subscription_group_method_bound');
         expect((await runtime!.query(`SELECT public.subscription_method_health_read(id)->>'payment_method_ref_id' AS current
@@ -1790,6 +1806,9 @@ it('binds a mixed test card capture to its original card and renews only the rec
         expect(await paymentEvent(attempts[start + 5]!)()).toMatchObject({ status: 200 });
       }
       await runtime!.query("SELECT public.payment_method_ref_deactivate($1,$2,'test')", [randomUUID(), short.method]);
+      // Neither a replay nor a new event ID can grant new consent.
+      expect(await event()).toMatchObject({ status: 200 });
+      expect(await paymentEvent(capture, true)()).toMatchObject({ status: 200 });
       expect((await runtime!.query(`SELECT public.subscription_method_has_recorded_ref(id) AS recorded,
         public.subscription_method_chargeable_unattended(id,now()) AS chargeable,
         public.subscription_method_health_read(id)->>'payment_method_ref_id' AS current FROM unnest($1::uuid[]) AS u(id)`, [ids])).rows)

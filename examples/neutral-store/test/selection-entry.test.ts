@@ -1,3 +1,4 @@
+import { referenceCardProvider } from '../host/us-exclusive-tax.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -192,7 +193,7 @@ test('US test checkout admits independent recurring products and whole boxes wit
   const config = withCadences([28, 56], 28);
   Object.assign(config.market, { country: 'US', currency: 'USD' });
   Object.assign(config.purchase, { taxBasis: 'tax_exclusive', taxExclusive: {
-    mode: 'test', channelKey: 'stripe', providerKey: 'stripe', installationRef: 'demo', paymentAccountRef: 'test',
+    mode: 'test', channelKey: referenceCardProvider, providerKey: referenceCardProvider, installationRef: 'demo', paymentAccountRef: 'test',
   } });
   config.offer.purchaseSelectionVersion = 2;
   config.quote.acquisition.enabled = false;

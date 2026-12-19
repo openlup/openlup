@@ -536,6 +536,16 @@ export async function composeNativeBindings(connectionString: string, origin: Or
               const permitted = context.paymentChannel === 'offline_card' ? offlineMixedCard
                 : context.paymentChannel === referenceCardProvider && mode === 'test' && matchesMixedPaymentScope(context, config, adapter);
               if (!methodRef || !permitted) return;
+              // A duplicate success needs no repair once every obligation is
+              // attached or refunded. Its original card may since have been revoked.
+              if (Array.isArray(context.renewalGroups)) {
+                const { rows: [receipt] } = await pool.query(
+                  `SELECT count(*)=$2 AND bool_and(status IN ('active','refunded')) AS complete
+                   FROM public.subscription_purchase_group_links($1,NULL)`,
+                  [order.id, context.renewalGroups.length],
+                );
+                if (receipt?.complete) return;
+              }
               const result = await repairPaidActivation(pool, config, order.id);
               if (result?.renewalAttachment !== 'complete') throw new Error('starter_renewal_attachment_pending');
               return;

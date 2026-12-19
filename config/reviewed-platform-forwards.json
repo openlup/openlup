@@ -17607,7 +17607,7 @@
     },
     {
       "path": "db/platform/migrations/20261207140029_checkout_group_obligations.sql",
-      "sha256": "e269062543a8645aed84a0d748ed6d616999eeb5799cf4ac914c34c8edf7da55",
+      "sha256": "544c2d0c2a174f0745c7e643a28926ce6a66a7dadd34c7df6b26cf5f4818a8c0",
       "functions": [
         {
           "signature": "public.commerce_checkout_payment_scope_v1(uuid)",
@@ -17627,12 +17627,12 @@
         {
           "signature": "public.payment_method_ref_upsert(text,uuid,uuid,text,text,text,text,text,text,boolean,timestamptz,jsonb,jsonb)",
           "beforeSha256": "838b2132c04e565d5950128242651114174f9e231481be782828e2d922665022",
-          "afterSha256": "698c0c8c0b84ef46b4976d839f3a11dd08d701d2fab0980537ce8cd39892e38e"
+          "afterSha256": "38afdd1784b4c0e434b84ab2dbf108b78efff1cbe1cf5e06ac8c923b275dc4f6"
         },
         {
           "signature": "public.payment_method_ref_switch_active(text,uuid,uuid)",
           "beforeSha256": "c43e61e409303863e3e4879ae0bde655688e09d0cc88552a1caec720a3116a44",
-          "afterSha256": "0863502d9e93051ebe0bb1dab61c9e3b0b2330e855b2c038fdf8e3fba9553e17"
+          "afterSha256": "34632da9a0b2ce184668ea1e2818e5e2463d0ac48ce0b3f30254218d938a4d98"
         },
         {
           "signature": "public.subscription_method_has_recorded_ref(uuid)",
@@ -17667,7 +17667,7 @@
         {
           "signature": "public.subscription_register_purchase_groups(text,uuid,text,integer,jsonb)",
           "beforeSha256": "ed0ab1dcd13d8ba14d4408ae603730029b0afff06e983b5232aaa1e00c2f770f",
-          "afterSha256": "b2734d2f99cb39b90c6c1c1a0b2d0c605aa1d140339dac9d8dff3d11814d608a"
+          "afterSha256": "579f09cf6e08c83f8f2375c9dfdef775a54cd76e4ef0ba09fcae0377a9a0d4f5"
         },
         {
           "signature": "public.subscription_write_purchase_group(public.commerce_orders,public.subscription_purchase_groups,timestamptz)",
@@ -17682,7 +17682,7 @@
         {
           "signature": "public.subscription_guard_group_method()",
           "beforeSha256": null,
-          "afterSha256": "83a1adae6e477e18ce7afa052b712b808e415de344632f6d2ca2c554c8dc98a3"
+          "afterSha256": "27714bea115e4eb2cffbf84fcc7d08ab70869e46fe7ac645c023c601550dda27"
         },
         {
           "signature": "public.subscription_active_method_id(uuid)",

@@ -442,12 +442,18 @@ CREATE INDEX subscription_purchase_groups_method ON public.subscription_purchase
 CREATE FUNCTION public.subscription_guard_group_method() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
+  IF NOT EXISTS (SELECT FROM public.subscription_purchase_groups WHERE payment_method_ref_id=OLD.id) THEN
+    RETURN NEW;
+  END IF;
   IF (NEW.subscription_id,NEW.client_id,NEW.provider_kind,NEW.method_kind,NEW.provider_customer_ref,NEW.provider_method_ref)
       IS DISTINCT FROM
-     (OLD.subscription_id,OLD.client_id,OLD.provider_kind,OLD.method_kind,OLD.provider_customer_ref,OLD.provider_method_ref)
-    AND EXISTS (SELECT FROM public.subscription_purchase_groups WHERE payment_method_ref_id=OLD.id) THEN
+     (OLD.subscription_id,OLD.client_id,OLD.provider_kind,OLD.method_kind,OLD.provider_customer_ref,OLD.provider_method_ref) THEN
     RAISE EXCEPTION 'subscription_group_method_bound' USING ERRCODE='22023';
   END IF;
+  -- The locked row wins over a stale lifecycle read or another success event.
+  -- Neither supplies new authority to reactivate a revoked group credential.
+  IF NOT OLD.active AND NEW.active THEN RETURN OLD; END IF;
+  NEW.expires_at:=coalesce(NEW.expires_at,OLD.expires_at);
   RETURN NEW;
 END;
 $$;
@@ -505,12 +511,14 @@ BEGIN
   IF receipt.request_fingerprint IS DISTINCT FROM fingerprint THEN RAISE EXCEPTION 'payment_method_ref_idempotency_conflict' USING ERRCODE='23505'; END IF;
   RETURN jsonb_set(receipt.response_payload,'{paymentMethodRef,replayed}','true'::jsonb,true);
  END IF;
- IF p_active THEN
+ IF p_active AND p_subscription_id IS NULL THEN
+  -- Serialize account rotations and capture binding before locking methods.
+  PERFORM 1 FROM public.clients WHERE id=p_client_id FOR NO KEY UPDATE;
+ ELSIF p_active THEN
+  -- The unique active subscription index requires rotating before insert.
   SELECT id INTO target_id FROM public.payment_method_refs WHERE provider_kind=btrim(p_provider_kind) AND provider_method_ref=btrim(p_provider_method_ref);
   UPDATE public.payment_method_refs SET active=false,deactivated_at=now(),updated_at=now()
-   WHERE (target_id IS NULL OR id<>target_id) AND ((p_subscription_id IS NOT NULL AND subscription_id=p_subscription_id)
-    OR (p_subscription_id IS NULL AND client_id=p_client_id AND subscription_id IS NULL
-      AND NOT EXISTS (SELECT FROM public.subscription_purchase_groups g WHERE g.payment_method_ref_id=payment_method_refs.id)));
+   WHERE id IS DISTINCT FROM target_id AND subscription_id=p_subscription_id;
  END IF;
  INSERT INTO public.payment_method_refs(client_id,subscription_id,provider_kind,method_kind,provider_customer_ref,provider_method_ref,
   provider_mandate_ref,status,active,expires_at,consent_snapshot,raw_provider_payload)
@@ -526,6 +534,28 @@ BEGIN
  response:=jsonb_build_object('paymentMethodRef',jsonb_build_object('id',method.id,'clientId',method.client_id,'subscriptionId',method.subscription_id,
   'providerKind',method.provider_kind,'methodKind',method.method_kind,'providerMethodRef',method.provider_method_ref,'status',method.status,'active',method.active,'replayed',NOT inserted));
  INSERT INTO public.payment_method_ref_receipts(scope,idempotency_key,request_fingerprint,response_payload) VALUES(scope_key,p_idempotency_key,fingerprint,response);
+ IF method.active AND method.subscription_id IS NULL THEN
+  -- Bind the captured method in the same transaction as its verified receipt.
+  -- Terms acceptance and registration may be interrupted after this commit.
+  IF method.method_kind='card' AND starts_with(p_idempotency_key,'provider-webhook:'||method.provider_kind||':')
+    AND right(p_idempotency_key,length(':method-ref'))=':method-ref' THEN
+   UPDATE public.subscription_purchase_groups g SET payment_method_ref_id=method.id
+     FROM public.payment_provider_attempt_evidence e
+     JOIN public.commerce_settlement_intents i ON i.id=e.settlement_intent_id
+     WHERE e.provider=method.provider_kind
+       AND e.provider_event_id=substr(left(p_idempotency_key,-length(':method-ref')),length('provider-webhook:'||method.provider_kind||':')+1)
+       AND e.signature_verified AND e.event_type='payment.succeeded'
+       AND i.channel_key=method.provider_kind AND i.order_id=g.order_id
+       AND g.status='pending' AND g.payment_method_ref_id IS NULL AND g.purchase_facts IS NULL
+       AND public.commerce_checkout_offline_card_method(i.id)=method.provider_method_ref;
+  END IF;
+  -- A group refresh is independent of the customer's ordinary default.
+  IF NOT EXISTS (SELECT FROM public.subscription_purchase_groups WHERE payment_method_ref_id=method.id) THEN
+   UPDATE public.payment_method_refs SET active=false,deactivated_at=now(),updated_at=now()
+     WHERE id<>method.id AND client_id=method.client_id AND subscription_id IS NULL
+       AND NOT EXISTS (SELECT FROM public.subscription_purchase_groups g WHERE g.payment_method_ref_id=payment_method_refs.id);
+  END IF;
+ END IF;
  RETURN response;
 END; $$;
 
@@ -534,11 +564,15 @@ RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg
 DECLARE method public.payment_method_refs;
 BEGIN
  IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' OR p_method_ref_id IS NULL THEN RAISE EXCEPTION 'payment_method_ref_switch_invalid_input' USING ERRCODE='22023'; END IF;
+ IF p_subscription_id IS NULL THEN
+  PERFORM 1 FROM public.clients WHERE id=(SELECT client_id FROM public.payment_method_refs WHERE id=p_method_ref_id) FOR NO KEY UPDATE;
+ END IF;
  SELECT * INTO method FROM public.payment_method_refs WHERE id=p_method_ref_id FOR UPDATE;
  IF NOT FOUND THEN RAISE EXCEPTION 'payment_method_ref_not_found' USING ERRCODE='22023'; END IF;
  IF method.status<>'active' OR (method.expires_at IS NOT NULL AND method.expires_at<=now()) THEN RAISE EXCEPTION 'payment_method_ref_cannot_become_active' USING ERRCODE='22023'; END IF;
  UPDATE public.payment_method_refs SET active=false,deactivated_at=now(),updated_at=now() WHERE id<>method.id AND
   ((p_subscription_id IS NOT NULL AND subscription_id=p_subscription_id) OR (p_subscription_id IS NULL AND client_id=method.client_id AND subscription_id IS NULL
+      AND NOT EXISTS (SELECT FROM public.subscription_purchase_groups g WHERE g.payment_method_ref_id=method.id)
       AND NOT EXISTS (SELECT FROM public.subscription_purchase_groups g WHERE g.payment_method_ref_id=payment_method_refs.id)));
  UPDATE public.payment_method_refs SET active=true,subscription_id=coalesce(p_subscription_id,subscription_id),deactivated_at=NULL,updated_at=now()
  WHERE id=method.id RETURNING * INTO method;
@@ -762,6 +796,9 @@ BEGIN
   PERFORM public.subscription_renewal_registration__purchase_selection(purchase,p_facts);
   IF purchase.catalog_acceptance IS NOT NULL THEN PERFORM public.catalog_order_acceptance_final(p_order_id); END IF;
   FOR duty IN SELECT * FROM public.subscription_purchase_groups WHERE order_id=p_order_id ORDER BY cadence_days FOR UPDATE LOOP
+    IF duty.payment_method_ref_id IS DISTINCT FROM card.id THEN
+      RAISE EXCEPTION 'subscription_renewal_purchase_conflict' USING ERRCODE='23505';
+    END IF;
     SELECT p INTO STRICT plan FROM jsonb_array_elements(purchase.metadata#>'{orderDraftSnapshot,context,renewalGroups}') p
       WHERE p->'cadenceDays'=to_jsonb(duty.cadence_days);
     SELECT jsonb_agg(l ORDER BY i),jsonb_agg(p ORDER BY i) FILTER (WHERE p IS NOT NULL) INTO lines,pricing
@@ -771,8 +808,8 @@ BEGIN
     facts:=p_facts||jsonb_build_object('cadenceDays',duty.cadence_days,'shippingAmountMinor',plan->'shippingMinor','lines',lines);
     IF pricing IS NOT NULL THEN facts:=jsonb_set(facts,'{renewalTerms,linePricing}',pricing); END IF;
     IF duty.purchase_facts IS NOT NULL THEN
-      IF (duty.purchase_facts,duty.acceptance_id,duty.edit_window_hours,duty.payment_method_ref_id) IS DISTINCT FROM
-        (facts,acceptance,coalesce(p_edit_window_hours,72),card.id) THEN
+      IF (duty.purchase_facts,duty.acceptance_id,duty.edit_window_hours) IS DISTINCT FROM
+        (facts,acceptance,coalesce(p_edit_window_hours,72)) THEN
         RAISE EXCEPTION 'subscription_renewal_purchase_conflict' USING ERRCODE='23505';
       END IF;
       -- Registration and activation commit separately. If another order won
@@ -783,7 +820,7 @@ BEGIN
           WHERE order_id=p_order_id AND cadence_days=duty.cadence_days;
       END IF;
     ELSIF activation.state<>'compensated' THEN
-      UPDATE public.subscription_purchase_groups SET purchase_facts=facts,acceptance_id=acceptance,payment_method_ref_id=card.id,
+      UPDATE public.subscription_purchase_groups SET purchase_facts=facts,acceptance_id=acceptance,
         activation_key=p_key,edit_window_hours=coalesce(p_edit_window_hours,72)
         WHERE order_id=p_order_id AND cadence_days=duty.cadence_days;
     END IF;
