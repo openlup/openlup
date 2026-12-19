@@ -1651,10 +1651,10 @@ it('binds a mixed test card capture to its original card and renews only the rec
     // Same installed checkout, with a choice box and a discounted loose unit of a component.
     // The card proof uses one disposable store. Keep different buyer and method
     // references for each initial capture, then assert the two children share it.
-    async function purchaseGroups(box: boolean) {
+    async function purchaseGroups(box: boolean, fenceBeforeReceipt = false) {
       commandKey = randomUUID();
       const start = attempts.length;
-      cardBuyer = box ? 'box_groups' : 'plain_groups';
+      cardBuyer = fenceBeforeReceipt ? 'fenced_groups' : box ? 'box_groups' : 'plain_groups';
       const other = config.offer.products[1]!.sku;
       await setPrice(other, 1053); // $10 net after the ordinary recurring price adjustment.
       const base = box ? {
@@ -1694,6 +1694,41 @@ it('binds a mixed test card capture to its original card and renews only the rec
       const duties = async () => (await installer!.query(`SELECT cadence_days AS days, status, subscription_id AS id,
         payment_method_ref_id AS method, acceptance_id AS consent, source_ordinals AS items
         FROM public.subscription_purchase_groups WHERE order_id=$1 ORDER BY cadence_days`, [orderId])).rows;
+      if (fenceBeforeReceipt) {
+        const { resolveNativePurchaseGroupRefund } =
+          require('@openlup/platform/subscriptions') as typeof import('@openlup/platform/subscriptions');
+        const captures = async () => (await installer!.query(`SELECT i.id FROM public.commerce_settlement_intents i
+          JOIN public.payment_truth_events e ON e.settlement_intent_id=i.id
+          WHERE i.order_id=$1 AND i.status='settled' AND e.state='settled' AND e.outcome='captured'`, [orderId])).rows;
+        // Settlement commits before the method receipt. Fence only the long group in that gap.
+        await installer!.query(`ALTER TABLE public.payment_method_ref_receipts ADD CONSTRAINT fixture_method_fault
+          CHECK (idempotency_key NOT LIKE 'provider-webhook:%:method-ref') NOT VALID`);
+        try {
+          expect(await event()).toMatchObject({ status: 503 });
+          expect(await captures()).toEqual([{ id: capture.metadata.paymentIntentId }]);
+          expect(await duties()).toMatchObject([28, 56].map(days => ({ days, status: 'pending', method: null, consent: null })));
+          expect(await resolveNativePurchaseGroupRefund(runtime!, orderId, 56)).toEqual({
+            status: 'refund_required', lines: [{ sourceOrdinal: 2, quantity: 1 }],
+          });
+        } finally {
+          await installer!.query('ALTER TABLE public.payment_method_ref_receipts DROP CONSTRAINT fixture_method_fault');
+        }
+        // The host requests redelivery until the refund is reconciled.
+        expect(await event()).toMatchObject({ status: 503 });
+        const [short, long] = await duties();
+        expect(short).toMatchObject({ days: 28, status: 'active', id: expect.any(String),
+          method: expect.any(String), consent: expect.any(String) });
+        expect(long).toMatchObject({ days: 56, status: 'refund_required', id: null, method: short.method, consent: short.consent });
+        expect(await event()).toMatchObject({ status: 503 });
+        expect(await repairPaidActivation(runtime, config, orderId)).toMatchObject({
+          renewalAttachment: 'pending', subscriptionId: short.id,
+        });
+        expect(await duties()).toEqual([short, long]);
+        expect(await captures()).toEqual([{ id: capture.metadata.paymentIntentId }]);
+        expect(attempts).toHaveLength(start + 1);
+        config.offer.independentRenewals = false;
+        return;
+      }
       const otherMethod = 'pm_test_other_' + cardBuyer;
       const rotateDefault = () => installer!.query(`SELECT public.payment_method_ref_upsert($1,
         (SELECT client_id FROM public.commerce_orders WHERE id=$2),NULL,$3,'card',$4,$5,NULL,
@@ -1960,6 +1995,7 @@ it('binds a mixed test card capture to its original card and renews only the rec
     }
     createResponse = {};
     await purchaseGroups(false);
+    await purchaseGroups(false, true);
     cardBuyer = 'mixed';
     await purchaseBox();
     await purchaseGroups(true);

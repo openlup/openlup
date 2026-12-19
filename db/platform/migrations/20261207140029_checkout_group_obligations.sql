@@ -537,6 +537,8 @@ BEGIN
  IF method.active AND method.subscription_id IS NULL THEN
   -- Bind the captured method in the same transaction as its verified receipt.
   -- Terms acceptance and registration may be interrupted after this commit.
+  -- A refund fence blocks activation only. Every group needs the paid order's
+  -- method evidence so a pending sibling can still register on replay.
   IF method.method_kind='card' AND starts_with(p_idempotency_key,'provider-webhook:'||method.provider_kind||':')
     AND right(p_idempotency_key,length(':method-ref'))=':method-ref' THEN
    UPDATE public.subscription_purchase_groups g SET payment_method_ref_id=method.id
@@ -546,7 +548,7 @@ BEGIN
        AND e.provider_event_id=substr(left(p_idempotency_key,-length(':method-ref')),length('provider-webhook:'||method.provider_kind||':')+1)
        AND e.signature_verified AND e.event_type='payment.succeeded'
        AND i.channel_key=method.provider_kind AND i.order_id=g.order_id
-       AND g.status='pending' AND g.payment_method_ref_id IS NULL AND g.purchase_facts IS NULL
+       AND g.payment_method_ref_id IS NULL AND g.purchase_facts IS NULL
        AND public.commerce_checkout_offline_card_method(i.id)=method.provider_method_ref;
   END IF;
   -- A group refresh is independent of the customer's ordinary default.

@@ -17607,7 +17607,7 @@
     },
     {
       "path": "db/platform/migrations/20261207140029_checkout_group_obligations.sql",
-      "sha256": "544c2d0c2a174f0745c7e643a28926ce6a66a7dadd34c7df6b26cf5f4818a8c0",
+      "sha256": "6b7d56975a7b415b4526d448f532158632093610ff20f67affff284f55fa9e23",
       "functions": [
         {
           "signature": "public.commerce_checkout_payment_scope_v1(uuid)",
@@ -17627,7 +17627,7 @@
         {
           "signature": "public.payment_method_ref_upsert(text,uuid,uuid,text,text,text,text,text,text,boolean,timestamptz,jsonb,jsonb)",
           "beforeSha256": "838b2132c04e565d5950128242651114174f9e231481be782828e2d922665022",
-          "afterSha256": "38afdd1784b4c0e434b84ab2dbf108b78efff1cbe1cf5e06ac8c923b275dc4f6"
+          "afterSha256": "9bf4f3cef74dbb5bc7686201ae1fb7bc731b6d91b42cc2c5a00b0cdf26fbf7cc"
         },
         {
           "signature": "public.payment_method_ref_switch_active(text,uuid,uuid)",
