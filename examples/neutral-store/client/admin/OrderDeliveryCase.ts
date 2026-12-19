@@ -2,6 +2,7 @@ import { createElement as h, useEffect, useRef, useState, type FormEvent } from 
 import { copy } from '../../owned/copy.ts';
 import type { Locale } from '../../shared/locales.ts';
 import { act, actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction, type OperationValue } from '../api.ts';
+import { confirmCarrierCancellation } from '../forms.ts';
 import type { OmsOrderDetailPayload } from './OrderDetailDrawer.ts';
 
 type Parcel = OperationValue<'operator.shipment'>['order'];
@@ -39,14 +40,14 @@ export function OrderDeliveryCase({ detail, locale, disabled, lock, finish }: {
     ['replacement', t.requestReplacement, ['paid', 'fulfillment_pending', 'fulfilled'].includes(detail.status)
       && detail.activeHoldReasons.every(reason => reason === 'fulfillment_exception')
       && !((detail.replacementChain?.sequenceNo ?? 0) > 0 && ['created', 'label_pending'].includes(String(detail.fulfillment.status)))],
-    ['cancelFulfillment', t.cancelFulfillment, !held && permissions.cancelFulfillment.allowed],
+    ['cancelFulfillment', t.cancelFulfillment, Boolean(parcel?.cancellationScope)],
   ];
 
   async function review() {
     lock(true);
     setBusy(true);
     setMessage('');
-    const result = await actWithNewKey('operator.shipment', { shipmentRef, locale });
+    const result = await actWithNewKey('operator.shipment', { orderRef, locale });
     if (!mounted.current) return;
     setBusy(false);
     if (!result.ok || result.value.order.id !== shipmentRef || result.value.order.orderId !== orderRef
@@ -80,7 +81,7 @@ export function OrderDeliveryCase({ detail, locale, disabled, lock, finish }: {
       const providerTrackingId = text('providerTrackingId');
       const providerKind = text('providerKind');
       const request = action === 'replacement' ? { orderRef, expectedShipmentRef: parcel.id, confirmed: true, reason, locale }
-        : action === 'cancelFulfillment' ? { ...target, reason }
+        : action === 'cancelFulfillment' ? { ...target, reason, scope: parcel.cancellationScope }
           : action === 'label' ? { ...target, providerKind, providerTrackingId }
             : action === 'delivery' ? { ...target, status, ...(parcel.providerTrackingId && { providerTrackingId: parcel.providerTrackingId }) }
               : target;
@@ -132,7 +133,9 @@ export function OrderDeliveryCase({ detail, locale, disabled, lock, finish }: {
             h('option', { value: 'exception' }, t.shipmentException), h('option', { value: 'delivered' }, t.shipmentDelivered))) : null),
         h('label', null, h('input', { type: 'checkbox', disabled: locked, required: true, checked: confirmed,
           onChange: e => setConfirmed(e.currentTarget.checked) }),
-        action === 'replacement' ? t.replacementConfirm : action === 'cancelFulfillment' ? t.fulfillmentCancelConfirm : t.shipmentConfirm),
+        action === 'replacement' ? t.replacementConfirm : action === 'cancelFulfillment'
+          ? parcel.cancellationScope === 'order' ? confirmCarrierCancellation(pl) : t.fulfillmentCancelConfirm
+          : t.shipmentConfirm),
         h('button', { type: 'submit', disabled: busy || disabled || !confirmed }, retry.current ? t.retry : actionTitle),
       ) : null),
     message ? h('p', { role: 'alert' }, message) : null,

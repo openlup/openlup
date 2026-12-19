@@ -686,8 +686,19 @@ Choose **Review current parcel** to check the accepted destination, carrier
 and tracking number. A subscription address edit applies to future orders.
 Record label evidence and handoff only after checking the parcel. Record
 delivery only when the parcel reached the customer. A hold blocks new labels
-and handoffs. Cancellation remains subject to carrier and reservation checks.
-If the response is lost, retry the same request in the open drawer.
+and handoffs. If the response is lost, retry the same request in the open drawer.
+
+Before a label is issued, cancelling an undispatched parcel releases its
+recorded reservations and leaves the order and any hold in place. For a
+paid one-time order with a carrier exception, first resolve all holds.
+Only confirm cancellation if you intend to **cancel the entire order**
+and release its outstanding reservations. This does **not** refund payment.
+The native command requires carrier confirmation before cancelling the order.
+
+Both forms send the reviewed `operator.shipment` cancellation scope to
+`operator.cancelFulfillment` as `scope` (`parcel` or `order`). Omitting
+it permits only parcel cancellation. The host checks the recorded effect
+before commit and on replay. If the scope changed, review the parcel again.
 
 A replacement copies the predecessor's destination. The drawer sends
 `expectedShipmentRef` to `operator.replacement` and the host rolls back if

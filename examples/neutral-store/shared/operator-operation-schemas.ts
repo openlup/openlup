@@ -82,14 +82,16 @@ const shipment = z.object({ id: guid, orderId: guid, clientId: guid.nullable(), 
   createdAt: date, updatedAt: date });
 const fulfillment = z.literal('commerce.fulfillment.v0');
 export const shipmentsResult = z.object({ contractVersion: fulfillment, orders: z.array(shipment), ...page });
-export const shipmentResult = z.object({ contractVersion: fulfillment, order: shipment });
+const cancellationScope = z.enum(['parcel', 'order']);
+export const shipmentResult = z.object({ contractVersion: fulfillment,
+  order: shipment.extend({ cancellationScope: cancellationScope.nullish() }) });
 const confirmation = { shipmentRef: guid, confirmed: z.literal(true), locale };
 export const handoffInput = z.strictObject({ ...confirmation, metadata: record.optional() });
 export const labelInput = handoffInput.extend({ providerKind: text.trim().min(1), providerTrackingId: text.trim().min(1),
   labelUrl: text.trim().min(1).nullish(), deliveryEstimateDays: minor.nullish(), rawProviderPayload: record.optional() });
 export const deliveryInput = handoffInput.extend({ status: z.enum(['in_transit', 'delivered', 'exception']),
   providerTrackingId: text.trim().min(1).optional(), rawEvent: record.optional() });
-export const cancelFulfillmentInput = z.strictObject({ ...confirmation, reason: text.trim().min(1).max(240) });
+export const cancelFulfillmentInput = z.strictObject({ ...confirmation, scope: cancellationScope.default('parcel'), reason: text.trim().min(1).max(240) });
 const replacementReason = z.enum(['damaged', 'lost', 'returned_undelivered', 'other']);
 export const replacementInput = z.strictObject({ orderRef: guid, expectedShipmentRef: guid.optional(), confirmed: z.literal(true), locale, reason: replacementReason });
 export const fulfillmentMutation = z.object({ contractVersion: fulfillment, fulfillmentOrderId: guid, orderId: guid,

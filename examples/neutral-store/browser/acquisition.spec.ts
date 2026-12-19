@@ -1687,11 +1687,42 @@ for (const locale of market.locales) {
     expect((await runtime.query("SELECT count(*)::int AS n FROM public.fulfillment_inventory_reservations WHERE purchase_order_id=$1 AND status IN ('held','committed')", [f.orderRef])).rows[0].n).toBe(0);
   });
 
+  async function reviewCancellation(page: Page, orderId: string, reason: string) {
+    await page.getByTestId(`oms-open-order-${orderId}`).click();
+    const delivery = page.getByTestId('oms-delivery-case');
+    const read = page.waitForRequest('**/api/actions/operator.shipment');
+    await delivery.getByRole('button').first().click();
+    expect((await read).postDataJSON()).toMatchObject({ orderRef: orderId });
+    await delivery.getByRole('button', { name: copy[locale].cancelFulfillment, exact: true }).click();
+    const form = delivery.getByTestId('oms-parcel-command');
+    await form.locator('[name=reason]').fill(reason);
+    await expect(form.locator('button[type=submit]')).toBeDisabled();
+    await form.getByRole('checkbox').check();
+    return form;
+  }
+
+  test(`${locale}: a manual hold allows cancelling the parcel without cancelling the paid order`, async ({ page }) => {
+    const f = await pendingCheckout(page, locale);
+    expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'captured' })).ok).toBe(true);
+    const shipment = await parcel(f.orderRef);
+    await portalOperator(page, locale);
+    expect((await call(page, 'operator.hold', { orderRef: f.orderRef, reason: 'manual_support' })).ok).toBe(true);
+    const form = await reviewCancellation(page, f.orderRef, 'Cancel held parcel');
+    await expect(form.getByRole('checkbox')).toHaveAccessibleName(copy[locale].fulfillmentCancelConfirm);
+    const response = page.waitForResponse('**/api/actions/operator.cancelFulfillment');
+    await form.locator('button[type=submit]').click();
+    expect(await (await response).json()).toMatchObject({ ok: true, value: { fulfillmentOrderId: shipment.shipmentId, status: 'cancelled' } });
+    expect((await runtime.query(`SELECT o.status, h.reason FROM public.commerce_orders o JOIN public.commerce_order_holds h
+      ON h.order_id=o.id WHERE o.id=$1 AND h.status='active'`, [f.orderRef])).rows).toEqual([{ status: 'paid', reason: 'manual_support' }]);
+  });
+
   test(`${locale}: portal provider cancellation keeps payment and invoice facts and rejects revoked replay`, async ({ page }) => {
     const f = await pendingCheckout(page, locale);
     expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'captured' })).ok).toBe(true);
     const original = await parcel(f.orderRef), document = await issuedInvoice(f.orderRef), actor = await portalOperator(page, locale);
-    const request = { shipmentRef: original.shipmentId, reason: 'Provider confirmed cancellation', confirmed: true };
+    const request = { shipmentRef: original.shipmentId, reason: 'Provider confirmed cancellation', confirmed: true, scope: 'order' };
+    const stale = await reviewCancellation(page, f.orderRef, request.reason);
+    await expect(stale.getByRole('checkbox')).toHaveAccessibleName(copy[locale].fulfillmentCancelConfirm);
     // External provider fixture, matching native dispatch ownership and normalized cancellation evidence.
     await owner.query('INSERT INTO public.fulfillment_dispatch_contexts(shipment_id,contact_revision,provider_ref,withheld) VALUES($1,$2,$3,false)',
       [original.shipmentId, { schemaVersion: 1, source: 'contact', revision: 1 }, configurations[material.id]!.purchase.stock.providerRef]);
@@ -1712,9 +1743,32 @@ for (const locale of market.locales) {
     await externalOms.releaseHold({ idempotencyKey: randomUUID(), holdId: hold.hold.id, actorUserId: actor });
     const facts = async () => ({ money: (await runtime.query('SELECT to_jsonb(i) AS value FROM public.commerce_settlement_intents i WHERE order_id=$1', [f.orderRef])).rows,
       invoice: (await runtime.query('SELECT to_jsonb(d) AS value FROM public.accounting_documents d WHERE id=$1', [document])).rows });
-    const before = await facts(), panel = await operatorDetail(page, f.orderRef, locale);
+    const before = await facts();
+    const staleResponse = page.waitForResponse('**/api/actions/operator.cancelFulfillment');
+    await stale.locator('button[type=submit]').click();
+    expect(await (await staleResponse).json()).toMatchObject({ ok: false, code: 'starter_fulfillment_stale_parcel' });
+    expect(await stock()).toEqual(beforeStock);
+    expect((await runtime.query('SELECT status FROM public.commerce_orders WHERE id=$1', [f.orderRef])).rows[0].status).toBe('paid');
+    await expect(stale).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('oms-order-drawer')).toHaveCount(0);
+    const panel = await operatorDetail(page, f.orderRef, locale);
     const form = panel.locator('form').filter({ has: page.getByRole('button', { name: copy[locale].cancelFulfillment, exact: true }) });
     await expect(form).toBeVisible(); await accessible(form);
+    const effect = locale === 'pl' ? /całe opłacone zamówienie.*rezerwacje.*bez zwrotu pieniędzy/ : /entire paid order.*reservations.*without a refund/;
+    await expect(form.getByRole('checkbox')).toHaveAccessibleName(effect);
+    const current = await reviewCancellation(page, f.orderRef, request.reason);
+    await expect(current.getByRole('checkbox')).toHaveAccessibleName(effect);
+    const response = page.waitForResponse('**/api/actions/operator.cancelFulfillment');
+    await current.locator('button[type=submit]').click();
+    const sent = await response;
+    expect(sent.request().postDataJSON()).toMatchObject(request);
+    expect(await sent.json()).toMatchObject({ ok: true, value: { status: 'cancelled' } });
+    expect((await call(page, 'operator.cancelFulfillment', request, sent.request().headers()['idempotency-key']!)).replayed).toBe(true);
+    await expect(current).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('oms-order-drawer')).toHaveCount(0);
+    // The independently reviewed order portal can also replay this exact outcome.
     await form.locator('[name=reason]').fill(request.reason); await form.locator('[name=confirmed]').check();
     await form.getByRole('button', { name: copy[locale].cancelFulfillment, exact: true }).click();
     await expect(page.locator('[data-parcel-result]')).toContainText('cancelled');

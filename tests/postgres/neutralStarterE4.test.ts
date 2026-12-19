@@ -552,10 +552,28 @@ it('handles a held delivery case, replay, private escalation and actual replacem
   expect((await confirm(shipmentRef)).code).toBe('delivery_alignment_replacement_not_delivered');
   expect(await state()).toEqual(before);
   expect((await action('operator.delivery', { ...parcel, status: 'delivered' })).body.ok).toBe(true);
-  expect(await confirm(shipmentRef)).toMatchObject({ ok: true, value: { state: 'aligned' } });
+  const successor = (await action('operator.replacement', { ...replace, expectedShipmentRef: shipmentRef, reason: 'damaged' })).body;
+  expect(successor).toMatchObject({ ok: true, value: { replacement: { replacesFulfillmentOrderId: shipmentRef } } });
+  const latest = { shipmentRef: successor.value.replacement.fulfillmentOrderId, confirmed: true };
+  expect((await action('operator.shipment', { orderRef })).body.value.order.id).toBe(latest.shipmentRef);
+  expect((await action('operator.label', { ...latest, providerKind: 'carrier', providerTrackingId: randomUUID() })).body.ok).toBe(true);
+  expect((await action('operator.handoff', latest)).body.ok).toBe(true);
+  expect((await confirm(shipmentRef)).code).toBe('delivery_alignment_replacement_superseded');
+  expect((await confirm(latest.shipmentRef)).code).toBe('delivery_alignment_replacement_not_delivered');
+  expect(await state()).toEqual(before);
+  // A historical sibling leaves the delivered parcel current on its branch.
+  // The other live obligation must still block settling the whole order.
+  const link = (parent: string) => installer.query('UPDATE public.fulfillment_shipments SET replaces_shipment_id=$2 WHERE id=$1',
+    [latest.shipmentRef, parent]);
+  await link(shipmentId);
+  expect((await confirm(shipmentRef)).code).toBe('delivery_alignment_newer_replacement_undelivered');
+  expect(await state()).toEqual(before);
+  await link(shipmentRef);
+  expect((await action('operator.delivery', { ...latest, status: 'delivered' })).body.ok).toBe(true);
+  expect(await confirm(latest.shipmentRef)).toMatchObject({ ok: true, value: { state: 'aligned' } });
   const after = await state();
   expect(after.next_cycle_at.getTime()).toBeGreaterThanOrEqual(before.next_cycle_at.getTime());
-  expect((await confirm(shipmentRef)).ok).toBe(false);
+  expect((await confirm(latest.shipmentRef)).ok).toBe(false);
   expect(await state()).toEqual(after);
 
   // The same open order and existing handoff receipt confer no authority after removal.
@@ -572,6 +590,41 @@ it('handles a held delivery case, replay, private escalation and actual replacem
   expect((await handoff(cookie)).body.code).toBe('operator_required');
   expect((await action('operator.omsGetOrderDetail', { orderId: orderRef }, cookie)).body.code).toBe('operator_required');
 }, 60000);
+
+it('binds cancellation to the reviewed scope and replays the original outcome', async () => {
+  const orderRef = await purchase(true);
+  await installer.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES('cancel-port','simulator',true)");
+  const { shipmentId } = await fulfillment.createPostgresFulfillmentShipmentSpinePort(runtime, { portKey: 'cancel-port' })
+    .createShipment({ idempotencyKey: randomUUID(), orderId: orderRef });
+  const request = { shipmentRef: shipmentId, reason: 'Carrier cancelled', confirmed: true };
+  const key = randomUUID();
+  const cancel = async (scope?: string) => (await action('operator.cancelFulfillment', { ...request, scope }, operatorCookie, key)).body;
+  const review = async () => (await action('operator.shipment', { orderRef })).body.value.order.cancellationScope;
+  const held = (await action('operator.hold', { orderRef, reason: 'manual_support' })).body;
+  expect(await review()).toBe('parcel');
+  expect((await cancel('order')).code).toBe('starter_fulfillment_stale_parcel');
+  await installer.query("UPDATE public.fulfillment_shipments SET status='exception' WHERE id=$1", [shipmentId]);
+  const event = randomUUID();
+  await runtime.query('SELECT public.fulfillment_record_observation($1,$2,$3,$4)', [event, shipmentId,
+    { providerStatus: { primary: 'CANCELLED' }, fact: { occurredAt: '2026-11-03T00:00:00Z' }, correlation: { fulfillmentRef: shipmentId } }, '2026-11-10T12:00:00Z']);
+  await runtime.query('SELECT public.fulfillment_record_operator_status_evidence($1,$2)', [event, shipmentId]);
+  expect(await review()).toBeNull();
+  expect((await action('operator.release', { holdRef: held.value.hold.id })).body.ok).toBe(true);
+  const state = async () => (await installer.query(`SELECT o.status, s.status AS shipment, r.status AS reservation,
+    (SELECT count(*) FROM public.fulfillment_operator_receipts WHERE idempotency_key=$2) AS receipts
+    FROM public.commerce_orders o JOIN public.fulfillment_shipments s ON o.id=s.order_id
+    JOIN public.fulfillment_inventory_reservations r ON r.purchase_order_id=o.id WHERE o.id=$1`, [orderRef, key])).rows;
+  const before = await state();
+  expect(before).toMatchObject([{ status: 'paid', shipment: 'exception', reservation: 'committed', receipts: '0' }]);
+  expect((await cancel('parcel')).code).toBe('starter_fulfillment_stale_parcel');
+  expect((await cancel()).code).toBe('starter_fulfillment_stale_parcel');
+  expect(await state()).toEqual(before);
+  expect(await review()).toBe('order');
+  expect(await cancel('order')).toMatchObject({ ok: true, replayed: false });
+  expect(await cancel('order')).toMatchObject({ ok: true, replayed: true });
+  expect((await cancel('parcel')).code).toBe('starter_fulfillment_stale_parcel');
+  expect(await state()).toMatchObject([{ status: 'cancelled', shipment: 'cancelled', reservation: 'released', receipts: '1' }]);
+});
 
 it('invalidates the prior customer session when support corrects an identity', async () => {
   const email = 'case-customer@example.test';
