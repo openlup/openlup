@@ -1206,6 +1206,20 @@ test.describe(() => {
         const path = new URL(request.url()).pathname;
         if (path.startsWith('/api/actions/')) actions.push(path.slice('/api/actions/'.length));
       });
+      const signedIn = await page.request.get(base + '/api/fixtures/state/account.signed_in', { maxRedirects: 0 });
+      expect(signedIn.status()).toBe(303);
+      const accounts = [
+        {
+          path: '/account', instruction: 'Contact the store by email',
+          support: 'You can’t send a support request here.',
+          privacy: 'You can’t request a data export or account deletion here.',
+        },
+        {
+          path: '/konto', instruction: 'Skontaktuj się ze sklepem e-mailem',
+          support: 'Tutaj nie można wysłać zgłoszenia do obsługi sklepu.',
+          privacy: 'Tutaj nie można zgłosić prośby o eksport danych ani usunięcie konta.',
+        },
+      ];
       for (const contact of [undefined, 'help@example.test']) {
         await page.route('**/api/config', async route => {
           const response = await route.fetch();
@@ -1214,14 +1228,17 @@ test.describe(() => {
           else body.config.supportEmail = contact;
           await route.fulfill({ response, json: body });
         });
-        await page.goto(base + '/api/fixtures/state/account.signed_in');
-        for (const tab of ['support', 'privacy', 'support', 'privacy']) {
-          await page.getByTestId(`account-tab-${tab}`).click();
-          const panel = page.getByTestId(`account-${tab}`);
-          await expect(panel).toContainText(contact ?? (tab === 'support'
-            ? 'You can’t send a support request here.'
-            : 'You can’t request a data export or account deletion here.'));
-          await expect(panel.locator('form, textarea, input, button, a, [role="status"]')).toHaveCount(0);
+        for (const copy of accounts) {
+          await page.goto(base + copy.path);
+          for (const tab of ['support', 'privacy', 'support', 'privacy'] as const) {
+            await page.getByTestId(`account-tab-${tab}`).click();
+            const panel = page.getByTestId(`account-${tab}`);
+            const message = contact ? `${copy.instruction} ${contact}` : copy[tab];
+            await expect(panel.locator('p')).toHaveText(tab === 'support'
+              ? ['Jan Kowalski — buyer@example.test', message]
+              : [message]);
+            await expect(panel.locator('form, textarea, input, button, a, [role="status"]')).toHaveCount(0);
+          }
         }
         await page.unroute('**/api/config');
       }
