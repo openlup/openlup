@@ -254,6 +254,19 @@ test('cart and consent separate each renewal, including bundle components and sh
     const notice = buildRoscaDisclosure({ quote: result, locale, legalRevision: 'test', money: String, cancelPath: '/account' });
     assert.match(notice.renderedDisclosure, /2400.*C × 1.*A × 1 .*28 .*1540 .*640.*PACK × 1 \(A × 1, B × 1\) .*56 .*1300 .*0/u);
     assert.match(notice.renderedDisclosure, /\/account/u);
+
+    const net = { ...result, taxIncluded: false, taxMinor: 160, totalMinor: 2360, subtotalMinor: 2200,
+      lines: result.lines.slice(0, 3), purchaseSelection: { ...result.purchaseSelection, lines: result.purchaseSelection.lines.slice(0, 2) } };
+    const separate = projectStarterQuoteView({ ...net, locale });
+    const consent = buildRoscaDisclosure({ quote: net, locale, legalRevision: 'test', money: String, cancelPath: '/account' });
+    assert.equal(consent.pricingMode, 'net_fixed');
+    assert.match(consent.renderedDisclosure, /2360.*28 .*1540 .*640.*56 .*1300/u);
+    assert.match(consent.renderedDisclosure, /off-session card charges|automatyczne obciążenia karty/u);
+    assert.match(consent.renderedDisclosure, /tax at each renewal|podatek przy każdym odnowieniu/u);
+    assert.doesNotMatch(consent.renderedDisclosure + JSON.stringify(separate), /include tax|zawierają podatek/u);
+    for (const row of separate.disclosures.filter(row => row.kind === 'renewal')) {
+      assert.match(row.summary, /plus applicable tax|plus należny podatek/u);
+    }
   }
   // Same SKU and price, different obligation. A swapped physical allocation invalidates consent.
   result.renewalSchedule.groups[0]!.lineKeys = ['a'];

@@ -257,8 +257,9 @@ export async function runScheduledRenewal(
         `SELECT op.id, op.operation_fingerprint, o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}' AS channel
         FROM public.commerce_settlement_intents i
         JOIN public.subscription_renewal_operations op ON op.id=i.renewal_operation_id
-        JOIN public.subscription_activations a ON a.subscription_id=op.subscription_id
-        JOIN public.commerce_orders o ON o.id=a.order_id
+        LEFT JOIN public.subscription_activations a ON a.subscription_id=op.subscription_id
+        JOIN public.commerce_orders o ON o.id=coalesce(a.order_id,
+          (public.subscription_renewal_purchase_terms(op.subscription_id)#>>'{purchaseGroup,orderId}')::uuid)
         WHERE i.id=$1::uuid AND (o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='offline_card'
           OR o.metadata#>'{quoteSnapshot,quote,context,paymentScope}' IS NOT NULL)`, [intent])).rows[0];
       if (!row) return null;

@@ -18,7 +18,7 @@ const response = z.object({
   })).min(2),
 });
 
-/** @experimental Trusted sandbox host. Use independent commits for registration and resumption.
+/** @experimental Trusted host for sandbox and scoped test-card orders. Use independent commits for registration and resumption.
  * The single paid order and its acceptance cover every group in the receipt. */
 export async function activateNativePurchaseGroups(executor: SubscriptionQueryExecutor, input: {
   orderId: string; idempotencyKey: string; capturedReference: string; facts: NativeRenewalPurchaseFacts;

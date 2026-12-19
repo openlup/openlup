@@ -103,6 +103,37 @@ export type QuoteDiagnosticSink = (event: ReturnType<typeof quoteDiagnostic>) =>
 
 type QuoteSnapshot = CreateQuoteResponse | CreateExclusiveQuoteResponse;
 
+// Both quote projections store pre-tax amounts for exclusive prices and gross amounts otherwise.
+async function retainRenewalGroups(db: NativeCheckoutQuery, snapshot: QuoteSnapshot, plan: PurchaseSelection['subscription']) {
+  if (!plan?.groups) return;
+  const context = snapshot.quote.context as Partial<BundleContext> & {
+    acquisitionTerms?: unknown; shippingTerms?: import('@openlup/platform/shipping').ShippingTerms;
+    purchaseSelection?: PurchaseSelection; renewalGroups?: RenewalGroupPrice[];
+  };
+  if (!context?.purchaseSelection || context.acquisitionTerms || snapshot.quote.discounts.length || !context.shippingTerms
+    || snapshot.quote.shippingDiscountGross?.amountMinor) throw new Error('purchase_mode_unavailable');
+  const installed = await db.query(snapshot.quote.taxIncluded === false
+    ? "SELECT to_regprocedure('public.subscription_active_method_id(uuid)') IS NOT NULL AS installed"
+    : "SELECT to_regclass('public.subscription_purchase_groups') IS NOT NULL AS installed");
+  if (installed.rows[0]?.installed !== true) throw new Error('purchase_mode_unavailable');
+  const { shippingTerms, purchaseSelection } = context;
+  // Keep the v2 physical selection readable by incumbent order and credit readers.
+  const { offerVersion, cadenceDays } = plan;
+  context.purchaseSelection = { ...purchaseSelection, subscription: { offerVersion, cadenceDays } };
+  context.renewalGroups = plan.groups.map(group => {
+    const lineKeys: string[] = [];
+    let productMinor = 0;
+    for (const [index, item] of purchaseSelection.lines.entries()) {
+      const key = context.bundleAllocations?.find(p => p.lineKey === item.lineKey)?.bundleLineKey ?? item.lineKey;
+      if (!group.lineKeys.includes(key)) continue;
+      lineKeys.push(item.lineKey);
+      productMinor += snapshot.quote.lines[index]!.lineSubtotalGross.amountMinor;
+    }
+    const shippingMinor = resolveThresholdShipping(shippingTerms, productMinor).grossMinor;
+    return { cadenceDays: group.cadenceDays, lineKeys, productMinor, shippingMinor, totalMinor: productMinor + shippingMinor };
+  });
+}
+
 export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: AcquisitionPredecessors, keyring?: PromotionAcceptanceKeyring, exclusiveTax?: UsExclusiveQuoteBindings) {
   async function quote(payload: Record<string, unknown>, context: ActionContext & {
     bundleEdit?: { action: 'edit_checkout_bundle'; subscriptionId: string; expectedTemplateVersion: number; bundleLineKey: string; nextCycleAt: string | null };
@@ -143,9 +174,10 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       throw new AcquisitionTermsError('acquisition_terms_capability_required');
     }
     if (selected.cart.mode === 'subscription' && config.purchase.taxBasis === 'tax_exclusive') {
-      assertGovernedSubscriptionOffer({
+      const groups = selected.selection?.subscription?.groups;
+      for (const { cadenceDays } of groups ?? [{ cadenceDays: selected.cart.cadenceDays ?? 0 }]) assertGovernedSubscriptionOffer({
         pricingMode: 'net_fixed',
-        cadenceDays: selected.cart.cadenceDays ?? 0,
+        cadenceDays,
         hasTrial: Boolean(payload.hasTrial || payload.trialDays),
         hasIntroOffer: Boolean(payload.hasIntroOffer || payload.introOffer),
         hasAcquisitionTerms: Boolean(config.quote.acquisition.enabled),
@@ -242,6 +274,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         offerContext,
         requireDestination: options?.requireDestination === true,
       });
+      await retainRenewalGroups(db, snapshot, admitted.selection?.subscription);
       const accepted = acceptedRequest(request, snapshot);
       return {
         request: accepted,
@@ -306,29 +339,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
             lines: linePricing.map((line, index) => ({ sku: line.sku, qty: line.quantity, sortOrder: index,
               isAddon: line.isAddon, quoteLine: line.quoteLine })) } } };
     }
-    if (admitted.selection?.subscription?.groups) {
-      if (terms || snapshot.quote.discounts.length || !snapshot.quote.context.shippingTerms
-        || snapshot.quote.shippingDiscountGross?.amountMinor) throw new Error('purchase_mode_unavailable');
-      const installed = await db.query("SELECT to_regclass('public.subscription_purchase_groups') IS NOT NULL AS installed");
-      if (installed.rows[0]?.installed !== true) throw new Error('purchase_mode_unavailable');
-      const context = snapshot.quote.context as typeof snapshot.quote.context & Partial<BundleContext>
-        & { purchaseSelection: PurchaseSelection; renewalGroups: RenewalGroupPrice[] };
-      // Keep the v2 physical selection readable by incumbent order and credit readers.
-      const { offerVersion, cadenceDays } = admitted.selection.subscription;
-      context.purchaseSelection = { ...context.purchaseSelection, subscription: { offerVersion, cadenceDays } };
-      context.renewalGroups = admitted.selection.subscription.groups.map(group => {
-        const lineKeys: string[] = [];
-        let productMinor = 0;
-        for (const [index, item] of context.purchaseSelection.lines.entries()) {
-          const key = context.bundleAllocations?.find(p => p.lineKey === item.lineKey)?.bundleLineKey ?? item.lineKey;
-          if (!group.lineKeys.includes(key)) continue;
-          lineKeys.push(item.lineKey);
-          productMinor += snapshot.quote.lines[index]!.lineSubtotalGross.amountMinor;
-        }
-        const shippingMinor = resolveThresholdShipping(snapshot.quote.context.shippingTerms!, productMinor).grossMinor;
-        return { cadenceDays: group.cadenceDays, lineKeys, productMinor, shippingMinor, totalMinor: productMinor + shippingMinor };
-      });
-    }
+    await retainRenewalGroups(db, snapshot, admitted.selection?.subscription);
     const accepted = acceptedRequest(request, snapshot);
     const signer = selected.selection ? selectionReview : acceptance;
     const token = terms || selected.selection ? signer.issuePromotionQuoteAcceptance({ request: accepted, quote: snapshot.quote,
@@ -462,7 +473,8 @@ function exclusiveReview({ quote }: CreateExclusiveQuoteResponse, key: string, e
       return { ...line, catalogFacts: facts };
     });
     const terms = [until, quote.context.exclusiveOffer, quote.context.purchaseSelection, quote.context.shippingTerms,
-      lines, quote.shippingGross ?? null, quote.taxTotal, quote.totalGross, ...(quote.context.paymentScope ? [quote.context.paymentScope] : [])];
+      lines, quote.shippingGross ?? null, quote.taxTotal, quote.totalGross, ...(quote.context.paymentScope ? [quote.context.paymentScope] : []),
+      ...(quote.context.renewalGroups ? [quote.context.renewalGroups] : [])];
     return `us-mixed-v1.${until}.` + createHmac('sha256', key).update(canonicalCatalogDraftJson(terms)).digest('hex');
   }
   const facts = [quote.context?.exclusiveOffer, quote.context?.subdivisionCode, quote.context?.allocations,

@@ -22,7 +22,7 @@ import type {
 import type { Pool } from 'pg';
 import { formatRenewalReceiptEmail } from '../host/paid-mail.ts';
 import { composePurchaseCapabilities } from '../host/purchase-composition.ts';
-import { validateSubdivisionCode } from '../host/us-exclusive-tax.ts';
+import { resolveOrderDestinationSubdivision, resolveSubscriptionDestinationForTax, validateSubdivisionCode } from '../host/us-exclusive-tax.ts';
 import { configurations } from '../owned/store.config.ts';
 import { routes } from '../shared/routes.ts';
 
@@ -483,6 +483,27 @@ test('failed net_fixed off-session charge records terminal refusal with zero dun
   assert.equal(result.reason, 'card_declined');
   assert.equal(recordedOutcome, 'refused');
   assert.equal(dunningCalls, 0);
+});
+
+test('a child address update leaves the original state on its frozen order and sibling', async () => {
+  const child = randomUUID(), sibling = randomUUID(), frozenOrder = randomUUID();
+  const original = randomUUID(), changed = randomUUID();
+  const db = {
+    async query(sql: string, values?: unknown[]) {
+      const [owner, destinationId] = values ?? [];
+      if (sql.startsWith('SELECT public.commerce_read_destination')) {
+        return { rows: [{ destination: { destinationId: owner === child ? changed : original, address: { country: 'US' } } }] };
+      }
+      if (sql.includes('subscription_events')) {
+        return { rows: owner === child && destinationId === changed ? [{ subdivision_code: 'NY' }] : [] };
+      }
+      assert.equal(destinationId, original);
+      return { rows: [{ subdivision_code: 'CA' }] };
+    },
+  };
+  assert.equal((await resolveSubscriptionDestinationForTax(db, child))?.subdivisionCode, 'NY');
+  assert.equal((await resolveSubscriptionDestinationForTax(db, sibling))?.subdivisionCode, 'CA');
+  assert.equal(await resolveOrderDestinationSubdivision(db, frozenOrder, child), 'CA');
 });
 
 test('subscription.address subdivisionCode validation requires valid US state code and keeps non-US optional', () => {
