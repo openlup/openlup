@@ -1199,6 +1199,54 @@ test.describe(() => {
     }
   }
 
+  test('owned account contact stays read-only across support and privacy tabs', async ({ page }) => {
+    await withOwnedPreview(async base => {
+      const actions: string[] = [];
+      page.on('request', request => {
+        const path = new URL(request.url()).pathname;
+        if (path.startsWith('/api/actions/')) actions.push(path.slice('/api/actions/'.length));
+      });
+      const signedIn = await page.request.get(base + '/api/fixtures/state/account.signed_in', { maxRedirects: 0 });
+      expect(signedIn.status()).toBe(303);
+      const accounts = [
+        {
+          path: '/account', instruction: 'Contact the store by email',
+          support: 'You can’t send a support request here.',
+          privacy: 'You can’t request a data export or account deletion here.',
+        },
+        {
+          path: '/konto', instruction: 'Skontaktuj się ze sklepem e-mailem',
+          support: 'Tutaj nie można wysłać zgłoszenia do obsługi sklepu.',
+          privacy: 'Tutaj nie można zgłosić prośby o eksport danych ani usunięcie konta.',
+        },
+      ];
+      for (const contact of [undefined, 'help@example.test']) {
+        await page.route('**/api/config', async route => {
+          const response = await route.fetch();
+          const body = await response.json();
+          if (contact === undefined) delete body.config.supportEmail;
+          else body.config.supportEmail = contact;
+          await route.fulfill({ response, json: body });
+        });
+        for (const copy of accounts) {
+          await page.goto(base + copy.path);
+          for (const tab of ['support', 'privacy', 'support', 'privacy'] as const) {
+            await page.getByTestId(`account-tab-${tab}`).click();
+            const panel = page.getByTestId(`account-${tab}`);
+            const message = contact ? `${copy.instruction} ${contact}` : copy[tab];
+            await expect(panel.locator('p')).toHaveText(tab === 'support'
+              ? ['Jan Kowalski — buyer@example.test', message]
+              : [message]);
+            await expect(panel.locator('form, textarea, input, button, a, [role="status"]')).toHaveCount(0);
+          }
+        }
+        await page.unroute('**/api/config');
+      }
+      expect(actions).toContain('account.read');
+      expect(actions.filter(action => !['account.read', 'account.orders', 'account.paymentMethods'].includes(action))).toEqual([]);
+    });
+  });
+
   test('checkout recipe compares a quiz, cart and direct box before a three-step purchase', async ({ page }) => {
     await withOwnedPreview(async base => {
       const first = config.offer.products[0]!.sku;
