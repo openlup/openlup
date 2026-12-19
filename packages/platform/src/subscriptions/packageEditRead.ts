@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { nativeRenewalShipping, nativeRetainedTerms } from "./nativeRenewalTerms.js";
 import type { PackageEditMoney, PackageEditReadPort, PackageEditPricedLine } from "./packageEditContracts.js";
 import { subscriptionRecord, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
@@ -35,6 +36,12 @@ export function createPostgresPackageEditReadPort(db: SubscriptionQueryExecutor)
       return Number(raw);
     },
   };
+}
+
+/** Rescheduling can change the reviewed cycle without changing the package version or prices. */
+export function bindEditCycle<T extends { quoteHash: string }>(quote: T, row: Record<string, unknown>): T {
+  const quoteHash = createHash("sha256").update(JSON.stringify([quote.quoteHash, row.next_cycle_at])).digest("hex");
+  return { ...quote, quoteHash };
 }
 
 export const activePurchaseGroup: string = "(public.subscription_renewal_purchase_terms(s.id)->'purchaseGroup') IS NOT NULL AS grouped";

@@ -4,7 +4,7 @@ import type { PageContext } from '../context.ts';
 import { el, link } from '../dom.ts';
 import { routes } from '../../shared/routes.ts';
 import { isRecord } from '../../shared/offer.ts';
-import { admitsLine } from '../../shared/subscription-offer.ts';
+import { admitsLine, admitsTerms } from '../../shared/subscription-offer.ts';
 import { units } from '../editors/classic-model.ts';
 import { sizedBaseline, sizedChanged, sizedFacts, sizedRequest, validSized, changeSizedQuantity, chooseSizedSize,
   toggleSizedGroup, recoverSizedCatalog, sizedSizeAllowed, type SizedDraft } from '../editors/sized-model.ts';
@@ -33,19 +33,29 @@ export function sizedEditorPage(context: PageContext): HTMLElement {
       const result = await editorAction('subscription.catalog',{ subscriptionRef: id,mode: 'sized',...(optIn ? { optIn: true } : {}) });
       if (operation !== currentOperation) return;
       if (!isRecord(result) || !isRecord(result.context) || !Array.isArray(result.candidates)) throw new Error('catalog_unavailable');
-      const priorVersion = saved?.templateVersion;
-      saved = result.context as unknown as SizedEditContext; catalog = result.candidates as EditorCandidate[];
+      const next = result.context as unknown as SizedEditContext;
+      if (next.subscriptionId !== id || next.binding !== (optIn ? 'classic' : 'sized.v1')) throw new Error('subscription_unavailable');
+      if (subscription.templateVersion !== next.templateVersion) {
+        const current = (await editorAccount()).find(item => item.subscriptionId === id && item.offerVersion === next.binding);
+        if (operation !== currentOperation) return;
+        if (!current || current.templateVersion !== next.templateVersion) throw new Error('subscription_edit_stale_template');
+        subscription = current;
+      }
+      const keepDraft = retain && saved?.templateVersion === next.templateVersion;
+      saved = next; catalog = result.candidates as EditorCandidate[];
       identity = JSON.stringify([saved.templateVersion,catalog]);
-      baseline = sizedBaseline(saved,catalog,policy) ?? (retain && priorVersion === saved.templateVersion ? baseline : null);
-      draft = retain && draft ? recoverSizedCatalog(draft,catalog,policy) : baseline ? structuredClone(baseline) : null;
+      baseline = sizedBaseline(saved,catalog,policy) ?? (keepDraft ? baseline : null);
+      draft = keepDraft && draft ? recoverSizedCatalog(draft,catalog,policy) : baseline ? structuredClone(baseline) : null;
     } catch (caught) {
       if (operation !== currentOperation) return;
       catalogFailed = true; error = caught instanceof Error ? notice(context,caught.message) : text(context,'catalogUnavailable');
-    } finally { if (operation === currentOperation) { loading = false; render(); } }
+    } finally { if (operation === currentOperation) { loading = false; busy = false; render(); } }
   }
   function canReview(): boolean {
     if (!draft || !baseline || !saved || loading || busy || needsReadback || catalogFailed || !identity || fixed()
-      || !validSized(draft,policy) || !optIn && !sizedChanged(baseline,draft)) return false;
+      || saved.templateVersion !== subscription.templateVersion || !validSized(draft,policy)
+      || !admitsTerms(policy.offer, draft.cadenceDays, draft.lines, saved.lines.filter(line => line.isAddon))
+      || !optIn && !sizedChanged(baseline,draft)) return false;
     return draft.lines.every(line => {
       const agreed = baseline!.lines.find(item => item.variantId === line.variantId);
       return catalog.find(item => item.variantId === line.variantId)?.selectable !== false
@@ -86,7 +96,7 @@ export function sizedEditorPage(context: PageContext): HTMLElement {
       if (draft.constraint.mode !== policy.portionModes.reduced.mode && facts.shortfall) page.append(el('p',{},text(context,'shortfall')));
       const cadence = el('fieldset',{},el('legend',{},text(context,'plan')));
       for (const days of policy.allowedCadences.filter(days => days === draft!.cadenceDays ||
-        validSized({ ...draft!, cadenceDays: days }, policy) && saved!.lines.filter(line => line.isAddon)
+        saved!.lines.filter(line => line.isAddon)
           .every(line => admitsLine(policy.offer, line.sku, days, line.qty)))) {
         const choice = control(text(context,'everyDays',{ days }),() => change({ ...draft!,cadenceDays: days }),busy);
         choice.setAttribute('aria-pressed',String(days === draft.cadenceDays)); cadence.append(choice);
@@ -162,7 +172,7 @@ export function sizedEditorPage(context: PageContext): HTMLElement {
     } catch { needsReadback = true; busy = false; error = text(context,'saveUnconfirmed'); render(); }
   }
   async function confirm() {
-    if (!preview || busy || loading || catalogFailed || preview.identity !== identity || preview.request.expectedTemplateVersion !== saved?.templateVersion) return;
+    if (!preview || !canReview() || preview.identity !== identity || preview.request.expectedTemplateVersion !== saved?.templateVersion) return;
     const accepted = preview,currentOperation = ++operation;
     busy = true; error = ''; render();
     try {

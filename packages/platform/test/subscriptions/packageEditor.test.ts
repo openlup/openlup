@@ -250,6 +250,7 @@ it("refuses direct package edits on virtual bundle subscriptions and maps the re
   Object.assign(f.row, { has_bundle: true });
   await expect(f.editor.preview(actor, request)).rejects.toThrow("subscription_edit_bundle_not_allowed");
   await expect(f.editor.apply(actor, "bundle-blocked-key", request)).rejects.toThrow("subscription_edit_bundle_not_allowed");
+  expect(f.calls.at(-1)?.sql).toContain("FOR UPDATE OF s");
   expect(f.options.quotePort.createServerAuthoritativeQuote).not.toHaveBeenCalled();
   expect(f.calls.find(call => call.sql.startsWith("SELECT s.*"))?.sql).toContain("to_jsonb(t)->'bundle_template' IS DISTINCT FROM 'null'::jsonb");
   for (const phase of ["preview", "apply"] as const) {

@@ -423,6 +423,7 @@ it("tests the delivery threshold against all agreed and changed sized lines", as
 
 it("refuses direct sized editor operations on virtual bundle subscriptions and maps the refusal cleanly", async () => {
   const query = vi.fn(async (sql: string) => {
+    if (sql.startsWith("SELECT pg_advisory_xact_lock")) return { rows: [] };
     if (sql.startsWith("SELECT s.*")) {
       return { rows: [{ configured_offer_version: "sized.v1", has_bundle: true }] };
     }
@@ -433,6 +434,7 @@ it("refuses direct sized editor operations on virtual bundle subscriptions and m
   await expect(editor.candidates(actor, ids.subscription)).rejects.toThrow("subscription_edit_bundle_not_allowed");
   await expect(editor.preview(actor, parcel())).rejects.toThrow("subscription_edit_bundle_not_allowed");
   await expect(editor.apply(actor, "bundle-sized-key", parcel())).rejects.toThrow("subscription_edit_bundle_not_allowed");
+  expect(query.mock.calls.at(-1)?.[0]).toContain("FOR UPDATE OF s");
   expect(query.mock.calls[0]?.[0]).toContain("to_jsonb(t)->'bundle_template' IS DISTINCT FROM 'null'::jsonb");
   for (const phase of ["preview", "apply"] as const) {
     expect(mapSizedEditError(new Error("subscription_edit_bundle_not_allowed"), phase)).toEqual({

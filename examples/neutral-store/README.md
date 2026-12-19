@@ -512,7 +512,7 @@ From an installed store, sign in and open **Edit package** on one active agreeme
 before its cutoff. Compare the current and proposed items, cadence, price and
 first affected renewal. For a choice box, each group keeps its own count. A
 two-plus-four box accepts two substitutions in the first group and still needs
-four units in the second. Review again after a price or template change. A
+four units in the second. Review again after a price, template or renewal date change. A
 refused or unconfirmed save is never a success message. Reload the account to
 check the selected agreement and leave other agreements and paid orders intact.
 
@@ -535,7 +535,9 @@ and `update_portion`. There are no portal controls for them. Demand-driven
 plan-length and portion resizing refuse with
 `starter_subscription_resize_unconfigured`. The classic package form supports
 eligible extras through the whole-package command. Classic and size-aware
-cadence choices preserve explicit counts. See the [named limits](../../packages/core/docs/guide/reference/limits.md).
+cadence choices preserve explicit counts. If the new cadence requires a different
+quantity, adjust it before reviewing. A size-aware catalogue refresh starts from
+the latest saved package if another edit changed its version. See the [named limits](../../packages/core/docs/guide/reference/limits.md).
 
 `owned/subscription-editing.ts` builds the typed neutral values carried by
 `StoreConfig.subscriptionEditing`: minimums, bounds, plan choices, sizes,

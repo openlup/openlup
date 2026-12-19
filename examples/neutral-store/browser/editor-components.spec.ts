@@ -34,6 +34,24 @@ test('classic keeps independent counts, removes explicitly, adds one unit and di
   await expect(page.locator(line(2)).locator('output')).toHaveText('5');
   await expect(page.locator(line(4)).locator('output')).toHaveText('4');
 });
+for (const mode of ['classic', 'sized']) {
+  test(`${mode} allows an explicit cadence change before adjusting a disjoint quantity`, async ({ page }) => {
+    const state = await editorComponent(page, { sized: mode === 'sized', disjointCounts: true });
+    state.sub.lines = [{ ...state.sub.lines[0]!, qty: 6 }];
+    await page.goto(mode === 'classic' ? classic : sized);
+    await page.getByRole('button', { name: 'Every 56 days' }).click();
+    const review = page.getByRole('button', { name: 'Review changes' });
+    await expect(page.locator('output')).toHaveText('6');
+    await expect(review).toBeDisabled();
+    await page.getByRole('button', { name: 'Add one unit: Item 1' }).click();
+    await expect(page.locator('output')).toHaveText('12');
+    await review.click();
+    await expect(page.getByRole('button', { name: 'Confirm changes' })).toBeVisible();
+    const lines = [{ variantId: fixtureId(1), qty: 12 }];
+    expect(state.requests.find(item => item.operation === 'subscription.preview')!.payload.request)
+      .toMatchObject(mode === 'classic' ? { planDays: 56, base: lines } : { cadenceDays: 56, resizeLever: { value: { coreLines: lines } } });
+  });
+}
 test('classic minimum and last-line removal answer in words and keep the line',async ({ page }) => {
   const state = await editorComponent(page); state.sub.lines = state.sub.lines.filter(item => !item.isAddon).map((item,index) => ({ ...item,qty: [3,2,1][index]! }));
   await page.goto(classic);
@@ -256,6 +274,26 @@ test('sized catalogue refresh invalidates review and preserves the exact omitted
   await page.getByRole('button',{ name: 'Refresh catalogue',exact: true }).click();
   await expect(page.getByRole('button',{ name: 'Confirm changes',exact: true })).toHaveCount(0);
   await expect(page.locator(group(1))).toContainText('9 × 250 g');
+});
+test('sized catalogue refresh after a concurrent edit starts from the new account version', async ({ page }) => {
+  const state = await editorComponent(page, { sized: true });
+  await page.goto(sized);
+  const increase = page.getByRole('button', { name: 'Add one unit: Item 1' });
+  await increase.click();
+  state.sub.lines[0]!.qty = 10;
+  state.sub.templateVersion = state.preview.preview.templateVersion = 4;
+  await page.getByRole('button', { name: 'Refresh catalogue' }).click();
+  await expect(page.locator(group(1)).locator('output')).toHaveText('10');
+  const review = page.getByRole('button', { name: 'Review changes' });
+  await expect(review).toBeDisabled();
+  await increase.click();
+  await review.click();
+  await expect(page.getByText('10 × Item 1', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Confirm changes' }).click();
+  await expect(page).toHaveURL(/packageSaved=1/);
+  expect(state.requests.find(item => item.operation === 'subscription.command')!.payload.request)
+    .toMatchObject({ expectedTemplateVersion: 4 });
+  expect(state.sub.templateVersion).toBe(5);
 });
 test('sized uncertain save requires account readback before another preview',async ({ page }) => {
   const state = await editorComponent(page,{ sized: true }); state.applyFails = true; await page.goto(sized);

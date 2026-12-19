@@ -26,7 +26,7 @@ export function componentPreview() {
       shipping: { currentMinor: 500, proposedMinor: 0 },
       effectiveCycleAt: '2030-12-01T12:00:00.000Z',priceAgreementPolicy: 'lock_until_edit' } };
 }
-export async function editorComponent(page: Page,options: { sized?: boolean; optIn?: boolean } = {}) {
+export async function editorComponent(page: Page,options: { sized?: boolean; optIn?: boolean; disjointCounts?: boolean } = {}) {
   const sub = componentSubscription();
   if (options.sized) { sub.offerVersion = 'sized.v1'; sub.compositionConstraint = { kind: 'unit_count',value: 14,dailyNeed: 40 }; }
   const catalog = componentCatalog();
@@ -44,6 +44,9 @@ export async function editorComponent(page: Page,options: { sized?: boolean; opt
     const days = set(14,28,56), common = { days,defaultDays: 28,minimumBaseUnits: 6,maximumUnits: 1782,
       maximumBaseLines: 6,maximumAddonLines: 12,
       bySku: Object.fromEntries([1,2,3,4,5,8].map(n => [`ITEM-${n}`,[{ days,quantities: range(1,99,1) }]])) };
+    if (options.disjointCounts) common.bySku['ITEM-1'] = [
+      { days: set(28), quantities: set(6) }, { days: set(56), quantities: set(12) },
+    ];
     config.subscriptionOffers = { classic: common,sized: structuredClone(common) };
     config.offer.cadenceDays = choices(days);
     if (sub.bundles) config.offer.bundleOffers = [{

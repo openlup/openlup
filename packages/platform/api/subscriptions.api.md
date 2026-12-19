@@ -1441,6 +1441,10 @@ import type { PackageEditMoney, PackageEditReadPort, PackageEditPricedLine } fro
 import { type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 /** The same settings key, column and strict integer domain are used by the definer apply. */
 export declare function createPostgresPackageEditReadPort(db: SubscriptionQueryExecutor): PackageEditReadPort;
+/** Rescheduling can change the reviewed cycle without changing the package version or prices. */
+export declare function bindEditCycle<T extends {
+    quoteHash: string;
+}>(quote: T, row: Record<string, unknown>): T;
 export declare const activePurchaseGroup: string;
 export interface GroupEditPricing {
     current: PackageEditMoney;

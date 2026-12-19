@@ -251,9 +251,16 @@ it("re-quotes against real changed prices, refuses the stale hash without writes
   await refuses(() => editor.apply({ actorId: f.actor, clientId: f.client }, "stale-live-price", { ...request, acceptedQuoteHash: old.quoteHash }), "subscription_reprice_quote_not_accepted");
   const fresh = await editor.preview({ actorId: f.actor, clientId: f.client }, request);
   expect(fresh.quoteHash).not.toBe(old.quoteHash);
-  const acceptedRequest = { ...request, acceptedQuoteHash: fresh.quoteHash };
+  const reschedule = () => owner.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at+interval '1 day' WHERE id=$1", [f.subscription]);
+  await reschedule();
+  await refuses(() => editor.apply({ actorId: f.actor, clientId: f.client }, "stale-cycle", { ...request, acceptedQuoteHash: fresh.quoteHash }), "subscription_reprice_quote_not_accepted");
+  const moved = await editor.preview({ actorId: f.actor, clientId: f.client }, request);
+  expect(moved.newTotal).toEqual(fresh.newTotal);
+  expect(moved.quoteHash).not.toBe(fresh.quoteHash);
+  const acceptedRequest = { ...request, acceptedQuoteHash: moved.quoteHash };
   const result = await editor.apply({ actorId: f.actor, clientId: f.client }, "fresh-live-price", acceptedRequest);
   expect(result).toMatchObject({ status: "applied", templateVersion: 2 });
+  await reschedule();
   await owner.query("UPDATE public.price_entries SET unit_price_minor=199 WHERE price_list_id=$1", [list]);
   await minimum(null);
   const beforeReplay = await effects();

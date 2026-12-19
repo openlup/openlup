@@ -79,7 +79,7 @@ export function classicEditorPage(context: PageContext): HTMLElement {
         candidates.append(el('div',{},add,el('span',{ class: 'small' },text(context,'sizeValue',{ size: item.physicalSize }))));
       }
       const plans = el('fieldset',{},el('legend',{},text(context,'plan')));
-      for (const days of values.planDays.filter(planDays => planDays === draft.planDays || admitted({ ...draft,planDays }))) {
+      for (const days of values.planDays) {
         const choice = control(text(context,'everyDays',{ days }),() => change({ ...draft,planDays: days }));
         choice.setAttribute('aria-pressed',String(days === draft.planDays)); plans.append(choice);
       }
