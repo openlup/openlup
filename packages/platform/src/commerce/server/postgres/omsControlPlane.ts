@@ -75,7 +75,7 @@ export function createPostgresCommerceOmsControlPlane(
 // Indeterminate truth deliberately keeps a row visible, in any event state.
 // Test the marker as TRUE so absent metadata keys do not hide unmarked orders.
 // List and count share this scope; detail remains an unscoped read by id.
-const NOT_WITHDRAWN = `NOT (
+export const NOT_WITHDRAWN = `NOT (
               (orders.status = 'cancelled'
               AND (
                 orders.metadata ? 'supersededByStableJourneyKey'

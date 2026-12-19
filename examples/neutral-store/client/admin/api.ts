@@ -3,6 +3,16 @@ import type { ActionResult, HostCapabilities } from '../../shared/api.ts';
 import type { OperationInput, TypedOperation } from '../../shared/operation-types.ts';
 import { configuration } from '../../shared/transport.ts';
 
+// The page router remounts this workspace on query navigation. Only an opaque ID selects a read.
+export function adminTarget(kind: 'order' | 'customer') {
+  const id = new URLSearchParams(location.search).get(kind);
+  return id && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu.test(id) ? id.toLowerCase() : null;
+}
+
+export function clearAdminTarget() {
+  if (adminTarget('customer') || adminTarget('order')) history.replaceState(null, '', location.pathname);
+}
+
 export async function callAdminOp<K extends TypedOperation>(
   operation: K,
   input: OperationInput<K> | Record<string, unknown>,

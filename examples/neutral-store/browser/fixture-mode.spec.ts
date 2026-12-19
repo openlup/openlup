@@ -2168,7 +2168,21 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await expect(drawer).toBeVisible();
   await drawer.getByTestId('oms-note-form').locator('input[type="text"]').fill('Confirmed courier pickup');
   await drawer.getByTestId('oms-note-form').getByRole('button', { name: 'Save note' }).click();
-  await expect(drawer.getByTestId('oms-timeline')).toContainText('Confirmed courier pickup');
+  await expect(drawer.getByTestId('oms-timeline')).toContainText('Internal: Confirmed courier pickup');
+  const evidence = drawer.getByTestId('oms-evidence');
+  await expect(evidence).toContainText('PAIR · set #1 — 1 × A — Every 28 days');
+  await expect(evidence).toContainText('PAIR · set #1 — 1 × B — Every 28 days');
+  await expect(evidence).toContainText('1 × A — This order only');
+  await expect(evidence).toContainText('Next charge');
+  await expect(evidence.getByRole('link', { name: 'Invoice and payment recovery' }))
+    .toHaveAttribute('href', '?orderTools=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1#orders');
+  await drawer.getByRole('link', { name: 'buyer@example.test' }).click();
+  const linkedBuyer = page.getByTestId('admin-customer-drawer');
+  await expect(linkedBuyer).toContainText('Marketing email consent · Unknown');
+  await expect(linkedBuyer).not.toContainText('Confirmed courier pickup');
+  await linkedBuyer.getByRole('link', { name: 'OL-1001' }).click();
+  await expect(evidence).toContainText('PAIR');
+  await expect(drawer.getByTestId('oms-timeline')).toContainText('Internal: Confirmed courier pickup');
 
   await expect(drawer.getByRole('button', { name: 'Record completed external refund' })).toBeDisabled();
   const detailPath = '**/api/actions/operator.omsGetOrderDetail';

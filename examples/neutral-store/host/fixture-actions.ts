@@ -602,26 +602,34 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     });
   };
 
-  actions['operator.omsListOrders'] = async payload => {
+  const matchingOrders = (payload: ActionInput) => {
     let items = fxOrdersData();
     const search = typeof payload.search === 'string' ? payload.search.trim().toLowerCase() : '';
     const status = typeof payload.status === 'string' ? payload.status : '';
     if (status) items = items.filter(i => i.status === status);
     if (search) items = items.filter(i => (i.orderNumber ?? '').toLowerCase().includes(search) || i.orderId.includes(search) || (i.customer?.email ?? '').toLowerCase().includes(search));
-    const totalCount = items.length;
+    if (payload.mode) items = items.filter(i => i.mode === payload.mode);
+    if (typeof payload.from === 'string') items = items.filter(i => Date.parse(i.createdAt) >= Date.parse(String(payload.from)));
+    if (typeof payload.to === 'string') items = items.filter(i => Date.parse(i.createdAt) <= Date.parse(String(payload.to)));
+    return payload.sort === 'created_asc' || payload.sort === 'updated_asc' ? items.reverse() : items;
+  };
+  actions['operator.omsListOrders'] = async payload => {
+    const matches = matchingOrders(payload);
+    const page = Number(payload.page ?? 1), pageSize = Number(payload.pageSize ?? 25);
+    const items = matches.slice((page - 1) * pageSize, page * pageSize);
+    const paid = items.filter(i => i.paymentStatus === 'succeeded');
+    const gmv = paid.reduce((sum, i) => sum + i.total.amountMinor, 0);
     return success({
       contractVersion: COMMERCE_CONTRACT_VERSION,
       orders: items,
       summaryCounts: makeFxSummaryCounts(items),
       summaryTotals: {
-        gmv: makeFxMoney(items.reduce((sum, i) => sum + i.total.amountMinor, 0)),
-        aov: makeFxMoney(items.length ? Math.round(items.reduce((sum, i) => sum + i.total.amountMinor, 0) / items.length) : 0),
-        orderCount: totalCount,
-        paidSubscriptionCycleCount: 0,
+        gmv: makeFxMoney(gmv),
+        aov: makeFxMoney(paid.length ? Math.round(gmv / paid.length) : 0),
+        orderCount: paid.length,
+        paidSubscriptionCycleCount: paid.filter(i => i.mode === 'subscription_cycle').length,
       },
-      totalCount,
-      page: Number(payload.page ?? 1),
-      pageSize: Number(payload.pageSize ?? 25),
+      totalCount: matches.length, page, pageSize,
     });
   };
 
@@ -638,6 +646,15 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
       contractVersion: COMMERCE_CONTRACT_VERSION,
       order: {
         ...item,
+        ...(orderId === fxOrder1 ? {
+          purchaseLines: [
+            { lineKey: 'b1_1_1', sku: 'A', quantity: 1, mode: 'subscription', cadenceDays: 28 },
+            { lineKey: 'b1_1_2', sku: 'B', quantity: 1, mode: 'subscription', cadenceDays: 28 },
+            { lineKey: 'extra', sku: 'A', quantity: 1, mode: 'one_time' },
+          ],
+          bundleComponents: ['b1_1_1', 'b1_1_2'].map(lineKey => ({ lineKey, bundleCode: 'PAIR', bundleLineKey: 'set', bundleIndex: 1 })),
+          groups: [{ cadenceDays: 28, subscriptionId: fxSub1, cycleId: null, status: 'active', nextCycleAt: fxSubNextCycleAt }],
+        } : {}),
         shippingAddress: { id: '31313131-3131-4313-8313-313131313131', label: 'Home', line1: '100 Fixture Ave', line2: null, city: 'Warsaw', postalCode: '00-001', country: config.market.country, recipientName: 'Jan Kowalski', contactPhone: null, companyName: null, taxId: null, deliveryNotes: null, courierInstructions: null },
         billingAddress: null,
         deliverySelection: null,
@@ -720,7 +737,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   };
 
   actions['operator.omsExportCsv'] = async payload => {
-    const items = fxOrdersData();
+    const items = matchingOrders(payload);
     const totalCount = payload.mode === 'subscription_cycle' && payload.status === 'refunded' ? 5001 : items.length;
     try {
       const csv = formatOmsOrdersCsv(items, { totalCount });
@@ -758,7 +775,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     customer: { customerId: fxClient1, principalId: fxClient1, email: fxCustomerEmail, firstName: 'Jan', lastName: 'Kowalski', phone: null, lifecycleStage: 'customer', createdAt: fxIso(-30) },
     subscriptions: [{ subscriptionId: fxSub1, status: fxSubStatus, cadenceDays: config.offer.defaultCadenceDays, nextCycleAt: fxSubNextCycleAt }],
     orders: fxOrdersData().map(o => ({ orderId: o.orderId, orderNumber: o.orderNumber, status: o.status, totalMinor: o.total.amountMinor, currency: o.total.currency, createdAt: o.createdAt })),
-    consent: { marketingEmail: true },
+    consent: { marketingEmail: null },
   });
   actions['operator.customerCorrectEmail'] = async payload => {
     const previousEmail = fxCustomerEmail;

@@ -946,6 +946,25 @@ from the single shared `browser-groups.mjs` source. Each group uses a fresh
 installation pair, one worker and traces, screenshots and video off. Checkout
 quota and all runner guards remain unchanged.
 
+## Inspect a purchase and follow up
+
+In the managed `/admin` workspace, search Orders by order number, ID, source
+reference or customer email. The matching count covers the filtered list.
+Attention, holds, readiness and payment issues describe the displayed page.
+CSV uses the same filters and order across pages in one database snapshot.
+Narrow the search if more than 5,000 orders match.
+
+Inspect an order to see its buyer, accepted bundle components and one-time
+items, recurring groups, payments, returns and parcel history when available.
+The buyer link opens recent orders and subscriptions. Consent is unknown
+when the host has no evidence. Order and customer links use `?order=<uuid>`
+and `?customer=<uuid>` and require an operator session. Links to the support,
+shipment, return and invoice tools prefill the reference for review.
+
+Internal notes stay in the operator timeline. Marking a note customer-visible
+records a visibility choice only. It sends no message. After an action,
+verify its result and the refreshed order before starting the next one.
+
 ## Unpaid cancellation and manual refund records
 
 In the installed starter, open `/admin`, inspect an order and review the order

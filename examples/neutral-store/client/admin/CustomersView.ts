@@ -1,42 +1,11 @@
 import { createElement as h, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import type { OperationValue } from '../api.ts';
 import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions } from './admin-extensions.ts';
-import { attachDialogFocusTrap, callAdminOp, focusFirstInDialog, formatMinorMoney, isAbortedResult } from './api.ts';
+import { adminTarget, clearAdminTarget, attachDialogFocusTrap, callAdminOp, focusFirstInDialog, formatMinorMoney, isAbortedResult } from './api.ts';
 
-interface CustomerListRow {
-  readonly customerId: string;
-  readonly email: string;
-  readonly firstName: string | null;
-  readonly lastName: string | null;
-  readonly lifecycleStage: string | null;
-  readonly subscriptionCount: number;
-  readonly orderCount: number;
-}
-
-interface CustomerDetailPayload {
-  readonly customer: {
-    readonly customerId: string;
-    readonly principalId: string | null;
-    readonly email: string;
-    readonly firstName: string | null;
-    readonly lastName: string | null;
-    readonly lifecycleStage: string | null;
-  };
-  readonly subscriptions: ReadonlyArray<{
-    readonly subscriptionId: string;
-    readonly status: string;
-    readonly cadenceDays: number;
-    readonly nextCycleAt: string | null;
-  }>;
-  readonly orders: ReadonlyArray<{
-    readonly orderId: string;
-    readonly orderNumber: string | null;
-    readonly status: string;
-    readonly totalMinor: number;
-    readonly currency: string;
-  }>;
-  readonly consent: { readonly marketingEmail: boolean };
-}
+type CustomerListRow = OperationValue<'operator.customersList'>['customers'][number];
+type CustomerDetailPayload = OperationValue<'operator.customerDetail'>;
 
 export function CustomersView({
   locale,
@@ -47,6 +16,7 @@ export function CustomersView({
   readonly extensions: AdminWorkspaceExtensions;
   readonly onUnauthorized: () => void;
 }) {
+  const pl = (locale as string) === 'pl';
   const [query, setQuery] = useState('');
   const [rows, setRows] = useState<readonly CustomerListRow[]>([]);
   const [detail, setDetail] = useState<CustomerDetailPayload | null>(null);
@@ -67,6 +37,8 @@ export function CustomersView({
 
   useEffect(() => {
     mountedRef.current = true;
+    const target = adminTarget('customer');
+    if (target) void inspectCustomer(target);
     return () => {
       mountedRef.current = false;
       listAbortRef.current?.abort();
@@ -78,6 +50,7 @@ export function CustomersView({
     detailAbortRef.current?.abort();
     detailSeqRef.current += 1;
     activeCustomerIdRef.current = null;
+    clearAdminTarget();
     setDetail(null);
   }, []);
 
@@ -134,6 +107,7 @@ export function CustomersView({
       return;
     }
     const val = res.value as CustomerDetailPayload;
+    if (val.customer.customerId !== customerId) { setStatusMsg('starter_response_invalid'); return; }
     activeCustomerIdRef.current = val.customer.customerId;
     setDetail(val);
     setNewEmail(val.customer.email);
@@ -235,6 +209,10 @@ export function CustomersView({
           h('h3', null, detail.customer.email),
           h('button', { type: 'button', className: 'button secondary', onClick: closeDrawer }, (locale as string) === 'pl' ? 'Zamknij' : 'Close'),
         ),
+        h('p', null, (pl ? 'Zgoda na e-mail marketingowy' : 'Marketing email consent') + ' · ',
+          detail.consent.marketingEmail === null ? (pl ? 'Nieznana' : 'Unknown')
+            : detail.consent.marketingEmail ? (pl ? 'Tak' : 'Yes') : (pl ? 'Nie' : 'No')),
+        h('a', { href: '?support=' + detail.customer.customerId + '#customers' }, pl ? 'Obsługa klienta' : 'Customer support'),
         h('form', { onSubmit: submitEmailCorrection, 'data-testid': 'customer-email-correction-form' },
           h('label', null,
             (locale as string) === 'pl' ? 'Korekta adresu e-mail' : 'Correct customer email',
@@ -271,7 +249,8 @@ export function CustomersView({
         h('h4', null, (locale as string) === 'pl' ? 'Zamówienia' : 'Recent orders'),
         h('ul', null,
           detail.orders.map(o => h('li', { key: o.orderId },
-            `${o.orderNumber ?? o.orderId} · ${o.status} · ${formatMinorMoney(o.totalMinor, o.currency, locale)}`,
+            h('a', { href: '?order=' + o.orderId }, o.orderNumber ?? o.orderId),
+            ` · ${o.status} · ${formatMinorMoney(o.totalMinor, o.currency, locale)}`,
           )),
         ),
         extensions.customerDetailSlot?.({ customerId: detail.customer.customerId, locale }) ?? null,

@@ -1,30 +1,13 @@
 import { createElement as h, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import type { OperationValue } from '../api.ts';
 import type { StoreConfig } from '../../shared/config.ts';
 import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions } from './admin-extensions.ts';
-import { callAdminOp, formatMinorMoney, isAbortedResult } from './api.ts';
+import { adminTarget, clearAdminTarget, callAdminOp, formatMinorMoney, isAbortedResult } from './api.ts';
 import { OrderDetailDrawer, type OmsOrderDetailPayload } from './OrderDetailDrawer.ts';
 
-interface OrderSummaryItem {
-  readonly orderId: string;
-  readonly orderNumber: string | null;
-  readonly status: string;
-  readonly mode: string;
-  readonly paymentStatus: string;
-  readonly fulfillmentStatus: string | null;
-  readonly activeHoldCount: number;
-  readonly attentionReason: string;
-  readonly customer: { readonly email: string } | null;
-  readonly total: { readonly amountMinor: number; readonly currency: string };
-  readonly createdAt: string;
-}
-
-interface SummaryCounts {
-  readonly needsAttention: number;
-  readonly activeHold: number;
-  readonly readyForFulfillment: number;
-  readonly paymentIssues: number;
-}
+type Orders = OperationValue<'operator.omsListOrders'>;
+const pageSize = 25;
 
 export function OrdersView({
   locale,
@@ -37,10 +20,11 @@ export function OrdersView({
   readonly extensions: AdminWorkspaceExtensions;
   readonly onUnauthorized: () => void;
 }) {
+  const pl = (locale as string) === 'pl';
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
-  const [orders, setOrders] = useState<readonly OrderSummaryItem[]>([]);
-  const [summary, setSummary] = useState<SummaryCounts | null>(null);
+  const [orders, setOrders] = useState<Orders['orders']>([]);
+  const [summary, setSummary] = useState<Orders['summaryCounts'] | null>(null);
   const [totalCount, setTotalCount] = useState(0);
   const [page, setPage] = useState(1);
   const [selectedDetail, setSelectedDetail] = useState<OmsOrderDetailPayload | null>(null);
@@ -57,6 +41,8 @@ export function OrdersView({
 
   useEffect(() => {
     mountedRef.current = true;
+    const target = adminTarget('order');
+    if (target) void openDetail(target);
     return () => {
       mountedRef.current = false;
       listAbortRef.current?.abort();
@@ -73,7 +59,7 @@ export function OrdersView({
     setMessage(null);
     const res = await callAdminOp('operator.omsListOrders', {
       page: targetPage,
-      pageSize: 25,
+      pageSize,
       ...(search.trim() ? { search: search.trim() } : {}),
       ...(statusFilter ? { status: statusFilter as never } : {}),
       locale,
@@ -85,7 +71,7 @@ export function OrdersView({
       setMessage(res.code);
       return;
     }
-    const val = res.value as { orders: OrderSummaryItem[]; summaryCounts: SummaryCounts; totalCount: number };
+    const val = res.value as Orders;
     setOrders(val.orders);
     setSummary(val.summaryCounts);
     setTotalCount(val.totalCount);
@@ -112,7 +98,9 @@ export function OrdersView({
       else setMessage(res.code);
       return false;
     }
-    setSelectedDetail((res.value as { order: OmsOrderDetailPayload }).order);
+    const { order } = res.value as OperationValue<'operator.omsGetOrderDetail'>;
+    if (order.orderId !== orderId) { setMessage('starter_response_invalid'); return false; }
+    setSelectedDetail(order);
     return true;
   }
 
@@ -120,6 +108,7 @@ export function OrdersView({
     activeOrderIdRef.current = null;
     detailAbortRef.current?.abort();
     detailSeqRef.current += 1;
+    clearAdminTarget();
     setSelectedDetail(null);
   }
 
@@ -164,14 +153,15 @@ export function OrdersView({
     h('h2', null, (locale as string) === 'pl' ? 'Zamówienia (OMS)' : 'Orders (OMS)'),
     summary
       ? h('p', { 'data-testid': 'oms-summary-strip' },
-        `Attention: ${summary.needsAttention} · Holds: ${summary.activeHold} · Ready: ${summary.readyForFulfillment} · Payment issues: ${summary.paymentIssues} · Total: ${totalCount}`,
+        pl ? `Wyniki łącznie · ${totalCount}. Strona ${page} · uwaga ${summary.needsAttention} · blokady ${summary.activeHold} · gotowe ${summary.readyForFulfillment} · płatności do sprawdzenia ${summary.paymentIssues}`
+          : `Matching orders · ${totalCount}. Page ${page} · attention ${summary.needsAttention} · holds ${summary.activeHold} · ready ${summary.readyForFulfillment} · payment issues ${summary.paymentIssues}`,
       )
       : null,
     h('form', { onSubmit: submitSearch, className: 'actions' },
       h('input', {
         type: 'search',
         value: search,
-        onChange: (e: { target: { value: string } }) => setSearch(e.target.value),
+        onChange: (e: { target: { value: string } }) => { setSearch(e.target.value); setPage(1); },
         placeholder: (locale as string) === 'pl' ? 'Szukaj po numerze, ID lub e-mail…' : 'Search order #, ID, or email…',
       }),
       h('select', {
@@ -218,6 +208,9 @@ export function OrdersView({
         )),
       ),
     ),
+    h('div', { className: 'actions' },
+      h('button', { type: 'button', disabled: loading || page === 1, onClick: () => setPage(page - 1) }, pl ? 'Poprzednia' : 'Previous'),
+      h('button', { type: 'button', disabled: loading || page * pageSize >= totalCount, onClick: () => setPage(page + 1) }, pl ? 'Następna' : 'Next')),
     selectedDetail
       ? h(OrderDetailDrawer, {
         key: selectedDetail.orderId,
