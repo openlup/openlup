@@ -437,6 +437,15 @@ adapter is repository code. The installed portability helpers cover bounded
 rows or objects only. Repeat the procedure with your own hosts, writers and
 providers before making a recovery commitment.
 
+For a paid order with two renewal schedules, practise restoring it while
+only one subscription is active. Run paid activation repair twice on the
+target. Check that the first subscription keeps its ID, the other activates
+once and both retain the original payment method and consent. Verify one
+settlement for the original amount and one payment attempt. Qualify the
+target separately before taking new payments. The mixed test card case in
+`tests/postgres/neutralStoreOwnedAdapters.test.ts` covers this interruption
+with a simulated provider and two databases.
+
 ### Restore or upgrade during a cutover
 
 1. Fence writers and workers. Record the last paid order and account checkpoints

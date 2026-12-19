@@ -17,6 +17,8 @@ import { configurations } from '../../examples/neutral-store/owned/store.config.
 import type { StoreConfig } from '../../examples/neutral-store/shared/config.ts';
 import type { OfferQuote } from '../../examples/neutral-store/shared/offer.ts';
 import { buildRoscaDisclosure } from '../../examples/neutral-store/shared/rosca-disclosure.ts';
+import { storeJourneyResources } from '../helpers/storeJourney.js';
+import { capture as captureStore, restoreInstallation } from './connectedStoreTransfer.fixture.js';
 import { packWorkspaceTarballs } from '../helpers/packWorkspaceTarball.js';
 import {
   closePostgres,
@@ -1691,7 +1693,7 @@ it('binds a mixed test card capture to its original card and renews only the rec
       const capture = attempts[start]!;
       expect(capture.amount).toBe(expectedTotal.amountMinor);
       const event = paymentEvent(capture, true);
-      const duties = async () => (await installer!.query(`SELECT cadence_days AS days, status, subscription_id AS id,
+      const duties = async (db = installer!) => (await db.query(`SELECT cadence_days AS days, status, subscription_id AS id,
         payment_method_ref_id AS method, acceptance_id AS consent, source_ordinals AS items
         FROM public.subscription_purchase_groups WHERE order_id=$1 ORDER BY cadence_days`, [orderId])).rows;
       if (fenceBeforeReceipt) {
@@ -1758,6 +1760,37 @@ it('binds a mixed test card capture to its original card and renews only the rec
         } finally {
           await installer!.query('ALTER TABLE public.subscription_method_state_events DROP CONSTRAINT fixture_group_fault');
         }
+        // Recover a copy before repairing the original. No payment callback or worker runs on the target.
+        const resources = storeJourneyResources();
+        try {
+          const packet = await captureStore(installer!, 'partial-groups');
+          const template = await resources.targetTemplate('checkout-recovery');
+          const target = await template.clone('checkout');
+          const pristine = await captureStore(target.owner, 'destination');
+          const restore = () => restoreInstallation(target, pristine, packet);
+          expect(await restore()).toMatchObject({ replayed: false });
+          expect(await restore()).toMatchObject({ replayed: true });
+          const [original, pending] = await duties();
+          expect(original).toMatchObject({ id: expect.any(String), method: expect.any(String), consent: expect.any(String) });
+          expect(pending).toMatchObject({ method: original.method, consent: original.consent });
+          expect(await duties(target.owner)).toEqual([original, pending]);
+          expect((await target.owner.query('SELECT 1 FROM public.payment_capture_time_test_qualification')).rows).toEqual([]);
+          const repair = () => repairPaidActivation(target.runtime, config, orderId);
+          const repaired = await repair();
+          expect(repaired).toMatchObject({ renewalAttachment: 'complete', subscriptionId: original.id });
+          const [first, second] = await duties(target.owner);
+          expect(first).toEqual(original);
+          expect(second).toEqual({ ...pending, status: 'active', id: expect.any(String) });
+          expect(second.id).not.toEqual(first.id);
+          expect(await repair()).toEqual(repaired);
+          expect(await duties(target.owner)).toEqual([first, second]);
+          expect((await target.owner.query(`SELECT i.id, i.status, i.amount_minor::int AS amount,
+            (SELECT count(*)::int FROM public.payment_provider_attempts a WHERE a.settlement_intent_id=i.id) AS attempts
+            FROM public.commerce_settlement_intents i WHERE i.order_id=$1`, [orderId])).rows)
+            .toEqual([{ id: capture.metadata.paymentIntentId, status: 'settled', amount: capture.amount, attempts: 1 }]);
+          expect(await duties()).toEqual([original, pending]);
+          await expect(restore()).rejects.toMatchObject({ code: 'target_conflict' });
+        } finally { await resources.close(); }
         expect(await repairPaidActivation(runtime, config, orderId)).toMatchObject({ renewalAttachment: 'complete' });
       }
       expect(await event()).toMatchObject({ status: 200 });
