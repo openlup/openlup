@@ -23,12 +23,16 @@ export function componentPreview() {
     lockedCycle: { locked: false,status: null },futureTemplate: { templateVersion: 3,effectiveCycleAt: '2030-12-01T12:00:00.000Z',priceAgreementPolicy: 'lock_until_edit' },
     quoteHash: 'a'.repeat(64),currentTotal: fixtureMoney(14000),newTotal: fixtureMoney(15000),delta: fixtureMoney(1000),
     packageEdit: { currentRecurringPrice: fixtureMoney(14000),newRecurringPrice: fixtureMoney(15000),delta: fixtureMoney(1000),quoteHash: 'a'.repeat(64),
+      shipping: { currentMinor: 500, proposedMinor: 0 },
       effectiveCycleAt: '2030-12-01T12:00:00.000Z',priceAgreementPolicy: 'lock_until_edit' } };
 }
 export async function editorComponent(page: Page,options: { sized?: boolean; optIn?: boolean } = {}) {
   const sub = componentSubscription();
   if (options.sized) { sub.offerVersion = 'sized.v1'; sub.compositionConstraint = { kind: 'unit_count',value: 14,dailyNeed: 40 }; }
-  const state = { sub,catalog: componentCatalog(),preview: componentPreview(),readbackFails: false,applyFails: false,catalogFails: false,
+  const catalog = componentCatalog();
+  catalog.push({ ...catalog[0]!, isAddon: true, variantId: fixtureId(8), sku: 'ITEM-8', groupId: fixtureId(108),
+    name: { en: 'Item 8', pl: 'Pozycja 8' } });
+  const state = { sub,catalog,preview: componentPreview(),readbackFails: false,applyFails: false,catalogFails: false,
     requests: [] as { operation: string; payload: Record<string,unknown>; key: string }[],
     previewReply: null as null | ((route: Route) => Promise<void>),marker: null as SizedEditContext['marker'],paidCycleCount: 4 };
   const reply = (route: Route,value: unknown,status = 200) => route.fulfill({ status,contentType: 'application/json',body: JSON.stringify(value) });
@@ -42,7 +46,16 @@ export async function editorComponent(page: Page,options: { sized?: boolean; opt
       bySku: Object.fromEntries([1,2,3,4,5,8].map(n => [`ITEM-${n}`,[{ days,quantities: range(1,99,1) }]])) };
     config.subscriptionOffers = { classic: common,sized: structuredClone(common) };
     config.offer.cadenceDays = choices(days);
+    if (sub.bundles) config.offer.bundleOffers = [{
+      code: 'PICK', title: { en: 'Pick six', pl: 'Wybierz sześć' }, permittedPurchaseModes: ['subscription'],
+      contents: { pricing: 'fixed', groups: sub.bundles[0]!.groups },
+    }];
     const products = [...config.offer.products,...[1,2,3,4,5,8].map(n => ({ ...config.offer.products[0],sku: `ITEM-${n}` }))];
+    if (sub.bundles) for (const n of [1, 2, 3]) {
+      const sku = `ITEM-${n}`;
+      config.offer.products.push({ ...config.offer.products[0], sku, slug: `item-${n}` });
+      config.purchase.stock.quantities[sku] = 100;
+    }
     config.subscriptionEditing = subscriptionEditing(products,config.subscriptionOffers);
     await route.fulfill({ response,json: body });
   });
@@ -61,7 +74,9 @@ export async function editorComponent(page: Page,options: { sized?: boolean; opt
       return reply(route,state.catalogFails ? { ok: false,code: 'starter_subscription_catalog_unavailable' } : { ok: true,value: { candidates: state.catalog,context } },state.catalogFails ? 503 : 200);
     }
     if (operation === 'subscription.preview') return state.previewReply ? state.previewReply(route) : reply(route,{ ok: true,value: state.preview });
-    if (operation === 'subscription.command') return reply(route,state.applyFails ? { ok: false,code: 'subscription_edit_quote_expired' } : { ok: true,value: { status: 'applied' } },state.applyFails ? 409 : 200);
+    if (operation === 'subscription.command') return reply(route,state.applyFails ? { ok: false,code: 'subscription_edit_quote_expired' }
+      : { ok: true,value: { status: 'applied', subscriptionId: sub.subscriptionId, templateVersion: ++sub.templateVersion,
+        action: request.postDataJSON().request.action ?? 'update_package_template' } },state.applyFails ? 409 : 200);
     return reply(route,{ ok: false,code: 'host_binding_required' },409);
   });
   return state;

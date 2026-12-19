@@ -84,6 +84,7 @@ const accountCopy = {
   renewalDate: ['New renewal date', 'Nowa data odnowienia'],
   renewalDateRefused: ['Choose a different renewal date {range} days from now.', 'Wybierz inną datę odnowienia za {range} dni.'],
   cadenceDays: ['days', 'dni'],
+  editPackage: ['Edit package', 'Edytuj pakiet'],
   protectedCycle: ['Late delivery protection applies to this renewal.', 'To odnowienie jest objęte ochroną w razie opóźnienia dostawy.'],
   paymentIssue: ['There is a problem with this renewal payment.', 'Wystąpił problem z płatnością za odnowienie.'],
   repairLink: ['Resolve payment issue', 'Napraw płatność'],
@@ -754,6 +755,12 @@ function SubscriptionCard({
               </li>
             ))}
           </ul>
+          {editor.canEditUpcomingPackage && (
+            <a href={routes[editor.offerVersion === 'classic' ? 'classicEdit' : 'sizedEdit'][locale]
+              + '?subscription=' + encodeURIComponent(editor.subscriptionId)}>
+              {tr(locale, 'editPackage')}
+            </a>
+          )}
           {editor.recurringTotal && (
             <p>
               <strong {...{ [attribute.value]: value.recurring_total }}>

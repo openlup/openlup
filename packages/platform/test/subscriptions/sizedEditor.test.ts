@@ -410,10 +410,12 @@ it("tests the delivery threshold against all agreed and changed sized lines", as
   const actor = { actorId: ids.actor, clientId: ids.client };
   const input = { subscriptionId: ids.subscription, action: "update_addon_quantity" as const, variantId: ids.addon, qty: 2 };
   const preview = await editor.preview(actor, input);
-  expect(preview).toMatchObject({ currentTotal: money(550), newTotal: money(674), delta: money(124) });
+  expect(preview).toMatchObject({ currentTotal: money(550), newTotal: money(674), delta: money(124),
+    packageEdit: { shipping: { currentMinor: 50, proposedMinor: 0 } } });
   shippingTerms.freeThresholdMinor++;
   const changed = await editor.preview(actor, input);
   expect(changed.newTotal).toEqual(money(724));
+  expect(changed.packageEdit?.shipping).toEqual({ currentMinor: 50, proposedMinor: 50 });
   expect(changed.quoteHash).not.toBe(preview.quoteHash);
   await expect(editor.apply(actor, "group-sized-key", { ...input, acceptedQuoteHash: preview.quoteHash }))
     .rejects.toThrow("subscription_reprice_quote_not_accepted");

@@ -508,11 +508,33 @@ constraint, offer version, frozen line amounts and edit eligibility. This is
 separate from the still-unavailable full account projection. The host checks the
 selected offer again under its transaction's subscription lock before pricing.
 
+From an installed store, sign in and open **Edit package** on one active agreement
+before its cutoff. Compare the current and proposed items, cadence, price and
+first affected renewal. For a choice box, each group keeps its own count. A
+two-plus-four box accepts two substitutions in the first group and still needs
+four units in the second. Review again after a price or template change. A
+refused or unconfirmed save is never a success message. Reload the account to
+check the selected agreement and leave other agreements and paid orders intact.
+
+For grouped edits, `packageEdit.shipping` reports the current and proposed
+delivery amounts already included in the recurring totals. An absent breakdown
+means shipping was not itemized. For net-fixed boxes the preview is before
+destination tax. The renewal calculates tax on its own lines, so even an
+equal-price swap can change rounding. The original refund uses paid allocations.
+
+For an existing copied client, compare `owned/client/src/account.tsx` with
+[the current account block](templates/owned-client/unit/src/account.tsx).
+Port the conditional `editPackage` link and its localized label. Use the
+selected subscription ID and the existing managed classic or sized route.
+Keep merchant changes. To withdraw access, remove the link and unmount the
+editor bindings while preserving command receipts and renewal workers.
+
 Seven exact commands are API-only: `swap_base_line`, `add_addon`,
 `remove_addon`, `update_addon_quantity`, `update_base_mix`, `update_plan_length`
 and `update_portion`. There are no portal controls for them. Demand-driven
 plan-length and portion resizing refuse with
-`starter_subscription_resize_unconfigured`; classic plan choices and size-aware
+`starter_subscription_resize_unconfigured`. The classic package form supports
+eligible extras through the whole-package command. Classic and size-aware
 cadence choices preserve explicit counts. See the [named limits](../../packages/core/docs/guide/reference/limits.md).
 
 `owned/subscription-editing.ts` builds the typed neutral values carried by
@@ -524,8 +546,9 @@ compares exact snapshots on the same transaction connection. It also rereads
 all selected SKU catalogue facts through the shared document reader and compares
 them in canonical UUID order with sorted exclusion keys. Catalogue rows remain
 read-only and unlocked; this comparison does not serialize concurrent catalogue
-publication (the named publication-fence limit). There is no need-entry form. Classic candidates are unfiltered because this demonstration
-has no classic exclusion facts.
+publication (the named publication-fence limit). There is no need-entry form. Classic candidates use active subscription
+SKUs with the configured product role. The demonstration has no separate
+classic exclusion facts.
 
 `host/editor-mail.ts` exports `composeSizedPaidEmailNote`, compatible with the
 paid-email handler's `describeParcel` callback. It composes quantities and exact
@@ -536,8 +559,9 @@ renewal parcel notes appear in its private captured receipts when the stored
 subscription binding is sized at send time. Classic bindings and acquisition
 receipts omit the note.
 
-The editor proof includes 68 focused source tests, 42 component cases and 34
-database-backed browser/API journeys (17 per configuration), all passing locally.
+For a quick check after a build, run
+`npx --no -- playwright test -c playwright.editors.config.ts -g 'bundle compares'`.
+This checks a synthetic response, including a refused quote and a lost reply.
 Native subscription purchase materializes its editable lines and price context.
 Existing subscriptions without that template refuse with
 `starter_subscription_template_unavailable`; there is no fallback read or

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { quoteExactEdit } from "./exactEditQuote.js";
 import type { ExactSubscriptionEditAction, ExactSubscriptionEditQuote, ExactSubscriptionEditRequest, SubscriptionEditRequest } from "./contracts/exactEdit.js";
 import { classicPackageRepricer } from "./classicPackageQuote.js";
-import { activePurchaseGroup, createPostgresPackageEditReadPort, readGroupEditPricing } from "./packageEditRead.js";
+import { activePurchaseGroup, createPostgresPackageEditReadPort, previewShipping, readGroupEditPricing } from "./packageEditRead.js";
 import { subscriptionRecord, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 import type { PackageEditActor, PackageEditApplyResult, PackageEditBlockedReason, PackageEditPreview,
   PackageEditQuote, PackageEditRequest, PackageEditorOptions } from "./packageEditContracts.js";
@@ -61,7 +61,7 @@ export function createPostgresPackageEditor(options: PackageEditorOptions) {
   async function quoteFor(db: SubscriptionQueryExecutor, request: ReturnType<typeof parse>, row: Record<string, unknown>) {
     const group = await readGroupEditPricing(db, request.subscriptionId, row);
     const deps = { ...options, readPort: createPostgresPackageEditReadPort(db) };
-    return "action" in request ? quoteExactEdit(deps, request, group) : classicPackageRepricer(deps, group).quote(request);
+    return { group, quote: await ("action" in request ? quoteExactEdit(deps, request, group) : classicPackageRepricer(deps, group).quote(request)) };
   }
   function evidence(request: ReturnType<typeof parse>, quote: PackageEditQuote | ExactSubscriptionEditQuote) {
     if ("lines" in quote) return quote;
@@ -92,7 +92,7 @@ export function createPostgresPackageEditor(options: PackageEditorOptions) {
           futureTemplate: { templateVersion: Number(row.template_version), effectiveCycleAt: next, priceAgreementPolicy: "lock_until_edit" },
         };
         if (reason) return preview;
-        const quote = await quoteFor(db, request, row);
+        const { quote, group } = await quoteFor(db, request, row);
         if (!quote) throw new Error("subscription_preview_reprice_unavailable");
         const { subscriptionId: _subscriptionId, ...originalRequest } = request;
         const exact = "lines" in quote;
@@ -109,7 +109,8 @@ export function createPostgresPackageEditor(options: PackageEditorOptions) {
         return { ...preview, quoteHash: quote.quoteHash, quoteExpiresAt: expires, currentTotal: quote.currentRecurringPrice,
           newTotal: quote.newRecurringPrice, delta: quote.delta, packageEdit: { currentRecurringPrice: quote.currentRecurringPrice,
             newRecurringPrice: quote.newRecurringPrice, delta: quote.delta, quoteHash: quote.quoteHash,
-            effectiveCycleAt: next, priceAgreementPolicy: "lock_until_edit" } };
+            effectiveCycleAt: next, priceAgreementPolicy: "lock_until_edit",
+            ...previewShipping(group, quote.newRecurringPrice, exact ? quote.lines : [...quote.baseLines, ...quote.addonLines]) } };
       });
     },
     async apply(actor: PackageEditActor, idempotencyKey: string, input: SubscriptionEditRequest): Promise<PackageEditApplyResult<EditAction>> {
@@ -122,7 +123,7 @@ export function createPostgresPackageEditor(options: PackageEditorOptions) {
         const stored = await replay(db, actor, subscriptionId, idempotencyKey, raw, action);
         if (stored) return stored;
         assertRequestLimits(request);
-        const quote = await quoteFor(db, request, row);
+        const { quote } = await quoteFor(db, request, row);
         if (quote && request.acceptedQuoteHash !== quote.quoteHash) throw new Error("subscription_reprice_quote_not_accepted");
         const enriched = { ...raw, request: raw, ...(quote ? evidence(request, quote) : {}) };
         const value = subscriptionRecord((await (action === "update_package_template"

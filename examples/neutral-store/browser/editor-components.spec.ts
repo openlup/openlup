@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { routes } from '../shared/routes.ts';
 import { copy } from '../owned/copy.ts';
-import { editorComponent, fixtureId } from './editor-component-fixtures.ts';
+import { editorComponent, fixtureId, fixtureMoney } from './editor-component-fixtures.ts';
 
 const classic = `${routes.classicEdit.en}?subscription=${fixtureId(90)}`;
 const sized = `${routes.sizedEdit.en}?subscription=${fixtureId(90)}`;
@@ -53,6 +53,10 @@ test('classic explicit review shows server money, signed delta and the preview c
   await page.getByRole('button',{ name: 'Review changes',exact: true }).click();
   await expect(page.getByTestId('price-review')).toContainText('150.00');
   await expect(page.getByTestId('price-review')).toContainText('+');
+  await expect(page.getByTestId('price-review')).toContainText('Shipping');
+  await expect(page.getByTestId('price-review')).toContainText('Tax included');
+  await expect(page.locator('main')).toContainText('Current package');
+  await expect(page.locator('main')).toContainText('Every 28 days');
   // The account read says November 20; the server preview says December 1.
   await expect(page.locator('main')).toContainText('December 1, 2030');
   await expect(page.locator('main')).not.toContainText('November 20, 2030');
@@ -81,6 +85,19 @@ test('classic plan changes preserve quantities; only agreed extras can be remove
   expect(request.addons).toEqual([{ variantId: fixtureId(8),qty: 2 }]);
   await page.getByRole('button',{ name: 'Back to account',exact: true }).click();
   await page.goto(classic); await expect(page.getByRole('button',{ name: 'Review changes',exact: true })).toBeDisabled();
+});
+test('classic offers new extras only when the installed catalogue allows them', async ({ page }) => {
+  const state = await editorComponent(page);
+  state.sub.lines = state.sub.lines.filter(item => !item.isAddon);
+  await page.goto(classic);
+  const add = page.getByRole('button', { name: 'Add Item 8 to package' });
+  await add.click();
+  await page.getByRole('button', { name: 'Review changes' }).click();
+  expect(state.requests.at(-1)?.payload.request).toMatchObject({ addons: [{ variantId: fixtureId(8), qty: 1 }] });
+  state.catalog.find(item => item.isAddon)!.selectable = false;
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Every 14 days' })).toBeVisible();
+  await expect(add).toHaveCount(0);
 });
 test('classic stale acceptance returns to editing, and a fresh review can be made',async ({ page }) => {
   const state = await editorComponent(page); state.applyFails = true; await page.goto(classic);
@@ -118,12 +135,72 @@ test('classic pending preview holds base controls while preserving the original 
   await expect(page.getByRole('button',{ name: 'Remove Item 8 (2)',exact: true })).toBeEnabled();
   release(); await expect(page.getByRole('button',{ name: 'Confirm changes',exact: true })).toBeEnabled();
 });
+test('classic ignores an older preview after a plan change and rejects the wrong receipt', async ({ page }) => {
+  const state = await editorComponent(page);
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  state.previewReply = async route => { await wait; await route.fulfill({ json: { ok: true, value: state.preview } }); };
+  await page.goto(classic);
+  const review = page.getByRole('button', { name: 'Review changes' });
+  await page.getByRole('button', { name: 'Every 14 days' }).click();
+  await review.click();
+  await page.getByRole('button', { name: 'Every 56 days' }).click();
+  release();
+  await expect(review).toBeEnabled();
+  await page.route('**/api/actions/subscription.command', route => route.fulfill({ json: { ok: true,
+    value: { status: 'applied', subscriptionId: fixtureId(92), action: 'update_package_template', templateVersion: 4 } } }));
+  await review.click();
+  await page.getByRole('button', { name: 'Confirm changes' }).click();
+  await expect(page.getByRole('alert')).toContainText('save is unconfirmed');
+  await expect(page).toHaveURL(/edit-package/);
+});
+test('bundle compares the accepted six slots, invalidates a stale review and replays one uncertain command', async ({ page }) => {
+  const state = await editorComponent(page);
+  const original = [{ sku: 'ITEM-1', quantity: 2 }, { sku: 'ITEM-2', quantity: 4 }];
+  state.sub.bundles = [{ lineKey: 'short', code: 'PICK', quantity: 1, editable: true, choices: original,
+    groups: [{ quantity: 2, skus: ['ITEM-1', 'ITEM-3'] }, { quantity: 4, skus: ['ITEM-2'] }],
+    limits: { 'ITEM-1': 2, 'ITEM-2': 4, 'ITEM-3': 2 } }];
+  state.previewReply = async route => route.fulfill({ json: { ok: true, value: { action: 'edit_checkout_bundle',
+    subscriptionId: state.sub.subscriptionId, templateVersion: 3, currentTotal: fixtureMoney(14000), newTotal: fixtureMoney(14000),
+    shipping: { currentMinor: 500, proposedMinor: 500 }, taxMinor: 300, quoteAcceptance: 'review',
+    effectiveCycleAt: '2030-12-01T12:00:00.000Z' } } });
+  const commands: { payload: unknown; key: string }[] = [];
+  await page.route('**/api/actions/subscription.command', async route => {
+    const req = route.request();
+    commands.push({ payload: req.postDataJSON(), key: req.headers()['idempotency-key']! });
+    if (commands.length === 1) return route.fulfill({ status: 409, json: { ok: false, code: 'starter_quote_refresh_required' } });
+    state.sub.templateVersion = 4;
+    state.sub.bundles![0]!.choices = req.postDataJSON().request.choices;
+    if (commands.length === 2) return route.abort();
+    return route.fulfill({ json: { ok: true, value: { status: 'replayed', subscriptionId: state.sub.subscriptionId,
+      action: 'edit_checkout_bundle', templateVersion: 4 } } });
+  });
+  await page.goto(classic);
+  const slots = page.getByRole('combobox');
+  await expect(slots).toHaveCount(6);
+  await expect(slots.nth(2).locator('option')).toHaveCount(1);
+  await slots.first().selectOption('ITEM-3');
+  await slots.nth(1).selectOption('ITEM-3');
+  const review = page.getByRole('button', { name: 'Review changes' }), confirm = page.getByRole('button', { name: 'Confirm changes' });
+  await review.click();
+  await expect(page.getByTestId('price-review')).toContainText('3.00');
+  await expect(page.locator('main')).toContainText('December 1, 2030');
+  await confirm.click();
+  await expect(confirm).toHaveCount(0);
+  await review.click();
+  await confirm.click();
+  await expect(page).toHaveURL(/packageSaved=1/);
+  expect(commands).toHaveLength(3);
+  expect(commands[2]).toEqual(commands[1]);
+  expect(commands[2]!.payload).toMatchObject({ request: { choices: [{ sku: 'ITEM-3', quantity: 2 }, original[1]] } });
+  expect(state.requests.filter(item => item.operation === 'account.read').length).toBeGreaterThan(1);
+});
 test('classic failed success-readback keeps the editor open',async ({ page }) => {
   const state = await editorComponent(page); await page.goto(classic);
   await page.getByRole('button',{ name: 'Every 14 days',exact: true }).click();
   await page.getByRole('button',{ name: 'Review changes',exact: true }).click(); state.readbackFails = true;
   await page.getByRole('button',{ name: 'Confirm changes',exact: true }).click();
-  await expect(page.getByTestId('editor-error')).toContainText('could not be saved'); await expect(page).toHaveURL(/edit-package/);
+  await expect(page.getByTestId('editor-error')).toContainText('save is unconfirmed'); await expect(page).toHaveURL(/edit-package/);
 });
 test('opt-in entry and back preserve classic; unchanged contents require review and explicit consent',async ({ page }) => {
   const state = await editorComponent(page,{ optIn: true }); await page.goto(sized+'&optIn=1');

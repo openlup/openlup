@@ -112,7 +112,8 @@ export function starterTermsAdmission(db: SubscriptionQueryExecutor, config: Sto
     const plan = config.subscriptionOffers[mode], products = editorProducts(config);
     if (![terms.nominalPlanDays,terms.cadenceDays].every(days => admitsTerms(plan,days,terms.base,terms.addons))
       || [...terms.base,...terms.addons].some(line => line.variantId !== demoIdentifier(config,'sku',line.sku)
-        || !products.some(product => product.sku === line.sku && product.permittedPurchaseModes.includes('subscription')))) {
+        || !products.some(product => product.sku === line.sku && product.isAddon === terms.addons.includes(line)
+          && product.permittedPurchaseModes.includes('subscription')))) {
       throw new Error('subscription_reprice_terms_not_admitted');
     }
     const installed = (await db.query("SELECT value_text FROM public.commerce_settings WHERE key='subscription_minimum_base_units'")).rows[0]?.value_text;

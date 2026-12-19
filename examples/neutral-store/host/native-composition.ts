@@ -765,7 +765,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         ...row, saveOfferGeneration: offers?.get(String(row.subscriptionId))?.generation ?? null,
       })) },
       ...(offerId ? { saveOffer: offers?.get(offerId) ?? null } : {}),
-      subscriptionEditors: await readEditorSubscriptions(pool, context.actor),
+      subscriptionEditors: await readEditorSubscriptions(pool, context.actor, context.config),
       accountEvents: context.actor.customerRef ? await createPostgresCustomerAccountMutationPort(pool,
         { principalId: principal, clientId: context.actor.customerRef }, createCustomerAccountMutationSchemas(accountPolicyForMarket(context.config.market.country)),
         () => new Date().toISOString()).readEvents(principal) : [],

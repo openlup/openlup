@@ -454,6 +454,11 @@ export interface PackageEditPreview<Action extends string = "update_package_temp
     packageEdit?: Pick<PackageEditQuote, "currentRecurringPrice" | "newRecurringPrice" | "delta" | "quoteHash"> & {
         effectiveCycleAt: string | null;
         priceAgreementPolicy: "lock_until_edit";
+        /** Retained group shipping included in each respective recurring total, in that total's currency. */
+        shipping?: {
+            currentMinor: number;
+            proposedMinor: number;
+        };
     };
 }
 export interface PackageEditApplyResult<Action extends string = "update_package_template"> {
@@ -1432,17 +1437,27 @@ export {};
 ## dist/subscriptions/packageEditRead.d.ts
 
 ```ts
-import type { PackageEditMoney, PackageEditReadPort } from "./packageEditContracts.js";
+import type { PackageEditMoney, PackageEditReadPort, PackageEditPricedLine } from "./packageEditContracts.js";
 import { type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 /** The same settings key, column and strict integer domain are used by the definer apply. */
 export declare function createPostgresPackageEditReadPort(db: SubscriptionQueryExecutor): PackageEditReadPort;
 export declare const activePurchaseGroup: string;
 export interface GroupEditPricing {
     current: PackageEditMoney;
+    currentShippingMinor: number;
     total(product: PackageEditMoney): PackageEditMoney;
 }
 /** Read only for a fresh group edit. A retired SKU is still part of the current agreement. */
 export declare function readGroupEditPricing(db: SubscriptionQueryExecutor, id: string, owned: Record<string, unknown>): Promise<GroupEditPricing | undefined>;
+/** The group quote contains products and retained shipping only. No second price lookup. */
+export declare function previewShipping(group: GroupEditPricing | undefined, proposed: PackageEditMoney, lines: PackageEditPricedLine[]): {
+    shipping?: undefined;
+} | {
+    shipping: {
+        currentMinor: number;
+        proposedMinor: number;
+    };
+};
 ```
 ## dist/subscriptions/postgresAutoResume.d.ts
 
