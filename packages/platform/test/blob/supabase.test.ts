@@ -514,4 +514,11 @@ describe("supabase blob storage", () => {
     await blob.delete(nestedKey);
     expect(await blob.exists(nestedKey)).toBe(false);
   });
+
+  it("rejects unsafe list prefixes", async () => {
+    const blob = createSupabaseBlobStorage(makeFakeClient("media"), "media");
+    for (const badPrefix of ["../secret", "/abs", "a?b=1", "a#frag", "a\r\nb", "/"]) {
+      await expect(blob.list(badPrefix)).rejects.toThrow("blob_prefix_invalid");
+    }
+  });
 });

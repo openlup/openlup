@@ -272,12 +272,35 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     postalCode: String(payload.postalCode), country, contactPhone: String(payload.phone),
   });
   const actions: ApplicationBindings['actions'] = {};
+  const offerValidateBuckets = new Map<string, { count: number; resetAt: number }>();
+  const admitOfferValidate = (context: ActionContext): boolean => {
+    const now = Date.now(), windowMs = context.config.purchase.attemptLimits.windowMs;
+    const maxRequests = Math.max(context.config.purchase.attemptLimits.maxPerRequester * 4, 60);
+    const maxEntries = Math.max(context.config.purchase.attemptLimits.maxEntries, 256);
+    const key = context.actor.requesterKey ?? context.actor.customerRef ?? 'anonymous';
+    const current = offerValidateBuckets.get(key);
+    if (current && current.resetAt > now) {
+      if (current.count >= maxRequests) return false;
+      current.count += 1;
+      offerValidateBuckets.delete(key);
+      offerValidateBuckets.set(key, current);
+      return true;
+    }
+    if (current) offerValidateBuckets.delete(key);
+    for (const [bucketKey, bucket] of offerValidateBuckets) {
+      if (bucket.resetAt <= now || offerValidateBuckets.size >= maxEntries) offerValidateBuckets.delete(bucketKey);
+      else break;
+    }
+    offerValidateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  };
   const report = (stage: Parameters<typeof quoteDiagnostic>[1], error: unknown) => {
     try {
       if (quoteOptions.onQuoteDiagnostic) void Promise.resolve(quoteOptions.onQuoteDiagnostic(quoteDiagnostic(error, stage))).catch(() => undefined);
     } catch { /* Diagnostics cannot change a buyer response or interrupt compensation. */ }
   };
   actions['offer.validate'] = async (payload, context) => {
+    if (!admitOfferValidate(context)) return refused('starter_attempt_limited');
     try {
       const parsed = parseCheckoutCart(context.config.id, payload.cart);
       if (parsed.ok && parsed.selection && context.config.purchase.taxExclusive?.channelKey === referenceCardProvider
@@ -985,6 +1008,7 @@ function failure(error: unknown) {
   if (error instanceof Error && error.message === 'starter_quote_refresh_required') return refused(error.message);
   if (isRecord(error)) {
     if (error.message === 'acquisition_terms_changed') return refused('starter_quote_refresh_required');
+    if (error.message === 'commerce_promotion_global_limit_reached' || error.message === 'commerce_promotion_customer_limit_reached') return refused('starter_quote_refresh_required');
     if (error.name === 'AcquisitionTermsError' && typeof error.reason === 'string' && error.reason.startsWith('acquisition_terms_')) return refused(error.reason);
     if (error.code === '23505' || error.code === '40001' || (isRecord(error.details) && ['23505', '40001'].includes(String(error.details.code)))) return refused('starter_command_conflict');
     if (error.code === '22023' && typeof error.message === 'string' && /^(payment_simulator|commerce_destination|subscription_activation)_/.test(error.message)) return refused(error.message);

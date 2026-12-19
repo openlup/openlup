@@ -175,8 +175,9 @@ async function erasePostgresIdentity(db: PgQueryExecutor, subject: ResolvedPriva
     }
     await db.query("DELETE FROM public.customer_identity_challenges WHERE client_id = $1", [subject.contactId]);
     await db.query("SELECT public.commerce_order_notes_redact_for_client($1::uuid)", [subject.contactId]);
+    await db.query("SELECT public.identity_privacy_clear_client_external_ref($1::uuid)", [subject.contactId]);
     await db.query(`UPDATE public.clients SET email = $2, first_name = NULL, last_name = NULL, phone = NULL,
-      country = NULL, principal_id = NULL, updated_at = clock_timestamp() WHERE id = $1`, [subject.contactId, pseudonym]);
+      country = NULL, principal_id = NULL, metadata = '{}'::jsonb, updated_at = clock_timestamp() WHERE id = $1`, [subject.contactId, pseudonym]);
   }
 }
 export function createPostgresPrivacyUnitOfWork(env: PostgresDataGatewayEnv, options: PostgresDataGatewayOptions = {}) {

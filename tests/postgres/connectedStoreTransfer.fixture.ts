@@ -101,10 +101,28 @@ export async function census(db: Pool,
   tables: readonly (typeof connectedNativeStoreTables)[number][] = connectedNativeStoreTables): Promise<Record<string, string[]>> {
   const result: Record<string, string[]> = {};
   const client = await db.connect();
+  const digestExpr = (refExpr: string, storedDigestExpr: string) =>
+    `COALESCE(${storedDigestExpr}, encode(sha256(convert_to(${refExpr}, 'UTF8')), 'hex'))`;
+  const rotatedGrantExpr = (d: string) =>
+    `'review-grant:' || substr(${d},1,8) || '-' || substr(${d},9,4) || '-4' || substr(${d},14,3) || '-8' || substr(${d},18,3) || '-' || substr(${d},21,12)`;
   try {
     await client.query("BEGIN READ ONLY"); await client.query("SET LOCAL TimeZone='UTC'");
+    const hasGrantDigest = (await client.query(`SELECT 1 FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid
+      JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='subscriber_review_access_grants'
+      AND a.attname='grant_digest' AND NOT a.attisdropped`)).rows.length > 0;
     for (const table of tables) {
-      result[table] = (await client.query(`SELECT to_jsonb(t)::text AS value FROM public."${table}" t`)).rows.map(row => String(row.value)).sort();
+      let query = `SELECT to_jsonb(t)::text AS value FROM public."${table}" t`;
+      if (hasGrantDigest && table === "subscriber_review_access_grants") {
+        const d = digestExpr("t.grant_reference", "t.grant_digest");
+        query = `SELECT jsonb_set(jsonb_set(to_jsonb(t), '{grant_digest}', to_jsonb(${d})), '{grant_reference}', to_jsonb(${rotatedGrantExpr(d)}))::text AS value FROM public.subscriber_review_access_grants t`;
+      } else if (hasGrantDigest && table === "subscriber_retention_intents") {
+        const d = digestExpr("g.grant_reference", "g.grant_digest");
+        query = `SELECT CASE WHEN t.access_grant_reference IS NULL THEN to_jsonb(t) ELSE jsonb_set(to_jsonb(t), '{access_grant_reference}', to_jsonb(${rotatedGrantExpr(d)})) END::text AS value FROM public.subscriber_retention_intents t LEFT JOIN public.subscriber_review_access_grants g ON g.grant_reference = t.access_grant_reference AND g.kind = t.kind`;
+      } else if (hasGrantDigest && table === "commerce_order_review_media") {
+        const d = digestExpr("g.grant_reference", "g.grant_digest");
+        query = `SELECT jsonb_set(to_jsonb(t), '{authorizing_grant_reference}', to_jsonb(${rotatedGrantExpr(d)}))::text AS value FROM public.commerce_order_review_media t JOIN public.subscriber_review_access_grants g ON g.grant_reference = t.authorizing_grant_reference AND g.kind = t.authorizing_grant_kind`;
+      }
+      result[table] = (await client.query(query)).rows.map(row => String(row.value)).sort();
     }
     await client.query("COMMIT"); return result;
   } catch (error) { await client.query("ROLLBACK"); throw error; } finally { client.release(); }

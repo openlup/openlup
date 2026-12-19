@@ -224,7 +224,13 @@ it("refuses malformed input before opening a database connection", async () => {
 it.each([false, true])("matches the reference exact email with canonical peer=%s and preserves challenge continuation", async peer => {
   const email = `legacy-${peer}@example.test`;
   // Deliberate malformed legacy identity fixture, not a journey creation path.
-  const padded = (await owner.query("INSERT INTO public.clients(email) VALUES($1) RETURNING id", [` ${email} `])).rows[0].id;
+  await owner.query("ALTER TABLE public.clients DROP CONSTRAINT clients_email_canonical_check");
+  let padded: string;
+  try {
+    padded = (await owner.query("INSERT INTO public.clients(email) VALUES($1) RETURNING id", [` ${email} `])).rows[0].id;
+  } finally {
+    await owner.query("ALTER TABLE public.clients ADD CONSTRAINT clients_email_canonical_check CHECK (email = lower(btrim(email))) NOT VALID");
+  }
   const canonical = peer ? success(await registrar.ensureContactClient(input(email))) : null;
   const before = await row(padded);
   const ensured = success(await registrar.ensureContactClient(input(email)));
@@ -270,8 +276,11 @@ it("refuses the erased shell but gives the freed address a fresh client with no 
     profileDefaults: { firstName: "Erase this profile" },
     journey: { idempotencyKey: "retained-journey-fact", locale: "en", mode: "one_time" } }));
   await draft(old.clientId);
+  await owner.query("UPDATE public.clients SET external_ref = 'legacy-ext-ref' WHERE id = $1", [old.clientId]);
   await privacy().erase({ principalId: admin }, { subject: { kind: "contact", contactId: old.clientId }, idempotencyKey: randomUUID() });
-  const shell = (await owner.query("SELECT email FROM public.clients WHERE id=$1", [old.clientId])).rows[0];
+  const shell = (await owner.query("SELECT email, metadata, external_ref FROM public.clients WHERE id=$1", [old.clientId])).rows[0];
+  expect(shell.metadata).toEqual({});
+  expect(shell.external_ref).toBeNull();
   const before = await row(old.clientId);
   expect(await registrar.ensureContactClient(input(shell.email))).toEqual({ ok: false, code: "account_erased_refused" });
   const fresh = success(await registrar.ensureContactClient(input(email)));
@@ -305,4 +314,13 @@ it("waits for concurrent erasure to commit before deciding shell refusal and fre
   await erasing;
   expect(await shell).toEqual({ ok: false, code: "account_erased_refused" });
   expect(success(await fresh).clientId).not.toBe(old.clientId);
+});
+
+it("refuses challenge redemption when client email changed after issuance (email_fingerprint binding)", async () => {
+  const email = "fingerprint-check@example.test";
+  const created = success(await registrar.ensureContactClient(input(email)));
+  const tokenHash = hash(randomUUID());
+  expect(await challenges.issue({ email, tokenHash, expiresAt: new Date(Date.now() + 600_000).toISOString() })).toEqual({ deliverable: true });
+  await owner.query("UPDATE public.clients SET email = 'mutated-address@example.test' WHERE id = $1", [created.clientId]);
+  expect(await challenges.redeem({ tokenHash, now: new Date().toISOString() })).toBeNull();
 });

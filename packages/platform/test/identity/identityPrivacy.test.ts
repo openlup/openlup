@@ -64,6 +64,13 @@ it("opaque ownership refuses, while explicit retain declarations keep payloads o
   expect((await declared.assessErasure(f.db, opaque)).obligations).toContainEqual(expect.objectContaining({ resource: "clients.metadata", disposition: "retain" }));
   const exported = await declared.export(f.db, opaque);
   expect(exported.coverage.unavailable).toContain("contact.metadata"); expect(JSON.stringify(exported.data)).not.toContain("personal");
+  const checkoutOwned = { ...subject, identity: { contact: { ...subject.identity.contact, metadata: { checkout: { mode: "one_time" } } } } };
+  await expect(identity.assessErasure(f.db, checkoutOwned)).resolves.toMatchObject({ obligations: expect.any(Array) });
+  const checkoutExported = await identity.export(f.db, checkoutOwned);
+  expect(checkoutExported.coverage.unavailable).not.toContain("contact.metadata");
+  await identity.eraseOrRetain(f.db, checkoutOwned, { obligations: [] }, actor);
+  expect(f.query).toHaveBeenCalledWith(expect.stringContaining("metadata = '{}'::jsonb"), [C, expect.stringContaining("erased+")]);
+  expect(f.query).toHaveBeenCalledWith("SELECT public.identity_privacy_clear_client_external_ref($1::uuid)", [C]);
 });
 it("receipt key binds to the persisted subject and repeats return the original identity", async () => {
   const row = { client_id: C, principal_id: P, idempotency_key: K, contract_version: "identity.erasure.v1", erasure_id: A, completed_at: new Date("2026-01-01T00:00:00.123Z"), retained_obligations: [] };

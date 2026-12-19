@@ -233,6 +233,7 @@ export class PgQueryBuilder<T = unknown> implements PromiseLike<PgShimResult<T>>
   }
 
   private compileUpdate(params: ParamAccumulator): { text: string; values: unknown[] } {
+    if (this.state.filters.length === 0) throw new Error("pg-shim: update requires at least one filter");
     const values = this.state.updateValues ?? {};
     const assignments = Object.keys(values)
       .map((c) => `${quoteIdent(c)} = ${params.add(values[c])}`)
@@ -290,7 +291,7 @@ export class PgGatewayClient {
       const namedArgs = Object.keys(args)
         .map((key) => `${quoteIdent(key)} => ${params.add(args[key])}`)
         .join(", ");
-      const text = `SELECT * FROM ${name}(${namedArgs})`;
+      const text = `SELECT * FROM public.${name}(${namedArgs})`;
       const { rows } = await this.client.query(text, params.values);
       // RPCs returning a scalar set-returning function expose the value under the function name;
       // a single-column single-row result unwraps to that value (matches supabase-js rpc shape).

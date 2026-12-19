@@ -399,7 +399,7 @@ async function renderOwnedSsrDocument(url: URL, path: string, html: string, orig
   const rendered = renderer({ url: `${url.pathname}${url.search}`, origin, config: activeConfig, catalogueProducts, catalogueError, offersBySku });
   const headTags = `${rendered.canonicalUrl ? `<link rel="canonical" href="${escapeHtmlAttr(rendered.canonicalUrl)}">` : ''}${rendered.jsonLd ? `<script type="application/ld+json">${rendered.jsonLd}</script>` : ''}<script type="application/json" data-openlup-ssr>${rendered.stateJson}</script>`;
   const doc = html
-    .replace(/<html\b([^>]*)>/iu, (_, attrs: string) => `<html${/\blang=/iu.test(attrs) ? attrs.replace(/\blang=(?:"[^"]*"|'[^']*'|[^\s>]+)/iu, `lang="${rendered.lang}"`) : ` lang="${rendered.lang}"${attrs}`}>`)
+    .replace(/<html\b([^>]*)>/iu, (_, attrs: string) => `<html${/\blang=/iu.test(attrs) ? attrs.replace(/\blang=(?:"[^"]*"|'[^']*'|[^\s>]+)/iu, `lang="${escapeHtmlAttr(rendered.lang)}"`) : ` lang="${escapeHtmlAttr(rendered.lang)}"${attrs}`}>`)
     .replace(/<title>[\s\S]*?<\/title>/iu, () => `<title>${escapeHtmlText(rendered.title)}</title>`)
     .replace(/<\/head>/iu, () => `${headTags}</head>`)
     .replace(/<div\b([^>]*\s+id\s*=\s*(?:"root"|'root'|root(?=[\s>]))[^>]*)>\s*<\/div>/iu, (_, attrs: string) => `<div${attrs}>${rendered.appHtml}</div>`);

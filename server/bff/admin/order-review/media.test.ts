@@ -59,6 +59,7 @@ describe("admin order review media BFF", () => {
     expect(target.raw.setHeader.mock.calls).toEqual(expect.arrayContaining([
       ["Content-Type", "image/webp"], ["Content-Length", "2"], ["Cache-Control", "private, no-store"],
       ["Vary", "Authorization"], ["X-Content-Type-Options", "nosniff"],
+      ["Content-Security-Policy", "sandbox"],
     ]));
     expect(target.raw.setHeader).not.toHaveBeenCalledWith("ETag", expect.anything());
     expect(target.raw.setHeader).not.toHaveBeenCalledWith("Access-Control-Allow-Origin", expect.anything());
@@ -183,6 +184,7 @@ describe.each(["customer", "admin"] as const)("%s order review media GET", (surf
       ["Cache-Control", "private, no-store"],
       ["Vary", "Authorization"],
       ["X-Content-Type-Options", "nosniff"],
+      ["Content-Security-Policy", "sandbox"],
     ]);
     expect(target.raw.write.mock.calls).toEqual([[first], [second]]);
     expect(target.raw.end).toHaveBeenCalledOnce();

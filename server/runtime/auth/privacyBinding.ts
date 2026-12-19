@@ -19,6 +19,10 @@ const policy: IdentityPrivacyPolicy = { retainedContactFields: Object.fromEntrie
   owner: "clients", resource: `clients.${field}`, disposition: "retain" as const, reasonCode: "CONTACT_LIFECYCLE_RETENTION", remote: false,
 }])) };
 const nativeUnavailable = "Check the native app binding, database connection and TLS, runtime CONNECT and EXECUTE privileges, and installed migrations. Then retry the same operation.";
+const requiredPrivacyContributorIds = [
+  "identity", "subscriptions", "fulfillment-parcel-contacts", "customer-billing", "communication-events",
+  "destination-receipts", "destination-documents", "customer-saved-addresses", "customer-preferences", "tax-calculations",
+] as const;
 
 export function nativePrivacyContributors(store: PrivacyStore<PgQueryExecutor>) {
   return [createIdentityPersonalDataContributor(store, policy, randomUUID), createSubscriptionsPrivacyContributor(),
@@ -31,10 +35,7 @@ export function composeNativePrivacy(
   deps: Pick<PrivacyUseCaseDependencies<PgQueryExecutor>, "unitOfWork"> & { store: NativePrivacyStore<PgQueryExecutor> },
   destination: { installed?: boolean; issuanceEnabled?: boolean } = {},
 ) {
-  const registry = createPersonalDataContributorRegistry(nativePrivacyContributors(deps.store), { requiredContributorIds: [
-    "identity", "subscriptions", "fulfillment-parcel-contacts", "customer-billing", "communication-events",
-    "destination-receipts", "destination-documents", "customer-saved-addresses", "customer-preferences", "tax-calculations",
-  ] });
+  const registry = createPersonalDataContributorRegistry(nativePrivacyContributors(deps.store), { requiredContributorIds: requiredPrivacyContributorIds });
   const operations = createPrivacyOperations({ ...deps, registry, now: () => new Date(), randomId: randomUUID });
   if (!isNativePrivacyOperations(operations)) throw nativePrivacyUnavailable(new Error("native_privacy_operations_required"));
   return {
@@ -67,7 +68,7 @@ export async function handlePrivacyRequest(operation: "export" | "erase", req: H
     if (!service) throw new Error("privacy_service_required");
     const client = createServiceRoleClient(service) as unknown as ManagedIdentityClient;
     const store = createManagedPrivacyStore();
-    const registry = createPersonalDataContributorRegistry([createIdentityPersonalDataContributor(store, policy, randomUUID)], { requiredContributorIds: ["identity", "subscriptions"] });
+    const registry = createPersonalDataContributorRegistry([createIdentityPersonalDataContributor(store, policy, randomUUID)], { requiredContributorIds: requiredPrivacyContributorIds });
     return await createHandler({ authorizeAdmin, responseRequestId, operations: createPrivacyOperations({ store, registry, unitOfWork: { run: work => work(client) }, now: () => new Date(), randomId: randomUUID }) })(req, res);
   } catch {
     return sendBffError(res, "UPSTREAM_UNAVAILABLE", env.PLATFORM_BUNDLE === "node-postgres" ? nativeUnavailable : "Privacy operation unavailable");

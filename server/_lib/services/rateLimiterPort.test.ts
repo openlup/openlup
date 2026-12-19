@@ -86,4 +86,10 @@ describe("createPgRateLimiter (multi-instance fairness)", () => {
     expect(await b.check("ip", 500)).toMatchObject({ allowed: false });
     expect(await a.check("ip", 1000)).toMatchObject({ allowed: true, retryAfterSec: 0 });
   });
+
+  it("rejects unsafe SQL table names fail-closed", () => {
+    const store = createFakeRateLimitStore();
+    expect(() => createPgRateLimiter({ client: store, config: { maxRequests: 1, windowMs: 1000 }, table: "rate_limit_buckets; DROP TABLE x" }))
+      .toThrow("rate_limiter_invalid_table");
+  });
 });

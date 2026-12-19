@@ -676,41 +676,133 @@ export interface UsTaxLifecycleBridge {
   reserveReverse(request: TaxReverseRequestV1, original: CommittedUsTaxOriginal, sendBefore: string): void;
 }
 
+const DEFAULT_MAX_US_TAX_CACHE_ENTRIES = 1024;
+
+function createBoundedMap<V>(maxEntries: number, isExpired?: (value: V) => boolean): Map<string, V> {
+  const store = new Map<string, V>();
+  const capacity = Math.max(1, maxEntries);
+  const prune = () => {
+    if (isExpired) {
+      for (const [k, v] of store) {
+        if (isExpired(v)) store.delete(k);
+      }
+    }
+    while (store.size >= capacity) {
+      const oldest = store.keys().next().value;
+      if (oldest === undefined) break;
+      store.delete(oldest);
+    }
+  };
+  return {
+    get size() { return store.size; },
+    has(key: string) { return store.has(key); },
+    get(key: string) {
+      const value = store.get(key);
+      if (value === undefined) return undefined;
+      if (isExpired?.(value)) {
+        store.delete(key);
+        return undefined;
+      }
+      store.delete(key);
+      store.set(key, value);
+      return value;
+    },
+    set(key: string, value: V) {
+      if (store.has(key)) store.delete(key);
+      else if (store.size >= capacity) prune();
+      store.set(key, value);
+      return this;
+    },
+    delete(key: string) { return store.delete(key); },
+    clear() { store.clear(); },
+    entries() { return store.entries(); },
+    keys() { return store.keys(); },
+    values() { return store.values(); },
+    forEach(cb: (value: V, key: string, map: Map<string, V>) => void, thisArg?: unknown) {
+      store.forEach((value, key) => cb.call(thisArg, value, key, this));
+    },
+    [Symbol.iterator]() { return store.entries(); },
+    [Symbol.toStringTag]: 'Map',
+  };
+}
+
+function createBoundedSet(maxEntries: number): Set<string> {
+  const store = new Set<string>();
+  const capacity = Math.max(1, maxEntries);
+  return {
+    get size() { return store.size; },
+    has(value: string) {
+      if (!store.has(value)) return false;
+      store.delete(value);
+      store.add(value);
+      return true;
+    },
+    add(value: string) {
+      if (store.has(value)) store.delete(value);
+      else if (store.size >= capacity) {
+        const oldest = store.values().next().value;
+        if (oldest !== undefined) store.delete(oldest);
+      }
+      store.add(value);
+      return this;
+    },
+    delete(value: string) { return store.delete(value); },
+    clear() { store.clear(); },
+    entries() { return store.entries(); },
+    keys() { return store.keys(); },
+    values() { return store.values(); },
+    forEach(cb: (value: string, value2: string, set: Set<string>) => void, thisArg?: unknown) {
+      store.forEach((value, value2) => cb.call(thisArg, value, value2, this));
+    },
+    [Symbol.iterator]() { return store.values(); },
+    [Symbol.toStringTag]: 'Set',
+  };
+}
+
 /** Compose a US tax adapter with in-memory reporting reservations for commit and full-refund reversal. */
 export function createUsTaxLifecycleBridge(input: {
   config: StoreConfig;
   ratesBps?: Readonly<Record<string, number>>;
   adapter?: TaxCalculationPortV1;
   now?: () => Date;
+  maxCacheEntries?: number;
 }): UsTaxLifecycleBridge {
-  const { config, ratesBps = { NY: 888, CA: 725 }, adapter, now = () => new Date() } = input;
+  const { config, ratesBps = { NY: 888, CA: 725 }, adapter, now = () => new Date(), maxCacheEntries = DEFAULT_MAX_US_TAX_CACHE_ENTRIES } = input;
   const cfg = config.purchase.taxExclusive;
   if (!cfg) throw new Error('starter_exclusive_tax_config_required');
   const marketPack = buildUsTaxMarketPack(config);
+  const isAcceptedExpired = (entry: AcceptedUsTaxQuote) => {
+    const expiresMs = Date.parse(entry.result.evidence.expiresAt);
+    return Number.isFinite(expiresMs) && expiresMs <= now().getTime();
+  };
+  const isSnapshotExpired = (snapshot: PersistedTaxPostingSnapshot) => {
+    const expiresMs = Date.parse(snapshot.expiresAt);
+    return Number.isFinite(expiresMs) && expiresMs <= now().getTime();
+  };
 
   let commitCount = 0;
   let reversalCount = 0;
-  const acceptedByProviderRef = new Map<string, AcceptedUsTaxQuote>();
-  const acceptedByEvidenceDigest = new Map<string, AcceptedUsTaxQuote>();
-  const acceptedByEvaluationKey = new Map<string, AcceptedUsTaxQuote>();
-  const acceptedByCalculationId = new Map<string, AcceptedUsTaxQuote>();
-  const hydratedByProviderRef = new Map<string, PersistedTaxPostingSnapshot>();
-  const hydratedByCalculationId = new Map<string, PersistedTaxPostingSnapshot>();
-  const hydratedByEvidenceDigest = new Map<string, PersistedTaxPostingSnapshot>();
-  const saleReservations = new Map<string, {
+  const acceptedByProviderRef = createBoundedMap<AcceptedUsTaxQuote>(maxCacheEntries, isAcceptedExpired);
+  const acceptedByEvidenceDigest = createBoundedMap<AcceptedUsTaxQuote>(maxCacheEntries, isAcceptedExpired);
+  const acceptedByEvaluationKey = createBoundedMap<AcceptedUsTaxQuote>(maxCacheEntries, isAcceptedExpired);
+  const acceptedByCalculationId = createBoundedMap<AcceptedUsTaxQuote>(maxCacheEntries, isAcceptedExpired);
+  const hydratedByProviderRef = createBoundedMap<PersistedTaxPostingSnapshot>(maxCacheEntries, isSnapshotExpired);
+  const hydratedByCalculationId = createBoundedMap<PersistedTaxPostingSnapshot>(maxCacheEntries, isSnapshotExpired);
+  const hydratedByEvidenceDigest = createBoundedMap<PersistedTaxPostingSnapshot>(maxCacheEntries, isSnapshotExpired);
+  const saleReservations = createBoundedMap<{
     requestDigest: string;
     send: { kind: 'ready'; before: string };
     capture: { ref: string; currency: string; payableMinor: number; capturedAt: string };
-  }>();
-  const refundReservations = new Map<string, {
+  }>(maxCacheEntries);
+  const refundReservations = createBoundedMap<{
     requestDigest: string;
     send: { kind: 'ready'; before: string };
     refundEvidenceRef: string;
     original: CommittedUsTaxOriginal;
-  }>();
-  const committedByOrder = new Map<string, CommittedUsTaxOriginal>();
-  const committedTransactionIds = new Set<string>();
-  const hydratedCommittedRefs = new Set<string>();
+  }>(maxCacheEntries);
+  const committedByOrder = createBoundedMap<CommittedUsTaxOriginal>(maxCacheEntries);
+  const committedTransactionIds = createBoundedSet(maxCacheEntries);
+  const hydratedCommittedRefs = createBoundedSet(maxCacheEntries);
 
   const registeredStates = cfg.registeredSubdivisions.map(code => normalizeUsSubdivision(code));
   const effective = { from: '2020-01-01T00:00:00.000Z' } as const;

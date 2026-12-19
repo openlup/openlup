@@ -8,7 +8,7 @@
 
 import type { BlobStoragePort } from "@openlup/core/platform-runtime";
 
-import { assertSafeBlobKey } from "./assertSafeBlobKey.js";
+import { assertSafeBlobKey, assertSafeBlobPrefix } from "./assertSafeBlobKey.js";
 
 /**
  * The `@vercel/blob` functions this adapter calls, supplied by the application (pass the module
@@ -137,12 +137,14 @@ export function createVercelBlobStorage(
     },
 
     async list(prefix) {
-      const keys = await collectListedBlobs(options.sdk, prefix, ({ pathname }) => pathname);
+      const safePrefix = assertSafeBlobPrefix(prefix);
+      const keys = await collectListedBlobs(options.sdk, safePrefix, ({ pathname }) => pathname);
       return { keys: keys.sort() };
     },
 
     async listDetailed(prefix) {
-      const blobs = await collectListedBlobs(options.sdk, prefix, ({ pathname, url, uploadedAt }) => ({
+      const safePrefix = assertSafeBlobPrefix(prefix);
+      const blobs = await collectListedBlobs(options.sdk, safePrefix, ({ pathname, url, uploadedAt }) => ({
         pathname, url, uploadedAt,
       }));
       return { blobs };

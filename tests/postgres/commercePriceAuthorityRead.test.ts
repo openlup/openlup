@@ -327,7 +327,8 @@ it("characterizes all five existing promotion methods without manufacturing devi
   expect((await port.listActivePromotions()).map(row => row.id)).toEqual(["read-mirror", "read-parent"]);
   expect(await port.countPaidOrders(customer)).toBe(2);
   expect(await port.countPaidOrdersByMode(customer)).toEqual({ oneTime: 1, subscription: 1 });
-  expect(await port.redemptionCounts(customer)).toEqual(new Map([["read-mirror", { global: 2, perCustomer: 1 }], ["read-parent", { global: 1, perCustomer: 1 }]]));
+  // global count includes active unexpired reservations ([MED-13]: 1 paid + 1 pending_payment reserved).
+  expect(await port.redemptionCounts(customer)).toEqual(new Map([["read-mirror", { global: 2, perCustomer: 1 }], ["read-parent", { global: 2, perCustomer: 1 }]]));
   expect([...(await port.redemptionCounts(null)).values()].every(count => count.perCustomer === 0)).toBe(true);
   expect(await port.deviceFirstOrderRedeemed("example-visitor")).toBe(false);
   expect(await port.deviceFirstOrderRedeemed(null)).toBe(false);

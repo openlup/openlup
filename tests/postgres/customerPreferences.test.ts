@@ -87,12 +87,18 @@ for (const profile of ['legacy','bootstrap','separate','admin-managed','admin-op
  });
  it('classifies both private tables, denies browser/raw access and erases only the subject through explicit coverage',async () => {
   const f = await subject(),other = await subject();for (const s of [f,other]) { await s.port.upsertPaymentPreference(s.principal,{ scope: 'any',methodKind: 'card' });await s.port.upsertDeliveryPreference(s.principal,courierPreference); }
+  await db.owner.query('INSERT INTO public.customer_communication_preferences(principal_id,marketing_newsletter_consent,revision,updated_at) VALUES($1,true,1,$2),($3,true,1,$2)',[f.principal,at,other.principal]);
+  await db.owner.query('INSERT INTO public.customer_communication_preference_events(principal_id,revision,marketing_newsletter_consent,occurred_at) VALUES($1,1,true,$2),($3,1,true,$2)',[f.principal,at,other.principal]);
   const contributor = createCustomerPreferencePrivacyContributor(),privacySubject = { contactId: f.client,principalId: f.principal,identity: {} };
   const before = await call('customer_preferences_export',[other.client]);
-  const exported = await contributor.export(db.migrator,privacySubject);expect(exported.coverage.complete).toBe(true);expect(exported.data).toMatchObject({ payment: [{ client_id: f.client }],delivery: [{ client_id: f.client }] });
+  const exported = await contributor.export(db.migrator,privacySubject);expect(exported.coverage.complete).toBe(true);expect(exported.data).toMatchObject({ payment: [{ client_id: f.client }],delivery: [{ client_id: f.client }],communication: { state: { principal_id: f.principal },events: [{ principal_id: f.principal }] } });
   await contributor.prepareErasure(db.migrator);await db.owner.query('UPDATE public.clients SET principal_id=NULL WHERE id=$1',[f.client]);
   await contributor.eraseOrRetain(db.migrator,privacySubject,await contributor.assessErasure(db.migrator,privacySubject),{ principalId: randomUUID() });
   expect(await call('customer_preferences_export',[f.client])).toEqual({ payment: [],delivery: [] });expect(await call('customer_preferences_export',[other.client])).toEqual(before);
+  expect((await db.owner.query('SELECT 1 FROM public.customer_communication_preferences WHERE principal_id=$1',[f.principal])).rows).toEqual([]);
+  expect((await db.owner.query('SELECT 1 FROM public.customer_communication_preference_events WHERE principal_id=$1',[f.principal])).rows).toEqual([]);
+  expect((await db.owner.query('SELECT 1 FROM public.customer_communication_preferences WHERE principal_id=$1',[other.principal])).rows).toHaveLength(1);
+  expect((await db.owner.query('SELECT 1 FROM public.customer_communication_preference_events WHERE principal_id=$1',[other.principal])).rows).toHaveLength(1);
   for (const table of ['customer_payment_preferences','customer_delivery_preferences']) {
    expect((await db.owner.query('SELECT disposition FROM public.client_absorption_policy WHERE table_name=$1',[table])).rows).toEqual([{ disposition: 'block' }]);
    if (profile !== 'legacy') await expect(db.runtime.query(`SELECT scope FROM public.${table}`)).rejects.toMatchObject({ code: '42501' });

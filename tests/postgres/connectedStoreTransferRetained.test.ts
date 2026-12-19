@@ -274,6 +274,11 @@ describe("retained graph transfer and replay", () => {
     expect((await restoreOrderReviewMediaFilesystem(mediaInput)).replayed).toBe(true);
     const runtimeStore = await OrderReviewMediaObjectStore.create(seed.media.targetRoot);
     const mediaPort = createPostgresOrderReviewMediaPort(target.runtime);
+    expect(JSON.stringify(seed.packet)).not.toContain(seed.media.grant);
+    const grantRow = (await target.owner.query("SELECT grant_reference, grant_digest FROM public.subscriber_review_access_grants")).rows[0] as { grant_reference: string; grant_digest: string };
+    expect(grantRow.grant_reference).not.toBe(seed.media.grant);
+    expect(grantRow.grant_digest).toBe(createHash("sha256").update(seed.media.grant).digest("hex"));
+    expect(await mediaPort.readAuthorized(grantRow.grant_reference, seed.media.confirmedRef)).toBeNull();
     const authorized = await mediaPort.readAuthorized(seed.media.grant, seed.media.confirmedRef);
     if (!authorized) throw new Error("Retained review grant did not authorize its media under actual R");
     expect(await runtimeStore.inspect(authorized.objectKey)).toMatchObject({ exists: true,

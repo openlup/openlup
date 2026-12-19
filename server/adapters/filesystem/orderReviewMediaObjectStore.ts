@@ -250,21 +250,42 @@ function safeSegment(value: string, label: string): string {
 
 async function assertPrivateDirectory(path: string): Promise<void> {
   const stat = await lstat(path);
-  if (!stat.isDirectory() || stat.isSymbolicLink()) {
+  const uid = process.getuid?.();
+  if (
+    !stat.isDirectory()
+    || stat.isSymbolicLink()
+    || (stat.mode & 0o777) !== PRIVATE_DIRECTORY_MODE
+    || (uid !== undefined && stat.uid !== uid)
+  ) {
     throw new Error(`${path} is not a private directory`);
   }
 }
 
 async function assertPrivateFile(path: string): Promise<void> {
   const stat = await lstat(path);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) {
+  const uid = process.getuid?.();
+  if (
+    !stat.isFile()
+    || stat.isSymbolicLink()
+    || stat.nlink !== 1
+    || (stat.mode & 0o777) !== PRIVATE_FILE_MODE
+    || (uid !== undefined && stat.uid !== uid)
+  ) {
     throw new Error(`${path} is not one private regular file`);
   }
 }
 
 async function assertHandleIsPrivateFile(handle: FileHandle): Promise<void> {
   const stat = await handle.stat();
-  if (!stat.isFile() || stat.nlink !== 1) throw new Error("opened object is not one regular file");
+  const uid = process.getuid?.();
+  if (
+    !stat.isFile()
+    || stat.nlink !== 1
+    || (stat.mode & 0o777) !== PRIVATE_FILE_MODE
+    || (uid !== undefined && stat.uid !== uid)
+  ) {
+    throw new Error("opened object is not one regular file");
+  }
 }
 
 async function assertAbsent(path: string): Promise<void> {
