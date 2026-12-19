@@ -73,9 +73,9 @@ checkout.recoveryStart | Start recovery for an owned order or subscription
 checkout.tokenPay | Start payment using a checkout recovery token | Sandbox payment rail
 ingest.submit | Order import placeholder | Declared refusal
 offer.validate | Validate a cart and quote an offer | Preview estimate or composed quote handler
-operator.adminInvite | Invite a new operator account
+operator.adminInvite | Invite a new operator account | Host operator invitation handler
 operator.adminList | List operator accounts and roles
-operator.adminRemove | Revoke an operator account and its sessions
+operator.adminRemove | Revoke an operator account and its sessions | Host operator removal handler
 operator.bundle | Read one product bundle
 operator.bundleCommand | Edit a bundle, its target price or its lifecycle state
 operator.bundles | List bundles

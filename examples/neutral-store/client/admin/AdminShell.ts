@@ -1,10 +1,10 @@
 import { createElement as h, useCallback, useEffect, useState } from 'react';
+import { isOperationValue, type OperationValue } from '../api.ts';
 import type { StoreConfig } from '../../shared/config.ts';
 import type { Locale } from '../../shared/locales.ts';
 import {
   defaultAdminExtensions,
   type AdminWorkspaceExtensions,
-  type StoreAdminActionDescriptor,
 } from './admin-extensions.ts';
 import { callAdminOp, isAbortedResult } from './api.ts';
 import { CustomersView } from './CustomersView.ts';
@@ -31,17 +31,7 @@ type AdminTabId =
   | 'diagnostics'
   | `ext:${string}`;
 
-interface WorkspaceMeta {
-  readonly operator: { readonly principalId: string; readonly email: string | null; readonly role: string };
-  readonly capabilities: {
-    readonly returns: boolean;
-    readonly communications: boolean;
-    readonly privacyDsar: boolean;
-    readonly settings: boolean;
-    readonly diagnostics: boolean;
-  };
-  readonly storeAdminActions: readonly StoreAdminActionDescriptor[];
-}
+type WorkspaceMeta = OperationValue<'operator.workspaceMetadata'>;
 
 export function AdminShell({
   locale,
@@ -52,20 +42,14 @@ export function AdminShell({
   readonly config: StoreConfig;
   readonly extensions?: AdminWorkspaceExtensions;
 }) {
-  const [meta, setMeta] = useState<WorkspaceMeta | null>(null);
-  const [authorized, setAuthorized] = useState<boolean | null>(null);
+  const [meta, setMeta] = useState<WorkspaceMeta | 'loading' | 'sign-in' | 'error'>('loading');
   const [tab, setTab] = useState<AdminTabId>('orders');
 
   const refreshMetadata = useCallback(async (signal?: AbortSignal) => {
     const res = await callAdminOp('operator.workspaceMetadata', { locale }, { ...(signal ? { signal } : {}) });
     if (isAbortedResult(res, signal)) return;
-    if (!res.ok) {
-      setAuthorized(false);
-      setMeta(null);
-      return;
-    }
-    setAuthorized(true);
-    setMeta(res.value as WorkspaceMeta);
+    if (!res.ok) setMeta(res.code === 'operator_required' ? 'sign-in' : 'error');
+    else setMeta(isOperationValue('operator.workspaceMetadata', res.value) ? res.value : 'error');
   }, [locale]);
 
   useEffect(() => {
@@ -74,10 +58,17 @@ export function AdminShell({
     return () => controller.abort();
   }, [refreshMetadata]);
 
-  if (authorized === false) {
+  if (meta === 'error') {
+    const pl = (locale as string) === 'pl';
+    return h('section', { className: 'panel' },
+      h('p', { role: 'alert' }, pl ? 'Nie udało się wczytać panelu operatora.' : 'Could not load the operator workspace.'),
+      h('button', { type: 'button', onClick: () => { setMeta('loading'); void refreshMetadata(); } },
+        pl ? 'Spróbuj ponownie' : 'Try again'));
+  }
+  if (meta === 'sign-in') {
     return h(OperatorAuthGate, { locale, onAuthenticated: () => { void refreshMetadata(); } });
   }
-  if (authorized === null || !meta) {
+  if (meta === 'loading') {
     return h('section', { className: 'panel', 'data-testid': 'admin-workspace-loading' },
       h('p', null, (locale as string) === 'pl' ? 'Ładowanie panelu operacyjnego…' : 'Loading Admin Operations workspace…'),
     );
@@ -96,7 +87,7 @@ export function AdminShell({
     ...(extensions.customTabs ?? []).map(ext => ({ id: `ext:${ext.id}` as AdminTabId, label: ext.label, visible: true })),
   ];
 
-  const onUnauthorized = () => { setAuthorized(false); setMeta(null); };
+  const onUnauthorized = () => { setTab('orders'); setMeta('sign-in'); };
   const customExt = tab.startsWith('ext:') ? (extensions.customTabs ?? []).find(e => `ext:${e.id}` === tab) : undefined;
 
   return h('div', { 'data-testid': 'admin-workspace-shell' },
@@ -116,11 +107,13 @@ export function AdminShell({
     ),
     tab === 'orders' ? h(OrdersView, { locale, extensions, onUnauthorized }) : null,
     tab === 'customers' ? h(CustomersView, { locale, extensions, onUnauthorized }) : null,
-    tab === 'dunning' ? h(DunningView, { locale, onUnauthorized }) : null,
-    tab === 'staff' ? h(StaffAccessView, { locale, onUnauthorized }) : null,
-    tab === 'returns' ? h(ReturnsView, { locale, onUnauthorized }) : null,
+    tab === 'dunning' ? h(DunningView, { locale, onUnauthorized, canRetry: meta.capabilities.dunningRetry }) : null,
+    tab === 'staff' ? h(StaffAccessView, { locale, onUnauthorized, canInvite: meta.capabilities.adminInvite,
+      canRemove: meta.capabilities.adminRemove, principalId: meta.operator.principalId }) : null,
+    tab === 'returns' ? h(ReturnsView, { locale, onUnauthorized, canRefund: meta.capabilities.returnIssueRefund }) : null,
     tab === 'communications' ? h(CommunicationsView, { locale, onUnauthorized }) : null,
-    tab === 'privacy' ? h(PrivacyDsarView, { locale, onUnauthorized }) : null,
+    tab === 'privacy' ? h(PrivacyDsarView, { locale, onUnauthorized, canApprove: meta.capabilities.privacyApproveExport,
+      canErase: meta.capabilities.privacyExecuteErasure }) : null,
     tab === 'settings' ? h(SettingsAndStockView, { locale, onUnauthorized }) : null,
     tab === 'diagnostics' ? h(DiagnosticsAndActionsView, {
       locale,

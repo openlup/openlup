@@ -19,6 +19,8 @@ import { request as httpRequest } from 'node:http';
 import { createHash } from 'node:crypto';
 import { composeNativeBindings, resolveOwnedPaymentComposition } from '../host/native-composition.ts';
 import { composeCatalogueStorefront } from '../host/catalogue-storefront.ts';
+import { composeAdminPortalActions } from '../host/admin-composition.ts';
+import { createSessions } from '../host/sessions.ts';
 import { composeOperatorCapabilities } from '../host/operator-composition.ts';
 import { composeE4Capabilities, composePortalCapabilities } from '../host/e4-composition.ts';
 import { composeOperatorRecovery } from '../host/operator-recovery.ts';
@@ -1212,6 +1214,75 @@ test('HTTP validates the binding envelope before routing and releasing cookies',
   // An unreadable catalogue is a dependency failure, not an invalid offer.validate success.
   assert.equal(JSON.parse(quote.bytes).code, 'starter_dependency_unavailable');
   assert.equal(quote.cookie, undefined);
+});
+
+test('admin metadata and dunning read failures cannot stand in for an active admin or an empty queue', async t => {
+  const pool = new pg.Pool();
+  t.mock.method(pool, 'query', async () => { throw new Error('offline'); });
+  const actions = composeAdminPortalActions({ pool, sessions: createSessions(false), authorizeOperator: async () => true });
+  const operator = { ...context, actor: { customerRef: null, operatorRef: reference } };
+  const customer = { ...context, actor: { customerRef: reference, operatorRef: null } };
+  for (const [name, code] of [
+    ['operator.workspaceMetadata', 'operator_metadata_unavailable'],
+    ['operator.dunningList', 'operator_dunning_unavailable'],
+    ['operator.systemDiagnostics', 'operator_diagnostics_unavailable'],
+  ] as const) {
+    assert.deepEqual(await actions[name]!({}, customer), { ok: false, code: 'operator_required' });
+    assert.deepEqual(await actions[name]!({}, operator), { ok: false, code });
+  }
+});
+
+test('admin commands refuse missing integrations before any lookup, mutation or session revocation', async t => {
+  const pool = new pg.Pool();
+  const query = t.mock.method(pool, 'query', async () => ({ rows: [] }));
+  const sessions = createSessions(false);
+  const revoke = t.mock.method(sessions, 'revokeByPrincipal');
+  const actions = composeAdminPortalActions({ pool, sessions, authorizeOperator: async () => true });
+  const operator = { ...context, actor: { customerRef: null, operatorRef: reference } };
+  for (const [name, input, code] of [
+    ['operator.dunningRetry', { operationId: reference }, 'dunning_retry_rail_required'],
+    ['operator.returnIssueRefund', { returnRef: reference, reason: 'Damaged' }, 'return_refund_settlement_rail_required'],
+    ['operator.privacyApproveExport', { requestId: reference }, 'privacy_dsar_export_approval_unavailable'],
+    ['operator.privacyExecuteErasure', { requestId: reference }, 'privacy_dsar_erasure_execution_unavailable'],
+    ['operator.adminInvite', { email: contact }, 'operator_invite_unavailable'],
+    ['operator.adminRemove', { principalId: reference, reason: 'Left' }, 'operator_revoke_unavailable'],
+  ] as const) assert.deepEqual(await actions[name]!(input, operator), { ok: false, code });
+  assert.equal(query.mock.callCount(), 0);
+  assert.equal(revoke.mock.callCount(), 0);
+});
+
+test('admin metadata follows each binding and staff removal invalidates sessions only after revocation', async t => {
+  const pool = new pg.Pool();
+  t.mock.method(pool, 'query', async () => ({ rows: [{ email: 'admin@example.test', role: 'admin' }] }));
+  const sessions = createSessions(false);
+  const target = '22222222-2222-4222-8222-222222222222';
+  const calls: string[] = [];
+  t.mock.method(sessions, 'revokeByPrincipal', async (id: string) => { calls.push('sessions:' + id); });
+  const operator = { ...context, actor: { customerRef: null, operatorRef: reference } };
+  const host = { pool, sessions, authorizeOperator: async () => true };
+  const actions = composeAdminPortalActions({ ...host,
+    approvePrivacyExport: async () => ({ ok: false, code: 'pending' }),
+    removeOperator: async input => {
+      assert.deepEqual(input, { actorPrincipalId: reference, targetPrincipalId: target, reason: 'Left' });
+      calls.push('remove:' + target);
+      return { revoked: true };
+    },
+  });
+  const metadata = await actions['operator.workspaceMetadata']!({}, operator);
+  assert.ok(metadata.ok);
+  const caps = operatorSchemas.workspaceMetadataResult.parse(metadata.value).capabilities;
+  assert.deepEqual(caps, { returns: true, communications: true, privacyDsar: true, settings: true, diagnostics: true,
+    adminInvite: false, adminRemove: true, dunningRetry: false, returnIssueRefund: false, privacyApproveExport: true, privacyExecuteErasure: false });
+  const remove = (principalId: string) => actions['operator.adminRemove']!({ principalId, reason: 'Left' }, operator);
+  assert.deepEqual(await remove(reference), { ok: false, code: 'operator_self_revoke_refused' });
+  assert.equal((await remove(target)).ok, true);
+  assert.deepEqual(calls, ['remove:' + target, 'sessions:' + target]);
+  const invite = composeAdminPortalActions({ ...host, inviteOperator: async input => {
+    assert.deepEqual(input, { actorPrincipalId: reference, email: contact, role: 'admin' });
+    return { ok: true, principalId: target };
+  } });
+  assert.deepEqual(await invite['operator.adminInvite']!({ email: contact }, operator), { ok: true,
+    value: { principalId: target, email: contact, role: 'admin', membershipState: 'invited' } });
 });
 
 test('native payment link preserves its refusal after operator admission', async t => {

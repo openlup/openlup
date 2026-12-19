@@ -365,6 +365,29 @@ Cookies are host-only, HttpOnly, SameSite=Lax, scoped to `/api/actions`, and Sec
 exactly for a configured HTTPS origin. The local mailbox is a demonstration
 transport, not proof of access to a real mailbox.
 
+Open `/admin` with an operator account. The sign-in form requires operator OTP.
+A customer session cannot open the workspace. Retry a failed workspace read
+before signing in again. In Dunning, check the attempt and next eligible time.
+A missing time needs review. A queued retry still awaits a result.
+
+`composeAdminPortalActions` in `host/admin-composition.ts` takes separate
+bindings for retries, return refunds, privacy export approval, erasure,
+invitations and staff removal. The native starter keeps those writes unavailable
+until connected. To disable one, remove its binding, restart and reload the
+workspace. Check that the corresponding control explains why it is unavailable.
+The fixture simulates these integrations.
+
+A connected `retryDunning` handler must claim the attempt through
+`subscription_retry_prepare` with the supplied `prepareKey`. Queue work only
+when the owner returns `execute: true`. Reuse the same request for a replay and
+never dispatch it twice. Commit the claim before reporting `queued: true`.
+The portal checks the preparation receipt and reports an unconfirmed retry
+if the claim is missing. Check the owner’s records before trying again.
+
+The native `operator.privacyListRequests` shows completed erasures only.
+To offer export approval or erasure in the workspace, also supply a list
+of pending requests for the corresponding action.
+
 With `publicOrigin` set, a probe using the ordinary loopback Host receives
 `starter_local_host_required`. Lifecycle's internal probe connects privately and
 sends the configured Host; any external health probe must also send that Host.

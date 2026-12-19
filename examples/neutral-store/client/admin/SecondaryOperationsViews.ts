@@ -3,7 +3,7 @@ import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions, StoreAdminActionDescriptor } from './admin-extensions.ts';
 import { callAdminOp, isAbortedResult } from './api.ts';
 
-export function ReturnsView({ locale, onUnauthorized }: { readonly locale: Locale; readonly onUnauthorized: () => void }) {
+export function ReturnsView({ locale, onUnauthorized, canRefund }: { readonly canRefund: boolean; readonly locale: Locale; readonly onUnauthorized: () => void }) {
   const [rows, setRows] = useState<Array<{ returnRequestId: string; orderId: string; status: string; reasonCode: string }>>([]);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -48,19 +48,22 @@ export function ReturnsView({ locale, onUnauthorized }: { readonly locale: Local
     const res = await callAdminOp(op, input as never);
     if (!mountedRef.current) return;
     setBusy(false);
-    setMsg(res.ok ? `${op} succeeded` : res.code);
+    if (!res.ok && res.code === 'operator_required') return onUnauthorized();
+    setMsg(res.ok ? (res.value as { status: string }).status : res.code);
     if (res.ok) await load();
   }
 
   return h('section', { className: 'panel', 'data-testid': 'admin-returns-view' },
     h('h2', null, (locale as string) === 'pl' ? 'Zwroty (RMA)' : 'Returns (RMA)'),
+    !canRefund ? h('p', null, (locale as string) === 'pl' ? 'Nie skonfigurowano zwrotów pieniędzy.' : 'Refund settlement is not connected.') : null,
     msg ? h('p', { role: 'status' }, msg) : null,
     h('ul', null,
       rows.map(r => h('li', { key: r.returnRequestId },
         `${r.returnRequestId} · order ${r.orderId.slice(0, 8)} · ${r.status} · ${r.reasonCode} `,
         h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnApprove', r.returnRequestId) }, 'Approve'),
         h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnRecordReceipt', r.returnRequestId) }, 'Record receipt'),
-        h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnIssueRefund', r.returnRequestId) }, 'Issue refund'),
+        canRefund && r.status === 'approved'
+          ? h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnIssueRefund', r.returnRequestId) }, 'Issue refund') : null,
       )),
     ),
   );
@@ -134,7 +137,8 @@ export function CommunicationsView({ locale, onUnauthorized }: { readonly locale
   );
 }
 
-export function PrivacyDsarView({ locale, onUnauthorized }: { readonly locale: Locale; readonly onUnauthorized: () => void }) {
+export function PrivacyDsarView({ locale, onUnauthorized, canApprove, canErase }: {
+  readonly canApprove: boolean; readonly canErase: boolean; readonly locale: Locale; readonly onUnauthorized: () => void }) {
   const [requests, setRequests] = useState<Array<{ requestId: string; kind: string; subjectId: string; status: string }>>([]);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -174,18 +178,23 @@ export function PrivacyDsarView({ locale, onUnauthorized }: { readonly locale: L
     const res = await callAdminOp(op, { requestId, locale });
     if (!mountedRef.current) return;
     setBusy(false);
-    setMsg(res.ok ? `${op} completed` : res.code);
+    if (!res.ok && res.code === 'operator_required') return onUnauthorized();
+    setMsg(res.ok ? (res.value as { status: string }).status : res.code);
     if (res.ok) await load();
   }
 
   return h('section', { className: 'panel', 'data-testid': 'admin-privacy-view' },
     h('h2', null, (locale as string) === 'pl' ? 'Prywatność i RODO (DSAR)' : 'Privacy & DSAR'),
+    !canApprove ? h('p', null, (locale as string) === 'pl' ? 'Nie skonfigurowano akceptacji eksportu.' : 'Export approval is not connected.') : null,
+    !canErase ? h('p', null, (locale as string) === 'pl' ? 'Nie skonfigurowano usuwania danych.' : 'Erasure is not connected.') : null,
     msg ? h('p', { role: 'status' }, msg) : null,
     h('ul', null,
       requests.map(r => h('li', { key: r.requestId },
         `${r.kind} · subject ${r.subjectId.slice(0, 8)} · ${r.status} `,
-        h('button', { type: 'button', disabled: busy, onClick: () => void actRequest('operator.privacyApproveExport', r.requestId) }, 'Approve export'),
-        h('button', { type: 'button', disabled: busy, onClick: () => void actRequest('operator.privacyExecuteErasure', r.requestId) }, 'Execute erasure'),
+        canApprove && r.kind === 'export' && r.status === 'pending'
+          ? h('button', { type: 'button', disabled: busy, onClick: () => void actRequest('operator.privacyApproveExport', r.requestId) }, 'Approve export') : null,
+        canErase && r.kind === 'erasure' && r.status === 'pending'
+          ? h('button', { type: 'button', disabled: busy, onClick: () => void actRequest('operator.privacyExecuteErasure', r.requestId) }, 'Execute erasure') : null,
       )),
     ),
   );
@@ -227,6 +236,8 @@ export function DiagnosticsAndActionsView({
   readonly extensions: AdminWorkspaceExtensions;
   readonly onUnauthorized: () => void;
 }) {
+  const pl = (locale as string) === 'pl';
+  const [diagFailed, setDiagFailed] = useState(false);
   const [diag, setDiag] = useState<{ checkedAt: string; pendingOutboxCount: number; failedRenewalCount: number; activeHoldsCount: number; activeOperatorsCount: number } | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -248,9 +259,12 @@ export function DiagnosticsAndActionsView({
       abortRef.current?.abort();
       abortRef.current = controller;
     }
+    setDiagFailed(false);
+    setDiag(null);
     const res = await callAdminOp('operator.systemDiagnostics', { locale }, { signal: effective });
     if (!mountedRef.current || isAbortedResult(res, effective)) return;
-    if (!res.ok) { if (res.code === 'operator_required') onUnauthorized(); return; }
+    if (!res.ok && res.code === 'operator_required') return onUnauthorized();
+    if (!res.ok) return setDiagFailed(true);
     setDiag(res.value as typeof diag);
   }, [locale, onUnauthorized]);
 
@@ -276,7 +290,10 @@ export function DiagnosticsAndActionsView({
   };
 
   return h('section', { className: 'panel', 'data-testid': 'admin-diagnostics-view' },
-    h('h2', null, (locale as string) === 'pl' ? 'Diagnostyka i akcje sklepu' : 'Operations Diagnostics & Store Actions'),
+    h('h2', null, pl ? 'Diagnostyka i akcje sklepu' : 'Operations Diagnostics & Store Actions'),
+    diagFailed ? h('div', null,
+      h('p', { role: 'alert' }, pl ? 'Nie udało się pobrać diagnostyki.' : 'Could not load diagnostics.'),
+      h('button', { type: 'button', onClick: () => void loadDiag() }, pl ? 'Spróbuj ponownie' : 'Try again')) : null,
     diag
       ? h('p', null, `Outbox pending: ${diag.pendingOutboxCount} · Failed renewals: ${diag.failedRenewalCount} · Active holds: ${diag.activeHoldsCount} · Operators: ${diag.activeOperatorsCount}`)
       : null,
