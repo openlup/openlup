@@ -232,4 +232,12 @@ describe("vercel blob storage", () => {
     await tokenlessBlob.delete(okUrl);
     expect(delSpy).toHaveBeenCalledExactlyOnceWith(okUrl);
   });
+
+  it("rejects unsafe prefixes on list and listDetailed", async () => {
+    const blob = createVercelBlobStorage({ sdk: vercelBlob, env: {}, token: TOKEN });
+    for (const badPrefix of ["../secret", "/abs", "a?b=1", "a#frag", "a\r\nb", "/"]) {
+      await expect(blob.list(badPrefix)).rejects.toThrow("blob_prefix_invalid");
+      await expect(blob.listDetailed(badPrefix)).rejects.toThrow("blob_prefix_invalid");
+    }
+  });
 });

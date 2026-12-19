@@ -270,8 +270,11 @@ it("refuses the erased shell but gives the freed address a fresh client with no 
     profileDefaults: { firstName: "Erase this profile" },
     journey: { idempotencyKey: "retained-journey-fact", locale: "en", mode: "one_time" } }));
   await draft(old.clientId);
+  await owner.query("UPDATE public.clients SET external_ref = 'legacy-ext-ref' WHERE id = $1", [old.clientId]);
   await privacy().erase({ principalId: admin }, { subject: { kind: "contact", contactId: old.clientId }, idempotencyKey: randomUUID() });
-  const shell = (await owner.query("SELECT email FROM public.clients WHERE id=$1", [old.clientId])).rows[0];
+  const shell = (await owner.query("SELECT email, metadata, external_ref FROM public.clients WHERE id=$1", [old.clientId])).rows[0];
+  expect(shell.metadata).toEqual({});
+  expect(shell.external_ref).toBeNull();
   const before = await row(old.clientId);
   expect(await registrar.ensureContactClient(input(shell.email))).toEqual({ ok: false, code: "account_erased_refused" });
   const fresh = success(await registrar.ensureContactClient(input(email)));
@@ -305,4 +308,13 @@ it("waits for concurrent erasure to commit before deciding shell refusal and fre
   await erasing;
   expect(await shell).toEqual({ ok: false, code: "account_erased_refused" });
   expect(success(await fresh).clientId).not.toBe(old.clientId);
+});
+
+it("refuses challenge redemption when client email changed after issuance (email_fingerprint binding)", async () => {
+  const email = "fingerprint-check@example.test";
+  const created = success(await registrar.ensureContactClient(input(email)));
+  const tokenHash = hash(randomUUID());
+  expect(await challenges.issue({ email, tokenHash, expiresAt: new Date(Date.now() + 600_000).toISOString() })).toEqual({ deliverable: true });
+  await owner.query("UPDATE public.clients SET email = 'mutated-address@example.test' WHERE id = $1", [created.clientId]);
+  expect(await challenges.redeem({ tokenHash, now: new Date().toISOString() })).toBeNull();
 });

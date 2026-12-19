@@ -9,7 +9,7 @@
 
 import type { BlobStoragePort } from "@openlup/core/platform-runtime";
 
-import { assertSafeBlobKey } from "./assertSafeBlobKey.js";
+import { assertSafeBlobContentType, assertSafeBlobKey } from "./assertSafeBlobKey.js";
 import { assertSignedUrlExpiry } from "./expiry.js";
 
 export interface S3ObjectClient {
@@ -64,11 +64,12 @@ export function createS3BlobStorage(client: S3ObjectClient, options: S3BlobOptio
 
     async upload(key, data, opts) {
       const objectKey = assertSafeBlobKey(key);
+      const contentType = assertSafeBlobContentType(opts?.contentType ?? defaultContentType);
       await client.putObject({
         Bucket: bucket,
         Key: objectKey,
         Body: data,
-        ContentType: opts?.contentType ?? defaultContentType,
+        ContentType: contentType,
       });
       return { url: this.urlFor(objectKey), pathname: objectKey };
     },
@@ -148,10 +149,11 @@ export function createS3BlobStorage(client: S3ObjectClient, options: S3BlobOptio
       if (length !== undefined && (!Number.isSafeInteger(length) || length < 0)) {
         throw new Error("blob_signed_upload_length_invalid: contentLengthBytes must be a nonnegative safe integer");
       }
+      const contentType = assertSafeBlobContentType(opts.contentType);
       const input: Parameters<typeof presignPutObject>[0] = {
-        Bucket: bucket, Key: objectKey, ContentType: opts.contentType,
+        Bucket: bucket, Key: objectKey, ContentType: contentType,
       };
-      const headers: Record<string, string> = { "Content-Type": opts.contentType };
+      const headers: Record<string, string> = { "Content-Type": contentType };
       if (noOverwrite) {
         if (!verifiedConstraints.has("no_overwrite")) throw unverifiedConstraint("no_overwrite");
         input.IfNoneMatch = "*";

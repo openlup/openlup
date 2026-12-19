@@ -59,6 +59,25 @@ describe("resolveQuoteCustomerEligibility", () => {
       ),
     ).resolves.toEqual({ clientId: null, source: "anonymous", matchKind: null });
   });
+
+  it("finds base client even when >25 similar prefix accounts exist", async () => {
+    const noise = Array.from({ length: 30 }, (_, i) => ({
+      id: `noise-${i}`,
+      email: `anna${i}@example.com`,
+      created_at: `2025-01-${String((i % 28) + 1).padStart(2, "0")}T00:00:00Z`,
+    }));
+    const client = fakeClient([
+      ...noise,
+      { id: "base", email: "anna@example.com", created_at: "2024-06-01T00:00:00Z" },
+    ]);
+
+    await expect(
+      resolveQuoteCustomerEligibility(
+        client,
+        request({ customerEligibilityContext: { email: "anna+promo@example.com" } }),
+      ),
+    ).resolves.toEqual({ clientId: "base", source: "resolved_client", matchKind: "plus_normalized" });
+  });
 });
 
 function request(overrides: Partial<CreateQuoteRequest> = {}): CreateQuoteRequest {

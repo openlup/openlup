@@ -31,3 +31,20 @@ export function assertSafeBlobKey(key: string, errorCode = "blob_key_invalid"): 
   }
   return key;
 }
+
+export function assertSafeBlobPrefix(prefix: string | undefined, errorCode = "blob_prefix_invalid"): string | undefined {
+  if (prefix === undefined || prefix === "") return prefix;
+  if (prefix.endsWith("/") && prefix.length > 1) {
+    assertSafeBlobKey(prefix.slice(0, -1), errorCode);
+    return prefix;
+  }
+  assertSafeBlobKey(prefix, errorCode);
+  return prefix;
+}
+
+export function assertSafeBlobContentType(contentType: string, errorCode = "blob_content_type_invalid"): string {
+  if (typeof contentType !== "string" || contentType.trim().length === 0 || hasAsciiControlChar(contentType)) {
+    throw new Error(`${errorCode}:${String(contentType)}`);
+  }
+  return contentType;
+}

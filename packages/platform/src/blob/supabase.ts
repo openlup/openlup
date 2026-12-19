@@ -13,7 +13,7 @@
 
 import type { BlobStoragePort } from "@openlup/core/platform-runtime";
 
-import { assertSafeBlobKey } from "./assertSafeBlobKey.js";
+import { assertSafeBlobKey, assertSafeBlobPrefix } from "./assertSafeBlobKey.js";
 import { assertSignedUrlExpiry } from "./expiry.js";
 
 /** Minimal structural shape of the Supabase Storage bucket API we depend on. */
@@ -110,6 +110,7 @@ export function createSupabaseBlobStorage(
     },
 
     async list(prefix) {
+      const safePrefix = assertSafeBlobPrefix(prefix);
       const bucketApi = from();
       const keys: string[] = [];
       const appendFolder = async (folder?: string): Promise<void> => {
@@ -121,7 +122,7 @@ export function createSupabaseBlobStorage(
         }
       };
       try {
-        await appendFolder(prefix);
+        await appendFolder(safePrefix);
       } catch (error) {
         if (error instanceof BlobListPaginationError) throw error;
         const message = (error as { message?: string } | null)?.message ?? "unknown";

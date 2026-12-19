@@ -5,15 +5,20 @@ export interface IdentityPrivacyPolicy {
   /** Explicit dispositions for populated opaque contact fields; absence refuses erasure. */
   retainedContactFields: Readonly<Record<string, PersonalDataObligation>>;
 }
-const owned = new Set(["id", "email", "first_name", "last_name", "phone", "country", "principal_id", "created_at", "updated_at"]);
+const owned = new Set(["id", "email", "first_name", "last_name", "phone", "country", "principal_id", "external_ref", "created_at", "updated_at"]);
 const populated = (value: PrivacyJson) => value !== null && value !== "" && !(typeof value === "object" && Object.keys(value).length === 0);
+const isCheckoutTraceMetadata = (value: PrivacyJson) =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+  && Object.keys(value).every(key => key === "checkout");
+const isOwnedContactField = (key: string, value: PrivacyJson) =>
+  owned.has(key) || (key === "metadata" && isCheckoutTraceMetadata(value));
 export function createIdentityPersonalDataContributor<C>(store: PrivacyStore<C>, policy: IdentityPrivacyPolicy, randomId: () => string): PersonalDataContributor<C> {
   function obligations(identity: { [key: string]: PrivacyJson }): PersonalDataObligation[] {
     const contact = identity.contact;
     const result: PersonalDataObligation[] = [{ owner: "identity", resource: "identity.audit-and-receipt", disposition: "retain", reasonCode: "PSEUDONYMOUS_AUDIT", remote: false }];
     if (contact && typeof contact === "object" && !Array.isArray(contact)) {
       for (const [key, value] of Object.entries(contact)) {
-        if (owned.has(key) || !populated(value)) continue;
+        if (isOwnedContactField(key, value) || !populated(value)) continue;
         const declaration = policy.retainedContactFields[key];
         result.push(declaration?.disposition === "retain" && declaration.resource === `clients.${key}` ? declaration : { owner: "unassigned", resource: `clients.${key}`, disposition: "unresolved", reasonCode: "PRIVACY_OWNERSHIP_UNDECLARED", remote: false });
       }
@@ -29,8 +34,8 @@ export function createIdentityPersonalDataContributor<C>(store: PrivacyStore<C>,
       const data = { ...subject.identity };
       const contact = data.contact;
       if (contact && typeof contact === "object" && !Array.isArray(contact)) {
-        data.contact = Object.fromEntries(Object.entries(contact).filter(([key]) => owned.has(key) || key === "auth_user_id"));
-        for (const key of Object.keys(contact)) if (!owned.has(key) && key !== "auth_user_id") unavailable.push(`contact.${key}`);
+        data.contact = Object.fromEntries(Object.entries(contact).filter(([key, value]) => isOwnedContactField(key, value) || key === "auth_user_id"));
+        for (const [key, value] of Object.entries(contact)) if (!isOwnedContactField(key, value) && key !== "auth_user_id") unavailable.push(`contact.${key}`);
       }
       return { contributorId: "identity", version: "identity.personal-data.v1", data,
         coverage: { complete: unavailable.length === 0, included: Object.keys(subject.identity).filter(k => k !== "unavailable"), unavailable }, obligations: obligations(subject.identity) };

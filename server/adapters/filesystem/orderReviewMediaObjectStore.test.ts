@@ -1,4 +1,4 @@
-import { link, lstat, mkdir, readdir, realpath, rename, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, readdir, realpath, rename, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtemp } from "node:fs/promises";
@@ -144,5 +144,18 @@ describe("OrderReviewMediaObjectStore", () => {
     await expect(store.remove(receipt.tempRef)).rejects.toThrow("not a private directory");
     await expect(store.promote(receipt.tempRef, "review/media")).rejects.toThrow("not a private directory");
     expect(await readdir(outside)).toEqual([receipt.tempRef.slice(4)]);
+  });
+
+  it("refuses world/group-readable directories (0755) and files (0644)", async () => {
+    const root = await testRoot();
+    await chmod(root, 0o755);
+    await expect(OrderReviewMediaObjectStore.create(root)).rejects.toThrow("not a private directory");
+    await chmod(root, 0o700);
+    const store = await OrderReviewMediaObjectStore.create(root);
+    const receipt = await store.writeTemp("node:perm", chunks("abc"), 3, LIVE_LEASE);
+    await store.promote(receipt.tempRef, "review/perm");
+    await chmod(join(root, "objects", "review", "perm"), 0o644);
+    await expect(store.open("review/perm")).rejects.toThrow("not one regular file");
+    await expect(store.remove("review/perm")).rejects.toThrow("not one private regular file");
   });
 });

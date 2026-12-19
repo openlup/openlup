@@ -1024,3 +1024,88 @@ test('native quote diagnostics stay in the mounted sink and never leak adapter i
   assert.ok(!JSON.stringify(events).includes('secret'));
   assert.equal((events[0] as ReturnType<typeof quoteDiagnostic>).action, 'correct_input');
 });
+
+test('createUsTaxLifecycleBridge evicts least-recently-used entries at maxCacheEntries and rate-limits offer.validate', async () => {
+  const usConfig = makeUsConfig();
+  const firstProduct = usConfig.offer.products[0]!;
+  const bridge = createUsTaxLifecycleBridge({ config: usConfig, maxCacheEntries: 2, now: () => new Date('2024-12-01T14:55:00.000Z') });
+  for (const key of ['eval-1', 'eval-2', 'eval-3']) {
+    const req = makeTaxQuoteRequest(key, {
+      scope: bridge.marketPack.scope,
+      market: 'US',
+      currency: 'USD',
+      purpose: 'final',
+      taxDate: '2024-12-01T14:55:00.000Z',
+      shipFromRef: usConfig.purchase.taxExclusive!.shipFromRef,
+      policyRevision: usConfig.purchase.taxExclusive!.policyRevision,
+      classMapRevision: usConfig.purchase.taxExclusive!.classMapRevision,
+      destination: {
+        snapshotRef: randomUUID(),
+        digest: 'a'.repeat(64),
+        policyRevision: usConfig.purchase.taxExclusive!.policyRevision,
+        address: { line1: '1 Market St', city: 'San Francisco', postalCode: '94105', countryCode: 'US', subdivisionCode: 'CA' },
+      },
+      money: {
+        amountBasis: 'exclusive',
+        sources: [{ lineKey: 'line-1', sourceOrdinal: 1, quantity: 1, unitBasisMinor: 3900 }],
+        delivery: [{ bucketKey: 'shipping-1', deliveryKind: 'shipping', amountMinor: 500 }],
+        adjustments: [],
+        fees: [],
+      },
+      lines: [{ lineKey: 'line-1', sku: firstProduct.sku, mode: 'one_time', taxClass: 'standard', assignmentRef: `assign:sku:${firstProduct.sku}` }],
+      delivery: [{
+        bucketKey: 'shipping-1',
+        carrierRef: 'carrier-us',
+        serviceRef: 'ground',
+        cost: { ref: 'cost:ground', currency: 'USD', amountMinor: 500 },
+        separatelyStated: true,
+        taxClass: 'shipping',
+        assignmentRef: 'assign:shipping:ground',
+      }],
+      required: [
+        { target: { kind: 'line', key: 'line-1' }, jurisdiction: 'US-CA', taxKind: 'sales_tax', level: 'state', sourcing: 'destination' },
+        { target: { kind: 'delivery', key: 'shipping-1' }, jurisdiction: 'US-CA', taxKind: 'sales_tax', level: 'state', sourcing: 'destination' },
+      ],
+      coverage: {
+        schemaVersion: 1,
+        accountRef: usConfig.purchase.taxExclusive!.accountRef,
+        revision: 'us-ny-ca-v1',
+        declarations: [{
+          jurisdiction: 'US-CA',
+          taxKind: 'sales_tax',
+          status: 'registered',
+          effective: { from: '2020-01-01T00:00:00.000Z' },
+          actorRef: 'starter-installer',
+          recordedAt: '2024-12-01T14:00:00.000Z',
+        }],
+      },
+    });
+    const res = await bridge.taxAdapter.quote(req);
+    assert.equal(res.kind, 'final');
+    bridge.linkCalculationId(`calc-${key}`, key);
+  }
+  assert.equal(bridge.getAcceptedByCalculationId('calc-eval-1'), undefined);
+  assert.ok(bridge.getAcceptedByCalculationId('calc-eval-2'));
+  assert.ok(bridge.getAcceptedByCalculationId('calc-eval-3'));
+
+  const exclusive = makeUsConfig();
+  exclusive.purchase.attemptLimits = { ...exclusive.purchase.attemptLimits, maxPerRequester: 1, maxEntries: 256 };
+  const actions = composePurchaseCapabilities({} as never, {} as never, undefined, {} as never);
+  const ctx = { config: exclusive, actor: { customerRef: null, operatorRef: null, requesterKey: 'a'.repeat(64) }, commandKey: 'k', setCookie() {}, async accept() {} };
+  for (let i = 0; i < 60; i++) {
+    const res = await actions['offer.validate']!({ cart: null }, ctx);
+    assert.notEqual(res.ok ? undefined : res.code, 'starter_attempt_limited');
+  }
+  const limited = await actions['offer.validate']!({ cart: null }, ctx);
+  assert.deepEqual(limited, { ok: false, code: 'starter_attempt_limited' });
+
+  const inclusive = baseConfig();
+  inclusive.purchase.attemptLimits = { ...inclusive.purchase.attemptLimits, maxPerRequester: 1, maxEntries: 256 };
+  const inclusiveCtx = { config: inclusive, actor: { customerRef: null, operatorRef: null, requesterKey: 'b'.repeat(64) }, commandKey: 'k', setCookie() {}, async accept() {} };
+  for (let i = 0; i < 1200; i++) {
+    const res = await actions['offer.validate']!({ cart: null }, inclusiveCtx);
+    assert.notEqual(res.ok ? undefined : res.code, 'starter_attempt_limited');
+  }
+  const inclusiveLimited = await actions['offer.validate']!({ cart: null }, inclusiveCtx);
+  assert.deepEqual(inclusiveLimited, { ok: false, code: 'starter_attempt_limited' });
+});

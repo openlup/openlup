@@ -5,7 +5,7 @@ import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from
 import type { RenewalRetainedTerms } from '@openlup/platform/subscriptions/contracts';
 import { evaluatePromotionAdjustmentsV2, type PromotionRow } from '@openlup/core/promo';
 import type { CreateExclusiveQuoteResponse, NativeCheckoutQuery } from '@openlup/platform/commerce/server/native-checkout';
-import { randomUUID, createHash, createHmac } from 'node:crypto';
+import { randomUUID, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { resolveCheckoutBundles, type CheckoutBundleExpansion, createPostgresCommerceQuoteCatalogReadPort, canonicalCatalogDraftJson, type NeutralSkuEnvelopeV1 } from '@openlup/platform/catalog';
 import { createPostgresCommercePriceAuthorityReadPort } from '@openlup/platform/commerce/server/postgres';
 import { createCommercePriceAuthorityPort, createDbBackedCommerceQuotePort, AcquisitionTermsError, CommerceQuoteError,
@@ -224,6 +224,11 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     const automatic = createQuoteAutomaticPromotions<Request>({ ...promo, ...v2, acquisition, resolveEmailEligibility: () => typeof email === 'string' && email.length > 0 });
     const codes = createQuotePromotionCodeAdjustments({ minimumProductPayableMinor: config.quote.acquisition.minimumProductPayableMinor });
     const promotions = createPostgresCommercePromoDataPort(db);
+    const resolvedClientId = context.actor.customerRef !== null
+      ? context.actor.customerRef
+      : email !== null && typeof predecessors.eligibility === 'function'
+        ? (await predecessors.eligibility(db).resolve(email)).clientId
+        : null;
     if (config.purchase.taxBasis === 'tax_exclusive') {
       if (!exclusiveTax) throw new Error('host_binding_required');
       const expansion = await expand('net');
@@ -251,7 +256,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
             request: extra ? { ...request, mode: 'one_time' } : request,
             atTime, regionCode: config.market.country, currency: config.market.currency,
             referenceProductMinor: subtotal, subtotalGrossMinor: subtotal,
-            options: { clientId: context.actor.customerRef, pricingPolicy },
+            options: { clientId: resolvedClientId, pricingPolicy },
           });
           const candidate = result.discounts[0];
           if (!candidate) return result;
@@ -290,8 +295,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     }
     const shipping = createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort: promotions });
     const expansion = await expand('gross');
-    const eligibility = selected.cart.mode === 'subscription' && email !== null
-      ? await predecessors.eligibility(db).resolve(email) : { clientId: context.actor.customerRef };
+    const eligibility = { clientId: resolvedClientId };
     const taxProfile = { included: true as const, country: config.market.country, ...config.purchase.tax };
     const port = createDbBackedCommerceQuotePort<Request, import('@openlup/platform/pricing').CommerceQuoteCatalogItem, Record<string, never>,
       ReturnType<typeof checkoutOfferContext> & { mode: Request['mode']; cadenceDays: number | null; promoCodes: string[]; starterRequest: string; acquisitionCapability?: typeof ACQUISITION_TERMS_CAPABILITY; starterRenewalTerms?: RenewalRetainedTerms }>({
@@ -360,8 +364,14 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       const expiry = v2 && typeof payload.quoteAcceptance === 'string'
         ? /^us-mixed-v1\.(\d{13})\.[a-f0-9]{64}$/.exec(payload.quoteAcceptance)?.[1] : undefined;
       if (v2 && (!expiry || Number(expiry) <= Date.now())) throw new Error('starter_quote_refresh_required');
-      if (payload.quoteAcceptance !== exclusiveReview(observed.snapshot, keys.current, expiry)
-        && (!keys.previous || payload.quoteAcceptance !== exclusiveReview(observed.snapshot, keys.previous, expiry))) {
+      const tokenMatches = (actual: unknown, expected: string) => {
+        if (typeof actual !== 'string') return false;
+        const left = Buffer.from(actual, 'utf8'), right = Buffer.from(expected, 'utf8');
+        return left.length === right.length && timingSafeEqual(left, right);
+      };
+      const matchesCurrent = tokenMatches(payload.quoteAcceptance, exclusiveReview(observed.snapshot, keys.current, expiry));
+      const matchesPrevious = keys.previous ? tokenMatches(payload.quoteAcceptance, exclusiveReview(observed.snapshot, keys.previous, expiry)) : false;
+      if (!matchesCurrent && !matchesPrevious) {
         throw new Error('starter_quote_refresh_required');
       }
       return;

@@ -100,6 +100,9 @@ export function createPgRateLimiter(options: PgRateLimiterOptions): RateLimiterP
   // Table name is a trusted constant (not user input); interpolated because identifiers can't be
   // parameterized. Default and any caller-supplied value are developer-controlled.
   const table = options.table ?? "rate_limit_buckets";
+  if (!/^[a-z_][a-z0-9_]*$/i.test(table)) {
+    throw new Error(`rate_limiter_invalid_table:${table}`);
+  }
 
   return {
     async check(ip: string, now: number = Date.now()): Promise<RateLimitDecision> {

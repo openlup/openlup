@@ -255,8 +255,8 @@ it("preserves exact-first preview, normalized aliases, unrelated identities and 
   expect(await f.eligibility().resolve(`${escaped}+tag@${domain}`)).toMatchObject({ clientId: escapedId, matchKind: "plus_normalized" });
   const bounded = `bounded${randomUUID()}`;
   for (let i = 0; i < 25; i++) await f.client(`${bounded}other${i}@${domain}`);
-  await f.client(`${bounded}@${domain}`, "2026-03-01T00:00:00Z");
-  expect(await f.eligibility().resolve(`${bounded}+tag@${domain}`)).toMatchObject({ clientId: null, matchKind: null });
+  const boundedId = await f.client(`${bounded}@${domain}`, "2026-03-01T00:00:00Z");
+  expect(await f.eligibility().resolve(`${bounded}+tag@${domain}`)).toMatchObject({ clientId: boundedId, matchKind: "plus_normalized" });
   expect((await f.runtime.query("SELECT email FROM public.clients WHERE id=$1", [alias])).rows).toEqual([{ email: `${key}+exact@${domain}` }]);
 });
 
