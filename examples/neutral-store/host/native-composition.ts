@@ -1,6 +1,6 @@
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import { expiryInstantFromMonthYear } from '@openlup/core/payment';
-import { operationTypes } from '../shared/operation-types.ts';
+import { operationTypes, type OperationValue } from '../shared/operation-types.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { env } from 'node:process';
@@ -898,7 +898,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     );
     const rows = result.rows[0]?.methods;
     if (!Array.isArray(rows)) return refused('starter_payment_methods_unavailable');
-    const methods = [];
+    const methods: OperationValue<'account.paymentMethods'>['methods'] = [];
     for (const row of rows) {
       if (!isRecord(row) || typeof row.id !== 'string' || !row.id || typeof row.method_kind !== 'string' || !row.method_kind) {
         return refused('starter_payment_methods_unavailable');
