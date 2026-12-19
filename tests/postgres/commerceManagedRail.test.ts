@@ -173,9 +173,11 @@ async function headerWitness() {
       EXISTS(SELECT 1 FROM aclexplode(COALESCE(proacl,acldefault('f',proowner))) a
         WHERE grantee=0 AND privilege_type='EXECUTE') public_execute
       FROM pg_proc WHERE oid=$1::regprocedure`, [fn.signature])).rows[0];
-    expect(row.prosecdef, fn.signature).toBe(/SECURITY DEFINER/u.test(header));
-    const path = /SET search_path\s*(?:=|TO)\s*([\s\S]*)/u.exec(header)![1].trim()
-      .split(",").map(value => value.trim().replaceAll("'", "")).join(", ");
+    const isDefiner = /SECURITY DEFINER/u.test(header);
+    expect(row.prosecdef, fn.signature).toBe(isDefiner);
+    const rawPath = /SET search_path\s*(?:=|TO)\s*([\s\S]*)/u.exec(header)![1].trim()
+      .split(",").map(value => value.trim().replaceAll("'", ""));
+    const path = (isDefiner && !rawPath.includes("pg_temp") ? [...rawPath, "pg_temp"] : rawPath).join(", ");
     expect(row.proconfig, fn.signature).toEqual([`search_path=${path}`]);
     expect(row.public_execute, fn.signature).toBe(false);
     for (const role of ["anon", "authenticated", "service_role"]) {
