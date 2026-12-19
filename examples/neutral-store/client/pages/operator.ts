@@ -312,7 +312,8 @@ function operatorOrderPortal(context: PageContext): HTMLElement {
       })();
     };
     const summary = purchaseSummary(value, context.locale);
-    append(controls, el('h3', {}, link(context.t('orders') + ' · ' + orderId, '?order=' + orderId)), ...summary.lines.map(line => el('p', { 'data-line-key': line.key }, line.text)),
+    append(controls, el('h3', {}, link(context.t('orders') + ' · ' + orderId, routes.admin[context.locale] + '?order=' + orderId)),
+      ...summary.lines.map(line => el('p', { 'data-line-key': line.key }, line.text)),
       renderValue(summary.details));
     if (!order.activeHoldReasons || !Array.isArray(order.activeHoldReasons)) return;
     const holds = order.activeHoldReasons;
