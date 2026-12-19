@@ -756,10 +756,7 @@
       "@starter"
     ],
     "tests/postgres/neutralStoreOwnedAdapters.test.ts": [
-      "@src",
-      "@starter",
-      "tests/postgres/connectedStoreTransfer.fixture.ts",
-      "tests/postgres/m19NoticeFixture.ts"
+      "@starter"
     ],
     "tests/postgres/neutralStorePaidMail.test.ts": [
       "@starter"

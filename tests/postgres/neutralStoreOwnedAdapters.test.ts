@@ -17,8 +17,8 @@ import { configurations } from '../../examples/neutral-store/owned/store.config.
 import type { StoreConfig } from '../../examples/neutral-store/shared/config.ts';
 import type { OfferQuote } from '../../examples/neutral-store/shared/offer.ts';
 import { buildRoscaDisclosure } from '../../examples/neutral-store/shared/rosca-disclosure.ts';
-import { storeJourneyResources } from '../helpers/storeJourney.js';
-import { capture as captureStore, restoreInstallation } from './connectedStoreTransfer.fixture.js';
+import { restoreConnectedNativeStore } from '../../server/adapters/postgres/connectedStoreRestore.js';
+import { captureStoreJourney, journeySelection, storeJourneyResources } from '../helpers/storeJourney.js';
 import { packWorkspaceTarballs } from '../helpers/packWorkspaceTarball.js';
 import {
   closePostgres,
@@ -1785,11 +1785,11 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         // Recover a copy before repairing the original. No payment callback or worker runs on the target.
         const resources = storeJourneyResources();
         try {
-          const packet = await captureStore(installer!, 'partial-groups');
+          const packet = await captureStoreJourney(installer!, 'partial-groups');
           const template = await resources.targetTemplate('checkout-recovery');
           const target = await template.clone('checkout');
-          const pristine = await captureStore(target.owner, 'destination');
-          const restore = () => restoreInstallation(target, pristine, packet);
+          const freshTarget = await captureStoreJourney(target.owner, 'destination');
+          const restore = () => restoreConnectedNativeStore({ owner: target.owner, installation: journeySelection, packet, freshTarget });
           expect(await restore()).toMatchObject({ replayed: false });
           expect(await restore()).toMatchObject({ replayed: true });
           const [original, pending] = await duties();
