@@ -1,6 +1,6 @@
 import type { PackageEditMoney } from '@openlup/platform/subscriptions/contracts';
 import type { PageContext } from '../context.ts';
-import { act, browserIdentifierUnavailable, createBrowserIdentifier } from '../api.ts';
+import { act, uncertainAction, browserIdentifierUnavailable, createBrowserIdentifier } from '../api.ts';
 import { el, button } from '../dom.ts';
 import { isRecord } from '../../shared/offer.ts';
 import type { EditorSubscription } from '../../shared/subscription-edit.ts';
@@ -26,11 +26,35 @@ export async function editorAccount(initialAccount?: ReturnType<typeof readAccou
   if (!isRecord(account) || !Array.isArray(account.subscriptionEditors)) throw new EditorFailure('starter_account_projection_binding_required');
   return account.subscriptionEditors as EditorSubscription[];
 }
+// The command receipt and a fresh account read must agree before the success message.
+let saved: { subscriptionId: string; templateVersion: number } | undefined;
+export function consumeSavedPackage(rows: EditorSubscription[]) {
+  const receipt = saved;
+  saved = undefined;
+  return receipt && rows.some(row => row.subscriptionId === receipt.subscriptionId && row.templateVersion === receipt.templateVersion);
+}
+export async function savePackage(subscription: EditorSubscription,
+  request: { subscriptionId: string; action?: string }, identity: string, active: () => boolean) {
+  const send = () => act('subscription.command', { request }, identity);
+  let result = await send();
+  if (active() && uncertainAction(result)) result = await send();
+  if (!active()) return false;
+  if (!result.ok && !uncertainAction(result)) throw new EditorFailure(result.code);
+  const receipt = result.ok && result.value;
+  if (!isRecord(receipt) || !['applied', 'replayed'].includes(String(receipt.status)) || receipt.originalStatus === 'noop'
+    || receipt.subscriptionId !== subscription.subscriptionId || receipt.action !== (request.action ?? 'update_package_template')
+    || receipt.templateVersion !== subscription.templateVersion + 1) throw new EditorFailure('save_unconfirmed');
+  const current = (await editorAccount().catch(() => [])).find(row => row.subscriptionId === subscription.subscriptionId);
+  if (!active()) return false;
+  if (current?.templateVersion !== receipt.templateVersion) throw new EditorFailure('save_unconfirmed');
+  saved = { subscriptionId: current.subscriptionId, templateVersion: current.templateVersion };
+  return true;
+}
 export function text(context: PageContext,key: EditorCopyKey,values?: Record<string,string | number>): string {
   return editorText(context.locale,key,values);
 }
 export function notice(context: PageContext,code: string): string {
-  const keys: Record<string,EditorCopyKey> = { payment_blocked: 'paymentBlocked',cycle_locked: 'cycleLocked',not_active: 'notActive',
+  const keys: Record<string,EditorCopyKey> = { save_unconfirmed: 'saveUnconfirmed',payment_blocked: 'paymentBlocked',cycle_locked: 'cycleLocked',not_active: 'notActive',
     missing_payment_method: 'methodMissing',edit_window_closed: 'windowClosed',starter_subscription_template_unavailable: 'templateMissing',
     subscription_edit_inventory_unavailable: 'stock',bundle_stock_unavailable: 'stock',
     subscription_edit_stale_template: 'saveFailed',subscription_edit_idempotency_conflict: 'saveFailed',
@@ -56,13 +80,29 @@ export function appendBundleTaxNotice(context: Pick<PageContext, 'config' | 'loc
   }
 }
 
-export function quoteRows(context: PageContext,current: PackageEditMoney,next: PackageEditMoney,delta: PackageEditMoney): HTMLElement {
+export function currentPackage(context: PageContext, subscription: EditorSubscription) {
+  return el('section', {}, el('h2', {}, text(context, 'currentPackage')),
+    el('ul', {}, ...subscription.lines.map(line => el('li', {}, `${line.qty} × ${line.title ?? line.sku ?? line.variantId}`))),
+    el('p', {}, text(context, 'everyDays', { days: subscription.cadenceDays })));
+}
+
+export function quoteRows(context: PageContext,current: PackageEditMoney,next: PackageEditMoney,delta: PackageEditMoney,
+  shipping?: { currentMinor: number; proposedMinor: number }, taxMinor?: number | null): HTMLElement {
   const money = (value: PackageEditMoney,signed = false) => new Intl.NumberFormat(context.locale,{ style: 'currency',currency: value.currency,
     ...(signed ? { signDisplay: 'always' as const } : {}) }).format(value.amountMinor/100);
-  return el('dl',{ class: 'response-fields','data-testid': 'price-review' },
+  const pl = isPolish(context.locale);
+  const rows = el('dl',{ class: 'response-fields','data-testid': 'price-review' },
     el('dt',{},text(context,'currentPrice')),el('dd',{},money(current)),
     el('dt',{},text(context,'newPrice')),el('dd',{},money(next)),
     el('dt',{},text(context,'delta')),el('dd',{ class: delta.amountMinor > 0 ? 'price-increase' : delta.amountMinor < 0 ? 'price-decrease' : '' },money(delta,true)));
+  rows.append(el('dt', {}, pl ? 'Dostawa' : 'Shipping'), el('dd', {}, shipping
+    ? `${money({ ...current, amountMinor: shipping.currentMinor })} → ${money({ ...next, amountMinor: shipping.proposedMinor })}`
+    : pl ? 'Brak osobnej kwoty w wycenie' : 'Not itemized in this quote'));
+  const deferred = taxMinor === null || taxMinor === undefined && context.config.purchase.taxBasis === 'tax_exclusive';
+  rows.append(el('dt', {}, pl ? 'Podatek' : 'Tax'), el('dd', {}, deferred
+    ? pl ? 'Do obliczenia przy odnowieniu' : 'Calculated at renewal'
+    : (pl ? 'Podatek w cenie' : 'Tax included') + (taxMinor == null ? '' : ' · ' + money({ ...next, amountMinor: taxMinor }))));
+  return rows;
 }
 /** Keep keyboard focus when a selected variant changes and the row is redrawn. */
 export function replaceEditor(root: HTMLElement,child: HTMLElement): void {

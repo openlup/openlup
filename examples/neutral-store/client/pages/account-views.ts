@@ -9,13 +9,13 @@ import type { CopyKey } from '../../owned/copy.ts';
 import { purchaseSummary } from '../../shared/checkout-browser.ts';
 import { selectionEntryPath } from '../../shared/selection-entry.ts';
 import { isRecord } from '../../shared/offer.ts';
-import { orderFacts, orderTarget, readAccountData, readOrderDetail, safeAccountReturn } from '../../shared/account-client.ts';
-import type { Operation } from '../../shared/api.ts';
+import { careTarget, orderFacts, orderTarget, readAccountData, readOrderDetail, safeAccountReturn } from '../../shared/account-client.ts';
+import type { PortalSubscription } from '../../shared/renewal-config.ts';
 import { isPolish, routes } from '../../shared/routes.ts';
 import { returnForm } from './destinations.ts';
 import { downloadInvoice } from '../invoice-download.ts';
 import { el, link, append, button, renderValue } from '../dom.ts';
-import { actionForm, nativeActions, readPanel, refusal, type FieldSpec } from '../forms.ts';
+import { actionForm, nativeActions, readPanel, refusal, type FieldSpec, type FormSend } from '../forms.ts';
 
 export function invoicesPage(context: PageContext): HTMLElement {
   const back = link(context.t('account'), routes.account[context.locale]);
@@ -232,13 +232,12 @@ export function communicationChoices(context: PageContext): HTMLElement {
   return section;
 }
 
-export function addressForm(context: PageContext, operation: Operation): HTMLElement {
+export function addressForm(context: PageContext, row: PortalSubscription, send: FormSend): HTMLElement {
   const needsSubdivision = context.config.market.country === 'US' || context.config.purchase.taxBasis === 'tax_exclusive';
   return actionForm(context, {
-    operation, title: 'changeAddress', submit: 'save',
+    send, title: 'changeAddress', submit: 'save',
     resultMessage: addressOutcomeMessage,
     fields: [
-      { name: 'subscriptionRef', label: 'subscriptionRef' },
       { name: 'recipientName', maxLength: context.config.purchase.inputLimits.text, label: 'firstName' },
       { name: 'line1', maxLength: context.config.purchase.inputLimits.text, label: 'address' },
       { name: 'line2', maxLength: context.config.purchase.inputLimits.text, label: 'address2', required: false },
@@ -248,7 +247,7 @@ export function addressForm(context: PageContext, operation: Operation): HTMLEle
         ? [{ name: 'subdivisionCode', anchor: storefrontAnchor.field.address_region, label: { label: isPolish(context.locale) ? 'Stan / region' : 'State' }, maxLength: 16, required: true }]
         : []),
       { name: 'phone', maxLength: context.config.purchase.inputLimits.phone, label: 'phone', type: 'tel' },
-    ], input: () => ({ countryCode: context.config.market.country }),
+    ], input: () => ({ ...careTarget(row), countryCode: context.config.market.country }),
   });
 }
 

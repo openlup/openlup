@@ -1,3 +1,4 @@
+import { checkCareRevision, CareRefusal } from './account-renewal.ts';
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import { operationTypes } from '../shared/operation-types.ts';
 import { isConfiguredLocale, type Locale } from '../shared/locales.ts';
@@ -949,6 +950,10 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     const client = await db.connect();
     try {
       await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+      if (destination.data.careRevision) {
+        await checkCareRevision(client, { actorId: context.actor.principalRef, clientId: context.actor.customerRef,
+          subscriptionId: subscriptionRef, revision: destination.data.careRevision, key, checkCutoff: true });
+      }
       const txDestinations = createPostgresDestinationPort(client);
       const result = await txDestinations.changeShippingAddress({ actorId: context.actor.principalRef, clientId: context.actor.customerRef,
         subscriptionId: subscriptionRef, idempotencyKey: key, expectedVersion: priorVersion ?? templateVersion,
@@ -1006,6 +1011,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
 }
 
 function failure(error: unknown) {
+  if (error instanceof CareRefusal) return refused(error.message);
   const admission = catalogAdmissionRefusal(error);
   if (admission) return refused(admission);
   if (error instanceof Error && error.message === 'starter_quote_refresh_required') return refused(error.message);

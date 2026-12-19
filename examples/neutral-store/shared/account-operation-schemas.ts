@@ -284,11 +284,11 @@ export const buyerSnapshot = z.object({ name: nullableText, email: nullableText,
 export const invoiceHistory = z.object({ kind: z.literal('found'), accountRef: id, orderId: guid,
   documents: z.array(invoiceDocument), buyerSnapshot: buyerSnapshot.nullable() });
 
-export const savedAddressInput = z.strictObject({ subscriptionRef: guid, savedAddressId: text, reason: text.optional(), locale });
+export const savedAddressInput = z.strictObject({ subscriptionRef: guid, careRevision: digest.optional(), savedUpdatedAt: date.optional(), savedAddressId: text, reason: text.optional(), locale });
 export const savedAddressResult = z.object({ status: z.enum(['applied', 'replayed']), subscriptionId: guid,
   shippingAddressId: guid.nullable(), subscriptionStatus: id, nextCycleAt: date.nullable(), templateVersion: count, eventId: guid });
 const trimmedName = id.refine(value => value.trim() === value);
-export const destinationInput = z.strictObject({ subscriptionRef: uuid, recipientName: trimmedName, phone: trimmedName,
+export const destinationInput = z.strictObject({ subscriptionRef: uuid, careRevision: digest.optional(), recipientName: trimmedName, phone: trimmedName,
   line1: trimmedName, line2: text.optional(), city: trimmedName, postalCode: trimmedName, countryCode: text.regex(/^[A-Z]{2}$/u),
   subdivisionCode: text.nullish(), locale });
 export const destinationResult = z.object({ outcome: z.enum(['applied', 'applied_from_next_parcel']),
@@ -298,7 +298,7 @@ export const destinationResult = z.object({ outcome: z.enum(['applied', 'applied
 
 const lifecycleAction = z.enum(['skip', 'slide', 'pause', 'resume', 'cancel', 'order_now', 'reactivate', 'set_pause_resume_date']);
 const careReference = { subscriptionRef: uuid };
-const careFields = { ...careReference, reason: text.max(2000).nullish(), locale,
+const careFields = { ...careReference, careRevision: digest.optional(), reason: text.max(2000).nullish(), locale,
   // Legacy schedule attribution and ignored fields pass to the lifecycle owner unchanged.
   survey: z.unknown().optional(), saveOffer: z.unknown().optional(), pausePreset: z.unknown().optional(),
   newNextCycleAt: z.unknown().optional(), confirmedChargeTiming: z.unknown().optional() };
@@ -321,7 +321,7 @@ export const lifecycleResult = z.object({ outcome: z.enum(['applied', 'replayed'
   idempotencyKey: id, commandFingerprint: digest, subscriptionId: guid, originalState: id, nextCycleAt: date.nullable(),
   revision: id, eventId: guid.nullable() });
 
-export const cancelDirectInput = z.strictObject(careReference);
+export const cancelDirectInput = z.strictObject({ ...careReference, careRevision: digest.optional() });
 export const feedbackInput = z.strictObject({ ...careReference,
   cancelCommandKey: text.regex(/^[a-zA-Z0-9-]{16,100}$/u), reasonCode: text.regex(/^[a-z][a-z0-9_]{0,119}$/u) });
 export const feedbackEnvelope = feedbackInput.extend({ reasonCode: z.unknown() })
@@ -374,9 +374,10 @@ export const subscriptionCommandInput = z.union([previewInput, lifecycleInput]);
 const editAction = z.enum(['update_package_template', 'swap_base_line', 'resize_bundle', 'update_bundle', 'update_base_mix',
   'update_plan_length', 'update_portion', 'add_addon', 'remove_addon', 'update_addon_quantity']);
 const change = money.extend({ amountMinor: signedMinor });
+const editShipping = z.object({ currentMinor: minor, proposedMinor: minor });
 const pricedPreview = { currentTotal: money, newTotal: money, delta: change, packageEdit: z.object({
   currentRecurringPrice: money, newRecurringPrice: money, delta: change, quoteHash: digest,
-  effectiveCycleAt: date.nullable(), priceAgreementPolicy: z.literal('lock_until_edit'),
+  effectiveCycleAt: date.nullable(), priceAgreementPolicy: z.literal('lock_until_edit'), shipping: editShipping.optional(),
 }) };
 const previewHeader = z.object({ subscriptionId: uuid, action: editAction, nextCycleAt: date.nullable(),
   editCutoffAt: date.nullable(), templateVersion: count });
@@ -391,7 +392,9 @@ const absentPreviewPrices = { currentTotal: z.never().optional(), newTotal: z.ne
 const sameMoney = (left: z.infer<typeof money>, right: z.infer<typeof money>) =>
   left.amountMinor === right.amountMinor && left.currency === right.currency;
 export const previewResult = z.union([
-  z.strictObject({ action: z.literal('edit_checkout_bundle'), quoteAcceptance: id, newTotal: money }),
+  z.strictObject({ action: z.literal('edit_checkout_bundle'), quoteAcceptance: id, newTotal: money,
+    subscriptionId: uuid.optional(), templateVersion: count.optional(), effectiveCycleAt: date.nullish(),
+    currentTotal: money.optional(), shipping: editShipping.optional(), taxMinor: minor.nullish() }),
   quotedPreview.extend(pricedPreview).refine(({ currentTotal, newTotal, delta, packageEdit }) =>
     sameMoney(currentTotal, packageEdit.currentRecurringPrice) && sameMoney(newTotal, packageEdit.newRecurringPrice)
     && sameMoney(delta, packageEdit.delta) && delta.currency === newTotal.currency

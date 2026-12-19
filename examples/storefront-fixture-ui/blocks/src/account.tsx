@@ -7,6 +7,11 @@ import {
 import {
   accountStateAnchors,
   orderFacts, orderTarget, renewalFacts, watchAccountSession,
+  addressBlocker,
+  addressRemedy,
+  careEffect,
+  careTarget,
+  chargeTimingDate,
   createCareWriteTracker,
   evaluateStarterSubscriptionAction,
   friendlyAccountError,
@@ -22,9 +27,8 @@ import {
   shouldInvalidateSaveOffer,
   signOutSession,
   startOrderRecovery,
-  submitCareCommand,
+  savedShippingAddresses,
   timelineEventLabel,
-  updateSubscriptionAddress,
   type AccountOrderItem,
   type AccountReadValue,
   type AccountTimelineEvent,
@@ -85,6 +89,7 @@ const accountCopy = {
   renewalDate: ['New renewal date', 'Nowa data odnowienia'],
   renewalDateRefused: ['Choose a different renewal date {range} days from now.', 'Wybierz inną datę odnowienia za {range} dni.'],
   cadenceDays: ['days', 'dni'],
+  editPackage: ['Edit package', 'Edytuj pakiet'],
   protectedCycle: ['Late delivery protection applies to this renewal.', 'To odnowienie jest objęte ochroną w razie opóźnienia dostawy.'],
   paymentIssue: ['There is a problem with this renewal payment.', 'Wystąpił problem z płatnością za odnowienie.'],
   repairLink: ['Resolve payment issue', 'Napraw płatność'],
@@ -123,7 +128,13 @@ const accountCopy = {
   state: ['State / region', 'Województwo / stan'],
   phone: ['Phone', 'Telefon'],
   saveAddress: ['Save address', 'Zapisz adres'],
-  addressSaved: ['Delivery address updated.', 'Adres dostawy zaktualizowany.'],
+  savedLoad: ['Load saved addresses', 'Wczytaj zapisane adresy'],
+  savedUse: ['Use this saved address', 'Użyj tego zapisanego adresu'],
+  savedEmpty: ['No saved shipping addresses.', 'Brak zapisanych adresów dostawy.'],
+  savedEffect: ['This subscription will use future edits to the selected address.', 'Ta subskrypcja uwzględni kolejne zmiany wybranego adresu.'],
+  savedCurrent: ['Selected', 'Wybrano'],
+  duration: ['Pause duration', 'Czas wstrzymania'],
+  indefinite: ['Until I resume', 'Do wznowienia'],
   paymentMethodsTitle: ['Saved payment methods', 'Zapisane metody płatności'],
   paymentMethodsUnavailable: ['We could not load your saved payment methods.', 'Nie udało się wczytać zapisanych metod płatności.'],
   noPaymentMethods: ['No saved payment methods found.', 'Brak zapisanych metod płatności.'],
@@ -144,6 +155,11 @@ const accountCopy = {
 
 const tr = (locale: Locale, key: string) =>
   ((accountCopy as Record<string, readonly [string, string]>)[key]?.[(locale as string) === 'pl' ? 1 : 0]) ?? key;
+
+const retryLabels = {
+  'subscription.address': 'addressTitle', 'subscription.savedAddress': 'savedUse',
+  'subscription.cancelDirect': 'cancel', 'subscription.cancelFeedback': 'sendFeedback', 'subscription.acceptSaveOffer': 'acceptOffer',
+} satisfies Record<Exclude<CareWriteOp, 'subscription.command'>, keyof typeof accountCopy>;
 
 const fmtDate = (iso: string | null | undefined, locale: Locale) =>
   (iso ? new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric' }).format(new Date(iso)) : '—');
@@ -222,6 +238,13 @@ export function AccountView({
     return () => { active.current = false; stop(); orderDetailSeqRef.current += 1; };
   }, []);
 
+  const loaded = account !== null;
+  useEffect(() => {
+    if (!loaded) return;
+    const query = new URLSearchParams(location.search), id = query.get('sub');
+    if (id && !orderTarget(query)) document.getElementById(`subscription-${id}`)?.focus();
+  }, [loaded]);
+
   if (signedOut) {
     const returnHref = `${routes.auth[locale]}?${new URLSearchParams({ returnTo: safeAccountReturn(locale, location.search) })}`;
     return (
@@ -280,15 +303,17 @@ export function AccountView({
     }
   };
 
-  const renderSubscriptionSection = () => (
+  const renderSubscriptionSection = (addressOnly = false) => (
     <section className="panel" id="subscriptions">
-      <h2>{tr(locale, 'subscriptions')}</h2>
+      {!addressOnly && <h2>{tr(locale, 'subscriptions')}</h2>}
       {subs.map(sub => {
         const editor = account.subscriptionEditors.find(e => e.subscriptionId === sub.subscriptionId);
         const subEvents = subs.length > 1 ? events.filter(ev => !ev.entityId || ev.entityId === sub.subscriptionId) : events;
         return (
-          <div key={sub.subscriptionId} data-subscription-card={sub.subscriptionId}>
+          <div key={sub.subscriptionId} data-subscription-card={sub.subscriptionId} id={`subscription-${sub.subscriptionId}`} tabIndex={-1}>
+            <h3>{sub.subscriptionId}</h3>
             <SubscriptionCard
+              addressOnly={addressOnly}
               config={config}
               locale={locale}
               sub={sub}
@@ -299,7 +324,7 @@ export function AccountView({
               onReload={extensionCtx.onReload}
               onNotice={setMsg}
             />
-            {extensions.subscriptionCardFooter?.(sub, extensionCtx)}
+            {!addressOnly && extensions.subscriptionCardFooter?.(sub, extensionCtx)}
           </div>
         );
       })}
@@ -475,9 +500,7 @@ export function AccountView({
       {activeTab === 'addresses' && (
         <section className="panel" data-testid="account-addresses">
           <h2>{tr(locale, 'tab_addresses')}</h2>
-          {subs.map(sub => (
-            <AddressEditor key={sub.subscriptionId} config={config} locale={locale} subscriptionRef={sub.subscriptionId} onNotice={setMsg} />
-          ))}
+          {renderSubscriptionSection(true)}
         </section>
       )}
 
@@ -606,6 +629,7 @@ function OrderDetailModal({
 }
 
 function SubscriptionCard({
+  addressOnly,
   config,
   locale,
   sub,
@@ -618,6 +642,7 @@ function SubscriptionCard({
 }: {
   config: StoreConfig;
   locale: Locale;
+  addressOnly: boolean;
   sub: NonNullable<AccountReadValue['renewal']>['subscriptions'][number];
   editor: AccountReadValue['subscriptionEditors'][number] | undefined;
   events: readonly AccountTimelineEvent[];
@@ -632,10 +657,11 @@ function SubscriptionCard({
   const [cancelKey, setCancelKey] = useState('');
   const [reason, setReason] = useState('');
   const [renewalDate, setRenewalDate] = useState('');
-  const [confirmTiming, setConfirmTiming] = useState<string | null>(null);
+  const [confirmTiming, setConfirmTiming] = useState<(typeof care.actions.active)[number] | null>(null);
   const [timingOk, setTimingOk] = useState(false);
   const offerGenRef = useRef<string | null | undefined>(sub.saveOfferGeneration);
   const care = config.renewal.subscriptionCare;
+  const [pausePreset, setPausePreset] = useState(care.pausePresets.default ?? care.pausePresets.allowed[0]!);
 
   useEffect(() => {
     if (shouldInvalidateSaveOffer(offerGenRef.current, sub.saveOfferGeneration, sub.status)) {
@@ -645,7 +671,7 @@ function SubscriptionCard({
     offerGenRef.current = sub.saveOfferGeneration;
     setConfirmTiming(null);
     setTimingOk(false);
-  }, [sub.saveOfferGeneration, sub.status]);
+  }, [sub.saveOfferGeneration, sub.status, sub.careRevision]);
 
   async function dispatchWrite(op: CareWriteOp, input: Record<string, unknown>, retry = false) {
     const res = retry
@@ -657,7 +683,14 @@ function SubscriptionCard({
       return;
     }
     if (res.uncertain) { onNotice(tr(locale, 'uncertain')); return; }
-    if (!res.result.ok) { onNotice(friendlyAccountError(res.result.code, locale)); return; }
+    if (!res.result.ok) {
+      onNotice(res.result.code === 'subscription_lifecycle_invalid_slide'
+        ? tr(locale, 'renewalDateRefused').replace('{range}', `${care.terms.slideMinDays}–${care.terms.slideMaxDays}`)
+        : addressRemedy(op, res.result.code, locale) ?? friendlyAccountError(res.result.code, locale));
+      if (res.result.code === 'starter_subscription_stale') await onReload();
+      return;
+    }
+    if (op === 'subscription.command') { setConfirmTiming(null); setRenewalDate(''); }
     if (op === 'subscription.cancelDirect') { setCancelKey(res.key); setOfferStep('none'); setSaveOffer(null); }
     if (op === 'subscription.cancelFeedback') { setCancelKey(''); setReason(''); }
     if (op === 'subscription.acceptSaveOffer') { setOfferStep('none'); setSaveOffer(null); }
@@ -672,33 +705,39 @@ function SubscriptionCard({
       setTimingOk(false);
       return;
     }
-    const res = await submitCareCommand(sub, careAction, {
-      subscriptionRef: sub.subscriptionId,
-      action: careAction,
-      ...(careAction === 'pause'
-        ? { pausePreset: care.pausePresets.default ?? '1_month', reason: `pause_duration=${care.pausePresets.default ?? '1_month'}` }
-        : {}),
-      ...(careAction === 'slide'
-        ? { newNextCycleAt: renewalDateTarget(renewalDate) }
-        : {}),
-    }, timingOk);
-    if (!res.ok) {
-      onNotice(res.code === 'subscription_lifecycle_invalid_slide'
-        ? tr(locale, 'renewalDateRefused').replace('{range}', `${care.terms.slideMinDays}–${care.terms.slideMaxDays}`)
-        : friendlyAccountError(res.code, locale));
-    } else {
-      setConfirmTiming(null);
-      setRenewalDate('');
-      onNotice(null);
-      await onReload();
-    }
+    const timing = requiresChargeTimingConfirmation(sub, careAction);
+    if (timing && !timingOk) return;
+    await dispatchWrite('subscription.command', {
+      ...careTarget(sub), action: careAction,
+      ...(timing && { confirmedChargeTiming: true }),
+      ...(careAction === 'pause' && { pausePreset, reason: `pause_duration=${pausePreset}` }),
+      ...(careAction === 'slide' && { newNextCycleAt: renewalDateTarget(renewalDate) }),
+    });
   }
 
+  const now = Date.now();
   const careStateAnchor = statusAnchor(sub.status);
   const scheduled = sub.status === 'active' && sub.nextCycleAt !== null;
   const pendingCharge = sub.nextCharge?.source === 'frozen_obligation' ? sub.nextCharge : null;
   const alignmentProtected = (sub as { deliveryAlignment?: { state?: string } | null }).deliveryAlignment?.state === 'protected';
   const cancelAnchor = { [attribute.action]: action.cancel_subscription };
+
+  const pending = tracker.pending()
+        .filter(p => (p.input as { subscriptionRef?: string }).subscriptionRef === sub.subscriptionId)
+        .map(p => (
+          <button
+            key={p.op}
+            type="button"
+            className="secondary"
+            disabled={p.running}
+            onClick={() => void dispatchWrite(p.op, p.input, true)}
+          >
+            {tr(locale, 'retryAction')} — {tr(locale, p.op === 'subscription.command' ? String(p.input.action) : retryLabels[p.op])}
+          </button>
+        ));
+  const address = <AddressEditor key={sub.careRevision} config={config} locale={locale} sub={sub}
+    onNotice={onNotice} write={dispatchWrite} />;
+  if (addressOnly) return <>{address}{pending}</>;
 
   return (
     <>
@@ -731,6 +770,12 @@ function SubscriptionCard({
               </li>
             ))}
           </ul>
+          {editor.canEditUpcomingPackage && (
+            <a href={routes[editor.offerVersion === 'classic' ? 'classicEdit' : 'sizedEdit'][locale]
+              + '?subscription=' + encodeURIComponent(editor.subscriptionId)}>
+              {tr(locale, 'editPackage')}
+            </a>
+          )}
           {editor.recurringTotal && (
             <p>
               <strong {...{ [attribute.value]: value.recurring_total }}>
@@ -749,7 +794,7 @@ function SubscriptionCard({
             <button
               key={careAction}
               type="button"
-              disabled={!av.enabled || (careAction === 'slide' && !renewalDate)}
+              disabled={!av.enabled || tracker.has('subscription.command', sub.subscriptionId) || (careAction === 'slide' && !renewalDate)}
               title={av.reason ? friendlyAccountError(av.reason, locale) : undefined}
               {...(mappedAction ? { [attribute.action]: mappedAction } : {})}
               onClick={() => void runCare(careAction)}
@@ -757,29 +802,43 @@ function SubscriptionCard({
               {tr(locale, careAction)}
             </button>
           );
-          if (careAction !== 'slide' || !av.enabled) return submit;
+          if (!av.enabled) return submit;
           return (
             <div key={careAction}>
-              <label>
+              {careAction === 'slide' && <label>
                 {tr(locale, 'renewalDate')}
                 <input type="date" value={renewalDate} onChange={event => setRenewalDate(event.target.value)} />
-              </label>
+              </label>}
+              {careAction === 'pause' && <label>
+                {tr(locale, 'duration')}
+                <select value={pausePreset} onChange={e => setPausePreset(e.target.value as typeof pausePreset)}>
+                  {care.pausePresets.allowed.map(option => <option key={option} value={option}>
+                    {option === 'indefinite' ? tr(locale, 'indefinite')
+                      : new Intl.NumberFormat(locale, { style: 'unit', unit: option === '1_month' ? 'month' : 'day', unitDisplay: 'long' })
+                        .format(option === '2_weeks' ? care.terms.pauseDays : option === '1_month' ? care.terms.pauseMonths : 61)}
+                  </option>)}
+                </select>
+              </label>}
+              <p className="small">{careEffect(sub, careAction, locale, now)}</p>
               {submit}
             </div>
           );
         })}
         {['active', 'paused'].includes(sub.status) && !tracker.has('subscription.cancelDirect', sub.subscriptionId) && (
+          <div>
+          <p className="small">{careEffect(sub, 'cancel', locale)}</p>
           <button
             type="button"
             className="secondary"
             {...cancelAnchor}
             onClick={() => {
               if (offerStep === 'none' && sub.saveOfferGeneration) setOfferStep('ask');
-              else void dispatchWrite('subscription.cancelDirect', { subscriptionRef: sub.subscriptionId });
+              else void dispatchWrite('subscription.cancelDirect', careTarget(sub));
             }}
           >
             {tr(locale, 'cancel')}
           </button>
+          </div>
         )}
       </div>
       {confirmTiming && (
@@ -789,10 +848,10 @@ function SubscriptionCard({
             <span>
               {tr(locale, 'confirmTiming')} ({confirmTiming === 'order_now'
                 ? `${care.terms.orderNowDelayMinutes} min`
-                : fmtDate(new Date(Date.now() + care.terms.reactivateDelayDays * 86_400_000).toISOString(), locale)})
+                : chargeTimingDate(sub, confirmTiming, care.terms.reactivateDelayDays, locale, now)})
             </span>
           </label>
-          <button type="button" onClick={() => void runCare(confirmTiming as (typeof care.actions.active)[number])}>
+          <button type="button" onClick={() => void runCare(confirmTiming)}>
             {tr(locale, confirmTiming)}
           </button>
         </div>
@@ -825,7 +884,7 @@ function SubscriptionCard({
               type="button"
               className="secondary"
               {...cancelAnchor}
-              onClick={() => void dispatchWrite('subscription.cancelDirect', { subscriptionRef: sub.subscriptionId })}
+              onClick={() => void dispatchWrite('subscription.cancelDirect', careTarget(sub))}
             >
               {tr(locale, 'keepCancel')}
             </button>
@@ -848,6 +907,7 @@ function SubscriptionCard({
           )}
           <p data-save-offer="" {...{ [attribute.state]: accountStateAnchors.save_offer_shown }}>
             {tr(locale, saveOffer.kind === 'reschedule' ? 'slide' : saveOffer.kind)}
+            {saveOffer.kind === 'reschedule' && ` — ${fmtDate(saveOffer.newNextCycleAt, locale)}`}
           </p>
           <button
             type="button"
@@ -869,7 +929,7 @@ function SubscriptionCard({
             type="button"
             className="secondary"
             {...cancelAnchor}
-            onClick={() => void dispatchWrite('subscription.cancelDirect', { subscriptionRef: sub.subscriptionId })}
+            onClick={() => void dispatchWrite('subscription.cancelDirect', careTarget(sub))}
           >
             {tr(locale, 'dismissOffer')}
           </button>
@@ -899,19 +959,7 @@ function SubscriptionCard({
           </div>
         </div>
       )}
-      {tracker.pending()
-        .filter(p => (p.input as { subscriptionRef?: string }).subscriptionRef === sub.subscriptionId)
-        .map(p => (
-          <button
-            key={p.op}
-            type="button"
-            className="secondary"
-            disabled={p.running}
-            onClick={() => void dispatchWrite(p.op, p.input, true)}
-          >
-            {tr(locale, 'retryAction')}
-          </button>
-        ))}
+      {pending}
       <h3>{tr(locale, 'timeline')}</h3>
       {events.length ? (
         <ol data-subscription-timeline="">
@@ -923,16 +971,21 @@ function SubscriptionCard({
           ))}
         </ol>
       ) : <p className="small">{tr(locale, 'noEvents')}</p>}
-      <AddressEditor config={config} locale={locale} subscriptionRef={sub.subscriptionId} onNotice={onNotice} />
+      {address}
     </>
   );
 }
 
-function AddressEditor({ config, locale, subscriptionRef, onNotice }: {
-  config: StoreConfig; locale: Locale; subscriptionRef: string; onNotice: (m: string) => void;
+function AddressEditor({ config, locale, sub, onNotice, write }: {
+  config: StoreConfig; locale: Locale; sub: NonNullable<AccountReadValue['renewal']>['subscriptions'][number];
+  onNotice: (m: string) => void; write: (op: CareWriteOp, input: Record<string, unknown>) => Promise<void>;
 }) {
   const us = needsUSAddressRegion(config);
   const [f, setF] = useState({ recipientName: '', line1: '', postalCode: '', city: '', phone: '', subdivisionCode: '' });
+  const [addresses, setAddresses] = useState<OperationValue<'account.addresses'>['addresses']>();
+  const blocked = addressBlocker(sub);
+  if (blocked === 'not_active') return null;
+  if (blocked) return <p>{tr(locale, 'addressTitle')} — {friendlyAccountError(blocked, locale)}</p>;
   const textFields = [
     ['recipient', 'recipientName', undefined],
     ['line1', 'line1', field.address_line1],
@@ -943,12 +996,27 @@ function AddressEditor({ config, locale, subscriptionRef, onNotice }: {
   return (
     <details>
       <summary>{tr(locale, 'addressTitle')}</summary>
+      <p>{careEffect(sub, 'address', locale)}</p>
+      {!us && <>
+        <button type="button" onClick={async () => {
+          const result = await savedShippingAddresses();
+          if (result.ok) setAddresses(result.addresses);
+          else onNotice(friendlyAccountError(result.code, locale));
+        }}>{tr(locale, 'savedLoad')}</button>
+        {addresses && <p>{tr(locale, addresses.length ? 'savedEffect' : 'savedEmpty')}</p>}
+        {addresses?.map(row => <div key={row.addressId}>
+          <p>{row.label} {row.line1} · {row.city}</p>
+          {row.addressId === sub.shippingSavedAddressId ? tr(locale, 'savedCurrent')
+            : <button type="button" onClick={() => void write('subscription.savedAddress',
+              { ...careTarget(sub), savedAddressId: row.addressId, savedUpdatedAt: row.updatedAt })}>{tr(locale, 'savedUse')}</button>}
+        </div>)}
+      </>}
       <form
         className="fields"
         onSubmit={async e => {
           e.preventDefault();
-          const res = await updateSubscriptionAddress(subscriptionRef, f, config);
-          onNotice(res.ok ? tr(locale, 'addressSaved') : friendlyAccountError(res.code, locale));
+          await write('subscription.address', { ...careTarget(sub), ...f, countryCode: config.market.country,
+            subdivisionCode: f.subdivisionCode || null });
         }}
       >
         {textFields.map(([labelKey, key, anchorField]) => (

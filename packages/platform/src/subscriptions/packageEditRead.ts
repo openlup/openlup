@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { nativeRenewalShipping, nativeRetainedTerms } from "./nativeRenewalTerms.js";
-import type { PackageEditMoney, PackageEditReadPort } from "./packageEditContracts.js";
+import type { PackageEditMoney, PackageEditReadPort, PackageEditPricedLine } from "./packageEditContracts.js";
 import { subscriptionRecord, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 
 /** The same settings key, column and strict integer domain are used by the definer apply. */
@@ -37,10 +38,17 @@ export function createPostgresPackageEditReadPort(db: SubscriptionQueryExecutor)
   };
 }
 
+/** Rescheduling can change the reviewed cycle without changing the package version or prices. */
+export function bindEditCycle<T extends { quoteHash: string }>(quote: T, row: Record<string, unknown>): T {
+  const quoteHash = createHash("sha256").update(JSON.stringify([quote.quoteHash, row.next_cycle_at])).digest("hex");
+  return { ...quote, quoteHash };
+}
+
 export const activePurchaseGroup: string = "(public.subscription_renewal_purchase_terms(s.id)->'purchaseGroup') IS NOT NULL AS grouped";
 
 export interface GroupEditPricing {
   current: PackageEditMoney;
+  currentShippingMinor: number;
   total(product: PackageEditMoney): PackageEditMoney;
 }
 
@@ -59,5 +67,13 @@ export async function readGroupEditPricing(db: SubscriptionQueryExecutor, id: st
     const shipping = nativeRenewalShipping(product.amountMinor, currency, terms?.shippingTerms, facts.shippingAmountMinor);
     return { ...product, amountMinor: product.amountMinor + shipping };
   }
-  return { current: total({ amountMinor: Number(row.product_minor), currency }), total };
+  const productMinor = Number(row.product_minor), current = total({ amountMinor: productMinor, currency });
+  return { current, currentShippingMinor: current.amountMinor - productMinor, total };
+}
+
+/** The group quote contains products and retained shipping only. No second price lookup. */
+export function previewShipping(group: GroupEditPricing | undefined, proposed: PackageEditMoney, lines: PackageEditPricedLine[]) {
+  if (!group) return {};
+  const product = lines.reduce((sum, line) => sum + line.quoteLine.lineSubtotalGross.amountMinor, 0);
+  return { shipping: { currentMinor: group.currentShippingMinor, proposedMinor: proposed.amountMinor - product } };
 }

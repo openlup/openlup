@@ -20,28 +20,41 @@ function editorStep(sql: string) {
   if (sql.startsWith('SELECT s.configured_offer_version,') && sql.includes('AS has_bundle')
     && sql.includes('FROM public.subscriptions s JOIN public.clients c ON c.id=s.client_id')) return sql.endsWith('FOR UPDATE OF s') ? 'locked ownership' : 'ownership';
   if (sql.startsWith('SELECT r.status,r.result,') && sql.includes('FROM public.subscription_command_receipts r WHERE r.actor_id=$3::uuid AND r.idempotency_key=$4::text')) return 'receipt';
-  if (sql.startsWith('SELECT public.subscription_renewal_purchase_terms(')) return 'pricing terms';
+  if (sql === "SELECT public.subscription_renewal_purchase_terms($1::uuid)#>>'{renewalTerms,pricingMode}' AS pricing_mode") return 'pricing terms';
   if (sql.startsWith('SELECT s.*,') && sql.includes('EXISTS(SELECT 1 FROM public.subscription_dunning_cases d')
-    && sql.endsWith('FROM public.subscriptions s WHERE s.id=$1::uuid AND s.client_id=$2::uuid')) return 'package editor ownership';
+    && sql.includes('public.subscription_method_chargeable_unattended(s.id,now())')
+    && sql.endsWith('FROM public.subscriptions s WHERE s.id=$1::uuid AND s.client_id=$2::uuid FOR UPDATE OF s')) return 'locked package ownership';
+  if (sql.startsWith('SELECT r.*,r.client_id=$1::uuid AND r.subscription_id=$2::uuid')
+    && sql.includes("r.quote_hash IS NOT DISTINCT FROM ($4::jsonb->>'acceptedQuoteHash')")
+    && sql.endsWith('FROM public.subscription_command_receipts r WHERE r.actor_id=$3::uuid AND r.idempotency_key=$5::text')) return 'package receipt';
+  if (sql.startsWith('SELECT t.currency_code, public.subscription_renewal_purchase_terms(t.subscription_id) AS purchase_facts,')
+    && sql.endsWith('FROM public.subscription_renewal_terms t WHERE t.subscription_id=$1::uuid AND t.bundle_template IS NULL')) return 'group pricing';
   return sql;
 }
 function assertApplySteps(calls: EditorCall[], key: string, steps: string[]) {
   assert.deepEqual(calls.map(({ sql }) => editorStep(sql)), ['BEGIN','command key','locked ownership',...steps]);
-  assert.deepEqual(calls[1]!.values, [id(3),key]);
+  for (const call of calls) {
+    const step = editorStep(call.sql);
+    if (step === 'command key') assert.deepEqual(call.values, [id(3),key]);
+    if (step === 'locked package ownership') assert.deepEqual(call.values, [id(1),id(2)]);
+    if (step === 'pricing terms' || step === 'group pricing') assert.deepEqual(call.values, [id(1)]);
+  }
   assert.deepEqual(calls[2]!.values, [id(1),id(2),id(3)]);
   const receipt = calls.find(({ sql }) => editorStep(sql) === 'receipt');
   if (receipt) assert.deepEqual(receipt.values?.slice(0,4), [id(2),id(1),id(3),key]);
-  const editor = calls.find(({ sql }) => editorStep(sql) === 'package editor ownership');
-  if (editor) assert.deepEqual(editor.values, [id(1),id(2)]);
 }
-function fixture(owned = true, pricingMode?: 'net_fixed') {
+function fixture(owned = true, pricingMode?: 'net_fixed', completed?: { action: string; subscriptionId: string; status: 'applied' }) {
   const calls: EditorCall[] = [];
   let releases = 0;
   const db = { async query(sql: string,values?: unknown[]) {
     calls.push({ sql,values });
     switch (editorStep(sql)) {
-      case 'BEGIN': case 'COMMIT': case 'ROLLBACK': case 'command key': case 'receipt': return { rows: [] };
+      case 'BEGIN': case 'COMMIT': case 'ROLLBACK': case 'command key': case 'package receipt': return { rows: [] };
+      case 'receipt': return { rows: completed ? [{ matches: true, status: completed.status, action: completed.action,
+        subscription_id: completed.subscriptionId, result: completed }] : [] };
       case 'locked ownership': case 'ownership': return { rows: owned ? [{ configured_offer_version: 'classic' }] : [] };
+      case 'locked package ownership': return { rows: owned ? [{ grouped: true }] : [] };
+      case 'group pricing': return { rows: [] };
       case 'pricing terms':
         if (pricingMode) return { rows: [{ pricing_mode: pricingMode }] };
         break;
@@ -337,10 +350,21 @@ test('net_fixed active subscription reprice guard uses acceptedQuoteHash and ref
   }
 
   const f = fixture(true, 'net_fixed'), commandKey = 'reprice-case-three-00';
-  const result = await f.actions['subscription.command']!(
-    { request: { subscriptionId: id(1), planDays: 30, base: [{ variantId: id(4), qty: 1 }], acceptedQuoteHash: 'a'.repeat(64) } },
-    { actor, config, commandKey },
-  );
-  assert.notEqual(result.ok === false ? result.code : null, 'subscription_active_reprice_forbidden');
-  assertApplySteps(f.calls, commandKey, ['receipt','ownership','pricing terms','ownership','package editor ownership','ROLLBACK']);
+  const input = { planDays: 30, base: [{ variantId: id(4), qty: 1 }], acceptedQuoteHash: 'a'.repeat(64) };
+  const request = { subscriptionId: id(1), ...input };
+  const result = await f.actions['subscription.command']!({ request }, { actor, config, commandKey });
+  // The accepted request reaches repricing under lock. This fixture has no retained group price.
+  assert.deepEqual(result, { ok: false, code: 'subscription_reprice_current_package_unpriceable', status: 400 });
+  assertApplySteps(f.calls, commandKey, ['receipt','ownership','pricing terms','ownership','command key','locked package ownership',
+    'package receipt','group pricing','ROLLBACK']);
+  const payload = { ...input, addons: [] };
+  assert.deepEqual(f.calls.find(call => editorStep(call.sql) === 'package receipt')!.values, [id(2),id(1),id(3),payload,commandKey]);
+
+  const completed = { status: 'applied' as const, subscriptionId: id(1), action: 'update_package_template',
+    subscriptionStatus: 'active', nextCycleAt: null, templateVersion: 2, eventId: id(5) };
+  const replay = fixture(true, 'net_fixed', completed);
+  assert.deepEqual(await replay.actions['subscription.command']!({ request }, { actor, config, commandKey }),
+    { ok: true, value: { ...completed, status: 'replayed', originalStatus: 'applied' } });
+  assertApplySteps(replay.calls, commandKey, ['receipt','COMMIT']);
+  assert.deepEqual(JSON.parse(String(replay.calls[3]!.values?.[4])), [{ clientId: id(2), subscriptionId: id(1), action: completed.action, payload }]);
 });
