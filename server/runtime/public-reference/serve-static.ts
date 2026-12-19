@@ -141,11 +141,15 @@ function startStaticReference(): void {
   if (runtimeEnvironment.OPENLUP_REFERENCE_PROFILE) throw new Error("The OCI public reference supports only the static profile");
   const current = readStaticReference();
   const port = Number(runtimeEnvironment.PORT ?? "8080");
-  createServer((request, res) => {
+  const server = createServer((request, res) => {
     const pathname = requestPath(request);
     if (!pathname) return response(res, 404, "Not found\n", { "content-type": "text/plain; charset=utf-8" });
     if (allowStaticMethod(request, res)) serveStaticResponse(current, request, res, pathname);
-  }).listen(Number.isSafeInteger(port) && port > 0 ? port : 8080, "0.0.0.0");
+  });
+  server.headersTimeout = 15_000;
+  server.keepAliveTimeout = 5_000;
+  server.requestTimeout = 70_000;
+  server.listen(Number.isSafeInteger(port) && port > 0 ? port : 8080, "0.0.0.0");
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) startStaticReference();

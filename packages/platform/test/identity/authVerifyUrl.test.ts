@@ -48,7 +48,7 @@ const HEADERS = {
   host: "host.invalid",
   "x-forwarded-host": "forwarded.invalid",
   "x-forwarded-proto": "http",
-  origin: "https://origin.invalid",
+  origin: PRIMARY,
   referer: "https://referer.invalid/path",
 };
 const UNSAFE_PATHS = [
@@ -131,12 +131,23 @@ describe.each(["customer", "admin"] as const)("%s factory strict redirect confor
   it("retains an adopter's explicitly injected resolver", async () => {
     const resolveOrigin = vi.fn(() => SECONDARY);
     const fixture = createFixture(kind, [], resolveOrigin);
-    const req = request();
+    const req = { ...request(), headers: { ...HEADERS, origin: SECONDARY } };
     await fixture.handler(req, response());
     expect(resolveOrigin).toHaveBeenCalledExactlyOnceWith(req);
     expect(fixture.send).toHaveBeenCalledWith(expect.objectContaining({
       options: { shouldCreateUser: false, emailRedirectTo: `${SECONDARY}/auth/callback` },
     }));
+  });
+
+  it("refuses cross-origin Origin headers and non-JSON Content-Type headers", async () => {
+    const fixture = createFixture(kind, [PRIMARY]);
+    const crossOriginRes = response();
+    await fixture.handler({ ...request(), headers: { origin: "https://evil.example" } }, crossOriginRes);
+    expect(crossOriginRes.status).toHaveBeenCalledWith(403);
+    const textPlainRes = response();
+    await fixture.handler({ ...request(), headers: { "content-type": "text/plain" } }, textPlainRes);
+    expect(textPlainRes.status).toHaveBeenCalledWith(400);
+    expect(fixture.send).not.toHaveBeenCalled();
   });
 
   it("keeps quota denial non-enumerating with the existing padding", async () => {

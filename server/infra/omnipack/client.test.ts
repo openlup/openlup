@@ -451,6 +451,18 @@ describe("Omnipack client", () => {
       vi.useRealTimers();
     }
   });
+
+  it("refuses path overrides that escape the pinned base origin", async () => {
+    const fetchImpl = vi.fn();
+    for (const badPath of ["//evil.example/products", "https://evil.example/products", "/\\evil.example/products"]) {
+      const client = createOmnipackClient({ ...config, productPath: badPath }, fetchImpl as typeof fetch);
+      await expect(client.getProduct("SKU-1")).rejects.toMatchObject({
+        name: "OmnipackProviderError",
+        code: "invalid_request_url",
+      });
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
 });
 
 function jsonResponse(body: unknown, init: { ok?: boolean; status?: number } = {}): Response {

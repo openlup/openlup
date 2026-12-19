@@ -21,7 +21,7 @@ import {
   type SimulatorAliasResult,
   type SimulatorResultStatus,
 } from "../../../adapters/supabase/payment/tpaySimulatorSettlement.js";
-import { tpaySimulatorWebhookEnabled } from "./tpaySimulatorGate.js";
+import { tpaySimulatorWebhookEnabled, verifySimulatorWebhookSecret } from "./tpaySimulatorGate.js";
 
 async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
   if (req.method !== "POST") return sendMethodNotAllowed(res, ["POST"]);
@@ -39,6 +39,7 @@ async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
     });
     return;
   }
+  if (!verifySimulatorWebhookSecret(req, res, "Payment simulator webhook")) return;
 
   const parsed = parseSimulatorRequest(req.body);
   if (!parsed) {
@@ -48,7 +49,7 @@ async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
     return;
   }
 
-  const gateway = createSupabaseDataGateway(env.gatewayEnv);
+  const gateway = createSupabaseDataGateway(env);
 
   // Never surface an uncaught 500 (FUNCTION_INVOCATION_FAILED) — a real provider treats it
   // as retryable forever. Wrap every DB call: conflicts -> 409, anything else -> 503.
@@ -98,9 +99,8 @@ async function processSimulatorWebhook(
   });
 }
 
-function readEnv(): { gatewayEnv: SupabaseDataGatewayEnv } | null {
-  const gatewayEnv = readSupabaseDataGatewayEnv();
-  return gatewayEnv ? { gatewayEnv } : null;
+function readEnv(): SupabaseDataGatewayEnv | null {
+  return readSupabaseDataGatewayEnv();
 }
 
 function parseSimulatorRequest(body: unknown): ParsedSimulatorRequest | null {

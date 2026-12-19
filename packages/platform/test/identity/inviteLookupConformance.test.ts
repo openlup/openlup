@@ -49,4 +49,19 @@ describe("W4 bounded normalized invite lookup", () => {
     expect(await invite(f)).toMatchObject({ status: 503, body: { code: "IDENTITY_ACTION_FAILED", error: "Error: directory_unavailable" } });
     expect(f.inviteUserByEmail).not.toHaveBeenCalled();
   });
+
+  it("uses identity_find_auth_user_by_email RPC before listUsers and falls back on PGRST202", async () => {
+    const listUsers = vi.fn(async () => ({ data: { users: [{ id: "fallback-id", email: "new@example.invalid" }] }, error: null }));
+    const rpc = vi.fn()
+      .mockResolvedValueOnce({ data: { id: "rpc-id", email: "new@example.invalid" }, error: null })
+      .mockResolvedValueOnce({ data: null, error: { code: "PGRST202", message: "Could not find the function" } });
+    const client = { auth: { getUser: vi.fn(), admin: { listUsers, inviteUserByEmail: vi.fn() } }, from: vi.fn(), rpc } as unknown as InviteAdminUserClient;
+    const gw = createInviteAdminUserGateway(() => client);
+
+    await expect(gw.findAuthUserByEmail("new@example.invalid")).resolves.toEqual({ id: "rpc-id", email: "new@example.invalid" });
+    expect(listUsers).not.toHaveBeenCalled();
+
+    await expect(gw.findAuthUserByEmail("new@example.invalid")).resolves.toEqual({ id: "fallback-id", email: "new@example.invalid" });
+    expect(listUsers).toHaveBeenCalledTimes(1);
+  });
 });

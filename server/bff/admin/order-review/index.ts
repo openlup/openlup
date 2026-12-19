@@ -1,4 +1,6 @@
+import { sendMachineActorWriteRefused } from "@openlup/platform/identity";
 import { withObservedRoute } from "../../../_lib/observability/route.js";
+import { readObservedResponseContext } from "../../../_lib/observability/requestContext.js";
 import { sendBffError, sendBffSuccess, sendMethodNotAllowed } from "../../../_lib/bff/response.js";
 import { readBearerToken } from "../../../_lib/admin-domain/auth.js";
 import type { VercelRequest, VercelResponse } from "../../../_lib/types/vercel.js";
@@ -7,7 +9,8 @@ import { resolveOrderReviewRuntimeBinding, type OrderReviewRuntimeBinding } from
 import { getBundleDescriptor, resolveBundleId } from "../../../domains/platform-runtime/platformKernel.js";
 
 type Env = Record<string, string | undefined>;
-type Authorize = (req: VercelRequest, res: VercelResponse) => Promise<string | null>;
+type ActorAuthorization = string | { principalId: string; isMachineActor?: boolean };
+type Authorize = (req: VercelRequest, res: VercelResponse) => Promise<ActorAuthorization | null>;
 
 export function createAdminOrderReviewBffHandler(options: {
   env?: Env;
@@ -18,8 +21,13 @@ export function createAdminOrderReviewBffHandler(options: {
   return async function adminOrderReview(req: VercelRequest, res: VercelResponse): Promise<void> {
     if (!direct(env)) return notFound(res);
     if (!["GET", "PATCH", "DELETE"].includes(req.method ?? "")) return sendMethodNotAllowed(res, ["GET", "PATCH", "DELETE"]);
-    const actorRef = await (options.authorize ?? ((request, response) => authorizeOrderReviewAdmin(request, response, env)))(req, res);
-    if (!actorRef) return;
+    const authorized = await (options.authorize ?? ((request, response) => authorizeOrderReviewAdmin(request, response, env)))(req, res);
+    if (!authorized) return;
+    const actorRef = typeof authorized === "string" ? authorized : authorized.principalId;
+    const isMachineActor = typeof authorized === "object" && authorized.isMachineActor === true;
+    if (isMachineActor && (req.method === "PATCH" || req.method === "DELETE")) {
+      return sendMachineActorWriteRefused(res, { responseRequestId: (r) => readObservedResponseContext(r as VercelResponse)?.requestId });
+    }
     let binding: OrderReviewRuntimeBinding | null;
     try { binding = await (options.resolveBinding ?? (() => resolveOrderReviewRuntimeBinding(env)))(); }
     catch { return upstream(res); }
@@ -54,6 +62,10 @@ export async function authorizeOrderReviewAdmin(
   try {
     const result = await resolved.binding.run(token, (auth) => auth.authorize(token, { allowedRoles: ["admin"] }));
     if (result.ok === false) { sendBffError(res, result.code, result.message); return null; }
+    if (result.isMachineActor === true && (req.method === "PATCH" || req.method === "DELETE")) {
+      sendMachineActorWriteRefused(res, { responseRequestId: (r) => readObservedResponseContext(r as VercelResponse)?.requestId });
+      return null;
+    }
     return result.principalId;
   } catch { sendBffError(res, "UPSTREAM_UNAVAILABLE", "Admin authorization failed"); return null; }
 }

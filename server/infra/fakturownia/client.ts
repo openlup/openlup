@@ -149,6 +149,13 @@ async function requestPdf(
   });
 }
 
+function resolveFakturowniaUrl(baseUrl: string, path: string): URL {
+  const base = new URL(baseUrl);
+  const resolved = !path.startsWith("/") || path.startsWith("//") || path.includes("\\") ? null : new URL(path, base);
+  if (!resolved || resolved.origin !== base.origin) throw new Error("fakturownia_invalid_request_url");
+  return resolved;
+}
+
 async function requestBinary(
   fetchImpl: typeof fetch,
   config: FakturowniaClientConfig,
@@ -160,7 +167,7 @@ async function requestBinary(
     signal?: AbortSignal;
   },
 ): Promise<FakturowniaPdfResult> {
-  const url = new URL(path, config.baseUrl);
+  const url = resolveFakturowniaUrl(config.baseUrl, path);
   url.searchParams.set("api_token", config.apiToken);
   for (const [key, value] of Object.entries(options.query ?? {})) {
     url.searchParams.set(key, value);
@@ -205,7 +212,7 @@ async function requestJson(
   init: RequestInit,
   options: { apiTokenInQuery?: boolean } = {},
 ): Promise<unknown> {
-  const url = new URL(path, config.baseUrl);
+  const url = resolveFakturowniaUrl(config.baseUrl, path);
   if ((init.method ?? "GET").toUpperCase() === "GET" || options.apiTokenInQuery) {
     url.searchParams.set("api_token", config.apiToken);
   }

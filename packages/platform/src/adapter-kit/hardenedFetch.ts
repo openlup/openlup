@@ -1,3 +1,6 @@
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
+
 export type HardenedFetchErrorKind =
   | "origin_rejected"
   | "timeout"
@@ -97,6 +100,34 @@ export function createRetryAfterCooldown(options?: {
   };
 }
 
+function isPrivateOrLoopbackIp(rawIp: string): boolean {
+  const ip = rawIp.replace(/^\[|\]$/g, "").split("%")[0]!.toLowerCase();
+  const isPrivateV4 = (s: string) => {
+    const p = s.split(".").map((n) => Number.parseInt(n, 10));
+    return p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255) ||
+      p[0] === 10 || p[0] === 127 || p[0] === 0 || (p[0] === 169 && p[1] === 254) || (p[0] === 172 && p[1]! >= 16 && p[1]! <= 31) || (p[0] === 192 && p[1] === 168);
+  };
+  const kind = isIP(ip);
+  if (kind === 4) return isPrivateV4(ip);
+  if (kind !== 6) return false;
+  if (ip === "::" || ip === "::1") return true;
+  if (ip.startsWith("::ffff:")) {
+    const m = ip.slice(7);
+    if (isIP(m) === 4) return isPrivateV4(m);
+    const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(m);
+    if (!hex) return true;
+    const hi = Number.parseInt(hex[1]!, 16), lo = Number.parseInt(hex[2]!, 16);
+    return isPrivateV4(`${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`);
+  }
+  const head = Number.parseInt(ip.split(":")[0] || "0", 16);
+  return Number.isNaN(head) || (head & 0xfe00) === 0xfc00 || (head & 0xffc0) === 0xfe80;
+}
+
+function isForbiddenHost(rawHostname: string): boolean {
+  const host = rawHostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return !host || host === "localhost" || host.endsWith(".localhost") || isPrivateOrLoopbackIp(host);
+}
+
 function parsePinnedHttpsOrigin(rawOrigin: string): string {
   let parsed: URL;
   try {
@@ -110,7 +141,8 @@ function parsePinnedHttpsOrigin(rawOrigin: string): string {
     parsed.password !== "" ||
     parsed.pathname !== "/" ||
     parsed.search !== "" ||
-    parsed.hash !== ""
+    parsed.hash !== "" ||
+    isForbiddenHost(parsed.hostname)
   ) {
     throw new HardenedFetchError("origin_rejected", "INVALID_ALLOWED_ORIGIN");
   }
@@ -275,9 +307,20 @@ export function createHardenedFetch(options: HardenedFetchOptions): HardenedFetc
       parsed.protocol !== "https:" ||
       parsed.username !== "" ||
       parsed.password !== "" ||
-      !allowedOriginSet.has(parsed.origin)
+      !allowedOriginSet.has(parsed.origin) ||
+      isForbiddenHost(parsed.hostname)
     ) {
       throw new HardenedFetchError("origin_rejected", "ORIGIN_NOT_ALLOWED");
+    }
+
+    if (options.fetchImpl === globalThis.fetch) {
+      const host = parsed.hostname.replace(/^\[|\]$/g, "");
+      if (!isIP(host)) {
+        const records = await lookup(host, { all: true }).catch(() => { throw new HardenedFetchError("network_error", "UPSTREAM_NETWORK_ERROR"); });
+        if (!records.length || records.some((entry) => isPrivateOrLoopbackIp(entry.address))) {
+          throw new HardenedFetchError("origin_rejected", "PRIVATE_IP_REJECTED");
+        }
+      }
     }
 
     const timeoutMs = init?.timeoutMs ?? defaultTimeoutMs;

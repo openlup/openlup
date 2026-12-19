@@ -12,7 +12,7 @@ import type { HttpRequest as VercelRequest, HttpResponse as VercelResponse } fro
 
 import { readEmailOriginConfiguration, resolveEmailOrigin, type EmailOriginPolicyError } from "./originPolicy.js";
 import type { EmailBrand, EmailRenderer } from "./contracts/email.js";
-import { buildAuthVerifyUrl } from "../identity/index.js";
+import { buildAuthVerifyUrl, normalizeMagicLinkReturnPath } from "../identity/index.js";
 import {
   AuthEmailContentUnavailableError,
   type AuthEmailContentPort,
@@ -22,11 +22,6 @@ import {
 } from "./authEmailPorts.js";
 import { guardAuthEmailTransport } from "./emailEgress.js";
 import { verifyStandardWebhookSignature } from "./standardWebhooks.js";
-
-const CORS_HEADERS = {
-  "access-control-allow-origin": "*",
-  "access-control-allow-headers": "authorization, x-client-info, apikey, content-type",
-};
 
 const KNOWN_ACTION_TYPES = new Set([
   "magiclink", "signup", "recovery", "invite", "email_change",
@@ -70,7 +65,6 @@ export interface AuthEmailHookHost {
 
 type AuthEmailDeliveryMode = "standard" | "sandbox_recipient" | "production_like_real";
 function json(res: VercelResponse, status: number, body: unknown): void {
-  for (const [key, value] of Object.entries(CORS_HEADERS)) res.setHeader(key, value);
   res.status(status).json(body);
 }
 
@@ -170,7 +164,7 @@ function validateAuthEmailRedirectOrigin(
   deps: AuthSendEmailHookDeps,
   redirectTo: string,
   host: AuthEmailHookHost,
-): { ok: true; environment: string; origin: string; production: boolean }
+): { ok: true; environment: string; origin: string; production: boolean; normalizedRedirectTo?: string }
   | { ok: false; error: EmailOriginPolicyError } {
   const env = deps.env;
   const originConfiguration = readEmailOriginConfiguration(env, {
@@ -187,18 +181,29 @@ function validateAuthEmailRedirectOrigin(
     environment,
   });
   if (configured.ok === false) return { ok: false, error: configured.error };
-  const redirect = resolveEmailOrigin({
-    ...originConfiguration,
-    explicitBaseUrl: redirectTo,
-    hiddenPreviewEnabled: host.readHiddenPreviewEnabled(env),
-    environment,
-  });
-  if (redirect.ok === false) return { ok: false, error: redirect.error };
+  const configuredUrl = new URL(configured.origin);
+  if (configuredUrl.protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(configuredUrl.hostname)) {
+    return { ok: false, error: "invalid_email_origin" };
+  }
+  const redirect = resolveEmailOrigin({ ...originConfiguration, explicitBaseUrl: redirectTo, hiddenPreviewEnabled: host.readHiddenPreviewEnabled(env), environment });
+  if (redirect.ok === false || redirect.origin !== configured.origin) return { ok: false, error: redirect.ok === false ? redirect.error : "invalid_email_origin" };
+
+  let normalizedRedirectTo: string | undefined;
+  if (redirectTo.trim()) {
+    let parsed: URL;
+    try { parsed = new URL(redirectTo); } catch { return { ok: false, error: "invalid_email_origin" }; }
+    const normalizedPath = parsed.username || parsed.password || parsed.origin !== configured.origin
+      ? null
+      : normalizeMagicLinkReturnPath(`${parsed.pathname}${parsed.search}${parsed.hash}`, configured.origin);
+    if (!normalizedPath) return { ok: false, error: "invalid_email_origin" };
+    normalizedRedirectTo = `${configured.origin}${normalizedPath}`;
+  }
   return {
     ok: true,
     environment: configured.resolved.environment,
-    origin: redirect.origin,
+    origin: configured.origin,
     production: configured.resolved.production,
+    ...(normalizedRedirectTo ? { normalizedRedirectTo } : {}),
   };
 }
 
@@ -217,7 +222,6 @@ function persistenceOutcome(result: AuthEmailTransportResult) {
 export function createAuthSendEmailHookCandidate(deps: AuthSendEmailHookDeps, host: AuthEmailHookHost) {
   return async function authSendEmailHookCandidate(req: VercelRequest, res: VercelResponse): Promise<void> {
     if (req.method === "OPTIONS") {
-      for (const [key, value] of Object.entries(CORS_HEADERS)) res.setHeader(key, value);
       res.status(200).send("ok");
       return;
     }
@@ -263,10 +267,11 @@ export function createAuthSendEmailHookCandidate(deps: AuthSendEmailHookDeps, ho
     if (redirectPolicy.ok === false) return hookError(res, 500, `Email origin policy failed: ${redirectPolicy.error}`);
     if (!KNOWN_ACTION_TYPES.has(actionType)) console.warn("[auth-send-email] unknown email_action_type:", actionType);
 
+    const effectiveRedirectTo = redirectPolicy.normalizedRedirectTo ?? redirect.redirectTo;
     let content: ReturnType<AuthEmailContentPort["buildAuthEmailContent"]>;
     try { content = deps.content.buildAuthEmailContent({
-        actionType, userMetadata: payload.user?.user_metadata, redirectTo: redirect.redirectTo,
-        actionLink: buildAuthVerifyUrl(deps.authServiceUrl, actionType, tokenHash, redirect.redirectTo),
+        actionType, userMetadata: payload.user?.user_metadata, redirectTo: effectiveRedirectTo,
+        actionLink: buildAuthVerifyUrl(deps.authServiceUrl, actionType, tokenHash, effectiveRedirectTo),
         otp: data?.token ?? null,
       });
     } catch (error) { if (error instanceof AuthEmailContentUnavailableError) return hookError(res, 503, error.message);

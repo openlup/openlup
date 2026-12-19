@@ -1,6 +1,6 @@
 import { withObservedRoute } from "../../../../_lib/observability/route.js";
 import type { VercelRequest, VercelResponse } from "../../../../_lib/types/vercel.js";
-import { sendBffError } from "../../../../_lib/bff/response.js";
+import { sendBffError, sendMethodNotAllowed } from "../../../../_lib/bff/response.js";
 import { createAdminSurveyResponsesHandler } from "../../../../domains/marketing/research/adminSurveyResponsesHandler.js";
 import {
   createSupabaseAdminSurveyResponsesPort,
@@ -10,12 +10,9 @@ import {
   handleAcquisitionSurveyList,
   isDirectAcquisitionEvidenceBundle,
 } from "../../../marketing/research/acquisitionEvidenceDirect.js";
-import {
-  authorizeAdminBooleanWithUser,
-  createAdminAuthClient,
-  readBearerToken,
-  readSupabaseAdminAuthEnv,
-} from "../../../../_lib/admin-domain/auth.js";
+import { createAdminAuthClient, readBearerToken, readSupabaseAdminAuthEnv } from "../../../../_lib/admin-domain/auth.js";
+import { authorizeManagedAdminRead, maskEmail, maskPhone, withMachineJsonMask, wrapMachineReadAudit } from "../../../../_lib/admin-domain/agentCustomerReadGuard.js";
+import type { MarketingResearchJson } from "@openlup/core/marketing/research";
 
 async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
   if (isDirectAcquisitionEvidenceBundle()) {
@@ -25,26 +22,41 @@ async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
     sendBffError(res, "NOT_FOUND", "Acquisition survey view unavailable");
     return;
   }
+  if (req.method !== "GET") {
+    sendMethodNotAllowed(res, ["GET"]);
+    return;
+  }
   const env = readSupabaseAdminAuthEnv();
   if (!env) {
     sendBffError(res, "INTERNAL", "Supabase environment is not configured");
     return;
   }
 
-  const accessToken = readBearerToken(req);
-  const client = createAdminAuthClient(env, accessToken);
-
-  return createAdminSurveyResponsesHandler({
-    readPort: createSupabaseAdminSurveyResponsesPort(client as unknown as AdminSurveyResponsesSupabaseClient),
-    authorizeAdmin: () => authorizeAdmin(client, accessToken),
-  })(req, res);
+  const client = createAdminAuthClient(env, readBearerToken(req));
+  const actor = await authorizeManagedAdminRead(client, readBearerToken(req), res);
+  if (!actor) return;
+  const basePort = createSupabaseAdminSurveyResponsesPort(client as unknown as AdminSurveyResponsesSupabaseClient);
+  const readPort = {
+    getAdminSurveyResponses: wrapMachineReadAudit(actor.isMachineActor, undefined, "/api/bff/admin/marketing/research/survey-responses", (r: Parameters<typeof basePort.getAdminSurveyResponses>[0]) => basePort.getAdminSurveyResponses(r), () => actor.userId, (r) => r, (out) => out.rows.map((r) => r.id)),
+  };
+  return createAdminSurveyResponsesHandler({ readPort, authorizeAdmin: async () => true })(
+    req,
+    withMachineJsonMask(res, actor.isMachineActor, (data: { rows: Array<{ response_data: MarketingResearchJson }> }) => ({
+      ...data,
+      rows: data.rows.map((row) => ({ ...row, response_data: maskSurveyJsonPii(row.response_data) })),
+    })),
+  );
 }
 
-async function authorizeAdmin(
-  client: Parameters<typeof authorizeAdminBooleanWithUser>[0],
-  accessToken: string | null,
-): Promise<boolean> {
-  return authorizeAdminBooleanWithUser(client, accessToken, { allowedRoles: ["admin"] });
+function maskSurveyJsonPii(value: MarketingResearchJson): MarketingResearchJson {
+  if (Array.isArray(value)) return value.map(maskSurveyJsonPii);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([k, v]) => v === undefined ? [] : [[k,
+      typeof v === "string" && /email/i.test(k) ? (maskEmail(v) ?? "[redacted]")
+        : typeof v === "string" && /phone|tel/i.test(k) ? maskPhone(v)
+        : maskSurveyJsonPii(v)]]),
+  ) as MarketingResearchJson;
 }
 
 export default withObservedRoute({
@@ -52,4 +64,5 @@ export default withObservedRoute({
   domain: "marketing",
   surface: "admin",
   risk: "read",
+  featureFlags: ["COMMERCE_AGENT_CUSTOMER_READ_ENABLED"],
 }, handler);

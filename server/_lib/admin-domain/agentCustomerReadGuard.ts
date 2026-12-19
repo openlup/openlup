@@ -12,6 +12,11 @@
  * Neutral home: imports nothing from `src/domains/*` / `server/domains/*`.
  */
 
+import type { VercelResponse } from "../types/vercel.js";
+import { sendBffError } from "../bff/response.js";
+import { readProcessEnvironment } from "../observability/runtimeProvenance.js";
+import { authorizeAdminWithUser, createServiceRoleClient, resolveSupabaseServiceRoleEnv } from "./auth.js";
+
 export const AGENT_CUSTOMER_READ_FLAG = "COMMERCE_AGENT_CUSTOMER_READ_ENABLED";
 
 /** Reads the kill-switch for the machine/agent customer-read path. */
@@ -142,4 +147,67 @@ export function maskClientSearchPii<
       phone: maskPhone(candidate.phone),
     })),
   };
+}
+
+export function enforceMachineCustomerRead(isMachineActor: boolean, env: Record<string, string | undefined>, res: VercelResponse): boolean {
+  if (!enforceAgentCustomerRead({ isMachineActor, flagEnabled: env.COMMERCE_AGENT_CUSTOMER_READ_ENABLED === "true" }).blocked) return true;
+  sendBffError(res, "UPSTREAM_UNAVAILABLE", "Agent customer reads are disabled", { details: { reason: "feature_flag_disabled", featureFlag: AGENT_CUSTOMER_READ_FLAG } });
+  return false;
+}
+
+export async function authorizeManagedAdminRead(
+  client: Parameters<typeof authorizeAdminWithUser>[0], accessToken: string | null, res: VercelResponse, env: Record<string, string | undefined> = readProcessEnvironment(),
+): Promise<{ userId: string; isMachineActor: boolean } | null> {
+  let authz: Awaited<ReturnType<typeof authorizeAdminWithUser>>;
+  try { authz = await authorizeAdminWithUser(client, accessToken, { allowedRoles: ["admin"] }); }
+  catch { sendBffError(res, "UPSTREAM_UNAVAILABLE", "Admin authorization failed"); return null; }
+  if (authz.ok === false) { sendBffError(res, authz.code, authz.message); return null; }
+  return enforceMachineCustomerRead(authz.isMachineActor, env, res) ? { userId: authz.userId, isMachineActor: authz.isMachineActor } : null;
+}
+
+export async function auditBestEffortMachineCustomerRead(
+  env: Record<string, string | undefined> | undefined, actorId: string, route: string, query: Record<string, unknown>, customerIds: string[],
+): Promise<void> {
+  const serviceEnv = resolveSupabaseServiceRoleEnv(env ?? readProcessEnvironment());
+  if (!serviceEnv) return;
+  await auditAgentCustomerRead(createServiceRoleClient(serviceEnv) as unknown as AgentAuditClient, { actorId, route, query, customerIds }, (e) => console.error("agent_customer_read_audit_failed", e));
+}
+
+export function wrapMachineReadAudit<A extends unknown[], R>(
+  enabled: boolean, env: Record<string, string | undefined> | undefined, route: string, fn: (...args: A) => Promise<R>,
+  actorOf: (...args: A) => string, queryOf: (...args: A) => Record<string, unknown>, idsOf: (result: R) => string[] | null,
+): (...args: A) => Promise<R> {
+  if (!enabled) return fn;
+  return async (...args: A) => {
+    const res = await fn(...args);
+    const ids = idsOf(res);
+    if (ids) await auditBestEffortMachineCustomerRead(env, actorOf(...args), route, queryOf(...args), ids);
+    return res;
+  };
+}
+
+const machineMaskedTargets = new WeakSet<object>();
+
+export function withMachineJsonMask<T>(res: VercelResponse, enabled: boolean, maskData: (data: T) => T): VercelResponse {
+  if (!enabled) return res;
+  const applyJsonMask = (target: VercelResponse): VercelResponse => {
+    if (machineMaskedTargets.has(target) || typeof target.json !== "function") return target;
+    machineMaskedTargets.add(target);
+    const orig = target.json.bind(target);
+    target.json = ((payload: unknown) => {
+      const p = payload && typeof payload === "object" ? payload as { ok?: boolean; data?: T } : null;
+      return orig(p?.ok === true && p.data !== undefined ? { ...p, data: maskData(p.data) } : payload);
+    }) as VercelResponse["json"];
+    return target;
+  };
+  applyJsonMask(res);
+  if (typeof res.status === "function") {
+    const origStatus = res.status.bind(res);
+    res.status = ((code: number) => {
+      const next = origStatus(code);
+      if (next && typeof next === "object") return applyJsonMask(next);
+      return res;
+    }) as VercelResponse["status"];
+  }
+  return res;
 }

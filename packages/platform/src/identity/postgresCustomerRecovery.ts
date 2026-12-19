@@ -1,4 +1,6 @@
 import type { CustomerChallengeStore } from "./ports.js";
+const REDEEM_FOR_EMAIL_SYMBOL = Symbol.for("openlup.customerChallengeRedeemForEmail");
+const EMAIL_FP_SYMBOL = Symbol("emailFingerprint");
 import {
   createPostgresRoleFreeTransactionLane,
   type PgQueryExecutor,
@@ -27,7 +29,7 @@ export function createPostgresCustomerChallengeStore(
   options: PostgresDataGatewayOptions = {},
 ): PostgresCustomerChallengeStore {
   const lane = createPostgresRoleFreeTransactionLane<PgQueryExecutor>(env, options);
-  return {
+  const store: PostgresCustomerChallengeStore = {
     async issue(input) {
       return lane.run(async (db) => {
         // ROW EXCLUSIVE is mutually compatible with concurrent logins (INSERT/UPDATE
@@ -55,6 +57,10 @@ export function createPostgresCustomerChallengeStore(
           // with GDPR erasure's EXCLUSIVE lock. Receipt reads use ACCESS SHARE,
           // compatible with erasure's receipt-table lock.
           await db.query("LOCK TABLE public.customer_identity_challenges IN ROW EXCLUSIVE MODE");
+          const fp = (input as Record<symbol, unknown>)[EMAIL_FP_SYMBOL];
+          if (typeof fp === "string" && !(await db.query("SELECT 1 FROM public.customer_identity_challenges WHERE token_hash = $1 AND email_fingerprint = $2", [input.tokenHash, fp])).rows.length) {
+            return null;
+          }
           const erased = await db.query(`SELECT 1 FROM public.customer_identity_challenges c
             JOIN public.identity_privacy_erasures e ON e.client_id = c.client_id OR e.principal_id = c.principal_id WHERE c.token_hash = $1`, [input.tokenHash]);
           if (erased.rows.length) return null;
@@ -87,4 +93,8 @@ export function createPostgresCustomerChallengeStore(
     },
     close: lane.close,
   };
+  return Object.assign(store, {
+    [REDEEM_FOR_EMAIL_SYMBOL]: (input: { tokenHash: string; emailFingerprint: string; now: string }) =>
+      store.redeem(Object.assign({}, input, { [EMAIL_FP_SYMBOL]: input.emailFingerprint })),
+  });
 }

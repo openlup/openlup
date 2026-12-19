@@ -89,6 +89,7 @@ export function createPostgresDataGateway(
   return {
     async asService<T>(work: (gateway: unknown) => Promise<T>): Promise<T> {
       return transactions.run(async (client) => {
+        await client.query("SELECT pg_catalog.set_config('request.jwt.claims', '{\"role\":\"service_role\"}', true)");
         await client.query("SET LOCAL ROLE service_role");
       }, work);
     },
@@ -105,7 +106,8 @@ export function createPostgresDataGateway(
           // unauthenticated. CRITICAL: the connection's own login role may be a superuser/owner
           // (which BYPASSes RLS), so we MUST switch roles rather than leave the default — otherwise an
           // unauthenticated actor would silently see everything. Fail-safe: anon is RLS-bound, never
-          // elevated. (No request.jwt.claims is set, so auth.uid() returns NULL.)
+          // elevated. Clear any prior claims so auth.uid() / auth.role() return NULL.
+          await client.query("SELECT pg_catalog.set_config('request.jwt.claims', '', true)");
           await client.query("SET LOCAL ROLE anon");
         }
       }, work);
@@ -214,8 +216,7 @@ async function runPostgresTransaction<T>(client: PoolClient, work: () => Promise
  */
 function buildJwtClaims(claims: ActorClaims): string | null {
   if (!claims || !claims.sub) return null;
-  const role = claims.role && claims.role.trim() !== "" ? claims.role : "authenticated";
-  return JSON.stringify({ sub: claims.sub, role });
+  return JSON.stringify({ sub: claims.sub, role: "authenticated" });
 }
 
 // Lazy default: only import `pg` and build the Pool when actually invoked, so typecheck/test paths

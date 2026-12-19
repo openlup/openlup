@@ -190,6 +190,17 @@ describe("commerce order recap handler", () => {
 
     expect(res.status).toHaveBeenCalledWith(503);
   });
+
+  it("sets Cache-Control private, no-store and Referrer-Policy no-referrer on recap responses", async () => {
+    const res = createResponse();
+    const handler = createCommerceOrderRecapHandler({
+      mutationsEnabled: () => true,
+      recapPort: { async getOrderRecap() { return RECAP; } },
+    });
+    await handler(request({ orderId: ORDER_ID, clientId: CLIENT_ID }), res);
+    expect(res.setHeader).toHaveBeenCalledWith("Cache-Control", "private, no-store");
+    expect(res.setHeader).toHaveBeenCalledWith("Referrer-Policy", "no-referrer");
+  });
 });
 
 function request(query: Record<string, string>, method = "GET"): VercelRequest {

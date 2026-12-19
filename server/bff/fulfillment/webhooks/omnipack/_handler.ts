@@ -1,5 +1,7 @@
 import type { VercelRequest, VercelResponse } from "../../../../_lib/types/vercel.js";
 import { sendBffError } from "../../../../_lib/bff/response.js";
+import { readProcessEnvironment } from "../../../../_lib/observability/runtimeProvenance.js";
+import { readRawBody } from "../../../../_lib/payment/webhookSignature.js";
 import {
   createOmnipackWebhookHandler,
   verifyOmnipackWebhookToken,
@@ -47,7 +49,7 @@ export function createOmnipackWebhookRoute(expectedEvent: OmnipackWebhookRouteEv
       return Promise.resolve();
     }
 
-    if (!verifyOmnipackWebhookToken(req, env.webhookToken)) {
+    if (!verifyOmnipackWebhookToken(req, env.webhookToken, env.webhookUsername)) {
       return createOmnipackWebhookHandler({
         expectedEvent,
         enabled: omnipackWebhooksEnabled,
@@ -81,7 +83,11 @@ export function createOmnipackWebhookRoute(expectedEvent: OmnipackWebhookRouteEv
 }
 
 async function parseOmnipackWebhookPayload(req: VercelRequest, expectedEvent: OmnipackWebhookRouteEvent) {
-  const body = req.body;
+  let body: unknown = req.body;
+  if (body === undefined && Symbol.asyncIterator in req) {
+    const raw = await readRawBody(req);
+    body = JSON.parse(raw);
+  }
   return {
     evidence: mapOmnipackWebhookPayload(body, expectedEvent),
     sanitizedPayload: sanitizeOmnipackPayload(asRecord(body)),
@@ -95,12 +101,14 @@ function omnipackWebhooksEnabled(): boolean {
 
 function readEnv(): {
   webhookToken: string;
+  webhookUsername?: string;
 } & SupabaseOmnipackWebhookEnv | null {
   const supabaseUrl = process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const webhookToken = process.env.OMNIPACK_WEBHOOK_TOKEN;
+  const webhookUsername = readProcessEnvironment().OMNIPACK_WEBHOOK_USERNAME?.trim() || undefined;
   return supabaseUrl && serviceRoleKey && webhookToken
-    ? { SUPABASE_URL: supabaseUrl, SUPABASE_SERVICE_ROLE_KEY: serviceRoleKey, webhookToken }
+    ? { SUPABASE_URL: supabaseUrl, SUPABASE_SERVICE_ROLE_KEY: serviceRoleKey, webhookToken, webhookUsername }
     : null;
 }
 

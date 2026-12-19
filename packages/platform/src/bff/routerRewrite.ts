@@ -13,16 +13,21 @@ function firstQueryValue(value: string | string[] | undefined): string | null {
   return value ?? null;
 }
 
-// The rewrite keeps only the path and query, which do not depend on the URL base; this host only
-// completes a request that carries no Host header.
-const FALLBACK_HOST = "bff.invalid";
+// The rewrite keeps only the path and query, which do not depend on the URL base; use a constant host.
+const CONSTANT_BASE_URL = "https://bff.invalid";
 
 export function rewriteBffRouterRequestUrl(req: HttpRequest): void {
   const routedPath = firstQueryValue(req.query?.[INTERNAL_BFF_PATH_QUERY]);
   if (!routedPath) return;
 
-  const host = typeof req.headers?.host === "string" ? req.headers.host : FALLBACK_HOST;
-  const currentUrl = new URL(typeof req.url === "string" ? req.url : "/", `https://${host}`);
+  const rawUrl = typeof req.url === "string" ? req.url : "/";
+  if (rawUrl.includes("\\") || rawUrl.startsWith("//") || routedPath.includes("\\")) {
+    throw new URIError("Invalid BFF router path");
+  }
+  const currentUrl = new URL(rawUrl, CONSTANT_BASE_URL);
+  if (!rawUrl.startsWith("http://") && !rawUrl.startsWith("https://") && currentUrl.origin !== CONSTANT_BASE_URL) {
+    throw new URIError("Invalid BFF router path");
+  }
   currentUrl.searchParams.delete(INTERNAL_BFF_PATH_QUERY);
   currentUrl.searchParams.delete("path");
 

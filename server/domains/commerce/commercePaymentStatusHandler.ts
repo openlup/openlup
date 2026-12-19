@@ -110,7 +110,7 @@ export function createCommercePaymentStatusHandler({
       return;
     }
     if (snapshot.clientId !== parsed.data.clientId) {
-      sendBffError(res, "FORBIDDEN", "Payment status does not belong to this client");
+      sendBffError(res, "NOT_FOUND", "Payment status not found");
       return;
     }
 

@@ -1,3 +1,5 @@
+const REDEEM_FOR_EMAIL_SYMBOL = Symbol.for("openlup.customerChallengeRedeemForEmail");
+const VERIFY_FOR_EMAIL_SYMBOL = Symbol.for("openlup.customerChallengeVerifyForEmail");
 import type { IdentityJwtLibraryLoader } from "./jwtLibrary.js";
 import { createHash, randomBytes } from "node:crypto";
 import { createCustomerSessionIssuer } from "./customerSessionIssuer.js";
@@ -63,6 +65,10 @@ export type PostgresCustomerSessionBindingOptions = {
   | { connectionString: string; poolFactory?: PostgresDataGatewayOptions["poolFactory"]; store?: undefined; pool?: undefined }
 );
 
+function hasSufficientTokenEntropy(token: string): boolean {
+  return /^[A-Za-z0-9_-]{43,}$/.test(token) && Buffer.from(token, "base64url").byteLength >= 32;
+}
+
 function buildCustomerSessionBinding<Store extends CustomerChallengeStore>(input: {
   getStore: () => Store;
   closeStore: () => Promise<void>;
@@ -73,10 +79,28 @@ function buildCustomerSessionBinding<Store extends CustomerChallengeStore>(input
   generateToken: () => string;
   now: () => Date;
 }): CustomerSessionBinding & { close(): Promise<void> } {
-  return {
-    async requestChallenge(email) {
+  async function redeemAndIssue(token: string, expectedEmail?: string) {
+    const expected = expectedEmail?.trim().toLowerCase();
+    const store = input.getStore() as Store & {
+      [REDEEM_FOR_EMAIL_SYMBOL]?: (a: { tokenHash: string; emailFingerprint: string; now: string }) => ReturnType<Store["redeem"]>;
+    };
+    try {
+      const args = { tokenHash: hash(token), now: input.now().toISOString() };
+      const redeemed = expected !== undefined && store[REDEEM_FOR_EMAIL_SYMBOL]
+        ? await store[REDEEM_FOR_EMAIL_SYMBOL]({ ...args, emailFingerprint: hash(expected) })
+        : await store.redeem(args);
+      if (!redeemed || (expected !== undefined && redeemed.email.trim().toLowerCase() !== expected)) return null;
+      const session = await input.issuer.issue(redeemed);
+      return { ...session, user: { id: redeemed.principalId, email: redeemed.email } };
+    } finally {
+      if (input.closeOperationStore) await input.closeOperationStore(store);
+    }
+  }
+  return Object.assign({
+    async requestChallenge(email: string) {
       const normalizedEmail = email.trim().toLowerCase();
       const token = input.generateToken();
+      if (!hasSufficientTokenEntropy(token)) throw new Error("customer_challenge_token_entropy_insufficient");
       const requestedAt = input.now();
       const expiresAt = new Date(requestedAt.getTime() + input.challengeTtlSeconds * 1000).toISOString();
       const store = input.getStore();
@@ -87,22 +111,11 @@ function buildCustomerSessionBinding<Store extends CustomerChallengeStore>(input
         if (input.closeOperationStore) await input.closeOperationStore(store);
       }
     },
-    async verifyChallenge(token) {
-      const store = input.getStore();
-      try {
-        const redeemed = await store.redeem({ tokenHash: hash(token), now: input.now().toISOString() });
-        if (!redeemed) return null;
-        const session = await input.issuer.issue(redeemed);
-        return {
-          ...session,
-          user: { id: redeemed.principalId, email: redeemed.email },
-        };
-      } finally {
-        if (input.closeOperationStore) await input.closeOperationStore(store);
-      }
-    },
+    verifyChallenge(token: string) { return redeemAndIssue(token); },
     close: input.closeStore,
-  };
+  }, {
+    [VERIFY_FOR_EMAIL_SYMBOL]: (token: string, expectedEmail: string) => redeemAndIssue(token, expectedEmail),
+  });
 }
 
 /** Env-free direct PostgreSQL customer session binding without per-request pool churn. */

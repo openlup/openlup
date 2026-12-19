@@ -28,6 +28,9 @@ return function resolveAdminAuthBinding(
   const bundleId = resolveBundleId(env);
   if (bundleId === "node-postgres") {
     const config = resolvePlatformOperatorAuthConfig(env);
+    if ((env.PLATFORM_OPERATOR_TOKEN !== undefined || env.PLATFORM_OPERATOR_ID !== undefined) && !config.config) {
+      return { error: "direct_admin_auth_config_invalid" };
+    }
     const humanFactory = options.humanAuthFactory ?? defaults.humanAuthFactory;
     const humanEnabled = !!env.OPERATOR_IDENTITY_AUDIENCE && !!humanFactory;
     if (!config.config && !humanEnabled) return { error: "direct_admin_auth_config_invalid" };

@@ -7,6 +7,7 @@ import {
   maskClientSearchPii,
   maskEmail,
   maskPhone,
+  withMachineJsonMask,
 } from "./agentCustomerReadGuard.js";
 
 describe("agentCustomerReadGuard — flag + gate", () => {
@@ -147,5 +148,32 @@ describe("agentCustomerReadGuard — auditAgentCustomerRead", () => {
       auditAgentCustomerRead({ rpc }, { actorId: "a", route: "/r", query: {}, customerIds: [] }, onError),
     ).resolves.toBeUndefined();
     expect(onError).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("agentCustomerReadGuard — withMachineJsonMask", () => {
+  it("masks payloads written through res.status(code).json(...) while preserving response identity", () => {
+    const payloads: unknown[] = [];
+    const observedContext = new WeakMap<object, string>();
+    const rawRes = {
+      status(_code: number) {
+        return rawRes;
+      },
+      json(payload: unknown) {
+        payloads.push(payload);
+        return rawRes;
+      },
+    } as unknown as Parameters<typeof withMachineJsonMask>[0];
+    observedContext.set(rawRes, "ctx-1");
+
+    const masked = withMachineJsonMask<{ email: string }>(rawRes, true, (data) => ({
+      ...data,
+      email: maskEmail(data.email)!,
+    }));
+    expect(masked).toBe(rawRes);
+    expect(observedContext.get(masked)).toBe("ctx-1");
+
+    masked.status(200).json({ ok: true, data: { email: "alice@example.com" } });
+    expect(payloads).toEqual([{ ok: true, data: { email: "a***@example.com" } }]);
   });
 });

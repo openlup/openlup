@@ -85,12 +85,18 @@ function response() {
   return res;
 }
 
-function authOptions(allowed = true) {
+function authOptions(allowed = true, human = false) {
   return {
     checkerFactory: vi.fn(async () => ({
       isOperatorAllowed: vi.fn(async () => allowed),
       close: vi.fn(async () => undefined),
     })),
+    ...(human ? {
+      humanAuthFactory: vi.fn(() => ({
+        authorize: vi.fn(async () => ({ ok: allowed as true, principalId: ACTOR, role: "admin" as const, isMachineActor: false })),
+        close: vi.fn(async () => undefined),
+      })),
+    } : {}),
   };
 }
 
@@ -250,28 +256,60 @@ describe("partner acquisition direct BFF", () => {
     expect(resolvePort).not.toHaveBeenCalled();
   });
 
-  it("lists and transitions the same case for an allowed operator", async () => {
+  it("lists and transitions the same case for a human operator, and gates/fences machine actors", async () => {
     const adapter = port();
-    const options = { env: ENV, resolvePort: async () => adapter, authOptions: authOptions() };
+    const humanOptions = {
+      env: { ...ENV, OPERATOR_IDENTITY_AUDIENCE: "operator" },
+      resolvePort: async () => adapter,
+      authOptions: authOptions(true, true),
+    };
     const listed = response();
-    await createPartnerAcquisitionListHandler(options)(request("GET", undefined, {
+    await createPartnerAcquisitionListHandler(humanOptions)(request("GET", undefined, {
       view: "partner_acquisition_v1", limit: "10",
-    }, TOKEN), listed);
+    }, "human-operator-jwt"), listed);
     expect(adapter.list).toHaveBeenCalledWith({
       view: "partner_acquisition_v1", limit: 10, actorRef: ACTOR,
     });
     expect(listed.status).toHaveBeenCalledWith(200);
 
     const transitioned = response();
-    await createPartnerAcquisitionTransitionHandler(options)(request("POST", {
+    await createPartnerAcquisitionTransitionHandler(humanOptions)(request("POST", {
       id: CASE.caseRef, expectedVersion: 1, status: "contacted",
-    }, {}, TOKEN), transitioned);
+    }, {}, "human-operator-jwt"), transitioned);
     expect(adapter.transition).toHaveBeenCalledWith({
       actorRef: ACTOR,
       idempotencyKey: "partner-command-0001",
       request: { id: CASE.caseRef, expectedVersion: 1, status: "contacted" },
     });
     expect(transitioned.json).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
+
+    const machineOptions = { env: ENV, resolvePort: async () => adapter, authOptions: authOptions(true, false) };
+    const machineWrite = response();
+    await createPartnerAcquisitionTransitionHandler(machineOptions)(request("POST", {
+      id: CASE.caseRef, expectedVersion: 1, status: "contacted",
+    }, {}, TOKEN), machineWrite);
+    expect(machineWrite.status).toHaveBeenCalledWith(403);
+    expect(machineWrite.json).toHaveBeenCalledWith(expect.objectContaining({
+      error: expect.objectContaining({ details: { reason: "machine_actor_write_refused" } }),
+    }));
+
+    const machineReadBlocked = response();
+    await createPartnerAcquisitionListHandler(machineOptions)(request("GET", undefined, {
+      view: "partner_acquisition_v1",
+    }, TOKEN), machineReadBlocked);
+    expect(machineReadBlocked.status).toHaveBeenCalledWith(503);
+
+    const machineReadAllowed = response();
+    await createPartnerAcquisitionListHandler({
+      ...machineOptions,
+      env: { ...ENV, COMMERCE_AGENT_CUSTOMER_READ_ENABLED: "true" },
+    })(request("GET", undefined, { view: "partner_acquisition_v1" }, TOKEN), machineReadAllowed);
+    expect(machineReadAllowed.status).toHaveBeenCalledWith(200);
+    expect(machineReadAllowed.json).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        cases: [expect.objectContaining({ contact: expect.objectContaining({ email: "j***@acme.example", phone: "***567" }) })],
+      }),
+    }));
   });
 
   it("maps validation and conflict before exposing internal errors", async () => {

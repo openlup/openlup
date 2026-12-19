@@ -1,4 +1,6 @@
+import { sendMachineActorWriteRefused } from "@openlup/platform/identity";
 import { withObservedRoute } from "../../../_lib/observability/route.js";
+import { readObservedResponseContext } from "../../../_lib/observability/requestContext.js";
 import { sendBffError, sendBffSuccess, sendMethodNotAllowed } from "../../../_lib/bff/response.js";
 import type { VercelRequest, VercelResponse } from "../../../_lib/types/vercel.js";
 import {
@@ -11,7 +13,8 @@ import { authorizeOrderReviewAdmin } from "./index.js";
 import { sendMediaNotFound, sendMediaUnavailable, streamAuthorizedOrderReviewMedia } from "../../order-review/streamMedia.js";
 
 type Env = Record<string, string | undefined>;
-type Authorize = (req: VercelRequest, res: VercelResponse) => Promise<string | null>;
+type ActorAuthorization = string | { principalId: string; isMachineActor?: boolean };
+type Authorize = (req: VercelRequest, res: VercelResponse) => Promise<ActorAuthorization | null>;
 
 export function createAdminOrderReviewMediaBffHandler(options: {
   env?: Env;
@@ -22,8 +25,13 @@ export function createAdminOrderReviewMediaBffHandler(options: {
   return async (req, res) => {
     if (getBundleDescriptor(resolveBundleId(env)).capabilities.data !== "postgres") return sendMediaNotFound(res);
     if (req.method !== "GET" && req.method !== "DELETE") return sendMethodNotAllowed(res, ["GET", "DELETE"]);
-    const actorRef = await options.authorize(req, res);
-    if (!actorRef) return;
+    const authorizedActor = await options.authorize(req, res);
+    if (!authorizedActor) return;
+    const actorRef = typeof authorizedActor === "string" ? authorizedActor : authorizedActor.principalId;
+    const isMachineActor = typeof authorizedActor === "object" && authorizedActor.isMachineActor === true;
+    if (isMachineActor && req.method === "DELETE") {
+      return sendMachineActorWriteRefused(res, { responseRequestId: (r) => readObservedResponseContext(r as VercelResponse)?.requestId });
+    }
     const mediaRef = first(req.query.mediaRef);
     if (!orderReviewMediaReferenceSchema.safeParse(mediaRef).success) return sendMediaNotFound(res);
     let binding: OrderReviewRuntimeBinding | null;
