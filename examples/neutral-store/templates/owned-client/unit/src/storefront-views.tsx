@@ -84,7 +84,7 @@ function BundleView({ config, locale, card, products }: {
       try {
         const cart = mode && addBundle(config, draft.get(), card, mode, form.getAll('slot').map(String));
         if (!cart) { setNotice(t.unavailable); return; }
-        const result = validateCheckoutCart(config, cart, products);
+        const result = validateCheckoutCart(config, cart, products, 'bundle_only');
         if (!result.ok && result.issues.some(issue => issue.code !== 'minimum_units')) {
           setNotice(result.issues.some(issue => issue.code === 'maximum_units') ? t.maxUnits : t.unavailable);
           return;

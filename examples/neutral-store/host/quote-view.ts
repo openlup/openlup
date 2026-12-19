@@ -51,7 +51,10 @@ function subscriptionDisclosures(
   return [
     ...(groups ? [{
       kind: 'initial',
-      summary: locale === 'pl'
+      summary: taxIncluded === false ? (locale === 'pl'
+        ? 'Dziś płacisz raz za wspólną dostawę i wszystkie produkty z podatkiem. Potem każda subskrypcja odnawia się i jest wysyłana osobno do anulowania.'
+        : 'Pay once today including tax for a combined shipment. Each subscription then renews automatically and ships separately until canceled.')
+        : locale === 'pl'
         ? 'Dziś płacisz raz za wszystkie produkty i wspólną dostawę. Potem każda subskrypcja odnawia się automatycznie do anulowania. Płatności i dostawy są osobne. Ceny zawierają podatek.'
         : 'Pay once today for a combined shipment. Each subscription then renews automatically and ships separately until canceled. Prices include tax.',
     }, ...groups.map(group => {
@@ -59,8 +62,8 @@ function subscriptionDisclosures(
       return {
         kind: 'renewal', cadenceDays: group.cadenceDays, recurringAmountMinor: group.totalMinor, termsRevision: schedule!.revision,
         summary: locale === 'pl'
-          ? `${group.products} co ${group.cadenceDays} dni od płatności. Razem z dostawą (${shipping})`
-          : `${group.products} every ${group.cadenceDays} days from payment. Total including shipping (${shipping})`,
+          ? `${group.products} co ${group.cadenceDays} dni od płatności. Razem z dostawą (${shipping})${exclusiveTaxNote}`
+          : `${group.products} every ${group.cadenceDays} days from payment. Total including shipping (${shipping})${exclusiveTaxNote}`,
       };
     })] : [{
       kind: 'renewal',

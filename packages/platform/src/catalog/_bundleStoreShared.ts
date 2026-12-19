@@ -53,11 +53,11 @@ export function createBundleRowReader(executor: PgQueryExecutor) {
   };
 }
 
-export function groupBundleComponents<TRow extends { bundle_id: string }>(
+export function groupBundleComponents<TRow extends { bundle_id: string }, TComponent>(
   rows: readonly TRow[],
-  mapRow: (row: TRow) => BundleComponentRow,
-): Map<string, BundleComponentRow[]> {
-  const grouped = new Map<string, BundleComponentRow[]>();
+  mapRow: (row: TRow) => TComponent,
+): Map<string, TComponent[]> {
+  const grouped = new Map<string, TComponent[]>();
   for (const row of rows) {
     const bucket = grouped.get(row.bundle_id) ?? [];
     bucket.push(mapRow(row));

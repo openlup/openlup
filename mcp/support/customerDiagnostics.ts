@@ -2,7 +2,11 @@ import {
   CUSTOMER_DIAGNOSTIC_HISTORY_CONTRACT_VERSION_V2,
   customerDiagnosticLookupSchema,
 } from "../../src/domains/observability/customerJourneyDiagnostics.js";
-import { toolInputObjectSchema, type McpToolDefinition } from "../_core/toolFromContract.js";
+import {
+  toolInputObjectSchema,
+  withUntrustedCustomerTrustBoundary,
+  type McpToolDefinition,
+} from "../_core/toolFromContract.js";
 
 export const customerDiagnosticsTool: McpToolDefinition = {
   name: "support__customer_diagnostics",
@@ -15,8 +19,15 @@ export const customerDiagnosticsTool: McpToolDefinition = {
   inputSchema: toolInputObjectSchema(customerDiagnosticLookupSchema),
   call: async (input, { bffClient }) => {
     const parsed = customerDiagnosticLookupSchema.parse(input);
-    return bffClient.get("/api/bff/admin/support/customer-diagnostics",
-      Object.fromEntries(Object.entries(parsed).map(([key, value]) => [key, String(value)])),
-      { contractVersion: CUSTOMER_DIAGNOSTIC_HISTORY_CONTRACT_VERSION_V2 });
+    const response = await bffClient.get(
+      "/api/bff/admin/support/customer-diagnostics",
+      Object.fromEntries(
+        Object.entries(parsed)
+          .filter(([, value]) => value !== undefined)
+          .map(([key, value]) => [key, String(value)]),
+      ),
+      { contractVersion: CUSTOMER_DIAGNOSTIC_HISTORY_CONTRACT_VERSION_V2 },
+    );
+    return withUntrustedCustomerTrustBoundary(response);
   },
 };

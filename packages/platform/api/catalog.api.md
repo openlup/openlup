@@ -1551,6 +1551,14 @@ export type CheckoutBundleLine = {
     };
 });
 type Mode = CheckoutBundleLine["mode"];
+type AmountKind = "gross" | "net";
+type NetAnchor = {
+    skuId: string;
+    documentRevisionId: string;
+    documentDigest: string;
+    basePriceEntryId: string;
+    priceListId: string;
+};
 /** @experimental Resolved by the host for one effective price list and mode. */
 export interface CheckoutBundleOffer {
     code: string;
@@ -1560,10 +1568,12 @@ export interface CheckoutBundleOffer {
     priceId: string;
     revision: string;
     targetPriceMinor: number;
+    amountKind?: AmountKind;
     components: {
         sku: string;
         quantity: number;
         unitPriceMinor: number;
+        anchor?: NetAnchor;
     }[];
     choice?: {
         groups: {
@@ -1575,7 +1585,7 @@ export interface CheckoutBundleOffer {
     };
 }
 /** @experimental Each instance has its own rounding remainder and physical line keys. */
-export interface CheckoutBundleExpansion {
+export interface CheckoutBundleExpansion<K extends AmountKind = "gross"> {
     lines: {
         lineKey: string;
         sku: string;
@@ -1592,13 +1602,17 @@ export interface CheckoutBundleExpansion {
         priceId: string;
         referenceUnitPriceMinor: number;
     }[];
-    bundlePricing: {
+    bundlePricing: ({
         lineKey: string;
         sku: string;
         quantity: number;
-        unitGrossMinor: number;
         priceReference: string;
-    }[];
+    } & (K extends "net" ? NetAnchor & {
+        unitNetMinor: number;
+        baseUnitAmountMinor: number;
+    } : {
+        unitGrossMinor: number;
+    }))[];
 }
 interface Market {
     currency: string;
@@ -1608,20 +1622,33 @@ interface Market {
 /** @experimental Read only eligible virtual bundles. Stock is checked for the chosen basket. */
 export declare function listCheckoutBundles(db: PgQueryExecutor, input: Market & {
     mode: Mode;
+    amountKind?: AmountKind;
 }): Promise<CheckoutBundleOffer[]>;
-/** @experimental Pure preview against a trusted catalogue. Re-resolve on each fresh purchase. */
-export declare function expandCheckoutBundles(input: {
+type ExpandInput = {
     lines: readonly CheckoutBundleLine[];
     offers: readonly CheckoutBundleOffer[];
+};
+/** @experimental Pure preview against a trusted catalogue. Re-resolve on each fresh purchase. */
+export declare function expandCheckoutBundles(input: ExpandInput & {
+    amountKind?: "gross";
 }): CheckoutBundleExpansion;
-/** @experimental Resolve prices server-side and check total demand, including loose units. */
-export declare function resolveCheckoutBundles(db: PgQueryExecutor, input: Market & {
+export declare function expandCheckoutBundles<K extends AmountKind>(input: ExpandInput & {
+    amountKind: K;
+}): CheckoutBundleExpansion<K>;
+type ResolveInput = Market & {
     lines: readonly CheckoutBundleLine[];
     readStock(skus: readonly string[]): Promise<ReadonlyMap<string, {
         stale: boolean;
         availableForNewPurchases: number | null;
     }>>;
+};
+/** @experimental Resolve prices server-side and check total demand, including loose units. */
+export declare function resolveCheckoutBundles(db: PgQueryExecutor, input: ResolveInput & {
+    amountKind?: "gross";
 }): Promise<CheckoutBundleExpansion>;
+export declare function resolveCheckoutBundles<K extends AmountKind>(db: PgQueryExecutor, input: ResolveInput & {
+    amountKind: K;
+}): Promise<CheckoutBundleExpansion<K>>;
 export {};
 ```
 ## dist/catalog/commerceQuoteCatalogRead.d.ts

@@ -83,6 +83,15 @@ export interface Tier2ProviderDescriptor {
 export const CSP_ORIGIN_PATTERN =
   "^https://(\\*\\.)?[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]+)?$";
 
+const PUBLIC_SUFFIX_WILDCARD_LOOKAHEAD =
+  "(?!(?:co|com|org|net|edu|gov|ac|mil|ne|or|gr|ad)\\.[a-z]{2}(?:[:/]|$)|(?:github\\.io|gitlab\\.io|herokuapp\\.com|appspot\\.com|cloudfront\\.net|amazonaws\\.com|azurewebsites\\.net|pages\\.dev|workers\\.dev|netlify\\.app|vercel\\.app|web\\.app|firebaseapp\\.com)(?:[:/]|$))";
+
+const STRICT_CSP_ORIGIN_PATTERN =
+  `^https://(?:\\*\\.${PUBLIC_SUFFIX_WILDCARD_LOOKAHEAD})?[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]+)?$`;
+
+const STRICT_EGRESS_ORIGIN_PATTERN =
+  `^https://(?:(?:\\*\\.${PUBLIC_SUFFIX_WILDCARD_LOOKAHEAD})|(?:(?:[a-z0-9-]+|\\{[a-zA-Z][a-zA-Z0-9_]*\\})\\.))*[a-z0-9-]+\\.[a-z0-9-]+(?:\\.[a-z0-9-]+)*(:[0-9]+)?$`;
+
 export const RECIPE_SCHEMA_V1: JsonSchemaNode = Object.freeze<JsonSchemaNode>({
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "https://openlup.org/schemas/recipe.v1.schema.json",
@@ -203,8 +212,7 @@ export const RECIPE_SCHEMA_V1: JsonSchemaNode = Object.freeze<JsonSchemaNode>({
       uniqueItems: true,
       items: {
         type: "string",
-        pattern:
-          "^https://(?:[a-z0-9.-]|\\{[a-zA-Z][a-zA-Z0-9_]*\\}|\\*)+(:[0-9]+)?$",
+        pattern: STRICT_EGRESS_ORIGIN_PATTERN,
       },
       description:
         "Explicit HTTPS origin patterns the adapter is permitted to contact.",
@@ -424,32 +432,32 @@ export const CSP_SCHEMA_V1: JsonSchemaNode = Object.freeze<JsonSchemaNode>({
       properties: {
         "script-src": {
           type: "array",
-          items: { type: "string", pattern: CSP_ORIGIN_PATTERN },
+          items: { type: "string", pattern: STRICT_CSP_ORIGIN_PATTERN },
           uniqueItems: true,
         },
         "style-src": {
           type: "array",
-          items: { type: "string", pattern: CSP_ORIGIN_PATTERN },
+          items: { type: "string", pattern: STRICT_CSP_ORIGIN_PATTERN },
           uniqueItems: true,
         },
         "frame-src": {
           type: "array",
-          items: { type: "string", pattern: CSP_ORIGIN_PATTERN },
+          items: { type: "string", pattern: STRICT_CSP_ORIGIN_PATTERN },
           uniqueItems: true,
         },
         "connect-src": {
           type: "array",
-          items: { type: "string", pattern: CSP_ORIGIN_PATTERN },
+          items: { type: "string", pattern: STRICT_CSP_ORIGIN_PATTERN },
           uniqueItems: true,
         },
         "img-src": {
           type: "array",
-          items: { type: "string", pattern: CSP_ORIGIN_PATTERN },
+          items: { type: "string", pattern: STRICT_CSP_ORIGIN_PATTERN },
           uniqueItems: true,
         },
         "child-src": {
           type: "array",
-          items: { type: "string", pattern: CSP_ORIGIN_PATTERN },
+          items: { type: "string", pattern: STRICT_CSP_ORIGIN_PATTERN },
           uniqueItems: true,
         },
       },
@@ -462,42 +470,126 @@ export const RECIPE_AST_GREP_RULES: Readonly<Record<string, string>> =
     "recipes-no-ambient-fetch.yml": `id: recipes-no-ambient-fetch
 language: TypeScript
 severity: error
-message: Provider recipe server and browser code must not call ambient fetch; inject fetchImpl or a narrow client instead (provider recipe contract).
+message: Provider recipe server and browser code must not call ambient fetch or import ambient HTTP clients; inject fetchImpl or a narrow client instead (provider recipe contract).
 files:
   - "**/server/**/*.ts"
   - "**/core/**/*.ts"
   - "**/browser/**/*.ts"
 ignores:
   - "**/*.test.ts"
-rule:
-  kind: call_expression
-  has:
-    field: function
+utils:
+  involves-ambient-global:
     any:
-      - { kind: identifier, regex: "^fetch$" }
-      - kind: member_expression
+      - { kind: identifier, regex: "^(globalThis|window|self)$" }
+      - any: [ { kind: parenthesized_expression }, { kind: as_expression }, { kind: satisfies_expression }, { kind: type_assertion }, { kind: non_null_expression } ]
+        has: { matches: involves-ambient-global }
+  static-fetch-index:
+    any:
+      - kind: string
+        has: { kind: string_fragment, regex: "^fetch$" }
+      - kind: template_string
         all:
-          - has: { field: object, regex: "^(globalThis|window|self)$" }
-          - has: { field: property, regex: "^fetch$" }
+          - has: { kind: string_fragment, regex: "^fetch$" }
+          - not: { has: { kind: template_substitution } }
+      - any: [ { kind: parenthesized_expression }, { kind: as_expression }, { kind: satisfies_expression }, { kind: type_assertion }, { kind: non_null_expression } ]
+        has: { matches: static-fetch-index }
+  fetch-binding:
+    any: [ { kind: object_pattern }, { kind: array_pattern } ]
+    regex: "\\bfetch\\b"
+rule:
+  any:
+    - kind: call_expression
+      has:
+        field: function
+        any:
+          - { kind: identifier, regex: "^fetch$" }
+          - kind: member_expression
+            all:
+              - has: { field: object, matches: involves-ambient-global }
+              - has: { field: property, regex: "^fetch$" }
+          - kind: subscript_expression
+            all:
+              - has: { field: object, matches: involves-ambient-global }
+              - has: { field: index, matches: static-fetch-index }
+    - kind: variable_declarator
+      all:
+        - has: { field: name, matches: fetch-binding }
+        - has: { field: value, matches: involves-ambient-global }
+    - kind: variable_declarator
+      has: { field: value, kind: identifier, regex: "^fetch$" }
+    - kind: import_statement
+      has: { stopBy: end, kind: string_fragment, regex: "^(?:(?:node:)?(?:http|https|net)|undici)$" }
+    - kind: export_statement
+      has: { field: source, has: { kind: string_fragment, regex: "^(?:(?:node:)?(?:http|https|net)|undici)$" } }
+    - kind: call_expression
+      all:
+        - has:
+            field: function
+            any:
+              - regex: "^(import|require)$"
+              - { kind: call_expression, has: { field: function, regex: "(^|\\.)createRequire$" } }
+        - has: { field: arguments, has: { stopBy: end, kind: string_fragment, regex: "^(?:(?:node:)?(?:http|https|net)|undici)$" } }
 ---
 id: recipes-no-ambient-fetch-tsx
 language: Tsx
 severity: error
-message: Provider recipe browser components must not call ambient fetch; inject fetchImpl or a narrow client instead (provider recipe contract).
+message: Provider recipe browser components must not call ambient fetch or import ambient HTTP clients; inject fetchImpl or a narrow client instead (provider recipe contract).
 files:
   - "**/browser/**/*.tsx"
 ignores:
   - "**/*.test.tsx"
-rule:
-  kind: call_expression
-  has:
-    field: function
+utils:
+  involves-ambient-global:
     any:
-      - { kind: identifier, regex: "^fetch$" }
-      - kind: member_expression
+      - { kind: identifier, regex: "^(globalThis|window|self)$" }
+      - any: [ { kind: parenthesized_expression }, { kind: as_expression }, { kind: satisfies_expression }, { kind: non_null_expression } ]
+        has: { matches: involves-ambient-global }
+  static-fetch-index:
+    any:
+      - kind: string
+        has: { kind: string_fragment, regex: "^fetch$" }
+      - kind: template_string
         all:
-          - has: { field: object, regex: "^(globalThis|window|self)$" }
-          - has: { field: property, regex: "^fetch$" }
+          - has: { kind: string_fragment, regex: "^fetch$" }
+          - not: { has: { kind: template_substitution } }
+      - any: [ { kind: parenthesized_expression }, { kind: as_expression }, { kind: satisfies_expression }, { kind: non_null_expression } ]
+        has: { matches: static-fetch-index }
+  fetch-binding:
+    any: [ { kind: object_pattern }, { kind: array_pattern } ]
+    regex: "\\bfetch\\b"
+rule:
+  any:
+    - kind: call_expression
+      has:
+        field: function
+        any:
+          - { kind: identifier, regex: "^fetch$" }
+          - kind: member_expression
+            all:
+              - has: { field: object, matches: involves-ambient-global }
+              - has: { field: property, regex: "^fetch$" }
+          - kind: subscript_expression
+            all:
+              - has: { field: object, matches: involves-ambient-global }
+              - has: { field: index, matches: static-fetch-index }
+    - kind: variable_declarator
+      all:
+        - has: { field: name, matches: fetch-binding }
+        - has: { field: value, matches: involves-ambient-global }
+    - kind: variable_declarator
+      has: { field: value, kind: identifier, regex: "^fetch$" }
+    - kind: import_statement
+      has: { stopBy: end, kind: string_fragment, regex: "^(?:(?:node:)?(?:http|https|net)|undici)$" }
+    - kind: export_statement
+      has: { field: source, has: { kind: string_fragment, regex: "^(?:(?:node:)?(?:http|https|net)|undici)$" } }
+    - kind: call_expression
+      all:
+        - has:
+            field: function
+            any:
+              - regex: "^(import|require)$"
+              - { kind: call_expression, has: { field: function, regex: "(^|\\.)createRequire$" } }
+        - has: { field: arguments, has: { stopBy: end, kind: string_fragment, regex: "^(?:(?:node:)?(?:http|https|net)|undici)$" } }
 `,
     "recipes-no-environment-reads.yml": [
       "id: recipes-no-environment-reads",
@@ -510,14 +602,58 @@ rule:
       '  - "**/browser/**/*.ts"',
       "ignores:",
       '  - "**/*.test.ts"',
+      "utils:",
+      "  env-binding:",
+      "    any: [ { kind: object_pattern }, { kind: array_pattern } ]",
+      '    regex: "\\\\benv\\\\b"',
+      "  involves-environment:",
+      "    any:",
+      "      - kind: meta_property",
+      `      - { kind: identifier, regex: "^${["proc", "ess"].join("")}$" }`,
+      `      - { kind: property_identifier, regex: "^${["proc", "ess"].join("")}$" }`,
+      `      - has: { stopBy: end, any: [ { kind: meta_property }, { kind: identifier, regex: "^${["proc", "ess"].join("")}$" }, { kind: property_identifier, regex: "^${["proc", "ess"].join("")}$" }, { kind: string_fragment, regex: "^(node:)?${["proc", "ess"].join("")}$" } ] }`,
+      "  static-env-index:",
+      "    any:",
+      "      - kind: string",
+      '        has: { kind: string_fragment, regex: "^env$" }',
+      "      - kind: template_string",
+      "        all:",
+      '          - has: { kind: string_fragment, regex: "^env$" }',
+      "          - not: { has: { kind: template_substitution } }",
+      "      - any: [ { kind: parenthesized_expression }, { kind: as_expression }, { kind: satisfies_expression }, { kind: type_assertion }, { kind: non_null_expression } ]",
+      "        has: { matches: static-env-index }",
       "rule:",
       "  any:",
-      `    - pattern: ${["process", "env"].join(".")}`,
-      `    - pattern: ${["import", "meta", "env"].join(".")}`,
+      "    - kind: member_expression",
+      "      all:",
+      '        - has: { field: property, regex: "^env$" }',
+      "        - has: { field: object, matches: involves-environment }",
+      "    - kind: subscript_expression",
+      "      all:",
+      "        - has: { field: index, matches: static-env-index }",
+      "        - has: { field: object, matches: involves-environment }",
+      "    - any:",
+      "        - { kind: variable_declarator, has: { field: name, matches: env-binding } }",
+      "        - { kind: required_parameter, has: { field: pattern, matches: env-binding } }",
+      "        - { kind: optional_parameter, has: { field: pattern, matches: env-binding } }",
+      "      has: { field: value, matches: involves-environment }",
+      "    - any:",
+      "        - { kind: assignment_expression, has: { field: left, matches: env-binding } }",
+      "        - { kind: assignment_pattern, has: { field: left, matches: env-binding } }",
+      "        - { kind: for_in_statement, has: { field: left, matches: env-binding } }",
+      "      has: { field: right, matches: involves-environment }",
       "    - kind: import_statement",
-      "      has:",
-      "        field: source",
-      '        regex: "^[\'\\"]node:process[\'\\"]$"',
+      `      has: { stopBy: end, kind: string_fragment, regex: "^(node:)?${["proc", "ess"].join("")}$" }`,
+      "    - kind: export_statement",
+      `      has: { field: source, has: { kind: string_fragment, regex: "^(node:)?${["proc", "ess"].join("")}$" } }`,
+      "    - kind: call_expression",
+      "      all:",
+      "        - has:",
+      "            field: function",
+      "            any:",
+      '              - regex: "^(import|require)$"',
+      '              - { kind: call_expression, has: { field: function, regex: "(^|\\\\.)createRequire$" } }',
+      `        - has: { field: arguments, has: { stopBy: end, kind: string_fragment, regex: "^(node:)?${["proc", "ess"].join("")}$" } }`,
       "---",
       "id: recipes-no-environment-reads-tsx",
       "language: Tsx",
@@ -527,14 +663,58 @@ rule:
       '  - "**/browser/**/*.tsx"',
       "ignores:",
       '  - "**/*.test.tsx"',
+      "utils:",
+      "  env-binding:",
+      "    any: [ { kind: object_pattern }, { kind: array_pattern } ]",
+      '    regex: "\\\\benv\\\\b"',
+      "  involves-environment:",
+      "    any:",
+      "      - kind: meta_property",
+      `      - { kind: identifier, regex: "^${["proc", "ess"].join("")}$" }`,
+      `      - { kind: property_identifier, regex: "^${["proc", "ess"].join("")}$" }`,
+      `      - has: { stopBy: end, any: [ { kind: meta_property }, { kind: identifier, regex: "^${["proc", "ess"].join("")}$" }, { kind: property_identifier, regex: "^${["proc", "ess"].join("")}$" }, { kind: string_fragment, regex: "^(node:)?${["proc", "ess"].join("")}$" } ] }`,
+      "  static-env-index:",
+      "    any:",
+      "      - kind: string",
+      '        has: { kind: string_fragment, regex: "^env$" }',
+      "      - kind: template_string",
+      "        all:",
+      '          - has: { kind: string_fragment, regex: "^env$" }',
+      "          - not: { has: { kind: template_substitution } }",
+      "      - any: [ { kind: parenthesized_expression }, { kind: as_expression }, { kind: satisfies_expression }, { kind: non_null_expression } ]",
+      "        has: { matches: static-env-index }",
       "rule:",
       "  any:",
-      `    - pattern: ${["process", "env"].join(".")}`,
-      `    - pattern: ${["import", "meta", "env"].join(".")}`,
+      "    - kind: member_expression",
+      "      all:",
+      '        - has: { field: property, regex: "^env$" }',
+      "        - has: { field: object, matches: involves-environment }",
+      "    - kind: subscript_expression",
+      "      all:",
+      "        - has: { field: index, matches: static-env-index }",
+      "        - has: { field: object, matches: involves-environment }",
+      "    - any:",
+      "        - { kind: variable_declarator, has: { field: name, matches: env-binding } }",
+      "        - { kind: required_parameter, has: { field: pattern, matches: env-binding } }",
+      "        - { kind: optional_parameter, has: { field: pattern, matches: env-binding } }",
+      "      has: { field: value, matches: involves-environment }",
+      "    - any:",
+      "        - { kind: assignment_expression, has: { field: left, matches: env-binding } }",
+      "        - { kind: assignment_pattern, has: { field: left, matches: env-binding } }",
+      "        - { kind: for_in_statement, has: { field: left, matches: env-binding } }",
+      "      has: { field: right, matches: involves-environment }",
       "    - kind: import_statement",
-      "      has:",
-      "        field: source",
-      '        regex: "^[\'\\"]node:process[\'\\"]$"',
+      `      has: { stopBy: end, kind: string_fragment, regex: "^(node:)?${["proc", "ess"].join("")}$" }`,
+      "    - kind: export_statement",
+      `      has: { field: source, has: { kind: string_fragment, regex: "^(node:)?${["proc", "ess"].join("")}$" } }`,
+      "    - kind: call_expression",
+      "      all:",
+      "        - has:",
+      "            field: function",
+      "            any:",
+      '              - regex: "^(import|require)$"',
+      '              - { kind: call_expression, has: { field: function, regex: "(^|\\\\.)createRequire$" } }',
+      `        - has: { field: arguments, has: { stopBy: end, kind: string_fragment, regex: "^(node:)?${["proc", "ess"].join("")}$" } }`,
       "",
     ].join("\n"),
   });

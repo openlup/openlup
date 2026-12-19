@@ -18,9 +18,19 @@ export const TELEMETRY_CONTRACT_VERSION = "observability.telemetry.v1" as const;
 const PROVIDER_KIND_PATTERN = /^[a-z][a-z0-9_-]{1,47}$/u;
 const DIAGNOSTIC_CODE_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/u;
 const SENSITIVE_KEY_PATTERN =
-  /(secret|token|password|passwd|authorization|cookie|api[_-]?key|credential|email|phone|ssn|card[_-]?number|cvv|iban)/iu;
+  /(secret|token|password|passwd|authorization|cookie|api[_-]?key|private[_-]?key|credential|email|phone|card[_-]?number|iban|tax[_-]?id|pesel|magic[_-]?link|session[_-]?id)/iu;
+const SENSITIVE_SHORT_KEY_PATTERN =
+  /(?:^|[_.-])(?:otp|pin|nip|ssn|cvv)(?:$|[_.-]|[A-Z])|[a-z](?:Otp|Pin|Nip|Ssn|Cvv)(?:$|[_.-]|[A-Z])|(?:^|[a-z0-9_.-])(?:OTP|PIN|NIP|SSN|CVV)(?:$|[A-Z0-9_.-])/u;
 const EMAIL_VALUE_PATTERN = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/giu;
 const BEARER_VALUE_PATTERN = /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/giu;
+const JWT_VALUE_PATTERN = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/gu;
+const PROVIDER_KEY_VALUE_PATTERN =
+  /\b(?:(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9+/=_-]{10,})\b/gu;
+const URI_PASSWORD_PATTERN = /([a-z][a-z0-9+.-]*:\/\/[^:\s/@]+:)([^@\s]+)(@)/giu;
+
+function isSensitiveTelemetryKey(key: string): boolean {
+  return SENSITIVE_KEY_PATTERN.test(key) || SENSITIVE_SHORT_KEY_PATTERN.test(key);
+}
 
 export const telemetryCapabilitiesSchema = z.strictObject({
   contractVersion: z.literal(TELEMETRY_CONTRACT_VERSION),
@@ -70,8 +80,11 @@ export function projectTelemetryStaticCapabilities(
 
 export function scrubTelemetryString(value: string, maxLength = 512): string {
   const scrubbed = value
+    .replace(URI_PASSWORD_PATTERN, "$1[redacted]$3")
     .replace(EMAIL_VALUE_PATTERN, "[redacted_email]")
-    .replace(BEARER_VALUE_PATTERN, "[redacted_auth]");
+    .replace(BEARER_VALUE_PATTERN, "[redacted_auth]")
+    .replace(JWT_VALUE_PATTERN, "[redacted_jwt]")
+    .replace(PROVIDER_KEY_VALUE_PATTERN, "[redacted_key]");
   return scrubbed.length > maxLength ? `${scrubbed.slice(0, maxLength - 3)}...` : scrubbed;
 }
 
@@ -81,7 +94,7 @@ export function scrubTelemetryAttributes(
   if (!attributes) return undefined;
   const out: Record<string, string | number | boolean> = {};
   for (const [key, val] of Object.entries(attributes)) {
-    if (SENSITIVE_KEY_PATTERN.test(key)) {
+    if (isSensitiveTelemetryKey(key)) {
       out[key] = "[redacted]";
     } else if (typeof val === "string") {
       out[key] = scrubTelemetryString(val);

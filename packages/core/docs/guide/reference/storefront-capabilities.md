@@ -10,7 +10,7 @@ A capability matters only to the stores its condition names. Closed by names who
 
 Pass an example selection to `openlup verify --app ./application-observations.mjs --checkout ./checkout.json --json`. The selection contains `configuration`, `client` (`managed` or `owned`), and `lines` with `sku`, `quantity` and `mode` (`one_time` or `subscription`). Supply `cadenceDays` for subscriptions. Optional `capabilities` names additional capability IDs.
 
-For an opted-in local profile, set `schemaVersion` to `2` and add a unique `lineKey` to every line. Use a single recurring cadence. The same SKU may appear once per mode. The unversioned contract keeps its original single-mode restriction.
+For an opted-in local profile, set `schemaVersion` to `2` and add a unique `lineKey` to every line. Use a single recurring cadence for the paid proof. The same SKU may appear once per mode. A line can replace `sku` with `bundle` containing a code and optional choices. Supply `groups` to check a partition of the recurring keys. Bundle and group admission remain separate from purchase evidence. Use `expectedTotal` with `amountMinor` and `currency` to check a subscription purchase. The unversioned contract keeps its original single-mode restriction.
 
 Read `storefront.checkoutGoal` for the installed support, observed selection, bindings, proof, and next action. Verification does not place an order. The publish gate also requires trusted CI provenance. A partial selection of proof tiers, flows or widths cannot certify a full goal.
 

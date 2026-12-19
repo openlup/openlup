@@ -60,6 +60,31 @@ describe("purchase selection for virtual bundles", () => {
     expect(total(select(2, 4, "sum", "c").bundlePricing)).toBe(3898 * 2 + 3899 * 4);
   });
 
+  it("splits a fixed net target over the chosen six units before tax and keeps the gross path separate", () => {
+    const offer: CheckoutBundleOffer = { ...pair, amountKind: "net", mode: "subscription", targetPriceMinor: 5000,
+      choice: { pricing: "fixed", editable: true, groups: [{ quantity: 2, skus: ["a", "c"] }, { quantity: 4, skus: ["b"] }] },
+      components: ["a", "b", "c"].map(sku => ({ sku, quantity: 6, unitPriceMinor: 1000,
+        anchor: { skuId: sku, basePriceEntryId: sku, priceListId: "list", documentRevisionId: sku, documentDigest: "a".repeat(64) } })) };
+    const choose = (a: number, b: number, sku = "a") => ({ ...line, mode: offer.mode,
+      bundle: { code: offer.code, choices: [{ sku, quantity: a }, { sku: "b", quantity: b }] } });
+    const expand = (box: CheckoutBundleLine) => expandCheckoutBundles({ amountKind: "net", lines: [box], offers: [offer] });
+    for (const [a, b] of [[2, 3], [2, 5], [3, 3]] as const) expect(() => expand(choose(a, b))).toThrow("bundle_choice_invalid");
+    for (const sku of ["a", "c"]) {
+      const result = expand(choose(2, 4, sku));
+      expect(result.bundlePricing).toHaveLength(4);
+      expect(result.bundlePricing.map(p => [p.sku, p.quantity, p.unitNetMinor])).toEqual(expect.arrayContaining([
+        [sku, 1, 834], [sku, 1, 833], ["b", 1, 834], ["b", 3, 833],
+      ]));
+      for (const part of result.bundlePricing) expect(part).not.toHaveProperty("unitGrossMinor");
+    }
+    expect(() => expandCheckoutBundles({ lines: [choose(2, 4)], offers: [offer] })).toThrow("bundle_unavailable");
+    expect(() => expandCheckoutBundles({ amountKind: "net", lines: [line], offers: [pair] })).toThrow("bundle_unavailable");
+    expect(() => expandCheckoutBundles({ amountKind: "net", lines: [line], offers: [{ ...pair, amountKind: "net" }] }))
+      .toThrow("bundle_price_invalid");
+    expect(expandCheckoutBundles({ amountKind: "gross", lines: [line], offers: [pair] }))
+      .toEqual(expandCheckoutBundles({ lines: [line], offers: [pair] }));
+  });
+
   it("filters out misconfigured choice bundles in listCheckoutBundles before surfacing", async () => {
     const gtin = (seed: number) => {
       const body = `0000042${String(seed).padStart(5, "0")}`;

@@ -1,3 +1,4 @@
+import type { UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { readBundlePackages, editBundle } from './bundle-editor.ts';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
@@ -54,7 +55,7 @@ export async function readEditorSubscriptions(db: SubscriptionQueryExecutor, act
 }
 
 /** Session actor/client, command header and time never come from the editor's JSON. */
-export function composeSubscriptionEditors(pool: Pool, keyring?: PromotionAcceptanceKeyring): ApplicationBindings['actions'] {
+export function composeSubscriptionEditors(pool: Pool, keyring?: PromotionAcceptanceKeyring, exclusiveTax?: UsExclusiveQuoteBindings): ApplicationBindings['actions'] {
   const withConnection = async <T>(work: (db: SubscriptionQueryExecutor) => Promise<T>) => {
     const db = await pool.connect();
     try { return await work(db); } finally { db.release(); }
@@ -150,7 +151,8 @@ export function composeSubscriptionEditors(pool: Pool, keyring?: PromotionAccept
       return await withConnection(async db => {
         if (request.action === 'edit_checkout_bundle') {
           requireBinding(await owned(db, context, request.subscriptionId, false, true));
-          return success(await editBundle(db, context, phase, request, keyring, packages => readEditorSubscriptions(db, context.actor, { id: request.subscriptionId, packages })));
+          return success(await editBundle(db, context, phase, request, keyring,
+            packages => readEditorSubscriptions(db, context.actor, { id: request.subscriptionId, packages }), exclusiveTax));
         }
         if (phase === 'preview') {
           requireBinding(await owned(db,context,request.subscriptionId));

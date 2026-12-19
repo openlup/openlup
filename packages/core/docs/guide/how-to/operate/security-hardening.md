@@ -47,6 +47,22 @@ apply the selected protocol's signature and timestamp policy before lookup or
 writes. Keep explicit body and deadline policies for stream-first handlers;
 [HTTP admission](self-host.md#declare-http-admission) explains raw-stream handling.
 
+## Enforce low-level port preconditions
+
+Low-level `@openlup/platform` factory ports assume the host has already verified
+caller authority or cryptographic signatures at the HTTP/BFF boundary:
+
+- `createPostgresNativeCheckoutPersistence`: verify the server-signed quote
+  acceptance before persisting an order draft or reserve command.
+- `createPostgresOrderRefunds`: verify an active human administrator session
+  before calling `request` or `recordExternal`.
+- `createVerifiedPaymentIngress`: bind a signature-verifying `verifyPort` over
+  raw request bytes; never supply a trusting or unverified pass-through stub in
+  production.
+- `createPostgresCustomerSessionBinding`: any custom `generateToken` passed via
+  `PostgresCustomerSessionBindingOptions` must provide at least 256 bits of
+  cryptographic entropy (at least 43 unpadded base64url characters).
+
 ## Configure origins and HTTP policy
 
 Supply the Node host's security-header policy, content security policy and route

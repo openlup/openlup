@@ -43,4 +43,35 @@ describe('EmailSendDetailPanel', () => {
     expect(screen.queryByText(/private rendered body/i)).not.toBeInTheDocument();
     expect(screen.queryByText('payload-only@example.com')).not.toBeInTheDocument();
   });
+
+  it('renders https click link_url as an anchor and suppresses javascript:/data: links', () => {
+    const send = {
+      id: 'send-2',
+      tester_id: 'tester-1',
+      template_slug: 'approved',
+      resend_id: 'msg-2',
+      sent_at: '2024-01-10T10:00:00.000Z',
+      status: 'delivered',
+      source: 'manual-dispatch',
+      provider_error: null,
+      provider_response: null,
+      testers: null,
+    } as unknown as EmailSendWithTester;
+
+    const view = render(
+      <EmailSendDetailPanel
+        send={send}
+        events={[
+          { id: 'evt-safe', send_id: 'send-2', event_type: 'click', link_url: 'https://example.test/ok', metadata: null, timestamp: '2024-01-10T10:01:00.000Z' },
+          { id: 'evt-js', send_id: 'send-2', event_type: 'click', link_url: 'javascript:alert(1)', metadata: null, timestamp: '2024-01-10T10:02:00.000Z' },
+          { id: 'evt-data', send_id: 'send-2', event_type: 'click', link_url: 'data:text/html,<script>alert(1)</script>', metadata: null, timestamp: '2024-01-10T10:03:00.000Z' },
+        ]}
+      />,
+    );
+
+    const anchors = view.container.querySelectorAll('a');
+    expect(anchors).toHaveLength(1);
+    expect(anchors[0]).toHaveAttribute('href', 'https://example.test/ok');
+    expect(screen.getByText('javascript:alert(1)')).toBeInTheDocument();
+  });
 });

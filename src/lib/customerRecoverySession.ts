@@ -50,43 +50,25 @@ function persistPaymentRecoveryToken(token: string): boolean {
   if (!trimmed) return false;
   paymentRecoveryTokenInMemory = trimmed;
   const sessionSaved = setStorageValue('sessionStorage', PAYMENT_RECOVERY_TOKEN_STORAGE_KEY, trimmed);
-  const localSaved = setStorageValue('localStorage', PAYMENT_RECOVERY_CROSS_TAB_STORAGE_KEY, JSON.stringify({
-    token: trimmed,
-    expiresAt: Date.now() + PAYMENT_RECOVERY_CROSS_TAB_TTL_MS,
-  }));
-  const cookieSaved = !sessionSaved && !localSaved && setPaymentRecoveryCookie(trimmed);
-  return sessionSaved || localSaved || cookieSaved || paymentRecoveryTokenInMemory === trimmed;
+  const cookieSaved = !sessionSaved && setPaymentRecoveryCookie(trimmed);
+  return sessionSaved || cookieSaved || paymentRecoveryTokenInMemory === trimmed;
+}
+
+function readTokenFromHash(hash: string): string {
+  const raw = hash.startsWith('#') ? hash.slice(1) : hash;
+  if (!raw || !raw.includes('=')) return '';
+  return new URLSearchParams(raw).get('token')?.trim() ?? '';
 }
 
 export function readPaymentRecoveryToken(): string | null {
   if (typeof window !== 'undefined') {
+    const hashToken = readTokenFromHash(window.location.hash);
+    if (hashToken) return hashToken;
     const urlToken = new URLSearchParams(window.location.search).get('token')?.trim();
     if (urlToken) return urlToken;
   }
   const value = getStorageValue('sessionStorage', PAYMENT_RECOVERY_TOKEN_STORAGE_KEY)?.trim() ?? '';
   if (value) return value;
-
-  const crossTabValue = getStorageValue('localStorage', PAYMENT_RECOVERY_CROSS_TAB_STORAGE_KEY);
-  if (crossTabValue) {
-    try {
-      const parsed = JSON.parse(crossTabValue) as { token?: unknown; expiresAt?: unknown };
-      if (
-        typeof parsed.token !== 'string' ||
-        !parsed.token.trim() ||
-        typeof parsed.expiresAt !== 'number' ||
-        parsed.expiresAt <= Date.now()
-      ) {
-        removeStorageValue('localStorage', PAYMENT_RECOVERY_CROSS_TAB_STORAGE_KEY);
-      } else {
-        if (setStorageValue('sessionStorage', PAYMENT_RECOVERY_TOKEN_STORAGE_KEY, parsed.token.trim())) {
-          removeStorageValue('localStorage', PAYMENT_RECOVERY_CROSS_TAB_STORAGE_KEY);
-        }
-        return parsed.token.trim();
-      }
-    } catch {
-      removeStorageValue('localStorage', PAYMENT_RECOVERY_CROSS_TAB_STORAGE_KEY);
-    }
-  }
 
   const cookieToken = readPaymentRecoveryCookie();
   if (cookieToken && setStorageValue('sessionStorage', PAYMENT_RECOVERY_TOKEN_STORAGE_KEY, cookieToken)) {
@@ -125,11 +107,21 @@ export function capturePaymentRecoveryTokenFromUrl(): string | null {
   if (typeof window === 'undefined') return null;
 
   const url = new URL(window.location.href);
-  const token = url.searchParams.get('token')?.trim() ?? '';
+  const hashToken = readTokenFromHash(url.hash);
+  const queryToken = url.searchParams.get('token')?.trim() ?? '';
+  const token = hashToken || queryToken;
   const tokenSaved = token ? persistPaymentRecoveryToken(token) : false;
 
   if (tokenSaved) {
-    url.searchParams.delete('token');
+    if (hashToken) {
+      const hashParams = new URLSearchParams(url.hash.slice(1));
+      hashParams.delete('token');
+      const nextHash = hashParams.toString();
+      url.hash = nextHash ? `#${nextHash}` : '';
+    }
+    if (queryToken) {
+      url.searchParams.delete('token');
+    }
     const nextSearch = url.searchParams.toString();
     const cleanUrl = `${url.pathname}${nextSearch ? `?${nextSearch}` : ''}${url.hash}`;
     window.history.replaceState(null, '', cleanUrl);

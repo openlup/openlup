@@ -12,6 +12,13 @@ import {
 import { isContained } from "./fsUtils.mjs";
 import { lexSourceForStaticScan } from "./sourceLexer.mjs";
 
+const ALLOWED_SERVER_NODE_BUILTINS = new Set([
+  "node:crypto",
+  "node:buffer",
+  "node:url",
+  "node:util",
+]);
+
 export function extractModuleSpecifiers(tokens) {
   const specifiers = new Set();
   let hasDynamicNonLiteralImport = false;
@@ -213,13 +220,15 @@ export async function runStaticIsolationScan(recipeDir, allFiles) {
       if (spec.startsWith("node:")) {
         if (isBrowser) {
           violations.push(`${rel}: browser/ file must never import Node built-in "${spec}".`);
-        } else if (spec === "node:process") {
-          violations.push(`${rel}: importing "node:process" inside recipe runtime code is forbidden by the provider recipe contract.`);
+        } else if (!ALLOWED_SERVER_NODE_BUILTINS.has(spec)) {
+          violations.push(
+            `${rel}: disallowed Node built-in "${spec}" (only node:crypto, node:buffer, node:url, and node:util are permitted in recipe server/ code).`,
+          );
         }
         continue;
       }
       violations.push(
-        `${rel}: disallowed external/SDK import "${spec}" (only public @openlup/*, node:* in server/, and local relative imports are permitted).`,
+        `${rel}: disallowed external/SDK import "${spec}" (only public @openlup/*, allowed node:* built-ins in server/, and local relative imports are permitted).`,
       );
     }
   }

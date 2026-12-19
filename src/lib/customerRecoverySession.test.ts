@@ -62,52 +62,70 @@ describe("customer recovery session return-to normalization", () => {
   });
 });
 
-describe("payment recovery cross-tab continuity", () => {
-  it("restores a short-lived recovery token in a new tab", () => {
-    savePaymentRecoveryToken("opaque-token");
-    window.sessionStorage.removeItem(PAYMENT_RECOVERY_TOKEN_STORAGE_KEY);
+describe("payment recovery fragment capture and storage containment", () => {
+  it("captures #token= from URL fragment into sessionStorage without writing to localStorage", () => {
+    window.history.replaceState(null, "", "/account/payment/recover#token=opaque-token&source=card");
 
+    expect(capturePaymentRecoveryTokenFromUrl()).toBe(
+      "/account/payment/recover#source=card",
+    );
+
+    expect(window.location.hash).toBe("#source=card");
+    expect(window.sessionStorage.getItem(PAYMENT_RECOVERY_TOKEN_STORAGE_KEY)).toBe("opaque-token");
+    expect(window.localStorage.getItem(PAYMENT_RECOVERY_CROSS_TAB_STORAGE_KEY)).toBeNull();
     expect(readPaymentRecoveryToken()).toBe("opaque-token");
+  });
+
+  it("strips #token= completely when it is the only hash parameter", () => {
+    window.history.replaceState(null, "", "/konto/platnosc/napraw#token=opaque-token");
+
+    expect(capturePaymentRecoveryTokenFromUrl()).toBe("/konto/platnosc/napraw");
+    expect(window.location.hash).toBe("");
+    expect(readPaymentRecoveryToken()).toBe("opaque-token");
+  });
+
+  it("reads #token= directly from the URL fragment before session storage", () => {
+    window.history.replaceState(null, "", "/account/payment/recover#token=fragment-token");
+    expect(readPaymentRecoveryToken()).toBe("fragment-token");
+  });
+
+  it("supports transitional ?token= query parameter capture while preserving fragment anchors", () => {
+    window.history.replaceState(null, "", "/account/payment/recover?token=opaque-token&source=card#payment");
+
+    expect(capturePaymentRecoveryTokenFromUrl()).toBe(
+      "/account/payment/recover?source=card#payment",
+    );
+
+    expect(window.location.href).toContain("/account/payment/recover?source=card#payment");
+    expect(window.location.search).not.toContain("token=");
     expect(window.sessionStorage.getItem(PAYMENT_RECOVERY_TOKEN_STORAGE_KEY)).toBe("opaque-token");
     expect(window.localStorage.getItem(PAYMENT_RECOVERY_CROSS_TAB_STORAGE_KEY)).toBeNull();
   });
 
-  it("keeps the local token when transfer to session storage fails", () => {
-    const crossTabValue = JSON.stringify({
-      token: "opaque-token",
-      expiresAt: Date.now() + 60_000,
-    });
-    window.localStorage.setItem(PAYMENT_RECOVERY_CROSS_TAB_STORAGE_KEY, crossTabValue);
+  it("never writes the recovery token to localStorage even when sessionStorage fails", () => {
+    savePaymentRecoveryToken("opaque-token");
+    expect(window.localStorage.getItem(PAYMENT_RECOVERY_CROSS_TAB_STORAGE_KEY)).toBeNull();
+
+    window.history.replaceState(null, "", "/account/payment/recover#token=opaque-token");
     failSessionStorageWrites();
 
+    expect(capturePaymentRecoveryTokenFromUrl()).toBe("/account/payment/recover");
+    expect(window.location.hash).toBe("");
+    expect(window.localStorage.getItem(PAYMENT_RECOVERY_CROSS_TAB_STORAGE_KEY)).toBeNull();
+    expect(document.cookie).toContain(`${PAYMENT_RECOVERY_COOKIE_NAME}=opaque-token`);
     expect(readPaymentRecoveryToken()).toBe("opaque-token");
-    expect(window.sessionStorage.getItem(PAYMENT_RECOVERY_TOKEN_STORAGE_KEY)).toBeNull();
-    expect(window.localStorage.getItem(PAYMENT_RECOVERY_CROSS_TAB_STORAGE_KEY)).toBe(crossTabValue);
   });
 
-  it("removes the token from the URL when local storage succeeds despite a session failure", () => {
-    window.history.replaceState(null, "", "/account/payment/recover?token=opaque-token&source=tpay#payment");
-    failSessionStorageWrites();
-
-    expect(capturePaymentRecoveryTokenFromUrl()).toBe(
-      "/account/payment/recover?source=tpay#payment",
-    );
-
-    expect(window.location.href).toContain("/account/payment/recover?source=tpay#payment");
-    expect(window.location.search).not.toContain("token=");
-    expect(window.localStorage.getItem(PAYMENT_RECOVERY_CROSS_TAB_STORAGE_KEY)).not.toBeNull();
-  });
-
-  it("uses a path-scoped cookie and strips the URL when both storage writes fail", () => {
-    window.history.replaceState(null, "", "/account/payment/recover?token=opaque-token&source=tpay#payment");
+  it("uses a path-scoped cookie and strips the URL when storage writes fail", () => {
+    window.history.replaceState(null, "", "/account/payment/recover?token=opaque-token&source=card#payment");
     failSessionStorageWrites();
     vi.spyOn(window.localStorage, "setItem").mockImplementation(() => {
       throw new DOMException("blocked", "SecurityError");
     });
 
     const returnTo = capturePaymentRecoveryTokenFromUrl();
-    expect(returnTo).toBe("/account/payment/recover?source=tpay#payment");
-    expect(window.location.href).toContain("/account/payment/recover?source=tpay#payment");
+    expect(returnTo).toBe("/account/payment/recover?source=card#payment");
+    expect(window.location.href).toContain("/account/payment/recover?source=card#payment");
     expect(window.location.search).not.toContain("token=");
     expect(document.cookie).toContain(`${PAYMENT_RECOVERY_COOKIE_NAME}=opaque-token`);
     expect(readPaymentRecoveryToken()).toBe("opaque-token");
@@ -118,18 +136,9 @@ describe("payment recovery cross-tab continuity", () => {
     expect(window.localStorage.getItem(PAYMENT_RECOVERY_CROSS_TAB_STORAGE_KEY)).toBeNull();
   });
 
-  it("rejects and removes an expired cross-tab token", () => {
-    window.localStorage.setItem(PAYMENT_RECOVERY_CROSS_TAB_STORAGE_KEY, JSON.stringify({
-      token: "expired-token",
-      expiresAt: Date.now() - 1,
-    }));
-
-    expect(readPaymentRecoveryToken()).toBeNull();
-    expect(window.localStorage.getItem(PAYMENT_RECOVERY_CROSS_TAB_STORAGE_KEY)).toBeNull();
-  });
-
-  it("clears both same-tab and cross-tab recovery state", () => {
+  it("clears recovery state including any legacy cross-tab key", () => {
     savePaymentRecoveryToken("opaque-token");
+    window.localStorage.setItem(PAYMENT_RECOVERY_CROSS_TAB_STORAGE_KEY, "legacy");
     clearPaymentRecoverySession();
 
     expect(readPaymentRecoveryToken()).toBeNull();
@@ -142,6 +151,7 @@ describe("payment recovery cross-tab continuity", () => {
     });
 
     expect(() => savePaymentRecoveryToken("opaque-token")).not.toThrow();
+    expect(readPaymentRecoveryToken()).toBe("opaque-token");
   });
 });
 

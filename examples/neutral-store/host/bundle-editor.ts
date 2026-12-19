@@ -1,10 +1,11 @@
-import { createPostgresPackageEditReadPort, type SubscriptionQueryExecutor } from '@openlup/platform/subscriptions';
+import type { UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
+import { assertActiveSubscriptionRepriceAllowed, createPostgresPackageEditReadPort, type SubscriptionQueryExecutor } from '@openlup/platform/subscriptions';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import type { CheckoutBundleExpansion } from '@openlup/platform/catalog';
 import { retainedTotal } from './account-renewal.ts';
 import type { ActionContext } from './bindings.ts';
 import { installedAcquisitionPredecessors } from './acquisition-predecessors.ts';
-import { createNativeQuoteService, isInclusiveQuoteSnapshot } from './quote-composition.ts';
+import { createNativeQuoteService } from './quote-composition.ts';
 import { bundleEditRequest } from '../shared/account-operation-schemas.ts';
 import type { EditorSubscription } from '../shared/subscription-edit.ts';
 import type { PurchaseSelection } from '../shared/offer.ts';
@@ -73,11 +74,13 @@ function unpack(row: Record<string, unknown>) {
   if (!row.template) return { total, bundle: null };
   const choices = (row.choices ?? {}) as Record<string, boolean>;
   const pkg = packageFromTemplate(row.template as Template, Object.keys(choices).filter(id => choices[id]), currency, Object.keys(choices));
-  return { total, bundle: { ...pkg, total, recurringTotal: { amountMinor: total(pkg.subtotal), currency } } };
+  const netFixed = (row.facts as { renewalTerms?: { pricingMode?: string } }).renewalTerms?.pricingMode === 'net_fixed';
+  return { total, bundle: { ...pkg, netFixed, total, recurringTotal: { amountMinor: total(pkg.subtotal), currency } } };
 }
 
 export async function editBundle(db: SubscriptionQueryExecutor, context: ActionContext, phase: 'preview' | 'apply',
-  input: unknown, keyring: PromotionAcceptanceKeyring | undefined, read: (packages: Awaited<ReturnType<typeof readBundlePackages>>) => Promise<EditorSubscription[]>) {
+  input: unknown, keyring: PromotionAcceptanceKeyring | undefined, read: (packages: Awaited<ReturnType<typeof readBundlePackages>>) => Promise<EditorSubscription[]>,
+  exclusiveTax?: UsExclusiveQuoteBindings) {
   const request = bundleEditRequest.parse(input);
   const { subscriptionId, expectedTemplateVersion, action, bundleLineKey, choices, quoteAcceptance } = request;
   const owner = context.actor.customerRef;
@@ -112,16 +115,24 @@ export async function editBundle(db: SubscriptionQueryExecutor, context: ActionC
     quote: { ...config.quote, acquisition: { ...config.quote.acquisition, enabled: false } },
     subscriptionOffers: { ...config.subscriptionOffers,
       classic: { ...classic, checkoutDays: classic.days, checkoutMinimumBaseUnits: minimum } } };
-  const service = createNativeQuoteService(db, installedAcquisitionPredecessors(), keyring);
+  const service = createNativeQuoteService(db, installedAcquisitionPredecessors(), keyring, exclusiveTax);
   const observed = await service.quote({ cart: pkg.cart, acquisitionCapability: 'subscription-acquisition.v1' },
     { ...context, config: servicing,
       bundleEdit: { action, subscriptionId, expectedTemplateVersion, bundleLineKey, nextCycleAt: state.nextCycleAt } });
-  if (!isInclusiveQuoteSnapshot(observed.snapshot) || !observed.token) throw new Error('subscription_edit_price_context_missing');
   const { quote } = observed.snapshot;
+  if (!observed.token || pkg.netFixed !== (quote.taxIncluded === false)) throw new Error('subscription_edit_price_context_missing');
+  // A net-fixed substitution reviews only the agreed amount before destination tax.
+  // Never authorize a repriced box or reuse tax from a prior delivery.
+  if (pkg.netFixed && (quote.subtotalGross.amountMinor !== pkg.subtotal || quote.taxTotal.amountMinor !== 0)) {
+    throw new Error('subscription_edit_price_context_missing');
+  }
   if (quote.discounts.length || quote.totalGross.currency !== pkg.recurringTotal.currency
     || quote.totalGross.amountMinor !== pkg.total(quote.subtotalGross.amountMinor)) throw new Error('subscription_edit_price_context_missing');
   if (phase === 'preview') return { action, quoteAcceptance: observed.token, newTotal: quote.totalGross };
   service.verify(observed, { quoteAcceptance, expectedTotal: quote.totalGross });
+  if (pkg.netFixed) assertActiveSubscriptionRepriceAllowed({
+    pricingMode: 'net_fixed', actorKind: context.actor.operatorRef ? 'operator' : 'customer', hasFreshCustomerAcceptance: !!quoteAcceptance,
+  });
   const draft = { ...quote, context: { ...quote.context, bundleEditRequest: request, bundleEditMinimumBaseUnits: minimum },
     totals: { subtotalGross: quote.subtotalGross, discountTotalGross: quote.discountTotalGross,
       shippingGross: quote.shippingGross, shippingDiscountGross: quote.shippingDiscountGross,

@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism, cpus, loadavg, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import { env as processEnvironment } from "node:process";
 import { coverageArtifactWaitMs, readCoverageStageBinding, readValidatedCoverageSidecar } from "./coverage-summary-protocol.ts";
 
 // Vitest's optional dependency preflight can try to read parent package.json
@@ -302,7 +303,7 @@ function restoreCoverageSummaryFromSingleflight() {
 }
 
 function hasActiveLane(lane) {
-  const lockDir = process.env.AI_RESOURCE_GATE_LOCK_DIR ?? "/tmp/ai-dev-runtime/locks";
+  const lockDir = processEnvironment.AI_RESOURCE_GATE_LOCK_DIR ?? join(processEnvironment.RUNNER_TEMP ?? tmpdir(), "ai-dev-runtime", "locks");
   if (!existsSync(lockDir)) return false;
   try {
     return readdirSync(lockDir, { withFileTypes: true }).some((entry) => {

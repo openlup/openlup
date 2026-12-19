@@ -3,7 +3,7 @@ import { assertPrimaryUnitGtinAuthority, type CatalogSkuIdentifier } from "./con
 import { BundleCatalogReadError, type BundleCatalogReadPort, type BundleComponentRow, type GetBundleInput } from "./bundleCatalogReadPort.js";
 import { uniqueBundlePrice, selectEffectiveBundleTargetPrice } from "./bundlePriceSelection.js";
 import { COUNT_SQL } from "./bundleCatalogQueries.js";
-import { LIST_SQL, DETAIL_SQL, COMPONENT_SQL, FEED_COMPONENT_SQL, PRICE_SQL, OWN_LIST_SQL, CURRENCY_LIST_SQL, FEED_SQL, CHECKOUT_FEED_SQL } from "./effectiveBundleCatalogQueries.js";
+import { LIST_SQL, DETAIL_SQL, COMPONENT_SQL, FEED_COMPONENT_SQL, PRICE_SQL, OWN_LIST_SQL, CURRENCY_LIST_SQL, FEED_SQL, CHECKOUT_FEED_SQL, NET_CHECKOUT_FEED_SQL, NET_FEED_COMPONENT_SQL } from "./effectiveBundleCatalogQueries.js";
 import {
   createBundleRowReader,
   groupBundleComponents,
@@ -18,6 +18,9 @@ import {
 
 interface ComponentRow extends BaseComponentRow {
   reference_price_count: number | string;
+  base_price_entry_id?: string;
+  document_revision_id?: string;
+  document_digest?: string;
   sku_status: string;
   product_status: string;
   net_weight_g: number;
@@ -113,10 +116,12 @@ function componentReady(row: ComponentRow, mode: string): boolean {
 }
 
 export async function readEffectiveBundles(executor: PgQueryExecutor,
-  input: NonNullable<Parameters<BundleCatalogReadPort["listActiveBundleCompositions"]>[0]>, purpose: "feed" | "checkout" = "feed") {
+  input: NonNullable<Parameters<BundleCatalogReadPort["listActiveBundleCompositions"]>[0]>, purpose: "feed" | "checkout" | "net-checkout" = "feed") {
   const rows = createBundleRowReader(executor);
   const atTime = input.atTime ?? new Date().toISOString(), mode = input.mode ?? "one_time";
-  const feed = await rows<ActiveBundleRow>(purpose === "checkout" ? CHECKOUT_FEED_SQL : FEED_SQL, [input.currency ?? null, input.regionCode ?? null, atTime, mode]);
+  const net = purpose === "net-checkout";
+  const feedSql = net ? NET_CHECKOUT_FEED_SQL : purpose === "checkout" ? CHECKOUT_FEED_SQL : FEED_SQL;
+  const feed = await rows<ActiveBundleRow>(feedSql, [input.currency ?? null, input.regionCode ?? null, atTime, mode]);
   const feedByBundle = new Map<string, ActiveBundleRow[]>();
   for (const row of feed) {
     const group = feedByBundle.get(row.id);
@@ -138,17 +143,19 @@ export async function readEffectiveBundles(executor: PgQueryExecutor,
   }
   if (!selected.size) return [];
   const chosen = [...selected.values()];
-  const source = await rows<ComponentRow>(FEED_COMPONENT_SQL, [chosen.map(row => row.id), chosen.map(row => row.price_list_id), atTime, mode]);
-  const byBundle = groupBundleComponents(source, toComponent);
-  const sourceByBundle = new Map<string, ComponentRow[]>();
-  for (const component of source) {
-    const group = sourceByBundle.get(component.bundle_id);
-    if (group) group.push(component);
-    else sourceByBundle.set(component.bundle_id, [component]);
-  }
-  const sellable = chosen.filter(row => {
-    const components = sourceByBundle.get(row.id) ?? [];
-    return components.length > 0 && components.every(component => componentReady(component, mode));
+  const args = [chosen.map(row => row.id), chosen.map(row => row.price_list_id), atTime];
+  const source = await rows<ComponentRow>(net ? NET_FEED_COMPONENT_SQL : FEED_COMPONENT_SQL, net ? args : [...args, mode]);
+  const byBundle = groupBundleComponents(source, component => {
+    const anchor = net && component.base_price_entry_id && component.document_revision_id && component.document_digest
+      ? { basePriceEntryId: component.base_price_entry_id, documentRevisionId: component.document_revision_id,
+        documentDigest: component.document_digest, skuId: component.variant_id, priceListId: selected.get(component.bundle_id)!.price_list_id }
+      : undefined;
+    const part = toComponent(component);
+    return { ready: componentReady(component, mode) && (!net || !!anchor), part: { ...part, ...(anchor && { anchor }) } };
   });
-  return sellable.map(row => ({ row, components: byBundle.get(row.id) ?? [] }));
+  return chosen.flatMap(row => {
+    const parts = byBundle.get(row.id);
+    if (!parts?.length || parts.some(part => !part.ready)) return [];
+    return [{ row, components: parts.map(item => item.part) }];
+  });
 }

@@ -12,7 +12,7 @@ import { applicationRoot } from './client-unit.mjs';
 import { pendingBindings, type ApplicationBindings } from './host/bindings.ts';
 import { configurations, defaultConfigurationId } from './owned/store.config.ts';
 import { installationFinding } from './shared/refusals.ts';
-import { validateCart, validateCheckoutCart } from './shared/offer.ts';
+import { checkoutSubscriptionOfferVersion, validateCart, validateCheckoutCart } from './shared/offer.ts';
 import { starterSellingConditions } from './shared/selling-conditions.ts';
 
 const appRoot = applicationRoot;
@@ -177,14 +177,17 @@ function observeSelection(profile: typeof configurations[string], goal: Checkout
   if (goal.schemaVersion === 2) {
     const result = validateCheckoutCart(profile, {
       schemaVersion: 2, configuration: profile.id, lines: goal.lines,
-      ...(goal.cadenceDays == null ? {} : { subscription: { offerVersion: 'classic', cadenceDays: goal.cadenceDays } }),
+      ...(goal.cadenceDays == null && !goal.groups ? {} : { subscription: {
+        offerVersion: checkoutSubscriptionOfferVersion, cadenceDays: goal.cadenceDays,
+        ...(goal.groups ? { groups: goal.groups } : {}),
+      } }),
     });
     if (!result.ok || !result.selection) return { schemaVersion: 2 as const, accepted: false,
       code: result.ok ? 'cart_invalid' : result.issues[0]?.code ?? 'cart_invalid' };
     const { schemaVersion, configuration, lines, subscription } = result.selection;
-    if (!lines.every(line => !line.bundle)) return { schemaVersion, accepted: false, code: 'cart_invalid' };
     return { accepted: true, schemaVersion, configuration, lines,
-      ...(subscription ? { cadenceDays: subscription.cadenceDays } : {}) };
+      ...(subscription ? { cadenceDays: subscription.cadenceDays } : {}),
+      ...(subscription?.groups ? { groups: subscription.groups } : {}) };
   }
   const mode = goal.lines[0]?.mode;
   if (goal.lines.some(line => line.mode !== mode)) return { accepted: false, code: 'mixed_cart_unavailable' };

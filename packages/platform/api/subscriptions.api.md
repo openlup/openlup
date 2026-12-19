@@ -955,7 +955,7 @@ export declare function createSubscriptionLifecycleMessages(delivery: Subscripti
 ```ts
 import type { NativeRenewalPurchaseFacts } from "./nativePurchaseRenewal.js";
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
-/** @experimental Trusted sandbox host. Use independent commits for registration and resumption.
+/** @experimental Trusted host for sandbox and scoped test-card orders. Use independent commits for registration and resumption.
  * The single paid order and its acceptance cover every group in the receipt. */
 export declare function activateNativePurchaseGroups(executor: SubscriptionQueryExecutor, input: {
     orderId: string;
