@@ -377,7 +377,7 @@ async function signIn(page: Page, email: string, locale: Locale, landing?: strin
 
 async function newCustomerSession(page: Page, email: string, locale: Locale) {
   await page.context().clearCookies();
-  // Only the already consumed fixture challenge moves outside its resend cooldown.
+  // Backdate only consumed fixture challenges so the wait before the next challenge has elapsed.
   await owner.query(`UPDATE public.customer_identity_challenges SET created_at=created_at-interval '2 minutes',
     expires_at=expires_at-interval '2 minutes', used_at=used_at-interval '2 minutes'
     WHERE client_id IN (SELECT id FROM public.clients WHERE email=$1) AND used_at IS NOT NULL`, [email]);
