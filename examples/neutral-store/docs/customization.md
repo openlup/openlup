@@ -209,21 +209,29 @@ Keep support and privacy on the configured contact route. The starter has no
 customer intake, ticket status or erasure action there.
 
 For a paid order, `account.orders` with `orderRef` and `includeItems: true`
-returns sold positions and order-level return decisions. Use each item's
+returns sold positions, return decisions and receipt times. Use each item's
 `requestKey` for one portal request. The managed returns page uses the same
 key, `return-item-` followed by the lowercase sold item ID. After a lost reply,
 retry unchanged or reopen the order and compare the request ID. Older forms
-and direct API clients can use independent keys. The order-level history
-cannot match those requests to a position. Check with support before repeating
-an earlier request or returning more units from the same position.
-Approval alone proves neither receipt nor refund.
+and direct API clients can use independent keys. Compare the returned item ID
+and quantity against existing requests before submitting another request.
+
+Apply the portable `20261219231500_commerce_return_receipts.sql` migration
+before deploying the host. In **Returns**, check the approved request against
+the parcel, select its condition and confirm only if all listed positions
+and counts match. A note or approval leaves the receipt time empty. For a
+discrepancy, keep the request open and contact the buyer. After an uncertain
+response, refresh the list or retry the same contents as the same operator.
+Receipt leaves inventory, money and subscriptions unchanged. To roll back,
+disable receipt entry and keep the recorded facts in PostgreSQL.
+
 Corrections show acknowledgements from the last 20 account events. Check with
 the store before resubmitting an uncertain correction since a repeated key can
 append another event. The invoice uses the buyer captured for that order.
 
 Order again opens the individual items for one-time review at current prices.
 The cart refuses unavailable SKUs and asks before replacing a different draft.
-Recheck with `node lifecycle.mjs browser --project=supplements browser/acquisition.spec.ts -g 'en: returns portal starts'`.
+Recheck with `node lifecycle.mjs browser --project=supplements browser/acquisition.spec.ts -g 'en: returns portal'`.
 To roll back, remove the links and keep servicing existing requests by ID.
 
 ## Subscription editor values

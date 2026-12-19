@@ -19,8 +19,8 @@ export const operationLimitDefinitions = Object.freeze({
   }),
   returnsReader: Object.freeze({
     id: 'returnsReader', actions: Object.freeze(["returns"] as const), code: 'starter_operation_unknown',
-    explanation: Object.freeze({ en: "No operator returns list or detail; the operator approves or rejects by the return reference the customer receives.",
-      pl: "Nie ma listy ani szczegółów zwrotów dla operatora; operator zatwierdza lub odrzuca zwrot na podstawie numeru zgłoszenia otrzymanego przez klienta." }),
+    explanation: Object.freeze({ en: "Use the Returns tab to verify the listed items and confirm physical receipt after approval.",
+      pl: "W zakładce Zwroty sprawdź pozycje i potwierdź odbiór towaru po zatwierdzeniu zgłoszenia." }),
   }),
   researchAuthority: Object.freeze({
     id: 'researchAuthority', actions: Object.freeze(["research"] as const), code: 'host_binding_required',

@@ -1,10 +1,13 @@
-import { createElement as h, useCallback, useEffect, useRef, useState } from 'react';
+import { type FormEvent, createElement as h, useCallback, useEffect, useRef, useState } from 'react';
+import type { OperationValue } from '../../shared/api.ts';
 import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions, StoreAdminActionDescriptor } from './admin-extensions.ts';
 import { callAdminOp, isAbortedResult } from './api.ts';
 
 export function ReturnsView({ locale, onUnauthorized, canRefund }: { readonly canRefund: boolean; readonly locale: Locale; readonly onUnauthorized: () => void }) {
-  const [rows, setRows] = useState<Array<{ returnRequestId: string; orderId: string; status: string; reasonCode: string }>>([]);
+  type Request = OperationValue<'operator.returnsList'>['returns'][number];
+  const [rows, setRows] = useState<Request[]>([]);
+  const pl = (locale as string) === 'pl';
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const mountedRef = useRef(true);
@@ -37,15 +40,18 @@ export function ReturnsView({ locale, onUnauthorized, canRefund }: { readonly ca
     return () => controller.abort();
   }, [load]);
 
-  async function transition(op: 'operator.returnApprove' | 'operator.returnRecordReceipt' | 'operator.returnIssueRefund', returnRef: string) {
+  async function transition(op: 'operator.returnApprove' | 'operator.returnReject' | 'operator.returnRecordReceipt' | 'operator.returnIssueRefund',
+    row: Request, condition?: string) {
     if (busy) return;
     setBusy(true);
-    const input = op === 'operator.returnApprove'
-      ? { returnRef, refundMode: 'full' as const, locale }
-      : op === 'operator.returnRecordReceipt'
-        ? { returnRef, receivedCondition: 'intact' as const, locale }
-        : { returnRef, reason: 'Approved return refund', locale };
-    const res = await callAdminOp(op, input as never);
+    const target = { returnRef: row.returnRequestId, locale };
+    const res = await callAdminOp(op, {
+      ...target,
+      ...(op === 'operator.returnApprove' && { refundMode: 'full' }),
+      ...(op === 'operator.returnRecordReceipt' && { receivedCondition: condition,
+        lines: row.lines.map(({ orderItemId, quantity }) => ({ orderItemId, quantity })) }),
+      ...(op === 'operator.returnIssueRefund' && { reason: 'Approved return refund' }),
+    });
     if (!mountedRef.current) return;
     setBusy(false);
     if (!res.ok && res.code === 'operator_required') return onUnauthorized();
@@ -58,12 +64,29 @@ export function ReturnsView({ locale, onUnauthorized, canRefund }: { readonly ca
     !canRefund ? h('p', null, (locale as string) === 'pl' ? 'Nie skonfigurowano zwrotów pieniędzy.' : 'Refund settlement is not connected.') : null,
     msg ? h('p', { role: 'status' }, msg) : null,
     h('ul', null,
-      rows.map(r => h('li', { key: r.returnRequestId },
-        `${r.returnRequestId} · order ${r.orderId.slice(0, 8)} · ${r.status} · ${r.reasonCode} `,
-        h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnApprove', r.returnRequestId) }, 'Approve'),
-        h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnRecordReceipt', r.returnRequestId) }, 'Record receipt'),
+      rows.map(r => h('li', { key: r.returnRequestId, 'data-return-id': r.returnRequestId },
+        `${r.returnRequestId} · ${r.orderId} · ${r.status} · ${r.reasonCode}`,
+        r.lines.map(line => h('p', { key: line.orderItemId }, `${line.sku ?? ''} × ${line.quantity} · ${line.orderItemId}`)),
+        r.status === 'requested' ? h('div', null,
+          h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnApprove', r) },
+            pl ? 'Zatwierdź z pełną refundacją' : 'Approve for full refund'),
+          h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnReject', r) },
+            pl ? 'Odrzuć' : 'Reject')) : null,
+        r.receivedAt ? h('p', { 'data-received-at': r.receivedAt }, pl ? 'Przyjęto ' : 'Received ', r.receivedAt)
+          : r.status === 'approved' && r.lines.length ? h('form', {
+            onSubmit(event: FormEvent<HTMLFormElement>) {
+              event.preventDefault();
+              void transition('operator.returnRecordReceipt', r, String(new FormData(event.currentTarget).get('condition')));
+            },
+          }, h('label', null, pl ? 'Stan towaru' : 'Condition',
+            h('select', { name: 'condition', required: true, defaultValue: '' },
+              h('option', { value: '' }, pl ? 'Wybierz' : 'Select'),
+              h('option', { value: 'intact' }, pl ? 'Nienaruszony' : 'Intact'),
+              h('option', { value: 'opened' }, pl ? 'Otwarty' : 'Opened'),
+              h('option', { value: 'damaged' }, pl ? 'Uszkodzony' : 'Damaged'))),
+          h('button', { type: 'submit', disabled: busy }, pl ? 'Potwierdź odbiór wszystkich pozycji' : 'Confirm receipt of all listed items')) : null,
         canRefund && r.status === 'approved'
-          ? h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnIssueRefund', r.returnRequestId) }, 'Issue refund') : null,
+          ? h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnIssueRefund', r) }, 'Issue refund') : null,
       )),
     ),
   );
