@@ -4,7 +4,7 @@
       "legacy": {
         "count": 286,
         "exactTailCount": 176,
-        "objectInventorySha256": "6ede115373aa5a025b96bdb3f330e15c82248e35e5c683e0377e0695771f3df0",
+        "objectInventorySha256": "09486819da3f4d8167627e23105d849dd81dbe22cb26f0951e61fed0b0529778",
         "tail": [
           {
             "file": "db/platform/migrations/20261219231800_order_refund_balance.sql",
@@ -12,7 +12,7 @@
           },
           {
             "file": "db/platform/migrations/20261219231500_commerce_return_receipts.sql",
-            "sha256": "1e211bf243615231eb41ed5454ddf80249834439e49ca49ed10b4b85ea0400bc"
+            "sha256": "7ffb5b44eea27543d4d07bb8ed0a4dd329b07ad42b11e969cf6bd2b76acedcab"
           },
           {
             "file": "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",
@@ -1155,7 +1155,7 @@
       "bootstrap": {
         "count": 292,
         "exactTailCount": 177,
-        "objectInventorySha256": "521a243e600355e0ee1f56b54b70b6bdf555c9c92d12279ae83faac76c4bf09f",
+        "objectInventorySha256": "8de3a7bc2f0e06eebd6d24164dc30d21662658a533020c797a32627e4c3f279d",
         "tail": [
           {
             "file": "db/platform/migrations/20261219231800_order_refund_balance.sql",
@@ -1163,7 +1163,7 @@
           },
           {
             "file": "db/platform/migrations/20261219231500_commerce_return_receipts.sql",
-            "sha256": "1e211bf243615231eb41ed5454ddf80249834439e49ca49ed10b4b85ea0400bc"
+            "sha256": "7ffb5b44eea27543d4d07bb8ed0a4dd329b07ad42b11e969cf6bd2b76acedcab"
           },
           {
             "file": "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",
@@ -2330,7 +2330,7 @@
       "separate": {
         "count": 292,
         "exactTailCount": 177,
-        "objectInventorySha256": "767ba9dc01c1333b27b079b869f712a8aa5137de7014495013ff07134c9da6b9",
+        "objectInventorySha256": "6453afb7b9822671fcc36241d2f7bb6d521c16a415fa73098769914f0d093220",
         "tail": [
           {
             "file": "db/platform/migrations/20261219231800_order_refund_balance.sql",
@@ -2338,7 +2338,7 @@
           },
           {
             "file": "db/platform/migrations/20261219231500_commerce_return_receipts.sql",
-            "sha256": "1e211bf243615231eb41ed5454ddf80249834439e49ca49ed10b4b85ea0400bc"
+            "sha256": "7ffb5b44eea27543d4d07bb8ed0a4dd329b07ad42b11e969cf6bd2b76acedcab"
           },
           {
             "file": "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",
@@ -3505,7 +3505,7 @@
       "admin-managed": {
         "count": 290,
         "exactTailCount": 176,
-        "objectInventorySha256": "640e94059094ab0020857b3227be0b6380ac8edc771bf93e99d442cb0c60fab8",
+        "objectInventorySha256": "8e44e564fa662a426305f9d05996a2ae61a2c6ab014aa56586a383795cdbab81",
         "tail": [
           {
             "file": "db/platform/migrations/20261219231800_order_refund_balance.sql",
@@ -3513,7 +3513,7 @@
           },
           {
             "file": "db/platform/migrations/20261219231500_commerce_return_receipts.sql",
-            "sha256": "1e211bf243615231eb41ed5454ddf80249834439e49ca49ed10b4b85ea0400bc"
+            "sha256": "7ffb5b44eea27543d4d07bb8ed0a4dd329b07ad42b11e969cf6bd2b76acedcab"
           },
           {
             "file": "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",
@@ -4672,7 +4672,7 @@
       "admin-operator": {
         "count": 290,
         "exactTailCount": 176,
-        "objectInventorySha256": "7cecb46c6475e6dd32e1337c297f4109f0b9fa382d6bca046dd4efa9bbb07092",
+        "objectInventorySha256": "0fae4c38ddaa3f0734acbe9e9b4fb2734285a066ee1f6086f69695e6592046a2",
         "tail": [
           {
             "file": "db/platform/migrations/20261219231800_order_refund_balance.sql",
@@ -4680,7 +4680,7 @@
           },
           {
             "file": "db/platform/migrations/20261219231500_commerce_return_receipts.sql",
-            "sha256": "1e211bf243615231eb41ed5454ddf80249834439e49ca49ed10b4b85ea0400bc"
+            "sha256": "7ffb5b44eea27543d4d07bb8ed0a4dd329b07ad42b11e969cf6bd2b76acedcab"
           },
           {
             "file": "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",

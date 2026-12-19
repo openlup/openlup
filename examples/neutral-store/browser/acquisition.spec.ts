@@ -2103,11 +2103,26 @@ for (const locale of market.locales) {
     await expect(row).toContainText(sku);
     await expect(row).not.toContainText(loose);
     await row.getByRole('button', { name: isPolish(locale) ? 'Zatwierdź z pełną refundacją' : 'Approve for full refund' }).click();
+    await expect(row.locator('[name=condition]')).toBeVisible();
+    // A parcel can arrive after newer requests have displaced its approval.
+    await owner.query(`INSERT INTO public.commerce_return_requests(order_id,reason_code)
+      SELECT $1,$2 FROM generate_series(1,25)`, [orderRef, reasonCode]);
+    await page.reload();
+    await page.getByTestId('admin-tab-returns').click();
+    const queue = page.getByTestId('admin-returns-view');
+    const next = queue.getByRole('button', { name: isPolish(locale) ? 'Następna' : 'Next' });
+    await expect(next).toBeEnabled();
+    await expect(row).toHaveCount(0);
+    await next.click();
     await row.locator('[name=condition]').selectOption('opened');
     await row.locator('button[type=submit]').click();
     const received = row.locator('[data-received-at]');
     await expect(received).toBeVisible();
     const stamp = await received.getAttribute('data-received-at');
+    await queue.getByRole('button', { name: isPolish(locale) ? 'Poprzednia' : 'Previous' }).click();
+    await expect(row).toHaveCount(0);
+    await next.click();
+    await expect(received).toHaveAttribute('data-received-at', stamp!);
     expect((await call(page, 'operator.returnRecordReceipt', receipt)).replayed).toBe(true);
     expect((await call(page, 'operator.returnRecordReceipt', { ...receipt, lines: [{ orderItemId: loose, quantity: 1 }] })).code)
       .toBe('starter_return_refused');

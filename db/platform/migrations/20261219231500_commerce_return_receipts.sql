@@ -8,6 +8,30 @@ CREATE TABLE public.commerce_return_receipts (
   idempotency_key text NOT NULL UNIQUE CHECK (length(btrim(idempotency_key)) BETWEEN 8 AND 256)
 );
 
+-- Take the same request lock as the decision writer before changing any position.
+CREATE FUNCTION public.commerce_return_guard_lines()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  request_status text;
+BEGIN
+  IF TG_OP='UPDATE' AND NEW.return_request_id<>OLD.return_request_id THEN
+    RAISE EXCEPTION 'commerce_return_lines_request_changed';
+  END IF;
+  SELECT status INTO request_status FROM public.commerce_return_requests
+    WHERE id=coalesce(NEW.return_request_id,OLD.return_request_id) FOR UPDATE;
+  -- When a parent deletion cascades, there is no remaining request to protect.
+  IF NOT FOUND AND TG_OP='DELETE' THEN RETURN OLD; END IF;
+  IF request_status IS DISTINCT FROM 'requested' THEN
+    RAISE EXCEPTION 'commerce_return_lines_decided';
+  END IF;
+  IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.commerce_return_guard_lines() FROM PUBLIC;
+CREATE TRIGGER commerce_return_guard_lines BEFORE INSERT OR UPDATE OR DELETE ON public.commerce_return_lines
+  FOR EACH ROW EXECUTE FUNCTION public.commerce_return_guard_lines();
+
 -- Serialize the cumulative check across different approvals for the same order.
 -- The host authenticates the operator. Only this function writes the receipt.
 CREATE FUNCTION public.commerce_return_receive(p_request uuid, p_operator uuid, p_condition text, p_quantities jsonb, p_key text)
@@ -52,14 +76,16 @@ BEGIN
 END;
 $$;
 
--- Once received, report the frozen contents even if the request later gains a line.
+-- Once received, report the quantities stored with the receipt.
 -- The SKU is a display label from the sale, never the caller-supplied return SKU.
 CREATE FUNCTION public.commerce_return_contents(p_request uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT jsonb_build_object('lines',ARRAY(
       SELECT jsonb_build_object('orderItemId',i.id,'quantity',q.value,'sku',
         CASE WHEN o.renewal_operation_id IS NULL THEN o.metadata#>>ARRAY['orderDraftSnapshot','lines',s.idx,'sku']
-          ELSE o.metadata#>>ARRAY['cycleSnapshot','lines',s.idx,'sku'] END)
+          WHEN i.source_line_ordinal IS NULL THEN o.metadata#>>ARRAY['cycleSnapshot','lines',s.idx,'sku']
+          ELSE (SELECT line->>'sku' FROM jsonb_array_elements(o.metadata#>'{cycleSnapshot,lines}') line
+            WHERE line->>'lineOrdinal'=i.source_line_ordinal::text) END)
       FROM jsonb_each(coalesce(h.quantities,(
         SELECT jsonb_object_agg(order_item_id,quantity) FROM public.commerce_return_lines WHERE return_request_id=r.id
       ))) q
