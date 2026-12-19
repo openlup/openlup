@@ -100,10 +100,10 @@ export const paymentMethodsResult = z.object({
   methods: z.array(z.object({
     id,
     brand: id,
-    last4: trimmed(4, 4),
-    expMonth: count.max(12),
-    expYear: count,
-    isDefault: z.boolean(),
+    last4: text.regex(/^\d{4}$/u).nullable(),
+    expMonth: count.max(12).nullable(),
+    expYear: count.nullable(),
+    isDefault: z.boolean().nullable(),
   })),
   setupAvailable: z.boolean().optional(),
 });

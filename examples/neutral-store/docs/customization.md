@@ -155,6 +155,26 @@ Host admission revalidates SKU, quantity, purchase mode, cadence and terms.
 colors. The source watcher is `dev.mjs`; its host dependencies and client build
 remain separate restart/build operations.
 
+## Update an existing React account page
+
+Upgrades preserve `owned/client/src/account.tsx`. Compare it with the current
+`templates/owned-client/unit/src/account.tsx` and port the changes manually.
+Send `slide` only for a renewal date the buyer selected. Keep cadence and
+items read-only until you connect preview and apply. Label the date picker
+as the next cycle. A renewal date does not promise arrival.
+
+Show the upcoming renewal (`nextCycleAt`), scheduled charge (`chargeAt`) and
+late delivery protection only for an active subscription with a scheduled
+cycle. Paused and cancelled subscriptions can retain those dates. When
+`nextCharge.source` is `frozen_obligation`, show `nextCharge.chargeAt` as a
+pending renewal payment even after pause or cancellation. Keep receipt
+confirmation hidden without an identified, delivered replacement.
+
+In `account.paymentMethods`, handle null `last4`, `expMonth`, `expYear` and
+`isDefault` as unknown. Keep a failed read distinct from an empty list.
+A purchase provider alone cannot replace a saved method. The starter returns
+`setupAvailable: false` and `account.paymentMethodSetup` reports `unconfigured`.
+
 ## Subscription editor values
 
 In the 1.2.0 starter, `subscriptionOffers` in `owned/store.config.ts`

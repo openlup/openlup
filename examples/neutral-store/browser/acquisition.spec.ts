@@ -587,12 +587,14 @@ async function pause(page: Page, f: Purchase, locale: Locale, preset?: string) {
   if (preset) await dialog.getByLabel(copy[locale].careDuration).selectOption(preset);
   await confirm(dialog, copy[locale].carePause);
   await expect(cardFor(page, f).locator('[data-care-state]')).toHaveAttribute('data-care-state', 'paused');
+  await expect(cardFor(page, f)).not.toContainText(copy[locale].careNext);
 }
 async function cancel(page: Page, f: Purchase, locale: Locale) {
   const card = cardFor(page, f), control = card.getByRole('button', { name: copy[locale].cancelSubscription, exact: true });
   await control.click();
   if (await control.isVisible()) await control.click();
   await expect(card.locator('[data-care-state]')).toHaveAttribute('data-care-state', 'cancelled');
+  await expect(card).not.toContainText(copy[locale].careNext);
 }
 async function runCare(locale: Locale, at?: string) {
   const config = structuredClone(configurations[material.id]!);
@@ -740,7 +742,7 @@ for (const locale of market.locales) {
     const f = await purchase(page); await signIn(page, f.email, locale);
     const dialog = await open(page, f, locale, copy[locale].reschedule);
     const target = new Date(Date.now() + 40 * 86400000).toISOString().slice(0, 10);
-    await dialog.getByLabel(copy[locale].nextDelivery).fill(target);
+    await dialog.getByLabel(copy[locale].careNext).fill(target);
     await confirm(dialog, copy[locale].reschedule);
     expect((await state(f)).next_cycle_at.toISOString().slice(0, 10)).toBe(target);
   });

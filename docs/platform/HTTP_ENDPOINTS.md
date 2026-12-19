@@ -151,9 +151,9 @@ Use POST for the starter paths below. The general admission class comes from the
 | `/api/actions/account.read` | Read account, subscription and renewal views | customer | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/native-composition.ts) |
 | `/api/actions/account.orders` | List customer orders or read an owned order | customer | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/native-composition.ts) |
 | `/api/actions/account.orderDetail` | Read detail for a customer order | customer | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/native-composition.ts) |
-| `/api/actions/account.paymentMethods` | List saved customer payment methods | customer | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/native-composition.ts) |
-| `/api/actions/account.paymentMethodSetup` | Prepare a saved payment method setup intent | customer | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/native-composition.ts) |
-| `/api/actions/account.deliveryAlignmentConfirm` | Confirm receipt of an aligned replacement shipment | customer | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/native-composition.ts) |
+| `/api/actions/account.paymentMethods` | List saved methods. Unknown card details and default status are null. | customer | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/native-composition.ts) |
+| `/api/actions/account.paymentMethodSetup` | Report saved payment method setup as unconfigured | customer | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/native-composition.ts) |
+| `/api/actions/account.deliveryAlignmentConfirm` | Confirm a delivered replacement shipment with matching evidence. The fixture refuses confirmation. | customer | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/native-composition.ts) |
 | `/api/actions/account.invoice` | List invoices for an order or download a document | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
 | `/api/actions/account.consent` | Read or withdraw newsletter consent | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/native-composition.ts) |
 | `/api/actions/subscription.cancelDirect` | Cancel a subscription | customer | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/native-composition.ts) |

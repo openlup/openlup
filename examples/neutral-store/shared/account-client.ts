@@ -55,6 +55,8 @@ export function resolvePostAuthDestination(locale: Locale, returnTo: string | nu
     return parsed.origin === 'http://localhost' && allowed.includes(parsed.pathname) ? `${parsed.pathname}${parsed.search}` : account;
   } catch { return account; }
 }
+// The date picker supplies a calendar day. Both account views submit browser-local noon.
+export const renewalDateTarget = (day: string) => new Date(`${day}T12:00:00`).toISOString();
 export const requiresChargeTimingConfirmation = (sub: Pick<PortalSubscription, 'action'>, action: CareAction): boolean =>
   action === 'order_now' || action === 'reactivate' || (action === 'resume' && sub.action?.blockedReason === 'payment_expired');
 

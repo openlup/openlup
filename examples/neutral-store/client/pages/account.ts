@@ -3,7 +3,7 @@ import { careAvailability, type CareAction, type PortalSubscription } from '../.
 import type { PageContext } from '../context.ts';
 import type { CopyKey } from '../../owned/copy.ts';
 import { isRecord } from '../../shared/offer.ts';
-import { readAccountData } from '../../shared/account-client.ts';
+import { readAccountData, renewalDateTarget } from '../../shared/account-client.ts';
 import type { ActionInput, SubscriptionCancelFeedbackInput } from '../../shared/api.ts';
 import type { SubscriptionSaveOfferPresentation } from '@openlup/platform/subscriptions/contracts';
 import { isPolish, routes } from '../../shared/routes.ts';
@@ -126,8 +126,10 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
   function patchCard(card: ReturnType<typeof makeCard>) {
     const { row, evidence, actions } = card;
     evidence.hidden = actions.hidden = !card.present;
-    evidence.replaceChildren(el('p', { 'data-care-state': row.status }, `${context.t('careStatus')}: ${row.status}`),
-      el('p', {}, `${context.t('careNext')}: ${date(context, row.nextCycleAt)}`));
+    evidence.replaceChildren(el('p', { 'data-care-state': row.status }, `${context.t('careStatus')}: ${row.status}`));
+    if (row.status === 'active' && row.nextCycleAt) {
+      append(evidence, el('p', {}, `${context.t('careNext')}: ${date(context, row.nextCycleAt)}`));
+    }
     if (row.pause) append(evidence, renderValue(row.pause));
     if (row.action || context.query.get('sekcja') === 'payments' && target === row.subscriptionId) {
       append(evidence, el('section', { 'aria-label': context.t('carePayment') }, el('h4', {}, context.t('carePayment')), renderValue(row.action), renderValue(row.payment)));
@@ -283,11 +285,11 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       fields.push({ name: 'confirmedChargeTiming', label: 'careConfirmed', type: 'checkbox' });
     }
     if (action === 'pause') fields.push(duration());
-    if (action === 'slide') fields.push({ name: 'newNextCycleAt', label: 'nextDelivery', type: 'date' });
+    if (action === 'slide') fields.push({ name: 'newNextCycleAt', label: 'careNext', type: 'date' });
     const form = actionForm(context, { operation: 'subscription.command', submit: labels[action], fields,
       transform(values) {
         const common = { subscriptionRef: row.subscriptionId, action, ...values };
-        if (action === 'slide') return { ...common, newNextCycleAt: new Date(`${String(values.newNextCycleAt)}T12:00:00`).toISOString() };
+        if (action === 'slide') return { ...common, newNextCycleAt: renewalDateTarget(String(values.newNextCycleAt)) };
         if (action === 'pause') return { ...common, reason: `pause_duration=${String(values.pausePreset)}` };
         return common;
       }, onSuccess() { close(); void refresh(); },

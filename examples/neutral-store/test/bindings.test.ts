@@ -55,6 +55,7 @@ test('mapped action inputs pass the database composition’s request checks', as
   const requestConfig = { ...config, purchase: { ...config.purchase, responseFloorMs: 0 } };
   const statements: string[] = [];
   let admitSubscription = false;
+  let methods: unknown = [];
   let stopAt: string | undefined;
   const reachedLane = new Error('test reached the installed lane');
   const settings = { inventory_renewal_protection: config.inventory.renewalProtection,
@@ -82,6 +83,7 @@ test('mapped action inputs pass the database composition’s request checks', as
         commandFingerprint: 'a'.repeat(64), templateVersion: 1 } }] };
     }
     if (sql.includes('SELECT command_fingerprint')) return { rows: [{ command_fingerprint: 'a'.repeat(64) }] };
+    if (sql.includes('customer_payment_method_refs_list')) return { rows: [{ methods }] };
     if (sql.includes('customer_billing_profiles_read')) return { rows: [{ value: [] }] };
     if (sql.includes('subscription_cancel_feedback') && sql.includes('AS ready')) return { rows: [{ ready: true }] };
     if (sql.includes("r.result->>'eventId'")) return { rows: [{ event_id: reference }] };
@@ -133,6 +135,42 @@ test('mapped action inputs pass the database composition’s request checks', as
         }
       });
     }
+    await t.test('saved methods expose only known details and a purchase rail cannot set up a replacement', async () => {
+      const customer = { ...context, actor: { principalRef: reference, customerRef: reference, operatorRef: null } };
+      const rail = await composeNativeBindings('postgresql://unused.invalid/none', { secureCookies: false, originFor: () => null },
+        requestConfig, undefined, undefined, { paymentRail: { provider: 'offline', mode: 'test' } as never });
+      try {
+        for (const host of [bindings, rail]) {
+          statements.length = 0;
+          assert.deepEqual(await dispatchAction(host, 'account.paymentMethodSetup', {}, customer),
+            { ok: true, value: { status: 'unconfigured', reasonCode: 'native_prepared_attempt_store_unsupported' } });
+          assert.deepEqual(statements, []);
+        }
+        const read = () => dispatchAction(rail, 'account.paymentMethods', {}, customer);
+        assert.deepEqual(await read(), { ok: true, value: { methods: [], setupAvailable: false } });
+        methods = [
+          { id: 'one', method_kind: 'wallet', metadata: {} },
+          { id: 'expiry', method_kind: 'card', expires_at: '2032-03-31T23:59:59Z' },
+          { id: 'two', method_kind: 'card', metadata: { brand: 'Visa', last4: '1234', expMonth: 7, expYear: 2031 } },
+          { id: 'three', method_kind: 'card', metadata: { last4: 'abcd', expMonth: 2.5, expYear: 99 } },
+        ];
+        const result = await read();
+        assert.deepEqual(result, { ok: true, value: { methods: [
+          { id: 'one', brand: 'wallet', last4: null, expMonth: null, expYear: null, isDefault: null },
+          { id: 'expiry', brand: 'card', last4: null, expMonth: 3, expYear: 2032, isDefault: null },
+          { id: 'two', brand: 'Visa', last4: '1234', expMonth: 7, expYear: 2031, isDefault: null },
+          { id: 'three', brand: 'card', last4: null, expMonth: null, expYear: null, isDefault: null },
+        ], setupAvailable: false } });
+        assert.ok(result.ok && accountSchemas.paymentMethodsResult.safeParse(result.value).success);
+        for (const invalid of [null, [{}]]) {
+          methods = invalid;
+          assert.deepEqual(await read(), { ok: false, code: 'starter_payment_methods_unavailable' });
+        }
+      } finally {
+        methods = [];
+        await rail.close();
+      }
+    });
     await t.test('account requests keep legacy refusals before mutation or retained-state queries', async () => {
       const actor = { principalRef: reference, customerRef: reference, operatorRef: null };
       const care = { subscriptionRef: reference };
