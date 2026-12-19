@@ -262,3 +262,81 @@ it.each(lifecycleProfiles.flatMap(profile => [
     expect(dispatch).toHaveBeenCalledTimes(prepares);
   } finally { await h.close(); }
 }, witnessTimeout);
+
+it('replaces only the reviewed individual card after hosted setup and renews with the durable replacement', async () => {
+  const { composeCardSetup, readCardBindings } = await import('../../examples/neutral-store/host/account-card.ts');
+  const h = await lifecycleInstallation('qualified-v2');
+  try {
+    const { owner, runtime } = h, provider = 'card_rail', customer = 'fixture_customer';
+    const f = await dueSubject(h, provider), clientId = f.client, principalId = randomUUID(), subscriptionId = f.subscription;
+    const scope = { principalId, clientId };
+    await call(owner, 'subscription_delivery_alignment_set_mode', ['off']);
+    await owner.query('INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)', [principalId, `${clientId}@example.invalid`]);
+    await owner.query('UPDATE public.clients SET principal_id=$2 WHERE id=$1', [clientId, principalId]);
+    const sibling = randomUUID();
+    await owner.query('INSERT INTO public.subscriptions(id,client_id,cadence_days,next_cycle_at) VALUES($1,$2,28,$3)', [sibling, clientId, f.at(48)]);
+    const store = createPostgresPaymentMethodStore(runtime);
+    const seed = (id: string | null, reference: string) => store.upsert({ key: randomUUID(), clientId,
+      subscriptionId: id, provider, methodKind: 'card', customer, reference, mandate: null, status: 'active', active: true,
+      expiresAt: null, consent: {}, payload: {} });
+    const first = await seed(subscriptionId, 'old');
+    await seed(sibling, 'sibling');
+    await seed(null, 'default');
+    const revoked = await seed(null, 'revoked');
+    await call(runtime, 'payment_method_ref_deactivate', [randomUUID(), revoked.id, 'revoked', {}]);
+    const setupMethod = vi.fn(async () => ({ kind: 'ready', setupRef: 'hosted', replayed: false,
+      handoff: { kind: 'redirect', url: 'https://collect.example.test/start' } } as const));
+    const execute = vi.fn<RenewalPaymentRail['execute']>(async () => ({ status: 'pending', externalAttemptRef: 'attempt' }));
+    const adapter = { accountScope: { mode: 'test', accountRef: 'merchant' }, methodPort: { setupMethod },
+      capabilities: { providerKind: provider, unattended: 'supported', readback: 'supported' }, attemptPort: { execute } } as never;
+    const input = { subscriptionId, methodId: first.id, requestId: randomUUID(), phase: 'confirm' as const };
+    const completed = { ...input, customer, clientId, provider, accountRef: 'merchant', mode: 'test' as const,
+      status: 'verified' as const, reference: 'replacement', expiresAt: f.at(24 * 365), unattended: true as const };
+    const read = vi.fn<import('../../examples/neutral-store/host/account-card.ts').HostedCardSetup['read']>();
+    const setup = composeCardSetup(runtime, { adapter, provider, mode: 'test' }, {
+      adapter, redirectOrigin: 'https://collect.example.test', read,
+    })!;
+    const bindings = () => readCardBindings(runtime, scope, [subscriptionId, sibling], setup.provider);
+    expect((await bindings()).get(subscriptionId)).toMatchObject({ kind: 'individual', methodId: first.id });
+    const start = { ...input, phase: 'start' as const };
+    expect(await setup.execute({ ...scope, principalId: randomUUID() }, start)).toMatchObject({ status: 'unavailable' });
+    expect(setupMethod).not.toHaveBeenCalled();
+    for (let n = 0; n < 2; n++) expect(await setup.execute(scope, start)).toEqual({ status: 'ready', setupUrl: 'https://collect.example.test/start' });
+    expect(setupMethod.mock.calls[0]).toEqual(setupMethod.mock.calls[1]);
+    expect(setupMethod).toHaveBeenCalledWith(expect.objectContaining({ customer,
+      metadata: expect.objectContaining({ clientId, subscriptionId, methodId: first.id, requestId: input.requestId }) }));
+    read.mockResolvedValueOnce({ status: 'cancelled' });
+    expect(await setup.execute(scope, input)).toEqual({ status: 'cancelled' });
+    const confirm = { ...input, requestId: randomUUID() };
+    await setup.execute(scope, { ...confirm, phase: 'start' });
+    const verified = { ...completed, requestId: confirm.requestId };
+    for (const change of [{ customer: 'foreign' }, { requestId: input.requestId }, { accountRef: 'other' },
+      { subscriptionId: sibling }, { reference: 'sibling' }, { reference: 'revoked' }]) {
+      read.mockResolvedValueOnce({ ...verified, ...change });
+      expect(await setup.execute(scope, confirm)).toMatchObject({ status: 'unavailable' });
+    }
+    const reader = createPostgresRecordedSubscriptionMethodReader(runtime);
+    expect(await reader.read(subscriptionId)).toMatchObject({ methodRef: 'old' });
+    read.mockImplementationOnce(async () => { await seed(null, 'rotated'); return verified; });
+    await setup.execute(scope, confirm); // lose the response after commit
+    expect(await setup.execute(scope, confirm)).toEqual({ status: 'replaced' });
+    expect(await setup.execute(scope, input)).toEqual({ status: 'unavailable' });
+    expect((await store.read(provider, 'rotated'))?.active).toBe(true);
+    expect((await store.read(provider, 'revoked'))?.active).toBe(false);
+    const replacement = await store.read(provider, verified.reference);
+    expect(replacement).toMatchObject({ active: true, client_id: clientId, subscription_id: subscriptionId, raw_provider_payload: {} });
+    expect((await bindings()).get(subscriptionId)).toMatchObject({ kind: 'individual', methodId: replacement!.id });
+    expect(await reader.read(sibling)).toMatchObject({ methodRef: 'sibling' });
+    expect(execute).not.toHaveBeenCalled();
+    const { loadDueProviderMethods } = await import('../../examples/neutral-store/host/scheduled-renewal.ts');
+    const due = await loadDueProviderMethods(runtime, f.at(0));
+    const recorded = await reader.read(subscriptionId);
+    expect(due.get(subscriptionId)).toMatchObject({ methodRef: verified.reference, customerRef: customer });
+    expect(recorded).toMatchObject({ kind: 'recorded', methodRef: verified.reference });
+    await scheduledRenewal(h, runtime, () => f.at(0), due.get(subscriptionId)!.methodRef, execute, 'card-setup')();
+    expect(execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ paymentMethodRef: verified.reference }));
+    await call(runtime, 'payment_method_ref_deactivate', [randomUUID(), replacement!.id, 'revoked', {}]);
+    expect(await setup.execute(scope, confirm)).toEqual({ status: 'unavailable' });
+    expect((await store.read(provider, verified.reference))?.active).toBe(false);
+  } finally { await h.close(); }
+}, witnessTimeout);

@@ -4,7 +4,7 @@ import { configurations } from '../owned/store.config.ts';
 import { configuredLocales } from '../shared/locales.ts';
 import { routes } from '../shared/routes.ts';
 import {
-  addressRemedy, careEffect, chargeTimingDate, createCareWriteTracker, evaluateStarterSubscriptionAction, friendlyAccountError, needsUSAddressRegion,
+  cardReplacement, type CardChange, addressRemedy, careEffect, chargeTimingDate, createCareWriteTracker, evaluateStarterSubscriptionAction, friendlyAccountError, needsUSAddressRegion,
   normalizeOptionalFields, requiresChargeTimingConfirmation, resolveOrderRecoveryRoute, resolvePostAuthDestination, safeAccountReturn,
   shouldInvalidateSaveOffer, startOrderRecovery, submitCareCommand, timelineEventLabel,
 } from '../shared/account-client.ts';
@@ -530,4 +530,42 @@ test('actWithNewKey surfaces starter_request_aborted on caller AbortSignal and s
   } finally {
     Object.defineProperty(globalThis, 'fetch', { configurable: true, value: originalFetch });
   }
+});
+
+test('hosted setup stays transient, needs confirmation and retries the same request after a lost reply', async t => {
+  const calls: Array<{ phase: string; requestId: string }> = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    const input = JSON.parse(String(init.body));
+    calls.push(input);
+    if (calls.length === 3) throw new Error('lost response');
+    return Response.json({ ok: true, value: input.phase === 'start'
+      ? { status: 'ready', setupUrl: 'https://collect.example.test/start' }
+      : { status: 'replaced' } });
+  });
+  const sub = { subscriptionId: 'original', cardBinding: { kind: 'individual', methodId: 'card' } } as const;
+  let previous: CardChange | undefined, reloads = 0;
+  const view = (binding: PortalSubscription['cardBinding'] = sub.cardBinding) =>
+    cardReplacement({ ...sub, cardBinding: binding }, 'en', previous, value => { previous = value; }, () => reloads++)!;
+  assert.equal(view({ kind: 'group' }).run, undefined);
+  assert.match(view({ kind: 'group' }).hint, /accepted checkout terms/);
+  assert.equal(view({ kind: 'unavailable' }).run, undefined);
+  await view().run!();
+  assert.ok(view().link);
+  view().cancel!.run();
+  assert.equal(view().link, undefined);
+  assert.equal(calls.length, 1);
+  await view().run!();
+  assert.equal(view({ kind: 'individual', methodId: 'other' }).link, undefined);
+  await view().run!();
+  assert.equal(reloads, 0);
+  assert.match(view().message!, /Retry/);
+  assert.equal(view().cancel, undefined);
+  await view().run!();
+  assert.equal(reloads, 1);
+  assert.equal(view({ kind: 'individual', methodId: 'new' }).message, 'Card replaced.');
+  assert.deepEqual(calls[2], calls[3]);
+  assert.deepEqual(calls.map(c => c.phase), ['start', 'start', 'confirm', 'confirm']);
+  assert.notEqual(calls[0]!.requestId, calls[1]!.requestId);
+  assert.equal(calls[1]!.requestId, calls[2]!.requestId);
+  assert.doesNotMatch(JSON.stringify(calls), /collect.example/);
 });

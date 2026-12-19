@@ -313,6 +313,56 @@ export const readPaymentMethods = (locale: Locale) =>
   actWithNewKey('account.paymentMethods', { locale });
 export const startPaymentMethodSetup = (locale: Locale, returnUrl?: string) =>
   actWithNewKey('account.paymentMethodSetup', { locale, ...(returnUrl !== undefined ? { returnUrl } : {}) });
+
+export type CardChange = {
+  methodId: string; requestId: string; url?: string | undefined; busy?: boolean; message?: string; uncertain?: boolean;
+};
+
+/** Both account views keep handoff URLs in memory and require a separate confirmation. */
+export function cardReplacement(sub: Pick<PortalSubscription, 'subscriptionId' | 'cardBinding'>, locale: Locale,
+  previous: CardChange | undefined, update: (next?: CardChange) => void, reload: () => void) {
+  const t = (en: string, pl: string) => pick([en, pl], locale);
+  const binding = sub.cardBinding;
+  if (!binding) return;
+  if (binding.kind !== 'individual') return { hint: binding.kind === 'group'
+    ? t('The accepted checkout terms bind this payment method. Changing your default cannot change it. Contact support or cancel before starting a new agreement.',
+      'Metodę płatności określają zaakceptowane warunki. Zmiana domyślnej metody jej nie zmieni. Skontaktuj się z obsługą lub anuluj subskrypcję przed zawarciem nowej umowy.')
+    : t('Card replacement is unavailable. Changing your default cannot restore a revoked card. Contact support.',
+      'Wymiana karty jest niedostępna. Zmiana domyślnej metody nie przywraca wycofanej karty. Skontaktuj się z obsługą.') };
+  const methodId = binding.methodId;
+  // Keep the terminal notice after a successful refresh changes the method ID.
+  const state = previous?.methodId === methodId || previous?.requestId === '' ? previous : undefined;
+  const url = state?.url;
+  const run = async () => {
+    const requestId = state?.requestId || createBrowserIdentifier();
+    const phase = url ? 'confirm' : 'start';
+    if (!requestId) return update({ methodId, requestId: '', message: friendlyAccountError(browserIdentifierUnavailable, locale) });
+    const target = { subscriptionId: sub.subscriptionId, methodId, requestId };
+    update({ ...target, busy: true, url });
+    const response = await act('account.paymentMethodSetup', { ...target, phase, locale }, requestId);
+    if (!response.ok && !uncertainAction(response)) return update({ methodId, requestId: '', message: friendlyAccountError(response.code, locale) });
+    if (!response.ok) return update({ ...target, url, uncertain: true,
+      message: t('No confirmation. Retry this step to check.', 'Brak potwierdzenia. Ponów ten krok, aby sprawdzić wynik.') });
+    const { status, setupUrl } = response.value;
+    if (status === 'ready' && setupUrl?.startsWith('https://')) return update({ ...target, url: setupUrl });
+    if (status === 'pending') return update({ ...target, url,
+      message: t('Waiting for the provider. Check again after setup.', 'Czekamy na operatora. Sprawdź ponownie po zapisaniu karty.') });
+    update({ methodId, requestId: '', message: status === 'replaced'
+      ? t('Card replaced.', 'Karta została wymieniona.')
+      : status === 'cancelled' ? t('Setup cancelled.', 'Anulowano konfigurację.')
+        : t('Replacement unavailable. Review this agreement or contact support.', 'Wymiana niedostępna. Sprawdź umowę lub skontaktuj się z obsługą.') });
+    if (status !== 'cancelled') reload();
+  };
+  return {
+    hint: t('Only future renewals of this subscription will change. No purchase now. Your default and other agreements stay unchanged. Replacement does not revoke the old card.',
+      'Zmiana obejmuje tylko przyszłe odnowienia tej subskrypcji. Teraz nic nie kupujesz. Domyślna metoda i pozostałe umowy nie zmienią się. Wymiana nie unieważnia starej karty.'),
+    message: state?.message, busy: state?.busy, run,
+    label: url ? t('Confirm replacement', 'Potwierdź wymianę') : t('Replace card', 'Wymień kartę'),
+    link: !state?.uncertain && url && { url, text: t('Set up the card in a new tab, then return here', 'Zapisz kartę w nowej karcie przeglądarki i wróć tutaj') },
+    cancel: url && !state?.busy && !state?.uncertain ? { label: t('Cancel', 'Anuluj'), run: () => update() } : undefined,
+  };
+}
+
 export const confirmDeliveryAlignment = (input: { subscriptionRef: string; shipmentRef: string; locale: Locale }) =>
   actWithNewKey('account.deliveryAlignmentConfirm', { ...input, deliveredConfirmed: true as const });
 export async function requestCustomerOtp(email: string): Promise<{ ok: boolean; status: number; code?: string; retryAfterSeconds?: number }> {

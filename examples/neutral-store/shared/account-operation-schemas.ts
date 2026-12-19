@@ -115,12 +115,15 @@ export const paymentMethodsResult = z.object({
   setupAvailable: z.boolean().optional(),
 });
 
-export const paymentMethodSetupInput = z.strictObject({
+export const cardReplacementInput = z.strictObject({
+  subscriptionId: uuid, methodId: uuid, requestId: uuid, phase: z.enum(['start', 'confirm']), locale,
+});
+export const paymentMethodSetupInput = cardReplacementInput.or(z.strictObject({
   returnUrl: trimmed(1, 320).optional(),
   locale,
-});
+}));
 export const paymentMethodSetupResult = z.object({
-  status: z.enum(['ready', 'unconfigured']),
+  status: z.enum(['ready', 'unconfigured', 'pending', 'cancelled', 'replaced', 'unavailable']),
   setupUrl: nullableText.optional(),
   setupToken: nullableText.optional(),
   reasonCode: nullableText.optional(),

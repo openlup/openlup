@@ -114,6 +114,17 @@ test('mapped action inputs pass the database composition’s request checks', as
     }
     if (sql.includes('SELECT command_fingerprint')) return { rows: [{ command_fingerprint: 'a'.repeat(64) }] };
     if (sql.includes('customer_payment_method_refs_list')) return { rows: [{ methods }] };
+    if (sql.includes('subscription_method_health_read(s.id) AS health')) return { rows: [{ id: reference, eligible: true, health: {
+      payment_method_ref_id: reference, provider_method_ref: 'original', provider_customer_ref: 'customer',
+      provider_kind: 'fixture', method_kind: 'card', consent_snapshot: {},
+    } }] };
+    if (sql.includes('payment_method_setup_resolve_owner')) return { rows: [{ response: {
+      clientId: reference, subscriptionId: reference, providerCustomerRef: 'customer',
+    } }] };
+    if (sql.includes('payment_provider_event_ingest')) return { rows: [{ response: { paymentEvent: {
+      id: reference, paymentIntentId: null, paymentAttemptId: null, replayed: true, occurredAt: '2026-01-01T00:00:00Z',
+    } } }] };
+    if (sql.includes('payment_control_mark_setup_event_processed')) return { rows: [{ response: { setupEventProcessed: { updated: false } } }] };
     if (sql.includes('customer_billing_profiles_read')) return { rows: [{ value: [] }] };
     if (sql.includes('subscription_cancel_feedback') && sql.includes('AS ready')) return { rows: [{ ready: true }] };
     if (sql.includes("r.result->>'eventId'")) return { rows: [{ event_id: reference }] };
@@ -181,6 +192,39 @@ test('mapped action inputs pass the database composition’s request checks', as
           groups: [{ cadenceDays: 28, status: 'pending' }, { cadenceDays: 56, status: 'refund_required' }],
         } } });
       }
+    });
+    await t.test('only hosted collection can offer replacement and a late registration cannot upsert a saved card', async () => {
+      const customer = { ...context, actor: { principalRef: reference, customerRef: reference, operatorRef: null } };
+      let handoff: unknown = { kind: 'redirect', url: 'https://collect.example.test/start' };
+      const receivedAt = '2026-01-01T00:00:00Z';
+      const adapter = { accountScope: { mode: 'test', accountRef: 'merchant' },
+        capabilities: { providerKind: 'fixture', unattended: 'supported', readback: 'supported' },
+        methodPort: { setupMethod: async () => ({ kind: 'ready', setupRef: 'setup', handoff, replayed: false }) },
+        verifyPort: { verifyAndNormalize: async () => ({
+          provider: 'fixture', providerEventId: 'earlier-setup', fingerprint: 'b'.repeat(64), providerOccurredAt: receivedAt,
+          kind: 'method', outcome: 'registered', methodRef: 'original', setupRef: 'earlier', intentRef: null,
+          reusableMethod: { providerCustomerRef: 'customer', providerMethodRef: 'original', methodKind: 'card', status: 'active' },
+        }) },
+      } as never;
+      const host = await composeNativeBindings('postgresql://unused.invalid/none', { secureCookies: false, originFor: () => null },
+        requestConfig, undefined, undefined, { paymentAdapter: adapter, paymentRailMode: 'test', cardSetup: {
+          adapter, redirectOrigin: 'https://collect.example.test', read: async () => ({ status: 'pending' }),
+        } });
+      try {
+        const input = { subscriptionId: reference, methodId: reference, requestId: reference };
+        const run = () => dispatchAction(host, 'account.paymentMethodSetup', { ...input, phase: 'start' }, customer);
+        assert.deepEqual(await run(), { ok: true, value: { status: 'ready', setupUrl: 'https://collect.example.test/start' } });
+        for (handoff of [{ kind: 'redirect', url: 'https://other.example.test/start' }, { kind: 'client-confirmed', payload: 'transient' }]) {
+          assert.deepEqual(await run(), { ok: true, value: { status: 'unavailable' } });
+        }
+        assert.deepEqual(await dispatchAction(host, 'account.paymentMethodSetup', { ...input, phase: 'confirm' }, customer),
+          { ok: true, value: { status: 'pending' } });
+        statements.length = 0;
+        const result = await host.paymentWebhook!.receive({ rawBody: Buffer.from('{}'), headers: {}, receivedAt });
+        assert.equal(result.status, 200);
+        assert.ok(statements.some(sql => sql.includes('payment_control_mark_setup_event_processed')));
+        assert.ok(!statements.some(sql => sql.includes('payment_method_ref_')));
+      } finally { await host.close(); }
     });
     await t.test('saved methods expose only known details and a purchase rail cannot set up a replacement', async () => {
       const customer = { ...context, actor: { principalRef: reference, customerRef: reference, operatorRef: null } };

@@ -73,8 +73,8 @@ export const nativeLimits: readonly NativeLimit[] = [
   {
     id: 'N6', actions: ['realPayment', 'setupPaymentMethod', 'replaceCard'], code: 'native_prepared_attempt_store_unsupported',
     explanation: {
-      en: 'This starter selects sandbox payments. Native card provider payments and method setup require the complete database catalogue and explicit host composition; these starter actions remain unconfigured.',
-      pl: 'Ten starter wybiera płatności testowe. Natywne płatności kartą i konfiguracja metod wymagają pełnego katalogu bazy i jawnej kompozycji hosta; te akcje startera pozostają nieskonfigurowane.',
+      en: 'Standalone card setup is unavailable. Check your subscriptions for eligible replacements. Provider payments require the complete database catalogue and explicit host configuration.',
+      pl: 'Nie można dodać osobnej karty. Sprawdź możliwość wymiany przy subskrypcji. Płatności przez operatora wymagają pełnego katalogu bazy i konfiguracji hosta.',
     },
   },
   {
