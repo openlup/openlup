@@ -6,6 +6,7 @@
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
     "tests/postgres/accountSupportOperatorAuthority.test.ts": [
+      "@starter",
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
     "tests/postgres/accountSupportReads.test.ts": [
