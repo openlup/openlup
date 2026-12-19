@@ -2,6 +2,10 @@ import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createPostgresCommerceOmsPort } from '@openlup/platform/commerce/server/postgres';
+import { composeAdminPortalActions } from '../../examples/neutral-store/host/admin-composition.ts';
+import { composeOrderTransitions } from '../../examples/neutral-store/host/e4-composition.ts';
+import { createSessions } from '../../examples/neutral-store/host/sessions.ts';
+import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
 import { lifecycleInstallation, lifecycleProfiles, type LifecycleInstallation } from './subscriptionLifecycleClosureFixture.js';
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from '../helpers/postgresContainer.js';
 
@@ -50,6 +54,57 @@ for (const profile of lifecycleProfiles) describe(`operator order commands on ${
     return value(db, `SELECT public.payment_truth_ingest_event($1,$2,$3,$4,'captured',200,'XTS',$5,NULL,NULL,$6,'payment_failed','/recover','payment_recovered') AS value`,
       [`sandbox:${e.id}`, 'c'.repeat(64), randomUUID(), f.intent, AT, { attemptRef: id, sourceReference: e.id, sourceKind: 'accepted_event', observedStatus: 'captured', observedAt: AT, payloadFingerprint: 'b'.repeat(64) }]);
   };
+
+  it.each([
+    ['operator.cancelUnpaid', 'pending_payment', 'cancelled', 'order_cancelled'],
+    ['operator.externalRefund', 'paid', 'refunded', 'order_refunded'],
+  ] as const)('checks current Commerce authority, intent and replay for %s', async (operation, initial, status, type) => {
+    const f = await subject(initial), supervisor = randomUUID();
+    for (const id of [f.actor, supervisor]) {
+      await h.owner.query('INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)', [id, `${id}@example.invalid`]);
+      await h.owner.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+        VALUES($1,'admin','active','legacy',now())`, [id]);
+    }
+    // Even a previously admitted session must pass the live Commerce resolver again.
+    const authorizeOperator = async () => true;
+    const transition = composeOrderTransitions(h.runtime, authorizeOperator)[operation]!;
+    const admin = composeAdminPortalActions({ pool: h.runtime, sessions: createSessions(false), authorizeOperator });
+    const ctx = { actor: { operatorRef: f.actor, customerRef: null }, config: configurations.supplements!, commandKey: randomUUID() };
+    const unrostered = { ...ctx, actor: { ...ctx.actor, operatorRef: supervisor } };
+    const request = { orderRef: f.order, confirmed: true, reason: 'Reviewed case 42' };
+    const before = await snapshot(f);
+    for (const invalid of [{ confirmed: false }, { reason: '  ' }])
+      expect(await transition({ ...request, ...invalid }, ctx)).toEqual({ ok: false, code: 'starter_input_invalid' });
+    expect(await transition(request, unrostered)).toEqual({ ok: false, code: 'operator_required' });
+    expect(await admin['operator.omsAddNote']!({ orderId: f.order, note: 'Unattributed' }, unrostered))
+      .toEqual({ ok: false, code: 'operator_required' });
+    expect(await admin['operator.omsGetOrderDetail']!({ orderId: f.order }, unrostered)).toMatchObject({
+      ok: true, value: { order: { actionEligibility: { addNote: { allowed: false }, cancelOrder: { allowed: false }, markRefunded: { allowed: false } } } },
+    });
+    expect(await snapshot(f)).toEqual(before);
+    expect(await audit(f)).toEqual([]);
+    expect((await h.owner.query('SELECT id FROM public.commerce_order_notes WHERE order_id=$1', [f.order])).rows).toEqual([]);
+
+    // Drop the first reply. The same request recovers the outcome without a second effect.
+    await transition(request, ctx);
+    const after = await snapshot(f);
+    expect(await transition(request, ctx)).toMatchObject({ ok: true, replayed: true, value: { orderId: f.order, status } });
+    expect(await admin['operator.omsGetOrderDetail']!({ orderId: f.order }, ctx)).toMatchObject({
+      ok: true, value: { order: { status, operations: [{
+        type: status === 'cancelled' ? 'order_cancelled_manual' : 'order_marked_refunded',
+        actorUserId: f.actor, payload: { reason: request.reason },
+      }] } },
+    });
+    await h.owner.query("SELECT public.platform_revoke_human_membership($1,$2,'removed')", [supervisor, f.actor]);
+    expect(await transition(request, ctx)).toEqual({ ok: false, code: 'operator_required' });
+    const fresh = await subject(initial);
+    expect(await transition({ ...request, orderRef: fresh.order }, { ...ctx, commandKey: randomUUID() })).toEqual({ ok: false, code: 'operator_required' });
+    expect(await audit(fresh)).toEqual([]);
+    expect(await snapshot(f)).toEqual(after);
+    expect(await events(f)).toEqual([]);
+    expect((await h.owner.query('SELECT actor_id,operation_type,idempotency_key,payload FROM public.commerce_order_operations WHERE order_id=$1', [f.order])).rows)
+      .toEqual([{ actor_id: f.actor, operation_type: type, idempotency_key: ctx.commandKey, payload: { reason: request.reason } }]);
+  });
 
   it('keeps the actual runtime restricted and private attempts behind the owned command', async () => {
     if (profile === 'legacy') return;

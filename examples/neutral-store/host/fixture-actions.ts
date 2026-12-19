@@ -518,7 +518,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   const fxProduct = config.offer.products[0]!;
   const fxUnitMinor = fxProduct.unitPrice.amountMinor;
 
-  const fxHolds: Array<{ id: string; orderId: string; status: 'active' | 'released'; reason: 'manual_support' | 'risk_review'; note: string | null; createdAt: string; releasedAt: string | null }> = [
+  const fxHolds: Array<{ id: string; orderId: string; status: 'active' | 'released'; reason: StoreConfig['orderControls']['holdReasons'][number]['code']; note: string | null; createdAt: string; releasedAt: string | null }> = [
     { id: '12121212-1212-4121-8121-121212121212', orderId: fxOrder2, status: 'active', reason: 'manual_support', note: 'Address verification needed', createdAt: fxIso(-2), releasedAt: null },
   ];
   const fxOps: Array<{ id: string; orderId: string; type: 'hold_created' | 'support_note'; holdId: string | null; actorUserId: string | null; occurredAt: string; payload: Record<string, unknown> }> = [
@@ -682,7 +682,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
         accounting: { status: 'not_requested', invoiceId: null, invoiceRef: null, providerKind: null, providerInvoiceNumber: null, outboxStatus: null, outboxAttemptCount: null, outboxNextAttemptAt: null, outboxLastError: null, recoveryGuidance: 'none' as const, updatedAt: null },
         actionEligibility: {
           addNote: { allowed: true, reason: null },
-          createHold: { allowed: true, reason: null },
+          createHold: { allowed: !activeHolds.length, reason: activeHolds.length ? 'order_already_on_hold' : null },
           releaseHold: { allowed: activeHolds.length > 0, reason: activeHolds.length > 0 ? null : 'no_active_hold' },
           createFulfillment: { allowed: activeHolds.length === 0 && item.paymentStatus === 'succeeded', reason: activeHolds.length > 0 ? 'active_hold' : null },
           updateShippingAddress: { allowed: item.status !== 'fulfilled', reason: null },
@@ -690,8 +690,8 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
           handOff: { allowed: item.fulfillmentStatus === 'label_created', reason: null },
           recordTrackingEvent: { allowed: false, reason: 'not_handed_over' },
           cancelFulfillment: { allowed: Boolean(item.fulfillmentStatus), reason: null },
-          cancelOrder: { allowed: item.status === 'pending_payment', reason: item.status === 'pending_payment' ? null : 'order_already_paid' },
-          markRefunded: { allowed: item.status === 'paid', reason: item.status === 'paid' ? null : 'not_paid' },
+          cancelOrder: { allowed: false, reason: 'starter_binding_unavailable' },
+          markRefunded: { allowed: false, reason: 'starter_binding_unavailable' },
         },
         holds,
         operations,
@@ -732,10 +732,12 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   };
 
   actions['operator.hold'] = async payload => {
-    const id = randomUUID();
-    const orderId = String(payload.orderRef);
-    fxHolds.unshift({ id, orderId, status: 'active', reason: 'manual_support', note: typeof payload.note === 'string' ? payload.note : null, createdAt: fxIso(0), releasedAt: null });
-    return success({ contractVersion: COMMERCE_CONTRACT_VERSION, hold: { id, orderId, status: 'active', reason: 'manual_support', note: null, createdAt: fxIso(0), releasedAt: null }, operationId: randomUUID(), replayed: false });
+    const choice = config.orderControls.holdReasons.find(item => item.code === payload.reason);
+    if (!choice) return refused('starter_input_invalid');
+    const hold = { id: randomUUID(), orderId: String(payload.orderRef), status: 'active' as const, reason: choice.code,
+      note: typeof payload.note === 'string' ? payload.note : null, createdAt: fxIso(0), releasedAt: null };
+    fxHolds.unshift(hold);
+    return success({ contractVersion: COMMERCE_CONTRACT_VERSION, hold, operationId: randomUUID(), replayed: false });
   };
   actions['operator.release'] = async payload => {
     const holdRef = String(payload.holdRef);

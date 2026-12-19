@@ -120,16 +120,23 @@ export function composeAdminPortalActions(input: {
     },
 
     'operator.omsGetOrderDetail': async (payload, context) => {
-      if (!(await requireOp(context))) return refused('operator_required');
+      const actor = await resolveActor(context);
+      if (!actor) return refused('operator_required');
       const parsed = operatorSchemas.omsGetOrderDetailInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
       const detail = await oms.getOrderDetail({ orderId: parsed.data.orderId });
-      return detail ? success(detail) : refused('starter_order_not_found');
+      if (!detail) return refused('starter_order_not_found');
+      if (actor.commerceOperatorId) return success(detail);
+      const blocked = { allowed: false, reason: 'commerce_operator_required' };
+      return success({ ...detail, order: { ...detail.order, actionEligibility: {
+        ...detail.order.actionEligibility, addNote: blocked, createHold: blocked, releaseHold: blocked,
+        cancelOrder: blocked, markRefunded: blocked,
+      } } });
     },
 
     'operator.omsAddNote': async (payload, context) => {
       const actor = await resolveActor(context);
-      if (!actor) return refused('operator_required');
+      if (!actor?.commerceOperatorId) return refused('operator_required');
       const parsed = operatorSchemas.omsAddNoteInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
       try {
@@ -137,7 +144,7 @@ export function composeAdminPortalActions(input: {
           idempotencyKey: context.commandKey,
           orderId: parsed.data.orderId,
           note: parsed.data.note,
-          actorUserId: actor.commerceOperatorId ?? '',
+          actorUserId: actor.commerceOperatorId,
           metadata: {
             visibility: parsed.data.visibility,
             source: 'admin_workspace',

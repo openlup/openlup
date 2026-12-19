@@ -2104,6 +2104,23 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await expect(page.getByTestId('oms-orders-table')).toContainText('OL-1001');
   await expect(page.getByTestId('oms-orders-table')).toContainText('OL-1002');
 
+  // The fixture has no financial binding. Supply the wire replies here. PostgreSQL proves the effects.
+  const commands: Request[] = [];
+  await page.route('**/api/actions/operator.externalRefund', async route => {
+    commands.push(route.request());
+    if (commands.length === 1) return route.abort();
+    await route.fulfill({ json: { ok: true, replayed: true, value: {
+      contractVersion: 'commerce.v0', orderId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', status: 'refunded', replayed: true,
+    } } });
+  });
+  let answerCancellation!: () => void;
+  const cancellationReply = new Promise<void>(resolve => { answerCancellation = resolve; });
+  await page.route('**/api/actions/operator.cancelUnpaid', async route => {
+    await cancellationReply;
+    commands.push(route.request());
+    await route.fulfill({ json: { ok: false, code: 'starter_order_transition_conflict' } });
+  });
+
   const openOrder1 = page.getByTestId('oms-open-order-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1');
   await openOrder1.click();
   const drawer = page.getByTestId('oms-order-drawer');
@@ -2122,15 +2139,136 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await drawer.getByTestId('oms-note-form').getByRole('button', { name: 'Save note' }).click();
   await expect(drawer.getByTestId('oms-timeline')).toContainText('Confirmed courier pickup');
 
+  await expect(drawer.getByRole('button', { name: 'Record completed external refund' })).toBeDisabled();
+  const detailPath = '**/api/actions/operator.omsGetOrderDetail';
+  await page.route(detailPath, async route => {
+    if (commands.length === 3) return route.abort();
+    const response = await route.fetch();
+    const json = await response.json();
+    const order = json.value.order;
+    if (order.status === 'paid') order.actionEligibility.markRefunded = { allowed: true, reason: null };
+    if (order.status === 'pending_payment') order.actionEligibility.cancelOrder = { allowed: true, reason: null };
+    await route.fulfill({ response, json });
+  });
+  const decision = drawer.getByTestId('oms-decision');
+  const confirm = decision.getByRole('checkbox');
+  const submit = decision.locator('button[type=submit]');
+  const reason = decision.getByRole('textbox', { name: 'Reason' });
+  await drawer.getByRole('button', { name: 'Place manual hold' }).click();
+  await expect(confirm).toBeDisabled();
+  await decision.getByRole('combobox').selectOption('risk_review');
+  await confirm.check();
+  await submit.click();
+  await expect(drawer.getByRole('status')).toContainText('active');
+  await drawer.getByRole('button', { name: 'Release exact hold' }).click();
+  await expect(decision.getByRole('combobox')).toHaveValue('');
+  await expect(decision.getByRole('combobox')).toContainText('risk_review');
+  await decision.getByRole('combobox').selectOption({ index: 1 });
+  await reason.fill('Review complete');
+  await confirm.check();
+  await submit.click();
+  await expect(drawer.getByRole('status')).toContainText('released');
+  const refund = drawer.getByRole('button', { name: 'Record completed external refund' });
+  await expect(drawer.getByRole('button', { name: 'Cancel unpaid order' })).toBeDisabled();
+  await refund.click();
+  await expect(decision).toContainText('OL-1001');
+  const amount = new Intl.NumberFormat('en', { style: 'currency', currency: config.market.currency })
+    .format(config.offer.products[0]!.unitPrice.amountMinor / 100);
+  await expect(decision).toContainText(amount);
+  await expect(decision).toContainText('moves no money');
+  await reason.fill('   ');
+  await expect(submit).toBeDisabled();
+  await decision.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(decision).toBeHidden();
+  expect(commands).toHaveLength(0);
+  await refund.click();
+  await reason.fill('  External refund receipt 42  ');
+  await expect(submit).toBeDisabled();
+  await confirm.check();
+  await submit.click();
+  await expect(decision).toContainText('outcome is unknown');
+  await expect(reason).toBeDisabled();
+  // The lost reply may already be reflected in a new inspection of this order.
+  await stubFirst(page, detailPath, async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.value.order.status = 'refunded';
+    json.value.order.actionEligibility.markRefunded = { allowed: false, reason: 'already_refunded' };
+    await route.fulfill({ response, json });
+  });
+  await openOrder1.click();
+  await expect(drawer.getByRole('heading', { name: 'OL-1001 (refunded)' })).toBeVisible();
+  await expect(reason).toBeDisabled();
+  await expect(submit).toBeEnabled();
+  await submit.click();
+  await expect(drawer.getByRole('status')).toContainText('refunded');
+  expect(commands).toHaveLength(2);
+  expect(commands[0]!.postDataJSON()).toEqual({ orderRef: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
+    reason: 'External refund receipt 42', confirmed: true, locale: 'en' });
+  expect(commands[1]!.postDataJSON()).toEqual(commands[0]!.postDataJSON());
+  const key = commands[0]!.headers()['idempotency-key'];
+  expect(key).toBeTruthy();
+  expect(commands[1]!.headers()['idempotency-key']).toBe(key);
+
   const openOrder2 = page.getByTestId('oms-open-order-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2');
   await openOrder2.click();
   await expect(drawer).toContainText('OL-1002');
   await expect(drawer.getByTestId('oms-note-form').locator('input[type="text"]')).toHaveValue('');
   await expect(drawer.locator('[role="status"]')).toHaveCount(0);
   expect(await drawer.evaluate(node => node.contains(document.activeElement))).toBe(true);
+  await drawer.getByRole('button', { name: 'Cancel unpaid order' }).click();
+  await expect(decision).toContainText('OL-1002');
+  await expect(decision).toContainText('held purchase stock');
+  await expect(reason).toHaveValue('');
+  await reason.fill('Buyer requested cancellation');
+  await confirm.check();
+  const cancellation = page.waitForRequest('**/api/actions/operator.cancelUnpaid');
+  await submit.click();
+  await cancellation;
+  // An inspection completed before the command reply cannot prove a successful reread.
+  await stubFirst(page, detailPath, async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.value.order.customer.email = 'second-read@example.test';
+    json.value.order.actionEligibility.cancelOrder = { allowed: true, reason: null };
+    await route.fulfill({ response, json });
+  });
+  await openOrder2.click();
+  await expect(drawer).toContainText('second-read@example.test');
+  answerCancellation();
+  await expect(drawer.getByRole('status')).toContainText('starter_order_transition_conflict');
+  await expect(drawer.getByRole('alert')).toContainText('Reopen it');
+  await expect(drawer.getByRole('button', { name: 'Cancel unpaid order' })).toBeDisabled();
+  expect(commands).toHaveLength(3);
+  expect(commands[2]!.postDataJSON()).toMatchObject({ orderRef: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2',
+    reason: 'Buyer requested cancellation', confirmed: true });
   await page.keyboard.press('Escape');
   await expect(drawer).toBeHidden();
   await expect(openOrder2).toBeFocused();
+
+  await page.unroute(detailPath);
+  const saveNote = drawer.getByRole('button', { name: 'Save note' });
+  const hold = drawer.getByRole('button', { name: 'Place manual hold' });
+  for (const denied of [false, true]) {
+    await openOrder1.click();
+    await expect(hold).toBeEnabled();
+    if (denied) await stubFirst(page, '**/api/actions/operator.omsAddNote', route =>
+      route.fulfill({ json: { ok: false, code: 'operator_required' } }));
+    let failReread!: () => void;
+    const reread = new Promise<void>(resolve => { failReread = resolve; });
+    const pending = await stubFirst(page, detailPath, async route => { await reread; await route.abort(); });
+    await drawer.getByTestId('oms-note-form').getByRole('textbox').fill('Review shipping details');
+    await saveNote.click();
+    await expect(drawer.getByRole('status')).toContainText(denied ? 'operator_required' : 'Note added.');
+    await expect.poll(() => pending.hits).toBe(1);
+    await expect(hold).toBeDisabled();
+    failReread();
+    await expect(drawer.getByRole('alert')).toContainText('Reopen it');
+    await expect(hold).toBeDisabled();
+    await expect(saveNote).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(drawer).toBeHidden();
+  }
 
   const csvCapRes = await page.request.post(`${origin}/api/actions/operator.omsExportCsv`, {
     headers: { Origin: origin, 'X-Starter-Request': '1', 'Content-Type': 'application/json', 'Idempotency-Key': 'pw-round2-csv-cap-check-01' },

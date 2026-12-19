@@ -1,4 +1,5 @@
 import { createElement as h, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import type { StoreConfig } from '../../shared/config.ts';
 import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions } from './admin-extensions.ts';
 import { callAdminOp, formatMinorMoney, isAbortedResult } from './api.ts';
@@ -27,10 +28,12 @@ interface SummaryCounts {
 
 export function OrdersView({
   locale,
+  orderControls,
   extensions,
   onUnauthorized,
 }: {
   readonly locale: Locale;
+  readonly orderControls: StoreConfig['orderControls'];
   readonly extensions: AdminWorkspaceExtensions;
   readonly onUnauthorized: () => void;
 }) {
@@ -103,13 +106,14 @@ export function OrdersView({
     const seq = ++detailSeqRef.current;
     setMessage(null);
     const res = await callAdminOp('operator.omsGetOrderDetail', { orderId, locale }, { signal: controller.signal });
-    if (!mountedRef.current || detailSeqRef.current !== seq || activeOrderIdRef.current !== orderId || isAbortedResult(res, controller.signal)) return;
+    if (!mountedRef.current || detailSeqRef.current !== seq || activeOrderIdRef.current !== orderId || isAbortedResult(res, controller.signal)) return false;
     if (!res.ok) {
-      if (res.code === 'operator_required') { onUnauthorized(); return; }
-      setMessage(res.code);
-      return;
+      if (res.code === 'operator_required') onUnauthorized();
+      else setMessage(res.code);
+      return false;
     }
     setSelectedDetail((res.value as { order: OmsOrderDetailPayload }).order);
+    return true;
   }
 
   function closeDetail() {
@@ -219,15 +223,15 @@ export function OrdersView({
         key: selectedDetail.orderId,
         detail: selectedDetail,
         locale,
+        orderControls,
         extensions,
         restoreFocusTo: () => triggerFocusRef.current,
         onClose: closeDetail,
         onMutated: async () => {
           const orderId = selectedDetail.orderId;
           await loadOrders(page);
-          if (mountedRef.current && activeOrderIdRef.current === orderId) {
-            await openDetail(orderId, false);
-          }
+          if (!mountedRef.current || activeOrderIdRef.current !== orderId) return false;
+          return openDetail(orderId, false);
         },
       })
       : null,

@@ -478,7 +478,10 @@ export function createPostgresCommerceOmsPort(
       const opsFromLedger: OmsOperationRow[] = (opsRes.rows as RawRow[]).map((row) => ({
         id: requiredString(row.id),
         order_id: requiredString(row.order_id),
-        operation_type: requiredString(row.operation_type) as OmsOperationRow["operation_type"],
+        // The durable ledger and control plane keep their original names. Rich detail uses the manual variants.
+        operation_type: row.operation_type === "order_cancelled" ? "order_cancelled_manual"
+          : row.operation_type === "order_refunded" ? "order_marked_refunded"
+            : requiredString(row.operation_type) as OmsOperationRow["operation_type"],
         hold_id: nullableString(row.hold_id),
         actor_user_id: nullableString(row.actor_id),
         occurred_at: date(row.occurred_at),

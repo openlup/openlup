@@ -105,7 +105,7 @@ export function AdminShell({
         onClick: () => setTab(item.id),
       }, item.label)),
     ),
-    tab === 'orders' ? h(OrdersView, { locale, extensions, onUnauthorized }) : null,
+    tab === 'orders' ? h(OrdersView, { locale, orderControls: config.orderControls, extensions, onUnauthorized }) : null,
     tab === 'customers' ? h(CustomersView, { locale, extensions, onUnauthorized }) : null,
     tab === 'dunning' ? h(DunningView, { locale, onUnauthorized, canRetry: meta.capabilities.dunningRetry }) : null,
     tab === 'staff' ? h(StaffAccessView, { locale, onUnauthorized, canInvite: meta.capabilities.adminInvite,

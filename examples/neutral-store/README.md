@@ -948,6 +948,20 @@ quota and all runner guards remain unchanged.
 
 ## Unpaid cancellation and manual refund records
 
+In the installed starter, open `/admin`, inspect an order and review the order
+number, amount and effects. Enter a reason and confirm. Cancel the review to
+leave the order untouched. **Record completed external refund** records the
+whole order as refunded only after reimbursement elsewhere. It moves no money,
+sends no refund email and creates no fiscal reversal. The database-free
+preview leaves both transitions disabled.
+
+If you lose the reply after placing or releasing a hold, cancelling an order
+or recording a refund, retry that decision in the drawer. Reopen the order to
+verify its status and timeline before making another change. Missing Commerce
+access leaves order details readable and disables changes, including notes.
+To roll back the UI, restore the previous managed build. Keep the audit rows
+and verify any completed decisions in the order history.
+
 Each command and replay rechecks the human admin and resolves the existing Commerce
 operator row. Caller identities, missing confirmation, invalid reasons, stale
 order status and conflicting commands refuse. Reasons use the package's trimmed
