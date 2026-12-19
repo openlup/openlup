@@ -1816,7 +1816,9 @@ for (const locale of market.locales) {
     await owner.query('UPDATE public.subscription_cycles SET scheduled_at=$2 WHERE subscription_id=$1 AND status=\'paid\'', [f.subscriptionId,f.nextCycleAt]);
     for (const [name,value] of Object.entries({ recipientName: 'Example Customer',line1: 'Example Street 2',postalCode: '00-001',city: 'Example City',phone: '+999123456789' })) await form.locator(`[name=${name}]`).fill(value);
     await form.getByRole('button', { name: copy[locale].save, exact: true }).click();
-    await expect(form).toContainText('payment_blocked'); await accessible(form);
+    await expect(form).toContainText('payment_blocked');
+    await expect(cardFor(page, f)).toContainText(locale === 'pl' ? 'Sprawdź ponownie po zakończeniu przetwarzania.' : 'Check again after processing.');
+    await accessible(form);
   });
   for (const mode of ['one_time','subscription'] as const) test(`${locale}: recovery extension ${mode} expired-policy Pay creates one replacement and one attempt, then pays it`, async ({ page }) => {
     const f = await expiredCheckout(page, locale, mode);

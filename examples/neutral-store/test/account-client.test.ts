@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { configurations } from '../owned/store.config.ts';
 import { routes } from '../shared/routes.ts';
 import {
-  careEffect, chargeTimingDate, createCareWriteTracker, evaluateStarterSubscriptionAction, friendlyAccountError, needsUSAddressRegion,
+  addressRemedy, careEffect, chargeTimingDate, createCareWriteTracker, evaluateStarterSubscriptionAction, friendlyAccountError, needsUSAddressRegion,
   normalizeOptionalFields, requiresChargeTimingConfirmation, resolveOrderRecoveryRoute, resolvePostAuthDestination, safeAccountReturn,
   shouldInvalidateSaveOffer, startOrderRecovery, submitCareCommand, timelineEventLabel,
 } from '../shared/account-client.ts';
@@ -14,6 +14,20 @@ const baseSub: PortalSubscription = {
   editCutoffAt: '2026-12-18T12:00:00.000Z', blocker: null, action: null,
   payment: { healthState: 'healthy' }, pause: null, winback: null, saveOfferGeneration: 'a'.repeat(64),
 };
+
+test('address remedies distinguish cycle locks and invalid inputs from payment and offer errors', () => {
+  for (const [op, lock] of [['subscription.address', 'payment_blocked'], ['subscription.savedAddress', 'starter_payment_blocked']] as const) {
+    assert.match(addressRemedy(op, lock, 'en')!, /locked.*after processing/u);
+    assert.match(addressRemedy(op, lock, 'pl')!, /zablokowana/u);
+    assert.match(addressRemedy(op, 'starter_input_invalid', 'en')!, /address/u);
+    assert.equal(addressRemedy(op, 'starter_subscription_stale', 'en'), undefined);
+  }
+  assert.match(addressRemedy('subscription.savedAddress', 'starter_address_invalid', 'en')!, /Reload/u);
+  assert.match(addressRemedy('subscription.address', 'starter_input_invalid', 'en')!, /state or region/u);
+  assert.equal(addressRemedy('subscription.acceptSaveOffer', 'starter_input_invalid', 'en'), undefined);
+  assert.equal(addressRemedy('subscription.command', 'payment_blocked', 'en'), undefined);
+  assert.match(friendlyAccountError('payment_blocked', 'en'), /payment method/u);
+});
 
 test('save-offer invalidates on generation drift or non-cancellable status', () => {
   assert.equal(shouldInvalidateSaveOffer('a'.repeat(64), 'a'.repeat(64), 'active'), false);

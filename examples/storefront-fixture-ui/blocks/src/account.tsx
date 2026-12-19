@@ -8,6 +8,7 @@ import {
   accountStateAnchors,
   orderFacts, orderTarget, renewalFacts, watchAccountSession,
   addressBlocker,
+  addressRemedy,
   careEffect,
   careTarget,
   chargeTimingDate,
@@ -152,6 +153,11 @@ const accountCopy = {
 const tr = (locale: Locale, key: string) =>
   ((accountCopy as Record<string, readonly [string, string]>)[key]?.[(locale as string) === 'pl' ? 1 : 0]) ?? key;
 
+const retryLabels = {
+  'subscription.address': 'addressTitle', 'subscription.savedAddress': 'savedUse',
+  'subscription.cancelDirect': 'cancel', 'subscription.cancelFeedback': 'sendFeedback', 'subscription.acceptSaveOffer': 'acceptOffer',
+} satisfies Record<Exclude<CareWriteOp, 'subscription.command'>, keyof typeof accountCopy>;
+
 const fmtDate = (iso: string | null | undefined, locale: Locale) =>
   (iso ? new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric' }).format(new Date(iso)) : '—');
 
@@ -229,6 +235,13 @@ export function AccountView({
     return () => { active.current = false; stop(); orderDetailSeqRef.current += 1; };
   }, []);
 
+  const loaded = account !== null;
+  useEffect(() => {
+    if (!loaded) return;
+    const query = new URLSearchParams(location.search), id = query.get('sub');
+    if (id && !orderTarget(query)) document.getElementById(`subscription-${id}`)?.focus();
+  }, [loaded]);
+
   if (signedOut) {
     const returnHref = `${routes.auth[locale]}?${new URLSearchParams({ returnTo: safeAccountReturn(locale, location.search) })}`;
     return (
@@ -294,7 +307,8 @@ export function AccountView({
         const editor = account.subscriptionEditors.find(e => e.subscriptionId === sub.subscriptionId);
         const subEvents = subs.length > 1 ? events.filter(ev => !ev.entityId || ev.entityId === sub.subscriptionId) : events;
         return (
-          <div key={sub.subscriptionId} data-subscription-card={sub.subscriptionId}>
+          <div key={sub.subscriptionId} data-subscription-card={sub.subscriptionId} id={`subscription-${sub.subscriptionId}`} tabIndex={-1}>
+            <h3>{sub.subscriptionId}</h3>
             <SubscriptionCard
               addressOnly={addressOnly}
               config={config}
@@ -664,7 +678,7 @@ function SubscriptionCard({
     if (!res.result.ok) {
       onNotice(res.result.code === 'subscription_lifecycle_invalid_slide'
         ? tr(locale, 'renewalDateRefused').replace('{range}', `${care.terms.slideMinDays}–${care.terms.slideMaxDays}`)
-        : friendlyAccountError(res.result.code, locale));
+        : addressRemedy(op, res.result.code, locale) ?? friendlyAccountError(res.result.code, locale));
       if (res.result.code === 'starter_subscription_stale') await onReload();
       return;
     }
@@ -710,12 +724,12 @@ function SubscriptionCard({
             disabled={p.running}
             onClick={() => void dispatchWrite(p.op, p.input, true)}
           >
-            {tr(locale, 'retryAction')}
+            {tr(locale, 'retryAction')} — {tr(locale, p.op === 'subscription.command' ? String(p.input.action) : retryLabels[p.op])}
           </button>
         ));
   const address = <AddressEditor key={sub.careRevision} config={config} locale={locale} sub={sub}
     onNotice={onNotice} write={dispatchWrite} />;
-  if (addressOnly) return <><h3>{sub.subscriptionId}</h3>{address}{pending}</>;
+  if (addressOnly) return <>{address}{pending}</>;
 
   return (
     <>

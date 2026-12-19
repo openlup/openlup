@@ -26,6 +26,10 @@ function careRevision(row: Record<string, unknown>, pause: unknown) {
   return createHash('sha256').update(JSON.stringify([row.id, row.client_id, row.status, row.updated_at,
     row.next_cycle_at, row.cadence_days, row.edit_window_hours, row.template_version, row.shipping_saved_address_id, pause])).digest('hex');
 }
+function careCutoff(row: Record<string, unknown>) {
+  return editCutoff(typeof row.next_cycle_at === 'string' ? row.next_cycle_at : null,
+    typeof row.edit_window_hours === 'number' ? row.edit_window_hours : null);
+}
 export class CareRefusal extends Error {}
 
 /** Check inside the writer transaction. The native owner decides receipt replay
@@ -51,7 +55,7 @@ export async function checkCareRevision(db: Executor, review: {
     .readPauseWindows([String(row.id)])).get(String(row.id)) : undefined;
   if (careRevision(row, pause) !== review.revision) throw new CareRefusal('starter_subscription_stale');
   if (review.checkCutoff && row.status === 'active') {
-    const cutoff = editCutoff(typeof row.next_cycle_at === 'string' ? row.next_cycle_at : null, Number(row.edit_window_hours));
+    const cutoff = careCutoff(row);
     if (!cutoff || Date.parse(cutoff) <= (review.clock ? Date.parse(review.clock()) : Date.now())) {
       throw new CareRefusal('subscription_edit_window_closed');
     }
@@ -147,7 +151,7 @@ export async function readAccountRenewal(executor: Executor, scope: { principalI
   return { subscriptions: rows.map(row => ({ subscriptionId: row.id, status: row.status,
     careRevision: careRevision(row, row.status === 'paused' ? pauses.get(String(row.id)) : undefined), cadenceDays: row.cadence_days,
     shippingSavedAddressId: row.shipping_saved_address_id ?? null,
-    nextCycleAt: nextCycles.get(String(row.id)) ?? null, editCutoffAt: editCutoff(nextCycles.get(String(row.id)) ?? null, typeof row.edit_window_hours === 'number' ? row.edit_window_hours : null),
+    nextCycleAt: nextCycles.get(String(row.id)) ?? null, editCutoffAt: careCutoff(row),
     blocker: blockers.get(String(row.id)) ?? null, pause: pauses.get(String(row.id)) ?? null,
     winback: winback.rows.find(intent => intent.subscription_id === row.id) ?? null,
     chargeAt: charges.get(String(row.id))?.chargeAt ?? null, nextCharge: charges.get(String(row.id)) ?? null,

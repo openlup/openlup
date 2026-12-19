@@ -213,6 +213,18 @@ const eventPairs: Record<string, readonly [string, string]> = {
   delivery_late: ['Shipment delayed', 'Opóźnienie dostawy'], cycle_aligned: ['Next cycle adjusted forward', 'Kolejny cykl przesunięty do przodu'],
 };
 export const friendlyAccountError = (c: string | null | undefined, l: Locale) => pick((c && Object.hasOwn(errorPairs, c) ? errorPairs[c] : undefined) || errorPairs.default!, l);
+export function addressRemedy(op: CareWriteOp | undefined, code: string, locale: Locale) {
+  if (op !== 'subscription.address' && op !== 'subscription.savedAddress') return;
+  if (code === 'payment_blocked' || code === 'starter_payment_blocked') return friendlyAccountError('cycle_locked', locale);
+  if (code === 'starter_address_region_required') return pick(['Enter the full address with a state or region.',
+    'Wpisz pełny adres ze stanem lub regionem.'], locale);
+  if (['starter_input_invalid', 'invalid_address', 'starter_address_invalid'].includes(code)) {
+    return op === 'subscription.savedAddress'
+      ? pick(['Reload your saved addresses and choose a shipping address.', 'Wczytaj zapisane adresy ponownie i wybierz adres dostawy.'], locale)
+      : pick(['Check the delivery address, including the state or region if required, and try again.',
+        'Sprawdź adres dostawy, w tym stan lub region, jeśli jest wymagany, i spróbuj ponownie.'], locale);
+  }
+}
 export const timelineEventLabel = (e: string, l: Locale) => Object.hasOwn(eventPairs, e) ? pick(eventPairs[e]!, l) : e.replaceAll('_', ' ');
 export const recoveryStateText = (cfg: StoreConfig, s: RecoveryState, l: Locale) => (cfg.recovery ?? demoRecoveryConfiguration).states[s][l];
 export const readAccountData = (saveOfferFor?: string) => actWithNewKey('account.read', saveOfferFor ? { saveOfferFor } : {});

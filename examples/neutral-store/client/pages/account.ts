@@ -3,7 +3,7 @@ import { careAvailability, type CareAction, type PortalSubscription } from '../.
 import type { PageContext } from '../context.ts';
 import type { CopyKey } from '../../owned/copy.ts';
 import { isRecord } from '../../shared/offer.ts';
-import { addressBlocker, careEffect, careTarget, chargeTimingDate, friendlyAccountError, needsUSAddressRegion, readAccountData, renewalFacts, watchAccountSession, renewalDateTarget, requiresChargeTimingConfirmation, savedShippingAddresses, type CareWriteOp } from '../../shared/account-client.ts';
+import { addressBlocker, addressRemedy, careEffect, careTarget, chargeTimingDate, friendlyAccountError, needsUSAddressRegion, readAccountData, renewalFacts, watchAccountSession, renewalDateTarget, requiresChargeTimingConfirmation, savedShippingAddresses, type CareWriteOp } from '../../shared/account-client.ts';
 import type { ActionInput, SubscriptionCancelFeedbackInput } from '../../shared/api.ts';
 import type { SubscriptionSaveOfferPresentation } from '@openlup/platform/subscriptions/contracts';
 import { isPolish, routes } from '../../shared/routes.ts';
@@ -91,7 +91,9 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
   function invalidateOffer(card: ReturnType<typeof makeCard>) {
     if (card.interaction?.step === 'reading' || card.interaction?.step === 'offer') card.interaction = undefined;
   }
-  function careRefusal(code: string) {
+  function careRefusal(code: string, operation?: Write) {
+    const address = addressRemedy(operation, code, context.locale);
+    if (address) return refusal(context, code, address);
     if (['starter_subscription_stale', 'subscription_edit_window_closed', 'payment_blocked'].includes(code)) {
       return refusal(context, code, friendlyAccountError(code, context.locale));
     }
@@ -209,7 +211,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       if (uncertain) card.message = el('p', { role: 'status' }, isPolish(context.locale)
         ? 'Wynik jest nieznany. Ponów tę samą akcję.' : 'The result is uncertain. Retry this same action.');
       else {
-        if (!result.ok) card.message = careRefusal(result.code);
+        if (!result.ok) card.message = careRefusal(result.code, pending.operation);
         if (pending.operation === 'subscription.acceptSaveOffer'
           || result.ok && pending.operation === 'subscription.cancelDirect') card.interaction = undefined;
       }
