@@ -469,6 +469,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     : undefined;
   const webhookActivation = createInitialPurchaseActivation(pool);
   const paymentMethodStore = createPostgresPaymentMethodStore(pool);
+  let cardSetup: ReturnType<typeof composeCardSetup>;
   const activePaymentRail = options?.paymentRail
     ?? (configuredPaymentAdapter
       ? (() => {
@@ -610,18 +611,24 @@ export async function composeNativeBindings(connectionString: string, origin: Or
             if (activation?.renewalAttachment === 'pending') throw new Error('starter_renewal_attachment_pending');
           },
         };
-        const ownedComposed = ownedRailModule?.createOwnedPaymentRail?.({
-          adapters: [adapter],
-          executor: railConfig.executor,
-          railMode: railConfig.mode,
-          truth: railConfig.truth,
-          resolveMethodOwner: railConfig.resolveMethodOwner,
-          resolveSavedMethodOwner: railConfig.resolveSavedMethodOwner,
-          composeWebhook: railConfig.composeWebhook,
-          afterProcessed: railConfig.afterProcessed,
-        });
-        const rail = ownedComposed?.rails.get(adapter.capabilities.providerKind)
-          ?? createPostgresProviderPaymentRail(railConfig);
+        const createRail = (executor: PaymentProviderExecutor) => {
+          const ownedComposed = ownedRailModule?.createOwnedPaymentRail?.({
+            adapters: [adapter],
+            executor,
+            railMode: railConfig.mode,
+            truth: railConfig.truth,
+            resolveMethodOwner: railConfig.resolveMethodOwner,
+            resolveSavedMethodOwner: railConfig.resolveSavedMethodOwner,
+            composeWebhook: railConfig.composeWebhook,
+            afterProcessed: railConfig.afterProcessed,
+          });
+          return ownedComposed?.rails.get(adapter.capabilities.providerKind)
+            ?? createPostgresProviderPaymentRail({ ...railConfig, executor });
+        };
+        const rail = createRail(pool);
+        if ((options?.channelKey ?? rail.provider) === rail.provider) {
+          cardSetup = composeCardSetup(pool, rail, options?.cardSetup ?? ownedRailModule?.ownedCardSetup);
+        }
         renewalRef.current = createPostgresProviderRenewalBinding({
           enabled: true,
           channelKey: adapter.capabilities.providerKind,
@@ -659,12 +666,10 @@ export async function composeNativeBindings(connectionString: string, origin: Or
           },
           search: async () => [],
         });
-        return rail;
+        return cardSetup ? { ...rail, ingress: cardSetup.ingress(db => createRail(db).ingress) } : rail;
       })()
       : undefined);
   const channelKey = options?.channelKey ?? activePaymentRail?.provider ?? 'sandbox';
-  const cardSetup = !options?.paymentRail && channelKey === activePaymentRail?.provider
-    ? composeCardSetup(pool, activePaymentRail, options?.cardSetup ?? ownedRailModule?.ownedCardSetup) : undefined;
   // Sandbox simulator writes need the sandbox channel and no mounted provider rail, in test or live mode.
   const sandboxWrites = channelKey === 'sandbox' && !activePaymentRail;
   const offlineMixedCard = options?.paymentAdapter?.offlineMixedCard === true

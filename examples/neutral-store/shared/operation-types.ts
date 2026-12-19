@@ -193,7 +193,7 @@ const subscriptionTerms = subscriptionWindow.extend({ cadenceDays: count, templa
 const variant = z.object({ variantId: id, isAddon: z.boolean(), sortOrder: z.number().int() });
 const renewalSubscription = subscriptionWindow.extend({
   cardBinding: z.union([z.object({ kind: z.literal('individual'), methodId: uuid }),
-    z.object({ kind: z.enum(['group', 'unavailable']) })]).optional(),
+    z.object({ kind: z.enum(['group', 'unavailable']), unusable: z.boolean().optional(), methodId: uuid.optional() })]).optional(),
   careRevision: checkoutScope.optional(), cadenceDays: count.optional(),
   shippingSavedAddressId: id.nullable(), blocker: text.nullable(), pause: record.nullable(), winback: record.nullable(),
   chargeAt: date.nullable(), nextCharge: money.extend({ source: text, cadenceDays: count.optional(),

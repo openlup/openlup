@@ -113,6 +113,8 @@ test('mapped action inputs pass the database composition’s request checks', as
         commandFingerprint: 'a'.repeat(64), templateVersion: 1 } }] };
     }
     if (sql.includes('SELECT command_fingerprint')) return { rows: [{ command_fingerprint: 'a'.repeat(64) }] };
+    if (sql.includes('pg_try_advisory_lock')) return { rows: [{ acquired: true }] };
+    if (sql.includes('pg_advisory_unlock')) return { rows: [{ released: true }] };
     if (sql.includes('customer_payment_method_refs_list')) return { rows: [{ methods }] };
     if (sql.includes('subscription_method_health_read(s.id) AS health')) return { rows: [{ id: reference, eligible: true, health: {
       payment_method_ref_id: reference, provider_method_ref: 'original', provider_customer_ref: 'customer',

@@ -199,6 +199,12 @@ accepted method. Changing a default or replacing a card on one subscription
 neither revokes a card nor updates other subscriptions. Contact support
 about revocation or a new agreement when the binding cannot change.
 
+The card ID shown on a subscription is the end of its local method ID.
+Use `savedMethodUsage` to match a saved card by its full ID. An unmatched
+card has no known assignment in this view. A recorded method that cannot
+fund automatic renewals gets a separate warning even if another saved
+method works. Its cause may be unknown.
+
 To opt in, export `ownedCardSetup` implementing `HostedCardSetup` from
 `host/account-card.ts` in your `owned/payment-rail.ts`. Use the selected
 adapter instance, its scoped merchant account and mode, and an exact HTTPS
@@ -214,8 +220,16 @@ original method and request. Return only normalized fields and an opaque new
 reference. Refuse ambiguous, superseded or revoked results. The buyer confirms
 in the original tab. Only that action can link the new card. Registration
 callbacks cannot apply setup when this option is enabled. Lifecycle events
-still handle revocation. Test cancellation, lost replies, late callbacks and
-the next eligible renewal on your adapter before enabling it.
+still handle revocation.
+
+Route every payment webhook through the starter and use a session-preserving
+PostgreSQL connection. All instances sharing a provider must use the same
+configuration. The starter serializes webhook processing and confirmation
+from provider readback through commit for that provider. Bound the duration
+of `read` and ensure your provider retries HTTP 503 responses. A concurrent
+delivery or confirmation may receive 503 and must retry. Test cancellation,
+lost replies, late callbacks and the next eligible renewal on your adapter
+before enabling it.
 
 ## Subscription editor values
 

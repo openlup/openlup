@@ -4,7 +4,7 @@ import { configurations } from '../owned/store.config.ts';
 import { configuredLocales } from '../shared/locales.ts';
 import { routes } from '../shared/routes.ts';
 import {
-  cardReplacement, type CardChange, addressRemedy, careEffect, chargeTimingDate, createCareWriteTracker, evaluateStarterSubscriptionAction, friendlyAccountError, needsUSAddressRegion,
+  cardReplacement, savedMethodUsage, type CardChange, addressRemedy, careEffect, chargeTimingDate, createCareWriteTracker, evaluateStarterSubscriptionAction, friendlyAccountError, needsUSAddressRegion,
   normalizeOptionalFields, requiresChargeTimingConfirmation, resolveOrderRecoveryRoute, resolvePostAuthDestination, safeAccountReturn,
   shouldInvalidateSaveOffer, startOrderRecovery, submitCareCommand, timelineEventLabel,
 } from '../shared/account-client.ts';
@@ -549,6 +549,19 @@ test('hosted setup stays transient, needs confirmation and retries the same requ
   assert.equal(view({ kind: 'group' }).run, undefined);
   assert.match(view({ kind: 'group' }).hint, /accepted checkout terms/);
   assert.equal(view({ kind: 'unavailable' }).run, undefined);
+  for (const kind of ['group', 'unavailable'] as const) {
+    const blocked = view({ kind, unusable: true });
+    assert.match(blocked.hint, /cannot be used for automatic renewals/);
+    assert.doesNotMatch(blocked.hint, /revoked/);
+    assert.equal(blocked.run, undefined);
+    assert.doesNotMatch(view({ kind }).hint, /cannot be used/);
+  }
+  const subs = [sub, { subscriptionId: 'other', cardBinding: { kind: 'unavailable', methodId: 'second' } }] as const;
+  assert.match(view().hint, /Card ID card/);
+  assert.match(savedMethodUsage('card', subs, 'en'), /original/);
+  assert.doesNotMatch(savedMethodUsage('card', subs, 'en'), /other/);
+  assert.match(savedMethodUsage('second', subs, 'en'), /other/);
+  assert.equal(savedMethodUsage('default', subs, 'en'), '');
   await view().run!();
   assert.ok(view().link);
   view().cancel!.run();

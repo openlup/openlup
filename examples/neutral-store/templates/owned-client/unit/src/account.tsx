@@ -7,7 +7,7 @@ import {
 import {
   accountStateAnchors,
   orderFacts, orderTarget, renewalFacts, watchAccountSession,
-  cardReplacement, type CardChange,
+  cardReplacement, savedMethodUsage, type CardChange,
   addressBlocker,
   addressRemedy,
   careEffect,
@@ -482,6 +482,7 @@ export function AccountView({
                   {method.last4 && ` •••• ${method.last4}`}
                   {method.expMonth && method.expYear && ` (${String(method.expMonth).padStart(2, '0')}/${method.expYear})`}
                   {method.isDefault ? ' ★' : ''}
+                  {savedMethodUsage(method.id, subs, locale)}
                 </li>
               ))}
             </ul>
