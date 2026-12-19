@@ -6,7 +6,7 @@ import { append, el, link, button, renderValue } from '../dom.ts';
 import { field, nativeActions, refusal, type FieldSpec } from '../forms.ts';
 import { offerIssues, selectionForPage } from './storefront.ts';
 import { continuationMessage, type CheckoutContinuationText } from '../purchase.ts';
-import { continuePaymentTarget } from '../../shared/checkout-browser.ts';
+import { continuePaymentTarget, receiptAccountPath } from '../../shared/checkout-browser.ts';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import type {
   AnswerLines, CheckoutFlowSnapshot, FormOutput, LinksContent, PanelStatus, ReviewBuyer, ReviewSnapshot,
@@ -161,6 +161,9 @@ export function checkoutPage(context: PageContext): HTMLElement {
       }
       // The order's own total comes before the way to pay it.
       if (withLink) shown.push(paymentLink());
+      else if (view.copy === 'recoveryPaid' || order.status === 'paid') {
+        shown.push(link(context.t('account'), receiptAccountPath(order, routes.account[context.locale])));
+      }
     }
     return el('div', { class: 'continuation-answer' }, ...shown);
   }

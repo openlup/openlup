@@ -8,7 +8,7 @@ import type { PageContext } from '../context.ts';
 import type { CopyKey } from '../../owned/copy.ts';
 import { purchaseSummary } from '../../shared/checkout-browser.ts';
 import { isRecord } from '../../shared/offer.ts';
-import { readAccountData } from '../../shared/account-client.ts';
+import { orderFacts, orderTarget, readAccountData, readOrderDetail, safeAccountReturn } from '../../shared/account-client.ts';
 import type { Operation } from '../../shared/api.ts';
 import { isPolish, routes } from '../../shared/routes.ts';
 import { downloadInvoice } from '../invoice-download.ts';
@@ -151,16 +151,20 @@ export function callbackPage(context: PageContext): HTMLElement {
 
 /** Only an application-local owned account path survives the sign-in trip. */
 export function accountReturn(context: PageContext): string {
-  const path = new URL(routes.account[context.locale], location.origin);
-  for (const key of ['sub', 'sekcja']) { const value = context.query.get(key); if (value) path.searchParams.set(key, value); }
-  return path.pathname + path.search;
+  return safeAccountReturn(context.locale, context.query.toString());
 }
 
 /** The owned pending order supplies the target; the actor port decides recoverability. */
 export function orderPortal(context: PageContext): HTMLElement {
   const output = el('div', { 'aria-live': 'polite' });
+  const target = orderTarget(context.query);
+  const detail = el('div', { 'aria-live': 'polite' });
+  if (target) void readOrderDetail(target, context.locale).then(result => {
+    if (!result.ok) { append(detail, refusal(context, result.code)); return; }
+    append(detail, el('h3', {}, target), ...orderFacts(result.value.order, context.locale).map(text => el('p', {}, text)));
+  });
   const section = el('section', { class: 'panel', 'data-account-orders': '' }, el('h2', {}, context.t('orders')),
-    button(context.t('readStatus'), refresh), output);
+    detail, button(context.t('readStatus'), refresh), output);
   async function refresh() {
     const result = await actWithNewKey('account.orders', {});
     output.replaceChildren();
@@ -170,7 +174,7 @@ export function orderPortal(context: PageContext): HTMLElement {
       if (!isRecord(order) || typeof order.orderId !== 'string') continue;
       const orderRef = order.orderId;
       const summary = purchaseSummary(order, context.locale);
-      const card = el('article', { class: 'panel', 'data-order': order.orderId }, el('h3', {}, order.orderId),
+      const card = el('article', { class: 'panel', 'data-order': order.orderId }, el('h3', {}, link(orderRef, routes.account[context.locale] + '?order=' + encodeURIComponent(orderRef))),
         renderValue(summary.details), ...summary.lines.map(line => el('p', {}, line.text)));
       if (order.recoverableCheckout === true) append(card, actionForm(context, { operation: 'checkout.recoveryStart', submit: 'completeOrderPayment',
         input: () => ({ orderRef: order.orderId }), onSuccess(value) {

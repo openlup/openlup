@@ -193,7 +193,8 @@ const subscriptionTerms = subscriptionWindow.extend({ cadenceDays: count, templa
 const variant = z.object({ variantId: id, isAddon: z.boolean(), sortOrder: z.number().int() });
 const renewalSubscription = subscriptionWindow.extend({
   shippingSavedAddressId: id.nullable(), blocker: text.nullable(), pause: record.nullable(), winback: record.nullable(),
-  chargeAt: date.nullable(), nextCharge: money.extend({ source: text, chargeAt: date.nullable() }).nullable(),
+  chargeAt: date.nullable(), nextCharge: money.extend({ source: text, cadenceDays: count.optional(),
+    items: z.array(z.object({ sku: id, quantity: count })).optional(), chargeAt: date.nullable() }).nullable(),
   promisedArrival: z.object({ available: z.literal(false) }), action: record.nullable(), payment: record.nullable(),
   deliveryAlignment: record.nullable(), effectiveAddress: record.nullable(), saveOfferGeneration: text.nullable(),
 });

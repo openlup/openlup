@@ -6,6 +6,7 @@ import {
 } from '@openlup/platform/storefront';
 import {
   accountStateAnchors,
+  orderFacts, orderTarget, renewalFacts, watchAccountSession,
   createCareWriteTracker,
   evaluateStarterSubscriptionAction,
   friendlyAccountError,
@@ -145,33 +146,7 @@ const tr = (locale: Locale, key: string) =>
 const fmtDate = (iso: string | null | undefined, locale: Locale) =>
   (iso ? new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric' }).format(new Date(iso)) : '—');
 
-interface DetailedOrder {
-  readonly orderId: string;
-  readonly orderRef: string;
-  readonly orderNumber?: string | null;
-  readonly status: string;
-  readonly total: { readonly amountMinor: number; readonly currency: string };
-  readonly createdAt: string;
-  readonly recoverableCheckout: boolean;
-  readonly lines: readonly {
-    readonly lineId: string;
-    readonly title: string;
-    readonly quantity: number;
-    readonly unitPrice: { readonly amountMinor: number; readonly currency: string };
-    readonly total: { readonly amountMinor: number; readonly currency: string };
-  }[];
-  readonly fulfillment: {
-    readonly fulfillmentOrderId: string | null;
-    readonly status: string | null;
-    readonly trackingNumber: string | null;
-    readonly trackingTimeline: readonly {
-      readonly eventType: string;
-      readonly label: string;
-      readonly occurredAt: string | null;
-    }[];
-  } | null;
-  readonly paidActivationGaps?: readonly { readonly orderId: string; readonly paidAt: string | null }[];
-}
+type DetailedOrder = OperationValue<'account.orderDetail'>['order'];
 
 export function AccountView({
   config,
@@ -203,6 +178,7 @@ export function AccountView({
 
   const closeModal = () => {
     orderDetailSeqRef.current += 1;
+    history.replaceState(history.state, '', routes.account[locale]);
     setDetailOpen(false);
     setDetailLoading(false);
   };
@@ -229,12 +205,19 @@ export function AccountView({
       if (typeof val.totalCount === 'number') setTotalOrders(val.totalCount);
     }
     setPaymentMethods(pmRes.ok && Array.isArray(pmRes.value?.methods) ? pmRes.value.methods : null);
+    return true;
   }
 
   useEffect(() => {
     const active = { current: true };
-    void reload(active);
-    return () => { active.current = false; };
+    const stop = watchAccountSession(() => active.current);
+    const target = orderTarget(new URLSearchParams(location.search));
+    void reload(active).then(authorized => {
+      if (!active.current || !authorized || !target) return;
+      setActiveTab('orders');
+      void openOrderModal(target);
+    });
+    return () => { active.current = false; stop(); orderDetailSeqRef.current += 1; };
   }, []);
 
   if (signedOut) {
@@ -266,7 +249,7 @@ export function AccountView({
   const events = [...((account.accountEvents ?? []) as AccountTimelineEvent[])]
     .sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt));
 
-  const extensionCtx = { locale, account, onReload: () => reload() };
+  const extensionCtx = { locale, account, onReload: async () => { await reload(); } };
 
   const baseTabs: readonly { readonly id: AccountTabId; readonly label: string }[] = [
     { id: 'overview', label: tr(locale, 'tab_overview') },
@@ -278,7 +261,8 @@ export function AccountView({
     { id: 'support', label: tr(locale, 'tab_support') },
   ];
 
-  const openOrderModal = async (orderRef: string) => {
+  async function openOrderModal(orderRef: string) {
+    history.replaceState(history.state, '', routes.account[locale] + '?order=' + encodeURIComponent(orderRef));
     const seq = ++orderDetailSeqRef.current;
     setDetailOpen(true);
     setDetailLoading(true);
@@ -287,8 +271,9 @@ export function AccountView({
     if (orderDetailSeqRef.current !== seq) return;
     setDetailLoading(false);
     if (res.ok) {
-      setDetailOrder((res.value as { order: DetailedOrder }).order);
+      setDetailOrder(res.value.order);
     } else {
+      setDetailOpen(false);
       setMsg(friendlyAccountError(res.code, locale));
     }
   };
@@ -309,7 +294,7 @@ export function AccountView({
               events={subEvents}
               tracker={tracker}
               accountSeqRef={seqRef}
-              onReload={() => reload()}
+              onReload={extensionCtx.onReload}
               onNotice={setMsg}
             />
             {extensions.subscriptionCardFooter?.(sub, extensionCtx)}
@@ -604,23 +589,7 @@ function OrderDetailModal({
             <p>
               <strong>{detailOrder.orderNumber ?? detailOrder.orderRef}</strong> — {tr(locale, detailOrder.status)}
             </p>
-            {detailOrder.paidActivationGaps && detailOrder.paidActivationGaps.length > 0 && (
-              <p className="notice">{tr(locale, 'activationGapNotice')}</p>
-            )}
-            <ul>
-              {detailOrder.lines.map(line => (
-                <li key={line.lineId}>
-                  {line.title} × {line.quantity} — {formatAmount(toDisplayAmount(line.total.amountMinor, line.total.currency), { locale })}
-                </li>
-              ))}
-            </ul>
-            {detailOrder.fulfillment && (
-              <ol>
-                {detailOrder.fulfillment.trackingTimeline.map((ev, i) => (
-                  <li key={i}>{ev.label} ({fmtDate(ev.occurredAt, locale)})</li>
-                ))}
-              </ol>
-            )}
+            <ul>{orderFacts(detailOrder, locale).map((text, i) => <li key={i}>{text}</li>)}</ul>
             {extensions.orderDetailSections?.({ orderId: detailOrder.orderId }, extensionCtx)}
           </>
         )}
@@ -730,6 +699,7 @@ function SubscriptionCard({
         <strong>{tr(locale, 'status')}:</strong> {tr(locale, sub.status)}
       </p>
       {scheduled && <p><strong>{tr(locale, 'nextRenewal')}:</strong> {fmtDate(sub.nextCycleAt, locale)}</p>}
+      {renewalFacts(sub, locale).map((text, i) => <p key={i}>{text}</p>)}
       {pendingCharge && <p><strong>{tr(locale, 'pendingCharge')}:</strong> {fmtDate(pendingCharge.chargeAt, locale)}</p>}
       {scheduled && !pendingCharge && sub.chargeAt && <p><strong>{tr(locale, 'nextCharge')}:</strong> {fmtDate(sub.chargeAt, locale)}</p>}
       {scheduled && !sub.promisedArrival.available && <p>{tr(locale, 'arrivalUnknown')}</p>}

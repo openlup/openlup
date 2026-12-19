@@ -3,7 +3,7 @@ import { careAvailability, type CareAction, type PortalSubscription } from '../.
 import type { PageContext } from '../context.ts';
 import type { CopyKey } from '../../owned/copy.ts';
 import { isRecord } from '../../shared/offer.ts';
-import { readAccountData, renewalDateTarget } from '../../shared/account-client.ts';
+import { readAccountData, renewalFacts, watchAccountSession, renewalDateTarget } from '../../shared/account-client.ts';
 import type { ActionInput, SubscriptionCancelFeedbackInput } from '../../shared/api.ts';
 import type { SubscriptionSaveOfferPresentation } from '@openlup/platform/subscriptions/contracts';
 import { isPolish, routes } from '../../shared/routes.ts';
@@ -25,7 +25,7 @@ export { accountReturn, addressForm, addressOutcomeMessage, authPage, callbackPa
 
 export function accountPage(context: PageContext): HTMLElement {
   const initialAccount = readAccountData();
-  return el('div', {}, el('h1', {}, context.t('account')),
+  const page = el('div', {}, el('h1', {}, context.t('account')),
     el('p', {}, context.t('accountBody')),
     el('div', { class: 'actions' }, link(context.t('signIn'), routes.auth[context.locale] + '?' + new URLSearchParams({ returnTo: accountReturn(context) }), 'button-link'),
       link(context.t('invoices'), routes.invoices[context.locale], 'button-link secondary')),
@@ -38,6 +38,8 @@ export function accountPage(context: PageContext): HTMLElement {
     communicationChoices(context),
     nativeActions(context, ['N5', 'N6', 'N8', 'N9']),
     actionForm(context, { operation: 'auth.signOut', submit: 'signOut' }));
+  watchAccountSession(() => page.isConnected);
+  return page;
 }
 
 const labels: Record<CareAction, CopyKey> = { skip: 'careSkip', slide: 'reschedule', pause: 'carePause', resume: 'careResume',
@@ -130,6 +132,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     if (row.status === 'active' && row.nextCycleAt) {
       append(evidence, el('p', {}, `${context.t('careNext')}: ${date(context, row.nextCycleAt)}`));
     }
+    for (const text of renewalFacts(row, context.locale)) append(evidence, el('p', {}, text));
     if (row.pause) append(evidence, renderValue(row.pause));
     if (row.action || context.query.get('sekcja') === 'payments' && target === row.subscriptionId) {
       append(evidence, el('section', { 'aria-label': context.t('carePayment') }, el('h4', {}, context.t('carePayment')), renderValue(row.action), renderValue(row.payment)));

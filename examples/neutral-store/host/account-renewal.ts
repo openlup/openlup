@@ -28,7 +28,10 @@ export async function readAccountRenewal(executor: Executor, scope: { principalI
       fulfillmentEvidence: () => { throw new Error('starter_account_section_unavailable'); },
       presentation: { display: () => { throw new Error('starter_account_section_unavailable'); } } },
     additional: { readExtension: unavailable, async readNextCharges(rows) {
-      const result = await executor.query(`SELECT s.id,
+      const result = await executor.query(`SELECT s.id,s.cadence_days,
+        COALESCE(op.cycle_snapshot->'lines',to_jsonb(terms)#>'{bundle_template,lines}',
+          (SELECT jsonb_agg(jsonb_build_object('sku',l.sku,'quantity',l.quantity) ORDER BY l.line_ordinal)
+            FROM public.subscription_renewal_term_lines l WHERE l.subscription_id=s.id)) AS items,
         CASE WHEN op.id IS NULL THEN 'retained_terms' ELSE 'frozen_obligation' END AS source,
         COALESCE(op.cycle_snapshot->'pricingSnapshot'->>'totalAmountMinor',
           (SELECT sum((l->>'quantity')::bigint*(l->>'unitAmountMinor')::bigint)::text
@@ -54,7 +57,8 @@ export async function readAccountRenewal(executor: Executor, scope: { principalI
         const amountMinor = row.facts ? retainedTotal(row.facts, String(row.currency))(Number(row.amount)) : Number(row.amount);
         if (row.amount == null || !Number.isSafeInteger(amountMinor) || amountMinor < 0
           || typeof row.currency !== 'string' || !/^[A-Z]{3}$/.test(row.currency)) throw new Error('starter_account_charge_unavailable');
-        return [String(row.id), { source: row.source, amountMinor, currency: row.currency, chargeAt: row.charge_at }];
+        const items = Array.isArray(row.items) ? row.items.map(({ sku, quantity }) => ({ sku, quantity })) : [];
+        return [String(row.id), { items, cadenceDays: row.cadence_days, source: row.source, amountMinor, currency: row.currency, chargeAt: row.charge_at }];
       }));
     } },
   });

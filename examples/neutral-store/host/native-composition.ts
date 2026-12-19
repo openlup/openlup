@@ -47,7 +47,7 @@ import { resolveCustomerSessionBinding, createCapturedCustomerChallengeDelivery,
   createPostgresCustomerOtpStore, createPostgresOperatorOtpStore,
   createPostgresAccountLinkStore } from '@openlup/platform/identity';
 import { createPostgresDataGateway, createPostgresRoleFreeTransactionLane, type PgGatewayClient } from '@openlup/platform/data';
-import { createPostgresCustomerOrderHistoryReadStore, createPostgresCustomerSubscriptionSnapshotPort,
+import { type CustomerOrderHistoryRow, createPostgresCustomerOrderHistoryReadStore, createPostgresCustomerSubscriptionSnapshotPort,
   createPostgresCustomerNewsletterPreferencesPort } from '@openlup/platform/account-support';
 import type { OmsControlPlaneDetailResponse } from '@openlup/platform/commerce';
 import { createPostgresCommerceOmsControlPlane } from '@openlup/platform/commerce/server/postgres';
@@ -84,6 +84,28 @@ const refused = (code: string) => ({ ok: false as const, code });
 const success = (value: unknown) => ({ ok: true as const, value });
 const uuid = (value: unknown): value is string => typeof value === 'string'
   && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+
+// The store checks each returned row. Sum any promotion splits to check coverage of the original lines.
+function completeOrderLines(order: CustomerOrderHistoryRow, rows: CustomerOrderHistoryRow[]) {
+  const snapshot = isRecord(order.metadata) && order.metadata.quoteSnapshot;
+  const quote = isRecord(snapshot) && snapshot.quote;
+  const keyed = Array.isArray(order.purchase_lines);
+  const expected = keyed ? order.purchase_lines : isRecord(quote) && quote.lines;
+  if (!Array.isArray(expected) || !expected.length) return false;
+  const remaining = new Map<string, number>();
+  for (const line of expected) {
+    if (!isRecord(line)) return false;
+    const key = keyed ? line.lineKey : line.sku;
+    if (typeof key !== 'string' || typeof line.quantity !== 'number') return false;
+    remaining.set(key, (remaining.get(key) ?? 0) + line.quantity);
+  }
+  for (const row of rows) {
+    const key = keyed ? row.line_key : isRecord(row.variant_snapshot) && row.variant_snapshot.sku;
+    if (typeof key !== 'string') return false;
+    remaining.set(key, (remaining.get(key) ?? 0) - Number(row.quantity));
+  }
+  return [...remaining.values()].every(quantity => quantity === 0);
+}
 
 // Project the original checkout lines only for an authorized detail read. The OMS list stays a header-only read.
 export async function operatorPurchaseDetail(pool: pg.Pool, detail: OmsControlPlaneDetailResponse) {
@@ -836,17 +858,35 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     });
     const order = await store.readCustomerOrder(context.actor.customerRef, orderRef);
     if (!order) return refused('starter_order_not_found');
-    const [rawLines, fulfillments, trackingMap, opsMap, gaps] = await Promise.all([
-      store.readOrderLines(orderRef).catch(() => []),
+    const rawLines = await store.readOrderLines(orderRef).catch(() => null);
+    if (!rawLines?.length || !completeOrderLines(order, rawLines)) return refused('starter_order_lines_unavailable');
+    const [fulfillments, trackingMap, evidence, gaps, groups] = await Promise.all([
       store.readFulfillments(context.actor.customerRef, [orderRef]),
       store.readTracking([orderRef]),
-      store.readFulfillmentOperations([orderRef]),
+      store.readStatusEvidence([orderRef]),
       store.readPaidActivationGaps([orderRef]),
+      pool.query(`SELECT g.cadence_days AS "cadenceDays",g.status
+        FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id
+        CROSS JOIN LATERAL public.subscription_purchase_group_links(o.id,NULL) g
+        WHERE o.id=$1 AND c.id=$2 AND c.principal_id=$3 ORDER BY g.cadence_days`,
+      [orderRef, context.actor.customerRef, context.actor.principalRef]),
     ]);
-    const currency = String(order.currency ?? config.market.currency);
-    const tracking = trackingMap.get(orderRef)?.[0];
-    const ops = opsMap.get(orderRef) ?? [];
-    const latestParcel = fulfillments[fulfillments.length - 1];
+    const currency = String(order.currency);
+    const parcels = fulfillments.map(parcel => {
+      const tracking = trackingMap.get(orderRef)?.find(row => row.fulfillment_order_id === parcel.id);
+      return {
+        fulfillmentOrderId: String(parcel.id),
+        status: typeof parcel.status === 'string' ? parcel.status : null,
+        trackingNumber: typeof tracking?.provider_tracking_id === 'string' ? tracking.provider_tracking_id : null,
+        trackingUrl: typeof tracking?.tracking_url === 'string' ? tracking.tracking_url : null,
+        trackingTimeline: (evidence.get(orderRef) ?? []).flatMap(row =>
+          row.fulfillment_order_id === parcel.id && typeof row.local_status === 'string' ? [{
+            eventType: row.local_status, label: row.local_status.replaceAll('_', ' '),
+            occurredAt: typeof row.occurred_at === 'string' ? row.occurred_at : null,
+          }] : []),
+      };
+    });
+    const fulfillment = parcels.at(-1) ?? null;
     const gap = gaps.get(orderRef);
     return success({
       order: {
@@ -855,7 +895,11 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         orderNumber: typeof order.order_number === 'string' ? order.order_number : null,
         status: String(order.status),
         paymentStatus: typeof order.payment_status === 'string' ? order.payment_status : null,
-        fulfillmentStatus: latestParcel && typeof latestParcel.status === 'string' ? latestParcel.status : null,
+        fulfillmentStatus: fulfillment?.status ?? null,
+        ...(Array.isArray(order.purchase_lines) ? { purchaseLines: order.purchase_lines } : {}),
+        ...(Array.isArray(order.refunds) ? { refunds: order.refunds } : {}),
+        groups: groups.rows, parcels, fulfillment,
+        shippingDiscount: { amountMinor: order.shipping_discount_cents, currency },
         total: { amountMinor: Number(order.total_cents ?? 0), currency },
         ...(typeof order.subtotal_cents === 'number' ? { subtotal: { amountMinor: order.subtotal_cents, currency } } : {}),
         ...(typeof order.discount_cents === 'number' ? { discount: { amountMinor: order.discount_cents, currency } } : {}),
@@ -863,27 +907,17 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         ...(typeof order.tax_cents === 'number' ? { tax: { amountMinor: order.tax_cents, currency } } : {}),
         createdAt: String(order.created_at),
         recoverableCheckout: order.status === 'pending_payment' && order.subscription_cycle_id == null,
-        lines: rawLines.map((row, idx) => ({
-          lineId: String(row.id ?? `line-${idx}`),
+        lines: rawLines.map(row => ({
+          lineId: String(row.id),
+          ...(typeof row.line_key === 'string' ? { lineKey: row.line_key } : {}),
           skuId: typeof row.sku_id === 'string' ? row.sku_id : null,
           title: typeof row.variant_snapshot === 'object' && row.variant_snapshot && 'sku' in row.variant_snapshot
             ? String((row.variant_snapshot as { sku?: unknown }).sku ?? 'Item')
             : 'Item',
           quantity: Number(row.quantity ?? 1),
           unitPrice: { amountMinor: Number(row.unit_price_cents ?? 0), currency },
-          total: { amountMinor: Number(row.total_cents ?? 0), currency },
+          total: { amountMinor: Number(row.effective_total_cents ?? row.total_cents), currency },
         })),
-        fulfillment: latestParcel ? {
-          fulfillmentOrderId: String(latestParcel.id),
-          status: typeof latestParcel.status === 'string' ? latestParcel.status : null,
-          trackingNumber: typeof tracking?.provider_tracking_id === 'string' ? tracking.provider_tracking_id : null,
-          trackingUrl: typeof tracking?.tracking_url === 'string' ? tracking.tracking_url : null,
-          trackingTimeline: ops.map(op => ({
-            eventType: String(op.operation_type ?? 'status_update'),
-            label: String(op.operation_type ?? 'status_update').replaceAll('_', ' '),
-            occurredAt: op.occurred_at ? String(op.occurred_at) : null,
-          })),
-        } : null,
         ...(gap ? { paidActivationGaps: [gap] } : {}),
       },
     });

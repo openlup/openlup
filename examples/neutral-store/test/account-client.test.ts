@@ -55,6 +55,11 @@ test('post-auth destination rejects external or non-account redirects and priori
   assert.equal(resolvePostAuthDestination(locale, `${account}?sub=s1`, null), `${account}?sub=s1`);
   assert.equal(resolvePostAuthDestination(locale, `${cart}?mode=subscription`, null), `${cart}?mode=subscription`);
   assert.equal(resolvePostAuthDestination(locale, `${account}?sub=s1`, 'A'.repeat(43)), routes.repair[locale]);
+  const order = '44444444-4444-4444-8444-444444444444';
+  const continuation = safeAccountReturn(locale, '?order=' + order + '&token=drop');
+  assert.equal(continuation, account + '?order=' + order);
+  assert.equal(resolvePostAuthDestination(locale, continuation, null), continuation);
+  assert.equal(safeAccountReturn(locale, '?order=invalid'), account);
   assert.equal(safeAccountReturn(locale, '?sub=s1&other=drop'), `${account}?sub=s1`);
   assert.equal(resolveOrderRecoveryRoute({ orderId: 'o-1', status: 'dunning_retry' }, locale), `${routes.repair[locale]}?orderRef=o-1`);
   assert.equal(resolveOrderRecoveryRoute({ orderId: 'o-2', status: 'paid', paymentStatus: 'settled' }, locale), null);

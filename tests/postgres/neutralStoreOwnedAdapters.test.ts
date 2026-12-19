@@ -1837,6 +1837,25 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
       const principal = randomUUID();
       const customer = (await installer!.query(`UPDATE public.clients SET principal_id=$2
         WHERE id=(SELECT client_id FROM public.subscriptions WHERE id=$1) RETURNING id`, [long.id, principal])).rows[0].id;
+      if (box) {
+        const owner = { config, actor: { ...actor, principalRef: principal, customerRef: customer }, commandKey: randomUUID() };
+        const detail = await bindings.actions['account.orderDetail']({ orderRef: orderId, locale: 'en' }, owner);
+        expect(detail).toMatchObject({ ok: true, value: { order: { orderId, total: { amountMinor: 6434 },
+          groups: [28, 56].map(cadenceDays => ({ cadenceDays, status: 'active' })),
+          purchaseLines: expect.arrayContaining([expect.objectContaining({ mode: 'subscription', cadenceDays: 56 })]),
+        } } });
+        const { orderDetailResult } = await installed('shared/account-operation-schemas.ts');
+        orderDetailResult.parse(detail.value);
+        expect(await bindings.actions['account.orderDetail']({ orderRef: orderId, locale: 'en' },
+          { ...owner, actor: { ...owner.actor, principalRef: randomUUID() } }))
+          .toEqual({ ok: false, code: 'starter_order_not_found' });
+        const { readAccountRenewal } = await installed('host/account-renewal.ts');
+        const { subscriptions } = await readAccountRenewal(runtime, { principalId: principal, clientId: customer });
+        expect(subscriptions).toEqual(expect.arrayContaining([28, 56].map(cadenceDays => expect.objectContaining({
+          nextCharge: expect.objectContaining({ cadenceDays, amountMinor: cadenceDays === 28 ? 5500 : 1500,
+            items: expect.arrayContaining([expect.objectContaining({ sku: expect.any(String) })]) }),
+        }))));
+      }
       if (!box) {
         await rotateDefault();
         expect(await paymentEvent(capture, true)()).toMatchObject({ status: 200 });
@@ -1976,6 +1995,11 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
       const customerRef = (await installer!.query(`UPDATE public.clients SET principal_id=$2
         WHERE id=(SELECT client_id FROM public.subscriptions WHERE id=$1) RETURNING id`, [sub, principalRef])).rows[0].id;
       const editor = { config, actor: { principalRef, customerRef, operatorRef: null }, commandKey: randomUUID() };
+      const history = await bindings.actions['account.orderDetail']({ orderRef, locale: 'en' }, editor);
+      expect(history).toMatchObject({ ok: true, value: { order: { orderId: orderRef, total: { amountMinor: 6434 },
+        discount: { amountMinor: 500 }, tax: { amountMinor: 434 }, groups: [],
+        purchaseLines: expect.arrayContaining([expect.objectContaining({ mode: 'one_time' })]),
+      } } });
       const edit = (first: string, version: number) => ({
         subscriptionId: sub, expectedTemplateVersion: version, action: 'edit_checkout_bundle', bundleLineKey: 'box',
         choices: [{ sku: first, quantity: 2 }, { sku: sample, quantity: 4 }],
