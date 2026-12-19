@@ -79,6 +79,7 @@ const accountCopy = {
   status: ['Status', 'Status'],
   nextRenewal: ['Next renewal', 'Kolejne odnowienie'],
   nextCharge: ['Next charge', 'Kolejne obciążenie'],
+  pendingCharge: ['Pending renewal payment', 'Oczekująca płatność za odnowienie'],
   arrivalUnknown: ['No arrival date has been promised.', 'Termin doręczenia nie został potwierdzony.'],
   renewalDate: ['New renewal date', 'Nowa data odnowienia'],
   cadenceDays: ['days', 'dni'],
@@ -715,6 +716,8 @@ function SubscriptionCard({
   }
 
   const careStateAnchor = statusAnchor(sub.status);
+  const scheduled = sub.status === 'active' && sub.nextCycleAt !== null;
+  const pendingCharge = sub.nextCharge?.source === 'frozen_obligation' ? sub.nextCharge : null;
   const alignmentProtected = (sub as { deliveryAlignment?: { state?: string } | null }).deliveryAlignment?.state === 'protected';
   const cancelAnchor = { [attribute.action]: action.cancel_subscription };
 
@@ -723,10 +726,11 @@ function SubscriptionCard({
       <p data-care-state={sub.status} {...(careStateAnchor ? { [attribute.state]: careStateAnchor } : {})}>
         <strong>{tr(locale, 'status')}:</strong> {tr(locale, sub.status)}
       </p>
-      <p><strong>{tr(locale, 'nextRenewal')}:</strong> {fmtDate(sub.nextCycleAt, locale)}</p>
-      <p><strong>{tr(locale, 'nextCharge')}:</strong> {fmtDate(sub.chargeAt, locale)}</p>
-      {!sub.promisedArrival.available && <p>{tr(locale, 'arrivalUnknown')}</p>}
-      {alignmentProtected && (
+      {scheduled && <p><strong>{tr(locale, 'nextRenewal')}:</strong> {fmtDate(sub.nextCycleAt, locale)}</p>}
+      {pendingCharge && <p><strong>{tr(locale, 'pendingCharge')}:</strong> {fmtDate(pendingCharge.chargeAt, locale)}</p>}
+      {scheduled && !pendingCharge && sub.chargeAt && <p><strong>{tr(locale, 'nextCharge')}:</strong> {fmtDate(sub.chargeAt, locale)}</p>}
+      {scheduled && !sub.promisedArrival.available && <p>{tr(locale, 'arrivalUnknown')}</p>}
+      {scheduled && alignmentProtected && (
         <p className="notice" {...{ [attribute.state]: accountStateAnchors.delivery_protected }}>
           {tr(locale, 'protectedCycle')}
         </p>

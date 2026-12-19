@@ -1421,6 +1421,7 @@ test.describe(() => {
           const json = await response.json();
           const sub = json.value.renewal.subscriptions[0];
           sub.chargeAt = sub.nextCharge.chargeAt = '2027-01-25T12:00:00.000Z';
+          if (sub.status === 'paused') sub.nextCharge.source = 'frozen_obligation';
           await route.fulfill({ response, json });
         });
         await page.goto(base + '/api/fixtures/state/account.delivery_late');
@@ -1450,9 +1451,18 @@ test.describe(() => {
         await card.getByRole('button', { name: 'Cancel subscription' }).click();
         await card.getByRole('button', { name: 'Proceed to cancel' }).click();
         await expect(card.locator('[data-care-state="cancelled"]')).toBeVisible();
+        const schedule = /Next renewal|Next charge|Late delivery protection|No arrival date has been promised/u;
+        await expect(card).not.toContainText(schedule);
+        await expect(card).not.toContainText(/Feb 20, 2027|Jan 25, 2027/u);
         expect(writes).toHaveLength(2);
         expect(writes[1]!.url()).toBe(base + actionPath('subscription.cancelDirect'));
         expect(writes[1]!.postDataJSON()).toEqual({ subscriptionRef });
+
+        await page.goto(base + '/api/fixtures/state/account.delivery_late');
+        await card.getByRole('button', { name: 'Pause', exact: true }).click();
+        await expect(card.locator('[data-care-state="paused"]')).toBeVisible();
+        await expect(card).not.toContainText(schedule);
+        await expect(card).toContainText('Pending renewal payment: Jan 25, 2027');
       });
     });
 
