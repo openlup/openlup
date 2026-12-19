@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { configurations } from '../owned/store.config.ts';
+import { configuredLocales } from '../shared/locales.ts';
 import { routes } from '../shared/routes.ts';
 import {
-  createCareWriteTracker, evaluateStarterSubscriptionAction, friendlyAccountError, needsUSAddressRegion,
+  addressRemedy, careEffect, chargeTimingDate, createCareWriteTracker, evaluateStarterSubscriptionAction, friendlyAccountError, needsUSAddressRegion,
   normalizeOptionalFields, requiresChargeTimingConfirmation, resolveOrderRecoveryRoute, resolvePostAuthDestination, safeAccountReturn,
   shouldInvalidateSaveOffer, startOrderRecovery, submitCareCommand, timelineEventLabel,
 } from '../shared/account-client.ts';
@@ -14,6 +15,23 @@ const baseSub: PortalSubscription = {
   editCutoffAt: '2026-12-18T12:00:00.000Z', blocker: null, action: null,
   payment: { healthState: 'healthy' }, pause: null, winback: null, saveOfferGeneration: 'a'.repeat(64),
 };
+
+for (const locale of configuredLocales) test(`${locale}: address remedies distinguish cycle locks and invalid inputs from payment and offer errors`, () => {
+  const expected = {
+    en: { lock: /locked.*after processing/u, address: /address/u, saved: /Reload/u, region: /state or region/u, payment: /payment method/u },
+    pl: { lock: /zablokowana.*po zakończeniu przetwarzania/u, address: /adres/u, saved: /Wczytaj/u, region: /stan lub region/u, payment: /metodę płatności/u },
+  }[locale];
+  for (const [op, lock] of [['subscription.address', 'payment_blocked'], ['subscription.savedAddress', 'starter_payment_blocked']] as const) {
+    assert.match(addressRemedy(op, lock, locale)!, expected.lock);
+    assert.match(addressRemedy(op, 'starter_input_invalid', locale)!, expected.address);
+    assert.equal(addressRemedy(op, 'starter_subscription_stale', locale), undefined);
+  }
+  assert.match(addressRemedy('subscription.savedAddress', 'starter_address_invalid', locale)!, expected.saved);
+  assert.match(addressRemedy('subscription.address', 'starter_input_invalid', locale)!, expected.region);
+  assert.equal(addressRemedy('subscription.acceptSaveOffer', 'starter_input_invalid', locale), undefined);
+  assert.equal(addressRemedy('subscription.command', 'payment_blocked', locale), undefined);
+  assert.match(friendlyAccountError('payment_blocked', locale), expected.payment);
+});
 
 test('save-offer invalidates on generation drift or non-cancellable status', () => {
   assert.equal(shouldInvalidateSaveOffer('a'.repeat(64), 'a'.repeat(64), 'active'), false);
@@ -63,6 +81,19 @@ test('post-auth destination rejects external or non-account redirects and priori
   assert.equal(safeAccountReturn(locale, '?sub=s1&other=drop'), `${account}?sub=s1`);
   assert.equal(resolveOrderRecoveryRoute({ orderId: 'o-1', status: 'dunning_retry' }, locale), `${routes.repair[locale]}?orderRef=o-1`);
   assert.equal(resolveOrderRecoveryRoute({ orderId: 'o-2', status: 'paid', paymentStatus: 'settled' }, locale), null);
+});
+
+for (const locale of configuredLocales) test(`${locale}: expired-payment resume confirms the same cadence date as the review, even after a missed cycle`, () => {
+  const now = Date.parse('2027-01-01T12:00:00Z');
+  for (const [next, expected] of [['2027-01-08', '2027-01-08'], ['2026-12-25', '2027-02-19']] as const) {
+    const sub = { ...baseSub, status: 'paused', action: { blockedReason: 'payment_expired' },
+      nextCycleAt: next + 'T12:00:00Z', cadenceDays: 56 };
+    const date = new Date(expected + 'T12:00:00Z').toLocaleDateString(locale, { dateStyle: 'medium' });
+    assert.equal(chargeTimingDate(sub, 'resume', 2, locale, now), date);
+    assert.ok(careEffect(sub, 'resume', locale, now).includes(date));
+    assert.equal(chargeTimingDate(sub, 'reactivate', 2, locale, now),
+      new Date('2027-01-03T12:00:00Z').toLocaleDateString(locale, { dateStyle: 'medium' }));
+  }
 });
 
 test('charge-timing confirmation blocks order_now and reactivate unless explicitly confirmed', async () => {

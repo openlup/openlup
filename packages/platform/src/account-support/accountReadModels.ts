@@ -199,9 +199,8 @@ export function recurringPrice(lines: AccountSubscriptionLine[]): AccountSubscri
 
 export function editCutoff(nextCycleAt: string | null, editWindowHours: number | null): string | null {
   if (!nextCycleAt) return null;
-  const date = new Date(nextCycleAt);
-  date.setHours(date.getHours() - (editWindowHours ?? 72));
-  return date.toISOString();
+  // Match PostgreSQL make_interval(hours => ...), including across DST changes.
+  return new Date(Date.parse(nextCycleAt) - (editWindowHours ?? 72) * 3_600_000).toISOString();
 }
 
 export function computeEditState(
