@@ -63,6 +63,10 @@ function dependencies(options: Options) {
     },
   };
 }
-export function createPrelaunchAcquisitionListHandler(options: Options = {}) { return createList(dependencies(options)); }
-export function createPrelaunchAcquisitionDetailHandler(options: Options = {}) { return createDetail(dependencies(options)); }
+export function createPrelaunchAcquisitionListHandler(options: Options = {}) {
+  return (req: HttpRequest, res: HttpResponse) => createList(dependencies(options))(req, res);
+}
+export function createPrelaunchAcquisitionDetailHandler(options: Options = {}) {
+  return (req: HttpRequest, res: HttpResponse) => createDetail(dependencies(options))(req, res);
+}
 function first(value: string | string[] | undefined): string | undefined { return Array.isArray(value) ? value[0] : value; }

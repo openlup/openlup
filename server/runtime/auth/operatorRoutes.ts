@@ -5,6 +5,7 @@ import { sendBffError, sendBffSuccess, sendMethodNotAllowed } from "../../_lib/b
 import { resolveAdminAuthBinding } from "./adminAuthBinding.js";
 import { readBearerToken } from "@openlup/platform/identity";
 type SessionBinding = ReturnType<typeof createOperatorSessionBinding>;
+const MAX_SHARED_BINDINGS = 32;
 const sharedBindings = new Map<string, SessionBinding>();
 
 function resolveSharedOperatorBinding(env: Record<string, string | undefined>): SessionBinding {
@@ -12,9 +13,17 @@ function resolveSharedOperatorBinding(env: Record<string, string | undefined>): 
     env.DATABASE_URL, env.APP_BASE_URL, env.SITE_URL,
     env.CUSTOMER_IDENTITY_ISSUER, env.OPERATOR_IDENTITY_AUDIENCE,
     env.CUSTOMER_IDENTITY_AUDIENCE, env.CUSTOMER_IDENTITY_KEY_ID,
+    env.CUSTOMER_IDENTITY_JWKS, env.CUSTOMER_IDENTITY_PRIVATE_JWK,
   ].map((v) => v?.trim() ?? "").join("\0");
   let binding = sharedBindings.get(key);
-  if (!binding) { binding = createOperatorSessionBinding(env); sharedBindings.set(key, binding); }
+  if (!binding) {
+    if (sharedBindings.size >= MAX_SHARED_BINDINGS) {
+      const oldest = sharedBindings.keys().next().value;
+      if (oldest !== undefined) sharedBindings.delete(oldest);
+    }
+    binding = createOperatorSessionBinding(env);
+    sharedBindings.set(key, binding);
+  }
   return binding;
 }
 

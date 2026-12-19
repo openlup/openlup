@@ -186,13 +186,28 @@ export function wrapMachineReadAudit<A extends unknown[], R>(
   };
 }
 
+const machineMaskedTargets = new WeakSet<object>();
+
 export function withMachineJsonMask<T>(res: VercelResponse, enabled: boolean, maskData: (data: T) => T): VercelResponse {
   if (!enabled) return res;
-  const orig = res.json.bind(res);
-  return Object.assign(Object.create(Object.getPrototypeOf(res)), res, {
-    json: (payload: unknown) => {
+  const applyJsonMask = (target: VercelResponse): VercelResponse => {
+    if (machineMaskedTargets.has(target) || typeof target.json !== "function") return target;
+    machineMaskedTargets.add(target);
+    const orig = target.json.bind(target);
+    target.json = ((payload: unknown) => {
       const p = payload && typeof payload === "object" ? payload as { ok?: boolean; data?: T } : null;
       return orig(p?.ok === true && p.data !== undefined ? { ...p, data: maskData(p.data) } : payload);
-    },
-  });
+    }) as VercelResponse["json"];
+    return target;
+  };
+  applyJsonMask(res);
+  if (typeof res.status === "function") {
+    const origStatus = res.status.bind(res);
+    res.status = ((code: number) => {
+      const next = origStatus(code);
+      if (next && typeof next === "object") return applyJsonMask(next);
+      return res;
+    }) as VercelResponse["status"];
+  }
+  return res;
 }

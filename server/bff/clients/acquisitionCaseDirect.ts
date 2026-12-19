@@ -46,24 +46,26 @@ export function createAdminTesterProgramStatusDirectHandler(_options: RouteOptio
 
 export function createAdminClientsTestersDirectHandler(options: RouteOptions = {}) {
   const env = options.env ?? process.env;
-  let isMachineActor = false;
-  return createAcquisitionCaseListDirectHandler({
-    respond: bffResponder,
-    authorize: async (req, res) => {
-      if (options.authorize) return options.authorize(req, res);
-      const actor = await authorizeAcquisitionCaseAdminActor(req, res, env, options.adminAuthOptions);
-      if (!actor) return null;
-      if (!enforceMachineCustomerRead(actor.isMachineActor, env, res as Parameters<typeof enforceMachineCustomerRead>[2])) return null;
-      isMachineActor = actor.isMachineActor;
-      return actor.principalId;
-    },
-    resolveBinding: async () => {
-      const resolved = await (options.resolveBinding ?? (() => resolveAcquisitionCaseRuntimeBinding(env)))();
-      if (!resolved || !isMachineActor) return resolved;
-      return { ...resolved, handlers: { ...resolved.handlers, list: wrapMachineReadAudit(isMachineActor, env, "/api/bff/admin/clients/testers", resolved.handlers.list, (a) => a, (_a, q) => q, (r) => r.ok ? r.value.cases.map((e) => e.contactRef) : null) } };
-    },
-    isDirect: () => direct(env),
-  });
+  return (req: HttpRequest, res: HttpResponse) => {
+    let isMachineActor = false;
+    return createAcquisitionCaseListDirectHandler({
+      respond: bffResponder,
+      authorize: async (request, response) => {
+        if (options.authorize) return options.authorize(request, response);
+        const actor = await authorizeAcquisitionCaseAdminActor(request, response, env, options.adminAuthOptions);
+        if (!actor) return null;
+        if (!enforceMachineCustomerRead(actor.isMachineActor, env, response as Parameters<typeof enforceMachineCustomerRead>[2])) return null;
+        isMachineActor = actor.isMachineActor;
+        return actor.principalId;
+      },
+      resolveBinding: async () => {
+        const resolved = await (options.resolveBinding ?? (() => resolveAcquisitionCaseRuntimeBinding(env)))();
+        if (!resolved || !isMachineActor) return resolved;
+        return { ...resolved, handlers: { ...resolved.handlers, list: wrapMachineReadAudit(isMachineActor, env, "/api/bff/admin/clients/testers", resolved.handlers.list, (a) => a, (_a, q) => q, (r) => r.ok ? r.value.cases.map((e) => e.contactRef) : null) } };
+      },
+      isDirect: () => direct(env),
+    })(req, res);
+  };
 }
 
 export function createTesterProgramActiveCountDirectHandler(options: RouteOptions = {}) {
