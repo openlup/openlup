@@ -149,9 +149,10 @@ export function completionPage(context: PageContext): HTMLElement {
         return;
       case storefrontAnchor.state.paid: case storefrontAnchor.state.paid_pending_activation: {
         const summary = purchaseSummary(payment.details, context.locale);
+        const receiptPath = receiptAccountPath(payment.details, routes.account[context.locale]);
         state.replaceChildren(...(payment.copy ? [el('p', {}, context.t('recoveryPaid'))] : []),
           renderValue(summary.details), ...summary.lines.map(line => el('p', {}, line.text)),
-          link(context.t('account'), receiptAccountPath(payment.details, routes.account[context.locale])));
+          ...(receiptPath !== routes.account[context.locale] ? [link(context.t('account'), receiptPath)] : []));
         return;
       }
       case 'closed':
