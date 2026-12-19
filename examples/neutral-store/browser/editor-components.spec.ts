@@ -23,7 +23,7 @@ test('account uses one initial projection and refreshes subscriptions on demand'
 
 test('classic keeps independent counts, removes explicitly, adds one unit and distributes the remainder',async ({ page }) => {
   await editorComponent(page); await page.goto(classic);
-  await expect(page.locator(line(3)).getByRole('button',{ name: 'Remove one unit: Item 3',exact: true })).toBeDisabled();
+  await expect(page.locator(line(3)).getByRole('button',{ name: 'Decrease quantity: Item 3',exact: true })).toBeDisabled();
   await page.getByRole('button',{ name: 'Remove Item 3 from package',exact: true }).click();
   await expect(page.locator(line(3))).toHaveCount(0);
   await expect(page.locator(line(1)).locator('output')).toHaveText('8');
@@ -43,7 +43,7 @@ for (const mode of ['classic', 'sized']) {
     const review = page.getByRole('button', { name: 'Review changes' });
     await expect(page.locator('output')).toHaveText('6');
     await expect(review).toBeDisabled();
-    await page.getByRole('button', { name: 'Add one unit: Item 1' }).click();
+    await page.getByRole('button', { name: 'Increase quantity: Item 1' }).click();
     await expect(page.locator('output')).toHaveText('12');
     await review.click();
     await expect(page.getByRole('button', { name: 'Confirm changes' })).toBeVisible();
@@ -148,7 +148,7 @@ test('classic pending preview holds base controls while preserving the original 
   state.previewReply = async route => { await pending; await route.fulfill({ contentType: 'application/json',body: JSON.stringify({ ok: true,value: state.preview }) }); };
   await page.goto(classic); await page.getByRole('button',{ name: 'Every 14 days',exact: true }).click();
   await page.getByRole('button',{ name: 'Review changes',exact: true }).click();
-  await expect(page.getByRole('button',{ name: 'Add one unit: Item 1',exact: true })).toBeDisabled();
+  await expect(page.getByRole('button',{ name: 'Increase quantity: Item 1',exact: true })).toBeDisabled();
   await expect(page.getByRole('button',{ name: 'Every 28 days',exact: true })).toBeEnabled();
   await expect(page.getByRole('button',{ name: 'Remove Item 8 (2)',exact: true })).toBeEnabled();
   release(); await expect(page.getByRole('button',{ name: 'Confirm changes',exact: true })).toBeEnabled();
@@ -239,7 +239,7 @@ test('sized exact size keeps count and keyboard focus; count/group/cadence chang
   const select = page.getByRole('combobox',{ name: 'Size: Item 1',exact: true }); await select.focus(); await select.selectOption(fixtureId(5));
   await expect(page.getByRole('combobox',{ name: 'Size: Item 1',exact: true })).toBeFocused();
   await expect(page.locator(group(1)).locator('output')).toHaveText('8');
-  await page.getByRole('button',{ name: 'Add one unit: Item 2',exact: true }).click();
+  await page.getByRole('button',{ name: 'Increase quantity: Item 2',exact: true }).click();
   await page.getByRole('button',{ name: 'Add Item 4 to package',exact: true }).click();
   await page.getByRole('button',{ name: 'Every 14 days',exact: true }).click();
   await expect(page.getByTestId('coverage-summary')).toContainText('16 base units');
@@ -251,9 +251,9 @@ test('sized exact size keeps count and keyboard focus; count/group/cadence chang
 test('sized zero stock retains/reduces an agreement and insufficient destination stock disables its size choice',async ({ page }) => {
   const state = await editorComponent(page,{ sized: true }); state.catalog[0]!.sellableNow = 0; state.catalog[4]!.sellableNow = 7;
   await page.goto(sized); await expect(page.locator(group(1)).locator('output')).toHaveText('8');
-  await expect(page.getByRole('button',{ name: 'Add one unit: Item 1',exact: true })).toBeDisabled();
+  await expect(page.getByRole('button',{ name: 'Increase quantity: Item 1',exact: true })).toBeDisabled();
   await expect(page.getByRole('combobox',{ name: 'Size: Item 1',exact: true }).locator(`option[value="${fixtureId(5)}"]`)).toBeDisabled();
-  await page.getByRole('button',{ name: 'Remove one unit: Item 1',exact: true }).click();
+  await page.getByRole('button',{ name: 'Decrease quantity: Item 1',exact: true }).click();
   await expect(page.locator(group(1)).locator('output')).toHaveText('7');
   await expect(page.getByRole('button',{ name: 'Review changes',exact: true })).toBeEnabled();
 });
@@ -267,7 +267,7 @@ test('sized conflicting selections can be repaired before preview, with other co
 });
 test('sized catalogue refresh invalidates review and preserves the exact omitted size and counts',async ({ page }) => {
   const state = await editorComponent(page,{ sized: true }); await page.goto(sized);
-  await page.getByRole('button',{ name: 'Add one unit: Item 1',exact: true }).click();
+  await page.getByRole('button',{ name: 'Increase quantity: Item 1',exact: true }).click();
   await page.getByRole('button',{ name: 'Review changes',exact: true }).click();
   await expect(page.getByRole('button',{ name: 'Confirm changes',exact: true })).toBeVisible();
   state.catalog = state.catalog.filter(item => item.variantId !== fixtureId(1));
@@ -278,7 +278,7 @@ test('sized catalogue refresh invalidates review and preserves the exact omitted
 test('sized catalogue refresh after a concurrent edit starts from the new account version', async ({ page }) => {
   const state = await editorComponent(page, { sized: true });
   await page.goto(sized);
-  const increase = page.getByRole('button', { name: 'Add one unit: Item 1' });
+  const increase = page.getByRole('button', { name: 'Increase quantity: Item 1' });
   await increase.click();
   state.sub.lines[0]!.qty = 10;
   state.sub.templateVersion = state.preview.preview.templateVersion = 4;
@@ -297,7 +297,7 @@ test('sized catalogue refresh after a concurrent edit starts from the new accoun
 });
 test('sized uncertain save requires account readback before another preview',async ({ page }) => {
   const state = await editorComponent(page,{ sized: true }); state.applyFails = true; await page.goto(sized);
-  await page.getByRole('button',{ name: 'Add one unit: Item 1',exact: true }).click();
+  await page.getByRole('button',{ name: 'Increase quantity: Item 1',exact: true }).click();
   await page.getByRole('button',{ name: 'Review changes',exact: true }).click(); state.readbackFails = true;
   await page.getByRole('button',{ name: 'Confirm changes',exact: true }).click();
   await expect(page.getByTestId('editor-error')).toContainText('save is unconfirmed');
@@ -308,7 +308,7 @@ test('sized uncertain save requires account readback before another preview',asy
 });
 test('sized stale preview version refreshes account and cannot be confirmed',async ({ page }) => {
   const state = await editorComponent(page,{ sized: true }); state.preview.preview.templateVersion = 4;
-  await page.goto(sized); await page.getByRole('button',{ name: 'Add one unit: Item 1',exact: true }).click();
+  await page.goto(sized); await page.getByRole('button',{ name: 'Increase quantity: Item 1',exact: true }).click();
   await page.getByRole('button',{ name: 'Review changes',exact: true }).click();
   await expect.poll(() => state.requests.filter(item => item.operation === 'account.read').length).toBeGreaterThan(1);
   await expect(page.getByRole('button',{ name: 'Confirm changes',exact: true })).toHaveCount(0);
@@ -323,7 +323,7 @@ test('sized fixed introductory contents are read-only, and missing need fails cl
 });
 test('sized incomplete server quote cannot authorize confirmation',async ({ page }) => {
   const state = await editorComponent(page,{ sized: true }); state.preview.quoteHash = '';
-  await page.goto(sized); await page.getByRole('button',{ name: 'Add one unit: Item 1',exact: true }).click();
+  await page.goto(sized); await page.getByRole('button',{ name: 'Increase quantity: Item 1',exact: true }).click();
   await page.getByRole('button',{ name: 'Review changes',exact: true }).click();
   await expect(page.getByRole('alert')).toBeVisible(); await expect(page.getByRole('button',{ name: 'Confirm changes',exact: true })).toHaveCount(0);
 });
