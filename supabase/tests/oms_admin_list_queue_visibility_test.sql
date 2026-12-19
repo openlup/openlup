@@ -59,7 +59,7 @@ SELECT ok(
   'the arithmetic patch preserves service-role-only execution');
 
 SELECT ok(
-  (SELECT p.proconfig @> ARRAY['search_path=public, pg_catalog']
+  (SELECT p.proconfig @> ARRAY['search_path=public, pg_catalog, pg_temp']
      FROM pg_proc p
      JOIN pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname = 'public' AND p.proname = 'commerce_oms_admin_list_queue'),

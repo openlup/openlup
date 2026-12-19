@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import type { HttpRequest } from "../types/http.js";
 import { rateLimitClientAddress } from "./clientAddress.js";
 
@@ -31,22 +31,28 @@ export interface PublicSignupRateLimitArgs {
   endpoint: PublicSignupEndpoint;
   ip: string;
   email: string;
+  hmacSecret?: string;
   windowMinutes?: number;
   maxPerIp?: number;
   maxPerEmail?: number;
 }
 
-export function hashRateLimitKey(value: string): string {
+/** Hash a rate-limit key with HMAC-SHA256 when a secret is supplied, falling back to SHA-256. */
+export function hashRateLimitKey(value: string, hmacSecret?: string): string {
+  const normalized = value.trim().toLowerCase();
+  if (hmacSecret) {
+    return createHmac("sha256", hmacSecret).update(normalized).digest("hex");
+  }
   return createHash("sha256")
-    .update(value.trim().toLowerCase())
+    .update(normalized)
     .digest("hex");
 }
 
 export async function checkAndRecordSignupAttempt(
   args: PublicSignupRateLimitArgs,
 ): Promise<PublicSignupRateLimitResult> {
-  const ipHash = hashRateLimitKey(args.ip);
-  const emailHash = hashRateLimitKey(args.email);
+  const ipHash = hashRateLimitKey(args.ip, args.hmacSecret);
+  const emailHash = hashRateLimitKey(args.email, args.hmacSecret);
 
   const { data, error } = await args.client.rpc(RPC_NAME, {
     p_endpoint: args.endpoint,
@@ -89,6 +95,7 @@ export interface MaybeCheckPublicSignupRateLimitArgs {
   client: PublicSignupRateLimitClient;
   endpoint: PublicSignupEndpoint;
   req: HttpRequest;
+  hmacSecret?: string;
   windowMinutes?: number;
   maxPerIp?: number;
   maxPerEmail?: number;
@@ -115,6 +122,7 @@ export async function maybeCheckPublicSignupRateLimit(
     endpoint: args.endpoint,
     ip: rateLimitClientAddress(args.req),
     email,
+    hmacSecret: args.hmacSecret,
     windowMinutes: args.windowMinutes,
     maxPerIp: args.maxPerIp,
     maxPerEmail: args.maxPerEmail,

@@ -24,6 +24,12 @@ describe("hashRateLimitKey", () => {
   it("differs for different inputs", () => {
     expect(hashRateLimitKey("a")).not.toBe(hashRateLimitKey("b"));
   });
+
+  it("produces keyed HMAC digest when hmacSecret is supplied", () => {
+    expect(hashRateLimitKey("a", "secret-1")).toMatch(/^[0-9a-f]{64}$/);
+    expect(hashRateLimitKey("a", "secret-1")).not.toBe(hashRateLimitKey("a"));
+    expect(hashRateLimitKey("a", "secret-1")).not.toBe(hashRateLimitKey("a", "secret-2"));
+  });
 });
 
 describe("formatPublicSignupRateLimitMessage", () => {

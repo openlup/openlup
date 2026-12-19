@@ -253,6 +253,19 @@ describe("payment recovery redeem handler", () => {
     expect(hashRecoveryToken(RECOVERY_TOKEN)).toBe(sha256(RECOVERY_TOKEN));
     expect(hashRecoveryToken(RECOVERY_TOKEN)).toMatch(/^[a-f0-9]{64}$/);
   });
+
+  it("rejects non-identifier paymentMethodKind values", async () => {
+    const port = fakePort();
+    const res = createResponse();
+    await createPaymentRecoveryRedeemHandler({
+      enabled: () => true,
+      authenticateCustomer: async () => ({ ok: true, userId: CUSTOMER_USER_ID }),
+      recoveryPort: port,
+      now: () => new Date("2026-06-06T12:00:00.000Z"),
+    })(request({ paymentMethodKind: "Card With Spaces!" }), res);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(port.recordSubscriptionPaymentRecovery).not.toHaveBeenCalled();
+  });
 });
 
 function fakePort(overrides: Partial<PaymentRecoveryPort> = {}): PaymentRecoveryPort {

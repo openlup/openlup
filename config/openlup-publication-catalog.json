@@ -30774,6 +30774,10 @@
       "class": "public-output"
     },
     {
+      "path": "supabase/migrations/20261219090000_security_managed_closure_and_recovery.sql",
+      "class": "public-output"
+    },
+    {
       "path": "supabase/tests/abandoned_cart_tier_bounds_test.sql",
       "class": "public-output"
     },
@@ -31387,6 +31391,10 @@
     },
     {
       "path": "supabase/tests/runtime_capability_boundary_test.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "supabase/tests/security_managed_closure_test.sql",
       "class": "public-output"
     },
     {
