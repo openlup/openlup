@@ -127,8 +127,20 @@ describe("BFF matching and hooks", () => {
   it("rejects malformed encoding before preflight or handler", async () => {
     const handler = vi.fn();
     const preflight = vi.fn();
-    await expect(dispatcher({ preflight }).dispatch([route(handler)], request("/api/bff/items/%zz"), response().res)).rejects.toBeInstanceOf(URIError);
+    const target = response();
+    await dispatcher({ preflight }).dispatch([route(handler)], request("/api/bff/items/%zz"), target.res);
+    expect(target.state.status).toBe(400);
     expect(preflight).not.toHaveBeenCalled();
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("rejects protocol-relative and backslash URLs with 400 regardless of Host", async () => {
+    const handler = vi.fn();
+    for (const badUrl of ["//evil.example/api/bff/items/1", "/\\evil.example/api/bff/items/1"]) {
+      const target = response();
+      await dispatcher().dispatch([route(handler)], { ...request(badUrl), headers: { host: "evil.example" } } as never, target.res);
+      expect(target.state.status).toBe(400);
+    }
     expect(handler).not.toHaveBeenCalled();
   });
 
@@ -194,8 +206,10 @@ describe("bundle availability", () => {
       const target = response();
       const req = request("/api/bff/items/%zz");
       if (bundle === "node-postgres") {
-        await expect(dispatch([entry], req, target.res)).rejects.toBeInstanceOf(URIError);
-        await dispatch([entry], request(), target.res);
+        await dispatch([entry], req, target.res);
+        expect(target.state.status).toBe(400);
+        const okTarget = response();
+        await dispatch([entry], request(), okTarget.res);
         expect(handler).toHaveBeenCalledOnce();
         expect(preflight).toHaveBeenCalledOnce();
         expect(notFound).not.toHaveBeenCalled();

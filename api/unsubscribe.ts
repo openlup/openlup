@@ -149,14 +149,33 @@ function logOutcome(outcome: string, detail: Record<string, unknown> = {}): void
   console.log("[unsubscribe]", JSON.stringify({ type: "unsubscribe_request", outcome, ...detail }));
 }
 
+async function readPostFormParams(req: VercelRequest): Promise<URLSearchParams> {
+  if (typeof req.body === "string") return new URLSearchParams(req.body);
+  if (isRecord(req.body)) {
+    const out = new URLSearchParams();
+    for (const [k, v] of Object.entries(req.body)) if (typeof v === "string") out.set(k, v);
+    return out;
+  }
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  if (Symbol.asyncIterator in req) {
+    for await (const chunk of req) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
+      if ((bytes += buf.byteLength) > 8192) throw new Error("unsubscribe_body_too_large");
+      chunks.push(buf);
+    }
+  }
+  return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+}
+
 /**
  * The route logic, with its collaborators injected so the contract can be proved
  * without a database or a configured environment.
  */
 export function createUnsubscribeRouteHandler(deps: UnsubscribeRouteDeps) {
   return async function handleUnsubscribe(req: VercelRequest, res: VercelResponse): Promise<void> {
-    if (req.method !== "GET") {
-      res.setHeader("Allow", "GET");
+    if (req.method !== "GET" && req.method !== "POST") {
+      res.setHeader("Allow", "GET, POST");
       res.status(405).json({ error: "method not allowed" });
       return;
     }
@@ -165,13 +184,14 @@ export function createUnsubscribeRouteHandler(deps: UnsubscribeRouteDeps) {
     try {
       const params = readSearchParams(req);
       lang = params.get("lang") === "en" ? "en" : "pl";
+      const isPost = req.method === "POST";
 
       // Commerce/marketing path: a signed token carrying {email, purpose}. No
       // testers row required (commerce customers are not testers). The token is
       // HMAC-signed by us; we still refuse anything but `marketing_*` purposes.
-      const token = params.get("token");
-      if (token) {
-        const payload = deps.tokenSecret
+      const token = params.get("token") ?? (isPost ? (await readPostFormParams(req)).get("token") : null);
+      if (token || isPost) {
+        const payload = token && deps.tokenSecret
           ? await verifyUnsubscribeToken(token, deps.tokenSecret)
           : null;
         if (
@@ -179,7 +199,7 @@ export function createUnsubscribeRouteHandler(deps: UnsubscribeRouteDeps) {
           || !payload.purpose.startsWith("marketing_")
           || !UNSUBSCRIBE_PURPOSES.has(payload.purpose as CommunicationPurpose)
         ) {
-          logOutcome("token_rejected", { secretConfigured: Boolean(deps.tokenSecret) });
+          logOutcome("token_rejected", { secretConfigured: Boolean(deps.tokenSecret), ...(isPost ? { method: "POST" } : {}) });
           sendPage(res, 400, renderReferenceOptOut(lang, "invalid_link"));
           return;
         }
@@ -187,9 +207,9 @@ export function createUnsubscribeRouteHandler(deps: UnsubscribeRouteDeps) {
         const result = await applyUnsubscribe(deps.createClient(), {
           email: payload.email,
           purposes: [payload.purpose as CommunicationPurpose],
-          metadata: { linkPurpose: payload.purpose, channel: "token" },
+          metadata: { linkPurpose: payload.purpose, channel: isPost ? "rfc8058_one_click" : "token" },
         });
-        logOutcome("token_applied", { rpcStatus: result.status, purpose: payload.purpose });
+        logOutcome("token_applied", { rpcStatus: result.status, purpose: payload.purpose, ...(isPost ? { method: "POST" } : {}) });
         sendPage(res, 200, renderReferenceOptOut(lang, "marketing_applied"));
         return;
       }

@@ -2,6 +2,7 @@ import { createAcquisitionCaseListDirectHandler, createAcquisitionCaseActiveCoun
 import { withObservedRoute } from "../../_lib/observability/route.js";
 import { bffResponder, sendBffError, sendMethodNotAllowed } from "../../_lib/bff/response.js";
 import { readBearerToken } from "../../_lib/admin-domain/auth.js";
+import { enforceMachineCustomerRead, wrapMachineReadAudit } from "../../_lib/admin-domain/agentCustomerReadGuard.js";
 import { getBundleDescriptor, resolveBundleId } from "../../domains/platform-runtime/platformKernel.js";
 import {
   resolveAdminAuthBinding,
@@ -45,10 +46,22 @@ export function createAdminTesterProgramStatusDirectHandler(_options: RouteOptio
 
 export function createAdminClientsTestersDirectHandler(options: RouteOptions = {}) {
   const env = options.env ?? process.env;
+  let isMachineActor = false;
   return createAcquisitionCaseListDirectHandler({
     respond: bffResponder,
-    authorize: (req, res) => authorize(req, res, env, options),
-    resolveBinding: () => (options.resolveBinding ?? (() => resolveAcquisitionCaseRuntimeBinding(env)))(),
+    authorize: async (req, res) => {
+      if (options.authorize) return options.authorize(req, res);
+      const actor = await authorizeAcquisitionCaseAdminActor(req, res, env, options.adminAuthOptions);
+      if (!actor) return null;
+      if (!enforceMachineCustomerRead(actor.isMachineActor, env, res as Parameters<typeof enforceMachineCustomerRead>[2])) return null;
+      isMachineActor = actor.isMachineActor;
+      return actor.principalId;
+    },
+    resolveBinding: async () => {
+      const resolved = await (options.resolveBinding ?? (() => resolveAcquisitionCaseRuntimeBinding(env)))();
+      if (!resolved || !isMachineActor) return resolved;
+      return { ...resolved, handlers: { ...resolved.handlers, list: wrapMachineReadAudit(isMachineActor, env, "/api/bff/admin/clients/testers", resolved.handlers.list, (a) => a, (_a, q) => q, (r) => r.ok ? r.value.cases.map((e) => e.contactRef) : null) } };
+    },
     isDirect: () => direct(env),
   });
 }
@@ -68,20 +81,30 @@ async function authorize(req: HttpRequest, res: HttpResponse, env: Env, options:
   return authorizeAcquisitionCaseAdmin(req, res, env, options.adminAuthOptions);
 }
 
-export async function authorizeAcquisitionCaseAdmin(
+export async function authorizeAcquisitionCaseAdminActor(
   req: HttpRequest,
   res: HttpResponse,
-  env: Env = process.env,
+  env: Env,
   authOptions: AdminAuthBindingOptions = {},
-): Promise<string | null> {
+): Promise<{ principalId: string; isMachineActor: boolean } | null> {
   const resolved = resolveAdminAuthBinding(env, authOptions);
   if (!resolved.binding) { authUnavailable(res); return null; }
   const token = readBearerToken(req);
   try {
     const result = await resolved.binding.run(token, (auth) => auth.authorize(token, { allowedRoles: ["admin"] }));
     if (result.ok === false) { sendBffError(res, result.code, result.message); return null; }
-    return result.principalId;
+    return { principalId: result.principalId, isMachineActor: result.isMachineActor === true };
   } catch { authUnavailable(res); return null; }
+}
+
+export async function authorizeAcquisitionCaseAdmin(
+  req: HttpRequest,
+  res: HttpResponse,
+  env: Env = process.env,
+  authOptions: AdminAuthBindingOptions = {},
+): Promise<string | null> {
+  const actor = await authorizeAcquisitionCaseAdminActor(req, res, env, authOptions);
+  return actor?.principalId ?? null;
 }
 
 function direct(env: Env): boolean { return getBundleDescriptor(resolveBundleId(env)).capabilities.data === "postgres"; }

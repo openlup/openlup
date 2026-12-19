@@ -15,6 +15,15 @@ describe("admin order review media BFF", () => {
       resolveBinding: async () => ({ deleteAdminMedia: remove } as never),
     })({ method: "DELETE", headers: {}, query: { mediaRef: MEDIA } } as never, target.res);
     expect(target.out.status).toBe(400); expect(remove).not.toHaveBeenCalled();
+
+    const machine = response();
+    await createAdminOrderReviewMediaBffHandler({
+      env: { PLATFORM_BUNDLE: "node-postgres" },
+      authorize: async () => ({ principalId: "machine-1", isMachineActor: true }),
+      resolveBinding: async () => ({ deleteAdminMedia: remove } as never),
+    })({ method: "DELETE", headers: { "idempotency-key": "delete:1" }, query: { mediaRef: MEDIA } } as never, machine.res);
+    expect(machine.out.status).toBe(403);
+    expect(remove).not.toHaveBeenCalled();
   });
 
   it("reports cleanup failures as unavailable rather than not found", async () => {

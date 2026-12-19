@@ -99,6 +99,18 @@ describe("adaptRequest", () => {
     const req = input("/", "false");
     req.headers["content-type"] = "application/json; charset=utf-8";
     expect((await adaptRequest(req, "/")).body).toBe(false);
+
+    const problem = input("/", '{"detail":"bad"}');
+    problem.headers["content-type"] = "application/problem+json";
+    expect((await adaptRequest(problem, "/")).body).toEqual({ detail: "bad" });
+
+    const csp = input("/", '{"csp-report":{}}');
+    csp.headers["content-type"] = "application/csp-report";
+    expect((await adaptRequest(csp, "/")).body).toEqual({ "csp-report": {} });
+
+    const textPlain = input("/", '{"email":"csrf@example.com"}');
+    textPlain.headers["content-type"] = "text/plain";
+    expect((await adaptRequest(textPlain, "/")).body).toBe('{"email":"csrf@example.com"}');
   });
 
   it.each(["GET", "HEAD"])("does not buffer a %s body", async (method) => {

@@ -12,8 +12,11 @@ import type {
   PartnerAcquisitionFailureKind,
   PartnerAcquisitionPort,
 } from "../../../src/domains/partners/ports.js";
+import { sendMachineActorWriteRefused } from "@openlup/platform/identity";
 import { readBearerToken } from "../../_lib/admin-domain/auth.js";
+import { auditBestEffortMachineCustomerRead, enforceMachineCustomerRead, maskEmail, maskPhone } from "../../_lib/admin-domain/agentCustomerReadGuard.js";
 import { sendBffError, sendBffSuccess, sendMethodNotAllowed } from "../../_lib/bff/response.js";
+import { readObservedResponseContext } from "../../_lib/observability/requestContext.js";
 import { rateLimitClientAddress } from "../../_lib/rate-limit/clientAddress.js";
 import type * as HttpTypes from "../../_lib/types/vercel.js";
 import { getBundleDescriptor, resolveBundleId } from "../../domains/platform-runtime/platformKernel.js";
@@ -69,8 +72,9 @@ export function createPartnerAcquisitionListHandler(options: Options = {}) {
   const env = options.env ?? process.env;
   return async (req: HttpRequest, res: HttpResponse): Promise<void> => {
     if (req.method !== "GET") return sendMethodNotAllowed(res, ["GET"]);
-    const actorRef = await authorize(req, res, env, options.authOptions);
-    if (!actorRef) return;
+    const actor = await authorize(req, res, env, options.authOptions);
+    if (!actor) return;
+    if (!enforceMachineCustomerRead(actor.isMachineActor, env, res)) return;
     const request = partnerAcquisitionListRequestSchema.safeParse({
       view: first(req.query.view),
       cursor: first(req.query.cursor),
@@ -79,12 +83,19 @@ export function createPartnerAcquisitionListHandler(options: Options = {}) {
     if (!request.success) return badRequest(res, request.error.flatten());
     const port = await portOrError(res, options.resolvePort ?? (() => resolvePartnerAcquisitionBinding(env)));
     if (!port) return;
-    const result = await operationOrError(res, () => port.list({ ...request.data, actorRef }));
+    const result = await operationOrError(res, () => port.list({ ...request.data, actorRef: actor.principalId }));
     if (!result) return;
     if (result.ok === false) return failure(res, result.error.kind);
     const response = partnerAcquisitionListResponseSchema.safeParse(result.value);
     if (!response.success) return invalidResponse(res);
-    sendBffSuccess(res, response.data);
+    const payload = !actor.isMachineActor ? response.data : {
+      ...response.data,
+      cases: response.data.cases.map((e) => ({ ...e, contact: { ...e.contact, email: maskEmail(e.contact.email) ?? e.contact.email, phone: maskPhone(e.contact.phone) } })),
+    };
+    if (actor.isMachineActor) {
+      await auditBestEffortMachineCustomerRead(env, actor.principalId, "/api/bff/admin/partners/b2b-inquiries", request.data, payload.cases.map((e) => e.contactRef));
+    }
+    sendBffSuccess(res, payload);
   };
 }
 
@@ -93,15 +104,19 @@ export function createPartnerAcquisitionTransitionHandler(options: Options = {})
   return async (req: HttpRequest, res: HttpResponse): Promise<void> => {
     if (req.method !== "POST") return sendMethodNotAllowed(res, ["POST"]);
     if (refuseAcquisitionCommandDuringLegacyDrain(res, env)) return;
-    const actorRef = await authorize(req, res, env, options.authOptions);
-    if (!actorRef) return;
+    const actor = await authorize(req, res, env, options.authOptions);
+    if (!actor) return;
+    if (actor.isMachineActor) {
+      sendMachineActorWriteRefused(res, { responseRequestId: (r) => readObservedResponseContext(r as HttpResponse)?.requestId });
+      return;
+    }
     const request = partnerAcquisitionTransitionRequestSchema.safeParse(req.body);
     const idempotencyKey = idempotency(req);
     if (!request.success || !idempotencyKey) return badRequest(res, request.success ? undefined : request.error.flatten());
     const port = await portOrError(res, options.resolvePort ?? (() => resolvePartnerAcquisitionBinding(env)));
     if (!port) return;
     const result = await operationOrError(res, () => port.transition({
-      actorRef,
+      actorRef: actor.principalId,
       idempotencyKey,
       request: request.data,
     }));
@@ -126,14 +141,14 @@ async function authorize(
   res: HttpResponse,
   env: Env,
   authOptions: AdminAuthBindingOptions = {},
-): Promise<string | null> {
+): Promise<{ principalId: string; isMachineActor: boolean } | null> {
   const resolved = resolveAdminAuthBinding(env, authOptions);
   if (!resolved.binding) { authUnavailable(res); return null; }
   const token = readBearerToken(req);
   try {
     const result = await resolved.binding.run(token, (auth) => auth.authorize(token, { allowedRoles: ["admin"] }));
     if (result.ok === false) { sendBffError(res, result.code, result.message); return null; }
-    return result.principalId;
+    return { principalId: result.principalId, isMachineActor: result.isMachineActor === true };
   } catch {
     authUnavailable(res);
     return null;

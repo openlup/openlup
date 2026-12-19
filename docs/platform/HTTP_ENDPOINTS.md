@@ -297,7 +297,7 @@ These paths identify source entrypoints. The default OCI does not mount them. Re
 | `/api/ops/cron-audit` | GET | Read cron execution history | [source](../../api/ops/cron-audit.ts) |
 | `/api/ops/platform-watchdog` | GET, POST | Evaluate platform alerts and optionally record or notify | [source](../../api/ops/platform-watchdog.ts) · [test](../../api/ops/platform-watchdog.test.ts) |
 | `/api/robots` | Host-defined | Provide robots.txt content when the application binds the handler | [source](../../api/robots.ts) |
-| `/api/unsubscribe` | GET | Apply a communication unsubscribe link | [source](../../api/unsubscribe.ts) · [test](../../api/unsubscribe.test.ts) |
+| `/api/unsubscribe` | GET, POST | Apply a communication unsubscribe link | [source](../../api/unsubscribe.ts) · [test](../../api/unsubscribe.test.ts) |
 
 ### Provider-specific source entrypoints
 

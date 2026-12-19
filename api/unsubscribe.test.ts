@@ -147,15 +147,39 @@ function tokenUrl(token: string, extra = ""): string {
 }
 
 describe("unsubscribe route - transport", () => {
-  it("refuses methods other than GET", async () => {
+  it("refuses methods other than GET and POST", async () => {
     const route = createUnsubscribeRouteHandler({ createClient: vi.fn() as never });
     const out = capture();
 
-    await route(request("POST", "/api/unsubscribe"), out.res);
+    await route(request("PUT", "/api/unsubscribe"), out.res);
 
     expect(out.status()).toBe(405);
     expect(out.json()).toEqual({ error: "method not allowed" });
-    expect(out.headers().allow).toBe("GET");
+    expect(out.headers().allow).toBe("GET, POST");
+  });
+
+  it("supports RFC 8058 POST one-click unsubscribe from query or urlencoded form body", async () => {
+    const rpc = successfulRpc();
+    const route = createUnsubscribeRouteHandler({
+      createClient: () => tokenOnlyClient(rpc),
+      tokenSecret: TOKEN_SECRET,
+    });
+    const token = await signedMarketingToken();
+
+    const queryOut = capture();
+    await route({ method: "POST", url: tokenUrl(token), query: {}, headers: {} } as never, queryOut.res);
+    expect(queryOut.status()).toBe(200);
+
+    const bodyOut = capture();
+    await route({
+      method: "POST",
+      url: "/api/unsubscribe",
+      query: {},
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: `List-Unsubscribe=One-Click&token=${encodeURIComponent(token)}`,
+    } as never, bodyOut.res);
+    expect(bodyOut.status()).toBe(200);
+    expect(rpc).toHaveBeenCalledTimes(2);
   });
 
   it("never leaks the token through the referrer or a cache", async () => {

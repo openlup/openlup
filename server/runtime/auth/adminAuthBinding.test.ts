@@ -16,8 +16,8 @@ const DIRECT_ENV = {
   PLATFORM_OPERATOR_ID: OPERATOR_ID,
 };
 
-function request(token?: string): VercelRequest {
-  return { headers: token ? { authorization: `Bearer ${token}` } : {} } as VercelRequest;
+function request(token?: string, method = "GET"): VercelRequest {
+  return { method, headers: token ? { authorization: `Bearer ${token}` } : {} } as VercelRequest;
 }
 
 function response(): { res: VercelResponse; status: ReturnType<typeof vi.fn> } {
@@ -40,6 +40,11 @@ describe("admin auth binding", () => {
     const checkerFactory = vi.fn();
     expect(resolveAdminAuthBinding({ PLATFORM_BUNDLE: "node-postgres" }, { checkerFactory }))
       .toEqual({ error: "direct_admin_auth_config_invalid" });
+    expect(resolveAdminAuthBinding({
+      PLATFORM_BUNDLE: "node-postgres",
+      PLATFORM_OPERATOR_TOKEN: "short",
+      OPERATOR_IDENTITY_AUDIENCE: "openlup-operator",
+    }, { checkerFactory })).toEqual({ error: "direct_admin_auth_config_invalid" });
     expect(checkerFactory).not.toHaveBeenCalled();
   });
 
@@ -174,14 +179,20 @@ describe("bundle-aware admin preflight", () => {
     expect(forbidden.status).toHaveBeenCalledWith(403);
   });
 
-  it("authorizes a durable machine admin and maps checker errors to 503", async () => {
+  it("authorizes a durable machine admin on GET, refuses machine write on POST, and maps checker errors to 503", async () => {
     const allowed = response();
-    await expect(preflightAdminBffRoute(request(TOKEN), allowed.res, route, DIRECT_ENV, {
+    await expect(preflightAdminBffRoute(request(TOKEN, "GET"), allowed.res, route, DIRECT_ENV, {
       checkerFactory: async () => checker(),
     })).resolves.toBe(true);
 
+    const refusedWrite = response();
+    await expect(preflightAdminBffRoute(request(TOKEN, "POST"), refusedWrite.res, route, DIRECT_ENV, {
+      checkerFactory: async () => checker(),
+    })).resolves.toBe(false);
+    expect(refusedWrite.status).toHaveBeenCalledWith(403);
+
     const unavailable = response();
-    await expect(preflightAdminBffRoute(request(TOKEN), unavailable.res, route, DIRECT_ENV, {
+    await expect(preflightAdminBffRoute(request(TOKEN, "GET"), unavailable.res, route, DIRECT_ENV, {
       checkerFactory: async () => { throw new Error("db unavailable"); },
     })).resolves.toBe(false);
     expect(unavailable.status).toHaveBeenCalledWith(503);

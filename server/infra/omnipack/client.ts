@@ -168,6 +168,15 @@ export function createOmnipackClient(
   };
 }
 
+function resolveOmnipackUrl(baseUrl: string, path: string, operation: string): URL {
+  const base = new URL(baseUrl);
+  const resolved = !path.startsWith("/") || path.startsWith("//") || path.includes("\\") ? null : new URL(path, base);
+  if (!resolved || resolved.origin !== base.origin) {
+    throw new OmnipackProviderError({ operation, status: null, code: "invalid_request_url", retryable: false, mayHaveSucceeded: false });
+  }
+  return resolved;
+}
+
 async function requestJson(
   fetchImpl: typeof fetch,
   config: OmnipackClientConfig,
@@ -175,6 +184,7 @@ async function requestJson(
   path: string,
   init: RequestInit,
 ): Promise<unknown> {
+  const targetUrl = resolveOmnipackUrl(config.baseUrl, path, operation);
   const method = (init.method ?? "GET").toUpperCase();
   const attempts = method === "GET" ? config.safeReadRetries + 1 : 1;
   let lastError: unknown = null;
@@ -184,7 +194,7 @@ async function requestJson(
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), config.timeoutMs);
     try {
-      const response = await fetchWithSignal(fetchImpl, new URL(path, config.baseUrl), config, init, controller.signal);
+      const response = await fetchWithSignal(fetchImpl, targetUrl, config, init, controller.signal);
       if (response.status >= 300 && response.status < 400) {
         await response.body?.cancel().catch(() => {});
         throw new OmnipackProviderError({

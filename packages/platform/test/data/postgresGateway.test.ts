@@ -75,7 +75,13 @@ describe("createPostgresDataGateway", () => {
     });
     expect(result).toBe("done");
     const texts = client.queries.map((q) => q.text);
-    expect(texts).toEqual(["BEGIN", "SET LOCAL ROLE service_role", "SELECT service_work", "COMMIT"]);
+    expect(texts).toEqual([
+      "BEGIN",
+      "SELECT pg_catalog.set_config('request.jwt.claims', '{\"role\":\"service_role\"}', true)",
+      "SET LOCAL ROLE service_role",
+      "SELECT service_work",
+      "COMMIT",
+    ]);
     expect(texts[0]).toBe("BEGIN");
     expect(texts).toContain("SET LOCAL ROLE service_role");
     expect(texts).toContain("COMMIT");
@@ -103,14 +109,21 @@ describe("createPostgresDataGateway", () => {
     expect(setConfig?.text).toContain("$1");
     expect(setConfig?.values?.[0]).toBe('{"sub":"user-1","role":"authenticated"}');
     expect(client.queries.map((q) => q.text)).toContain("SET LOCAL ROLE authenticated");
+
+    const { pool: escalatedPool, client: escalatedClient } = stubPool();
+    const escalatedGw = createPostgresDataGateway({ connectionString: "x" }, { poolFactory: () => escalatedPool });
+    await escalatedGw.asActor({ sub: "user-1", role: "service_role" }, async () => null);
+    const escalatedClaim = escalatedClient.queries.find((q) => q.text.includes("set_config"));
+    expect(escalatedClaim?.values?.[0]).toBe('{"sub":"user-1","role":"authenticated"}');
   });
 
-  it("asActor with null/empty claims drops to anon (RLS-bound, NOT the login superuser)", async () => {
+  it("asActor with null/empty claims clears claims and drops to anon (RLS-bound, NOT the login superuser)", async () => {
     const { pool, client } = stubPool();
     const gw = createPostgresDataGateway({ connectionString: "x" }, { poolFactory: () => pool });
     await gw.asActor(null, async () => null);
-    // No claims set...
-    expect(client.queries.find((q) => q.text.includes("set_config"))).toBeUndefined();
+    expect(client.queries.find((q) => q.text.includes("set_config"))?.text).toBe(
+      "SELECT pg_catalog.set_config('request.jwt.claims', '', true)",
+    );
     expect(client.queries.map((q) => q.text)).not.toContain("SET LOCAL ROLE authenticated");
     // ...but it MUST switch to anon so a superuser login role can't bypass RLS for an anon actor.
     expect(client.queries.map((q) => q.text)).toContain("SET LOCAL ROLE anon");
@@ -118,12 +131,14 @@ describe("createPostgresDataGateway", () => {
     expect(client.queries.map((q) => q.text)).toContain("COMMIT");
   });
 
-  it("asActor with empty-sub claims also drops to anon", async () => {
+  it("asActor with empty-sub claims also clears claims and drops to anon", async () => {
     const { pool, client } = stubPool();
     const gw = createPostgresDataGateway({ connectionString: "x" }, { poolFactory: () => pool });
     await gw.asActor({ sub: "" }, async () => null);
     expect(client.queries.map((q) => q.text)).toContain("SET LOCAL ROLE anon");
-    expect(client.queries.find((q) => q.text.includes("set_config"))).toBeUndefined();
+    expect(client.queries.find((q) => q.text.includes("set_config"))?.text).toBe(
+      "SELECT pg_catalog.set_config('request.jwt.claims', '', true)",
+    );
   });
 
   it("rolls back and releases the client when work throws", async () => {
@@ -342,7 +357,9 @@ describe("createPostgresDataGateway", () => {
         await expect(run).rejects.toBe(original);
         expect(queries).toEqual([
           "BEGIN",
-          ...(failAt !== "BEGIN" && entry === "gateway" ? ["SET LOCAL ROLE service_role"] : []),
+          ...(failAt !== "BEGIN" && entry === "gateway"
+            ? ["SELECT pg_catalog.set_config('request.jwt.claims', '{\"role\":\"service_role\"}', true)", "SET LOCAL ROLE service_role"]
+            : []),
           ...(failAt === "COMMIT" ? ["COMMIT"] : []),
           "ROLLBACK",
         ]);

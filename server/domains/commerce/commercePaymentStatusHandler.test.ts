@@ -168,12 +168,12 @@ describe("commerce payment status handler", () => {
 
     await handler(request({ orderId: ORDER_ID, paymentIntentId: PAYMENT_INTENT_ID, clientId: CLIENT_ID }), res);
 
-    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.status).toHaveBeenCalledWith(404);
     expect(res.json).toHaveBeenCalledWith({
       ok: false,
       error: {
-        code: "FORBIDDEN",
-        message: "Payment status does not belong to this client",
+        code: "NOT_FOUND",
+        message: "Payment status not found",
       },
     });
   });

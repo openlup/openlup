@@ -17,7 +17,7 @@ import {
   type SimulatorSettlementOutcome,
   type StuckRecurringAttempt,
 } from "../../../adapters/supabase/payment/tpaySimulatorSettlement.js";
-import { tpaySimulatorWebhookEnabled } from "./tpaySimulatorGate.js";
+import { tpaySimulatorWebhookEnabled, verifySimulatorWebhookSecret } from "./tpaySimulatorGate.js";
 
 /**
  * Staging-only stand-in for Tpay's async merchant notification on an OFF-SESSION recurring
@@ -95,6 +95,7 @@ async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
     });
     return;
   }
+  if (!verifySimulatorWebhookSecret(req, res, "Payment simulator recurring settle")) return;
 
   const gateway = createSupabaseDataGateway(gatewayEnv);
   try {

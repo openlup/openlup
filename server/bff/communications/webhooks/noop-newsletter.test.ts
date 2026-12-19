@@ -145,6 +145,18 @@ describe("POST /api/bff/communications/webhooks/noop-newsletter", () => {
     }));
   });
 
+  it("refuses missing or stale x-openlup-timestamp headers", async () => {
+    setEnv();
+    const { default: handler } = await import("./noop-newsletter.js");
+    const now = Math.floor(Date.now() / 1000);
+    for (const timestamp of [undefined, String(now - 301), String(now + 301)]) {
+      const res = createResponse();
+      await handler(request(JSON.stringify(validPayload()), { timestamp }), res);
+      expect(res.status).toHaveBeenCalledWith(400);
+    }
+    expect(mockCreateClient).not.toHaveBeenCalled();
+  });
+
 });
 
 function setEnv() {
@@ -166,11 +178,13 @@ function validPayload() {
   };
 }
 
-function request(rawBody: string, overrides: { signature?: string } = {}): VercelRequest {
+function request(rawBody: string, overrides: { signature?: string; timestamp?: string } = {}): VercelRequest {
+  const ts = "timestamp" in overrides ? overrides.timestamp : String(Math.floor(Date.now() / 1000));
   return {
     method: "POST",
     headers: {
       "x-openlup-signature": overrides.signature ?? signature(rawBody),
+      ...(ts !== undefined ? { "x-openlup-timestamp": ts } : {}),
     },
     body: rawBody,
   } as unknown as VercelRequest;

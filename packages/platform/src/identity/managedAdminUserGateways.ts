@@ -1,3 +1,17 @@
+async function lookupAuthUserByEmailRpc(rawClient: unknown, email: string): Promise<{ handled: true; user: { id: string; email?: string } | null } | { handled: false }> {
+  const rpc = (rawClient as { rpc?: (fn: string, args: Record<string, unknown>) => PromiseLike<{ data: unknown; error: unknown }> }).rpc;
+  if (typeof rpc !== "function") return { handled: false };
+  const { data, error } = await rpc.call(rawClient, "identity_find_auth_user_by_email", { p_email: email });
+  if (error) {
+    const e = error as { code?: unknown; message?: unknown };
+    if (e.code === "PGRST202" || e.code === "42883" || /could not find the function|does not exist/i.test(String(e.message ?? ""))) return { handled: false };
+    throw error;
+  }
+  if (!data) return { handled: true, user: null };
+  if (typeof data === "string") return { handled: true, user: { id: data, email } };
+  const row = (Array.isArray(data) ? data[0] : data) as { id?: unknown; email?: unknown } | undefined;
+  return { handled: true, user: row && typeof row.id === "string" ? { id: row.id, email: typeof row.email === "string" ? row.email : email } : null };
+}
 import type { AdminUserInviteRole } from "./inviteAdminUserUseCase.js";
 import type { ManagedOperatorMembershipResult, OperatorInvitationConflict } from "./contracts/operatorInvitations.js";
 import type { ManagedIdentityClient } from "./managedClient.js";
@@ -100,6 +114,8 @@ export function createInviteAdminUserGateway(clientFactory: () => InviteAdminUse
     },
     async findAuthUserByEmail(email) {
       const normalizedEmail = email.trim().toLowerCase();
+      const viaRpc = await lookupAuthUserByEmailRpc(getClient(), normalizedEmail);
+      if (viaRpc.handled) return viaRpc.user;
       const perPage = 1000;
       const maxUsers = 5000;
       let page = 1;
