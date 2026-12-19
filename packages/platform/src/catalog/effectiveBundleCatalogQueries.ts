@@ -97,5 +97,5 @@ const SUMMARY_COLUMNS = `b.id, b.code, b.title, b.status, b.fulfillment_mode, b.
 export const DETAIL_SQL = `SELECT ${SUMMARY_COLUMNS} FROM public.catalog_bundles b WHERE b.code = $1`;
 export const LIST_SQL = `SELECT ${SUMMARY_COLUMNS} FROM public.catalog_bundles b
   WHERE ($1::text = 'all' OR b.status = $1::text)
-    AND ($2::text IS NULL OR b.code ILIKE '%' || $2 || '%' OR b.title ILIKE '%' || $2 || '%')
+    AND ($2::text IS NULL OR b.code ILIKE '%' || $2 || '%' ESCAPE '\\' OR b.title ILIKE '%' || $2 || '%' ESCAPE '\\')
   ORDER BY b.code LIMIT $3 OFFSET $4`;

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createPostgresCommercePromoDataPort,
   createPostgresPromotionClaimSweepPort,
+  createPostgresQuoteCustomerEligibility,
 } from "../../src/promotions/promotionClaims.js";
 
 describe("Postgres promotion claim adapters", () => {
@@ -51,5 +52,22 @@ describe("Postgres promotion claim adapters", () => {
     });
     await expect(malformed.countPaidOrdersByMode("client-1"))
       .rejects.toThrow("promotion_paid_order_counts_invalid_response");
+  });
+
+  it("resolves canonical customer eligibility without unanchored ILIKE/LIMIT 25 scans", async () => {
+    const query = vi.fn(async (sql: string, _values?: readonly unknown[]) => {
+      if (sql.includes("lower(btrim(email))=$1")) return { rows: [] };
+      if (sql.includes("commerce_canonical_customer_email(email)=$1")) return { rows: [{ id: "client-base" }] };
+      if (sql.includes("commerce_promotion_paid_order_counts($1::uuid)")) return { rows: [{ result: true }] };
+      throw new Error(`unexpected SQL: ${sql}`);
+    });
+    const eligibility = createPostgresQuoteCustomerEligibility({ query });
+    await expect(eligibility.resolve("Alice+Promo@Example.COM")).resolves.toEqual({
+      clientId: "client-base",
+      source: "resolved_client",
+      matchKind: "plus_normalized",
+    });
+    expect(query.mock.calls.some(([sql]) => /ILIKE|LIMIT 25/i.test(sql))).toBe(false);
+    await expect(eligibility.hasPaidSubscription("client-base")).resolves.toBe(true);
   });
 });

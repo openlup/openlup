@@ -115,6 +115,13 @@ describe("PgQueryBuilder — SQL generation per method", () => {
     expect(result.data).toEqual({ id: "op1" });
   });
 
+  it("rejects update() without any WHERE filter (fail closed)", async () => {
+    const exec = fakeExecutor();
+    const result = await new PgQueryBuilder(exec, "clients").update({ email: "a@b.invalid" });
+    expect(result.error?.message).toMatch(/requires at least one filter/);
+    expect(exec.calls).toHaveLength(0);
+  });
+
   it("update renders SET assignments + WHERE, all parameterized", async () => {
     const exec = fakeExecutor();
     await new PgQueryBuilder(exec, "t").update({ status: "paid" }).eq("id", "x");
@@ -270,7 +277,7 @@ describe("PgGatewayClient — rpc", () => {
       p_reason: "fraud",
     });
     const { text, values } = exec.calls[0];
-    expect(text).toBe('SELECT * FROM "commerce_oms_create_hold"("p_order_id" => $1, "p_reason" => $2)');
+    expect(text).toBe('SELECT * FROM public."commerce_oms_create_hold"("p_order_id" => $1, "p_reason" => $2)');
     expect(values).toEqual(["o1", "fraud"]);
   });
 

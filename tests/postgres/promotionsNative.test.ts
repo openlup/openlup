@@ -139,3 +139,38 @@ it("denies unauthorized roles and admits only explicit invoker read grants", asy
     expect((await client.query("SELECT c.relname FROM pg_class c, LATERAL aclexplode(COALESCE(c.relacl,acldefault('r',c.relowner))) a WHERE c.relnamespace='public'::regnamespace AND c.relname=ANY($1) AND a.grantee=0", [surfaces])).rows).toEqual([]);
   } finally { await client.query("RESET ROLE"); client.release(); }
 });
+
+it("counts canonical plus-address families and active unexpired reservations, ignoring expired holds", async () => {
+  const baseClient = randomUUID(), aliasClient = randomUUID();
+  await pool.query("INSERT INTO public.clients(id,email) VALUES ($1,'promo-family@example.invalid'),($2,'promo-family+alias@example.invalid')", [baseClient, aliasClient]);
+  const skuId = randomUUID(), priceListId = randomUUID();
+  await pool.query("INSERT INTO public.catalog_products(id,slug,name) VALUES ($1,'promo-limit-prod','Promo limit prod')", [skuId]);
+  await pool.query("INSERT INTO public.catalog_skus(id,product_id,sku,title,sellable_standalone) VALUES ($1,$1,'PROMO-LIMIT-SKU','Promo limit SKU',true)", [skuId]);
+  await pool.query("INSERT INTO public.price_lists(id,name,region_code,currency) VALUES ($1,'Promo limit list','ZZ','XXX')", [priceListId]);
+  await pool.query("INSERT INTO public.price_entries(price_list_id,variant_id,mode,unit_price_minor) VALUES ($1,$2,'any',1000)", [priceListId, skuId]);
+  const limitedId = "limited-family-promo";
+  await pool.query("INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,active) VALUES ($1,$2,true)",
+    [limitedId, { ...definition(limitedId, "active"), redemption_limit_global: 2, redemption_limit_per_customer: 1 }]);
+  const baseOrder = randomUUID(), expOrder = randomUUID();
+  const tx = await pool.connect();
+  try {
+    await tx.query("BEGIN");
+    await tx.query("INSERT INTO public.commerce_orders(id,client_id,currency_code,total_amount_minor) VALUES ($1,$2,'XXX',900),($3,$2,'XXX',900)", [baseOrder, baseClient, expOrder]);
+    await tx.query("INSERT INTO public.commerce_order_items(order_id,line_ordinal,quantity,unit_amount_minor,line_amount_minor) VALUES ($1,1,1,900,900),($2,1,1,900,900)", [baseOrder, expOrder]);
+    const adj1 = (await tx.query("INSERT INTO public.commerce_order_adjustments(order_id,kind,scope,amount_minor,promotion_id,definition_fingerprint) SELECT $1,'promotion_discount','order_total',100,promotion_id,definition_fingerprint FROM public.commerce_promotion_definitions WHERE promotion_id=$2 RETURNING id", [baseOrder, limitedId])).rows[0].id;
+    const adj2 = (await tx.query("INSERT INTO public.commerce_order_adjustments(order_id,kind,scope,amount_minor,promotion_id,definition_fingerprint) SELECT $1,'promotion_discount','order_total',100,promotion_id,definition_fingerprint FROM public.commerce_promotion_definitions WHERE promotion_id=$2 RETURNING id", [expOrder, limitedId])).rows[0].id;
+    // One active unexpired reservation on baseClient, one expired reservation on baseClient.
+    await tx.query("INSERT INTO public.commerce_promotion_claims(promotion_id,definition_fingerprint,adjustment_id,order_id,client_id,amount_off_minor,reserved_at,expires_at) SELECT promotion_id,definition_fingerprint,$1,$2,$3,100,now(),now()+interval '1 hour' FROM public.commerce_promotion_definitions WHERE promotion_id=$4", [adj1, baseOrder, baseClient, limitedId]);
+    await tx.query("INSERT INTO public.commerce_promotion_claims(promotion_id,definition_fingerprint,adjustment_id,order_id,client_id,amount_off_minor,reserved_at,expires_at) SELECT promotion_id,definition_fingerprint,$1,$2,$3,100,now()-interval '2 hours',now()-interval '1 hour' FROM public.commerce_promotion_definitions WHERE promotion_id=$4", [adj2, expOrder, baseClient, limitedId]);
+    await tx.query("COMMIT");
+  } catch (error) { await tx.query("ROLLBACK"); throw error; } finally { tx.release(); }
+  const counts = await read().redemptionCounts(aliasClient);
+  expect(counts.get(limitedId)).toEqual({ global: 1, perCustomer: 0 });
+  const money = (amountMinor: number) => ({ amountMinor, currency: "XXX" });
+  const quote = { currency: "XXX", taxIncluded: true, lines: [{ sku: "PROMO-LIMIT-SKU", productSlug: "promo-limit-prod", quantity: 1, unitPriceGross: money(1000), lineSubtotalGross: money(1000), tax: { included: true, country: "ZZ", category: "standard", vatRateBps: 0, legalBasis: "Synthetic", netAmount: money(1000), vatAmount: money(0), grossAmount: money(1000) } }], discounts: [{ promotionId: limitedId, name: "Limited", amountOffMinor: 100, appliesTo: "order_total", source: "automatic" }], context: { mode: "one_time", cadenceDays: null, promoCodes: [] }, subtotalGross: money(1000), discountTotalGross: money(100), shippingGross: money(0), shippingDiscountGross: money(0), totalGross: money(900), netTotal: money(900), taxTotal: money(0) };
+  const draftSnapshot = { contractVersion: "commerce.v0", source: "commerce.order_draft.bff.v0", status: "draft", paymentStatus: "not_started", currency: "XXX", taxIncluded: true, lines: quote.lines, discounts: quote.discounts, context: quote.context, totals: { subtotalGross: quote.subtotalGross, discountTotalGross: quote.discountTotalGross, shippingGross: quote.shippingGross, shippingDiscountGross: quote.shippingDiscountGross, totalGross: quote.totalGross, netTotal: quote.netTotal, taxTotal: quote.taxTotal } };
+  await expect(pool.query("SELECT public.commerce_create_promoted_order_draft_with_outbox($1,$2::jsonb,$3::jsonb,$4::uuid)", [`alias-blocked:${randomUUID()}`, JSON.stringify({ contractVersion: "commerce.v0", quote }), JSON.stringify(draftSnapshot), aliasClient]))
+    .rejects.toMatchObject({ code: "40001", message: "commerce_promotion_customer_limit_reached" });
+  await pool.query("UPDATE public.commerce_orders SET status='paid',paid_at=$2 WHERE id=$1", [baseOrder, at]);
+  expect((await read().redemptionCounts(aliasClient)).get(limitedId)).toEqual({ global: 1, perCustomer: 1 });
+});

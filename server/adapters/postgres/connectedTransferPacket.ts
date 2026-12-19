@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { validateRequiredPrivacyContributorIds } from "@openlup/platform/identity";
 import { PostgresTransferError } from "@openlup/platform/portability";
 import { connectedNativeStoreTables, type ConnectedNativeStoreCapture } from "./connectedStoreCapture.js";
@@ -69,21 +69,29 @@ export async function replaceTargetRows(
         options.columnMismatchCode === "schema_conflict" ? table : inputErrorTable,
       );
     }
+    const isPool = typeof (owner as { release?: unknown }).release !== "function";
+    const client = isPool ? await owner.connect() : (owner as unknown as PoolClient);
     try {
+      await client.query("BEGIN READ ONLY");
       // Restore compares this text at UTC, so a target session in another zone must not format it.
-      const result = await owner.query<{ value: string }>(
-        `SELECT pg_catalog.set_config('TimeZone','UTC',true) AS zone,pg_catalog.to_jsonb(p)::pg_catalog.text AS value
+      await client.query("SET LOCAL TimeZone = 'UTC'");
+      const result = await client.query<{ value: string }>(
+        `SELECT pg_catalog.to_jsonb(p)::pg_catalog.text AS value
         FROM pg_catalog.jsonb_populate_record(NULL::public.${options.quoteIdentifier(table)},$1::jsonb) p`,
         [JSON.stringify(row)],
       );
+      await client.query("COMMIT");
       if (result.rows.length !== 1) throw new PostgresTransferError("invalid_input", inputErrorTable);
       normalized.push(result.rows[0]!.value);
     } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
       if (error instanceof PostgresTransferError) throw error;
       if (typeof (error as { code?: unknown })?.code === "string" && /^2[23]/.test((error as { code: string }).code)) {
         throw new PostgresTransferError("invalid_input", inputErrorTable);
       }
       throw error;
+    } finally {
+      if (isPool) client.release();
     }
   }
   held.rows = normalized.sort();

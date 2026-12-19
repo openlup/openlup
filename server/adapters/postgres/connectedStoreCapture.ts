@@ -70,6 +70,30 @@ export function connectedStoreRowSource(table: string, columns: readonly Column[
   return `(SELECT ${columns.map(column => identifier(column.name)).join(",")} FROM public.catalog_product_document_revisions)`;
 }
 
+const grantDigestSql = (refExpr: string, digestExpr: string) =>
+  `COALESCE(${digestExpr}, pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(${refExpr}, 'UTF8')), 'hex'))`;
+const rotatedGrantRefSql = (digestExpr: string) =>
+  `'review-grant:' || pg_catalog.substr(${digestExpr},1,8) || '-' || pg_catalog.substr(${digestExpr},9,4) || '-4' || pg_catalog.substr(${digestExpr},14,3) || '-8' || pg_catalog.substr(${digestExpr},18,3) || '-' || pg_catalog.substr(${digestExpr},21,12)`;
+
+function captureTableRowQuery(table: string, columns: readonly Column[], hasGrantDigest: boolean): string {
+  if (hasGrantDigest && table === "subscriber_review_access_grants") {
+    const d = grantDigestSql("t.grant_reference", "t.grant_digest");
+    const rowExpr = `pg_catalog.jsonb_set(pg_catalog.jsonb_set(pg_catalog.to_jsonb(t), '{grant_digest}', pg_catalog.to_jsonb(${d})), '{grant_reference}', pg_catalog.to_jsonb(${rotatedGrantRefSql(d)}))::pg_catalog.text`;
+    return `SELECT ${rowExpr} AS value FROM public.subscriber_review_access_grants t ORDER BY ${rowExpr} LIMIT $1`;
+  }
+  if (hasGrantDigest && table === "subscriber_retention_intents") {
+    const d = grantDigestSql("g.grant_reference", "g.grant_digest");
+    const rowExpr = `CASE WHEN t.access_grant_reference IS NULL THEN pg_catalog.to_jsonb(t) ELSE pg_catalog.jsonb_set(pg_catalog.to_jsonb(t), '{access_grant_reference}', pg_catalog.to_jsonb(${rotatedGrantRefSql(d)})) END::pg_catalog.text`;
+    return `SELECT ${rowExpr} AS value FROM public.subscriber_retention_intents t LEFT JOIN public.subscriber_review_access_grants g ON g.grant_reference = t.access_grant_reference AND g.kind = t.kind ORDER BY ${rowExpr} LIMIT $1`;
+  }
+  if (hasGrantDigest && table === "commerce_order_review_media") {
+    const d = grantDigestSql("g.grant_reference", "g.grant_digest");
+    const rowExpr = `pg_catalog.jsonb_set(pg_catalog.to_jsonb(t), '{authorizing_grant_reference}', pg_catalog.to_jsonb(${rotatedGrantRefSql(d)}))::pg_catalog.text`;
+    return `SELECT ${rowExpr} AS value FROM public.commerce_order_review_media t JOIN public.subscriber_review_access_grants g ON g.grant_reference = t.authorizing_grant_reference AND g.kind = t.authorizing_grant_kind ORDER BY ${rowExpr} LIMIT $1`;
+  }
+  return `SELECT pg_catalog.to_jsonb(t)::pg_catalog.text AS value FROM ${connectedStoreRowSource(table, columns)} t ORDER BY pg_catalog.to_jsonb(t)::pg_catalog.text LIMIT $1`;
+}
+
 export interface ConnectedStoreOwnedRows {
   table: OwnedTable;
   columns: Column[];
@@ -205,6 +229,7 @@ export async function captureConnectedNativeStore(input: {
         if (row.name !== null && row.type !== null) columns.push({ name: row.name, type: row.type });
         columnsByTable.set(row.table, columns);
       }
+      const hasGrantDigest = Boolean(columnsByTable.get("subscriber_review_access_grants")?.some(col => col.name === "grant_digest"));
       const tables: ConnectedStoreOwnedRows[] = [];
       for (const table of ownedTables) {
         const columns = columnsByTable.get(table);
@@ -215,8 +240,7 @@ export async function captureConnectedNativeStore(input: {
         }
         // Only PostgreSQL encodes row values. JS never reserializes parsed
         // bigint/numeric/timestamp values for transport.
-        const rows = (await db.query<{ value: string }>(`SELECT pg_catalog.to_jsonb(t)::pg_catalog.text AS value
-          FROM ${connectedStoreRowSource(table, columns)} t ORDER BY pg_catalog.to_jsonb(t)::pg_catalog.text LIMIT $1`, [maximumRows + 1])).rows.map(row => row.value);
+        const rows = (await db.query<{ value: string }>(captureTableRowQuery(table, columns, hasGrantDigest), [maximumRows + 1])).rows.map(row => row.value);
         count += rows.length;
         bytes += rows.reduce((sum, row) => sum + Buffer.byteLength(row), 0);
         if (count > maximumRows || bytes > maximumBytes) throw new PostgresTransferError("limit_exceeded", table);

@@ -10,7 +10,7 @@ import { ACQUISITION_TERMS_CAPABILITY, selectAcquisitionTerms, digestSubscriptio
 import { createFixtureBindings, storefrontFixtureStates } from '@openlup/platform/storefront/testing';
 import { createPromotionQuoteAcceptance } from '@openlup/platform/promotions';
 import type { PromotionRow } from '@openlup/core/promo';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { canonicalCatalogDraftJson, type NeutralSkuEnvelopeV1 } from '@openlup/platform/catalog';
 import { documentDigest, editorDocuments, verifySizedProductDocument, type MixedProductRead } from '../host/editor-catalogue.ts';
 import { configurations } from '../owned/store.config.ts';
@@ -1178,4 +1178,61 @@ test('editBundle overrides servicing v2/acquisition flags and uses quoteProducts
     }, 'preview', request, undefined, read as never),
     { message: 'unknown_sku' },
   );
+});
+
+test('guest one_time quotes resolve canonical eligibility and promotion limit exhaustion maps to starter_quote_refresh_required', async () => {
+  const seenEmails: string[] = [];
+  const db = {
+    query: async (sql: string) => {
+      if (sql.includes('commerce_promotion_active_definitions')) return { rows: [{ result: [] }] };
+      if (sql.includes('commerce_promotion_paid_order_counts')) return { rows: [{ result: { oneTime: 0, subscription: 0 } }] };
+      if (sql.includes('commerce_promotion_redemption_counts')) return { rows: [] };
+      if (sql.includes('FROM public.catalog_skus')) {
+        return { rows: [{ sku: cart.lines[0]!.sku, status: 'active', sellable_standalone: true, sellable_in_subscription: true, price_minor: 1000, currency: config.market.currency }] };
+      }
+      if (sql.includes('FROM public.price_lists')) return { rows: [{ id: randomUUID(), currency: config.market.currency, region_code: config.market.country }] };
+      if (sql.includes('FROM public.price_entries')) return { rows: [{ variant_id: randomUUID(), unit_price_minor: 1000 }] };
+      if (sql.includes('FROM public.commerce_settings')) return { rows: [] };
+      return { rows: [] };
+    },
+  } as unknown as Pool;
+  const eligibility: AcquisitionPredecessors['eligibility'] = () => ({
+    async resolve(email: string | null) {
+      if (email) seenEmails.push(email);
+      return { clientId: null, source: 'anonymous', matchKind: null };
+    },
+  });
+  await createNativeQuoteService(db, { ...unavailable, eligibility }).quote(
+    { ...payload, cart: { ...cart, mode: 'one_time', cadenceDays: null }, email: 'Guest+OneTime@Example.COM' },
+    context,
+  ).catch(() => undefined);
+  assert.deepEqual(seenEmails, ['guest+onetime@example.com']);
+
+  for (const sqlMessage of ['commerce_promotion_global_limit_reached', 'commerce_promotion_customer_limit_reached'] as const) {
+    const { db: checkoutDb, actor: checkoutActor } = freshQuoteFixture(() => ({ rows: [] }));
+    const actions = composePurchaseCapabilities(
+      checkoutDb,
+      {} as never,
+      async () => ({ allowed: true }),
+      {} as never,
+      {
+        predecessors: {
+          ...unavailable,
+          checkout: () => ({
+            async createOrderDraft() {
+              throw Object.assign(new Error(sqlMessage), { code: '40001' });
+            },
+          }),
+        },
+      },
+    );
+    const oneTimeCart = { ...cart, mode: 'one_time' as const, cadenceDays: null };
+    const input = { ...payload, cart: oneTimeCart };
+    const quote = await createNativeQuoteService(checkoutDb, unavailable).quote(input, { ...context, actor: checkoutActor });
+    const result = await actions['checkout.create']!(
+      { ...input, expectedTotal: quote.snapshot.quote.totalGross },
+      { ...context, actor: checkoutActor, commandKey: crypto.randomUUID() },
+    );
+    assert.deepEqual(result, { ok: false, code: 'starter_quote_refresh_required' });
+  }
 });

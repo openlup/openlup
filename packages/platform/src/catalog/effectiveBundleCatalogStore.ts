@@ -67,7 +67,8 @@ export function createEffectiveBundleCatalogStore(executor: PgQueryExecutor, inc
   return {
     ...incumbent,
     async listBundles(input) {
-      const filter = [input.status, input.query ?? null];
+      const escapedQuery = input.query === undefined || input.query === null ? null : input.query.replace(/[\\%_]/g, "\\$&");
+      const filter = [input.status, escapedQuery];
       const [page, counted] = await Promise.all([
         rows<BundleRow>(LIST_SQL, [...filter, input.limit, input.offset]),
         rows<{ total: string | number }>(COUNT_SQL, filter),

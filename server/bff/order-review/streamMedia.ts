@@ -18,6 +18,7 @@ export async function streamAuthorizedOrderReviewMedia(
   res.setHeader("Cache-Control", "private, no-store");
   res.setHeader("Vary", "Authorization");
   res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Content-Security-Policy", "sandbox");
   res.status(200);
   try { await pipe(body, res); } catch (error) { res.destroy(error as Error); }
 }

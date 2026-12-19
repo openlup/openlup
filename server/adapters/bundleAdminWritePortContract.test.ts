@@ -23,7 +23,7 @@ import { bundleSpec } from "../../src/domains/bundle/bundleSpec.js";
  * comparable rather than two different tests wearing one name.
  */
 
-const RPC_PATTERN = /^SELECT \* FROM "([a-z_]+)"\((.*)\)$/s;
+const RPC_PATTERN = /^SELECT \* FROM public\."([a-z_]+)"\((.*)\)$/s;
 const ARG_PATTERN = /"([a-z_]+)" => \$(\d+)/g;
 const SELECT_PATTERN = /^SELECT (.+) FROM "([a-z_]+)" WHERE "([a-z_]+)" = \$1$/s;
 

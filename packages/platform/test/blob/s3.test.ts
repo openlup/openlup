@@ -344,4 +344,14 @@ describe("s3 blob storage", () => {
     await blob.delete(nestedKey);
     expect(await blob.exists(nestedKey)).toBe(false);
   });
+
+  it("rejects CRLF or control characters in contentType on upload and signedUploadUrl", async () => {
+    const blob = createS3BlobStorage(makeFakeS3(), { bucket: "openlup-blobs", baseUrl: BASE });
+    for (const badType of ["image/png\r\nX-Injected: true", "text/plain\u0000", ""]) {
+      await expect(blob.upload("objects/a.png", Buffer.from("x"), { contentType: badType }))
+        .rejects.toThrow("blob_content_type_invalid");
+      await expect(blob.signedUploadUrl!("objects/a.png", { expiresInSeconds: 60, contentType: badType }))
+        .rejects.toThrow("blob_content_type_invalid");
+    }
+  });
 });

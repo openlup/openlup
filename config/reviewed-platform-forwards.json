@@ -11636,6 +11636,120 @@
             "sha256": "0d2786a6db02149cf5eeee36c462eb05a78c98b0021e15f38a236f8b7fd1852b"
           }
         ]
+      },
+      {
+        "row": "security-v5-native-remediation",
+        "path": "db/platform/migrations/20261207140030_security_v5_native_remediation.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.commerce_promotion_paid_order_counts(uuid)",
+            "beforeSha256": "d719c8d701f51bc3abc2d4611225082123c70eef65bba1944a439bc98da3701f",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.commerce_promotion_redemption_counts(uuid)",
+            "beforeSha256": "e2fac08da4c80097f07b2eb9faeec44e0ba928cb494805fb588c8d938a1415eb",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.commerce_create_promoted_order_draft_with_outbox(text,jsonb,jsonb,uuid)",
+            "beforeSha256": "3cec00311514adfa2f9ebb4d65ec2b8cc9fc9b8057ec5e64b58415cfb371a16c",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.customer_identity_challenge_redeem(text,timestamptz)",
+            "beforeSha256": "137ab6eb73086a6f0bed150486e9008b5817c4178baab4e08a7b463153622310",
+            "searchPath": "public, pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.customer_preferences_prepare_erasure()",
+            "beforeSha256": "80ffd6d4b8637fe5b79a1fece39e266caeb445798cf18b193e51a273c3755773",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscriber_retention_create_intent(text,text,uuid,text,text,text,text,integer,text,text,text)",
+            "beforeSha256": "7233fdef109f3911bd9e80d30b6ede11bcbc8ad6ff77c51bf68c135b0f332eb8",
+            "searchPath": "public, pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.order_review_resolve_order(text,timestamptz)",
+            "beforeSha256": "00689ee53b1026f7ba523323d454b65f7b7090a4502b6ba76ac42ae4b522d373",
+            "searchPath": "public, pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.order_review_read(text,timestamptz)",
+            "beforeSha256": "68530d9456b4acaeae60c613b11505453bc0d4d372cccb193523e89513c926d2",
+            "searchPath": "public, pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.order_review_submit(text,integer,text,text,timestamptz)",
+            "beforeSha256": "2bc0aa72e572395b237ffc3ab6f714beeb8dfee330ea2ffea0f54598503a208c",
+            "searchPath": "public, pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.order_review_create_media_intent(text,text,integer,text,text,timestamptz)",
+            "beforeSha256": "0b156e3baf6b48b5e3e8f70b39ee61ce9da7e3bc882e42615eee3bf7e0f3a2a8",
+            "searchPath": "public, pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.order_review_confirm_media(text,text,text,text,timestamptz)",
+            "beforeSha256": "07ae976a0b649408a42a52dca36ac288d9d83efe090325980d7b13d299229f9e",
+            "searchPath": "public, pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.order_review_read_media(text,text,timestamptz)",
+            "beforeSha256": "286abeb0db00a70d74cb4257919e6145b0d6803d29ee7c608fdf9ce107e3707d",
+            "searchPath": "public, pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.order_review_admit_media_upload(text,text,integer,text,timestamptz)",
+            "beforeSha256": "ca4b9c6386d8d0c5ce095467ee185b91698ec65051b7a99198ce5996241f0c5c",
+            "searchPath": "public, pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.order_review_lock_media_finalize(text,text,bigint,timestamptz)",
+            "beforeSha256": "5c90079d745e5ba09770e689ec7c453a55890ddb20d229a11dbde3df9dee5feb",
+            "searchPath": "public, pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.order_review_claim_media_reconcile(integer,timestamptz)",
+            "beforeSha256": "e21bb0e68f0b8eb746597442071d1baa153c609b64982861f2fee32aae1dd489",
+            "searchPath": "public, pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.order_review_complete_media_reconcile(text,text,text,integer,text,text,timestamptz)",
+            "beforeSha256": "62265bfcc45284d823435e8ed450ea15df456a71c0ac1a2972c8924f2f3be445",
+            "searchPath": "public, pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [
+          {
+            "signature": "public.commerce_canonical_customer_email(text)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.customer_communication_preferences_privacy_export(uuid,uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.customer_communication_preferences_privacy_erase(uuid,uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.identity_privacy_clear_client_external_ref(uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.order_review_resolve_order_by_reference(text,timestamptz)",
+            "searchPath": "public, pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": [],
+        "existingTableStatements": [
+          "ALTER TABLE public.subscriber_review_access_grants\n  ADD COLUMN grant_digest text;",
+          "ALTER TABLE public.subscriber_review_access_grants\n  ADD CONSTRAINT subscriber_review_access_grants_grant_digest_check\n  CHECK (grant_digest IS NULL OR (octet_length(grant_digest) = 64 AND octet_length(translate(grant_digest, '0123456789abcdef', '')) = 0)) NOT VALID;"
+        ]
       }
     ]
   },
@@ -17688,6 +17802,117 @@
           "signature": "public.subscription_active_method_id(uuid)",
           "beforeSha256": null,
           "afterSha256": "ac2277746c4b8eb5d62cf9184c31f92471820906404a78b3db7f859493d52949"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261207140030_security_v5_native_remediation.sql",
+      "sha256": "09236824bc0b81ec36137fb758754f5018130f7dd17770469ef4fe2bb4fa54a3",
+      "functions": [
+        {
+          "signature": "public.commerce_promotion_paid_order_counts(uuid)",
+          "beforeSha256": "d719c8d701f51bc3abc2d4611225082123c70eef65bba1944a439bc98da3701f",
+          "afterSha256": "fd4ef28f76a358925703bc3d69be86891421a242f9895e80bda90675cc0b3624"
+        },
+        {
+          "signature": "public.commerce_promotion_redemption_counts(uuid)",
+          "beforeSha256": "e2fac08da4c80097f07b2eb9faeec44e0ba928cb494805fb588c8d938a1415eb",
+          "afterSha256": "5cd5fc53d2c9724d362fd1a2b26b3c8a7b08d5139c3e1bdd807b352232cfe7b0"
+        },
+        {
+          "signature": "public.commerce_create_promoted_order_draft_with_outbox(text,jsonb,jsonb,uuid)",
+          "beforeSha256": "3cec00311514adfa2f9ebb4d65ec2b8cc9fc9b8057ec5e64b58415cfb371a16c",
+          "afterSha256": "a0d6e31070e8c0245f19b7b9a606844e764b7b13f28c7c76be160a9c34695fba"
+        },
+        {
+          "signature": "public.customer_identity_challenge_redeem(text,timestamptz)",
+          "beforeSha256": "137ab6eb73086a6f0bed150486e9008b5817c4178baab4e08a7b463153622310",
+          "afterSha256": "b13f5ef33d1f0951740c489277d9df75dcb1fe20b3a56a4ca180b7ff273c4321"
+        },
+        {
+          "signature": "public.customer_preferences_prepare_erasure()",
+          "beforeSha256": "80ffd6d4b8637fe5b79a1fece39e266caeb445798cf18b193e51a273c3755773",
+          "afterSha256": "a5b98615222ecd468685c3d73ad77a16aa668ff5c9f061902a767a22fa978cdb"
+        },
+        {
+          "signature": "public.subscriber_retention_create_intent(text,text,uuid,text,text,text,text,integer,text,text,text)",
+          "beforeSha256": "7233fdef109f3911bd9e80d30b6ede11bcbc8ad6ff77c51bf68c135b0f332eb8",
+          "afterSha256": "214cced71b2c4af31b48c1c32ba287ea58f891d95c9b333d9978f2db9e8b62d2"
+        },
+        {
+          "signature": "public.order_review_resolve_order(text,timestamptz)",
+          "beforeSha256": "00689ee53b1026f7ba523323d454b65f7b7090a4502b6ba76ac42ae4b522d373",
+          "afterSha256": "1e3dc080fe1820c4fda3a85160f1c6814e12fbe8ae7442520b01e23f688ad3fc"
+        },
+        {
+          "signature": "public.order_review_read(text,timestamptz)",
+          "beforeSha256": "68530d9456b4acaeae60c613b11505453bc0d4d372cccb193523e89513c926d2",
+          "afterSha256": "74e9ab6282708bff914e281b780ab38c33dcf7b534f2d6c5acf32de2510e9b81"
+        },
+        {
+          "signature": "public.order_review_submit(text,integer,text,text,timestamptz)",
+          "beforeSha256": "2bc0aa72e572395b237ffc3ab6f714beeb8dfee330ea2ffea0f54598503a208c",
+          "afterSha256": "f3424d91513c3599522ab2dbed0f245ec107afc969cc7c842603591c1067a379"
+        },
+        {
+          "signature": "public.order_review_create_media_intent(text,text,integer,text,text,timestamptz)",
+          "beforeSha256": "0b156e3baf6b48b5e3e8f70b39ee61ce9da7e3bc882e42615eee3bf7e0f3a2a8",
+          "afterSha256": "ef0131151033c0774abad9c137a4cfd80334d896a5d4c718cb6dc8d2d6f93533"
+        },
+        {
+          "signature": "public.order_review_confirm_media(text,text,text,text,timestamptz)",
+          "beforeSha256": "07ae976a0b649408a42a52dca36ac288d9d83efe090325980d7b13d299229f9e",
+          "afterSha256": "22e40a236a08b322ce161b6a814b0131b985a4e1fa92b17f98d962b73e470ec9"
+        },
+        {
+          "signature": "public.order_review_read_media(text,text,timestamptz)",
+          "beforeSha256": "286abeb0db00a70d74cb4257919e6145b0d6803d29ee7c608fdf9ce107e3707d",
+          "afterSha256": "da125c877deb37f27dec867f0d9e8ed5a16b34246d7be2ba68aa840c3d4e652e"
+        },
+        {
+          "signature": "public.order_review_admit_media_upload(text,text,integer,text,timestamptz)",
+          "beforeSha256": "ca4b9c6386d8d0c5ce095467ee185b91698ec65051b7a99198ce5996241f0c5c",
+          "afterSha256": "51574b22d55741354314e2d97e2d68baa64abb5f18149d2bb36a9fd558a4327f"
+        },
+        {
+          "signature": "public.order_review_lock_media_finalize(text,text,bigint,timestamptz)",
+          "beforeSha256": "5c90079d745e5ba09770e689ec7c453a55890ddb20d229a11dbde3df9dee5feb",
+          "afterSha256": "9e1850f826e6b177c883d1efea389e0ea2af164c4cac639bb8cdb951e57c3821"
+        },
+        {
+          "signature": "public.order_review_claim_media_reconcile(integer,timestamptz)",
+          "beforeSha256": "e21bb0e68f0b8eb746597442071d1baa153c609b64982861f2fee32aae1dd489",
+          "afterSha256": "edcbb50747d475eae4a89c7b64fe131b3d61cededf0af128b32d1bda555ab4e5"
+        },
+        {
+          "signature": "public.order_review_complete_media_reconcile(text,text,text,integer,text,text,timestamptz)",
+          "beforeSha256": "62265bfcc45284d823435e8ed450ea15df456a71c0ac1a2972c8924f2f3be445",
+          "afterSha256": "e22a2bbec40f4456ae744556bd0c2f253c2a0c308aabfef2c9dffa6dd911055c"
+        },
+        {
+          "signature": "public.commerce_canonical_customer_email(text)",
+          "beforeSha256": null,
+          "afterSha256": "63fb2454190f57c542cc6a64210377e43f069b381896749021fc3aa1b30941a1"
+        },
+        {
+          "signature": "public.customer_communication_preferences_privacy_export(uuid,uuid)",
+          "beforeSha256": null,
+          "afterSha256": "fe21fc37c16849b4b4b68242d097d3f71e14d0754b89a20ef5136bcf2caf9476"
+        },
+        {
+          "signature": "public.customer_communication_preferences_privacy_erase(uuid,uuid)",
+          "beforeSha256": null,
+          "afterSha256": "4c3aa00073086dc8e06d58753414b02b651d16b767c98474335b57c9e11ae9d3"
+        },
+        {
+          "signature": "public.identity_privacy_clear_client_external_ref(uuid)",
+          "beforeSha256": null,
+          "afterSha256": "8a385bc4aa5b31a4c3d811f64c817295fc22a92fab12fbbdd846f5293a9b2cb6"
+        },
+        {
+          "signature": "public.order_review_resolve_order_by_reference(text,timestamptz)",
+          "beforeSha256": null,
+          "afterSha256": "deb918fdee3b3fe271c9455ef2761f3488a1b7175e03ade668575984113126c7"
         }
       ]
     }

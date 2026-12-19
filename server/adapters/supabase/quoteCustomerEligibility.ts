@@ -72,7 +72,10 @@ export async function resolveQuoteCustomerEligibility(
 
 function quoteEligibilityEmail(request: CreateQuoteRequest): string | null {
   const context = request.customerEligibilityContext;
-  return context?.email ?? context?.contactEmail ?? null;
+  const raw = context?.email ?? context?.contactEmail ?? null;
+  if (typeof raw !== "string") return null;
+  const normalized = raw.trim().toLowerCase();
+  return normalized.length > 0 ? normalized : null;
 }
 
 /**
@@ -93,12 +96,22 @@ async function queryPlusCandidates(
 ): Promise<ClientRow[]> {
   const at = plusNormalized.lastIndexOf("@");
   if (at <= 0) return [];
+  const exactBase = await client
+    .from("clients")
+    .select("id,email,created_at")
+    .eq("email", plusNormalized)
+    .order("created_at", { ascending: true })
+    .limit(1)
+    .maybeSingle();
+  if (exactBase.error) throw exactBase.error instanceof Error ? exactBase.error : new Error("quote_client_plus_lookup_failed");
+  if (exactBase.data?.id) return [exactBase.data];
+
   const local = plusNormalized.slice(0, at);
   const domain = plusNormalized.slice(at + 1);
   const { data, error } = await client
     .from("clients")
     .select("id,email,created_at")
-    .ilike("email", `${escapeLike(local)}%@${escapeLike(domain)}`)
+    .ilike("email", `${escapeLike(local)}+%@${escapeLike(domain)}`)
     .order("created_at", { ascending: true })
     .limit(25);
   if (error) throw error instanceof Error ? error : new Error("quote_client_plus_lookup_failed");
