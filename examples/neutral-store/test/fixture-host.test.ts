@@ -1205,6 +1205,42 @@ test('the six-item quiz matches the cart and never subscribes an extra', async (
   assert.equal(configureBox(config, slots, b.sku), undefined);
 });
 
+test('a US box draft and one-time product converge with the six-item quiz in either order', () => {
+  const store = structuredClone(selectConfiguration());
+  Object.assign(store.market, { country: 'US', currency: 'USD' });
+  Object.assign(store.purchase, { taxBasis: 'tax_exclusive', taxExclusive: { mode: 'test' } });
+  store.offer.purchaseSelectionVersion = 2;
+  store.offer.bundleOffers = [pick];
+  store.quote.acquisition.enabled = false;
+  const [dawn, noon, dusk] = store.offer.products;
+  assert.ok(dawn && noon && dusk);
+  const slots = [dawn.sku, dawn.sku, dusk.sku, dusk.sku, dusk.sku, dusk.sku];
+  const sample = addProduct(store, emptyCart(store), noon, 1);
+  assert.equal(sample.schemaVersion, 1);
+  const productFirst = addBundle(store, sample, pick, 'subscription', slots);
+  assert.ok(productFirst);
+  assert.equal(productFirst.lines.length, 2);
+  assert.equal(validateCheckoutCart(store, productFirst).ok, true);
+  const draft = addBundle(store, emptyCart(store), pick, 'subscription', slots);
+  assert.ok(draft);
+  assert.equal(validateCheckoutCart(store, draft, store.offer.products, 'bundle_only').ok, true);
+  assert.equal(validateCheckoutCart(store, draft).ok, false);
+  assert.equal(configureBox(store, slots), undefined);
+  const boxFirst = addProduct(store, draft, noon, 1);
+  assert.equal(boxFirst.schemaVersion, 2);
+  const quiz = configureBox(store, slots, noon.sku);
+  assert.ok(quiz);
+  for (const selection of [boxFirst, productFirst]) {
+    assert.equal(validateCheckoutCart(store, selection).ok, true);
+    assert.deepEqual(selection.subscription, quiz.subscription);
+    assert.deepEqual(selection.lines.map(({ lineKey, ...line }) => line), quiz.lines.map(({ lineKey, ...line }) => line));
+  }
+  assert.equal(addBundle(store, { ...sample, mode: 'subscription', cadenceDays: 28 }, pick, 'subscription', slots), undefined);
+  assert.equal(addBundle(store, sample, pick, 'one_time', slots), undefined);
+  store.market.country = 'ZZ';
+  assert.equal(addBundle(store, sample, pick, 'subscription', slots), undefined);
+});
+
 test('a selectable subscription enforces 2 + 4 per set and leaves a loose unit out of renewal', async () => {
   const owned = structuredClone(selectConfiguration());
   const [a, b, c] = owned.offer.products.map(product => product.sku) as [string, string, string];

@@ -11494,6 +11494,45 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "checkout-net-box",
+        "path": "db/platform/migrations/20261207140028_checkout_net_box.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.commerce_validate_bundle_allocations(jsonb)",
+            "beforeSha256": "68822492d96e5230c74b9f7edee5b2267cf5d6b8fa7436e9048fb89452b6b872",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.commerce_checkout_us_mixed_v1(jsonb,uuid)",
+            "beforeSha256": "5737e873f0f9bbca17662f77e6b37330a166b6b47e503352578a91bcd9a7130c",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.commerce_checkout_purchase_selection_v2(jsonb,jsonb)",
+            "beforeSha256": "d3db5d955ead770b31dc7766dc5d5c86696dc3f302bc93c2d67d597a02cfd133",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.commerce_create_promoted_order_draft_with_outbox(text,jsonb,jsonb,uuid)",
+            "beforeSha256": "bbbe6f645584e9d796da071201de8137e87d38946d7432eb33b7b92087de1776",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_edit_bundle_template(uuid,uuid,integer,jsonb,text)",
+            "beforeSha256": "4fe2c484da21f2e6c5d94b8cb40d770c5ca8de58cb91b43e2fd46498b8760725",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_claim_due_renewal(text,text,jsonb,text,integer,timestamptz)",
+            "beforeSha256": "0630004751c96edf7bca2d217c355788306d9d76ee8b3caaff05a7bcfdf3e173",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -17419,6 +17458,42 @@
           "signature": "public.tax_transaction_refund_increment(uuid,uuid,text,text)",
           "beforeSha256": null,
           "afterSha256": "0940a43c313e985a9542c7114c744a190ee3e8a34494544dded998903e12d8af"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261207140028_checkout_net_box.sql",
+      "sha256": "6048cce15a856e01865e8b2dba124255245030df0d8ba480a623fc177f9aa144",
+      "functions": [
+        {
+          "signature": "public.commerce_validate_bundle_allocations(jsonb)",
+          "beforeSha256": "68822492d96e5230c74b9f7edee5b2267cf5d6b8fa7436e9048fb89452b6b872",
+          "afterSha256": "b90429be8d04e3dbbd8c347cb2c920c2fee2b55247f23505bdbf6917654fc5e6"
+        },
+        {
+          "signature": "public.commerce_checkout_us_mixed_v1(jsonb,uuid)",
+          "beforeSha256": "5737e873f0f9bbca17662f77e6b37330a166b6b47e503352578a91bcd9a7130c",
+          "afterSha256": "193182d28d368df08b829c0e26b0d7e9cb2342ac9b1d6f7907a5d108398f5313"
+        },
+        {
+          "signature": "public.commerce_checkout_purchase_selection_v2(jsonb,jsonb)",
+          "beforeSha256": "d3db5d955ead770b31dc7766dc5d5c86696dc3f302bc93c2d67d597a02cfd133",
+          "afterSha256": "67a689d51ca1866f3f121f041fb151af3f98ca059974283ae5189ddd8b165af5"
+        },
+        {
+          "signature": "public.commerce_create_promoted_order_draft_with_outbox(text,jsonb,jsonb,uuid)",
+          "beforeSha256": "bbbe6f645584e9d796da071201de8137e87d38946d7432eb33b7b92087de1776",
+          "afterSha256": "3cec00311514adfa2f9ebb4d65ec2b8cc9fc9b8057ec5e64b58415cfb371a16c"
+        },
+        {
+          "signature": "public.subscription_edit_bundle_template(uuid,uuid,integer,jsonb,text)",
+          "beforeSha256": "4fe2c484da21f2e6c5d94b8cb40d770c5ca8de58cb91b43e2fd46498b8760725",
+          "afterSha256": "08dde9d70b2c172727fee11e99779bcbf8e27876b32fa52f785cb5611577295a"
+        },
+        {
+          "signature": "public.subscription_claim_due_renewal(text,text,jsonb,text,integer,timestamptz)",
+          "beforeSha256": "0630004751c96edf7bca2d217c355788306d9d76ee8b3caaff05a7bcfdf3e173",
+          "afterSha256": "7a1e20d82f4ba75a0c0c577cc143320c5716fda94bb233bb59ff6ad0e3f3ad54"
         }
       ]
     }

@@ -7,7 +7,7 @@ import { el, link } from '../dom.ts';
 import { routes } from '../../shared/routes.ts';
 import { classicDraft, classicChanged, classicRequest, changeClassicQuantity, removeClassicLine, addClassicLine,
   distributeClassic, toggleClassicAddon, validClassic, units, type ClassicDraft } from '../editors/classic-model.ts';
-import { editorAction, editorAccount, text, notice, control, date, quoteRows, key, replaceEditor } from '../editors/view.ts';
+import { appendBundleTaxNotice, editorAction, editorAccount, text, notice, control, date, quoteRows, key, replaceEditor } from '../editors/view.ts';
 import { isRecord } from '../../shared/offer.ts';
 
 export function classicEditorPage(context: PageContext): HTMLElement {
@@ -147,6 +147,7 @@ function bundleEditor(context: PageContext, subscription: EditorSubscription): H
   context.onDispose(() => { active = false; });
   const page = el('section', { class: 'panel' }, el('h1', {}, text(context, 'proposedPackage')),
     el('p', {}, text(context, 'nextCycle', { date: date(context, subscription.nextCycleAt) })));
+  appendBundleTaxNotice(context, page);
   const current = subscription.recurringTotal;
   if (!subscription.canEditUpcomingPackage || !current) {
     page.append(el('p', { role: 'alert' }, notice(context, subscription.editBlockedReason ?? 'unavailable')));

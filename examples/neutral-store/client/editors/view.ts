@@ -5,6 +5,7 @@ import { el, button } from '../dom.ts';
 import { isRecord } from '../../shared/offer.ts';
 import type { EditorSubscription } from '../../shared/subscription-edit.ts';
 import type { readAccountData } from '../../shared/account-client.ts';
+import { isPolish } from '../../shared/routes.ts';
 import { editorText, type EditorCopyKey } from '../../owned/editor-copy.ts';
 
 export class EditorFailure extends Error {}
@@ -47,6 +48,14 @@ export function control(label: string,run: () => void | Promise<void>,disabled =
 export function date(context: PageContext,value: string | null): string {
   return value && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat(context.locale,{ timeZone: context.config.market.timezone,dateStyle: 'long' }).format(new Date(value)) : '—';
 }
+export function appendBundleTaxNotice(context: Pick<PageContext, 'config' | 'locale'>, parent: HTMLElement) {
+  if (context.config.purchase.taxBasis === 'tax_exclusive') {
+    parent.append(el('p', {}, isPolish(context.locale)
+      ? 'Ceny nie zawierają podatku. Obliczymy go przy każdym odnowieniu według adresu dostawy.'
+      : 'Prices exclude tax. We calculate tax at each renewal using your shipping address.'));
+  }
+}
+
 export function quoteRows(context: PageContext,current: PackageEditMoney,next: PackageEditMoney,delta: PackageEditMoney): HTMLElement {
   const money = (value: PackageEditMoney,signed = false) => new Intl.NumberFormat(context.locale,{ style: 'currency',currency: value.currency,
     ...(signed ? { signDisplay: 'always' as const } : {}) }).format(value.amountMinor/100);
