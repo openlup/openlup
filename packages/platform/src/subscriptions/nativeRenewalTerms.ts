@@ -126,6 +126,35 @@ export function nativeRenewalPrice(
     } : {}) };
 }
 
+// Read-only projection shared with upcoming notices. Never graduate an agreement to preview its price.
+export async function readGraduation(db: SubscriptionQueryExecutor, id: string,
+  marker: NonNullable<RenewalRetainedTerms["starterPack"]>, original: RenewalLine[], prices: readonly RenewalLinePricing[]) {
+  const template = await db.query(`SELECT k.sku,l.is_addon,l.sort_order FROM public.subscription_lines l
+    JOIN public.catalog_skus k ON k.id=l.variant_id WHERE l.subscription_id=$1::uuid`, [id]);
+  const roles = new Map(template.rows.map(value => [String(value.sku), value]));
+  const addons = new Set(original.filter(line => roles.get(line.sku)?.is_addon
+    ?? prices.find(price => price.sku === line.sku)?.isAddon).map(line => line.sku));
+  const next = marker.graduation.lines.map(line => ({ sku: line.sku, quantity: line.qty,
+    unitAmountMinor: amount.parse(subscriptionRecord(line.quoteLine.unitPriceGross).amountMinor), isAddon: line.isAddon, quoteLine: line.quoteLine }));
+  const unique = new Set(next.map(line => line.sku));
+  if (unique.size !== next.length || next.some(line => addons.has(line.sku))) throw new Error("subscription_starter_graduation_invalid_lines");
+  const needed = [...unique, ...addons];
+  const known = await db.query("SELECT sku,id FROM public.catalog_skus WHERE sku=ANY($1::text[])", [needed]);
+  if (known.rows.length !== needed.length) throw new Error("subscription_starter_graduation_unknown_sku");
+  const ids = new Map(known.rows.map(value => [String(value.sku), String(value.id)]));
+  const sortOrder = (sku: string) => marker.graduation.lines.find(line => line.sku === sku)?.sortOrder
+    ?? Number(roles.get(sku)?.sort_order ?? original.find(line => line.sku === sku)!.lineOrdinal - 1);
+  const finalLines = [...next, ...original.filter(line => addons.has(line.sku))]
+    .sort((a, b) => sortOrder(a.sku) - sortOrder(b.sku) || ids.get(a.sku)!.localeCompare(ids.get(b.sku)!))
+    .map((line, index) => ({
+    lineOrdinal: index + 1, sku: line.sku, quantity: line.quantity, unitAmountMinor: line.unitAmountMinor }));
+  const finalPricing = finalLines.flatMap(line => {
+    const price = next.find(value => value.sku === line.sku) ?? prices.find(value => value.sku === line.sku);
+    return price ? [price] : [];
+  });
+  return { roles, next, addons, ids, sortOrder, finalLines, finalPricing };
+}
+
 /** Caller holds the subscription lock. No clock, payment, schedule advance or new phase flag. */
 export async function graduateNativeRenewal(db: SubscriptionQueryExecutor, row: Record<string, unknown>): Promise<boolean> {
   const terms = nativeRetainedTerms(row), marker = terms?.starterPack;
@@ -154,29 +183,10 @@ export async function graduateNativeRenewal(db: SubscriptionQueryExecutor, row: 
   const prices = currentPricing(row, original, terms!);
   let finalLines = original, finalPricing = prices;
   if (full) {
-    const template = await db.query(`SELECT k.sku,l.is_addon,l.sort_order FROM public.subscription_lines l
-      JOIN public.catalog_skus k ON k.id=l.variant_id WHERE l.subscription_id=$1::uuid`, [id]);
-    const roles = new Map(template.rows.map(value => [String(value.sku), value]));
-    const addons = new Set(original.filter(line => roles.get(line.sku)?.is_addon
-      ?? prices.find(price => price.sku === line.sku)?.isAddon).map(line => line.sku));
-    const next = marker.graduation.lines.map(line => ({ sku: line.sku, quantity: line.qty,
-      unitAmountMinor: amount.parse(subscriptionRecord(line.quoteLine.unitPriceGross).amountMinor), isAddon: line.isAddon, quoteLine: line.quoteLine }));
-    const unique = new Set(next.map(line => line.sku));
-    if (unique.size !== next.length || next.some(line => addons.has(line.sku))) throw new Error("subscription_starter_graduation_invalid_lines");
-    const needed = [...unique, ...addons];
-    const known = await db.query("SELECT sku,id FROM public.catalog_skus WHERE sku=ANY($1::text[])", [needed]);
-    if (known.rows.length !== needed.length) throw new Error("subscription_starter_graduation_unknown_sku");
-    const ids = new Map(known.rows.map(value => [String(value.sku), String(value.id)]));
-    const sortOrder = (sku: string) => marker.graduation.lines.find(line => line.sku === sku)?.sortOrder
-      ?? Number(roles.get(sku)?.sort_order ?? original.find(line => line.sku === sku)!.lineOrdinal - 1);
-    finalLines = [...next, ...original.filter(line => addons.has(line.sku))]
-      .sort((a, b) => sortOrder(a.sku) - sortOrder(b.sku) || ids.get(a.sku)!.localeCompare(ids.get(b.sku)!))
-      .map((line, index) => ({
-      lineOrdinal: index + 1, sku: line.sku, quantity: line.quantity, unitAmountMinor: line.unitAmountMinor }));
-    finalPricing = finalLines.flatMap(line => {
-      const price = next.find(value => value.sku === line.sku) ?? prices.find(value => value.sku === line.sku);
-      return price ? [price] : [];
-    });
+    const plan = await readGraduation(db, id, marker, original, prices);
+    const { roles, next, addons, ids, sortOrder } = plan;
+    finalLines = plan.finalLines;
+    finalPricing = plan.finalPricing;
     await db.query("DELETE FROM public.subscription_lines WHERE subscription_id=$1::uuid AND NOT is_addon", [id]);
     if (next.length > 0) {
       const sortBySku = new Map(marker.graduation.lines.map(value => [value.sku, value.sortOrder]));

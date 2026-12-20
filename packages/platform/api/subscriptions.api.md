@@ -1100,7 +1100,10 @@ export declare function assertNativeRenewalCadence(cadenceDays: number): void;
 ## dist/subscriptions/nativeRenewalCodec.d.ts
 
 ```ts
+import type { RenewalCycleCorrelation, RenewalLine } from "./contracts/renewal.js";
 import { type NativeRenewalCodec } from "./postgresRenewalStore.js";
+export declare function lines(value: unknown): RenewalLine[];
+export declare function correlation(row: Record<string, unknown>): RenewalCycleCorrelation;
 /** Production native dialect: no closure state and no host metadata on readback. */
 export declare function createNativeRenewalCodec(): NativeRenewalCodec;
 ```
@@ -1602,7 +1605,7 @@ export declare function withNativeDeliveryAlignmentRenewalAdmission(store: Renew
 ## dist/subscriptions/postgresLifecycleMessages.d.ts
 
 ```ts
-import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
+import { type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 export interface NativeLifecycleNotice {
     id: string;
     messageKey: string;
@@ -1626,6 +1629,11 @@ type NoticeReceipt = {
     retryable?: boolean;
 };
 export interface NativeLifecycleMessagesOptions {
+    /** Opt in to current, correlated renewal amounts and suppress obsolete reminders. */
+    requireUpcomingCharge?: boolean;
+    /** With requireUpcomingCharge, classify only bind failures proving this reminder obsolete.
+     * A true result stops future dispatch for this source. Failed receipts still need reconciliation. */
+    isObsoleteCapture?(error: unknown): boolean;
     /** Neutral safety defaults: 60-second lease, 6 attempts, 900-second backoff. Starter hosts supply explicit configured values. */
     dispatch?: {
         leaseSeconds?: number;
@@ -1984,6 +1992,7 @@ export interface NativeRenewalCodec {
 }
 export declare const subscriptionCorrelationSql = "ac.id AS activation_cycle_id,\n ac.status='paid' AS activation_cycle_paid,\n (SELECT count(*)::integer FROM public.subscription_cycles pc\n  WHERE pc.subscription_id=s.id AND pc.status='paid' AND pc.scheduled_at<s.next_cycle_at) AS paid_cycle_count";
 export declare const subscriptionCorrelationJoin = "LEFT JOIN public.subscription_renewal_purchase_terms(s.id) purchase(facts) ON true\n LEFT JOIN public.subscription_activations a ON a.subscription_id=s.id\n LEFT JOIN public.commerce_orders o ON o.id=coalesce((purchase.facts#>>'{purchaseGroup,orderId}')::uuid,a.order_id)\n LEFT JOIN public.subscription_cycles ac ON ac.id=coalesce((purchase.facts#>>'{purchaseGroup,cycleId}')::uuid,o.subscription_cycle_id)";
+export declare const SNAPSHOT_SQL = "SELECT s.id AS subscription_id,s.client_id,s.cadence_days,s.template_version,o.id AS activation_order_id,to_char(s.next_cycle_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS scheduled_at,t.*,\n to_char(t.unattended_charge_authorized_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS unattended_charge_authorized_at,\n ac.id AS activation_cycle_id,\n ac.status='paid' AS activation_cycle_paid,\n (SELECT count(*)::integer FROM public.subscription_cycles pc\n  WHERE pc.subscription_id=s.id AND pc.status='paid' AND pc.scheduled_at<s.next_cycle_at) AS paid_cycle_count,CASE WHEN public.subscription_method_has_recorded_ref(s.id)\n  THEN public.subscription_method_health_read(s.id)->>'health_state' ELSE m.health_state END AS health_state,\n CASE WHEN public.subscription_method_has_recorded_ref(s.id) THEN public.subscription_method_chargeable_unattended(s.id,now())\n  ELSE m.health_state IS NULL OR m.health_state='healthy' END AS method_authorized,purchase.facts AS purchase_facts,\n (SELECT e.payload->'linePricing' FROM public.subscription_events e WHERE e.subscription_id=s.id\n  AND e.event_type IN ('subscription.starter_graduated','subscription.customer_self_service.update_package_template',\n   'subscription.customer_self_service.swap_base_line','subscription.customer_self_service.add_addon',\n   'subscription.customer_self_service.remove_addon','subscription.customer_self_service.update_addon_quantity',\n   'subscription.customer_self_service.update_plan_length','subscription.customer_self_service.update_base_mix',\n   'subscription.customer_self_service.resize_bundle','subscription.customer_self_service.update_bundle',\n   'subscription.customer_self_service.update_portion')\n  AND jsonb_typeof(e.payload->'linePricing')='array'\n  ORDER BY e.occurred_at DESC,e.id DESC LIMIT 1) AS graduation_pricing,\n COALESCE((SELECT jsonb_agg(jsonb_build_object('lineOrdinal',l.line_ordinal,'sku',l.sku,'quantity',l.quantity,\n 'unitAmountMinor',l.unit_amount_minor) ORDER BY l.line_ordinal) FROM public.subscription_renewal_term_lines l\n WHERE l.subscription_id=s.id),'[]'::jsonb) AS lines\n FROM public.subscriptions s JOIN public.subscription_renewal_terms t ON t.subscription_id=s.id\n LEFT JOIN public.subscription_method_states m ON m.subscription_id=s.id\n LEFT JOIN public.subscription_renewal_purchase_terms(s.id) purchase(facts) ON true\n LEFT JOIN public.subscription_activations a ON a.subscription_id=s.id\n LEFT JOIN public.commerce_orders o ON o.id=coalesce((purchase.facts#>>'{purchaseGroup,orderId}')::uuid,a.order_id)\n LEFT JOIN public.subscription_cycles ac ON ac.id=coalesce((purchase.facts#>>'{purchaseGroup,cycleId}')::uuid,o.subscription_cycle_id)\n WHERE s.id=$1::uuid AND s.next_cycle_at=$2::timestamptz";
 export declare function subscriptionRecord(value: unknown): Record<string, unknown>;
 /** @experimental */
 export declare function readPostgresRenewal(codec: NativeRenewalCodec, value: unknown): RenewalReadback;

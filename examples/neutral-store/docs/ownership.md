@@ -253,6 +253,38 @@ The account's owned read includes native winback status/refusal and receipt
 reference; it provides no consent writer. The native default retention gate ON
 is retained without seeding settings. Generic edit commands remain unmounted.
 
+The scheduled care job opts into `requireUpcomingCharge`. A reminder uses
+the selected agreement's current items, cadence, shipping policy and discount.
+The same pricing owner computes the upcoming amount before and after the
+introductory discount. Previewing a change of package does not apply it.
+Times use the market timezone, including the account edit cutoff.
+With variable tax the next price is a pre-tax estimate. The first reminder
+omits the checkout total because it may cover other agreements or one-time
+items. Later reminders compare the latest paid renewal in the same currency,
+including orders in fulfillment or already fulfilled.
+
+Use the optional `upcoming` labels on the locale in `owned/renewal-copy.ts`
+to change the shipping, cutoff, prior payment, cadence and price explanations.
+Follow the account link and sign in to check the available actions. A
+superseded date, blocked delivery, stock wait or an already opened renewal
+stops that reminder. A new date needs its own eligible reminder. Inspect
+the suppression event and the current agreement before changing policy.
+
+Before capture, the starter locks the agreement and checks that it is still
+active with the same future renewal time. If delivery stops after capture,
+a retry requires an identical message. After binding, the worker checks the
+exact renewal time, charge, items and recipient again before dispatch.
+If the saved message or those facts differ, the worker permanently stops
+dispatch for that reminder, even if the original terms return. Other
+reminders, including a new eligible date for this agreement, can proceed.
+The suppression key survives outbox compaction. Its reason may be removed.
+A failed receipt remains available for reconciliation. A missing receipt
+does not establish whether an earlier attempt reached the recipient.
+Accepted messages are never sent again.
+
+A caller that leaves `requireUpcomingCharge` unset or false retains the
+original message format and reuses an existing capture on retry.
+
 `./lifecycle browser` is the managed local PostgreSQL recipe for the
 database browser configuration. Its private fixture connections and host state
 live under `.context/care-browser`, never in the archive. It owns and removes

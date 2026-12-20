@@ -137,14 +137,14 @@ function instant(value: unknown): string {
   return nativeInstant(z.string().parse(value));
 }
 function nullable(value: unknown): string | null { return value == null ? null : String(value); }
-function lines(value: unknown): RenewalLine[] {
+export function lines(value: unknown): RenewalLine[] {
   if (!Array.isArray(value) || !value.length) throw new Error("subscription_renewal_snapshot_lines_invalid");
   return value.map(item => {
     const row = subscriptionRecord(item);
     return { lineOrdinal: integer(row.lineOrdinal, 1), sku: text(row, "sku"), quantity: integer(row.quantity, 1), unitAmountMinor: integer(row.unitAmountMinor) };
   });
 }
-function correlation(row: Record<string, unknown>): RenewalCycleCorrelation {
+export function correlation(row: Record<string, unknown>): RenewalCycleCorrelation {
   const counter = integer(row.next_cycle_number ?? row.cycle_number, 1);
   const activation = nullable(row.activation_cycle_id);
   const paid = integer(row.paid_cycle_count);

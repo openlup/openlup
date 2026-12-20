@@ -1,7 +1,56 @@
+import { correlation, lines } from "./nativeRenewalCodec.js";
+import { nativeRenewalPrice, nativeRetainedTerms, readGraduation } from "./nativeRenewalTerms.js";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { subscriptionLifecycleTemplate } from "./lifecycleMessages.js";
-import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
+import { SNAPSHOT_SQL, subscriptionRecord, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 import { completeSystemNotice, decisionProbe, paymentNoticeCurrent, reconcileSystemNotices, runAtRiskNotices, runOperatorNotices, systemNoticeIdentity } from "./postgresNoticeExtensions.js";
+
+type Recipient = { email: string; firstName: string | null; country: string | null };
+async function upcomingCharge(db: SubscriptionQueryExecutor, subscriptionId: string, renewalAt: string, clientId: string) {
+  const row = (await db.query(`SELECT snapshot.*, s.edit_window_hours, prior.total_amount_minor AS previous_minor,
+    prior.discount AS previous_discount, public.dunning_lifecycle_recipient(s.client_id) AS recipient
+    FROM (${SNAPSHOT_SQL}) snapshot
+    JOIN public.subscriptions s ON s.id=$1::uuid
+    LEFT JOIN LATERAL (
+      SELECT o.total_amount_minor, o.metadata#>>'{cycleSnapshot,pricingSnapshot,discountAmountMinor}' AS discount
+      FROM public.subscription_cycles c
+      -- Checkout can include one-time items and other agreements. Only a paid renewal is comparable.
+      LEFT JOIN public.commerce_orders o ON o.subscription_cycle_id=c.id AND o.currency_code=snapshot.currency_code
+        AND o.status IN ('paid','fulfillment_pending','fulfilled')
+      WHERE c.subscription_id=s.id AND c.id<>snapshot.activation_cycle_id AND c.status='paid' AND c.scheduled_at<s.next_cycle_at
+      ORDER BY c.scheduled_at DESC,c.id DESC LIMIT 1
+    ) prior ON true
+    WHERE s.client_id=$3::uuid AND s.status='active' AND s.next_cycle_at>clock_timestamp() AND snapshot.delivery_admission='allowed'
+      AND NOT EXISTS (SELECT FROM public.subscription_stock_wait_cases w WHERE w.subscription_id=s.id
+        AND w.scheduled_at=s.next_cycle_at AND w.state IN ('waiting','stock_secured'))
+      AND NOT EXISTS (SELECT FROM public.subscription_delivery_alignment_cases a
+        WHERE a.subscription_id=s.id AND a.state IN ('protected','manual_review'))
+      AND NOT EXISTS (SELECT FROM public.subscription_renewal_operations op
+        WHERE op.subscription_id=s.id AND op.scheduled_at=s.next_cycle_at)`, [subscriptionId,renewalAt,clientId])).rows[0];
+  if (!row || !row.purchase_facts) return null;
+  const cycle = correlation(row);
+  if (cycle.status !== "correlated") return null;
+  const terms = nativeRetainedTerms(row), marker = terms?.starterPack;
+  let items = lines(row.bundle_template == null ? row.lines : subscriptionRecord(row.bundle_template).lines);
+  let cadenceDays = Number(row.cadence_days);
+  if (marker && cycle.logicalCycleNumber >= 3) {
+    if (Number(row.template_version) === marker.basisTemplateVersion) {
+      const plan = await readGraduation(db, subscriptionId, marker, items, terms.linePricing ?? []);
+      items = plan.finalLines;
+      cadenceDays = marker.graduation.cadenceDays;
+    } else if (cadenceDays === marker.starterIntervalDays && !terms.normalCadenceDays?.includes(cadenceDays)) {
+      cadenceDays = marker.graduation.cadenceDays;
+    }
+  }
+  const price = nativeRenewalPrice(row, items, cycle.logicalCycleNumber, terms ?? null);
+  const charge = { amountMinor: price.totalAmountMinor, currency: price.currency, shippingMinor: price.shippingAmountMinor,
+    discountMinor: price.discountAmountMinor ?? 0, taxPending: price.pricingMode === "net_fixed",
+    previousMinor: row.previous_minor == null ? null : Number(row.previous_minor),
+    previousDiscount: Number(row.previous_discount ?? 0), cadenceDays, editWindowHours: row.edit_window_hours,
+    items: items.map(({ sku, quantity }) => ({ sku, quantity })) };
+  return { charge, recipient: row.recipient as Recipient | null };
+}
 
 export interface NativeLifecycleNotice {
   id: string; messageKey: string; source: "dunning" | "event" | "reminder";
@@ -11,6 +60,11 @@ export interface NativeLifecycleNotice {
 type NoticeCommand = { idempotencyKey: string; recipientReference: string; templateReference: string; accessGrantReference?: string };
 type NoticeReceipt = { state: "accepted" | "failed"; deliveryReference: string | null; retryable?: boolean };
 export interface NativeLifecycleMessagesOptions {
+  /** Opt in to current, correlated renewal amounts and suppress obsolete reminders. */
+  requireUpcomingCharge?: boolean;
+  /** With requireUpcomingCharge, classify only bind failures proving this reminder obsolete.
+   * A true result stops future dispatch for this source. Failed receipts still need reconciliation. */
+  isObsoleteCapture?(error: unknown): boolean;
   /** Neutral safety defaults: 60-second lease, 6 attempts, 900-second backoff. Starter hosts supply explicit configured values. */
   dispatch?: { leaseSeconds?: number; maxAttempts?: number; transientBackoffSeconds?: number };
   /** Neutral safety default: 172800-second recency. Starter hosts supply an explicit configured window. */
@@ -93,7 +147,7 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
       return options.withSession(async db => {
         const result = { sent: 0, replayed: 0, requeued: 0, failed: 0, skipped: 0, busy: 0, stale: 0 };
         const enabledBySlug = new Map<string, unknown>();
-        const recipientByClientId = new Map<string, { email: string; firstName: string | null; country: string | null } | null>();
+        const recipientByClientId = new Map<string, Recipient | null>();
         const consentByKey = new Map<string, unknown>();
         await db.query("SELECT public.dunning_lifecycle_renewal_reminder_enqueue($1::integer,$2::integer,$3::integer,$4::integer,$5::integer)",
           [limit, policy.renewalMinSeconds, policy.renewalMaxSeconds, policy.ordinaryFreshnessSeconds, policy.starterFreshnessSeconds]);
@@ -166,6 +220,17 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
               continue;
             }
             const kind = aliases[String(row.kind)] ?? String(row.kind);
+            // A second worker may have selected this source before the first suppressed it.
+            const upcoming = source === "reminder" && kind === "subscription.renewal_upcoming" && options.requireUpcomingCharge;
+            const suppressionKey = `notice-suppressed:${source}:${row.id}`;
+            if (upcoming && (await db.query(`SELECT id FROM public.subscription_events
+              WHERE subscription_id=$1::uuid AND event_type='subscription.notice.suppressed' AND idempotency_key=$2
+              UNION ALL SELECT id FROM public.outbox_events
+              WHERE aggregate_type='subscription_notice' AND aggregate_id=$1::uuid
+              AND event_type='subscription.notice.suppressed' AND idempotency_key=$3`,
+            [row.subscription_id, suppressionKey, `${row.subscription_id}:${suppressionKey}`])).rows.length) {
+              result.skipped++; continue;
+            }
             const payload = (row.payload ?? {}) as Record<string, unknown>;
             if (kind === "subscription.pause_reminder_due") {
               const window = (await db.query(`SELECT w.id,public.subscription_pause_reminder_facts(w.id) AS facts
@@ -198,6 +263,25 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
               payload.phaseFactsAllowed = facts?.matching === true;
               payload.phaseFacts = facts?.matching === true ? facts.facts ?? null : null;
             }
+            const clientId = String(row.client_id);
+            const renewalAt = payload.renewalAt;
+            const suppressUpcoming = async (reason: "renewal_no_longer_eligible" | "renewal_capture_obsolete") => {
+              // Stop future dispatch without changing evidence of any earlier delivery attempt.
+              await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.suppressed",
+                suppressionKey, { reason, source, sourceId: String(row.id) }, true);
+              if (prior?.state === "failed") throw new Error("subscription_notice_reconciliation_required");
+              result.skipped++;
+            };
+            if (upcoming) {
+              const projected = payload.phaseFactsAllowed && typeof renewalAt === "string"
+                ? await upcomingCharge(db, String(row.subscription_id), renewalAt, clientId) : null;
+              if (!projected) {
+                await suppressUpcoming("renewal_no_longer_eligible");
+                continue;
+              }
+              payload.upcomingCharge = projected.charge;
+              recipientByClientId.set(clientId, projected.recipient);
+            }
             if (source === "dunning" && kind === "payment_recovered" && !(await db.query(`SELECT id
               FROM public.subscription_dunning_cases WHERE id=$1::uuid AND subscription_id=$2::uuid
                 AND client_id=$3::uuid AND status='recovered'
@@ -217,11 +301,10 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
             const templateSlug = recoverySource ? String(recoverySource.template_slug)
               : subscriptionLifecycleTemplate(kind, Number(row.retry_attempt ?? 0));
             if (!templateSlug) throw new Error("subscription_notice_kind_unsupported");
-            const clientId = String(row.client_id);
             if (!recipientByClientId.has(clientId)) {
               recipientByClientId.set(
                 clientId,
-                ((await db.query("SELECT public.dunning_lifecycle_recipient($1::uuid) AS recipient", [row.client_id])).rows[0]?.recipient ?? null) as { email: string; firstName: string | null; country: string | null } | null,
+                ((await db.query("SELECT public.dunning_lifecycle_recipient($1::uuid) AS recipient", [row.client_id])).rows[0]?.recipient ?? null) as Recipient | null,
               );
             }
             const recipient = recipientByClientId.get(clientId) ?? null;
@@ -270,12 +353,29 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
               if (!current) { await skipPayment(); continue; }
               if (current.show_retry === false) delete notice.payload.nextRetryAt;
             }
-            const command = await options.bind(notice, recipient);
+            let bound: Omit<NoticeCommand, "idempotencyKey">;
+            try {
+              bound = await options.bind(notice, recipient);
+            } catch (error) {
+              if (!upcoming || !options.isObsoleteCapture?.(error)) throw error;
+              await suppressUpcoming("renewal_capture_obsolete");
+              continue;
+            }
+            // Binding can outlive a same-date edit or recipient change. Bypass the batch cache
+            // under the source advisory lock. No database transaction spans transport.
+            if (upcoming && typeof renewalAt === "string") {
+              const current = await upcomingCharge(db, notice.subscriptionId, renewalAt, clientId);
+              if (!current || !isDeepStrictEqual(current.charge, payload.upcomingCharge)
+                || !isDeepStrictEqual(current.recipient, recipient)) {
+                await suppressUpcoming("renewal_capture_obsolete");
+                continue;
+              }
+            }
             if (source === "dunning") {
               const current = await paymentNoticeCurrent(db, row);
               if (!current || (current.show_retry === false && notice.payload.nextRetryAt)) { await skipPayment(); continue; }
             }
-            const receipt = await delivery.send({ ...command, idempotencyKey: key });
+            const receipt = await delivery.send({ ...bound, idempotencyKey: key });
             if (receipt.state === "failed") {
               if (receipt.retryable !== undefined && typeof receipt.retryable !== "boolean") {
                 throw new Error("subscription_notice_receipt_invalid");

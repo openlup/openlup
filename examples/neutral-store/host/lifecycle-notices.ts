@@ -1,3 +1,6 @@
+import { editCutoff } from '@openlup/platform/account-support';
+import { formatCurrencyMinor } from '@openlup/platform/market-packs';
+import type { Locale } from '../shared/locales.ts';
 import { isPolish, resolveLocale } from '../shared/locales.ts';
 import { customerCauseForFailureClass } from '@openlup/core/payment';
 import { createHash } from 'node:crypto';
@@ -17,6 +20,54 @@ const fail = (): never => { throw new Error('starter_notice_identity_unavailable
 const sameId = (left: string | null, right: string | null) => left === null || right === null
   ? left === right : left.replace(/[{}-]/g, '').toLowerCase() === right.replace(/[{}-]/g, '').toLowerCase();
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
+type Charge = {
+  amountMinor: number; currency: string; shippingMinor: number; discountMinor: number; taxPending: boolean;
+  previousMinor: number | null; previousDiscount: number; cadenceDays: number; editWindowHours: number | null;
+  items: { sku: string; quantity: number }[];
+};
+
+export function describeUpcoming(payload: Record<string, unknown>, locale: Locale, config: StoreConfig) {
+  const copy = config.renewal.notices.copy[locale], pl = isPolish(locale);
+  const charge = payload.upcomingCharge as Charge | undefined;
+  if (!charge || payload.phaseFactsAllowed !== true || typeof payload.renewalAt !== 'string'
+    || !Number.isFinite(Date.parse(payload.renewalAt)) || !charge.items.length
+    || !Number.isSafeInteger(charge.cadenceDays) || charge.cadenceDays <= 0) throw new Error('starter_upcoming_charge_unavailable');
+  const money = (minor: number) => {
+    if (!Number.isSafeInteger(minor) || minor < 0) throw new Error('starter_upcoming_money_unavailable');
+    return formatCurrencyMinor(minor, { currency: charge.currency, locale });
+  };
+  const timeZone = config.market.timezone;
+  const local = new Intl.DateTimeFormat(locale, { timeZone, dateStyle: 'long', timeStyle: 'short' });
+  const cutoff = editCutoff(payload.renewalAt, charge.editWindowHours);
+  const labels = copy.upcoming ?? (pl ? {
+    shipping: 'Dostawa', cutoff: 'Termin zmian', prior: 'Poprzednia płatność', cadence: 'Odstęp w dniach',
+    estimated: 'Szacunek przed podatkiem. Podatek zostanie naliczony przy odnowieniu.',
+    changed: 'Kwota zmieniła się. Sprawdź pozycje i dostawę przed odnowieniem.',
+    expired: 'Poprzedni rabat już nie obowiązuje.',
+  } : {
+    shipping: 'Shipping', cutoff: 'Change by', prior: 'Previous payment', cadence: 'Days between deliveries',
+    estimated: 'Estimate before tax. Tax will be calculated at renewal.',
+    changed: 'The amount changed. Review the items and shipping before renewal.',
+    expired: 'The previous discount no longer applies.',
+  });
+  const lines = [
+    `${copy.charge}: ${local.format(new Date(payload.renewalAt))} (${timeZone})`,
+    `${labels.cadence}: ${charge.cadenceDays}`,
+    ...charge.items.map(item => `${config.offer.products.find(product => product.sku === item.sku)?.name[locale] ?? item.sku} × ${item.quantity}`),
+    `${labels.shipping}: ${money(charge.shippingMinor)}`,
+  ];
+  if (charge.discountMinor > 0) lines.push(`${copy.paid.discount}: ${money(charge.discountMinor)}`);
+  if (charge.taxPending) lines.push(labels.estimated);
+  lines.push(`${copy.amount}: ${money(charge.amountMinor)}`);
+  if (charge.previousMinor !== null) {
+    lines.push(`${labels.prior}: ${money(charge.previousMinor)}`);
+    if (charge.previousDiscount > 0 && !charge.discountMinor) lines.push(labels.expired);
+    else if (!charge.taxPending && charge.previousMinor !== charge.amountMinor) lines.push(labels.changed);
+  }
+  if (cutoff) lines.push(`${labels.cutoff}: ${local.format(new Date(cutoff))} (${timeZone})`);
+  return lines;
+}
+
 /** Native subscription notices run separately from the order and post-purchase outbox handlers. */
 export function createLifecycleNoticeHost(input: {
   config: StoreConfig; publicOrigin: string;
@@ -25,6 +76,7 @@ export function createLifecycleNoticeHost(input: {
 }) {
   const { config } = input;
   const capture = createNoticeArtifacts(input.capture);
+  class ObsoleteUpcomingCapture extends Error {}
   assertRenewalConfig(config.renewal, config.market.locales);
   const origin = new URL(input.publicOrigin);
   if (origin.origin !== input.publicOrigin || origin.username || origin.password) throw new Error('starter_notice_origin_invalid');
@@ -84,9 +136,17 @@ export function createLifecycleNoticeHost(input: {
     if (!isNoticeKind(notice.kind)) return fail();
     const kind = notice.kind;
     return input.withTransaction(async db => {
-      const owner = (await db.query('SELECT status FROM public.subscriptions WHERE id=$1::uuid AND client_id=$2::uuid',
-        [notice.subscriptionId, notice.clientId])).rows[0];
+      const upcoming = kind === 'subscription.renewal_upcoming' && notice.payload.upcomingCharge !== undefined;
+      const owner = (upcoming
+        ? await db.query(`SELECT status, status='active' AND next_cycle_at IS NOT NULL
+            AND next_cycle_at=$3::timestamptz AND next_cycle_at>clock_timestamp() AS eligible
+            FROM public.subscriptions WHERE id=$1::uuid AND client_id=$2::uuid FOR UPDATE`,
+          [notice.subscriptionId, notice.clientId, notice.payload.renewalAt])
+        : await db.query('SELECT status FROM public.subscriptions WHERE id=$1::uuid AND client_id=$2::uuid',
+          [notice.subscriptionId, notice.clientId])).rows[0];
       if (!owner) return fail();
+      if (upcoming && owner.eligible === false) throw new ObsoleteUpcomingCapture('starter_upcoming_capture_obsolete');
+      if (upcoming && owner.eligible !== true) return fail();
       const existing = await capture.read(notice.messageKey);
       if (existing === null) {
         if (await input.receipts.readReceipt(notice.messageKey)) return fail();
@@ -100,14 +160,14 @@ export function createLifecycleNoticeHost(input: {
       const needsToken = notice.source === 'dunning' && ['payment_failed', 'payment_expired', 'payment_recovery'].includes(notice.kind);
       const current = needsToken ? await authority(db, notice) : null;
       if (record && (record.kind !== kind || !sameId(record.noticeId, notice.id) || !sameId(record.subscriptionId, notice.subscriptionId)
-        || !sameId(record.clientId, notice.clientId) || record.recipient !== recipient.email
+        || !sameId(record.clientId, notice.clientId) || (!upcoming && record.recipient !== recipient.email)
         || !sameId(record.caseId, current ? String(current.case_id) : null)
         || !sameId(record.operationId, current ? String(current.operation_id) : null)
         || !sameId(record.orderId, current ? String(current.order_id) : null)
         || !sameId(record.obligationId, current ? String(current.obligation_id) : null))) return fail();
       // A pending failure can outlive its retry permission. Re-render with
       // the frozen token and compare before reusing the captured command.
-      if (!record || kind === 'payment_failed') {
+      if (!record || upcoming || kind === 'payment_failed') {
         let token = record?.token ?? null, expiresAt = record?.expiresAt ?? null;
         if (needsToken && !record) {
           if (Number(current?.attempt_count) !== 1) return fail();
@@ -142,7 +202,9 @@ export function createLifecycleNoticeHost(input: {
           ? `${String(payload.amountMinor)} ${payload.currency} (${copy.minorUnits})` : copy.unknown;
         const url = token ? new URL(routes.repair[locale], input.publicOrigin) : null;
         if (url && token) url.searchParams.set('token', token);
-        const lines = [subject, `${copy.amount}: ${amount}`];
+        const lines = upcoming
+          ? [subject, ...describeUpcoming(payload, locale, config)]
+          : [subject, `${copy.amount}: ${amount}`];
         if (['payment_failed', 'payment_expired', 'payment_recovery'].includes(notice.kind)) {
           const cause = customerCauseForFailureClass(typeof payload.failureClass === 'string' ? payload.failureClass : null);
           const descriptions = { needs_confirmation: copy.needsConfirmation, method_cannot_recur: copy.cannotRecur,
@@ -219,14 +281,13 @@ export function createLifecycleNoticeHost(input: {
           account.searchParams.set('sub', notice.subscriptionId);
           if (notice.kind === 'subscription.renewal_at_risk') account.searchParams.set('sekcja', 'payments');
           lines.push(`${portalCopy[locale].careAccountLink}: ${account.href}`);
-          if (typeof payload.renewalAt === 'string') lines.push(`${copy.charge}: ${payload.renewalAt}`);
+          if (!upcoming && typeof payload.renewalAt === 'string') lines.push(`${copy.charge}: ${payload.renewalAt}`);
           if (typeof payload.resumeAt === 'string') lines.push(`${portalCopy[locale].careNext}: ${payload.resumeAt}`);
           if (typeof payload.cause === 'string') lines.push(`${copy.cause}: ${payload.cause === 'missing' ? copy.methodMissing : copy.cannotRecur}`);
         }
         if (url) lines.push(`${copy.repair}: ${url.href}`, `${copy.expires}: ${expiresAt}`);
-        const body = lines.join('\n');
-        if (record) {
-          if (record.body !== body) return fail();
+        if (record && !upcoming) {
+          if (record.body !== lines.join('\n')) return fail();
         } else {
           record = { schemaVersion: 1, kind, messageKey: notice.messageKey, noticeId: notice.id,
             subscriptionId: notice.subscriptionId, clientId: notice.clientId,
@@ -234,9 +295,17 @@ export function createLifecycleNoticeHost(input: {
             orderId: current ? String(current.order_id) : null,
             obligationId: current ? String(current.obligation_id) : null, token, recoveryUrl: url?.href ?? null, expiresAt, recipient: recipient.email,
             recipientReference: `client:${notice.clientId}`, templateReference: `template:${notice.templateSlug}:${locale}`,
-            locale, subject, body };
-          await capture.writeOnce(notice.messageKey, record);
-          const committed = await capture.read(notice.messageKey);
+            locale, subject, body: lines.join('\n') };
+          if (existing && upcoming) {
+            if (existing.recipientReference !== record.recipientReference
+              || existing.templateReference !== `template:${notice.templateSlug}:${existing.locale}`) return fail();
+            if (existing.recipient !== record.recipient || existing.locale !== record.locale
+              || existing.subject !== record.subject || existing.body !== record.body) {
+              throw new ObsoleteUpcomingCapture('starter_upcoming_capture_obsolete');
+            }
+          }
+          if (!existing) await capture.writeOnce(notice.messageKey, record);
+          const committed = existing ?? await capture.read(notice.messageKey);
           if (!committed) return fail();
           if (Object.keys(record).some(key => committed[key as keyof NoticeArtifactV1] !== record![key as keyof NoticeArtifactV1])) return fail();
         }
@@ -268,7 +337,8 @@ export function createLifecycleNoticeHost(input: {
       return { deliveryReference: `captured-notice:${hash(command.idempotencyKey)}` };
     },
   } });
-  return { bind, delivery: { async send(command: TransactionalDeliveryCommand) {
+  return { bind, isObsoleteCapture: (error: unknown) => error instanceof ObsoleteUpcomingCapture,
+    delivery: { async send(command: TransactionalDeliveryCommand) {
     if (!await capture.read(command.idempotencyKey)) return fail();
     try { return await engine.send(command); }
     catch (error) {

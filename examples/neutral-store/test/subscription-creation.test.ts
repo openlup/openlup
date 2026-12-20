@@ -418,3 +418,27 @@ test('paid receipts keep each accepted interval even for repeated physical SKUs'
   assert.equal(result.kind, 'processed');
   for (const line of purchaseSummary(receipt, config.renewal.notices.locale).lines) assert.ok(body.includes(line.text.slice(4)), body);
 });
+
+test('upcoming reminder uses local cutoff across daylight saving and separates an estimate from prior payment', async () => {
+  const { describeUpcoming } = await import('../host/lifecycle-notices.ts');
+  const original = selectConfiguration();
+  const config = { ...original, market: { ...original.market, timezone: 'America/New_York' } };
+  const charge = { amountMinor: 12345, currency: 'USD', shippingMinor: 425, discountMinor: 0,
+    previousMinor: 11795, previousDiscount: 550, taxPending: true, cadenceDays: 28, editWindowHours: 24,
+    items: [{ sku: 'REFILL', quantity: 2 }] };
+  const payload = { renewalAt: '2027-03-14T16:00:00Z', phaseFactsAllowed: true, upcomingCharge: charge };
+  const locale = config.renewal.notices.locale;
+  const text = describeUpcoming(payload, locale, config).join('\n');
+  const fmt = new Intl.DateTimeFormat(locale, { timeZone: config.market.timezone, dateStyle: 'long', timeStyle: 'short' });
+  assert.ok(text.includes(fmt.format(new Date('2027-03-14T16:00:00Z'))));
+  assert.ok(text.includes(fmt.format(new Date('2027-03-13T16:00:00Z'))));
+  assert.match(text, /123[.,]45/);
+  assert.match(text, /117[.,]95/);
+  assert.match(text, /4[.,]25/);
+  assert.match(text, /Estimate before tax|Szacunek przed podatkiem/);
+  assert.match(text, /previous discount|Poprzedni rabat/);
+  assert.match(text, /REFILL × 2/);
+  assert.doesNotMatch(text, /12345|11795|T16:00:00Z/);
+  assert.throws(() => describeUpcoming({ ...payload, phaseFactsAllowed: false }, locale, config));
+  assert.throws(() => describeUpcoming({ ...payload, renewalAt: 'invalid' }, locale, config));
+});

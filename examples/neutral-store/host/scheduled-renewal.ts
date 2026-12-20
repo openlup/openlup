@@ -431,7 +431,7 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
     const publicOrigin = config.publicOrigin ?? options.publicOrigin ?? 'http://127.0.0.1:4319';
     const local = createLifecycleNoticeHost({ config, publicOrigin, withTransaction, capture, receipts });
     const extra = createCareCapture({ config, publicOrigin, capture, receipts });
-    const notices = createPostgresLifecycleMessages({ ...local, bindOperator: extra.bindOperator,
+    const notices = createPostgresLifecycleMessages({ ...local, requireUpcomingCharge: true, bindOperator: extra.bindOperator,
       delivery: {
         send: command => command.recipientReference.startsWith('operator:') ? extra.delivery.send(command) : local.delivery.send(command),
         async readReceipt(key) {

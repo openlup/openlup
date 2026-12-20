@@ -1155,6 +1155,12 @@ test('clock-driven finite auto-resume captures the resumed confirmation once', a
 for (const locale of market.locales) for (const kind of ['subscription.renewal_upcoming', 'subscription.pause_reminder_due', 'subscription.renewal_at_risk']) {
   test(`${locale}: captured ${kind} targets the owned subscription through sign-in`, async ({ page }) => {
     const f = await purchase(page);
+    const sibling = kind === 'subscription.renewal_upcoming' ? await purchase(page, f.email) : null;
+    const siblingBefore = sibling && await state(sibling);
+    if (sibling) {
+      expect(sibling.clientId).toBe(f.clientId);
+      expect(sibling.subscriptionId).not.toBe(f.subscriptionId);
+    }
     if (kind === 'subscription.pause_reminder_due') {
       // Trusted native command, followed by a clock-only fixture adjustment of the finite window.
       const principal = (await owner.query('SELECT principal_id FROM public.clients WHERE id=$1', [f.clientId])).rows[0].principal_id;
@@ -1180,6 +1186,23 @@ for (const locale of market.locales) for (const kind of ['subscription.renewal_u
     if (kind === 'subscription.renewal_at_risk') expect(url.searchParams.get('sekcja')).toBe('payments');
     await signIn(page, f.email, locale, link); await expect(cardFor(page, f)).toBeFocused();
     if (kind === 'subscription.renewal_at_risk') await expect(cardFor(page, f).getByRole('heading', { name: copy[locale].carePayment })).toBeVisible();
+    if (kind === 'subscription.renewal_upcoming') {
+      const config = configurations[material.id]!;
+      expect(captured.body).toContain(config.market.timezone);
+      expect(captured.body).not.toContain(config.renewal.notices.copy[locale].minorUnits);
+      if (!isPolish(locale)) {
+        const original = (await state(f)).next_cycle_at.getTime();
+        await confirm(await open(page, f, locale, copy[locale].careSkip), copy[locale].careSkip);
+        expect((await state(f)).next_cycle_at.getTime()).toBe(original + f.cadenceDays * 86400000);
+      } else {
+        const dialog = await open(page, f, locale, copy[locale].reschedule);
+        const target = new Date(Date.now() + 40 * 86400000).toISOString().slice(0, 10);
+        await dialog.getByLabel(copy[locale].careNext).fill(target);
+        await confirm(dialog, copy[locale].reschedule);
+        expect((await state(f)).next_cycle_at.toISOString().slice(0, 10)).toBe(target);
+      }
+      expect(await state(sibling!)).toEqual(siblingBefore);
+    }
   });
 }
 for (const locale of market.locales) test(`${locale}: default-ON winback records refusal and a host-authorized outcome, with confirmed reactivation`, async ({ page, context }) => {

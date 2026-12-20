@@ -30,7 +30,7 @@ export const subscriptionCorrelationJoin = `LEFT JOIN public.subscription_renewa
  LEFT JOIN public.subscription_activations a ON a.subscription_id=s.id
  LEFT JOIN public.commerce_orders o ON o.id=coalesce((purchase.facts#>>'{purchaseGroup,orderId}')::uuid,a.order_id)
  LEFT JOIN public.subscription_cycles ac ON ac.id=coalesce((purchase.facts#>>'{purchaseGroup,cycleId}')::uuid,o.subscription_cycle_id)`;
-const SNAPSHOT_SQL = `SELECT s.id AS subscription_id,s.client_id,s.cadence_days,s.template_version,o.id AS activation_order_id,to_char(s.next_cycle_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS scheduled_at,t.*,
+export const SNAPSHOT_SQL = `SELECT s.id AS subscription_id,s.client_id,s.cadence_days,s.template_version,o.id AS activation_order_id,to_char(s.next_cycle_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS scheduled_at,t.*,
  to_char(t.unattended_charge_authorized_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS unattended_charge_authorized_at,
  ${subscriptionCorrelationSql},CASE WHEN public.subscription_method_has_recorded_ref(s.id)
   THEN public.subscription_method_health_read(s.id)->>'health_state' ELSE m.health_state END AS health_state,

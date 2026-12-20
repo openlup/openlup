@@ -420,6 +420,34 @@ nor blocks the paid receipt.
 | Collect retention consent in the portal | No retention-consent capture is provided. Newsletter preferences do not grant retention consent; scheduled winback uses the native retention gate. | —; no consent capture control |
 | Use signed unsubscribe or a legacy participant unsubscribe source | Signed unsubscribe is unbound. The legacy action has no participant source and refuses locally. | `host_binding_required` for signed unsubscribe; `native_legacy_tester_source_unavailable` for the legacy action |
 
+The starter requests a current price with `requireUpcomingCharge` on
+`createPostgresLifecycleMessages`. Other hosts retain the original payload
+unless they opt in. With this option the upcoming notice includes
+`payload.upcomingCharge` only for an active, correlated agreement with a
+matching future date and available renewal terms. A blocked or obsolete
+reminder records a suppression. The amount includes shipping and reflects
+the retained discount. For net pricing the amount excludes unsettled tax.
+Follow the account link to check which changes are still available.
+
+After binding and before dispatch, the worker checks the exact renewal
+time, projected charge including items, and current recipient again.
+If these no longer match, it permanently stops dispatch for that reminder
+source, even if the previous facts return. A new reminder has its own key.
+
+Hosts with immutable captures can also supply `isObsoleteCapture` to
+identify a bind error that proves the reminder is obsolete, such as a
+changed renewal time, message or recipient. With `requireUpcomingCharge`
+enabled, a positive result stops dispatch for that source. Never classify
+a storage failure or uncertain delivery as an obsolete capture. Omitting
+the classifier keeps bind failures on the existing error path.
+
+Suppression leaves the capture and delivery receipt unchanged. For a failed
+receipt the worker counts a failure and reports
+`subscription_notice_reconciliation_required` through the optional `onError`
+callback after recording the stop. Reconcile the earlier attempt separately.
+A missing receipt cannot rule out delivery. Outbox compaction preserves the
+suppression key but may discard the reason.
+
 Skip, slide, pause, resume, cancellation/save offers, order-now and reactivation
 use trusted host timing. Browser data cannot establish charge eligibility.
 Pause and cancel remain available with an open payment case, subject to the

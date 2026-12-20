@@ -20,8 +20,9 @@ const storefrontPattern = 'storefront proof |subscription review keeps the secon
 const patterns = [
   'database subscription care',
   'portal ',
-  // The care group already uses its checkout quota. Group 2 has room for the CLI purchase.
-  'recovery extension |(?:en|pl): follows |starter renewal CLI separates ',
+  // The two upcoming reminders each create two agreements. Run them with the renewal CLI
+  // so care and recovery stay within 36 checkout attempts per project in 180 seconds.
+  'recovery extension |(?:en|pl): follows |starter renewal CLI separates |captured subscription\\.renewal_upcoming ',
   'operator operations |returns portal |shipment operations ',
   'payment guidance |account preferences |embedded browser |billing profiles |checkout-expected-total\\.spec\\.ts|selection entry ',
   'payment retry ',
