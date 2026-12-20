@@ -37,6 +37,10 @@ export function identityMail(config: StoreConfig, delivery: StoreEmailDelivery, 
   };
 }
 
+// Replacement orders keep their own settlement and bearer. Only the contact follows the recovery root.
+export const contactOrder = `JOIN public.commerce_orders root ON root.id=COALESCE(o.recovery_root_order_id,o.id)
+  AND root.client_id=o.client_id AND root.recovery_root_order_id IS NULL`;
+
 /** A recovery link may never move to a new profile email. Reuse the private checkout record. */
 export async function checkoutContact(capture: PrivateCapture, orderId: string, email: string) {
   const original = await capture.read('checkout-recovery:' + orderId);

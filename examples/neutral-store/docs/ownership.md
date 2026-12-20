@@ -335,8 +335,8 @@ available to resolve pending requests.
 
 `host/paid-mail.ts` additionally owns a separate bounded checkout-recovery entry
 using the native job lease, producer and scoped outbox authorization. It registers
-recovery, initial payment decline, checkout expiry and confirmed order
-cancellation handlers. Paid receipts and subscription notices run separately. Captures are generated
+checkout reminders, initial declines, expiry and confirmed order cancellation.
+Paid receipts, post-purchase mail and subscription notices run separately. Captures are generated
 private state, never tracked configuration or served assets. When the schedule has a
 first wave, a captured send's native profile receipt gates the final wave; an
 enqueue or skipped send does not. A last-only schedule has no predecessor gate.
@@ -362,7 +362,32 @@ Edit localized paid subjects and labels in `owned/renewal-copy.ts`.
 | Purchase recovery links | `host/checkout-recovery.ts` | Private capture or one test recipient |
 | Recovery waves, initial declines, checkout expiry and confirmed order cancellation | `host/paid-mail.ts` via `checkout-recovery` | Private capture or one test recipient |
 | Subscription notices, dunning, operator escalation and winback | `host/lifecycle-notices.ts` and `host/operator-recovery.ts` | Private capture and native receipts |
-| Shipment, return and refund notices | Paid handler refuses these methods | Unmounted |
+| Parcels, returns, confirmed refunds and available documents | `host/post-purchase-mail.ts` via `renewal` | Private capture or one test recipient |
+
+The post-purchase handlers check the sales channel's buyer communication owner.
+A channel-owned notice settles with `skipped: channel_owns_buyer_comms`.
+Keep the private mailbox and delivery receipts when switching modes. Redelivery
+of an accepted or captured event does not send another copy.
+
+The starter consumes shipment dispatch and delivery, return decisions and
+`commerce.order.refund_processed`. An internal hold, manual refund mark or
+return approval cannot confirm a payment. The starter does not produce the
+following controlled events automatically. For local simulations, include
+`orderUuid` in the payload. For `commerce.return.*` events, set the outbox
+`aggregate_type` to `commerce_return` and `aggregate_id` to `returnRequestId`.
+For the other notices below, use `commerce_order` and `orderUuid`.
+Supply the matching facts for each notice.
+
+- For each parcel, include `shipmentUuid` and `trackingNumber`. A tracked delivery
+  or exception needs a matching tracking operation on that shipment. For a
+  customer-visible exception, set `customerNotification` to `shipment_exception`.
+- For `commerce.return.received`, include the `returnRequestId` of a physical receipt.
+- For a partial `commerce.order.refund_processed`, include `returnRequestId`,
+  `refundEvidenceVersion` set to `provider-refund.v2`, `refundCents` and `currency`.
+  The settled amount and paid quantities must match exactly one approved partial
+  refund request. Ambiguous matches produce no notice.
+- For `accounting.document.available`, include a `documentRef` the account can
+  download. The notice omits the file and download ticket.
 
 The host reads the email mode at startup. The `renewal` and
 `checkout-recovery` commands read it on each invocation. Keep them aligned.
