@@ -18,9 +18,9 @@ export const TELEMETRY_CONTRACT_VERSION = "observability.telemetry.v1" as const;
 const PROVIDER_KIND_PATTERN = /^[a-z][a-z0-9_-]{1,47}$/u;
 const DIAGNOSTIC_CODE_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/u;
 const SENSITIVE_KEY_PATTERN =
-  /(secret|token|password|passwd|authorization|cookie|api[_-]?key|private[_-]?key|credential|email|phone|card[_-]?number|iban|tax[_-]?id|pesel|magic[_-]?link|session[_-]?id)/iu;
+  /(secret|token|password|passwd|authorization|cookie|api[_-]?key|private[_-]?key|credential|email|phone|ssn|card[_-]?number|cvv|iban|tax[_-]?id|pesel|magic[_-]?link|session[_-]?id)/iu;
 const SENSITIVE_SHORT_KEY_PATTERN =
-  /(?:^|[_.-])(?:otp|pin|nip|ssn|cvv)(?:$|[_.-]|[A-Z])|[a-z](?:Otp|Pin|Nip|Ssn|Cvv)(?:$|[_.-]|[A-Z])|(?:^|[a-z0-9_.-])(?:OTP|PIN|NIP|SSN|CVV)(?:$|[A-Z0-9_.-])/u;
+  /(?:^|[_.-])(?:otp|pin|nip)(?:$|[_.-]|[A-Z])|[a-z](?:Otp|Pin|Nip)(?:$|[_.-]|[A-Z])|(?:^|[a-z0-9_.-])(?:OTP|PIN|NIP)(?:$|[A-Z0-9_.-])/u;
 const EMAIL_VALUE_PATTERN = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/giu;
 const BEARER_VALUE_PATTERN = /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/giu;
 const JWT_VALUE_PATTERN = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/gu;

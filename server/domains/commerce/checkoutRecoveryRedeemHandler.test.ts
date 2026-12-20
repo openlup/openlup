@@ -305,6 +305,76 @@ describe("checkout-recovery redeem handler (W4)", () => {
     });
   });
 
+  it("never offers retry_existing for the live pending descendant of an expired recovery token", async () => {
+    const descendant = snapshot({
+      orderId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      paymentIntentId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      mode: "one_time_order",
+      subscriptionId: null,
+      subscriptionCycleId: null,
+    });
+    const validate = vi.fn(async () => true);
+    const d = deps({
+      context: null,
+      inspection: inspection({ tokenState: "expired" }),
+      latestOrder: descendant,
+      expiredRecoveryService: { validate },
+    });
+    const res = createResponse();
+    await createCheckoutRecoveryRedeemHandler(d)(capabilityRequest(), res);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(d.orderPort.getLatestRecoveryOrder).toHaveBeenCalledWith({ orderId: ORDER_ID });
+    expect(validate).not.toHaveBeenCalled();
+    expect(payload(res).data).toMatchObject({ recoverable: false, fallback: "fresh_checkout" });
+    expect(payload(res).data).not.toHaveProperty("recoveryKind");
+    expect(payload(res).data).not.toHaveProperty("terminalStatus");
+  });
+
+  it.each(["revoked", "used"] as const)("never offers the pending descendant of a %s recovery token", async (tokenState) => {
+    const descendant = snapshot({
+      orderId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      paymentIntentId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      mode: "one_time_order",
+      subscriptionId: null,
+      subscriptionCycleId: null,
+    });
+    const validate = vi.fn(async () => true);
+    const res = createResponse();
+    await createCheckoutRecoveryRedeemHandler(deps({
+      context: null,
+      inspection: inspection({ tokenState }),
+      latestOrder: descendant,
+      expiredRecoveryService: { validate },
+    }))(capabilityRequest(), res);
+
+    expect(validate).not.toHaveBeenCalled();
+    expect(payload(res).data).toMatchObject({ recoverable: false });
+    expect(payload(res).data).not.toHaveProperty("recoveryKind");
+  });
+
+  it.each(["revoked", "used"] as const)("never offers retry_existing when a technically expired redeem re-inspects a %s token", async (tokenState) => {
+    const validate = vi.fn(async () => true);
+    const res = createResponse();
+    await createCheckoutRecoveryRedeemHandler(deps({
+      context: TOKEN_CONTEXT,
+      order: snapshot({ technicallyExpired: true }),
+      inspection: inspection({ tokenState, status: "pending_payment" }),
+      latestOrder: snapshot({
+        orderId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        paymentIntentId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        mode: "one_time_order",
+        subscriptionId: null,
+        subscriptionCycleId: null,
+      }),
+      expiredRecoveryService: { validate },
+    }))(capabilityRequest(), res);
+
+    expect(validate).not.toHaveBeenCalled();
+    expect(payload(res).data).toMatchObject({ recoverable: false });
+    expect(payload(res).data).not.toHaveProperty("recoveryKind");
+  });
+
   it("fails closed for a technically expired pending intent after token expiry", async () => {
     const validate = vi.fn(async () => true);
     const stalePendingOrder = expiredOneTimeSnapshot({

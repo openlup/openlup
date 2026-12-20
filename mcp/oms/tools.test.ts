@@ -51,4 +51,42 @@ describe("buildOmsReadTools", () => {
     expect(((result?.order as Record<string, unknown>).customer as Record<string, string>).firstName).toBe("Jan");
     expect(((result?.order as Record<string, unknown>).customer as Record<string, string>).lastName).toBe("Kowalski");
   });
+  it("keeps identifier and URL fields whole while capping free-text customer strings", async () => {
+    const longId = `ord_${"a".repeat(600)}`;
+    const longUrl = `https://tracking.example.invalid/parcel?ref=${"b".repeat(1_200)}`;
+    const longNote = `note ${"c".repeat(900)}\u0007`;
+    const get = vi.fn().mockResolvedValue({
+      order: {
+        orderId: longId, externalRef: longId, relatedOrderIds: [longId],
+        trackingUrl: longUrl, note: longNote, customer: { firstName: "Jan", lastName: longNote },
+      },
+    });
+    const result = await byName.get("oms__get_order_detail")?.call?.(
+      { orderId: "11111111-1111-4111-8111-111111111111" },
+      { bffClient: { get, post: vi.fn() } as unknown as BffClient },
+    );
+    const order = result?.order as Record<string, unknown>;
+    expect(order.orderId).toBe(longId);
+    expect(order.externalRef).toBe(longId);
+    expect(order.relatedOrderIds).toEqual([longId]);
+    expect(order.trackingUrl).toBe(longUrl);
+    expect(order.note).toHaveLength(512);
+    expect(order.note).toMatch(/^note c+\.\.\.$/u);
+    expect((order.customer as Record<string, string>).lastName).toHaveLength(512);
+    expect(Object.keys(order).sort()).toEqual(["customer", "externalRef", "note", "orderId", "relatedOrderIds", "trackingUrl"]);
+  });
+
+  it("caps a URL-shaped value under a free-text key", async () => {
+    const urlShapedText = `https://x/${"d".repeat(2_000)}`;
+    const get = vi.fn().mockResolvedValue({
+      order: { note: urlShapedText, customer: { lastName: urlShapedText } },
+    });
+    const result = await byName.get("oms__get_order_detail")?.call?.(
+      { orderId: "11111111-1111-4111-8111-111111111111" },
+      { bffClient: { get, post: vi.fn() } as unknown as BffClient },
+    );
+    const order = result?.order as Record<string, unknown>;
+    expect(order.note).toHaveLength(512);
+    expect((order.customer as Record<string, string>).lastName).toHaveLength(512);
+  });
 });

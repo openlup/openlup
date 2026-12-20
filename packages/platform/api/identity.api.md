@@ -813,6 +813,7 @@ export declare function createCustomerVerifyOtpHandler(options: IdentityResponse
     enabled: () => boolean;
     env: Record<string, string | undefined>;
     resolveSession: typeof resolveCustomerSessionBinding;
+    extractClientIp?: (headers: HttpRequest["headers"]) => string;
 }): (req: HttpRequest, res: HttpResponse) => Promise<void>;
 ```
 ## dist/identity/destinationPrivacy.d.ts

@@ -10,7 +10,7 @@ import {
   checkoutRecoveryPayRequestSchema,
   checkoutRecoveryPayResponseSchema,
 } from "../../../src/domains/commerce/checkoutRecoveryContracts.js";
-import type { CheckoutRecoveryTokenPort } from "./checkoutRecoveryToken.js";
+import { classifyCheckoutRecoveryTokenState, type CheckoutRecoveryTokenPort } from "./checkoutRecoveryToken.js";
 import type { CheckoutRecoveryOrderReadPort } from "./checkoutRecoveryOrderPort.js";
 import {
   CheckoutRecoveryPayError,
@@ -110,7 +110,8 @@ export function createCheckoutRecoveryPayHandler({
         snapshot?.status === "pending_payment" &&
         snapshot.paymentIntentId &&
         snapshot.clientId === inspection.clientId &&
-        snapshot.technicallyExpired !== true
+        snapshot.technicallyExpired !== true &&
+        classifyCheckoutRecoveryTokenState(inspection.tokenState) === "continuation"
       ) {
         context = {
           tokenId: inspection.tokenId,

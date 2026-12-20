@@ -4,6 +4,7 @@ import { withObservedRoute } from "../../_lib/observability/route.js";
 import { customerAuthUiEnabled } from "../../_lib/config/featureFlags.js";
 import type { VercelRequest, VercelResponse } from "../../_lib/types/vercel.js";
 import { resolveCustomerSessionBinding } from "../../runtime/customers/customerSessionBinding.js";
+import { rateLimitClientAddress } from "../../_lib/rate-limit/clientAddress.js";
 
 type SessionResolver = typeof resolveCustomerSessionBinding;
 
@@ -20,7 +21,7 @@ export function createCustomerVerifyOtpRoute(
 }
 
 async function handler(req: VercelRequest, res: VercelResponse, resolveSession: SessionResolver): Promise<void> {
-  return createCustomerVerifyOtpHandler({ responseRequestId: (res) => readObservedResponseContext(res)?.requestId, enabled: customerAuthUiEnabled, env: process.env, resolveSession })(req, res);
+  return createCustomerVerifyOtpHandler({ responseRequestId: (res) => readObservedResponseContext(res)?.requestId, enabled: customerAuthUiEnabled, env: process.env, resolveSession, extractClientIp: () => rateLimitClientAddress(req) })(req, res);
 }
 export default withObservedRoute({
   route: "/api/bff/customers/verify-otp",
