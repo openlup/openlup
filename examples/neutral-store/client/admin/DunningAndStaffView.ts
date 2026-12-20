@@ -60,13 +60,17 @@ export function DunningView({
   }, [load]);
 
   async function retry({ operationId, attemptCount }: DunningItem) {
-    if (busy || !canRetry) return;
+    if (busy || !canRetry || !attemptCount) return;
     setBusy(true);
-    const res = await callAdminOp('operator.dunningRetry', { operationId, locale });
+    const res = await callAdminOp('operator.dunningRetry', { operationId, locale, expectedAttempt: attemptCount });
     if (!mountedRef.current) return;
     setBusy(false);
     if (!res.ok && res.code === 'operator_required') return onUnauthorized();
-    if (!res.ok) return setMsg(res.code);
+    if (!res.ok) {
+      setMsg(pl ? 'Sprawdź aktualny stan odnowienia przed kolejną próbą.' : 'Review the current renewal status before retrying.');
+      await load();
+      return;
+    }
     if (!isOperationValue('operator.dunningRetry', res.value) || res.value.operationId !== operationId) {
       setMsg(pl ? 'Nie udało się potwierdzić wyniku.' : 'Could not confirm the retry outcome.');
     } else {
@@ -115,6 +119,8 @@ export function DunningView({
         `${item.customerEmail ?? item.subscriptionId} · ${states[item.state] ?? item.state} · ${item.failureCode ?? unknown} · `,
         `${pl ? 'próby' : 'attempts'}: ${item.attemptCount ?? unknown} · `,
         h('p', null, `${pl ? 'Numer odnowienia' : 'Renewal reference'} ${item.operationId}`),
+        item.automaticRetryLimit && !item.netFixed && item.attemptCount
+          ? h('p', null, pl ? `Limit automatycznych ponowień: ${item.automaticRetryLimit}.` : `Automatic retry limit: ${item.automaticRetryLimit}.`) : null,
         h('p', null, guidance(item)),
         canRetry && item.retryEligible ? h('button', {
           type: 'button',

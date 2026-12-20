@@ -31,7 +31,8 @@ export function PaymentRepairView({ config, locale }: { config: StoreConfig; loc
   const run = (mode: 'read' | 'authorize') => {
     const seq = ++reqSeqRef.current;
     setView(null);
-    void readRecoveryView(mode, locale, mode === 'authorize' ? view?.renewal?.orderRef : undefined).then(next => {
+    void readRecoveryView(mode, locale, mode === 'authorize' ? view?.renewal?.orderRef : undefined,
+      mode === 'authorize' ? view?.renewal?.failedAttempts : undefined).then(next => {
       if (mountedRef.current && seq === reqSeqRef.current) setView(next);
     });
   };

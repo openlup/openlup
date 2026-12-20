@@ -33,7 +33,7 @@ import { admitCareCommand, assertSubscriptionCare, nativePauseChoices, type Subs
 import { isRecord } from '../shared/offer.ts';
 import { careTransaction, checkCareRevision, CareRefusal, readAccountRenewal } from './account-renewal.ts';
 import { composeOperatorRecovery } from './operator-recovery.ts';
-import { composeAuthenticatedRecovery } from './authenticated-recovery.ts';
+import { composeAuthenticatedRecovery, composeSandboxDunningRetry } from './authenticated-recovery.ts';
 import pg from 'pg';
 import type { StoreConfig } from '../shared/config.ts';
 import type { OwnedPaymentElement } from '../shared/payment-element.ts';
@@ -772,6 +772,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     return auth.ok && auth.principalId.toLowerCase() === context.actor.operatorRef?.toLowerCase();
   }, quoteAcceptanceKeyring));
   Object.assign(actions, composeAdminPortalActions({
+    ...(sandboxWrites && config.renewal.enabled ? { sandboxRetriesOnly: true, retryDunning: composeSandboxDunningRetry(pool, config) } : {}),
     pool,
     resolveCatalogue: storefront.resolveCatalogue,
     sessions,
@@ -858,7 +859,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       subscriptionControl: await createPostgresCustomerSubscriptionSnapshotPort(db).getSnapshot(),
     }));
     // Release the actor transaction before the projection borrows this pool.
-    const renewal = actor && await readAccountRenewal(pool, { principalId: actor.actorId, clientId: actor.clientId });
+    const renewal = actor && await readAccountRenewal(pool, { principalId: actor.actorId, clientId: actor.clientId,
+      sandboxRetriesOnly: sandboxWrites && config.renewal.enabled });
     const ids = renewal ? renewal.subscriptions.map(row => String(row.subscriptionId)) : [];
     const cards = actor && await readCardBindings(pool, { principalId: actor.actorId, clientId: actor.clientId }, ids, cardSetup?.provider);
     const offers = actor && await offerAcceptor(pool, context.config.renewal.subscriptionCare).readPresentations({

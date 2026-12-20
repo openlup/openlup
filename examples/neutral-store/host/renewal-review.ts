@@ -1,11 +1,16 @@
+import type { Pool, PoolClient } from 'pg';
+import type { StoreConfig } from '../shared/config.ts';
+import { readSubscriptionRetrySchedulePolicy } from '@openlup/platform/subscriptions';
 import type { PortalSubscription } from '../shared/renewal-config.ts';
 
 // A refused original can outlive a recovered retry. Only the current unpaid
 // obligation can establish a schedule. The retry owner still rechecks at dispatch.
-export const renewalReview = `WITH cases AS (
+export function renewalReview(sandboxOnly = false) {
+  const unavailable = sandboxOnly ? `r.state='waiting' AND NOT EXISTS (${sandboxRetryMethod('op')})` : 'false';
+  return `WITH cases AS (
   SELECT op.id, op.subscription_id, sc.id AS cycle_id, c.email, c.id AS client_id, c.principal_id, r.retry_attempt,
          r.id AS obligation_id, r.attempt_sequence,
-         CASE WHEN decision->>'methodUnavailable' = 'true' THEN 'payment_method_unavailable'
+         CASE WHEN decision->>'methodUnavailable' = 'true' OR (${unavailable}) THEN 'payment_method_unavailable'
               ELSE COALESCE(decision->>'failureClass', r.failure_class, op.terminal_reason) END AS failure_code,
          coalesce(op.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed',false) AS net_fixed,
          GREATEST(op.updated_at, r.updated_at) AS updated_at,
@@ -14,7 +19,7 @@ export const renewalReview = `WITH cases AS (
               WHEN r.id IS NULL THEN 'refused'
               WHEN r.next_retry_at IS NULL OR s.status <> 'active'
                 OR d.status IS DISTINCT FROM 'open' OR d.retry_attempt <> r.retry_attempt
-                OR (decision->>'route' IN ('retry','authorized')) IS NOT TRUE
+                OR (decision->>'route' IN ('retry','authorized')) IS NOT TRUE OR (${unavailable})
                 THEN 'review_required'
               ELSE 'retry_scheduled' END AS state,
          GREATEST(r.next_retry_at, r.renewal_quarantined_until) AS eligible_at
@@ -41,6 +46,7 @@ export const renewalReview = `WITH cases AS (
      AND (r.id IS NULL OR r.state IN ('waiting','prepared'))
      AND (d.id IS NULL OR d.status IN ('open', 'expired'))
 )`;
+}
 
 // Only bounded remedies and the local support reference cross the customer boundary.
 type Review = NonNullable<PortalSubscription['review']>;
@@ -63,4 +69,24 @@ function renewalIssue(row: Record<string, unknown>): Review['issue'] {
 export function reviewFor(row: Record<string, unknown>): Review {
   return { operationId: String(row.id), issue: renewalIssue(row), netFixed: row.net_fixed === true,
     nextRetryAt: row.state === 'retry_scheduled' ? new Date(row.eligible_at as string | Date).toISOString() : null };
+}
+
+export async function retryHours(db: Pool | PoolClient, config: StoreConfig) {
+  return config.policyAuthority === 'database'
+    ? (await readSubscriptionRetrySchedulePolicy(db)).backoffHours : config.renewal.retryBackoffHours;
+}
+
+/** Match payment_simulator_begin_attempt before committing a preparation. */
+export function sandboxRetryMethod(operation: 'op' | 'operation' | 'page') {
+  return `SELECT m.method_ref,m.evidence_ref FROM public.subscription_renewal_terms terms
+    JOIN public.subscription_method_states m ON m.subscription_id=terms.subscription_id
+    WHERE terms.subscription_id=${operation}.subscription_id AND terms.settlement_channel_key='sandbox'
+      AND ${operation}.cycle_snapshot->>'settlementChannelKey'=terms.settlement_channel_key
+      AND ${operation}.cycle_snapshot->>'authorizationRef'=terms.authorization_ref AND terms.authorization_ref LIKE 'sandbox:%'
+      AND (${operation}.cycle_snapshot->'payerAccountRef'='null'::jsonb OR ${operation}.cycle_snapshot->>'payerAccountRef' LIKE 'sandbox:%')
+      AND isfinite(terms.unattended_charge_authorized_at)
+      AND CASE WHEN pg_input_is_valid(${operation}.cycle_snapshot->>'unattendedChargeAuthorizedAt','timestamptz')
+        THEN isfinite((${operation}.cycle_snapshot->>'unattendedChargeAuthorizedAt')::timestamptz) ELSE false END
+      AND NOT public.subscription_method_uses_recorded_refs(m.subscription_id)
+      AND m.health_state='healthy' AND m.method_ref LIKE 'sandbox:%' AND m.evidence_ref LIKE 'sandbox:%'`;
 }

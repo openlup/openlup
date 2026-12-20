@@ -18,6 +18,7 @@ import { createPrivateCapture } from '../../examples/neutral-store/host/private-
 import { createLifecycleNoticeHost } from '../../examples/neutral-store/host/lifecycle-notices.ts';
 import { expect, it, vi } from 'vitest';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
+import { sandboxRetryMethod } from '../../examples/neutral-store/host/renewal-review.ts';
 import { composeRenewalSandbox } from '../../examples/neutral-store/host/renewal-sandbox.ts';
 import { createRenewalJob, renewalLedgerReady, summarizeRenewalRun } from '../../examples/neutral-store/host/renewal-job.ts';
 import { readAccountRenewal } from '../../examples/neutral-store/host/account-renewal.ts';
@@ -51,6 +52,32 @@ it.each(Object.values(configurations))('$id: persisted sandbox retry recovers on
   expect(await runtime.query('SELECT id,external_ref,status FROM public.commerce_settlement_intents WHERE id=$1', [before.settlementIntentId])).toMatchObject({ rows: effects.rows });
   expect((await admin.query('SELECT count(*)::int AS n FROM public.payment_simulator_attempts WHERE settlement_intent_id=$1', [before.settlementIntentId])).rows[0].n).toBe(1);
   expect((await runtime.query('SELECT status FROM public.subscriptions WHERE id=$1', [purchase.subscriptionId])).rows[0].status).toBe('active');
+}, 30000);
+
+it('refills a limit-one run past an unsimulatable due sandbox method', async () => {
+  await retire(); await stock(1000);
+  const decline = async () => {
+    const d = await deps((await active()).subscriptionId, 'declined');
+    const result = await api.runOneAutomaticSubscriptionRenewal(d.input, d.due, now);
+    return (await api.createPostgresRetryStore(executor).read(result.operationId))!;
+  };
+  const first = await decline(), second = await decline();
+  await admin.query("UPDATE public.subscription_retry_obligations SET next_retry_at=$2::timestamptz-interval '1 second' WHERE renewal_operation_id=$1",
+    [first.operationId, second.nextRetryAt]);
+  await api.createPostgresPurchaseRenewalWriter(executor).transitionMethod({ subscriptionId: first.subscriptionId,
+    eventKey: randomUUID(), expectedState: 'healthy', healthState: 'healthy', methodRef: 'sandbox:repair', evidenceRef: 'repair-evidence' });
+  const codec = api.createNativeRenewalCodec();
+  const host = composeRenewalSandbox({ executor, withTransaction: transaction, codec, config: configurations.supplements!.renewal,
+    now: () => second.nextRetryAt!, failureTemplate: 'failed', recoveredTemplate: 'recovered', recoveryPath: '/recover' });
+  const driver = api.createNativeRetryDriver({ executor, withTransaction: transaction, decode: codec.decode, ...host.retry,
+    validateInput: host.policy.validateInput, classifyFailure: host.policy.classifyFailure, failureTemplate: 'failed', recoveryPath: '/recover' });
+  await host.refresh();
+  expect(await driver.run(second.nextRetryAt!, 1)).toEqual([{ operationId: second.operationId, status: 'succeeded' }]);
+  await host.refresh();
+  expect(await driver.run(second.nextRetryAt!, 1)).toEqual([]);
+  expect(await api.createPostgresRetryStore(executor).read(first.operationId)).toMatchObject({ state: 'waiting', externalAttemptSequence: 0 });
+  expect((await admin.query('SELECT settlement_intent_id FROM public.payment_simulator_attempts WHERE settlement_intent_id=ANY($1)',
+    [[first.settlementIntentId, second.settlementIntentId]])).rows).toEqual([{ settlement_intent_id: second.settlementIntentId }]);
 }, 30000);
 
 it('observes the selected native job-ledger installation without claiming or widening authority', async () => {
@@ -94,7 +121,12 @@ it('preserves the default scheduled renewal transcript and query count', async (
   queries.length = 0;
   expect(await job.services.run()).toEqual({ retries: [], renewals: [] });
   expect(queries).toEqual(warmQueries);
-  expect(createHash('sha256').update(JSON.stringify(queries)).digest('hex'))
+  // Only the sandbox refresh opts into the additional operation admission facts.
+  const baseline = queries.map(sql => sql
+    .replace(`,\n      CASE WHEN obligation.state='waiting' AND EXISTS (${sandboxRetryMethod('op')}) THEN op.id END AS fresh_id`, '')
+    .replace('\n      LEFT JOIN public.subscription_renewal_operations op ON op.id=obligation.renewal_operation_id', ''));
+  expect(queries.filter((sql, i) => baseline[i] !== sql)).toHaveLength(1);
+  expect(createHash('sha256').update(JSON.stringify(baseline)).digest('hex'))
     .toBe('32a595f3a4c741e5b7f897d98f7fe3e8cd390902ec2622d78914c700ce8b8e72');
 });
 
@@ -327,9 +359,33 @@ it('uses the current server-authorized repair method and evidence on the origina
     config: configurations.supplements!.renewal, now: () => liveNow,
     failureTemplate: 'failed', recoveredTemplate: 'recovered', recoveryPath: '/recover' });
   await host.refresh();
+  const writer = api.createPostgresPurchaseRenewalWriter(executor);
   const driver = api.createNativeRetryDriver({ executor, withTransaction: transaction, decode: d.codec.decode,
     ...host.retry, validateInput: host.policy.validateInput, classifyFailure: host.policy.classifyFailure,
+    payments: { ...host.retry.payments, async execute(request) {
+      // The exact committed preparation owns dispatch even after a subsequent host refresh.
+      await writer.transitionMethod({ subscriptionId: purchase.subscriptionId, eventKey: randomUUID(),
+        expectedState: 'healthy', healthState: 'healthy', methodRef, evidenceRef: 'sandbox:after-prepare' });
+      await host.refresh();
+      return host.retry.payments.execute(request);
+    } },
     failureTemplate: 'failed', recoveryPath: '/recover' });
+  await writer.transitionMethod({ subscriptionId: purchase.subscriptionId, eventKey: randomUUID(),
+    expectedState: 'healthy', healthState: 'healthy', methodRef: 'sandbox:different', evidenceRef: 'sandbox:changed' });
+  // Neither a cached method nor an older grant authorizes the changed credential.
+  const snapshot = d.codec.decode((await runtime.query(
+    'SELECT cycle_snapshot FROM public.subscription_renewal_operations WHERE id=$1', [initial.operationId])).rows[0].cycle_snapshot);
+  expect((await host.retry.readFrozenMandate(snapshot)).authorized).toBe(false);
+  await host.refresh();
+  expect((await host.retry.readFrozenMandate(snapshot)).authorized).toBe(false);
+  await writer.transitionMethod({ subscriptionId: purchase.subscriptionId, eventKey: randomUUID(),
+    expectedState: 'healthy', healthState: 'healthy', methodRef, evidenceRef });
+  await host.refresh();
+  for (const patch of [{ payerAccountRef: 'other:payer' }, { authorizationRef: 'other:authorization' },
+    { unattendedChargeAuthorizedAt: 'infinity' }, { settlementChannelKey: 'other' }]) {
+    expect((await host.retry.readFrozenMandate({ ...snapshot, ...patch })).authorized).toBe(false);
+  }
+  expect((await host.retry.readFrozenMandate({ ...snapshot, payerAccountRef: null })).authorized).toBe(true);
   expect(await driver.run(liveNow, 10)).toEqual([{ operationId: initial.operationId, status: 'succeeded' }]);
   const attempt = await payments.createPostgresSandboxPaymentSimulator(executor, {
     dunningTemplateSlug: 'failed', recoveryTemplateSlug: 'recovered', recoveryUrlPath: '/recover' })
