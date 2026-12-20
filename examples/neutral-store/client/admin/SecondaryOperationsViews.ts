@@ -2,6 +2,7 @@ import { type FormEvent, createElement as h, useCallback, useEffect, useRef, use
 import type { OperationValue } from '../../shared/api.ts';
 import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions, StoreAdminActionDescriptor } from './admin-extensions.ts';
+import { SupportRequests } from './SupportRequests.ts';
 import { callAdminOp, isAbortedResult } from './api.ts';
 
 export function ReturnsView({ locale, onUnauthorized, canRefund }: { readonly canRefund: boolean; readonly locale: Locale; readonly onUnauthorized: () => void }) {
@@ -223,44 +224,42 @@ export function PrivacyDsarView({ locale, onUnauthorized, canApprove, canErase }
     };
   }, []);
 
-  const load = useCallback(async (signal?: AbortSignal) => {
-    const controller = signal ? null : new AbortController();
-    const effective = signal ?? controller!.signal;
-    if (controller) {
-      abortRef.current?.abort();
-      abortRef.current = controller;
+  const load = useCallback(async (message: string | null = null) => {
+    abortRef.current?.abort();
+    const controller = abortRef.current = new AbortController();
+    const res = await callAdminOp('operator.privacyListRequests', { locale }, { signal: controller.signal });
+    if (!mountedRef.current || isAbortedResult(res, controller.signal)) return;
+    if (!res.ok) {
+      setRequests([]);
+      if (res.code === 'operator_required') onUnauthorized();
+      else setMsg(res.code);
+      return;
     }
-    const res = await callAdminOp('operator.privacyListRequests', { locale }, { signal: effective });
-    if (!mountedRef.current || isAbortedResult(res, effective)) return;
-    if (!res.ok) { if (res.code === 'operator_required') onUnauthorized(); else setMsg(res.code); return; }
+    setMsg(message);
     setRequests((res.value as { requests: typeof requests }).requests);
   }, [locale, onUnauthorized]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
-  }, [load]);
+  useEffect(() => { void load(); }, [load]);
 
   async function actRequest(op: 'operator.privacyApproveExport' | 'operator.privacyExecuteErasure', requestId: string) {
     if (busy) return;
     setBusy(true);
     const res = await callAdminOp(op, { requestId, locale });
     if (!mountedRef.current) return;
-    setBusy(false);
     if (!res.ok && res.code === 'operator_required') return onUnauthorized();
-    setMsg(res.ok ? (res.value as { status: string }).status : res.code);
-    if (res.ok) await load();
+    await load(res.ok ? (res.value as { status: string }).status : res.code);
+    if (mountedRef.current) setBusy(false);
   }
 
   return h('section', { className: 'panel', 'data-testid': 'admin-privacy-view' },
     h('h2', null, (locale as string) === 'pl' ? 'Prywatność i RODO (DSAR)' : 'Privacy & DSAR'),
+    h(SupportRequests, { pl: (locale as string) === 'pl', onUnauthorized, busy, setBusy, refreshPrivacy: load }),
     !canApprove ? h('p', null, (locale as string) === 'pl' ? 'Nie skonfigurowano akceptacji eksportu.' : 'Export approval is not connected.') : null,
     !canErase ? h('p', null, (locale as string) === 'pl' ? 'Nie skonfigurowano usuwania danych.' : 'Erasure is not connected.') : null,
     msg ? h('p', { role: 'status' }, msg) : null,
     h('ul', null,
       requests.map(r => h('li', { key: r.requestId },
-        `${r.kind} · subject ${r.subjectId.slice(0, 8)} · ${r.status} `,
+        `${r.requestId} · ${r.kind} · subject ${r.subjectId.slice(0, 8)} · ${r.status} `,
         canApprove && r.kind === 'export' && r.status === 'pending'
           ? h('button', { type: 'button', disabled: busy, onClick: () => void actRequest('operator.privacyApproveExport', r.requestId) }, 'Approve export') : null,
         canErase && r.kind === 'erasure' && r.status === 'pending'

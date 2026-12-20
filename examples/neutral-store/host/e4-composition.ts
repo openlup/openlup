@@ -1,3 +1,4 @@
+import { customerSupport, submitRequest } from './support.ts';
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import * as operatorSchemas from '../shared/operator-operation-schemas.ts';
 import { createPostgresCustomerSavedAddressPort, CustomerSavedAddressRefused, createPostgresCustomerPreferencePort, createCustomerPreferenceSchemas } from '@openlup/platform/shipping';
@@ -164,7 +165,12 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
     if (correction) {
       const parsed = mutationSchemas.correctionRequest.safeParse(input);
       if (!parsed.success) return refused('starter_input_invalid');
-      value = await port.requestInvoiceCorrection(principalRef, parsed.data);
+      const { invoiceId, reason, requestedFields, note } = parsed.data;
+      return submitRequest(pool, context, 'invoice', invoiceId, {
+        details: { reason, requestedFields: requestedFields ?? [], note: note ?? null },
+        write: db => createPostgresCustomerAccountMutationPort(db, { principalId: principalRef, clientId: customerRef },
+          mutationSchemas, () => new Date().toISOString()).requestInvoiceCorrection(principalRef, parsed.data),
+      });
     } else {
       const parsed = mutationSchemas.profileRequest.safeParse(input);
       if (!parsed.success) return refused('starter_input_invalid');
@@ -215,6 +221,7 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
     }
   };
   return {
+    'account.support': customerSupport(pool),
     'account.profile': account(false), 'account.invoiceCorrection': account(true),
     'operator.replacement': mutation(true), 'operator.cancelFulfillment': mutation(false),
     'operator.paymentLink': async (payload, context) => {

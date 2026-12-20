@@ -74,6 +74,7 @@ import { bootstrapInitialAdminIfEmpty, buildHostCapabilities, type ConfiguredOau
 import { createCheckoutRecoveryStartHandler, createPostgresCustomerCheckoutRecoveryStartPort, createPostgresCheckoutRecoveryTokenPort } from '@openlup/platform/commerce/server';
 import { createCheckoutRecoveryDelivery } from './checkout-recovery.ts';
 import { composePurchaseCapabilities } from './purchase-composition.ts';
+import { staffBindings, type TrustedStaff } from './staff.ts';
 import { composeAdminPortalActions } from './admin-composition.ts';
 import { accountPolicyForMarket, portalResponder, composePortalCapabilities, composeE4Capabilities } from './e4-composition.ts';
 import { composeExistingCapabilities } from './e-composition.ts';
@@ -335,6 +336,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     onQuoteDiagnostic?: import('./quote-composition.ts').QuoteDiagnosticSink;
     readinessJobs?: boolean;
     savedCartPool?: pg.Pool;
+    staff?: TrustedStaff;
     recoveryReporting?: import('./renewal-review.ts').RecoveryReporting;
     requesterKey?: (request: IncomingMessage) => string | undefined;
     taxAdapter?: TaxCalculationPortV1;
@@ -769,6 +771,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   Object.assign(actions, composeAdminPortalActions({
     mail: { delivery, capture: privateCapture ?? createPrivateCapture() },
     ...(sandboxWrites && config.renewal.enabled ? { sandboxRetriesOnly: true, retryDunning: composeSandboxDunningRetry(pool, config) } : {}),
+    ...(options?.staff ? staffBindings(options.staff) : {}),
     ...(options?.recoveryReporting ? { recoveryReporting: options.recoveryReporting } : {}),
     pool,
     resolveCatalogue: storefront.resolveCatalogue,

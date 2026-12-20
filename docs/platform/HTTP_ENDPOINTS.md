@@ -118,7 +118,7 @@ The [reference host](../../server/runtime/public-reference/serve.ts) serves thes
 
 ## Starter actions
 
-The registry declares **118** managed actions.
+The registry declares **120** managed actions.
 
 Use POST for the starter paths below. The general admission class comes from the [action registry](../../examples/neutral-store/shared/operation-types.ts). The named handler can impose narrower conditions. With configured data, the starter's [PostgreSQL composition](../../examples/neutral-store/host/native-composition.ts) and [binding witness](../../examples/neutral-store/browser/native-intake-contract.ts) expose the runtime bindings. The [action contract tests](../../examples/neutral-store/test/bindings.test.ts) cover request and response behavior. The [fixture host tests](../../examples/neutral-store/test/fixture-host.test.ts) exercise local scenarios.
 
@@ -143,6 +143,7 @@ Use POST for the starter paths below. The general admission class comes from the
 | `/api/actions/account.deliveryPreference` | Read or save delivery preferences | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
 | `/api/actions/subscription.savedAddress` | Assign a saved delivery address to a subscription | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
 | `/api/actions/account.profile` | Update the customer profile | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/account.support` | Request an address or privacy review or read your support receipts | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
 | `/api/actions/account.invoiceCorrection` | Request a correction to an invoice | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
 | `/api/actions/checkout.recoveryStart` | Start recovery for an owned order or subscription | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/native-composition.ts) |
 | `/api/actions/operator.paymentLink` | Copy or queue a checkout payment link | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
@@ -210,6 +211,7 @@ Use POST for the starter paths below. The general admission class comes from the
 | `/api/actions/operator.subscriptionNextDate` | Update a subscription's next billing date | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.dunningList` | List overdue or dunning renewal cases | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.dunningRetry` | Schedule or trigger a dunning payment retry | operator | Host dunning retry rail · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
+| `/api/actions/operator.support` | Find and record the disposition of customer requests | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.adminList` | List operator accounts and roles | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.adminInvite` | Invite a new operator account | operator | Host operator invitation handler · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.adminRemove` | Revoke an operator account and its sessions | operator | Host operator removal handler · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |

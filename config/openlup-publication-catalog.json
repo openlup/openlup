@@ -1882,6 +1882,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client/admin/SupportRequests.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/admin/admin-extensions.ts",
       "class": "public-output"
     },
@@ -1998,6 +2002,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client/pages/support.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/purchase.ts",
       "class": "public-output"
     },
@@ -2059,6 +2067,10 @@
     },
     {
       "path": "examples/neutral-store/docs/support-exceptions.md",
+      "class": "platform-documentation"
+    },
+    {
+      "path": "examples/neutral-store/docs/support.md",
       "class": "platform-documentation"
     },
     {
@@ -2322,6 +2334,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/staff.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/store-jobs.ts",
       "class": "public-output"
     },
@@ -2335,6 +2351,10 @@
     },
     {
       "path": "examples/neutral-store/host/support-exceptions.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/support.ts",
       "class": "public-output"
     },
     {
@@ -2879,6 +2899,10 @@
     },
     {
       "path": "examples/neutral-store/shared/subscription-offer.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/shared/support.ts",
       "class": "public-output"
     },
     {
@@ -33227,6 +33251,10 @@
     },
     {
       "path": "tests/postgres/neutralStoreSavedCart.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreSupport.test.ts",
       "class": "public-output"
     },
     {

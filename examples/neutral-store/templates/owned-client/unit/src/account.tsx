@@ -143,6 +143,7 @@ const accountCopy = {
     'Ta lista nie wskazuje domyślnej metody. Opcje wymiany karty znajdziesz przy subskrypcji. Aby wycofać metodę, skontaktuj się z obsługą.'],
   privacyTitle: ['Data export and account deletion', 'Eksport danych i usunięcie konta'],
   privacyUnavailable: ['You can’t request a data export or account deletion here.', 'Tutaj nie można zgłosić prośby o eksport danych ani usunięcie konta.'],
+  supportRequests: ['Submit and track requests', 'Zgłoszenia i ich status'],
   supportTitle: ['Profile & Support', 'Profil i wsparcie'],
   supportUnavailable: ['You can’t send a support request here.', 'Tutaj nie można wysłać zgłoszenia do obsługi sklepu.'],
   contactStore: ['Contact the store by email', 'Skontaktuj się ze sklepem e-mailem'],
@@ -513,6 +514,7 @@ export function AccountView({
           {activeTab === 'support' && account.profile && (
             <p>{account.profile.firstName ?? ''} {account.profile.lastName ?? ''} — {account.profile.email}</p>
           )}
+          <a href={routes.support[locale]}>{tr(locale, 'supportRequests')}</a>
           {config.supportEmail ? (
             <p>{tr(locale, 'contactStore')} <strong>{config.supportEmail}</strong></p>
           ) : (
