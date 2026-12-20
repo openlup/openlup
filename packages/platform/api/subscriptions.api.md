@@ -1622,6 +1622,8 @@ type NoticeReceipt = {
     retryable?: boolean;
 };
 export interface NativeLifecycleMessagesOptions {
+    /** Native care worker owns stock outbox messages, reactivations and current-state reconciliation. */
+    reconcileChanges?: boolean;
     /** Neutral safety defaults: 60-second lease, 6 attempts, 900-second backoff. Starter hosts supply explicit configured values. */
     dispatch?: {
         leaseSeconds?: number;

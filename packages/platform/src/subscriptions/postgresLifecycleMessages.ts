@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { subscriptionLifecycleTemplate } from "./lifecycleMessages.js";
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 import { currentChange, stockNotices, completeSystemNotice, reconcileSystemNotices, runAtRiskNotices, runOperatorNotices, systemNoticeIdentity } from "./postgresNoticeExtensions.js";
@@ -91,7 +92,8 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
   }
   const reactivate = "subscription.customer_self_service.reactivate";
   const eventKinds = [...Object.keys(aliases), "subscription.pause_reminder_due"];
-  if (options.reconcileChanges) eventKinds.push(reactivate);
+  const bundle = "subscription.bundle_template_changed";
+  if (options.reconcileChanges) eventKinds.push(reactivate, bundle);
   return {
     async run(limit = 25) {
       if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error("subscription_notice_limit_invalid");
@@ -177,7 +179,8 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
               if (await settle("sent", prior.deliveryReference)) result.replayed++; else result.stale++;
               continue;
             }
-            const kind = row.kind === reactivate ? "subscription.resumed" : aliases[String(row.kind)] ?? String(row.kind);
+            const kind = row.kind === reactivate ? "subscription.resumed" : row.kind === bundle ? "subscription.package_changed"
+              : aliases[String(row.kind)] ?? String(row.kind);
             const payload = (row.payload ?? {}) as Record<string, unknown>;
             const suppress = async (reason: string) => {
               await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.suppressed",
@@ -185,11 +188,10 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
               await settle("skipped", reason);
               result.skipped++;
             };
-            if (options.reconcileChanges && source === "event" && kind !== "subscription.pause_reminder_due") {
-              const facts = await currentChange(db, row, kind);
-              if (!facts) { await suppress("change_superseded"); continue; }
-              Object.assign(payload, facts, { reactivated: row.kind === reactivate });
-            }
+            const change = options.reconcileChanges && source === "event" && kind !== "subscription.pause_reminder_due"
+              ? await currentChange(db, row, kind) : null;
+            if (change === undefined) { await suppress("change_superseded"); continue; }
+            if (change) Object.assign(payload, change, { reactivated: row.kind === reactivate });
             if (kind === "subscription.pause_reminder_due") {
               const window = (await db.query(`SELECT w.id,public.subscription_pause_reminder_facts(w.id) AS facts
                 FROM public.subscription_pause_windows w
@@ -257,10 +259,10 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
               );
             }
             const enabled = enabledBySlug.get(templateSlug);
+            const emailHash = recipient && createHash("sha256").update(recipient.email.trim().toLowerCase()).digest("hex");
+            const consentPurpose = source === "dunning" ? "subscription_dunning" : "transactional";
             let consent: unknown;
             if (recipient) {
-              const emailHash = createHash("sha256").update(recipient.email.trim().toLowerCase()).digest("hex");
-              const consentPurpose = source === "dunning" ? "subscription_dunning" : "transactional";
               const consentKey = `${emailHash}:${consentPurpose}`;
               if (!consentByKey.has(consentKey)) {
                 consentByKey.set(
@@ -271,17 +273,14 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
               }
               consent = consentByKey.get(consentKey);
             }
-            if (!recipient || enabled !== true || consent !== "unknown") {
-              if (source === "dunning") {
-                const skipped = (await db.query("SELECT public.subscription_dunning_mark_result($1::uuid,$2::uuid,'skipped','notice_policy_refused',NULL) AS ok", [row.id, row.claim_token])).rows[0]?.ok;
-                if (skipped !== true) { result.stale++; continue; }
-              } else {
+            const refusePolicy = async () => {
+              if (source !== "dunning") {
                 await db.query(`INSERT INTO public.subscription_notice_refusals(source,source_id,reason)
                   VALUES($1,$2::uuid,'notice_policy_refused') ON CONFLICT (source,source_id) DO NOTHING`, [source, row.id]);
-                await settle("skipped", "notice_policy_refused");
               }
-              result.skipped++; continue;
-            }
+              if (await settle("skipped", "notice_policy_refused")) result.skipped++; else result.stale++;
+            };
+            if (!recipient || enabled !== true || consent !== "unknown") { await refusePolicy(); continue; }
             const notice: NativeLifecycleNotice = { id: String(row.id), messageKey: key, source,
               subscriptionId: String(row.subscription_id), clientId: String(row.client_id), kind, templateSlug,
               payload: (recoverySource?.payload ?? payload) as Record<string, unknown>, recoveryUrlPath: row.recovery_url_path == null ? null : String(row.recovery_url_path) };
@@ -299,6 +298,17 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
                   AND w.ends_at>clock_timestamp() AND public.subscription_pause_window_is_current(w)`,
               [row.subscription_id, row.client_id, payload.pauseWindowId, payload.pauseEndsAt])).rows.length) {
               await suppress("pause_window_resolved"); continue;
+            }
+            if (change && !isDeepStrictEqual(change, await currentChange(db, row, kind))) {
+              await suppress("change_superseded"); continue;
+            }
+            // Rendering can span a contact edit, suppression or template shutdown.
+            if (options.reconcileChanges && !(await db.query(`SELECT 1
+              WHERE public.dunning_lifecycle_recipient($1::uuid)=$2::jsonb
+                AND public.communications_notification_control_enabled($3::text[])
+                AND public.communications_recipient_consent_state($4,$5::text[])='unknown'`,
+            [clientId, JSON.stringify(recipient), ["subscription", templateSlug], emailHash, [consentPurpose]])).rows.length) {
+              await refusePolicy(); continue;
             }
             const receipt = await delivery.send({ ...command, idempotencyKey: key });
             if (receipt.state === "failed") {

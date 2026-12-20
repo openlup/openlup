@@ -498,23 +498,21 @@ it('reconciles one notice per effective change, a paused renewal and a repaired 
   const preview = createInMemoryEmailTransport();
   const config = structuredClone(configurations.supplements!);
   config.renewal.notices.locale = 'en';
-  const delivery = createStoreEmailDelivery({ receipts, env: { OPENLUP_EMAIL_MODE: 'test',
-    OPENLUP_EMAIL_TEST_RECIPIENT: client.email, OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic' },
+  const delivery = (allowed: string) => createStoreEmailDelivery({ receipts, env: { OPENLUP_EMAIL_MODE: 'test',
+    OPENLUP_EMAIL_TEST_RECIPIENT: allowed, OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic' },
     createTransport: policy => createOwnedTestEmailTransport(policy, { providerKind: 'synthetic', sendTest: preview.send }) });
-  const run = async () => {
+  const run = async (afterBind?: (kind: string) => Promise<void>, limit = 100, allowed = client.email) => {
     const host = createLifecycleNoticeHost({ config, publicOrigin: 'http://localhost:4319', withTransaction: transaction,
-      capture, receipts, email: delivery });
+      capture, receipts, email: delivery(allowed) });
     await api.createPostgresLifecycleMessages({ ...host, reconcileChanges: true,
       async bind(notice, recipient) {
         if (notice.subscriptionId !== subscriptionId) throw new Error('unselected_notice');
         const binding = await host.bind(notice, recipient);
-        if (notice.kind === 'subscription.renewal_at_risk') {
-          await admin.query("UPDATE public.subscription_method_states SET health_state='healthy' WHERE subscription_id=$1", [subscriptionId]);
-        }
+        await afterBind?.(notice.kind);
         return binding;
       },
       async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
-    }).run(100);
+    }).run(limit);
   };
   const apply = async (action: string, key = randomUUID()) => (await runtime.query(
     'SELECT public.subscription_command_apply($1,$2,$3,$4,$5,$6,clock_timestamp(),$7) AS result',
@@ -542,7 +540,11 @@ it('reconciles one notice per effective change, a paused renewal and a repaired 
     const receipt = await receipts.readReceipt('subscription-notice:event:' + resume.eventId);
     expect(receipt?.deliveryReference).toMatch(/^email:/);
     await admin.query("UPDATE public.subscription_method_states SET health_state='method_missing' WHERE subscription_id=$1", [subscriptionId]);
-    await run();
+    await run(async kind => {
+      if (kind === 'subscription.renewal_at_risk') {
+        await admin.query("UPDATE public.subscription_method_states SET health_state='healthy' WHERE subscription_id=$1", [subscriptionId]);
+      }
+    });
     expect(preview.sent).toHaveLength(4);
     const warning = (await runtime.query("SELECT id,status FROM public.outbox_events WHERE aggregate_id=$1 AND event_type='subscription.notice.at_risk'", [subscriptionId])).rows;
     expect(warning).toEqual([{ id: expect.any(String), status: 'processed' }]);
@@ -554,6 +556,64 @@ it('reconciles one notice per effective change, a paused renewal and a repaired 
     expect(preview.sent).toHaveLength(7);
     expect(preview.sent[4]!.text).toContain('Next cycle');
     expect(preview.sent[6]!.subject).toContain('reactivated');
+
+    // A warning displaced from the scan's first page during binding remains eligible.
+    const other = await active();
+    await admin.query("UPDATE public.subscriptions SET next_cycle_at=now()+interval '4 days' WHERE id=$1", [subscriptionId]);
+    await admin.query("UPDATE public.subscriptions SET next_cycle_at=now()+interval '3 days' WHERE id=$1", [other.subscriptionId]);
+    await admin.query("UPDATE public.subscription_method_states SET health_state='mandate_not_chargeable_unattended' WHERE subscription_id=$1", [subscriptionId]);
+    await run(async kind => {
+      if (kind === 'subscription.renewal_at_risk') {
+        await admin.query("UPDATE public.subscription_method_states SET health_state='method_missing' WHERE subscription_id=$1", [other.subscriptionId]);
+      }
+    }, 1);
+    expect(preview.sent[7]?.text).toContain('sekcja=payments');
+    await admin.query("UPDATE public.subscription_method_states SET health_state='healthy' WHERE subscription_id=$1", [other.subscriptionId]);
+    await admin.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at+interval '24 hours' WHERE id=$1", [subscriptionId]);
+    try {
+      await run(async kind => {
+        if (kind === 'subscription.renewal_at_risk') await admin.query(
+          "INSERT INTO public.communication_delivery_controls(control_key,enabled) VALUES('subscription-renewal-at-risk',false)");
+      });
+    } finally { await admin.query("DELETE FROM public.communication_delivery_controls WHERE control_key='subscription-renewal-at-risk'"); }
+    await run();
+    expect((await runtime.query(`SELECT payload->>'outcome' AS outcome FROM public.outbox_events
+      WHERE aggregate_id=$1 AND event_type='subscription.notice.at_risk_outcome'`, [subscriptionId])).rows)
+      .toEqual([{ outcome: 'disabled' }]);
+    expect(preview.sent).toHaveLength(8);
+    await admin.query("UPDATE public.subscription_method_states SET health_state='healthy' WHERE subscription_id=$1", [subscriptionId]);
+
+    const pause = await apply('pause');
+    expect(pause.status).toBe('applied');
+    await run(undefined, 100, 'other@example.invalid');
+    const pauseKey = 'subscription-notice:event:' + pause.eventId;
+    expect(await capture.read(pauseKey)).toMatchObject({ kind: 'subscription.paused' });
+    await admin.query("UPDATE public.subscription_pause_windows SET ends_at=now()+interval '20 days' WHERE event_id=$1", [pause.eventId]);
+    await run();
+    expect(preview.sent).toHaveLength(8);
+    expect(await delivery(client.email).read(pauseKey)).toBeNull();
+
+    // Supersede a cancellation during binding, then suppress the reactivation at the recipient owner.
+    expect(await apply('resume')).toMatchObject({ status: 'applied' });
+    await run();
+    expect(preview.sent).toHaveLength(9);
+    const cancel = await apply('cancel');
+    expect(cancel.status).toBe('applied');
+    let reactivated: string | undefined;
+    await run(async kind => {
+      if (kind === 'subscription.cancelled') reactivated = (await apply('reactivate')).eventId;
+    });
+    expect(reactivated).toBeTruthy();
+    expect(preview.sent).toHaveLength(9);
+    await run(async kind => {
+      if (kind === 'subscription.resumed') await admin.query(
+        "SELECT public.communications_record_recipient_consent($1,'transactional','suppressed',now())",
+        [createHash('sha256').update(client.email.trim().toLowerCase()).digest('hex')]);
+    });
+    await run();
+    expect(preview.sent).toHaveLength(9);
+    expect((await runtime.query("SELECT reason FROM public.subscription_notice_refusals WHERE source_id=$1", [reactivated])).rows)
+      .toEqual([{ reason: 'notice_policy_refused' }]);
   } finally { await receipts.close(); await rm(directory, { recursive: true, force: true }); }
 }, 30000);
 
@@ -586,6 +646,10 @@ it('captures one effective package, stock and parcel notice per source across bo
     const wait = (await runtime.query('SELECT id,cycle_number,renewal_operation_id FROM public.subscription_stock_wait_cases WHERE subscription_id=$1', [f.subscriptionId])).rows[0];
     await run();
     await verify('subscription-notice:event:' + resize.id, 'Package updated');
+    const bundle = (await admin.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload)
+      VALUES($1,'subscription.bundle_template_changed',$2,'{"templateVersion":3}') RETURNING id`, [f.subscriptionId, randomUUID()])).rows[0];
+    await run();
+    await verify('subscription-notice:event:' + bundle.id, 'Package updated');
     await verify('subscription_stock_wait:' + wait.id + ':started', 'Cycle #' + wait.cycle_number);
     await stock(1000);
     const worker = binding(d, () => later);
@@ -639,7 +703,13 @@ it('delivers only the critical case reference to the configured operator once', 
       OPENLUP_EMAIL_TEST_RECIPIENT: email, OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic' },
       createTransport: policy => createOwnedTestEmailTransport(policy, { providerKind: 'synthetic', sendTest: preview.send }) });
     const extra = createCareCapture({ config: configurations.supplements!, publicOrigin: 'http://localhost:4319', capture, receipts, email: transport });
-    const worker = api.createPostgresLifecycleMessages({ reconcileChanges: true, bindOperator: extra.bindOperator,
+    let disableDuringBind = false;
+    const worker = api.createPostgresLifecycleMessages({ reconcileChanges: true,
+      async bindOperator(notice, recipient) {
+        const bound = await extra.bindOperator(notice, recipient);
+        if (disableDuringBind) await admin.query('INSERT INTO public.communication_delivery_controls(control_key,enabled) VALUES($1,false)', [notice.templateSlug]);
+        return bound;
+      },
       async bind() { throw new Error('unselected_notice'); }, delivery: extra.delivery,
       async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
     });
@@ -650,7 +720,14 @@ it('delivers only the critical case reference to the configured operator once', 
     expect(preview.sent[0]!.text).not.toContain(f.clientId);
     expect((await runtime.query("SELECT status,delivery_ref FROM public.subscription_dunning_notifications WHERE case_id=$1 AND recipient_kind='operator'", [caseId])).rows)
       .toEqual([{ status: 'sent', delivery_ref: expect.stringMatching(/^email:/) }]);
+    disableDuringBind = true;
+    await runtime.query("SELECT public.subscription_dunning_queue_operator_notices($1,'payment_failed',2)", [caseId]);
+    await worker.run(100);
+    expect(preview.sent).toHaveLength(1);
+    expect((await runtime.query(`SELECT status FROM public.subscription_dunning_notifications
+      WHERE case_id=$1 AND recipient_kind='operator' AND retry_attempt=2`, [caseId])).rows).toEqual([{ status: 'skipped' }]);
   } finally {
+    await admin.query("DELETE FROM public.communication_delivery_controls WHERE control_key='subscription-payment-failed-operator'");
     await admin.query('UPDATE public.notification_recipients SET active=false WHERE id=$1', [id]);
     await receipts.close(); await rm(dir, { recursive: true, force: true });
   }

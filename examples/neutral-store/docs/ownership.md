@@ -277,7 +277,10 @@ Match `messageKey` to `transactional_delivery_receipts.idempotency_key`.
 Customer changes use `subscription-notice:event:<event-id>`, operator alerts
 use `subscription-notice:dunning:<notification-id>`, and stock messages
 preserve `subscription_stock_wait:<case-id>:started` or `:resumed`.
-Look for `subscription.notice.suppressed` when a reminder becomes stale.
+Look for `subscription.notice.suppressed` when a change or reminder becomes stale.
+The worker checks the recipient and delivery controls again after rendering.
+If an unsent change or warning would now render differently, the worker
+refuses the retry. Check the original artifact and receipt before intervening.
 Keep receipts and private artifacts across retries and configuration changes.
 The account's owned read includes native winback status/refusal and receipt
 reference; it provides no consent writer. The native default retention gate ON

@@ -44,15 +44,16 @@ export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, 
           AND payload->>'source'='event' AND payload->>'sourceId'=$2`, [row.subscription_id, stored.id])).rows.length) {
         result.skipped++; continue;
       }
-      if (enabled === undefined) {
+      if (options.reconcileChanges || enabled === undefined) {
         enabled = (await db.query("SELECT public.communications_notification_control_enabled($1::text[]) AS enabled", [[templateSlug]])).rows[0]?.enabled === true;
       }
-      if (!enabled) {
+      const recordDisabled = async () => {
         await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.at_risk_outcome",
           `at-risk-outcome:${cause}:${day}`, { ...payload, noticeId: stored.id, outcome: "disabled" }, true);
         if (stored.outbox) await completeSystemNotice(db, stored.id);
-        result.skipped++; continue;
-      }
+        result.skipped++;
+      };
+      if (!enabled) { await recordDisabled(); continue; }
       // This state-scanned operational notice has the reference path's template
       // control, not a marketing/transactional consent substitution.
       const notice: NativeLifecycleNotice = { id: String(stored.id), source: "event", messageKey: key,
@@ -64,15 +65,29 @@ export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, 
         result.replayed++; continue;
       }
       const command = await options.bind(notice, recipient);
-      // The method, renewal or dunning state can change while the host renders.
-      if (options.reconcileChanges && !(await db.query(`SELECT subscription_id
-        FROM public.dunning_lifecycle_scan_at_risk_service($1,$2,$3)
-        WHERE subscription_id=$4::uuid AND client_id=$5::uuid AND health_state=$6 AND next_cycle_at=$7::timestamptz`,
-      [policy.atRiskMinDays, policy.atRiskMaxDays, limit, row.subscription_id, row.client_id, row.health_state, renewalAt])).rows.length) {
-        await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.suppressed",
-          `notice-suppressed:event:${stored.id}`, { reason: "method_risk_resolved", source: "event", sourceId: stored.id }, true);
-        if (stored.outbox) await completeSystemNotice(db, stored.id);
-        result.skipped++; continue;
+      if (options.reconcileChanges) {
+        // Recheck this subscription, irrespective of how the scan page changed during binding.
+        const current = (await db.query(`SELECT public.communications_notification_control_enabled($1::text[]) AS enabled,
+            public.dunning_lifecycle_recipient(s.client_id)=$2::jsonb AS same_recipient
+          FROM public.subscriptions s
+          JOIN LATERAL jsonb_to_record(CASE WHEN public.subscription_method_uses_recorded_refs(s.id)
+            THEN public.subscription_method_health_read(s.id) ELSE
+              (SELECT to_jsonb(m) FROM public.subscription_method_states m WHERE m.subscription_id=s.id)
+            END) method(health_state text,narrow_activation_gap boolean) ON true
+          WHERE s.id=$3::uuid AND s.client_id=$4::uuid AND s.status='active'
+            AND method.health_state=$5 AND NOT method.narrow_activation_gap AND s.next_cycle_at=$6::timestamptz
+            AND s.next_cycle_at BETWEEN now()+make_interval(hours=>24*$7::integer) AND now()+make_interval(hours=>24*$8::integer)
+            AND NOT EXISTS (SELECT 1 FROM public.subscription_dunning_cases d WHERE d.subscription_id=s.id AND d.status='open')`,
+        [[templateSlug], JSON.stringify(recipient), row.subscription_id, row.client_id, row.health_state, renewalAt,
+          policy.atRiskMinDays, policy.atRiskMaxDays])).rows[0];
+        if (!current) {
+          await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.suppressed",
+            `notice-suppressed:event:${stored.id}`, { reason: "method_risk_resolved", source: "event", sourceId: stored.id }, true);
+          if (stored.outbox) await completeSystemNotice(db, stored.id);
+          result.skipped++; continue;
+        }
+        if (current.enabled !== true) { await recordDisabled(); continue; }
+        if (current.same_recipient !== true) { result.skipped++; continue; }
       }
       const receipt = await options.delivery.send({ ...command, idempotencyKey: key });
       if (receipt.state !== "accepted" || !receipt.deliveryReference) { result.failed++; continue; }
@@ -117,8 +132,9 @@ export async function runOperatorNotices(options: NativeLifecycleMessagesOptions
         templateSlug: String(row.template_slug) }, { email: String(row.recipient_email) });
       if (options.reconcileChanges && !(await db.query(`SELECT 1 FROM public.subscription_dunning_notifications n
         JOIN public.notification_recipients r ON r.id=n.operator_recipient_ref AND r.email=$3
-        WHERE n.id=$1::uuid AND public.subscription_dunning_operator_delivery_eligible(n.id,$2::uuid)`,
-      [row.notification_id, row.claim_token, row.recipient_email])).rows.length) {
+        WHERE n.id=$1::uuid AND public.subscription_dunning_operator_delivery_eligible(n.id,$2::uuid)
+          AND public.communications_notification_control_enabled($4::text[])`,
+      [row.notification_id, row.claim_token, row.recipient_email, [row.template_slug]])).rows.length) {
         await settle("skipped", "notice_policy_refused"); continue;
       }
       const receipt = await options.delivery.send({ ...command, idempotencyKey: key });

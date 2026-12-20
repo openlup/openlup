@@ -118,7 +118,12 @@ export function createLifecycleNoticeHost(input: {
         || !sameId(record.operationId, current ? String(current.operation_id) : null)
         || !sameId(record.orderId, current ? String(current.order_id) : null)
         || !sameId(record.obligationId, current ? String(current.obligation_id) : null))) return fail();
-      if (!record) {
+      // An accepted or ambiguous transport attempt stays bound to its original bytes.
+      // Before a first attempt, compare a fresh rendering with any frozen artifact.
+      const priorEmail = existing && input.email && !kind.startsWith('payment_')
+        ? await input.email.read(notice.messageKey) : null;
+      if (priorEmail?.state === 'unavailable') return fail();
+      if (!record || (input.email && !kind.startsWith('payment_') && !priorEmail)) {
         // A reclaimed command cannot regenerate missing private bearer material.
         if (needsToken && Number(current?.attempt_count) !== 1) return fail();
         let token: string | null = null, expiresAt: string | null = null;
@@ -295,10 +300,10 @@ export function createLifecycleNoticeHost(input: {
           obligationId: current ? String(current.obligation_id) : null, token, recoveryUrl: url?.href ?? null, expiresAt, recipient: recipient.email,
           recipientReference: `client:${notice.clientId}`, templateReference: `template:${notice.templateSlug}:${locale}`,
           locale, subject, body: lines.join('\n') };
-        if (input.email && !kind.startsWith('payment_')) pending.set(notice.messageKey, record);
+        if (!existing && input.email && !kind.startsWith('payment_')) pending.set(notice.messageKey, record);
         else {
-          await capture.writeOnce(notice.messageKey, record);
-          const committed = await capture.read(notice.messageKey);
+          if (!existing) await capture.writeOnce(notice.messageKey, record);
+          const committed = existing ?? await capture.read(notice.messageKey);
           if (!committed) return fail();
           if (Object.keys(record).some(key => committed[key as keyof NoticeArtifactV1] !== record![key as keyof NoticeArtifactV1])) return fail();
         }
