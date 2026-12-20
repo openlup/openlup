@@ -7,7 +7,7 @@ import { isRecord } from '../../shared/offer.ts';
 import { purchaseSummary } from '../../shared/checkout-browser.ts';
 import { isPolish, routes } from '../../shared/routes.ts';
 import { el, link, append, renderValue } from '../dom.ts';
-import { refusal, actionForm, nativeActions, otherRefusal, readPanel, refusedAction, type FieldSpec } from '../forms.ts';
+import { refusal, actionForm, confirmCarrierCancellation, nativeActions, otherRefusal, readPanel, refusedAction, type FieldSpec } from '../forms.ts';
 
 const orderRef: FieldSpec = { name: 'orderRef', label: 'orderRef' };
 const customerRef: FieldSpec = { name: 'customerRef', label: 'customerRef' };
@@ -356,10 +356,11 @@ function operatorOrderPortal(context: PageContext): HTMLElement {
       append(controls, el('p', {}, context.t('replacementEffect')), form);
       if (blocked) { for (const control of form.querySelectorAll<HTMLButtonElement>('button')) control.disabled = true; append(form, refusal(context, 'starter_fulfillment_active_hold')); }
     }
-    if (typeof parcel.id === 'string' && !['delivered', 'cancelled'].includes(String(parcel.status))) append(controls,
+    if (typeof parcel.id === 'string' && parcel.cancellationScope) append(controls,
       actionForm(context, { operation: 'operator.cancelFulfillment', title: 'cancelFulfillment', submit: 'cancelFulfillment',
-        fields: [{ name: 'reason', label: 'reason', maxLength: 240 }, { name: 'confirmed', label: 'fulfillmentCancelConfirm', type: 'checkbox' }],
-        input: () => ({ shipmentRef: parcel.id }), onSuccess: mutationCompleted }));
+        fields: [{ name: 'reason', label: 'reason', maxLength: 240 }, { name: 'confirmed', type: 'checkbox',
+          label: parcel.cancellationScope === 'order' ? { label: confirmCarrierCancellation(isPolish(context.locale)) } : 'fulfillmentCancelConfirm' }],
+        input: () => ({ shipmentRef: parcel.id, scope: parcel.cancellationScope }), onSuccess: mutationCompleted }));
   }
   const reader = actionForm(context, { operation: 'operator.order', title: 'read', submit: 'read', fields: [{ ...orderRef, value: context.query.get('orderTools') ?? '' }], onSuccess: value => {
     const target = reader.querySelector<HTMLInputElement>('[name=orderRef]')!.value.trim().toLowerCase();

@@ -5,6 +5,7 @@ import { act, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAc
 import type { StoreConfig } from '../../shared/config.ts';
 import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions } from './admin-extensions.ts';
+import { OrderDeliveryCase } from './OrderDeliveryCase.ts';
 import { attachDialogFocusTrap, callAdminOp, formatMinorMoney } from './api.ts';
 
 export type OmsOrderDetailPayload = OperationValue<'operator.omsGetOrderDetail'>['order'];
@@ -79,6 +80,7 @@ export function OrderDetailDrawer({
   readonly onClose: () => void;
   readonly onMutated: () => Promise<boolean>;
 }) {
+  const [deliveryReview, setDeliveryReview] = useState(false);
   const [noteText, setNoteText] = useState('');
   const [visibility, setVisibility] = useState<'internal' | 'customer'>('internal');
   const [decision, setDecision] = useState<Decision | null>(null);
@@ -121,12 +123,13 @@ export function OrderDetailDrawer({
     markRefunded: [t.externalRefund, t.manualRefundEffect],
   } as const;
   const activeHolds = detail.holds.filter(item => item.status === 'active');
-  const busy = mutation === 'busy';
+  const busy = mutation === 'busy' || deliveryReview;
   const stale = mutation === 'stale';
   const locked = busy || Boolean(decision?.retryKey);
   const selectedHoldActive = activeHolds.some(hold => hold.id === decision?.holdId);
   // An inspection may already show the effect. The host rechecks the actor on replay.
-  const canSubmit = decision && !busy && !stale && decision.reason.trim().length > 0
+  const escalation = decision?.action === 'createHold' && decision.reason === 'manual_support';
+  const canSubmit = decision && (!escalation || decision.note.trim().length > 0) && !busy && !stale && decision.reason.trim().length > 0
     && (Boolean(decision.retryKey) || (detail.actionEligibility[decision.action].allowed
       && (decision.action !== 'releaseHold' || selectedHoldActive)));
 
@@ -288,7 +291,9 @@ export function OrderDetailDrawer({
           disabled: locked, value: decision.reason,
           onChange: e => setDecision({ ...decision, reason: e.currentTarget.value, confirmed: false }),
         })),
-      decision.action === 'createHold' ? h('label', null, t.note, h('input', {
+      decision.action === 'createHold' ? h('label', null, escalation
+        ? (pl ? 'Wewnętrzny powód eskalacji' : 'Internal escalation reason') : t.note, h('input', {
+        required: escalation,
         type: 'text', maxLength: 1000, disabled: locked, value: decision.note,
         onChange: e => setDecision({ ...decision, note: e.currentTarget.value, confirmed: false }),
       })) : null,
@@ -303,6 +308,10 @@ export function OrderDetailDrawer({
         h('button', { type: 'button', disabled: locked, onClick: () => setDecision(null) }, t.cancel),
       ),
     ) : h('div', { className: 'actions' },
+      orderControls.holdReasons.some(r => r.code === 'manual_support') ? h('button', {
+        type: 'button', disabled: busy || stale || !detail.actionEligibility.createHold.allowed,
+        onClick: () => { setActionStatus(null); setDecision({ action: 'createHold', reason: 'manual_support', note: '', holdId: '', confirmed: false }); },
+      }, pl ? 'Wstrzymaj i przekaż do obsługi' : 'Hold and escalate to support') : null,
       (['createHold', 'releaseHold', 'cancelOrder', 'markRefunded'] as const).map(action => h('button', {
         key: action, type: 'button',
         disabled: busy || stale || !detail.actionEligibility[action].allowed || (action === 'releaseHold' && !activeHolds.length),
@@ -336,6 +345,15 @@ export function OrderDetailDrawer({
         return h('li', { key: op.id }, `${op.occurredAt} · ${label}${typeof text === 'string' ? `: ${text}` : ''}`);
       }),
     ),
+    h(OrderDeliveryCase, {
+      detail, locale, disabled: mutation !== 'ready' || Boolean(decision), lock: setDeliveryReview,
+      finish: async message => {
+        if (!mountedRef.current || activeOrderIdRef.current !== detail.orderId) return;
+        setActionStatus(message);
+        setMutation('busy');
+        await refreshAfterMutation();
+      },
+    }),
     extensions.orderDetailSlot?.({ orderId: detail.orderId, locale }) ?? null,
     actionStatus ? h('p', { role: 'status' }, actionStatus) : null,
   );

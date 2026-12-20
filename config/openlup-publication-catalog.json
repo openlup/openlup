@@ -1862,6 +1862,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client/admin/OrderDeliveryCase.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/admin/OrderDetailDrawer.ts",
       "class": "public-output"
     },

@@ -7,6 +7,12 @@ import { append, button, el, renderValue } from './dom.ts';
 import { limitFor, nativeLimits, operationLimits, otherLimits } from '../shared/limits.ts';
 import { sandboxOutcomeAttribute } from '../shared/storefront-bindings.ts';
 
+export function confirmCarrierCancellation(polish: boolean) {
+  return polish
+    ? 'Jeśli przewoźnik potwierdził anulowanie, anuluję całe opłacone zamówienie i zwolnię jego rezerwacje bez zwrotu pieniędzy.'
+    : 'If the carrier confirmed cancellation, I agree to cancel the entire paid order and release its reservations without a refund.';
+}
+
 export interface FieldSpec {
   name: string;
   label: CopyKey | { label: string };

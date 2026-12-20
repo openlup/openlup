@@ -82,16 +82,18 @@ const shipment = z.object({ id: guid, orderId: guid, clientId: guid.nullable(), 
   createdAt: date, updatedAt: date });
 const fulfillment = z.literal('commerce.fulfillment.v0');
 export const shipmentsResult = z.object({ contractVersion: fulfillment, orders: z.array(shipment), ...page });
-export const shipmentResult = z.object({ contractVersion: fulfillment, order: shipment });
+const cancellationScope = z.enum(['parcel', 'order']);
+export const shipmentResult = z.object({ contractVersion: fulfillment,
+  order: shipment.extend({ cancellationScope: cancellationScope.nullish() }) });
 const confirmation = { shipmentRef: guid, confirmed: z.literal(true), locale };
 export const handoffInput = z.strictObject({ ...confirmation, metadata: record.optional() });
 export const labelInput = handoffInput.extend({ providerKind: text.trim().min(1), providerTrackingId: text.trim().min(1),
   labelUrl: text.trim().min(1).nullish(), deliveryEstimateDays: minor.nullish(), rawProviderPayload: record.optional() });
 export const deliveryInput = handoffInput.extend({ status: z.enum(['in_transit', 'delivered', 'exception']),
   providerTrackingId: text.trim().min(1).optional(), rawEvent: record.optional() });
-export const cancelFulfillmentInput = z.strictObject({ ...confirmation, reason: text.trim().min(1).max(240) });
+export const cancelFulfillmentInput = z.strictObject({ ...confirmation, scope: cancellationScope.default('parcel'), reason: text.trim().min(1).max(240) });
 const replacementReason = z.enum(['damaged', 'lost', 'returned_undelivered', 'other']);
-export const replacementInput = z.strictObject({ orderRef: guid, confirmed: z.literal(true), locale, reason: replacementReason });
+export const replacementInput = z.strictObject({ orderRef: guid, expectedShipmentRef: guid.optional(), confirmed: z.literal(true), locale, reason: replacementReason });
 export const fulfillmentMutation = z.object({ contractVersion: fulfillment, fulfillmentOrderId: guid, orderId: guid,
   status: shipmentStatus, replayed: z.boolean(), releasedReservationCount: minor.optional(), consumedReservationCount: minor.optional(),
   reservationDisposition: z.enum(['recorded', 'reservations_not_recorded']).optional() });
@@ -137,7 +139,8 @@ export function paymentLinkWire(input: Record<string, unknown>) {
 export function replacementWire(input: Record<string, unknown>) {
   const request = replacementInput.safeParse(input);
   return request.success ? replacementResult.refine(value => value.replacement.orderId === request.data.orderRef.toLowerCase()
-    && value.replacement.reason === request.data.reason)
+    && value.replacement.reason === request.data.reason
+    && (!request.data.expectedShipmentRef || value.replacement.replacesFulfillmentOrderId === request.data.expectedShipmentRef.toLowerCase()))
     .refine(value => value.replacement.status === 'created', { path: ['replacement', 'status'] }) : z.never();
 }
 

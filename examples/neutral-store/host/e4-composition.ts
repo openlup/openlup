@@ -18,8 +18,8 @@ import { createAdminCheckoutPaymentLinkHandler, createPostgresOperatorCheckoutLi
 import { createPostgresFulfillmentOperatorPort } from '@openlup/platform/fulfillment/native';
 import { createAdminCommerceFulfillmentRecordLabelHandler, createAdminCommerceFulfillmentHandOffHandler, createAdminCommerceFulfillmentTrackingEventHandler, CommerceFulfillmentConflictError } from '@openlup/platform/fulfillment';
 import { checkoutLinkPolicy } from '../owned/acquisition-policy.ts';
+import type { Pool, PoolClient } from 'pg';
 import { careTransaction, checkCareRevision, CareRefusal } from './account-renewal.ts';
-import type { Pool } from 'pg';
 import { evaluateCommerceFulfillmentEligibility } from '@openlup/platform/commerce';
 import { createInvoiceAccess } from '@openlup/platform/account-support';
 import { createPostgresInvoiceAccountHistory, createCapturedPostgresInvoiceProvider } from '@openlup/platform/invoicing/postgres';
@@ -28,6 +28,24 @@ import type { ActionBinding, ActionContext, ApplicationBindings } from './bindin
 import { readOperatorInvoiceSummary } from './e4-invoice-summary.ts';
 
 const refused = (code: string) => ({ ok: false as const, code });
+
+// The operator can review the potential effect. Only the native cancellation
+// command can read private carrier evidence and authorize that effect.
+async function cancellationScope(db: PoolClient, parcel: { id: string; orderId: string; status: string }) {
+  if (parcel.status === 'exception') {
+    const { rowCount } = await db.query(`SELECT 1 FROM public.commerce_orders o WHERE o.id=$1
+      AND o.metadata#>>'{orderDraftSnapshot,context,mode}'='one_time' AND o.status IN ('paid','fulfillment_pending')
+      AND EXISTS (SELECT FROM public.commerce_settlement_intents WHERE order_id=o.id AND status='settled')
+      AND NOT EXISTS (SELECT FROM public.commerce_order_holds WHERE order_id=o.id AND status='active')`, [parcel.orderId]);
+    return rowCount ? 'order' : null;
+  }
+  if (!['created', 'packed', 'label_pending'].includes(parcel.status)) return null;
+  const { rowCount } = await db.query(`SELECT 1 WHERE
+    EXISTS (SELECT FROM public.fulfillment_dispatch_refs WHERE shipment_id=$1 AND status NOT IN ('failed','cancelled'))
+    OR EXISTS (SELECT FROM public.shipment_external_refs WHERE shipment_id=$1 AND ref_role='dispatch')
+    OR EXISTS (SELECT FROM public.commerce_fulfillment_provider_commands WHERE shipment_id=$1 AND status IN ('accepted','submitting','uncertain'))`, [parcel.id]);
+  return rowCount ? null : 'parcel';
+}
 
 /** The existing native session service rechecks human membership on every call. */
 export function composeE4Capabilities(pool: Pool, authorizeOperator: (context: ActionContext) => Promise<boolean>):
@@ -57,8 +75,10 @@ ApplicationBindings['actions'] {
           ...(request.fulfillmentOrderId === undefined ? {} : { fulfillmentOrderId: request.fulfillmentOrderId }),
           ...(request.orderId === undefined ? {} : { orderId: request.orderId }),
         });
-      const value = result === null ? null : (detail ? nativeFulfillmentCommerceResponseSchemas.detail
+      const response = result === null ? null : (detail ? nativeFulfillmentCommerceResponseSchemas.detail
         : nativeFulfillmentCommerceResponseSchemas.list).parse(result);
+      const value = response && 'order' in response ? { ...response, order: { ...response.order,
+        cancellationScope: await cancellationScope(db, response.order) } } : response;
       await db.query('COMMIT');
       committed = true;
       return value === null ? refused('starter_shipment_not_found') : { ok: true, value };
@@ -156,14 +176,36 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
     if (!context.actor.operatorRef || !await authorizeOperator(context)) return refused('operator_required');
     const parsed = (replacement ? operatorSchemas.replacementInput : operatorSchemas.cancelFulfillmentInput).safeParse(payload);
     if (!parsed.success) return refused('starter_input_invalid');
-    const port = createPostgresFulfillmentOperatorPort(pool, { providerRef: context.config.purchase.stock.providerRef,
-      stockSourceKey: `starter-demo:${context.config.id}` });
+    const stock = { providerRef: context.config.purchase.stock.providerRef,
+      stockSourceKey: `starter-demo:${context.config.id}` };
     const base = { actorUserId: context.actor.operatorRef, idempotencyKey: context.commandKey, metadata: { source: 'operator_ui' } };
     try {
       const input = parsed.data;
-      const value = 'orderRef' in input ? await port.requestReplacementShipment({ ...base, orderId: input.orderRef, reason: input.reason })
-        : await port.cancelCommerceFulfillmentOrder({ ...base, fulfillmentOrderId: input.shipmentRef, reason: input.reason });
-      return { ok: true, value, replayed: value.replayed };
+      const db = await pool.connect();
+      let committed = false;
+      try {
+        await db.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+        const port = createPostgresFulfillmentOperatorPort(db, stock);
+        // Compare the recorded effect under the native command's locks. The
+        // same evidence survives a lost response and later changes to the order.
+        const value = 'orderRef' in input ? await port.requestReplacementShipment({ ...base, orderId: input.orderRef, reason: input.reason })
+          : await port.cancelCommerceFulfillmentOrder({ ...base, fulfillmentOrderId: input.shipmentRef, reason: input.reason });
+        if ('orderRef' in input) {
+          if (input.expectedShipmentRef && (!('replacement' in value)
+            || value.replacement.replacesFulfillmentOrderId !== input.expectedShipmentRef.toLowerCase()))
+            return refused('starter_fulfillment_stale_parcel');
+        } else {
+          const { rows: [effect] } = await db.query(`SELECT payload->'providerCancellationConfirmed' AS order_cancelled
+            FROM public.fulfillment_shipment_operations WHERE shipment_id=$1 AND operation_type='shipment_cancelled'
+            ORDER BY occurred_at DESC,id DESC LIMIT 1`, [input.shipmentRef]);
+          if (effect?.order_cancelled !== (input.scope === 'order')) return refused('starter_fulfillment_stale_parcel');
+        }
+        await db.query('COMMIT');
+        committed = true;
+        return { ok: true, value, replayed: value.replayed };
+      } finally {
+        try { if (!committed) await db.query('ROLLBACK'); } finally { db.release(); }
+      }
     } catch (error) {
       if (error instanceof CommerceFulfillmentConflictError) {
         const detail = error.details as { reason?: unknown } | undefined;
@@ -374,6 +416,16 @@ export function composeShipmentCapabilities(pool: Pool, authorize: (context: Act
       : kind === 'handoff' ? createAdminCommerceFulfillmentHandOffHandler(deps) : createAdminCommerceFulfillmentTrackingEventHandler(deps);
     try {
       await handler({ method: 'POST', query: {}, body: { ...input, fulfillmentOrderId: shipmentRef, idempotencyKey: context.commandKey } }, response);
+      if (db && kind !== 'tracking' && response.result.ok && !response.result.replayed) {
+        // The native command already holds the parcel. Lock its order next,
+        // like replacement, then read the holds after any waiting writer commits.
+        await db.query(`SELECT o.id FROM public.commerce_orders o JOIN public.fulfillment_shipments s ON o.id=s.order_id
+          WHERE s.id=$1 FOR UPDATE OF o`, [shipmentRef]);
+        const blocked = await db.query(`SELECT 1 FROM public.commerce_order_holds h
+          JOIN public.fulfillment_shipments s ON s.order_id=h.order_id
+          WHERE s.id=$1 AND h.status='active' LIMIT 1`, [shipmentRef]);
+        if (blocked.rows.length) return refused('starter_fulfillment_active_hold');
+      }
       if (db) await db.query(response.result.ok ? 'COMMIT' : 'ROLLBACK');
       return response.result;
     } finally {

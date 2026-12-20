@@ -27,7 +27,7 @@ import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardow
 
 let container: PostgresContainer | undefined;
 let bootstrap: Pool, installer: Pool, runtime: Pool;
-let invoices: typeof Invoices, native: typeof Native, fulfillment: typeof Fulfillment;
+let identity: typeof Identity, invoices: typeof Invoices, native: typeof Native, fulfillment: typeof Fulfillment;
 let composeReads: typeof composeE4Capabilities;
 let createInstalledRegistry: typeof createStarterPersonalDataRegistry;
 let browserShipmentRef: string;
@@ -35,8 +35,10 @@ let scratch: string, app: string, runtimeUrl: string, runtimeConnection: string;
 const children: ChildProcess[] = [];
 const hosts: Array<{ id: string; baseURL: string }> = [];
 const customerEmail = 'document-customer@example.test', operatorEmail = 'document-operator@example.test';
+// Authenticated checkout attempts count against the account email across tests.
+const parcelEmail = 'parcel-customer@example.test';
 let operatorId: string, principalId: string;
-let customerCookie = '', operatorCookie = '';
+let customerCookie = '', parcelCookie = '', operatorCookie = '';
 const providerRef = configurations.supplements!.documents.sandbox.providerRef;
 const selection = { generation: 'qualified-v2', roleMode: 'installer-managed', bootstrapLogin: 'postgres',
   migrationLogin: 'starter_install', runtimeLogin: 'starter_runtime', restoreLogin: 'starter_restore' } as const;
@@ -53,7 +55,9 @@ async function start(id: string) {
   if (!address || typeof address === 'string') throw new Error('starter_port_required');
   const port = address.port;
   await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()));
-  const child = spawn(process.execPath, ['--experimental-strip-types', 'host/server.ts', '--configuration', id,
+  const keyring = join(scratch, id + '-quote-keyring.json');
+  writeFileSync(keyring, JSON.stringify({ current: 'fixture-only-acceptance-key-00000000000000' }), { mode: 0o600 });
+  const child = spawn(process.execPath, ['--experimental-strip-types', 'host/server.ts', '--quote-acceptance-key-file', keyring, '--configuration', id,
     '--port', String(port), '--database-url', runtimeUrl], { cwd: app, env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' }, stdio: ['ignore', 'pipe', 'pipe'] });
   children.push(child);
   let errorText = '';
@@ -115,7 +119,7 @@ beforeAll(async () => {
   composeReads = (await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/e4-composition.ts')).href)).composeE4Capabilities;
   invoices = await installed<typeof Invoices>('@openlup/platform/invoicing');
   native = await installed<typeof Native>('@openlup/platform/invoicing/postgres');
-  const identity = await installed<typeof Identity>('@openlup/platform/identity');
+  identity = await installed<typeof Identity>('@openlup/platform/identity');
   createInstalledRegistry = (await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/native-composition.ts')).href)).createStarterPersonalDataRegistry;
   const migrations = await installed<typeof Migrations>('@openlup/platform/migrations');
   container = await runPostgresContainer({ name: `starter-order-documents-${process.pid}`, database: 'neutral_store', password: 'synthetic-conformance' });
@@ -148,12 +152,14 @@ beforeAll(async () => {
     operatorId = (await operators.bootstrapFirstAdministrator({ email: operatorEmail })).principalId;
     principalId = randomUUID();
     await accounts.createAccount({ principalId, email: customerEmail, acquisitionSource: 'direct', lifecycleStage: 'customer' });
+    await accounts.createAccount({ principalId: randomUUID(), email: parcelEmail, acquisitionSource: 'direct', lifecycleStage: 'customer' });
     await accounts.createAccount({ principalId: randomUUID(), email: 'foreign-document@example.test', acquisitionSource: 'direct', lifecycleStage: 'customer' });
   } finally { await Promise.all([operators.close(), accounts.close()]); }
   // Owner-controlled setup is deliberately separate from request-time authority.
   await installer.query('INSERT INTO public.commerce_operators(id,label) VALUES($1,$2)', [operatorId, 'Synthetic operator']);
   hosts.push(await start('supplements'), await start('coffee'));
   customerCookie = await login(false, customerEmail);
+  parcelCookie = await login(false, parcelEmail);
   operatorCookie = await login(true, operatorEmail);
 }, postgresSetupTimeoutMs);
 
@@ -165,16 +171,17 @@ afterAll(async () => {
   if (scratch) rmSync(scratch, { recursive: true, force: true });
 }, postgresTeardownTimeoutMs);
 
-async function purchase(paid: boolean, cookie = customerCookie) {
+async function purchase(paid: boolean, cookie = customerCookie, subscriptionEmail?: string) {
+  const subscription = subscriptionEmail !== undefined;
   const config = configurations.supplements!;
-  const cart = { schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null,
+  const cart = { schemaVersion: 1, configuration: config.id, mode: subscription ? 'subscription' : 'one_time', cadenceDays: subscription ? config.offer.defaultCadenceDays : null,
     lines: [{ sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits }] };
-  const input = { cart, email: `guest-${randomUUID()}@example.test`,
+  const input = { cart, ...(subscription && { acquisitionCapability: 'subscription-acquisition.v1' }), email: subscriptionEmail ?? `guest-${randomUUID()}@example.test`,
     configuration: config.id, country: config.market.country, termsAccepted: true, termsRevision: config.legal.revision,
     locale: 'en', firstName: 'Example', lastName: 'Customer', phone: '123456789', line1: '1 Example Street', city: 'Example', postalCode: '12345' };
   const reviewed = await action('offer.validate', input, cookie);
   if (!reviewed.body.ok) throw new Error('starter_fixture_quote_' + reviewed.body.code);
-  const created = await action('checkout.create', { ...input, expectedTotal: reviewed.body.value.expectedTotal }, cookie);
+  const created = await action('checkout.create', { ...input, ...(subscription && { ...reviewed.body.value.renewalNotice, quoteAcceptance: reviewed.body.value.quoteAcceptance }), expectedTotal: reviewed.body.value.expectedTotal }, cookie);
   if (!created.body.ok) throw new Error('starter_fixture_checkout_' + created.body.code);
   const orderRef = created.body.value.orderRef as string;
   if (paid) {
@@ -488,6 +495,155 @@ it('admits operator order reads on isolated managed admin routes with noindex', 
     expect(page.headers.get('x-robots-tag')).toBe('noindex, nofollow');
     expect(page.headers.get('x-openlup-client-build')).toMatch(/^managed:/u);
     expect(await page.text()).not.toContain('data-openlup-ssr');
+  }
+});
+
+it('handles a held delivery case, replay, private escalation and actual replacement arrival', async () => {
+  const orderRef = await purchase(true, parcelCookie, parcelEmail);
+  await installer.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES('case-port','simulator',true)");
+  const { shipmentId } = await fulfillment.createPostgresFulfillmentShipmentSpinePort(runtime, { portKey: 'case-port' })
+    .createShipment({ idempotencyKey: randomUUID(), orderId: orderRef });
+  await runtime.query('SELECT public.fulfillment_capture_parcel_contact($1,$2)', [shipmentId,
+    { schemaVersion: 1, source: 'contact', revision: 1, recipientName: 'Example Customer', contactEmail: parcelEmail,
+      contactPhone: '+999123456789', line1: '1 Example Street', line2: null, city: 'Example', postalCode: '12345', country: 'ZZ',
+      deliveryInstructions: null, courierInstructions: null, selectedDelivery: { providerKind: configurations.supplements!.purchase.stock.providerRef,
+        carrierKind: 'synthetic-carrier', service: 'synthetic-service', deliveryKind: 'courier' } }]);
+  const note = 'Private escalation for the carrier desk';
+  const escalated = await action('operator.omsAddNote', { orderId: orderRef, note, visibility: 'internal' });
+  expect(escalated.body).toMatchObject({ ok: true, value: { operation: { actorUserId: operatorId } } });
+  const held = await action('operator.hold', { orderRef, reason: 'manual_support', note });
+  expect(held.body.ok).toBe(true);
+  const replace = { orderRef, expectedShipmentRef: shipmentId, reason: 'lost', confirmed: true };
+  expect((await action('operator.replacement', replace)).body.ok).toBe(false);
+  expect((await action('operator.release', { holdRef: held.body.value.hold.id, note: 'Verified' })).body.ok).toBe(true);
+  expect((await action('operator.replacement', { ...replace, expectedShipmentRef: randomUUID() })).body.code)
+    .toBe('starter_fulfillment_stale_parcel');
+  const key = randomUUID();
+  const replaced = (await action('operator.replacement', replace, operatorCookie, key)).body;
+  expect(replaced).toMatchObject({ ok: true, value: { replacement: { replacesFulfillmentOrderId: shipmentId } } });
+  expect((await action('operator.replacement', replace, operatorCookie, key)).body.replayed).toBe(true);
+  const shipmentRef = replaced.value.replacement.fulfillmentOrderId;
+  const parcel = { shipmentRef, confirmed: true };
+  expect((await action('operator.label', { ...parcel, providerKind: 'carrier', providerTrackingId: randomUUID() })).body.ok).toBe(true);
+  const check = (await action('operator.hold', { orderRef, reason: 'manual_support' })).body;
+  expect(check.ok).toBe(true);
+  const handoffKey = randomUUID();
+  const handoff = (cookie = operatorCookie) => action('operator.handoff', parcel, cookie, handoffKey);
+  expect((await handoff()).body).toMatchObject({ ok: false, code: 'starter_fulfillment_active_hold' });
+  expect((await action('operator.release', { holdRef: check.value.hold.id })).body.ok).toBe(true);
+  expect((await handoff()).body).toMatchObject({ ok: true, value: { status: 'handed_over', consumedReservationCount: 1 } });
+  expect((await handoff()).body.replayed).toBe(true);
+  expect((await action('operator.handoff', parcel)).body.replayed).toBe(true);
+  expect((await installer.query(`SELECT actor_user_id FROM public.fulfillment_shipment_operations
+    WHERE shipment_id=$1 AND payload->>'toStatus'='handed_over'`, [shipmentRef])).rows).toEqual([{ actor_user_id: operatorId }]);
+  expect((await action('operator.delivery', { ...parcel, status: 'in_transit' })).body.ok).toBe(true);
+  const buyer = (await action('account.orderDetail', { orderRef }, parcelCookie)).body;
+  expect(buyer.ok).toBe(true);
+  expect(buyer.value.order.parcels.map((p: { fulfillmentOrderId: string }) => p.fulfillmentOrderId)).toEqual([shipmentId, shipmentRef]);
+  expect(JSON.stringify(buyer)).not.toContain(note);
+  const detail = (await action('operator.omsGetOrderDetail', { orderId: orderRef })).body;
+  expect(JSON.stringify(detail)).toContain(note);
+
+  const { rows: [review] } = await installer.query(`INSERT INTO public.subscription_delivery_alignment_cases
+    (shipment_id,predecessor_order_id,subscription_id,predecessor_cycle_id,captured_mode,state,evidence_kind,manual_review_reason)
+    SELECT $2,o.id,sc.subscription_id,sc.id,'auto_align','manual_review','fulfillment_exception','fixture'
+    FROM public.commerce_orders o JOIN public.subscription_cycles sc ON sc.id=o.subscription_cycle_id WHERE o.id=$1
+    RETURNING id,subscription_id`, [orderRef, shipmentId]);
+  const state = async () => (await installer.query(`SELECT c.state,s.next_cycle_at FROM public.subscription_delivery_alignment_cases c
+    JOIN public.subscriptions s ON s.id=c.subscription_id WHERE c.id=$1`, [review.id])).rows[0];
+  const before = await state();
+  const confirm = async (id: string) => (await action('account.deliveryAlignmentConfirm', {
+    subscriptionRef: review.subscription_id, shipmentRef: id, deliveredConfirmed: true }, parcelCookie)).body;
+  expect((await confirm(shipmentId)).code).toBe('delivery_alignment_replacement_required');
+  expect((await confirm(shipmentRef)).code).toBe('delivery_alignment_replacement_not_delivered');
+  expect(await state()).toEqual(before);
+  expect((await action('operator.delivery', { ...parcel, status: 'delivered' })).body.ok).toBe(true);
+  const successor = (await action('operator.replacement', { ...replace, expectedShipmentRef: shipmentRef, reason: 'damaged' })).body;
+  expect(successor).toMatchObject({ ok: true, value: { replacement: { replacesFulfillmentOrderId: shipmentRef } } });
+  const latest = { shipmentRef: successor.value.replacement.fulfillmentOrderId, confirmed: true };
+  expect((await action('operator.shipment', { orderRef })).body.value.order.id).toBe(latest.shipmentRef);
+  expect((await action('operator.label', { ...latest, providerKind: 'carrier', providerTrackingId: randomUUID() })).body.ok).toBe(true);
+  expect((await action('operator.handoff', latest)).body.ok).toBe(true);
+  expect((await confirm(shipmentRef)).code).toBe('delivery_alignment_replacement_superseded');
+  expect((await confirm(latest.shipmentRef)).code).toBe('delivery_alignment_replacement_not_delivered');
+  expect(await state()).toEqual(before);
+  // A historical sibling leaves the delivered parcel current on its branch.
+  // The other live obligation must still block settling the whole order.
+  const link = (parent: string) => installer.query('UPDATE public.fulfillment_shipments SET replaces_shipment_id=$2 WHERE id=$1',
+    [latest.shipmentRef, parent]);
+  await link(shipmentId);
+  expect((await confirm(shipmentRef)).code).toBe('delivery_alignment_newer_replacement_undelivered');
+  expect(await state()).toEqual(before);
+  await link(shipmentRef);
+  expect((await action('operator.delivery', { ...latest, status: 'delivered' })).body.ok).toBe(true);
+  expect(await confirm(latest.shipmentRef)).toMatchObject({ ok: true, value: { state: 'aligned' } });
+  const after = await state();
+  expect(after.next_cycle_at.getTime()).toBeGreaterThanOrEqual(before.next_cycle_at.getTime());
+  expect((await confirm(latest.shipmentRef)).ok).toBe(false);
+  expect(await state()).toEqual(after);
+
+  // The same open order and existing handoff receipt confer no authority after removal.
+  const email = 'case-admin@example.test', principal = randomUUID();
+  await installer.query('INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)', [principal, email]);
+  await installer.query(`INSERT INTO public.platform_human_memberships
+    (principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+    VALUES($1,'admin','active','legacy',now())`, [principal]);
+  const cookie = await login(true, email);
+  expect((await action('operator.omsGetOrderDetail', { orderId: orderRef }, cookie)).body.ok).toBe(true);
+  const invitations = identity.createDirectOperatorInvitationStore({ connectionString: container!.connectionString });
+  try { await invitations.remove({ actorPrincipalId: operatorId, targetPrincipalId: principal }); }
+  finally { await invitations.close(); }
+  expect((await handoff(cookie)).body.code).toBe('operator_required');
+  expect((await action('operator.omsGetOrderDetail', { orderId: orderRef }, cookie)).body.code).toBe('operator_required');
+}, 60000);
+
+it('binds cancellation to the reviewed scope and replays the original outcome', async () => {
+  const orderRef = await purchase(true, parcelCookie);
+  await installer.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES('cancel-port','simulator',true)");
+  const { shipmentId } = await fulfillment.createPostgresFulfillmentShipmentSpinePort(runtime, { portKey: 'cancel-port' })
+    .createShipment({ idempotencyKey: randomUUID(), orderId: orderRef });
+  const request = { shipmentRef: shipmentId, reason: 'Carrier cancelled', confirmed: true };
+  const key = randomUUID();
+  const cancel = async (scope?: string) => (await action('operator.cancelFulfillment', { ...request, scope }, operatorCookie, key)).body;
+  const review = async () => (await action('operator.shipment', { orderRef })).body.value.order.cancellationScope;
+  const held = (await action('operator.hold', { orderRef, reason: 'manual_support' })).body;
+  expect(await review()).toBe('parcel');
+  expect((await cancel('order')).code).toBe('starter_fulfillment_stale_parcel');
+  await installer.query("UPDATE public.fulfillment_shipments SET status='exception' WHERE id=$1", [shipmentId]);
+  const event = randomUUID();
+  await runtime.query('SELECT public.fulfillment_record_observation($1,$2,$3,$4)', [event, shipmentId,
+    { providerStatus: { primary: 'CANCELLED' }, fact: { occurredAt: '2026-11-03T00:00:00Z' }, correlation: { fulfillmentRef: shipmentId } }, '2026-11-10T12:00:00Z']);
+  await runtime.query('SELECT public.fulfillment_record_operator_status_evidence($1,$2)', [event, shipmentId]);
+  expect(await review()).toBeNull();
+  expect((await action('operator.release', { holdRef: held.value.hold.id })).body.ok).toBe(true);
+  const state = async () => (await installer.query(`SELECT o.status, s.status AS shipment, r.status AS reservation,
+    (SELECT count(*) FROM public.fulfillment_operator_receipts WHERE idempotency_key=$2) AS receipts
+    FROM public.commerce_orders o JOIN public.fulfillment_shipments s ON o.id=s.order_id
+    JOIN public.fulfillment_inventory_reservations r ON r.purchase_order_id=o.id WHERE o.id=$1`, [orderRef, key])).rows;
+  const before = await state();
+  expect(before).toMatchObject([{ status: 'paid', shipment: 'exception', reservation: 'committed', receipts: '0' }]);
+  expect((await cancel('parcel')).code).toBe('starter_fulfillment_stale_parcel');
+  expect((await cancel()).code).toBe('starter_fulfillment_stale_parcel');
+  expect(await state()).toEqual(before);
+  expect(await review()).toBe('order');
+  expect(await cancel('order')).toMatchObject({ ok: true, replayed: false });
+  expect(await cancel('order')).toMatchObject({ ok: true, replayed: true });
+  expect((await cancel('parcel')).code).toBe('starter_fulfillment_stale_parcel');
+  expect(await state()).toMatchObject([{ status: 'cancelled', shipment: 'cancelled', reservation: 'released', receipts: '1' }]);
+});
+
+it('invalidates the prior customer session when support corrects an identity', async () => {
+  const email = 'case-customer@example.test';
+  const accounts = identity.createPostgresAccountLinkStore({ connectionString: runtimeConnection });
+  const principalId = randomUUID();
+  const customer = await accounts.createAccount({ principalId, email, acquisitionSource: 'direct', lifecycleStage: 'customer' })
+    .finally(() => accounts.close());
+  const cookie = await login(false, email);
+  expect((await action('account.orders', {}, cookie)).body.ok).toBe(true);
+  const input = { customerId: customer.id, newEmail: 'corrected-case-customer@example.test', reason: 'Corrected by customer' };
+  expect((await action('operator.customerCorrectEmail', input)).body).toMatchObject({ ok: true, value: { sessionsRevoked: true } });
+  for (const host of hosts) {
+    expect((await action('account.orders', {}, cookie, randomUUID(), host.baseURL)).body.code).toBe('customer_session_required');
   }
 });
 

@@ -91,6 +91,7 @@
     "client/admin/CustomersView.ts",
     "client/admin/DunningAndStaffView.ts",
     "client/admin/OperatorAuthGate.ts",
+    "client/admin/OrderDeliveryCase.ts",
     "client/admin/OrderDetailDrawer.ts",
     "client/admin/OrdersView.ts",
     "client/admin/SecondaryOperationsViews.ts",
