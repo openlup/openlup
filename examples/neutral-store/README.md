@@ -917,6 +917,7 @@ outcomes. It sends no messages and enables no new provider or collection path.
    recorded next eligible time includes any quarantine. The starter hides
    that date when the simulator cannot use the frozen authorization, payer
    or current method evidence. A missing payer reference is allowed.
+   Unavailable methods leave retry slots open for other orders.
    A change to the method or its evidence before preparation blocks the
    stale request. After preparation, dispatch uses the evidence recorded
    on that attempt.
@@ -929,8 +930,9 @@ outcomes. It sends no messages and enables no new provider or collection path.
 3. In **Dunning & Failed Renewals**, match the renewal reference. **Retry
    renewal** submits the displayed attempt on a due gross sandbox renewal.
    The server rechecks the mandate and stock, commits the preparation and
-   readback lease, then dispatches only if it won. The preparation receipt
-   uses `operator-dunning:<principal>:<obligation>:<sequence>`. Custom handlers
+   readback lease, then dispatches only if it won. If stock evidence or
+   the lease expires while waiting on locks, the server rolls back the
+   attempt. The preparation receipt uses `operator-dunning:<principal>:<obligation>:<sequence>`. Custom handlers
    retain `operator-dunning:<obligation>:<sequence>`. Customer confirmation
    and the scheduled job use the same obligation.
 4. Refresh after another renewal pass. While the payment is pending, check

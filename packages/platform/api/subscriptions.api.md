@@ -1126,6 +1126,9 @@ export interface NativeRetryDriverOptions {
     retryCadence?: Pick<CycleRetryCadence, "backoffHours">;
     /** Use the mounted job population when multiple scheduling scopes share a database. */
     population?: string;
+    /** Canonical renewal operation UUIDs admitted by the host for fresh attempts.
+     * Snapshot on each run. Restriction leaves readback and failure propagation active. */
+    freshOperationIds?: ReadonlySet<string>;
     /** Elapsed ms after prepare before an unresolved prepared attempt escalates out of polling (default: 15m). */
     preparedTimeoutMs?: number;
     /** Optional elapsed ms before an acknowledged `provider_pending` attempt escalates (unset keeps long-running async polling active). */
@@ -1217,7 +1220,7 @@ export declare function createNativeSubscriptionBinding(input: {
     initialPurchaseIssue?: (subscriptionId: string) => Promise<string | null>;
     /** Optional dynamic tax resolver for net_fixed renewals. */
     dynamicTax?: RenewalDynamicTaxPort;
-    retry: Pick<NativeRetryDriverOptions, "readFrozenMandate" | "retryInput" | "payments" | "recoveredTemplate" | "retryCadence">;
+    retry: Pick<NativeRetryDriverOptions, "readFrozenMandate" | "retryInput" | "payments" | "recoveredTemplate" | "retryCadence" | "freshOperationIds">;
     failureTemplate: string;
     recoveryPath: string | null;
     workerId: string;

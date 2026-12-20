@@ -20,28 +20,31 @@ export function composeRenewalSandbox(input: {
   const simulator = createPostgresSandboxPaymentSimulator(executor, { dunningTemplateSlug: input.failureTemplate,
     recoveryTemplateSlug: input.recoveredTemplate, recoveryUrlPath: input.recoveryPath });
   const methods = new Map<string, { methodRef: string; evidenceRef: string; authorized: boolean; authorizationRef: string }>();
+  const freshOperationIds = new Set<string>();
   const allowed = new Map<string, string>();
   function method(subscriptionId: string) {
     const value = methods.get(subscriptionId);
     if (!value) throw new Error('starter_renewal_method_unavailable');
     return value;
   }
-  // An operator's request loads only its reviewed obligation. A scheduled
-  // population run retains the original query and parameters.
+  // The job is composed before refresh. Update its set in place under the run lease.
   async function refresh(operationId?: string) {
-    methods.clear(); allowed.clear();
+    methods.clear(); allowed.clear(); freshOperationIds.clear();
     const query = `SELECT s.id,t.authorization_ref,t.unattended_charge_authorized_at,
       method.method_ref,method.evidence_ref,method.health_state,
-      recovery_auth.method_ref AS recovery_method
+      recovery_auth.method_ref AS recovery_method,
+      CASE WHEN obligation.state='waiting' AND EXISTS (${sandboxRetryMethod('op')}) THEN op.id END AS fresh_id
       FROM public.subscriptions s JOIN public.subscription_renewal_terms t ON t.subscription_id=s.id
       JOIN public.subscription_method_states method ON method.subscription_id=s.id
       LEFT JOIN public.subscription_retry_obligations obligation ON obligation.subscription_id=s.id
+      LEFT JOIN public.subscription_renewal_operations op ON op.id=obligation.renewal_operation_id
       LEFT JOIN public.subscription_retry_recovery_authorizations recovery_auth ON recovery_auth.obligation_id=obligation.id
         AND recovery_auth.retry_attempt=obligation.retry_attempt AND recovery_auth.consumed_at IS NULL
       WHERE t.settlement_channel_key='sandbox' AND s.status='active'`;
     const { rows } = operationId === undefined ? await executor.query(query)
       : await executor.query(`${query} AND obligation.renewal_operation_id=$1::uuid`, [operationId]);
     for (const row of rows) {
+      if (typeof row.fresh_id === 'string') freshOperationIds.add(row.fresh_id);
       const id = String(row.id);
       methods.set(id, { methodRef: String(row.method_ref), evidenceRef: String(row.evidence_ref),
         authorizationRef: String(row.authorization_ref), authorized: row.health_state === 'healthy' && row.unattended_charge_authorized_at != null });
@@ -53,6 +56,7 @@ export function composeRenewalSandbox(input: {
       createSandboxRenewalPolicy(method(args[1].cycleSnapshot.subscriptionId).methodRef).executionInput(...args),
   };
   const retry: Input['retry'] = {
+    freshOperationIds,
     retryCadence: { backoffHours: config.retryBackoffHours },
     recoveredTemplate: input.recoveredTemplate,
     async readFrozenMandate(snapshot) {

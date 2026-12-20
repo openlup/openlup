@@ -337,7 +337,7 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
     await sandbox.refresh();
     await unavailable();
     const unprepared = await digest();
-    expect(await worker.run(new Date().toISOString(), 10)).toContainEqual({ operationId: f.operationId, status: 'frozen_mandate_mismatch' });
+    expect(await worker.run(new Date().toISOString(), 10)).toEqual([]);
     expect(workerDispatches).toBe(0);
     expect(await digest()).toBe(unprepared);
     await updateEvidence('sandbox:previous');
@@ -367,6 +367,21 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
       throw new Error('retry_race_not_contended');
     };
     try {
+      // Expire a reserved SKU while prepare waits on its last stock lock.
+      await blocker.query('BEGIN');
+      const stock = (await blocker.query(`SELECT s.source_key,s.sku,s.stale_after::text FROM public.fulfillment_stock_current s
+        JOIN public.fulfillment_inventory_reservation_lines l ON l.sku=s.sku
+        JOIN public.fulfillment_inventory_reservations r ON r.id=l.reservation_id AND r.source_key=s.source_key
+        WHERE r.renewal_operation_id=$1 ORDER BY s.sku DESC LIMIT 1 FOR UPDATE OF s`, [f.operationId])).rows[0];
+      const expiring = retry();
+      await waiting(1);
+      await blocker.query('UPDATE public.fulfillment_stock_current SET stale_after=clock_timestamp() WHERE source_key=$1 AND sku=$2',
+        [stock.source_key, stock.sku]);
+      await blocker.query('COMMIT');
+      expect((await expiring).ok).toBe(false);
+      expect(await digest()).toBe(unprepared);
+      await blocker.query('UPDATE public.fulfillment_stock_current SET stale_after=$3 WHERE source_key=$1 AND sku=$2',
+        [stock.source_key, stock.sku, stock.stale_after]);
       await blocker.query('BEGIN');
       await blocker.query('SELECT id FROM public.subscriptions WHERE id=$1 FOR UPDATE', [f.subscriptionId]);
       const operator = retry(command, retryKey);
