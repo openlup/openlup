@@ -56,7 +56,7 @@ export function renewalReview(sandboxOnly = false) {
 // Only bounded remedies and the local support reference cross the customer boundary.
 type Review = NonNullable<PortalSubscription['review']>;
 // Reconcile causes from subscription_retry_decision; the provider must settle the attempt first.
-const reconcileCauses = new Set(['late_success_evidence', 'conflicting_failure_evidence', 'attempt_history_gap',
+const reconcileCauses = new Set(['payment_outcome_unconfirmed', 'failure_evidence_inconsistent', 'attempt_history_gap',
   'legacy_carrier', 'refused_method_unknown']);
 function renewalIssue(row: Record<string, unknown>): Review['issue'] {
   if (row.state === 'retry_processing' || reconcileCauses.has(String(row.failure_code))) return 'unresolved';

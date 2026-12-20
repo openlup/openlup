@@ -928,7 +928,7 @@ describe("reviewed native execution boundaries", () => {
       const conflict = signed("payment_intent.payment_failed", { id: remoteId, amount: 200, currency: "xxx",
         metadata: { paymentIntentId: prepared.settlementIntentId }, last_payment_error: { code: "card_declined", decline_code: "stolen_card" } });
       expect(await local.ingress.receive(conflict)).toMatchObject({ status: 200 });
-      expect(await decision()).toEqual([{ retry_attempt: 1, decision: { route: "reconcile", reconcileReason: "conflicting_failure_evidence" } }]);
+      expect(await decision()).toEqual([{ retry_attempt: 1, decision: { route: "reconcile", reconcileReason: "failure_evidence_inconsistent" } }]);
     }
     if (source === "webhook") {
       const o = await call(env.owner, "subscription_retry_read", [f.operation]);
@@ -962,7 +962,7 @@ describe("reviewed native execution boundaries", () => {
         expect(await snapshot()).toEqual(bound);
         expect(await schedule()).toEqual(refused);
         expect(await snapshot()).toEqual(bound);
-        expect(await decision()).toEqual([{ retry_attempt: 1, decision: { route: "reconcile", reconcileReason: "conflicting_failure_evidence" } }]);
+        expect(await decision()).toEqual([{ retry_attempt: 1, decision: { route: "reconcile", reconcileReason: "failure_evidence_inconsistent" } }]);
         const due = new Date(Date.parse((await store.read(f.operation))!.nextRetryAt!) + 1000).toISOString();
         expect((await store.candidates(500, due)).some(row => row.operationId === f.operation)).toBe(false);
         await expect(store.prepare(f.operation, retry.executionIdempotencyKey, request, due))
@@ -988,7 +988,7 @@ describe("reviewed native execution boundaries", () => {
       // Corrupt only the now-historical event on this disposable owner connection.
       await env.owner.query(`UPDATE public.payment_provider_attempt_evidence SET provider_payment_id='other'
         WHERE settlement_intent_id=$1 AND provider_payment_id=$2`, [prepared.settlementIntentId, remoteId]);
-      expect(await decision()).toEqual([{ retry_attempt: 2, decision: { route: "reconcile", reconcileReason: "conflicting_failure_evidence" } }]);
+      expect(await decision()).toEqual([{ retry_attempt: 2, decision: { route: "reconcile", reconcileReason: "failure_evidence_inconsistent" } }]);
       expect((await original())?.cause).toBe("unclassified");
     }
   });

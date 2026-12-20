@@ -265,7 +265,7 @@ it.each([true, false])("backs off a delivery independently and suppresses custom
 // Only a reconcile cause that confirms the failure lets the operator failure notice through.
 it.each([
   ["attempt_history_gap", "UPDATE public.subscription_retry_receipts SET attempt_sequence=7 WHERE obligation_id=$1 AND kind='failure'", "sent"],
-  ["late_success_evidence", "UPDATE public.subscription_retry_receipts SET input=input||jsonb_build_object('paymentAttemptId',gen_random_uuid()) WHERE obligation_id=$1 AND kind='failure'", "skipped"],
+  ["payment_outcome_unconfirmed", "UPDATE public.subscription_retry_receipts SET input=input||jsonb_build_object('paymentAttemptId',gen_random_uuid()) WHERE obligation_id=$1 AND kind='failure'", "skipped"],
 ] as const)("keeps the customer failure notice closed for reconcile %s and gates the operator notice by its cause", async (reason, corrupt, operatorStatus) => {
   const recipient = randomUUID();
   await admin.query("INSERT INTO public.notification_recipients(id,email,notification_type) VALUES($1,$2,'commerce_payment_critical')", [recipient, `${recipient}@example.invalid`]);

@@ -56,7 +56,7 @@ BEGIN
     IF NOT FOUND OR public.payment_provider_capture_review_required(o.settlement_intent_id,attempt.id)
       OR EXISTS (SELECT FROM public.payment_provider_attempt_evidence e WHERE e.settlement_intent_id=o.settlement_intent_id
         AND e.signature_verified AND e.event_type='payment.succeeded') THEN
-      RETURN '{"route":"reconcile","reconcileReason":"late_success_evidence"}'::jsonb;
+      RETURN '{"route":"reconcile","reconcileReason":"payment_outcome_unconfirmed"}'::jsonb;
     END IF;
     -- The verified webhook carrier historically omitted the class on apply.
     -- Only its exact accepted event can supply the missing neutral verdict.
@@ -72,7 +72,7 @@ BEGIN
       IF NOT FOUND OR (evidence_code IS NOT NULL AND (evidence_code NOT IN
         ('hard_do_not_retry','mandate_dead','fix_and_retry_customer_action','sca_required','soft_retryable','soft_retry_delayed','indeterminate')
         OR (code IS NOT NULL AND code<>evidence_code))) THEN
-        RETURN '{"route":"reconcile","reconcileReason":"conflicting_failure_evidence"}'::jsonb;
+        RETURN '{"route":"reconcile","reconcileReason":"failure_evidence_inconsistent"}'::jsonb;
       END IF;
       code:=coalesce(code,evidence_code);
     END IF;
@@ -83,7 +83,7 @@ BEGIN
           AND e.signature_verified AND e.event_type='payment.failed'
           AND e.payload#>>'{openlupEvidence,refusal,code}' IS NOT NULL
           AND e.payload#>>'{openlupEvidence,refusal,code}' IS DISTINCT FROM code) THEN
-      RETURN '{"route":"reconcile","reconcileReason":"conflicting_failure_evidence"}'::jsonb;
+      RETURN '{"route":"reconcile","reconcileReason":"failure_evidence_inconsistent"}'::jsonb;
     END IF;
     IF code IN ('hard_do_not_retry','mandate_dead') THEN
       IF nullif(btrim(attempt.request_payload->>'paymentMethodRef'),'') IS NULL THEN

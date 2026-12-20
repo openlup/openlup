@@ -12,8 +12,8 @@ does not confirm the payment outcome. A net-priced renewal returns
 because its retry is always manual.
 
 Every `reconcile` result of `subscription_retry_decision` now carries a
-`reconcileReason`: `prepared`, `late_success_evidence`,
-`conflicting_failure_evidence`, `attempt_history_gap`, `legacy_carrier` or
+`reconcileReason`: `prepared`, `payment_outcome_unconfirmed`,
+`failure_evidence_inconsistent`, `attempt_history_gap`, `legacy_carrier` or
 `refused_method_unknown`. Routing is unchanged. The operator payment-failed
 notice is sent for `attempt_history_gap`, `legacy_carrier` and
 `refused_method_unknown`, where the failure is confirmed. No customer

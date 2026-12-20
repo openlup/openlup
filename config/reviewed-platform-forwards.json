@@ -18124,12 +18124,12 @@
     },
     {
       "path": "db/platform/migrations/20261219231804_retry_reconcile_reason.sql",
-      "sha256": "d6f66e2818fd8df49bd0fec491a7751db6496c97ee0548f76ff4d1c27f420993",
+      "sha256": "b0fa3ca50f90de729986a8069374482ce160a19d45789a28576dad8cb27122a5",
       "functions": [
         {
           "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
           "beforeSha256": "3cae9a0a271919ce4c93cdae056b49279ca01bc5afe7f0ebf86ad64427ca8de7",
-          "afterSha256": "0b476bb00db69a9bdc3e55862442929e550a0243840b61e4bf433079c8189513"
+          "afterSha256": "ae3037f8aff9eec0788325b85b7183c1bae219128b947cf3d42094dc2a3a6745"
         },
         {
           "signature": "public.subscription_try_schedule_recovery_retry(uuid,text,timestamptz,text)",
