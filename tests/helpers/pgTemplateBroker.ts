@@ -32,13 +32,12 @@ export type PgTemplateLease = {
 };
 
 const VALID_PROFILES = new Set<TemplateProfile>(["legacy", "qualified-v2", "qualified-v2-separate", "qualified-admin", "managed-compat"]);
+// Always executed on the cluster's superuser bootstrap pool; hashes pg_authid.rolpassword
+// so rogue ALTER ROLE ... PASSWORD mutations fail closed without exposing password verifiers.
 const ROLE_SNAPSHOT_SQL = `SELECT json_build_object(
   'roles', (SELECT coalesce(json_agg(r ORDER BY r.rolname), '[]'::json) FROM (
     SELECT r.rolname, r.rolsuper, r.rolinherit, r.rolcreaterole, r.rolcreatedb, r.rolcanlogin, r.rolreplication, r.rolbypassrls, r.rolconfig,
-      CASE WHEN (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user)
-        THEN md5(coalesce((SELECT a.rolpassword FROM pg_catalog.pg_authid a WHERE a.oid = r.oid), ''))
-        ELSE ''
-      END AS password_digest
+      md5(coalesce((SELECT a.rolpassword FROM pg_catalog.pg_authid a WHERE a.oid = r.oid), '')) AS password_digest
     FROM pg_catalog.pg_roles r
   ) r),
   'members', (SELECT coalesce(json_agg(m ORDER BY m.role_name, m.member_name, m.grantor_name), '[]'::json) FROM (
@@ -110,6 +109,16 @@ type LeaseRecord = {
   dbName: string;
 };
 
+export type ManagedCompatBrokerSpec = {
+  name: string;
+  password: string;
+  tmpfsSizeMb?: number;
+};
+
+export type PgTemplateBrokerOptions = {
+  managedCompatStarter?: (spec: ManagedCompatBrokerSpec) => Promise<PostgresContainer>;
+};
+
 export type PgTemplateBroker = {
   url: string;
   token: string;
@@ -122,7 +131,7 @@ export type PgTemplateBroker = {
  * lazily provisions at most one sealed migrated cluster per requested profile
  * and serves ~90 ms `CREATE DATABASE ... TEMPLATE` clones across Vitest workers.
  */
-export async function startPgTemplateBroker(): Promise<PgTemplateBroker> {
+export async function startPgTemplateBroker(options?: PgTemplateBrokerOptions): Promise<PgTemplateBroker> {
   const token = randomBytes(32).toString("hex");
   const clusterPromises = new Map<TemplateProfile, Promise<ClusterState>>();
   const readyClusters = new Map<TemplateProfile, ClusterState>();
@@ -142,9 +151,12 @@ export async function startPgTemplateBroker(): Promise<PgTemplateBroker> {
     const starting = (async (): Promise<ClusterState> => {
       if (!await dockerAvailable()) throw new Error("PostgreSQL template broker requires Docker PostgreSQL");
       if (profile === "managed-compat") {
-        const { runManagedCompatPostgres } = await import("./managedCompatPostgres.js");
+        const startManagedCompat = options?.managedCompatStarter;
+        if (!startManagedCompat) {
+          throw new Error("PostgreSQL template broker requires managedCompatStarter for managed-compat profile");
+        }
         const rolePassword = randomBytes(16).toString("hex");
-        const container = await runManagedCompatPostgres({
+        const container = await startManagedCompat({
           name: `pg-tpl-managed-compat-${process.pid}-${randomBytes(3).toString("hex")}`,
           password: rolePassword,
           tmpfsSizeMb: 768,
@@ -155,13 +167,18 @@ export async function startPgTemplateBroker(): Promise<PgTemplateBroker> {
           const bootstrap = new Pool({ connectionString: bootstrapUrl });
           bootstrap.on("error", () => {});
           pools.push(bootstrap);
-          // Prevent new connections (e.g., pg_cron launcher) from holding `postgres`
-          // while cloning it into the sealed template database.
+          // Briefly pause connections on `postgres` (e.g., pg_cron launcher) while
+          // cloning it into the sealed template database, then restore ALLOW_CONNECTIONS
+          // so pg_cron launcher idles cleanly instead of crash-looping every second.
           await bootstrap.query("ALTER DATABASE postgres ALLOW_CONNECTIONS = false");
-          await bootstrap.query(
-            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'postgres' AND pid <> pg_backend_pid()",
-          );
-          await bootstrap.query("CREATE DATABASE template_migrated TEMPLATE postgres OWNER postgres");
+          try {
+            await bootstrap.query(
+              "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = 'postgres' AND pid <> pg_backend_pid()",
+            );
+            await bootstrap.query("CREATE DATABASE template_migrated TEMPLATE postgres OWNER postgres");
+          } finally {
+            await bootstrap.query("ALTER DATABASE postgres ALLOW_CONNECTIONS = true").catch(() => {});
+          }
           await bootstrap.query("ALTER DATABASE template_migrated IS_TEMPLATE = true");
           await bootstrap.query("ALTER DATABASE template_migrated ALLOW_CONNECTIONS = false");
           // Pre-create the two idempotent NOLOGIN cluster roles provisioned by

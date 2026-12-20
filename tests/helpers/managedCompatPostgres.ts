@@ -15,7 +15,7 @@
 // in as it; here the suites' owner session is that identity, so this helper
 // grants it LOGIN and changes nothing else.
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -135,14 +135,19 @@ COMMIT;`);
   };
 }
 
+export type ManagedCompatLeaseSpec = Omit<ManagedCompatPostgresSpec, "password"> & { password?: string };
+
 /**
  * Lease a fresh managed-compat database cloned from the run-scoped Vitest template
  * broker when available (avoiding per-suite Docker boot, dpkg install, and supabase.sql
- * bootstrap). Callers must not mutate cluster-wide roles (CREATE/ALTER/DROP ROLE);
- * suites that mutate cluster roles or require `durability: "default"` use
- * `runManagedCompatPostgres` directly.
+ * bootstrap). When leasing from the broker, the returned `connectionString` carries
+ * the broker's own random synthetic password (any `spec.password` is used only if
+ * falling back to an isolated container), so callers must derive credentials from
+ * `container.connectionString`. Callers must not mutate cluster-wide roles
+ * (CREATE/ALTER/DROP ROLE); suites that mutate cluster roles or require
+ * `durability: "default"` use `runManagedCompatPostgres` directly.
  */
-export async function leaseManagedCompatPostgres(spec: ManagedCompatPostgresSpec): Promise<PostgresContainer> {
+export async function leaseManagedCompatPostgres(spec: ManagedCompatLeaseSpec): Promise<PostgresContainer> {
   if (spec.durability !== "default") {
     const leased = await tryLeaseTemplateDatabase("managed-compat", spec.name);
     if (leased) {
@@ -159,5 +164,8 @@ export async function leaseManagedCompatPostgres(spec: ManagedCompatPostgresSpec
       };
     }
   }
-  return runManagedCompatPostgres(spec);
+  return runManagedCompatPostgres({
+    ...spec,
+    password: spec.password ?? randomBytes(16).toString("hex"),
+  });
 }

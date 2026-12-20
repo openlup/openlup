@@ -4,6 +4,7 @@ import { setImmediate } from "node:timers/promises";
 import { Pool } from "pg";
 import { describe, expect, it } from "vitest";
 import { dockerAvailable } from "../helpers/postgresContainer.js";
+import { runManagedCompatPostgres } from "../helpers/managedCompatPostgres.js";
 import { leaseFromEndpoint, startPgTemplateBroker } from "../helpers/pgTemplateBroker.js";
 
 const describeIfDocker = (await dockerAvailable()) ? describe : describe.skip;
@@ -105,7 +106,7 @@ describeIfDocker("PostgreSQL template broker (cloning, isolation, ownership & dr
   it(
     "clones isolated databases with rotated installation_key, preserves qualified-admin ownership, drops on release, and rejects cluster-role mutations",
     async () => {
-      const broker = await startPgTemplateBroker();
+      const broker = await startPgTemplateBroker({ managedCompatStarter: runManagedCompatPostgres });
       try {
         expect(broker.activeClusterCount()).toBe(0);
 
@@ -224,14 +225,31 @@ describeIfDocker("PostgreSQL template broker (cloning, isolation, ownership & dr
         const mcPostgres = new Pool({ connectionString: mcA.ownerUrl });
         const mcAdmin = new Pool({ connectionString: mcA.migrationUrl });
         try {
-          const [pgUser, adminUser, schemas] = await Promise.all([
+          const [pgUser, adminUser, ownerRow, schemas, preRoles, writerAdmin] = await Promise.all([
             mcPostgres.query<{ current_user: string; rolsuper: boolean }>("SELECT current_user, rolsuper FROM pg_roles WHERE rolname = current_user"),
             mcAdmin.query<{ current_user: string; rolsuper: boolean }>("SELECT current_user, rolsuper FROM pg_roles WHERE rolname = current_user"),
+            mcAdmin.query<{ owner: string }>("SELECT pg_get_userbyid(datdba) AS owner FROM pg_database WHERE datname = current_database()"),
             mcAdmin.query<{ nspname: string }>("SELECT nspname FROM pg_namespace WHERE nspname IN ('auth', 'extensions', 'storage', 'cron') ORDER BY nspname"),
+            mcAdmin.query<{ rolname: string; rolcanlogin: boolean; rolsuper: boolean }>(
+              "SELECT rolname, rolcanlogin, rolsuper FROM pg_roles WHERE rolname IN ('openlup_mcp_reader', 'openlup_channel_purchase_writer') ORDER BY rolname",
+            ),
+            mcAdmin.query<{ member: string; admin_option: boolean }>(
+              `SELECT u.rolname AS member, a.admin_option
+               FROM pg_auth_members a
+               JOIN pg_roles r ON r.oid = a.roleid
+               JOIN pg_roles u ON u.oid = a.member
+               WHERE r.rolname = 'openlup_channel_purchase_writer' AND u.rolname = 'postgres'`,
+            ),
           ]);
           expect(pgUser.rows[0]).toEqual({ current_user: "postgres", rolsuper: false });
           expect(adminUser.rows[0]).toEqual({ current_user: "supabase_admin", rolsuper: true });
+          expect(ownerRow.rows[0]?.owner).toBe("postgres");
           expect(schemas.rows.map(r => r.nspname)).toEqual(["auth", "cron", "extensions", "storage"]);
+          expect(preRoles.rows).toEqual([
+            { rolname: "openlup_channel_purchase_writer", rolcanlogin: false, rolsuper: false },
+            { rolname: "openlup_mcp_reader", rolcanlogin: false, rolsuper: false },
+          ]);
+          expect(writerAdmin.rows).toEqual([{ member: "postgres", admin_option: true }]);
         } finally {
           await Promise.all([mcPostgres.end(), mcAdmin.end()]);
         }

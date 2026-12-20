@@ -3,7 +3,7 @@ import { restoreConnectedNativeStore } from "../../server/adapters/postgres/conn
 import { captureSandboxPurchase } from "../helpers/captureSandboxPurchase.js";
 import { installSubscriptionConsumer } from "../helpers/installSubscriptionConsumer.js";
 import { execFile, fork } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { copyFileSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -110,11 +110,14 @@ afterAll(async () => {
     try {
       await closePostgres(container, activePools);
     } finally {
-      await closePrefixCluster();
-      if (brokerLease) {
-        const lease = brokerLease;
-        brokerLease = null;
-        await lease.release();
+      try {
+        await closePrefixCluster();
+      } finally {
+        if (brokerLease) {
+          const lease = brokerLease;
+          brokerLease = null;
+          await lease.release();
+        }
       }
     }
   } finally { if (scratch) await rm(resolve(scratch, ".."), { recursive: true, force: true }); }
@@ -230,10 +233,13 @@ async function applyWithCaptureBarrier(pool: Pool, apply: () => Promise<{ applie
 
 const measuredPrefixes = new Map<string, string[]>();
 
+// Always executed on the prefix cluster's superuser bootstrap pool; hashes
+// pg_authid.rolpassword so rogue ALTER ROLE ... PASSWORD mutations fail closed.
 const PREFIX_ROLE_SNAPSHOT_SQL = `SELECT json_build_object(
   'roles', (SELECT coalesce(json_agg(r ORDER BY r.rolname), '[]'::json) FROM (
-    SELECT rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, rolreplication, rolbypassrls, rolconfig
-    FROM pg_catalog.pg_roles
+    SELECT r.rolname, r.rolsuper, r.rolinherit, r.rolcreaterole, r.rolcreatedb, r.rolcanlogin, r.rolreplication, r.rolbypassrls, r.rolconfig,
+      md5(coalesce((SELECT a.rolpassword FROM pg_catalog.pg_authid a WHERE a.oid = r.oid), '')) AS password_digest
+    FROM pg_catalog.pg_roles r
   ) r),
   'members', (SELECT coalesce(json_agg(m ORDER BY m.role_name, m.member_name, m.grantor_name), '[]'::json) FROM (
     SELECT r.rolname AS role_name, u.rolname AS member_name, g.rolname AS grantor_name,
@@ -252,9 +258,17 @@ type PrefixClusterState = {
   sequence: number;
   templateDb: string;
   pins: string[];
+  ddlChain: Promise<unknown>;
 };
 
+const prefixClusterPromises = new Map<string, Promise<PrefixClusterState>>();
 const prefixClusters = new Map<string, PrefixClusterState>();
+
+function enqueuePrefixDdl<T>(cluster: PrefixClusterState, work: () => Promise<T>): Promise<T> {
+  const next = cluster.ddlChain.then(work, work);
+  cluster.ddlChain = next.then(() => undefined, () => undefined);
+  return next;
+}
 
 function withDatabase(baseUrl: string, database: string): string {
   const url = new URL(baseUrl);
@@ -268,6 +282,9 @@ async function readPrefixRoleDigest(bootstrap: Pool): Promise<string> {
 }
 
 async function closePrefixCluster(): Promise<void> {
+  const pending = [...prefixClusterPromises.values()];
+  prefixClusterPromises.clear();
+  if (pending.length > 0) await Promise.allSettled(pending);
   const active = [...prefixClusters.values()];
   prefixClusters.clear();
   if (active.length === 0) return;
@@ -278,93 +295,106 @@ async function closePrefixCluster(): Promise<void> {
   );
 }
 
-async function ensurePrefixTemplateCluster(
+function ensurePrefixTemplateCluster(
   key: string,
   plans: ReturnType<typeof renewalCatalogue>[],
 ): Promise<PrefixClusterState> {
-  const existing = prefixClusters.get(key);
+  const existing = prefixClusterPromises.get(key);
   if (existing) return existing;
-  const started = await runPostgresContainer({
-    name: `renewal-prefix-tpl-${process.pid}-${prefixClusters.size}`,
-    password: secret,
-    tmpfsSizeMb: 768,
-  });
-  const pools: Pool[] = [];
-  try {
-    expect(await waitForPostgresTcpReady(started.connectionString)).toBe(true);
-    const bootstrap = new Pool({ connectionString: started.connectionString });
-    bootstrap.on("error", () => {});
-    pools.push(bootstrap);
-    for (const role of [selection.runtimeLogin, selection.restoreLogin!]) {
-      await bootstrap.query(
-        `CREATE ROLE ${role} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${secret}'`,
-      );
-    }
-    const templateDb = "tpl_pre";
-    await bootstrap.query(`CREATE DATABASE "${templateDb}"`);
-    const tplUrl = withDatabase(started.connectionString, templateDb);
-    const owner = new Pool({ connectionString: tplUrl });
-    const migrator = new Pool({ connectionString: tplUrl, options: qualifiedPostgresStartupOptions(selection) });
-    const db = new Pool({ connectionString: loginConnection(tplUrl, selection.runtimeLogin) });
-    for (const p of [owner, migrator, db]) { p.on("error", () => {}); pools.push(p); }
-
-    // Apply plans[0] once on the fresh cluster to build the sealed predecessor template.
-    let pins = measuredPrefixes.get(key);
-    let pin0 = pins?.[0];
+  const starting = (async (): Promise<PrefixClusterState> => {
+    const started = await runPostgresContainer({
+      name: `renewal-prefix-tpl-${process.pid}-${randomBytes(3).toString("hex")}`,
+      password: secret,
+      tmpfsSizeMb: 768,
+    });
+    const pools: Pool[] = [];
     try {
-      if (!pin0) {
-        plans[0]!.objectInventorySha256 = "0".repeat(64);
-        let hash0: string | undefined;
-        const measure0 = renewalFixtureRunner(tplUrl, migrator, selection, plans[0]!, value => { hash0 = value; });
-        await expect(measure0.apply()).rejects.toThrow("object inventory SHA-256 mismatch");
-        expect(hash0).toMatch(/^[0-9a-f]{64}$/);
-        plans[0]!.objectInventorySha256 = hash0!;
-        expect(await measure0.apply()).toEqual({ applied: [] });
-        pin0 = hash0!;
-      } else {
-        plans[0]!.objectInventorySha256 = pin0;
-        const preceding = renewalFixtureRunner(tplUrl, migrator, selection, plans[0]!);
-        expect((await preceding.apply()).applied).toEqual([plans[0]!.baseline, ...plans[0]!.forward].map(unit => unit.file));
+      expect(await waitForPostgresTcpReady(started.connectionString)).toBe(true);
+      const bootstrap = new Pool({ connectionString: started.connectionString });
+      bootstrap.on("error", () => {});
+      pools.push(bootstrap);
+      for (const role of [selection.runtimeLogin, selection.restoreLogin!]) {
+        await bootstrap.query(
+          `CREATE ROLE ${role} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${secret}'`,
+        );
       }
-      await seedRenewalDatabase(owner, db);
-    } finally {
-      await Promise.all([owner.end(), migrator.end(), db.end()]);
-    }
-    await bootstrap.query(`ALTER DATABASE "${templateDb}" IS_TEMPLATE = true`);
-    await bootstrap.query(`ALTER DATABASE "${templateDb}" ALLOW_CONNECTIONS = false`);
+      const templateDb = "tpl_pre";
+      await bootstrap.query(`CREATE DATABASE "${templateDb}"`);
+      const tplUrl = withDatabase(started.connectionString, templateDb);
+      const owner = new Pool({ connectionString: tplUrl });
+      const migrator = new Pool({ connectionString: tplUrl, options: qualifiedPostgresStartupOptions(selection) });
+      const db = new Pool({ connectionString: loginConnection(tplUrl, selection.runtimeLogin) });
+      for (const p of [owner, migrator, db]) { p.on("error", () => {}); pools.push(p); }
 
-    let pin1 = pins?.[1];
-    if (!pin1) {
-      const catDb = "cat_forward";
-      await bootstrap.query(`CREATE DATABASE "${catDb}" TEMPLATE "${templateDb}"`);
-      const catUrl = withDatabase(started.connectionString, catDb);
-      const catMigrator = new Pool({ connectionString: catUrl, options: qualifiedPostgresStartupOptions(selection) });
-      catMigrator.on("error", () => {});
+      // Apply plans[0] once on the fresh cluster to build the sealed predecessor template.
+      let pins = measuredPrefixes.get(key);
+      let pin0 = pins?.[0];
       try {
-        plans[1]!.objectInventorySha256 = "0".repeat(64);
-        let hash1: string | undefined;
-        const measure1 = renewalFixtureRunner(catUrl, catMigrator, selection, plans[1]!, value => { hash1 = value; });
-        await expect(measure1.apply()).rejects.toThrow("object inventory SHA-256 mismatch");
-        expect(hash1).toMatch(/^[0-9a-f]{64}$/);
-        plans[1]!.objectInventorySha256 = hash1!;
-        expect(await measure1.apply()).toEqual({ applied: [] });
-        pin1 = hash1!;
+        if (!pin0) {
+          plans[0]!.objectInventorySha256 = "0".repeat(64);
+          let hash0: string | undefined;
+          const measure0 = renewalFixtureRunner(tplUrl, migrator, selection, plans[0]!, value => { hash0 = value; });
+          await expect(measure0.apply()).rejects.toThrow("object inventory SHA-256 mismatch");
+          expect(hash0).toMatch(/^[0-9a-f]{64}$/);
+          plans[0]!.objectInventorySha256 = hash0!;
+          expect(await measure0.apply()).toEqual({ applied: [] });
+          pin0 = hash0!;
+        } else {
+          plans[0]!.objectInventorySha256 = pin0;
+          const preceding = renewalFixtureRunner(tplUrl, migrator, selection, plans[0]!);
+          expect((await preceding.apply()).applied).toEqual([plans[0]!.baseline, ...plans[0]!.forward].map(unit => unit.file));
+        }
+        await seedRenewalDatabase(owner, db);
       } finally {
-        await catMigrator.end();
-        await bootstrap.query(`DROP DATABASE IF EXISTS "${catDb}" WITH (FORCE)`);
+        await Promise.allSettled([owner, migrator, db].filter(p => !p.ended).map(p => p.end()));
       }
-      pins = [pin0, pin1];
-      measuredPrefixes.set(key, pins);
-    }
+      await bootstrap.query(`ALTER DATABASE "${templateDb}" IS_TEMPLATE = true`);
+      await bootstrap.query(`ALTER DATABASE "${templateDb}" ALLOW_CONNECTIONS = false`);
 
-    const roleDigest = await readPrefixRoleDigest(bootstrap);
-    const state: PrefixClusterState = { container: started, bootstrap, roleDigest, sequence: 0, templateDb, pins: [pin0, pin1] };
-    prefixClusters.set(key, state);
-    return state;
-  } catch (error) {
-    await closePostgres(started, pools);
-    throw error;
-  }
+      let pin1 = pins?.[1];
+      if (!pin1) {
+        const catDb = "cat_forward";
+        await bootstrap.query(`CREATE DATABASE "${catDb}" TEMPLATE "${templateDb}"`);
+        const catUrl = withDatabase(started.connectionString, catDb);
+        const catMigrator = new Pool({ connectionString: catUrl, options: qualifiedPostgresStartupOptions(selection) });
+        catMigrator.on("error", () => {});
+        try {
+          plans[1]!.objectInventorySha256 = "0".repeat(64);
+          let hash1: string | undefined;
+          const measure1 = renewalFixtureRunner(catUrl, catMigrator, selection, plans[1]!, value => { hash1 = value; });
+          await expect(measure1.apply()).rejects.toThrow("object inventory SHA-256 mismatch");
+          expect(hash1).toMatch(/^[0-9a-f]{64}$/);
+          plans[1]!.objectInventorySha256 = hash1!;
+          expect(await measure1.apply()).toEqual({ applied: [] });
+          pin1 = hash1!;
+        } finally {
+          if (!catMigrator.ended) await catMigrator.end().catch(() => {});
+          await bootstrap.query(`DROP DATABASE IF EXISTS "${catDb}" WITH (FORCE)`).catch(() => {});
+        }
+        pins = [pin0, pin1];
+        measuredPrefixes.set(key, pins);
+      }
+
+      const roleDigest = await readPrefixRoleDigest(bootstrap);
+      const state: PrefixClusterState = {
+        container: started,
+        bootstrap,
+        roleDigest,
+        sequence: 0,
+        templateDb,
+        pins: [pin0, pin1],
+        ddlChain: Promise.resolve(),
+      };
+      prefixClusters.set(key, state);
+      return state;
+    } catch (error) {
+      prefixClusterPromises.delete(key);
+      await closePostgres(started, pools);
+      throw error;
+    }
+  })();
+  prefixClusterPromises.set(key, starting);
+  return starting;
 }
 
 export async function withOccupiedRenewalPrefix(work: (target: {
@@ -414,13 +444,16 @@ export async function withOccupiedRenewalPrefix(work: (target: {
   const cluster = await ensurePrefixTemplateCluster(key, plans);
   plans.forEach((plan, index) => { plan.objectInventorySha256 = cluster.pins[index]!; });
   const cloneDb = `pre_${++cluster.sequence}`;
-  await cluster.bootstrap.query(`CREATE DATABASE "${cloneDb}" TEMPLATE "${cluster.templateDb}"`);
+  await enqueuePrefixDdl(cluster, async () => {
+    await cluster.bootstrap.query(`CREATE DATABASE "${cloneDb}" TEMPLATE "${cluster.templateDb}"`);
+  });
   const connectionString = withDatabase(cluster.container.connectionString, cloneDb);
   const runtimeConnection = loginConnection(connectionString, selection.runtimeLogin);
   const owner = new Pool({ connectionString });
   const migrator = new Pool({ connectionString, options: qualifiedPostgresStartupOptions(selection) });
   const db = new Pool({ connectionString: runtimeConnection });
   for (const p of [owner, migrator, db]) p.on("error", () => {});
+  let workFailed = false;
   try {
     const through = renewalFixtureRunner(connectionString, migrator, selection, plans[1]!);
     await work({
@@ -428,10 +461,28 @@ export async function withOccupiedRenewalPrefix(work: (target: {
       applyForward: barrier => barrier ? applyWithCaptureBarrier(migrator, () => through.apply(), barrier) : through.apply(),
       applyCurrent: () => renewalFixtureRunner(connectionString, migrator, selection, full).apply(),
     });
+  } catch (error) {
+    workFailed = true;
+    throw error;
   } finally {
-    await Promise.all([owner.end(), migrator.end(), db.end()]);
-    await cluster.bootstrap.query(`DROP DATABASE IF EXISTS "${cloneDb}" WITH (FORCE)`);
-    expect(await readPrefixRoleDigest(cluster.bootstrap)).toBe(cluster.roleDigest);
+    let cleanupError: unknown;
+    await Promise.allSettled([owner, migrator, db].filter(p => !p.ended).map(p => p.end()));
+    try {
+      await enqueuePrefixDdl(cluster, async () => {
+        await cluster.bootstrap.query(`DROP DATABASE IF EXISTS "${cloneDb}" WITH (FORCE)`);
+      });
+    } catch (error) {
+      cleanupError ??= error;
+    }
+    try {
+      const currentDigest = await readPrefixRoleDigest(cluster.bootstrap);
+      if (currentDigest !== cluster.roleDigest) {
+        cleanupError ??= new Error(`prefix_cluster_role_mutation_detected: expected ${cluster.roleDigest}, got ${currentDigest}`);
+      }
+    } catch (error) {
+      cleanupError ??= error;
+    }
+    if (!workFailed && cleanupError) throw cleanupError;
   }
 }
 
