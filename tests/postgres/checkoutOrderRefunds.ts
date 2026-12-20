@@ -454,7 +454,11 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
       FROM public.commerce_orders o JOIN public.commerce_settlement_intents i ON i.order_id=o.id
       JOIN public.payment_provider_states s ON s.id=i.id WHERE o.id=$1`, [orderId])).rows)
       .toEqual([{ status: "refunded", payment: "refunded", observations: 2 }]);
-    expect(calls.map(c => c.money.amountMinor)).toEqual([3900, 3899]);
+    expect(calls.map(c => c.money)).toEqual([
+      { amountMinor: 3900, currency: "XTS" }, { amountMinor: 3899, currency: "XTS" },
+    ]);
+    expect(calls.map(c => c.providerIdempotencyKey)).toEqual([expect.stringMatching(/\S/), expect.stringMatching(/\S/)]);
+    expect(await refundBalance(env, orderId)).toMatchObject({ remainingMinor: 0, currency: "XTS" });
     expect(new Set(calls.map(c => c.providerIdempotencyKey)).size).toBe(2);
   });
 
