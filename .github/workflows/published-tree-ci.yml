@@ -199,10 +199,26 @@ jobs:
           test "$(node -p 'require("./package.json").packageManager')" = "npm@11.19.0"
       - run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false
         if: needs.reuse-gate.outputs.reuse != 'true'
-      # Incremental tsbuildinfo caches preserve exact compiler diagnostics across files
-      # while avoiding cold compilation of all five projects and three workspace packages.
-      - name: Restore incremental TypeScript build caches
-        if: needs.reuse-gate.outputs.reuse != 'true'
+      # Verification caches are saved only on trusted main pushes; pull_request and
+      # merge_group runs restore them read-only so unreviewed PR code cannot poison
+      # .tsbuildinfo verdicts or waste cache quota on ephemeral queue refs.
+      - name: Restore incremental TypeScript build caches (read-only)
+        if: needs.reuse-gate.outputs.reuse != 'true' && !(github.event_name == 'push' && github.ref == 'refs/heads/main')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .context/scratch/tsc
+            packages/core/dist
+            packages/core/.tsbuildinfo-build
+            packages/outbox/dist
+            packages/outbox/.tsbuildinfo-build
+            packages/platform/dist
+            packages/platform/.tsbuildinfo-build
+          key: typecheck-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json') }}-${{ github.sha }}
+          restore-keys: |
+            typecheck-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json') }}-
+      - name: Restore and save incremental TypeScript build caches (main only)
+        if: needs.reuse-gate.outputs.reuse != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -226,6 +242,44 @@ jobs:
         if: needs.reuse-gate.outputs.reuse != 'true'
         env:
           OPENLUP_TYPECHECK_CI_CACHE: '1'
+
+  # Advisory main-only seeder: when push to main reuses merge_group proof and skips typecheck,
+  # refresh the trusted incremental TypeScript caches so subsequent PRs restore warm main state.
+  typecheck-cache-seed:
+    name: typecheck-cache-seed
+    needs: [reuse-gate]
+    if: ${{ !cancelled() && github.event.repository.private == false && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.reuse-gate.result == 'success' && needs.reuse-gate.outputs.reuse == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.21.0
+          cache: npm
+      - run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false
+      - name: Restore and save incremental TypeScript build caches (main only)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .context/scratch/tsc
+            packages/core/dist
+            packages/core/.tsbuildinfo-build
+            packages/outbox/dist
+            packages/outbox/.tsbuildinfo-build
+            packages/platform/dist
+            packages/platform/.tsbuildinfo-build
+          key: typecheck-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json') }}-${{ github.sha }}
+          restore-keys: |
+            typecheck-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json') }}-
+      - name: Refresh incremental package builds and typecheck cache on main
+        env:
+          OPENLUP_TYPECHECK_CI_CACHE: '1'
+        run: |
+          node scripts/build-packages-incremental.mjs
+          npm run oss:published-tree -- --typecheck
 
   install-pack:
     name: install-pack
@@ -664,13 +718,24 @@ jobs:
         run: node scripts/agent-context/repo-inventory-check.mjs
       - name: UI package neutrality
         run: node --experimental-strip-types packages/ui/smoke/neutrality.ts
-      - name: Restore neutrality scan cache
+      # Neutrality scan cache is saved only on trusted main pushes; pull_request and
+      # merge_group runs restore it read-only.
+      - name: Restore neutrality scan cache (read-only)
+        if: !(github.event_name == 'push' && github.ref == 'refs/heads/main')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/openlup-cache/neutrality-v1
+          key: neutrality-v1-${{ hashFiles('scripts/public-ci-neutrality.mjs', 'packages/ui/smoke/neutrality.ts', 'packages/core/scripts/neutrality-*.ts') }}-${{ github.sha }}
+          restore-keys: |
+            neutrality-v1-${{ hashFiles('scripts/public-ci-neutrality.mjs', 'packages/ui/smoke/neutrality.ts', 'packages/core/scripts/neutrality-*.ts') }}-
+      - name: Restore and save neutrality scan cache (main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/openlup-cache/neutrality-v1
-          key: neutrality-v1-${{ hashFiles('scripts/public-ci-neutrality.mjs') }}-${{ github.sha }}
+          key: neutrality-v1-${{ hashFiles('scripts/public-ci-neutrality.mjs', 'packages/ui/smoke/neutrality.ts', 'packages/core/scripts/neutrality-*.ts') }}-${{ github.sha }}
           restore-keys: |
-            neutrality-v1-${{ hashFiles('scripts/public-ci-neutrality.mjs') }}-
+            neutrality-v1-${{ hashFiles('scripts/public-ci-neutrality.mjs', 'packages/ui/smoke/neutrality.ts', 'packages/core/scripts/neutrality-*.ts') }}-
       - name: Tree-wide neutrality shrink-only ratchet
         env:
           NEUTRALITY_BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}

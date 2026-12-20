@@ -555,11 +555,24 @@ describe("complete public CI", () => {
       expect(workflowJob(noInstallJob)).not.toContain("npm ci");
       expect(workflowJob(noInstallJob)).toContain("          package-manager-cache: false\n");
     }
+    expect(typecheck).toContain("uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0");
+    expect(typecheck).toContain("if: needs.reuse-gate.outputs.reuse != 'true' && !(github.event_name == 'push' && github.ref == 'refs/heads/main')");
+    expect(typecheck).toContain("if: needs.reuse-gate.outputs.reuse != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'");
     expect(typecheck).toContain("uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0");
     expect(typecheck).toContain(".context/scratch/tsc");
     expect(typecheck).toContain("OPENLUP_TYPECHECK_CI_CACHE: '1'");
-    expect(workflowJob("self-check")).toContain("uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0");
-    expect(workflowJob("self-check")).toContain("OPENLUP_NEUTRALITY_CACHE_DIR: ${{ runner.temp }}/openlup-cache/neutrality-v1");
+    const typecheckSeed = workflowJob("typecheck-cache-seed");
+    expect(typecheckSeed).toContain("github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.reuse-gate.result == 'success' && needs.reuse-gate.outputs.reuse == 'true'");
+    expect(typecheckSeed).toContain("uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0");
+    expect(typecheckSeed).toContain("OPENLUP_TYPECHECK_CI_CACHE: '1'");
+    const selfCheck = workflowJob("self-check");
+    expect(selfCheck).toContain("uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0");
+    expect(selfCheck).toContain("if: !(github.event_name == 'push' && github.ref == 'refs/heads/main')");
+    expect(selfCheck).toContain("if: github.event_name == 'push' && github.ref == 'refs/heads/main'");
+    expect(selfCheck).toContain("uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0");
+    expect(selfCheck).toContain("packages/ui/smoke/neutrality.ts");
+    expect(selfCheck).toContain("packages/core/scripts/neutrality-*.ts");
+    expect(selfCheck).toContain("OPENLUP_NEUTRALITY_CACHE_DIR: ${{ runner.temp }}/openlup-cache/neutrality-v1");
     expect(workflowCommands(typecheck)).toEqual(["npm ci --ignore-scripts --prefer-offline --no-audit --fund=false", "npm run lint", "npm run oss:published-tree -- --typecheck"]);
     expect(workflowCommands(workflowJob("test-prep"))).toEqual([
       "npm ci --ignore-scripts --prefer-offline --no-audit --fund=false",
@@ -1045,7 +1058,7 @@ describe("the workflow stays in step with what it claims to run", () => {
   });
   it("exposes six required contexts, three raw diagnostics and optional native admission with trusted event fences", () => {
     const jobs = [...(workflow.split("\njobs:\n")[1] ?? "").matchAll(/^ {2}([a-z][a-z0-9-]*):$/gm)].map((match) => match[1]);
-    expect(jobs).toEqual(["dco", "reuse-gate", "scope-gate", "typecheck", "install-pack", "install-packages", "install-browser", "install-fixture", "lookup-matrix", "install-proof", "test-prep", "test-full-shard", "test", "self-check", "gitleaks", "pgtap", "managed-services", "blob-s3", "native-review"]);
+    expect(jobs).toEqual(["dco", "reuse-gate", "scope-gate", "typecheck", "typecheck-cache-seed", "install-pack", "install-packages", "install-browser", "install-fixture", "lookup-matrix", "install-proof", "test-prep", "test-full-shard", "test", "self-check", "gitleaks", "pgtap", "managed-services", "blob-s3", "native-review"]);
     expect(workflow).not.toContain("needs: applies");
     const predicate = "    if: ${{ github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}";
     const reusePredicate = predicate.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && ");
@@ -1495,7 +1508,7 @@ process.exit(0);
     }
   });
 
-  it("enables local --incremental tsbuildinfo cache only outside CI/NO_CACHE in git checkouts", async () => {
+  it("enables --incremental tsbuildinfo cache locally or when opted in via OPENLUP_TYPECHECK_CI_CACHE=1 in git checkouts", async () => {
     const root = mkdtempSync(join(tmpdir(), "published-typecheck-inc-"));
     try {
       const tscDir = join(root, "node_modules", "typescript", "bin");
@@ -1513,7 +1526,8 @@ process.exit(0);
         args: [compiler, "-p", "tsconfig.app.json", "--noEmit", "--pretty", "false"],
       });
 
-      // With .git, CI=true and OPENLUP_PREFLIGHT_NO_CACHE=1 still disable incremental.
+      // With .git, bare CI=true and OPENLUP_PREFLIGHT_NO_CACHE=1 disable incremental;
+      // OPENLUP_TYPECHECK_CI_CACHE=1 opts CI in unless OPENLUP_PREFLIGHT_NO_CACHE=1 is set.
       mkdirSync(join(root, ".git"), { recursive: true });
       expect(resolvePublicTypecheckArgs(root, compiler, "tsconfig.app.json", { CI: "true" }).args).not.toContain("--incremental");
       expect(resolvePublicTypecheckArgs(root, compiler, "tsconfig.app.json", { OPENLUP_PREFLIGHT_NO_CACHE: "1" }).args).not.toContain("--incremental");
