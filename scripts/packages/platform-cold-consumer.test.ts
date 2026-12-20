@@ -2317,4 +2317,11 @@ it("fails closed on missing/malformed starter-only env or unexpected CLI flags",
   );
   expect(badArg.status).not.toBe(0);
   expect(badArg.stderr).toContain("Use platform-cold-consumer.ts with no arguments or --starter-only");
+  const badHarnessArg = spawnSync(
+    process.execPath,
+    ["--experimental-strip-types", join(root, "scripts/packages/cold-consumer/harness.ts"), "--unknown-flag"],
+    { cwd: root, encoding: "utf8" },
+  );
+  expect(badHarnessArg.status).not.toBe(0);
+  expect(badHarnessArg.stderr).toContain("Use cold-consumer/harness.ts with --starter-only");
 });

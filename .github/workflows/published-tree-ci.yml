@@ -446,7 +446,7 @@ jobs:
       - name: Build workspace package declarations for starter source tests
         run: node scripts/build-packages-incremental.mjs
       - name: Neutral starter cold-consumer and source-release proof
-        run: OPENLUP_PACK_MANIFEST="$RUNNER_TEMP/package-gates/packages-manifest.json" OPENLUP_PACK_COMMIT="$(git rev-parse HEAD)" node --experimental-strip-types scripts/packages/platform-cold-consumer.ts --starter-only
+        run: OPENLUP_PACK_MANIFEST="$RUNNER_TEMP/package-gates/packages-manifest.json" OPENLUP_PACK_COMMIT="$(git rev-parse HEAD)" node --experimental-strip-types scripts/packages/cold-consumer/harness.ts --starter-only
 
   install-browser:
     name: install-browser (${{ matrix.groups }})

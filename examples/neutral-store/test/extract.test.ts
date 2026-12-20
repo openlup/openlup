@@ -35,14 +35,15 @@ let baselineExtractedPromise: Promise<string> | undefined;
 async function copyBaselineExtracted(target: string): Promise<void> {
   if (!baselineExtractedPromise) {
     baselineExtractedPromise = (async () => {
-      await mkdir(dirname(scratch), { recursive: true });
-      const dir = await mkdtemp(resolve(dirname(scratch), 'extract-baseline-'));
+      let dir: string | undefined;
       try {
+        await mkdir(dirname(scratch), { recursive: true });
+        dir = await mkdtemp(resolve(dirname(scratch), 'extract-baseline-'));
         await execFileAsync(process.execPath, ['extract.mjs', dir], { cwd: root });
         return dir;
       } catch (error) {
         baselineExtractedPromise = undefined;
-        await rm(dir, { recursive: true, force: true });
+        if (dir) await rm(dir, { recursive: true, force: true });
         throw error;
       }
     })();

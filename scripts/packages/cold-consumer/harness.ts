@@ -1,9 +1,11 @@
 /** Shared installed-consumer harness, isolation guards, and process helpers. */
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
+import { env as processEnvironment } from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { assertInstalledPackages, isolatedConsumerEnv } from "../pack-manifest-input.ts";
+import { assertInstalledPackages, isolatedConsumerEnv, readCurrentPackManifest } from "../pack-manifest-input.ts";
 
 export const OPTIONAL_PEERS = ["pg", "@types/pg", "@aws-sdk/client-s3"] as const;
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -173,17 +175,26 @@ try {
   const prepacked = new Map();
   const queue = [...deps].sort();
   const workers = Math.max(1, Math.min(4, availableParallelism(), queue.length));
-  await Promise.all(Array.from({ length: workers }, async (_, index) => {
+  const controller = new AbortController();
+  const results = await Promise.allSettled(Array.from({ length: workers }, async (_, index) => {
     const workerEnv = { ...basePackEnv, npm_config_cache: join(artifacts, ".npm-cache-" + index) };
     for (let name = queue.shift(); name; name = queue.shift()) {
+      if (controller.signal.aborted) return;
       const directory = verifyInstalledDir(name);
-      const { stdout } = await execFileAsync("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", artifacts], {
-        cwd: directory, env: workerEnv, encoding: "utf8", timeout: 120_000, maxBuffer: 8 * 1024 * 1024,
-      });
-      const [info] = JSON.parse(stdout);
-      prepacked.set(name, join(artifacts, info.filename));
+      try {
+        const { stdout } = await execFileAsync("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", artifacts], {
+          cwd: directory, env: workerEnv, encoding: "utf8", timeout: 120_000, maxBuffer: 8 * 1024 * 1024, signal: controller.signal,
+        });
+        const [info] = JSON.parse(stdout);
+        prepacked.set(name, join(artifacts, info.filename));
+      } catch (error) {
+        controller.abort();
+        throw error;
+      }
     }
   }));
+  const failed = results.find((entry) => entry.status === "rejected");
+  if (failed && failed.status === "rejected") throw failed.reason;
   const fallbackEnv = { ...basePackEnv, npm_config_cache: join(artifacts, ".npm-cache-sync") };
   const packInstalled = (name) => {
     const cached = prepacked.get(name);
@@ -230,4 +241,69 @@ try {
     });
   });
   return { child, done };
+}
+
+export function runNeutralStarterColdConsumer(checkout = root, environment = processEnvironment): Promise<void> {
+  const manifest = environment.OPENLUP_PACK_MANIFEST, commit = environment.OPENLUP_PACK_COMMIT;
+  if (!manifest || !commit || !/^[a-f0-9]{40}$/u.test(commit)) throw new Error("Missing or malformed OPENLUP_PACK_MANIFEST / OPENLUP_PACK_COMMIT");
+  const resolvedManifest = resolve(manifest);
+  readCurrentPackManifest(checkout, resolvedManifest, commit); // Refuse before temp setup or starter execution.
+  return (async () => {
+    const starterTmp = mkdtempSync(join(tmpdir(), "openlup-starter-tmp-"));
+    const starter = spawnNeutralStarterConsumer(checkout, resolvedManifest, commit, starterTmp);
+    let starterSettled = false;
+    const starterDone = starter.done.then(output => ({ ok: true as const, ...output }), error => ({ ok: false as const, error })).finally(() => { starterSettled = true; });
+    let shuttingDownBySignal = false;
+    const stopStarter = async (signal: NodeJS.Signals) => {
+      if (!starterSettled) {
+        killProcessGroup(starter.child, signal);
+        const killTimer = setTimeout(() => { killProcessGroup(starter.child, "SIGKILL"); }, 5_000);
+        killTimer.unref();
+        try { await starterDone; } finally { clearTimeout(killTimer); }
+      }
+    };
+    const removeTempRoots = () => {
+      rmSync(starterTmp, { recursive: true, force: true, maxRetries: 3 });
+    };
+    const onSignal = (signal: NodeJS.Signals) => {
+      if (shuttingDownBySignal) return;
+      shuttingDownBySignal = true;
+      process.removeListener("SIGTERM", onSigterm);
+      process.removeListener("SIGINT", onSigint);
+      void stopStarter(signal).finally(() => { removeTempRoots(); process.exit(signal === "SIGINT" ? 130 : 143); });
+    };
+    const onSigterm = () => onSignal("SIGTERM");
+    const onSigint = () => onSignal("SIGINT");
+    process.once("SIGTERM", onSigterm);
+    process.once("SIGINT", onSigint);
+    try {
+      const starterOutcome = await starterDone;
+      if (shuttingDownBySignal) return;
+      if (starterOutcome.ok) {
+        if (starterOutcome.stdout) process.stdout.write(starterOutcome.stdout);
+        if (starterOutcome.stderr) process.stderr.write(starterOutcome.stderr);
+      } else {
+        const failure = starterOutcome.error as Error & { stdout?: string; stderr?: string };
+        if (failure.stdout) process.stdout.write(failure.stdout);
+        if (failure.stderr) process.stderr.write(failure.stderr);
+        throw failure;
+      }
+    } finally {
+      process.removeListener("SIGTERM", onSigterm);
+      process.removeListener("SIGINT", onSigint);
+      if (!shuttingDownBySignal) {
+        await stopStarter("SIGTERM");
+        removeTempRoots();
+      }
+    }
+  })();
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  const cliArgs = process.argv.slice(2);
+  if (cliArgs.length === 1 && cliArgs[0] === "--starter-only") {
+    await runNeutralStarterColdConsumer();
+  } else {
+    throw new Error("Use cold-consumer/harness.ts with --starter-only");
+  }
 }

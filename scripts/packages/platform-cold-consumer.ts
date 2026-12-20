@@ -11,7 +11,7 @@ import { MARKET_DESCRIPTOR_CONSUMER_PROOF } from "./market-descriptor-consumer-p
 import { REFERENCE_DELEGATION_CONSUMER_PROOF } from "./reference-delegation-consumer-proof.ts";
 import { assertInstalledPackages, isolatedConsumerEnv, readCurrentPackManifest } from "./pack-manifest-input.ts";
 import { proveDistributionCliConsumer } from "./distribution-cli-proof.ts";
-import { OPTIONAL_PEERS, assertConsumerIsolation, assertExportInventoryWithAdapters, command, consumerNode, killProcessGroup, platformConsumerInstallArgs, root, spawnNeutralStarterConsumer } from "./cold-consumer/harness.ts";
+import { OPTIONAL_PEERS, assertConsumerIsolation, assertExportInventoryWithAdapters, command, consumerNode, killProcessGroup, platformConsumerInstallArgs, root, runNeutralStarterColdConsumer, spawnNeutralStarterConsumer } from "./cold-consumer/harness.ts";
 import { compileConsumerWithTax, compileGcsConsumer, compileMarketingAnalyticsConsumer, compileOperationsConsumer, compileReferenceDelegationTypes, compileS3LoaderConsumer } from "./cold-consumer/compiler.ts";
 import { ACCOUNT_SUPPORT_COMPOSITION_PROOFS, ACCOUNT_SUPPORT_READ_SCENARIOS, type AccountSupportReadScenarioResult, proveAccountSupportCompositionConsumer, proveAccountSupportConsumer, proveAccountSupportReadsConsumer, proveSavedAddressFormatsConsumer, proveSelfServiceConsumer } from "./cold-consumer/account-support.ts";
 import { catalogMigrationExpectations, proveCatalogCompositionConsumer, proveCatalogConformanceConsumer, proveCatalogPricingPromotionsConsumer } from "./cold-consumer/catalog.ts";
@@ -26,7 +26,7 @@ import { proveHeavyManagedConsumer } from "./cold-consumer/heavy-managed.ts";
 
 export { proveNeutralStarterConsumer, starterDependencyMatchesPlatform } from "./exact-set-qualification.mjs";
 export {
-  OPTIONAL_PEERS, assertConsumerIsolation, consumerNode, platformConsumerInstallArgs,
+  OPTIONAL_PEERS, assertConsumerIsolation, consumerNode, platformConsumerInstallArgs, runNeutralStarterColdConsumer,
   compileMarketingAnalyticsConsumer, compileOperationsConsumer,
   ACCOUNT_SUPPORT_COMPOSITION_PROOFS, ACCOUNT_SUPPORT_READ_SCENARIOS, type AccountSupportReadScenarioResult,
   proveAccountSupportCompositionConsumer, proveAccountSupportConsumer, proveAccountSupportReadsConsumer,
@@ -160,62 +160,6 @@ export function proveResendConsumer(consumer: string): void {
   proveResendConsumerWithImport(consumer, `
 const adapter = await import("@openlup/platform/communications/resend");
 `);
-}
-
-export function runNeutralStarterColdConsumer(checkout = root, environment = processEnvironment): Promise<void> {
-  const manifest = environment.OPENLUP_PACK_MANIFEST, commit = environment.OPENLUP_PACK_COMMIT;
-  if (!manifest || !commit || !/^[a-f0-9]{40}$/u.test(commit)) throw new Error("Missing or malformed OPENLUP_PACK_MANIFEST / OPENLUP_PACK_COMMIT");
-  const resolvedManifest = resolve(manifest);
-  readCurrentPackManifest(checkout, resolvedManifest, commit); // Refuse before temp setup or starter execution.
-  return (async () => {
-    const starterTmp = mkdtempSync(join(tmpdir(), "openlup-starter-tmp-"));
-    const starter = spawnNeutralStarterConsumer(checkout, resolvedManifest, commit, starterTmp);
-    let starterSettled = false;
-    const starterDone = starter.done.then(output => ({ ok: true as const, ...output }), error => ({ ok: false as const, error })).finally(() => { starterSettled = true; });
-    let shuttingDownBySignal = false;
-    const stopStarter = async (signal: NodeJS.Signals) => {
-      if (!starterSettled) {
-        killProcessGroup(starter.child, signal);
-        const killTimer = setTimeout(() => { killProcessGroup(starter.child, "SIGKILL"); }, 5_000);
-        killTimer.unref();
-        try { await starterDone; } finally { clearTimeout(killTimer); }
-      }
-    };
-    const removeTempRoots = () => {
-      rmSync(starterTmp, { recursive: true, force: true, maxRetries: 3 });
-    };
-    const onSignal = (signal: NodeJS.Signals) => {
-      if (shuttingDownBySignal) return;
-      shuttingDownBySignal = true;
-      process.removeListener("SIGTERM", onSigterm);
-      process.removeListener("SIGINT", onSigint);
-      void stopStarter(signal).finally(() => { removeTempRoots(); process.exit(signal === "SIGINT" ? 130 : 143); });
-    };
-    const onSigterm = () => onSignal("SIGTERM");
-    const onSigint = () => onSignal("SIGINT");
-    process.once("SIGTERM", onSigterm);
-    process.once("SIGINT", onSigint);
-    try {
-      const starterOutcome = await starterDone;
-      if (shuttingDownBySignal) return;
-      if (starterOutcome.ok) {
-        if (starterOutcome.stdout) process.stdout.write(starterOutcome.stdout);
-        if (starterOutcome.stderr) process.stderr.write(starterOutcome.stderr);
-      } else {
-        const failure = starterOutcome.error as Error & { stdout?: string; stderr?: string };
-        if (failure.stdout) process.stdout.write(failure.stdout);
-        if (failure.stderr) process.stderr.write(failure.stderr);
-        throw failure;
-      }
-    } finally {
-      process.removeListener("SIGTERM", onSigterm);
-      process.removeListener("SIGINT", onSigint);
-      if (!shuttingDownBySignal) {
-        await stopStarter("SIGTERM");
-        removeTempRoots();
-      }
-    }
-  })();
 }
 
 export function runPlatformColdConsumer(checkout = root, environment = processEnvironment): Promise<void> {
