@@ -394,7 +394,8 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     expect(result).toMatchObject({ status: "settled", correction: { fromMinor: 0, toMinor: 99,
       positions: [{ originalPositionRef: "line:1", netDeltaMinor: -83, taxDeltaMinor: -16 }] } });
     expect(await port.reconcile(evidence(first, 1))).toEqual({ ...result, replayed: true });
-    expect(await refundBalance(env, orderId)).toMatchObject({ status: "confirmed", remainingMinor: 129, currency: "XXX" });
+    // Allocated VAT alone is not evidence of a posted correction.
+    expect(await refundBalance(env, orderId)).toEqual({ status: "confirmed", remainingMinor: 129, currency: "XXX", groups: [] });
     const rest = command();
     expect(await port.request(rest)).toMatchObject({ status: "pending", amountMinor: 129 });
     await payment.refund("refunded", 129, "2");

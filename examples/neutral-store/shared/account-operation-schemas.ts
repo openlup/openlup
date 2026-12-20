@@ -52,6 +52,7 @@ export const refundBalance = z.object({
   status: z.enum(['payment_pending', 'payment_review', 'tax_review', 'confirmed']),
   currency: money.shape.currency,
   remainingMinor: minor.nullable(),
+  taxCorrectionMinor: minor.optional(),
   groups: z.array(z.object({ cadenceDays: count, remainingMinor: minor.nullable() })),
 });
 const orderSummary = z.object({ refunds: orderRefunds.optional(), purchaseLines: purchaseLines.optional(), orderId: guid, status: id, total: money, createdAt: date, recoverableCheckout: z.boolean() });

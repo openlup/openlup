@@ -271,6 +271,9 @@ export function refundFacts(order: Pick<OperationValue<'account.orderDetail'>['o
   if (balance.status === 'tax_review') rows.push(t('Tax correction unconfirmed', 'Korekta podatku niepotwierdzona'));
   const amount = (amountMinor: number | null) => amountMinor === null ? t('unknown', 'nieznane')
     : price({ amountMinor, currency: balance.currency }, locale);
+  if (balance.status === 'confirmed' && balance.taxCorrectionMinor !== undefined) {
+    rows.push(t('Confirmed tax correction', 'Potwierdzona korekta podatku') + ' · ' + amount(balance.taxCorrectionMinor));
+  }
   rows.push(t('Original order balance', 'Saldo pierwotnego zamówienia') + ' · ' + amount(balance.remainingMinor));
   for (const group of balance.groups) {
     rows.push(purchaseLabel('subscription', locale, group.cadenceDays)
@@ -297,7 +300,8 @@ export function orderFacts(order: OperationValue<'account.orderDetail'>['order']
   if (!order.groups?.length && order.paidActivationGaps?.length) rows.push(activation);
   for (const group of order.groups ?? []) {
     const label = { pending: activation, active: t('Activated', 'Aktywowano'),
-      refund_required: t('Awaiting refund', 'Oczekuje na zwrot pieniędzy'), refunded: t('Refunded', 'Zwrócono pieniądze') };
+      refund_required: t('On hold for refund reconciliation', 'Wstrzymano do czasu rozliczenia zwrotu'),
+      refunded: t('Refunded', 'Zwrócono pieniądze') };
     rows.push(purchaseLabel('subscription', locale, group.cadenceDays) + ' — ' + label[group.status]);
   }
   rows.push(...refundFacts(order, locale));

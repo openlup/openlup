@@ -394,9 +394,17 @@ Use the signed cumulative event for that increment and its original capture.
 Use `{ kind: 'lines', lines: [{ sourceOrdinal: 1, quantity: 1 }] }` for one
 unit of the first paid position. Use `{ kind: 'remaining' }` only when the
 whole remainder, including any paid shipping, was actually refunded.
-For the $64.34 choice box example, the first $8.94 refund leaves $55.40.
-The next signed cumulative total is $64.34. Confirm its $55.40 correction
-before showing zero. Reuse the same command after a lost reply.
+For the $64.34 choice box example, the first $8.94 refund includes a
+$0.60 tax correction and leaves $55.40. The next signed cumulative total
+is $64.34. Once the remaining $55.40 and its tax correction are confirmed,
+both views show a zero balance and $4.34 in total tax corrections.
+Reuse the same command after a lost reply.
+
+Both detail responses include `refundBalance.taxCorrectionMinor` only when
+the original sale has matching reversal receipts for all settled positions.
+It gives the cumulative tax portion of the refunds in the order currency.
+A confirmed balance alone provides no evidence of a tax correction.
+
 The tax adapter must support line reversals and recovery. When using
 `createStripeTaxAdapter`, connect the host's `reserveReverse` to the same reservation store that
 `effects.reverse` reads by reversal reference. Use the adapter's request
@@ -407,8 +415,9 @@ Keep manual review open for disputes, missing evidence or an unconfirmed
 reversal. In both detail responses, `refundBalance.remainingMinor` stays
 null during `payment_pending`, `payment_review` and `tax_review`. Reopen the
 order after matching the evidence. Only a confirmed balance can show zero.
-After a held group's correction, call `resolveNativePurchaseGroupRefund`
-again to close that group. Escalate earlier sales without posted position IDs.
+A fully settled group can show zero while still on hold for reconciliation.
+After its correction, call `resolveNativePurchaseGroupRefund` again to close
+that group. Escalate earlier sales without posted position IDs.
 
 Scripted checks do not qualify an external account. Verify browser confirmation,
 signed events, renewals and refunds separately with an authorized test account.

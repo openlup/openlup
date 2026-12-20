@@ -6,6 +6,7 @@ DECLARE
   intent public.commerce_settlement_intents;
   provider_status text;
   settled bigint;
+  tax_correction bigint;
   pending boolean;
   uncertain boolean;
   held boolean;
@@ -44,11 +45,6 @@ BEGIN
       CASE WHEN settled=intent.amount_minor THEN 'refunded' WHEN settled>0 THEN 'partially_refunded' ELSE 'succeeded' END)
   THEN progress:='payment_review';
   ELSIF pending THEN progress:='payment_pending';
-  ELSIF settled>0 AND purchase.metadata#>'{quoteSnapshot,quote,context,taxPostingSnapshot}' IS NOT NULL
-    AND NOT EXISTS (SELECT FROM public.tax_transactions t WHERE t.order_id=p_order
-      AND t.tax_calculation_id=purchase.tax_calculation_id AND (t.refund_posting->>'reversedMinor')::bigint=settled
-      AND t.status=CASE WHEN settled=intent.amount_minor THEN 'reversed' ELSE 'committed' END)
-  THEN progress:='tax_review';
   ELSE
     progress:='confirmed';
     remaining:=intent.amount_minor-settled;
@@ -61,6 +57,25 @@ BEGIN
     END IF;
   END IF;
 
+  -- reversedMinor tracks gross money. Count only the tax deltas of
+  -- settled positions acknowledged by this sale's reversal receipts.
+  IF progress='confirmed' AND settled>0
+    AND purchase.metadata#>'{quoteSnapshot,quote,context,taxPostingSnapshot}' IS NOT NULL THEN
+    SELECT -sum((p->>'taxDeltaMinor')::bigint) INTO tax_correction
+    FROM public.tax_transactions t
+    JOIN public.payment_order_refund_requests r ON r.intent_id=intent.id AND r.status='settled'
+      AND t.refund_posting->'reversals' ? r.id::text
+    CROSS JOIN LATERAL jsonb_array_elements(r.positions) p
+    WHERE t.order_id=p_order AND t.tax_calculation_id=purchase.tax_calculation_id
+      AND (t.refund_posting->>'reversedMinor')::bigint=settled
+      AND t.status=CASE WHEN settled=intent.amount_minor THEN 'reversed' ELSE 'committed' END
+    HAVING sum((p->>'amountMinor')::bigint)=settled;
+    IF tax_correction IS NULL THEN
+      progress:='tax_review';
+      remaining:=NULL;
+    END IF;
+  END IF;
+
   IF held THEN
     SELECT jsonb_agg(jsonb_build_object('cadenceDays',g.cadence_days,'remainingMinor',
       CASE WHEN remaining IS NOT NULL THEN (SELECT coalesce(sum((p->>'amountMinor')::bigint),0)
@@ -70,7 +85,8 @@ BEGIN
       AND g.status IN ('refund_required','refunded') AND g.sandbox_refund IS NULL;
   END IF;
   RETURN jsonb_build_object('status',progress,'remainingMinor',remaining,'currency',purchase.currency_code,
-    'groups',coalesce(balances,'[]'::jsonb));
+    'groups',coalesce(balances,'[]'::jsonb))
+    || CASE WHEN tax_correction IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('taxCorrectionMinor',tax_correction) END;
 END;
 $$;
 

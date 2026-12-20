@@ -17980,12 +17980,12 @@
     },
     {
       "path": "db/platform/migrations/20261219231800_order_refund_balance.sql",
-      "sha256": "26b9cadaa9a4cddff447d83f1f3ea7435d37bd0f2e7fb33e73094eb728aa0510",
+      "sha256": "3342a5346f326f92245a3a406a8dbe3eb50358055be13c266c9b81219f770460",
       "functions": [
         {
           "signature": "public.payment_order_refund_balance(uuid)",
           "beforeSha256": null,
-          "afterSha256": "e686c259a64da85b74e624a6c514d5205890136cc75b81db0f525b79a9259379"
+          "afterSha256": "aff0c9eb70d7d84a83007a4d4ca78f29d2ceb5ef00e301d1f98c129b9afbf507"
         }
       ]
     }

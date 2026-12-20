@@ -814,8 +814,10 @@ cadence and blocker. Never submit another checkout to repair activation.
 **Hold for refund** permanently blocks activation of the selected pending group,
 including after a delayed payment event. Confirm its paid positions first. Send
 the order ID, cadence and positions to the refund operator for separate settlement.
-`refund_required` means settlement still needs reconciliation. This decision
-sends no payment request.
+The hold sends no payment request. A group stays in `refund_required`
+until the operator closes it, even when its balance has reached zero.
+[Check the refund and tax correction](docs/customization.md#reconcile-a-refund-against-the-original-order)
+before closing the group.
 Reopen the customer's order history to verify the same group states.
 
 For a read-only history, run
