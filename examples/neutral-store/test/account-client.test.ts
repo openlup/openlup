@@ -1,14 +1,50 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { configurations } from '../owned/store.config.ts';
+import { reviewFor } from '../host/renewal-review.ts';
 import { configuredLocales } from '../shared/locales.ts';
 import { routes } from '../shared/routes.ts';
 import {
   cardReplacement, savedMethodUsage, type CardChange, addressRemedy, careEffect, chargeTimingDate, createCareWriteTracker, evaluateStarterSubscriptionAction, friendlyAccountError, needsUSAddressRegion,
   normalizeOptionalFields, requiresChargeTimingConfirmation, resolveOrderRecoveryRoute, resolvePostAuthDestination, safeAccountReturn,
-  orderFacts, refundFacts, shouldInvalidateSaveOffer, startOrderRecovery, submitCareCommand, timelineEventLabel,
+  orderFacts, refundFacts, renewalFacts, shouldInvalidateSaveOffer, startOrderRecovery, submitCareCommand, timelineEventLabel,
 } from '../shared/account-client.ts';
 import type { PortalSubscription } from '../shared/renewal-config.ts';
+
+test('renewal review gives separate remedies and keeps provider detail out of account facts', () => {
+  for (const [failure_code, issue] of [
+    ['soft_retry_delayed', 'transient'], ['sca_required', 'confirmation'],
+    ['fix_and_retry_customer_action', 'method'], ['mandate_dead', 'method'],
+    ['payment_method_revoked', 'method'], ['hard_do_not_retry', 'final'],
+    ['tax_deferral_cap_exceeded', 'tax'], ['inventory_unavailable', 'stock'],
+    ['delivery_alignment_blocked', 'delivery'], ['arbitrary_provider_detail', 'unclassified'],
+  ]) {
+    const row = { id: 'renewal-1', failure_code, eligible_at: '2027-01-03T00:00:00Z' };
+    const base = { operationId: row.id, netFixed: false, nextRetryAt: null };
+    assert.deepEqual(reviewFor({ ...row, state: 'review_required' }), { ...base, issue });
+    assert.deepEqual(reviewFor({ ...row, state: 'retry_processing' }), { ...base, issue: 'unresolved' });
+    assert.deepEqual(reviewFor({ ...row, state: 'delivery_hold' }), { ...base, issue: 'delivery' });
+  }
+});
+
+test('renewal facts give the customer a matching reference, with timing only when eligible', () => {
+  for (const locale of Object.values(configurations)[0]!.market.locales) {
+    const pl = (locale as string) === 'pl';
+    const sub = { status: 'active', editCutoffAt: null, nextCharge: null };
+    const review = { operationId: 'renewal-1', issue: 'transient' as const, netFixed: false, nextRetryAt: '2027-01-03T00:00:00Z' };
+    const facts = (item: NonNullable<PortalSubscription['review']>) => renewalFacts({ ...sub, review: item }, locale).join(' ');
+    const scheduled = facts(review);
+    assert.match(scheduled, pl ? /Najbliższa możliwa próba/ : /Next eligible attempt/);
+    const manual = facts({ ...review, netFixed: true, nextRetryAt: null });
+    assert.match(manual, pl ? /nie zostanie ponowiona automatycznie/ : /No automatic retry/);
+    const pending = facts({ ...review, netFixed: true, issue: 'unresolved', nextRetryAt: null });
+    assert.match(pending, pl ? /Poczekaj na weryfikację/ : /Wait for verification/);
+    for (const text of [manual, pending]) {
+      assert.match(text, /renewal-1/);
+      assert.doesNotMatch(text, /2027|Next eligible attempt|Najbliższa możliwa próba/);
+    }
+  }
+});
 
 test('refund balances keep review open and distinguish the original order from the held group', () => {
   for (const locale of Object.values(configurations)[0]!.market.locales) {

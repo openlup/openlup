@@ -794,7 +794,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
 
   actions['operator.dunningList'] = async () => success({
     items: [{ operationId: fxOpId1, subscriptionId: fxSub1, cycleId: null, customerEmail: fxCustomerEmail,
-      state: fxDunningQueued ? 'retry_queued' : 'retry_scheduled', failureCode: 'method_declined', attemptCount: 2,
+      state: fxDunningQueued ? 'retry_queued' : 'retry_scheduled', failureCode: 'soft_retryable', issue: fxDunningQueued ? 'unresolved' : 'transient', netFixed: false, attemptCount: 2,
       retryEligible: !fxDunningQueued, nextRetryAt: fxDunningQueued ? null : fxIso(-1), updatedAt: fxIso(-1) }],
     totalCount: 1,
     page: 1,

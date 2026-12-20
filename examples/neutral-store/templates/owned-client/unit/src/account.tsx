@@ -769,8 +769,10 @@ function SubscriptionCard({
       {sub.action && (
         <div className="refusal" role="alert" {...{ [attribute.state]: accountStateAnchors.subscription_payment_blocked }}>
           <p>{tr(locale, 'paymentIssue')}</p>
-          <a {...{ [attribute.action]: action.repair_payment }}
-            href={`${routes.repair[locale]}?subscriptionRef=${encodeURIComponent(sub.subscriptionId)}`}>{tr(locale, 'repairLink')}</a>
+          {!sub.review?.netFixed && sub.review?.issue !== 'unresolved' && (
+            <a {...{ [attribute.action]: action.repair_payment }}
+              href={`${routes.repair[locale]}?subscriptionRef=${encodeURIComponent(sub.subscriptionId)}`}>{tr(locale, 'repairLink')}</a>
+          )}
         </div>
       )}
       {editor && (

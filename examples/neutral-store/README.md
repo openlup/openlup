@@ -885,6 +885,27 @@ from promised arrival; unavailable arrival promises remain explicitly unavailabl
 Effective address outcomes come from the owning native event. Other rich account
 sections keep their existing refusal.
 
+For a failed renewal, ask for the **Renewal reference** shown on the customer's
+subscription. Open **Dunning & Failed Renewals** in the operator panel and match
+that reference and the customer's email. The list includes unpaid renewals
+without a dunning case. Use the page controls for older entries. For a US
+net-fixed renewal, review the original order, tax and payment manually. There
+is no automatic retry or operator retry button for it. If an attempt is pending
+or its outcome is uncertain, reconcile that exact attempt with the provider
+before taking any further action. Never initiate a second payment to test it.
+
+For a stock, delivery or tax block, check availability, the prior delivery or
+the calculation respectively. A deferral before an operation exists appears
+only in the worker result. A customer may need to confirm payment or update a
+saved method. A final refusal stops retries on the refused method. For an
+eligible temporary decline, the date is the earliest possible attempt. The
+worker rechecks eligibility. A changed retry cadence does not grant consent
+or rewrite the current schedule.
+
+Install the ordered SQL through `20261219231801_subscription_retry_decision`
+before updating this host. The projection uses existing receipts and verified
+outcomes. It sends no messages and enables no new provider or collection path.
+
 The [notice binder](host/lifecycle-notices.ts) renders copy for every
 configured locale through the separately owned private capture module and M04 receipt owner.
 It preserves one artifact and frozen token expiry per native notice command;
