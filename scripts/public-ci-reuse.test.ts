@@ -740,6 +740,7 @@ describe("exact-tree merge_group reuse", () => {
       const mgTree = repo.git("rev-parse", `${mgHeadSha}^{tree}`);
       f.state.pr.head.sha = prHeadSha;
       f.state.run.head_sha = prHeadSha;
+      f.state.listing.workflow_runs[0]!.head_sha = prHeadSha;
       for (const job of f.state.jobs) job.head_sha = prHeadSha;
       f.state.jobs.push(
         { id: 60, run_id: f.state.run.id, run_attempt: 1, name: "managed-services", head_sha: prHeadSha, status: "completed", conclusion: "success" },
@@ -804,7 +805,7 @@ describe("exact-tree merge_group reuse", () => {
       const prTestedTree = r2.git("merge-tree", "--write-tree", "--no-messages", m0, prHead);
       r2.git("checkout", "-q", "main");
       r2.git("merge", "--no-ff", "-q", "-m", "merge c1", c1);
-      r2.git("revert", "--no-edit", "-q", "-m", "1", "HEAD");
+      r2.git("revert", "--no-edit", "-m", "1", "HEAD");
       r2.put("docs/platform/README.md", "# Updated\n");
       const m3 = r2.commit("m3 doc only");
       r2.git("checkout", "-q", "--detach", m3);
