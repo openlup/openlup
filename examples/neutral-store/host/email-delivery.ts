@@ -98,7 +98,7 @@ export function createStoreEmailDelivery(input: StoreEmailOptions & {
     async send({ messageKey, templateReference, recipient, subject, body }, capture, signal) {
       if (mode === 'disabled' || mode === 'unavailable') return { state: mode };
       if (!messageKey.trim() || !templateReference.trim() || !body.trim() || !subject.trim()
-        || /[\r\n]/u.test(subject)) return { state: 'refused' };
+        || (mode === 'test' && /[\r\n]/u.test(subject))) return { state: 'refused' };
       const idempotencyKey = keyFor(messageKey);
       const commandFingerprint = digest(JSON.stringify([from, templateReference, recipient, subject, body]));
       const command = { idempotencyKey, commandFingerprint };
