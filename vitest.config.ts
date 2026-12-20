@@ -190,7 +190,6 @@ export default defineConfig({
       },
       {
         extends: true,
-        plugins: [react()],
         test: {
           name: "node-forks",
           environment: "node",
@@ -201,6 +200,7 @@ export default defineConfig({
       },
       {
         extends: true,
+        plugins: [react()],
         test: {
           name: "dom",
           environment: "jsdom",
