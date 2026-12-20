@@ -76,6 +76,7 @@ export function DunningView({
     await load();
   }
 
+  const loading = !failed && !items;
   const unknown = pl ? 'brak danych' : 'unknown';
   const states: Record<string, string> = {
     delivery_hold: pl ? 'Sprawdź poprzednią dostawę' : 'Review prior delivery',
@@ -104,7 +105,7 @@ export function DunningView({
     h('h2', null, pl ? 'Windykacja i ponawianie płatności' : 'Dunning & Failed Renewals'),
     !canRetry ? h('p', null, pl ? 'Nie skonfigurowano ręcznego ponawiania.' : 'Manual retry is not connected.') : null,
     msg ? h('p', { role: 'status' }, msg) : null,
-    !failed && !items ? h('p', { role: 'status' }, pl ? 'Wczytywanie odnowień…' : 'Loading renewals…') : null,
+    loading ? h('p', { role: 'status' }, pl ? 'Wczytywanie odnowień…' : 'Loading renewals…') : null,
     failed ? h('div', null,
       h('p', { role: 'alert' }, pl ? 'Nie udało się pobrać odnowień.' : 'Could not load renewals.'),
       h('button', { type: 'button', onClick: () => void load() }, pl ? 'Spróbuj ponownie' : 'Try again')) : null,
@@ -123,8 +124,8 @@ export function DunningView({
         }, pl ? 'Ponów próbę' : 'Retry renewal') : null,
       )),
     ),
-    page > 1 ? h('button', { type: 'button', onClick: () => setPage(page - 1) }, pl ? 'Poprzednia' : 'Previous') : null,
-    page * 25 < total ? h('button', { type: 'button', onClick: () => setPage(page + 1) }, pl ? 'Następna' : 'Next') : null,
+    page > 1 ? h('button', { type: 'button', disabled: busy || loading, onClick: () => setPage(page - 1) }, pl ? 'Poprzednia' : 'Previous') : null,
+    page * 25 < total ? h('button', { type: 'button', disabled: busy || loading, onClick: () => setPage(page + 1) }, pl ? 'Następna' : 'Next') : null,
   );
 }
 

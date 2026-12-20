@@ -18025,7 +18025,7 @@
     },
     {
       "path": "db/platform/migrations/20261219231801_subscription_retry_decision.sql",
-      "sha256": "5f9267cfa76c8ba48fbba18d0cb2f85b4efa0f637ab07037e2943d86ec9dffb0",
+      "sha256": "d907a84a5b6f1142299b50d2ebdd20bf40a9d24f3f0502fd9f7ec46611bc985f",
       "functions": [
         {
           "signature": "public.subscription_retry_job_candidates(timestamptz,integer,text)",
@@ -18050,7 +18050,7 @@
         {
           "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
           "beforeSha256": null,
-          "afterSha256": "6ae7fc8c2041ebb9e37d1223aeedf7f5e29b1b0620630b3c253ff5b5e0039b0f"
+          "afterSha256": "56d7a8479530c9ac70bf06c4e3f3ca8f2b11145acf65b51ee1e7a65b920d49ba"
         }
       ]
     }

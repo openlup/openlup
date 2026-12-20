@@ -18,6 +18,7 @@ DECLARE
   bound boolean;
   valid boolean;
   recorded public.payment_method_refs;
+  sandbox public.subscription_method_states;
   attempt public.payment_provider_attempts;
 BEGIN
   SELECT * INTO o FROM public.subscription_retry_obligations WHERE id=p_obligation;
@@ -122,11 +123,15 @@ BEGIN
     WHERE a.obligation_id=o.id AND a.retry_attempt=o.retry_attempt;
     bound:=FOUND;
     IF NOT bound THEN
-      IF cardinality(refused)=0 THEN
+      -- A legacy subscription may have no mirror. Explicitly unhealthy methods cannot dispatch.
+      SELECT * INTO sandbox FROM public.subscription_method_states WHERE subscription_id=o.subscription_id;
+      IF FOUND AND sandbox.health_state IS DISTINCT FROM 'healthy' THEN
+        candidate:=NULL;
+      ELSIF cardinality(refused)=0 THEN
         RETURN jsonb_build_object('route',CASE WHEN needs_grant THEN 'customer' ELSE 'retry' END,'failureClass',code);
+      ELSE
+        candidate:=coalesce(sandbox.method_ref,p_method);
       END IF;
-      SELECT method_ref INTO candidate FROM public.subscription_method_states WHERE subscription_id=o.subscription_id;
-      candidate:=coalesce(candidate,p_method);
     END IF;
   END IF;
   IF candidate IS NULL OR (candidate<>ALL(refused)) IS NOT TRUE OR (p_method IS NOT NULL AND candidate<>p_method)
