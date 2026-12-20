@@ -42,9 +42,13 @@ beforeAll(async () => {
   sample = await verifiedAdapterMoney(await fixture(store), "final", true);
 }, postgresSetupTimeoutMs);
 
-async function claimVerifiedCompletion(source: Pick<JourneyInstallation, "owner" | "runtime">, extended: boolean) {
+async function claimVerifiedCompletion(source: Pick<JourneyInstallation, "owner" | "runtime">, extended: boolean,
+  scenario: "ordinary" | "upgrade" | "expired" = "ordinary") {
   const value = await fixture(source);
-  const { request, result, pin, body, invocation, identity } = await verifiedAdapterMoney(value, "final", extended, new Date().toISOString());
+  const now = Date.now() - (scenario === "expired" ? 90_000 : 0);
+  // Pending frames must survive the populated migration, but never outlive the destination snapshot.
+  const lifetime = scenario === "upgrade" ? Math.min(postgresSetupTimeoutMs, Date.parse(value.issued.evidenceExpiresAt) - now) : undefined;
+  const { request, result, pin, body, invocation, identity } = await verifiedAdapterMoney(value, "final", extended, new Date(now).toISOString(), lifetime);
   expect(await applyTaxCoverageRevision(source.owner, { expectedHead: "coverage-a", document: {
     installationRef: identity.installationRef, accountRef: request.input.scope.accountRef, coverage: request.input.coverage, actorRef: "fixture",
   } })).toHaveProperty("coverageDigest", pin.coverage.digest);
@@ -64,6 +68,17 @@ async function claimVerifiedCompletion(source: Pick<JourneyInstallation, "owner"
   const full = { ...base, seal: { ...seal, adapterMoneyResult: result.money } };
   return { base, full, expected: { kind: "terminal", outcome: seal.outcome, validUntil: seal.validUntil } };
 }
+
+it("rejects expired adapter money without completing the claim", async () => {
+  const { full } = await claimVerifiedCompletion(store, true, "expired");
+  const read = async () => (await store.owner.query("SELECT * FROM public.tax_calculations WHERE calculation_id=$1", [full.calculationId])).rows;
+  const before = await read();
+  expect(before).toHaveLength(1);
+  await expect(invoke(store.runtime, completeSql, full)).rejects.toMatchObject({
+    code: "55000", message: "tax_calculation_expired", detail: "/taxEvidence/expiresAt",
+  });
+  expect(await read()).toStrictEqual(before);
+});
 
 it("upgrades the populated installed predecessor in ledger order and preserves stored frames and replay", async () => {
   const predecessor = structuredClone(catalog);
@@ -116,7 +131,7 @@ it("upgrades the populated installed predecessor in ledger order and preserves s
     expect((await owner.query("SELECT to_regprocedure($1) AS validator,to_regprocedure($2) AS reader", [signature, reader])).rows)
       .toStrictEqual([{ validator: null, reader: null }]);
     const createCase = async (extended: boolean) => {
-      const completion = await claimVerifiedCompletion(source, extended);
+      const completion = await claimVerifiedCompletion(source, extended, "upgrade");
       await expect(invoke(source.runtime, completeSql, completion.full)).rejects.toMatchObject({ code: "22023", message: "tax_invalid_input",
         detail: "/seal", hint: "Supply the documented input." });
       return completion;

@@ -127,7 +127,8 @@ async function fixture(store: Pick<JourneyInstallation, "owner" | "runtime">, ta
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 type Begin = ReturnType<Fixture["begin"]>;
 
-async function verifiedAdapterMoney(value: Fixture, purpose: "final" | "estimate", extended: boolean, now = value.fullInput.taxDate) {
+async function verifiedAdapterMoney(value: Fixture, purpose: "final" | "estimate", extended: boolean, now = value.fullInput.taxDate,
+  calculationLifetimeMs = 60_000) {
   const { taxDate } = value.fullInput;
   const command = value.begin(exclusiveKind, true);
   const composition = command.pin.composition!;
@@ -171,7 +172,7 @@ async function verifiedAdapterMoney(value: Fixture, purpose: "final" | "estimate
   const request = makeTaxQuoteRequest(command.identity.evaluationKey, input);
   const rule = { ruleRef: "rule-a", legalBasisRef: "source-a", effective };
   const adapter = localRateTable({ scope: input.scope, market: input.market, currency: input.currency, now: () => now,
-    rounding: "half_up_largest_remainder", calculationLifetimeMs: 60_000, validityWindowMs: 10_000,
+    rounding: "half_up_largest_remainder", calculationLifetimeMs, validityWindowMs: 10_000,
     registrations: declarations.map(({ jurisdiction, taxKind }) => ({ jurisdiction, taxKind, effective, state: "active", evidenceRef: "registration-a" })),
     rules: [...jurisdictions.map((jurisdiction, i) => ({
       ...rule, kind: "rate" as const, jurisdiction, taxClass: refs.taxClassKey, taxKind: "sale", ratePercent: i === 0 ? "7.2500" : "2",
