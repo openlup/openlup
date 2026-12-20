@@ -677,7 +677,7 @@ describe("complete public CI", () => {
     expect(prep.split("\n").find(line => line.startsWith("    if:"))).toBe(prepFence);
     expect(prep).toContain("          fetch-depth: 0\n");
     expect(prep).toContain("          cache: npm\n");
-    expect(prep).toContain("        env:\n          OPENLUP_VITEST_EXCLUDE_FILE: ${{ github.workspace }}/.context/scratch/ci-test-exclude.txt\n          OPENLUP_CI_DEDUP_PACKAGE_TESTS: ${{ needs.scope-gate.outputs.run_package_gates == 'true' && '1' || '0' }}");
+    expect(prep).toContain("        env:\n          OPENLUP_VITEST_EXCLUDE_FILE: ${{ github.workspace }}/.context/scratch/ci-test-exclude.txt\n          OPENLUP_CI_DEDUP_PACKAGE_TESTS: ${{ needs.scope-gate.outputs.run_package_gates == 'true' && needs.reuse-gate.outputs.reuse_install_proof != 'true' && '1' || '0' }}");
     expect(prep).toContain("uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9");
     expect(prep).toContain("name: test-prep\n");
     const planStep = prep.split(/(?=^ {6}- )/mu).find(step => /run: node scripts\/ci-vitest-shard\.mjs/u.test(step));

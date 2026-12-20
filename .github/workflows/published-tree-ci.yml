@@ -655,7 +655,7 @@ jobs:
       - name: Select tooling fixtures from the event diff
         env:
           OPENLUP_VITEST_EXCLUDE_FILE: ${{ github.workspace }}/.context/scratch/ci-test-exclude.txt
-          OPENLUP_CI_DEDUP_PACKAGE_TESTS: ${{ needs.scope-gate.outputs.run_package_gates == 'true' && '1' || '0' }}
+          OPENLUP_CI_DEDUP_PACKAGE_TESTS: ${{ needs.scope-gate.outputs.run_package_gates == 'true' && needs.reuse-gate.outputs.reuse_install_proof != 'true' && '1' || '0' }}
         run: mkdir -p .context/scratch && node scripts/ci-test-scope.mjs
       - name: Build workspace packages once for all test shards
         run: node scripts/build-packages-incremental.mjs

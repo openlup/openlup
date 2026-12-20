@@ -670,8 +670,9 @@ node --experimental-strip-types scripts/packages/required-package-gates.ts \
 npm run test:scoped
 # Hosted test-prep runs once before the ten test-full-shard jobs (after reuse-gate and scope-gate):
 # node scripts/ci-test-scope.mjs (OPENLUP_VITEST_EXCLUDE_FILE -> .context/scratch/ci-test-exclude.txt;
-#   sets OPENLUP_CI_DEDUP_PACKAGE_TESTS=1 when scope-gate run_package_gates == 'true' so packages/outbox
-#   and packages/platform suites already run in full by install-packages are not duplicated in root shards)
+#   sets OPENLUP_CI_DEDUP_PACKAGE_TESTS=1 when scope-gate run_package_gates == 'true' and
+#   reuse-gate reuse_install_proof != 'true' so packages/outbox and packages/platform suites
+#   already run in full by install-packages on this tree are not duplicated in root shards)
 # node scripts/build-packages-incremental.mjs (shared as the test-prep artifact)
 # Hosted test-full-shard runs ten parallel independent installations with that artifact:
 # node scripts/ci-vitest-shard.mjs --shard N --total 10 --skip-pretest (N = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
