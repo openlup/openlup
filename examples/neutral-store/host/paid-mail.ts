@@ -24,7 +24,7 @@ import { purchaseReceipt } from './acquisition-predecessors.ts';
 import { purchaseLabel } from '../shared/offer.ts';
 import { assertRenewalConfig } from '../shared/renewal-config.ts';
 import { composeSizedPaidEmailNote } from './editor-mail.ts';
-import type { StoreEmailDelivery } from './email-delivery.ts';
+import type { EmailAuthorization, StoreEmailDelivery } from './email-delivery.ts';
 import { createPaidMailArtifacts, paidMailKey, type PaidMailArtifactV1 } from './paid-mail-artifact.ts';
 import { createPrivateCapture, type PrivateCapture } from './private-capture.ts';
 import { resolveOrderDestinationSubdivision } from './us-exclusive-tax.ts';
@@ -375,7 +375,7 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
   };
   type CheckoutNotice = 'checkout_recovery' | 'checkout_expired' | 'payment_failed' | 'order_cancelled';
   const send = async (send: { to: string; orderId: string; recoveryToken?: string | null; outboxEventId: string;
-    locale?: Locale; signal: AbortSignal; linkSource?: string }, kind: CheckoutNotice, final = false, authorize?: () => Promise<boolean>) => {
+    locale?: Locale; signal: AbortSignal; linkSource?: string }, kind: CheckoutNotice, final = false, authorize?: EmailAuthorization) => {
     send.signal.throwIfAborted();
     const id = uuidFromOrderRef(send.orderId);
     const order = (await executor.query(`SELECT o.currency_code,o.total_amount_minor,i.channel_key,root.id AS contact_id
@@ -412,7 +412,7 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
       subject, body, recoveryUrl: send.recoveryToken ? url.href : null };
     const write = () => capture.writeOnce(messageKey, message);
     if (!input.delivery) {
-      if (authorize && !await authorize()) return { ok: false, messageId: null, httpStatus: 0,
+      if (authorize && await authorize() !== true) return { ok: false, messageId: null, httpStatus: 0,
         providerError: 'checkout_suppressed', aborted: false };
       await write();
     } else {
@@ -438,7 +438,7 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
       ? { ok: true, data: parsed.data } : { ok: false, outcome: { kind: 'discard', reason: 'invalid_payload' } }; },
     mapSendOutcome: outcome => outcome.ok ? { kind: 'processed' } : { kind: 'retry', reason: outcome.providerError ?? 'checkout_capture_failed' },
   };
-  const recoveryHandler = (requested: boolean, authorize: () => Promise<boolean>) => {
+  const recoveryHandler = (requested: boolean, authorize: EmailAuthorization) => {
     const port: typeof email = { ...email,
       sendCheckoutRecovery: value => send(value, 'checkout_recovery', checkoutRecoveryIsFinal(value), authorize) };
     return createOutboxCheckoutRecoveryEmailHandler({ runtime, recipientPort: recipients, lifecyclePort: lifecycle,
@@ -480,9 +480,10 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
           const fresh = await gate();
           if (!fresh.authorized) skipped = fresh.reason ?? 'not_authorized';
         }
-        return !skipped;
+        return skipped === 'checkout_recovery_no_longer_allowed' ? 'defer' : !skipped;
       });
       const outcome = await handler.handle(row, signal);
+      if (skipped === 'checkout_recovery_no_longer_allowed') return { kind: 'retry', reason: skipped };
       if (skipped) return { kind: 'processed', detail: { skipped } };
       if (outcome.kind === 'processed' && !outcome.detail) {
         return { kind: 'processed', detail: { email: mode === 'test' ? 'accepted' : 'captured' } };

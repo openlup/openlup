@@ -317,6 +317,10 @@ does not inspect orders, write a receipt or contact a provider. Edit
 Install the revision before dispatch. The worker checks for drift unless the
 database owns settings. Existing episodes retain their pinned hours. Keep the
 last payment wave inside the checkout lifetime in `owned/acquisition-policy.ts`.
+The preview compares against this overall lifetime. Inventory can expire first.
+The shipped one-time order reserves stock for 30 minutes. Its expiry sweep
+precedes the 1-hour and 20-hour waves, so neither pending reminder reaches
+that order. Do not extend a stock hold just to send a reminder.
 
 `host/checkout-reminders.ts` and `host/paid-mail.ts` apply the following rules.
 

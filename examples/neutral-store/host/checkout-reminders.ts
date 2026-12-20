@@ -64,9 +64,9 @@ export async function reminderSuppression(executor: Pool, orderId: string, reque
     FROM public.commerce_orders o LEFT JOIN public.commerce_settlement_intents i ON i.order_id=o.id
     WHERE o.id=$1`, [orderId, checkoutWavePolicy.activitySeconds])).rows[0];
   if (!row || row.paid_at || row.payment === 'settled') return 'order_not_recoverable';
+  if (row.status === 'pending_payment' && !row.payment) return 'draft_marketing_disabled';
   if (requested) return null;
   if (row.status !== 'pending_payment') return 'order_not_pending_payment';
-  if (!row.payment) return 'draft_marketing_disabled';
   if (row.payment !== 'created' && row.payment !== 'failed') return 'payment_unavailable';
   if (row.rotated || row.requested) return 'requested_link_precedence';
   return row.decline ? 'decline_notice_precedence' : null;

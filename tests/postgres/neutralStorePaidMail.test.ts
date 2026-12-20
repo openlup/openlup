@@ -720,6 +720,8 @@ it.each(['expired', 'paid'])('uses the Polish guest contact for a real %s replac
       }
       await run();
       expect(inbox.sent.at(-1)?.subject).toBe(copy.pl.checkoutExpiredSubject);
+      expect((await owner.query(`SELECT count(*)::int AS count FROM public.outbox_events
+        WHERE aggregate_id=$1 AND event_type='commerce.checkout_recovery'`, [orderRef])).rows[0].count).toBe(0);
       const { latestOrderRef, attemptRef } = await call('checkout.recovery', { action: 'pay', token });
       expect(latestOrderRef).not.toBe(orderRef);
       expect(await capture.read('checkout-recovery:' + latestOrderRef)).toBeNull();
@@ -851,6 +853,11 @@ it('separates draft marketing from pending payment and requires first-wave accep
     for (const { id } of ids) expect(await capture.read('checkout-mail:' + id))
       .toMatchObject({ kind: 'checkout_recovery', orderId: pending.orderId, recipient: pending.email });
     await owner.query("UPDATE public.commerce_orders SET status='paid',paid_at=now() WHERE id=$1", [pending.orderId]);
+    // Reclaim after payment without the final wave's outbox acknowledgement.
+    await owner.query(`UPDATE public.outbox_events SET status='failed',processed_at=NULL,available_at=now(),
+      metadata=metadata-'email' WHERE aggregate_id=$1 AND payload->>'stage'='last'`, [pending.orderId]);
+    await run(at(21));
+    expect((await waves(pending.orderId))[1].skipped).toBeTruthy();
     expect(await reconcileStoreEmail(runtimeUrl, {}, { inspect: true })).toMatchObject({ checkoutRecovery: [
       { stage: 'first', outcome: 'captured', paidAfterWave: 0 },
       { stage: 'first', outcome: 'suppressed', paidAfterWave: 0 },
@@ -933,3 +940,62 @@ it('a failed first capture never unlocks the final wave and owned schedule drift
     .toEqual([{ stage: 'first', state: null }]);
   await owner.query("UPDATE public.commerce_orders SET status='cancelled' WHERE id=$1", [f.orderId]);
 }, 10_000);
+
+it('refuses even a live operator email token for a pending purchase without an intent', async () => {
+  const { runCheckoutRecovery } = await import('../../examples/neutral-store/host/paid-mail.ts');
+  const f = await fixture('pending_payment');
+  const raw = randomUUID();
+  const result = await owner.query(`WITH token AS (
+    INSERT INTO public.commerce_checkout_recovery_tokens(order_id,client_id,token_hash,expires_at)
+    VALUES($1,$2,$3,now()+interval '1 day') RETURNING *)
+    INSERT INTO public.outbox_events(aggregate_type,aggregate_id,event_type,idempotency_key,payload,metadata)
+    SELECT 'commerce_order',order_id,'commerce.checkout_recovery','checkout_recovery:operator:'||id,
+      jsonb_build_object('orderId',order_id,'recoveryToken',$4::text,'mode','one_time','operatorIssued',true,
+        'expiresAt',expires_at), jsonb_build_object('source','admin_payment_link') FROM token RETURNING id`,
+  [f.orderId, f.clientId, createHash('sha256').update(raw).digest('hex'), raw]);
+  const id = result.rows[0].id;
+  await local(async directory => {
+    const capture = createPrivateCapture(directory);
+    await runCheckoutRecovery({ executor: runtime, config: config(), publicOrigin: 'http://127.0.0.1:4319', capture });
+    expect(await capture.read('checkout-mail:' + id)).toBeNull();
+    expect((await owner.query("SELECT metadata->>'skipped' AS reason FROM public.outbox_events WHERE id=$1", [id]))
+      .rows[0].reason).toBe('draft_marketing_disabled');
+  });
+  await owner.query("UPDATE public.commerce_orders SET status='cancelled' WHERE id=$1", [f.orderId]);
+});
+
+it('defers a claimed first wave when activity starts and sends once when it stops', async () => {
+  const { runCheckoutRecovery } = await import('../../examples/neutral-store/host/paid-mail.ts');
+  const f = await fixture('pending_payment');
+  const publicOrigin = 'http://127.0.0.1:4319';
+  await owner.query("UPDATE public.commerce_orders SET created_at=now()-interval '2 hours' WHERE id=$1", [f.orderId]);
+  await owner.query(`INSERT INTO public.commerce_settlement_intents(order_id,channel_key,amount_minor,currency_code,open_idempotency_key,updated_at)
+    VALUES($1,'sandbox',2000,$2,$3,now()-interval '2 hours')`, [f.orderId, config().market.currency, randomUUID()]);
+  const inbox = createInMemoryEmailTransport();
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  try {
+    await local(async directory => {
+      const capture = createPrivateCapture(directory);
+      await capture.writeOnce('checkout-recovery:' + f.orderId, { kind: 'checkout-recovery', orderRef: f.orderId,
+        email: f.email, locale: 'en', origin: publicOrigin, channelKey: 'sandbox' });
+      const delivery = createStoreEmailDelivery({ receipts: { ...receipts, async recordFailed(input) {
+        const claim = await receipts.recordFailed(input);
+        if (claim.attemptCount === 1) await owner.query('UPDATE public.commerce_settlement_intents SET updated_at=now() WHERE order_id=$1', [f.orderId]);
+        return claim;
+      } }, env: { OPENLUP_EMAIL_MODE: 'test', OPENLUP_EMAIL_TEST_RECIPIENT: f.email,
+        OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic' },
+      createTransport: policy => createGuardedEmailTransport({ policy, providerKind: 'synthetic', send: message => inbox.send(message) }) });
+      const run = () => runCheckoutRecovery({ executor: runtime, config: config(), publicOrigin, capture, delivery });
+      await run();
+      expect(inbox.sent).toHaveLength(0);
+      await owner.query("UPDATE public.commerce_settlement_intents SET updated_at=now()-interval '2 hours' WHERE order_id=$1", [f.orderId]);
+      expect((await owner.query(`UPDATE public.outbox_events SET available_at=now() WHERE aggregate_id=$1
+        AND status='failed' AND event_type='commerce.checkout_recovery' RETURNING error`, [f.orderId])).rows)
+        .toEqual([{ error: 'checkout_recovery_no_longer_allowed' }]);
+      await run();
+      await run();
+      expect(inbox.sent).toHaveLength(1);
+    });
+  } finally { await receipts.close(); }
+  await owner.query("UPDATE public.commerce_orders SET status='cancelled' WHERE id=$1", [f.orderId]);
+});

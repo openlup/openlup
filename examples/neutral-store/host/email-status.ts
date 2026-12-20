@@ -29,7 +29,9 @@ async function report(db: pg.PoolClient, binding: string | null) {
   // Attribute each converted order to its latest confirmed automated wave only.
   const { rows: checkoutRecovery } = await db.query(`WITH waves AS (
       SELECT CASE e.payload->>'stage' WHEN 'first' THEN 'first' WHEN 'last' THEN 'last' ELSE 'legacy' END AS stage,
-        CASE WHEN e.metadata ? 'skipped' THEN 'suppressed'
+        CASE WHEN r.state='accepted' AND e.metadata->>'deliveryProfile'='starter_capture' THEN 'captured'
+          WHEN r.state='accepted' THEN 'accepted'
+          WHEN e.metadata ? 'skipped' THEN 'suppressed'
           WHEN e.metadata->>'email' IN ('accepted','captured') THEN e.metadata->>'email' ELSE e.status END AS outcome,
         r.accepted_at, o.paid_at,
         row_number() OVER (PARTITION BY e.aggregate_id ORDER BY r.accepted_at DESC NULLS LAST,e.id) AS position
