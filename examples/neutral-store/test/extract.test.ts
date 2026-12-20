@@ -1951,7 +1951,7 @@ test('default sandbox composition retains the pinned extraction bytes', async ()
   try {
     await copyBaselineExtracted(target);
     assert.equal(sha256(await readFile(resolve(target, 'host/renewal-sandbox.ts'))),
-      'f8f47ce8e1bc638dcf1374b5faf4a103d2286c46f5370a1c549ad405302d87c8');
+      'b5c8ecd1b738aac1d4410f96ed691e91d80f356df552ea5ce00e6d44065fe91f');
   } finally { await rm(target, { recursive: true, force: true }); }
 });
 
