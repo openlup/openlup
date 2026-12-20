@@ -414,8 +414,9 @@ The script captures output privately, scans it for credentials, removes its
 hosts, containers, databases, roles and scratch files on success or failure, and
 prints the public image identity, counts, timings and bounded failure diagnostics. It uploads no artifacts.
 After each group's journeys, `Starter browser test duration:` lines list each test slowest first from the Playwright JSON report, capped at 60 with a total line.
-Current deadlines are 20 minutes each for package and fixture proof, 12 per
-browser shard and 2 for the aggregate. Set each job deadline to at least 1.3
+Current deadlines are 25 minutes for package proof, 20 minutes each for starter
+and fixture proof, 12 per standard browser shard (22 for group 6) and 2 for the
+aggregate. Set each job deadline to at least 1.3
 times its slowest observed hosted run.
 Playwright retries nothing. In hosted CI only, a group whose journeys fail
 reruns once, with fresh databases, hosts and state, in the same shard, after the
