@@ -16,7 +16,7 @@ Every `reconcile` result of `subscription_retry_decision` now carries a
 `failure_evidence_inconsistent`, `attempt_history_gap`, `legacy_carrier` or
 `refused_method_unknown`. Routing is unchanged. The operator payment-failed
 notice is sent for `attempt_history_gap`, `legacy_carrier` and
-`refused_method_unknown`, where the failure is confirmed. No customer
+`refused_method_unknown` when no success evidence exists. No customer
 payment-failed notice is sent for any reconcile cause.
 
 Apply `20261219231802_recovery_reconciliation_guard.sql` and

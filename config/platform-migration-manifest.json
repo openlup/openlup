@@ -1160,9 +1160,13 @@
     {
       "file": "db/platform/migrations/20261219231804_retry_reconcile_reason.sql",
       "sha256": "b0fa3ca50f90de729986a8069374482ce160a19d45789a28576dad8cb27122a5"
+    },
+    {
+      "file": "db/platform/migrations/20261219231805_retry_reason_success_first.sql",
+      "sha256": "3887a44ec04f7768e90b23732b51ddeadbc4fc41de06ce3caded9da20609cba0"
     }
   ],
-  "objectInventorySha256": "31ca1f6645cc66ec131f920233257d87fb7c79d227173ac2dcaa1c32dbb7831c",
+  "objectInventorySha256": "2eb17230039c6798cfd4f13bf30b035c68ad58c977be379902a8c15bdfb0c565",
   "qualified": {
     "baseline": {
       "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2348,14 +2352,18 @@
       {
         "file": "db/platform/migrations/20261219231804_retry_reconcile_reason.sql",
         "sha256": "b0fa3ca50f90de729986a8069374482ce160a19d45789a28576dad8cb27122a5"
+      },
+      {
+        "file": "db/platform/migrations/20261219231805_retry_reason_success_first.sql",
+        "sha256": "3887a44ec04f7768e90b23732b51ddeadbc4fc41de06ce3caded9da20609cba0"
       }
     ],
     "objectInventorySha256": {
       "bootstrapMigrator": {
-        "withRestore": "92154d8fd63a925d5bf319c0b31ebfe1821e15c38447fd72a8af158fd07810e2"
+        "withRestore": "b81fe6f786b1a140d86f7f11e28b50ec63aab38e7ae4b5518e8412d3a3037c9e"
       },
       "separateMigrator": {
-        "withRestore": "2b9177c873dff90d4a726dda31e1a513e52b2f5684c6a0949e06bcae73dc97cc"
+        "withRestore": "280f2353303b9d7fb817a39606f4939911168ef3c1d3473cb36f71a08cee8d47"
       }
     }
   },
@@ -3536,11 +3544,15 @@
       {
         "file": "db/platform/migrations/20261219231804_retry_reconcile_reason.sql",
         "sha256": "b0fa3ca50f90de729986a8069374482ce160a19d45789a28576dad8cb27122a5"
+      },
+      {
+        "file": "db/platform/migrations/20261219231805_retry_reason_success_first.sql",
+        "sha256": "3887a44ec04f7768e90b23732b51ddeadbc4fc41de06ce3caded9da20609cba0"
       }
     ],
     "objectInventorySha256": {
-      "installerManaged": "017d63b04f24025c8d24e16e2b0320089dc9b0b248b0f4edf5686a80c7a4e24d",
-      "operatorProvisioned": "8465b73afe24a6c0df34205a143038ef5a48dcdd6cbff00a3fcf037335170a14"
+      "installerManaged": "5d607ccf143e6669ec9f5a1311ef2b9a22fc879e5b647894f06112dff6369ba3",
+      "operatorProvisioned": "3a946158d0524d2089c9b3bb911facd1967e641f40b6692002aef56d79052622"
     }
   }
 }
