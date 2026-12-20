@@ -4,6 +4,26 @@ import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 type Policy = Required<NonNullable<NativeLifecycleMessagesOptions["notices"]>>;
 type Counters = { sent: number; replayed: number; requeued: number; failed: number; skipped: number; busy: number; stale: number };
 
+export async function noticeSuppressed(db: SubscriptionQueryExecutor, subscriptionId: string, source: string, id: string) {
+  const identity = `notice-suppressed:${source}:${id}`;
+  return (await db.query(`SELECT id FROM public.subscription_events
+    WHERE subscription_id=$1::uuid AND event_type='subscription.notice.suppressed' AND idempotency_key=$2
+    UNION ALL SELECT id FROM public.outbox_events WHERE aggregate_type='subscription_notice'
+      AND aggregate_id=$1::uuid AND event_type='subscription.notice.suppressed' AND idempotency_key=$3`,
+  [subscriptionId, identity, `${subscriptionId}:${identity}`])).rows.length > 0;
+}
+
+// A crash can leave a transport attempt without a native receipt. Check before
+// writing the terminal marker so an unavailable evidence store leaves work pending.
+export async function requiresNoticeReconciliation(options: NativeLifecycleMessagesOptions, key: string,
+  prior: { state: "accepted" | "failed" } | null | undefined, reason?: string) {
+  if (!options.reconcileChanges) return false;
+  if (prior) return prior.state === "failed";
+  return reason === "notice_capture_obsolete" || (await options.hasPriorAttempt?.(key) ?? false);
+}
+
+export const maxNoticeBatch = 100;
+
 /** Outcome history is separate from deliverable aliases and policy refusals. */
 export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, db: SubscriptionQueryExecutor,
   limit: number, policy: Policy, result: Counters): Promise<void> {
@@ -20,7 +40,27 @@ export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, 
     if ((await db.query("SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked", [lock])).rows[0]?.locked !== true) {
       result.busy++; continue;
     }
+    let bindingKey: string | undefined;
     try {
+      // A transport may have committed acceptance before the native write was lost.
+      // Check unresolved keys across days before admitting another day for this cause.
+      if (options.reconcileChanges && options.reconcileAtRiskReceipt) {
+        const pending = (await db.query(`SELECT id,true AS outbox FROM public.outbox_events
+          WHERE aggregate_type='subscription_notice' AND aggregate_id=$1::uuid AND status='pending'
+            AND event_type='subscription.notice.at_risk' AND split_part(idempotency_key,':',3)=$2
+          UNION ALL SELECT id,false FROM public.subscription_events e
+          WHERE subscription_id=$1::uuid AND event_type='subscription.notice.at_risk' AND payload->>'cause'=$2
+            AND NOT EXISTS (SELECT 1 FROM public.transactional_delivery_receipts r
+              WHERE r.idempotency_key='subscription-notice:event:'||e.id::text AND r.state='accepted')
+          LIMIT $3`, [row.subscription_id, cause, maxNoticeBatch + 1])).rows;
+        if (pending.length > maxNoticeBatch) throw new Error("subscription_notice_reconciliation_required");
+        for (const source of pending) {
+          const id = String(source.id);
+          const restored = await options.reconcileAtRiskReceipt({ id, subscriptionId: String(row.subscription_id),
+            clientId: String(row.client_id), messageKey: `subscription-notice:event:${id}`, templateSlug });
+          if (restored && source.outbox) await completeSystemNotice(db, id);
+        }
+      }
       const history = (await db.query(`WITH notices AS (${systemNoticeEvents}) SELECT DISTINCT n.payload->>'renewalDay' AS day
         FROM notices n LEFT JOIN public.transactional_delivery_receipts r
           ON r.idempotency_key='subscription-notice:event:'||n.id::text
@@ -39,31 +79,85 @@ export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, 
       const payload = { cause, renewalDay: day, renewalAt };
       const stored = await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.at_risk", identity, payload);
       const key = `subscription-notice:event:${stored.id}`;
-      if (enabled === undefined) {
-        enabled = (await db.query("SELECT public.communications_notification_control_enabled($1::text[]) AS enabled", [[templateSlug]])).rows[0]?.enabled === true;
+      const prior = options.reconcileChanges ? await options.delivery.readReceipt(key) : undefined;
+      const replay = async () => {
+        if (stored.outbox) await completeSystemNotice(db, stored.id);
+        result.replayed++;
+      };
+      if (prior?.state === "accepted") {
+        if (!prior.deliveryReference) throw new Error("subscription_notice_receipt_invalid");
+        await replay(); continue;
       }
-      if (!enabled) {
-        await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.at_risk_outcome",
-          `at-risk-outcome:${cause}:${day}`, { ...payload, noticeId: stored.id, outcome: "disabled" }, true);
+      if (options.reconcileChanges && await noticeSuppressed(db, String(row.subscription_id), "event", stored.id)) {
         if (stored.outbox) await completeSystemNotice(db, stored.id);
         result.skipped++; continue;
       }
+      const suppress = async (reason: string) => {
+        const reconcile = await requiresNoticeReconciliation(options, key, prior, reason);
+        await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.suppressed",
+          `notice-suppressed:event:${stored.id}`, { reason, source: "event", sourceId: stored.id }, true);
+        if (stored.outbox) await completeSystemNotice(db, stored.id);
+        if (reconcile) throw new Error("subscription_notice_reconciliation_required");
+        result.skipped++;
+      };
+      if (options.reconcileChanges || enabled === undefined) {
+        enabled = (await db.query("SELECT public.communications_notification_control_enabled($1::text[]) AS enabled", [[templateSlug]])).rows[0]?.enabled === true;
+      }
+      const recordDisabled = async () => {
+        const reconcile = await requiresNoticeReconciliation(options, key, prior);
+        await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.at_risk_outcome",
+          `at-risk-outcome:${cause}:${day}`, { ...payload, noticeId: stored.id, outcome: "disabled" }, true);
+        if (stored.outbox) await completeSystemNotice(db, stored.id);
+        if (reconcile) throw new Error("subscription_notice_reconciliation_required");
+        result.skipped++;
+      };
+      if (!enabled) { await recordDisabled(); continue; }
       // This state-scanned operational notice has the reference path's template
       // control, not a marketing/transactional consent substitution.
       const notice: NativeLifecycleNotice = { id: String(stored.id), source: "event", messageKey: key,
         subscriptionId: String(row.subscription_id), clientId: String(row.client_id), kind: "subscription.renewal_at_risk",
         templateSlug, payload, recoveryUrlPath: null };
-      const prior = await options.delivery.readReceipt(key);
-      if (prior?.state === "accepted" && prior.deliveryReference) {
-        if (stored.outbox) await completeSystemNotice(db, stored.id);
-        result.replayed++; continue;
+      if (options.reconcileChanges) { notice.reconciled = true; bindingKey = key; }
+      else {
+        const previous = await options.delivery.readReceipt(key);
+        if (previous?.state === "accepted" && previous.deliveryReference) { await replay(); continue; }
       }
-      const receipt = await options.delivery.send({ ...await options.bind(notice, recipient), idempotencyKey: key });
+      let command;
+      try { command = await options.bind(notice, recipient); }
+      catch (error) {
+        if (!options.reconcileChanges || !options.isObsoleteCapture?.(error)) throw error;
+        await suppress("notice_capture_obsolete"); continue;
+      }
+      if (options.reconcileChanges) {
+        // Recheck this subscription, irrespective of how the scan page changed during binding.
+        const current = (await db.query(`SELECT public.communications_notification_control_enabled($1::text[]) AS enabled,
+            public.dunning_lifecycle_recipient(s.client_id)=$2::jsonb AS same_recipient,
+            s.next_cycle_at=$6::timestamptz AS same_instant
+          FROM public.subscriptions s
+          JOIN LATERAL jsonb_to_record(CASE WHEN public.subscription_method_uses_recorded_refs(s.id)
+            THEN public.subscription_method_health_read(s.id) ELSE
+              (SELECT to_jsonb(m) FROM public.subscription_method_states m WHERE m.subscription_id=s.id)
+            END) method(health_state text,narrow_activation_gap boolean) ON true
+          WHERE s.id=$3::uuid AND s.client_id=$4::uuid AND s.status='active'
+            AND method.health_state=$5 AND NOT method.narrow_activation_gap
+            AND (s.next_cycle_at AT TIME ZONE 'UTC')::date=($6::timestamptz AT TIME ZONE 'UTC')::date
+            AND s.next_cycle_at BETWEEN now()+make_interval(hours=>24*$7::integer) AND now()+make_interval(hours=>24*$8::integer)
+            AND NOT EXISTS (SELECT 1 FROM public.subscription_dunning_cases d WHERE d.subscription_id=s.id AND d.status='open')`,
+        [[templateSlug], JSON.stringify(recipient), row.subscription_id, row.client_id, row.health_state, renewalAt,
+          policy.atRiskMinDays, policy.atRiskMaxDays])).rows[0];
+        if (!current) { await suppress("method_risk_resolved"); continue; }
+        if (current.enabled !== true) { await recordDisabled(); continue; }
+        if (current.same_recipient !== true || current.same_instant !== true) { result.requeued++; continue; }
+      }
+      const receipt = await options.delivery.send({ ...command, idempotencyKey: key });
       if (receipt.state !== "accepted" || !receipt.deliveryReference) { result.failed++; continue; }
       if (stored.outbox) await completeSystemNotice(db, stored.id);
       result.sent++;
     } catch { result.failed++; }
-    finally { await db.query("SELECT pg_advisory_unlock(hashtextextended($1,0))", [lock]); }
+    finally {
+      try { if (bindingKey) options.discardBinding?.(bindingKey); }
+      finally { await db.query("SELECT pg_advisory_unlock(hashtextextended($1,0))", [lock]); }
+    }
   }
 }
 
@@ -118,26 +212,37 @@ export async function runOperatorNotices(options: NativeLifecycleMessagesOptions
     if ((await db.query("SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked", [key])).rows[0]?.locked !== true) {
       result.busy++; continue;
     }
-    const settle = async (status: "sent" | "queued" | "failed" | "skipped", reason: string) => {
-      const response = status === "sent"
-        ? await db.query("SELECT public.subscription_dunning_mark_sent($1::uuid,$2::uuid,$3) AS ok", [row.notification_id, row.claim_token, reason])
-        : await db.query(`SELECT public.subscription_dunning_mark_result($1::uuid,$2::uuid,$3,$4,
-          CASE WHEN $3='queued' THEN clock_timestamp()+make_interval(secs=>$5::integer) END) AS ok`,
-        [row.notification_id, row.claim_token, status, reason, policy.operatorTransientBackoffSeconds]);
-      if (response.rows[0]?.ok !== true) { result.stale++; return; }
-      if (status === "sent") result.sent++;
-      else if (status === "queued") result.requeued++;
-      else if (status === "failed") result.failed++;
-      else result.skipped++;
-    };
     try {
       const prior = await options.delivery.readReceipt(key);
+      const settle = async (status: "sent" | "queued" | "failed" | "skipped", reason: string) => {
+        if (status === "skipped" && await requiresNoticeReconciliation(options, key, prior)) {
+          status = "failed";
+          reason = "notice_reconciliation_required_manual_review";
+        }
+        const response = status === "sent"
+          ? await db.query("SELECT public.subscription_dunning_mark_sent($1::uuid,$2::uuid,$3) AS ok", [row.notification_id, row.claim_token, reason])
+          : await db.query(`SELECT public.subscription_dunning_mark_result($1::uuid,$2::uuid,$3,$4,
+            CASE WHEN $3='queued' THEN clock_timestamp()+make_interval(secs=>$5::integer) END) AS ok`,
+          [row.notification_id, row.claim_token, status, reason, policy.operatorTransientBackoffSeconds]);
+        if (response.rows[0]?.ok !== true) { result.stale++; return; }
+        if (status === "sent") result.sent++;
+        else if (status === "queued") result.requeued++;
+        else if (status === "failed") result.failed++;
+        else result.skipped++;
+      };
       if (prior?.state === "accepted" && prior.deliveryReference) { await settle("sent", prior.deliveryReference); continue; }
       const eligible = await paymentNoticeCurrent(db, row);
       const enabled = (await db.query("SELECT public.communications_notification_control_enabled($1::text[]) AS enabled", [[String(row.template_slug)]])).rows[0]?.enabled;
       if (!eligible || enabled !== true) { await settle("skipped", "notice_policy_refused"); continue; }
       const command = await options.bindOperator({ notificationId: String(row.notification_id), caseId: String(row.case_id),
         templateSlug: String(row.template_slug) }, { email: String(row.recipient_email) });
+      if (options.reconcileChanges && !(await db.query(`SELECT 1 FROM public.subscription_dunning_notifications n
+        JOIN public.notification_recipients r ON r.id=n.operator_recipient_ref AND r.email=$3
+        WHERE n.id=$1::uuid AND public.subscription_dunning_operator_delivery_eligible(n.id,$2::uuid)
+          AND public.communications_notification_control_enabled($4::text[])`,
+      [row.notification_id, row.claim_token, row.recipient_email, [row.template_slug]])).rows.length) {
+        await settle("skipped", "notice_policy_refused"); continue;
+      }
       if (!await paymentNoticeCurrent(db, row)) {
         await settle("skipped", "notice_payment_ineligible"); continue;
       }
@@ -206,4 +311,73 @@ export async function reconcileSystemNotices(db: SubscriptionQueryExecutor): Pro
             AND o.payload->>'outcome'='disabled' AND o.payload->>'cause'=n.payload->>'cause'
             AND o.payload->>'renewalDay'=n.payload->>'renewalDay')
           OR (o.event_type='subscription.notice.suppressed' AND o.payload->>'source'='event' AND o.payload->>'sourceId'=n.id::text))))`);
+}
+
+/** Preserve the key read by native stock-wait history. A receipt can predate outbox completion. */
+export async function stockNotices(db: SubscriptionQueryExecutor, limit: number, maxAttempts: number) {
+  return (await db.query(`SELECT e.id,'event' AS source,c.subscription_id,c.client_id,e.event_type AS kind,
+    e.idempotency_key AS stock_key,e.aggregate_id AS stock_case
+    FROM public.outbox_events e JOIN public.subscription_stock_wait_cases c ON c.id=e.aggregate_id
+    LEFT JOIN public.transactional_delivery_receipts r ON r.idempotency_key=e.idempotency_key
+    WHERE e.aggregate_type='subscription_stock_wait' AND e.status='pending'
+      AND e.event_type IN ('subscription_stock_wait.started','subscription_stock_wait.resumed')
+      AND e.idempotency_key='subscription_stock_wait:'||c.id::text||':'||split_part(e.event_type,'.',2)
+      AND (r.state='accepted' OR coalesce(r.attempt_count,0)<$2::integer)
+    ORDER BY e.created_at,e.id LIMIT $1::integer`, [limit, maxAttempts])).rows;
+}
+
+/** Use the accepted command for the affected parcel and cycle. Never read a requested address or requested date. */
+export async function currentChange(db: SubscriptionQueryExecutor, row: Record<string, unknown>, kind: string) {
+  if (row.stock_key) {
+    return (await db.query(`SELECT c.cycle_number AS "cycleNumber",to_jsonb(c.scheduled_at) AS "scheduledAt"
+      FROM public.subscription_stock_wait_cases c JOIN public.subscriptions s ON s.id=c.subscription_id AND s.client_id=c.client_id
+      JOIN public.outbox_events e ON e.aggregate_id=c.id AND e.id=$1::uuid AND e.status='pending'
+      WHERE c.id=$2::uuid AND c.subscription_id=$3::uuid AND c.client_id=$4::uuid AND
+        CASE WHEN e.event_type='subscription_stock_wait.started' THEN c.state='waiting'
+          AND (public.subscription_stock_wait_read(c.id)->>'waitingNoticeRelevant')::boolean
+          AND coalesce(c.block_reason,'') NOT IN ('schedule_superseded','cancelled_or_superseded')
+        ELSE c.state='resumed' AND c.resumed_at IS NOT NULL END`,
+    [row.id, row.stock_case, row.subscription_id, row.client_id])).rows[0];
+  }
+  if (kind === "subscription.created") {
+    // One snapshot for the enrollment amounts, active charge date and current terms revision.
+    return (await db.query(`SELECT s.status,s.template_version AS "templateVersion",
+      CASE WHEN s.status='active' THEN to_char(s.next_cycle_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') END AS "nextCycleAt",
+      jsonb_build_object('cadence_days',s.cadence_days,'currency_code',t.currency_code,
+        'shipping_amount_minor',public.subscription_renewal_purchase_terms(s.id)->>'shippingAmountMinor',
+        'pricing_mode',public.subscription_renewal_purchase_terms(s.id)#>>'{renewalTerms,pricingMode}',
+        'bundle_shipping',CASE WHEN to_jsonb(t)#>'{bundle_template,lines}' IS NOT NULL THEN
+          public.subscription_renewal_purchase_terms(s.id)#>'{renewalTerms,shippingTerms}' END,
+        'subtotal_minor',coalesce(
+          (SELECT sum((l->>'quantity')::bigint*(l->>'unitAmountMinor')::bigint)
+            FROM jsonb_array_elements(to_jsonb(t)#>'{bundle_template,lines}') l),
+          (SELECT sum(l.quantity::bigint*l.unit_amount_minor) FROM public.subscription_renewal_term_lines l
+            WHERE l.subscription_id=s.id),0)) AS enrollment
+      FROM public.subscription_events e JOIN public.subscriptions s ON s.id=e.subscription_id
+      LEFT JOIN public.subscription_renewal_terms t ON t.subscription_id=s.id
+      WHERE e.id=$1::uuid AND s.id=$2::uuid AND s.client_id=$3::uuid AND s.status<>'cancelled'`,
+    [row.id, row.subscription_id, row.client_id])).rows[0];
+  }
+  const facts = (await db.query(`SELECT s.status,to_jsonb(e.occurred_at) AS "changedAt",
+      to_jsonb(s.next_cycle_at) AS "nextCycleAt",r.result->'nextCycleAt' AS "effectiveCycleAt",
+      r.result->'templateVersion' AS "templateVersion",r.result#>>'{currentParcel,shipmentId}' AS "shipmentId",
+      to_jsonb(w.ends_at) AS "pauseEndsAt",w.id AS window_id,
+      EXISTS (SELECT 1 FROM public.subscription_events newer
+        WHERE newer.subscription_id=s.id AND (newer.occurred_at,newer.created_at)>(e.occurred_at,e.created_at)
+        AND newer.event_type IN ('subscription.customer_self_service.pause','subscription.customer_self_service.cancel',
+          'subscription.customer_self_service.resume','subscription.customer_self_service.reactivate','subscription.system.auto_resume')) AS superseded
+    FROM public.subscription_events e JOIN public.subscriptions s ON s.id=e.subscription_id
+    LEFT JOIN public.subscription_command_receipts r ON r.subscription_id=s.id AND r.client_id=s.client_id
+      AND r.status='applied' AND r.result->>'eventId'=e.id::text
+    LEFT JOIN public.subscription_pause_windows w ON w.subscription_id=s.id AND w.event_id=e.id
+      AND public.subscription_pause_window_is_current(w)
+    WHERE e.id=$1::uuid AND s.id=$2::uuid AND s.client_id=$3::uuid`, [row.id, row.subscription_id, row.client_id])).rows[0];
+  if (!facts) return;
+  if (kind === "subscription.paused" && (facts.status !== "paused" || !facts.window_id)) return;
+  if (kind === "subscription.cancelled" && (facts.status !== "cancelled" || facts.superseded)) return;
+  if (kind === "subscription.resumed" && (facts.status !== "active" || facts.superseded)) return;
+  const { changedAt, shipmentId, templateVersion, effectiveCycleAt, status, pauseEndsAt } = facts;
+  if (kind === "subscription.address_changed") return { changedAt, shipmentId };
+  if (kind === "subscription.package_changed") return { changedAt, templateVersion, effectiveCycleAt };
+  return { changedAt, status, pauseEndsAt, effectiveCycleAt, nextCycleAt: status === "active" ? facts.nextCycleAt : null };
 }

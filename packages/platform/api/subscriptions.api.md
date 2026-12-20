@@ -1616,6 +1616,8 @@ export interface NativeLifecycleNotice {
     templateSlug: string;
     payload: Record<string, unknown>;
     recoveryUrlPath: string | null;
+    /** Stage this rendering until dispatch has rechecked the source. */
+    reconciled?: true;
 }
 type NoticeCommand = {
     idempotencyKey: string;
@@ -1631,9 +1633,18 @@ type NoticeReceipt = {
 export interface NativeLifecycleMessagesOptions {
     /** Opt in to current, correlated renewal amounts and suppress obsolete reminders. */
     requireUpcomingCharge?: boolean;
-    /** With requireUpcomingCharge, classify only bind failures proving this reminder obsolete.
-     * A true result stops future dispatch for this source. Failed receipts still need reconciliation. */
+    /** Native care worker owns stock outbox messages, reactivations and current-state reconciliation. */
+    reconcileChanges?: boolean;
+    /** Stop dispatch only for a proven stale capture or changed frozen recipient. Preserve prior attempts for reconciliation. */
     isObsoleteCapture?(error: unknown): boolean;
+    /** With reconcileChanges, check separate durable transport evidence before suppression or refusal
+     * when no native receipt exists. Return false for an unattempted notice and throw if unavailable. */
+    hasPriorAttempt?(messageKey: string): Promise<boolean>;
+    /** Under the cause lock, restore an accepted native receipt from durable evidence without sending.
+     * Return true only after restoration. Throw if evidence is unavailable. Used only with reconcileChanges. */
+    reconcileAtRiskReceipt?(notice: Pick<NativeLifecycleNotice, "id" | "subscriptionId" | "clientId" | "messageKey" | "templateSlug">): Promise<boolean>;
+    /** Release in-memory renderings after an opted-in bind, including on deferral. */
+    discardBinding?(messageKey: string): void;
     /** Neutral safety defaults: 60-second lease, 6 attempts, 900-second backoff. Starter hosts supply explicit configured values. */
     dispatch?: {
         leaseSeconds?: number;

@@ -247,8 +247,72 @@ Playwright configurations under `.context/` are generated private state.
 notice windows, operator caps and retry offsets.
 General portal and care-message copy remains in `owned/copy.ts`. The managed
 portal, command binder and scheduled care entry compose installed native owners.
-The private care capture reuses the existing filesystem protocol and native
-transactional receipts. Run summaries and message bodies are generated state.
+The care worker enables `reconcileChanges` on the native subscription dispatcher.
+It is the sole consumer of stock-wait notices in this starter. Do not mount
+another stock handler. It confirms activation, address and package edits,
+skips, date changes, pauses, resumes, cancellation and reactivation. Both
+customer and operator edits use the same event. The accepted parcel decision
+determines whether the current shipment changed. A pause ending is a forecast.
+Only a committed resume changes the subscription state. Neither proves payment.
+
+To change reminder timing, run
+`npm run settings -- list --goal 'at-risk notices' --json` and
+`npm run settings -- show renewal.subscriptionCare.notices --json`.
+Edit that group in `owned/renewal.config.ts`. The two method causes
+(missing and unsuitable for unattended payment) each have a separate
+`atRiskMaxDaysPerCause` cap. Accepted and disabled days count in UTC.
+When a test email was accepted but its native receipt write failed, the
+worker restores that receipt before checking the cap, even if renewal
+moved to another day. It never resends to restore a receipt. A refused or
+unknown email consumes no day. Unavailable evidence or more than 100
+unresolved keys for one subscription and cause stops that warning for
+reconciliation. The scan selects the earliest `batchLimit` renewal times
+before checking caps and open cases. A full batch can delay later warnings.
+
+Operator escalation uses active `commerce_payment_critical` recipients,
+`operatorMaxAttempts` and `operatorHorizonSeconds`. To customize change
+subjects and labels, supply the optional `changes` group for each locale
+in `owned/renewal-copy.ts`. See `RenewalNoticeText` in
+`shared/renewal-config.ts` for the required labels in that group.
+
+Preview with synthetic purchases in an isolated store. Leave the mode at
+`capture`, change one address after handover and run `./lifecycle care`
+twice with the selected configuration and runtime database. This runs
+auto-resume and winback as well. Check the next-parcel wording and a single
+accepted native receipt. Private files under `.context/captured-messages`
+include rendered content and run summaries. A file alone proves no send.
+Match `messageKey` to `transactional_delivery_receipts.idempotency_key`.
+Customer changes use `subscription-notice:event:<event-id>`, operator alerts
+use `subscription-notice:dunning:<notification-id>`, and stock messages
+preserve `subscription_stock_wait:<case-id>:started` or `:resumed`.
+Look for `subscription.notice.suppressed` when a change or reminder becomes stale.
+The worker checks the recipient and delivery controls again after rendering.
+A package resize during enrollment rendering defers the confirmation until
+the next run. An eligible contact edit during rendering can also defer a
+staged confirmation. For an upcoming charge reminder, a changed recipient
+permanently stops that reminder instead. A paused enrollment omits the
+charge date. Address and package confirmations describe the accepted
+change even if the schedule moves.
+
+With `reconcileChanges`, the host can detect a stale private capture or
+a changed mailbox after a recorded attempt during binding. The worker
+records `notice_capture_obsolete` and counts a failure for reconciliation.
+If the worker detects a recipient mismatch on a projected reminder after
+binding, it records `renewal_capture_obsolete`. A first rendering with no
+attempt counts as skipped in that case.
+
+A crash can leave only the email receipt. Before a suppression or policy
+refusal, the worker uses `hasPriorAttempt` when the native receipt is missing
+and the stop alone does not establish a failure. An accepted, refused or
+uncertain email attempt makes that stop a failure for reconciliation.
+A deferred email has no attempt. If the evidence is unavailable, the worker
+leaves the notice pending and retries the read on a later run.
+For operator alerts, a stop after an attempt marks the notification
+`failed` with `notice_reconciliation_required_manual_review`. An unavailable
+read leaves it `sending` until lease expiry. The usual attempt and time
+limits still apply. Check the original artifact and both receipts before
+intervening.
+Keep receipts and private artifacts across retries and configuration changes.
 The account's owned read includes native winback status/refusal and receipt
 reference; it provides no consent writer. The native default retention gate ON
 is retained without seeding settings. Generic edit commands remain unmounted.
@@ -275,8 +339,11 @@ active with the same future renewal time. If delivery stops after capture,
 a retry requires an identical message. After binding, the worker checks the
 exact renewal time, charge, items and recipient again before dispatch.
 If the saved message or those facts differ, the worker permanently stops
-dispatch for that reminder, even if the original terms return. Other
-reminders, including a new eligible date for this agreement, can proceed.
+dispatch for that reminder, even if the original terms return. A mismatch
+detected after binding records `renewal_capture_obsolete`. A host using
+`requireUpcomingCharge` alone also records that reason for an obsolete
+capture detected during binding. Other reminders, including a new eligible
+date for this agreement, can proceed.
 The suppression key survives outbox compaction. Its reason may be removed.
 A failed receipt remains available for reconciliation. A missing receipt
 does not establish whether an earlier attempt reached the recipient.
@@ -432,7 +499,8 @@ Edit localized paid subjects and labels in `owned/renewal-copy.ts`.
 | Customer and operator challenges and OTPs | `host/order-mail.ts` | Private identity mailbox or one test recipient |
 | Purchase recovery links | `host/checkout-recovery.ts` | Private capture or one test recipient |
 | Recovery waves, initial declines, checkout expiry and confirmed order cancellation | `host/paid-mail.ts` via `checkout-recovery` | Private capture or one test recipient |
-| Subscription notices, dunning, operator escalation and winback | `host/lifecycle-notices.ts` and `host/operator-recovery.ts` | Private capture and native receipts |
+| Subscription changes, reminders, method warnings, stock delays and operator escalation | `host/lifecycle-notices.ts` via `care` | Private capture by default or one test recipient |
+| Dunning, recovery links for unpaid renewals and winback | `host/lifecycle-notices.ts` and `host/operator-recovery.ts` | Private capture and native receipts |
 | Parcels, returns, confirmed refunds and available documents | `host/post-purchase-mail.ts` via `renewal` | Private capture or one test recipient |
 
 The post-purchase handlers check the sales channel's buyer communication owner.
@@ -460,7 +528,7 @@ Supply the matching facts for each notice.
 - For `accounting.document.available`, include a `documentRef` the account can
   download. The notice omits the file and download ticket.
 
-The host reads the email mode at startup. The `renewal` and
+The host reads the email mode at startup. The `renewal`, `care` and
 `checkout-recovery` commands read it on each invocation. Keep them aligned.
 Set `supportEmail` in the selected store profile to include a contact.
 The guest link uses the admitted checkout origin. Keep the private mailbox

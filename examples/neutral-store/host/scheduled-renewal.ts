@@ -80,6 +80,13 @@ const retryNextStep = {
   retry_row_failed: 'inspect_renewal_job_error',
 } satisfies Record<NativeRetryDiagnosticReason, string>;
 
+async function scheduledEmail(receipts: ReturnType<typeof createPostgresTransactionalDeliveryStore>, email?: StoreEmailOptions) {
+  const env = email?.env ?? {};
+  const createTransport = email?.createTransport ?? (env.OPENLUP_EMAIL_MODE === 'test'
+    ? (await loadOwnedEmailModule().catch(() => undefined))?.createOwnedTestEmailTransport : undefined);
+  return createStoreEmailDelivery({ env, receipts, ...(createTransport ? { createTransport } : {}) });
+}
+
 /** One invocation from the existing lifecycle command; construction starts no scheduler. */
 export async function runScheduledRenewal(
   connectionString: string,
@@ -96,10 +103,7 @@ export async function runScheduledRenewal(
       || role.rolsuper !== false || role.rolbypassrls !== false) throw new Error('starter_runtime_connection_required');
     const now = options.now ?? (() => new Date().toISOString());
     const publicOrigin = options.publicOrigin ?? config.publicOrigin;
-    const env = options.email?.env ?? {};
-    const createTransport = options.email?.createTransport ?? (env.OPENLUP_EMAIL_MODE === 'test'
-      ? (await loadOwnedEmailModule().catch(() => undefined))?.createOwnedTestEmailTransport : undefined);
-    const delivery = createStoreEmailDelivery({ env, receipts, ...(createTransport ? { createTransport } : {}) });
+    const delivery = await scheduledEmail(receipts, options.email);
     const dispatch = await createPaidMailHost({
       delivery,
       executor: pool,
@@ -405,7 +409,7 @@ export async function loadDueProviderMethods(pool: Pick<pg.Pool, 'query'>, asOf:
 
 /** One bounded local scheduled invocation. No timer, HTTP mutation or settings seed. */
 export async function runScheduledCare(connectionString: string, config: StoreConfig, options: {
-  publicOrigin?: string; now?: () => string; capture?: PrivateCapture;
+  publicOrigin?: string; now?: () => string; capture?: PrivateCapture; email?: StoreEmailOptions;
 } = {}) {
   assertSubscriptionCare(config.renewal.subscriptionCare);
   if (!config.renewal.subscriptionCare.enabled) return { kind: 'refused' as const, code: 'disabled' };
@@ -429,8 +433,9 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
     const version: unknown = JSON.parse(readFileSync(metadata, 'utf8')).version;
     if (typeof version !== 'string') throw new Error('starter_care_artifact_required');
     const publicOrigin = config.publicOrigin ?? options.publicOrigin ?? 'http://127.0.0.1:4319';
-    const local = createLifecycleNoticeHost({ config, publicOrigin, withTransaction, capture, receipts });
-    const extra = createCareCapture({ config, publicOrigin, capture, receipts });
+    const email = await scheduledEmail(receipts, options.email);
+    const local = createLifecycleNoticeHost({ config, publicOrigin, withTransaction, capture, receipts, email });
+    const extra = createCareCapture({ config, publicOrigin, capture, receipts, email });
     const notices = createPostgresLifecycleMessages({ ...local, requireUpcomingCharge: true, bindOperator: extra.bindOperator,
       delivery: {
         send: command => command.recipientReference.startsWith('operator:') ? extra.delivery.send(command) : local.delivery.send(command),
@@ -439,7 +444,7 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
           return record && typeof record === 'object' && !Array.isArray(record) && record.kind === 'operator_escalation'
             ? extra.delivery.readReceipt(key) : local.delivery.readReceipt(key);
         },
-      }, withSession, dispatch: config.renewal.subscriptionCare.dispatch, recovered: config.renewal.subscriptionCare.recovered, notices: config.renewal.subscriptionCare.notices });
+      }, withSession, reconcileChanges: true, dispatch: config.renewal.subscriptionCare.dispatch, recovered: config.renewal.subscriptionCare.recovered, notices: config.renewal.subscriptionCare.notices });
     const winback = createPostgresSubscriptionWinback({ withSession, bind: extra.bindWinback, delivery: extra.delivery });
     return await withSession(async db => {
       const name = `subscription-care:${config.id}`;
@@ -451,11 +456,12 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
         if (!claim.acquired || !claim.runId) return { kind: 'refused' as const, code: 'busy' };
         try {
           const autoResume = await createPostgresSubscriptionAutoResume(pool).run(config.renewal.subscriptionCare.batchLimit, options.now?.());
-          const messages = await notices.run(config.renewal.subscriptionCare.batchLimit);
+          const deferred = email.mode === 'disabled' || email.mode === 'unavailable';
+          const messages = deferred ? { sent: 0, failed: 0, deferred: true } : await notices.run(config.renewal.subscriptionCare.batchLimit);
           const retention = await winback.run(config.renewal.subscriptionCare.batchLimit);
-          const result = { autoResume, messages, retention };
+          const result = { autoResume, messages, retention, emailMode: email.mode, ...(email.issue ? { emailIssue: email.issue } : {}) };
           await capture.writeOnce(`subscription-care-run:${claim.runId}`, JSON.parse(JSON.stringify(result)));
-          if (!await ledger.finishJobRun(name, claim.runId, invocation, autoResume.failed || messages.failed || retention.failed ? 'failed' : 'success', {
+          if (!await ledger.finishJobRun(name, claim.runId, invocation, email.issue || autoResume.failed || messages.failed || retention.failed ? 'failed' : 'success', {
             checked: autoResume.scanned + retention.scanned, updated: autoResume.resumed + messages.sent + retention.sent,
             failures: autoResume.failed + messages.failed + retention.failed, skipped: false,
           }, { countsAvailable: true })) throw new Error('starter_care_lease_lost');

@@ -603,7 +603,7 @@ if (command === 'refusals') {
         if (command === 'renewal') {
           result = await runScheduledRenewal(connectionString, config, { diagnostics, email: { env } });
         } else {
-          result = await runScheduledCare(connectionString, config, { publicOrigin });
+          result = await runScheduledCare(connectionString, config, { publicOrigin, email: { env } });
         }
         process.stdout.write(JSON.stringify(result) + '\n');
       }

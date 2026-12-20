@@ -1059,7 +1059,10 @@ The command invokes finite auto-resume, drains the native notice dispatcher and
 runs winback only. It creates no timer or HTTP endpoint. A session lock and the
 native job ledger exclude another care invocation. Message bodies and bounded
 run outcomes are private files in `.context/captured-messages`; native delivery
-receipts retain idempotency. No real email provider is active. Operator escalation
+receipts retain idempotency. The default uses private capture. See
+[subscription care ownership](docs/ownership.md#subscription-care-ownership)
+for preview steps, timing settings, receipt keys and the single-recipient
+test route. Operator escalation
 uses active native critical-notification recipients and a narrow binder containing
 only the notification, template and case references. Recipient provisioning remains
 the existing native operator capability, never a starter seed or a customer action.

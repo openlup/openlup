@@ -16,6 +16,11 @@ for (const config of Object.values(configurations)) {
     changed.leaseSeconds = 240; changed.recovery.activeGraceSeconds = 600;
     assertRenewalConfig(changed);
   });
+  test(`${config.id}: a supplied change notice translation must be complete`, () => {
+    const changed = structuredClone(config.renewal);
+    Object.assign(changed.notices.copy[changed.notices.locale], { changes: { address: 'Edited' } });
+    assert.throws(() => assertRenewalConfig(changed), /starter_locale_copy_missing: renewal.notices.copy.changes.parcel/);
+  });
   test(`${config.id}: unsafe renewal values refuse rather than coerce`, () => {
     for (const value of [0, 1, 59, 3601, -1, Infinity, 1.5, 2147483648]) {
       const changed = structuredClone(config.renewal);

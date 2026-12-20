@@ -403,7 +403,7 @@ startup.
 
 | Action | What happens | Refusal code |
 | --- | --- | --- |
-| Deliver paid-order receipts to real recipients | Private local capture is the default and does not establish delivery. The [opt-in test adapter](../concepts/starter-ownership.md#paid-order-messages-and-shipping) can send real email to one approved address. Subscription notices use separate local capture. | `starter_paid_mail_unavailable` for incomplete test settings |
+| Deliver paid-order receipts to real recipients | Private local capture is the default and does not establish delivery. The [opt-in test adapter](../concepts/starter-ownership.md#paid-order-messages-and-shipping) can send real email to one approved address. The separate care worker can use the same test adapter for subscription changes, reminders, stock delays and operator alerts. Dunning and winback remain private captures. | `starter_paid_mail_unavailable` for incomplete test settings |
 | Use paid-order mail capture as a general event dispatcher | The renewal pass selects paid receipts, shipment and return notices, confirmed refunds and available documents. A settlement event can remain pending independently. | Other events stay outside this worker |
 
 In capture mode a paid order with an emitted paid-mail event and contact

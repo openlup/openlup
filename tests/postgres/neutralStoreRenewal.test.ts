@@ -13,16 +13,19 @@ import { closePostgres, runPostgresContainer, waitForPostgresTcpReady, type Post
 import { pathToFileURL } from 'node:url';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { createPostgresTransactionalDeliveryStore } from '@openlup/platform/communications';
+import { createInMemoryEmailTransport, createPostgresTransactionalDeliveryStore } from '@openlup/platform/communications';
+import { createStoreEmailDelivery } from '../../examples/neutral-store/host/email-delivery.ts';
+import { createOwnedTestEmailTransport } from '../../examples/neutral-store/owned/email-transport.ts';
 import { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
-import { createLifecycleNoticeHost } from '../../examples/neutral-store/host/lifecycle-notices.ts';
+import { createCareCapture, createLifecycleNoticeHost } from '../../examples/neutral-store/host/lifecycle-notices.ts';
 import { expect, it, vi } from 'vitest';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
 import { sandboxRetryMethod } from '../../examples/neutral-store/host/renewal-review.ts';
 import { composeRenewalSandbox } from '../../examples/neutral-store/host/renewal-sandbox.ts';
 import { createRenewalJob, renewalLedgerReady, summarizeRenewalRun } from '../../examples/neutral-store/host/renewal-job.ts';
 import { readAccountRenewal } from '../../examples/neutral-store/host/account-renewal.ts';
-import { api, active, admin, deps, payments, executor, facts, inventory, now, retire, runtime, runtimeUrl, stock, transaction } from './subscriptionPublicRenewalFixture.js';
+import { binding, parcel, resizeForRenewal } from './subscriptionPublicRenewalCases.js';
+import { api, active, admin, deps, destinations, later, payments, executor, facts, inventory, now, retire, runtime, runtimeUrl, stock, transaction } from './subscriptionPublicRenewalFixture.js';
 
 // Native installation/pack takes its fixture's setup allowance. Case bounds are
 // measured independently below before the checkpoint; no hosted timing claim.
@@ -191,7 +194,8 @@ it.each(Object.values(configurations))('$id: scheduled host gates before claim a
   expect(runs[1]).toMatchObject({ status: 'success', checked: 1, updated: 1, metadata: { failures: 0, deferred: 0 } });
 }, 30000);
 
-it.each(Object.values(configurations))('$id: automatic notice freezes one private artifact and native grant, then reconciles accepted delivery after host reconstruction', async config => {
+it.each(Object.values(configurations).flatMap(config => [false, true].map(editName => ({ config, editName }))))(
+  '$config.id: automatic notice freezes one private artifact and native grant, then reconciles accepted delivery after host reconstruction (name edit $editName)', async ({ config, editName }) => {
   await retire(); await stock(1000);
   const purchase = await active(), d = await deps(purchase.subscriptionId, 'declined');
   await api.runOneAutomaticSubscriptionRenewal(d.input, d.due, now);
@@ -207,10 +211,19 @@ it.each(Object.values(configurations))('$id: automatic notice freezes one privat
   // Ancillary synthetic recipient metadata; money/case/notice facts use their writers.
   await admin.query('UPDATE public.clients SET country=$1 WHERE id=$2', ['ZZ', purchase.clientId]);
   const expectedLocale = config.id === 'coffee' ? 'pl' : 'en';
+  let edits = 0;
   const make = () => {
     const host = createLifecycleNoticeHost({ config: owned, publicOrigin: 'http://localhost:4319',
       withTransaction: transaction, capture: createPrivateCapture(directory), receipts });
-    return api.createPostgresLifecycleMessages({ ...host,
+    return api.createPostgresLifecycleMessages({ ...host, ...(editName ? { reconcileChanges: true } : {}),
+      async bind(notice, recipient) {
+        const bound = await host.bind(notice, recipient);
+        if (editName && notice.kind === 'payment_failed' && notice.subscriptionId === purchase.subscriptionId) {
+          await admin.query("UPDATE public.clients SET first_name='New name' WHERE id=$1", [purchase.clientId]);
+          edits++;
+        }
+        return bound;
+      },
       async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
     });
   };
@@ -226,6 +239,7 @@ it.each(Object.values(configurations))('$id: automatic notice freezes one privat
     const tokens = (await runtime.query('SELECT id,expires_at,revoked_at,xmin::text FROM public.commerce_checkout_recovery_tokens WHERE order_id=(SELECT order_id FROM public.subscription_retry_obligations WHERE subscription_id=$1)', [purchase.subscriptionId])).rows;
     expect(tokens).toHaveLength(1);
     await make().run(100);
+    expect(edits).toBe(editName ? 1 : 0);
     expect((await runtime.query('SELECT id,expires_at,revoked_at,xmin::text FROM public.commerce_checkout_recovery_tokens WHERE order_id=(SELECT order_id FROM public.subscription_retry_obligations WHERE subscription_id=$1)', [purchase.subscriptionId])).rows).toEqual(tokens);
     expect(JSON.stringify(await createPrivateCapture(directory).read(key)) === JSON.stringify(artifact)).toBe(true);
     expect((await runtime.query('SELECT status FROM public.subscriptions WHERE id=$1', [purchase.subscriptionId])).rows[0].status).toBe('active');
@@ -539,3 +553,551 @@ export default defineConfig({testDir:'../browser',testMatch:'renewal.proof.ts',w
     await rm(directory, { recursive: true, force: true }); await rm(configuration, { force: true });
   }
 }, 30_000);
+
+it('reconciles one notice per effective change, a paused renewal and a repaired method with guarded test delivery', async () => {
+  await retire();
+  const { subscriptionId, clientId } = await active();
+  const client = (await runtime.query('SELECT email,principal_id FROM public.clients WHERE id=$1', [clientId])).rows[0];
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  await mkdir('.context/scratch', { recursive: true });
+  const directory = await mkdtemp(resolve('.context/scratch/notice-care-'));
+  const capture = createPrivateCapture(directory);
+  const preview = createInMemoryEmailTransport();
+  const config = structuredClone(configurations.supplements!);
+  config.renewal.notices.locale = 'en';
+  const delivery = (allowed: string) => createStoreEmailDelivery({ receipts, env: { OPENLUP_EMAIL_MODE: 'test',
+    OPENLUP_EMAIL_TEST_RECIPIENT: allowed, OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic' },
+    createTransport: policy => createOwnedTestEmailTransport(policy, { providerKind: 'synthetic', sendTest: preview.send }) });
+  const run = async (afterBind?: (kind: string) => Promise<void>, limit = 100, allowed = client.email) => {
+    const host = createLifecycleNoticeHost({ config, publicOrigin: 'http://localhost:4319', withTransaction: transaction,
+      capture, receipts, email: delivery(allowed) });
+    return api.createPostgresLifecycleMessages({ ...host, reconcileChanges: true,
+      async bind(notice, recipient) {
+        if (notice.subscriptionId !== subscriptionId) throw new Error('unselected_notice');
+        const binding = await host.bind(notice, recipient);
+        await afterBind?.(notice.kind);
+        return binding;
+      },
+      async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
+    }).run(limit);
+  };
+  const apply = async (action: string, key = randomUUID()) => (await runtime.query(
+    'SELECT public.subscription_command_apply($1,$2,$3,$4,$5,$6,clock_timestamp(),$7) AS result',
+    [client.principal_id, clientId, key, subscriptionId, action, JSON.stringify(action === 'reactivate' ? { confirmedChargeTiming: true } : {}),
+      JSON.stringify(config.renewal.subscriptionCare.terms)])).rows[0].result;
+  try {
+    await admin.query("UPDATE public.subscriptions SET next_cycle_at=now()+interval '4 days',updated_at=now()-interval '6 days' WHERE id=$1", [subscriptionId]);
+    await runtime.query('SELECT public.dunning_lifecycle_renewal_reminder_enqueue(100)');
+    expect((await runtime.query('SELECT id FROM public.subscription_reminder_ledger WHERE subscription_id=$1', [subscriptionId])).rows).toHaveLength(1);
+    expect(await apply('pause')).toMatchObject({ status: 'applied' });
+    await admin.query("UPDATE public.subscription_pause_windows SET ends_at=now()+interval '2 days' WHERE subscription_id=$1", [subscriptionId]);
+    await run();
+    expect(preview.sent).toHaveLength(3);
+    const enrollment = preview.sent.find(message => message.subject.includes('enrollment'));
+    expect(enrollment?.text).toContain('Renewal cadence');
+    expect(enrollment?.text).not.toContain('Charge date');
+    expect(preview.sent.some(message => message.text?.includes('Pause ends'))).toBe(true);
+    const key = randomUUID();
+    const resume = await apply('resume', key);
+    expect(resume.status).toBe('applied');
+    expect((await apply('resume', key)).eventId).toBe(resume.eventId);
+    await run(); await run();
+    expect(preview.sent).toHaveLength(4);
+    expect(preview.sent[3]!.text).toContain('does not confirm payment');
+    const receipt = await receipts.readReceipt('subscription-notice:event:' + resume.eventId);
+    expect(receipt?.deliveryReference).toMatch(/^email:/);
+    await admin.query("UPDATE public.subscription_method_states SET health_state='method_missing' WHERE subscription_id=$1", [subscriptionId]);
+    await run(async kind => {
+      if (kind === 'subscription.renewal_at_risk') {
+        await admin.query("UPDATE public.subscription_method_states SET health_state='healthy' WHERE subscription_id=$1", [subscriptionId]);
+      }
+    });
+    expect(preview.sent).toHaveLength(4);
+    const warning = (await runtime.query("SELECT id,status FROM public.outbox_events WHERE aggregate_id=$1 AND event_type='subscription.notice.at_risk'", [subscriptionId])).rows;
+    expect(warning).toEqual([{ id: expect.any(String), status: 'processed' }]);
+    expect(await capture.read('subscription-notice:event:' + warning[0].id)).toBeNull();
+    for (const action of ['skip_next_cycle', 'cancel', 'reactivate']) {
+      expect(await apply(action)).toMatchObject({ status: 'applied' });
+      await run(); await run();
+    }
+    expect(preview.sent).toHaveLength(7);
+    expect(preview.sent[4]!.text).toContain('Next cycle');
+    expect(preview.sent[6]!.subject).toContain('reactivated');
+
+    // A pre-transport refusal freezes the warning. A contact edit must retire that key.
+    await admin.query("UPDATE public.subscriptions SET next_cycle_at=now()+interval '3 days' WHERE id=$1", [subscriptionId]);
+    await admin.query("UPDATE public.subscription_method_states SET health_state='mandate_not_chargeable_unattended' WHERE subscription_id=$1", [subscriptionId]);
+    await run(undefined, 100, 'other@example.invalid');
+    const frozen = (await runtime.query(`SELECT id FROM public.outbox_events WHERE aggregate_id=$1
+      AND event_type='subscription.notice.at_risk' AND status='pending'`, [subscriptionId])).rows[0];
+    const frozenKey = 'subscription-notice:event:' + frozen.id;
+    expect(await capture.read(frozenKey)).toMatchObject({ recipient: client.email });
+    await admin.query("UPDATE public.clients SET email=$2 WHERE id=$1", [clientId, randomUUID() + '@example.invalid']);
+    await run();
+    await admin.query("UPDATE public.clients SET email=$2 WHERE id=$1", [clientId, client.email]);
+    await run();
+    expect((await runtime.query("SELECT status FROM public.outbox_events WHERE id=$1", [frozen.id])).rows).toEqual([{ status: 'processed' }]);
+    expect(await delivery(client.email).read(frozenKey)).toBeNull();
+    expect(await receipts.readReceipt(frozenKey)).toMatchObject({ state: 'failed', attemptCount: 1 });
+    expect(preview.sent).toHaveLength(7);
+
+    // A warning displaced from the scan's first page during binding remains eligible.
+    const other = await active();
+    await admin.query("UPDATE public.subscriptions SET next_cycle_at=date_trunc('milliseconds',now())+interval '96 hours' WHERE id=$1", [subscriptionId]);
+    await admin.query("UPDATE public.subscriptions SET next_cycle_at=now()+interval '3 days' WHERE id=$1", [other.subscriptionId]);
+    // The day and cause still match even when the new instant differs below JS Date precision.
+    let movedTo: string | undefined;
+    const deferred = await run(async kind => {
+      if (kind === 'subscription.renewal_at_risk') {
+        movedTo = (await admin.query(`UPDATE public.subscriptions SET next_cycle_at=next_cycle_at+interval '1 microsecond'
+          WHERE id=$1 RETURNING to_char(next_cycle_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS instant`, [subscriptionId])).rows[0].instant;
+      }
+    });
+    expect(deferred.requeued).toBe(1);
+    const pending = (await runtime.query(`SELECT id FROM public.outbox_events WHERE aggregate_id=$1
+      AND event_type='subscription.notice.at_risk' AND status='pending'`, [subscriptionId])).rows;
+    expect(pending).toHaveLength(1);
+    const pendingKey = 'subscription-notice:event:' + pending[0].id;
+    expect(await capture.read(pendingKey)).toBeNull();
+    expect(await receipts.readReceipt(pendingKey)).toBeNull();
+    expect(preview.sent).toHaveLength(7);
+    await run(async kind => {
+      if (kind === 'subscription.renewal_at_risk') {
+        await admin.query("UPDATE public.subscription_method_states SET health_state='method_missing' WHERE subscription_id=$1", [other.subscriptionId]);
+      }
+    }, 1);
+    expect(preview.sent[7]?.text).toContain('sekcja=payments');
+    await admin.query("UPDATE public.subscription_method_states SET health_state='healthy' WHERE subscription_id=$1", [other.subscriptionId]);
+    await run();
+    expect(preview.sent).toHaveLength(8);
+    expect(preview.sent[7]?.text).toContain(movedTo);
+    expect(await receipts.readReceipt(pendingKey)).toMatchObject({ state: 'accepted', attemptCount: 1 });
+    await admin.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at+interval '24 hours' WHERE id=$1", [subscriptionId]);
+    try {
+      await run(async kind => {
+        if (kind === 'subscription.renewal_at_risk') {
+          await admin.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at+interval '1 microsecond' WHERE id=$1", [subscriptionId]);
+          await admin.query("INSERT INTO public.communication_delivery_controls(control_key,enabled) VALUES('subscription-renewal-at-risk',false)");
+        }
+      });
+    } finally { await admin.query("DELETE FROM public.communication_delivery_controls WHERE control_key='subscription-renewal-at-risk'"); }
+    await run();
+    expect((await runtime.query(`SELECT payload->>'outcome' AS outcome FROM public.outbox_events
+      WHERE aggregate_id=$1 AND event_type='subscription.notice.at_risk_outcome'`, [subscriptionId])).rows)
+      .toEqual([{ outcome: 'disabled' }]);
+    expect(preview.sent).toHaveLength(8);
+    await admin.query("UPDATE public.subscription_method_states SET health_state='healthy' WHERE subscription_id=$1", [subscriptionId]);
+
+    const pause = await apply('pause');
+    expect(pause.status).toBe('applied');
+    await run(undefined, 100, 'other@example.invalid');
+    const pauseKey = 'subscription-notice:event:' + pause.eventId;
+    expect(await capture.read(pauseKey)).toMatchObject({ kind: 'subscription.paused' });
+    await admin.query("UPDATE public.subscription_pause_windows SET ends_at=now()+interval '20 days' WHERE event_id=$1", [pause.eventId]);
+    await run();
+    expect(preview.sent).toHaveLength(8);
+    expect(await delivery(client.email).read(pauseKey)).toBeNull();
+    expect((await runtime.query(`SELECT payload->>'reason' AS reason FROM public.outbox_events
+      WHERE aggregate_id=$1 AND event_type='subscription.notice.suppressed' AND payload->>'sourceId'=$2`,
+    [subscriptionId, pause.eventId])).rows).toEqual([{ reason: 'notice_capture_obsolete' }]);
+    expect(await receipts.readReceipt(pauseKey)).toMatchObject({ state: 'failed', attemptCount: 1 });
+
+    // Supersede a cancellation during binding, then suppress the reactivation at the recipient owner.
+    expect(await apply('resume')).toMatchObject({ status: 'applied' });
+    await run();
+    expect(preview.sent).toHaveLength(9);
+    const cancel = await apply('cancel');
+    expect(cancel.status).toBe('applied');
+    let reactivated: string | undefined;
+    await run(async kind => {
+      if (kind === 'subscription.cancelled') reactivated = (await apply('reactivate')).eventId;
+    });
+    expect(reactivated).toBeTruthy();
+    expect(preview.sent).toHaveLength(9);
+    await run(async kind => {
+      if (kind === 'subscription.resumed') {
+        // A real denial wins even when both the contact and rendered date drift.
+        const email = randomUUID() + '@example.invalid';
+        await admin.query('UPDATE public.clients SET email=$2 WHERE id=$1', [clientId, email]);
+        await admin.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at+interval '1 hour' WHERE id=$1", [subscriptionId]);
+        await admin.query("SELECT public.communications_record_recipient_consent($1,'transactional','suppressed',now())",
+          [createHash('sha256').update(email).digest('hex')]);
+      }
+    });
+    expect((await runtime.query("SELECT reason FROM public.subscription_notice_refusals WHERE source_id=$1", [reactivated])).rows)
+      .toEqual([{ reason: 'notice_policy_refused' }]);
+    await admin.query('UPDATE public.clients SET email=$2 WHERE id=$1', [clientId, client.email]);
+    await run();
+    expect(preview.sent).toHaveLength(9);
+  } finally { await receipts.close(); await rm(directory, { recursive: true, force: true }); }
+}, 30000);
+
+it('captures one effective package, stock and parcel notice per source across both actor roles', async () => {
+  await retire(); await stock(0);
+  const f = await active();
+  const client = (await runtime.query('SELECT principal_id FROM public.clients WHERE id=$1', [f.clientId])).rows[0];
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  await mkdir('.context/scratch', { recursive: true });
+  const dir = await mkdtemp(resolve('.context/scratch/notice-care-'));
+  const capture = createPrivateCapture(dir);
+  const config = structuredClone(configurations.supplements!);
+  config.renewal.notices.locale = 'en';
+  const run = async (afterBind?: (kind: string) => Promise<void>) => {
+    const host = createLifecycleNoticeHost({ config, publicOrigin: 'http://localhost:4319', withTransaction: transaction, capture, receipts });
+    const worker = api.createPostgresLifecycleMessages({ ...host, reconcileChanges: true,
+      async bind(notice, recipient) {
+        const bound = await host.bind(notice, recipient);
+        if (notice.subscriptionId === f.subscriptionId) await afterBind?.(notice.kind);
+        return bound;
+      },
+      async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
+    });
+    const result = await worker.run(100);
+    if (!afterBind) await worker.run(100);
+    return result;
+  };
+  const verify = async (key: string, text: string) => {
+    expect(await capture.read(key)).toMatchObject({ body: expect.stringContaining(text), clientId: f.clientId });
+    expect(await receipts.readReceipt(key)).toMatchObject({ state: 'accepted', attemptCount: 1 });
+  };
+  try {
+    const activation = (await runtime.query("SELECT id FROM public.subscription_events WHERE subscription_id=$1 AND event_type='subscription.activated'", [f.subscriptionId])).rows[0];
+    const activationKey = 'subscription-notice:event:' + activation.id;
+    await run(async kind => { if (kind === 'subscription.created') await resizeForRenewal(f); });
+    expect(await capture.read(activationKey)).toBeNull();
+    expect(await receipts.readReceipt(activationKey)).toBeNull();
+    await run();
+    await verify(activationKey, 'recurring total 300');
+    const resize = (await runtime.query("SELECT id FROM public.subscription_events WHERE subscription_id=$1 AND event_type='subscription.customer_self_service.resize_bundle'", [f.subscriptionId])).rows[0];
+    const d = await deps(f.subscriptionId, 'succeeded');
+    expect(await binding(d, () => now).services.run()).toMatchObject({ renewals: [{ reason: 'inventory_unavailable' }] });
+    const wait = (await runtime.query('SELECT id,cycle_number,renewal_operation_id FROM public.subscription_stock_wait_cases WHERE subscription_id=$1', [f.subscriptionId])).rows[0];
+    await run();
+    await verify('subscription-notice:event:' + resize.id, 'Package updated');
+    const bundle = (await admin.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload)
+      VALUES($1,'subscription.bundle_template_changed',$2,'{"templateVersion":3}') RETURNING id`, [f.subscriptionId, randomUUID()])).rows[0];
+    await run();
+    await verify('subscription-notice:event:' + bundle.id, 'Package updated');
+    await verify('subscription_stock_wait:' + wait.id + ':started', 'Cycle #' + wait.cycle_number);
+    await stock(1000);
+    const worker = binding(d, () => later);
+    expect(await worker.services.run()).toMatchObject({ renewals: [{ status: 'succeeded' }] });
+    const order = (await runtime.query('SELECT id FROM public.commerce_orders WHERE renewal_operation_id=$1', [wait.renewal_operation_id])).rows[0];
+    const shipment = await parcel(order.id);
+    expect(await worker.realizationAdmitted(order.id)).toMatchObject({ state: 'resumed' });
+    await admin.query("UPDATE public.fulfillment_shipments SET status='handed_over',handed_over_at=now() WHERE id=$1", [shipment]);
+    const port = destinations.createPostgresDestinationPort(runtime);
+    const before = await port.read('shipment', shipment);
+    const operator = randomUUID();
+    await admin.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)", [operator, operator + '@example.invalid']);
+    await admin.query("INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at) VALUES($1,'admin','active','legacy',now())", [operator]);
+    await admin.query('INSERT INTO public.platform_communication_operators(principal_id,active) VALUES($1,true)', [operator]);
+    await admin.query("UPDATE public.subscriptions SET next_cycle_at=now()+interval '28 days' WHERE id=$1", [f.subscriptionId]);
+    await run();
+    await verify('subscription_stock_wait:' + wait.id + ':resumed', 'stock delay has ended');
+    for (const actor of [client.principal_id, operator]) {
+      const key = randomUUID(), address = { newAddress: { recipientName: 'Future only', line1: 'Future lane', city: 'Fixture', postalCode: '00000', country: 'ZZ' } };
+      const edit = async () => (await (actor === operator
+        ? runtime.query('SELECT public.customer_support_change_shipping_destination($1,$2,$3,2,$4,now()) AS result', [actor, f.subscriptionId, address, key])
+        : runtime.query('SELECT public.subscription_change_shipping_destination($1,$2,$3,$4,$5,2,now()) AS result', [actor, f.clientId, key, f.subscriptionId, address]))).rows[0].result;
+      const result = await edit();
+      expect(result).toMatchObject({ outcome: 'applied_from_next_parcel', replayed: false });
+      expect(await edit()).toMatchObject({ replayed: true });
+      let moved = false;
+      const resultAfterBind = await run(async kind => {
+        if (kind === 'subscription.address_changed') {
+          if (actor !== operator) await admin.query("UPDATE public.clients SET first_name='New name' WHERE id=$1", [f.clientId]);
+          moved = (await runtime.query(`SELECT public.subscription_command_apply($1,$2,$3,$4,
+            'skip_next_cycle','{}',clock_timestamp(),$5)->>'status' AS status`, [client.principal_id, f.clientId,
+          randomUUID(), f.subscriptionId, JSON.stringify(config.renewal.subscriptionCare.terms)])).rows[0].status === 'applied';
+        }
+      });
+      expect(moved).toBe(true);
+      const event = (await runtime.query("SELECT id FROM public.subscription_events WHERE subscription_id=$1 AND payload->>'actorId'=$2 AND event_type='subscription.customer_self_service.change_shipping_address'", [f.subscriptionId, actor])).rows;
+      expect(event).toHaveLength(1);
+      const noticeKey = 'subscription-notice:event:' + event[0].id;
+      if (actor !== operator) {
+        expect(resultAfterBind.requeued).toBe(1);
+        expect(await capture.read(noticeKey)).toBeNull();
+        expect(await receipts.readReceipt(noticeKey)).toBeNull();
+        expect((await runtime.query('SELECT reason FROM public.subscription_notice_refusals WHERE source_id=$1', [event[0].id])).rows).toEqual([]);
+      }
+      await run();
+      await verify(noticeKey, 'next parcel');
+      expect(await capture.read(noticeKey)).toMatchObject({
+        body: expect.not.stringMatching(/Next cycle|subscription status:/),
+      });
+      expect(await port.read('shipment', shipment)).toEqual(before);
+    }
+    expect((await runtime.query('SELECT status FROM public.outbox_events WHERE aggregate_id=$1', [wait.id])).rows)
+      .toEqual([{ status: 'processed' }, { status: 'processed' }]);
+  } finally { await receipts.close(); await rm(dir, { recursive: true, force: true }); }
+}, 30000);
+
+it.each(['normal', 'disabled before bind', 'disabled during bind', 'payment changed', 'unavailable evidence'])(
+  'delivers only the critical case reference to the configured operator once (%s)', async stage => {
+  await retire();
+  const id = randomUUID(), email = id + '@example.invalid';
+  await admin.query("INSERT INTO public.notification_recipients(id,email,notification_type) VALUES($1,$2,'commerce_payment_critical')", [id, email]);
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  await mkdir('.context/scratch', { recursive: true });
+  const dir = await mkdtemp(resolve('.context/scratch/notice-care-'));
+  const capture = createPrivateCapture(dir);
+  const preview = createInMemoryEmailTransport();
+  try {
+    const f = await active();
+    const caseId = randomUUID();
+    await admin.query('INSERT INTO public.subscription_dunning_cases(id,subscription_id,client_id,idempotency_key) VALUES($1,$2,$3,$4)',
+      [caseId, f.subscriptionId, f.clientId, 'case:' + caseId]);
+    await runtime.query("SELECT public.dunning_lifecycle_queue_notice($1::uuid,'payment_failed','subscription-payment-failed-1',1,NULL)", [caseId]);
+    const transport = createStoreEmailDelivery({ receipts, env: { OPENLUP_EMAIL_MODE: 'test',
+      OPENLUP_EMAIL_TEST_RECIPIENT: email, OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic' },
+      createTransport: policy => createOwnedTestEmailTransport(policy, { providerKind: 'synthetic', sendTest: preview.send }) });
+    const send = vi.spyOn(transport, 'send');
+    const input = { config: configurations.supplements!, publicOrigin: 'http://localhost:4319', capture, receipts, email: transport };
+    const host = createLifecycleNoticeHost({ ...input, withTransaction: transaction });
+    // Lose the native acceptance write only. The email store keeps the actual receipt.
+    const extra = createCareCapture({ ...input, receipts: stage === 'normal' ? receipts
+      : { ...receipts, async recordAccepted() { throw new Error('write_lost'); } } });
+    const disable = () => admin.query("INSERT INTO public.communication_delivery_controls(control_key,enabled) VALUES('subscription-payment-failed-operator',false)");
+    let retry = false;
+    const worker = api.createPostgresLifecycleMessages({ reconcileChanges: true, hasPriorAttempt: host.hasPriorAttempt,
+      async bindOperator(notice, recipient) {
+        const bound = await extra.bindOperator(notice, recipient);
+        if (retry && stage === 'payment changed') await admin.query('UPDATE public.subscription_dunning_cases SET retry_attempt=2 WHERE id=$1', [caseId]);
+        else if (retry) await disable();
+        return bound;
+      },
+      async bind() { throw new Error('unselected_notice'); }, delivery: extra.delivery,
+      async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
+    });
+    await worker.run(100);
+    retry = true;
+    if (stage !== 'normal') {
+      const row = async () => (await runtime.query(`SELECT id,status,error,claim_token,attempt_count,lease_expires_at>now() AS leased
+        FROM public.subscription_dunning_notifications WHERE case_id=$1 AND recipient_kind='operator'`, [caseId])).rows[0];
+      const first = await row();
+      expect(first).toMatchObject({ status: 'sending', leased: true, attempt_count: 1 });
+      const key = 'subscription-notice:dunning:' + first.id;
+      const evidence = await transport.read(key);
+      expect(evidence?.state).toBe('accepted');
+      expect(await receipts.readReceipt(key)).toBeNull();
+      const expire = () => admin.query("UPDATE public.subscription_dunning_notifications SET lease_expires_at=now()-interval '1 second' WHERE id=$1", [first.id]);
+      if (stage === 'disabled before bind' || stage === 'unavailable evidence') await disable();
+      if (stage === 'unavailable evidence') {
+        await expire();
+        vi.spyOn(transport, 'read').mockResolvedValueOnce({ state: 'unavailable' });
+        await worker.run(100);
+        const pending = await row();
+        expect(pending).toMatchObject({ status: 'sending', leased: true, attempt_count: 2, claim_token: expect.any(String) });
+        expect(pending.claim_token).not.toBe(first.claim_token);
+      }
+      await expire();
+      const stopped = await worker.run(100);
+      expect(await row()).toMatchObject({ status: 'failed', error: 'notice_reconciliation_required_manual_review', claim_token: null, leased: null });
+      const replay = await worker.run(100);
+      expect(stopped.failed).toBe(replay.failed + 1);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(preview.sent).toHaveLength(1);
+      expect(await transport.read(key)).toEqual(evidence);
+      expect(await receipts.readReceipt(key)).toBeNull();
+      return;
+    }
+    await worker.run(100);
+    expect(preview.sent).toHaveLength(1);
+    expect(preview.sent[0]!.to).toBe(email);
+    expect(preview.sent[0]!.text).toContain(caseId);
+    expect(preview.sent[0]!.text).not.toContain(f.clientId);
+    expect((await runtime.query("SELECT status,delivery_ref FROM public.subscription_dunning_notifications WHERE case_id=$1 AND recipient_kind='operator'", [caseId])).rows)
+      .toEqual([{ status: 'sent', delivery_ref: expect.stringMatching(/^email:/) }]);
+    await admin.query('UPDATE public.subscription_dunning_cases SET retry_attempt=2 WHERE id=$1', [caseId]);
+    await runtime.query("SELECT public.subscription_dunning_queue_operator_notices($1,'payment_failed',2)", [caseId]);
+    await worker.run(100);
+    expect(preview.sent).toHaveLength(1);
+    expect((await runtime.query(`SELECT status FROM public.subscription_dunning_notifications
+      WHERE case_id=$1 AND recipient_kind='operator' AND retry_attempt=2`, [caseId])).rows).toEqual([{ status: 'skipped' }]);
+  } finally {
+    await admin.query("DELETE FROM public.communication_delivery_controls WHERE control_key='subscription-payment-failed-operator'");
+    await admin.query('UPDATE public.notification_recipients SET active=false WHERE id=$1', [id]);
+    await receipts.close(); await rm(dir, { recursive: true, force: true });
+  }
+}, 30000);
+
+it.each([
+  ['refused', 'event', 'before bind', 3],
+  ['unknown', 'event', 'before bind', 1],
+  ['unknown', 'reminder', 'before bind', 5],
+  ['unknown', 'reminder', 'after bind', 11],
+  ['unknown', 'reminder', 'after contact', 9],
+  ['unknown', 'event', 'disabled', 7],
+] as const)('retires a changed recipient after email outcome %s for %s (%s) without blocking the next confirmation', async (outcome, source, stage, index) => {
+  await retire();
+  const { subscriptionId, clientId } = await active();
+  const original = (await runtime.query('SELECT email FROM public.clients WHERE id=$1', [clientId])).rows[0].email;
+  const updated = randomUUID() + '@example.invalid';
+  // Sort these two notices ahead of unrelated work from the shared installation.
+  const id = (n: number) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
+  const first = id(index), second = id(index + 1);
+  await admin.query(`INSERT INTO public.subscription_events(id,subscription_id,event_type,idempotency_key,payload)
+    SELECT id,$1,'subscription.customer_self_service.change_shipping_address',id::text,'{"outcome":"applied"}'
+    FROM unnest($2::uuid[]) AS id`, [subscriptionId, source === 'reminder' ? [second] : [first, second]]);
+  const key = 'subscription-notice:' + source + ':' + first, next = 'subscription-notice:event:' + second;
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  const dir = await mkdtemp(resolve('.context/scratch/notice-care-'));
+  const capture = createPrivateCapture(dir);
+  const preview = createInMemoryEmailTransport();
+  const errors: unknown[] = [];
+  const move = () => admin.query('UPDATE public.clients SET email=$2 WHERE id=$1', [clientId, updated]);
+  const controls = ['subscription-renewal-at-risk', ...(stage === 'disabled' ? ['subscription-address-changed'] : [])];
+  const enable = () => admin.query('DELETE FROM public.communication_delivery_controls WHERE control_key=ANY($1::text[])', [controls]);
+  const run = async (allowed: string, unavailable = false) => {
+    const email = createStoreEmailDelivery({ receipts, env: { OPENLUP_EMAIL_MODE: 'test',
+      OPENLUP_EMAIL_TEST_RECIPIENT: allowed, OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic' },
+      createTransport: policy => createOwnedTestEmailTransport(policy, { providerKind: 'synthetic', async sendTest(message) {
+        const response = await preview.send(message);
+        if (message.to === updated) return response;
+        if (outcome === 'unknown') throw new Error('lost_ack');
+        return { outcome: { ...response.outcome, ok: false, httpStatus: 422, resendId: null }, providerResponse: {} };
+      } }) });
+    if (unavailable) email.read = async () => ({ state: 'unavailable' });
+    const host = createLifecycleNoticeHost({ config: configurations.supplements!, publicOrigin: 'http://localhost:4319',
+      withTransaction: transaction, capture, email,
+      // Model a crash after the email claim but before recording the native failure.
+      receipts: outcome === 'unknown' ? { ...receipts, async recordFailed() { throw new Error('write_lost'); } } : receipts });
+    let bound = false;
+    return api.createPostgresLifecycleMessages({ ...host, reconcileChanges: true, requireUpcomingCharge: true,
+      onError(context, error) { if (context.id === first) errors.push(error); },
+      async bind(notice, target) {
+        const command = await host.bind(notice, target);
+        bound = allowed === updated && notice.id === first;
+        if (bound && stage === 'after bind') await move();
+        return command;
+      },
+      async withSession(work) {
+        const db = await runtime.connect();
+        try {
+          return await work({ async query(sql, params) {
+            const result = await db.query(sql, params);
+            // Change the mailbox after the worker reads contact, before the final projection.
+            if (bound && stage === 'after contact' && sql.includes('WHERE public.communications_notification_control_enabled')) {
+              await move();
+            }
+            return result;
+          } });
+        } finally { db.release(); }
+      },
+    }).run(1);
+  };
+  try {
+    // The warning uses a separate lock and outbox, but shares the same frozen recipient.
+    await admin.query("UPDATE public.subscriptions SET next_cycle_at=now()+interval '3 days' WHERE id=$1", [subscriptionId]);
+    await admin.query("UPDATE public.subscription_method_states SET health_state='method_missing' WHERE subscription_id=$1", [subscriptionId]);
+    if (source === 'reminder') await admin.query(`INSERT INTO public.subscription_reminder_ledger(id,subscription_id,reminder_kind,reminder_day,renewal_at)
+      SELECT $2::uuid,id,'renewal_due_soon',(next_cycle_at AT TIME ZONE 'UTC')::date,next_cycle_at
+      FROM public.subscriptions WHERE id=$1`, [subscriptionId, first]);
+    await run(original);
+    const warning = (await runtime.query(`SELECT id FROM public.outbox_events WHERE aggregate_id=$1
+      AND event_type='subscription.notice.at_risk' AND status='pending'`, [subscriptionId])).rows[0];
+    const warningKey = 'subscription-notice:event:' + warning.id;
+    const frozen = await capture.read(key), outer = await receipts.readReceipt(key);
+    expect(frozen).toMatchObject({ recipient: original });
+    expect(outer).toEqual(outcome === 'unknown' ? null : expect.objectContaining({ state: 'failed', attemptCount: 1 }));
+    const providerKey = 'store-email:' + createHash('sha256').update(key).digest('hex');
+    const provider = await receipts.readReceipt(providerKey);
+    expect(provider).toMatchObject({ state: 'failed', errorCode: 'email_delivery_' + outcome });
+    if (stage === 'before bind' || stage === 'disabled') await move();
+    if (stage !== 'before bind') await admin.query(`INSERT INTO public.communication_delivery_controls(control_key,enabled)
+      SELECT key,false FROM unnest($1::text[]) AS key`, [controls]);
+    await run(updated, true);
+    expect((await runtime.query('SELECT reason FROM public.subscription_notice_refusals WHERE source_id=$1', [first])).rows).toEqual([]);
+    expect(await receipts.readReceipt(next)).toBeNull();
+    errors.length = 0;
+    const stopped = await run(updated);
+    expect(stopped.failed).toBeGreaterThanOrEqual(2);
+    expect(errors).toEqual([expect.objectContaining({ message: 'subscription_notice_reconciliation_required' })]);
+    if (stage !== 'before bind') await enable();
+    await run(updated);
+    expect(await receipts.readReceipt(next)).toMatchObject({ state: 'accepted', attemptCount: 1 });
+    expect(preview.sent.map(message => message.to)).toEqual([original, original, updated]);
+    expect((await runtime.query('SELECT status FROM public.outbox_events WHERE id=$1', [warning.id])).rows)
+      .toEqual([{ status: 'processed' }]);
+    expect(await receipts.readReceipt(warningKey)).toEqual(outcome === 'unknown' ? null : expect.objectContaining({ state: 'failed', attemptCount: 1 }));
+    expect(await receipts.readReceipt(providerKey)).toEqual(provider);
+    expect(await receipts.readReceipt(key)).toEqual(outer);
+    expect(await capture.read(key)).toEqual(frozen);
+    if (stage === 'disabled') {
+      expect((await runtime.query('SELECT reason FROM public.subscription_notice_refusals WHERE source_id=$1', [first])).rows)
+        .toEqual([{ reason: 'notice_policy_refused' }]);
+    } else expect((await runtime.query(`SELECT payload->>'reason' AS reason FROM public.outbox_events
+      WHERE aggregate_id=$1 AND event_type='subscription.notice.suppressed' AND payload->>'sourceId'=$2`,
+    [subscriptionId, first])).rows).toEqual([{ reason: stage === 'before bind' ? 'notice_capture_obsolete' : 'renewal_capture_obsolete' }]);
+  } finally {
+    if (stage !== 'before bind') await enable();
+    await receipts.close(); await rm(dir, { recursive: true, force: true });
+  }
+}, 30000);
+
+it.each(['accepted', 'refused', 'unknown'])('counts only durable email acceptance when a warning moves to another UTC day after %s', async outcome => {
+  await retire();
+  const { subscriptionId, clientId } = await active();
+  const recipient = (await runtime.query('SELECT email FROM public.clients WHERE id=$1', [clientId])).rows[0].email;
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  const dir = await mkdtemp(resolve('.context/scratch/notice-care-'));
+  const capture = createPrivateCapture(dir);
+  const preview = createInMemoryEmailTransport();
+  const email = createStoreEmailDelivery({ receipts, env: { OPENLUP_EMAIL_MODE: 'test',
+    OPENLUP_EMAIL_TEST_RECIPIENT: recipient, OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic' },
+    createTransport: policy => createOwnedTestEmailTransport(policy, { providerKind: 'synthetic', async sendTest(message) {
+      const response = await preview.send(message);
+      if (preview.sent.length === 1 && outcome === 'unknown') throw new Error('lost_ack');
+      if (preview.sent.length === 1 && outcome === 'refused') {
+        return { outcome: { ...response.outcome, ok: false, httpStatus: 422, resendId: null }, providerResponse: {} };
+      }
+      return response;
+    } }) });
+  const send = vi.spyOn(email, 'send');
+  const run = async (loseWrite = false) => {
+    const host = createLifecycleNoticeHost({ config: configurations.supplements!, publicOrigin: 'http://localhost:4319',
+      withTransaction: transaction, capture, email,
+      receipts: loseWrite ? { ...receipts, async recordAccepted() { throw new Error('write_lost'); } } : receipts });
+    return api.createPostgresLifecycleMessages({ ...host, reconcileChanges: true, notices: { atRiskMaxDaysPerCause: 1 },
+      async bind(notice, target) {
+        if (notice.subscriptionId !== subscriptionId || notice.kind !== 'subscription.renewal_at_risk') throw new Error('unselected_notice');
+        return host.bind(notice, target);
+      },
+      async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
+    }).run(1);
+  };
+  const warnings = async () => (await runtime.query(`SELECT id,status FROM public.outbox_events WHERE aggregate_id=$1
+    AND event_type='subscription.notice.at_risk' ORDER BY created_at`, [subscriptionId])).rows;
+  try {
+    await admin.query("UPDATE public.subscriptions SET next_cycle_at=now()+interval '3 days' WHERE id=$1", [subscriptionId]);
+    await admin.query("UPDATE public.subscription_method_states SET health_state='method_missing' WHERE subscription_id=$1", [subscriptionId]);
+    await run(true);
+    const [first] = await warnings();
+    expect(first.status).toBe('pending');
+    const key = 'subscription-notice:event:' + first.id;
+    const evidence = await email.read(key);
+    expect(evidence?.state).toBe(outcome);
+    const prior = await receipts.readReceipt(key);
+    expect(prior).toEqual(outcome === 'accepted' ? null : expect.objectContaining({ state: 'failed' }));
+    await admin.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at+interval '24 hours' WHERE id=$1", [subscriptionId]);
+    if (outcome === 'accepted') {
+      vi.spyOn(email, 'read').mockResolvedValueOnce({ state: 'unavailable' });
+      await run();
+      expect(await warnings()).toEqual([first]);
+      expect(await receipts.readReceipt(key)).toBeNull();
+    }
+    await run(); await run();
+    expect(send).toHaveBeenCalledTimes(outcome === 'accepted' ? 1 : 2);
+    expect(preview.sent).toHaveLength(outcome === 'accepted' ? 1 : 2);
+    expect(await email.read(key)).toEqual(evidence);
+    if (outcome === 'accepted') {
+      expect(await warnings()).toEqual([{ id: first.id, status: 'processed' }]);
+      expect(await receipts.readReceipt(key)).toMatchObject({ ...evidence, attemptCount: 1 });
+    } else {
+      expect(await receipts.readReceipt(key)).toEqual(prior);
+      expect(await warnings()).toEqual([first, { id: expect.any(String), status: 'processed' }]);
+    }
+  } finally { await receipts.close(); await rm(dir, { recursive: true, force: true }); }
+}, 30000);

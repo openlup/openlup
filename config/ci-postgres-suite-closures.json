@@ -785,7 +785,9 @@
     ],
     "tests/postgres/neutralStoreRenewal.test.ts": [
       "@starter",
+      "packages/core/docs/guide/upgrade/database-migrations.md",
       "tests/postgres/subscriptionPublicRenewal.worker.mjs",
+      "tests/postgres/subscriptionPublicRenewalCases.ts",
       "tests/postgres/subscriptionPublicRenewalFixture.ts"
     ],
     "tests/postgres/neutralStoreRenewalPolicy.test.ts": [

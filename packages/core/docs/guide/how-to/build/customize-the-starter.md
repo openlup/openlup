@@ -1618,6 +1618,12 @@ both `renewal` and `checkout-recovery` can send real order mail to one approved
 address. The host can also send sign-in messages to that address.
 Invoking `renewal` with `--diagnostics` still runs the pass and reports
 `paidMail.emailMode` and any configuration error in `paidMail.emailIssue`.
+The same test route applies to subscription changes, upcoming reminders,
+payment method warnings, stock delays and operator escalation in `care`.
+Check `emailMode` and `emailIssue` in its result. Disabled or unavailable
+delivery defers the notice batch. Auto-resume and the private winback pass
+still run. Find timing and warning caps with
+`npm run settings -- show renewal.subscriptionCare.notices --json`.
 
 `owned/renewal.config.ts` controls renewal enablement, population, retry timing,
 batch limits and leases. Startup requires exactly three `retryBackoffHours`
