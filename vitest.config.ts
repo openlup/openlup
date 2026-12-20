@@ -88,7 +88,7 @@ const DOCKER_REQUIRING_ROOT_SUITES = [
 ] as const;
 // Suites that call worker_threads-unsupported Node APIs (`process.chdir` or
 // `process.umask`), mutate process-wide `TZ` (Node.js worker_threads ignore
-// dynamic `process.env.TZ` tzset() updates), or rely on per-process
+// dynamic `TZ` environment tzset() updates), or rely on per-process
 // `${process.pid}` Docker container names stay on the `forks` pool while the
 // remaining ~2,380 root suites run on `threads`.
 const NODE_FORKS_COMPAT_FILES = [
