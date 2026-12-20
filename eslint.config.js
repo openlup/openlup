@@ -3,6 +3,7 @@ import globals from "globals";
 import reactHooks from "eslint-plugin-react-hooks";
 import reactRefresh from "eslint-plugin-react-refresh";
 import tseslint from "typescript-eslint";
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { env as processEnvironment } from "node:process";
@@ -12,10 +13,11 @@ import { forbiddenManagedPlatformEntry, ownedClientExcludedDirectories, ownedCli
 
 const tsconfigRootDir = path.dirname(fileURLToPath(import.meta.url));
 
-// Import boundaries. They use ESLint core rules only: `no-restricted-imports`
-// for static imports and re-exports, `no-restricted-syntax` for literal loads.
-// Both rules replace, not merge, their options when two config objects match a
-// file, so each file set below gets one complete list:
+// Import boundaries. Outside `packages/` (4 small config blocks), ESLint core
+// rules enforce static (`no-restricted-imports`) and literal dynamic loads
+// (`no-restricted-syntax`). Inside `packages/`, the `openlup/import-boundaries`
+// plugin rule below computes depth and platform module per file in O(1).
+// Each file set below gets one complete boundary definition:
 //   1. outside packages/: a package is reached only through its declared exports;
 //   2. domain code: additionally no provider SDK and no adapter, infra, runtime
 //      or route-composition code (tests may compose a domain with an adapter);
@@ -394,10 +396,19 @@ function resolvePlatformSourcePlan(rel, graph) {
 const extractStaticString = (node) => (node?.type === "Literal" && typeof node.value === "string") ? node.value
   : (node?.type === "TemplateLiteral" && node.expressions.length === 0 && node.quasis.length === 1) ? (node.quasis[0].value.cooked ?? null) : null;
 
+const digestFiles = (files) => files
+  .reduce((hash, file) => hash.update(file).update("\0").update(readFileSync(rootPath(file))).update("\0"), createHash("sha256"))
+  .digest("hex").slice(0, 16);
+const boundariesConfigDigest = digestFiles(["eslint.config.js", "package.json", ...workspacePackages.map(({ directory }) => `packages/${directory}/package.json`)]);
+const starterOwnershipDigest = digestFiles(["eslint.config.js", "examples/neutral-store/test/owned-client-imports.ts", "examples/neutral-store/shared/refusals.ts"]);
+for (const [module, { contracts }] of Object.entries(PLATFORM_MODULE_GRAPH)) {
+  if (contracts !== undefined && contracts !== true) throw new Error(`${module}: contracts must be true or omitted`);
+}
+
 const importBoundariesRule = {
   meta: {
     type: "problem",
-    schema: [{ type: "object", properties: { mode: { enum: ["platform-source", "package-dynamic"] }, graph: { type: "object" } }, additionalProperties: false }],
+    schema: [{ type: "object", properties: { mode: { enum: ["platform-source", "package-dynamic"] }, graph: { type: "object" }, digest: { type: "string" } }, additionalProperties: false }],
   },
   create(context) {
     const rel = path.relative(tsconfigRootDir, context.physicalFilename).split(path.sep).join("/");
@@ -458,7 +469,7 @@ const importBoundariesRule = {
   },
 };
 
-const openlupBoundariesPlugin = { rules: { "import-boundaries": importBoundariesRule } };
+const openlupBoundariesPlugin = { meta: { name: "openlup-boundaries", version: boundariesConfigDigest }, rules: { "import-boundaries": importBoundariesRule } };
 
 // Export the same rule factory used below so synthetic graphs exercise the real wiring.
 export function platformModuleRules(_pkg, module, graph = PLATFORM_MODULE_GRAPH) {
@@ -468,7 +479,7 @@ export function platformModuleRules(_pkg, module, graph = PLATFORM_MODULE_GRAPH)
     files: sourceFiles(`${PLATFORM_SOURCE}/${module}/`),
     ignores: testFiles(`${PLATFORM_SOURCE}/`),
     plugins: { openlup: openlupBoundariesPlugin },
-    rules: { "no-restricted-imports": "off", "no-restricted-syntax": "off", "openlup/import-boundaries": ["error", { mode: "platform-source", graph }] },
+    rules: { "no-restricted-imports": "off", "no-restricted-syntax": "off", "openlup/import-boundaries": ["error", { mode: "platform-source", graph, digest: boundariesConfigDigest }] },
   }];
 }
 
@@ -494,6 +505,7 @@ const starterBrowserEntries = {
 };
 
 const ownedClientImportRule = {
+  meta: { type: "problem", schema: [{ type: "object", properties: { digest: { type: "string" } }, additionalProperties: false }] },
   create(context) {
     const starterRoot = rootPath("examples/neutral-store");
     const file = path.relative(starterRoot, context.physicalFilename).split(path.sep).join("/");
@@ -602,8 +614,8 @@ export default tseslint.config(
     files: ["examples/neutral-store/owned/client/**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}"],
     ignores: [...ownedClientExcludedDirectories, ".*"].map(directory => `examples/neutral-store/owned/client/**/${directory}/**`),
     languageOptions: { parser: tseslint.parser },
-    plugins: { "starter-ownership": { rules: { "client-imports": ownedClientImportRule } } },
-    rules: { "starter-ownership/client-imports": "error" },
+    plugins: { "starter-ownership": { meta: { name: "starter-ownership", version: starterOwnershipDigest }, rules: { "client-imports": ownedClientImportRule } } },
+    rules: { "starter-ownership/client-imports": ["error", { digest: starterOwnershipDigest }] },
   },
   {
     files: DOMAIN_ROOTS.flatMap((root) => sourceFiles(`${root}/`)),
@@ -630,13 +642,13 @@ export default tseslint.config(
   {
     files: sourceFiles("packages/"),
     plugins: { openlup: openlupBoundariesPlugin },
-    rules: { "openlup/import-boundaries": ["error", { mode: "package-dynamic" }] },
+    rules: { "openlup/import-boundaries": ["error", { mode: "package-dynamic", digest: boundariesConfigDigest }] },
   },
   {
     files: sourceFiles(`${PLATFORM_SOURCE}/`),
     ignores: testFiles(`${PLATFORM_SOURCE}/`),
     plugins: { openlup: openlupBoundariesPlugin },
-    rules: { "no-restricted-imports": "off", "no-restricted-syntax": "off", "openlup/import-boundaries": ["error", { mode: "platform-source", graph: PLATFORM_MODULE_GRAPH }] },
+    rules: { "no-restricted-imports": "off", "no-restricted-syntax": "off", "openlup/import-boundaries": ["error", { mode: "platform-source", graph: PLATFORM_MODULE_GRAPH, digest: boundariesConfigDigest }] },
   },
   {
     files: sourceFiles(`${PLATFORM_SOURCE}/storefront/`),

@@ -91,33 +91,32 @@ export function eslintInvocation(argv, env = processEnvironment, cwd = process.c
   return { command, args, env: nextEnv, concurrency };
 }
 
-const NON_SPLIT_FLAGS = new Set(["--print-config", "--stdin", "--fix", "--fix-dry-run", "-c", "--config", "-o", "--output-file"]);
-const VALUE_FLAGS = new Set([
-  "--concurrency", "--cache-location", "--cache-strategy", "--format", "-f",
-  "--max-warnings", "--rule", "--plugin", "--parser",
-]);
+const SPLIT_SHARED_BOOL_FLAGS = new Set(["--quiet", "--no-warn-ignored", "--color", "--no-color"]);
+const SYNTAX_ONLY_VALUE_FLAGS = new Set(["--concurrency", "--cache-location", "--cache-strategy"]);
 
 function parseWholeRepoSplitArgs(argv) {
   const positionals = [];
   const typeAwareFlags = [];
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
-    if (NON_SPLIT_FLAGS.has(arg) || arg.startsWith("--config=") || arg.startsWith("--output-file=")) return null;
-    if (arg === "--concurrency" || arg === "--cache-location" || arg === "--cache-strategy") {
+    if (SYNTAX_ONLY_VALUE_FLAGS.has(arg)) {
+      if (index + 1 >= argv.length) return null;
       index += 1;
       continue;
     }
     if (arg.startsWith("--concurrency=") || arg.startsWith("--cache-") || arg === "--cache" || arg === "--no-cache") {
       continue;
     }
-    if (arg.startsWith("-")) {
+    if (SPLIT_SHARED_BOOL_FLAGS.has(arg) || arg === "--max-warnings=0") {
       typeAwareFlags.push(arg);
-      if (VALUE_FLAGS.has(arg) && index + 1 < argv.length) {
-        index += 1;
-        typeAwareFlags.push(argv[index]);
-      }
       continue;
     }
+    if (arg === "--max-warnings" && argv[index + 1] === "0") {
+      typeAwareFlags.push(arg, "0");
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("-")) return null;
     positionals.push(arg);
   }
   if (positionals.length !== 1 || positionals[0] !== ".") return null;
@@ -148,11 +147,17 @@ export function eslintInvocations(argv, env = processEnvironment, cwd = process.
   ];
 }
 
-function runSingleInvocation(invocation, cwd) {
-  const cacheLocIndex = invocation.args.indexOf("--cache-location");
-  if (cacheLocIndex >= 0 && invocation.args[cacheLocIndex + 1]) {
-    mkdirSync(dirname(resolve(cwd, invocation.args[cacheLocIndex + 1])), { recursive: true });
+function resolveCacheLocationArg(args) {
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] === "--cache-location" && args[index + 1]) return args[index + 1];
+    if (args[index].startsWith("--cache-location=")) return args[index].slice("--cache-location=".length);
   }
+  return null;
+}
+
+function runSingleInvocation(invocation, cwd) {
+  const cacheLocation = resolveCacheLocationArg(invocation.args);
+  if (cacheLocation) mkdirSync(dirname(resolve(cwd, cacheLocation)), { recursive: true });
   return new Promise((resolveExit) => {
     const child = spawn(invocation.command, invocation.args, {
       cwd,

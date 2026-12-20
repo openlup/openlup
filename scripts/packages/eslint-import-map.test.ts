@@ -1151,6 +1151,19 @@ describe("eslint compact flat config and OPENLUP_ESLINT_MODE split", { timeout: 
       const allConfig = (await import("../../eslint.config.js")).default as Linter.Config[];
       expect(allConfig.length).toBeLessThan(150);
 
+      // Custom inline plugins must embed content digests into serialized rule options
+      // so ESLint's --cache --cache-strategy content invalidates on rule/manifest edits.
+      const repoLinter = new ESLint({ cwd: root });
+      const platformCfg = await repoLinter.calculateConfigForFile(resolve(root, "packages/platform/src/kernel/index.ts"));
+      expect(platformCfg.rules["openlup/import-boundaries"]?.[1]).toMatchObject({
+        mode: "platform-source",
+        digest: expect.stringMatching(/^[a-f0-9]{16}$/u),
+      });
+      const starterCfg = await repoLinter.calculateConfigForFile(resolve(root, "examples/neutral-store/owned/client/src/view.tsx"));
+      expect(starterCfg.rules["starter-ownership/client-imports"]?.[1]).toMatchObject({
+        digest: expect.stringMatching(/^[a-f0-9]{16}$/u),
+      });
+
       processEnvironment.OPENLUP_ESLINT_MODE = "syntax";
       vi.resetModules();
       const syntaxConfig = (await import("../../eslint.config.js")).default as Linter.Config[];

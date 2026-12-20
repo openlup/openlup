@@ -61,11 +61,26 @@ describe("run-eslint", () => {
     expect(ciCached[1]!.args).toEqual(["--concurrency", "off", ...TYPE_AWARE_LINT_TARGETS]);
   });
 
-  it("keeps single-pass invocation for targeted files, --fix, --output-file, and explicit OPENLUP_ESLINT_MODE", () => {
+  it("keeps single-pass invocation for targeted files, non-whitelisted flags, and explicit OPENLUP_ESLINT_MODE", () => {
     expect(eslintInvocations(["scripts/run-eslint.mjs"], {})).toHaveLength(1);
-    expect(eslintInvocations(["--fix", "."], {})).toHaveLength(1);
-    expect(eslintInvocations(["--output-file", "out.txt", "."], {})).toHaveLength(1);
-    expect(eslintInvocations(["--output-file=out.txt", "."], {})).toHaveLength(1);
+    for (const unsafe of [
+      ["--fix", "."],
+      ["--output-file", "out.txt", "."],
+      ["--output-file=out.txt", "."],
+      ["--format", "json", "."],
+      ["-f", "json", "."],
+      ["--format=json", "."],
+      ["--max-warnings", "5", "."],
+      ["--max-warnings=5", "."],
+      ["--report-unused-disable-directives", "."],
+      ["--no-ignore", "."],
+      ["--rule", "no-console:error", "."],
+    ]) {
+      expect(eslintInvocations(unsafe, {}), unsafe.join(" ")).toHaveLength(1);
+    }
+    const quietSplit = eslintInvocations(["--quiet", "--no-warn-ignored", "--max-warnings", "0", "."], {});
+    expect(quietSplit).toHaveLength(2);
+    expect(quietSplit[1]!.args).toEqual(["--concurrency", "off", "--quiet", "--no-warn-ignored", "--max-warnings", "0", ...TYPE_AWARE_LINT_TARGETS]);
     const pinned = eslintInvocations(["."], { OPENLUP_ESLINT_MODE: "syntax" });
     expect(pinned).toHaveLength(1);
     expect(pinned[0]!.env.OPENLUP_ESLINT_MODE).toBe("syntax");
