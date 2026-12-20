@@ -258,6 +258,9 @@ npm test
 npm run build
 ```
 
+For iterative verification of a local branch against `origin/main`, run
+`npm run preflight -- --affected` (or `npm run test:unit` for the Docker-free unit suite).
+
 These commands build the default static reference. The default source reference admits GET/HEAD catalogue/item and health reads;
 checkout, subscriptions, admin, API/BFF, cron and mutations refuse. The opt-in
 subscription reference covers one recurring product with captured payment,
