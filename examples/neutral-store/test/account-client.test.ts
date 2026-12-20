@@ -540,7 +540,11 @@ test('actWithNewKey surfaces starter_request_aborted on caller AbortSignal and s
   }
 });
 
-test('hosted setup stays transient, needs confirmation and retries the same request after a lost reply', async t => {
+for (const locale of configuredLocales) test(`${locale}: hosted setup stays transient, needs confirmation and retries the same request after a lost reply`, async t => {
+  const expected = {
+    en: { terms: /accepted checkout terms/, unusable: /cannot be used for automatic renewals/, revoked: /revoked/, card: /Card ID card/, retry: /Retry/, success: 'Card replaced.' },
+    pl: { terms: /zaakceptowane warunki/, unusable: /nie pozwala na automatyczne odnowienia/, revoked: /wycofan|odwołan/, card: /Identyfikator karty card/, retry: /Ponów/, success: 'Karta została wymieniona.' },
+  }[locale];
   const calls: Array<{ phase: string; requestId: string }> = [];
   t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
     const input = JSON.parse(String(init.body));
@@ -553,23 +557,23 @@ test('hosted setup stays transient, needs confirmation and retries the same requ
   const sub = { subscriptionId: 'original', cardBinding: { kind: 'individual', methodId: 'card' } } as const;
   let previous: CardChange | undefined, reloads = 0;
   const view = (binding: PortalSubscription['cardBinding'] = sub.cardBinding) =>
-    cardReplacement({ ...sub, cardBinding: binding }, 'en', previous, value => { previous = value; }, () => reloads++)!;
+    cardReplacement({ ...sub, cardBinding: binding }, locale, previous, value => { previous = value; }, () => reloads++)!;
   assert.equal(view({ kind: 'group' }).run, undefined);
-  assert.match(view({ kind: 'group' }).hint, /accepted checkout terms/);
+  assert.match(view({ kind: 'group' }).hint, expected.terms);
   assert.equal(view({ kind: 'unavailable' }).run, undefined);
   for (const kind of ['group', 'unavailable'] as const) {
     const blocked = view({ kind, unusable: true });
-    assert.match(blocked.hint, /cannot be used for automatic renewals/);
-    assert.doesNotMatch(blocked.hint, /revoked/);
+    assert.match(blocked.hint, expected.unusable);
+    assert.doesNotMatch(blocked.hint, expected.revoked);
     assert.equal(blocked.run, undefined);
-    assert.doesNotMatch(view({ kind }).hint, /cannot be used/);
+    assert.doesNotMatch(view({ kind }).hint, expected.unusable);
   }
   const subs = [sub, { subscriptionId: 'other', cardBinding: { kind: 'unavailable', methodId: 'second' } }] as const;
-  assert.match(view().hint, /Card ID card/);
-  assert.match(savedMethodUsage('card', subs, 'en'), /original/);
-  assert.doesNotMatch(savedMethodUsage('card', subs, 'en'), /other/);
-  assert.match(savedMethodUsage('second', subs, 'en'), /other/);
-  assert.equal(savedMethodUsage('default', subs, 'en'), '');
+  assert.match(view().hint, expected.card);
+  assert.match(savedMethodUsage('card', subs, locale), /original/);
+  assert.doesNotMatch(savedMethodUsage('card', subs, locale), /other/);
+  assert.match(savedMethodUsage('second', subs, locale), /other/);
+  assert.equal(savedMethodUsage('default', subs, locale), '');
   await view().run!();
   assert.ok(view().link);
   view().cancel!.run();
@@ -579,11 +583,11 @@ test('hosted setup stays transient, needs confirmation and retries the same requ
   assert.equal(view({ kind: 'individual', methodId: 'other' }).link, undefined);
   await view().run!();
   assert.equal(reloads, 0);
-  assert.match(view().message!, /Retry/);
+  assert.match(view().message!, expected.retry);
   assert.equal(view().cancel, undefined);
   await view().run!();
   assert.equal(reloads, 1);
-  assert.equal(view({ kind: 'individual', methodId: 'new' }).message, 'Card replaced.');
+  assert.equal(view({ kind: 'individual', methodId: 'new' }).message, expected.success);
   assert.deepEqual(calls[2], calls[3]);
   assert.deepEqual(calls.map(c => c.phase), ['start', 'start', 'confirm', 'confirm']);
   assert.notEqual(calls[0]!.requestId, calls[1]!.requestId);
