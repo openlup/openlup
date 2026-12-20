@@ -26,9 +26,11 @@ export function composeRenewalSandbox(input: {
     if (!value) throw new Error('starter_renewal_method_unavailable');
     return value;
   }
-  async function refresh() {
+  // An operator's request loads only its reviewed obligation. A scheduled
+  // population run retains the original query and parameters.
+  async function refresh(operationId?: string) {
     methods.clear(); allowed.clear();
-    const rows = (await executor.query(`SELECT s.id,t.authorization_ref,t.unattended_charge_authorized_at,
+    const query = `SELECT s.id,t.authorization_ref,t.unattended_charge_authorized_at,
       method.method_ref,method.evidence_ref,method.health_state,
       recovery_auth.method_ref AS recovery_method
       FROM public.subscriptions s JOIN public.subscription_renewal_terms t ON t.subscription_id=s.id
@@ -36,7 +38,9 @@ export function composeRenewalSandbox(input: {
       LEFT JOIN public.subscription_retry_obligations obligation ON obligation.subscription_id=s.id
       LEFT JOIN public.subscription_retry_recovery_authorizations recovery_auth ON recovery_auth.obligation_id=obligation.id
         AND recovery_auth.retry_attempt=obligation.retry_attempt AND recovery_auth.consumed_at IS NULL
-      WHERE t.settlement_channel_key='sandbox' AND s.status='active'`)).rows;
+      WHERE t.settlement_channel_key='sandbox' AND s.status='active'`;
+    const { rows } = operationId === undefined ? await executor.query(query)
+      : await executor.query(`${query} AND obligation.renewal_operation_id=$1::uuid`, [operationId]);
     for (const row of rows) {
       const id = String(row.id);
       methods.set(id, { methodRef: String(row.method_ref), evidenceRef: String(row.evidence_ref),
@@ -54,7 +58,9 @@ export function composeRenewalSandbox(input: {
     async readFrozenMandate(snapshot) {
       const current = await writer.readMethod(snapshot.subscriptionId);
       const saved = method(snapshot.subscriptionId);
-      return { authorized: saved.authorized && current?.healthState === 'healthy',
+      return { authorized: saved.authorized && current?.healthState === 'healthy'
+          && current.methodRef === saved.methodRef && current.evidenceRef === saved.evidenceRef
+          && allowed.get(snapshot.subscriptionId) === saved.methodRef,
         authorizationRef: saved.authorizationRef, paymentMethodRef: saved.methodRef };
     },
     retryInput(snapshot, row) {

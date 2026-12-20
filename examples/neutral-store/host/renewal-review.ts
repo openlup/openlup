@@ -1,3 +1,6 @@
+import type { Pool, PoolClient } from 'pg';
+import type { StoreConfig } from '../shared/config.ts';
+import { readSubscriptionRetrySchedulePolicy } from '@openlup/platform/subscriptions';
 import type { PortalSubscription } from '../shared/renewal-config.ts';
 
 // A refused original can outlive a recovered retry. Only the current unpaid
@@ -64,3 +67,21 @@ export function reviewFor(row: Record<string, unknown>): Review {
   return { operationId: String(row.id), issue: renewalIssue(row), netFixed: row.net_fixed === true,
     nextRetryAt: row.state === 'retry_scheduled' ? new Date(row.eligible_at as string | Date).toISOString() : null };
 }
+
+export async function retryHours(db: Pool | PoolClient, config: StoreConfig) {
+  return config.policyAuthority === 'database'
+    ? (await readSubscriptionRetrySchedulePolicy(db)).backoffHours : config.renewal.retryBackoffHours;
+}
+
+/** The sandbox can dispatch only a method installed by its trusted host. */
+export const sandboxRetryReady = `EXISTS (
+  SELECT FROM public.subscription_renewal_operations operation
+    JOIN public.subscription_renewal_terms terms ON terms.subscription_id=operation.subscription_id
+    JOIN public.subscription_method_states m ON m.subscription_id=terms.subscription_id
+    WHERE operation.id=page.id AND terms.settlement_channel_key='sandbox'
+      AND operation.cycle_snapshot->>'settlementChannelKey'=terms.settlement_channel_key
+      AND operation.cycle_snapshot->>'authorizationRef'=terms.authorization_ref
+      AND terms.unattended_charge_authorized_at IS NOT NULL
+      AND NOT public.subscription_method_uses_recorded_refs(m.subscription_id)
+      AND m.health_state='healthy' AND m.method_ref LIKE 'sandbox:%' AND m.evidence_ref LIKE 'sandbox:%'
+)`;

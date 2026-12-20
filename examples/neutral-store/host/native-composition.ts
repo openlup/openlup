@@ -33,7 +33,7 @@ import { admitCareCommand, assertSubscriptionCare, nativePauseChoices, type Subs
 import { isRecord } from '../shared/offer.ts';
 import { careTransaction, checkCareRevision, CareRefusal, readAccountRenewal } from './account-renewal.ts';
 import { composeOperatorRecovery } from './operator-recovery.ts';
-import { composeAuthenticatedRecovery } from './authenticated-recovery.ts';
+import { composeAuthenticatedRecovery, composeSandboxDunningRetry } from './authenticated-recovery.ts';
 import pg from 'pg';
 import type { StoreConfig } from '../shared/config.ts';
 import type { OwnedPaymentElement } from '../shared/payment-element.ts';
@@ -752,6 +752,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     return auth.ok && auth.principalId.toLowerCase() === context.actor.operatorRef?.toLowerCase();
   }, quoteAcceptanceKeyring));
   Object.assign(actions, composeAdminPortalActions({
+    ...(sandboxWrites && config.renewal.enabled ? { sandboxRetriesOnly: true, retryDunning: composeSandboxDunningRetry(pool, config) } : {}),
     pool,
     sessions,
     authorizeOperator: async context => {

@@ -372,8 +372,10 @@ A missing time needs review. A queued retry still awaits a result.
 
 `composeAdminPortalActions` in `host/admin-composition.ts` takes separate
 bindings for retries, return refunds, privacy export approval, erasure,
-invitations and staff removal. The native starter keeps those writes unavailable
-until connected. To disable one, remove its binding, restart and reload the
+invitations and staff removal. The [sandbox retry](#recover-one-unpaid-renewal)
+is connected when sandbox writes and renewal processing are enabled. The other
+writes remain unavailable until connected. To disable a custom action, remove
+its binding, restart and reload the
 workspace. Check that the corresponding control explains why it is unavailable.
 The fixture simulates these integrations.
 
@@ -902,6 +904,36 @@ or rewrite the current schedule.
 Install the ordered SQL through `20261219231801_subscription_retry_decision`
 before updating this host. The projection uses existing receipts and verified
 outcomes. It sends no messages and enables no new provider or collection path.
+
+### Recover one unpaid renewal
+
+1. In a disposable sandbox, enable renewal processing in
+   [the owned renewal configuration](owned/renewal.config.ts). For a rehearsal,
+   set `sandbox.initial` to `declined` and `sandbox.retry` to `succeeded`.
+   Restart the host and schedule the [renewal pass](#private-paid-order-receipts)
+   for the same configuration. The three entries in `retryBackoffHours` are
+   delays after consecutive failures. With database policy authority, the
+   worker and screens use the installed `subscription_retry_schedule`. The
+   recorded next eligible time includes any quarantine.
+2. Open the private recovery link from the [care pass](../../packages/core/docs/guide/how-to/build/customize-the-starter.md#run-a-bounded-background-pass)
+   and sign in as the buyer. Check the subscription, order, amount, failures
+   and next eligible time. Confirming requests one retry on that order and
+   may bring the attempt forward. An expired link needs a fresh notice.
+   If a method is unavailable, use trusted setup for this agreement or contact
+   support. Changing an account default does not authorize an unpaid renewal.
+3. In **Dunning & Failed Renewals**, match the renewal reference. **Retry
+   renewal** submits the displayed attempt on a due gross sandbox renewal.
+   The server rechecks the mandate and stock, commits the preparation and
+   readback lease, then dispatches only if it won. The preparation receipt
+   uses `operator-dunning:<principal>:<obligation>:<sequence>`. Custom handlers
+   retain `operator-dunning:<obligation>:<sequence>`. Customer confirmation
+   and the scheduled job use the same obligation.
+4. Refresh after another renewal pass. While the payment is pending, check
+   the existing attempt even if the request lost its reply. Run the renewal
+   command with `--diagnostics` for the worker's next step. A prepared retry
+   never dispatches again. A confirmed capture settles the original order,
+   which the paid fulfillment handler can hand off once. This demonstration
+   does not send a parcel or activate provider retries.
 
 The [notice binder](host/lifecycle-notices.ts) renders copy for every
 configured locale through the separately owned private capture module and M04 receipt owner.

@@ -22,7 +22,8 @@ import { createLifecycleNoticeHost } from '../../examples/neutral-store/host/lif
 import { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
 import { createPostgresOperatorIdentityStore, createPostgresAccountLinkStore, createDirectOperatorInvitationStore } from '@openlup/platform/identity';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
-import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
+import { composeRenewalSandbox } from '../../examples/neutral-store/host/renewal-sandbox.ts';
+import { createPostgresPaidFulfillmentHandoffStore, createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
 import { applyDemoSeed, demonstrationMarker } from '../../examples/neutral-store/installation/install.ts';
 import type { ActionResult, Operation } from '../../examples/neutral-store/shared/api.ts';
 import { parseHostArguments } from '../../examples/neutral-store/shared/config.ts';
@@ -73,7 +74,7 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
     const hostUrl = new URL(runtimeUrl); hostUrl.password = ''; hostUrl.protocol = 'postgresql:';
     parseHostArguments(['--database-url', hostUrl.toString()]);
     host = spawn(process.execPath, ['--experimental-strip-types', resolve('tests/helpers/neutralStoreScenario.mjs'),
-      '--configuration', config.id, '--port', new URL(base).port, '--database-url', hostUrl.toString(),
+      '--sandbox-retry-proof', '--configuration', config.id, '--port', new URL(base).port, '--database-url', hostUrl.toString(),
       '--quote-acceptance-key-file', keyringFile],
     { cwd: state, env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' }, stdio: ['ignore', 'pipe', 'pipe'] });
     await new Promise<void>((done, fail) => {
@@ -175,8 +176,17 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
     try { await db.query('BEGIN'); const result = await work(db); await db.query('COMMIT'); return result; }
     catch (error) { await db.query('ROLLBACK'); throw error; } finally { db.release(); }
   }
-  async function declined(registered = false) {
-    const email = `recover-${randomUUID()}@example.test`;
+  const operatorEmail = `operator-${config.id}@example.test`;
+  let administratorId: string;
+  async function administrator() {
+    if (!administratorId) {
+      const identity = createPostgresOperatorIdentityStore({ connectionString: container!.connectionString });
+      try { administratorId = (await identity.bootstrapFirstAdministrator({ email: operatorEmail })).principalId; }
+      finally { await identity.close(); }
+    }
+    return administratorId;
+  }
+  async function declined(registered = false, email = `recover-${randomUUID()}@example.test`) {
     if (registered) {
       const accounts = createPostgresAccountLinkStore({ connectionString: runtimeUrl });
       try { await accounts.createAccount({ email, principalId: randomUUID(), acquisitionSource: 'local-demonstration', lifecycleStage: 'customer' }); }
@@ -273,6 +283,107 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
       if (state) await rm(state, { recursive: true, force: true });
     }
   }, postgresTeardownTimeoutMs);
+
+  it('lets one operator win a buyer and worker race, then reconciles the original attempt only', async () => {
+    const f = await declined(true), sibling = await declined(false, f.email);
+    const token = await issue(f);
+    const email = operatorEmail, actor = await administrator();
+    await signIn(email, true);
+    await signIn(f.email);
+    const command = { operationId: f.operationId, expectedAttempt: 1 };
+    const retryKey = randomUUID();
+    const retry = (input = command, key = randomUUID()) => call('operator.dunningRetry', input, email, key);
+    const details = { token, orderRef: f.row.orderId, includeDetails: true, action: 'authorize' };
+    const siblingState = async () => (await runtime.query(`SELECT s.xmin::text, o.xmin::text AS obligation,
+      i.xmin::text AS intent, c.xmin::text AS cycle, a.xmin::text AS customer_order
+      FROM public.subscriptions s JOIN public.subscription_retry_obligations o ON o.subscription_id=s.id
+      JOIN public.commerce_settlement_intents i ON i.id=o.settlement_intent_id
+      JOIN public.subscription_cycles c ON c.id=o.cycle_id JOIN public.commerce_orders a ON a.id=o.order_id
+      WHERE s.id=$1`, [sibling.subscriptionId])).rows;
+    const before = await siblingState();
+    expect(before).toHaveLength(1);
+    expect((await call('payment.recover', { ...details, operationRef: sibling.operationId }, f.email)).ok).toBe(false);
+    expect((await retry()).ok).toBe(false);
+    const writer = subscriptions.createPostgresPurchaseRenewalWriter(runtime);
+    await writer.transitionMethod({ subscriptionId: f.subscriptionId, eventKey: randomUUID(), expectedState: 'healthy',
+      healthState: 'mandate_not_chargeable_unattended', methodRef: String(f.method.methodRef), evidenceRef: 'revoked' });
+    await owner.query('UPDATE public.subscription_retry_obligations SET next_retry_at=now() WHERE renewal_operation_id=$1', [f.operationId]);
+    expect(await call('payment.recover', details, f.email)).toMatchObject({ value: { state: 'method_unavailable' } });
+    expect(await call('operator.dunningList', {}, email)).toMatchObject({ value: { items: expect.arrayContaining([
+      expect.objectContaining({ operationId: f.operationId, retryEligible: false })]) } });
+    expect((await retry()).ok).toBe(false);
+    await writer.transitionMethod({ subscriptionId: f.subscriptionId, eventKey: randomUUID(), expectedState: 'mandate_not_chargeable_unattended',
+      healthState: 'healthy', methodRef: String(f.method.methodRef), evidenceRef: 'sandbox:confirmed' });
+    expect((await retry({ ...command, expectedAttempt: 2 })).ok).toBe(false);
+    expect((await call('payment.recover', { ...details, expectedAttempt: 2 }, f.email)).ok).toBe(false);
+    expect((await call('operator.dunningRetry', { operationId: f.operationId }, email)).ok).toBe(false);
+    expect(await call('operator.dunningList', {}, email)).toMatchObject({ value: { items: expect.arrayContaining([
+      expect.objectContaining({ operationId: f.operationId, retryEligible: true, attemptCount: 1,
+        automaticRetryLimit: config.renewal.retryBackoffHours.length })]) } });
+    const sandbox = composeRenewalSandbox({ executor: runtime, withTransaction: transaction, codec: f.codec,
+      config: { ...config.renewal, sandbox: { initial: 'declined', retry: 'ambiguous' } }, now: () => new Date().toISOString(),
+      failureTemplate: 'failed', recoveredTemplate: 'recovered', recoveryPath: '/recover' });
+    await sandbox.refresh();
+    let workerDispatches = 0;
+    const worker = subscriptions.createNativeRetryDriver({ executor: runtime, withTransaction: transaction,
+      decode: f.codec.decode, ...sandbox.retry, validateInput: sandbox.policy.validateInput,
+      payments: { ...sandbox.retry.payments, execute: async input => { workerDispatches++; return sandbox.retry.payments.execute(input); } },
+      classifyFailure: sandbox.policy.classifyFailure, failureTemplate: 'failed', recoveryPath: '/recover' });
+    const blocker = await owner.connect();
+    const waiting = async (count: number) => {
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        const result = await owner.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE usename='starter_runtime' AND wait_event_type='Lock'");
+        if (result.rows[0].n >= count) return;
+        await new Promise(done => setTimeout(done, 20));
+      }
+      throw new Error('retry_race_not_contended');
+    };
+    try {
+      await blocker.query('BEGIN');
+      await blocker.query('SELECT id FROM public.subscriptions WHERE id=$1 FOR UPDATE', [f.subscriptionId]);
+      const operator = retry(command, retryKey);
+      await waiting(1);
+      const buyer = call('payment.recover', details, f.email), scheduled = worker.run(new Date().toISOString(), 10);
+      await waiting(3);
+      await blocker.query('COMMIT');
+      expect(await operator).toEqual({ ok: true, value: { operationId: f.operationId, queued: true, status: 'pending' } });
+      expect(await buyer).toMatchObject({ ok: true, value: { state: 'authorized_retry', renewal: { nextRetryAt: null } } });
+      await scheduled;
+    } finally { await blocker.query('ROLLBACK'); blocker.release(); }
+    expect(await retry(command, retryKey)).toEqual({ ok: false, code: 'starter_dunning_retry_not_due' });
+    expect((await retry()).ok).toBe(false);
+    expect(await call('payment.recover', details, f.email)).toMatchObject({ value: { renewal: { phase: 'dispatched' } } });
+    const at = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOString();
+    expect(await worker.run(at(60), 10)).toContainEqual({ operationId: f.operationId, status: 'awaiting_provider' });
+    const effects = async () => (await owner.query(`SELECT
+      (SELECT count(*)::int FROM public.payment_simulator_attempts WHERE settlement_intent_id=$1) AS attempts,
+      (SELECT count(*)::int FROM public.payment_truth_events WHERE settlement_intent_id=$1 AND outcome='captured' AND public.payment_truth_readback(id,true)#>>'{event,applicationStatus}'='applied') AS captures,
+      (SELECT count(*)::int FROM public.fulfillment_shipments WHERE order_id=$2) AS parcels,
+      (SELECT status FROM public.commerce_orders WHERE id=$2) AS status`, [f.row.settlementIntentId, f.row.orderId])).rows[0];
+    expect(await effects()).toEqual({ attempts: 1, captures: 0, parcels: 0, status: 'pending_payment' });
+    const simulator = createPostgresSandboxPaymentSimulator(runtime, config.purchase.sandbox);
+    const attempt = await simulator.readAttempt({ settlementIntentId: f.row.settlementIntentId });
+    expect(attempt!.methodFacts).toMatchObject({ methodEvidenceRef: 'sandbox:confirmed' });
+    await simulator.recordObservation({ attemptId: attempt!.id, idempotencyKey: randomUUID(), outcome: 'captured', occurredAt: at(65) });
+    expect(await worker.run(at(120), 10)).toContainEqual({ operationId: f.operationId, status: 'succeeded' });
+    await worker.run(at(180), 10);
+    expect(workerDispatches).toBe(0);
+    const receipt = await runtime.query(`SELECT receipt_key FROM public.subscription_retry_receipts r
+      JOIN public.subscription_retry_obligations o ON o.id=r.obligation_id WHERE o.renewal_operation_id=$1 AND kind='prepare'`, [f.operationId]);
+    expect(receipt.rows).toEqual([{ receipt_key: expect.stringContaining(actor) }]);
+    await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES('recovery-proof','simulator',true)");
+    const paid = createPostgresPaidFulfillmentHandoffStore(runtime, 'recovery-proof');
+    const applied = (await owner.query(`SELECT source_event_id FROM public.payment_truth_events
+      WHERE settlement_intent_id=$1 AND outcome='captured' AND public.payment_truth_readback(id,true)#>>'{event,applicationStatus}'='applied'`,
+    [f.row.settlementIntentId])).rows;
+    expect(applied).toHaveLength(1);
+    const fact = { requestKey: `paid-${f.row.orderId}`, orderRef: f.row.orderId, paidFactRef: applied[0].source_event_id };
+    const shipment = await paid.ensureObligation(fact);
+    expect(await paid.ensureObligation(fact)).toEqual({ fulfillmentRef: shipment.fulfillmentRef, replayed: true });
+    expect(await effects()).toMatchObject({ attempts: 1, captures: 1, parcels: 1 });
+    expect(await siblingState()).toEqual(before);
+  }, 30000);
 
   // Measured 2.28–2.96 s including the UI build; 15 s exceeds four times the maximum.
   // Local browser evidence is required when Chromium is installed.
@@ -454,6 +565,7 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
     const details = { token: raw, action: 'read', includeDetails: true, orderRef: f.row.orderId };
     const order = (await runtime.query('SELECT total_amount_minor, currency_code FROM public.commerce_orders WHERE id=$1', [f.row.orderId])).rows[0];
     const renewal = { orderRef: f.row.orderId, subscriptionRef: f.subscriptionId,
+      failedAttempts: 1, automaticRetryLimit: config.renewal.retryBackoffHours.length, nextRetryAt: new Date(f.row.nextRetryAt!).toISOString(),
       total: { amountMinor: Number(order.total_amount_minor), currency: order.currency_code } };
     expect(await call('payment.recover', details, f.email)).toEqual({ ok: true, value: { state: 'awaiting_confirmation', renewal } });
     const result = await call('payment.recover', { token: raw, orderRef: upper(f.row.orderId), caseRef: upper(f.row.caseId!), operationRef: upper(f.operationId) }, f.email);
@@ -463,7 +575,7 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
     expect((await runtime.query('SELECT status FROM public.commerce_orders WHERE id=$1', [f.row.orderId])).rows[0].status).toBe('pending_payment');
     await stopHost(); await startHost(); await signIn(f.email);
     const revoked = await issue(f), fresh = await issue(f);
-    const scheduled = { ok: true, value: { state: 'authorized_retry', renewal: { ...renewal, phase: 'scheduled' } } };
+    const scheduled = { ok: true, value: { state: 'authorized_retry', renewal: { ...renewal, nextRetryAt: authorized[0].authorized_at.toISOString(), phase: 'scheduled' } } };
     const replay = await digest();
     expect(await call('payment.recover', details, f.email)).toEqual(scheduled);
     for (const action of ['read', 'authorize']) {
@@ -569,10 +681,7 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
 
   it('captures a human-operator link once and refuses missing or changed capture on replay', async () => {
     const f = await declined(true);
-    const identity = createPostgresOperatorIdentityStore({ connectionString: container!.connectionString });
-    const operatorEmail = `operator-${config.id}@example.test`;
-    let operator: string;
-    try { operator = (await identity.bootstrapFirstAdministrator({ email: operatorEmail })).principalId; } finally { await identity.close(); }
+    const operator = await administrator();
     await signIn(operatorEmail, true);
     // Existing roster is install/operator configuration, never browser authority.
     await owner.query("INSERT INTO public.platform_communication_operators(principal_id,active) VALUES($1,true) ON CONFLICT(principal_id) DO UPDATE SET active=true", [operator]);

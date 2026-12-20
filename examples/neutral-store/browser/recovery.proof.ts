@@ -66,6 +66,8 @@ test('recurring link is captured before application requests, signs in and autho
   await expect(page.getByRole('button', { name: copy[market.defaultLocale].simulatePaid, exact: true })).toHaveCount(0);
   await page.goto(routes.repair[market.defaultLocale]);
   await expect(page.locator('main')).toContainText(demoRecoveryConfiguration.states.awaiting_confirmation[market.defaultLocale]);
+  await expect(page.locator('main')).toContainText(market.defaultLocale === 'en' ? 'Next eligible attempt' : 'Najbliższa możliwa próba');
+  await expect(page.locator('main')).toContainText(market.defaultLocale === 'en' ? 'automatic retries per renewal' : 'automatycznych ponowień');
   await page.getByRole('button', { name: copy[market.defaultLocale].repairAction, exact: true }).click();
   await expect(page.locator('main')).toContainText(demoRecoveryConfiguration.states.authorized_retry[market.defaultLocale]);
   await expect(page.getByRole('button', { name: copy[market.defaultLocale].repairAction, exact: true })).toHaveCount(0);

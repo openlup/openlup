@@ -14,7 +14,6 @@ import {
   createPostgresSubscriptionAutoResume,
   createPostgresLifecycleMessages,
   createPostgresSubscriptionWinback,
-  readSubscriptionRetrySchedulePolicy,
   type NativeRetryDiagnosticReason,
   type NativeRetryDriverOptions,
 } from '@openlup/platform/subscriptions';
@@ -25,6 +24,7 @@ import type { StoreConfig } from '../shared/config.ts';
 import { assertRenewalConfig, assertSubscriptionCare } from '../shared/renewal-config.ts';
 import { ensureStarterRenewalEvidence } from './acquisition-predecessors.ts';
 import { createRenewalJob, renewalLedgerReady, summarizeRenewalRun } from './renewal-job.ts';
+import { retryHours } from './renewal-review.ts';
 import { composeRenewalSandbox } from './renewal-sandbox.ts';
 import { createPaidMailHost } from './paid-mail.ts';
 import {
@@ -303,7 +303,7 @@ export async function runScheduledRenewal(
           })()
         : {
             ...baseRetry,
-            retryCadence: { backoffHours: (await readSubscriptionRetrySchedulePolicy(pool)).backoffHours },
+            retryCadence: { backoffHours: await retryHours(pool, config) },
           }
       : baseRetry;
     const binding = createRenewalJob({

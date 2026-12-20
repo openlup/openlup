@@ -337,6 +337,7 @@ export const dunningListResult = z.strictObject({
     state: text,
     failureCode: nullableText,
     attemptCount: minor.nullable(),
+    automaticRetryLimit: count.optional(),
     retryEligible: z.boolean(),
     updatedAt: date,
   })),
@@ -346,6 +347,7 @@ export const dunningListResult = z.strictObject({
 });
 export const dunningRetryInput = z.strictObject({
   operationId: uuid,
+  expectedAttempt: count.optional(),
   reason: text.trim().min(1).max(500).optional(),
   locale,
 });

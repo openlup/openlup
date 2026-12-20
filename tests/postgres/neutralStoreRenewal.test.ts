@@ -330,6 +330,18 @@ it('uses the current server-authorized repair method and evidence on the origina
   const driver = api.createNativeRetryDriver({ executor, withTransaction: transaction, decode: d.codec.decode,
     ...host.retry, validateInput: host.policy.validateInput, classifyFailure: host.policy.classifyFailure,
     failureTemplate: 'failed', recoveryPath: '/recover' });
+  const writer = api.createPostgresPurchaseRenewalWriter(executor);
+  await writer.transitionMethod({ subscriptionId: purchase.subscriptionId, eventKey: randomUUID(),
+    expectedState: 'healthy', healthState: 'healthy', methodRef: 'sandbox:different', evidenceRef: 'sandbox:changed' });
+  // Neither a cached method nor an older grant authorizes the changed credential.
+  const snapshot = d.codec.decode((await runtime.query(
+    'SELECT cycle_snapshot FROM public.subscription_renewal_operations WHERE id=$1', [initial.operationId])).rows[0].cycle_snapshot);
+  expect((await host.retry.readFrozenMandate(snapshot)).authorized).toBe(false);
+  await host.refresh();
+  expect((await host.retry.readFrozenMandate(snapshot)).authorized).toBe(false);
+  await writer.transitionMethod({ subscriptionId: purchase.subscriptionId, eventKey: randomUUID(),
+    expectedState: 'healthy', healthState: 'healthy', methodRef, evidenceRef });
+  await host.refresh();
   expect(await driver.run(liveNow, 10)).toEqual([{ operationId: initial.operationId, status: 'succeeded' }]);
   const attempt = await payments.createPostgresSandboxPaymentSimulator(executor, {
     dunningTemplateSlug: 'failed', recoveryTemplateSlug: 'recovered', recoveryUrlPath: '/recover' })

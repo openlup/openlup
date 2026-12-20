@@ -194,10 +194,10 @@ export async function recoverSubscriptionPayment(action: 'read' | 'authorize', l
 }
 type RecoveryRenewal = NonNullable<OperationValue<'payment.recover'>['renewal']>;
 export type RecoveryView = { state: RecoveryState; renewal?: RecoveryRenewal };
-export async function readRecoveryView(action: 'read' | 'authorize', locale: Locale, reviewedOrder?: string): Promise<RecoveryView> {
+export async function readRecoveryView(action: 'read' | 'authorize', locale: Locale, reviewedOrder?: string, expectedAttempt?: number): Promise<RecoveryView> {
   const token = currentRecoveryToken();
   if (!token || (action === 'authorize' && !reviewedOrder)) return { state: 'unavailable' };
-  const input = { token, locale, includeDetails: true, ...(reviewedOrder ? { orderRef: reviewedOrder } : {}) };
+  const input = { token, locale, includeDetails: true, ...(expectedAttempt ? { expectedAttempt } : {}), ...(reviewedOrder ? { orderRef: reviewedOrder } : {}) };
   let result = await actWithNewKey('payment.recover', { ...input, action });
   // The host may have committed the schedule before the reply was lost.
   if (action === 'authorize' && uncertainAction(result)) {
@@ -216,8 +216,19 @@ export function recoveryDetail(view: RecoveryView, locale: Locale): string {
     dispatched: ['Sent for payment. Waiting for confirmation.', 'Wysłano do płatności. Czekamy na potwierdzenie.'],
     review_required: ['Contact support to verify the result.', 'Poproś obsługę o sprawdzenie wyniku.'],
   } as const;
+  const timing = r.nextRetryAt ? new Date(r.nextRetryAt).toLocaleString(locale, { timeZoneName: 'short' }) : null;
+  const budget = r.automaticRetryLimit && r.failedAttempts ? pick([
+    `Failed attempts so far: ${r.failedAttempts}. Up to ${r.automaticRetryLimit} automatic retries per renewal.`,
+    `Nieudane próby: ${r.failedAttempts}. Liczba automatycznych ponowień na odnowienie wynosi maksymalnie ${r.automaticRetryLimit}.`,
+  ], locale) : '';
   return [pick(['Order', 'Zamówienie'], locale), r.orderRef, price(r.total, locale),
-    pick(['Subscription', 'Subskrypcja'], locale), r.subscriptionRef, r.phase ? pick(phase[r.phase], locale) : ''].join(' ').trim();
+    pick(['Subscription', 'Subskrypcja'], locale), r.subscriptionRef, r.phase ? pick(phase[r.phase], locale) : '',
+    view.state !== 'recovered' ? budget : '',
+    timing ? pick([`Next eligible attempt: ${timing}.`, `Najbliższa możliwa próba: ${timing}.`], locale) : '',
+    view.state === 'awaiting_confirmation' || view.state === 'exhausted' ? pick([
+      'Confirming requests one retry now. It can happen before the scheduled date.',
+      'Po potwierdzeniu zlecisz jedną próbę teraz. Może nastąpić przed planowanym terminem.',
+    ], locale) : ''].filter(Boolean).join(' ');
 }
 const errorPairs: Record<string, readonly [string, string]> = {
   starter_subscription_stale: ['This subscription or address changed. Refresh and review it again.', 'Subskrypcja lub adres uległy zmianie. Odśwież dane i sprawdź je ponownie.'],

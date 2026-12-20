@@ -1,4 +1,4 @@
-import { renewalReview, reviewFor } from './renewal-review.ts';
+import { renewalReview, reviewFor, retryHours, sandboxRetryReady } from './renewal-review.ts';
 import type { OperatorInvitationStore } from '@openlup/platform/identity';
 import type { Pool } from 'pg';
 import { createPostgresSubscriptionCommandStore } from '@openlup/platform/subscriptions';
@@ -51,8 +51,9 @@ export function composeAdminPortalActions(input: {
   inviteOperator?: (input: { actorPrincipalId: string; email: string; role: 'admin' | 'distributor' }) =>
     Promise<{ ok: true; principalId: string } | { ok: false; code: string }>;
   removeOperator?: OperatorInvitationStore['remove'];
+  sandboxRetriesOnly?: boolean;
   // Only enqueue after subscription_retry_prepare grants execute for this key.
-  retryDunning?: (input: { operationId: string; prepareKey: string; reason?: string }) => Promise<{ ok: true; status: string; queued: boolean } | { ok: false; code: string }>;
+  retryDunning?: (input: { operationId: string; prepareKey: string; expectedAttempt?: number; reason?: string }) => Promise<{ ok: true; status: string; queued: boolean } | { ok: false; code: string }>;
   issueReturnRefund?: (input: { returnRef: string; reason: string; amountMinor?: number }) => Promise<{ ok: true; status: string; refundedAmountMinor: number | null } | { ok: false; code: string }>;
   approvePrivacyExport?: (input: { requestId: string; reason?: string; operatorPrincipalId: string }) => Promise<{ ok: true; status: string; completedAt: string } | { ok: false; code: string }>;
   executePrivacyErasure?: (input: { requestId: string; reason?: string; operatorPrincipalId: string }) => Promise<{ ok: true; status: string; completedAt: string } | { ok: false; code: string }>;
@@ -453,17 +454,19 @@ export function composeAdminPortalActions(input: {
       const { page, pageSize } = parsed.data;
       const result = await pool.query(
         `${renewalReview}
-         SELECT page.*, page.state = 'retry_scheduled' AND page.eligible_at <= now() AS retry_eligible, totals.total_count FROM (SELECT count(*)::int AS total_count FROM cases) totals
+         SELECT page.*, page.state = 'retry_scheduled' AND page.eligible_at <= now()
+                AND ${input.sandboxRetriesOnly ? sandboxRetryReady : 'true'} AS retry_eligible, totals.total_count FROM (SELECT count(*)::int AS total_count FROM cases) totals
          LEFT JOIN (SELECT * FROM cases ORDER BY updated_at DESC, id LIMIT $1 OFFSET $2) page ON true
          ORDER BY page.updated_at DESC, page.id`,
         [pageSize, (page - 1) * pageSize],
       ).catch(() => null);
-      if (!result) return refused('operator_dunning_unavailable');
+      const hours = await retryHours(pool, context.config).catch(() => null);
+      if (!result || !hours) return refused('operator_dunning_unavailable');
       return success({
         items: result.rows.filter(r => r.id).map(r => ({
           ...reviewFor(r), subscriptionId: r.subscription_id, cycleId: r.cycle_id,
           customerEmail: r.email, state: r.state, failureCode: r.failure_code,
-          attemptCount: r.retry_attempt, retryEligible: r.retry_eligible,
+          attemptCount: r.retry_attempt, automaticRetryLimit: hours.length, retryEligible: r.retry_eligible,
           updatedAt: toIso(r.updated_at),
         })),
         totalCount: result.rows[0].total_count,
@@ -473,18 +476,22 @@ export function composeAdminPortalActions(input: {
     },
 
     'operator.dunningRetry': async (payload, context) => {
-      if (!(await requireOp(context))) return refused('operator_required');
+      const actor = await requireOp(context);
+      if (!actor) return refused('operator_required');
       const parsed = operatorSchemas.dunningRetryInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
       if (!input.retryDunning) return refused('dunning_retry_rail_required');
       const row = (await pool.query(
-        `${renewalReview} SELECT id, obligation_id, attempt_sequence + 1 AS next_sequence
+        `${renewalReview} SELECT id, obligation_id, retry_attempt, attempt_sequence + 1 AS next_sequence
            FROM cases WHERE id = $1::uuid AND state = 'retry_scheduled' AND eligible_at <= now()`,
         [parsed.data.operationId],
       )).rows[0];
-      if (!row) return refused('starter_dunning_retry_not_due');
-      const prepareKey = `operator-dunning:${row.obligation_id}:${row.next_sequence}`;
-      const res = await input.retryDunning({ operationId: String(row.id), prepareKey, ...(parsed.data.reason ? { reason: parsed.data.reason } : {}) });
+      const { expectedAttempt } = parsed.data;
+      if (!row || (expectedAttempt !== undefined && expectedAttempt !== row.retry_attempt)) return refused('starter_dunning_retry_not_due');
+      // Preserve custom handlers' historical keys across upgrades.
+      const prefix = input.sandboxRetriesOnly ? `operator-dunning:${actor}` : 'operator-dunning';
+      const prepareKey = `${prefix}:${row.obligation_id}:${row.next_sequence}`;
+      const res = await input.retryDunning({ operationId: String(row.id), prepareKey, ...(expectedAttempt ? { expectedAttempt } : {}), ...(parsed.data.reason ? { reason: parsed.data.reason } : {}) });
       if (!res.ok) return refused(res.code);
       if (res.queued) {
         const claim = await pool.query(

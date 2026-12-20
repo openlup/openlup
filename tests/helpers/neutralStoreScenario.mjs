@@ -15,6 +15,8 @@ export async function bindScenarioServer() {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const proof = process.argv[2] === '--sandbox-retry-proof';
+  if (proof) process.argv.splice(2, 1);
   const { server, base } = await bindScenarioServer();
   const { parseHostArguments } = await import('../../examples/neutral-store/shared/config.ts');
   const { selectConfiguration } = await import('../../examples/neutral-store/owned/store.config.ts');
@@ -23,10 +25,14 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const { readQuoteAcceptanceKeyring } = await import('../../examples/neutral-store/host/quote-secret.ts');
   const { createApplication } = await import('../../examples/neutral-store/host/server.ts');
   const options = parseHostArguments(process.argv.slice(2));
-  const config = selectConfiguration(options.configuration);
+  const config = structuredClone(selectConfiguration(options.configuration));
+  if (proof) {
+    config.renewal.enabled = true;
+    config.renewal.sandbox.retry = 'ambiguous';
+  }
   const keyring = await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile);
   const bindings = await composeNativeBindings(options.databaseUrl, createOriginPolicy(config, options.port), config, keyring);
-  server.on('request', createApplication(bindings).listeners('request')[0]);
+  server.on('request', createApplication(bindings, proof ? config : undefined).listeners('request')[0]);
   server.requestTimeout = 25000;
   server.headersTimeout = 10000;
 
