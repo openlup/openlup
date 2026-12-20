@@ -1457,7 +1457,13 @@ for (const locale of market.locales) {
     const foreign = await call(page, 'checkout.recoveryStart', { orderRef: second.orderRef }); expect(foreign.value.recoverable).toBe(false);
     const card = page.locator(`[data-order="${f.orderRef}"]`); await expect(card).toBeVisible(); await accessible(card);
     await card.getByRole('button', { name: copy[locale].completeOrderPayment, exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(routes.completion[locale])); await expect(page.locator('main')).toContainText(f.orderRef);
+    await expect(page).toHaveURL(new RegExp(routes.completion[locale]));
+    if (scaffoldUnderTest()) {
+      const reference = page.locator('main [data-order-ref]');
+      await expect(reference).toBeVisible();
+      await expect(reference).toHaveAttribute('data-full-order-ref', f.orderRef);
+      await expect(reference).toHaveText(f.orderRef.slice(0, 8));
+    } else await expect(page.locator('main').getByText(f.orderRef, { exact: true })).toBeVisible();
     await context.clearCookies(); await signIn(page, second.email, locale);
     const initial = (await runtime.query('SELECT id FROM public.subscription_activations WHERE order_id=$1', [second.orderRef])).rows[0].id;
     expect((await call(page, 'checkout.recoveryStart', { subscriptionRef: initial })).value.recoverable).toBe(true);
@@ -2139,7 +2145,7 @@ for (const locale of market.locales) {
 }
 
 for (const locale of market.locales) {
-  test(`${locale}: returns portal receives a box component separately from the same loose SKU`, async ({ page, context }) => {
+  test(`${locale}: returns portal receives a box component separately from the same loose SKU`, async ({ page, browser }) => {
     const buyer = await preferencesCustomer(page, locale);
     const orderRef = randomUUID(), boxed = randomUUID(), loose = randomUUID();
     const config = configurations[material.id]!, sku = config.offer.products[0]!.sku, reasonCode = config.returns.reasons[0]!.code;
@@ -2166,44 +2172,56 @@ for (const locale of market.locales) {
     const created = page.waitForResponse(response => response.url().endsWith('/api/actions/return.request'));
     await item.getByRole('button', { name: copy[locale].requestReturn, exact: true }).click();
     const returnRef = (await (await created).json()).value.returnRequestId;
-    const row = page.locator(`[data-return-id="${returnRef}"]`);
+    const selector = `[data-return-id="${returnRef}"]`;
     const receipt = { returnRef, receivedCondition: 'opened', lines: [{ orderItemId: boxed, quantity: 1 }] };
     expect((await call(page, 'operator.returnRecordReceipt', receipt)).code).toBe('operator_required');
-    await context.clearCookies();
-    await portalOperator(page, locale);
-    await page.getByTestId('admin-tab-returns').click();
-    await expect(row).toContainText(boxed);
-    await expect(row).toContainText(sku);
-    await expect(row).not.toContainText(loose);
-    await row.getByRole('button', { name: isPolish(locale) ? 'Zatwierdź z pełną refundacją' : 'Approve for full refund' }).click();
-    await expect(row.locator('[name=condition]')).toBeVisible();
-    // A parcel can arrive after newer requests have displaced its approval.
-    await owner.query(`INSERT INTO public.commerce_return_requests(order_id,reason_code)
-      SELECT $1,$2 FROM generate_series(1,25)`, [orderRef, reasonCode]);
-    await page.reload();
-    await page.getByTestId('admin-tab-returns').click();
-    const queue = page.getByTestId('admin-returns-view');
-    const next = queue.getByRole('button', { name: isPolish(locale) ? 'Następna' : 'Next' });
-    await expect(next).toBeEnabled();
-    await expect(row).toHaveCount(0);
-    await next.click();
-    await row.locator('[name=condition]').selectOption('opened');
-    await row.locator('button[type=submit]').click();
-    const received = row.locator('[data-received-at]');
-    await expect(received).toBeVisible();
-    const stamp = await received.getAttribute('data-received-at');
-    await queue.getByRole('button', { name: isPolish(locale) ? 'Poprzednia' : 'Previous' }).click();
-    await expect(row).toHaveCount(0);
-    await next.click();
-    await expect(received).toHaveAttribute('data-received-at', stamp!);
-    expect((await call(page, 'operator.returnRecordReceipt', receipt)).replayed).toBe(true);
-    expect((await call(page, 'operator.returnRecordReceipt', { ...receipt, lines: [{ orderItemId: loose, quantity: 1 }] })).code)
-      .toBe('starter_return_refused');
+    const operator = await browser.newPage({ baseURL: material.baseURL, viewport: page.viewportSize() });
+    let stamp: string | null;
+    try {
+      const row = operator.locator(selector);
+      await portalOperator(operator, locale);
+      await operator.getByTestId('admin-tab-returns').click();
+      await expect(row).toContainText(boxed);
+      await expect(row).toContainText(sku);
+      await expect(row).not.toContainText(loose);
+      await row.getByRole('button', { name: isPolish(locale) ? 'Zatwierdź z pełną refundacją' : 'Approve for full refund' }).click();
+      await expect(row.locator('[name=condition]')).toBeVisible();
+      // A parcel can arrive after newer requests have displaced its approval.
+      await owner.query(`INSERT INTO public.commerce_return_requests(order_id,reason_code)
+        SELECT $1,$2 FROM generate_series(1,25)`, [orderRef, reasonCode]);
+      await operator.reload();
+      await operator.getByTestId('admin-tab-returns').click();
+      const queue = operator.getByTestId('admin-returns-view');
+      const next = queue.getByRole('button', { name: isPolish(locale) ? 'Następna' : 'Next' });
+      await expect(next).toBeEnabled();
+      await expect(row).toHaveCount(0);
+      await next.click();
+      await row.locator('[name=condition]').selectOption('opened');
+      await row.locator('[name=condition]').press('Tab');
+      await expect(row.locator('button[type=submit]')).toBeFocused();
+      await operator.keyboard.press('Enter');
+      const received = row.locator('[data-received-at]');
+      await expect(received).toBeVisible();
+      stamp = await received.getAttribute('data-received-at');
+      await queue.getByRole('button', { name: isPolish(locale) ? 'Poprzednia' : 'Previous' }).click();
+      await expect(row).toHaveCount(0);
+      await next.click();
+      await expect(received).toHaveAttribute('data-received-at', stamp!);
+      expect((await call(operator, 'operator.returnRecordReceipt', receipt)).replayed).toBe(true);
+      expect((await call(operator, 'operator.returnRecordReceipt', { ...receipt, lines: [{ orderItemId: loose, quantity: 1 }] })).code)
+        .toBe('starter_return_refused');
+      expect((await call(page, 'operator.returnRecordReceipt', receipt)).code).toBe('operator_required');
+    } finally { await operator.close(); }
     expect((await owner.query('SELECT quantities FROM public.commerce_return_receipts WHERE return_request_id=$1', [returnRef])).rows)
       .toEqual([{ quantities: { [boxed]: 1 } }]);
     expect((await runtime.query('SELECT public.payment_order_refunds($1) AS refunds', [orderRef])).rows[0].refunds).toBeNull();
+    const row = page.locator(selector);
+    await page.reload();
+    await expect(row.locator('time')).toBeVisible();
+    await expect(row.locator('time')).toHaveAttribute('datetime', stamp!);
     await newCustomerSession(page, buyer.email, locale);
     await page.goto(path);
+    await expect(row.locator('time')).toBeVisible();
     await expect(row.locator('time')).toHaveAttribute('datetime', stamp!);
     await expect(row).toContainText(boxed);
     await expect(row).toContainText(sku);
