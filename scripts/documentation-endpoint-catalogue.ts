@@ -43,6 +43,7 @@ account.defaults | Read defaults for a checkout kind
 account.deliveryAlignmentConfirm | Confirm a delivered replacement shipment with matching evidence. The fixture refuses confirmation.
 account.deliveryPreference | Read or save delivery preferences
 account.invoice | List invoices for an order or download a document
+account.support | Request an address or privacy review or read your support receipts
 account.invoiceCorrection | Request a correction to an invoice
 account.orderDetail | Read detail for a customer order
 account.orders | List customer orders or read an owned order
@@ -74,6 +75,7 @@ checkout.tokenPay | Start payment using a checkout recovery token | Sandbox paym
 ingest.submit | Order import placeholder | Declared refusal
 offer.validate | Validate a cart and quote an offer | Preview estimate or composed quote handler
 operator.adminInvite | Invite a new operator account | Host operator invitation handler
+operator.support | Find and record the disposition of customer requests
 operator.adminList | List operator accounts and roles
 operator.adminRemove | Revoke an operator account and its sessions | Host operator removal handler
 operator.bundle | Read one product bundle

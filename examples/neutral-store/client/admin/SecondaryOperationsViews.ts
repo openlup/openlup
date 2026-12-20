@@ -2,6 +2,7 @@ import { type FormEvent, createElement as h, useCallback, useEffect, useRef, use
 import type { OperationValue } from '../../shared/api.ts';
 import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions, StoreAdminActionDescriptor } from './admin-extensions.ts';
+import { SupportRequests } from './SupportRequests.ts';
 import { callAdminOp, isAbortedResult } from './api.ts';
 
 export function ReturnsView({ locale, onUnauthorized, canRefund }: { readonly canRefund: boolean; readonly locale: Locale; readonly onUnauthorized: () => void }) {
@@ -176,12 +177,13 @@ export function PrivacyDsarView({ locale, onUnauthorized, canApprove, canErase }
 
   return h('section', { className: 'panel', 'data-testid': 'admin-privacy-view' },
     h('h2', null, (locale as string) === 'pl' ? 'Prywatność i RODO (DSAR)' : 'Privacy & DSAR'),
+    h(SupportRequests, { pl: (locale as string) === 'pl', onUnauthorized }),
     !canApprove ? h('p', null, (locale as string) === 'pl' ? 'Nie skonfigurowano akceptacji eksportu.' : 'Export approval is not connected.') : null,
     !canErase ? h('p', null, (locale as string) === 'pl' ? 'Nie skonfigurowano usuwania danych.' : 'Erasure is not connected.') : null,
     msg ? h('p', { role: 'status' }, msg) : null,
     h('ul', null,
       requests.map(r => h('li', { key: r.requestId },
-        `${r.kind} · subject ${r.subjectId.slice(0, 8)} · ${r.status} `,
+        `${r.requestId} · ${r.kind} · subject ${r.subjectId.slice(0, 8)} · ${r.status} `,
         canApprove && r.kind === 'export' && r.status === 'pending'
           ? h('button', { type: 'button', disabled: busy, onClick: () => void actRequest('operator.privacyApproveExport', r.requestId) }, 'Approve export') : null,
         canErase && r.kind === 'erasure' && r.status === 'pending'

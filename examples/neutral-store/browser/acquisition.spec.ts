@@ -1531,6 +1531,41 @@ for (const locale of market.locales) {
     await expect(section.locator('[name=phone]')).toHaveValue('');
   });
 
+  test(`${locale}: portal request survives lost acknowledgement and staff handoff`, async ({ page, browser }) => {
+    const f = await pendingCheckout(page, locale);
+    await signIn(page, f.email, locale);
+    await page.goto(routes.support[locale]);
+    const panel = page.locator('[data-support-requests]');
+    const submit = panel.getByRole('button', { name: isPolish(locale) ? 'Poproś o eksport danych' : 'Request data export' });
+    await expect(submit).toBeEnabled();
+    let reference = '';
+    await stubFirst(page, '**/api/actions/account.support', async route => {
+      const response = await route.fetch();
+      reference = (await response.json()).value.requests[0].requestId;
+      await route.abort();
+    });
+    await submit.click();
+    await expect(panel).toContainText(isPolish(locale) ? 'Brak potwierdzenia' : 'No confirmation');
+    expect(reference).toBeTruthy();
+    await submit.click();
+    await expect(panel).toContainText(reference);
+    const operator = await browser.newPage({ baseURL: material.baseURL });
+    try {
+      await portalOperator(operator, locale);
+      await operator.getByTestId('admin-tab-privacy').click();
+      const queue = operator.locator('[data-support-queue]');
+      await queue.locator('input').fill(reference);
+      await queue.getByRole('button', { name: isPolish(locale) ? 'Szukaj lub odśwież' : 'Find or refresh' }).click();
+      const row = queue.locator('li').filter({ hasText: reference });
+      await row.getByRole('button', { name: isPolish(locale) ? 'Zapisz przekazanie' : 'Record handoff' }).click();
+      const status = isPolish(locale) ? 'Obsługa przekazała' : 'Staff forwarded';
+      await expect(row).toContainText(status);
+      await page.reload();
+      await expect(panel.locator('p').filter({ hasText: reference })).toContainText(status);
+      expect((await call(page, 'account.support', { action: 'list' })).value.requests).toHaveLength(1);
+    } finally { await operator.close(); }
+  });
+
   test(`${locale}: portal invoice correction records a request without changing the document`, async ({ page, context }) => {
     const f = await pendingCheckout(page, locale);
     expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'captured' })).ok).toBe(true);
@@ -1556,8 +1591,8 @@ for (const locale of market.locales) {
     await expect(documents.locator('[name=reason]')).toHaveCount(0);
     const key = randomUUID(), input = { invoiceId, reason: 'Correct the fictional recipient', requestedFields: ['name'] };
     const first = await call(page, 'account.invoiceCorrection', input, key), second = await call(page, 'account.invoiceCorrection', input, key);
-    expect(first.ok && second.ok).toBe(true); expect(first.value.eventId === second.value.eventId).toBe(false);
-    expect((await call(page, 'account.read', {})).value.accountEvents.filter((row: { eventType: string }) => row.eventType === 'customer.invoice_correction_requested')).toHaveLength(3);
+    expect(first.ok && second.ok).toBe(true); expect(first.value.eventId).toBe(second.value.eventId);
+    expect((await call(page, 'account.read', {})).value.accountEvents.filter((row: { eventType: string }) => row.eventType === 'customer.invoice_correction_requested')).toHaveLength(2);
     expect((await runtime.query('SELECT to_jsonb(d) AS value FROM public.accounting_documents d WHERE id=$1', [invoiceId])).rows[0].value).toEqual(before);
     await owner.query("UPDATE public.accounting_documents SET status='corrected', corrected_at=now() WHERE id=$1", [invoiceId]);
     await page.reload();

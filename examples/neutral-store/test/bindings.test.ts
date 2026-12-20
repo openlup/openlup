@@ -353,7 +353,7 @@ test('mapped action inputs pass the database composition’s request checks', as
         'account.deliveryPreference': withExtra(accountSchemas.deliveryPreferenceInput, { action: 'read' }, 'customer_preferences_read'),
         'account.profile': withExtra(accountSchemas.profileInput, { firstName: 'Example' }, 'customer_account_profile_update'),
         'account.invoiceCorrection': withExtra(accountSchemas.invoiceCorrectionInput, { invoiceId: reference, reason: 'Correct the invoice' },
-          'customer_invoice_correction_request'),
+          'connect'),
         'account.invoice': { gate: accountSchemas.invoiceInput, admitted: { orderRef: reference }, body: { orderRef: false }, lane: 'AS documents' },
         'subscription.savedAddress': withExtra(accountSchemas.savedAddressInput, { ...care, savedAddressId: reference }, 'subscription_select_saved_shipping_address'),
         'subscription.address': withExtra(accountSchemas.destinationInput, { ...care, recipientName: 'Example', phone: '12345', line1: 'Example',
@@ -669,7 +669,7 @@ test('managed dispatch retains the original ordered names and admission', async 
     'checkout.tokenPay', 'checkout.inlineRetry', 'checkout.payment', 'checkout.paymentSimulate', 'checkout.paymentLink',
   'checkout.recovery', 'checkout.recoverySimulate', 'checkout.create', 'checkout.continuation', 'checkout.read', 'payment.simulate', 'payment.recover',
   'account.billing', 'account.defaults', 'account.addresses', 'account.paymentPreference', 'account.deliveryPreference', 'subscription.savedAddress',
-  'account.profile', 'account.invoiceCorrection', 'checkout.recoveryStart', 'operator.paymentLink', 'operator.replacement', 'operator.cancelFulfillment',
+  'account.profile', 'account.support', 'account.invoiceCorrection', 'checkout.recoveryStart', 'operator.paymentLink', 'operator.replacement', 'operator.cancelFulfillment',
   'account.read', 'account.orders', 'account.orderDetail', 'account.paymentMethods', 'account.paymentMethodSetup', 'account.deliveryAlignmentConfirm', 'account.invoice', 'account.consent',
   'subscription.cancelDirect', 'subscription.cancelFeedback', 'subscription.acceptSaveOffer',
   'subscription.command', 'subscription.preview', 'subscription.catalog', 'subscription.address', 'return.request',
@@ -685,7 +685,7 @@ test('managed dispatch retains the original ordered names and admission', async 
   'operator.customersList', 'operator.customerDetail', 'operator.customerCorrectEmail',
   'operator.subscriptionPause', 'operator.subscriptionResume', 'operator.subscriptionCancel', 'operator.subscriptionNextDate',
   'operator.dunningList', 'operator.dunningRetry',
-  'operator.adminList', 'operator.adminInvite', 'operator.adminRemove', 'operator.workspaceMetadata',
+  'operator.support', 'operator.adminList', 'operator.adminInvite', 'operator.adminRemove', 'operator.workspaceMetadata',
   'operator.returnsList', 'operator.returnInspect', 'operator.returnRecordReceipt', 'operator.returnIssueRefund',
   'operator.commsPreview', 'operator.commsOutboxList', 'operator.commsOutboxReplay',
   'operator.privacyListRequests', 'operator.privacyApproveExport', 'operator.privacyExecuteErasure',
@@ -696,7 +696,7 @@ test('managed dispatch retains the original ordered names and admission', async 
   ];
   const originalCustomers = [
     'account.billing', 'account.defaults', 'account.addresses', 'account.paymentPreference', 'account.deliveryPreference',
-    'subscription.savedAddress', 'account.profile', 'account.invoiceCorrection', 'checkout.recoveryStart', 'account.read',
+    'subscription.savedAddress', 'account.profile', 'account.support', 'account.invoiceCorrection', 'checkout.recoveryStart', 'account.read',
     'account.orders', 'account.orderDetail', 'account.paymentMethods', 'account.paymentMethodSetup', 'account.deliveryAlignmentConfirm', 'account.invoice', 'account.consent', 'subscription.cancelDirect', 'subscription.cancelFeedback',
     'subscription.acceptSaveOffer', 'subscription.command', 'subscription.preview', 'subscription.catalog', 'subscription.address', 'return.request', 'account.cart',
   ];
@@ -1111,6 +1111,8 @@ test('all declared managed wire contracts are enforced', async t => {
     'operator.subscriptionNextDate': { subscriptionId: reference, revision: 'a'.repeat(64), nextCycleAt: '2027-02-01T00:00:00.000Z', reason: 'shift' },
     'operator.dunningList': {},
     'operator.dunningRetry': { operationId: reference },
+    'account.support': { action: 'list' },
+    'operator.support': { action: 'list' },
     'operator.adminList': {},
     'operator.adminInvite': { email: contact },
     'operator.adminRemove': { principalId: reference, reason: 'offboarded' },
@@ -1131,7 +1133,7 @@ test('all declared managed wire contracts are enforced', async t => {
   };
   const atBinding = operations.filter(name => managedOperations[name].request === null);
   const limits = Object.keys(operationLimits);
-  assert.equal(operations.length, 115);
+  assert.equal(operations.length, 117);
   assert.deepEqual([...Object.keys(samples), ...limits, ...atBinding].sort(), [...operations].sort());
   t.mock.method(console, 'error', () => {});
   for (const operation of operations) {

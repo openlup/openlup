@@ -363,7 +363,7 @@ newsletter read/withdraw, and the reduced operator order control-plane view.
 Invoice history, owned captured PDF access, operator document summaries and
 shipment reads are also bound, alongside authenticated recovery, scheduled sandbox
 renewal and private transactional notices. The full account projection remains a
-named refusal. Order-address correction remains unavailable. For order notes,
+named refusal. Order-address requests require manual review. For order notes,
 email correction and access checks, see [operator access and stock](docs/customization.md#check-operator-access-and-stock).
 Guest purchase, account and operator order reads have committed source and
 real-HTTP proofs. Separate local real-browser evidence passes the unchanged
@@ -411,9 +411,9 @@ never dispatch it twice. Commit the claim before reporting `queued: true`.
 The portal checks the preparation receipt and reports an unconfirmed retry
 if the claim is missing. Check the owner’s records before trying again.
 
-The native `operator.privacyListRequests` shows completed erasures only.
-To offer export approval or erasure in the workspace, also supply a list
-of pending requests for the corresponding action.
+See [Buyer requests and staff access](docs/support.md) for pending requests,
+the restricted history, invitation acceptance and removal. The privacy list
+includes open requests and completed erasures.
 
 With `publicOrigin` set, a probe using the ordinary loopback Host receives
 `starter_local_host_required`. Lifecycle's internal probe connects privately and
@@ -1121,8 +1121,8 @@ profile replay returns current state. The demonstration phone policy accepts
 nine local digits under fictional calling code 999. These values in `owned/acquisition-policy.ts` make no
 real-market claim. Current invoice entries offer a correction request with
 reason, requested fields and optional note. The response acknowledges a stored
-account event; it does not issue a correction, refund or operator ticket.
-Repeated invoice request keys intentionally create separate events.
+account event visible to staff for review. The invoice and payment stay unchanged.
+Retrying the same request with the original key returns the same reference.
 
 Owned pending orders offer signed-in recovery. The native actor entry selects
 the exact order or initial declaration and supplies the account/fresh-checkout

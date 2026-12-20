@@ -4,6 +4,7 @@ import { quoteViewSchema, type QuoteView } from '@openlup/platform/storefront';
 import type { StoreOperationName } from './api.ts';
 import { isPurchaseSelection, isRecord, matchesExpectedTotal, unsupportedCartField, type PurchaseSelection } from './offer.ts';
 import { configuredLocales } from './locales.ts';
+import { customerSupportInput, operatorSupportInput, supportResult } from './support.ts';
 import * as accountSchemas from './account-operation-schemas.ts';
 import * as intakeSchemas from './intake-operation-schemas.ts';
 import * as operatorSchemas from './operator-operation-schemas.ts';
@@ -440,6 +441,7 @@ const declarations = [
   ['account.deliveryPreference', checkedAtBinding('customer', { input: accountSchemas.deliveryPreferenceInput, result: z.union([deliveryPreferences, savedDeliveryPreference]), select: input => input.action === 'read' ? deliveryPreferences : savedDeliveryPreference })],
   ['subscription.savedAddress', checkedAtBinding('customer', { input: accountSchemas.savedAddressInput, result: accountSchemas.savedAddressResult })],
   ['account.profile', checkedAtBinding('customer', { input: accountSchemas.profileInput, result: accountSchemas.profileResult })],
+  ['account.support', checked('customer', { input: customerSupportInput, result: supportResult })],
   ['account.invoiceCorrection', checkedAtBinding('customer', { input: accountSchemas.invoiceCorrectionInput, result: accountSchemas.invoiceCorrectionResult })],
   ['checkout.recoveryStart', checked('customer', { input: z.union([z.strictObject({ orderRef: uuid, locale: text.optional() }), z.strictObject({ subscriptionRef: uuid, locale: text.optional() })]), result: recoveryStartWire })],
   ['operator.paymentLink', checkedAtBinding('operator', { input: operatorSchemas.paymentLinkInput, result: operatorSchemas.paymentLinkResult, select: operatorSchemas.paymentLinkWire })],
@@ -510,6 +512,7 @@ const declarations = [
   ['operator.subscriptionNextDate', checked('operator', { input: operatorSchemas.adminSubscriptionNextDateInput, result: operatorSchemas.adminSubscriptionMutationResult })],
   ['operator.dunningList', checked('operator', { input: operatorSchemas.dunningListInput, result: operatorSchemas.dunningListResult })],
   ['operator.dunningRetry', checked('operator', { input: operatorSchemas.dunningRetryInput, result: operatorSchemas.dunningRetryResult })],
+  ['operator.support', checked('operator', { input: operatorSupportInput, result: supportResult })],
   ['operator.adminList', checked('operator', { input: operatorSchemas.adminListInput, result: operatorSchemas.adminListResult })],
   ['operator.adminInvite', checked('operator', { input: operatorSchemas.adminInviteInput, result: operatorSchemas.adminInviteResult })],
   ['operator.adminRemove', checked('operator', { input: operatorSchemas.adminRemoveInput, result: operatorSchemas.adminRemoveResult })],

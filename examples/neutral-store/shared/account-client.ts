@@ -248,6 +248,9 @@ const errorPairs: Record<string, readonly [string, string]> = {
   default: ['We could not complete this request right now. Please try again.', 'Nie udało się teraz wykonać operacji. Spróbuj ponownie.'],
 };
 const eventPairs: Record<string, readonly [string, string]> = {
+  'customer.invoice_correction_requested': ['Invoice correction requested', 'Zgłoszono prośbę o korektę faktury'],
+  'customer.support_requested': ['Request received', 'Przyjęto zgłoszenie'],
+  'operator.support_reviewed': ['Request reviewed', 'Rozpatrzono zgłoszenie'],
   subscription_activated: ['Subscription activated', 'Subskrypcja aktywowana'], renewal_upcoming: ['Upcoming renewal scheduled', 'Zaplanowano kolejne odnowienie'],
   renewal_refused: ['Renewal payment declined', 'Odnowienie płatności odrzucone'], payment_repaired: ['Payment method repaired', 'Metoda płatności naprawiona'],
   delivery_late: ['Shipment delayed', 'Opóźnienie dostawy'], cycle_aligned: ['Next cycle adjusted forward', 'Kolejny cykl przesunięty do przodu'],

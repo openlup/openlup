@@ -2,7 +2,8 @@ import { storefrontAnchor } from '@openlup/platform/storefront';
 import { accountPreferencePolicy } from '../../owned/renewal.config.ts';
 import { documentCredentials } from '../purchase.ts';
 import { handoffToCompletion } from '../../shared/checkout-credentials.ts';
-import { actWithNewKey, isOperationValue, uncertainAction, type OperationValue } from '../api.ts';
+import { requestPanel } from './support.ts';
+import { act, createBrowserIdentifier, browserIdentifierUnavailable, actWithNewKey, isOperationValue, uncertainAction, type OperationValue } from '../api.ts';
 import { currentRecoveryToken } from '../recovery-session.ts';
 import type { PageContext } from '../context.ts';
 import type { CopyKey } from '../../owned/copy.ts';
@@ -46,7 +47,7 @@ export function invoicesPage(context: PageContext): HTMLElement {
 }
 
 function correctionForm(context: PageContext, invoiceId: string): HTMLElement {
-  // Native corrections append a new event even on key reuse. Never auto-retry a lost acknowledgement.
+  const key = createBrowserIdentifier();
   const fieldset = el('fieldset');
   append(fieldset, actionForm(context, { title: 'invoiceCorrection', submit: 'save',
     fields: [{ name: 'reason', label: 'reason', type: 'textarea', maxLength: 500 },
@@ -54,14 +55,15 @@ function correctionForm(context: PageContext, invoiceId: string): HTMLElement {
       { name: 'note', label: 'note', type: 'textarea', required: false, maxLength: 500 }],
     async send({ body }) {
       fieldset.disabled = true;
-      const result = await actWithNewKey('account.invoiceCorrection', { invoiceId, reason: String(body.reason),
-        requestedFields: String(body.requestedFields).split(',').map(value => value.trim()).filter(Boolean), note: String(body.note) || null });
-      fieldset.disabled = result.ok || uncertainAction(result);
+      if (!key) { fieldset.disabled = false; return { ok: false, code: browserIdentifierUnavailable }; }
+      const result = await act('account.invoiceCorrection', { invoiceId, reason: String(body.reason),
+        requestedFields: String(body.requestedFields).split(',').map(value => value.trim()).filter(Boolean), note: String(body.note) || null }, key);
+      fieldset.disabled = result.ok;
       return result;
     },
     answerView: result => result && uncertainAction(result) ? el('p', { role: 'status' }, isPolish(context.locale)
-      ? 'Nie znamy wyniku. Sprawdź historię zamówienia przed kolejnym zgłoszeniem.'
-      : 'Outcome unknown. Check the order history before requesting another correction.') : undefined,
+      ? 'Brak potwierdzenia. Ponów zgłoszenie bez zmiany danych.'
+      : 'No confirmation. Retry with the same details.') : undefined,
     resultMessage: () => 'correctionRecorded' }));
   return fieldset;
 }
@@ -82,7 +84,7 @@ function orderTasks(context: PageContext, orderRef: string): HTMLElement {
     const { items, returns, status } = result.value.order;
     section.replaceChildren(el('h2', {}, orderRef), link(context.t('readStatus'), location.pathname + location.search));
     const documents = el('section', { 'data-order-documents': '' }, context.t('loading'));
-    append(section, documents);
+    append(section, documents, requestPanel(context, orderRef), link(context.t('support'), routes.support[context.locale]));
     void showDocuments(context, orderRef, documents);
     if (!items || !returns) { append(section, refusal(context, 'host_binding_required')); return; }
     append(section, el('h2', {}, context.t('returns')), el('p', {}, context.t('returnIntentBody')));

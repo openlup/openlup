@@ -1,4 +1,5 @@
 import { readRecoveryPage, renewalReview, reviewFor, retryHours, type RecoveryReporting } from './renewal-review.ts';
+import { operatorSupport } from './support.ts';
 import type { OperatorInvitationStore } from '@openlup/platform/identity';
 import type { Pool } from 'pg';
 import { createPostgresStockAvailability } from '@openlup/platform/inventory';
@@ -511,6 +512,7 @@ export function composeAdminPortalActions(input: {
       return success({ operationId: String(row.id), status: res.status, queued: res.queued });
     },
 
+    'operator.support': operatorSupport(pool, requireOp),
     'operator.adminList': async (payload, context) => {
       if (!(await requireOp(context))) return refused('operator_required');
       if (!operatorSchemas.adminListInput.safeParse(payload).success) return refused('starter_input_invalid');
@@ -735,18 +737,24 @@ export function composeAdminPortalActions(input: {
       if (!(await requireOp(context))) return refused('operator_required');
       if (!operatorSchemas.privacyListRequestsInput.safeParse(payload).success) return refused('starter_input_invalid');
       const res = await pool.query(
-        `SELECT erasure_id, COALESCE(client_id, principal_id) AS subject_id, completed_at
-           FROM public.identity_privacy_erasures
-          ORDER BY completed_at DESC LIMIT 50`,
+        `SELECT r.id AS erasure_id, r.client_id AS subject_id, r.kind, r.occurred_at AS requested_at, NULL::timestamptz AS completed_at
+           FROM public.starter_support_v1 r
+          WHERE r.kind IN ('export','erasure')
+            AND NOT EXISTS (SELECT FROM public.starter_support_v1 d WHERE d.entity_id=r.id AND d.client_id=r.client_id AND d.kind='declined')
+            AND NOT EXISTS (SELECT FROM public.identity_privacy_erasures e WHERE e.client_id=r.client_id AND e.completed_at>=r.occurred_at)
+          UNION ALL
+          (SELECT erasure_id, COALESCE(client_id, principal_id), 'erasure', completed_at, completed_at
+           FROM public.identity_privacy_erasures ORDER BY completed_at DESC LIMIT 50)
+          ORDER BY completed_at NULLS FIRST, requested_at DESC`,
       );
       return success({
         requests: res.rows.map(r => ({
           requestId: String(r.erasure_id),
-          kind: 'erasure' as const,
+          kind: r.kind,
           subjectId: String(r.subject_id),
-          status: 'completed',
-          requestedAt: toIso(r.completed_at),
-          completedAt: toIso(r.completed_at),
+          status: r.completed_at ? 'completed' : 'pending',
+          requestedAt: toIso(r.requested_at),
+          completedAt: r.completed_at ? toIso(r.completed_at) : null,
         })),
       });
     },
