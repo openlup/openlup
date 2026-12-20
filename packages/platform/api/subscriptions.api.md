@@ -1133,7 +1133,7 @@ export interface NativeRetryDriverOptions {
     preparedTimeoutMs?: number;
     /** Optional elapsed ms before an acknowledged `provider_pending` attempt escalates (unset keeps long-running async polling active). */
     pendingTimeoutMs?: number;
-    /** Alert sink invoked once when an unresolved prepared attempt exceeds its timeout threshold. */
+    /** Reports a timed-out prepared attempt after SQL confirms escalation. A driver that detected a predecessor without that function reports the timeout locally. Deduplicate deliveries by obligation and attempt sequence. */
     onPreparedEscalation?: (alert: NativeRetryPreparedEscalationAlert) => Promise<void> | void;
     executor: SubscriptionQueryExecutor;
     withTransaction<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T>;

@@ -540,6 +540,69 @@ it("escalates a crashed prepared retry past preparedTimeoutMs out of the 30s loo
   expect(readOutcome).toHaveBeenCalledTimes(2);
 });
 
+it.each(["locked", "superseded"] as const)("withholds a prepared escalation when the selected attempt is %s", async race => {
+  const f = await renewal(h.pool), original = await prepareOriginal(h.pool, f), b = bind(f);
+  await recordRenewalMethod(h.pool, f);
+  const store = createPostgresRetryStore(h.pool);
+  const owner = createNativeRetryDriver(b.retryOptions);
+  await owner.propagateFailure(f.operation, `initial:${f.operation}`, failure());
+  const prepare = (sequence: number, at: string) => store.prepare(f.operation,
+    `prepare:${f.operation}:${sequence}`, request({ ...f, original }), at);
+  const first = await prepare(1, later(24));
+  const now = later(26), deadline = Date.parse(now) + 30_000;
+  const locker = await h.pool.connect();
+  const execute = vi.fn(), alert = vi.fn();
+  const readOutcome = vi.fn(async () => {
+    if (race === "locked") {
+      // Claim must succeed before the competing transaction acquires this row.
+      await locker.query("SELECT id FROM public.subscription_retry_obligations WHERE id=$1 FOR UPDATE", [first.obligationId]);
+      throw new Error("payment_control_result_active_attempt_not_found");
+    }
+    // While the first read is outstanding another worker advances the generation.
+    await owner.propagateFailure(f.operation, `next:${f.operation}`, failure(1, later(27)));
+    await prepare(2, later(100));
+    return { ...await b.retryOptions.payments.readOutcome(first), disposition: "ambiguous" as const,
+      reason: "provider_capture_manual_review" };
+  });
+  const options = { ...b.retryOptions, payments: { execute, readOutcome }, onPreparedEscalation: alert };
+  const escalation = async () => (await locker.query(
+    "SELECT attempt_sequence, escalated_at FROM public.subscription_retry_prepared_escalations WHERE obligation_id=$1",
+    [first.obligationId])).rows;
+  try {
+    await locker.query("BEGIN");
+    const result = await createNativeRetryDriver(options).run(now, 1, { diagnostics: true })
+      .finally(async () => { await locker.query("ROLLBACK"); });
+    expect(readOutcome).toHaveBeenCalledOnce();
+    expect(execute).not.toHaveBeenCalled();
+    expect(await escalation()).toEqual([]);
+    expect(await store.read(f.operation)).toMatchObject({ state: "prepared", externalAttemptSequence: race === "locked" ? 1 : 2 });
+    expect((await locker.query("SELECT attempt_sequence, available_at FROM public.subscription_retry_readback_leases WHERE obligation_id=$1",
+      [first.obligationId])).rows).toEqual([{ attempt_sequence: 1, available_at: new Date(deadline) }]);
+    expect.soft(alert).not.toHaveBeenCalled();
+    expect(result).toEqual([{ operationId: f.operation, ...(race === "locked"
+      ? { status: "error", reason: "provider_attempt_missing" }
+      : { status: "awaiting_provider", reason: "provider_capture_manual_review" }) }]);
+    if (race === "superseded") return;
+
+    const restarted = createNativeRetryDriver(options);
+    expect(await restarted.run(new Date(deadline - 1).toISOString(), 1)).toEqual([]);
+    const due = new Date(deadline).toISOString();
+    readOutcome.mockRejectedValueOnce(new Error("payment_control_result_active_attempt_not_found"));
+    expect(await restarted.run(due, 1)).toEqual([{ operationId: f.operation, status: "prepared_timeout_escalated" }]);
+    expect(await escalation()).toEqual([{ attempt_sequence: 1, escalated_at: new Date(deadline) }]);
+    expect(alert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      operationId: f.operation, obligationId: first.obligationId, attemptSequence: 1,
+      escalatedAt: due, reason: "provider_attempt_missing",
+    }));
+    expect(await restarted.run(later(100), 1)).toEqual([]);
+    expect(readOutcome).toHaveBeenCalledTimes(2);
+    expect(execute).not.toHaveBeenCalled();
+    expect(await store.read(f.operation)).toMatchObject({ state: "prepared", externalAttemptSequence: 1 });
+  } finally {
+    locker.release();
+  }
+});
+
 it("bounds subscription_stock_wait_job candidate cursor scans with SQL LIMIT (R-17)", async () => {
   await h.pool.query("UPDATE public.subscriptions SET status = 'cancelled' WHERE status = 'active'");
   for (const signature of [
