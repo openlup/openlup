@@ -1,5 +1,5 @@
 import { postPurchaseHandlers, postPurchaseEvents } from './post-purchase-mail.ts';
-import { checkoutContact, signedBody } from './order-mail.ts';
+import { checkoutContact, contactOrder, signedBody } from './order-mail.ts';
 import { isPolish, resolveLocale as configuredLocale } from '../shared/locales.ts';
 import { hashCheckoutRecoveryToken, createPostgresBuyerCheckoutLinkPort, createPostgresCheckoutRecoveryWaves, createPostgresOperatorCheckoutLinkStore, createOutboxCheckoutRecoveryEmailHandler, createOutboxCheckoutExpiredEmailHandler, createOutboxPaymentFailedEmailHandler } from '@openlup/platform/commerce/server';
 import type { OrderPaymentLifecyclePort } from '@openlup/platform/commerce';
@@ -32,10 +32,6 @@ import { resolveOrderDestinationSubdivision } from './us-exclusive-tax.ts';
 // The installed trigger spells this differently from the single-l accounting event.
 const cancellation = 'commerce.order.cancelled';
 const knownEventTypes = [...PLATFORM_EVENT_VOCABULARY.map(entry => entry.eventType), cancellation, ...postPurchaseEvents];
-
-// Replacement orders keep their own settlement and bearer. Only the contact follows the recovery root.
-const contactOrder = `JOIN public.commerce_orders root ON root.id=COALESCE(o.recovery_root_order_id,o.id)
-  AND root.client_id=o.client_id AND root.recovery_root_order_id IS NULL`;
 
 export interface RenewalReceiptFormatInput {
   locale: Locale;

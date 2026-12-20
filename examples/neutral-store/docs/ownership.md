@@ -342,7 +342,10 @@ The starter consumes shipment dispatch and delivery, return decisions and
 `commerce.order.refund_processed`. An internal hold, manual refund mark or
 return approval cannot confirm a payment. The starter does not produce the
 following controlled events automatically. For local simulations, include
-`orderUuid` and supply the matching facts for each notice.
+`orderUuid` in the payload. For `commerce.return.*` events, set the outbox
+`aggregate_type` to `commerce_return` and `aggregate_id` to `returnRequestId`.
+For the other notices below, use `commerce_order` and `orderUuid`.
+Supply the matching facts for each notice.
 
 - For each parcel, include `shipmentUuid` and `trackingNumber`. A tracked delivery
   or exception needs a matching tracking operation on that shipment. For a

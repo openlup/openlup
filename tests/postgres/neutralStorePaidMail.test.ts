@@ -740,6 +740,25 @@ it.each(['expired', 'paid'])('uses the Polish guest contact for a real %s replac
       }
       expect(inbox.sent.length).toBe(count + 1);
       expect(inbox.sent[count]?.text).toContain(latestOrderRef!);
+      if (outcome === 'paid') {
+        const shipment = await dispatchShipment(latestOrderRef!);
+        const mail = createPaidMailHost({ executor: runtime, config: store, capture, delivery });
+        const changeAddress = (email: string) => owner.query(`UPDATE public.clients SET email=$2
+          WHERE id=(SELECT client_id FROM public.commerce_orders WHERE id=$1)`, [latestOrderRef, email]);
+        await changeAddress(randomUUID() + '@example.test');
+        await mail.run();
+        expect(inbox.sent).toHaveLength(count + 1);
+        const held = await owner.query(`UPDATE public.outbox_events SET available_at=now()
+          WHERE aggregate_id=$1 AND event_type='commerce.shipment.dispatched' AND status='failed' RETURNING error`, [latestOrderRef]);
+        expect(held.rows).toEqual([{ error: 'starter_checkout_mail_identity_changed' }]);
+
+        await changeAddress(address);
+        await mail.run();
+        expect(inbox.sent).toHaveLength(count + 2);
+        expect(inbox.sent.at(-1)).toMatchObject({ to: address, subject: 'Przesyłka nadana' });
+        expect(inbox.sent.at(-1)?.text).toContain(latestOrderRef!);
+        expect(inbox.sent.at(-1)?.text).toContain(shipment);
+      }
     } finally { await bindings.close(); }
   }).finally(() => receipts.close());
 }, 10_000);
@@ -966,13 +985,19 @@ it('routes post-purchase mail by parcel and paid component and requires independ
   } finally { await receipts.close(); }
 });
 
-it('captures the installed dispatch event once and keeps it local after a mode change', async () => {
-  const { orderId, email } = await fixture('paid'), shipment = randomUUID();
-  await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES('mail-capture','3pl',true)");
+async function dispatchShipment(orderId: string) {
+  const shipment = randomUUID();
+  await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES('mail-capture','3pl',true) ON CONFLICT DO NOTHING");
   await owner.query(`INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,status,handed_over_at,create_idempotency_key)
     VALUES($1,$2,'mail-capture','3pl','handed_over',now(),$3)`, [shipment, orderId, randomUUID()]);
   await owner.query("INSERT INTO public.shipment_external_refs(shipment_id,ref_role,external_id) VALUES($1,'tracking',$2)",
     [shipment, randomUUID()]);
+  return shipment;
+}
+
+it('captures the installed dispatch event once and keeps it local after a mode change', async () => {
+  const { orderId, email } = await fixture('paid');
+  const shipment = await dispatchShipment(orderId);
   const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
   try {
     await local(async directory => {
