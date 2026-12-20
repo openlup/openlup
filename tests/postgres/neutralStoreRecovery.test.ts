@@ -356,6 +356,17 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
       expect.objectContaining({ operationId: f.operationId, retryEligible: true, attemptCount: 1,
         automaticRetryLimit: config.renewal.retryBackoffHours.length })]) } });
     await sandbox.refresh();
+    // A due retry with a healthy mandate still needs the original purchase acceptance.
+    const conflict = await owner.query(`UPDATE public.subscription_terms_acceptances
+      SET accepted_at=accepted_at+interval '1 second' WHERE order_id=$1
+      RETURNING accepted_at::text, xmin::text`, [f.initial.orderRef]);
+    expect(conflict.rowCount).toBe(1);
+    expect(await retry()).toEqual({ ok: false, code: 'starter_dunning_retry_not_due' });
+    expect(await digest()).toBe(unprepared);
+    expect((await owner.query(`SELECT accepted_at::text, xmin::text FROM public.subscription_terms_acceptances
+      WHERE order_id=$1`, [f.initial.orderRef])).rows).toEqual(conflict.rows);
+    await owner.query(`UPDATE public.subscription_terms_acceptances SET accepted_at=accepted_at-interval '1 second'
+      WHERE order_id=$1`, [f.initial.orderRef]);
     const blocker = await owner.connect();
     const waiting = async (count: number) => {
       const deadline = Date.now() + 5000;

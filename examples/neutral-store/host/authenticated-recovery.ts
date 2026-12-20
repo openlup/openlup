@@ -4,6 +4,7 @@ import type { Pool, PoolClient } from 'pg';
 import { composeRenewalSandbox } from './renewal-sandbox.ts';
 import { retryHours, sandboxRetryMethod } from './renewal-review.ts';
 import { careTransaction } from './account-renewal.ts';
+import { ensureStarterRenewalEvidence } from './acquisition-predecessors.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { createNativeRenewalCodec, createPostgresRetryStore } from '@openlup/platform/subscriptions';
 import type { ApplicationBindings, ActionContext } from './bindings.ts';
@@ -167,6 +168,7 @@ export function composeSandboxDunningRetry(pool: Pool, config: StoreConfig) {
         || snapshot.subscriptionId !== row.subscriptionId || snapshot.cycle.status !== 'correlated'
         || snapshot.cycle.logicalCycleNumber !== row.logicalCycleNumber
         || snapshot.cycle.nativeRenewalCounter !== row.nativeRenewalCounter) return refused('starter_dunning_retry_not_due');
+      if (await ensureStarterRenewalEvidence(db, snapshot.subscriptionId)) return refused('starter_dunning_retry_not_due');
       const sandbox = composeRenewalSandbox({ executor: db, withTransaction: careTransaction(pool), codec,
         config: { ...config.renewal, retryBackoffHours: [...await retryHours(db, config)] }, now: () => new Date().toISOString(),
         failureTemplate: config.purchase.sandbox.dunningTemplateSlug, recoveredTemplate: config.purchase.sandbox.recoveryTemplateSlug,
