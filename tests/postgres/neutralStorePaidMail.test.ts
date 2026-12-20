@@ -49,7 +49,10 @@ beforeAll(async () => {
     stock: createPostgresFulfillmentStockSyncPort(runtime, { sourceKey: `starter-demo:${config().id}`, readLocalInventoryStock: async () => [] }),
     close: async () => {} });
 }, 60_000);
-beforeEach(async () => { await owner.query('DELETE FROM public.outbox_events'); });
+beforeEach(async () => {
+  await owner.query('DELETE FROM public.outbox_events');
+  await owner.query("DELETE FROM public.transactional_delivery_receipts WHERE idempotency_key LIKE 'store-email:%'");
+});
 afterAll(async () => { await closePostgres(container, [owner, migration, runtime].filter(Boolean)); }, postgresTeardownTimeoutMs);
 
 it('claims through the installed restricted runtime without supplementary grants', async () => {
@@ -336,6 +339,94 @@ it('can inspect the paid queue from the CLI without any email configuration', as
     .toEqual([{ attempts: 0 }]);
 });
 
+it('explains an elevated runtime refusal without disclosing database details', async () => {
+  const target = new URL(runtimeUrl);
+  target.protocol = 'postgresql:';
+  target.password = '';
+  await owner.query('ALTER ROLE starter_runtime BYPASSRLS');
+  try {
+    await expect(promisify(execFile)(process.execPath, [
+      fileURLToPath(new URL('../../examples/neutral-store/lifecycle.mjs', import.meta.url)),
+      'mail-status', '--configuration', config().id, '--database-url', target.href,
+    ], { env: { PGPASSWORD: 'synthetic-conformance' } })).rejects.toMatchObject({
+      code: 1, stdout: expect.stringMatching(/starter_runtime_connection_required.*NOBYPASSRLS.*mail-status/), stderr: '',
+    });
+  } finally { await owner.query('ALTER ROLE starter_runtime NOBYPASSRLS'); }
+});
+
+it('distinguishes worker acknowledgements and uncertain attempts from explicit refusals', async () => {
+  await fixture('paid');
+  const missing = await fixture('paid');
+  await owner.query(`UPDATE public.outbox_events SET payload=jsonb_set(payload,'{orderUuid}',to_jsonb(gen_random_uuid()))
+    WHERE aggregate_id=$1 AND event_type='commerce.order.paid.email'`, [missing.orderId]);
+  await local(async directory => {
+    const host = createPaidMailHost({ executor: runtime, config: config(), capture: createPrivateCapture(directory) });
+    expect(await host.run()).toMatchObject({ processed: 2 });
+  });
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  try {
+    for (const errorCode of ['email_delivery_unknown', 'email_delivery_refused', 'email_delivery_unknown']) {
+      const digest = createHash('sha256').update(randomUUID()).digest('hex');
+      await receipts.recordFailed({ idempotencyKey: 'store-email:' + digest, commandFingerprint: digest, errorCode });
+    }
+    expect(await reconcileStoreEmail(runtimeUrl, {}, { inspect: true })).toMatchObject({
+      paidQueue: [{ state: 'captured', count: 1 }, { state: 'suppressed', count: 1 }],
+      storeWideUnknownAttempts: 2, storeWideRefusals: 1,
+    });
+  } finally { await receipts.close(); }
+});
+
+it('isolates repeated provider IDs and failed reads without starving other accepted messages', async () => {
+  const email = randomUUID() + '@example.test';
+  const env = { ...testProfile, OPENLUP_EMAIL_TEST_RECIPIENT: email };
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  const calls: string[] = [];
+  let sends = 0;
+  try {
+    const send = async (idPrefix: string) => {
+      const transport = createInMemoryEmailTransport({ idPrefix });
+      const delivery = createStoreEmailDelivery({ receipts, env,
+        createTransport: policy => createGuardedEmailTransport({ policy, providerKind: 'synthetic',
+          send: message => { sends++; return transport.send(message); } }) });
+      const message = { messageKey: randomUUID(), recipient: email, subject: 'Test', body: 'Test', templateReference: 'test' };
+      const dispatch = () => delivery.send(message, async () => {});
+      expect(await dispatch()).toMatchObject({ state: 'accepted' });
+      return dispatch;
+    };
+    const run = () => reconcileStoreEmail(runtimeUrl, env, { async read(messageId) {
+      calls.push(messageId);
+      if (messageId === 'error-1') throw new Error('lookup unavailable');
+      if (messageId === 'racing-1') await send('racing');
+      return { ok: true, httpStatus: 200, messageId, state: 'delivered',
+        recipientEmail: messageId === 'wrong-1' ? 'wrong@example.test' : email };
+    } });
+    const first = await send('repeated');
+    await send('wrong');
+    await send('error');
+    await send('good');
+    expect(await run()).toMatchObject({ result: { failures: 2, reconciled: 2 } });
+    expect((await runtime.query(`SELECT count(*)::int AS attempted FROM public.communication_native_sends
+      WHERE binding=$1 AND last_poll_at IS NOT NULL`, [emailBinding(env.OPENLUP_EMAIL_FROM, email)])).rows[0].attempted).toBe(4);
+    // A later collision invalidates even a previously delivered projection.
+    await send('repeated');
+    await send('collision');
+    await send('collision');
+    await send('racing');
+    await send('another');
+    calls.length = 0;
+    expect(await run()).toMatchObject({ result: { ambiguousReceipts: 6, reconciled: 1 } });
+    expect(calls.sort()).toEqual(['another-1', 'error-1', 'racing-1', 'wrong-1']);
+    calls.length = 0;
+    expect(await run()).toMatchObject({ result: { ambiguousReceipts: 6, reconciled: 0 } });
+    expect(calls.sort()).toEqual(['error-1', 'wrong-1']);
+    expect(await reconcileStoreEmail(runtimeUrl, env, { inspect: true })).toMatchObject({
+      observations: [{ state: 'accepted', count: 2 }, { state: 'ambiguous', count: 6 }, { state: 'delivered', count: 2 }],
+    });
+    expect(await first()).toMatchObject({ state: 'accepted' });
+    expect(sends).toBe(10);
+  } finally { await receipts.close(); }
+}, 15_000);
+
 it('leases a status pass across restarts without dispatching accepted mail again', async () => {
   const { email } = await fixture('paid');
   const env = { OPENLUP_EMAIL_MODE: 'test', OPENLUP_EMAIL_TEST_RECIPIENT: email,
@@ -350,7 +441,8 @@ it('leases a status pass across restarts without dispatching accepted mail again
       recipient: email, subject: 'Test', body: 'Test' }, async () => { throw new Error('unexpected capture'); });
     expect(await send()).toMatchObject({ state: 'accepted' });
     expect(await reconcileStoreEmail(runtimeUrl, {}, { inspect: true })).toMatchObject({
-      bindingSelected: false, paidQueue: [{ state: 'queued', count: 1 }] });
+      bindingSelected: false, paidQueue: [{ state: 'queued', count: 1 }],
+      unmatchedOutstanding: 1, oldestUnmatchedAt: expect.any(String) });
     const inspect = () => reconcileStoreEmail(runtimeUrl, env, { inspect: true });
     const run = (read?: ReadEmailStatus) => reconcileStoreEmail(runtimeUrl, env, read ? { read } : {});
     expect(await inspect()).toMatchObject({ lastSuccessAt: null, oldestOutstandingAt: expect.any(String),
@@ -360,7 +452,7 @@ it('leases a status pass across restarts without dispatching accepted mail again
     expect(await run(async () => ({ ...response, ok: false, httpStatus: 503 })))
       .toMatchObject({ result: { failures: 1 } });
     expect(await run(async () => ({ ...response, recipientEmail: 'other@example.test' })))
-      .toMatchObject({ code: 'email_reconciliation_failed' });
+      .toMatchObject({ result: { failures: 1, reconciled: 0, mismatches: 1 } });
     let second;
     expect(await run(async id => {
       second = await run(async () => response);
@@ -389,10 +481,16 @@ it('leases a status pass across restarts without dispatching accepted mail again
     expect(transport.sent).toHaveLength(1);
     await delivery.send({ messageKey: email + '-missing', templateReference: 'test-receipt',
       recipient: email, subject: 'Test', body: 'Test' }, async () => {});
-    const missing: ReadEmailStatus = async messageId => ({ ...response, messageId, ok: false, httpStatus: 404 });
+    const missing: ReadEmailStatus = async () => ({ ok: false, httpStatus: 404 });
     for (const abandoned of [0, 0, 1]) expect(await run(missing)).toMatchObject({ result: { abandoned } });
     expect(await inspect()).toMatchObject({ observations: [{ state: 'complained' }, { state: 'unknown' }] });
     expect(await run(missing)).toMatchObject({ result: { checked: 0 } });
+    for (const other of [{}, testProfile]) {
+      expect(await reconcileStoreEmail(runtimeUrl, other, { inspect: true })).toMatchObject({
+        observations: [], unmatchedOutstanding: 1, oldestUnmatchedAt: expect.any(String),
+      });
+    }
+    expect(await inspect()).toMatchObject({ unmatchedOutstanding: 0, oldestUnmatchedAt: null });
   } finally { await receipts.close(); }
 }, 15_000);
 
