@@ -162,7 +162,8 @@ it.each(Object.values(configurations))('$id: scheduled host gates before claim a
   expect(runs[1]).toMatchObject({ status: 'success', checked: 1, updated: 1, metadata: { failures: 0, deferred: 0 } });
 }, 30000);
 
-it.each(Object.values(configurations))('$id: automatic notice freezes one private artifact and native grant, then reconciles accepted delivery after host reconstruction', async config => {
+it.each(Object.values(configurations).flatMap(config => [false, true].map(editName => ({ config, editName }))))(
+  '$config.id: automatic notice freezes one private artifact and native grant, then reconciles accepted delivery after host reconstruction (name edit $editName)', async ({ config, editName }) => {
   await retire(); await stock(1000);
   const purchase = await active(), d = await deps(purchase.subscriptionId, 'declined');
   await api.runOneAutomaticSubscriptionRenewal(d.input, d.due, now);
@@ -178,10 +179,19 @@ it.each(Object.values(configurations))('$id: automatic notice freezes one privat
   // Ancillary synthetic recipient metadata; money/case/notice facts use their writers.
   await admin.query('UPDATE public.clients SET country=$1 WHERE id=$2', ['ZZ', purchase.clientId]);
   const expectedLocale = config.id === 'coffee' ? 'pl' : 'en';
+  let edits = 0;
   const make = () => {
     const host = createLifecycleNoticeHost({ config: owned, publicOrigin: 'http://localhost:4319',
       withTransaction: transaction, capture: createPrivateCapture(directory), receipts });
-    return api.createPostgresLifecycleMessages({ ...host,
+    return api.createPostgresLifecycleMessages({ ...host, ...(editName ? { reconcileChanges: true } : {}),
+      async bind(notice, recipient) {
+        const bound = await host.bind(notice, recipient);
+        if (editName && notice.kind === 'payment_failed' && notice.subscriptionId === purchase.subscriptionId) {
+          await admin.query("UPDATE public.clients SET first_name='New name' WHERE id=$1", [purchase.clientId]);
+          edits++;
+        }
+        return bound;
+      },
       async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
     });
   };
@@ -197,6 +207,7 @@ it.each(Object.values(configurations))('$id: automatic notice freezes one privat
     const tokens = (await runtime.query('SELECT id,expires_at,revoked_at,xmin::text FROM public.commerce_checkout_recovery_tokens WHERE order_id=(SELECT order_id FROM public.subscription_retry_obligations WHERE subscription_id=$1)', [purchase.subscriptionId])).rows;
     expect(tokens).toHaveLength(1);
     await make().run(100);
+    expect(edits).toBe(editName ? 1 : 0);
     expect((await runtime.query('SELECT id,expires_at,revoked_at,xmin::text FROM public.commerce_checkout_recovery_tokens WHERE order_id=(SELECT order_id FROM public.subscription_retry_obligations WHERE subscription_id=$1)', [purchase.subscriptionId])).rows).toEqual(tokens);
     expect(JSON.stringify(await createPrivateCapture(directory).read(key)) === JSON.stringify(artifact)).toBe(true);
     expect((await runtime.query('SELECT status FROM public.subscriptions WHERE id=$1', [purchase.subscriptionId])).rows[0].status).toBe('active');

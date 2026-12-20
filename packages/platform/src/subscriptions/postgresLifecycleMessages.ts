@@ -335,8 +335,9 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
                 WHERE public.communications_notification_control_enabled($2::text[])
                   AND public.communications_recipient_consent_state($3,$4::text[])='unknown'`,
               [clientId, ["subscription", templateSlug], emailHash, [consentPurpose]])).rows[0]?.recipient as typeof recipient | null;
-              const changed = !isDeepStrictEqual(contact, recipient);
-              if (!contact || (!reconciled && changed)) { await refusePolicy(); continue; }
+              // Dunning already froze the message and grant. Only staged notices can be rendered again.
+              if (!contact || (!reconciled && contact.email !== recipient.email)) { await refusePolicy(); continue; }
+              const changed = reconciled && !isDeepStrictEqual(contact, recipient);
               // A new mailbox needs its own consent check and must always bind again.
               if (contact.email !== recipient.email && (await db.query(
                 "SELECT public.communications_recipient_consent_state($1,$2::text[]) AS state",
