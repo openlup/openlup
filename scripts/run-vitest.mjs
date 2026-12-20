@@ -138,7 +138,7 @@ if (!env.VITEST_MAX_WORKERS && process.env.CI !== "true") {
 }
 
 // Vitest reads VITEST_MAX_WORKERS with parseInt, so "50%" would mean 50 workers.
-// Resolve a percentage here the way Vitest resolves one from config or CLI.
+// Resolve a percentage here (preserving decimals like 37.5%) to an integer count.
 const workerPercent = /^(\d+(?:\.\d+)?)%$/.exec(env.VITEST_MAX_WORKERS ?? "");
 if (workerPercent) {
   const cores = availableParallelism();

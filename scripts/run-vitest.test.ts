@@ -17,9 +17,39 @@ writeFileSync(docker, `#!${process.execPath}\n`);
 chmodSync(docker, 0o700);
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
+const SCRUBBED_WITNESS_ENV = [
+  "CI",
+  "VITEST_MAX_WORKERS",
+  "OPENLUP_VITEST_MAX_WORKERS",
+  "OPENLUP_VITEST_COVERAGE_MAX_WORKERS",
+  "OPENLUP_HEAVY_ACTIVE",
+  "AI_RESOURCE_GATE_ACTIVE",
+  "AI_RESOURCE_GATE_CPU_TOKENS",
+  "AI_RESOURCE_GATE_LANE",
+  "AI_RESOURCE_GATE_RESOURCE",
+  "OPENLUP_VITEST_EXCLUDE_FILE",
+  "OPENLUP_DISABLE_RESOURCE_GATE",
+  "OPENLUP_COVERAGE_WAIT",
+  "OPENLUP_COVERAGE_RESOURCE",
+  "OPENLUP_COVERAGE_PROOF_PATH",
+  "OPENLUP_COVERAGE_SINGLEFLIGHT_MARKER",
+  "OPENLUP_VERIFY_STAGE_WAIT_SECONDS_FILE",
+  "COVERAGE_STAGE_PROOF_BINDING_PATH",
+  "VITEST_COVERAGE_DIR",
+  "VITEST_COVERAGE_SHARD",
+  "VITEST_COVERAGE_SERIAL",
+  "VITEST_COVERAGE_SUMMARY_ONLY",
+];
+
 function witness(overrides: NodeJS.ProcessEnv, args = ["run", "example.test.ts"]) {
-  const env: NodeJS.ProcessEnv = { ...processEnvironment, PATH: `${bin}${delimiter}${processEnvironment.PATH}` };
-  for (const name of ["CI", "VITEST_MAX_WORKERS", "OPENLUP_VITEST_MAX_WORKERS", "OPENLUP_VITEST_COVERAGE_MAX_WORKERS", "OPENLUP_HEAVY_ACTIVE", "AI_RESOURCE_GATE_ACTIVE", "AI_RESOURCE_GATE_CPU_TOKENS", "AI_RESOURCE_GATE_LANE", "AI_RESOURCE_GATE_RESOURCE", "OPENLUP_VITEST_EXCLUDE_FILE"]) delete env[name];
+  const env: NodeJS.ProcessEnv = {
+    ...processEnvironment,
+    PATH: `${bin}${delimiter}${processEnvironment.PATH}`,
+    OPENLUP_DISABLE_RESOURCE_GATE: "1",
+  };
+  for (const name of SCRUBBED_WITNESS_ENV) {
+    if (name !== "OPENLUP_DISABLE_RESOURCE_GATE") delete env[name];
+  }
   const output = spawnSync(process.execPath, [resolve("scripts/run-vitest.mjs"), ...args], {
     cwd: scratch, env: { ...env, ...overrides }, encoding: "utf8", timeout: 5_000,
   });
@@ -87,8 +117,8 @@ it("routes local coverage runs through ai-resource-gate on PATH unless disabled"
   const gate = join(gatedBin, "ai-resource-gate");
   writeFileSync(gate, `#!${process.execPath}\nconsole.log(JSON.stringify({gate:true,argv:process.argv.slice(2)}));\n`);
   chmodSync(gate, 0o700);
-  const env: NodeJS.ProcessEnv = { ...processEnvironment, PATH: `${gatedBin}${delimiter}${bin}${delimiter}${processEnvironment.PATH}` };
-  for (const name of ["CI", "AI_RESOURCE_GATE_ACTIVE", "OPENLUP_DISABLE_RESOURCE_GATE", "VITEST_COVERAGE_DIR"]) delete env[name];
+  const env: NodeJS.ProcessEnv = { ...processEnvironment, PATH: `${gatedBin}${delimiter}${bin}` };
+  for (const name of SCRUBBED_WITNESS_ENV) delete env[name];
   const gated = spawnSync(process.execPath, [resolve("scripts/run-vitest.mjs"), "run", "--coverage", "example.test.ts"], {
     cwd: scratch, env, encoding: "utf8", timeout: 5_000,
   });

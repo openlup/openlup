@@ -66,19 +66,33 @@ export function hasOrphanDistFiles(packageDir) {
 }
 
 /**
- * Content-addressed build input + output shape fingerprint for skipping no-op `tsc --incremental`
- * spawns. Hashes actual bytes of config, manifest, all `src/` files, and upstream `.tsbuildinfo-build`
- * files so same-millisecond edits never collide, and hashes emitted `dist/` paths + sizes so
- * missing or truncated build outputs always trigger a rebuild.
+ * Content-addressed build input + output fingerprint for skipping no-op `tsc --incremental`
+ * spawns. Hashes actual bytes of config, manifest, all `src/` files, upstream files
+ * (core `.tsbuildinfo-build` + `package.json`), installed lockfile/compiler metadata, and
+ * emitted `dist/` bytes + `.tsbuildinfo-build` so any edit, deletion, truncation, or
+ * dependency install always triggers a rebuild.
  */
-export function computePackageBuildFingerprint(packageDir, { tscBin, upstreamBuildInfos = [] } = {}) {
+export function computePackageBuildFingerprint(packageDir, { tscBin, upstreamBuildInfos = [], lockfilePath } = {}) {
   const absDir = resolve(packageDir);
   const inputHash = createHash("sha256");
-  inputHash.update("v2\0");
+  inputHash.update("v3\0");
   inputHash.update(`node:${process.version}\0`);
   if (tscBin && existsSync(tscBin)) {
-    const tscStat = statSync(tscBin);
-    inputHash.update(`tsc:${resolve(tscBin)}:${tscStat.size}:${tscStat.mtimeMs}\0`);
+    const resolvedTsc = resolve(tscBin);
+    const tscPkgJson = resolve(resolvedTsc, "..", "..", "package.json");
+    if (existsSync(tscPkgJson)) {
+      inputHash.update("tsc-pkg\0");
+      inputHash.update(readFileSync(tscPkgJson));
+      inputHash.update("\0");
+    } else {
+      const tscStat = statSync(resolvedTsc);
+      inputHash.update(`tsc:${resolvedTsc}:${tscStat.size}:${tscStat.mtimeMs}\0`);
+    }
+  }
+  const resolvedLockfile = lockfilePath ?? findNearestNodeModulesLockfile(absDir);
+  if (resolvedLockfile && existsSync(resolvedLockfile)) {
+    const lockStat = statSync(resolvedLockfile);
+    inputHash.update(`lockfile:${lockStat.size}:${lockStat.mtimeMs}\0`);
   }
   for (const file of ["package.json", "tsconfig.build.json"]) {
     const fullPath = join(absDir, file);
@@ -110,17 +124,30 @@ export function computePackageBuildFingerprint(packageDir, { tscBin, upstreamBui
   if (distFiles.length === 0) return null;
 
   const outputHash = createHash("sha256");
-  outputHash.update("v2\0");
+  outputHash.update("v3\0");
   outputHash.update("tsbuildinfo\0");
   outputHash.update(readFileSync(tsbuildinfoPath));
   outputHash.update("\0");
   outputHash.update(`dist-count:${distFiles.length}\0`);
   for (const file of distFiles) {
     const rel = relative(distDir, file).split("\\").join("/");
-    const info = statSync(file);
-    outputHash.update(`dist:${rel}:${info.size}\0`);
+    outputHash.update(`dist:${rel}\0`);
+    outputHash.update(readFileSync(file));
+    outputHash.update("\0");
   }
   return `${inputHash.digest("hex")}:${outputHash.digest("hex")}`;
+}
+
+function findNearestNodeModulesLockfile(startDir) {
+  let dir = resolve(startDir);
+  for (let depth = 0; depth < 6; depth += 1) {
+    const candidate = join(dir, "node_modules", ".package-lock.json");
+    if (existsSync(candidate)) return candidate;
+    const parent = resolve(dir, "..");
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
 }
 
 export function buildPackageIncremental(packageDir, options = {}) {
@@ -133,7 +160,8 @@ export function buildPackageIncremental(packageDir, options = {}) {
   const noCache = options.force === true || (options.env ?? processEnvironment).OPENLUP_PREFLIGHT_NO_CACHE === "1";
 
   let resetReason = null;
-  if (!existsSync(distDir) && existsSync(tsbuildinfoPath)) {
+  const distFiles = existsSync(distDir) ? listFilesRecursive(distDir) : [];
+  if (distFiles.length === 0 && existsSync(tsbuildinfoPath)) {
     rmSync(tsbuildinfoPath, { force: true });
     rmSync(fingerprintPath, { force: true });
     resetReason = "stale-tsbuildinfo";
@@ -145,18 +173,18 @@ export function buildPackageIncremental(packageDir, options = {}) {
   }
 
   if (resetReason === null && existsSync(fingerprintPath)) {
-    const current = computePackageBuildFingerprint(absDir, { tscBin, upstreamBuildInfos });
+    const current = computePackageBuildFingerprint(absDir, { tscBin, upstreamBuildInfos, lockfilePath: options.lockfilePath });
     if (current !== null) {
       try {
         const stored = readFileSync(fingerprintPath, "utf8").trim();
         if (!noCache && stored === current) {
           return { packageDir: absDir, resetReason: null, skipped: true };
         }
-        const [storedInputs, storedOutputs] = stored.split(":");
-        const [currentInputs, currentOutputs] = current.split(":");
-        // Inputs are unchanged but dist/ or .tsbuildinfo-build drifted (e.g. deleted dist file):
-        // drop .tsbuildinfo-build so tsc --incremental re-emits missing outputs.
-        if (storedInputs && storedInputs === currentInputs && storedOutputs !== currentOutputs) {
+        const [, storedOutputs] = stored.split(":");
+        const [, currentOutputs] = current.split(":");
+        // Whenever emitted dist/ or .tsbuildinfo-build drifted (deleted, truncated, or edited),
+        // drop .tsbuildinfo-build even if src/ also changed so tsc re-emits every missing output.
+        if (storedOutputs && storedOutputs !== currentOutputs) {
           rmSync(tsbuildinfoPath, { force: true });
           rmSync(fingerprintPath, { force: true });
           resetReason = "stale-dist";
@@ -174,7 +202,7 @@ export function buildPackageIncremental(packageDir, options = {}) {
     },
   );
 
-  const nextFingerprint = computePackageBuildFingerprint(absDir, { tscBin, upstreamBuildInfos });
+  const nextFingerprint = computePackageBuildFingerprint(absDir, { tscBin, upstreamBuildInfos, lockfilePath: options.lockfilePath });
   if (nextFingerprint !== null) {
     writeFileSync(fingerprintPath, `${nextFingerprint}\n`, "utf8");
   } else {
@@ -188,11 +216,17 @@ export function buildPackagesIncremental(options = {}) {
   const rootDir = resolve(options.rootDir ?? join(fileURLToPath(new URL(".", import.meta.url)), ".."));
   const packages = options.packages ?? DEFAULT_INCREMENTAL_PACKAGES;
   const results = [];
-  const coreBuildInfo = resolve(rootDir, "packages/core", TSBUILDINFO_FILENAME);
+  const coreDir = resolve(rootDir, "packages/core");
+  const outboxDir = resolve(rootDir, "packages/outbox");
+  const platformDir = resolve(rootDir, "packages/platform");
+  const coreUpstreams = [
+    join(coreDir, TSBUILDINFO_FILENAME),
+    join(coreDir, "package.json"),
+  ];
   for (const pkg of packages) {
     const absPkg = resolve(rootDir, pkg);
-    const upstreamBuildInfos = pkg === "packages/outbox" || pkg === "packages/platform"
-      ? [coreBuildInfo]
+    const upstreamBuildInfos = absPkg === outboxDir || absPkg === platformDir
+      ? coreUpstreams
       : [];
     results.push(buildPackageIncremental(absPkg, { ...options, upstreamBuildInfos }));
   }

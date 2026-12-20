@@ -5,7 +5,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants, statSync } from "node:fs";
-import { devNull } from "node:os";
+import { constants as osConstants, devNull } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { env as processEnvironment } from "node:process";
 import { pathToFileURL } from "node:url";
@@ -50,9 +50,9 @@ const isCoverageArgument = (arg) => arg === "--coverage" || arg.startsWith("--co
 
 /**
  * The child command for `npm run test:hosted -- <files> [vitest options]`.
- * Files are the arguments that do not start with "-"; pass option values with
- * "=" (for example `--testNamePattern=name`). Without a file the run is
- * refused, so it never starts the whole suite.
+ * Positional file arguments are separated from known value-bearing Vitest flags
+ * (shared via `VITEST_VALUE_FLAGS`); without at least one file the run is
+ * refused so it never starts the whole suite.
  */
 export function hostedTestRun(argv, environment) {
   const skipPretest = argv.includes("--skip-pretest");
@@ -170,6 +170,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   });
   child.on("exit", (code, signal) => {
     cleanupSignals();
-    process.exitCode = signal ? (signal === "SIGINT" ? 130 : 143) : (code ?? 1);
+    if (signal) {
+      const sigNum = osConstants.signals[signal];
+      process.exitCode = typeof sigNum === "number" ? 128 + sigNum : 1;
+      return;
+    }
+    process.exitCode = code ?? 1;
   });
 }
