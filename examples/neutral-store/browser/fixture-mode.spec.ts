@@ -1443,7 +1443,8 @@ test.describe(() => {
 
     test('reviews the unpaid renewal and reconciles one lost authorization in both views', async ({ page }) => {
       const orderRef = randomUUID(), subscriptionRef = randomUUID();
-      const renewal = { orderRef, subscriptionRef, total: { currency: 'USD', amountMinor: 2731 } };
+      const renewal = { orderRef, subscriptionRef, total: { currency: 'USD', amountMinor: 2731 },
+        failedAttempts: 1, automaticRetryLimit: 3, nextRetryAt: '2027-01-02T10:00:00Z' };
       const requests: Request[] = [];
       let scheduled = false;
       await page.route('**/api/actions/payment.recover', async route => {
@@ -1453,7 +1454,7 @@ test.describe(() => {
           return route.abort();
         }
         await route.fulfill({ json: { ok: true, value: scheduled
-          ? { state: 'authorized_retry', renewal: { ...renewal, phase: 'scheduled' } }
+          ? { state: 'authorized_retry', renewal: { ...renewal, phase: 'scheduled', nextRetryAt: '2027-01-01T10:00:00Z' } }
           : { state: 'awaiting_confirmation', renewal } } });
       });
       await withOwnedPreview(async owned => {
@@ -1463,13 +1464,22 @@ test.describe(() => {
           const repair = base + '/account/payment/recover';
           const authorize = page.getByRole('button', { name: base === origin ? 'Authorize sandbox recovery' : 'Authorize payment retry' });
           await page.goto(repair + '?token=' + 'A'.repeat(43));
-          await expect(page.getByText(`Order ${orderRef} $27.31 Subscription ${subscriptionRef}`, { exact: true })).toBeVisible();
+          const detail = page.getByText(`Order ${orderRef} $27.31 Subscription ${subscriptionRef}`);
+          await expect(detail).toBeVisible();
+          await expect(detail).toContainText('Failed attempts so far: 1. Up to 3 automatic retries per renewal.');
+          await expect(detail).toContainText('Next eligible attempt: 1/2/2027');
+          await expect(detail).toContainText('Confirming requests one retry now. It can happen before the scheduled date.');
           expect(requests.map(request => request.postDataJSON().action)).toEqual(['read']);
+          expect(requests[0]!.postDataJSON()).toMatchObject({ includeDetails: true });
           await authorize.click();
-          await expect(page.getByText(/Retry scheduled\./u)).toBeVisible();
+          await expect(detail.filter({ hasText: 'Retry scheduled.' })).toBeVisible();
+          await expect(detail).toContainText('Next eligible attempt: 1/1/2027');
+          await expect(detail).not.toContainText('Confirming requests one retry now.');
           await expect(authorize).toHaveCount(0);
           expect(requests.map(request => request.postDataJSON().action)).toEqual(['read', 'authorize', 'read']);
-          for (const request of requests.slice(1)) expect(request.postDataJSON()).toMatchObject({ orderRef, token: 'A'.repeat(43) });
+          for (const request of requests.slice(1)) expect(request.postDataJSON()).toMatchObject({
+            orderRef, token: 'A'.repeat(43), includeDetails: true, expectedAttempt: renewal.failedAttempts,
+          });
 
           // A different account selection cannot spend the credential retained from that link.
           if (base === owned) {
@@ -2558,19 +2568,41 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await expect(cDrawer).toBeHidden();
   await expect(inspectCustomer1).toBeFocused();
 
-  await page.getByTestId('admin-tab-dunning').click();
-  const retryRenewal = page.getByTestId('dunning-retry-dddddddd-dddd-4ddd-8ddd-ddddddddddd1');
-  await expect(retryRenewal).toBeVisible();
-  // A stale list read can still describe the just-queued attempt as due.
   await stubFirst(page, '**/api/actions/operator.dunningList', async route => {
     const response = await route.fetch();
     const data = await response.json();
+    data.value.totalCount = 26;
+    await route.fulfill({ response, json: data });
+  });
+  await page.getByTestId('admin-tab-dunning').click();
+  const retryRenewal = page.getByTestId('dunning-retry-dddddddd-dddd-4ddd-8ddd-ddddddddddd1');
+  await expect(retryRenewal).toBeVisible();
+  const dunning = page.getByTestId('admin-dunning-view');
+  const nextDunning = dunning.getByRole('button', { name: 'Next', exact: true });
+  await expect(nextDunning).toBeEnabled();
+  let answerRetry!: () => void, answerList!: () => void;
+  const retryReply = new Promise<void>(resolve => { answerRetry = resolve; });
+  const listReply = new Promise<void>(resolve => { answerList = resolve; });
+  await stubFirst(page, '**/api/actions/operator.dunningRetry', async route => {
+    await retryReply;
+    await route.continue();
+  });
+  // A stale list read can still describe the just-queued attempt as due.
+  await stubFirst(page, '**/api/actions/operator.dunningList', async route => {
+    await listReply;
+    const response = await route.fetch();
+    const data = await response.json();
+    data.value.totalCount = 26;
     Object.assign(data.value.items[0], { state: 'retry_scheduled', retryEligible: true, nextRetryAt: new Date().toISOString() });
     await route.fulfill({ response, json: data });
   });
   await retryRenewal.click();
-  const dunning = page.getByTestId('admin-dunning-view');
+  await expect(nextDunning).toBeDisabled();
+  answerRetry();
   await expect(dunning).toContainText('Retry queued');
+  await expect(nextDunning).toBeDisabled();
+  answerList();
+  await expect(nextDunning).toBeEnabled();
   await expect(dunning.getByRole('listitem')).toContainText('Payment pending');
   await expect(dunning.getByRole('button', { name: 'Retry renewal' })).toHaveCount(0);
 
@@ -2625,6 +2657,10 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
       await expect(view).toContainText('Refund settlement is not connected');
       await expect(view.getByRole('button', { name: 'Issue refund' })).toHaveCount(0);
     }
+    if (tab === 'settings') {
+      await expect(view).toContainText('Source: fixture');
+      await expect(view).toContainText('Last sync: unknown');
+    }
     if (tab === 'communications') {
       await expect(view).toContainText('Read only');
       await expect(view).toContainText('order.paid');
@@ -2635,6 +2671,7 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
       await expect(view).not.toContainText('Failed renewals');
       await view.getByRole('button', { name: 'Try again' }).click();
       await expect(view).toContainText('Failed renewals');
+      await expect(view).toContainText('Scripted fixture · Order notes: yes · Email correction: yes');
     }
     if (tab === 'privacy') {
       await expect(view).toContainText('Export approval is not connected');

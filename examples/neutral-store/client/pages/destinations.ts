@@ -5,7 +5,7 @@ import { returnInput } from '../../shared/account-operation-schemas.ts';
 import { isPolish, messageDestinations, routes } from '../../shared/routes.ts';
 import { nativeLimits, otherLimits, releaseLimits } from '../../shared/limits.ts';
 import { append, el, link } from '../dom.ts';
-import { actionForm, otherRefusal, readPanel, refusedAction, type FieldSpec } from '../forms.ts';
+import { actionForm, bundleOfferStatus, otherRefusal, readPanel, refusedAction, type FieldSpec } from '../forms.ts';
 
 export function returnsPage(context: PageContext): HTMLElement {
   return el('div', {}, el('h1', {}, context.t('returns')),
@@ -14,7 +14,7 @@ export function returnsPage(context: PageContext): HTMLElement {
     el('p', {}, `${context.t('returnDays')}: ${context.config.legal.returnsDays}`),
     returnForm(context),
     el('section', { class: 'panel' },
-      ...(['receiveReturn', 'restockReturn', 'refundReturn'] as const).map(key => otherRefusal(context, key))),
+      otherRefusal(context, 'restockReturn')),
     link(context.t('terms'), routes.terms[context.locale]));
 }
 
@@ -152,6 +152,7 @@ export function limitsPage(context: PageContext): HTMLElement {
   append(table, body);
   return el('div', {}, el('h1', {}, context.t('limits')),
     el('p', { class: 'notice' }, context.t('sandboxOnly')),
+    bundleOfferStatus(context),
     ...releaseLimits.map(key => el('p', {}, context.t(key))),
     el('div', { class: 'table-wrap' }, table),
     readPanel(context, 'bindingStatus', 'application.status'));

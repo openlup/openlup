@@ -207,7 +207,7 @@ In the tables, “—” means the boundary has no dedicated refusal code.
 | --- | --- | --- |
 | Edit live products, SKUs, price lists, price entries or promotions directly in the operator UI | Direct writes are unavailable. Bundle and catalogue drafts have separate operator editors. On the marked demo, use the [catalogue activation workflow](../how-to/build/customize-the-starter.md#release-price-and-activate-a-demo-product) for authored products or the [price review workflow](../how-to/build/customize-the-starter.md#change-a-products-price) for eligible live base prices. | `starter_promotion_write_unavailable` for promotion writes |
 | Enter checkout promotion codes | Nonempty promotion-code input is rejected. | `starter_promotion_codes_unsupported` |
-| Publish a catalogue draft from the operator UI | The button displays a local refusal. Use the [operator API to prepare, approve and publish a saved version 3 draft](../how-to/build/customize-the-starter.md#publish-a-saved-catalogue-draft). | `starter_catalog_publication_unavailable` |
+| Publish a catalogue draft | The editor can save and prepare a draft. With the publication connection enabled, use the [operator API to approve and publish a saved version 3 draft](../how-to/build/customize-the-starter.md#publish-a-saved-catalogue-draft). | `host_binding_required` if `operator.catalogPublication` is unbound |
 | Evaluate a promotion with line targeting | `line_with_variant` and `line_with_category` are stored. The Core promotion evaluator calculates each kind as `order_total`. | — |
 | Purchase an activated bundle | Opt in to v2 and [configure a card](../how-to/build/bundles.md#sell-a-virtual-bundle) for an eligible virtual bundle. | `purchase_mode_unavailable` |
 | Buy a published SKU | The native starter can complete an eligible one-time checkout. Publication alone grants neither subscription eligibility nor authority to recreate an expired order. See [published starter catalogue limits](#published-starter-catalogue-limits). | `catalog_admission_quote_authority_required` when the required purchase authority is missing |
@@ -420,6 +420,34 @@ nor blocks the paid receipt.
 | Collect retention consent in the portal | No retention-consent capture is provided. Newsletter preferences do not grant retention consent; scheduled winback uses the native retention gate. | —; no consent capture control |
 | Use signed unsubscribe or a legacy participant unsubscribe source | Signed unsubscribe is unbound. The legacy action has no participant source and refuses locally. | `host_binding_required` for signed unsubscribe; `native_legacy_tester_source_unavailable` for the legacy action |
 
+The starter requests a current price with `requireUpcomingCharge` on
+`createPostgresLifecycleMessages`. Other hosts retain the original payload
+unless they opt in. With this option the upcoming notice includes
+`payload.upcomingCharge` only for an active, correlated agreement with a
+matching future date and available renewal terms. A blocked or obsolete
+reminder records a suppression. The amount includes shipping and reflects
+the retained discount. For net pricing the amount excludes unsettled tax.
+Follow the account link to check which changes are still available.
+
+After binding and before dispatch, the worker checks the exact renewal
+time, projected charge including items, and current recipient again.
+If these no longer match, it permanently stops dispatch for that reminder
+source, even if the previous facts return. A new reminder has its own key.
+
+Hosts with immutable captures can also supply `isObsoleteCapture` to
+identify a bind error that proves the reminder is obsolete, such as a
+changed renewal time, message or recipient. With `requireUpcomingCharge`
+enabled, a positive result stops dispatch for that source. Never classify
+a storage failure or uncertain delivery as an obsolete capture. Omitting
+the classifier keeps bind failures on the existing error path.
+
+Suppression leaves the capture and delivery receipt unchanged. For a failed
+receipt the worker counts a failure and reports
+`subscription_notice_reconciliation_required` through the optional `onError`
+callback after recording the stop. Reconcile the earlier attempt separately.
+A missing receipt cannot rule out delivery. Outbox compaction preserves the
+suppression key but may discard the reason.
+
 Skip, slide, pause, resume, cancellation/save offers, order-now and reactivation
 use trusted host timing. Browser data cannot establish charge eligibility.
 Pause and cancel remain available with an open payment case, subject to the
@@ -432,8 +460,8 @@ through the native routine, while the portal supplies no consent-capture control
 
 | Action | What happens | Refusal code |
 | --- | --- | --- |
-| Correct a subscription customer’s email/phone or link an account as an operator | The visible operator identity-correction actions refuse. Customer self-service name/phone editing is separate. | `operator_subscription_authority_unavailable` |
-| Add an order note or correct the order address | These visible actions refuse. Selecting a subscription destination is separate. | `starter_order_correction_unavailable` |
+| Correct a customer’s phone number or link an account as an operator | Both actions refuse. Active admins can correct email in **Customers**, which revokes the customer’s sessions. Customers can edit their own name and phone number. | `operator_subscription_authority_unavailable` |
+| Correct an order address | This action refuses. Admins with [Commerce access](../how-to/build/customize-the-starter.md#provision-operator-rosters) can add notes in **Orders**. Selecting a subscription destination is separate. | `starter_order_correction_unavailable` |
 | Open private-profile or combined profile views | These visible actions refuse. Saved addresses, billing profiles and scoped preferences are separate. | `starter_account_preferences_unavailable` |
 | Read a full account projection | The reduced account response includes a refusal in `fullProjection`; it does not supply the complete projection. | `starter_account_projection_binding_required` |
 | Read historical order detail without captured money | The reader refuses missing or mismatched money rather than reconstructing it. | `native_account_order_money_unavailable` or `native_account_order_money_mismatch` |
@@ -503,7 +531,7 @@ conflicting commands refuse; native receipts retain replay identity.
 | Open an operator returns list or detail | Authorized operators use `operator.returnsList` and `operator.returnInspect`. The legacy action is absent. | `starter_operation_unknown` with HTTP 404 for `operator.returns` |
 | Receive returned goods | After approval a Commerce operator confirms all listed items and their condition once. Partial or conflicting receipts refuse. Customer and fixture actions cannot confirm receipt. | `starter_return_refused`, `operator_required` or `starter_return_receive_unavailable` |
 | Restock a return | The visible action refuses; a return decision does not restock. | `starter_return_restock_unavailable` |
-| Execute a monetary return refund | The visible action refuses; full, partial and no-refund decisions record intent only. | `starter_monetary_refund_unavailable` |
+| Issue a refund for an approved return | **Returns** shows **Issue refund** only when the host supplies `issueReturnRefund`. The default native host leaves it unbound. The fixture simulates a refund. | `return_refund_settlement_rail_required` when calling `operator.returnIssueRefund` without the binding |
 
 A customer requests configured reason codes and positive item quantities from
 their own paid or fulfilled order and keeps the returned reference. Full, partial

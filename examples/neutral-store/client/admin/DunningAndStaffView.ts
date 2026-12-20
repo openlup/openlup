@@ -18,6 +18,8 @@ export function DunningView({
   const pl = (locale as string) === 'pl';
   const [items, setItems] = useState<readonly DunningItem[] | null>(null);
   const [failed, setFailed] = useState(false);
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
   const queuedAttempts = useRef(new Map<string, number | null>());
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -41,14 +43,15 @@ export function DunningView({
     }
     setFailed(false);
     setItems(null);
-    const res = await callAdminOp('operator.dunningList', { page: 1, pageSize: 25, locale }, { signal: effective });
+    const res = await callAdminOp('operator.dunningList', { page, pageSize: 25, locale }, { signal: effective });
     if (!mountedRef.current || isAbortedResult(res, effective)) return;
     if (!res.ok && res.code === 'operator_required') return onUnauthorized();
     if (!res.ok || !isOperationValue('operator.dunningList', res.value)) return setFailed(true);
+    setTotal(res.value.totalCount);
     setItems(res.value.items.map(item => queuedAttempts.current.get(item.operationId) === item.attemptCount
-      ? { ...item, state: 'retry_queued', retryEligible: false, nextRetryAt: null }
+      ? { ...item, state: 'retry_queued', issue: 'unresolved' as const, retryEligible: false, nextRetryAt: null }
       : item));
-  }, [locale, onUnauthorized]);
+  }, [locale, onUnauthorized, page]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -57,13 +60,17 @@ export function DunningView({
   }, [load]);
 
   async function retry({ operationId, attemptCount }: DunningItem) {
-    if (busy || !canRetry) return;
+    if (busy || !canRetry || !attemptCount) return;
     setBusy(true);
-    const res = await callAdminOp('operator.dunningRetry', { operationId, locale });
+    const res = await callAdminOp('operator.dunningRetry', { operationId, locale, expectedAttempt: attemptCount });
     if (!mountedRef.current) return;
     setBusy(false);
     if (!res.ok && res.code === 'operator_required') return onUnauthorized();
-    if (!res.ok) return setMsg(res.code);
+    if (!res.ok) {
+      setMsg(pl ? 'Sprawdź aktualny stan odnowienia przed kolejną próbą.' : 'Review the current renewal status before retrying.');
+      await load();
+      return;
+    }
     if (!isOperationValue('operator.dunningRetry', res.value) || res.value.operationId !== operationId) {
       setMsg(pl ? 'Nie udało się potwierdzić wyniku.' : 'Could not confirm the retry outcome.');
     } else {
@@ -73,19 +80,36 @@ export function DunningView({
     await load();
   }
 
+  const loading = !failed && !items;
   const unknown = pl ? 'brak danych' : 'unknown';
   const states: Record<string, string> = {
+    delivery_hold: pl ? 'Sprawdź poprzednią dostawę' : 'Review prior delivery',
     retry_scheduled: pl ? 'Próba zaplanowana' : 'Retry scheduled',
-    retry_processing: pl ? 'Sprawdź wynik próby przed ponowieniem' : 'Reconcile the pending attempt before retrying',
+    retry_processing: pl ? 'Weryfikacja płatności' : 'Payment under review',
     retry_queued: pl ? 'Płatność oczekuje' : 'Payment pending',
     refused: pl ? 'Odmowa' : 'Refused',
     review_required: pl ? 'Wymaga weryfikacji' : 'Review required',
   };
+  function guidance(item: DunningItem) {
+    if (item.issue === 'unresolved') return pl ? 'Uzgodnij wynik próby z dostawcą płatności. Nie ponawiaj.' : 'Reconcile the payment attempt with the provider. Do not retry.';
+    if (item.netFixed) return pl ? 'Ręcznie sprawdź zamówienie, podatek i płatność. Bez automatycznej próby.' : 'Manually review the order, tax and payment. Automatic retry excluded.';
+    if (item.nextRetryAt) return (pl ? 'Najbliższa możliwa próba' : 'Next eligible attempt') + ' ' + new Date(item.nextRetryAt).toLocaleString(locale, { timeZoneName: 'short' });
+    return {
+      confirmation: pl ? 'Klient musi potwierdzić płatność.' : 'Ask the customer to confirm payment.',
+      method: pl ? 'Poproś klienta o aktualizację metody płatności.' : 'Ask the customer to update the payment method.',
+      final: pl ? 'Nie ponawiaj tą metodą.' : 'Do not retry this payment method.',
+      delivery: pl ? 'Sprawdź wynik poprzedniej dostawy.' : 'Verify the previous delivery.',
+      stock: pl ? 'Sprawdź dostępność towaru.' : 'Check stock availability.',
+      tax: pl ? 'Sprawdź wyliczenie podatku.' : 'Check the tax calculation.',
+      transient: pl ? 'Sprawdź historię prób.' : 'Review the retry history.',
+      unclassified: pl ? 'Sprawdź powód odmowy.' : 'Review the refusal reason.',
+    }[item.issue];
+  }
   return h('section', { className: 'panel', 'data-testid': 'admin-dunning-view' },
     h('h2', null, pl ? 'Windykacja i ponawianie płatności' : 'Dunning & Failed Renewals'),
     !canRetry ? h('p', null, pl ? 'Nie skonfigurowano ręcznego ponawiania.' : 'Manual retry is not connected.') : null,
     msg ? h('p', { role: 'status' }, msg) : null,
-    !failed && !items ? h('p', { role: 'status' }, pl ? 'Wczytywanie odnowień…' : 'Loading renewals…') : null,
+    loading ? h('p', { role: 'status' }, pl ? 'Wczytywanie odnowień…' : 'Loading renewals…') : null,
     failed ? h('div', null,
       h('p', { role: 'alert' }, pl ? 'Nie udało się pobrać odnowień.' : 'Could not load renewals.'),
       h('button', { type: 'button', onClick: () => void load() }, pl ? 'Spróbuj ponownie' : 'Try again')) : null,
@@ -94,7 +118,10 @@ export function DunningView({
       items?.map(item => h('li', { key: item.operationId },
         `${item.customerEmail ?? item.subscriptionId} · ${states[item.state] ?? item.state} · ${item.failureCode ?? unknown} · `,
         `${pl ? 'próby' : 'attempts'}: ${item.attemptCount ?? unknown} · `,
-        `${pl ? 'najbliższa próba' : 'next eligible'}: ${item.nextRetryAt ?? unknown} `,
+        h('p', null, `${pl ? 'Numer odnowienia' : 'Renewal reference'} ${item.operationId}`),
+        item.automaticRetryLimit && !item.netFixed && item.attemptCount
+          ? h('p', null, pl ? `Limit automatycznych ponowień: ${item.automaticRetryLimit}.` : `Automatic retry limit: ${item.automaticRetryLimit}.`) : null,
+        h('p', null, guidance(item)),
         canRetry && item.retryEligible ? h('button', {
           type: 'button',
           disabled: busy,
@@ -103,6 +130,8 @@ export function DunningView({
         }, pl ? 'Ponów próbę' : 'Retry renewal') : null,
       )),
     ),
+    page > 1 ? h('button', { type: 'button', disabled: busy || loading, onClick: () => setPage(page - 1) }, pl ? 'Poprzednia' : 'Previous') : null,
+    page * 25 < total ? h('button', { type: 'button', disabled: busy || loading, onClick: () => setPage(page + 1) }, pl ? 'Następna' : 'Next') : null,
   );
 }
 

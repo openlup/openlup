@@ -1,3 +1,4 @@
+import { renewalReview, reviewFor } from './renewal-review.ts';
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import type { PgQueryExecutor } from '@openlup/platform/data';
@@ -122,7 +123,7 @@ function accountSources(executor: Executor, scope: { principalId: string; client
 }
 
 /** A narrow owned projection, without synthesizing missing rich-account sections. */
-export async function readAccountRenewal(executor: Executor, scope: { principalId: string; clientId: string }) {
+export async function readAccountRenewal(executor: Executor, scope: { principalId: string; clientId: string; sandboxRetriesOnly?: boolean }) {
   // SQL UUID equality admits equivalent spellings; canonical database identity is
   // passed to the existing source, whose client entrance compares string identity.
   const client = (await executor.query(`SELECT id FROM public.clients
@@ -133,7 +134,7 @@ export async function readAccountRenewal(executor: Executor, scope: { principalI
   const rows = await sources.readSubscriptionRows(clientId, 50);
   const ids = rows.map(row => String(row.id));
   const nextCycles = new Map(rows.map(row => [String(row.id), typeof row.next_cycle_at === 'string' ? row.next_cycle_at : null]));
-  const [actions, payments, alignments, charges, addressEvents, blockers, pauses, winback] = await Promise.all([
+  const [actions, payments, alignments, charges, addressEvents, blockers, pauses, winback, reviews] = await Promise.all([
     sources.readActionStates(ids), sources.readPaymentEvidence(ids), sources.readDeliveryAlignments(nextCycles),
     sources.readNextCharges(rows), executor.query(`SELECT DISTINCT ON(e.subscription_id) e.subscription_id,e.payload
       FROM public.subscription_events e JOIN public.subscriptions s ON s.id=e.subscription_id
@@ -147,16 +148,28 @@ export async function readAccountRenewal(executor: Executor, scope: { principalI
       JOIN public.clients c ON c.id=s.client_id WHERE s.id=ANY($1::uuid[]) AND c.id=$2::uuid
         AND c.principal_id=$3::uuid AND i.kind='winback' ORDER BY i.subscription_id,i.created_at DESC,i.id DESC`,
     [ids, clientId, scope.principalId]),
+    executor.query(`${renewalReview(scope.sandboxRetriesOnly)}
+      SELECT DISTINCT ON (subscription_id) * FROM cases
+       WHERE subscription_id=ANY($1::uuid[]) AND client_id=$2::uuid AND principal_id=$3::uuid
+       ORDER BY subscription_id, (cycle_id IS NOT NULL) DESC, updated_at DESC, id`, [ids, clientId, scope.principalId]),
   ]);
-  return { subscriptions: rows.map(row => ({ subscriptionId: row.id, status: row.status,
-    careRevision: careRevision(row, row.status === 'paused' ? pauses.get(String(row.id)) : undefined), cadenceDays: row.cadence_days,
-    shippingSavedAddressId: row.shipping_saved_address_id ?? null,
-    nextCycleAt: nextCycles.get(String(row.id)) ?? null, editCutoffAt: careCutoff(row),
-    blocker: blockers.get(String(row.id)) ?? null, pause: pauses.get(String(row.id)) ?? null,
-    winback: winback.rows.find(intent => intent.subscription_id === row.id) ?? null,
-    chargeAt: charges.get(String(row.id))?.chargeAt ?? null, nextCharge: charges.get(String(row.id)) ?? null,
-    promisedArrival: { available: false as const }, action: actions.get(String(row.id)) ?? null,
-    payment: payments.get(String(row.id)) ?? null, deliveryAlignment: alignments.get(String(row.id)) ?? null,
-    effectiveAddress: addressEvents.rows.find(event => event.subscription_id === row.id)?.payload ?? null,
-  })) };
+  const bySubscription = new Map(reviews.rows.map(item => [String(item.subscription_id), reviewFor(item)]));
+  return { subscriptions: rows.map(row => {
+    const review = bySubscription.get(String(row.id));
+    const action = actions.get(String(row.id)) ?? null;
+    return {
+      subscriptionId: row.id, status: row.status, ...(review ? { review } : {}),
+      careRevision: careRevision(row, row.status === 'paused' ? pauses.get(String(row.id)) : undefined), cadenceDays: row.cadence_days,
+      shippingSavedAddressId: row.shipping_saved_address_id ?? null,
+      nextCycleAt: nextCycles.get(String(row.id)) ?? null, editCutoffAt: careCutoff(row),
+      blocker: blockers.get(String(row.id)) ?? null, pause: pauses.get(String(row.id)) ?? null,
+      winback: winback.rows.find(intent => intent.subscription_id === row.id) ?? null,
+      chargeAt: charges.get(String(row.id))?.chargeAt ?? null, nextCharge: charges.get(String(row.id)) ?? null,
+      promisedArrival: { available: false as const },
+      action: action && review ? { ...action, nextRetryAt: review.nextRetryAt,
+        recoveryEligible: action.recoveryEligible && !review.netFixed && review.issue !== 'unresolved' } : action,
+      payment: payments.get(String(row.id)) ?? null, deliveryAlignment: alignments.get(String(row.id)) ?? null,
+      effectiveAddress: addressEvents.rows.find(event => event.subscription_id === row.id)?.payload ?? null,
+    };
+  }) };
 }

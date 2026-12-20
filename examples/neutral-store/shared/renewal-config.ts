@@ -6,6 +6,7 @@ import { assertChoice, type Choice } from './policy.ts';
 import { assertLocaleCopy, supportedLocales, configuredLocales, type Locale, type LocaleCopy } from './locales.ts';
 
 export interface RenewalNoticeText {
+  upcoming?: { shipping: string; cutoff: string; prior: string; cadence: string; estimated: string; changed: string; expired: string };
   paid: { subject: string; order: string; item: string; quantity: string; subtotal: string; discount: string; total: string };
   payment_failed: string; payment_expired: string; payment_recovery: string; payment_recovered: string;
   changes?: { address: string; parcel: string; pack: string; skip: string; slide: string; reactivated: string; pauseEnd: string;
@@ -96,6 +97,7 @@ export function assertSubscriptionCare(config: SubscriptionCareConfig): void {
 export interface PortalSubscription {
   subscriptionId: string; status: string; nextCycleAt: string | null; editCutoffAt: string | null;
   careRevision?: string | undefined; cadenceDays?: number | undefined;
+  review?: NonNullable<OperationValue<'account.read'>['renewal']>['subscriptions'][number]['review'];
   cardBinding?: NonNullable<OperationValue<'account.read'>['renewal']>['subscriptions'][number]['cardBinding'];
   nextCharge?: NonNullable<OperationValue<'account.read'>['renewal']>['subscriptions'][number]['nextCharge'];
   saveOfferGeneration?: string | null;

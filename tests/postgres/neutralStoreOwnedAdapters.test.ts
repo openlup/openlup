@@ -1525,6 +1525,53 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
       capture: createPrivateCapture(join(scratch, 'card-mail')),
       taxLifecycle: createUsTaxLifecycleBridge({ config, now: () => new Date(at) }), diagnostics: true,
     });
+    async function verifyManualReview(subscription: string) {
+      const read = async () => (await installer!.query(`
+        SELECT o.id, o.next_retry_at, o.cycle_snapshot->>'totalAmountMinor' AS amount,
+               o.cycle_snapshot->>'currency' AS currency, m.provider_method_ref AS method,
+               res.status AS reservation, o.renewal_operation_id, o.cycle_id, o.order_id, o.settlement_intent_id,
+               o.attempt_sequence, o.retry_attempt, o.case_id, o.state, op.state AS original,
+               c.status AS cycle_status, i.status AS settlement, tx.status AS tax_status,
+               tx.tax_calculation_id::text = o.cycle_snapshot->>'taxCalculationId' AS same_tax,
+               o.cycle_snapshot = op.cycle_snapshot AND o.operation_fingerprint = op.operation_fingerprint AS frozen,
+               o.failed_at + interval '1 hour' >= (o.cycle_snapshot#>>'{pricingSnapshot,taxCalculationExpiresAt}')::timestamptz AS stale_at_minimum,
+               o.next_retry_at >= (o.cycle_snapshot#>>'{pricingSnapshot,taxCalculationExpiresAt}')::timestamptz AS stale_when_due,
+               public.subscription_retry_decision(o.id,o.next_retry_at)->>'route' AS route,
+               EXISTS (SELECT FROM public.subscription_retry_job_candidates(o.next_retry_at,500,'native') j WHERE j.id=o.id) AS queued,
+               EXISTS (SELECT FROM jsonb_array_elements(public.subscription_retry_candidates(500,o.next_retry_at)) q
+                       WHERE q->>'id'=o.id::text) AS legacy,
+               (SELECT count(*)::int FROM public.subscription_retry_receipts r WHERE r.obligation_id=o.id AND r.kind='failure') AS failures,
+               (SELECT count(*)::int FROM public.subscription_retry_receipts r WHERE r.obligation_id=o.id AND r.kind IN ('prepare','recovery')) AS effects,
+               (SELECT count(*)::int FROM public.payment_provider_attempts a WHERE a.settlement_intent_id=i.id) AS attempts,
+               (SELECT count(*)::int FROM public.fulfillment_paid_handoffs h WHERE h.order_id=o.order_id) AS handoffs,
+               (SELECT count(*)::int FROM public.fulfillment_shipments f WHERE f.order_id=o.order_id) AS shipments
+        FROM public.subscription_retry_obligations o
+        JOIN public.subscription_renewal_operations op ON op.id=o.renewal_operation_id
+        JOIN public.subscription_cycles c ON c.id=o.cycle_id
+        JOIN public.commerce_settlement_intents i ON i.id=o.settlement_intent_id
+        JOIN public.payment_method_refs m ON m.id=public.subscription_active_method_id(o.subscription_id)
+        JOIN public.fulfillment_inventory_reservations res ON res.renewal_operation_id=op.id
+        JOIN public.tax_transactions tx ON tx.order_id=o.order_id
+        WHERE o.subscription_id=$1 AND o.state='waiting'`, [subscription])).rows;
+      const before = await read();
+      expect(before).toMatchObject([{
+        attempt_sequence: 0, retry_attempt: 1, case_id: null, original: 'refused',
+        cycle_status: 'payment_pending', settlement: 'failed', tax_status: 'pending',
+        same_tax: true, frozen: true, stale_at_minimum: true, stale_when_due: true, route: 'manual', queued: false, legacy: false,
+        failures: 1, effects: 0, attempts: 1, handoffs: 0, shipments: 0,
+      }]);
+      const row = before[0];
+      const input = {
+        idempotencyKey: randomUUID(), providerIdempotencyKey: randomUUID(), providerRequestFingerprint: 'a'.repeat(64),
+        paymentIntentId: row.settlement_intent_id, orderRef: row.order_id, amountMinor: Number(row.amount),
+        currency: row.currency, paymentMethodRef: row.method,
+      };
+      await expect(runtime!.query('SELECT public.subscription_retry_prepare($1,$2,$3,$4)',
+        [row.renewal_operation_id, randomUUID(), input, row.next_retry_at]))
+        .rejects.toThrow('subscription_retry_recovery_not_authorized');
+      expect(await read()).toEqual(before);
+      return before;
+    }
     if (scenario === 'boxes') {
       await purchaseBox();
       await purchaseGroups(true);
@@ -1697,7 +1744,9 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
     await makeDue(1);
     const at = Date.now();
     expect((await run(at)).renewals).toContainEqual(expect.objectContaining({ subscriptionId: sub, status: 'refused' }));
+    const manualReview = await verifyManualReview(sub);
     await run(at + 8 * 86400000);
+    expect(await verifyManualReview(sub)).toEqual(manualReview);
     expect(new Set(attempts.map(row => row.key)).size).toBe(4);
     expect(attempts).toHaveLength(4);
     expect((await orderEvidence(runtime, config, orderRef)).netFixedExceptions).toMatchObject([
@@ -2263,9 +2312,15 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         expect(find(await read(), long.id)).toEqual(find(before, long.id));
       }
       if (!box) {
+        const readSibling = async () => (await installer!.query(
+          'SELECT * FROM public.subscriptions WHERE id=$1', [short.id])).rows;
+        const sibling = await readSibling();
+        expect(sibling).toHaveLength(1);
         decline = true;
         await due([long.id], 2);
         expect((await run(Date.now())).renewals).toContainEqual(expect.objectContaining({ subscriptionId: long.id, status: 'refused' }));
+        await verifyManualReview(long.id);
+        expect(await readSibling()).toEqual(sibling);
         decline = false;
         expect((await runtime!.query("SELECT public.subscription_command_apply($1,$2,$3,$4,'cancel','{}',now()) AS result",
           [principal, customer, randomUUID(), long.id])).rows[0].result).toMatchObject({ subscriptionStatus: 'cancelled' });

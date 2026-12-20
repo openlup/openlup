@@ -1114,7 +1114,9 @@
     ],
     "tests/postgres/subscriptionMethodHealthCompatibility.test.ts": [],
     "tests/postgres/subscriptionNoticeDelivery.test.ts": [
-      "tests/postgres/m19NoticeFixture.ts"
+      "@starter",
+      "tests/postgres/m19NoticeFixture.ts",
+      "tests/postgres/subscriptionNativeFixture.ts"
     ],
     "tests/postgres/subscriptionNoticeProducers.test.ts": [
       "tests/postgres/m19NoticeFixture.ts"
@@ -1193,7 +1195,11 @@
       "@managedCompat"
     ],
     "tests/postgres/subscriptionRetainedRenewal.test.ts": [
+      "@starter",
       "packages/core/docs/guide/upgrade/database-migrations.md",
+      "tests/postgres/checkoutBundleFixture.ts",
+      "tests/postgres/checkoutGroupFixture.ts",
+      "tests/postgres/subscriptionLifecycleClosureFixture.ts",
       "tests/postgres/subscriptionNativeFixture.ts",
       "tests/postgres/subscriptionPublicRenewal.worker.mjs",
       "tests/postgres/subscriptionPublicRenewalCases.ts",

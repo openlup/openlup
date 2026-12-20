@@ -1,9 +1,23 @@
+import { PAYMENT_FAILURE_CLASSES, failureClassDecision } from "@openlup/core/payment";
 import type { CycleRetryCadence } from "@openlup/core/subscription";
 import { nativeInstant } from "./nativeInstant.js";
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 import { createPostgresRetryStore, retryRowUpdatedAt } from "./postgresRetryStore.js";
 import type { NativeRetryFailure, NativeRetryPreparation, NativeRetryRow, NativeRetryRequest } from "./postgresRetryStore.js";
 import type { RenewalExecutionRequest, RenewalFrozenSnapshot, RenewalPaymentEvidence, RenewalPaymentRail } from "./contracts/renewal.js";
+
+const customerActions: readonly string[] = PAYMENT_FAILURE_CLASSES.filter(code => failureClassDecision(code).customerActionRequired);
+const decisionEligible = "public.subscription_retry_decision(o.id,$1::timestamptz)->>'route' IN ('retry','authorized')";
+// A predecessor cannot verify signed classifications or freeze a replacement
+// against the full refusal history. Leave those obligations for the SQL upgrade.
+const predecessorEligible = `o.retry_attempt<4 AND coalesce(o.failure_class,'')<>ALL($3::text[])
+  AND o.failure_reason IS DISTINCT FROM 'provider_webhook_failed'
+  AND NOT EXISTS (SELECT FROM public.subscription_retry_receipts h WHERE h.obligation_id=o.id AND h.kind='failure'
+    AND (h.input->>'failureClass' IN ('hard_do_not_retry','mandate_dead') OR h.input->>'reason'='provider_webhook_failed'))
+  AND (NOT public.subscription_method_uses_recorded_refs(o.subscription_id) OR
+    (public.subscription_method_chargeable_unattended(o.subscription_id,$1::timestamptz)
+     AND (public.payment_method_recovery_authority_read(o.method_recovery_authority_id)->>'retry_attempt')::integer
+       IS DISTINCT FROM o.retry_attempt))`;
 
 export type NativeRetryDiagnosticReason =
   | "provider_pending"
@@ -32,6 +46,9 @@ export interface NativeRetryDriverOptions {
   retryCadence?: Pick<CycleRetryCadence, "backoffHours">;
   /** Use the mounted job population when multiple scheduling scopes share a database. */
   population?: string;
+  /** Canonical renewal operation UUIDs admitted by the host for fresh attempts.
+   * Snapshot on each run. Restriction leaves readback and failure propagation active. */
+  freshOperationIds?: ReadonlySet<string>;
   /** Elapsed ms after prepare before an unresolved prepared attempt escalates out of polling (default: 15m). */
   preparedTimeoutMs?: number;
   /** Optional elapsed ms before an acknowledged `provider_pending` attempt escalates (unset keeps long-running async polling active). */
@@ -42,7 +59,7 @@ export interface NativeRetryDriverOptions {
   withTransaction<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T>;
   decode(snapshot: Record<string, unknown>): RenewalFrozenSnapshot;
   /** Trusted host correlation and frozen mandate, not mutable future terms. */
-  readFrozenMandate(snapshot: RenewalFrozenSnapshot): Promise<{ authorized: boolean; authorizationRef: string; paymentMethodRef: string }>;
+  readFrozenMandate(snapshot: RenewalFrozenSnapshot): Promise<{ authorized: boolean; authorizationRef: string; paymentMethodRef: string; methodEvidenceRef?: string }>;
   retryInput(snapshot: RenewalFrozenSnapshot, row: NativeRetryRow): RenewalExecutionRequest;
   validateInput(input: RenewalExecutionRequest): void;
   payments: {
@@ -119,6 +136,7 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
       $1::uuid,$2::integer)=$3::timestamptz AS owned`, [prepared.obligationId, prepared.attemptSequence, deadline])).rows[0]?.owned === true;
   }
   let queueInstalled = false;
+  let decisionInstalled = false;
   let escalationChecked = false;
   let escalationInstalled = false;
   async function run(now: string, limit: number, config: { diagnostics?: boolean } = {}) {
@@ -126,15 +144,41 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
     // fresh queue, even when the caller can process only one row per invocation.
     // A native driver can also operate against a supported predecessor. Retain
     // a positive probe for this binding and recheck after a forward migration.
-    queueInstalled ||= (await options.executor.query(`SELECT
+    if (!decisionInstalled) {
+      const schema = (await options.executor.query(`SELECT
       to_regprocedure('public.subscription_retry_job_candidates(timestamp with time zone,integer,text)') IS NOT NULL
       AND to_regprocedure('public.subscription_retry_job_claim_readback(uuid,integer,timestamp with time zone)') IS NOT NULL
-      AND to_regprocedure('public.subscription_retry_job_current_deadline(uuid,integer)') IS NOT NULL AS installed`,
-    )).rows[0]?.installed === true;
+      AND to_regprocedure('public.subscription_retry_job_current_deadline(uuid,integer)') IS NOT NULL AS installed,
+      to_regprocedure('public.subscription_retry_decision(uuid,timestamp with time zone,text)') IS NOT NULL AS decision_installed`,
+      )).rows[0];
+      queueInstalled = schema?.installed === true;
+      decisionInstalled = schema?.decision_installed === true;
+    }
+    const fresh = options.freshOperationIds && new Set(options.freshOperationIds);
     const queued = queueInstalled;
-    const rows = (queued ? await options.executor.query(`SELECT * FROM public.subscription_retry_job_candidates(
-      $1::timestamptz,$2::integer,$3::text)`, [now, limit, options.population ?? "native"])
-      : await options.executor.query(`SELECT o.*,op.cycle_snapshot,
+    const population = options.population ?? "native";
+    const selected = !queued ? [] : decisionInstalled
+      ? (await options.executor.query(`SELECT * FROM public.subscription_retry_job_candidates(
+      $1::timestamptz,$2::integer,$3::text)`, [now, limit, population])).rows
+      : (await options.executor.query(`SELECT q.*,CASE WHEN q.state='waiting' THEN
+          (SELECT ${predecessorEligible} FROM public.subscription_retry_obligations o WHERE o.id=q.id) END AS eligible
+        FROM (SELECT * FROM public.subscription_retry_job_candidates($1::timestamptz,$2::integer,$4::text)) q`, [now, limit, customerActions, population])).rows;
+    // Preserve the queue's lane turns and prepared leases. Refill slots
+    // occupied by blocked waiting rows from a filtered, bounded waiting query.
+    const rows = selected.filter(raw => raw.failure_propagation_pending || (raw.eligible !== false
+      && (!fresh || raw.state === "prepared" || fresh.has(String(raw.renewal_operation_id)))));
+    if (!queued || rows.length < selected.length) {
+      // The current decision replaces the predecessor's $3 failure-class list.
+      const values: unknown[] = [now, limit - rows.length, customerActions, queued, selected.map(row => row.id)];
+      let eligible = predecessorEligible;
+      if (fresh && decisionInstalled) {
+        eligible = `${decisionEligible} AND o.renewal_operation_id=ANY($3::uuid[])`;
+        values[2] = [...fresh];
+      } else if (fresh) {
+        eligible += " AND o.renewal_operation_id=ANY($6::uuid[])";
+        values.push([...fresh]);
+      }
+      const extra = await options.executor.query(`SELECT o.*,op.cycle_snapshot,
         latest.receipt_key AS failure_key,latest.input AS failure_input,
         (latest.receipt_key IS NOT NULL
           AND (c.id IS NULL OR COALESCE(c.retry_attempt<(latest.result->>'retry_attempt')::integer,true))) AS failure_propagation_pending,
@@ -151,10 +195,14 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
         AND prep.kind='prepare' AND prep.attempt_sequence=o.attempt_sequence
       WHERE (o.renewal_quarantined_until IS NULL OR o.renewal_quarantined_until<=$1::timestamptz)
         AND COALESCE(op.cycle_snapshot->'pricingSnapshot'->>'pricingMode','gross_fixed')<>'net_fixed'
-        AND (o.state='prepared'
-          OR (o.state='waiting' AND (o.next_retry_at<=$1::timestamptz
+        AND o.id<>ALL($5::uuid[])
+        AND ((NOT $4::boolean AND o.state='prepared')
+          OR (o.state='waiting' AND ((o.next_retry_at<=$1::timestamptz
+            AND ${eligible})
             OR (latest.receipt_key IS NOT NULL AND (c.id IS NULL OR c.retry_attempt<(latest.result->>'retry_attempt')::integer)))))
-      ORDER BY o.next_retry_at NULLS FIRST,o.id LIMIT $2::integer`, [now, limit])).rows;
+      ORDER BY o.next_retry_at NULLS FIRST,o.id LIMIT $2::integer`, values);
+      rows.push(...extra.rows);
+    }
     const results: { operationId: string; status: string; reason?: NativeRetryDiagnosticReason }[] = [];
     function addResult(operationId: string, status: string, reason?: NativeRetryDiagnosticReason) {
       results.push({ operationId, status, ...(config.diagnostics && reason ? { reason } : {}) });
@@ -227,7 +275,17 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
           }
           prepareKey = String(raw.prepare_key);
         } else {
+          if (fresh && !fresh.has(operationId)) continue;
           if (!row.nextRetryAt || nativeInstant(row.nextRetryAt) > nativeInstant(now)) continue;
+          // A propagation slot is not authority for a fresh dispatch.
+          if (!decisionInstalled || raw.failure_propagation_pending) {
+            const admitted = decisionInstalled
+              ? decisionEligible
+              : predecessorEligible;
+            const check = await options.executor.query(`SELECT ${admitted} AS eligible FROM public.subscription_retry_obligations o
+              WHERE o.renewal_operation_id=$2::uuid`, decisionInstalled ? [now, operationId] : [now, operationId, customerActions]);
+            if (check.rows[0]?.eligible !== true) continue;
+          }
           const mandate = await options.readFrozenMandate(snapshot);
           const supplied = options.retryInput(snapshot, row);
           const paymentIntentId = canonicalUuid(supplied.paymentIntentId), orderRef = canonicalUuid(supplied.orderRef);
@@ -250,7 +308,8 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
           const request: NativeRetryRequest = { paymentIntentId, orderRef,
             amountMinor: input.amountMinor, currency: input.currency, idempotencyKey: input.executionIdempotencyKey,
             providerIdempotencyKey: input.externalIdempotencyKey, providerRequestFingerprint: input.requestFingerprint,
-            paymentMethodRef: input.paymentMethodRef };
+            paymentMethodRef: input.paymentMethodRef,
+            ...(mandate.methodEvidenceRef === undefined ? {} : { methodEvidenceRef: mandate.methodEvidenceRef }) };
           prepareKey = input.executionIdempotencyKey;
           const admission = queued ? await options.withTransaction(async db => {
             // Make the preparation and poll deadline visible together. Commit

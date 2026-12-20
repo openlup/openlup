@@ -2278,6 +2278,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/renewal-review.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/renewal-sandbox.ts",
       "class": "public-output"
     },

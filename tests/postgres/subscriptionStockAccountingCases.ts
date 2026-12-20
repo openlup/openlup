@@ -3,7 +3,7 @@ import type { Pool } from 'pg';
 import { expect,it } from 'vitest';
 import { createPostgresRetryStore } from '@openlup/platform/subscriptions';
 import { createPostgresStockAvailability } from '@openlup/platform/inventory';
-import { AT,call,failure,later,positive,prepareOriginal,renewal,unchangedIdentity } from './subscriptionNativeFixture.js';
+import { AT,call,failure,later,positive,prepareOriginal,recordRenewalMethod,renewal,unchangedIdentity } from './subscriptionNativeFixture.js';
 import { allPublicRows } from './subscriptionStockWaitCases.js';
 export function registerStockAccountingCases(h:{pool:Pool}) {
  async function declined(lines=1) {
@@ -35,11 +35,14 @@ export function registerStockAccountingCases(h:{pool:Pool}) {
   const stale:Awaited<ReturnType<typeof declined>>[]=[];
   for(let n=0;n<2;n++) {
    const f=await declined();stale.push(f);
+   // All rows have chargeable methods so only the stale financial state distinguishes them.
+   await recordRenewalMethod(h.pool,f,randomUUID());
    if(kind==='paid_cycle')await h.pool.query("UPDATE public.subscription_cycles SET status='paid' WHERE id=$1",[f.original.cycleId]);
    else await h.pool.query("UPDATE public.commerce_settlement_intents SET status='settled',settled_at=$2 WHERE id=$1",[f.original.settlementIntentId,later(23)]);
    await h.pool.query("UPDATE public.subscription_retry_obligations SET next_retry_at=$2 WHERE renewal_operation_id=$1",[f.operation,later(23)]);
   }
   const due=await declined();
+  await recordRenewalMethod(h.pool,due,randomUUID());
   // Other cases use this shared DB. Make the target the earliest eligible row,
   // while excluded stale rows precede it. LIMIT 1 must reach it.
   await h.pool.query('UPDATE public.subscription_retry_obligations SET next_retry_at=$2 WHERE renewal_operation_id=$1',[due.operation,later(23.5)]);

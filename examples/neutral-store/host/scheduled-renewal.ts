@@ -14,7 +14,6 @@ import {
   createPostgresSubscriptionAutoResume,
   createPostgresLifecycleMessages,
   createPostgresSubscriptionWinback,
-  readSubscriptionRetrySchedulePolicy,
   type NativeRetryDiagnosticReason,
   type NativeRetryDriverOptions,
 } from '@openlup/platform/subscriptions';
@@ -25,6 +24,7 @@ import type { StoreConfig } from '../shared/config.ts';
 import { assertRenewalConfig, assertSubscriptionCare } from '../shared/renewal-config.ts';
 import { ensureStarterRenewalEvidence } from './acquisition-predecessors.ts';
 import { createRenewalJob, renewalLedgerReady, summarizeRenewalRun } from './renewal-job.ts';
+import { retryHours } from './renewal-review.ts';
 import { composeRenewalSandbox } from './renewal-sandbox.ts';
 import { createStoreEmailDelivery, type StoreEmailOptions } from './email-delivery.ts';
 import { createPaidMailHost } from './paid-mail.ts';
@@ -317,7 +317,7 @@ export async function runScheduledRenewal(
           })()
         : {
             ...baseRetry,
-            retryCadence: { backoffHours: (await readSubscriptionRetrySchedulePolicy(pool)).backoffHours },
+            retryCadence: { backoffHours: await retryHours(pool, config) },
           }
       : baseRetry;
     const binding = createRenewalJob({
@@ -436,7 +436,7 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
     const email = await scheduledEmail(receipts, options.email);
     const local = createLifecycleNoticeHost({ config, publicOrigin, withTransaction, capture, receipts, email });
     const extra = createCareCapture({ config, publicOrigin, capture, receipts, email });
-    const notices = createPostgresLifecycleMessages({ ...local, bindOperator: extra.bindOperator,
+    const notices = createPostgresLifecycleMessages({ ...local, requireUpcomingCharge: true, bindOperator: extra.bindOperator,
       delivery: {
         send: command => command.recipientReference.startsWith('operator:') ? extra.delivery.send(command) : local.delivery.send(command),
         async readReceipt(key) {

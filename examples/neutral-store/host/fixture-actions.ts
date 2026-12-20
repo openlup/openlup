@@ -794,7 +794,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
 
   actions['operator.dunningList'] = async () => success({
     items: [{ operationId: fxOpId1, subscriptionId: fxSub1, cycleId: null, customerEmail: fxCustomerEmail,
-      state: fxDunningQueued ? 'retry_queued' : 'retry_scheduled', failureCode: 'method_declined', attemptCount: 2,
+      state: fxDunningQueued ? 'retry_queued' : 'retry_scheduled', failureCode: 'soft_retryable', issue: fxDunningQueued ? 'unresolved' : 'transient', netFixed: false, attemptCount: 2,
       retryEligible: !fxDunningQueued, nextRetryAt: fxDunningQueued ? null : fxIso(-1), updatedAt: fxIso(-1) }],
     totalCount: 1,
     page: 1,
@@ -847,9 +847,14 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     defaultCadenceDays: config.offer.defaultCadenceDays,
   });
   actions['operator.catalogStockList'] = async () => success({
-    items: config.offer.products.map(p => ({ sku: p.sku, availableQuantity: config.purchase.stock.quantities[p.sku] ?? 50, stale: false, updatedAt: null })),
+    items: config.offer.products.map(({ sku }) => {
+      const availableQuantity = config.purchase.stock.quantities[sku] ?? null;
+      return { sku, availableQuantity, source: availableQuantity === null ? null : 'fixture',
+        stale: false, updatedAt: null, ageSeconds: null };
+    }),
   });
   actions['operator.systemDiagnostics'] = async () => success({
+    access: { mode: 'fixture', omsAddNote: true, customerCorrectEmail: true, notificationOperator: false },
     checkedAt: fxIso(0),
     pendingOutboxCount: 0,
     failedRenewalCount: fxDunningQueued ? 0 : 1,

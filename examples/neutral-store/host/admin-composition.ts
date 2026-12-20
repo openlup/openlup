@@ -1,5 +1,7 @@
+import { readRecoveryPage, renewalReview, reviewFor, retryHours, type RecoveryReporting } from './renewal-review.ts';
 import type { OperatorInvitationStore } from '@openlup/platform/identity';
 import type { Pool } from 'pg';
+import { createPostgresStockAvailability } from '@openlup/platform/inventory';
 import { createPostgresSubscriptionCommandStore } from '@openlup/platform/subscriptions';
 import { CommerceOmsConflictError } from '@openlup/platform/commerce';
 import {
@@ -40,53 +42,21 @@ const subscriptionInputs = {
   slide_next_cycle: operatorSchemas.adminSubscriptionNextDateInput,
 };
 
-// A refused original can outlive a recovered retry. Only the current unpaid
-// obligation can establish a schedule. The retry owner still rechecks at dispatch.
-const renewalReview = `WITH cases AS (
-  SELECT op.id, op.subscription_id, sc.id AS cycle_id, c.email, r.retry_attempt,
-         r.id AS obligation_id, r.attempt_sequence,
-         COALESCE(r.failure_class, op.terminal_reason) AS failure_code,
-         GREATEST(op.updated_at, r.updated_at) AS updated_at,
-         CASE WHEN r.state = 'prepared' THEN 'retry_processing'
-              WHEN r.id IS NULL THEN 'refused'
-              WHEN r.next_retry_at IS NULL OR s.status <> 'active'
-                OR d.status IS DISTINCT FROM 'open' OR d.retry_attempt <> r.retry_attempt
-                OR op.cycle_snapshot->'pricingSnapshot'->>'pricingMode' = 'net_fixed'
-                THEN 'review_required'
-              ELSE 'retry_scheduled' END AS state,
-         GREATEST(r.next_retry_at, r.renewal_quarantined_until) AS eligible_at
-    FROM public.subscription_renewal_operations op
-    JOIN public.subscriptions s ON s.id = op.subscription_id
-    JOIN public.clients c ON c.id = s.client_id
-    LEFT JOIN public.subscription_cycles sc ON sc.renewal_operation_id = op.id
-    LEFT JOIN public.subscription_retry_obligations r ON r.renewal_operation_id = op.id
-    LEFT JOIN public.subscription_dunning_cases d ON d.id = r.case_id
-    LEFT JOIN public.commerce_settlement_intents i ON i.renewal_operation_id = op.id
-   WHERE op.state = 'refused' AND s.status <> 'cancelled'
-     AND (sc.status = 'payment_pending' OR (
-       sc.id IS NULL AND s.status = 'active' AND op.scheduled_at = s.next_cycle_at
-       AND op.terminal_reason NOT IN ('subscription_paused', 'subscription_resumed', 'subscription_cancelled')
-       AND NOT EXISTS (SELECT 1 FROM public.subscription_stock_wait_cases w
-                        WHERE w.renewal_operation_id = op.id AND w.state = 'closed'
-                          AND w.block_reason = 'schedule_superseded')
-     ))
-     AND (i.status IS DISTINCT FROM 'settled' OR r.state = 'prepared')
-     AND (r.id IS NULL OR r.state IN ('waiting','prepared'))
-     AND (d.id IS NULL OR d.status IN ('open', 'expired'))
-)`;
-
 export type StoreAdminActionDescriptor = Readonly<OperationValue<'operator.workspaceMetadata'>['storeAdminActions'][number]>;
 
 export function composeAdminPortalActions(input: {
   pool: Pool;
   sessions: SessionStore;
   authorizeOperator: (context: ActionContext) => Promise<boolean>;
+  resolveCatalogue?: ApplicationBindings['resolveCatalogue'];
   readStoreAdminActions?: () => readonly StoreAdminActionDescriptor[];
   inviteOperator?: (input: { actorPrincipalId: string; email: string; role: 'admin' | 'distributor' }) =>
     Promise<{ ok: true; principalId: string } | { ok: false; code: string }>;
   removeOperator?: OperatorInvitationStore['remove'];
+  sandboxRetriesOnly?: boolean;
+  recoveryReporting?: RecoveryReporting;
   // Only enqueue after subscription_retry_prepare grants execute for this key.
-  retryDunning?: (input: { operationId: string; prepareKey: string; reason?: string }) => Promise<{ ok: true; status: string; queued: boolean } | { ok: false; code: string }>;
+  retryDunning?: (input: { operationId: string; prepareKey: string; expectedAttempt?: number; reason?: string }) => Promise<{ ok: true; status: string; queued: boolean } | { ok: false; code: string }>;
   issueReturnRefund?: (input: { returnRef: string; reason: string; amountMinor?: number }) => Promise<{ ok: true; status: string; refundedAmountMinor: number | null } | { ok: false; code: string }>;
   approvePrivacyExport?: (input: { requestId: string; reason?: string; operatorPrincipalId: string }) => Promise<{ ok: true; status: string; completedAt: string } | { ok: false; code: string }>;
   executePrivacyErasure?: (input: { requestId: string; reason?: string; operatorPrincipalId: string }) => Promise<{ ok: true; status: string; completedAt: string } | { ok: false; code: string }>;
@@ -484,21 +454,26 @@ export function composeAdminPortalActions(input: {
       if (!(await requireOp(context))) return refused('operator_required');
       const parsed = operatorSchemas.dunningListInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      const { page, pageSize } = parsed.data;
+      const { page, pageSize, includeRecovery } = parsed.data;
+      if (includeRecovery && !input.recoveryReporting) return refused('starter_recovery_reporting_required');
+      const recovery = includeRecovery && input.recoveryReporting
+        ? await readRecoveryPage(input.recoveryReporting, page, pageSize).catch(() => null) : undefined;
+      if (recovery === null) return refused('starter_recovery_report_unavailable');
       const result = await pool.query(
-        `${renewalReview}
+        `${renewalReview(input.sandboxRetriesOnly)}
          SELECT page.*, page.state = 'retry_scheduled' AND page.eligible_at <= now() AS retry_eligible, totals.total_count FROM (SELECT count(*)::int AS total_count FROM cases) totals
          LEFT JOIN (SELECT * FROM cases ORDER BY updated_at DESC, id LIMIT $1 OFFSET $2) page ON true
          ORDER BY page.updated_at DESC, page.id`,
         [pageSize, (page - 1) * pageSize],
       ).catch(() => null);
-      if (!result) return refused('operator_dunning_unavailable');
+      const hours = await retryHours(pool, context.config).catch(() => null);
+      if (!result || !hours) return refused('operator_dunning_unavailable');
       return success({
+        ...(recovery ? { recovery } : {}),
         items: result.rows.filter(r => r.id).map(r => ({
-          operationId: r.id, subscriptionId: r.subscription_id, cycleId: r.cycle_id,
+          ...reviewFor(r), subscriptionId: r.subscription_id, cycleId: r.cycle_id,
           customerEmail: r.email, state: r.state, failureCode: r.failure_code,
-          attemptCount: r.retry_attempt, retryEligible: r.retry_eligible,
-          nextRetryAt: r.state === 'retry_scheduled' ? toIso(r.eligible_at) : null,
+          attemptCount: r.retry_attempt, automaticRetryLimit: hours.length, retryEligible: r.retry_eligible,
           updatedAt: toIso(r.updated_at),
         })),
         totalCount: result.rows[0].total_count,
@@ -508,18 +483,22 @@ export function composeAdminPortalActions(input: {
     },
 
     'operator.dunningRetry': async (payload, context) => {
-      if (!(await requireOp(context))) return refused('operator_required');
+      const actor = await requireOp(context);
+      if (!actor) return refused('operator_required');
       const parsed = operatorSchemas.dunningRetryInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
       if (!input.retryDunning) return refused('dunning_retry_rail_required');
       const row = (await pool.query(
-        `${renewalReview} SELECT id, obligation_id, attempt_sequence + 1 AS next_sequence
+        `${renewalReview(input.sandboxRetriesOnly)} SELECT id, obligation_id, retry_attempt, attempt_sequence + 1 AS next_sequence
            FROM cases WHERE id = $1::uuid AND state = 'retry_scheduled' AND eligible_at <= now()`,
         [parsed.data.operationId],
       )).rows[0];
-      if (!row) return refused('starter_dunning_retry_not_due');
-      const prepareKey = `operator-dunning:${row.obligation_id}:${row.next_sequence}`;
-      const res = await input.retryDunning({ operationId: String(row.id), prepareKey, ...(parsed.data.reason ? { reason: parsed.data.reason } : {}) });
+      const { expectedAttempt } = parsed.data;
+      if (!row || (expectedAttempt !== undefined && expectedAttempt !== row.retry_attempt)) return refused('starter_dunning_retry_not_due');
+      // Preserve custom handlers' historical keys across upgrades.
+      const prefix = input.sandboxRetriesOnly ? `operator-dunning:${actor}` : 'operator-dunning';
+      const prepareKey = `${prefix}:${row.obligation_id}:${row.next_sequence}`;
+      const res = await input.retryDunning({ operationId: String(row.id), prepareKey, ...(expectedAttempt ? { expectedAttempt } : {}), ...(parsed.data.reason ? { reason: parsed.data.reason } : {}) });
       if (!res.ok) return refused(res.code);
       if (res.queued) {
         const claim = await pool.query(
@@ -815,25 +794,45 @@ export function composeAdminPortalActions(input: {
     'operator.catalogStockList': async (payload, context) => {
       if (!(await requireOp(context))) return refused('operator_required');
       if (!operatorSchemas.catalogStockListInput.safeParse(payload).success) return refused('starter_input_invalid');
-      return success({
-        items: context.config.offer.products.map(product => ({
-          sku: product.sku,
-          availableQuantity: context.config.purchase.stock.quantities[product.sku] ?? null,
-          stale: false,
-          updatedAt: null,
-        })),
-      });
+      const catalogue = await input.resolveCatalogue?.(context.config);
+      if (catalogue && !catalogue.ok) return refused(catalogue.code);
+      const skus = (catalogue?.value.products ?? context.config.offer.products).map(product => product.sku);
+      const sourceKey = `starter-demo:${context.config.id}`;
+      // Keep checkout availability and the sync timestamp on the same stock revision.
+      return withTx(async db => {
+        await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+        const now = new Date();
+        const stock = await createPostgresStockAvailability(db, { sourceKey, now: () => now.toISOString() }).readInstalled(skus);
+        const sync = await db.query<{ sku: string; last_synced_at: Date }>(
+          'SELECT sku, last_synced_at FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=ANY($2::text[])',
+          [sourceKey, skus]);
+        const times = new Map(sync.rows.map(row => [row.sku, row.last_synced_at]));
+        return success({ items: skus.map(sku => {
+          const row = stock.get(sku);
+          if (!row || row.source === 'missing') return { sku, source: null, availableQuantity: null,
+            updatedAt: null, ageSeconds: null, stale: false };
+          const synced = times.get(sku);
+          return { sku, source: sourceKey, availableQuantity: row.availableForNewPurchases, stale: row.stale,
+            updatedAt: synced?.toISOString() ?? null,
+            ageSeconds: synced ? Math.max(0, Math.floor((now.getTime() - synced.getTime()) / 1000)) : null };
+        }) });
+      }).catch(() => refused('operator_stock_unavailable'));
     },
 
     'operator.systemDiagnostics': async (payload, context) => {
-      if (!(await requireOp(context))) return refused('operator_required');
+      const actorId = await requireOp(context);
+      if (!actorId) return refused('operator_required');
       if (!operatorSchemas.systemDiagnosticsInput.safeParse(payload).success) return refused('starter_input_invalid');
       const result = await pool.query(
-        `${renewalReview}
+        `${renewalReview(input.sandboxRetriesOnly)}
          SELECT (SELECT count(*)::int FROM public.outbox_events WHERE status = 'pending') AS "pendingOutboxCount",
                 (SELECT count(*)::int FROM cases) AS "failedRenewalCount",
                 (SELECT count(*)::int FROM public.commerce_order_holds WHERE status = 'active') AS "activeHoldsCount",
-                (SELECT count(*)::int FROM public.platform_human_memberships WHERE membership_state = 'active') AS "activeOperatorsCount"`,
+                (SELECT count(*)::int FROM public.platform_human_memberships WHERE membership_state = 'active') AS "activeOperatorsCount",
+                json_build_object('mode','postgres','customerCorrectEmail',true,
+                  'omsAddNote',public.oms_control_resolve_operator($1::uuid) IS NOT NULL,
+                  'notificationOperator',EXISTS(SELECT 1 FROM public.platform_communication_operators
+                    WHERE principal_id=$1 AND active)) AS access`, [actorId],
       ).catch(() => null);
       if (!result?.rows[0]) return refused('operator_diagnostics_unavailable');
       return success({ checkedAt: new Date().toISOString(), ...result.rows[0] });
