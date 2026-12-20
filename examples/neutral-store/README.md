@@ -790,8 +790,33 @@ With runtime database access, run
 `./lifecycle activation-gaps --configuration supplements` for the selected profile.
 If `truncated` is true, repeat the command with `--cursor` and the returned
 `nextCursor`. Pages reflect live state. Restart the scan to catch earlier changes.
-Escalate unresolved purchase groups using their cadence and status.
-Use activation repair only when `nextAction` is `repair-activation`.
+Use the CLI repair only when `nextAction` is `repair-activation`.
+
+For a grouped purchase, open the order in `/admin`. Review the first payment,
+up to 20 recent payment events, each cadence and its paid line numbers and quantities.
+The timeline records operator requests. Check the current group status for the
+outcome. The latest failed attempt can include a database error code.
+Connected-store transfer does not cover the internal order notes used for
+this history. Retain the source database when planning a transfer.
+
+A Commerce operator can use **Retry pending groups**. The host checks the
+accepted purchase and original payment before registration. Registered groups
+resume from their saved terms. Active groups keep their subscription IDs.
+If the reply is lost, reopen the order and retry only if it still offers repair.
+The paid positions and payment events remain visible after repair.
+If the original payment scope no longer matches, the order is read-only for
+group activation. A dispute or an unallocated provider refund blocks retries.
+After a full refund, unresolved groups still show the original paid positions.
+Both retry and hold are unavailable for a fully refunded order.
+Escalate these cases, missing evidence or unavailable methods with the order ID,
+cadence and blocker. Never submit another checkout to repair activation.
+
+**Hold for refund** permanently blocks activation of the selected pending group,
+including after a delayed payment event. Confirm its paid positions first. Send
+the order ID, cadence and positions to the refund operator for separate settlement.
+`refund_required` means settlement still needs reconciliation. This decision
+sends no payment request.
+Reopen the customer's order history to verify the same group states.
 
 For a read-only history, run
 `./lifecycle order-evidence <order-uuid> --configuration supplements`

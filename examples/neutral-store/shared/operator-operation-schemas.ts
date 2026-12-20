@@ -188,8 +188,21 @@ export const omsListOrdersInput = adminCommerceOrdersListRequestSchema.pick({
 }).extend({ locale, sort: z.enum(['created_desc', 'created_asc', 'updated_desc', 'updated_asc']).default('created_desc') });
 export const omsListOrdersResult = adminCommerceOrdersListResponseSchema;
 export const omsGetOrderDetailInput = z.strictObject({ orderId: uuid, locale });
+export const groupActivation = z.strictObject({
+  payment: z.strictObject({ intentId: uuid, amountMinor: minor, currency: text, settledAt: date,
+    events: z.array(z.strictObject({ occurredAt: date, outcome: text })).max(20) }),
+  nextAction: z.enum(['repair', 'escalate', 'complete']),
+  blocker: z.enum(['operator_required', 'purchase_evidence_missing', 'refund_required', 'payment_method_unavailable',
+    'payment_scope_mismatch', 'refund_reconciliation_required']).nullable(),
+  groups: z.array(z.strictObject({
+    cadenceDays: count, status: z.enum(['pending', 'active', 'refund_required', 'refunded']),
+    subscriptionId: uuid.nullable(), failureCode: nullableText, canHold: z.boolean(),
+    positions: z.array(z.strictObject({ sourceOrdinal: count, quantity: count })).min(1),
+  })).min(2),
+});
 export const omsGetOrderDetailResult = adminCommerceOrderDetailResponseSchema.extend({
   order: adminCommerceOrderDetailResponseSchema.shape.order.extend({
+    activation: groupActivation.optional(),
     purchaseLines: purchaseLines.optional(),
     bundleComponents: z.array(z.strictObject({ lineKey: text, bundleLineKey: text, bundleCode: text, bundleIndex: count })).optional(),
     refunds: orderRefunds.optional(),
@@ -199,6 +212,10 @@ export const omsGetOrderDetailResult = adminCommerceOrderDetailResponseSchema.ex
     returns: z.array(z.strictObject({ returnRequestId: guid, status: text, requestedAt: date })).optional(),
   }),
 });
+export const omsGroupActivationInput = z.discriminatedUnion('action', [
+  z.strictObject({ orderId: uuid, action: z.literal('repair') }),
+  z.strictObject({ orderId: uuid, action: z.literal('hold'), cadenceDays: count, confirmed: z.literal(true) }),
+]);
 export const omsAddNoteInput = z.strictObject({
   orderId: uuid,
   note: text.trim().min(1).max(2000),

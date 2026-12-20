@@ -20,6 +20,7 @@ import type * as Migrations from '@openlup/platform/migrations';
 import type { InvoiceFacts, InvoiceHostPorts } from '@openlup/platform/invoicing/contracts';
 import { packWorkspaceTarballs } from '../helpers/packWorkspaceTarball.js';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
+import { operations } from '../../examples/neutral-store/shared/api.ts';
 import { operationLimits } from '../../examples/neutral-store/shared/limits.ts';
 import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardownTimeoutMs,
   runPostgresContainer, waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
@@ -509,16 +510,14 @@ it('all three operation limits preserve the complete effect snapshot over replay
   expect(removed.body.code).toBe('starter_operation_unknown');
   for (const host of hosts) {
     const status = (await action('application.status', {}, operatorCookie, randomUUID(), host.baseURL)).body.value.bindings;
-    expect(status.length).toBe(114);
-    expect(status.find((item: { operation: string }) => item.operation === 'account.cart'))
-      .toMatchObject({ declared: true, bound: false });
-    expect(status.find((item: { operation: string }) => item.operation === 'operator.catalogPublication'))
-      .toMatchObject({ declared: true, bound: false });
-    expect(status.find((item: { operation: string }) => item.operation === 'storefront.catalogue'))
-      .toMatchObject({ declared: true, bound: true });
-    expect(status.find((item: { operation: string }) => item.operation === 'catalogue.demoTarget'))
-      .toMatchObject({ declared: true, bound: false });
-    expect(status.filter((item: { bound: boolean }) => item.bound)).toHaveLength(107);
+    const unbound = new Set([
+      'account.cart', 'catalogue.demoTarget', 'operator.catalogPublication', 'unsubscribe.apply',
+      'tracking.read', 'research.submit', 'ingest.submit',
+    ]);
+    expect(operations).toEqual(expect.arrayContaining([...unbound, 'storefront.catalogue']));
+    expect(status).toEqual(operations.map(operation => ({
+      operation, declared: true, bound: !unbound.has(operation), checked: false,
+    })));
     for (const operation of Object.keys(operationLimits)) {
       expect(status.find((item: { operation: string }) => item.operation === operation).bound).toBe(false);
     }

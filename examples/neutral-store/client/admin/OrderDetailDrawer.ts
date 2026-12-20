@@ -140,6 +140,22 @@ export function OrderDetailDrawer({
     setMutation(refreshed ? 'ready' : 'stale');
   }
 
+  const activation = detail.activation;
+  const activationLocked = busy || stale || Boolean(decision);
+  async function requestActivation(cadenceDays?: number) {
+    if (activationLocked || !activation) return;
+    const { orderId } = detail;
+    setMutation('busy');
+    setActionStatus(null);
+    const result = await callAdminOp('operator.omsGroupActivation', cadenceDays === undefined
+      ? { orderId, action: 'repair' } : { orderId, action: 'hold', cadenceDays, confirmed: true });
+    if (!mountedRef.current || activeOrderIdRef.current !== orderId) return;
+    if (!result.ok) setActionStatus(pl
+      ? 'Nie potwierdzono operacji. Sprawdź bieżący stan grup przed kolejną decyzją.'
+      : 'Request unconfirmed. Check the refreshed groups before making another decision.');
+    await refreshAfterMutation();
+  }
+
   async function submitNote(event: FormEvent) {
     event.preventDefault();
     if (busy || stale || decision || !detail.actionEligibility.addNote.allowed || !noteText.trim()) return;
@@ -221,6 +237,32 @@ export function OrderDetailDrawer({
       )
       : null,
     h(OrderEvidence, { detail, locale }),
+    activation ? h('section', { 'data-testid': 'group-activation' },
+      h('h4', null, pl ? 'Aktywacja subskrypcji' : 'Subscription activation'),
+      h('p', null, pl ? 'Pierwsza płatność' : 'First payment', ' · ',
+        formatMinorMoney(activation.payment.amountMinor, activation.payment.currency, locale),
+        ' · ', activation.payment.settledAt, ' · ', activation.payment.intentId),
+      activation.payment.events.map((event, index) => h('p', { key: index },
+        pl ? 'Zdarzenie płatności' : 'Payment event', ' · ', event.occurredAt, ' · ', event.outcome)),
+      activation.groups.map(group => h('div', { key: group.cadenceDays },
+        h('p', null, group.cadenceDays, pl ? ' dni' : ' days', ' · ', group.status,
+          ' · ', group.positions.map(p => `#${p.sourceOrdinal} × ${p.quantity}`).join(', '),
+          group.failureCode ? ` · ${pl ? 'Ostatnia próba' : 'Last attempt'} · ${group.failureCode}` : ''),
+        group.canHold ? h('form', { onSubmit: (event: FormEvent<HTMLFormElement>) => {
+          event.preventDefault();
+          event.currentTarget.reset();
+          void requestActivation(group.cadenceDays);
+        } },
+        h('label', null, h('input', { type: 'checkbox', required: true, disabled: activationLocked }),
+          pl ? 'Trwale zablokuj aktywację tej grupy. Zwrot wymaga osobnego rozliczenia.'
+            : 'Permanently block activation of this group. Refund settlement is separate.'),
+        h('button', { type: 'submit', disabled: activationLocked }, pl ? 'Zablokuj do zwrotu' : 'Hold for refund')) : null,
+      )),
+      activation.nextAction === 'repair' ? h('button', { type: 'button', disabled: activationLocked,
+        onClick: () => void requestActivation() }, pl ? 'Ponów aktywację oczekujących grup' : 'Retry pending groups')
+        : activation.nextAction === 'escalate' ? h('p', { role: 'status' },
+          pl ? 'Przekaż do weryfikacji' : 'Escalate for review', ' · ', activation.blocker) : null,
+    ) : null,
     h('h4', null, pl ? 'Akcje OMS' : 'OMS actions'),
     detail.actionEligibility.addNote.reason === 'commerce_operator_required'
       ? h('p', null, pl ? 'Zmiany wymagają uprawnień operatora Commerce.' : 'Order changes require a Commerce operator account.') : null,

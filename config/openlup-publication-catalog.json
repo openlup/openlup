@@ -2166,6 +2166,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/group-activation.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/healthcheck.ts",
       "class": "public-output"
     },

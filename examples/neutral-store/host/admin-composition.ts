@@ -13,6 +13,7 @@ import {
 import type { OperationValue } from '../shared/api.ts';
 import * as operatorSchemas from '../shared/operator-operation-schemas.ts';
 import type { ActionBinding, ActionContext, ApplicationBindings } from './bindings.ts';
+import { inspectGroupActivation, repairGroups } from './group-activation.ts';
 import { operatorPurchaseFacts } from './acquisition-predecessors.ts';
 import type { SessionStore } from './sessions.ts';
 
@@ -129,7 +130,7 @@ export function composeAdminPortalActions(input: {
       const { orderId } = parsed.data;
       const result = await oms.getOrderDetail({ orderId });
       if (!result) return refused('starter_order_not_found');
-      const [purchase, groups, returns, events] = await Promise.all([
+      const [purchase, groups, returns, events, state] = await Promise.all([
         operatorPurchaseFacts(pool, result.order),
         pool.query(`WITH linked AS (
           SELECT cadence_days, status, subscription_id, cycle_id FROM public.subscription_purchase_group_links($1,NULL)
@@ -150,10 +151,12 @@ export function composeAdminPortalActions(input: {
         pool.query(`SELECT outcome, max(occurred_at) AS "occurredAt" FROM public.payment_truth_events
                      WHERE settlement_intent_id=$1 AND outcome IN ('captured','indeterminate')
                      GROUP BY outcome ORDER BY outcome`, [result.order.payment.intentId]),
+        inspectGroupActivation(pool, context.config, orderId, !!actor.commerceOperatorId),
       ]);
       const commitments = groups.rows.map(g => ({ ...g, nextCycleAt: g.nextCycleAt ? toIso(g.nextCycleAt) : null }));
       const { subscription } = result.order;
       const detail = { ...result, order: { ...result.order, ...purchase,
+        ...(state && { activation: state.activation }),
         groups: commitments,
         subscription: { ...subscription, nextCycleAt: commitments.find(g => g.subscriptionId === subscription.subscriptionId)?.nextCycleAt ?? null },
         paymentEvents: events.rows.map(e => ({ outcome: e.outcome, occurredAt: toIso(e.occurredAt) })),
@@ -165,6 +168,38 @@ export function composeAdminPortalActions(input: {
         ...detail.order.actionEligibility, addNote: blocked, createHold: blocked, releaseHold: blocked,
         cancelOrder: blocked, markRefunded: blocked,
       } } });
+    },
+
+    'operator.omsGroupActivation': async (payload, context) => {
+      const actor = await resolveActor(context);
+      if (!actor?.commerceOperatorId) return refused('operator_required');
+      const parsed = operatorSchemas.omsGroupActivationInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      const { orderId } = parsed.data;
+      const inspect = () => inspectGroupActivation(pool, context.config, orderId, true);
+      const before = await inspect();
+      if (!before?.eligible) return refused('starter_activation_repair_refused');
+      const { groups, nextAction } = before.activation;
+      const days = parsed.data.action === 'hold' ? parsed.data.cadenceDays : undefined;
+      const target = groups.find(group => group.cadenceDays === days);
+      if (days !== undefined ? target?.status === 'refund_required' || target?.status === 'refunded' : nextAction === 'complete')
+        return success(before.activation);
+      if (days !== undefined ? !target?.canHold : nextAction !== 'repair') return refused('starter_activation_repair_refused');
+      // Record requests, never infer success from a note. The locked group rows
+      // decide the outcome, including after a lost reply or concurrent callback.
+      const note = target ? `Group activation hold requested for refund · ${days}d · `
+        + target.positions.map(p => `#${p.sourceOrdinal} × ${p.quantity}`).join(', ') : 'Group activation repair requested';
+      try {
+        const { operation } = await oms.addNote({ orderId, actorUserId: actor.commerceOperatorId, note,
+          idempotencyKey: context.commandKey, metadata: { visibility: 'internal', source: 'group_activation' } });
+        if (operation.actorUserId !== actor.commerceOperatorId || operation.payload.note !== note
+          || operation.payload.source !== 'group_activation') return refused('starter_idempotency_conflict');
+        await repairGroups(pool, orderId, before, days);
+      } catch {
+        return refused('starter_activation_repair_refused');
+      }
+      const after = await inspect();
+      return after ? success(after.activation) : refused('starter_activation_repair_refused');
     },
 
     'operator.omsAddNote': async (payload, context) => {
