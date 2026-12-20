@@ -322,14 +322,19 @@ export const adminSubscriptionMutationResult = z.strictObject({
   updated: z.literal(true),
 });
 
+export const renewalReview = z.strictObject({
+  operationId: uuid,
+  issue: z.enum(['stock','delivery','tax','confirmation','method','final','transient','unresolved','unclassified']),
+  netFixed: z.boolean(),
+  nextRetryAt: date.nullable(),
+});
 export const dunningListInput = z.strictObject({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
   locale,
 });
 export const dunningListResult = z.strictObject({
-  items: z.array(z.strictObject({
-    operationId: uuid,
+  items: z.array(renewalReview.extend({
     subscriptionId: uuid,
     cycleId: uuid.nullable(),
     customerEmail: nullableText,
@@ -337,7 +342,6 @@ export const dunningListResult = z.strictObject({
     failureCode: nullableText,
     attemptCount: minor.nullable(),
     retryEligible: z.boolean(),
-    nextRetryAt: date.nullable(),
     updatedAt: date,
   })),
   totalCount: minor,

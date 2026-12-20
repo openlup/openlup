@@ -1,3 +1,4 @@
+import { PAYMENT_FAILURE_CLASSES, failureClassDecision } from "@openlup/core/payment";
 import type { CycleRetryCadence } from "@openlup/core/subscription";
 import { nativeInstant } from "./nativeInstant.js";
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
@@ -119,6 +120,7 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
       $1::uuid,$2::integer)=$3::timestamptz AS owned`, [prepared.obligationId, prepared.attemptSequence, deadline])).rows[0]?.owned === true;
   }
   let queueInstalled = false;
+  let decisionInstalled = false;
   let escalationChecked = false;
   let escalationInstalled = false;
   async function run(now: string, limit: number, config: { diagnostics?: boolean } = {}) {
@@ -126,11 +128,16 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
     // fresh queue, even when the caller can process only one row per invocation.
     // A native driver can also operate against a supported predecessor. Retain
     // a positive probe for this binding and recheck after a forward migration.
-    queueInstalled ||= (await options.executor.query(`SELECT
+    if (!decisionInstalled) {
+      const schema = (await options.executor.query(`SELECT
       to_regprocedure('public.subscription_retry_job_candidates(timestamp with time zone,integer,text)') IS NOT NULL
       AND to_regprocedure('public.subscription_retry_job_claim_readback(uuid,integer,timestamp with time zone)') IS NOT NULL
-      AND to_regprocedure('public.subscription_retry_job_current_deadline(uuid,integer)') IS NOT NULL AS installed`,
-    )).rows[0]?.installed === true;
+      AND to_regprocedure('public.subscription_retry_job_current_deadline(uuid,integer)') IS NOT NULL AS installed,
+      to_regprocedure('public.subscription_retry_decision(uuid,timestamp with time zone)') IS NOT NULL AS decision_installed`,
+      )).rows[0];
+      queueInstalled = schema?.installed === true;
+      decisionInstalled = schema?.decision_installed === true;
+    }
     const queued = queueInstalled;
     const rows = (queued ? await options.executor.query(`SELECT * FROM public.subscription_retry_job_candidates(
       $1::timestamptz,$2::integer,$3::text)`, [now, limit, options.population ?? "native"])
@@ -228,6 +235,12 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
           prepareKey = String(raw.prepare_key);
         } else {
           if (!row.nextRetryAt || nativeInstant(row.nextRetryAt) > nativeInstant(now)) continue;
+          // Older schemas cannot verify a webhook's missing class or safely
+          // admit a customer-authorized exception for these classes.
+          if (!decisionInstalled) {
+            const code = PAYMENT_FAILURE_CLASSES.find(value => value === row.failureClass);
+            if ((code && failureClassDecision(code).customerActionRequired) || row.failureReason === "provider_webhook_failed") continue;
+          }
           const mandate = await options.readFrozenMandate(snapshot);
           const supplied = options.retryInput(snapshot, row);
           const paymentIntentId = canonicalUuid(supplied.paymentIntentId), orderRef = canonicalUuid(supplied.orderRef);

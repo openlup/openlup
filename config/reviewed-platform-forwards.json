@@ -11791,6 +11791,35 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "subscription-retry-decision",
+        "path": "db/platform/migrations/20261219231801_subscription_retry_decision.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.subscription_retry_job_candidates(timestamptz,integer,text)",
+            "beforeSha256": "daa68f8fff3b1e0531eadd2cc484da5573d3962321d6ec8c77ad33bb6d08d88f",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_retry_candidates(integer,timestamptz)",
+            "beforeSha256": "22e5c7c34f4baa2ccfb3fb3fd9245da7ac44bb6edf4198cc252eadcc2d4acbf1",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_retry_prepare(uuid,text,jsonb,timestamptz)",
+            "beforeSha256": "0f9f7fc4a022e4a40239bb9d546c7de2bd1ea1f4f2b10c2c237470dc11cc3297",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [
+          {
+            "signature": "public.subscription_retry_decision(uuid,timestamptz)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -17986,6 +18015,32 @@
           "signature": "public.payment_order_refund_balance(uuid)",
           "beforeSha256": null,
           "afterSha256": "aff0c9eb70d7d84a83007a4d4ca78f29d2ceb5ef00e301d1f98c129b9afbf507"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231801_subscription_retry_decision.sql",
+      "sha256": "f06ee79f3e7d1b314cb37d170379445eae9d3d2e95a9be348ab2c24893445014",
+      "functions": [
+        {
+          "signature": "public.subscription_retry_job_candidates(timestamptz,integer,text)",
+          "beforeSha256": "daa68f8fff3b1e0531eadd2cc484da5573d3962321d6ec8c77ad33bb6d08d88f",
+          "afterSha256": "e6bf25f12fd9912b02b2ee177fbb38cf18d85a3041f1f45d0331caee6e00bf23"
+        },
+        {
+          "signature": "public.subscription_retry_candidates(integer,timestamptz)",
+          "beforeSha256": "22e5c7c34f4baa2ccfb3fb3fd9245da7ac44bb6edf4198cc252eadcc2d4acbf1",
+          "afterSha256": "4be9614afcb26753e4961dae02fd8ed6b3351240ce4468fdbafa1cea2a688bd7"
+        },
+        {
+          "signature": "public.subscription_retry_prepare(uuid,text,jsonb,timestamptz)",
+          "beforeSha256": "0f9f7fc4a022e4a40239bb9d546c7de2bd1ea1f4f2b10c2c237470dc11cc3297",
+          "afterSha256": "5812604ddb6873a5c2671e2edd6dd7f4d0e9ea6e00994e720d803bb82f1dc258"
+        },
+        {
+          "signature": "public.subscription_retry_decision(uuid,timestamptz)",
+          "beforeSha256": null,
+          "afterSha256": "337ffd6eddaa4b2be158860c923c8cdeb095e1f0477e22aeee97579cd2c2d6e0"
         }
       ]
     }

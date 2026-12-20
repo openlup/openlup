@@ -18,6 +18,24 @@ async function sandboxPositive(f:Awaited<ReturnType<typeof declined>>,key?:strin
  return {...observation,evidenceKey:`sandbox:${captured.id}`,sourceKind:'accepted_event',sourceReference:captured.id,
   attemptRef:attempt.id,observedStatus:'captured',observedAt:at,payloadFingerprint:fingerprint};
 }
+it('selects a fresh eligible retry before the limit and fences unconfirmed customer action at prepare', async () => {
+ const stopped = [];
+ for (const code of ['hard_do_not_retry', 'sca_required', 'mandate_dead', 'fix_and_retry_customer_action']) {
+  const f = await declined(code);
+  stopped.push(f);
+  // A stale due date (including an imported hard stop) cannot grant authority.
+  await h.pool.query('UPDATE public.subscription_retry_obligations SET next_retry_at=$2 WHERE id=$1', [f.row.id, later(1)]);
+  await expect(call(h.pool, 'subscription_retry_prepare', [f.operation, randomUUID(), request(f), later(25)]))
+   .rejects.toThrow('subscription_retry_recovery_not_authorized');
+ }
+ const due = await declined('soft_retry_delayed');
+ expect((await h.pool.query('SELECT id FROM public.subscription_retry_job_candidates($1,1,$2)', [later(25),'native'])).rows)
+  .toEqual([{id:due.row.id}]);
+ expect(await call(h.pool, 'subscription_retry_candidates', [1,later(25)])).toMatchObject([{id:due.row.id}]);
+ for (const row of stopped) expect((await call(h.pool, 'subscription_retry_read', [row.operation])).attempt_sequence).toBe(0);
+ await h.pool.query('UPDATE public.subscription_retry_obligations SET next_retry_at=NULL WHERE id=ANY($1::uuid[])',
+  [[...stopped, due].map(f => f.row.id)]);
+});
 it('F16 settles the original declined cycle, advances atomically, preserves keys and replays without another charge',async()=>{
  const f=await declined();
  expect((await h.pool.query('SELECT * FROM public.subscription_list_due_renewals($1,500)',[AT])).rows.some((r:{subscription_id:string})=>r.subscription_id===f.subscription)).toBe(false);

@@ -522,6 +522,13 @@ it("keeps a hard stop below rung four closed to a bare webhook and repairs it on
   expect((await db.query("SELECT retry_attempt,attempt_sequence FROM public.subscription_retry_obligations WHERE id=$1", [subject.obligation])).rows)
     .toEqual([{ retry_attempt: 1, attempt_sequence: 0 }]);
   expect((await db.query("SELECT count(*)::int AS n FROM public.subscription_events WHERE subscription_id=$1 AND event_type='subscription.retry_scheduled' AND payload->>'source'='subscription.payment_recovery'", [subject.subscription])).rows).toEqual([{ n: 1 }]);
+  const dispatchAt = await retryDueAt(db, subject.operation);
+  const admission = () => call(db, "subscription_retry_decision", [subject.obligation, dispatchAt]);
+  expect(await admission()).toMatchObject({ route: "authorized", failureClass: "hard_do_not_retry" });
+  await call(db, "payment_method_ref_deactivate", [randomUUID(), m.id, "revoked", {}]);
+  expect(await admission()).toMatchObject({ route: "customer" });
+  await expect(call(db, "subscription_retry_prepare", [subject.operation, randomUUID(),
+    { ...request(subject), paymentMethodRef: m.reference }, dispatchAt])).rejects.toThrow("subscription_missing_payment_method_ref");
 });
 
 // Execute identical public lifecycle requests before and after the method forward.

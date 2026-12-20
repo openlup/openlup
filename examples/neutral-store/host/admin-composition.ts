@@ -1,3 +1,4 @@
+import { renewalReview, reviewFor } from './renewal-review.ts';
 import type { OperatorInvitationStore } from '@openlup/platform/identity';
 import type { Pool } from 'pg';
 import { CommerceOmsConflictError } from '@openlup/platform/commerce';
@@ -21,41 +22,6 @@ const refused = (code: string) => ({ ok: false as const, code });
 const success = (value: unknown, replayed?: boolean) => ({ ok: true as const, value, ...(replayed ? { replayed } : {}) });
 const toIso = (v: unknown, fallback = new Date().toISOString()) =>
   v instanceof Date ? v.toISOString() : typeof v === 'string' && v ? v : fallback;
-
-// A refused original can outlive a recovered retry. Only the current unpaid
-// obligation can establish a schedule. The retry owner still rechecks at dispatch.
-const renewalReview = `WITH cases AS (
-  SELECT op.id, op.subscription_id, sc.id AS cycle_id, c.email, r.retry_attempt,
-         r.id AS obligation_id, r.attempt_sequence,
-         COALESCE(r.failure_class, op.terminal_reason) AS failure_code,
-         GREATEST(op.updated_at, r.updated_at) AS updated_at,
-         CASE WHEN r.state = 'prepared' THEN 'retry_processing'
-              WHEN r.id IS NULL THEN 'refused'
-              WHEN r.next_retry_at IS NULL OR s.status <> 'active'
-                OR d.status IS DISTINCT FROM 'open' OR d.retry_attempt <> r.retry_attempt
-                OR op.cycle_snapshot->'pricingSnapshot'->>'pricingMode' = 'net_fixed'
-                THEN 'review_required'
-              ELSE 'retry_scheduled' END AS state,
-         GREATEST(r.next_retry_at, r.renewal_quarantined_until) AS eligible_at
-    FROM public.subscription_renewal_operations op
-    JOIN public.subscriptions s ON s.id = op.subscription_id
-    JOIN public.clients c ON c.id = s.client_id
-    LEFT JOIN public.subscription_cycles sc ON sc.renewal_operation_id = op.id
-    LEFT JOIN public.subscription_retry_obligations r ON r.renewal_operation_id = op.id
-    LEFT JOIN public.subscription_dunning_cases d ON d.id = r.case_id
-    LEFT JOIN public.commerce_settlement_intents i ON i.renewal_operation_id = op.id
-   WHERE op.state = 'refused' AND s.status <> 'cancelled'
-     AND (sc.status = 'payment_pending' OR (
-       sc.id IS NULL AND s.status = 'active' AND op.scheduled_at = s.next_cycle_at
-       AND op.terminal_reason NOT IN ('subscription_paused', 'subscription_resumed', 'subscription_cancelled')
-       AND NOT EXISTS (SELECT 1 FROM public.subscription_stock_wait_cases w
-                        WHERE w.renewal_operation_id = op.id AND w.state = 'closed'
-                          AND w.block_reason = 'schedule_superseded')
-     ))
-     AND (i.status IS DISTINCT FROM 'settled' OR r.state = 'prepared')
-     AND (r.id IS NULL OR r.state IN ('waiting','prepared'))
-     AND (d.id IS NULL OR d.status IN ('open', 'expired'))
-)`;
 
 export type StoreAdminActionDescriptor = Readonly<OperationValue<'operator.workspaceMetadata'>['storeAdminActions'][number]>;
 
@@ -552,10 +518,9 @@ export function composeAdminPortalActions(input: {
       if (!result) return refused('operator_dunning_unavailable');
       return success({
         items: result.rows.filter(r => r.id).map(r => ({
-          operationId: r.id, subscriptionId: r.subscription_id, cycleId: r.cycle_id,
+          ...reviewFor(r), subscriptionId: r.subscription_id, cycleId: r.cycle_id,
           customerEmail: r.email, state: r.state, failureCode: r.failure_code,
           attemptCount: r.retry_attempt, retryEligible: r.retry_eligible,
-          nextRetryAt: r.state === 'retry_scheduled' ? toIso(r.eligible_at) : null,
           updatedAt: toIso(r.updated_at),
         })),
         totalCount: result.rows[0].total_count,
