@@ -249,14 +249,17 @@ From the selected immutable checkout, use its recorded Node/npm toolchain:
 
 ```sh
 npm ci
+npm run pretest
 npm run oss:published-tree -- --policy
 npm run oss:published-tree -- --inventory
 npm run oss:published-tree -- --typecheck
 npm run test:unit
-npm run preflight -- --affected
 npm test
 npm run build
 ```
+
+For iterative verification of a local branch against `origin/main`, run
+`npm run preflight -- --affected` (or `npm run test:unit` for the Docker-free unit suite).
 
 These commands build the default static reference. The default source reference admits GET/HEAD catalogue/item and health reads;
 checkout, subscriptions, admin, API/BFF, cron and mutations refuse. The opt-in
