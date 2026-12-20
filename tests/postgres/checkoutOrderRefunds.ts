@@ -342,7 +342,7 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     const [{ refunds }] = (await env.runtime.query("SELECT public.payment_order_refunds($1) AS refunds", [orderId])).rows;
     expect(JSON.stringify(refunds)).not.toContain("originalPositionRef");
     expect(refunds).toEqual(buyer);
-    expect(await paidOrderState(env.runtime, orderId, true)).toMatchObject({ purchaseLines: selection.lines, refunds });
+    expect(await paidOrderState(env.runtime, orderId, "oms")).toMatchObject({ purchaseLines: selection.lines, refunds });
     const account = createPostgresCustomerOrderHistoryReadStore(env.runtime, {
       clientId, principalId, readInvoiceSummaries: async () => new Map(),
     });
@@ -420,7 +420,7 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     expect(summary.map(item => item.amountMinor)).toEqual([99, 129]);
     expect(await port.forAccount(owned)).toEqual(summary);
     expect(await port.forOperator({ orderId })).toEqual(summary);
-    expect((await paidOrderState(env.runtime, orderId, true)).refunds).toEqual(summary);
+    expect((await paidOrderState(env.runtime, orderId, "oms")).refunds).toEqual(summary);
     expect(await paidOrderState(env.runtime, orderId)).not.toHaveProperty("refunds");
     await expect(env.runtime.query("SELECT * FROM public.payment_order_refund_requests")).rejects.toMatchObject({ code: "42501" });
   });

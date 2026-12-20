@@ -161,7 +161,7 @@ async function readRenewalReceipt(pool: pg.Pool, actor: VerifiedActor, orderId: 
 
 // Project the original checkout lines only for an authorized detail read. The OMS list stays a header-only read.
 export async function operatorPurchaseDetail(pool: pg.Pool, detail: OmsControlPlaneDetailResponse) {
-  const { purchaseLines, refunds } = await operatorPurchaseFacts(pool, detail.order);
+  const { purchaseLines, refunds } = await operatorPurchaseFacts(pool, detail.order, 'order');
   return purchaseLines ? { ...detail, purchaseLines, ...(refunds ? { refunds } : {}) } : detail;
 }
 

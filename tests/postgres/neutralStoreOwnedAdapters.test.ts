@@ -2529,7 +2529,18 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
       expect(await correct(rest)).toMatchObject({ replayed: true, amountMinor: 5540 });
       await correct(rest);
       expect((await detail()).refundBalance).toEqual({ status: 'confirmed', currency: 'USD', remainingMinor: 0, taxCorrectionMinor: 434, groups: [] });
-      expect((await inspect()).refundBalance).toEqual((await detail()).refundBalance);
+      const rich = await inspect();
+      expect(rich.refundBalance).toEqual((await detail()).refundBalance);
+      const summary = await dispatchAction(bindings, 'operator.order', { orderRef },
+        { config, actor: { ...actor, operatorRef: randomUUID() }, commandKey: randomUUID() });
+      expect(summary.ok).toBe(true);
+      expect(rich.purchaseLines?.length).toBeGreaterThan(0);
+      expect(rich.bundleComponents?.length).toBeGreaterThan(0);
+      expect(rich.refunds).toHaveLength(2);
+      expect(summary.value.purchaseLines).toEqual(rich.purchaseLines);
+      expect(summary.value.refunds).toEqual(rich.refunds);
+      expect(summary.value).not.toHaveProperty('refundBalance');
+      expect(summary.value).not.toHaveProperty('bundleComponents');
       expect(corrections.size).toBe(2);
       expect(calls.map(r => [r.intent, r.fromMinor, r.toMinor])).toEqual([
         ['apply', 0, 894], ['apply', 894, 6434], ['recover', 894, 6434],
