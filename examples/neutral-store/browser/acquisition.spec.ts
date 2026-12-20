@@ -1454,7 +1454,13 @@ for (const locale of market.locales) {
     const foreign = await call(page, 'checkout.recoveryStart', { orderRef: second.orderRef }); expect(foreign.value.recoverable).toBe(false);
     const card = page.locator(`[data-order="${f.orderRef}"]`); await expect(card).toBeVisible(); await accessible(card);
     await card.getByRole('button', { name: copy[locale].completeOrderPayment, exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(routes.completion[locale])); await expect(page.locator('main')).toContainText(f.orderRef);
+    await expect(page).toHaveURL(new RegExp(routes.completion[locale]));
+    if (scaffoldUnderTest()) {
+      const reference = page.locator('main [data-order-ref]');
+      await expect(reference).toBeVisible();
+      await expect(reference).toHaveAttribute('data-full-order-ref', f.orderRef);
+      await expect(reference).toHaveText(f.orderRef.slice(0, 8));
+    } else await expect(page.locator('main')).toContainText(f.orderRef);
     await context.clearCookies(); await signIn(page, second.email, locale);
     const initial = (await runtime.query('SELECT id FROM public.subscription_activations WHERE order_id=$1', [second.orderRef])).rows[0].id;
     expect((await call(page, 'checkout.recoveryStart', { subscriptionRef: initial })).value.recoverable).toBe(true);
@@ -2131,9 +2137,11 @@ for (const locale of market.locales) {
     expect((await runtime.query('SELECT public.payment_order_refunds($1) AS refunds', [orderRef])).rows[0].refunds).toBeNull();
     const row = page.locator(selector);
     await page.reload();
+    await expect(row.locator('time')).toBeVisible();
     await expect(row.locator('time')).toHaveAttribute('datetime', stamp!);
     await newCustomerSession(page, buyer.email, locale);
     await page.goto(path);
+    await expect(row.locator('time')).toBeVisible();
     await expect(row.locator('time')).toHaveAttribute('datetime', stamp!);
     await expect(row).toContainText(boxed);
     await expect(row).toContainText(sku);
