@@ -58,7 +58,7 @@ import type { EmailTransport } from '@openlup/platform/communications';
 import type { InvoiceProviderPort } from '@openlup/platform/invoicing/contracts';
 import type { CreateExclusiveQuoteResponse } from '@openlup/platform/commerce/server/native-checkout';
 import type { CreateQuoteResponse } from '@openlup/platform/pricing';
-import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, paidOrderState, repairPaidActivation } from './acquisition-predecessors.ts';
+import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, operatorPurchaseFacts, repairPaidActivation } from './acquisition-predecessors.ts';
 import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type VerifiedActor } from './bindings.ts';
 import { referenceCardProvider, createUsTaxLifecycleBridge, matchesMixedPaymentScope, type UsTaxLifecycleBridge, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { composeWebhookWithTaxLifecycle, createTaxTransactionWebhookProcessor } from './tax-transactions.ts';
@@ -158,8 +158,7 @@ async function readRenewalReceipt(pool: pg.Pool, actor: VerifiedActor, orderId: 
 
 // Project the original checkout lines only for an authorized detail read. The OMS list stays a header-only read.
 export async function operatorPurchaseDetail(pool: pg.Pool, detail: OmsControlPlaneDetailResponse) {
-  if (!['paid', 'fulfillment_pending', 'fulfilled', 'refunded'].includes(detail.order.status)) return detail;
-  const { purchaseLines, refunds } = await paidOrderState(pool, detail.order.orderId, true);
+  const { purchaseLines, refunds } = await operatorPurchaseFacts(pool, detail.order);
   return purchaseLines ? { ...detail, purchaseLines, ...(refunds ? { refunds } : {}) } : detail;
 }
 

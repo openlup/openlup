@@ -13,6 +13,7 @@ import {
 import type { OperationValue } from '../shared/api.ts';
 import * as operatorSchemas from '../shared/operator-operation-schemas.ts';
 import type { ActionBinding, ActionContext, ApplicationBindings } from './bindings.ts';
+import { operatorPurchaseFacts } from './acquisition-predecessors.ts';
 import type { SessionStore } from './sessions.ts';
 
 const refused = (code: string) => ({ ok: false as const, code });
@@ -124,8 +125,39 @@ export function composeAdminPortalActions(input: {
       if (!actor) return refused('operator_required');
       const parsed = operatorSchemas.omsGetOrderDetailInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      const detail = await oms.getOrderDetail({ orderId: parsed.data.orderId });
-      if (!detail) return refused('starter_order_not_found');
+      const { orderId } = parsed.data;
+      const result = await oms.getOrderDetail({ orderId });
+      if (!result) return refused('starter_order_not_found');
+      const [purchase, groups, returns, events] = await Promise.all([
+        operatorPurchaseFacts(pool, result.order),
+        pool.query(`WITH linked AS (
+          SELECT cadence_days, status, subscription_id, cycle_id FROM public.subscription_purchase_group_links($1,NULL)
+        ), purchase AS (
+          SELECT * FROM linked UNION ALL
+          SELECT cadence_days, state, subscription_id, NULL FROM public.subscription_activations
+           WHERE order_id=$1 AND NOT EXISTS (SELECT 1 FROM linked)
+        )
+        SELECT g.cadence_days AS "cadenceDays", g.status, g.subscription_id AS "subscriptionId", g.cycle_id AS "cycleId",
+               s.status AS "subscriptionStatus", CASE WHEN s.status='active' THEN s.next_cycle_at END AS "nextCycleAt"
+          FROM (SELECT * FROM purchase UNION ALL
+                SELECT cadence_days, NULL, id, NULL FROM public.subscriptions
+                 WHERE id=$2 AND client_id=$3 AND NOT EXISTS (SELECT 1 FROM purchase)) g
+          LEFT JOIN public.subscriptions s ON s.id=g.subscription_id AND s.client_id=$3
+         ORDER BY g.cadence_days`, [orderId, result.order.subscription.subscriptionId, result.order.clientId]),
+        pool.query(`SELECT id AS "returnRequestId", status, requested_at AS "requestedAt"
+                      FROM public.commerce_return_requests WHERE order_id=$1 ORDER BY requested_at DESC,id DESC`, [orderId]),
+        pool.query(`SELECT outcome, max(occurred_at) AS "occurredAt" FROM public.payment_truth_events
+                     WHERE settlement_intent_id=$1 AND outcome IN ('captured','indeterminate')
+                     GROUP BY outcome ORDER BY outcome`, [result.order.payment.intentId]),
+      ]);
+      const commitments = groups.rows.map(g => ({ ...g, nextCycleAt: g.nextCycleAt ? toIso(g.nextCycleAt) : null }));
+      const { subscription } = result.order;
+      const detail = { ...result, order: { ...result.order, ...purchase,
+        groups: commitments,
+        subscription: { ...subscription, nextCycleAt: commitments.find(g => g.subscriptionId === subscription.subscriptionId)?.nextCycleAt ?? null },
+        paymentEvents: events.rows.map(e => ({ outcome: e.outcome, occurredAt: toIso(e.occurredAt) })),
+        returns: returns.rows.map(r => ({ ...r, requestedAt: toIso(r.requestedAt) })),
+      } };
       if (actor.commerceOperatorId) return success(detail);
       const blocked = { allowed: false, reason: 'commerce_operator_required' };
       return success({ ...detail, order: { ...detail.order, actionEligibility: {
@@ -167,26 +199,34 @@ export function composeAdminPortalActions(input: {
       const parsed = operatorSchemas.omsExportCsvInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
       const { locale: _locale, ...req } = parsed.data;
-      const pageSize = 100;
-      const firstPage = await oms.listOrders({ ...req, page: 1, pageSize });
       try {
-        if (firstPage.totalCount > OMS_CSV_EXPORT_MAX_ROWS) {
-          formatOmsOrdersCsv(firstPage.orders, { totalCount: firstPage.totalCount });
-        }
-        const collected = [...firstPage.orders];
-        const maxPages = Math.ceil(OMS_CSV_EXPORT_MAX_ROWS / pageSize);
-        let lastBatchLength = firstPage.orders.length;
-        for (let page = 2; page <= maxPages && collected.length < firstPage.totalCount && lastBatchLength > 0; page++) {
-          const next = await oms.listOrders({ ...req, page, pageSize });
-          lastBatchLength = next.orders.length;
-          collected.push(...next.orders);
-        }
-        const csv = formatOmsOrdersCsv(collected, { totalCount: firstPage.totalCount });
-        return success({
-          filename: `oms-orders-${new Date().toISOString().slice(0, 10)}.csv`,
-          contentType: 'text/csv; charset=utf-8' as const,
-          rowCount: collected.length,
-          csv,
+        return await withTx(async db => {
+          // A concurrent insert or status change must not shift later pages.
+          await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+          // The port batches independent reads. This snapshot owns a single pg client.
+          let pending: Promise<unknown> = Promise.resolve();
+          const snapshot = createPostgresCommerceOmsPort({
+            query(sql, params) {
+              const query = pending.then(() => db.query(sql, params));
+              pending = query;
+              return query;
+            },
+          });
+          const read = (page: number) => snapshot.listOrders({ ...req, page, pageSize: 100 });
+          const { orders, totalCount } = await read(1);
+          if (totalCount > OMS_CSV_EXPORT_MAX_ROWS) throw new OmsExportRowLimitExceededError(totalCount);
+          const collected = [...orders];
+          for (let page = 2; collected.length < totalCount; page++) {
+            const next = await read(page);
+            if (!next.orders.length) return refused('starter_response_invalid');
+            collected.push(...next.orders);
+          }
+          return success({
+            filename: `oms-orders-${new Date().toISOString().slice(0, 10)}.csv`,
+            contentType: 'text/csv; charset=utf-8' as const,
+            rowCount: collected.length,
+            csv: formatOmsOrdersCsv(collected, { totalCount }),
+          });
         });
       } catch (error) {
         if (error instanceof OmsExportRowLimitExceededError) return refused(error.code);
@@ -286,7 +326,7 @@ export function composeAdminPortalActions(input: {
           currency: String(o.currency_code ?? 'XTS'),
           createdAt: toIso(o.created_at),
         })),
-        consent: { marketingEmail: false },
+        consent: { marketingEmail: null },
       });
     },
 

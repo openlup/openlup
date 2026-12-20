@@ -6,7 +6,7 @@ import {
   defaultAdminExtensions,
   type AdminWorkspaceExtensions,
 } from './admin-extensions.ts';
-import { callAdminOp, isAbortedResult } from './api.ts';
+import { adminTarget, clearAdminTarget, callAdminOp, isAbortedResult } from './api.ts';
 import { CustomersView } from './CustomersView.ts';
 import { DunningView, StaffAccessView } from './DunningAndStaffView.ts';
 import { OperatorAuthGate } from './OperatorAuthGate.ts';
@@ -43,7 +43,7 @@ export function AdminShell({
   readonly extensions?: AdminWorkspaceExtensions;
 }) {
   const [meta, setMeta] = useState<WorkspaceMeta | 'loading' | 'sign-in' | 'error'>('loading');
-  const [tab, setTab] = useState<AdminTabId>('orders');
+  const [tab, setTab] = useState<AdminTabId>(() => adminTarget('customer') ? 'customers' : 'orders');
 
   const refreshMetadata = useCallback(async (signal?: AbortSignal) => {
     const res = await callAdminOp('operator.workspaceMetadata', { locale }, { ...(signal ? { signal } : {}) });
@@ -102,7 +102,7 @@ export function AdminShell({
         role: 'tab',
         'aria-selected': tab === item.id,
         'data-testid': `admin-tab-${item.id}`,
-        onClick: () => setTab(item.id),
+        onClick: () => { if (item.id !== tab) clearAdminTarget(); setTab(item.id); },
       }, item.label)),
     ),
     tab === 'orders' ? h(OrdersView, { locale, orderControls: config.orderControls, extensions, onUnauthorized }) : null,

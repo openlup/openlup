@@ -6,7 +6,9 @@ import { captureSandboxPurchase } from "../helpers/captureSandboxPurchase.js";
 import { bundleFixture } from "./checkoutBundleFixture.js";
 import { truth, type LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
 
-export async function groupDraft(env: LifecycleInstallation) {
+type GroupDatabase = Pick<LifecycleInstallation, "owner" | "runtime">;
+
+export async function groupDraft(env: GroupDatabase) {
   const f = await bundleFixture(env);
   const sku = await f.component();
   const code = await f.offer({ [sku]: 2 }, 7799, "subscription");
@@ -25,7 +27,7 @@ export async function groupDraft(env: LifecycleInstallation) {
   return { ...order, renewalGroups, shippingTerms, f };
 }
 
-export async function paidGroupOrder(env: LifecycleInstallation, at = new Date().toISOString(), accept = true) {
+export async function paidGroupOrder(env: GroupDatabase, at = new Date().toISOString(), accept = true) {
   const { runtime } = env;
   const { submit, draft, key, shippingTerms, renewalGroups, f } = await groupDraft(env);
   Object.assign(draft.context, { termsDisclosure: {

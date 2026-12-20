@@ -2207,6 +2207,36 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await expect(page.getByTestId('oms-orders-table')).toContainText('OL-1001');
   await expect(page.getByTestId('oms-orders-table')).toContainText('OL-1002');
 
+  const orders = page.getByTestId('oms-orders-view');
+  const summary = orders.getByTestId('oms-summary-strip');
+  const listPath = '**/api/actions/operator.omsListOrders';
+  await stubFirst(page, listPath, async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.value.totalCount = 51;
+    await route.fulfill({ response, json });
+  });
+  await orders.getByRole('button', { name: 'Filter' }).click();
+  await expect(summary).toContainText('Matching orders · 51. Page 1');
+  await stubFirst(page, listPath, route => route.fulfill({ json: { ok: false, code: 'starter_response_invalid' } }));
+  await orders.getByRole('button', { name: 'Next' }).click();
+  await expect(orders.getByRole('status')).toContainText('starter_response_invalid');
+  await expect(summary).toHaveCount(0);
+  await expect(orders.locator('tbody tr')).toHaveCount(0);
+  await expect(orders.getByRole('button', { name: 'Next' })).toBeDisabled();
+  await orders.getByRole('button', { name: 'Retry' }).click();
+  await expect(summary).toContainText('Page 2');
+  await orders.getByRole('button', { name: 'Previous' }).click();
+  await expect(summary).toContainText('Matching orders · 2. Page 1');
+  const search = orders.getByRole('searchbox');
+  await stubFirst(page, listPath, route => route.fulfill({ json: { ok: false, code: 'starter_response_invalid' } }));
+  await search.fill('OL-1001');
+  await expect(orders.getByRole('status')).toContainText('starter_response_invalid');
+  await expect(summary).toHaveCount(0);
+  await expect(orders.locator('tbody tr')).toHaveCount(0);
+  await search.clear();
+  await expect(summary).toContainText('Matching orders · 2. Page 1');
+
   // The fixture has no financial binding. Supply the wire replies here. PostgreSQL proves the effects.
   const commands: Request[] = [];
   await page.route('**/api/actions/operator.externalRefund', async route => {
@@ -2240,7 +2270,32 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await expect(drawer).toBeVisible();
   await drawer.getByTestId('oms-note-form').locator('input[type="text"]').fill('Confirmed courier pickup');
   await drawer.getByTestId('oms-note-form').getByRole('button', { name: 'Save note' }).click();
-  await expect(drawer.getByTestId('oms-timeline')).toContainText('Confirmed courier pickup');
+  await expect(drawer.getByTestId('oms-timeline')).toContainText('Internal: Confirmed courier pickup');
+  const evidence = drawer.getByTestId('oms-evidence');
+  await expect(evidence).toContainText('PAIR · set #1 — 1 × A — Every 28 days');
+  await expect(evidence).toContainText('PAIR · set #1 — 1 × B — Every 28 days');
+  await expect(evidence).toContainText('1 × A — This order only');
+  await expect(evidence).toContainText('Subscription · active');
+  await expect(evidence).toContainText('Next cycle');
+  await expect(evidence).toContainText('Order cycle');
+  await expect(evidence).not.toContainText('Renewal');
+  await expect(evidence).toContainText('Payment event · captured');
+  await expect(evidence).toContainText('Order line totals');
+  await expect(evidence.getByTestId('oms-line-totals')).toContainText(await orders.locator('tbody tr').first().locator('td').nth(4).innerText());
+  await expect(evidence.getByRole('link', { name: 'Invoice and payment recovery' }))
+    .toHaveAttribute('href', '?orderTools=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1#orders');
+  await drawer.getByRole('link', { name: 'buyer@example.test' }).click();
+  const linkedBuyer = page.getByTestId('admin-customer-drawer');
+  await expect(linkedBuyer).toContainText('Marketing email consent · Unknown');
+  await expect(linkedBuyer).not.toContainText('Confirmed courier pickup');
+  await linkedBuyer.getByRole('button', { name: 'Pause' }).click();
+  await expect(linkedBuyer).toContainText('paused');
+  await linkedBuyer.getByRole('link', { name: 'OL-1001' }).click();
+  await expect(evidence).toContainText('Activation · active');
+  await expect(evidence).toContainText('Subscription · paused');
+  await expect(evidence).not.toContainText(/Next cycle|Next charge|Renewal/u);
+  await expect(evidence).toContainText('PAIR');
+  await expect(drawer.getByTestId('oms-timeline')).toContainText('Internal: Confirmed courier pickup');
 
   await expect(drawer.getByRole('button', { name: 'Record completed external refund' })).toBeDisabled();
   const detailPath = '**/api/actions/operator.omsGetOrderDetail';

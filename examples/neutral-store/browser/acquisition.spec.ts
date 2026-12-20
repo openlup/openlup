@@ -1314,6 +1314,8 @@ async function operatorDetail(page: Page, orderId: string, locale: Locale) {
   await reader.locator('[name=orderRef]').fill(orderId.toUpperCase());
   await reader.getByRole('button', { name: copy[locale].read, exact: true }).click();
   const controls = page.locator('[data-order-controls]'); await expect(controls).toContainText(orderId);
+  await expect(controls.getByRole('link', { name: copy[locale].orders + ' · ' + orderId, exact: true }))
+    .toHaveAttribute('href', routes.admin[locale] + '?order=' + orderId);
   return controls;
 }
 async function accessible(section: Locator) {
