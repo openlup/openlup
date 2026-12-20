@@ -1,3 +1,4 @@
+import { exceptionLink } from './ExceptionsView.ts';
 import { createElement as h, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { refundFacts } from '../../shared/account-client.ts';
 import { purchaseSummary } from '../../shared/checkout-browser.ts';
@@ -50,6 +51,7 @@ function OrderEvidence({ detail, locale }: { detail: OmsOrderDetailPayload; loca
       h('ul', null, parcel(fulfillment.fulfillmentOrderId, fulfillment.status, fulfillment.trackingReferences),
         replacementChain?.supersededParcels.map(row => parcel(row.fulfillmentOrderId, row.status, row.trackingReferences))),
       fulfillment.trackingTimeline.map((event, index) => h('p', { key: index }, event.occurredAt, ' · ', event.label))) : null,
+    exceptionLink('order', detail.orderId, pl),
     h('a', { href: '?orderTools=' + detail.orderId + '#orders' }, pl ? 'Faktura i odzyskiwanie płatności' : 'Invoice and payment recovery'),
   );
 }
