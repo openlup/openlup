@@ -1,8 +1,9 @@
 import { createPostgresSandboxPaymentSimulator } from '@openlup/platform/payments';
-import { createPostgresPurchaseRenewalWriter, createPostgresSandboxRenewalRail,
+import { createPostgresSandboxRenewalRail,
   createPostgresRenewalStore, createSandboxRenewalPolicy } from '@openlup/platform/subscriptions';
 import type { NativeRetryDriverOptions, createNativeSubscriptionBinding } from '@openlup/platform/subscriptions';
 import type { RenewalReadback } from '@openlup/platform/subscriptions/contracts';
+import { sandboxRetryMethod } from './renewal-review.ts';
 import type { RenewalConfig } from '../shared/renewal-config.ts';
 
 type Input = Parameters<typeof createNativeSubscriptionBinding>[0];
@@ -14,7 +15,6 @@ export function composeRenewalSandbox(input: {
   failureTemplate: string; recoveredTemplate: string; recoveryPath: string;
 }) {
   const { executor, config, now, codec } = input;
-  const writer = createPostgresPurchaseRenewalWriter(executor);
   const store = createPostgresRenewalStore(executor, codec, input.withTransaction);
   const rail = createPostgresSandboxRenewalRail(executor, { scenario: config.sandbox.initial, now });
   const simulator = createPostgresSandboxPaymentSimulator(executor, { dunningTemplateSlug: input.failureTemplate,
@@ -56,12 +56,13 @@ export function composeRenewalSandbox(input: {
     retryCadence: { backoffHours: config.retryBackoffHours },
     recoveredTemplate: input.recoveredTemplate,
     async readFrozenMandate(snapshot) {
-      const current = await writer.readMethod(snapshot.subscriptionId);
+      const current = (await executor.query(`SELECT method.* FROM
+        (SELECT $1::uuid AS subscription_id,$2::jsonb AS cycle_snapshot) op
+        CROSS JOIN LATERAL (${sandboxRetryMethod('op')}) method`, [snapshot.subscriptionId, snapshot])).rows[0];
       const saved = method(snapshot.subscriptionId);
-      return { authorized: saved.authorized && current?.healthState === 'healthy'
-          && current.methodRef === saved.methodRef && current.evidenceRef === saved.evidenceRef
+      return { authorized: saved.authorized && current?.method_ref === saved.methodRef && current.evidence_ref === saved.evidenceRef
           && allowed.get(snapshot.subscriptionId) === saved.methodRef,
-        authorizationRef: saved.authorizationRef, paymentMethodRef: saved.methodRef };
+        authorizationRef: saved.authorizationRef, paymentMethodRef: saved.methodRef, methodEvidenceRef: saved.evidenceRef };
     },
     retryInput(snapshot, row) {
       const methodRef = allowed.get(snapshot.subscriptionId);
@@ -76,14 +77,18 @@ export function composeRenewalSandbox(input: {
     },
     payments: {
       async execute(request) {
-        const saved = (await executor.query(`SELECT op.cycle_snapshot FROM public.subscription_renewal_operations op
-          JOIN public.commerce_settlement_intents intent ON intent.renewal_operation_id=op.id WHERE intent.id=$1::uuid`, [request.paymentIntentId])).rows[0];
-        if (!saved) throw new Error('starter_renewal_operation_missing');
-        const snapshot = codec.decode(saved.cycle_snapshot as Record<string, unknown>), current = method(snapshot.subscriptionId);
+        // A refresh after the winning commit must not replace the prepared evidence.
+        const saved = (await executor.query(`SELECT o.cycle_snapshot,r.input->>'methodEvidenceRef' AS evidence_ref
+          FROM public.subscription_retry_obligations o JOIN public.subscription_retry_receipts r
+            ON r.obligation_id=o.id AND r.kind='prepare' AND r.attempt_sequence=o.attempt_sequence
+          WHERE o.settlement_intent_id=$1::uuid AND r.input->>'idempotencyKey'=$2 AND r.input->>'paymentMethodRef'=$3`,
+        [request.paymentIntentId, request.executionIdempotencyKey, request.paymentMethodRef])).rows[0];
+        if (!saved || typeof saved.evidence_ref !== 'string') throw new Error('starter_renewal_operation_missing');
+        const snapshot = codec.decode(saved.cycle_snapshot as Record<string, unknown>);
         const attempt = await simulator.beginAttempt({ settlementIntentId: request.paymentIntentId,
           idempotencyKey: request.executionIdempotencyKey, requestFingerprint: request.requestFingerprint,
           methodFacts: { authorizationRef: snapshot.authorizationRef, unattendedChargeAuthorizedAt: snapshot.unattendedChargeAuthorizedAt,
-            payerAccountRef: snapshot.payerAccountRef, methodRef: request.paymentMethodRef!, methodEvidenceRef: current.evidenceRef }, at: now() });
+            payerAccountRef: snapshot.payerAccountRef, methodRef: request.paymentMethodRef!, methodEvidenceRef: saved.evidence_ref }, at: now() });
         if (!attempt.replayed && config.sandbox.retry !== 'ambiguous') await simulator.recordObservation({ attemptId: attempt.id,
           idempotencyKey: `renewal-observation:${attempt.id}`, outcome: config.sandbox.retry === 'succeeded' ? 'captured' : 'refused', occurredAt: now() });
         return { status: 'pending', externalAttemptRef: attempt.id };

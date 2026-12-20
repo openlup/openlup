@@ -308,27 +308,54 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
     await writer.transitionMethod({ subscriptionId: f.subscriptionId, eventKey: randomUUID(), expectedState: 'healthy',
       healthState: 'mandate_not_chargeable_unattended', methodRef: String(f.method.methodRef), evidenceRef: 'revoked' });
     await owner.query('UPDATE public.subscription_retry_obligations SET next_retry_at=now() WHERE renewal_operation_id=$1', [f.operationId]);
-    expect(await call('payment.recover', details, f.email)).toMatchObject({ value: { state: 'method_unavailable' } });
-    expect(await call('operator.dunningList', {}, email)).toMatchObject({ value: { items: expect.arrayContaining([
-      expect.objectContaining({ operationId: f.operationId, retryEligible: false })]) } });
-    expect((await retry()).ok).toBe(false);
-    await writer.transitionMethod({ subscriptionId: f.subscriptionId, eventKey: randomUUID(), expectedState: 'mandate_not_chargeable_unattended',
-      healthState: 'healthy', methodRef: String(f.method.methodRef), evidenceRef: 'sandbox:confirmed' });
+    const sandbox = composeRenewalSandbox({ executor: runtime, withTransaction: transaction, codec: f.codec,
+      config: { ...config.renewal, sandbox: { initial: 'declined', retry: 'ambiguous' } }, now: () => new Date().toISOString(),
+      failureTemplate: 'failed', recoveredTemplate: 'recovered', recoveryPath: '/recover' });
+    let workerDispatches = 0;
+    let beforePrepare: (() => Promise<void>) | undefined;
+    const worker = subscriptions.createNativeRetryDriver({ executor: runtime, async withTransaction(work) {
+      await beforePrepare?.();
+      return transaction(work);
+    },
+      decode: f.codec.decode, ...sandbox.retry, validateInput: sandbox.policy.validateInput,
+      payments: { ...sandbox.retry.payments, execute: async input => { workerDispatches++; return sandbox.retry.payments.execute(input); } },
+      classifyFailure: sandbox.policy.classifyFailure, failureTemplate: 'failed', recoveryPath: '/recover' });
+    const unavailable = async () => {
+      expect(await call('payment.recover', details, f.email)).toMatchObject({ value: { state: 'method_unavailable', renewal: { nextRetryAt: null } } });
+      expect(await call('operator.dunningList', {}, email)).toMatchObject({ value: { items: expect.arrayContaining([
+        expect.objectContaining({ operationId: f.operationId, retryEligible: false, state: 'review_required', nextRetryAt: null })]) } });
+      expect(await call('account.read', {}, f.email)).toMatchObject({ value: { renewal: { subscriptions: expect.arrayContaining([
+        expect.objectContaining({ subscriptionId: f.subscriptionId, review: expect.objectContaining({ nextRetryAt: null }) })]) } } });
+      expect((await retry()).ok).toBe(false);
+    };
+    await unavailable();
+    const updateEvidence = async (evidenceRef: string, expectedState: 'healthy' | 'mandate_not_chargeable_unattended' = 'healthy') => {
+      await writer.transitionMethod({ subscriptionId: f.subscriptionId, eventKey: randomUUID(), expectedState,
+        healthState: 'healthy', methodRef: String(f.method.methodRef), evidenceRef });
+    };
+    await updateEvidence('repair-evidence', 'mandate_not_chargeable_unattended');
+    await sandbox.refresh();
+    await unavailable();
+    const unprepared = await digest();
+    expect(await worker.run(new Date().toISOString(), 10)).toContainEqual({ operationId: f.operationId, status: 'frozen_mandate_mismatch' });
+    expect(workerDispatches).toBe(0);
+    expect(await digest()).toBe(unprepared);
+    await updateEvidence('sandbox:previous');
+    await sandbox.refresh();
+    // Same method, new evidence committed after the mandate read but before preparation.
+    beforePrepare = () => updateEvidence('sandbox:confirmed');
+    await worker.run(new Date().toISOString(), 10);
+    beforePrepare = undefined;
+    expect((await writer.readMethod(f.subscriptionId))?.evidenceRef).toBe('sandbox:confirmed');
+    expect(workerDispatches).toBe(0);
+    expect(await digest()).toBe(unprepared);
     expect((await retry({ ...command, expectedAttempt: 2 })).ok).toBe(false);
     expect((await call('payment.recover', { ...details, expectedAttempt: 2 }, f.email)).ok).toBe(false);
     expect((await call('operator.dunningRetry', { operationId: f.operationId }, email)).ok).toBe(false);
     expect(await call('operator.dunningList', {}, email)).toMatchObject({ value: { items: expect.arrayContaining([
       expect.objectContaining({ operationId: f.operationId, retryEligible: true, attemptCount: 1,
         automaticRetryLimit: config.renewal.retryBackoffHours.length })]) } });
-    const sandbox = composeRenewalSandbox({ executor: runtime, withTransaction: transaction, codec: f.codec,
-      config: { ...config.renewal, sandbox: { initial: 'declined', retry: 'ambiguous' } }, now: () => new Date().toISOString(),
-      failureTemplate: 'failed', recoveredTemplate: 'recovered', recoveryPath: '/recover' });
     await sandbox.refresh();
-    let workerDispatches = 0;
-    const worker = subscriptions.createNativeRetryDriver({ executor: runtime, withTransaction: transaction,
-      decode: f.codec.decode, ...sandbox.retry, validateInput: sandbox.policy.validateInput,
-      payments: { ...sandbox.retry.payments, execute: async input => { workerDispatches++; return sandbox.retry.payments.execute(input); } },
-      classifyFailure: sandbox.policy.classifyFailure, failureTemplate: 'failed', recoveryPath: '/recover' });
     const blocker = await owner.connect();
     const waiting = async (count: number) => {
       const deadline = Date.now() + 5000;
@@ -369,9 +396,9 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
     expect(await worker.run(at(120), 10)).toContainEqual({ operationId: f.operationId, status: 'succeeded' });
     await worker.run(at(180), 10);
     expect(workerDispatches).toBe(0);
-    const receipt = await runtime.query(`SELECT receipt_key FROM public.subscription_retry_receipts r
+    const receipt = await runtime.query(`SELECT receipt_key, input->>'methodEvidenceRef' AS evidence FROM public.subscription_retry_receipts r
       JOIN public.subscription_retry_obligations o ON o.id=r.obligation_id WHERE o.renewal_operation_id=$1 AND kind='prepare'`, [f.operationId]);
-    expect(receipt.rows).toEqual([{ receipt_key: expect.stringContaining(actor) }]);
+    expect(receipt.rows).toEqual([{ receipt_key: expect.stringContaining(actor), evidence: 'sandbox:confirmed' }]);
     await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES('recovery-proof','simulator',true)");
     const paid = createPostgresPaidFulfillmentHandoffStore(runtime, 'recovery-proof');
     const applied = (await owner.query(`SELECT source_event_id FROM public.payment_truth_events
@@ -584,6 +611,15 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
     }
     expect(await call('payment.recover', { token: raw }, f.email)).toEqual(result);
     expect(await digest()).toBe(replay);
+    for (const evidenceRef of ['repair-evidence', 'sandbox:changed', 'sandbox:repair-evidence']) {
+      await writer.transitionMethod({ subscriptionId: f.subscriptionId, eventKey: randomUUID(), expectedState: 'healthy',
+        healthState: 'healthy', methodRef: String(f.method.methodRef), evidenceRef });
+      for (const action of ['read', 'authorize']) {
+        expect(await call('payment.recover', { ...details, action }, f.email)).toEqual(evidenceRef === 'sandbox:repair-evidence' ? scheduled
+          : { ok: true, value: { state: 'authorized_retry', renewal: { ...renewal, nextRetryAt: null, phase: 'review_required' } } });
+      }
+      expect(await digest()).toBe(replay);
+    }
     const simulator = createPostgresSandboxPaymentSimulator(runtime, config.purchase.sandbox);
     let executions = 0;
     const policy = subscriptions.createSandboxRenewalPolicy(String(f.method.methodRef));
@@ -620,6 +656,10 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
       }, failureTemplate: 'failed', recoveredTemplate: 'recovered', recoveryPath: '/account/payment/recover', classifyFailure: () => 'temporary' };
     const driver = subscriptions.createNativeRetryDriver(options);
     expect(await driver.run(new Date().toISOString(), 50)).toContainEqual(expect.objectContaining({ operationId: f.operationId, status: 'error' }));
+    // A custom mandate without evidence keeps the historical receipt shape.
+    expect((await runtime.query(`SELECT r.input ? 'methodEvidenceRef' AS bound FROM public.subscription_retry_receipts r
+      JOIN public.subscription_retry_obligations o ON o.id=r.obligation_id WHERE o.renewal_operation_id=$1 AND kind='prepare'`,
+    [f.operationId])).rows).toEqual([{ bound: false }]);
     for (const action of ['read', 'authorize']) {
       for (const token of [raw, fresh]) {
         expect(await call('payment.recover', { ...details, token, action }, f.email)).toMatchObject({

@@ -914,7 +914,12 @@ outcomes. It sends no messages and enables no new provider or collection path.
    for the same configuration. The three entries in `retryBackoffHours` are
    delays after consecutive failures. With database policy authority, the
    worker and screens use the installed `subscription_retry_schedule`. The
-   recorded next eligible time includes any quarantine.
+   recorded next eligible time includes any quarantine. The starter hides
+   that date when the simulator cannot use the frozen authorization, payer
+   or current method evidence. A missing payer reference is allowed.
+   A change to the method or its evidence before preparation blocks the
+   stale request. After preparation, dispatch uses the evidence recorded
+   on that attempt.
 2. Open the private recovery link from the [care pass](../../packages/core/docs/guide/how-to/build/customize-the-starter.md#run-a-bounded-background-pass)
    and sign in as the buyer. Check the subscription, order, amount, failures
    and next eligible time. Confirming requests one retry on that order and

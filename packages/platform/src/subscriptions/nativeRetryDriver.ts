@@ -55,7 +55,7 @@ export interface NativeRetryDriverOptions {
   withTransaction<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T>;
   decode(snapshot: Record<string, unknown>): RenewalFrozenSnapshot;
   /** Trusted host correlation and frozen mandate, not mutable future terms. */
-  readFrozenMandate(snapshot: RenewalFrozenSnapshot): Promise<{ authorized: boolean; authorizationRef: string; paymentMethodRef: string }>;
+  readFrozenMandate(snapshot: RenewalFrozenSnapshot): Promise<{ authorized: boolean; authorizationRef: string; paymentMethodRef: string; methodEvidenceRef?: string }>;
   retryInput(snapshot: RenewalFrozenSnapshot, row: NativeRetryRow): RenewalExecutionRequest;
   validateInput(input: RenewalExecutionRequest): void;
   payments: {
@@ -292,7 +292,8 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
           const request: NativeRetryRequest = { paymentIntentId, orderRef,
             amountMinor: input.amountMinor, currency: input.currency, idempotencyKey: input.executionIdempotencyKey,
             providerIdempotencyKey: input.externalIdempotencyKey, providerRequestFingerprint: input.requestFingerprint,
-            paymentMethodRef: input.paymentMethodRef };
+            paymentMethodRef: input.paymentMethodRef,
+            ...(mandate.methodEvidenceRef === undefined ? {} : { methodEvidenceRef: mandate.methodEvidenceRef }) };
           prepareKey = input.executionIdempotencyKey;
           const admission = queued ? await options.withTransaction(async db => {
             // Make the preparation and poll deadline visible together. Commit

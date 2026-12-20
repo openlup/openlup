@@ -2,7 +2,7 @@ import { operationTypes } from '../shared/operation-types.ts';
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { composeRenewalSandbox } from './renewal-sandbox.ts';
-import { retryHours, sandboxRetryReady } from './renewal-review.ts';
+import { retryHours, sandboxRetryMethod } from './renewal-review.ts';
 import { careTransaction } from './account-renewal.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { createNativeRenewalCodec, createPostgresRetryStore } from '@openlup/platform/subscriptions';
@@ -21,6 +21,7 @@ async function readOwned(db: PoolClient, tokenHash: string, context: ActionConte
       operation.cycle_snapshot->'pricingSnapshot'->>'pricingMode' AS pricing_mode,
       operation.cycle_snapshot->>'settlementChannelKey' AS frozen_channel,
       operation.cycle_snapshot->>'authorizationRef' AS frozen_authorization,
+      EXISTS (${sandboxRetryMethod('operation')}) AS sandbox_ready,
       public.subscription_retry_decision(obligation.id,now())->>'route' AS route,
       obligation.retry_attempt, cases.retry_attempt AS case_attempt,
       greatest(obligation.next_retry_at,obligation.renewal_quarantined_until) AS eligible_at,
@@ -89,6 +90,7 @@ export function composeAuthenticatedRecovery(pool: Pool, options?: { channelKey?
           || (payload.operationRef !== undefined && !sameUuid(payload.operationRef, row.operation_id))) return refused();
         const limit = (await retryHours(db, context.config)).length;
         const eligible = () => row.state === 'waiting' && row.next_retry_at && row.retry_attempt === row.case_attempt
+          && (channelKey !== 'sandbox' || row.sandbox_ready)
           && row.health_state === 'healthy' && (!row.authorization_id || row.granted_method === row.method_ref)
           && ['retry', 'authorized'].includes(row.route);
         const success = (state: string, phase?: string) => ({ ok: true as const, value: { state,
@@ -112,7 +114,7 @@ export function composeAuthenticatedRecovery(pool: Pool, options?: { channelKey?
           || row.pricing_mode === 'net_fixed' || row.active_token !== true || row.subscription_status !== 'active' || row.case_status !== 'open'
           || row.state !== 'waiting' || row.order_status !== 'pending_payment' || row.intent_status !== 'failed') return refused();
         if (row.health_state !== 'healthy' || !row.method_ref || !row.evidence_ref
-          || (channelKey === 'sandbox' && (!row.method_ref.startsWith('sandbox:') || !row.evidence_ref.startsWith('sandbox:')))
+          || (channelKey === 'sandbox' && !row.sandbox_ready)
           || row.settlement_channel_key !== channelKey || row.frozen_channel !== channelKey
           || row.frozen_authorization !== row.authorization_ref || !row.authorization_ref || !row.unattended_charge_authorized_at) {
           return success('method_unavailable');
@@ -155,7 +157,7 @@ export function composeSandboxDunningRetry(pool: Pool, config: StoreConfig) {
         JOIN public.subscription_dunning_cases c ON c.id=o.case_id AND c.retry_attempt=o.retry_attempt
           AND c.status='open' AND c.subscription_id=o.subscription_id AND c.cycle_id=o.cycle_id
         JOIN public.commerce_orders a ON a.id=o.order_id AND a.status='pending_payment'
-        WHERE page.id=$1 AND o.state='waiting' AND o.retry_attempt=$2 AND ${sandboxRetryReady}
+        WHERE page.id=$1 AND o.state='waiting' AND o.retry_attempt=$2 AND EXISTS (${sandboxRetryMethod('page')})
         FOR UPDATE OF page,o`, [operationId, expectedAttempt])).rows[0];
       if (!current) return refused('starter_dunning_retry_not_due');
       const snapshot = codec.decode(current.cycle_snapshot);
@@ -172,11 +174,12 @@ export function composeSandboxDunningRetry(pool: Pool, config: StoreConfig) {
       await sandbox.refresh(operationId);
       const mandate = await sandbox.retry.readFrozenMandate(snapshot);
       const request = sandbox.retry.retryInput(snapshot, row);
-      if (!mandate.authorized || mandate.authorizationRef !== snapshot.authorizationRef
+      if (!mandate.authorized || !mandate.methodEvidenceRef || mandate.authorizationRef !== snapshot.authorizationRef
         || mandate.paymentMethodRef !== request.paymentMethodRef) return refused('starter_dunning_retry_not_due');
       sandbox.policy.validateInput(request);
       const prepared = await store.prepare(operationId, prepareKey, {
         paymentIntentId: row.settlementIntentId, orderRef: row.orderId, paymentMethodRef: mandate.paymentMethodRef,
+        methodEvidenceRef: mandate.methodEvidenceRef,
         amountMinor: request.amountMinor, currency: request.currency, idempotencyKey: request.executionIdempotencyKey,
         providerIdempotencyKey: request.externalIdempotencyKey, providerRequestFingerprint: request.requestFingerprint,
       }, current.at);
