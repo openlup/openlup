@@ -354,8 +354,10 @@ real-HTTP proofs. Separate local real-browser evidence passes the unchanged
 required journey and recovery checks in both configurations; those browser runs
 are not a committed root-job witness.
 
-`host/native-composition.ts` writes the private captured mailbox to
+By default `host/order-mail.ts` writes sign-in messages to
 `/application/.context/captured-messages/identity.jsonl` as `node`, mode 0600.
+The [opt-in test adapter](docs/ownership.md#email-delivery-and-preview) instead
+sends sign-in mail to the approved address.
 
 The native action bindings are `auth.verify`, `auth.callback` and `auth.operator`;
 there is no public operator bootstrap. `host/sessions.ts` limits opaque sessions
@@ -435,7 +437,7 @@ After Activation, `catalogue:apply` verifies live prices. Use `npm run catalogue
 
 ### Read the private demonstration mailbox
 
-Use a separate private terminal in the same Compose project to find the newest
+In capture mode, use a private terminal in the same Compose project to find the newest
 operator sign-in message for the invited administrator.
 
 ```sh
@@ -886,8 +888,9 @@ handler below does not dispatch subscription notices. Signed opt-out retains its
 
 The Compose renewal invocation mounts the package’s paid-order email
 handler through [the paid-mail host](host/paid-mail.ts). With the recorded project and selected configuration, run
-`docker compose --project-name "$PROJECT" exec -T application ./lifecycle renewal --configuration "$CONFIGURATION"`. Only
-`commerce.order.paid.email` is claimable. Other known event types stay untouched.
+`docker compose --project-name "$PROJECT" exec -T application ./lifecycle renewal --configuration "$CONFIGURATION"`.
+The pass handles `commerce.order.paid.email` and selected
+[post-purchase notices](host/post-purchase-mail.ts).
 The Core vocabulary includes the sibling `commerce.settlement.settled` fact.
 It stays pending without a handler or message record and cannot block the paid
 receipt even when it sorts first on the same order aggregate. This uses the
@@ -903,8 +906,8 @@ for the optional single-recipient test route and producer inventory.
 Subject and summary labels live in the per-locale `paid` values in
 [owned notice copy](owned/renewal-copy.ts). Locale selection uses the same
 `renewal.notices.locale` and `countryLocales` as subscription notice copy.
-Copy for every configured locale must be complete and nonempty. All other email
-send methods refuse with `starter_paid_mail_method_not_selected`.
+Copy for every configured locale must be complete and nonempty. The paid receipt
+port refuses unrelated methods with `starter_paid_mail_method_not_selected`.
 
 ## Subscription care candidate
 

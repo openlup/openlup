@@ -302,8 +302,8 @@ available to resolve pending requests.
 
 `host/paid-mail.ts` additionally owns a separate bounded checkout-recovery entry
 using the native job lease, producer and scoped outbox authorization. It registers
-only checkout recovery and expiry handlers in that invocation. Paid receipts and
-subscription notices keep their separate selections. Captures are generated
+checkout reminders, initial declines, expiry and cancellation for that invocation.
+Paid receipts, post-purchase mail and subscription notices run separately. Captures are generated
 private state, never tracked configuration or served assets. When the schedule has a
 first wave, a captured send's native profile receipt gates the final wave; an
 enqueue or skipped send does not. A last-only schedule has no predecessor gate.
@@ -329,7 +329,22 @@ Edit localized paid subjects and labels in `owned/renewal-copy.ts`.
 | Purchase recovery links | `host/checkout-recovery.ts` | Private capture or one test recipient |
 | Recovery waves, initial declines, checkout expiry and confirmed order cancellation | `host/paid-mail.ts` via `checkout-recovery` | Private capture or one test recipient |
 | Subscription notices, dunning, operator escalation and winback | `host/lifecycle-notices.ts` and `host/operator-recovery.ts` | Private capture and native receipts |
-| Shipment, return and refund notices | Paid handler refuses these methods | Unmounted |
+| Parcels, returns, confirmed refunds and available documents | `host/post-purchase-mail.ts` via `renewal` | Private capture or one test recipient |
+
+The worker checks the sales channel's buyer communication owner on every event.
+A channel-owned notice settles with `skipped: channel_owns_buyer_comms`.
+Keep the private mailbox and delivery receipts when switching modes. Redelivery
+of an accepted or captured event does not send another copy.
+
+The starter consumes shipment dispatch and delivery, return decisions and
+`commerce.order.refund_processed`. An internal hold, manual refund mark or
+return approval cannot confirm a payment. For local simulations, use controlled
+events for each parcel with a tracking number, a customer-visible exception,
+`commerce.return.received`, a partial refund linked by `returnRequestId` and
+`accounting.document.available`. Those events need a matching shipment,
+physical receipt, settled refund positions or account download authorization.
+The starter does not emit these simulation events automatically. Document
+notices omit the file and download ticket.
 
 The host reads the email mode at startup. The `renewal` and
 `checkout-recovery` commands read it on each invocation. Keep them aligned.

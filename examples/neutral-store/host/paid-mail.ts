@@ -1,3 +1,4 @@
+import { postPurchaseHandlers, postPurchaseEvents } from './post-purchase-mail.ts';
 import { checkoutContact, signedBody } from './order-mail.ts';
 import { isPolish, resolveLocale as configuredLocale } from '../shared/locales.ts';
 import { hashCheckoutRecoveryToken, createPostgresBuyerCheckoutLinkPort, createPostgresCheckoutRecoveryWaves, createPostgresOperatorCheckoutLinkStore, createOutboxCheckoutRecoveryEmailHandler, createOutboxCheckoutExpiredEmailHandler, createOutboxPaymentFailedEmailHandler } from '@openlup/platform/commerce/server';
@@ -30,7 +31,7 @@ import { resolveOrderDestinationSubdivision } from './us-exclusive-tax.ts';
 
 // The installed trigger spells this differently from the single-l accounting event.
 const cancellation = 'commerce.order.cancelled';
-const knownEventTypes = [...PLATFORM_EVENT_VOCABULARY.map(entry => entry.eventType), cancellation];
+const knownEventTypes = [...PLATFORM_EVENT_VOCABULARY.map(entry => entry.eventType), cancellation, ...postPurchaseEvents];
 
 export interface RenewalReceiptFormatInput {
   locale: Locale;
@@ -106,7 +107,7 @@ const amount = (value: unknown): number => {
 };
 const refuse = async (): Promise<never> => { throw new Error('starter_paid_mail_method_not_selected'); };
 
-/** Only the paid-email handler is registered; all other email methods refuse. */
+/** The receipt port handles only paid events. Each post-purchase notice has its own binding. */
 export function createPaidMailHost(input: { executor: SqlExecutor; config: StoreConfig; capture?: PrivateCapture; publicOrigin?: string; delivery?: StoreEmailDelivery }) {
   const { executor, config } = input;
   assertRenewalConfig(config.renewal, config.market.locales);
@@ -299,8 +300,10 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
       return { kind: 'discard', reason: 'invalid_paid_order_event' };
     return confirmation.handle(row, signal);
   } };
+  const postPurchase = input.delivery
+    ? postPurchaseHandlers({ executor, config, capture, delivery: input.delivery, runtime, emailPort }) : [];
   const registry = createOutboxDispatchRegistry({ uniqueRegistry, fulfillmentEnabled: false,
-    extraHandlers: [paid] });
+    extraHandlers: [paid, ...postPurchase] });
   return { emailPort, registry, async run() {
     const mode = input.delivery?.mode;
     return runOutboxDispatchWorker({ store: createPostgresOutboxStore(executor), registry,

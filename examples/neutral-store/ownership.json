@@ -314,6 +314,7 @@
     "host/paid-mail-artifact.ts",
     "host/order-mail.ts",
     "host/paid-mail.ts",
+    "host/post-purchase-mail.ts",
     "host/email-delivery.ts",
     "host/email-status.ts",
     "browser/editor-component-fixtures.ts",
