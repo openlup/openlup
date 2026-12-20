@@ -1321,3 +1321,75 @@ it('defers a claimed first wave when activity starts and sends once when it stop
   } finally { await receipts.close(); }
   await owner.query("UPDATE public.commerce_orders SET status='cancelled' WHERE id=$1", [f.orderId]);
 });
+
+it('inspects by owner and copies one proven parcel email without running commerce again', async () => {
+  const { mailHistory, sendCopy } = await import('../../examples/neutral-store/host/mail-history.ts');
+  const { orderId, email, clientId } = await fixture('paid');
+  const shipment = await dispatchShipment(orderId);
+  await owner.query("UPDATE public.fulfillment_shipments SET status='delivered',delivered_at=now() WHERE id=$1", [shipment]);
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  try {
+    await local(async directory => {
+      const capture = createPrivateCapture(directory);
+      const transport = createInMemoryEmailTransport({ idPrefix: 'parcel-proof' });
+      const env = { OPENLUP_EMAIL_MODE: 'test', OPENLUP_EMAIL_FROM: 'store@example.test',
+        OPENLUP_EMAIL_TEST_RECIPIENT: email, OPENLUP_EMAIL_API_KEY: 'synthetic' };
+      const delivery = createStoreEmailDelivery({ receipts, env,
+        createTransport: policy => createGuardedEmailTransport({ policy, providerKind: 'synthetic', send: message => transport.send(message) }) });
+      const tools = { capture, delivery }, store = config();
+      const host = createPaidMailHost({ executor: runtime, config: store, capture, delivery });
+      for (let pass = 0; pass < 4; pass++) await host.run();
+      const byDelivery = () => mailHistory(runtime, tools, store, { scope: 'delivery', reference: shipment });
+      const agreement = randomUUID(), notice = randomUUID(), expired = randomUUID();
+      await owner.query(`INSERT INTO public.outbox_events(id,aggregate_type,aggregate_id,event_type,idempotency_key,payload)
+        VALUES ($1::uuid,'subscription_notice',$2::uuid,'subscription.notice.at_risk',$1::text,'{"code":"hidden-code"}'),
+        (gen_random_uuid(),'subscription_notice',$2,'subscription.notice.suppressed',$2::text||':notice-suppressed:event:'||$1::text,
+          '{"reason":"method_risk_resolved"}'),
+        ($3::uuid,'commerce_order',$4,'commerce.checkout.expired',$3::text,'{"token":"hidden-token"}')`,
+      [notice, agreement, expired, orderId]);
+      const byAgreement = () => mailHistory(runtime, tools, store, { scope: 'agreement', reference: agreement });
+      const agreementHistory = await byAgreement();
+      expect(agreementHistory.items).toMatchObject([{ messageId: notice, suppression: 'method_risk_resolved', eligibility: 'closed' }]);
+      expect(JSON.stringify(agreementHistory)).not.toContain('hidden-code');
+      const fingerprint = 'a'.repeat(64);
+      const guarded = { idempotencyKey: 'store-email:' + createHash('sha256').update('subscription-notice:event:' + notice).digest('hex'),
+        commandFingerprint: fingerprint };
+      await receipts.recordFailed({ ...guarded, errorCode: 'email_delivery_unknown' });
+      expect((await byAgreement()).items[0]).toMatchObject({ eligibility: 'readback', evidence: { state: 'unknown' } });
+      await receipts.recordFailed({ ...guarded, errorCode: 'email_delivery_refused' });
+      expect((await byAgreement()).items[0]).toMatchObject({ eligibility: 'closed', evidence: { state: 'refused' } });
+      const original = (await byDelivery()).items.find(item => item.kind === 'commerce.shipment.delivered')!;
+      expect(original).toMatchObject({ eligibility: 'readback', evidence: { state: 'accepted' } });
+      const request = { messageId: original.messageId, reason: 'customer_request', confirmed: true } as const;
+      const actor = randomUUID();
+      for (const id of [expired, notice]) {
+        expect(await sendCopy(runtime, tools, store, { ...request, messageId: id }, actor, async () => true)).toBeNull();
+      }
+      const send = () => sendCopy(runtime, tools, store, request, actor, async () => true);
+      expect(await send()).toBeNull();
+      const reconcile = () => reconcileStoreEmail(runtimeUrl, env, { read: async messageId =>
+        ({ ok: true, httpStatus: 200, messageId, recipientEmail: email, state: 'delivered' }) });
+      expect(await reconcile()).toMatchObject({ result: { failures: 0 } });
+      const history = await mailHistory(runtime, tools, store, { scope: 'order', reference: orderId });
+      expect(history.items).toContainEqual(expect.objectContaining({ messageId: original.messageId, eligibility: 'eligible' }));
+      expect(JSON.stringify(history)).not.toMatch(/@|parcel-proof|synthetic|hidden-token/u);
+      await owner.query("UPDATE public.clients SET email='corrected@example.test' WHERE id=$1", [clientId]);
+      expect(await send()).toBeNull();
+      await owner.query('UPDATE public.clients SET email=$2 WHERE id=$1', [clientId, email]);
+      expect(await sendCopy(runtime, tools, store, request, actor, async () => false)).toBeNull();
+      await owner.query("UPDATE public.outbox_events SET metadata=metadata||'{\"skipped\":\"parcel_unconfirmed\"}'::jsonb WHERE id=$1", [request.messageId]);
+      expect(await send()).toBeNull();
+      await owner.query("UPDATE public.outbox_events SET metadata=metadata-'skipped' WHERE id=$1", [request.messageId]);
+      const events = async () => (await owner.query('SELECT * FROM public.outbox_events ORDER BY id')).rows;
+      const before = await events(), count = transport.sent.length;
+      await send(); // Lose the HTTP acknowledgement and try the same action again.
+      expect(await send()).toEqual({ messageId: original.messageId, state: 'accepted' });
+      expect(transport.sent).toHaveLength(count + 1);
+      expect(transport.sent.at(-1)?.text).toContain(shipment);
+      expect(await events()).toEqual(before);
+      const copy = (await byDelivery()).items.find(item => item.messageId === original.messageId)!.copy!;
+      expect(copy).toMatchObject({ parent: original.messageId, reason: request.reason, evidence: { state: 'accepted' } });
+      expect(await capture.read(copy.id)).toMatchObject({ actor, parent: original.messageId, reason: request.reason });
+    });
+  } finally { await receipts.close(); }
+});

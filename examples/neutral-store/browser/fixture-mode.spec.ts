@@ -147,7 +147,7 @@ test('fixture HTTP intake retains unavailable bindings and operator admission', 
   };
   expect((await request.get(origin + '/api/fixtures/state/browse.default', { maxRedirects: 0 })).status()).toBe(303);
   const status = await post('application.status');
-  expect(status.value.bindings).toHaveLength(115);
+  expect(status.value.bindings).toHaveLength(117);
   for (const [operation, input] of [['partners.submit', {
     company: 'Fictional Studio', country: 'ZZ', firstName: 'Alex', lastName: 'Example', email: 'partner@example.test',
   }], ['acquisition.submit', { email: 'tester@example.test', consent: true,
@@ -2664,7 +2664,8 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
     if (tab === 'communications') {
       await expect(view).toContainText('Read only');
       await expect(view).toContainText('order.paid');
-      await expect(view.locator('button')).toHaveCount(0);
+      await expect(view.getByRole('button', { name: 'Show history' })).toBeVisible();
+      await expect(view.getByRole('button', { name: 'Send again' })).toHaveCount(0);
     }
     if (tab === 'diagnostics') {
       await expect(view.getByRole('alert')).toContainText('Could not load diagnostics');

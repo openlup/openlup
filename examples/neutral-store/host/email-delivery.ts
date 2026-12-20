@@ -30,6 +30,7 @@ type EmailIssue = keyof typeof fixes;
 export type EmailAuthorization = () => Promise<boolean | 'defer'>;
 export interface StoreEmailDelivery {
   readonly testProfile?: string;
+  matchesTestMessage?(message: StoreEmailMessage, fingerprint: string, reference: string): boolean;
   readonly issue?: { code: EmailIssue; fix: string };
   readonly mode: 'capture' | 'test' | 'disabled' | 'unavailable';
   read(messageKey: string): Promise<StoreEmailResult | null>;
@@ -92,6 +93,10 @@ export function createStoreEmailDelivery(input: StoreEmailOptions & {
     mode,
     ...(mode === 'test' ? { testProfile: 'test_' + digest(emailBinding(from, allowed)).slice(0, 40) } : {}),
     ...(issue ? { issue: { code: issue, fix: fixes[issue] } } : {}),
+    matchesTestMessage({ recipient, templateReference, subject, body }, fingerprint, reference) {
+      return mode === 'test' && recipient === allowed && reference.startsWith(emailBinding(from, allowed) + ':')
+        && fingerprint === digest(JSON.stringify([from, templateReference, recipient, subject, body]));
+    },
     async read(key) {
       try {
         const receipt = await receipts.readReceipt(keyFor(key));

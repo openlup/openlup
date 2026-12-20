@@ -2042,6 +2042,10 @@
       "class": "platform-documentation"
     },
     {
+      "path": "examples/neutral-store/docs/message-history.md",
+      "class": "platform-documentation"
+    },
+    {
       "path": "examples/neutral-store/docs/ownership.md",
       "class": "platform-documentation"
     },
@@ -2191,6 +2195,10 @@
     },
     {
       "path": "examples/neutral-store/host/lifecycle-notices.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/mail-history.ts",
       "class": "public-output"
     },
     {

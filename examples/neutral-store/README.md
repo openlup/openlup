@@ -397,9 +397,8 @@ its binding, restart and reload the
 workspace. Check that the corresponding control explains why it is unavailable.
 The fixture simulates these integrations.
 
-The communications tab lists shared events for inspection. Event processing
-does not establish email delivery. Verify receipt with the provider for the
-same message. This view cannot preview or send a message again.
+In Communications, [inspect message history](docs/message-history.md) and
+request one copy of an eligible parcel notice. Shared events remain read-only.
 Older clients receive `starter_template_preview_unavailable` or
 `starter_outbox_read_only`. Refresh the tab to recheck event status. Never
 reset a business event to repeat an email.
