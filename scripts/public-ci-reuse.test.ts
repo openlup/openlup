@@ -761,12 +761,29 @@ describe("exact-tree merge_group reuse", () => {
 
     // Fails closed if scope-gate reran on attempt 2 ("Re-run all jobs" leaves run-scoped attempt-1 pr-tested-tree stale).
     const rerunAll = makeMovedFixture(["M", "docs/platform/README.md"]);
-    for (const job of rerunAll.state.jobs) {
-      if (job.run_attempt === 1) {
+    const rerunReasons: string[] = [];
+    for (const job of [...rerunAll.state.jobs]) {
+      if (job.run_attempt === 1 && job.name !== "native-review") {
         rerunAll.state.jobs.push({ ...job, id: job.id + 100, run_attempt: 2, conclusion: "success" });
       }
     }
-    expect(await completedPullRequestLanesForMergeGroup(rerunAll.input)).toEqual(NO_REUSE_LANES);
+    expect(await completedPullRequestLanesForMergeGroup({
+      ...rerunAll.input,
+      onReason: (reason: string) => { rerunReasons.push(reason); },
+    })).toEqual(NO_REUSE_LANES);
+    expect(rerunReasons).toContain("pull_request check scope-gate must complete uniquely on attempt 1");
+
+    // Fails closed if scope-gate exists only on attempt 2.
+    const attempt2OnlyScope = makeMovedFixture(["M", "docs/platform/README.md"]);
+    const attempt2Reasons: string[] = [];
+    for (const job of attempt2OnlyScope.state.jobs) {
+      if (job.name === "scope-gate") job.run_attempt = 2;
+    }
+    expect(await completedPullRequestLanesForMergeGroup({
+      ...attempt2OnlyScope.input,
+      onReason: (reason: string) => { attempt2Reasons.push(reason); },
+    })).toEqual(NO_REUSE_LANES);
+    expect(attempt2Reasons).toContain("pull_request check scope-gate must complete uniquely on attempt 1");
   });
 
   it("blocks partial reuse on real-git 3-way rename propagation and stacked-PR revert merge-base shifts", async () => {
