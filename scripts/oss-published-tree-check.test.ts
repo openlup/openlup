@@ -9,7 +9,7 @@ import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { resolvePublicTypecheckArgs, runPublicTypecheckProjects } from "./oss-public-typecheck.ts";
 
@@ -935,12 +935,18 @@ describe("complete public CI", () => {
       .map((command: string) => command === "npm run release:check" ? "npm run release:admission" : command));
     for (const directory of ["packages/outbox", "packages/platform"]) expect(JSON.parse(readFileSync(join(ROOT, directory, "package.json"), "utf8")).scripts["ci:required"]).toBe("npm run test:coverage && npm run test:consumer");
     const { createVitest } = await import("vitest/node");
-    const root = await createVitest("test", { root: ROOT, watch: false });
+    // Clear any ambient CI shard exclusion file so root discovery proves the unscoped config collects packages/outbox.
+    vi.stubEnv("OPENLUP_VITEST_EXCLUDE_FILE", "");
+    let root: Awaited<ReturnType<typeof createVitest>> | undefined;
     try {
+      root = await createVitest("test", { root: ROOT, watch: false });
       const selected = await root.globTestSpecifications(["packages/outbox"]);
       expect(selected.some(({ moduleId }) => moduleId.endsWith("packages/outbox/test/packageContract.test.ts"))).toBe(true);
       expect((await root.globTestSpecifications(["packages/core"])).length).toBe(0);
-    } finally { await root.close(); }
+    } finally {
+      await root?.close();
+      vi.unstubAllEnvs();
+    }
     const standalone = await createVitest("test", { root: join(ROOT, "packages/core"), config: join(ROOT, "packages/core/vitest.config.ts"), watch: false });
     try {
       const files = (await standalone.globTestSpecifications()).map(({ moduleId }) => moduleId);
