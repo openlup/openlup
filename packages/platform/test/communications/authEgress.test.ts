@@ -121,6 +121,7 @@ it("accepts a callback whose returnTo query value carries encoded separators and
 it.each([
   "//evil.example", "/\\evil.example", "%2F%2Fevil.example", "/%2F%2Fevil.example", "/%252F%252Fevil.example",
   "https://evil.example/konto", "https://user:pass@portal.example.invalid/konto", "/konto\nx", "/konto\u0000x", "konto",
+  "/a?returnTo=//evil.example", "/a?x=1&returnTo=/konto",
 ])("refuses a callback whose decoded returnTo %j is not a same-origin path", async (returnTo) => {
   const fixture = returnToHookFixture();
   const callback = new URL("/konto/auth/callback", "https://portal.example.invalid");

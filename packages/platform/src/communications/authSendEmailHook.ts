@@ -175,6 +175,8 @@ function normalizeAuthEmailRedirectPath(parsed: URL, origin: string): string | u
   const callbackPath = normalizeMagicLinkReturnPath(`${parsed.pathname}${remaining ? `?${remaining}` : ""}${parsed.hash}`, origin);
   const target = normalizeMagicLinkReturnPath(returnTo[0], origin);
   if (!callbackPath || !target) return undefined;
+  // A target that carries its own returnTo would chain a second redirect hop.
+  if (new URL(target, origin).searchParams.has("returnTo")) return undefined;
   const callback = new URL(callbackPath, origin);
   callback.searchParams.set("returnTo", target);
   return `${callback.pathname}${callback.search}${callback.hash}`;

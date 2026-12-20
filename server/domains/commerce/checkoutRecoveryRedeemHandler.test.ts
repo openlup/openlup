@@ -305,6 +305,32 @@ describe("checkout-recovery redeem handler (W4)", () => {
     });
   });
 
+  it("never offers retry_existing for the live pending descendant of an expired recovery token", async () => {
+    const descendant = snapshot({
+      orderId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      paymentIntentId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      mode: "one_time_order",
+      subscriptionId: null,
+      subscriptionCycleId: null,
+    });
+    const validate = vi.fn(async () => true);
+    const d = deps({
+      context: null,
+      inspection: inspection({ tokenState: "expired" }),
+      latestOrder: descendant,
+      expiredRecoveryService: { validate },
+    });
+    const res = createResponse();
+    await createCheckoutRecoveryRedeemHandler(d)(capabilityRequest(), res);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(d.orderPort.getLatestRecoveryOrder).toHaveBeenCalledWith({ orderId: ORDER_ID });
+    expect(validate).not.toHaveBeenCalled();
+    expect(payload(res).data).toMatchObject({ recoverable: false, fallback: "fresh_checkout" });
+    expect(payload(res).data).not.toHaveProperty("recoveryKind");
+    expect(payload(res).data).not.toHaveProperty("terminalStatus");
+  });
+
   it.each(["revoked", "used"] as const)("never offers the pending descendant of a %s recovery token", async (tokenState) => {
     const descendant = snapshot({
       orderId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",

@@ -310,6 +310,33 @@ describe("checkout-recovery pay handler (W4)", () => {
     expect(res.status).toHaveBeenCalledWith(409);
   });
 
+  it("refuses an expired recovery token instead of paying its live pending descendant", async () => {
+    const descendant = snapshot({
+      orderId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      paymentIntentId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      mode: "one_time_order",
+      subscriptionId: null,
+      subscriptionCycleId: null,
+    });
+    const pay = vi.fn(async () => PAID_RESULT);
+    const recreate = vi.fn(async () => PAID_RESULT);
+    const d = deps({
+      context: null,
+      inspection: inspection({ tokenState: "expired" }),
+      latestOrder: descendant,
+      pay,
+      expiredRecoveryService: { recreate },
+    });
+    const res = createResponse();
+    await createCheckoutRecoveryPayHandler(d)(capabilityRequest(), res);
+
+    expect(d.orderPort.getLatestRecoveryOrder).toHaveBeenCalledWith({ orderId: ORDER_ID });
+    expect(pay).not.toHaveBeenCalled();
+    expect(recreate).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(payload(res).error).toMatchObject({ code: "CONFLICT", details: { reason: "order_changed" } });
+  });
+
   it("dispatches the expired recovery service for an eligible expired order", async () => {
     const expiredOrder = expiredOneTimeSnapshot();
     const recreate = vi.fn(async () => ({

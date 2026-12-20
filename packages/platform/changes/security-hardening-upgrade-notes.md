@@ -12,6 +12,12 @@ Recipe `server/` code may import only `node:crypto`, `node:buffer`,
 application supplies, because the recipe isolation check now refuses it.
 
 `createHardenedFetch` refuses `localhost`, private, loopback and link-local
-addresses as allowed origins and request targets, and with the default global
-`fetch` also hostnames that resolve to them; use it only for public HTTPS
-origins and reach internal services through another client.
+addresses as allowed origins and request targets. When `fetchImpl` is the
+global `fetch`, it also refuses hostnames that resolve to them. Use it only for
+public HTTPS origins and reach internal services through another client.
+
+`createCustomerVerifyOtpHandler` refuses a request whose `Content-Type` is not
+JSON with 400; send `application/json`.
+
+`createCustomerVerifyOtpHandler` returns 401 when the verified session e-mail
+differs from the request e-mail; send the e-mail the code was issued for.

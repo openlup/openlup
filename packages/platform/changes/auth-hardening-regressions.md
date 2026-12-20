@@ -4,8 +4,9 @@ audience: npm
 ---
 The Auth email hook again sends a customer magic link whose callback carries
 a `returnTo` path. It checks the callback path and the decoded `returnTo`
-value separately with the return-path rules. A hostile or repeated `returnTo`
-still refuses the redirect.
+value separately with the return-path rules. A hostile or repeated `returnTo`,
+or a `returnTo` target that carries its own `returnTo`, still refuses the
+redirect.
 
 `createCustomerVerifyOtpHandler` counts attempts per client address and
 e-mail, and a successful verification releases the budget. Pass

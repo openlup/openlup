@@ -75,4 +75,18 @@ describe("buildOmsReadTools", () => {
     expect((order.customer as Record<string, string>).lastName).toHaveLength(512);
     expect(Object.keys(order).sort()).toEqual(["customer", "externalRef", "note", "orderId", "relatedOrderIds", "trackingUrl"]);
   });
+
+  it("caps a URL-shaped value under a free-text key", async () => {
+    const urlShapedText = `https://x/${"d".repeat(2_000)}`;
+    const get = vi.fn().mockResolvedValue({
+      order: { note: urlShapedText, customer: { lastName: urlShapedText } },
+    });
+    const result = await byName.get("oms__get_order_detail")?.call?.(
+      { orderId: "11111111-1111-4111-8111-111111111111" },
+      { bffClient: { get, post: vi.fn() } as unknown as BffClient },
+    );
+    const order = result?.order as Record<string, unknown>;
+    expect(order.note).toHaveLength(512);
+    expect((order.customer as Record<string, string>).lastName).toHaveLength(512);
+  });
 });
