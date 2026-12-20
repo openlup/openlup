@@ -436,7 +436,13 @@ function recoveryPage() {
 async function recoveryTotals() {
   return (await recoveryPage()).pageTotals.filter(item => item.state === "recovered");
 }
+async function subscriptionSchedule() {
+  return (await env.owner.query("SELECT status,cadence_days,next_cycle_at::text FROM public.subscriptions WHERE id=$1", [subscriptionId])).rows;
+}
+
 it("observes a cumulative partial refund without cancelling or pausing service", async () => {
+  const before = await subscriptionSchedule();
+  expect(before).toEqual([{ status: "active", cadence_days: 28, next_cycle_at: expect.any(String) }]);
   const intent = (await env.owner.query("SELECT settlement_intent_id FROM public.subscription_retry_obligations WHERE subscription_id=$1", [subscriptionId])).rows[0].settlement_intent_id;
   const result = await rail.ingress.receive(signed("charge.refunded", { id: "ch_recovery", payment_intent: "pi_recovery", amount: 200,
     amount_refunded: 60, currency: "xxx", metadata: { paymentIntentId: intent } }));
@@ -471,14 +477,18 @@ it("observes a cumulative partial refund without cancelling or pausing service",
     await db.query("UPDATE public.payment_provider_attempt_evidence SET payload=payload #- '{openlupEvidence,refund}' WHERE id=$1", [id]);
     expect((await reader.read([purchase.order_id])).rows).toMatchObject([{ refundedMinor: "60" }]);
   } finally { await db.query("ROLLBACK"); db.release(); }
-  expect((await env.owner.query("SELECT status FROM public.subscriptions WHERE id=$1", [subscriptionId])).rows).toEqual([{ status: "active" }]);
+  expect(await subscriptionSchedule()).toEqual(before);
 });
 it("takes the maximum cumulative refund and emits one evidence-gated financial notice", async () => {
+  const before = await subscriptionSchedule();
+  expect(before).toEqual([{ status: "active", cadence_days: 28, next_cycle_at: expect.any(String) }]);
   const intent = (await env.owner.query("SELECT settlement_intent_id,order_id FROM public.subscription_retry_obligations WHERE subscription_id=$1", [subscriptionId])).rows[0];
   const event = signed("charge.refunded", { id: "ch_recovery", payment_intent: "pi_recovery", amount: 200,
     amount_refunded: 200, currency: "xxx", metadata: { paymentIntentId: intent.settlement_intent_id } });
   expect((await rail.ingress.receive(event)).status).toBe(200);
+  expect(await subscriptionSchedule()).toEqual(before);
   expect((await rail.ingress.receive(event)).status).toBe(200);
+  expect(await subscriptionSchedule()).toEqual(before);
   expect(await call(env.runtime, "payment_refund_readback", [intent.settlement_intent_id])).toMatchObject({ refundCents: 200 });
   const afterReplay = await createPostgresCommerceSettlementReadPort(env.owner, {
     installation: "test-shop", mode: "test",
@@ -487,8 +497,15 @@ it("takes the maximum cumulative refund and emits one evidence-gated financial n
   expect(afterReplay.rows).toMatchObject([{ capturedMinor: "200", refundedMinor: "200", capturedLessEvidencedRefundMinor: "0" }]);
   expect((await rail.ingress.receive(signed("charge.refunded", { id: "ch_recovery", payment_intent: "pi_recovery", amount: 200,
     amount_refunded: 200, currency: "xxx", metadata: { paymentIntentId: intent.settlement_intent_id } }))).status).toBe(200);
+  // A stale cumulative total is acknowledged. A total above capture is invalid.
+  for (const [amount, expectedStatus] of [[60, 200], [201, 400]] as const) {
+    const late = signed("charge.refunded", { id: "ch_recovery", payment_intent: "pi_recovery", amount: 200,
+      amount_refunded: amount, currency: "xxx", metadata: { paymentIntentId: intent.settlement_intent_id } });
+    expect((await rail.ingress.receive(late)).status).toBe(expectedStatus);
+    expect(await call(env.runtime, "payment_refund_readback", [intent.settlement_intent_id])).toMatchObject({ refundCents: 200 });
+    expect(await subscriptionSchedule()).toEqual(before);
+  }
   expect((await env.owner.query("SELECT count(*)::int n FROM public.outbox_events WHERE aggregate_id=$1 AND event_type='commerce.order.refund_processed'", [intent.order_id])).rows[0].n).toBe(1);
-  expect((await env.owner.query("SELECT status FROM public.subscriptions WHERE id=$1", [subscriptionId])).rows).toEqual([{ status: "active" }]);
 });
 
 describe("durable dispatch boundaries", () => {
