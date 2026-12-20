@@ -1,5 +1,6 @@
 import { reminderCapabilities, reminderSuppression } from './checkout-reminders.ts';
-import { checkoutContact, signedBody } from './order-mail.ts';
+import { postPurchaseHandlers, postPurchaseEvents } from './post-purchase-mail.ts';
+import { checkoutContact, contactOrder, signedBody } from './order-mail.ts';
 import { isPolish, resolveLocale as configuredLocale } from '../shared/locales.ts';
 import { outboxCheckoutRecoveryEmailDescriptor, hashCheckoutRecoveryToken, createPostgresBuyerCheckoutLinkPort, createPostgresCheckoutRecoveryWaves, createPostgresOperatorCheckoutLinkStore, createOutboxCheckoutRecoveryEmailHandler, createOutboxCheckoutExpiredEmailHandler, createOutboxPaymentFailedEmailHandler } from '@openlup/platform/commerce/server';
 import type { OrderPaymentLifecyclePort } from '@openlup/platform/commerce';
@@ -31,11 +32,7 @@ import { resolveOrderDestinationSubdivision } from './us-exclusive-tax.ts';
 
 // The installed trigger spells this differently from the single-l accounting event.
 const cancellation = 'commerce.order.cancelled';
-const knownEventTypes = [...PLATFORM_EVENT_VOCABULARY.map(entry => entry.eventType), cancellation];
-
-// Replacement orders keep their own settlement and bearer. Only the contact follows the recovery root.
-const contactOrder = `JOIN public.commerce_orders root ON root.id=COALESCE(o.recovery_root_order_id,o.id)
-  AND root.client_id=o.client_id AND root.recovery_root_order_id IS NULL`;
+const knownEventTypes = [...PLATFORM_EVENT_VOCABULARY.map(entry => entry.eventType), cancellation, ...postPurchaseEvents];
 
 export interface RenewalReceiptFormatInput {
   locale: Locale;
@@ -111,7 +108,7 @@ const amount = (value: unknown): number => {
 };
 const refuse = async (): Promise<never> => { throw new Error('starter_paid_mail_method_not_selected'); };
 
-/** Only the paid-email handler is registered; all other email methods refuse. */
+/** The receipt port handles only paid events. Each post-purchase notice has its own binding. */
 export function createPaidMailHost(input: { executor: SqlExecutor; config: StoreConfig; capture?: PrivateCapture; publicOrigin?: string; delivery?: StoreEmailDelivery }) {
   const { executor, config } = input;
   assertRenewalConfig(config.renewal, config.market.locales);
@@ -286,23 +283,26 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
   // The installed formatter takes only amount and currency. Scope its locale to one dispatch
   // so concurrent orders cannot borrow each other's language, and dedupe still precedes all reads.
   const describeParcel = composeSizedPaidEmailNote(executor, config);
+  const runtime: Pick<CommerceEmailRuntime<Locale>, 'resolveLocale' | 'parseOutboxPayload' | 'mapSendOutcome'> = {
+    resolveLocale,
+    parseOutboxPayload: (schema, payload) => {
+      const parsed = schema.safeParse(payload);
+      return parsed.success ? { ok: true, data: parsed.data }
+        : { ok: false, outcome: { kind: 'discard', reason: 'invalid_payload' } };
+    },
+    mapSendOutcome: outcome => outcome.ok
+      ? { kind: 'processed', detail: { email: input.delivery?.mode === 'test' ? 'accepted' : 'captured' } }
+      : { kind: 'retry', reason: outcome.providerError ?? 'starter_paid_mail_unavailable' },
+  };
   const confirmation = () => {
     let locale = resolveLocale(null);
     const linesPort = linesFor(selected => { locale = selected; });
-    const runtime: Parameters<typeof createOutboxOrderPaidEmailHandler<Locale>>[0]['runtime'] = {
-      resolveLocale: () => locale, genericItemLabel: language => notices.copy[language].paid.item,
+    const paidRuntime: Parameters<typeof createOutboxOrderPaidEmailHandler<Locale>>[0]['runtime'] = {
+      ...runtime, resolveLocale: () => locale, genericItemLabel: language => notices.copy[language].paid.item,
       formatMoney: (amountMinor, currency) => formatCurrencyMinor(amountMinor, { currency, locale }),
       presentPaidOrder: () => null,
-      parseOutboxPayload: (schema, payload) => {
-        const parsed = schema.safeParse(payload);
-        return parsed.success ? { ok: true, data: parsed.data }
-          : { ok: false, outcome: { kind: 'discard', reason: 'invalid_payload' } };
-      },
-      mapSendOutcome: outcome => outcome.ok
-        ? { kind: 'processed', detail: { email: input.delivery?.mode === 'test' ? 'accepted' : 'captured' } }
-        : { kind: 'retry', reason: outcome.providerError ?? 'starter_paid_mail_unavailable' },
     };
-    return createOutboxOrderPaidEmailHandler({ runtime, emailPort, recipientPort, linesPort, describeParcel });
+    return createOutboxOrderPaidEmailHandler({ runtime: paidRuntime, emailPort, recipientPort, linesPort, describeParcel });
   };
   const paid: ReturnType<typeof confirmation> = { ...confirmation(), async handle(row, signal) {
     // Only the canonical per-order producer can initiate a receipt, even with a second event ID.
@@ -311,8 +311,10 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
       return { kind: 'discard', reason: 'invalid_paid_order_event' };
     return confirmation().handle(row, signal);
   } };
+  const postPurchase = input.delivery
+    ? postPurchaseHandlers({ executor, config, capture, delivery: input.delivery, runtime, emailPort }) : [];
   const registry = createOutboxDispatchRegistry({ uniqueRegistry, fulfillmentEnabled: false,
-    extraHandlers: [paid] });
+    extraHandlers: [paid, ...postPurchase] });
   return { emailPort, registry, async run() {
     const mode = input.delivery?.mode;
     return runOutboxDispatchWorker({ store: createPostgresOutboxStore(executor), registry,

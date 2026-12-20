@@ -760,7 +760,15 @@
       "@starter"
     ],
     "tests/postgres/neutralStorePaidMail.test.ts": [
-      "@starter"
+      "@src",
+      "@starter",
+      "tests/postgres/checkoutBundleFixture.ts",
+      "tests/postgres/checkoutOrderRefunds.ts",
+      "tests/postgres/checkoutUsMixedFixture.ts",
+      "tests/postgres/destinationDocumentFixture.ts",
+      "tests/postgres/destinationReceiptFixture.ts",
+      "tests/postgres/subscriptionLifecycleClosureFixture.ts",
+      "tests/postgres/subscriptionNativeFixture.ts"
     ],
     "tests/postgres/neutralStorePurchaseContinuation.test.ts": [
       "@starter",

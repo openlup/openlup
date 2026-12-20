@@ -22,7 +22,7 @@ The runtime credential file must stay in owner-only configuration. The starter
 validates it at start. The project in `.context/compose-project` is assigned
 to this directory until `./lifecycle down` stops it and clears the record.
 See “Run a bounded background pass” in the installed starter guide for the
-project-qualified maintenance commands. Paid receipts default to private capture.
+project-qualified maintenance commands. Sign-in and order mail default to private capture.
 See [email delivery and preview](docs/ownership.md#email-delivery-and-preview)
 for provider test settings, replay rules and the producer inventory.
 

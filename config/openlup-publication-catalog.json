@@ -2230,6 +2230,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/post-purchase-mail.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/private-capture.ts",
       "class": "public-output"
     },
