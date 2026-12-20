@@ -212,20 +212,24 @@ export async function runOperatorNotices(options: NativeLifecycleMessagesOptions
     if ((await db.query("SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked", [key])).rows[0]?.locked !== true) {
       result.busy++; continue;
     }
-    const settle = async (status: "sent" | "queued" | "failed" | "skipped", reason: string) => {
-      const response = status === "sent"
-        ? await db.query("SELECT public.subscription_dunning_mark_sent($1::uuid,$2::uuid,$3) AS ok", [row.notification_id, row.claim_token, reason])
-        : await db.query(`SELECT public.subscription_dunning_mark_result($1::uuid,$2::uuid,$3,$4,
-          CASE WHEN $3='queued' THEN clock_timestamp()+make_interval(secs=>$5::integer) END) AS ok`,
-        [row.notification_id, row.claim_token, status, reason, policy.operatorTransientBackoffSeconds]);
-      if (response.rows[0]?.ok !== true) { result.stale++; return; }
-      if (status === "sent") result.sent++;
-      else if (status === "queued") result.requeued++;
-      else if (status === "failed") result.failed++;
-      else result.skipped++;
-    };
     try {
       const prior = await options.delivery.readReceipt(key);
+      const settle = async (status: "sent" | "queued" | "failed" | "skipped", reason: string) => {
+        if (status === "skipped" && await requiresNoticeReconciliation(options, key, prior)) {
+          status = "failed";
+          reason = "notice_reconciliation_required_manual_review";
+        }
+        const response = status === "sent"
+          ? await db.query("SELECT public.subscription_dunning_mark_sent($1::uuid,$2::uuid,$3) AS ok", [row.notification_id, row.claim_token, reason])
+          : await db.query(`SELECT public.subscription_dunning_mark_result($1::uuid,$2::uuid,$3,$4,
+            CASE WHEN $3='queued' THEN clock_timestamp()+make_interval(secs=>$5::integer) END) AS ok`,
+          [row.notification_id, row.claim_token, status, reason, policy.operatorTransientBackoffSeconds]);
+        if (response.rows[0]?.ok !== true) { result.stale++; return; }
+        if (status === "sent") result.sent++;
+        else if (status === "queued") result.requeued++;
+        else if (status === "failed") result.failed++;
+        else result.skipped++;
+      };
       if (prior?.state === "accepted" && prior.deliveryReference) { await settle("sent", prior.deliveryReference); continue; }
       const eligible = await paymentNoticeCurrent(db, row);
       const enabled = (await db.query("SELECT public.communications_notification_control_enabled($1::text[]) AS enabled", [[String(row.template_slug)]])).rows[0]?.enabled;

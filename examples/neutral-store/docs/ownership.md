@@ -306,8 +306,12 @@ refusal, the worker uses `hasPriorAttempt` when the native receipt is missing
 and the stop alone does not establish a failure. An accepted, refused or
 uncertain email attempt makes that stop a failure for reconciliation.
 A deferred email has no attempt. If the evidence is unavailable, the worker
-leaves the notice pending and retries the read on a later run. Check the
-original artifact and both receipts before intervening.
+leaves the notice pending and retries the read on a later run.
+For operator alerts, a stop after an attempt marks the notification
+`failed` with `notice_reconciliation_required_manual_review`. An unavailable
+read leaves it `sending` until lease expiry. The usual attempt and time
+limits still apply. Check the original artifact and both receipts before
+intervening.
 Keep receipts and private artifacts across retries and configuration changes.
 The account's owned read includes native winback status/refusal and receipt
 reference; it provides no consent writer. The native default retention gate ON

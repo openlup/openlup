@@ -834,7 +834,8 @@ it('captures one effective package, stock and parcel notice per source across bo
   } finally { await receipts.close(); await rm(dir, { recursive: true, force: true }); }
 }, 30000);
 
-it('delivers only the critical case reference to the configured operator once', async () => {
+it.each(['normal', 'disabled before bind', 'disabled during bind', 'payment changed', 'unavailable evidence'])(
+  'delivers only the critical case reference to the configured operator once (%s)', async stage => {
   await retire();
   const id = randomUUID(), email = id + '@example.invalid';
   await admin.query("INSERT INTO public.notification_recipients(id,email,notification_type) VALUES($1,$2,'commerce_payment_critical')", [id, email]);
@@ -852,25 +853,64 @@ it('delivers only the critical case reference to the configured operator once', 
     const transport = createStoreEmailDelivery({ receipts, env: { OPENLUP_EMAIL_MODE: 'test',
       OPENLUP_EMAIL_TEST_RECIPIENT: email, OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic' },
       createTransport: policy => createOwnedTestEmailTransport(policy, { providerKind: 'synthetic', sendTest: preview.send }) });
-    const extra = createCareCapture({ config: configurations.supplements!, publicOrigin: 'http://localhost:4319', capture, receipts, email: transport });
-    let disableDuringBind = false;
-    const worker = api.createPostgresLifecycleMessages({ reconcileChanges: true,
+    const send = vi.spyOn(transport, 'send');
+    const input = { config: configurations.supplements!, publicOrigin: 'http://localhost:4319', capture, receipts, email: transport };
+    const host = createLifecycleNoticeHost({ ...input, withTransaction: transaction });
+    // Lose the native acceptance write only. The email store keeps the actual receipt.
+    const extra = createCareCapture({ ...input, receipts: stage === 'normal' ? receipts
+      : { ...receipts, async recordAccepted() { throw new Error('write_lost'); } } });
+    const disable = () => admin.query("INSERT INTO public.communication_delivery_controls(control_key,enabled) VALUES('subscription-payment-failed-operator',false)");
+    let retry = false;
+    const worker = api.createPostgresLifecycleMessages({ reconcileChanges: true, hasPriorAttempt: host.hasPriorAttempt,
       async bindOperator(notice, recipient) {
         const bound = await extra.bindOperator(notice, recipient);
-        if (disableDuringBind) await admin.query('INSERT INTO public.communication_delivery_controls(control_key,enabled) VALUES($1,false)', [notice.templateSlug]);
+        if (retry && stage === 'payment changed') await admin.query('UPDATE public.subscription_dunning_cases SET retry_attempt=2 WHERE id=$1', [caseId]);
+        else if (retry) await disable();
         return bound;
       },
       async bind() { throw new Error('unselected_notice'); }, delivery: extra.delivery,
       async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
     });
-    await worker.run(100); await worker.run(100);
+    await worker.run(100);
+    retry = true;
+    if (stage !== 'normal') {
+      const row = async () => (await runtime.query(`SELECT id,status,error,claim_token,attempt_count,lease_expires_at>now() AS leased
+        FROM public.subscription_dunning_notifications WHERE case_id=$1 AND recipient_kind='operator'`, [caseId])).rows[0];
+      const first = await row();
+      expect(first).toMatchObject({ status: 'sending', leased: true, attempt_count: 1 });
+      const key = 'subscription-notice:dunning:' + first.id;
+      const evidence = await transport.read(key);
+      expect(evidence?.state).toBe('accepted');
+      expect(await receipts.readReceipt(key)).toBeNull();
+      const expire = () => admin.query("UPDATE public.subscription_dunning_notifications SET lease_expires_at=now()-interval '1 second' WHERE id=$1", [first.id]);
+      if (stage === 'disabled before bind' || stage === 'unavailable evidence') await disable();
+      if (stage === 'unavailable evidence') {
+        await expire();
+        vi.spyOn(transport, 'read').mockResolvedValueOnce({ state: 'unavailable' });
+        await worker.run(100);
+        const pending = await row();
+        expect(pending).toMatchObject({ status: 'sending', leased: true, attempt_count: 2, claim_token: expect.any(String) });
+        expect(pending.claim_token).not.toBe(first.claim_token);
+      }
+      await expire();
+      const stopped = await worker.run(100);
+      expect(await row()).toMatchObject({ status: 'failed', error: 'notice_reconciliation_required_manual_review', claim_token: null, leased: null });
+      const replay = await worker.run(100);
+      expect(stopped.failed).toBe(replay.failed + 1);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(preview.sent).toHaveLength(1);
+      expect(await transport.read(key)).toEqual(evidence);
+      expect(await receipts.readReceipt(key)).toBeNull();
+      return;
+    }
+    await worker.run(100);
     expect(preview.sent).toHaveLength(1);
     expect(preview.sent[0]!.to).toBe(email);
     expect(preview.sent[0]!.text).toContain(caseId);
     expect(preview.sent[0]!.text).not.toContain(f.clientId);
     expect((await runtime.query("SELECT status,delivery_ref FROM public.subscription_dunning_notifications WHERE case_id=$1 AND recipient_kind='operator'", [caseId])).rows)
       .toEqual([{ status: 'sent', delivery_ref: expect.stringMatching(/^email:/) }]);
-    disableDuringBind = true;
+    await admin.query('UPDATE public.subscription_dunning_cases SET retry_attempt=2 WHERE id=$1', [caseId]);
     await runtime.query("SELECT public.subscription_dunning_queue_operator_notices($1,'payment_failed',2)", [caseId]);
     await worker.run(100);
     expect(preview.sent).toHaveLength(1);
