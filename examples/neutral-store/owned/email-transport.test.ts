@@ -98,7 +98,7 @@ test('preview a scoped test message offline and verify refusal and acknowledgeme
   for (const subject of ['Order received\n', 'Order received\r']) {
     const localized = { ...message, subject };
     for (const mailbox of [local, explicit]) {
-      const before = captures;
+      const before: number = captures;
       assert.deepEqual(await mailbox.send(localized, capture), { state: 'captured' });
       assert.equal(captures, before + 1);
     }
