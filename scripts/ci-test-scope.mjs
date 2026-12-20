@@ -529,7 +529,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       }
       throw new Error('Usage: node scripts/ci-test-scope.mjs [--base <ref> | --workflow-outputs]');
     }
-    writeTestScope({ output: processEnvironment.OPENLUP_VITEST_EXCLUDE_FILE, base: args[1],
+    const excludeOutput = processEnvironment.OPENLUP_VITEST_EXCLUDE_FILE?.trim();
+    if (!excludeOutput) {
+      console.error('Missing OPENLUP_VITEST_EXCLUDE_FILE; set it to a writable output path or pass --workflow-outputs.');
+      process.exit(2);
+    }
+    writeTestScope({ output: excludeOutput, base: args[1],
       eventName: processEnvironment.GITHUB_EVENT_NAME, eventPath: processEnvironment.GITHUB_EVENT_PATH });
   }
 }

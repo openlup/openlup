@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  BUILD_FINGERPRINT_FILENAME,
   TSBUILDINFO_FILENAME,
   buildPackageIncremental,
   hasOrphanDistFiles,
@@ -55,15 +56,43 @@ describe("build-packages-incremental", () => {
 
     const first = buildPackageIncremental(dir, { stdio: "pipe" });
     expect(first.resetReason).toBeNull();
+    expect(first.skipped).toBe(false);
     expect(existsSync(join(dir, "dist/index.js"))).toBe(true);
     expect(existsSync(join(dir, "dist/index.d.ts"))).toBe(true);
     expect(existsSync(join(dir, TSBUILDINFO_FILENAME))).toBe(true);
+    expect(existsSync(join(dir, BUILD_FINGERPRINT_FILENAME))).toBe(true);
     expect(hasOrphanDistFiles(dir)).toBe(false);
 
     const mtimeBefore = statSync(join(dir, "dist/index.js")).mtimeMs;
     const second = buildPackageIncremental(dir, { stdio: "pipe" });
     expect(second.resetReason).toBeNull();
+    expect(second.skipped).toBe(true);
     expect(statSync(join(dir, "dist/index.js")).mtimeMs).toBe(mtimeBefore);
+
+    // Source content edit invalidates the fingerprint and rebuilds even within the same millisecond.
+    writeFileSync(join(dir, "src/index.ts"), 'export const answer = 43;\nexport * from "./extra.js";\n');
+    const third = buildPackageIncremental(dir, { stdio: "pipe" });
+    expect(third.skipped).toBe(false);
+
+    // Explicit OPENLUP_PREFLIGHT_NO_CACHE=1 bypasses the fast-path skip.
+    const forced = buildPackageIncremental(dir, { stdio: "pipe", env: { OPENLUP_PREFLIGHT_NO_CACHE: "1" } });
+    expect(forced.skipped).toBe(false);
+  });
+
+  it("rebuilds when an upstream workspace .tsbuildinfo-build changes or a dist file is removed", () => {
+    const dir = createTempPackage();
+    const upstream = join(dir, "upstream.tsbuildinfo");
+    writeFileSync(upstream, '{"version":1}\n');
+
+    expect(buildPackageIncremental(dir, { stdio: "pipe", upstreamBuildInfos: [upstream] }).skipped).toBe(false);
+    expect(buildPackageIncremental(dir, { stdio: "pipe", upstreamBuildInfos: [upstream] }).skipped).toBe(true);
+
+    writeFileSync(upstream, '{"version":2}\n');
+    expect(buildPackageIncremental(dir, { stdio: "pipe", upstreamBuildInfos: [upstream] }).skipped).toBe(false);
+
+    rmSync(join(dir, "dist/extra.js"));
+    expect(buildPackageIncremental(dir, { stdio: "pipe", upstreamBuildInfos: [upstream] }).skipped).toBe(false);
+    expect(existsSync(join(dir, "dist/extra.js"))).toBe(true);
   });
 
   it("recovers from stale .tsbuildinfo-build when dist/ is deleted", () => {

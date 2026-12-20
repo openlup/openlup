@@ -55,6 +55,11 @@ it("bounds ungated local plain runs without polluting stderr or affecting CI", (
   const contended = Number(run({ AI_RESOURCE_GATE_LOCK_DIR: fakeLockDir }).workers);
   expect(contended).toBeGreaterThanOrEqual(1);
   expect(contended).toBeLessThanOrEqual(Math.min(cores, 2));
+
+  const pgLockDir = join(scratch, "supabase-db-locks");
+  mkdirSync(join(pgLockDir, "pg_job"), { recursive: true });
+  writeFileSync(join(pgLockDir, "pg_job", "owner.env"), `lane=supabase-db\npid=${process.pid}\n`);
+  expect(Number(run({ AI_RESOURCE_GATE_LOCK_DIR: pgLockDir }).workers)).toBeLessThanOrEqual(Math.min(cores, 2));
 });
 
 // Vitest's own rule for a configured percentage: round(cores * percent), at least one.
@@ -69,11 +74,34 @@ it("reports the effective explicit worker pin before any child fixture output", 
 });
 
 it("resolves env worker percentages to integer workers, as Vitest's parseInt would read 50% as 50", () => {
-  for (const [workers, effective] of [["50%", percentOfCores(50)], ["40%", percentOfCores(40)], ["37.5%", percentOfCores(37)], ["4", "4"]]) {
+  for (const [workers, effective] of [["50%", percentOfCores(50)], ["40%", percentOfCores(40)], ["37.5%", percentOfCores(37.5)], ["4", "4"]]) {
     expect(run({ VITEST_MAX_WORKERS: workers }).workers).toBe(effective);
   }
   // The wrapper's own coverage default is 50%, or 40% under contention.
   expect([percentOfCores(40), percentOfCores(50)]).toContain(run({}, ["run", "--coverage"]).workers);
+});
+
+it("routes local coverage runs through ai-resource-gate on PATH unless disabled", () => {
+  const gatedBin = join(scratch, "gated-bin");
+  mkdirSync(gatedBin, { recursive: true });
+  const gate = join(gatedBin, "ai-resource-gate");
+  writeFileSync(gate, `#!${process.execPath}\nconsole.log(JSON.stringify({gate:true,argv:process.argv.slice(2)}));\n`);
+  chmodSync(gate, 0o700);
+  const env: NodeJS.ProcessEnv = { ...processEnvironment, PATH: `${gatedBin}${delimiter}${bin}${delimiter}${processEnvironment.PATH}` };
+  for (const name of ["CI", "AI_RESOURCE_GATE_ACTIVE", "OPENLUP_DISABLE_RESOURCE_GATE", "VITEST_COVERAGE_DIR"]) delete env[name];
+  const gated = spawnSync(process.execPath, [resolve("scripts/run-vitest.mjs"), "run", "--coverage", "example.test.ts"], {
+    cwd: scratch, env, encoding: "utf8", timeout: 5_000,
+  });
+  expect(gated.status).toBe(0);
+  expect(JSON.parse(gated.stdout.trim().split("\n").at(-1)!)).toEqual({
+    gate: true,
+    argv: ["run", "openlup:coverage", "--", "vitest", "run", "--coverage", "example.test.ts"],
+  });
+  const bypassed = spawnSync(process.execPath, [resolve("scripts/run-vitest.mjs"), "run", "--coverage", "example.test.ts"], {
+    cwd: scratch, env: { ...env, OPENLUP_DISABLE_RESOURCE_GATE: "1" }, encoding: "utf8", timeout: 5_000,
+  });
+  expect(bypassed.status).toBe(0);
+  expect(JSON.parse(bypassed.stdout.trim().split("\n").at(-1)!).args).toEqual(["run", "--coverage", "example.test.ts"]);
 });
 
 it("defaults local config workers to 37.5% and keeps explicit pins and CI scheduling", () => {

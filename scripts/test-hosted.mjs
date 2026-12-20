@@ -10,6 +10,7 @@ import { delimiter, join, resolve } from "node:path";
 import { env as processEnvironment } from "node:process";
 import { pathToFileURL } from "node:url";
 import { buildShardCommand, withLocalBinOnPath } from "./ci-vitest-shard.mjs";
+import { VITEST_VALUE_FLAGS } from "./disposable-docker.mjs";
 
 // GitHub's standard Linux runner for public repositories has 4 vCPUs, and
 // Vitest's run-mode default is one worker fewer than the CPU count.
@@ -57,7 +58,20 @@ export function hostedTestRun(argv, environment) {
   const skipPretest = argv.includes("--skip-pretest");
   const ignored = argv.filter(isCoverageArgument);
   const args = argv.filter((arg) => arg !== "--skip-pretest" && !isCoverageArgument(arg));
-  const files = args.filter((arg) => !arg.startsWith("-"));
+  const files = [];
+  let skipNextValue = false;
+  for (const arg of args) {
+    if (skipNextValue) {
+      skipNextValue = false;
+      continue;
+    }
+    if (arg === "--") continue;
+    if (arg.startsWith("-")) {
+      if (!arg.includes("=") && VITEST_VALUE_FLAGS.has(arg)) skipNextValue = true;
+      continue;
+    }
+    files.push(arg);
+  }
   if (files.length === 0) {
     return { refusal: "test:hosted needs at least one test file: npm run test:hosted -- <files> [vitest options]" };
   }
@@ -140,9 +154,22 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const spawnCommand = gated ? gated.command : run.command;
   const spawnArgs = gated ? gated.args : run.args;
   const child = spawn(spawnCommand, spawnArgs, { stdio: "inherit", env: run.env, shell: !gated && run.command === "npm" && process.platform === "win32" });
+  const forwardSignal = (signal) => {
+    child.kill(signal);
+  };
+  process.on("SIGINT", forwardSignal);
+  process.on("SIGTERM", forwardSignal);
+  const cleanupSignals = () => {
+    process.removeListener("SIGINT", forwardSignal);
+    process.removeListener("SIGTERM", forwardSignal);
+  };
   child.on("error", (error) => {
+    cleanupSignals();
     console.error(error);
     process.exitCode = 1;
   });
-  child.on("exit", (code) => { process.exitCode = code ?? 1; });
+  child.on("exit", (code, signal) => {
+    cleanupSignals();
+    process.exitCode = signal ? (signal === "SIGINT" ? 130 : 143) : (code ?? 1);
+  });
 }
