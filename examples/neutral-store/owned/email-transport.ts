@@ -1,4 +1,5 @@
 import {
+  createGuardedEmailTransport,
   createInMemoryEmailTransport,
   guardEmailTransport,
   type EmailEgressPolicy,
@@ -43,11 +44,21 @@ export function createOwnedEmailTransport(
   };
 }
 
+interface TestEmailSender {
+  providerKind: string;
+  sendTest: Parameters<typeof createGuardedEmailTransport>[0]['send'];
+}
+
 /**
- * Opt in by returning an admitted test adapter constructed with this policy.
- * The adapter must use the supplied policy for every request. Keep credentials
- * inside the decision and pass the message idempotency key to the provider.
+ * Replace the null default with your test sender. Send directly to message.to
+ * with the decision credential and the message idempotency key. A transport
+ * with its own recipient policy could redirect an approved message.
  */
-export function createOwnedTestEmailTransport(_policy: EmailEgressPolicy): EmailTransport | null {
-  return null;
+export function createOwnedTestEmailTransport(
+  policy: EmailEgressPolicy,
+  sender: TestEmailSender | null = null,
+): EmailTransport | null {
+  if (!sender) return null;
+  return createGuardedEmailTransport({ policy, providerKind: sender.providerKind,
+    send: (message, decision) => sender.sendTest(message, decision) });
 }

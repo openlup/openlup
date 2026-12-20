@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createGuardedEmailTransport, createInMemoryEmailTransport, failedEmailTransportResult, type EmailEgressPolicy, type EmailTransport } from '@openlup/platform/communications';
-import { createOwnedEmailTransport } from './email-transport.ts';
+import { createInMemoryEmailTransport, failedEmailTransportResult, type EmailEgressPolicy, type EmailTransport } from '@openlup/platform/communications';
+import { createOwnedEmailTransport, createOwnedTestEmailTransport } from './email-transport.ts';
 
 test('createOwnedEmailTransport defaults to zero-credential in-memory sandbox capture', async () => {
   const composed = createOwnedEmailTransport();
@@ -61,10 +61,14 @@ test('preview a scoped test message offline and verify refusal and acknowledgeme
   assert.deepEqual(await local.send(message, capture), { state: 'captured' });
   assert.equal(captures, 1);
   const preview = createInMemoryEmailTransport();
-  const createTransport = (policy: EmailEgressPolicy) => createGuardedEmailTransport({ policy, providerKind: 'synthetic',
-    async send(envelope, decision) {
-      requests++;
+  const createTransport = (policy: EmailEgressPolicy) => createOwnedTestEmailTransport(policy, { providerKind: 'synthetic',
+    async sendTest(envelope, decision) {
+      assert.equal(decision.mode, 'sandbox_direct');
       assert.equal(decision.environmentTag, 'non_production');
+      assert.equal(decision.credential, env.OPENLUP_EMAIL_API_KEY);
+      assert.equal(decision.intendedRecipient, message.recipient);
+      assert.equal(envelope.to, message.recipient);
+      requests++;
       if (requests === 1) return preview.send(envelope);
       const result = failedEmailTransportResult();
       result.outcome.ok = requests === 2;
@@ -72,9 +76,18 @@ test('preview a scoped test message offline and verify refusal and acknowledgeme
       return result;
     },
   });
-  assert.equal(createStoreEmailDelivery({ receipts, env }).mode, 'unavailable');
+  assert.equal(createStoreEmailDelivery({ receipts, env }).issue?.code, 'adapter_unavailable');
   assert.equal(createStoreEmailDelivery({ receipts, env,
-    createTransport: () => ({ providerKind: 'raw', send: preview.send }) }).mode, 'unavailable');
+    createTransport: () => ({ providerKind: 'raw', send: preview.send }) }).issue?.code, 'adapter_unadmitted');
+  const failed = createStoreEmailDelivery({ receipts, env, createTransport: () => { throw new Error(env.OPENLUP_EMAIL_API_KEY); } });
+  assert.equal(failed.issue?.code, 'adapter_failed');
+  assert.ok(!JSON.stringify(failed.issue).includes(env.OPENLUP_EMAIL_API_KEY));
+  // Exercise the owned wiring independently of the host's address check.
+  const blocked = createTransport(() => ({ mode: 'blocked', reason: 'denied' }));
+  assert.ok(blocked);
+  assert.equal((await blocked.send({ from: env.OPENLUP_EMAIL_FROM, to: message.recipient,
+    subject: message.subject, html: message.body })).outcome.ok, false);
+  assert.equal(requests, 0);
   const delivery = createStoreEmailDelivery({ receipts, env, createTransport });
   assert.equal(delivery.mode, 'test');
   for (const recipient of ['other@example.test', message.recipient + ',other@example.test']) {

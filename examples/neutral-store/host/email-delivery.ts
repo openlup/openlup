@@ -15,7 +15,20 @@ export interface StoreEmailResult {
   deliveryReference?: string;
 }
 
+const fixes = {
+  invalid_mode: 'Set OPENLUP_EMAIL_MODE to capture, disabled or test.',
+  invalid_sender: 'Set OPENLUP_EMAIL_FROM to one sender mailbox.',
+  invalid_recipient: 'Set OPENLUP_EMAIL_TEST_RECIPIENT to one approved mailbox.',
+  missing_credential: 'Supply the test credential through OPENLUP_EMAIL_API_KEY.',
+  adapter_unavailable: 'Check the createOwnedTestEmailTransport export and imports in owned/email-transport.ts.',
+  adapter_unconfigured: 'Configure the test sender in createOwnedTestEmailTransport.',
+  adapter_unadmitted: 'Use createGuardedEmailTransport with the supplied policy in createOwnedTestEmailTransport.',
+  adapter_failed: 'Check createOwnedTestEmailTransport initialization with the offline preview.',
+} as const;
+type EmailIssue = keyof typeof fixes;
+
 export interface StoreEmailDelivery {
+  readonly issue?: { code: EmailIssue; fix: string };
   readonly mode: 'capture' | 'test' | 'disabled' | 'unavailable';
   read(messageKey: string): Promise<StoreEmailResult | null>;
   send(message: StoreEmailMessage, capture: () => Promise<void>, signal?: AbortSignal): Promise<StoreEmailResult>;
@@ -50,21 +63,32 @@ export function createStoreEmailDelivery(input: StoreEmailOptions & {
   const allowed = env.OPENLUP_EMAIL_TEST_RECIPIENT ?? '';
   const credential = env.OPENLUP_EMAIL_API_KEY?.trim() ?? '';
   let transport: EmailTransport | null = null;
-  if (requested === 'test' && mailbox(from) && mailbox(allowed) && credential && input.createTransport) {
-    const policy: EmailEgressPolicy = recipient => recipient === allowed
-      ? { mode: 'sandbox_direct', environmentTag: 'non_production', intendedRecipient: recipient,
-        recipient, credential, reason: 'store_test_recipient' }
-      : { mode: 'blocked', reason: 'store_recipient_denied' };
-    try {
-      const candidate = input.createTransport(policy);
-      if (candidate && guardEmailTransport(candidate) === candidate) transport = candidate;
-    } catch { /* Missing or invalid application adapter pauses the worker. */ }
+  let issue: EmailIssue | undefined;
+  if (requested !== 'capture' && requested !== 'disabled' && requested !== 'test') issue = 'invalid_mode';
+  else if (requested === 'test') {
+    if (!mailbox(from)) issue = 'invalid_sender';
+    else if (!mailbox(allowed)) issue = 'invalid_recipient';
+    else if (!credential) issue = 'missing_credential';
+    else if (!input.createTransport) issue = 'adapter_unavailable';
+    else {
+      const policy: EmailEgressPolicy = recipient => recipient === allowed
+        ? { mode: 'sandbox_direct', environmentTag: 'non_production', intendedRecipient: recipient,
+          recipient, credential, reason: 'store_test_recipient' }
+        : { mode: 'blocked', reason: 'store_recipient_denied' };
+      try {
+        const candidate = input.createTransport(policy);
+        if (!candidate) issue = 'adapter_unconfigured';
+        else if (guardEmailTransport(candidate) !== candidate) issue = 'adapter_unadmitted';
+        else transport = candidate;
+      } catch { issue = 'adapter_failed'; }
+    }
   }
   const mode = requested === 'capture' || requested === 'disabled' ? requested
     : transport ? 'test' : 'unavailable';
 
   return {
     mode,
+    ...(issue ? { issue: { code: issue, fix: fixes[issue] } } : {}),
     async read(key) {
       try {
         const receipt = await receipts.readReceipt(keyFor(key));

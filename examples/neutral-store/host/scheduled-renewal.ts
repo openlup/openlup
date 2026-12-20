@@ -98,7 +98,7 @@ export async function runScheduledRenewal(
     const publicOrigin = options.publicOrigin ?? config.publicOrigin;
     const env = options.email?.env ?? {};
     const createTransport = options.email?.createTransport ?? (env.OPENLUP_EMAIL_MODE === 'test'
-      ? (await loadOwnedEmailModule())?.createOwnedTestEmailTransport : undefined);
+      ? (await loadOwnedEmailModule().catch(() => undefined))?.createOwnedTestEmailTransport : undefined);
     const delivery = createStoreEmailDelivery({ env, receipts, ...(createTransport ? { createTransport } : {}) });
     const dispatch = await createPaidMailHost({
       delivery,
@@ -107,7 +107,8 @@ export async function runScheduledRenewal(
       ...(options.capture ? { capture: options.capture } : {}),
       ...(publicOrigin ? { publicOrigin } : {}),
     }).run();
-    const paidMail = options.diagnostics ? { ...dispatch, emailMode: delivery.mode } : dispatch;
+    const paidMail = options.diagnostics ? { ...dispatch, emailMode: delivery.mode,
+      ...(delivery.issue ? { emailIssue: delivery.issue } : {}) } : dispatch;
     if (!config.renewal.enabled) return {
       kind: 'refused' as const, code: 'disabled', paidMail,
       ...(options.diagnostics ? { diagnostics: { state: 'disabled' as const } } : {}),

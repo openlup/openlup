@@ -335,15 +335,27 @@ The renewal command reads its server environment once per invocation.
 `OPENLUP_EMAIL_MODE` defaults to `capture`. For an authorized test store only,
 `test` requires `OPENLUP_EMAIL_FROM`, one exact
 `OPENLUP_EMAIL_TEST_RECIPIENT` and a runtime secret in
-`OPENLUP_EMAIL_API_KEY`. Return a guarded provider adapter from
-`createOwnedTestEmailTransport` in `owned/email-transport.ts`. Pass the
-supplied policy to the adapter so each send uses the exact address and a
-non-production credential. The default factory returns `null`, which pauses
-test delivery. A configured adapter can send real email. Other addresses
+`OPENLUP_EMAIL_API_KEY`. Set these in the process running the command.
+
+In `owned/email-transport.ts`, replace the `null` default for `sender` in
+`createOwnedTestEmailTransport` with your test provider's `{ providerKind, sendTest }`.
+The factory binds the host policy with `createGuardedEmailTransport`.
+Your `sendTest(message, decision)` must use `message.to` unchanged,
+`decision.credential` and `message.idempotencyKey`. Return the provider's
+`EmailSendResult`. Follow the synthetic sender in `owned/email-transport.test.ts`
+to verify that denied requests never reach your sender. Do not substitute an
+existing transport with its own policy. It could redirect mail before the host
+can check the result.
+
+A configured adapter can send real email to the approved address. Other addresses
 are refused. There is no forwarding or production mode. Missing configuration
 in test mode or an unrecognized mode pauses paid mail before claiming work.
-Use `renewal --diagnostics` with the usual configuration to see
-`paidMail.emailMode`. This command runs the normal renewal pass.
+`renewal --diagnostics` **runs the normal renewal pass**. Check
+`paidMail.emailMode` in the result. If it is `unavailable`,
+`paidMail.emailIssue.code` identifies the first invalid binding and
+`paidMail.emailIssue.fix` names the setting or factory to correct. For example,
+`missing_credential` requires the runtime key and `adapter_unconfigured`
+means the factory still returns `null`.
 
 Set the mode to `disabled` to pause paid mail. Restore `capture` for new local
 receipts. Keep the private mailbox and database intact across changes.
