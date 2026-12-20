@@ -591,3 +591,20 @@ export const systemDiagnosticsResult = z.strictObject({
     notificationOperator: z.boolean(),
   }),
 });
+
+const exceptionCursor = z.strictObject({ dueAt: date, reference: bounded(70) });
+export const exceptionsInput = z.strictObject({
+  scope: z.strictObject({ kind: z.enum(['order', 'customer', 'subscription']), id: guid }).optional(),
+  after: exceptionCursor.optional(),
+  limit: count.max(50).optional(),
+});
+export const exceptionsResult = z.strictObject({
+  items: z.array(exceptionCursor.extend({
+    kind: z.enum(['payment', 'net_review', 'activation', 'delivery', 'stock', 'hold', 'refund', 'document']),
+    orderId: guid.nullable(), customerId: guid.nullable(), subscriptionId: guid.nullable(),
+    team: z.enum(['payments', 'subscriptions', 'fulfillment', 'accounting']),
+    priority: z.enum(['P1', 'P2']),
+    action: z.enum(['inspect_order', 'inspect_customer']),
+  })).max(50),
+  next: exceptionCursor.nullable(),
+});

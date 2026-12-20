@@ -106,6 +106,7 @@ operator.omsAddNote | Add an internal operator note to an order
 operator.omsExportCsv | Export filtered OMS orders as CSV
 operator.omsGetOrderDetail | Read detailed OMS order view and notes
 operator.omsGroupActivation | Retry pending subscription groups or reserve a paid group for refund | Commerce operator record
+operator.exceptionsList | Review support exceptions across orders and subscriptions
 operator.omsListOrders | List and filter OMS orders
 operator.order | Read details for an order
 operator.orders | List orders in the operator console

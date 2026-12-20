@@ -1,3 +1,4 @@
+import { exceptionLink } from './ExceptionsView.ts';
 import { createElement as h, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { act, createBrowserIdentifier, browserIdentifierUnavailable, uncertainAction, type OperationInput, type OperationValue } from '../api.ts';
 import type { Locale } from '../../shared/locales.ts';
@@ -34,6 +35,7 @@ function SubscriptionControls({ sub, busy, locale, send }: {
   const disabled = busy || !input.reason;
   const active = sub.status === 'active';
   return h('div', { className: 'panel' },
+    exceptionLink('subscription', sub.subscriptionId, pl),
     h('p', null, `${sub.subscriptionId} · ${sub.status} · ${sub.cadenceDays} d · ${pl ? 'Następny cykl' : 'Next cycle'}: ${active && sub.nextCycleAt ? sub.nextCycleAt : '—'}`),
     active || sub.status === 'paused' ? h('fieldset', { disabled: busy },
       h('legend', null, pl ? 'Zmień subskrypcję' : 'Change subscription'),
@@ -288,6 +290,7 @@ export function CustomersView({
         h('p', null, (pl ? 'Zgoda na e-mail marketingowy' : 'Marketing email consent') + ' · ',
           detail.consent.marketingEmail === null ? (pl ? 'Nieznana' : 'Unknown')
             : detail.consent.marketingEmail ? (pl ? 'Tak' : 'Yes') : (pl ? 'Nie' : 'No')),
+        exceptionLink('customer', detail.customer.customerId, pl),
         h('a', { href: '?support=' + detail.customer.customerId + '#customers' }, pl ? 'Obsługa klienta' : 'Customer support'),
         h('form', { onSubmit: submitEmailCorrection, 'data-testid': 'customer-email-correction-form' },
           h('label', null,

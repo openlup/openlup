@@ -1,4 +1,5 @@
 import { mailHistory, sendCopy, type MailTools } from './mail-history.ts';
+import { readExceptions } from './support-exceptions.ts';
 import { readRecoveryPage, renewalReview, reviewFor, retryHours, type RecoveryReporting } from './renewal-review.ts';
 import type { OperatorInvitationStore } from '@openlup/platform/identity';
 import type { Pool } from 'pg';
@@ -169,6 +170,16 @@ export function composeAdminPortalActions(input: {
   };
 
   return {
+    'operator.exceptionsList': async (payload, context) => {
+      if (!(await requireOp(context))) return refused('operator_required');
+      const parsed = operatorSchemas.exceptionsInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      try {
+        return success(await readExceptions(pool, parsed.data));
+      } catch {
+        return refused('support_queue_unavailable');
+      }
+    },
     'operator.omsListOrders': async (payload, context) => {
       if (!(await requireOp(context))) return refused('operator_required');
       const parsed = operatorSchemas.omsListOrdersInput.safeParse(payload);
