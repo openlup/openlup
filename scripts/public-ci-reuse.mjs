@@ -170,6 +170,8 @@ export function writePrTestedTree({
   return true;
 }
 
+export const GITHUB_API_TIMEOUT_MS = 20_000;
+
 function createApiGetter(token, fetcher) {
   const headers = {
     Accept: 'application/vnd.github+json',
@@ -181,7 +183,7 @@ function createApiGetter(token, fetcher) {
     try {
       response = await fetcher(`https://api.github.com/repos/${REPOSITORY}${path}`, {
         headers,
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(GITHUB_API_TIMEOUT_MS),
       });
     } catch (error) {
       const detail = error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'network error';

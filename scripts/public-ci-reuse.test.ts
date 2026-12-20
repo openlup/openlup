@@ -7,6 +7,7 @@ import {
   completedMergeGroup,
   completedPullRequestForMergeGroup,
   extractSingleZipEntry,
+  GITHUB_API_TIMEOUT_MS,
   hasSensitiveCiPath,
   PR_TESTED_TREE_ARTIFACT,
   PR_TESTED_TREE_FILENAME,
@@ -518,5 +519,9 @@ describe("exact-tree merge_group reuse", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("keeps a 20-second GitHub API timeout budget for paginated job and artifact fetches", () => {
+    expect(GITHUB_API_TIMEOUT_MS).toBe(20_000);
   });
 });

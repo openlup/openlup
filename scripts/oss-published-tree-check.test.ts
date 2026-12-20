@@ -551,6 +551,15 @@ describe("complete public CI", () => {
     expect(workflowJob("scope-gate")).not.toContain("npm ci");
     expect(workflowJob("scope-gate")).toContain("          fetch-depth: 0\n");
     expect(workflowJob("scope-gate")).toContain("          package-manager-cache: false\n");
+    for (const noInstallJob of ["dco", "self-check"]) {
+      expect(workflowJob(noInstallJob)).not.toContain("npm ci");
+      expect(workflowJob(noInstallJob)).toContain("          package-manager-cache: false\n");
+    }
+    expect(typecheck).toContain("uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0");
+    expect(typecheck).toContain(".context/scratch/tsc");
+    expect(typecheck).toContain("OPENLUP_TYPECHECK_CI_CACHE: '1'");
+    expect(workflowJob("self-check")).toContain("uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0");
+    expect(workflowJob("self-check")).toContain("OPENLUP_NEUTRALITY_CACHE_DIR: ${{ runner.temp }}/openlup-cache/neutrality-v1");
     expect(workflowCommands(typecheck)).toEqual(["npm ci --ignore-scripts --prefer-offline --no-audit --fund=false", "npm run lint", "npm run oss:published-tree -- --typecheck"]);
     expect(workflowCommands(workflowJob("test-prep"))).toEqual([
       "npm ci --ignore-scripts --prefer-offline --no-audit --fund=false",
@@ -1508,6 +1517,15 @@ process.exit(0);
       mkdirSync(join(root, ".git"), { recursive: true });
       expect(resolvePublicTypecheckArgs(root, compiler, "tsconfig.app.json", { CI: "true" }).args).not.toContain("--incremental");
       expect(resolvePublicTypecheckArgs(root, compiler, "tsconfig.app.json", { OPENLUP_PREFLIGHT_NO_CACHE: "1" }).args).not.toContain("--incremental");
+      expect(resolvePublicTypecheckArgs(root, compiler, "tsconfig.app.json", {
+        CI: "true",
+        OPENLUP_TYPECHECK_CI_CACHE: "1",
+      }).args).toContain("--incremental");
+      expect(resolvePublicTypecheckArgs(root, compiler, "tsconfig.app.json", {
+        CI: "true",
+        OPENLUP_TYPECHECK_CI_CACHE: "1",
+        OPENLUP_PREFLIGHT_NO_CACHE: "1",
+      }).args).not.toContain("--incremental");
 
       // Local git checkout enables incremental into .context/scratch/tsc/.
       const expectedFile = join(root, ".context", "scratch", "tsc", "tsconfig.app.json.tsbuildinfo");
