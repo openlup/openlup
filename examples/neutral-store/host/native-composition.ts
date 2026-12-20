@@ -33,10 +33,11 @@ import { admitCareCommand, assertSubscriptionCare, nativePauseChoices, type Subs
 import { isRecord } from '../shared/offer.ts';
 import { careTransaction, checkCareRevision, CareRefusal, readAccountRenewal } from './account-renewal.ts';
 import { composeOperatorRecovery } from './operator-recovery.ts';
-import { composeAuthenticatedRecovery } from './authenticated-recovery.ts';
+import { composeAuthenticatedRecovery, composeSandboxDunningRetry } from './authenticated-recovery.ts';
 import pg from 'pg';
 import type { StoreConfig } from '../shared/config.ts';
 import type { OwnedPaymentElement } from '../shared/payment-element.ts';
+import { assertReminderSchedule } from './checkout-reminders.ts';
 import { readCheckoutRecoveryReminderSchedule } from '@openlup/platform/commerce/server';
 import { createPostgresStockAvailability, readRenewalStockProtectionPolicy } from '@openlup/platform/inventory';
 import { createStoreEmailDelivery, type StoreEmailOptions } from './email-delivery.ts';
@@ -334,6 +335,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     onQuoteDiagnostic?: import('./quote-composition.ts').QuoteDiagnosticSink;
     readinessJobs?: boolean;
     savedCartPool?: pg.Pool;
+    recoveryReporting?: import('./renewal-review.ts').RecoveryReporting;
     requesterKey?: (request: IncomingMessage) => string | undefined;
     taxAdapter?: TaxCalculationPortV1;
     captureDirectory?: string;
@@ -431,14 +433,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       if (installed.revision !== expected.revision || installed.renewalProtectionDays !== expected.renewalProtectionDays) {
         throw new Error('starter_installed_policy_drift');
       }
-      const expectedReminders = config.checkoutRecoveryReminders;
-      if (reminders.revision !== expectedReminders.revision
-        || ['abandonedCart', 'checkoutRecovery'].some(key => {
-          const field = key as 'abandonedCart' | 'checkoutRecovery';
-          return reminders[field].length !== expectedReminders[field].length
-            || reminders[field].some((wave, i) => wave.stage !== expectedReminders[field][i]?.stage
-              || wave.afterHours !== expectedReminders[field][i]?.afterHours);
-        })) throw new Error('starter_installed_policy_drift');
+      assertReminderSchedule(config, reminders);
     }
     if (!(await pool.query("SELECT to_regprocedure('public.invoicing_capture_duty_with_buyer(text,text,uuid,uuid,jsonb,timestamp with time zone)') IS NOT NULL AS ready")).rows[0]?.ready)
       throw new Error('starter_billing_installation_required');
@@ -772,6 +767,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     return auth.ok && auth.principalId.toLowerCase() === context.actor.operatorRef?.toLowerCase();
   }, quoteAcceptanceKeyring));
   Object.assign(actions, composeAdminPortalActions({
+    ...(sandboxWrites && config.renewal.enabled ? { sandboxRetriesOnly: true, retryDunning: composeSandboxDunningRetry(pool, config) } : {}),
+    ...(options?.recoveryReporting ? { recoveryReporting: options.recoveryReporting } : {}),
     pool,
     resolveCatalogue: storefront.resolveCatalogue,
     sessions,
@@ -858,7 +855,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       subscriptionControl: await createPostgresCustomerSubscriptionSnapshotPort(db).getSnapshot(),
     }));
     // Release the actor transaction before the projection borrows this pool.
-    const renewal = actor && await readAccountRenewal(pool, { principalId: actor.actorId, clientId: actor.clientId });
+    const renewal = actor && await readAccountRenewal(pool, { principalId: actor.actorId, clientId: actor.clientId,
+      sandboxRetriesOnly: sandboxWrites && config.renewal.enabled });
     const ids = renewal ? renewal.subscriptions.map(row => String(row.subscriptionId)) : [];
     const cards = actor && await readCardBindings(pool, { principalId: actor.actorId, clientId: actor.clientId }, ids, cardSetup?.provider);
     const offers = actor && await offerAcceptor(pool, context.config.renewal.subscriptionCare).readPresentations({

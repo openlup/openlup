@@ -1,7 +1,8 @@
+import { reminderCapabilities, reminderSuppression } from './checkout-reminders.ts';
 import { postPurchaseHandlers, postPurchaseEvents } from './post-purchase-mail.ts';
 import { checkoutContact, contactOrder, signedBody } from './order-mail.ts';
 import { isPolish, resolveLocale as configuredLocale } from '../shared/locales.ts';
-import { hashCheckoutRecoveryToken, createPostgresBuyerCheckoutLinkPort, createPostgresCheckoutRecoveryWaves, createPostgresOperatorCheckoutLinkStore, createOutboxCheckoutRecoveryEmailHandler, createOutboxCheckoutExpiredEmailHandler, createOutboxPaymentFailedEmailHandler } from '@openlup/platform/commerce/server';
+import { outboxCheckoutRecoveryEmailDescriptor, hashCheckoutRecoveryToken, createPostgresBuyerCheckoutLinkPort, createPostgresCheckoutRecoveryWaves, createPostgresOperatorCheckoutLinkStore, createOutboxCheckoutRecoveryEmailHandler, createOutboxCheckoutExpiredEmailHandler, createOutboxPaymentFailedEmailHandler } from '@openlup/platform/commerce/server';
 import type { OrderPaymentLifecyclePort } from '@openlup/platform/commerce';
 import { createPostgresPlatformJobRunLedger } from '@openlup/platform/job-ledger';
 import { createCheckoutRecoveryWaveJob } from '@openlup/platform/composition';
@@ -24,7 +25,7 @@ import { purchaseReceipt } from './acquisition-predecessors.ts';
 import { purchaseLabel } from '../shared/offer.ts';
 import { assertRenewalConfig } from '../shared/renewal-config.ts';
 import { composeSizedPaidEmailNote } from './editor-mail.ts';
-import type { StoreEmailDelivery } from './email-delivery.ts';
+import type { EmailAuthorization, StoreEmailDelivery } from './email-delivery.ts';
 import { createPaidMailArtifacts, paidMailKey, type PaidMailArtifactV1 } from './paid-mail-artifact.ts';
 import { createPrivateCapture, type PrivateCapture } from './private-capture.ts';
 import { resolveOrderDestinationSubdivision } from './us-exclusive-tax.ts';
@@ -334,14 +335,19 @@ export function checkoutRecoveryIsFinal(input: { reminderHours: number; stage?: 
 export async function runCheckoutRecovery(input: { executor: import('pg').Pool; config: StoreConfig; publicOrigin: string;
   capture?: PrivateCapture; now?: string; enabled?: boolean; delivery?: StoreEmailDelivery }) {
   const { executor, config } = input, at = input.now ?? new Date().toISOString(), schedule = checkoutRecoverySchedule;
-  const policy = checkoutWavePolicy;
+  const mode = input.delivery?.mode;
+  if (mode === 'test' && !input.delivery?.testProfile) throw new Error('starter_checkout_mail_profile_required');
+  const policy = { ...checkoutWavePolicy, profile: input.delivery?.testProfile ?? checkoutWavePolicy.profile };
+  const enabled = input.enabled ?? schedule.enabled;
+  const reminders = enabled ? await reminderCapabilities(executor, config, policy) : undefined;
   const waves = createPostgresCheckoutRecoveryWaves(executor, policy);
   const capture = input.capture ?? createPrivateCapture();
-  const job = createCheckoutRecoveryWaveJob({ enabled: () => input.enabled ?? schedule.enabled,
+  const job = createCheckoutRecoveryWaveJob({ enabled: () => enabled,
     jobName: `starter-checkout:${config.id}`, leaseSeconds: schedule.leaseSeconds, batchSize: schedule.batchSize,
     async bind() { return { ledger: createPostgresPlatformJobRunLedger(executor, {
       releaseCorrelation: () => ({ artifact: 'local-candidate' }), defaultFailureReason: 'checkout_recovery_failed' }),
-      enqueue: waves.enqueue }; } });
+      enqueue: mode === 'disabled' || mode === 'unavailable'
+        ? async () => ({ enqueued_1h: 0, enqueued_20h: 0 }) : waves.enqueue }; } });
   const enqueued = await job({ triggerKind: 'scheduler', invocationSource: 'local-demonstration' }, at);
   if ('skipped' in enqueued && enqueued.skipped || !enqueued.ok) return { enqueued };
   const expired = await waves.expire(schedule.batchSize, at);
@@ -371,7 +377,7 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
   };
   type CheckoutNotice = 'checkout_recovery' | 'checkout_expired' | 'payment_failed' | 'order_cancelled';
   const send = async (send: { to: string; orderId: string; recoveryToken?: string | null; outboxEventId: string;
-    locale?: Locale; signal: AbortSignal; linkSource?: string }, kind: CheckoutNotice, final = false) => {
+    locale?: Locale; signal: AbortSignal; linkSource?: string }, kind: CheckoutNotice, final = false, authorize?: EmailAuthorization) => {
     send.signal.throwIfAborted();
     const id = uuidFromOrderRef(send.orderId);
     const order = (await executor.query(`SELECT o.currency_code,o.total_amount_minor,i.channel_key,root.id AS contact_id
@@ -407,9 +413,12 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
       templateReference: `template:${kind}:${language}`, orderId: send.orderId, recipient: send.to, locale: language,
       subject, body, recoveryUrl: send.recoveryToken ? url.href : null };
     const write = () => capture.writeOnce(messageKey, message);
-    if (!input.delivery) await write();
-    else {
-      const result = await input.delivery.send(message, write, send.signal);
+    if (!input.delivery) {
+      if (authorize && await authorize() !== true) return { ok: false, messageId: null, httpStatus: 0,
+        providerError: 'checkout_suppressed', aborted: false };
+      await write();
+    } else {
+      const result = await input.delivery.send(message, write, send.signal, authorize);
       if (result.state !== 'accepted' && result.state !== 'captured') return { ok: false, messageId: null,
         httpStatus: 0, providerError: 'starter_checkout_mail_' + result.state, aborted: send.signal.aborted };
     }
@@ -417,7 +426,7 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
   };
   const email: TransactionalEmailPort<Locale> = {
     findExistingSend: async (_template, eventId) => existing(eventId),
-    sendCheckoutRecovery: value => send(value, 'checkout_recovery', checkoutRecoveryIsFinal(value)),
+    sendCheckoutRecovery: refuse,
     sendCheckoutExpiredNotice: value => send(value, 'checkout_expired'),
     sendPaymentFailedNotice: value => send(value, 'payment_failed'),
     sendReturnApprovedNotice: refuse, sendReturnRejectedNotice: refuse, sendOrderConfirmation: refuse,
@@ -431,9 +440,12 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
       ? { ok: true, data: parsed.data } : { ok: false, outcome: { kind: 'discard', reason: 'invalid_payload' } }; },
     mapSendOutcome: outcome => outcome.ok ? { kind: 'processed' } : { kind: 'retry', reason: outcome.providerError ?? 'checkout_capture_failed' },
   };
-  const automatic = createOutboxCheckoutRecoveryEmailHandler({ runtime,
-    emailPort: withCheckoutRecoverySendEvidence(email, waves), recipientPort: recipients, lifecyclePort: lifecycle });
-  const operator = createOutboxCheckoutRecoveryEmailHandler({ runtime, emailPort: email, recipientPort: recipients, lifecyclePort: lifecycle });
+  const recoveryHandler = (requested: boolean, authorize: EmailAuthorization) => {
+    const port: typeof email = { ...email,
+      sendCheckoutRecovery: value => send(value, 'checkout_recovery', checkoutRecoveryIsFinal(value), authorize) };
+    return createOutboxCheckoutRecoveryEmailHandler({ runtime, recipientPort: recipients, lifecyclePort: lifecycle,
+      emailPort: requested ? port : withCheckoutRecoverySendEvidence(port, waves) });
+  };
   const expiredHandler = createOutboxCheckoutExpiredEmailHandler({ runtime, emailPort: email, recipientPort: recipients, lifecyclePort: lifecycle });
   const failedHandler = createOutboxPaymentFailedEmailHandler({ runtime, emailPort: email, recipientPort: recipients, lifecyclePort: lifecycle });
   const checked = (handler: typeof expiredHandler): typeof expiredHandler => ({ ...handler, async handle(row, signal) {
@@ -442,18 +454,43 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
     return handler.handle(row, signal);
   } });
   const registry = uniqueRegistry([
-    { ...automatic, async handle(row, signal) {
+    { ...outboxCheckoutRecoveryEmailDescriptor, async handle(row, signal) {
       const operatorIssued = row.metadata.source === 'admin_payment_link';
       const buyerRequested = row.metadata.source === 'buyer_payment_link';
-      const gate = buyerRequested ? await createPostgresBuyerCheckoutLinkPort(executor,{ lifetimeMs: sandboxRecoveryPolicy.buyerLifetimeMs, sendBucketMs: sandboxRecoveryPolicy.buyerSendBucketMs }).authorize(row.id,String(row.metadata.claimToken))
-        : operatorIssued ? await createPostgresOperatorCheckoutLinkStore(executor).authorize(row.id, String(row.metadata.claimToken))
-        : await waves.authorize(row.id, String(row.metadata.claimToken));
-      if (!gate.authorized) return gate.reason === 'checkout_recovery_no_longer_allowed'
-        ? { kind: 'retry' as const, reason: gate.reason }
-        : { kind: 'processed' as const, detail: { skipped: gate.reason ?? 'not_authorized' } };
-      // Reclaimed automatic mail must restore confirmed evidence even when the private send already exists.
-      if (!operatorIssued && !buyerRequested && await existing(row.id)) await waves.recordConfirmedSend(row.id, key(row.id));
-      return (operatorIssued || buyerRequested ? operator : automatic).handle(row, signal);
+      const requested = operatorIssued || buyerRequested;
+      if (row.aggregate_type !== 'commerce_order' || row.payload.orderId !== row.aggregate_id
+        || operatorIssued !== (row.payload.operatorIssued === true) || buyerRequested !== (row.payload.buyerRequested === true)
+        || (!requested && row.metadata.source !== 'checkout_recovery_waves'))
+        return { kind: 'discard', reason: 'invalid_checkout_event' };
+      if (!requested && row.metadata.deliveryProfile !== policy.profile)
+        return { kind: 'processed', detail: { skipped: 'reminder_profile_changed' } };
+      const port = buyerRequested ? createPostgresBuyerCheckoutLinkPort(executor, {
+        lifetimeMs: sandboxRecoveryPolicy.buyerLifetimeMs, sendBucketMs: sandboxRecoveryPolicy.buyerSendBucketMs })
+        : operatorIssued ? createPostgresOperatorCheckoutLinkStore(executor) : waves;
+      const gate = () => port.authorize(row.id, String(row.metadata.claimToken));
+      const admission = await gate();
+      if (!admission.authorized) return admission.reason === 'checkout_recovery_no_longer_allowed'
+        ? { kind: 'retry', reason: admission.reason }
+        : { kind: 'processed', detail: { skipped: admission.reason ?? 'not_authorized' } };
+      // Restore evidence after a send whose outbox acknowledgement was lost.
+      if (!requested && await existing(row.id)) await waves.recordConfirmedSend(row.id, key(row.id));
+      let skipped = await reminderSuppression(executor, row.aggregate_id, requested);
+      if (skipped) return { kind: 'processed', detail: { skipped } };
+      const handler = recoveryHandler(requested, async () => {
+        skipped = await reminderSuppression(executor, row.aggregate_id, requested);
+        if (!skipped) {
+          const fresh = await gate();
+          if (!fresh.authorized) skipped = fresh.reason ?? 'not_authorized';
+        }
+        return skipped === 'checkout_recovery_no_longer_allowed' ? 'defer' : !skipped;
+      });
+      const outcome = await handler.handle(row, signal);
+      if (skipped === 'checkout_recovery_no_longer_allowed') return { kind: 'retry', reason: skipped };
+      if (skipped) return { kind: 'processed', detail: { skipped } };
+      if (outcome.kind === 'processed' && !outcome.detail) {
+        return { kind: 'processed', detail: { email: mode === 'test' ? 'accepted' : 'captured' } };
+      }
+      return outcome;
     } }, checked(expiredHandler), checked(failedHandler),
     { eventType: cancellation, timeoutMs: 10_000, async handle(row, signal) {
       const id = row.aggregate_id;
@@ -469,11 +506,10 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
         outboxEventId: row.id, signal, locale: locale(recipient.country) }, 'order_cancelled'));
     } },
   ]);
-  const mode = input.delivery?.mode;
   const delivered = await runOutboxDispatchWorker({ store: createPostgresOutboxStore(executor), registry,
     beforeBatch: async () => mode === 'disabled' || mode === 'unavailable'
       ? { allowed: false, reason: 'starter_checkout_mail_' + mode } : { allowed: true },
     knownEventTypes,
     config: { ...readOutboxDispatchConfig({}), batchSize: schedule.batchSize, softBudgetMs: schedule.softBudgetMs }, logger: { warn: () => {}, error: () => {} } });
-  return { enqueued, expired, initial, reconciled, delivered, ...(mode ? { emailMode: mode } : {}) };
+  return { enqueued, expired, initial, reconciled, delivered, reminders, ...(mode ? { emailMode: mode } : {}) };
 }

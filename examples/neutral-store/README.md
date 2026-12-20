@@ -375,8 +375,10 @@ A missing time needs review. A queued retry still awaits a result.
 
 `composeAdminPortalActions` in `host/admin-composition.ts` takes separate
 bindings for retries, return refunds, privacy export approval, erasure,
-invitations and staff removal. The native starter keeps those writes unavailable
-until connected. To disable one, remove its binding, restart and reload the
+invitations and staff removal. The [sandbox retry](#recover-one-unpaid-renewal)
+is connected when sandbox writes and renewal processing are enabled. The other
+writes remain unavailable until connected. To disable a custom action, remove
+its binding, restart and reload the
 workspace. Check that the corresponding control explains why it is unavailable.
 The fixture simulates these integrations.
 
@@ -896,6 +898,20 @@ is no automatic retry or operator retry button for it. If an attempt is pending
 or its outcome is uncertain, reconcile that exact attempt with the provider
 before taking any further action. Never initiate a second payment to test it.
 
+The US test profile cannot reuse its tax calculation for a retry. The
+calculation expires after one hour. Even the shortest retry delay starts
+one hour after refusal. The pending tax transaction belongs to the original
+calculation. A replacement quote cannot be substituted in place. The scheduled
+provider path also lacks an authorized retry binding for this card.
+Changing the retry schedule cannot unlock collection.
+
+Use the original renewal reference to reconcile the provider account, attempt,
+currency, authorized amount, destination and tax calculation. Verify the actual
+capture time with the provider. A timestamp adjusted for tax posting cannot
+prove timely capture. Escalate a late success or missing evidence for payment
+and tax review. A changed amount or authorization requires applicable new
+confirmation before any charge. The starter has no automatic path for that case.
+
 For a stock, delivery or tax block, check availability, the prior delivery or
 the calculation respectively. A deferral before an operation exists appears
 only in the worker result. A customer may need to confirm payment or update a
@@ -908,12 +924,109 @@ Install the ordered SQL through `20261219231801_subscription_retry_decision`
 before updating this host. The projection uses existing receipts and verified
 outcomes. It sends no messages and enables no new provider or collection path.
 
+### Recover one unpaid renewal
+
+1. In a disposable sandbox, enable renewal processing in
+   [the owned renewal configuration](owned/renewal.config.ts). For a rehearsal,
+   set `sandbox.initial` to `declined` and `sandbox.retry` to `succeeded`.
+   Restart the host and schedule the [renewal pass](#private-paid-order-receipts)
+   for the same configuration. The three entries in `retryBackoffHours` are
+   delays after consecutive failures. With database policy authority, the
+   worker and screens use the installed `subscription_retry_schedule`. The
+   recorded next eligible time includes any quarantine. The starter hides
+   that date when the simulator cannot use the frozen authorization, payer
+   or current method evidence. A missing payer reference is allowed.
+   Unavailable methods leave retry slots open for other orders.
+   A change to the method or its evidence before preparation blocks the
+   stale request. After preparation, dispatch uses the evidence recorded
+   on that attempt.
+2. Open the private recovery link from the [care pass](../../packages/core/docs/guide/how-to/build/customize-the-starter.md#run-a-bounded-background-pass)
+   and sign in as the buyer. Check the subscription, order, amount, failures
+   and next eligible time. Confirming requests one retry on that order and
+   may bring the attempt forward. An expired link needs a fresh notice.
+   If a method is unavailable, use trusted setup for this agreement or contact
+   support. Changing an account default does not authorize an unpaid renewal.
+3. In **Dunning & Failed Renewals**, match the renewal reference. **Retry
+   renewal** submits the displayed attempt on a due gross sandbox renewal.
+   The server rechecks the mandate and stock, commits the preparation and
+   readback lease, then dispatches only if it won. If stock evidence or
+   the lease expires while waiting on locks, the server rolls back the
+   attempt. The preparation receipt uses `operator-dunning:<principal>:<obligation>:<sequence>`. Custom handlers
+   retain `operator-dunning:<obligation>:<sequence>`. Customer confirmation
+   and the scheduled job use the same obligation.
+4. Refresh after another renewal pass. While the payment is pending, check
+   the existing attempt even if the request lost its reply. Run the renewal
+   command with `--diagnostics` for the worker's next step. A prepared retry
+   never dispatches again. A confirmed capture settles the original order,
+   which the paid fulfillment handler can hand off once. This demonstration
+   does not send a parcel or activate provider retries.
+
 The [notice binder](host/lifecycle-notices.ts) renders copy for every
 configured locale through the separately owned private capture module and M04 receipt owner.
 It preserves one artifact and frozen token expiry per native notice command;
 access-grant references contain the native token UUID. The [mounted care command](../../packages/core/docs/guide/how-to/build/customize-the-starter.md#run-a-bounded-background-pass) uses this binder. No parallel
 subscription-notice outbox handler is registered. The separate paid-order
 handler below does not dispatch subscription notices. Signed opt-out retains its separate pending binding. The care command also selects native reminders, at-risk warnings and operator escalation with owned timing and caps; it activates no other retention planner.
+
+A payment retry and a message retry have separate clocks. A temporary delivery
+failure reschedules only the message. Before binding a repair link and again
+before sending, the worker checks the lease and current case. It skips a stale
+failure or exhaustion alert after payment, cancellation or a newer attempt.
+A case has one exhaustion notice. A later failed replacement cannot reuse it.
+The host omits a native retry date when payment requires customer action or the
+installed database lacks `subscription_retry_decision`. If a pending failure
+message no longer matches the saved body, binding fails before transport.
+Check the case and delivery receipt before handling an expired lease. Once a
+transport accepts a message it cannot be recalled. Keep its idempotency key
+when reconciling a lost reply. Recovery uses one confirmation per case, subject
+to the existing recipient policy and freshness window.
+
+### Reconcile failed renewals
+
+This optional read uses the [settlement reader](../../packages/core/docs/guide/concepts/orders.md#read-a-bounded-settlement-report).
+In the server options to `composeNativeBindings`, supply `recoveryReporting`
+with a dedicated read-only `pool` for the same installation and a trusted
+`scope` containing the installation, provider, mode and provider account.
+For a local simulation use `{ installation: 'demo', provider: 'sandbox', mode: 'test' }`.
+The host owns the pool. In addition to settlement reads, grant that reporting
+role read access to retry obligations, receipts and dunning cases, execution
+of `subscription_retry_decision` and `SELECT (id, payment_id)` on
+`public.payment_provider_states`. Include the corresponding rows in its read
+policy for that table, `payment_provider_attempts` and
+`payment_provider_attempt_evidence`. Keep reporting access separate from the
+storefront role. Ensure row-level policies permit this role to read all settlement
+evidence for the installation. A filtered result can conceal a refund. Test the
+role against a known refunded order before using the report.
+
+As an administrator call `operator.dunningList` with
+`{ "includeRecovery": true, "page": 1, "pageSize": 25 }`. If you receive
+`starter_recovery_reporting_required`, configure the reporting pool first.
+For `starter_recovery_report_unavailable`, check its access and retry the
+read. Omit `includeRecovery` to keep the ordinary work list.
+
+- Use `recovery.totalCount` to page through all original retry obligations.
+  The work list has a separate count and includes earlier preflight blocks.
+  Match each `obligationId` to one renewal reference and one order.
+- Compare `recovery.pageTotals` with the returned `recovery.obligations` by
+  first failure cause, settlement channel, currency and state. A webhook cause
+  comes from the verified, processed event for the original failed attempt.
+  Missing or mismatched evidence leaves the cause `unclassified`. A later
+  attempt or settlement does not change the first failure cause. Amounts are
+  decimal strings in minor units. Age starts at the first decline. Each page
+  reads one snapshot of at most 100 obligations. Refresh by replacing that page.
+  This is offset paging. Concurrent changes may duplicate or omit obligations
+  across pages. Do not sum pages during writes. Use a stable reporting snapshot
+  for a complete reconciliation and verify unique IDs against the count.
+- `outstanding` and `exhausted` are unpaid. Exhaustion stops automatic attempts
+  and can still accept a late payment. Keep paused and cancelled cases separate.
+  `unresolved` includes attempts under review, missing cases and payments outside
+  the configured scope. Check the original order before acting.
+- Count only `recovered` and `operator_assisted` as observed payments in the
+  configured scope. The latter requires a successful recovery linked to the
+  exact operator retry preparation. The starter cannot identify offline
+  write-offs or attribute a payment to a particular email. A later refund
+  leaves the original amount visible. `refundedMinor` and `afterRefundMinor`
+  stay null when any balance in the group lacks consistent evidence.
 
 ### Private paid-order receipts
 
@@ -1007,8 +1120,10 @@ a delivery claim.
 `host/paid-mail.ts` composes the native job lease, first/final wave producer,
 canonical expiry and initial-checkout sweeps, reconciliation and the existing
 outbox handlers. Private messages reuse the atomic local capture protocol.
-When the schedule has a first wave, only its confirmed capture in the selected
-profile qualifies the final wave; a last-only schedule has no predecessor gate.
+Preview [checkout reminder rules](docs/ownership.md#checkout-reminders) with
+`./lifecycle checkout-recovery --configuration supplements --preview`. Draft
+marketing stays disabled. When a first wave is configured, only a confirmed
+send in the selected profile qualifies the final wave.
 Checkout expiry links inspect the source and recovery lineage. Live pending-order
 links support original-order sandbox continuation payment. Dedicated token pay,
 exact cookie-authorized inline retry and the embedded-browser buyer-link control

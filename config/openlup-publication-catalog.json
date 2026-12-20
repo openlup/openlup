@@ -2118,6 +2118,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/checkout-reminders.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/client-builds.ts",
       "class": "public-output"
     },

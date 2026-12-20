@@ -1562,7 +1562,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     let origin = credential.orderRef;
     const recovered = credential.token ? await ask({ operation: 'checkout.recovery', input: { token: credential.token, action: 'inspect' } }) : undefined;
     if (recovered === null) return noAnswer;
-    if (recovered && !recovered.ok && loop) return refuseRead(recovered.code);
+    if (recovered && !recovered.ok && (loop || recovered.code === 'starter_recovery_payment_unresolved')) return refuseRead(recovered.code);
     if (recovered?.ok && isRecord(recovered.value)) {
       const value = recovered.value;
       const lineage = recoveryLineage(value, credential.orderRef);

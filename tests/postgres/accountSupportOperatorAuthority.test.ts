@@ -70,6 +70,7 @@ it("admin dunning lists only unresolved renewals, with the recorded retry schedu
       if (claimRetry) {
         const prepared = await call(h.pool, "subscription_retry_prepare", [operationId, prepareKey, request({ ...f, original })]);
         expect(prepared.execute).toBe(true);
+        expect(prepareKey).toBe(`operator-dunning:${prepared.obligationId}:${prepared.attemptSequence}`);
         queued++;
       }
       return { ok: true, queued: true, status: "pending" };

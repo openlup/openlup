@@ -1266,3 +1266,12 @@ test('payment snapshots carry safe order summary on redirect, recreate and attem
     assert.deepEqual(payment.order?.total, total);
   });
 });
+
+test('unresolved prior payment keeps the expired checkout away from another purchase', async t => {
+  const { flow } = harness(t, { entry: { kind: 'completion' }, credential: { token: 'token-1' },
+    replies: { 'checkout.recovery': [{ ok: false, code: 'starter_recovery_payment_unresolved' }] } });
+  flow.begin();
+  await settle();
+  const payment = flow.getSnapshot().payment;
+  assert.deepEqual(payment.kind === 'refused' && [payment.code, payment.next], ['starter_recovery_payment_unresolved', null]);
+});

@@ -34,6 +34,21 @@ async function report(db: pg.PoolClient, binding: string | null) {
       count(*)::int AS count, min(available_at) FILTER
         (WHERE status IN ('pending','processing','failed') AND available_at<=now()) AS "oldestDueAt"
     FROM public.outbox_events WHERE event_type='commerce.order.paid.email' GROUP BY 1 ORDER BY 1`);
+  // Attribute each converted order to its latest confirmed automated wave only.
+  const { rows: checkoutRecovery } = await db.query(`WITH waves AS (
+      SELECT CASE e.payload->>'stage' WHEN 'first' THEN 'first' WHEN 'last' THEN 'last' ELSE 'legacy' END AS stage,
+        CASE WHEN r.state='accepted' AND e.metadata->>'deliveryProfile'='starter_capture' THEN 'captured'
+          WHEN r.state='accepted' THEN 'accepted'
+          WHEN e.metadata ? 'skipped' THEN 'suppressed'
+          WHEN e.metadata->>'email' IN ('accepted','captured') THEN e.metadata->>'email' ELSE e.status END AS outcome,
+        r.accepted_at, o.paid_at,
+        row_number() OVER (PARTITION BY e.aggregate_id ORDER BY r.accepted_at DESC NULLS LAST,e.id) AS position
+      FROM public.outbox_events e JOIN public.commerce_orders o ON o.id=e.aggregate_id
+      LEFT JOIN public.transactional_delivery_receipts r ON r.idempotency_key='checkout-reminder:'||e.id AND r.state='accepted'
+      WHERE e.event_type='commerce.checkout_recovery' AND e.metadata->>'source'='checkout_recovery_waves')
+    SELECT stage,outcome,count(*)::int AS count,
+      count(*) FILTER (WHERE position=1 AND paid_at>=accepted_at)::int AS "paidAfterWave"
+    FROM waves GROUP BY stage,outcome ORDER BY stage,outcome`);
   const { rows } = await db.query(`WITH receipts AS (${accepted})
     SELECT starts_with(r.delivery_reference,$1||':') IS TRUE AS selected, CASE
       WHEN r.copies>1 THEN 'ambiguous'
@@ -53,7 +68,7 @@ async function report(db: pg.PoolClient, binding: string | null) {
   const pending = rows.filter(row => ['delayed','sent','accepted','unknown','ambiguous'].includes(row.state));
   const oldest = (selected: boolean) => pending.filter(row => row.selected === selected)
     .map(row => row.oldest.toISOString()).sort()[0] ?? null;
-  return { ...health, paidQueue, bindingSelected: binding !== null,
+  return { ...health, paidQueue, checkoutRecovery, bindingSelected: binding !== null,
     observations: rows.filter(row => row.selected).map(({ state, count, oldest }) => ({ state, count, oldest })),
     oldestOutstandingAt: oldest(true), oldestUnmatchedAt: oldest(false),
     unmatchedOutstanding: pending.reduce((total, row) => total + (row.selected ? 0 : row.count), 0) };

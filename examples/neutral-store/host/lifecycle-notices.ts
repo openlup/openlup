@@ -165,12 +165,12 @@ export function createLifecycleNoticeHost(input: {
         || !sameId(record.operationId, current ? String(current.operation_id) : null)
         || !sameId(record.orderId, current ? String(current.order_id) : null)
         || !sameId(record.obligationId, current ? String(current.obligation_id) : null))) return fail();
-      // Re-render an unaccepted reminder. Only an identical private capture may be retried.
-      if (!record || upcoming) {
-        // A reclaimed command cannot regenerate missing private bearer material.
-        if (needsToken && Number(current?.attempt_count) !== 1) return fail();
-        let token: string | null = null, expiresAt: string | null = null;
-        if (needsToken) {
+      // A pending failure can outlive its retry permission. Re-render with
+      // the frozen token and compare before reusing the captured command.
+      if (!record || upcoming || kind === 'payment_failed') {
+        let token = record?.token ?? null, expiresAt = record?.expiresAt ?? null;
+        if (needsToken && !record) {
+          if (Number(current?.attempt_count) !== 1) return fail();
           if (notice.kind === 'payment_recovery') {
             const path = new URL(String(current?.recovery_url_path), input.publicOrigin);
             token = path.searchParams.get('token');
@@ -272,7 +272,7 @@ export function createLifecycleNoticeHost(input: {
             ? 'Anulowanie weszło w życie — żadne kolejne opłaty cykliczne nie zostaną pobrane dla tej subskrypcji.'
             : 'Cancellation confirmed — no further recurring charges will be made for this subscription.');
         }
-        if (typeof payload.nextRetryAt === 'string') lines.push(`${copy.retry}: ${new Intl.DateTimeFormat(locale, {
+        if (typeof payload.nextRetryAt === 'string' && Date.parse(payload.nextRetryAt) > Date.now()) lines.push(`${copy.retry}: ${new Intl.DateTimeFormat(locale, {
           timeZone: config.market.timezone, dateStyle: 'long' }).format(new Date(payload.nextRetryAt))}`);
         if (notice.kind === 'subscription.address_changed') lines.push(payload.outcome === 'applied' ? copy.addressApplied
           : payload.outcome === 'applied_from_next_parcel' ? copy.addressNextParcel : copy.address);
@@ -286,25 +286,29 @@ export function createLifecycleNoticeHost(input: {
           if (typeof payload.cause === 'string') lines.push(`${copy.cause}: ${payload.cause === 'missing' ? copy.methodMissing : copy.cannotRecur}`);
         }
         if (url) lines.push(`${copy.repair}: ${url.href}`, `${copy.expires}: ${expiresAt}`);
-        record = { schemaVersion: 1, kind, messageKey: notice.messageKey, noticeId: notice.id,
-          subscriptionId: notice.subscriptionId, clientId: notice.clientId,
-          caseId: current ? String(current.case_id) : null, operationId: current ? String(current.operation_id) : null,
-          orderId: current ? String(current.order_id) : null,
-          obligationId: current ? String(current.obligation_id) : null, token, recoveryUrl: url?.href ?? null, expiresAt, recipient: recipient.email,
-          recipientReference: `client:${notice.clientId}`, templateReference: `template:${notice.templateSlug}:${locale}`,
-          locale, subject, body: lines.join('\n') };
-        if (existing && upcoming) {
-          if (existing.recipientReference !== record.recipientReference
-            || existing.templateReference !== `template:${notice.templateSlug}:${existing.locale}`) return fail();
-          if (existing.recipient !== record.recipient || existing.locale !== record.locale
-            || existing.subject !== record.subject || existing.body !== record.body) {
-            throw new ObsoleteUpcomingCapture('starter_upcoming_capture_obsolete');
+        if (record && !upcoming) {
+          if (record.body !== lines.join('\n')) return fail();
+        } else {
+          record = { schemaVersion: 1, kind, messageKey: notice.messageKey, noticeId: notice.id,
+            subscriptionId: notice.subscriptionId, clientId: notice.clientId,
+            caseId: current ? String(current.case_id) : null, operationId: current ? String(current.operation_id) : null,
+            orderId: current ? String(current.order_id) : null,
+            obligationId: current ? String(current.obligation_id) : null, token, recoveryUrl: url?.href ?? null, expiresAt, recipient: recipient.email,
+            recipientReference: `client:${notice.clientId}`, templateReference: `template:${notice.templateSlug}:${locale}`,
+            locale, subject, body: lines.join('\n') };
+          if (existing && upcoming) {
+            if (existing.recipientReference !== record.recipientReference
+              || existing.templateReference !== `template:${notice.templateSlug}:${existing.locale}`) return fail();
+            if (existing.recipient !== record.recipient || existing.locale !== record.locale
+              || existing.subject !== record.subject || existing.body !== record.body) {
+              throw new ObsoleteUpcomingCapture('starter_upcoming_capture_obsolete');
+            }
           }
+          if (!existing) await capture.writeOnce(notice.messageKey, record);
+          const committed = existing ?? await capture.read(notice.messageKey);
+          if (!committed) return fail();
+          if (Object.keys(record).some(key => committed[key as keyof NoticeArtifactV1] !== record![key as keyof NoticeArtifactV1])) return fail();
         }
-        if (!existing) await capture.writeOnce(notice.messageKey, record);
-        const committed = existing ?? await capture.read(notice.messageKey);
-        if (!committed) return fail();
-        if (Object.keys(record).some(key => committed[key as keyof NoticeArtifactV1] !== record![key as keyof NoticeArtifactV1])) return fail();
       }
       let tokenId: string | undefined;
       if (needsToken) {

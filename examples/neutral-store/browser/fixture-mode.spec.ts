@@ -1443,7 +1443,8 @@ test.describe(() => {
 
     test('reviews the unpaid renewal and reconciles one lost authorization in both views', async ({ page }) => {
       const orderRef = randomUUID(), subscriptionRef = randomUUID();
-      const renewal = { orderRef, subscriptionRef, total: { currency: 'USD', amountMinor: 2731 } };
+      const renewal = { orderRef, subscriptionRef, total: { currency: 'USD', amountMinor: 2731 },
+        failedAttempts: 1, automaticRetryLimit: 3, nextRetryAt: '2027-01-02T10:00:00Z' };
       const requests: Request[] = [];
       let scheduled = false;
       await page.route('**/api/actions/payment.recover', async route => {
@@ -1453,7 +1454,7 @@ test.describe(() => {
           return route.abort();
         }
         await route.fulfill({ json: { ok: true, value: scheduled
-          ? { state: 'authorized_retry', renewal: { ...renewal, phase: 'scheduled' } }
+          ? { state: 'authorized_retry', renewal: { ...renewal, phase: 'scheduled', nextRetryAt: '2027-01-01T10:00:00Z' } }
           : { state: 'awaiting_confirmation', renewal } } });
       });
       await withOwnedPreview(async owned => {
@@ -1463,13 +1464,22 @@ test.describe(() => {
           const repair = base + '/account/payment/recover';
           const authorize = page.getByRole('button', { name: base === origin ? 'Authorize sandbox recovery' : 'Authorize payment retry' });
           await page.goto(repair + '?token=' + 'A'.repeat(43));
-          await expect(page.getByText(`Order ${orderRef} $27.31 Subscription ${subscriptionRef}`, { exact: true })).toBeVisible();
+          const detail = page.getByText(`Order ${orderRef} $27.31 Subscription ${subscriptionRef}`);
+          await expect(detail).toBeVisible();
+          await expect(detail).toContainText('Failed attempts so far: 1. Up to 3 automatic retries per renewal.');
+          await expect(detail).toContainText('Next eligible attempt: 1/2/2027');
+          await expect(detail).toContainText('Confirming requests one retry now. It can happen before the scheduled date.');
           expect(requests.map(request => request.postDataJSON().action)).toEqual(['read']);
+          expect(requests[0]!.postDataJSON()).toMatchObject({ includeDetails: true });
           await authorize.click();
-          await expect(page.getByText(/Retry scheduled\./u)).toBeVisible();
+          await expect(detail.filter({ hasText: 'Retry scheduled.' })).toBeVisible();
+          await expect(detail).toContainText('Next eligible attempt: 1/1/2027');
+          await expect(detail).not.toContainText('Confirming requests one retry now.');
           await expect(authorize).toHaveCount(0);
           expect(requests.map(request => request.postDataJSON().action)).toEqual(['read', 'authorize', 'read']);
-          for (const request of requests.slice(1)) expect(request.postDataJSON()).toMatchObject({ orderRef, token: 'A'.repeat(43) });
+          for (const request of requests.slice(1)) expect(request.postDataJSON()).toMatchObject({
+            orderRef, token: 'A'.repeat(43), includeDetails: true, expectedAttempt: renewal.failedAttempts,
+          });
 
           // A different account selection cannot spend the credential retained from that link.
           if (base === owned) {

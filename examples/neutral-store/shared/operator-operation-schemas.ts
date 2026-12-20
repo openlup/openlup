@@ -324,12 +324,26 @@ export const renewalReview = z.strictObject({
   netFixed: z.boolean(),
   nextRetryAt: date.nullable(),
 });
+const amountText = text.regex(/^(0|[1-9][0-9]*)$/u);
+const recoveryAmount = z.strictObject({
+  cause: renewalReview.shape.issue, channel: bounded(64), currency: bounded(3),
+  state: z.enum(['outstanding', 'exhausted', 'cancelled', 'paused', 'unresolved', 'operator_assisted', 'recovered']),
+  amountMinor: amountText, refundedMinor: amountText.nullable(), afterRefundMinor: amountText.nullable(),
+});
+export const recoveryPage = z.strictObject({
+  mode: z.enum(['test', 'live']), totalCount: minor,
+  obligations: z.array(recoveryAmount.extend({ obligationId: uuid, operationId: uuid, orderId: uuid,
+    ageSeconds: minor.nullable() })).max(100),
+  pageTotals: z.array(recoveryAmount.extend({ count, oldestAgeSeconds: minor.nullable() })).max(100),
+});
 export const dunningListInput = z.strictObject({
+  includeRecovery: z.boolean().optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
   locale,
 });
 export const dunningListResult = z.strictObject({
+  recovery: recoveryPage.optional(),
   items: z.array(renewalReview.extend({
     subscriptionId: uuid,
     cycleId: uuid.nullable(),
@@ -337,6 +351,7 @@ export const dunningListResult = z.strictObject({
     state: text,
     failureCode: nullableText,
     attemptCount: minor.nullable(),
+    automaticRetryLimit: count.optional(),
     retryEligible: z.boolean(),
     updatedAt: date,
   })),
@@ -346,6 +361,7 @@ export const dunningListResult = z.strictObject({
 });
 export const dunningRetryInput = z.strictObject({
   operationId: uuid,
+  expectedAttempt: count.optional(),
   reason: text.trim().min(1).max(500).optional(),
   locale,
 });

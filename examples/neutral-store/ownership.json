@@ -253,6 +253,7 @@
     "shared/selling-conditions.ts",
     "test/address-outcomes.test.ts",
     "host/checkout-recovery.ts",
+    "host/checkout-reminders.ts",
     "test/checkout-recovery.test.ts",
     "host/private-capture.ts",
     "test/private-capture.test.ts",
