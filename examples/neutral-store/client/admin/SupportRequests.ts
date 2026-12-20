@@ -2,18 +2,23 @@ import { createElement as h, useEffect, useRef, useState } from 'react';
 import { describeRequest, supportResult, type SupportRequest } from '../../shared/support.ts';
 import { callAdminOp } from './api.ts';
 
-export function SupportRequests({ pl, onUnauthorized }: { pl: boolean; onUnauthorized: () => void }) {
+export function SupportRequests({ pl, onUnauthorized, busy, setBusy, refreshPrivacy }: {
+  pl: boolean; onUnauthorized: () => void; busy: boolean;
+  setBusy: (busy: boolean) => void; refreshPrivacy: () => Promise<void>;
+}) {
   const [rows, setRows] = useState<SupportRequest[]>([]);
   const [error, setError] = useState(false);
-  const [busy, setBusy] = useState(false);
   const current = useRef<AbortController | null>(null);
   const search = useRef<HTMLInputElement>(null);
-  async function run(action: 'list' | 'declined' | 'forwarded', requestId?: string) {
+  async function run(action: 'list' | 'declined' | 'forwarded', requestId?: string, initial = false) {
     current.current?.abort();
     const controller = current.current = new AbortController();
     setBusy(true);
     setError(false);
     const response = await callAdminOp('operator.support', { action, requestId }, { signal: controller.signal });
+    if (controller.signal.aborted) return;
+    // A lost decision reply can still mean the outstanding list changed.
+    if (!initial && (response.ok || response.code !== 'operator_required')) await refreshPrivacy();
     if (controller.signal.aborted) return;
     setBusy(false);
     if (!response.ok && response.code === 'operator_required') return onUnauthorized();
@@ -22,7 +27,7 @@ export function SupportRequests({ pl, onUnauthorized }: { pl: boolean; onUnautho
     setRows(parsed.data.requests);
   }
   useEffect(() => {
-    void run('list');
+    void run('list', undefined, true);
     return () => current.current?.abort();
   }, []);
   return h('section', { 'data-support-queue': '' },

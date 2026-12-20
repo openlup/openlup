@@ -623,13 +623,14 @@ The documented no-flag `./lifecycle up` remains the one-command target.
 ## Operator support roster and catalogue authoring
 
 `host/operator-composition.ts` passes the activated human principal as
-`operatorRef`. Native support additionally checks
+`operatorRef`. The native customer support read additionally checks
 `platform_communication_operators(principal_id, active)`; the database owner
 owns that roster. Installation cannot seed it before the human principal exists.
 
-This roster is an additional native support precondition, not human membership
-or sign-in authority. The host checks active native human membership on every
-request **before** the support action. A roster row alone admits no request;
+The separate `operator.support` receipt queue in `host/admin-composition.ts`
+requires active admin access and does not consult the communication roster.
+The roster grants neither human membership nor sign-in authority. The host
+checks active native human membership on every request **before** the support action. A roster row alone admits no request;
 no session, customer sessions, inactive human members and supplied actor IDs
 cannot become operators. Do not seed this table during installation: the human
 principal does not yet exist. Native `customer_support_read_failed` intentionally

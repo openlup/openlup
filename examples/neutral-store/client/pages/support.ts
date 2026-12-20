@@ -42,7 +42,7 @@ export function requestPanel(context: PageContext, orderRef?: string) {
       output.textContent = pl ? 'Zgłoszenia są niedostępne. Sprawdź logowanie.' : 'Requests unavailable. Check your sign-in.';
       return;
     }
-    const rows = result.value.requests.filter(r => !orderRef || r.entityId === orderRef);
+    const rows = result.value.requests.filter(r => !orderRef || r.entityId === orderRef.toLowerCase());
     output.replaceChildren(...rows.map(r => el('p', {}, describeRequest(r, pl))));
     const open = (kind: string) => rows.some(r => r.kind === kind && r.status !== 'declined');
     if (orderRef) {

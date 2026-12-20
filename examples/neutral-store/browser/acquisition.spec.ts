@@ -1566,6 +1566,48 @@ for (const locale of market.locales) {
     } finally { await operator.close(); }
   });
 
+  test(`${locale}: refusing erasure removes the outstanding action and updates both receipts`, async ({ page, browser }) => {
+    const f = await pendingCheckout(page, locale);
+    await signIn(page, f.email, locale);
+    const reference = (await call(page, 'account.support', { action: 'erasure' })).value.requests[0].requestId;
+    const operator = await browser.newPage({ baseURL: material.baseURL });
+    try {
+      await portalOperator(operator, locale);
+      await operator.getByTestId('admin-tab-privacy').click();
+      const view = operator.getByTestId('admin-privacy-view');
+      const queue = view.locator('[data-support-queue]');
+      const outstanding = view.locator(':scope > ul > li').filter({ hasText: reference });
+      await expect(outstanding).toContainText('pending');
+      await queue.locator('input').fill(reference);
+      const refresh = queue.getByRole('button', { name: isPolish(locale) ? 'Szukaj lub odśwież' : 'Find or refresh' });
+      await refresh.click();
+      const row = queue.locator('li').filter({ hasText: reference });
+      await row.getByRole('button', { name: isPolish(locale) ? 'Zapisz odmowę' : 'Record refusal' }).click();
+      const status = isPolish(locale) ? 'Obsługa odrzuciła' : 'Staff declined';
+      await expect(row).toContainText(status);
+      await expect(outstanding).toHaveCount(0);
+      await refresh.click();
+      await expect(refresh).toBeEnabled();
+      await expect(row).toContainText(status);
+      await expect(outstanding).toHaveCount(0);
+      await page.goto(routes.support[locale]);
+      await expect(page.locator('[data-support-requests] p').filter({ hasText: reference })).toContainText(status);
+    } finally { await operator.close(); }
+  });
+
+  test(`${locale}: uppercase order URL keeps the address receipt on reload`, async ({ page }) => {
+    const f = await pendingCheckout(page, locale);
+    await signIn(page, f.email, locale);
+    await page.goto(routes.invoices[locale] + '?orderRef=' + f.orderRef.toUpperCase());
+    const panel = page.locator('[data-support-requests]');
+    const submit = panel.getByRole('button', { name: isPolish(locale) ? 'Zgłoś zmianę adresu' : 'Request address correction' });
+    await submit.click();
+    await expect(panel).toContainText(f.orderRef);
+    await page.reload();
+    await expect(panel).toContainText(f.orderRef);
+    await expect(submit).toHaveCount(0);
+  });
+
   test(`${locale}: portal invoice correction records a request without changing the document`, async ({ page, context }) => {
     const f = await pendingCheckout(page, locale);
     expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'captured' })).ok).toBe(true);

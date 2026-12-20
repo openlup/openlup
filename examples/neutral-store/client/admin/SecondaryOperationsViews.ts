@@ -224,39 +224,36 @@ export function PrivacyDsarView({ locale, onUnauthorized, canApprove, canErase }
     };
   }, []);
 
-  const load = useCallback(async (signal?: AbortSignal) => {
-    const controller = signal ? null : new AbortController();
-    const effective = signal ?? controller!.signal;
-    if (controller) {
-      abortRef.current?.abort();
-      abortRef.current = controller;
+  const load = useCallback(async (message: string | null = null) => {
+    abortRef.current?.abort();
+    const controller = abortRef.current = new AbortController();
+    const res = await callAdminOp('operator.privacyListRequests', { locale }, { signal: controller.signal });
+    if (!mountedRef.current || isAbortedResult(res, controller.signal)) return;
+    if (!res.ok) {
+      setRequests([]);
+      if (res.code === 'operator_required') onUnauthorized();
+      else setMsg(res.code);
+      return;
     }
-    const res = await callAdminOp('operator.privacyListRequests', { locale }, { signal: effective });
-    if (!mountedRef.current || isAbortedResult(res, effective)) return;
-    if (!res.ok) { if (res.code === 'operator_required') onUnauthorized(); else setMsg(res.code); return; }
+    setMsg(message);
     setRequests((res.value as { requests: typeof requests }).requests);
   }, [locale, onUnauthorized]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
-  }, [load]);
+  useEffect(() => { void load(); }, [load]);
 
   async function actRequest(op: 'operator.privacyApproveExport' | 'operator.privacyExecuteErasure', requestId: string) {
     if (busy) return;
     setBusy(true);
     const res = await callAdminOp(op, { requestId, locale });
     if (!mountedRef.current) return;
-    setBusy(false);
     if (!res.ok && res.code === 'operator_required') return onUnauthorized();
-    setMsg(res.ok ? (res.value as { status: string }).status : res.code);
-    if (res.ok) await load();
+    await load(res.ok ? (res.value as { status: string }).status : res.code);
+    if (mountedRef.current) setBusy(false);
   }
 
   return h('section', { className: 'panel', 'data-testid': 'admin-privacy-view' },
     h('h2', null, (locale as string) === 'pl' ? 'Prywatność i RODO (DSAR)' : 'Privacy & DSAR'),
-    h(SupportRequests, { pl: (locale as string) === 'pl', onUnauthorized }),
+    h(SupportRequests, { pl: (locale as string) === 'pl', onUnauthorized, busy, setBusy, refreshPrivacy: load }),
     !canApprove ? h('p', null, (locale as string) === 'pl' ? 'Nie skonfigurowano akceptacji eksportu.' : 'Export approval is not connected.') : null,
     !canErase ? h('p', null, (locale as string) === 'pl' ? 'Nie skonfigurowano usuwania danych.' : 'Erasure is not connected.') : null,
     msg ? h('p', { role: 'status' }, msg) : null,
