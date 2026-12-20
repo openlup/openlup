@@ -282,14 +282,16 @@ Cancellation requires `confirmed: true`. A date change requires an ISO
 day preset. Older requests without the revision fail with `starter_input_invalid`.
 
 - After a lost reply, retry the same body and `Idempotency-Key` as the same
-  admin. The command owner records the operator separately from the buyer.
+  admin. While you stay in **Customers & Subscriptions**, reopen the original
+  customer's drawer to retry, even if you inspected another customer.
+  The command owner records the operator separately from the buyer.
   A replay reports the original result. A same-day no-op reports `updated: false`.
 - On `starter_subscription_stale`, reread the subscription, review the
   change again and use a new key. For a payment block, check the current
   attempt and the saved method before deciding how to proceed.
 
 From the OpenLup source root, recheck with
-`npm run test:hosted -- tests/postgres/omsControlPlaneNative.test.ts`.
+`npm --prefix . run test:hosted -- tests/postgres/omsControlPlaneNative.test.ts`.
 This uses a disposable PostgreSQL database and captured notices. The fixture
 preview checks the drawer and retry request only.
 

@@ -325,6 +325,36 @@ async function checkNoticeDelivery(events: string[]) {
   } finally { await store.close(); }
 }
 
+it("refuses resume when the recorded card expires while the operator waits for the subscription lock", async () => {
+  const customerId = randomUUID(), subscriptionId = randomUUID(), act = adminActions();
+  await owner.query("INSERT INTO public.clients(id,email) VALUES($1,$2)", [customerId, `${customerId}@example.invalid`]);
+  await owner.query("INSERT INTO public.subscriptions(id,client_id,cadence_days,next_cycle_at) VALUES($1,$2,28,now()+interval '10 days')",
+    [subscriptionId, customerId]);
+  await owner.query(`INSERT INTO public.payment_method_refs(client_id,subscription_id,provider_kind,method_kind,provider_method_ref,status,active)
+    VALUES($1,$2,'simulator','card','resume-card','active',true)`, [customerId, subscriptionId]);
+  const review = () => reviewSubscription(act, customerId, subscriptionId);
+  expect(await act("operator.subscriptionPause", await review())).toMatchObject({ ok: true });
+  const paused = await review();
+  const holder = await owner.connect();
+  try {
+    await holder.query("BEGIN");
+    const { rows: [lock] } = await holder.query("SELECT pg_backend_pid() AS pid FROM public.subscriptions WHERE id=$1 FOR UPDATE", [subscriptionId]);
+    const resume = act("operator.subscriptionResume", paused);
+    try {
+      await expect.poll(async () => (await owner.query(`SELECT EXISTS (
+        SELECT 1 FROM pg_stat_activity WHERE $1::integer=ANY(pg_blocking_pids(pid)) AND query LIKE '%FOR UPDATE%'
+      ) AS blocked`, [lock.pid])).rows[0].blocked, { timeout: 5000 }).toBe(true);
+      // Put expiry between BEGIN and lock acquisition without relying on a fixed sleep.
+      await owner.query("UPDATE public.payment_method_refs SET expires_at=clock_timestamp() WHERE subscription_id=$1", [subscriptionId]);
+    } finally {
+      await holder.query("ROLLBACK");
+      await Promise.allSettled([resume]);
+    }
+    expect(await resume).toMatchObject({ code: "subscription_command_payment_blocked" });
+    expect(await review()).toEqual(paused);
+  } finally { holder.release(); }
+}, 30_000);
+
 it("serializes operator and buyer decisions, preserves payment locks and replays one attributable change", async () => {
   const customerId = randomUUID(), subscriptionId = randomUUID(), actorId = randomUUID(), key = randomUUID();
   await owner.query("INSERT INTO public.clients(id,email) VALUES($1,$2)", [customerId, `${customerId}@example.invalid`]);

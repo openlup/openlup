@@ -126,10 +126,13 @@ export function composeAdminPortalActions(input: {
         await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text||':'||$2::text,0))", [actorId, idempotencyKey]);
         const { rows: [locked] } = await db.query('SELECT client_id FROM public.subscriptions WHERE id=$1 FOR UPDATE', [subscriptionId]);
         if (!locked) return refused('starter_subscription_not_found');
-        const prior = await db.query('SELECT 1 FROM public.subscription_command_receipts WHERE actor_id=$1 AND idempotency_key=$2',
-          [actorId, idempotencyKey]);
+        // PostgreSQL now() predates the lock wait. Use one post-lock instant for eligibility and application.
+        const { rows: [command] } = await db.query(`SELECT to_json(statement_timestamp()) AS at, EXISTS(
+          SELECT 1 FROM public.subscription_command_receipts WHERE actor_id=$1 AND idempotency_key=$2
+        ) AS recorded`, [actorId, idempotencyKey]);
+        const now = String(command!.at);
         // Only the command owner can decide replay versus fingerprint conflict.
-        if (!prior.rows.length) {
+        if (!command!.recorded) {
           const { rows: [facts] } = await db.query(`SELECT ${operatorRevision} AS revision,
             public.subscription_lifecycle_assert_unlocked_cycle(s.id,s.next_cycle_at),
             $2::timestamptz < greatest(s.next_cycle_at,
@@ -137,10 +140,10 @@ export function composeAdminPortalActions(input: {
                WHERE subscription_id=s.id AND state IN ('protected','manual_review','aligned'))) AS earlier,
             CASE WHEN $3 <> 'resume' THEN true
               WHEN public.subscription_method_uses_recorded_refs(s.id)
-                THEN public.subscription_method_chargeable_unattended(s.id,now())
+                THEN public.subscription_method_chargeable_unattended(s.id,$4::timestamptz)
               ELSE EXISTS(SELECT 1 FROM public.subscription_method_states WHERE subscription_id=s.id AND health_state='healthy')
             END AS chargeable
-            FROM public.subscriptions s WHERE s.id=$1`, [subscriptionId, newNextCycleAt, action]);
+            FROM public.subscriptions s WHERE s.id=$1`, [subscriptionId, newNextCycleAt, action, now]);
           if (facts?.revision !== revision) return refused('starter_subscription_stale');
           if (facts.earlier) return refused('subscription_delivery_alignment_monotonic_violation');
           if (!facts.chargeable) return refused('subscription_command_payment_blocked');
@@ -153,7 +156,7 @@ export function composeAdminPortalActions(input: {
           admitSubscriptionCommand: facts => { if (action !== 'cancel') admitCareCommand(care, facts); },
         });
         const result = await commands.apply({ actorId, clientId: String(locked.client_id), idempotencyKey, subscriptionId,
-          now: new Date().toISOString(), action, payload: { actorKind: 'operator', operatorId: actorId, revision, reason,
+          now, action, payload: { actorKind: 'operator', operatorId: actorId, revision, reason,
             ...(action === 'pause' && { pausePreset: pauseDays === undefined ? 'indefinite' : '2_weeks', pauseDays }),
             ...(action === 'cancel' && { confirmed: true }),
             ...(newNextCycleAt && { newNextCycleAt }),

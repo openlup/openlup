@@ -2328,6 +2328,22 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await expect(evidence.getByTestId('oms-line-totals')).toContainText(await orders.locator('tbody tr').first().locator('td').nth(4).innerText());
   await expect(evidence.getByRole('link', { name: 'Invoice and payment recovery' }))
     .toHaveAttribute('href', '?orderTools=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1#orders');
+  const otherBuyer = { customerId: randomUUID(), email: 'other@example.test', subscriptionCount: 0, orderCount: 0 };
+  await stubFirst(page, '**/api/actions/operator.customersList', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.value.customers.push({ ...json.value.customers[0], ...otherBuyer });
+    json.value.totalCount++;
+    await route.fulfill({ response, json });
+  });
+  await page.route('**/api/actions/operator.customerDetail', async route => {
+    if (route.request().postDataJSON().customerId !== otherBuyer.customerId) return route.fallback();
+    const response = await route.fetch();
+    const json = await response.json();
+    Object.assign(json.value.customer, { customerId: otherBuyer.customerId, email: otherBuyer.email, principalId: otherBuyer.customerId });
+    Object.assign(json.value, { subscriptions: [], orders: [] });
+    await route.fulfill({ response, json });
+  });
   await drawer.getByRole('link', { name: 'buyer@example.test' }).click();
   const linkedBuyer = page.getByTestId('admin-customer-drawer');
   await expect(linkedBuyer).toContainText('Marketing email consent · Unknown');
@@ -2344,16 +2360,42 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await linkedBuyer.getByLabel('I confirm stopping future renewals').check();
   await expect(cancel).toBeEnabled();
   const pauseRequests: string[] = [];
+  let releasePause!: () => void;
+  const pauseGate = new Promise<void>(resolve => { releasePause = resolve; });
   await page.route('**/api/actions/operator.subscriptionPause', async route => {
     const req = route.request();
     pauseRequests.push(JSON.stringify([req.headers()['idempotency-key'], req.postDataJSON()]));
-    if (pauseRequests.length === 1) return route.abort();
+    if (pauseRequests.length === 1) { await pauseGate; return route.abort(); }
     await route.continue();
   });
   await pause.click();
-  await linkedBuyer.getByRole('button', { name: 'Retry same request' }).click();
+  await expect.poll(() => pauseRequests.length).toBe(1);
+  const retryPause = linkedBuyer.getByRole('button', { name: 'Retry same request' });
+  const inspectBuyer = page.getByTestId('inspect-customer-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1');
+  const inspectOther = page.getByTestId('inspect-customer-' + otherBuyer.customerId);
+  await inspectOther.click();
+  await expect(linkedBuyer).toContainText(otherBuyer.email);
+  const lostPause = page.waitForEvent('requestfailed', req => req.url().endsWith('/operator.subscriptionPause'));
+  releasePause();
+  await lostPause;
+  await expect(retryPause).toHaveCount(0);
+  await inspectBuyer.click();
+  await expect(retryPause).toBeEnabled();
+  await inspectOther.click();
+  await expect(linkedBuyer).toContainText(otherBuyer.email);
+  await expect(retryPause).toHaveCount(0);
+  await inspectBuyer.click();
+  await expect(retryPause).toBeEnabled();
+  await linkedBuyer.getByRole('button', { name: 'Close' }).click();
+  await expect(linkedBuyer).toBeHidden();
+  await inspectBuyer.click();
+  await expect(linkedBuyer.getByLabel('Reason for change')).toBeDisabled();
+  await expect(linkedBuyer.getByRole('status')).toContainText('No confirmation received. Pause');
+  await expect(linkedBuyer.getByRole('status')).toContainText('Customer requested time away');
+  await retryPause.click();
   await expect(linkedBuyer).toContainText('paused');
   expect(pauseRequests).toEqual([pauseRequests[0], pauseRequests[0]]);
+  expect(JSON.parse(pauseRequests[0]!)[0]).toBeTruthy();
   expect(pauseRequests[0]).toContain('Customer requested time away');
   await expect(cancel).toBeDisabled();
   await linkedBuyer.getByRole('link', { name: 'OL-1001' }).click();

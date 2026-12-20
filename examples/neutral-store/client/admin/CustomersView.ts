@@ -11,6 +11,17 @@ type Subscription = CustomerDetailPayload['subscriptions'][number];
 type ChangeOperation = 'operator.subscriptionPause' | 'operator.subscriptionResume' | 'operator.subscriptionCancel' | 'operator.subscriptionNextDate';
 type Change = { [K in ChangeOperation]: { operation: K; input: OperationInput<K> } }[ChangeOperation];
 
+type PendingAction = 'busy' | (Change & { key: string });
+
+function retryLabel(change: Change, pl: boolean) {
+  switch (change.operation) {
+    case 'operator.subscriptionPause': return pl ? 'Wstrzymaj' : 'Pause';
+    case 'operator.subscriptionResume': return pl ? 'Wznów' : 'Resume';
+    case 'operator.subscriptionCancel': return pl ? 'Anuluj subskrypcję' : 'Cancel subscription';
+    case 'operator.subscriptionNextDate': return (pl ? 'Przesuń termin na ' : 'Shift next date to ') + change.input.nextCycleAt;
+  }
+}
+
 function SubscriptionControls({ sub, busy, locale, send }: {
   sub: Subscription; busy: boolean; locale: Locale; send: (change: Change) => void;
 }) {
@@ -66,10 +77,21 @@ export function CustomersView({
   const [detail, setDetail] = useState<CustomerDetailPayload | null>(null);
   const [newEmail, setNewEmail] = useState('');
   const [emailReason, setEmailReason] = useState('Customer requested correction');
-  const [retry, setRetry] = useState<(Change & { key: string }) | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  const [busyCustomerId, setBusyCustomerId] = useState<string | null>(null);
-  const busy = detail !== null && busyCustomerId === detail.customer.customerId;
+  // A drawer can close or switch customers before an action returns.
+  const [pending, setPending] = useState<ReadonlyMap<string, PendingAction>>(new Map());
+  const action = detail ? pending.get(detail.customer.customerId) : undefined;
+  const busy = action === 'busy';
+  const retry = busy ? undefined : action;
+
+  function setCustomerAction(customerId: string, value?: PendingAction) {
+    setPending(current => {
+      const next = new Map(current);
+      if (value) next.set(customerId, value);
+      else next.delete(customerId);
+      return next;
+    });
+  }
   const mountedRef = useRef(true);
   const listAbortRef = useRef<AbortController | null>(null);
   const listSeqRef = useRef(0);
@@ -96,7 +118,7 @@ export function CustomersView({
     activeCustomerIdRef.current = null;
     clearAdminTarget();
     setDetail(null);
-    setRetry(null);
+    setStatusMsg(null);
   }, []);
 
   const isDrawerOpen = Boolean(detail);
@@ -140,6 +162,10 @@ export function CustomersView({
     if (clearStatus) {
       triggerFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setStatusMsg(null);
+      if (activeCustomerIdRef.current !== customerId) {
+        activeCustomerIdRef.current = null;
+        setDetail(null);
+      }
     }
     detailAbortRef.current?.abort();
     const controller = new AbortController();
@@ -161,9 +187,9 @@ export function CustomersView({
 
   async function submitEmailCorrection(event: FormEvent) {
     event.preventDefault();
-    if (!detail || busyCustomerId === detail.customer.customerId) return;
+    if (!detail || busy) return;
     const customerId = detail.customer.customerId;
-    setBusyCustomerId(customerId);
+    setCustomerAction(customerId, 'busy');
     try {
       const res = await callAdminOp('operator.customerCorrectEmail', {
         customerId,
@@ -184,9 +210,7 @@ export function CustomersView({
         await inspectCustomer(customerId, false);
       }
     } finally {
-      if (mountedRef.current) {
-        setBusyCustomerId(current => current === customerId ? null : current);
-      }
+      if (mountedRef.current) setCustomerAction(customerId, retry);
     }
   }
 
@@ -194,17 +218,16 @@ export function CustomersView({
     if (!detail || busy) return;
     if (!key) { setStatusMsg(browserIdentifierUnavailable); return; }
     const customerId = detail.customer.customerId;
-    setBusyCustomerId(customerId);
+    setCustomerAction(customerId, 'busy');
     setStatusMsg(null);
+    let unresolved: PendingAction | undefined;
     try {
       const res = await act(change.operation, change.input, key);
-      if (!mountedRef.current || activeCustomerIdRef.current !== customerId) return;
       if (uncertainAction(res)) {
-        setRetry({ ...change, key });
-        setStatusMsg(pl ? 'Brak potwierdzenia. Ponów to samo żądanie.' : 'No confirmation received. Retry the same request.');
+        unresolved = { ...change, key };
         return;
       }
-      setRetry(null);
+      if (!mountedRef.current || activeCustomerIdRef.current !== customerId) return;
       if (!res.ok) {
         if (res.code === 'operator_required') { onUnauthorized(); return; }
         const stale = res.code === 'starter_subscription_stale';
@@ -220,7 +243,7 @@ export function CustomersView({
         : (pl ? 'Termin bez zmian.' : 'Date unchanged.'));
       await inspectCustomer(customerId, false);
     } finally {
-      if (mountedRef.current) setBusyCustomerId(current => current === customerId ? null : current);
+      if (mountedRef.current) setCustomerAction(customerId, unresolved);
     }
   }
 
@@ -286,8 +309,12 @@ export function CustomersView({
         ),
         h('h4', null, (locale as string) === 'pl' ? 'Subskrypcje' : 'Subscriptions'),
         statusMsg ? h('p', { role: 'status' }, statusMsg) : null,
-        retry ? h('button', { type: 'button', disabled: busy, onClick: () => void runSubMutation(retry, retry.key) },
-          pl ? 'Ponów to samo żądanie' : 'Retry same request') : null,
+        retry ? h('div', null,
+          h('p', { role: 'status' }, pl ? 'Brak potwierdzenia. ' : 'No confirmation received. ',
+            retryLabel(retry, pl), ' · ', retry.input.subscriptionId, ' · ', retry.input.reason),
+          h('button', { type: 'button', onClick: () => void runSubMutation(retry, retry.key) },
+            pl ? 'Ponów to samo żądanie' : 'Retry same request'),
+        ) : null,
         detail.subscriptions.map(sub => h(SubscriptionControls, {
           key: sub.subscriptionId + sub.revision, sub, busy: busy || Boolean(retry), locale,
           send: change => void runSubMutation(change),
