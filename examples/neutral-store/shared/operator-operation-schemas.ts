@@ -6,7 +6,7 @@ import { adminCommerceOrderDetailResponseSchema, adminCommerceOrderHoldResponseS
   omsFulfillmentBlockReasonSchema, omsFulfillmentStatusSchema, omsInventoryStatusSchema, omsPaymentStatusSchema,
 } from '@openlup/platform/commerce';
 import { customer360SearchResponseSchema, customer360SnapshotResponseSchema } from '@openlup/platform/account-support/read-contracts';
-import { buyerSnapshot, invoiceDate, orderRefunds, purchaseLines, returnContents, returnedLine, returnResult as returnLifecycleResult } from './account-operation-schemas.ts';
+import { buyerSnapshot, invoiceDate, orderRefunds, purchaseLines, refundBalance, returnContents, returnedLine, returnResult as returnLifecycleResult } from './account-operation-schemas.ts';
 
 const text = z.string();
 const locale = z.unknown().optional();
@@ -212,6 +212,7 @@ export const omsGetOrderDetailResult = adminCommerceOrderDetailResponseSchema.ex
     paymentEvents: z.array(z.strictObject({ outcome: z.enum(['captured', 'indeterminate']), occurredAt: date })).max(2).optional(),
     groups: z.array(z.strictObject({ cadenceDays: count, status: nullableText, subscriptionStatus: nullableText, subscriptionId: guid.nullable(),
       cycleId: guid.nullable(), nextCycleAt: date.nullable() })).optional(),
+    refundBalance: refundBalance.optional(),
     returns: z.array(z.strictObject({ returnRequestId: guid, status: text, requestedAt: date })).optional(),
   }),
 });

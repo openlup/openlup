@@ -6,9 +6,41 @@ import { routes } from '../shared/routes.ts';
 import {
   cardReplacement, savedMethodUsage, type CardChange, addressRemedy, careEffect, chargeTimingDate, createCareWriteTracker, evaluateStarterSubscriptionAction, friendlyAccountError, needsUSAddressRegion,
   normalizeOptionalFields, requiresChargeTimingConfirmation, resolveOrderRecoveryRoute, resolvePostAuthDestination, safeAccountReturn,
-  shouldInvalidateSaveOffer, startOrderRecovery, submitCareCommand, timelineEventLabel,
+  orderFacts, refundFacts, shouldInvalidateSaveOffer, startOrderRecovery, submitCareCommand, timelineEventLabel,
 } from '../shared/account-client.ts';
 import type { PortalSubscription } from '../shared/renewal-config.ts';
+
+test('refund balances keep review open and distinguish the original order from the held group', () => {
+  for (const locale of Object.values(configurations)[0]!.market.locales) {
+    const pl = (locale as string) === 'pl';
+    assert.deepEqual(refundFacts({}, locale), []);
+    const order = { currency: 'USD', remainingMinor: null, groups: [] };
+    const pending = refundFacts({ refundBalance: { ...order, status: 'tax_review' } }, locale);
+    assert.match(pending[0]!, pl ? /Korekta/ : /Tax correction/);
+    assert.match(pending[1]!, pl ? /nieznane/ : /unknown/);
+    const groups = [{ cadenceDays: 56, remainingMinor: 1073 }];
+    const lines = refundFacts({ refundBalance: { ...order, status: 'confirmed', remainingMinor: 6436, groups } }, locale);
+    assert.match(lines[0]!, /64[.,]36/);
+    assert.match(lines[1]!, /56.*10[.,]73/);
+    assert.equal(lines.length, 2);
+    const total = { currency: 'USD', amountMinor: 6436 };
+    const held = orderFacts({
+      orderId: 'purchase', orderRef: 'purchase', status: 'paid', createdAt: '2026-01-01T00:00:00Z',
+      recoverableCheckout: false, fulfillment: null, total,
+      lines: [{ lineId: 'line', title: 'Items', skuId: null, quantity: 1, unitPrice: total, total }],
+      groups: [{ cadenceDays: 56, status: 'refund_required' }],
+      refunds: [{ status: 'settled', currency: 'USD', amountMinor: 1073, positions: [
+        { sourceOrdinal: 1, lineKey: 'line', quantity: 1, amountMinor: 1073, vatRateBps: 725, netDeltaMinor: -1000, taxDeltaMinor: -73 },
+      ] }],
+      refundBalance: { currency: 'USD', status: 'confirmed', remainingMinor: 5363, taxCorrectionMinor: 73,
+        groups: [{ cadenceDays: 56, remainingMinor: 0 }] },
+    }, locale).join('\n');
+    assert.match(held, pl ? /56.*Wstrzymano do czasu rozliczenia zwrotu/ : /56.*On hold for refund reconciliation/);
+    assert.match(held, pl ? /Zwrócono pieniądze.*10[.,]73/ : /Refunded.*10[.,]73/);
+    assert.match(held, pl ? /Potwierdzona korekta podatku.*0[.,]73/ : /Confirmed tax correction.*0[.,]73/);
+    assert.match(held, /56.*0[.,]00/);
+  }
+});
 
 const baseSub: PortalSubscription = {
   subscriptionId: 'sub-1', status: 'active', nextCycleAt: '2026-12-20T12:00:00.000Z',

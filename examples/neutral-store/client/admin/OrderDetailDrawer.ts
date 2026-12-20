@@ -1,4 +1,5 @@
 import { createElement as h, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { refundFacts } from '../../shared/account-client.ts';
 import { purchaseSummary } from '../../shared/checkout-browser.ts';
 import { copy } from '../../owned/copy.ts';
 import { act, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction, type OperationValue } from '../api.ts';
@@ -40,8 +41,7 @@ function OrderEvidence({ detail, locale }: { detail: OmsOrderDetailPayload; loca
       .filter(Boolean).join(' · ')) : null,
     detail.paymentEvents?.map(event => h('p', { key: event.outcome }, pl ? 'Zdarzenie płatności' : 'Payment event',
       ' · ', event.outcome, ' · ', event.occurredAt)),
-    detail.refunds?.map((refund, index) => h('p', { key: index }, pl ? 'Zwrot pieniędzy' : 'Refund',
-      ' · ', refund.status, ' · ', formatMinorMoney(refund.amountMinor, refund.currency, locale))),
+    refundFacts(detail, locale).map((text, index) => h('p', { key: index }, text)),
     detail.returns?.map(r => h('p', { key: r.returnRequestId },
       h('a', { href: '?return=' + r.returnRequestId + '#returns' }, (pl ? 'Zwrot ' : 'Return ') + r.returnRequestId),
       ' · ', r.status, ' · ', r.requestedAt)),

@@ -48,6 +48,13 @@ export const orderRefunds = z.array(money.extend({
   positions: z.array(z.object({ sourceOrdinal: minor, lineKey: id, quantity: count, amountMinor: minor,
     vatRateBps: minor.max(10_000), netDeltaMinor: signedMinor.nonpositive(), taxDeltaMinor: signedMinor.nonpositive() })).min(1),
 }));
+export const refundBalance = z.object({
+  status: z.enum(['payment_pending', 'payment_review', 'tax_review', 'confirmed']),
+  currency: money.shape.currency,
+  remainingMinor: minor.nullable(),
+  taxCorrectionMinor: minor.optional(),
+  groups: z.array(z.object({ cadenceDays: count, remainingMinor: minor.nullable() })),
+});
 const orderSummary = z.object({ refunds: orderRefunds.optional(), purchaseLines: purchaseLines.optional(), orderId: guid, status: id, total: money, createdAt: date, recoverableCheckout: z.boolean() });
 export const returnedLine = z.strictObject({ orderItemId: guid, quantity: count });
 export const returnContents = z.strictObject({ lines: z.array(returnedLine.extend({ sku: id.nullable() })), receivedAt: date.nullable() });
@@ -91,6 +98,7 @@ export const orderDetailResult = z.object({
     recoverableCheckout: z.boolean(),
     purchaseLines: purchaseLines.optional(),
     refunds: orderRefunds.optional(),
+    refundBalance: refundBalance.optional(),
     shippingDiscount: money.optional(),
     groups: z.array(z.object({ cadenceDays: count, status: z.enum(['pending', 'active', 'refund_required', 'refunded']) })).optional(),
     lines: z.array(z.object({

@@ -62,7 +62,7 @@ import type { CreateQuoteResponse } from '@openlup/platform/pricing';
 import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, operatorPurchaseFacts, repairPaidActivation } from './acquisition-predecessors.ts';
 import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type VerifiedActor } from './bindings.ts';
 import { referenceCardProvider, createUsTaxLifecycleBridge, matchesMixedPaymentScope, type UsTaxLifecycleBridge, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
-import { composeWebhookWithTaxLifecycle, createTaxTransactionWebhookProcessor } from './tax-transactions.ts';
+import { composeWebhookWithTaxLifecycle, createTaxTransactionWebhookProcessor, readOrderRefundDetail } from './tax-transactions.ts';
 import type { IncomingMessage } from 'node:http';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import type { OriginPolicy } from './origin-policy.ts';
@@ -948,7 +948,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     if (!order) return refused('starter_order_not_found');
     const rawLines: CustomerOrderHistoryRow[] | null = renewal?.lines ?? await store.readOrderLines(orderRef).catch(() => null);
     if (!rawLines?.length || (!renewal && !completeOrderLines(order, rawLines))) return refused('starter_order_lines_unavailable');
-    const [fulfillments, trackingMap, evidence, gaps, groups] = await Promise.all([
+    const [fulfillments, trackingMap, evidence, gaps, groups, refundDetail] = await Promise.all([
       store.readFulfillments(context.actor.customerRef, [orderRef]),
       store.readTracking([orderRef]),
       store.readStatusEvidence([orderRef]),
@@ -958,6 +958,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         CROSS JOIN LATERAL public.subscription_purchase_group_links(o.id,NULL) g
         WHERE o.id=$1 AND c.id=$2 AND c.principal_id=$3 ORDER BY g.cadence_days`,
       [orderRef, context.actor.customerRef, context.actor.principalRef]),
+      readOrderRefundDetail(pool, orderRef),
     ]);
     const currency = String(order.currency);
     const parcels = fulfillments.map(parcel => {
@@ -985,7 +986,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         paymentStatus: typeof order.payment_status === 'string' ? order.payment_status : null,
         fulfillmentStatus: fulfillment?.status ?? null,
         ...(Array.isArray(order.purchase_lines) ? { purchaseLines: order.purchase_lines } : {}),
-        ...(Array.isArray(order.refunds) ? { refunds: order.refunds } : {}),
+        ...refundDetail,
         groups: groups.rows, parcels, fulfillment,
         shippingDiscount: { amountMinor: order.shipping_discount_cents, currency },
         total: { amountMinor: Number(order.total_cents ?? 0), currency },

@@ -200,7 +200,7 @@ export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string, 
     ) AS id, o.metadata#>'{quoteSnapshot,quote}' AS quote,
       EXISTS (SELECT 1 FROM public.subscription_purchase_group_links(o.id,NULL) g WHERE g.order_id=o.id
         AND g.status IN ('pending','refund_required')) AS group_pending
-      ${operatorDetail ? ', public.payment_order_refunds(o.id) AS refunds' : ''}
+      ${operatorDetail ? ', public.payment_order_refunds(o.id) AS refunds, public.payment_order_refund_balance(o.id) AS balance' : ''}
     FROM public.commerce_orders o WHERE o.id=$1::uuid`, [orderRef]);
   const quote = order?.quote;
   const allocations = operatorDetail && isRecord(quote) && isRecord(quote.context) && quote.context.bundleAllocations;
@@ -211,6 +211,7 @@ export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string, 
       : []) : [];
   return {
     ...(order?.id || order?.group_pending ? { activationPending: true as const } : {}),
+    ...(operatorDetail && order?.balance ? { refundBalance: order.balance } : {}),
     ...(operatorDetail && Array.isArray(order?.refunds) ? { refunds: order.refunds } : {}),
     ...(purchaseLines ? { purchaseLines } : {}),
     ...(bundleComponents.length ? { bundleComponents } : {}),
@@ -220,9 +221,9 @@ export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string, 
 // Both operator reads describe the same accepted purchase. No token, quote or provider payload crosses this boundary.
 export async function operatorPurchaseFacts(db: NativeCheckoutQuery, order: { orderId: string; status: string }) {
   if (!['paid', 'fulfillment_pending', 'fulfilled', 'refunded'].includes(order.status)) return {};
-  const { purchaseLines, bundleComponents, refunds } = await paidOrderState(db, order.orderId, true);
+  const { purchaseLines, bundleComponents, refunds, refundBalance } = await paidOrderState(db, order.orderId, true);
   return { ...(purchaseLines ? { purchaseLines } : {}), ...(bundleComponents ? { bundleComponents } : {}),
-    ...(refunds ? { refunds } : {}) };
+    ...(refunds ? { refunds } : {}), ...(refundBalance ? { refundBalance } : {}) };
 }
 
 type GapRow = {
