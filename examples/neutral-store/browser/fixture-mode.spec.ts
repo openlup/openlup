@@ -2561,6 +2561,11 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
       await expect(view).toContainText('Refund settlement is not connected');
       await expect(view.getByRole('button', { name: 'Issue refund' })).toHaveCount(0);
     }
+    if (tab === 'communications') {
+      await expect(view).toContainText('Read only');
+      await expect(view).toContainText('order.paid');
+      await expect(view.locator('button')).toHaveCount(0);
+    }
     if (tab === 'diagnostics') {
       await expect(view.getByRole('alert')).toContainText('Could not load diagnostics');
       await expect(view).not.toContainText('Failed renewals');

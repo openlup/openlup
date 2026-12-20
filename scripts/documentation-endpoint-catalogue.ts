@@ -84,9 +84,9 @@ operator.cancelUnpaid | Cancel an unpaid order | Commerce operator record
 operator.catalogDrafts | Read, write or prepare catalogue drafts | Publication preparation can require the catalogue publication connection
 operator.catalogPublication | Read or operate catalogue publication and price setup | Catalogue publication connection
 operator.catalogStockList | Read catalogue stock and inventory projections
-operator.commsOutboxList | List queued communication outbox items
-operator.commsOutboxReplay | Replay an eligible communication outbox item
-operator.commsPreview | Render a communication template preview
+operator.commsOutboxList | Inspect the shared event outbox
+operator.commsOutboxReplay | Refuse replay of shared events in the starter
+operator.commsPreview | Report that template preview is unavailable in the starter
 operator.customer | Read a customer support record | Active communications operator record
 operator.customerCorrectEmail | Correct a customer email and revoke active sessions
 operator.customerDetail | Read customer summary, orders and subscriptions

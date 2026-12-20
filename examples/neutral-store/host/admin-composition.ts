@@ -776,12 +776,7 @@ export function composeAdminPortalActions(input: {
       if (!(await requireOp(context))) return refused('operator_required');
       const parsed = operatorSchemas.commsPreviewInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      const key = parsed.data.templateKey;
-      return success({
-        templateKey: key,
-        subject: `[${context.config.id}] Notification: ${key}`,
-        textBody: `Transactional message template "${key}" rendered for locale ${parsed.data.locale ?? context.config.market.defaultLocale}.`,
-      });
+      return refused('starter_template_preview_unavailable');
     },
 
     'operator.commsOutboxList': async (payload, context) => {
@@ -811,13 +806,7 @@ export function composeAdminPortalActions(input: {
       if (!(await requireOp(context))) return refused('operator_required');
       const parsed = operatorSchemas.commsOutboxReplayInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      const res = await pool.query(
-        `UPDATE public.outbox_events SET status = 'pending', available_at = now()
-          WHERE id = $1::uuid RETURNING id, status`,
-        [parsed.data.outboxId],
-      );
-      const row = res.rows[0];
-      return row ? success({ outboxId: String(row.id), status: String(row.status), replayed: true }) : refused('starter_outbox_not_found');
+      return refused('starter_outbox_read_only');
     },
 
     'operator.privacyListRequests': async (payload, context) => {

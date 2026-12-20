@@ -377,6 +377,13 @@ until connected. To disable one, remove its binding, restart and reload the
 workspace. Check that the corresponding control explains why it is unavailable.
 The fixture simulates these integrations.
 
+The communications tab lists shared events for inspection. Event processing
+does not establish email delivery. Verify receipt with the provider for the
+same message. The starter has no template preview or message-only resend.
+Older clients receive `starter_template_preview_unavailable` or
+`starter_outbox_read_only`. Refresh the tab to recheck event status. Never
+reset a business event to resend an email.
+
 A connected `retryDunning` handler must claim the attempt through
 `subscription_retry_prepare` with the supplied `prepareKey`. Queue work only
 when the owner returns `execute: true`. Reuse the same request for a replay and
