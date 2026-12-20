@@ -38,6 +38,7 @@ export function createLifecycleNoticeHost(input: {
   const capture = createNoticeArtifacts(input.capture);
   // A rendered reminder can still be suppressed by the final state check.
   const pending = new Map<string, NoticeArtifactV1>();
+  class ObsoleteCapture extends Error {}
   assertRenewalConfig(config.renewal, config.market.locales);
   const origin = new URL(input.publicOrigin);
   if (origin.origin !== input.publicOrigin || origin.username || origin.password) throw new Error('starter_notice_origin_invalid');
@@ -96,6 +97,7 @@ export function createLifecycleNoticeHost(input: {
   async function bind(notice: NativeLifecycleNotice, recipient: { email: string; firstName: string | null; country: string | null }) {
     if (!isNoticeKind(notice.kind)) return fail();
     const kind = notice.kind;
+    const reconcile = notice.reconciled === true;
     return input.withTransaction(async db => {
       const owner = (await db.query('SELECT status FROM public.subscriptions WHERE id=$1::uuid AND client_id=$2::uuid',
         [notice.subscriptionId, notice.clientId])).rows[0];
@@ -113,17 +115,17 @@ export function createLifecycleNoticeHost(input: {
       const needsToken = notice.source === 'dunning' && ['payment_failed', 'payment_expired', 'payment_recovery'].includes(notice.kind);
       const current = needsToken ? await authority(db, notice) : null;
       if (record && (record.kind !== kind || !sameId(record.noticeId, notice.id) || !sameId(record.subscriptionId, notice.subscriptionId)
-        || !sameId(record.clientId, notice.clientId) || record.recipient !== recipient.email
+        || !sameId(record.clientId, notice.clientId) || (!reconcile && record.recipient !== recipient.email)
         || !sameId(record.caseId, current ? String(current.case_id) : null)
         || !sameId(record.operationId, current ? String(current.operation_id) : null)
         || !sameId(record.orderId, current ? String(current.order_id) : null)
         || !sameId(record.obligationId, current ? String(current.obligation_id) : null))) return fail();
       // An accepted or ambiguous transport attempt stays bound to its original bytes.
       // Before a first attempt, compare a fresh rendering with any frozen artifact.
-      const priorEmail = existing && input.email && !kind.startsWith('payment_')
+      const priorEmail = existing && input.email && reconcile
         ? await input.email.read(notice.messageKey) : null;
-      if (priorEmail?.state === 'unavailable') return fail();
-      if (!record || (input.email && !kind.startsWith('payment_') && !priorEmail)) {
+      if (priorEmail?.state === 'unavailable' || (priorEmail && record?.recipient !== recipient.email)) return fail();
+      if (!record || (reconcile && !priorEmail)) {
         // A reclaimed command cannot regenerate missing private bearer material.
         if (needsToken && Number(current?.attempt_count) !== 1) return fail();
         let token: string | null = null, expiresAt: string | null = null;
@@ -163,13 +165,15 @@ export function createLifecycleNoticeHost(input: {
           'subscription.created': pl ? 'Potwierdzenie subskrypcji' : 'Subscription enrollment confirmation',
           'subscription.cancelled': pl ? 'Potwierdzenie anulowania subskrypcji' : 'Subscription cancellation confirmation',
           'subscription.paused': portalCopy[locale].carePaused,
-          'subscription.resumed': notice.payload.reactivated === true ? change.reactivated : portalCopy[locale].careResumed,
-          'subscription.package_changed': change.pack,
-          'subscription.address_changed': change.address,
-          'subscription.cycle_skipped': change.skip,
-          'subscription.delivery_rescheduled': change.slide,
-          'subscription_stock_wait.started': change.waiting,
-          'subscription_stock_wait.resumed': change.resumed,
+          'subscription.resumed': reconcile && notice.payload.reactivated === true ? change.reactivated : portalCopy[locale].careResumed,
+          ...(reconcile ? {
+            'subscription.package_changed': change.pack,
+            'subscription.address_changed': change.address,
+            'subscription.cycle_skipped': change.skip,
+            'subscription.delivery_rescheduled': change.slide,
+            'subscription_stock_wait.started': change.waiting,
+            'subscription_stock_wait.resumed': change.resumed,
+          } : {}),
           'subscription.renewal_upcoming': portalCopy[locale].careUpcoming,
           'subscription.pause_reminder_due': portalCopy[locale].careReminder,
           'subscription.renewal_at_risk': portalCopy[locale].careAtRisk,
@@ -180,7 +184,7 @@ export function createLifecycleNoticeHost(input: {
           ? `${String(payload.amountMinor)} ${payload.currency} (${copy.minorUnits})` : copy.unknown;
         const url = token ? new URL(routes.repair[locale], input.publicOrigin) : null;
         if (url && token) url.searchParams.set('token', token);
-        const lines = notice.kind.startsWith('payment_') ? [subject, `${copy.amount}: ${amount}`] : [subject];
+        const lines = !reconcile ? [subject, `${copy.amount}: ${amount}`] : [subject];
         if (['payment_failed', 'payment_expired', 'payment_recovery'].includes(notice.kind)) {
           const cause = customerCauseForFailureClass(typeof payload.failureClass === 'string' ? payload.failureClass : null);
           const descriptions = { needs_confirmation: copy.needsConfirmation, method_cannot_recur: copy.cannotRecur,
@@ -188,9 +192,11 @@ export function createLifecycleNoticeHost(input: {
           lines.push(`${copy.cause}: ${descriptions[cause]}`);
         }
         if (notice.kind.startsWith('payment_') && owner.status === 'active') lines.push(copy.active);
-        else lines.push(`${copy.status}: ${String(owner.status)}`);
+        else if (!reconcile || (typeof payload.status === 'string' && !['subscription.address_changed', 'subscription.package_changed'].includes(kind))) {
+          lines.push(`${copy.status}: ${String(reconcile ? payload.status : owner.status)}`);
+        }
         if (notice.kind === 'subscription.created') {
-          const enrollmentRow = (await db.query(
+          const enrollmentRow = reconcile ? payload.enrollment as Record<string, unknown> : (await db.query(
             `SELECT s.cadence_days,
                to_char(s.next_cycle_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS next_cycle_at,
                t.currency_code,
@@ -207,6 +213,7 @@ export function createLifecycleNoticeHost(input: {
              WHERE s.id = $1::uuid AND s.client_id = $2::uuid`,
             [notice.subscriptionId, notice.clientId],
           )).rows[0];
+          if (reconcile && !enrollmentRow) return fail();
           const cadenceDays = Number(enrollmentRow?.cadence_days ?? payload.cadenceDays ?? 0);
           const pricingMode = enrollmentRow?.pricing_mode === 'net_fixed' || enrollmentRow?.pricing_mode === 'gross_fixed'
             ? String(enrollmentRow.pricing_mode)
@@ -216,7 +223,7 @@ export function createLifecycleNoticeHost(input: {
           const shippingMinor = shipping ? (subtotalMinor >= shipping.freeThresholdMinor ? 0 : shipping.flatMinor)
             : Number(enrollmentRow?.shipping_amount_minor ?? 0);
           const currencyCode = typeof enrollmentRow?.currency_code === 'string' ? enrollmentRow.currency_code : config.market.currency;
-          const nextCycleAt = typeof enrollmentRow?.next_cycle_at === 'string' ? enrollmentRow.next_cycle_at : null;
+          const nextCycleAt = reconcile ? payload.nextCycleAt : enrollmentRow?.next_cycle_at;
           const cancelUrl = new URL(routes.account[locale], input.publicOrigin);
           cancelUrl.searchParams.set('sub', notice.subscriptionId);
           cancelUrl.hash = 'subscriptions';
@@ -235,7 +242,7 @@ export function createLifecycleNoticeHost(input: {
               ? `Tryb cenowy: gross_fixed (kwota cykliczna ${subtotalMinor + shippingMinor} ${currencyCode} (${copy.minorUnits}), z podatkiem)`
               : `Pricing mode: gross_fixed (recurring total ${subtotalMinor + shippingMinor} ${currencyCode} (${copy.minorUnits}), taxes included)`);
           }
-          if (nextCycleAt) {
+          if (typeof nextCycleAt === 'string' && nextCycleAt) {
             lines.push(`${copy.charge}: ${nextCycleAt}`);
           }
           lines.push(pl
@@ -257,22 +264,24 @@ export function createLifecycleNoticeHost(input: {
           lines.push(`${label}: ${local.format(new Date(value))} (${timeZone})`);
         };
         if (notice.kind === 'subscription.address_changed') {
-          if (payload.appliesFrom === 'current_parcel' && payload.outcome === 'applied') {
+          if (!reconcile) lines.push(payload.outcome === 'applied' ? copy.addressApplied
+            : payload.outcome === 'applied_from_next_parcel' ? copy.addressNextParcel : copy.address);
+          else if (payload.appliesFrom === 'current_parcel' && payload.outcome === 'applied') {
             lines.push(copy.addressApplied);
             if (typeof payload.shipmentId === 'string') lines.push(`${change.parcel}: ${payload.shipmentId}`);
           } else if (payload.outcome === 'applied_from_next_parcel') lines.push(copy.addressNextParcel, copy.address);
           else lines.push(copy.address);
         }
-        if (notice.kind === 'subscription.paused' || notice.kind === 'subscription.pause_reminder_due') {
+        if (reconcile && (notice.kind === 'subscription.paused' || notice.kind === 'subscription.pause_reminder_due')) {
           if (payload.pauseEndsAt) when(change.pauseEnd, payload.pauseEndsAt);
           else if (payload.pauseEndsAt === null) lines.push(change.paused);
         }
-        if (notice.kind === 'subscription.resumed' || notice.kind === 'subscription.pause_reminder_due') lines.push(change.payment);
+        if (reconcile && (notice.kind === 'subscription.resumed' || notice.kind === 'subscription.pause_reminder_due')) lines.push(change.payment);
         if (notice.kind.startsWith('subscription_stock_wait.')) {
           lines.push(`${change.cycle} #${payload.cycleNumber}`);
           when(change.cycle, payload.scheduledAt);
         }
-        if (notice.kind !== 'subscription.created') {
+        if (reconcile && notice.kind !== 'subscription.created') {
           when(change.changed, payload.changedAt);
           if (!notice.kind.startsWith('payment_') && notice.kind !== 'subscription.cancelled') {
             lines.push(pl ? `Subskrypcja: ${notice.subscriptionId}` : `Subscription: ${notice.subscriptionId}`);
@@ -281,7 +290,9 @@ export function createLifecycleNoticeHost(input: {
             && ['subscription.package_changed', 'subscription.delivery_rescheduled', 'subscription.cycle_skipped', 'subscription.resumed'].includes(kind)) {
             when(change.effective, payload.effectiveCycleAt);
           }
-          when(portalCopy[locale].careNext, payload.nextCycleAt);
+          if (!['subscription.address_changed', 'subscription.package_changed'].includes(kind)) {
+            when(portalCopy[locale].careNext, payload.nextCycleAt);
+          }
         }
         if (['subscription.renewal_upcoming', 'subscription.pause_reminder_due', 'subscription.renewal_at_risk'].includes(notice.kind)) {
           const account = new URL(routes.account[locale], input.publicOrigin);
@@ -289,7 +300,8 @@ export function createLifecycleNoticeHost(input: {
           if (notice.kind === 'subscription.renewal_at_risk') account.searchParams.set('sekcja', 'payments');
           lines.push(`${portalCopy[locale].careAccountLink}: ${account.href}`);
           if (typeof payload.renewalAt === 'string') lines.push(`${copy.charge}: ${payload.renewalAt}`);
-          if (notice.kind === 'subscription.pause_reminder_due') when(portalCopy[locale].careNext, payload.nextDeliveryAt);
+          if (!reconcile && typeof payload.resumeAt === 'string') lines.push(`${portalCopy[locale].careNext}: ${payload.resumeAt}`);
+          if (reconcile && notice.kind === 'subscription.pause_reminder_due') when(portalCopy[locale].careNext, payload.nextDeliveryAt);
           if (typeof payload.cause === 'string') lines.push(`${copy.cause}: ${payload.cause === 'missing' ? copy.methodMissing : copy.cannotRecur}`);
         }
         if (url) lines.push(`${copy.repair}: ${url.href}`, `${copy.expires}: ${expiresAt}`);
@@ -300,7 +312,15 @@ export function createLifecycleNoticeHost(input: {
           obligationId: current ? String(current.obligation_id) : null, token, recoveryUrl: url?.href ?? null, expiresAt, recipient: recipient.email,
           recipientReference: `client:${notice.clientId}`, templateReference: `template:${notice.templateSlug}:${locale}`,
           locale, subject, body: lines.join('\n') };
-        if (!existing && input.email && !kind.startsWith('payment_')) pending.set(notice.messageKey, record);
+        if (existing && reconcile) {
+          if (existing.recipientReference !== record.recipientReference
+            || existing.templateReference !== `template:${notice.templateSlug}:${existing.locale}`) return fail();
+          if (existing.recipient !== record.recipient || existing.locale !== record.locale
+            || existing.subject !== record.subject || existing.body !== record.body) {
+            throw new ObsoleteCapture('starter_notice_capture_obsolete');
+          }
+        }
+        if (!existing && reconcile) pending.set(notice.messageKey, record);
         else {
           if (!existing) await capture.writeOnce(notice.messageKey, record);
           const committed = existing ?? await capture.read(notice.messageKey);
@@ -336,7 +356,9 @@ export function createLifecycleNoticeHost(input: {
         `captured-notice:${hash(command.idempotencyKey)}`);
     },
   } });
-  return { bind, delivery: { async send(command: TransactionalDeliveryCommand) {
+  return { bind, isObsoleteCapture: (error: unknown) => error instanceof ObsoleteCapture,
+    discardBinding: (key: string) => pending.delete(key),
+    delivery: { async send(command: TransactionalDeliveryCommand) {
     const rendered = pending.get(command.idempotencyKey);
     if (rendered) {
       pending.delete(command.idempotencyKey);

@@ -1609,6 +1609,8 @@ export interface NativeLifecycleNotice {
     templateSlug: string;
     payload: Record<string, unknown>;
     recoveryUrlPath: string | null;
+    /** Stage this rendering until dispatch has rechecked the source. */
+    reconciled?: true;
 }
 type NoticeCommand = {
     idempotencyKey: string;
@@ -1624,6 +1626,10 @@ type NoticeReceipt = {
 export interface NativeLifecycleMessagesOptions {
     /** Native care worker owns stock outbox messages, reactivations and current-state reconciliation. */
     reconcileChanges?: boolean;
+    /** Only a proven obsolete pre-transport capture may stop future dispatch. */
+    isObsoleteCapture?(error: unknown): boolean;
+    /** Release in-memory renderings after an opted-in bind, including on deferral. */
+    discardBinding?(messageKey: string): void;
     /** Neutral safety defaults: 60-second lease, 6 attempts, 900-second backoff. Starter hosts supply explicit configured values. */
     dispatch?: {
         leaseSeconds?: number;

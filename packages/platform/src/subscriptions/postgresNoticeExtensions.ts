@@ -4,6 +4,15 @@ import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 type Policy = Required<NonNullable<NativeLifecycleMessagesOptions["notices"]>>;
 type Counters = { sent: number; replayed: number; requeued: number; failed: number; skipped: number; busy: number; stale: number };
 
+export async function noticeSuppressed(db: SubscriptionQueryExecutor, subscriptionId: string, source: string, id: string) {
+  const identity = `notice-suppressed:${source}:${id}`;
+  return (await db.query(`SELECT id FROM public.subscription_events
+    WHERE subscription_id=$1::uuid AND event_type='subscription.notice.suppressed' AND idempotency_key=$2
+    UNION ALL SELECT id FROM public.outbox_events WHERE aggregate_type='subscription_notice'
+      AND aggregate_id=$1::uuid AND event_type='subscription.notice.suppressed' AND idempotency_key=$3`,
+  [subscriptionId, identity, `${subscriptionId}:${identity}`])).rows.length > 0;
+}
+
 /** Outcome history is separate from deliverable aliases and policy refusals. */
 export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, db: SubscriptionQueryExecutor,
   limit: number, policy: Policy, result: Counters): Promise<void> {
@@ -20,6 +29,7 @@ export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, 
     if ((await db.query("SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked", [lock])).rows[0]?.locked !== true) {
       result.busy++; continue;
     }
+    let bindingKey: string | undefined;
     try {
       const history = (await db.query(`WITH notices AS (${systemNoticeEvents}) SELECT DISTINCT n.payload->>'renewalDay' AS day
         FROM notices n LEFT JOIN public.transactional_delivery_receipts r
@@ -39,11 +49,26 @@ export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, 
       const payload = { cause, renewalDay: day, renewalAt };
       const stored = await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.at_risk", identity, payload);
       const key = `subscription-notice:event:${stored.id}`;
-      if (options.reconcileChanges && (await db.query(`WITH notices AS (${systemNoticeEvents})
-        SELECT id FROM notices WHERE subscription_id=$1::uuid AND event_type='subscription.notice.suppressed'
-          AND payload->>'source'='event' AND payload->>'sourceId'=$2`, [row.subscription_id, stored.id])).rows.length) {
+      const prior = options.reconcileChanges ? await options.delivery.readReceipt(key) : undefined;
+      const replay = async () => {
+        if (stored.outbox) await completeSystemNotice(db, stored.id);
+        result.replayed++;
+      };
+      if (prior?.state === "accepted") {
+        if (!prior.deliveryReference) throw new Error("subscription_notice_receipt_invalid");
+        await replay(); continue;
+      }
+      if (options.reconcileChanges && await noticeSuppressed(db, String(row.subscription_id), "event", stored.id)) {
+        if (stored.outbox) await completeSystemNotice(db, stored.id);
         result.skipped++; continue;
       }
+      const suppress = async (reason: string) => {
+        await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.suppressed",
+          `notice-suppressed:event:${stored.id}`, { reason, source: "event", sourceId: stored.id }, true);
+        if (stored.outbox) await completeSystemNotice(db, stored.id);
+        if (prior?.state === "failed") throw new Error("subscription_notice_reconciliation_required");
+        result.skipped++;
+      };
       if (options.reconcileChanges || enabled === undefined) {
         enabled = (await db.query("SELECT public.communications_notification_control_enabled($1::text[]) AS enabled", [[templateSlug]])).rows[0]?.enabled === true;
       }
@@ -51,6 +76,7 @@ export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, 
         await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.at_risk_outcome",
           `at-risk-outcome:${cause}:${day}`, { ...payload, noticeId: stored.id, outcome: "disabled" }, true);
         if (stored.outbox) await completeSystemNotice(db, stored.id);
+        if (prior?.state === "failed") throw new Error("subscription_notice_reconciliation_required");
         result.skipped++;
       };
       if (!enabled) { await recordDisabled(); continue; }
@@ -59,12 +85,17 @@ export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, 
       const notice: NativeLifecycleNotice = { id: String(stored.id), source: "event", messageKey: key,
         subscriptionId: String(row.subscription_id), clientId: String(row.client_id), kind: "subscription.renewal_at_risk",
         templateSlug, payload, recoveryUrlPath: null };
-      const prior = await options.delivery.readReceipt(key);
-      if (prior?.state === "accepted" && prior.deliveryReference) {
-        if (stored.outbox) await completeSystemNotice(db, stored.id);
-        result.replayed++; continue;
+      if (options.reconcileChanges) { notice.reconciled = true; bindingKey = key; }
+      else {
+        const previous = await options.delivery.readReceipt(key);
+        if (previous?.state === "accepted" && previous.deliveryReference) { await replay(); continue; }
       }
-      const command = await options.bind(notice, recipient);
+      let command;
+      try { command = await options.bind(notice, recipient); }
+      catch (error) {
+        if (!options.reconcileChanges || !options.isObsoleteCapture?.(error)) throw error;
+        await suppress("notice_capture_obsolete"); continue;
+      }
       if (options.reconcileChanges) {
         // Recheck this subscription, irrespective of how the scan page changed during binding.
         const current = (await db.query(`SELECT public.communications_notification_control_enabled($1::text[]) AS enabled,
@@ -80,12 +111,7 @@ export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, 
             AND NOT EXISTS (SELECT 1 FROM public.subscription_dunning_cases d WHERE d.subscription_id=s.id AND d.status='open')`,
         [[templateSlug], JSON.stringify(recipient), row.subscription_id, row.client_id, row.health_state, renewalAt,
           policy.atRiskMinDays, policy.atRiskMaxDays])).rows[0];
-        if (!current) {
-          await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.suppressed",
-            `notice-suppressed:event:${stored.id}`, { reason: "method_risk_resolved", source: "event", sourceId: stored.id }, true);
-          if (stored.outbox) await completeSystemNotice(db, stored.id);
-          result.skipped++; continue;
-        }
+        if (!current) { await suppress("method_risk_resolved"); continue; }
         if (current.enabled !== true) { await recordDisabled(); continue; }
         if (current.same_recipient !== true) { result.skipped++; continue; }
       }
@@ -94,7 +120,10 @@ export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, 
       if (stored.outbox) await completeSystemNotice(db, stored.id);
       result.sent++;
     } catch { result.failed++; }
-    finally { await db.query("SELECT pg_advisory_unlock(hashtextextended($1,0))", [lock]); }
+    finally {
+      try { if (bindingKey) options.discardBinding?.(bindingKey); }
+      finally { await db.query("SELECT pg_advisory_unlock(hashtextextended($1,0))", [lock]); }
+    }
   }
 }
 
@@ -230,6 +259,25 @@ export async function currentChange(db: SubscriptionQueryExecutor, row: Record<s
         ELSE c.state='resumed' AND c.resumed_at IS NOT NULL END`,
     [row.id, row.stock_case, row.subscription_id, row.client_id])).rows[0];
   }
+  if (kind === "subscription.created") {
+    // One snapshot for the enrollment amounts, active charge date and current terms revision.
+    return (await db.query(`SELECT s.status,s.template_version AS "templateVersion",
+      CASE WHEN s.status='active' THEN to_char(s.next_cycle_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') END AS "nextCycleAt",
+      jsonb_build_object('cadence_days',s.cadence_days,'currency_code',t.currency_code,
+        'shipping_amount_minor',public.subscription_renewal_purchase_terms(s.id)->>'shippingAmountMinor',
+        'pricing_mode',public.subscription_renewal_purchase_terms(s.id)#>>'{renewalTerms,pricingMode}',
+        'bundle_shipping',CASE WHEN to_jsonb(t)#>'{bundle_template,lines}' IS NOT NULL THEN
+          public.subscription_renewal_purchase_terms(s.id)#>'{renewalTerms,shippingTerms}' END,
+        'subtotal_minor',coalesce(
+          (SELECT sum((l->>'quantity')::bigint*(l->>'unitAmountMinor')::bigint)
+            FROM jsonb_array_elements(to_jsonb(t)#>'{bundle_template,lines}') l),
+          (SELECT sum(l.quantity::bigint*l.unit_amount_minor) FROM public.subscription_renewal_term_lines l
+            WHERE l.subscription_id=s.id),0)) AS enrollment
+      FROM public.subscription_events e JOIN public.subscriptions s ON s.id=e.subscription_id
+      LEFT JOIN public.subscription_renewal_terms t ON t.subscription_id=s.id
+      WHERE e.id=$1::uuid AND s.id=$2::uuid AND s.client_id=$3::uuid AND s.status<>'cancelled'`,
+    [row.id, row.subscription_id, row.client_id])).rows[0];
+  }
   const facts = (await db.query(`SELECT s.status,to_jsonb(e.occurred_at) AS "changedAt",
       to_jsonb(s.next_cycle_at) AS "nextCycleAt",r.result->'nextCycleAt' AS "effectiveCycleAt",
       r.result->'templateVersion' AS "templateVersion",r.result#>>'{currentParcel,shipmentId}' AS "shipmentId",
@@ -248,7 +296,8 @@ export async function currentChange(db: SubscriptionQueryExecutor, row: Record<s
   if (kind === "subscription.paused" && (facts.status !== "paused" || !facts.window_id)) return;
   if (kind === "subscription.cancelled" && (facts.status !== "cancelled" || facts.superseded)) return;
   if (kind === "subscription.resumed" && (facts.status !== "active" || facts.superseded)) return;
-  if (kind === "subscription.created" && facts.status === "cancelled") return;
-  if (facts.status !== "active") facts.nextCycleAt = null;
-  return facts;
+  const { changedAt, shipmentId, templateVersion, effectiveCycleAt, status, pauseEndsAt } = facts;
+  if (kind === "subscription.address_changed") return { changedAt, shipmentId };
+  if (kind === "subscription.package_changed") return { changedAt, templateVersion, effectiveCycleAt };
+  return { changedAt, status, pauseEndsAt, effectiveCycleAt, nextCycleAt: status === "active" ? facts.nextCycleAt : null };
 }

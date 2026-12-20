@@ -2,18 +2,24 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { subscriptionLifecycleTemplate } from "./lifecycleMessages.js";
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
-import { currentChange, stockNotices, completeSystemNotice, reconcileSystemNotices, runAtRiskNotices, runOperatorNotices, systemNoticeIdentity } from "./postgresNoticeExtensions.js";
+import { currentChange, noticeSuppressed, stockNotices, completeSystemNotice, reconcileSystemNotices, runAtRiskNotices, runOperatorNotices, systemNoticeIdentity } from "./postgresNoticeExtensions.js";
 
 export interface NativeLifecycleNotice {
   id: string; messageKey: string; source: "dunning" | "event" | "reminder";
   subscriptionId: string; clientId: string; kind: string; templateSlug: string;
   payload: Record<string, unknown>; recoveryUrlPath: string | null;
+  /** Stage this rendering until dispatch has rechecked the source. */
+  reconciled?: true;
 }
 type NoticeCommand = { idempotencyKey: string; recipientReference: string; templateReference: string; accessGrantReference?: string };
 type NoticeReceipt = { state: "accepted" | "failed"; deliveryReference: string | null; retryable?: boolean };
 export interface NativeLifecycleMessagesOptions {
   /** Native care worker owns stock outbox messages, reactivations and current-state reconciliation. */
   reconcileChanges?: boolean;
+  /** Only a proven obsolete pre-transport capture may stop future dispatch. */
+  isObsoleteCapture?(error: unknown): boolean;
+  /** Release in-memory renderings after an opted-in bind, including on deferral. */
+  discardBinding?(messageKey: string): void;
   /** Neutral safety defaults: 60-second lease, 6 attempts, 900-second backoff. Starter hosts supply explicit configured values. */
   dispatch?: { leaseSeconds?: number; maxAttempts?: number; transientBackoffSeconds?: number };
   /** Neutral safety default: 172800-second recency. Starter hosts supply an explicit configured window. */
@@ -162,10 +168,12 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
               CASE WHEN $3='queued' THEN clock_timestamp()+make_interval(secs=>$5::integer) END) AS ok`,
             [row.id, row.claim_token, status, reference, dispatch.transientBackoffSeconds])).rows[0]?.ok === true;
           };
+          const reconciled = options.reconcileChanges && source !== "dunning";
+          const refused = async () => (await db.query(`SELECT source_id FROM public.subscription_notice_refusals
+            WHERE source=$1 AND source_id=$2::uuid`, [source, row.id])).rows.length > 0;
+          let binding = false;
           try {
-            if (source !== "dunning" && (await db.query(`SELECT source_id FROM public.subscription_notice_refusals
-              WHERE source=$1 AND source_id=$2::uuid`, [source, row.id])).rows.length) {
-              if (row.stock_key) await settle("skipped", "notice_policy_refused");
+            if (!reconciled && source !== "dunning" && await refused()) {
               result.skipped++; continue;
             }
             if (source === "dunning" && row.recipient_kind !== "customer") throw new Error("subscription_notice_recipient_unsupported");
@@ -179,6 +187,11 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
               if (await settle("sent", prior.deliveryReference)) result.replayed++; else result.stale++;
               continue;
             }
+            // The first worker may have settled this row after the batch query.
+            if (reconciled && (await refused() || await noticeSuppressed(db, String(row.subscription_id), source, String(row.id)))) {
+              await settle("skipped", "notice_already_settled");
+              result.skipped++; continue;
+            }
             const kind = row.kind === reactivate ? "subscription.resumed" : row.kind === bundle ? "subscription.package_changed"
               : aliases[String(row.kind)] ?? String(row.kind);
             const payload = (row.payload ?? {}) as Record<string, unknown>;
@@ -186,6 +199,7 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
               await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.suppressed",
                 `notice-suppressed:${source}:${row.id}`, { reason, source, sourceId: String(row.id) }, true);
               await settle("skipped", reason);
+              if (reconciled && prior?.state === "failed") throw new Error("subscription_notice_reconciliation_required");
               result.skipped++;
             };
             const change = options.reconcileChanges && source === "event" && kind !== "subscription.pause_reminder_due"
@@ -193,12 +207,11 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
             if (change === undefined) { await suppress("change_superseded"); continue; }
             if (change) Object.assign(payload, change, { reactivated: row.kind === reactivate });
             if (kind === "subscription.pause_reminder_due") {
-              const window = (await db.query(`SELECT w.id,public.subscription_pause_reminder_facts(w.id) AS facts
+              const window = (await db.query(`SELECT w.id,public.subscription_pause_reminder_facts(w.id) AS facts,w.ends_at>clock_timestamp() AS future
                 FROM public.subscription_pause_windows w
                 JOIN public.subscriptions s ON s.id=w.subscription_id
                 WHERE w.subscription_id=$1::uuid AND s.status='paused'
                   AND public.subscription_pause_window_is_current(w)
-                  AND (NOT $5::boolean OR w.ends_at>clock_timestamp())
                   AND (($2::uuid IS NOT NULL AND w.id=$2::uuid)
                     OR ($2::uuid IS NULL AND (w.ends_at AT TIME ZONE 'UTC')::date=$3::date))
                   AND CASE WHEN $4::text IS NULL THEN NOT EXISTS (
@@ -208,8 +221,8 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
                   ) WHEN pg_catalog.pg_input_is_valid($4::text,'timestamptz') THEN w.ends_at=$4::timestamptz
                     ELSE false END
                 ORDER BY w.starts_at DESC,w.id LIMIT 1`, [row.subscription_id, payload.pauseWindowId ?? null,
-                source === "reminder" ? payload.reminderDay ?? null : null, payload.pauseEndsAt ?? null, options.reconcileChanges === true])).rows[0];
-              if (!window) {
+                source === "reminder" ? payload.reminderDay ?? null : null, payload.pauseEndsAt ?? null])).rows[0];
+              if (!window || (options.reconcileChanges && !window.future)) {
                 await suppress("pause_window_resolved"); continue;
               }
               if (options.reconcileChanges || source === "reminder") Object.assign(payload, window.facts);
@@ -274,17 +287,28 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
               consent = consentByKey.get(consentKey);
             }
             const refusePolicy = async () => {
-              if (source !== "dunning") {
+              if (source === "dunning") {
+                const skipped = (await db.query("SELECT public.subscription_dunning_mark_result($1::uuid,$2::uuid,'skipped','notice_policy_refused',NULL) AS ok", [row.id, row.claim_token])).rows[0]?.ok;
+                if (skipped !== true) { result.stale++; return; }
+              } else {
                 await db.query(`INSERT INTO public.subscription_notice_refusals(source,source_id,reason)
                   VALUES($1,$2::uuid,'notice_policy_refused') ON CONFLICT (source,source_id) DO NOTHING`, [source, row.id]);
+                await settle("skipped", "notice_policy_refused");
+                if (reconciled && prior?.state === "failed") throw new Error("subscription_notice_reconciliation_required");
               }
-              if (await settle("skipped", "notice_policy_refused")) result.skipped++; else result.stale++;
+              result.skipped++;
             };
             if (!recipient || enabled !== true || consent !== "unknown") { await refusePolicy(); continue; }
             const notice: NativeLifecycleNotice = { id: String(row.id), messageKey: key, source,
               subscriptionId: String(row.subscription_id), clientId: String(row.client_id), kind, templateSlug,
               payload: (recoverySource?.payload ?? payload) as Record<string, unknown>, recoveryUrlPath: row.recovery_url_path == null ? null : String(row.recovery_url_path) };
-            const command = await options.bind(notice, recipient);
+            if (reconciled) { notice.reconciled = true; binding = true; }
+            let command;
+            try { command = await options.bind(notice, recipient); }
+            catch (error) {
+              if (!reconciled || !options.isObsoleteCapture?.(error)) throw error;
+              await suppress("notice_capture_obsolete"); continue;
+            }
             if (options.reconcileChanges && kind === "subscription.renewal_upcoming" &&
               !(await db.query(`SELECT id FROM public.subscriptions WHERE id=$1::uuid AND client_id=$2::uuid
                 AND status='active' AND next_cycle_at=$3::timestamptz AND next_cycle_at>clock_timestamp()`,
@@ -299,8 +323,11 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
               [row.subscription_id, row.client_id, payload.pauseWindowId, payload.pauseEndsAt])).rows.length) {
               await suppress("pause_window_resolved"); continue;
             }
-            if (change && !isDeepStrictEqual(change, await currentChange(db, row, kind))) {
-              await suppress("change_superseded"); continue;
+            if (change) {
+              const current = await currentChange(db, row, kind);
+              if (!current) { await suppress("change_superseded"); continue; }
+              // Still relevant, but the next run must render the new facts under the same key.
+              if (!isDeepStrictEqual(change, current)) { result.requeued++; continue; }
             }
             // Rendering can span a contact edit, suppression or template shutdown.
             if (options.reconcileChanges && !(await db.query(`SELECT 1
@@ -334,7 +361,10 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
                 // Never allow an error sink to abort the remaining batch or skip advisory unlock.
               }
             }
-          } finally { await db.query("SELECT pg_advisory_unlock(hashtextextended($1,0))", [key]); }
+          } finally {
+            try { if (binding) options.discardBinding?.(key); }
+            finally { await db.query("SELECT pg_advisory_unlock(hashtextextended($1,0))", [key]); }
+          }
         }
         return result;
       });

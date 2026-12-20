@@ -279,8 +279,13 @@ use `subscription-notice:dunning:<notification-id>`, and stock messages
 preserve `subscription_stock_wait:<case-id>:started` or `:resumed`.
 Look for `subscription.notice.suppressed` when a change or reminder becomes stale.
 The worker checks the recipient and delivery controls again after rendering.
-If an unsent change or warning would now render differently, the worker
-refuses the retry. Check the original artifact and receipt before intervening.
+A package resize during enrollment rendering defers the confirmation until
+the next run. A paused enrollment omits the charge date. Address and package
+confirmations describe the accepted change even if the schedule moves.
+If a private capture already exists and the unsent message or recipient has
+changed, the worker suppresses the obsolete capture. Check the original
+artifact and failed receipt before intervening. A suppression cannot resolve
+an uncertain delivery attempt.
 Keep receipts and private artifacts across retries and configuration changes.
 The account's owned read includes native winback status/refusal and receipt
 reference; it provides no consent writer. The native default retention gate ON
