@@ -2625,6 +2625,10 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
       await expect(view).toContainText('Refund settlement is not connected');
       await expect(view.getByRole('button', { name: 'Issue refund' })).toHaveCount(0);
     }
+    if (tab === 'settings') {
+      await expect(view).toContainText('Source: fixture');
+      await expect(view).toContainText('Last sync: unknown');
+    }
     if (tab === 'communications') {
       await expect(view).toContainText('Read only');
       await expect(view).toContainText('order.paid');
@@ -2635,6 +2639,7 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
       await expect(view).not.toContainText('Failed renewals');
       await view.getByRole('button', { name: 'Try again' }).click();
       await expect(view).toContainText('Failed renewals');
+      await expect(view).toContainText('Scripted fixture · Order notes: yes · Email correction: yes');
     }
     if (tab === 'privacy') {
       await expect(view).toContainText('Export approval is not connected');

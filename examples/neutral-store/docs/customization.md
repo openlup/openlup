@@ -852,6 +852,47 @@ can be released by replacement. To confirm receipt, an account integration
 must submit the delivered replacement's own ID. The host checks ownership,
 arrival and all outstanding parcels again before it settles an open case.
 
+## Check operator access and stock
+
+Use a native PostgreSQL session for access checks. The scripted fixture
+simulates notes, email correction and all six optional actions. It has no
+notification roster. `application.status` lists mounted handlers. Check
+`operator.workspaceMetadata` for the individual retry, refund, export,
+erasure, invitation and removal capabilities. The default native composition
+leaves these six integrations disconnected. After connecting one, sign in
+again and verify the corresponding control and its refusal on an ineligible
+record. Each command rechecks access.
+
+1. Keep the installer free of operator accounts and grants. From a trusted
+   host, use `createPostgresOperatorIdentityStore({ connectionString })` with
+   the runtime connection and call `bootstrapFirstAdministrator({ email })`
+   on a fresh demo. Redeem the invitation through
+   the operator mailbox challenge. For an existing store use the identity
+   owner's invitation workflow. Confirm active human `admin` membership in
+   `operator.workspaceMetadata`. **Customers** allows email correction and
+   revokes the customer's sessions.
+2. As database owner, follow **Provision operator rosters** in
+   `node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md`.
+   Match the verified principal UUID. Create the `commerce_operators` row for
+   **Orders** notes and holds. Separately enable `platform_communication_operators.active`
+   for notification access and support reads. Check both in **Diagnostics**
+   (`operator.systemDiagnostics.access`) and reopen the relevant order.
+3. To withdraw notification access, disable that roster entry and check
+   **Diagnostics** again. To withdraw Commerce and console access, have another
+   active admin revoke membership through the identity owner's
+   `OperatorInvitationStore.remove` and revoke sessions by principal. Preserve
+   the Commerce row for hold attribution. Verify that the former session gets
+   `operator_required`.
+
+**Settings** shows checkout availability for the storefront SKUs after holds
+and installed renewal protection. `operator.catalogStockList` reports the
+source key, last sync (`updatedAt`) and age in seconds at read time. A missing
+observation is unknown. A stale observation blocks new sales even if the last
+count was positive. Check the source sync and refresh before quoting again.
+For `operator_stock_unavailable`, check runtime database connectivity, grants
+and installed migrations. The fixture shows scripted quantities with no
+observation time.
+
 ## Demonstration sessions and mailbox
 
 `host/sessions.ts` uses PostgreSQL when the platform session table is installed.
@@ -885,8 +926,12 @@ After each change, run `npm run typecheck` from the extracted application root.
 Check packs and fixtures with `npm run --silent catalogue:check:source` and
 rules with `node --test owned/catalogue-rules.test.cjs`.
 
-Evidence (historical record, 2026-11-13):
-Catalogue drafts write only isolated authoring tables (packages/platform/sql/20260908100000_catalog_draft_foundation.sql:1-9); bundle activation sets the native bundle status to active (packages/platform/sql/20260812210000_bundle_operator_write_boundary.sql:493), while this application’s storefront and checkout still use typed configuration through evaluateOffer (examples/neutral-store/shared/offer.ts:40), so neither creates a new purchasable storefront offer.
+Activating a bundle alone does not list it. Check the number of enabled
+storefront cards in the operator catalogue, then [match the offer](#offer-a-virtual-bundle)
+and repeat the server quote. With the publication binding enabled, run
+`npm run catalogue:apply` to publish the catalogue. After Activation, this
+command only verifies live prices. To review and change a live base price,
+run `npm run catalogue:apply -- --reprice`.
 
 ## Acquisition location choices
 

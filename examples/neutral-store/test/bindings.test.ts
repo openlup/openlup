@@ -1327,9 +1327,31 @@ test('physical return receipt requires the current operator and unambiguous cont
     assert.equal(operatorSchemas.returnRecordReceiptInput.safeParse(invalid).success, false);
 });
 
+test('scripted operator previews label simulated access and never invent missing stock', async () => {
+  const owned = structuredClone(config), [missing, zero] = owned.offer.products;
+  delete owned.purchase.stock.quantities[missing!.sku];
+  owned.purchase.stock.quantities[zero!.sku] = 0;
+  const scenario = 'client_action_pending_reload_return', clock = Date.UTC(2035, 0, 1);
+  const script = createFixtureBindings({ scenario, clock: { now: () => clock }, identifierSeed: scenario });
+  const { bindings } = fixtureActions(script, reference, owned, clock, false);
+  const operator = { ...context, config: owned, actor: { customerRef: null, operatorRef: reference } };
+  const stock = await dispatchAction(bindings, 'operator.catalogStockList', {}, operator);
+  assert.ok(stock.ok);
+  const rows = operatorSchemas.catalogStockListResult.parse(stock.value).items;
+  assert.deepEqual(rows.slice(0, 2), [
+    { sku: missing!.sku, source: null, availableQuantity: null, updatedAt: null, stale: false, ageSeconds: null },
+    { sku: zero!.sku, source: 'fixture', availableQuantity: 0, updatedAt: null, stale: false, ageSeconds: null },
+  ]);
+  const diagnostics = await dispatchAction(bindings, 'operator.systemDiagnostics', {}, operator);
+  assert.ok(diagnostics.ok);
+  assert.deepEqual(operatorSchemas.systemDiagnosticsResult.parse(diagnostics.value).access,
+    { mode: 'fixture', omsAddNote: true, customerCorrectEmail: true, notificationOperator: false });
+});
+
 test('admin metadata and dunning read failures cannot stand in for an active admin or an empty queue', async t => {
   const pool = new pg.Pool();
   t.mock.method(pool, 'query', async () => { throw new Error('offline'); });
+  t.mock.method(pool, 'connect', async () => { throw new Error('offline'); });
   const actions = composeAdminPortalActions({ pool, sessions: createSessions(false), authorizeOperator: async () => true });
   const operator = { ...context, actor: { customerRef: null, operatorRef: reference } };
   const customer = { ...context, actor: { customerRef: reference, operatorRef: null } };
@@ -1337,6 +1359,7 @@ test('admin metadata and dunning read failures cannot stand in for an active adm
     ['operator.workspaceMetadata', 'operator_metadata_unavailable'],
     ['operator.dunningList', 'operator_dunning_unavailable'],
     ['operator.systemDiagnostics', 'operator_diagnostics_unavailable'],
+    ['operator.catalogStockList', 'operator_stock_unavailable'],
   ] as const) {
     assert.deepEqual(await actions[name]!({}, customer), { ok: false, code: 'operator_required' });
     assert.deepEqual(await actions[name]!({}, operator), { ok: false, code });
@@ -1360,6 +1383,43 @@ test('admin commands refuse missing integrations before any lookup, mutation or 
   ] as const) assert.deepEqual(await actions[name]!(input, operator), { ok: false, code });
   assert.equal(query.mock.callCount(), 0);
   assert.equal(revoke.mock.callCount(), 0);
+});
+
+test('disconnecting one admin command leaves the other five bound and never bypasses membership', async t => {
+  const pool = new pg.Pool(), sessions = createSessions(false);
+  const query = t.mock.method(pool, 'query', async () => ({ rows: [{ email: contact, role: 'admin' }] }));
+  const denied = async (): Promise<never> => assert.fail('unexpected integration call');
+  const ports = { retryDunning: denied, issueReturnRefund: denied, approvePrivacyExport: denied,
+    executePrivacyErasure: denied, inviteOperator: denied, removeOperator: denied };
+  const operator = { ...context, actor: { customerRef: null, operatorRef: reference } };
+  const customer = { ...context, actor: { customerRef: reference, operatorRef: null } };
+  const commands = [
+    ['retryDunning', 'dunningRetry', { operationId: reference }, 'dunning_retry_rail_required'],
+    ['issueReturnRefund', 'returnIssueRefund', { returnRef: reference, reason: 'Damaged' }, 'return_refund_settlement_rail_required'],
+    ['approvePrivacyExport', 'privacyApproveExport', { requestId: reference }, 'privacy_dsar_export_approval_unavailable'],
+    ['executePrivacyErasure', 'privacyExecuteErasure', { requestId: reference }, 'privacy_dsar_erasure_execution_unavailable'],
+    ['inviteOperator', 'adminInvite', { email: contact }, 'operator_invite_unavailable'],
+    ['removeOperator', 'adminRemove', { principalId: reference, reason: 'Left' }, 'operator_revoke_unavailable'],
+  ] as const;
+  let active = true;
+  const host = { pool, sessions, authorizeOperator: async () => active };
+  const connected = composeAdminPortalActions({ ...host, ...ports });
+  for (const [missing, key, payload, code] of commands) {
+    const { [missing]: _detached, ...remaining } = ports;
+    const actions = composeAdminPortalActions({ ...host, ...remaining });
+    const metadata = await actions['operator.workspaceMetadata']!({}, operator);
+    assert.ok(metadata.ok);
+    const caps = operatorSchemas.workspaceMetadataResult.parse(metadata.value).capabilities;
+    for (const [, other] of commands) assert.equal(caps[other], key !== other);
+    const run = `operator.${key}` as const;
+    const before = query.mock.callCount();
+    assert.deepEqual(await actions[run]!(payload, operator), { ok: false, code });
+    assert.deepEqual(await connected[run]!(payload, customer), { ok: false, code: 'operator_required' });
+    active = false;
+    assert.deepEqual(await connected[run]!(payload, operator), { ok: false, code: 'operator_required' });
+    active = true;
+    assert.equal(query.mock.callCount(), before);
+  }
 });
 
 test('admin metadata follows each binding and staff removal invalidates sessions only after revocation', async t => {

@@ -45,22 +45,22 @@ export const nativeLimits: readonly NativeLimit[] = [
   {
     id: 'N1', actions: ['promotion', 'promotionAdmin'], code: 'starter_promotion_write_unavailable',
     explanation: {
-      en: 'Live products, SKUs, price lists, price entries and promotions are seed data: one owned demo-seed step with the install connection, no runtime writer for them and no checkout promotion codes. Bundle drafts, compositions, target prices and activation, and catalogue drafts, are administered by a native human operator through their native writers. An activated bundle is not purchasable in this release.',
-      pl: 'Produkty, SKU, cenniki, pozycje cenowe i promocje katalogu bieżącego są danymi początkowymi: jeden własny krok demo-seed połączeniem instalacyjnym, bez zapisu tych danych w czasie działania i bez kodów promocyjnych przy zakupie. Wersjami roboczymi pakietów, ich składem, cenami docelowymi i aktywacją oraz wersjami roboczymi katalogu zarządza natywny operator będący człowiekiem przez natywne mechanizmy zapisu. Aktywowanego pakietu nie można kupić w tym wydaniu.',
+      en: 'Checkout promotion codes and promotion editing are unavailable. Catalogue publication and pricing use a separate operator workflow.',
+      pl: 'Kody promocyjne przy zakupie i edycja promocji są niedostępne. Publikacja katalogu i ustalanie cen mają osobną procedurę operatora.',
     },
   },
   {
-    id: 'N2', actions: ['correctEmail', 'correctPhone', 'linkAccount'], code: 'operator_subscription_authority_unavailable',
+    id: 'N2', actions: ['correctPhone', 'linkAccount'], code: 'operator_subscription_authority_unavailable',
     explanation: {
-      en: 'The native operator authority does not provide these identity corrections.',
-      pl: 'Natywne uprawnienia operatora nie obsługują tych poprawek tożsamości.',
+      en: 'Phone correction and account linking are unavailable here. Admins can correct email in Customers and revoke customer sessions.',
+      pl: 'Zmiana telefonu i łączenie kont są tu niedostępne. W zakładce Klienci administrator może poprawić e-mail i unieważnić sesje klienta.',
     },
   },
   {
-    id: 'N3', actions: ['addNote', 'correctOrderAddress'], code: 'starter_order_correction_unavailable',
+    id: 'N3', actions: ['correctOrderAddress'], code: 'starter_order_correction_unavailable',
     explanation: {
-      en: 'Native order notes and order address correction are unavailable. A subscription destination is a separate action.',
-      pl: 'Natywne notatki i poprawianie adresu zamówienia są niedostępne. Adres subskrypcji to osobne działanie.',
+      en: 'Order addresses cannot be corrected here. Open Orders to add a note with Commerce access. Subscription destinations are separate.',
+      pl: 'Nie można tu poprawić adresu zamówienia. Uprawnienia Commerce pozwalają dodać notatkę w zakładce Zamówienia. Adres subskrypcji to osobne działanie.',
     },
   },
   {
@@ -116,10 +116,7 @@ export const nativeLimits: readonly NativeLimit[] = [
 ];
 
 export const otherLimits = {
-  receiveReturn: 'starter_return_receive_unavailable',
   restockReturn: 'starter_return_restock_unavailable',
-  refundReturn: 'starter_monetary_refund_unavailable',
-  publishCatalog: 'starter_catalog_publication_unavailable',
   lotTraceability: 'starter_inventory_traceability_unavailable',
   reviewMedia: 'host_binding_required',
   legacyUnsubscribe: 'native_legacy_tester_source_unavailable',
@@ -130,7 +127,7 @@ export function limitFor(action: CopyKey): NativeLimit | undefined {
 }
 
 /** Release boundaries rendered from the same localized copy as checkout. */
-export const releaseLimits = ['attemptLimitsInterim', 'localDatabaseOnly', 'bundlePurchaseLater', 'acquisitionInterim', 'guestPurchase', 'guestRecovery'] as const satisfies readonly CopyKey[];
+export const releaseLimits = ['attemptLimitsInterim', 'localDatabaseOnly', 'acquisitionInterim', 'guestPurchase', 'guestRecovery'] as const satisfies readonly CopyKey[];
 
 /** Managed buyer texts of the checkout continuation panel and its answers. Panel texts are keyed by name, answers by code.
  * `{minutes}` is the request-limit window, rounded up. A store that customises them re-applies them on upgrade. */

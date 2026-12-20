@@ -1,5 +1,6 @@
 import type { OperatorInvitationStore } from '@openlup/platform/identity';
 import type { Pool } from 'pg';
+import { createPostgresStockAvailability } from '@openlup/platform/inventory';
 import { createPostgresSubscriptionCommandStore } from '@openlup/platform/subscriptions';
 import { CommerceOmsConflictError } from '@openlup/platform/commerce';
 import {
@@ -81,6 +82,7 @@ export function composeAdminPortalActions(input: {
   pool: Pool;
   sessions: SessionStore;
   authorizeOperator: (context: ActionContext) => Promise<boolean>;
+  resolveCatalogue?: ApplicationBindings['resolveCatalogue'];
   readStoreAdminActions?: () => readonly StoreAdminActionDescriptor[];
   inviteOperator?: (input: { actorPrincipalId: string; email: string; role: 'admin' | 'distributor' }) =>
     Promise<{ ok: true; principalId: string } | { ok: false; code: string }>;
@@ -815,25 +817,45 @@ export function composeAdminPortalActions(input: {
     'operator.catalogStockList': async (payload, context) => {
       if (!(await requireOp(context))) return refused('operator_required');
       if (!operatorSchemas.catalogStockListInput.safeParse(payload).success) return refused('starter_input_invalid');
-      return success({
-        items: context.config.offer.products.map(product => ({
-          sku: product.sku,
-          availableQuantity: context.config.purchase.stock.quantities[product.sku] ?? null,
-          stale: false,
-          updatedAt: null,
-        })),
-      });
+      const catalogue = await input.resolveCatalogue?.(context.config);
+      if (catalogue && !catalogue.ok) return refused(catalogue.code);
+      const skus = (catalogue?.value.products ?? context.config.offer.products).map(product => product.sku);
+      const sourceKey = `starter-demo:${context.config.id}`;
+      // Keep checkout availability and the sync timestamp on the same stock revision.
+      return withTx(async db => {
+        await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+        const now = new Date();
+        const stock = await createPostgresStockAvailability(db, { sourceKey, now: () => now.toISOString() }).readInstalled(skus);
+        const sync = await db.query<{ sku: string; last_synced_at: Date }>(
+          'SELECT sku, last_synced_at FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=ANY($2::text[])',
+          [sourceKey, skus]);
+        const times = new Map(sync.rows.map(row => [row.sku, row.last_synced_at]));
+        return success({ items: skus.map(sku => {
+          const row = stock.get(sku);
+          if (!row || row.source === 'missing') return { sku, source: null, availableQuantity: null,
+            updatedAt: null, ageSeconds: null, stale: false };
+          const synced = times.get(sku);
+          return { sku, source: sourceKey, availableQuantity: row.availableForNewPurchases, stale: row.stale,
+            updatedAt: synced?.toISOString() ?? null,
+            ageSeconds: synced ? Math.max(0, Math.floor((now.getTime() - synced.getTime()) / 1000)) : null };
+        }) });
+      }).catch(() => refused('operator_stock_unavailable'));
     },
 
     'operator.systemDiagnostics': async (payload, context) => {
-      if (!(await requireOp(context))) return refused('operator_required');
+      const actorId = await requireOp(context);
+      if (!actorId) return refused('operator_required');
       if (!operatorSchemas.systemDiagnosticsInput.safeParse(payload).success) return refused('starter_input_invalid');
       const result = await pool.query(
         `${renewalReview}
          SELECT (SELECT count(*)::int FROM public.outbox_events WHERE status = 'pending') AS "pendingOutboxCount",
                 (SELECT count(*)::int FROM cases) AS "failedRenewalCount",
                 (SELECT count(*)::int FROM public.commerce_order_holds WHERE status = 'active') AS "activeHoldsCount",
-                (SELECT count(*)::int FROM public.platform_human_memberships WHERE membership_state = 'active') AS "activeOperatorsCount"`,
+                (SELECT count(*)::int FROM public.platform_human_memberships WHERE membership_state = 'active') AS "activeOperatorsCount",
+                json_build_object('mode','postgres','customerCorrectEmail',true,
+                  'omsAddNote',public.oms_control_resolve_operator($1::uuid) IS NOT NULL,
+                  'notificationOperator',EXISTS(SELECT 1 FROM public.platform_communication_operators
+                    WHERE principal_id=$1 AND active)) AS access`, [actorId],
       ).catch(() => null);
       if (!result?.rows[0]) return refused('operator_diagnostics_unavailable');
       return success({ checkedAt: new Date().toISOString(), ...result.rows[0] });

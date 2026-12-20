@@ -348,7 +348,8 @@ newsletter read/withdraw, and the reduced operator order control-plane view.
 Invoice history, owned captured PDF access, operator document summaries and
 shipment reads are also bound, alongside authenticated recovery, scheduled sandbox
 renewal and private transactional notices. The full account projection remains a
-named refusal. The remaining N3 order notes and order-address corrections retain their named limit.
+named refusal. Order-address correction remains unavailable. For order notes,
+email correction and access checks, see [operator access and stock](docs/customization.md#check-operator-access-and-stock).
 Guest purchase, account and operator order reads have committed source and
 real-HTTP proofs. Separate local real-browser evidence passes the unchanged
 required journey and recovery checks in both configurations; those browser runs
@@ -636,7 +637,9 @@ key come only from the accepted host context. `owned/catalogue.ts` owns the
 fictional authoring type. The support port is constructed per request for that
 operator and closed in `finally`, including failed reads; it has no operator cache.
 
-Catalogue drafts write only isolated authoring tables (packages/platform/sql/20260908100000_catalog_draft_foundation.sql:1-9); bundle activation sets the native bundle status to active (packages/platform/sql/20260812210000_bundle_operator_write_boundary.sql:493), while this application's storefront and checkout still use typed configuration through evaluateOffer (examples/neutral-store/shared/offer.ts:40), so neither creates a new purchasable storefront offer.
+Drafts stay separate from the storefront. For an active bundle, match its
+composition and price to an [enabled storefront card](docs/customization.md#offer-a-virtual-bundle).
+Recheck the server quote and component stock before accepting an order.
 
 ## Acquisition and unbound operator actions
 
