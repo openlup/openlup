@@ -1009,7 +1009,8 @@ describe('PostgreSQL AST closure soundness', () => {
     const deps = collectClosure('server/adapters/s3/objectStorageConformance.test.ts', { stopAtPackages: false, followScripts: true });
     const missing = deps.filter(dep => !isGlobalBailout(dep) && !WORKFLOW_BLOB_S3_INPUTS.some(input => covers(input, dep)));
     expect(missing).toEqual([]);
-    // Verify embedded plain-Node script imports stay within WORKFLOW_BLOB_S3_INPUTS.
+    // Verify embedded plain-Node script imports stay within WORKFLOW_BLOB_S3_INPUTS,
+    // including the full transitive closure of any local embedded imports.
     const scriptSource = readFileSync(resolve(rootDir, 'server/adapters/s3/objectStorageConformanceScript.mjs'), 'utf8');
     const embeddedImports = [...scriptSource.matchAll(/from\s+["']([^"']+)["']/gu)].map(match => match[1]!);
     expect(embeddedImports.length).toBeGreaterThan(0);
@@ -1019,6 +1020,19 @@ describe('PostgreSQL AST closure soundness', () => {
         spec.startsWith('@openlup/platform/') || spec.startsWith('@openlup/core/') || spec.startsWith('./server/adapters/s3/'),
         `embedded S3 conformance import ${spec} must stay within WORKFLOW_BLOB_S3_INPUTS`,
       ).toBe(true);
+      if (spec.startsWith('./')) {
+        const localDeps = collectClosure(spec.slice(2), { stopAtPackages: false, followScripts: true });
+        const localMissing = localDeps.filter(dep => !isGlobalBailout(dep) && !WORKFLOW_BLOB_S3_INPUTS.some(input => covers(input, dep)));
+        expect(localMissing, spec).toEqual([]);
+      }
+    }
+    for (const buildOrRunnerInput of [
+      'packages/platform/tsconfig.build.json',
+      'packages/core/tsconfig.build.json',
+      'packages/outbox/tsconfig.build.json',
+      'scripts/test-hosted.mjs',
+    ]) {
+      expect(workflowScopeFromPaths([buildOrRunnerInput]).run_blob_s3, buildOrRunnerInput).toBe(true);
     }
   });
 

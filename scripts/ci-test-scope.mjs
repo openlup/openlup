@@ -323,16 +323,21 @@ const WORKFLOW_LOOKUP_MATRIX_INPUTS = [
   'scripts/agent-context/matrix-exit.mjs',
 ];
 // S3 conformance (`server/adapters/s3/objectStorageConformance.test.ts`) runs
+// via `npm run test:hosted` -> `pretest` (`build-packages-incremental.mjs`)
 // against VersityGW using `@openlup/platform/{composition,kernel,portability}`
 // and `server/adapters/s3/transferObjectSource.ts`.
 export const WORKFLOW_BLOB_S3_INPUTS = [
   'server/adapters/s3/',
   'packages/platform/src/',
   'packages/platform/package.json',
+  'packages/platform/tsconfig.build.json',
   'packages/core/src/',
   'packages/core/package.json',
+  'packages/core/tsconfig.build.json',
   'packages/outbox/src/',
   'packages/outbox/package.json',
+  'packages/outbox/tsconfig.build.json',
+  'scripts/test-hosted.mjs',
   'tests/helpers/postgresContainer.ts',
   'config/ci-images.json',
 ];
