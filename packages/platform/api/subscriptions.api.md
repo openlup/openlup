@@ -1626,7 +1626,7 @@ type NoticeReceipt = {
 export interface NativeLifecycleMessagesOptions {
     /** Native care worker owns stock outbox messages, reactivations and current-state reconciliation. */
     reconcileChanges?: boolean;
-    /** Only a proven obsolete pre-transport capture may stop future dispatch. */
+    /** Stop dispatch only for a proven stale capture or changed frozen recipient. Preserve prior attempts for reconciliation. */
     isObsoleteCapture?(error: unknown): boolean;
     /** Release in-memory renderings after an opted-in bind, including on deferral. */
     discardBinding?(messageKey: string): void;

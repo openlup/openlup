@@ -120,11 +120,12 @@ export function createLifecycleNoticeHost(input: {
         || !sameId(record.operationId, current ? String(current.operation_id) : null)
         || !sameId(record.orderId, current ? String(current.order_id) : null)
         || !sameId(record.obligationId, current ? String(current.obligation_id) : null))) return fail();
-      // An accepted or ambiguous transport attempt stays bound to its original bytes.
+      // A recorded email attempt stays bound to its original bytes and mailbox.
       // Before a first attempt, compare a fresh rendering with any frozen artifact.
       const priorEmail = existing && input.email && reconcile
         ? await input.email.read(notice.messageKey) : null;
-      if (priorEmail?.state === 'unavailable' || (priorEmail && record?.recipient !== recipient.email)) return fail();
+      if (priorEmail?.state === 'unavailable') return fail();
+      if (priorEmail && record?.recipient !== recipient.email) throw new ObsoleteCapture('starter_notice_capture_obsolete');
       if (!record || (reconcile && !priorEmail)) {
         // A reclaimed command cannot regenerate missing private bearer material.
         if (needsToken && Number(current?.attempt_count) !== 1) return fail();

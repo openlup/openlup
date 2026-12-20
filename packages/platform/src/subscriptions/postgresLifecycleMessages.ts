@@ -16,7 +16,7 @@ type NoticeReceipt = { state: "accepted" | "failed"; deliveryReference: string |
 export interface NativeLifecycleMessagesOptions {
   /** Native care worker owns stock outbox messages, reactivations and current-state reconciliation. */
   reconcileChanges?: boolean;
-  /** Only a proven obsolete pre-transport capture may stop future dispatch. */
+  /** Stop dispatch only for a proven stale capture or changed frozen recipient. Preserve prior attempts for reconciliation. */
   isObsoleteCapture?(error: unknown): boolean;
   /** Release in-memory renderings after an opted-in bind, including on deferral. */
   discardBinding?(messageKey: string): void;
@@ -199,7 +199,10 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
               await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.suppressed",
                 `notice-suppressed:${source}:${row.id}`, { reason, source, sourceId: String(row.id) }, true);
               await settle("skipped", reason);
-              if (reconciled && prior?.state === "failed") throw new Error("subscription_notice_reconciliation_required");
+              // A crash can leave an email attempt without a native receipt.
+              if (reconciled && (prior?.state === "failed" || reason === "notice_capture_obsolete")) {
+                throw new Error("subscription_notice_reconciliation_required");
+              }
               result.skipped++;
             };
             const change = options.reconcileChanges && source === "event" && kind !== "subscription.pause_reminder_due"

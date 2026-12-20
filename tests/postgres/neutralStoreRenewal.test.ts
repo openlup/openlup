@@ -777,3 +777,75 @@ it('delivers only the critical case reference to the configured operator once', 
     await receipts.close(); await rm(dir, { recursive: true, force: true });
   }
 }, 30000);
+
+it.each(['refused', 'unknown'])('retires a changed recipient after email outcome %s without blocking the next confirmation', async outcome => {
+  await retire();
+  const { subscriptionId, clientId } = await active();
+  const original = (await runtime.query('SELECT email FROM public.clients WHERE id=$1', [clientId])).rows[0].email;
+  const updated = randomUUID() + '@example.invalid';
+  // Sort these two events ahead of unrelated work from the shared installation.
+  const first = '00000000-0000-4000-8000-00000000000' + (outcome === 'refused' ? '3' : '1');
+  const second = '00000000-0000-4000-8000-00000000000' + (outcome === 'refused' ? '4' : '2');
+  await admin.query(`INSERT INTO public.subscription_events(id,subscription_id,event_type,idempotency_key,payload)
+    SELECT id,$1,'subscription.customer_self_service.change_shipping_address',id::text,'{"outcome":"applied"}'
+    FROM unnest($2::uuid[]) AS id`, [subscriptionId, [first, second]]);
+  const key = 'subscription-notice:event:' + first, next = 'subscription-notice:event:' + second;
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  const dir = await mkdtemp(resolve('.context/scratch/notice-care-'));
+  const capture = createPrivateCapture(dir);
+  const preview = createInMemoryEmailTransport();
+  const errors: unknown[] = [];
+  const run = async (allowed: string, unavailable = false) => {
+    const email = createStoreEmailDelivery({ receipts, env: { OPENLUP_EMAIL_MODE: 'test',
+      OPENLUP_EMAIL_TEST_RECIPIENT: allowed, OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic' },
+      createTransport: policy => createOwnedTestEmailTransport(policy, { providerKind: 'synthetic', async sendTest(message) {
+        const response = await preview.send(message);
+        if (message.to === updated) return response;
+        if (outcome === 'unknown') throw new Error('lost_ack');
+        return { outcome: { ...response.outcome, ok: false, httpStatus: 422, resendId: null }, providerResponse: {} };
+      } }) });
+    if (unavailable) email.read = async () => ({ state: 'unavailable' });
+    const host = createLifecycleNoticeHost({ config: configurations.supplements!, publicOrigin: 'http://localhost:4319',
+      withTransaction: transaction, capture, email,
+      // Model a crash after the email claim but before recording the native failure.
+      receipts: outcome === 'unknown' ? { ...receipts, async recordFailed() { throw new Error('write_lost'); } } : receipts });
+    return api.createPostgresLifecycleMessages({ ...host, reconcileChanges: true,
+      onError(context, error) { if (context.id === first) errors.push(error); },
+      async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
+    }).run(1);
+  };
+  try {
+    // The warning uses a separate lock and outbox, but shares the same frozen recipient.
+    await admin.query("UPDATE public.subscriptions SET next_cycle_at=now()+interval '3 days' WHERE id=$1", [subscriptionId]);
+    await admin.query("UPDATE public.subscription_method_states SET health_state='method_missing' WHERE subscription_id=$1", [subscriptionId]);
+    await run(original);
+    const warning = (await runtime.query(`SELECT id FROM public.outbox_events WHERE aggregate_id=$1
+      AND event_type='subscription.notice.at_risk' AND status='pending'`, [subscriptionId])).rows[0];
+    const warningKey = 'subscription-notice:event:' + warning.id;
+    const frozen = await capture.read(key), outer = await receipts.readReceipt(key);
+    expect(frozen).toMatchObject({ recipient: original });
+    expect(outer).toEqual(outcome === 'unknown' ? null : expect.objectContaining({ state: 'failed', attemptCount: 1 }));
+    const providerKey = 'store-email:' + createHash('sha256').update(key).digest('hex');
+    const provider = await receipts.readReceipt(providerKey);
+    expect(provider).toMatchObject({ state: 'failed', errorCode: 'email_delivery_' + outcome });
+    await admin.query('UPDATE public.clients SET email=$2 WHERE id=$1', [clientId, updated]);
+    await run(updated, true);
+    expect(await receipts.readReceipt(next)).toBeNull();
+    errors.length = 0;
+    const stopped = await run(updated);
+    expect(stopped.failed).toBeGreaterThanOrEqual(2);
+    expect(errors).toEqual([expect.objectContaining({ message: 'subscription_notice_reconciliation_required' })]);
+    await run(updated);
+    expect(await receipts.readReceipt(next)).toMatchObject({ state: 'accepted', attemptCount: 1 });
+    expect(preview.sent.map(message => message.to)).toEqual([original, original, updated]);
+    expect((await runtime.query('SELECT status FROM public.outbox_events WHERE id=$1', [warning.id])).rows)
+      .toEqual([{ status: 'processed' }]);
+    expect(await receipts.readReceipt(warningKey)).toEqual(outcome === 'unknown' ? null : expect.objectContaining({ state: 'failed', attemptCount: 1 }));
+    expect(await receipts.readReceipt(providerKey)).toEqual(provider);
+    expect(await receipts.readReceipt(key)).toEqual(outer);
+    expect(await capture.read(key)).toEqual(frozen);
+    expect((await runtime.query(`SELECT payload->>'reason' AS reason FROM public.outbox_events
+      WHERE aggregate_id=$1 AND event_type='subscription.notice.suppressed' AND payload->>'sourceId'=$2`,
+    [subscriptionId, first])).rows).toEqual([{ reason: 'notice_capture_obsolete' }]);
+  } finally { await receipts.close(); await rm(dir, { recursive: true, force: true }); }
+}, 30000);

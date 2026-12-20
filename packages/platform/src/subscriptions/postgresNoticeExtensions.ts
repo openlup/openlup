@@ -66,7 +66,10 @@ export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, 
         await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.suppressed",
           `notice-suppressed:event:${stored.id}`, { reason, source: "event", sourceId: stored.id }, true);
         if (stored.outbox) await completeSystemNotice(db, stored.id);
-        if (prior?.state === "failed") throw new Error("subscription_notice_reconciliation_required");
+        // A crash can leave an email attempt without a native receipt.
+        if (prior?.state === "failed" || reason === "notice_capture_obsolete") {
+          throw new Error("subscription_notice_reconciliation_required");
+        }
         result.skipped++;
       };
       if (options.reconcileChanges || enabled === undefined) {

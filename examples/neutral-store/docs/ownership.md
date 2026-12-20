@@ -282,10 +282,13 @@ The worker checks the recipient and delivery controls again after rendering.
 A package resize during enrollment rendering defers the confirmation until
 the next run. A paused enrollment omits the charge date. Address and package
 confirmations describe the accepted change even if the schedule moves.
-If a private capture already exists and the unsent message or recipient has
-changed, the worker suppresses the obsolete capture. Check the original
-artifact and failed receipt before intervening. A suppression cannot resolve
-an uncertain delivery attempt.
+The worker suppresses a stale private capture before transport. If the
+mailbox changes after a recorded email attempt, it also stops dispatch
+under that key. Both cases record `notice_capture_obsolete` and count as
+failures for reconciliation. Check the original artifact, email receipt
+and native receipt before intervening. A crash can leave only the email
+receipt. Suppression cannot resolve an uncertain delivery attempt.
+If the receipt cannot be read, the worker retries the read on a later run.
 Keep receipts and private artifacts across retries and configuration changes.
 The account's owned read includes native winback status/refusal and receipt
 reference; it provides no consent writer. The native default retention gate ON

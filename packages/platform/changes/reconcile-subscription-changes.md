@@ -6,9 +6,13 @@ Set `reconcileChanges: true` on `createPostgresLifecycleMessages` to include
 reactivations, checkout bundle edits and stock waits. The worker rechecks
 current facts, recipients and applicable delivery controls after binding.
 Stage notices marked `reconciled` until send. Use `discardBinding` to clear
-temporary renderings after dispatch and `isObsoleteCapture` only for a
-proven stale capture before transport. A still-eligible change with updated
-facts is deferred under its original key.
+temporary renderings after dispatch. Return true from `isObsoleteCapture`
+only for a proven stale capture before transport or a changed frozen
+recipient after a recorded attempt. The worker suppresses future dispatch
+and reports a failure for reconciliation even if the native receipt is
+missing. Preserve the capture and transport receipt. An unavailable receipt
+read is transient. A still-eligible change with updated facts during
+rendering is deferred under its original key.
 
 Migration: Existing callers can leave this option unset. Before opting in,
 bind these notice kinds and stop any other consumer of stock-wait notices.
