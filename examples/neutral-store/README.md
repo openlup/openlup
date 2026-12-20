@@ -912,6 +912,11 @@ net-fixed renewal, review the original order, tax and payment manually. There
 is no automatic retry or operator retry button for it. If an attempt is pending
 or its outcome is uncertain, reconcile that exact attempt with the provider
 before taking any further action. Never initiate a second payment to test it.
+The list shows **Payment under review** while a prepared attempt awaits its
+outcome. It shows **Review required** with the decision's reconcile cause, such
+as `failure_evidence_inconsistent` or `attempt_history_gap`, when the recorded
+evidence about an earlier attempt is late, contradictory or incomplete. The
+buyer's recovery link then sends the buyer to support and starts no payment.
 
 The US test profile cannot reuse its tax calculation for a retry. The
 calculation expires after one hour. Even the shortest retry delay starts

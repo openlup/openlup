@@ -51,6 +51,12 @@ export function toolInputObjectSchema(schema: ZodType): Record<string, unknown> 
 }
 
 const DEFAULT_MAX_UNTRUSTED_TEXT_LENGTH = 512;
+// Identifiers and URLs are not free text: a cut value would point at nothing.
+// Their cap only bounds abuse and is far above any valid id or URL. Only the
+// field key widens the cap: a URL-shaped value under a free-text key stays capped.
+const MAX_UNTRUSTED_IDENTIFIER_LENGTH = 8_192;
+const IDENTIFIER_KEY_PATTERN =
+  /(?:^(?:id|ids|ref|refs|url|urls|uri|href)$|(?:Id|Ids|ID|Ref|Refs|Url|Urls|URL|Uri|Href)$|_(?:id|ids|ref|refs|url|urls|uri|href)$)/u;
 
 function stripAsciiControlChars(value: string): string {
   let out = "";
@@ -80,16 +86,20 @@ export function sanitizeUntrustedCustomerValue(
   value: unknown,
   maxLength = DEFAULT_MAX_UNTRUSTED_TEXT_LENGTH,
 ): unknown {
+  return sanitizeUntrustedField(value, maxLength, false);
+}
+
+function sanitizeUntrustedField(value: unknown, maxLength: number, identifierField: boolean): unknown {
   if (typeof value === "string") {
-    return sanitizeUntrustedCustomerText(value, maxLength);
+    return sanitizeUntrustedCustomerText(value, identifierField ? Math.max(maxLength, MAX_UNTRUSTED_IDENTIFIER_LENGTH) : maxLength);
   }
   if (Array.isArray(value)) {
-    return value.map((item) => sanitizeUntrustedCustomerValue(item, maxLength));
+    return value.map((item) => sanitizeUntrustedField(item, maxLength, identifierField));
   }
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(value)) {
-      out[key] = sanitizeUntrustedCustomerValue(entry, maxLength);
+      out[key] = sanitizeUntrustedField(entry, maxLength, IDENTIFIER_KEY_PATTERN.test(key));
     }
     return out;
   }

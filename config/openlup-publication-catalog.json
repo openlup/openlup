@@ -12254,6 +12254,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/identity/customerVerifyOtpHandler.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/identity/emailTrustPolicy.test.ts",
       "class": "public-output"
     },

@@ -1158,11 +1158,15 @@
       "sha256": "4577a97b6fd5b291b21a7ac09e8f93a22b3734886eeee60782466d3ed21c7b18"
     },
     {
+      "file": "db/platform/migrations/20261219231804_retry_reconcile_reason.sql",
+      "sha256": "b0fa3ca50f90de729986a8069374482ce160a19d45789a28576dad8cb27122a5"
+    },
+    {
       "file": "db/platform/migrations/20261219231805_canonical_customer_email_parity.sql",
       "sha256": "359cfe06a9de14cd674f8b8db99958dc7fd313063653138429712c7394fb0e68"
     }
   ],
-  "objectInventorySha256": "932a95435850519ea564665601fcb98f03d7d074d502e5bb06583577911d30bb",
+  "objectInventorySha256": "5219c611416b60b18acab17a309dc3df78c2cf9d999e36ff03159440328b411f",
   "qualified": {
     "baseline": {
       "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2346,16 +2350,20 @@
         "sha256": "4577a97b6fd5b291b21a7ac09e8f93a22b3734886eeee60782466d3ed21c7b18"
       },
       {
+        "file": "db/platform/migrations/20261219231804_retry_reconcile_reason.sql",
+        "sha256": "b0fa3ca50f90de729986a8069374482ce160a19d45789a28576dad8cb27122a5"
+      },
+      {
         "file": "db/platform/migrations/20261219231805_canonical_customer_email_parity.sql",
         "sha256": "359cfe06a9de14cd674f8b8db99958dc7fd313063653138429712c7394fb0e68"
       }
     ],
     "objectInventorySha256": {
       "bootstrapMigrator": {
-        "withRestore": "45af1fd712562e1cf721ee22292dd7d4e3a6003f3f653de7721d1058ba12565d"
+        "withRestore": "4f6eea9ece6768559bf64c38f6a90cca947a635ce26b8ef54e8a0653bae98596"
       },
       "separateMigrator": {
-        "withRestore": "31e362091d10cb30e66ef05b5924cb4c5699ef5b0e7410c8da5c95f87ec2cad4"
+        "withRestore": "0f9ce57cfa22cb3f0109b365523e8570487e06f338474b65c9164e8aaa05baf3"
       }
     }
   },
@@ -3534,13 +3542,17 @@
         "sha256": "4577a97b6fd5b291b21a7ac09e8f93a22b3734886eeee60782466d3ed21c7b18"
       },
       {
+        "file": "db/platform/migrations/20261219231804_retry_reconcile_reason.sql",
+        "sha256": "b0fa3ca50f90de729986a8069374482ce160a19d45789a28576dad8cb27122a5"
+      },
+      {
         "file": "db/platform/migrations/20261219231805_canonical_customer_email_parity.sql",
         "sha256": "359cfe06a9de14cd674f8b8db99958dc7fd313063653138429712c7394fb0e68"
       }
     ],
     "objectInventorySha256": {
-      "installerManaged": "b0317a3c91e4e209c4487af4ad7daeeef9e355ab6e842c2f5128ca0d84cc586b",
-      "operatorProvisioned": "45facf79c381dc392c0e49f127cbf63d6e4dff9a32c57a555dcb27684fa4d1d2"
+      "installerManaged": "17e903f845dd7283b95794775d27b21881c00ed2eef1232d0e995667e833aaf6",
+      "operatorProvisioned": "e6fa6ed7490267d5293186585a5be2081cc5e46a5721d317042d1618553533c1"
     }
   }
 }

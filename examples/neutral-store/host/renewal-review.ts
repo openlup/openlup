@@ -12,11 +12,14 @@ export function renewalReview(sandboxOnly = false) {
   return `WITH cases AS (
   SELECT op.id, op.subscription_id, sc.id AS cycle_id, c.email, c.id AS client_id, c.principal_id, r.retry_attempt,
          r.id AS obligation_id, r.attempt_sequence,
-         CASE WHEN decision->>'methodUnavailable' = 'true' OR (${unavailable}) THEN 'payment_method_unavailable'
+         CASE WHEN decision->>'route' = 'reconcile' AND decision->>'reconcileReason' <> 'prepared' THEN decision->>'reconcileReason'
+              WHEN decision->>'methodUnavailable' = 'true' OR (${unavailable}) THEN 'payment_method_unavailable'
               ELSE COALESCE(decision->>'failureClass', r.failure_class, op.terminal_reason) END AS failure_code,
          coalesce(op.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed',false) AS net_fixed,
          GREATEST(op.updated_at, r.updated_at) AS updated_at,
-         CASE WHEN op.state = 'attempt_prepared' OR decision->>'route' = 'reconcile' THEN 'retry_processing'
+         -- Only an in-flight attempt is processing. Other reconcile causes need review.
+         CASE WHEN op.state = 'attempt_prepared' OR (decision->>'route' = 'reconcile'
+                AND coalesce(decision->>'reconcileReason', 'prepared') = 'prepared') THEN 'retry_processing'
               WHEN op.state = 'claimed' THEN 'delivery_hold'
               WHEN r.id IS NULL THEN 'refused'
               WHEN r.next_retry_at IS NULL OR s.status <> 'active'
@@ -52,8 +55,11 @@ export function renewalReview(sandboxOnly = false) {
 
 // Only bounded remedies and the local support reference cross the customer boundary.
 type Review = NonNullable<PortalSubscription['review']>;
+// Reconcile causes from subscription_retry_decision; the provider must settle the attempt first.
+const reconcileCauses = new Set(['payment_outcome_unconfirmed', 'failure_evidence_inconsistent', 'attempt_history_gap',
+  'legacy_carrier', 'refused_method_unknown']);
 function renewalIssue(row: Record<string, unknown>): Review['issue'] {
-  if (row.state === 'retry_processing') return 'unresolved';
+  if (row.state === 'retry_processing' || reconcileCauses.has(String(row.failure_code))) return 'unresolved';
   if (row.state === 'delivery_hold') return 'delivery';
   switch (row.failure_code) {
     case 'inventory_unavailable': case 'reservation_expired': case 'insufficient_atp': return 'stock';

@@ -70,7 +70,7 @@ describe("managed machine write fence", () => {
     ["node-supabase", "GET", "/api/bff/admin/action", true],
     ["node-supabase", "HEAD", "/api/bff/admin/action", true],
     ["node-supabase", "POST", "/api/bff/admin/proposal", true],
-    ["node-postgres", "POST", "/api/bff/admin/action", false],
+    ["node-postgres", "POST", "/api/bff/admin/action", true],
     ["node-postgres", "GET", "/api/bff/admin/action", true],
   ] as const)("%s %s %s -> %s", async (identity, method, route, allowed) => {
     const res = response();

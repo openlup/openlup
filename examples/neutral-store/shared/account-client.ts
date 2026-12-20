@@ -205,7 +205,9 @@ export async function readRecoveryView(action: 'read' | 'authorize', locale: Loc
   }
   if (!result.ok) return { state: result.code === 'customer_session_required' ? 'login_required' : 'unavailable' };
   const value = result.value as OperationValue<'payment.recover'>;
-  return value?.renewal && (!reviewedOrder || value.renewal.orderRef === reviewedOrder) ? { state: value.state, renewal: value.renewal } : { state: 'unavailable' };
+  if (!value?.renewal || (reviewedOrder && value.renewal.orderRef !== reviewedOrder)) return { state: 'unavailable' };
+  // A review phase may have no authorized retry behind it. Send the buyer to support.
+  return { state: value.renewal.phase === 'review_required' ? 'support' : value.state, renewal: value.renewal };
 }
 export function recoveryDetail(view: RecoveryView, locale: Locale): string {
   const r = view.renewal;

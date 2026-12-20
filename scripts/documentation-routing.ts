@@ -32,13 +32,63 @@ export function assertDocumentationPath(path: string): void {
     throw new Error(`documentation: invalid repository-relative path ${JSON.stringify(path)}`);
 }
 
-export function matchesDocumentationSelector(path: string, selector: string): boolean {
+const SELECTOR_REGEX_CACHE = new Map<string, RegExp>();
+const MAX_SELECTOR_REGEX_CACHE = 2048;
+
+function compileDocumentationSelector(selector: string): RegExp {
+  const cached = SELECTOR_REGEX_CACHE.get(selector);
+  if (cached) return cached;
   const expression = selector.split(/(\*\*|\*)/u).map((part) => part === "**" ? ".*" : part === "*" ? "[^/]*" : part.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("");
-  return new RegExp(`^${expression}$`, "u").test(path);
+  const compiled = new RegExp(`^${expression}$`, "u");
+  if (SELECTOR_REGEX_CACHE.size >= MAX_SELECTOR_REGEX_CACHE) SELECTOR_REGEX_CACHE.clear();
+  SELECTOR_REGEX_CACHE.set(selector, compiled);
+  return compiled;
+}
+
+export function matchesDocumentationSelector(path: string, selector: string): boolean {
+  return compileDocumentationSelector(selector).test(path);
 }
 
 function selectorSpecificity(selector: string): number {
   return selector.replace(/\*/gu, "").length * 4 + (selector.includes("*") ? 0 : 2) + (selector.includes("**") ? 0 : 1);
+}
+
+type CompiledSurfaceSelector = { surface: DocumentationSurface; regex: RegExp; rank: number };
+
+function compileSurfaceSelectors(surfaces: readonly DocumentationSurface[]): CompiledSurfaceSelector[] {
+  const compiled: CompiledSurfaceSelector[] = [];
+  for (const surface of surfaces) {
+    for (const selector of surface.paths) {
+      compiled.push({ surface, regex: compileDocumentationSelector(selector), rank: selectorSpecificity(selector) });
+    }
+  }
+  return compiled;
+}
+
+function resolveCompiledDocumentationOwner(compiled: readonly CompiledSurfaceSelector[], path: string): DocumentationOwner {
+  let bestRank = -Infinity;
+  let strongest: DocumentationSurface[] = [];
+  for (const entry of compiled) {
+    if (!entry.regex.test(path)) continue;
+    if (entry.rank > bestRank) {
+      bestRank = entry.rank;
+      strongest = [entry.surface];
+    } else if (entry.rank === bestRank) {
+      strongest.push(entry.surface);
+    }
+  }
+  if (strongest.length === 0) throw new Error(`documentation: unknown path ${path}`);
+  const firstOwner = `${strongest[0]!.doc}${strongest[0]!.anchor}`;
+  for (let index = 1; index < strongest.length; index++) {
+    const candidate = strongest[index]!;
+    if (`${candidate.doc}${candidate.anchor}` !== firstOwner) {
+      throw new Error(`documentation: conflicting equally specific owners for ${path}: ${strongest.map((surface) => surface.id).join(", ")}`);
+    }
+  }
+  const surface = strongest.length === 1
+    ? strongest[0]!
+    : strongest.sort((left, right) => left.id.localeCompare(right.id))[0]!;
+  return { ...surface, unit: surface.id };
 }
 
 export function parseDocumentationRouting(source: string): DocumentationSurface[] {
@@ -65,14 +115,7 @@ export function parseDocumentationRouting(source: string): DocumentationSurface[
 
 export function resolveDocumentationOwner(state: Pick<DocumentationState, "surfaces">, path: string): DocumentationOwner {
   assertDocumentationPath(path);
-  const matches = state.surfaces.flatMap((surface) => surface.paths.filter((selector) => matchesDocumentationSelector(path, selector)).map((selector) => ({ surface, rank: selectorSpecificity(selector) })));
-  const rank = Math.max(...matches.map((match) => match.rank));
-  const strongest = matches.filter((match) => match.rank === rank);
-  if (strongest.length === 0) throw new Error(`documentation: unknown path ${path}`);
-  const owners = new Set(strongest.map(({ surface }) => `${surface.doc}${surface.anchor}`));
-  if (owners.size !== 1) throw new Error(`documentation: conflicting equally specific owners for ${path}: ${strongest.map(({ surface }) => surface.id).join(", ")}`);
-  const surface = strongest.map(({ surface }) => surface).sort((left, right) => left.id.localeCompare(right.id))[0]!;
-  return { ...surface, unit: surface.id };
+  return resolveCompiledDocumentationOwner(compileSurfaceSelectors(state.surfaces), path);
 }
 export const resolveOwner = resolveDocumentationOwner;
 
@@ -117,6 +160,7 @@ function hasOddBackslashPrefix(markdown: string, index: number): boolean {
 }
 
 function maskInlineCodeSpans(markdown: string): string {
+  if (!markdown.includes("`")) return markdown;
   // Use UTF-16 offsets to keep String indexes aligned while masking spans.
   const masked = markdown.split("");
   for (let index = 0; index < markdown.length;) {
@@ -219,11 +263,11 @@ export function assertLocalDocumentationLinks(root: string, paths: Iterable<stri
     for (let index = 1; index < parts.length; index++) directories.add(parts.slice(0, index).join("/"));
   }
   const documents = [...available].filter((path) => path.endsWith(".md"));
+  // HTML ids are valid fragment targets alongside generated heading slugs.
+  const anchorsByDocument = new Map<string, { headings: Set<string>; ids: Set<string> }>();
   for (const source of documents) {
     const markdown = readFileSync(join(root, source), "utf8");
     const links = documentationLinkTargets(markdown);
-    // HTML ids are valid fragment targets alongside generated heading slugs.
-    const anchorsByDocument = new Map<string, { headings: Set<string>; ids: Set<string> }>();
     for (const href of links) {
       if (/^(?:[a-z][a-z0-9+.-]*:|\/|\\)/iu.test(href)) continue;
       const hash = href.indexOf("#");
@@ -272,13 +316,19 @@ function readCoreDomains(root: string): string[] {
   return domains;
 }
 
-export function assertMaterializedDocumentationPath(root: string, path: string): void {
+export function assertMaterializedDocumentationPath(root: string, path: string, verifiedPrefixes?: Set<string>): void {
   assertDocumentationPath(path);
   const parts = path.split("/");
-  for (let index = 1; index <= parts.length; index++) {
-    if (lstatSync(join(root, ...parts.slice(0, index))).isSymbolicLink()) throw new Error(`documentation: symlink objects are refused: ${path}`);
+  let prefix = "";
+  for (let index = 0; index < parts.length - 1; index++) {
+    prefix = index === 0 ? parts[0]! : `${prefix}/${parts[index]!}`;
+    if (verifiedPrefixes?.has(prefix)) continue;
+    if (lstatSync(join(root, prefix)).isSymbolicLink()) throw new Error(`documentation: symlink objects are refused: ${path}`);
+    verifiedPrefixes?.add(prefix);
   }
-  if (!lstatSync(join(root, path)).isFile()) throw new Error(`documentation: expected a materialized file: ${path}`);
+  const leaf = lstatSync(join(root, path));
+  if (leaf.isSymbolicLink()) throw new Error(`documentation: symlink objects are refused: ${path}`);
+  if (!leaf.isFile()) throw new Error(`documentation: expected a materialized file: ${path}`);
 }
 
 export function documentationCandidatePaths(root: string): string[] {
@@ -311,17 +361,27 @@ export function assertDocumentationNavigation(state: DocumentationState): void {
 
 export function readDocumentationState(root: string, candidatePaths?: Iterable<string>): DocumentationState {
   const paths = [...new Set(candidatePaths ?? documentationCandidatePaths(root))].sort();
-  for (const path of paths) assertMaterializedDocumentationPath(root, path);
+  const verifiedPrefixes = new Set<string>();
+  for (const path of paths) assertMaterializedDocumentationPath(root, path, verifiedPrefixes);
   const surfaces = parseDocumentationRouting(readFileSync(join(root, DOCUMENTATION_ROUTING_PATH), "utf8"));
   const coreDomains = readCoreDomains(root);
   const state: DocumentationState = { root, version: 2, paths, surfaces, coreDomains, ownersByPath: new Map() };
   const available = new Set(paths);
+  const anchorsByDoc = new Map<string, Set<string>>();
   for (const surface of surfaces) {
     if (!available.has(surface.doc)) throw new Error(`documentation: missing owner ${surface.doc} for ${surface.id}`);
-    documentationSection(readFileSync(join(root, surface.doc), "utf8"), surface.anchor);
+    if (surface.anchor !== "") {
+      let anchors = anchorsByDoc.get(surface.doc);
+      if (!anchors) {
+        anchors = new Set(markdownHeadings(readFileSync(join(root, surface.doc), "utf8")).map((heading) => heading.anchor));
+        anchorsByDoc.set(surface.doc, anchors);
+      }
+      if (!anchors.has(surface.anchor)) throw new Error(`documentation: missing owner anchor ${surface.anchor}`);
+    }
     // Set preparation consumes every pending fragment; its owner route remains valid while empty.
     for (const selector of surface.paths) {
-      const matched = paths.some((path) => matchesDocumentationSelector(path, selector));
+      const regex = compileDocumentationSelector(selector);
+      const matched = paths.some((path) => regex.test(path));
       if (!matched && selector !== "packages/*/changes/*.md") throw new Error(`documentation: dead selector ${selector} in ${surface.id}`);
     }
   }
@@ -329,10 +389,12 @@ export function readDocumentationState(root: string, candidatePaths?: Iterable<s
     if (!surfaces.some((surface) => surface.paths.some((selector) => selector === `src/domains/${domain}/**` || selector === `server/domains/${domain}/**`)))
       throw new Error(`documentation: registered domain ${domain} needs an explicit route`);
   }
+  const coreDomainSet = new Set(coreDomains);
+  const compiledSelectors = compileSurfaceSelectors(surfaces);
   for (const path of paths) {
     const domain = /^(?:src|server)\/domains\/([^/]+)\//u.exec(path)?.[1];
-    if (domain && !coreDomains.includes(domain)) throw new Error(`documentation: unregistered domain ${domain}: ${path}`);
-    state.ownersByPath.set(path, resolveDocumentationOwner(state, path));
+    if (domain && !coreDomainSet.has(domain)) throw new Error(`documentation: unregistered domain ${domain}: ${path}`);
+    state.ownersByPath.set(path, resolveCompiledDocumentationOwner(compiledSelectors, path));
   }
   return state;
 }

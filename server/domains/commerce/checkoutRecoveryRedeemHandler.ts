@@ -14,7 +14,7 @@ import {
 } from "../../../src/domains/commerce/checkoutRecoveryContracts.js";
 import type { ExpiredCheckoutRecoveryService } from "./expiredCheckoutRecoveryService.js";
 import { classifyExpiredRecovery } from "./checkoutExpiredRecoveryPolicy.js";
-import type { CheckoutRecoveryTokenInspection, CheckoutRecoveryTokenPort } from "./checkoutRecoveryToken.js";
+import { classifyCheckoutRecoveryTokenState, type CheckoutRecoveryTokenInspection, type CheckoutRecoveryTokenPort } from "./checkoutRecoveryToken.js";
 import type { CheckoutRecoveryOrderReadPort, CheckoutRecoveryOrderSnapshot } from "./checkoutRecoveryOrderPort.js";
 import type { CheckoutRecoverySubscriptionContextPort } from "./checkoutRecoverySubscriptionContextPort.js";
 import { fallbackForRecoveryContext } from "./checkoutRecoveryDestination.js";
@@ -104,7 +104,8 @@ export function createCheckoutRecoveryRedeemHandler(
           snapshot?.status === "pending_payment" &&
           snapshot.paymentIntentId &&
           snapshot.clientId === inspection.clientId &&
-          snapshot.technicallyExpired !== true
+          snapshot.technicallyExpired !== true &&
+          classifyCheckoutRecoveryTokenState(inspection.tokenState) === "continuation"
         ) {
           await sendRecoverable(snapshot, inspection.clientId, "retry_existing");
           return;

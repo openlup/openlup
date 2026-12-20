@@ -104,9 +104,10 @@ async function protectedRows() {
 function binding(zone: string, delivery: Delivery, extra: {
   bind?: NativeLifecycleMessagesOptions["bind"]; query?: QueryHook;
   dispatch?: NativeLifecycleMessagesOptions["dispatch"]; recovered?: NativeLifecycleMessagesOptions["recovered"];
+  bindOperator?: NativeLifecycleMessagesOptions["bindOperator"];
 } = {}) {
   return createPostgresLifecycleMessages({
-    delivery, dispatch: extra.dispatch, recovered: extra.recovered,
+    delivery, dispatch: extra.dispatch, recovered: extra.recovered, bindOperator: extra.bindOperator,
     bind: extra.bind ?? (async value => ({ recipientReference: `client:${value.clientId}`, templateReference: value.templateSlug })),
     async withSession(work) {
       const db = await runtime.connect();
@@ -259,6 +260,37 @@ it.each([true, false])("backs off a delivery independently and suppresses custom
   expect(await call(runtime, "subscription_retry_read", [f.operation])).toMatchObject({
     next_retry_at: failed.next_retry_at, attempt_sequence: 0, retry_attempt: 1,
   });
+});
+
+// Only a reconcile cause that confirms the failure lets the operator failure notice through.
+it.each([
+  ["attempt_history_gap", "UPDATE public.subscription_retry_receipts SET attempt_sequence=7 WHERE obligation_id=$1 AND kind='failure'", "sent"],
+  ["payment_outcome_unconfirmed", "UPDATE public.subscription_retry_receipts SET input=input||jsonb_build_object('paymentAttemptId',gen_random_uuid()) WHERE obligation_id=$1 AND kind='failure'", "skipped"],
+] as const)("keeps the customer failure notice closed for reconcile %s and gates the operator notice by its cause", async (reason, corrupt, operatorStatus) => {
+  const recipient = randomUUID();
+  await admin.query("INSERT INTO public.notification_recipients(id,email,notification_type) VALUES($1,$2,'commerce_payment_critical')", [recipient, `${recipient}@example.invalid`]);
+  try {
+    const f = await sandboxRenewal(admin);
+    await prepareOriginal(admin, f);
+    await call(runtime, "subscription_retry_apply_failure", [f.operation, randomUUID(), decline(0, new Date().toISOString(), "soft_retryable")]);
+    const opened = await call(runtime, "subscription_retry_open_case", [f.operation, "failed", "/repair"]);
+    const o = await call(runtime, "subscription_retry_read", [f.operation]);
+    await admin.query(corrupt, [o.id]);
+    expect(await call(admin, "subscription_retry_decision", [o.id, new Date().toISOString()])).toEqual({ route: "reconcile", reconcileReason: reason });
+    const operators = (await admin.query("SELECT id FROM public.subscription_dunning_notifications WHERE case_id=$1 AND recipient_kind='operator' AND operator_recipient_ref=$2", [opened.caseId, recipient])).rows;
+    expect(operators).toHaveLength(1);
+    const customers: string[] = [], operatorBound: string[] = [];
+    await binding("UTC", accepted, {
+      async bind(value) { customers.push(value.id); return { recipientReference: value.clientId, templateReference: value.templateSlug }; },
+      async bindOperator(value) { operatorBound.push(value.notificationId); return { recipientReference: `operator:${recipient}`, templateReference: value.templateSlug }; },
+    }).run();
+    expect(customers).not.toContain(opened.notificationId);
+    expect(await notice(opened.notificationId)).toMatchObject({ status: "skipped" });
+    expect(operatorBound.includes(operators[0].id)).toBe(operatorStatus === "sent");
+    expect(await notice(operators[0].id)).toMatchObject({ status: operatorStatus });
+  } finally {
+    await admin.query("UPDATE public.notification_recipients SET active=false WHERE id=$1", [recipient]);
+  }
 });
 
 it("withdraws the original exhaustion alert when the replacement fails on the same case", async () => {
