@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { env } from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { createElement } from 'react';
@@ -544,7 +544,13 @@ test('candidate rehearsal keeps store dependencies and uses the selected archive
     if (read('package.json').devDependencies) assert.equal(read('node_modules/local-tool/package.json').marker, 'owned');
     else assert.equal(readFileSync('package-lock.json', 'utf8'), ${JSON.stringify(lock)});
   `);
-  const rehearse = () => run('--candidate', dir, '--rehearse');
+  const rehearse = async () => {
+    // The extracted application suite runs with an empty environment. Use the npm shipped with Node.
+    if (env.PATH !== undefined) return run('--candidate', dir, '--rehearse');
+    env.PATH = [dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter);
+    try { return await run('--candidate', dir, '--rehearse'); }
+    finally { delete env.PATH; }
+  };
   const owned = { ...manifest, devDependencies: { 'local-tool': target } };
   const shop = { '': owned, 'node_modules/local-tool': await pack('local-tool', 'owned') };
   for (const name of names) shop['node_modules/' + name] = await pack(name, 'other');
