@@ -129,6 +129,7 @@ export function readValidPreflightReceipt(repoDir, expectedHead, exec = execComm
     || parsed.schemaVersion !== 1 || parsed.affected !== true || parsed.clean !== true
     || typeof parsed.head !== 'string' || parsed.head.toLowerCase() !== expectedHead.toLowerCase()
     || typeof parsed.tree !== 'string' || !HEX_SHA_RE.test(parsed.tree)
+    || typeof parsed.mergeBase !== 'string' || !HEX_SHA_RE.test(parsed.mergeBase)
     || typeof parsed.at !== 'string'
   ) {
     return { valid: false, reason: 'head_or_schema_mismatch' };
@@ -141,11 +142,9 @@ export function readValidPreflightReceipt(repoDir, expectedHead, exec = execComm
   if (treeRes.status !== 0 || (treeRes.stdout ?? '').trim().toLowerCase() !== parsed.tree.toLowerCase()) {
     return { valid: false, reason: 'tree_mismatch' };
   }
-  if (typeof parsed.mergeBase === 'string' && HEX_SHA_RE.test(parsed.mergeBase)) {
-    const baseRes = exec('git', ['-C', repoDir, 'merge-base', 'HEAD', 'origin/main']);
-    if (baseRes.status !== 0 || (baseRes.stdout ?? '').trim().toLowerCase() !== parsed.mergeBase.toLowerCase()) {
-      return { valid: false, reason: 'merge_base_changed' };
-    }
+  const baseRes = exec('git', ['-C', repoDir, 'merge-base', 'HEAD', 'origin/main']);
+  if (baseRes.status !== 0 || (baseRes.stdout ?? '').trim().toLowerCase() !== parsed.mergeBase.toLowerCase()) {
+    return { valid: false, reason: 'merge_base_changed' };
   }
   return { valid: true, receipt: parsed };
 }

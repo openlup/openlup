@@ -1857,6 +1857,8 @@ describe("shift-left preflight guards and --affected discovery", () => {
       });
       expect(peak).toBeLessThanOrEqual(3);
       expect(results).toEqual([10, 20, 30, 40, 50, 60, 70]);
+      // Non-finite limit safely falls back to serial execution (limit = 1).
+      expect(await runBounded([1, 2], Number.NaN, async (item) => item + 1)).toEqual([2, 3]);
     });
 
     it("skips expensive Wave 2b typecheck after a Wave 1 failure even when package build passes", async () => {

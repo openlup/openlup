@@ -489,7 +489,7 @@ export async function hostedTests(selection: TestSelection | undefined, built: b
     ["scripts/test-hosted.mjs", ...(built ? ["--skip-pretest"] : []), ...files],
     fullAffected ? undefined : { timeout: HOSTED_TESTS_LOCAL_TIMEOUT_MS },
   );
-  return hostedTestsVerdict(files, result, affectedMeta);
+  return hostedTestsVerdict(files, result, affectedMeta, true);
 }
 
 /** Skipped and todo cases in Vitest's `Tests` summary lines. */
@@ -530,9 +530,10 @@ export function hostedTestsVerdict(
   files: readonly string[],
   result: Pick<Outcome, "code" | "output" | "seconds" | "timedOut">,
   meta?: AffectedSelectionMeta,
+  persistLog = false,
 ): CheckResult {
   if (result.timedOut) {
-    const logPath = persistHostedFailureLog(result.output);
+    const logPath = persistLog ? persistHostedFailureLog(result.output) : null;
     return {
       check: "hosted tests",
       status: "FAIL",
@@ -541,7 +542,7 @@ export function hostedTestsVerdict(
     };
   }
   if (result.code !== 0) {
-    const logPath = persistHostedFailureLog(result.output);
+    const logPath = persistLog ? persistHostedFailureLog(result.output) : null;
     const failedFiles = extractFailedVitestFiles(result.output);
     const detail = files.length <= 3
       ? `npm run test:hosted -- ${files.join(" ")} exited ${result.code ?? "on a signal"}`

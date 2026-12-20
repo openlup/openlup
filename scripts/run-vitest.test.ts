@@ -19,7 +19,7 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 function witness(overrides: NodeJS.ProcessEnv, args = ["run", "example.test.ts"]) {
   const env: NodeJS.ProcessEnv = { ...processEnvironment, PATH: `${bin}${delimiter}${processEnvironment.PATH}` };
-  for (const name of ["CI", "VITEST_MAX_WORKERS", "OPENLUP_VITEST_MAX_WORKERS", "OPENLUP_VITEST_COVERAGE_MAX_WORKERS", "OPENLUP_HEAVY_ACTIVE", "AI_RESOURCE_GATE_ACTIVE", "AI_RESOURCE_GATE_CPU_TOKENS", "AI_RESOURCE_GATE_LANE", "AI_RESOURCE_GATE_RESOURCE", "OPENLUP_VITEST_EXCLUDE_FILE"]) delete env[name];
+  for (const name of ["CI", "VITEST_MAX_WORKERS", "OPENLUP_VITEST_MAX_WORKERS", "OPENLUP_VITEST_COVERAGE_MAX_WORKERS", "OPENLUP_HEAVY_ACTIVE", "AI_RESOURCE_GATE_ACTIVE", "AI_RESOURCE_GATE_CPU_TOKENS", "AI_RESOURCE_GATE_LANE", "AI_RESOURCE_GATE_RESOURCE", "OPENLUP_VITEST_EXCLUDE_FILE", "OPENLUP_VITEST_FAST_UNIT"]) delete env[name];
   const output = spawnSync(process.execPath, [resolve("scripts/run-vitest.mjs"), ...args], {
     cwd: scratch, env: { ...env, ...overrides }, encoding: "utf8", timeout: 5_000,
   });
@@ -92,9 +92,11 @@ it("defaults local config workers to 37.5% and keeps explicit pins and CI schedu
   expect(configWorkers({ CI: "true" })).toBeNull();
 }, 60_000);
 
-it("supports --unit fast-unit mode and refuses combining --unit with a custom --config", () => {
+it("supports --unit fast-unit mode, clears inherited fast-unit env on normal runs, and refuses combining --unit with --config", () => {
   const unitRun = run({ VITEST_MAX_WORKERS: "2" }, ["--unit", "run"]);
   expect(unitRun).toEqual({ workers: "2", fastUnit: "1", args: ["run"] });
+  const clearedNormal = run({ VITEST_MAX_WORKERS: "2", OPENLUP_VITEST_FAST_UNIT: "1" }, ["run", "example.test.ts"]);
+  expect(clearedNormal).toEqual({ workers: "2", args: ["run", "example.test.ts"] });
   const env: NodeJS.ProcessEnv = { ...processEnvironment, PATH: `${bin}${delimiter}${processEnvironment.PATH}` };
   const refused = spawnSync(process.execPath, [resolve("scripts/run-vitest.mjs"), "--unit", "run", "--config", "other.ts"], {
     cwd: scratch, env, encoding: "utf8", timeout: 5_000,

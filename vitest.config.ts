@@ -14,14 +14,17 @@ import { hasTargetedTestArgs } from "./scripts/disposable-docker.mjs";
 const disposableRunKey = Symbol.for("openlup.disposable.run");
 const disposableWrappedKey = Symbol.for("openlup.disposable.wrapped");
 const disposableTargetedKey = Symbol.for("openlup.disposable.targeted");
+const fastUnitKey = Symbol.for("openlup.vitest.fastUnit");
+process[fastUnitKey] ??= processEnvironment.OPENLUP_VITEST_FAST_UNIT === "1";
+delete processEnvironment.OPENLUP_VITEST_FAST_UNIT;
+const isFastUnitRun = Boolean(process[fastUnitKey]);
 process[disposableWrappedKey] ??= Boolean(processEnvironment.OPENLUP_DISPOSABLE_RUN_FROM_WRAPPER);
-process[disposableTargetedKey] ??= hasTargetedTestArgs(process.argv.slice(2));
+process[disposableTargetedKey] ??= isFastUnitRun || hasTargetedTestArgs(process.argv.slice(2));
 process[disposableRunKey] ??= processEnvironment.OPENLUP_DISPOSABLE_RUN_FROM_WRAPPER ?? randomUUID();
 processEnvironment.OPENLUP_DISPOSABLE_RUN = process[disposableRunKey];
 delete processEnvironment.OPENLUP_DISPOSABLE_RUN_FROM_WRAPPER;
 
 const isCoverageRun = process.argv.includes("--coverage");
-const isFastUnitRun = processEnvironment.OPENLUP_VITEST_FAST_UNIT === "1";
 const hasBailFlag = process.argv.some((arg) => arg === "--bail" || arg.startsWith("--bail="));
 const isCoverageShard = process.env.VITEST_COVERAGE_SHARD === "1";
 const useSerialCoverage = isCoverageRun && process.env.VITEST_COVERAGE_SERIAL === "1";
@@ -72,19 +75,30 @@ function readExactExclusions(): string[] {
 }
 
 const exactExclusions = readExactExclusions();
+// Suites that manage Docker containers/volumes using `${process.pid}`-scoped names
+// require OS-process isolation (`pool: "forks"`) so sibling workers never collide,
+// and are excluded from the Docker-free `npm run test:unit` fast profile.
+const DOCKER_REQUIRING_ROOT_SUITES = [
+  "tests/postgres/**/*.{test,spec}.ts",
+  "server/adapters/s3/objectStorageConformance.test.ts",
+  "server/runtime/communications/marketingPostgresHost.test.ts",
+  "tests/platform/channels/channelConsumer.test.ts",
+  "tests/platform/inventory/inventoryConsumer.test.ts",
+  "scripts/packages/outbox-consumer-proof.test.ts",
+] as const;
 // Suites that call worker_threads-unsupported Node APIs (`process.chdir` or
-// `process.umask`) stay on the `forks` pool while the remaining root suites run
-// on `threads` for lower RSS and faster worker reuse.
+// `process.umask`) or rely on per-process `${process.pid}` Docker container names
+// stay on the `forks` pool while the remaining ~2,380 root suites run on `threads`.
 const NODE_FORKS_COMPAT_FILES = [
+  ...DOCKER_REQUIRING_ROOT_SUITES,
   "packages/platform/test/lifecycle/appUpgrade.test.ts",
   "scripts/agent-review-derived-carriers.test.ts",
   "scripts/preflight.test.ts",
-  "tests/postgres/neutralStorePaidMail.test.ts",
 ] as const;
 const FAST_UNIT_EXCLUDES = isFastUnitRun
   ? [
-      "tests/postgres/**",
-      "server/adapters/s3/objectStorageConformance.test.ts",
+      ...DOCKER_REQUIRING_ROOT_SUITES,
+      "tests/postgres/**/*.{test,spec}.tsx",
       ...GIT_FIXTURE_SUITES,
     ]
   : [];

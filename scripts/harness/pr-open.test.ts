@@ -367,6 +367,10 @@ describe('pr-open promotePullRequestReady', () => {
       // Changed origin/main merge-base is refused
       writeReceipt({ schemaVersion: 1, head: SHA_LOCAL, tree: TREE, mergeBase: SHA_OTHER, affected: true, clean: true, at: new Date().toISOString() });
       expect(readValidPreflightReceipt(tmpRepo, SHA_LOCAL, exec)).toEqual({ valid: false, reason: 'merge_base_changed' });
+
+      // Missing or malformed mergeBase fails closed
+      writeReceipt({ schemaVersion: 1, head: SHA_LOCAL, tree: TREE, affected: true, clean: true, at: new Date().toISOString() });
+      expect(readValidPreflightReceipt(tmpRepo, SHA_LOCAL, exec)).toEqual({ valid: false, reason: 'head_or_schema_mismatch' });
     } finally {
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }

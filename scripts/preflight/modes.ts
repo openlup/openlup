@@ -265,19 +265,41 @@ export async function areaPreflight(started: number, timings: CheckTiming[], too
 
 export const PREFLIGHT_AFFECTED_RECEIPT_PATH = ".context/scratch/preflight-affected-receipt.json";
 
-function writeCleanAffectedReceipt(base: string, now: Date): void {
+type CleanReceiptSnapshot = { head: string; tree: string; mergeBase: string };
+
+function captureCleanReceiptSnapshot(base: string): CleanReceiptSnapshot | null {
+  if (processEnvironment.OPENLUP_STACK_BASE !== undefined) return null;
   try {
-    if (git(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"], "stdout") !== "") return;
+    if (git(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"], "stdout") !== "") return null;
     const head = git(["rev-parse", "HEAD"], "stdout").trim().toLowerCase();
     const tree = git(["rev-parse", "HEAD^{tree}"], "stdout").trim().toLowerCase();
-    if (!STACK_BASE_SHA.test(head) || !STACK_BASE_SHA.test(tree) || !STACK_BASE_SHA.test(base.toLowerCase())) return;
+    const mergeBase = base.trim().toLowerCase();
+    if (!STACK_BASE_SHA.test(head) || !STACK_BASE_SHA.test(tree) || !STACK_BASE_SHA.test(mergeBase)) return null;
+    return { head, tree, mergeBase };
+  } catch {
+    return null;
+  }
+}
+
+function writeCleanAffectedReceipt(initial: CleanReceiptSnapshot | null, base: string, now: Date): void {
+  if (!initial) return;
+  try {
+    const finalSnapshot = captureCleanReceiptSnapshot(base);
+    if (
+      !finalSnapshot
+      || finalSnapshot.head !== initial.head
+      || finalSnapshot.tree !== initial.tree
+      || finalSnapshot.mergeBase !== initial.mergeBase
+    ) {
+      return;
+    }
     const target = resolve(PREFLIGHT_AFFECTED_RECEIPT_PATH);
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, `${JSON.stringify({
       schemaVersion: 1,
-      head,
-      tree,
-      mergeBase: base.toLowerCase(),
+      head: finalSnapshot.head,
+      tree: finalSnapshot.tree,
+      mergeBase: finalSnapshot.mergeBase,
       affected: true,
       clean: true,
       at: now.toISOString(),
@@ -302,6 +324,7 @@ export async function defaultPreflight(
     return 1;
   }
   const { base, untrackedPaths, changes } = fork;
+  const initialReceiptSnapshot = affected ? captureCleanReceiptSnapshot(base) : null;
   let selection: TestSelection | undefined;
   let built = false;
   let typecheckPassed = false;
@@ -389,6 +412,6 @@ export async function defaultPreflight(
       ],
     },
   ]);
-  if (exitCode === 0 && affected) writeCleanAffectedReceipt(base, now);
+  if (exitCode === 0 && affected) writeCleanAffectedReceipt(initialReceiptSnapshot, base, now);
   return exitCode;
 }

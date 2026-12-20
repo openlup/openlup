@@ -88,6 +88,7 @@ const env = {
   ...(isFastUnit ? { OPENLUP_VITEST_FAST_UNIT: "1" } : {}),
   ...(tempCoverageDir ? { VITEST_COVERAGE_DIR: tempCoverageDir } : {}),
 };
+if (!isFastUnit) delete env.OPENLUP_VITEST_FAST_UNIT;
 delete env.AI_RESOURCE_GATE_WAIT_SECONDS_FILE;
 // Git injects repo-location vars into hook/wrapper processes. Tests spawn
 // `git init`/`git add` in temp dirs; inheriting these points those calls back
@@ -168,7 +169,7 @@ function interrupt(signal) {
 }
 const onInt = () => interrupt("SIGINT"), onTerm = () => interrupt("SIGTERM");
 process.on("SIGINT", onInt); process.on("SIGTERM", onTerm);
-const targetedRun = hasTargetedTestArgs(vitestArgs);
+const targetedRun = isFastUnit || hasTargetedTestArgs(vitestArgs);
 async function reapRun() {
   // Targeted runs that never labeled a disposable container cannot own any
   // container under this run ID; skip the Docker CLI round-trip.
