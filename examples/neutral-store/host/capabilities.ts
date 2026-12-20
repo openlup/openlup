@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
-import { applicationRoot, managedRoot } from '../client-unit.mjs';
+import { routes } from '../shared/route-table.ts';
+import { applicationRoot, clientServes, managedRoot, proofPath, readClientUnit } from '../client-unit.mjs';
 import type { StoreConfig } from '../shared/config.ts';
 
 type Versions = { core: string; platform: string; outbox: string };
@@ -37,9 +38,29 @@ export function profileCapabilities(config: StoreConfig, versions: Versions, tim
     if (recurring) declaredOffer.subscription++;
     if (once && recurring) declaredOffer.both++;
   }
+  const layout = applicationRoot === managedRoot ? 'full' : 'skeleton';
+  const unit = readClientUnit();
+  const account = config.market.locales.map(locale => {
+    const path = routes.account[locale];
+    return { locale, path, client: clientServes(unit, path) ? 'owned' : 'managed' };
+  });
+  const slide = config.renewal.subscriptionCare.actions.active.includes('slide');
   return {
     schemaVersion: 1, scope: 'local_profile', configuration: config.id,
-    layout: applicationRoot === managedRoot ? 'full' : 'skeleton',
+    layout,
+    customerAccount: {
+      routes: account,
+      clientDeclaration: proofPath,
+      activeReschedule: { action: 'slide', policy: slide ? 'declared' : 'disabled',
+        file: layout === 'full' ? 'owned/renewal.config.ts' : 'owned/store.config.ts',
+        next: slide ? 'Sign in and read the agreement, payment blocker and edit cutoff before requesting a new date.'
+          : 'Check renewal.subscriptionCare.actions.active for this profile before offering a date change.' },
+      supportContact: { binding: 'supportEmail', configuration: config.supportEmail ? 'declared' : 'missing',
+        file: 'owned/store.config.ts', next: config.supportEmail ? 'Verify the displayed contact and external handling.'
+          : 'Set supportEmail on the selected profile to display a contact. This does not create an inbox.' },
+      runtime: 'unknown',
+      recheck: 'Repeat this command on the installation, then reload the signed-in account on each route.',
+    },
     packages: { versions, stockWaitTimeline: timeline ? 'observed' : 'missing' },
     declaredOffer, taxBasis, acquisition: config.quote.acquisition.enabled,
     selection: {
@@ -69,8 +90,12 @@ if (import.meta.main) {
     assertConfig(config);
     code = 'verify_profile_and_packages';
     console.log(JSON.stringify(profileCapabilities(config, versions, typeof Reflect.get(subscriptions, 'stockWaitTimeline') === 'function')));
-  } catch {
-    console.log(JSON.stringify({ schemaVersion: 1, scope: 'unavailable', code }));
+  } catch (error) {
+    const failure = error instanceof Error && 'code' in error && error.code === 'starter_client_declaration_invalid'
+      && 'observed' in error && 'fix' in error && 'recheck' in error
+      ? { code: error.code, file: proofPath, observed: error.observed, fix: error.fix, recheck: error.recheck }
+      : { code };
+    console.log(JSON.stringify({ schemaVersion: 1, scope: 'unavailable', ...failure }));
     process.exitCode = 1;
   }
 }

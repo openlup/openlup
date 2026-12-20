@@ -364,6 +364,43 @@ const managedHeaderFixtures = [
 
 const ordinaryPackageHash = 'b797ec6f329b67a98d16ef3d47bec66534bcd20cd49264f421251232587467dd';
 
+for (const layout of ['full', 'skeleton']) test(`capabilities identify account owners and invalid declarations in ${layout}`, async t => {
+  await mkdir(dirname(scratch), { recursive: true });
+  const dir = await mkdtemp(scratch);
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const thin = layout === 'skeleton';
+  execFileSync(process.execPath, ['extract.mjs', dir, ...(thin ? ['--skeleton'] : [])], { cwd: root, stdio: 'pipe' });
+  const args = [thin ? '_managed/host/capabilities.ts' : 'host/capabilities.ts', 'supplements', '--json'];
+  const inspect = () => JSON.parse(execFileSync(process.execPath, args, { cwd: dir, encoding: 'utf8' })).customerAccount;
+  const routes = [{ locale: 'en', path: '/account' }, { locale: 'pl', path: '/konto' }];
+  if (!thin) {
+    assert.deepEqual(inspect().routes, routes.map(route => ({ ...route, client: 'managed' })));
+    execFileSync('./lifecycle', ['scaffold', 'client'], { cwd: dir, stdio: 'pipe' });
+  }
+  const account = inspect();
+  assert.equal(account.runtime, 'unknown');
+  assert.equal(account.activeReschedule.file, thin ? 'owned/store.config.ts' : 'owned/renewal.config.ts');
+  await access(resolve(dir, account.activeReschedule.file));
+  assert.deepEqual(account.routes, routes.map(route => ({ ...route, client: 'owned' })));
+  const file = resolve(dir, account.clientDeclaration);
+  const proof = JSON.parse(await readFile(file, 'utf8'));
+  proof.host.client.paths = ['/account'];
+  await writeFile(file, JSON.stringify(proof));
+  assert.deepEqual(inspect().routes, [{ ...routes[0], client: 'owned' }, { ...routes[1], client: 'managed' }]);
+  proof.host.client.paths = [];
+  await writeFile(file, JSON.stringify(proof));
+  const result = spawnSync(process.execPath, args, { cwd: dir, encoding: 'utf8' });
+  assert.equal(result.status, 1);
+  const refusal = JSON.parse(result.stdout);
+  assert.equal(refusal.scope, 'unavailable');
+  assert.equal(refusal.code, 'starter_client_declaration_invalid');
+  assert.equal(refusal.file, 'owned/storefront-proof.json');
+  assert.match(refusal.observed, /paths/);
+  assert.match(refusal.fix, /host\.client/);
+  assert.match(refusal.recheck, /Repeat/);
+  assert.equal(result.stdout.includes(dir), false);
+});
+
 for (const layout of ['full', 'skeleton']) test(`shipping change CLI stages only the owned threshold in ${layout}`, async t => {
   await mkdir(dirname(scratch), { recursive: true });
   const dir = await mkdtemp(scratch);

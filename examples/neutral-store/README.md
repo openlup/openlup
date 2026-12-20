@@ -1050,6 +1050,7 @@ boundaries; a cross-transaction outage is not an atomicity guarantee.
 ## Check a store profile before proposing a change
 
 Run `node host/capabilities.ts supplements --json` in the installed application.
+In a skeleton run `node _managed/host/capabilities.ts supplements --json`.
 Replace `supplements` with the exact profile ID. A successful report describes
 local declarations and installed package versions. Check individual exports
 even when versions match. An unavailable report, an unknown runtime value or a
@@ -1057,6 +1058,24 @@ missing required export means you need more evidence before enabling that flow.
 Use the running store to verify the resolver, provider, active catalogue and
 scheduled jobs. A selection marked `requires_quote` still needs a fresh quote
 and buyer acceptance. The native retry schedule skips net-fixed obligations.
+
+Read `customerAccount.routes` for each locale. Check the client declaration
+in `owned/storefront-proof.json`. If the report returns
+`starter_client_declaration_invalid`, follow its repair instructions for
+`host.client` and rerun the command. In a generated React client the next renewal
+card lives in `owned/client/src/account.tsx`. Keep the existing renewal facts,
+cutoff and action handlers when adding a local component. For managed routes
+use the owned configuration and copy. A renewal date is not a delivery promise.
+
+Check `activeReschedule` for the active subscription policy. Its `file` points
+to `owned/renewal.config.ts` in a full starter and `owned/store.config.ts` in a
+skeleton. Check `supportContact` for a missing profile binding. The report never displays the
+address. A configured address cannot prove message delivery. For an identity
+refusal sign in as the owner. For a stale agreement reload before confirming.
+For unavailable integrations verify the host binding with its owner.
+Rerun the command in the installed app after editing. Check both an eligible
+and a blocked action and read the result after refresh. A saved report cannot
+establish current eligibility.
 
 When the report includes `declaredOffer`, check its currency before converting
 the requested threshold to minor units. `shippingMinor` and
