@@ -1493,7 +1493,7 @@ for (const locale of market.locales) {
   });
 
   test(`${locale}: portal profile edit normalizes, preserves failed drafts and replays current state`, async ({ page }) => {
-    const f = await pendingCheckout(page, locale); await signIn(page, f.email, locale);
+    const f = await preferencesCustomer(page, locale);
     const section = page.locator('[data-profile-editor]'); await expect(section.locator('form')).toBeVisible(); await accessible(section);
     await expect(section).toContainText(f.email); await expect(section.locator('[name=email]')).toHaveCount(0);
     await section.locator('[name=firstName]').fill('  Example   Name '); await section.locator('[name=lastName]').fill('');
@@ -1532,8 +1532,7 @@ for (const locale of market.locales) {
   });
 
   test(`${locale}: portal request survives lost acknowledgement and staff handoff`, async ({ page, browser }) => {
-    const f = await pendingCheckout(page, locale);
-    await signIn(page, f.email, locale);
+    await preferencesCustomer(page, locale);
     await page.goto(routes.support[locale]);
     const panel = page.locator('[data-support-requests]');
     const submit = panel.getByRole('button', { name: isPolish(locale) ? 'Poproś o eksport danych' : 'Request data export' });
@@ -1567,8 +1566,7 @@ for (const locale of market.locales) {
   });
 
   test(`${locale}: refusing erasure removes the outstanding action and updates both receipts`, async ({ page, browser }) => {
-    const f = await pendingCheckout(page, locale);
-    await signIn(page, f.email, locale);
+    await preferencesCustomer(page, locale);
     const reference = (await call(page, 'account.support', { action: 'erasure' })).value.requests[0].requestId;
     const operator = await browser.newPage({ baseURL: material.baseURL });
     try {
@@ -1595,7 +1593,7 @@ for (const locale of market.locales) {
     } finally { await operator.close(); }
   });
 
-  test(`${locale}: uppercase order URL keeps the address receipt on reload`, async ({ page }) => {
+  test(`${locale}: portal uppercase order URL keeps the address receipt on reload`, async ({ page }) => {
     const f = await pendingCheckout(page, locale);
     await signIn(page, f.email, locale);
     await page.goto(routes.invoices[locale] + '?orderRef=' + f.orderRef.toUpperCase());
