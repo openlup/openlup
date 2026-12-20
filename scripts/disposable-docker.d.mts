@@ -20,6 +20,7 @@ export interface DisposableSweepRecord extends DisposableDecision {
 export function currentRunId(): string | undefined;
 export function hasDisposableRunActivity(run: string | undefined): boolean;
 export function clearDisposableRunActivity(run: string | undefined): void;
+export const VITEST_VALUE_FLAGS: ReadonlySet<string>;
 export function hasTargetedTestArgs(argv?: readonly string[]): boolean;
 export function disposableLabelArgs(options?: { run?: string }): string[];
 export function parseOwnerStart(value: string): number;

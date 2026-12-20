@@ -830,12 +830,7 @@ describe("reviewed native execution boundaries", () => {
       expect((await env.owner.query("SELECT source_evidence FROM public.payment_provider_attempt_evidence WHERE id=$1", [row.id])).rows[0].source_evidence).toEqual(row.source_evidence);
     });
   });
-  it.each([
-    ["direct", "insufficient_funds", "retry", "soft_retryable"],
-    ["webhook", "insufficient_funds", "retry", "soft_retryable"],
-    ["direct", "stolen_card", "customer", "hard_do_not_retry"],
-    ["webhook", "stolen_card", "customer", "hard_do_not_retry"],
-  ])("keeps one obligation and the same decision after %s refusal %s", async (source, code, route, failureClass) => {
+  async function refuseRenewal(source: string, code: string | null) {
     const remoteId = `pi_${f.operation}`;
     const before = requests.length;
     if (source === "direct") {
@@ -846,7 +841,7 @@ describe("reviewed native execution boundaries", () => {
       fake.enqueue("create", { kind: "success", value: { ...payment(remoteId, "processing"), payment_method: primary } });
       await selected.rail.execute(input());
       const event = signed("payment_intent.payment_failed", { id: remoteId, amount: 200, currency: "xxx",
-        metadata: { paymentIntentId: prepared.settlementIntentId }, last_payment_error: { code: "card_declined", decline_code: code } });
+        metadata: { paymentIntentId: prepared.settlementIntentId }, last_payment_error: { code: "card_declined", decline_code: code ?? undefined } });
       expect(await local.ingress.receive(event)).toMatchObject({ status: 200 });
       expect(await local.ingress.receive(event)).toMatchObject({ status: 200, data: { replayed: true } });
     }
@@ -854,6 +849,67 @@ describe("reviewed native execution boundaries", () => {
       public.subscription_retry_decision(o.id,now()) AS decision FROM public.subscription_retry_obligations o
       JOIN public.subscription_retry_receipts r ON r.obligation_id=o.id AND r.kind='failure'
       WHERE o.renewal_operation_id=$1 AND r.attempt_sequence=o.attempt_sequence`, [f.operation])).rows;
+    return { before, remoteId, decision };
+  }
+
+  it.each([
+    ["direct", "unmapped_decline", "indeterminate", "unclassified", true],
+    ["webhook", "unmapped_decline", "indeterminate", "unclassified", true],
+    ["webhook", null, "indeterminate", "unclassified", true],
+    ["direct", "authentication_required", "sca_required", "confirmation", false],
+    ["webhook", "authentication_required", "sca_required", "confirmation", false],
+    ["webhook", "incorrect_cvc", "fix_and_retry_customer_action", "method", false],
+  ] as const)("checks due admission after %s decline %s", async (source, code, failureClass, cause, allowed) => {
+    const { before, decision } = await refuseRenewal(source, code);
+    expect(await decision()).toEqual([{ retry_attempt: 1, decision: { route: allowed ? "retry" : "customer", failureClass } }]);
+    expect((await recoveryPage()).obligations.find(item => item.operationId === f.operation)?.cause).toBe(cause);
+    const store = createPostgresRetryStore(env.runtime);
+    const obligation = await store.read(f.operation);
+    expect(obligation).toMatchObject({ state: "waiting", nextRetryAt: expect.any(String) });
+    const due = Date.parse(obligation!.nextRetryAt!);
+    const early = new Date(due - 1000).toISOString(), after = new Date(due + 1000).toISOString();
+    const listed = async (at: string) => (await store.candidates(500, at)).some(item => item.operationId === f.operation);
+    const retry = { ...input(), executionIdempotencyKey: randomUUID(), externalIdempotencyKey: randomUUID() };
+    const prepare = (at: string) => store.prepare(f.operation, retry.executionIdempotencyKey, {
+      paymentIntentId: retry.paymentIntentId, orderRef: retry.orderRef, amountMinor: retry.amountMinor,
+      currency: retry.currency, idempotencyKey: retry.executionIdempotencyKey, providerIdempotencyKey: retry.externalIdempotencyKey,
+      providerRequestFingerprint: retry.requestFingerprint, paymentMethodRef: primary,
+    }, at);
+    const waiting = await state();
+    expect(await listed(early)).toBe(false);
+    await expect(prepare(early)).rejects.toThrow("subscription_retry_not_due_or_ambiguous");
+    expect(await state()).toEqual(waiting);
+    expect(await listed(after)).toBe(allowed);
+    expect(requests).toHaveLength(before + 1);
+    if (!allowed) {
+      await expect(prepare(after)).rejects.toThrow("subscription_retry_recovery_not_authorized");
+      expect(await state()).toEqual(waiting);
+      expect(requests).toHaveLength(before + 1);
+      return;
+    }
+    // The refusal is definite even though its class is indeterminate.
+    const receipts = await Promise.all([prepare(after), prepare(after)]);
+    expect(receipts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ execute: true, replayed: false, settlementIntentId: prepared.settlementIntentId }),
+      expect.objectContaining({ execute: false, replayed: true, settlementIntentId: prepared.settlementIntentId }),
+    ]));
+    const previousTime = time;
+    time = after;
+    declineCode = "insufficient_funds";
+    try { expect(await selected.retryPayments.execute(retry)).toMatchObject({ status: "failed" }); }
+    finally { declineCode = null; time = previousTime; }
+    expect(requests).toHaveLength(before + 2);
+    expect(requests.at(-1)).toMatchObject({ key: retry.externalIdempotencyKey, paymentMethod: primary, offSession: true });
+    expect(await decision()).toEqual([{ retry_attempt: 2, decision: { route: "retry", failureClass: "soft_retryable" } }]);
+  });
+
+  it.each([
+    ["direct", "insufficient_funds", "retry", "soft_retryable"],
+    ["webhook", "insufficient_funds", "retry", "soft_retryable"],
+    ["direct", "stolen_card", "customer", "hard_do_not_retry"],
+    ["webhook", "stolen_card", "customer", "hard_do_not_retry"],
+  ])("keeps one obligation and the same decision after %s refusal %s", async (source, code, route, failureClass) => {
+    const { remoteId, before, decision } = await refuseRenewal(source, code);
     expect(await decision()).toEqual([{ retry_attempt: 1, decision: { route, failureClass } }]);
     const original = async () => (await recoveryPage()).obligations.find(item => item.operationId === f.operation);
     expect(await original()).toMatchObject({ cause: route === "retry" ? "transient" : "final", amountMinor: "200", ageSeconds: expect.any(Number) });

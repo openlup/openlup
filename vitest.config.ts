@@ -118,7 +118,6 @@ const localWorkerCap =
   process.env.VITEST_MAX_WORKERS ?? (isHostedCi ? undefined : "37.5%");
 
 export default defineConfig({
-  plugins: [react()],
   build: {
     outDir: buildOutDir,
   },
@@ -191,6 +190,7 @@ export default defineConfig({
       },
       {
         extends: true,
+        plugins: [react()],
         test: {
           name: "node-forks",
           environment: "node",

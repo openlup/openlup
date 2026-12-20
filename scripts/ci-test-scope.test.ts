@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { env as processEnvironment } from 'node:process';
@@ -1539,5 +1539,17 @@ describe('PostgreSQL suite closures registry', () => {
     const badPath = join(dir, 'bad.json');
     writeFileSync(badPath, canon({ schemaVersion: 1, suites: { 'tests/postgres/a.test.ts': ['tests/postgres/'] } }));
     expect(() => loadPostgresSuiteClosures(badPath)).toThrow();
+  });
+
+  it('exits 2 with actionable guidance when invoked directly without OPENLUP_VITEST_EXCLUDE_FILE', () => {
+    const env = { ...processEnvironment };
+    delete env.OPENLUP_VITEST_EXCLUDE_FILE;
+    const result = spawnSync(process.execPath, [resolve('scripts/ci-test-scope.mjs')], {
+      encoding: 'utf8',
+      env,
+      timeout: 5_000,
+    });
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain('OPENLUP_VITEST_EXCLUDE_FILE');
   });
 });

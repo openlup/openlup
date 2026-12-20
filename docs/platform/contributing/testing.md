@@ -351,8 +351,8 @@ Ordinary local workers default to 37.5% of cores (6 of 16 on the measured
 host) from the config; `--maxWorkers` also accepts a percentage. Vitest reads
 the `VITEST_MAX_WORKERS` environment variable as an integer and lets it override
 both, so the `npm test` wrapper first resolves any percentage in it, its own or
-the caller's, the way Vitest resolves a config percentage: available cores times
-the whole-number part of the percent, rounded, at least one. Through the
+the caller's, to available cores times the percentage (preserving decimals such
+as `37.5%`), rounded, at least one. Through the
 wrapper, coverage defaults to 50% of cores, or 40% under contention; a direct
 `vitest --coverage` run uses the 37.5% config default. Plain local runs inside `verify-command` or an active resource
 broker instead default to at most four workers and the host's core count. A

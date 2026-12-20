@@ -6,6 +6,7 @@ import { availableParallelism, cpus, loadavg, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { env as processEnvironment } from "node:process";
 import { coverageArtifactWaitMs, readCoverageStageBinding, readValidatedCoverageSidecar } from "./coverage-summary-protocol.ts";
+import { findResourceGateBinary } from "./resource-gate.mjs";
 
 // Vitest's optional dependency preflight can try to read parent package.json
 // files outside the sandbox even when jsdom is installed locally. Keep the
@@ -132,25 +133,25 @@ if (!isCoverageRun && env.CI !== "true" && !env.VITEST_MAX_WORKERS
 if (!env.VITEST_MAX_WORKERS && process.env.CI !== "true") {
   const cores = Math.max(1, cpus().length);
   const highLoad = loadavg()[0] > cores;
-  const dockerHeavyActive = hasActiveLane("docker-heavy");
+  const heavyLaneActive = hasAnyActiveLane(["docker-heavy", "supabase-db", "coverage"]);
   if (isCoverageRun) {
-    env.VITEST_MAX_WORKERS = highLoad || dockerHeavyActive ? "40%" : "50%";
+    env.VITEST_MAX_WORKERS = highLoad || heavyLaneActive ? "40%" : "50%";
   } else {
     // Align ungated local plain runs with vitest.config.ts's measured 37.5%
     // sweet spot (capped at 6 workers) so local runs do not under-utilize
     // multi-core hosts while staying below host overload. Explicit pins still win.
     const ungatedCap = Math.max(1, Math.min(cores, 6, Math.max(2, Math.round(cores * 0.375))));
-    const effective = highLoad || dockerHeavyActive ? Math.min(cores, 2) : ungatedCap;
+    const effective = highLoad || heavyLaneActive ? Math.min(cores, 2) : ungatedCap;
     env.VITEST_MAX_WORKERS = String(Math.max(1, effective));
   }
 }
 
 // Vitest reads VITEST_MAX_WORKERS with parseInt, so "50%" would mean 50 workers.
-// Resolve a percentage here the way Vitest resolves one from config or CLI.
+// Resolve a percentage here (preserving decimals like 37.5%) to an integer count.
 const workerPercent = /^(\d+(?:\.\d+)?)%$/.exec(env.VITEST_MAX_WORKERS ?? "");
 if (workerPercent) {
   const cores = availableParallelism();
-  env.VITEST_MAX_WORKERS = String(Math.max(1, Math.min(cores, Math.round(Number.parseInt(workerPercent[1]) / 100 * cores))));
+  env.VITEST_MAX_WORKERS = String(Math.max(1, Math.min(cores, Math.round(Number.parseFloat(workerPercent[1]) / 100 * cores))));
 }
 
 // Emit the effective local pin too; otherwise a nested fixture's diagnostic
@@ -261,12 +262,15 @@ function buildCoverageGateArgs(useSingleflight) {
   // host-local developer broker from CI can make unrelated shards contend on a
   // persistent runner and fail with the broker's local rc=75 policy code.
   // Public checkouts omit the host-local broker; run with the same args/env.
-  if (process.env.CI === "true" || !isCoverageRun || alreadyInCoverageLane
-    || !existsSync("scripts/ai-resource-gate.sh")) {
+  const brokerBinary = findResourceGateBinary(processEnvironment);
+  const legacyBrokerScript = !brokerBinary && existsSync("scripts/ai-resource-gate.sh");
+  if (processEnvironment.CI === "true" || !isCoverageRun || alreadyInCoverageLane
+    || processEnvironment.OPENLUP_DISABLE_RESOURCE_GATE === "1"
+    || (!brokerBinary && !legacyBrokerScript)) {
     return { command: "vitest", args: vitestArgs };
   }
 
-  const args = ["scripts/ai-resource-gate.sh", "run"];
+  const args = brokerBinary ? ["run"] : ["scripts/ai-resource-gate.sh", "run"];
   if (process.env.OPENLUP_VERIFY_STAGE_WAIT_SECONDS_FILE) {
     env.AI_RESOURCE_GATE_WAIT_SECONDS_FILE = process.env.OPENLUP_VERIFY_STAGE_WAIT_SECONDS_FILE;
   }
@@ -284,7 +288,7 @@ function buildCoverageGateArgs(useSingleflight) {
     args.push("--success-marker", coverageSingleflightMarker);
   }
   args.push(coverageResource, "--", "vitest", ...vitestArgs);
-  return { command: "bash", args };
+  return { command: brokerBinary ?? "bash", args };
 }
 
 function singleflightCoverageSummaryPath() {
@@ -311,7 +315,7 @@ function restoreCoverageSummaryFromSingleflight() {
   return true;
 }
 
-function hasActiveLane(lane) {
+function hasAnyActiveLane(lanes) {
   const lockDir = processEnvironment.AI_RESOURCE_GATE_LOCK_DIR ?? join(processEnvironment.RUNNER_TEMP ?? tmpdir(), "ai-dev-runtime", "locks");
   if (!existsSync(lockDir)) return false;
   try {
@@ -320,7 +324,7 @@ function hasActiveLane(lane) {
       const metadataPath = join(lockDir, entry.name, "owner.env");
       if (!existsSync(metadataPath)) return false;
       const metadata = readFileSync(metadataPath, "utf8");
-      return metadata.includes(`lane=${lane}`) || metadata.includes(`lane='${lane}'`);
+      return lanes.some((lane) => metadata.includes(`lane=${lane}`) || metadata.includes(`lane='${lane}'`));
     });
   } catch {
     return false;

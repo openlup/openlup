@@ -1,3 +1,4 @@
+import { mailHistory, sendCopy, type MailTools } from './mail-history.ts';
 import { readExceptions } from './support-exceptions.ts';
 import { readRecoveryPage, renewalReview, reviewFor, retryHours, type RecoveryReporting } from './renewal-review.ts';
 import type { OperatorInvitationStore } from '@openlup/platform/identity';
@@ -47,6 +48,7 @@ export type StoreAdminActionDescriptor = Readonly<OperationValue<'operator.works
 
 export function composeAdminPortalActions(input: {
   pool: Pool;
+  mail?: MailTools;
   sessions: SessionStore;
   authorizeOperator: (context: ActionContext) => Promise<boolean>;
   resolveCatalogue?: ApplicationBindings['resolveCatalogue'];
@@ -705,6 +707,24 @@ export function composeAdminPortalActions(input: {
         : refused(res.code);
     },
 
+    'operator.commsHistory': async (payload, context) => {
+      if (!(await requireOp(context))) return refused('operator_required');
+      const parsed = operatorSchemas.commsHistoryInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      if (!input.mail || input.capabilities?.communications === false) return refused('starter_outbox_read_only');
+      return success(await mailHistory(pool, input.mail, context.config, parsed.data));
+    },
+
+    'operator.commsCopy': async (payload, context) => {
+      const actor = await requireOp(context);
+      if (!actor) return refused('operator_required');
+      const parsed = operatorSchemas.commsCopyInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      if (!input.mail || input.capabilities?.communications === false) return refused('starter_outbox_read_only');
+      const result = await sendCopy(pool, input.mail, context.config, parsed.data, actor, async () => await requireOp(context) === actor);
+      return result ? success(result) : refused('starter_outbox_read_only');
+    },
+
     'operator.commsPreview': async (payload, context) => {
       if (!(await requireOp(context))) return refused('operator_required');
       const parsed = operatorSchemas.commsPreviewInput.safeParse(payload);
@@ -717,7 +737,7 @@ export function composeAdminPortalActions(input: {
       const parsed = operatorSchemas.commsOutboxListInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
       const res = await pool.query(
-        `SELECT id, event_type, status, attempts, error, created_at
+        `SELECT id, event_type, status, attempts, created_at
            FROM public.outbox_events
           WHERE ($1::text IS NULL OR status = $1)
           ORDER BY created_at DESC LIMIT $2`,
@@ -729,7 +749,7 @@ export function composeAdminPortalActions(input: {
           eventType: String(r.event_type),
           status: String(r.status),
           attempts: Number(r.attempts ?? 0),
-          lastError: typeof r.error === 'string' ? r.error : null,
+          lastError: null,
           createdAt: toIso(r.created_at),
         })),
       });
