@@ -2052,3 +2052,21 @@ test('dispatchAction populates quoteProducts via resolveCatalogue for bundle edi
   assert.deepEqual(classicRes, { ok: true, value: null });
   assert.equal(resolves, 2);
 });
+
+test('communications outbox is read-only even for older operator clients', async t => {
+  const pool = new pg.Pool();
+  const query = t.mock.method(pool, 'query', async () => ({ rows: [] }));
+  let authorized = false;
+  const actions = composeAdminPortalActions({ pool, sessions: createSessions(false), authorizeOperator: async () => authorized });
+  const operator = { ...context, actor: { customerRef: null, operatorRef: reference } };
+  const replay = () => actions['operator.commsOutboxReplay']!({ outboxId: reference }, operator);
+  const preview = () => actions['operator.commsPreview']!({ templateKey: 'order.paid' }, operator);
+  for (const call of [preview, replay]) assert.deepEqual(await call(), { ok: false, code: 'operator_required' });
+  authorized = true;
+  assert.deepEqual(await replay(), { ok: false, code: 'starter_outbox_read_only' });
+  assert.deepEqual(await preview(), { ok: false, code: 'starter_template_preview_unavailable' });
+  assert.equal(query.mock.callCount(), 0, 'no event is read, claimed or reset, regardless of type or status');
+  assert.deepEqual(await actions['operator.commsOutboxList']!({}, operator), { ok: true, value: { items: [] } });
+  assert.equal(query.mock.callCount(), 1);
+  assert.match(String(Array.from(query.mock.calls[0]!.arguments)[0]), /^\s*SELECT /);
+});

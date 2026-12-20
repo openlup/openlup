@@ -529,7 +529,6 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   let fxSubNextCycleAt: string | null = fxIso(14);
   let fxDunningQueued = false;
   let fxReturnStatus: 'requested' | 'approved' | 'rejected' | 'refund_recorded' = 'requested';
-  let fxOutboxReplayed = false;
   let fxDsarStatus = 'pending';
   const fxOperators: Array<{ principalId: string; email: string; role: string; membershipState: string; invitationPhase: string | null; createdAt: string }> = [
     { principalId: fxAdmin1, email: 'admin@example.test', role: 'admin', membershipState: 'active', invitationPhase: null, createdAt: fxIso(-30) },
@@ -830,9 +829,9 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   actions['operator.returnRecordReceipt'] = async () => refused('starter_return_receive_unavailable');
   actions['operator.returnIssueRefund'] = async payload => { fxReturnStatus = 'refund_recorded'; return success({ returnRequestId: String(payload.returnRef), status: 'refund_recorded', refundedAmountMinor: Number(payload.amountMinor ?? fxUnitMinor) }); };
 
-  actions['operator.commsPreview'] = async payload => success({ templateKey: String(payload.templateKey), subject: `[${config.id}] ${String(payload.templateKey)}`, textBody: `Rendered template preview for ${String(payload.templateKey)}.` });
-  actions['operator.commsOutboxList'] = async () => success({ items: [{ outboxId: fxOutbox1, eventType: 'order.paid', status: fxOutboxReplayed ? 'pending' : 'failed', attempts: 1, lastError: fxOutboxReplayed ? null : 'smtp_timeout', createdAt: fxIso(-1) }] });
-  actions['operator.commsOutboxReplay'] = async payload => { fxOutboxReplayed = true; return success({ outboxId: String(payload.outboxId), status: 'pending', replayed: true }); };
+  actions['operator.commsPreview'] = async () => refused('starter_template_preview_unavailable');
+  actions['operator.commsOutboxList'] = async () => success({ items: [{ outboxId: fxOutbox1, eventType: 'order.paid', status: 'failed', attempts: 1, lastError: 'smtp_timeout', createdAt: fxIso(-1) }] });
+  actions['operator.commsOutboxReplay'] = async () => refused('starter_outbox_read_only');
 
   actions['operator.privacyListRequests'] = async () => success({ requests: [{ requestId: fxDsar1, kind: 'export', subjectId: fxClient1, status: fxDsarStatus, requestedAt: fxIso(-1), completedAt: fxDsarStatus === 'pending' ? null : fxIso(0) }] });
   actions['operator.privacyApproveExport'] = async payload => { fxDsarStatus = 'export_approved'; return success({ requestId: String(payload.requestId), status: fxDsarStatus, completedAt: fxIso(0) }); };
@@ -857,7 +856,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   actions['operator.systemDiagnostics'] = async () => success({
     access: { mode: 'fixture', omsAddNote: true, customerCorrectEmail: true, notificationOperator: false },
     checkedAt: fxIso(0),
-    pendingOutboxCount: fxOutboxReplayed ? 1 : 0,
+    pendingOutboxCount: 0,
     failedRenewalCount: fxDunningQueued ? 0 : 1,
     activeHoldsCount: fxHolds.filter(h => h.status === 'active').length,
     activeOperatorsCount: fxOperators.filter(o => o.membershipState === 'active').length,

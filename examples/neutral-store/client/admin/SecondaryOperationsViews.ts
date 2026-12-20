@@ -96,69 +96,35 @@ export function ReturnsView({ locale, onUnauthorized, canRefund }: { readonly ca
 
 export function CommunicationsView({ locale, onUnauthorized }: { readonly locale: Locale; readonly onUnauthorized: () => void }) {
   const [items, setItems] = useState<Array<{ outboxId: string; eventType: string; status: string; attempts: number }>>([]);
-  const [preview, setPreview] = useState<{ subject: string; textBody: string } | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const mountedRef = useRef(true);
-  const abortRef = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      abortRef.current?.abort();
-    };
-  }, []);
-
-  const load = useCallback(async (signal?: AbortSignal) => {
-    const controller = signal ? null : new AbortController();
-    const effective = signal ?? controller!.signal;
-    if (controller) {
-      abortRef.current?.abort();
-      abortRef.current = controller;
-    }
-    const res = await callAdminOp('operator.commsOutboxList', { limit: 25, locale }, { signal: effective });
-    if (!mountedRef.current || isAbortedResult(res, effective)) return;
-    if (!res.ok) { if (res.code === 'operator_required') onUnauthorized(); else setMsg(res.code); return; }
-    setItems((res.value as { items: typeof items }).items);
-  }, [locale, onUnauthorized]);
+  const pl = (locale as string) === 'pl';
 
   useEffect(() => {
     const controller = new AbortController();
-    void load(controller.signal);
+    const { signal } = controller;
+    setMsg(null);
+    setItems([]);
+    void callAdminOp('operator.commsOutboxList', { limit: 25, locale }, { signal }).then(res => {
+      if (isAbortedResult(res, signal)) return;
+      if (!res.ok) {
+        if (res.code === 'operator_required') onUnauthorized();
+        else setMsg(res.code);
+        return;
+      }
+      setItems((res.value as { items: typeof items }).items);
+    });
     return () => controller.abort();
-  }, [load]);
-
-  async function previewTpl() {
-    if (busy) return;
-    setBusy(true);
-    const res = await callAdminOp('operator.commsPreview', { templateKey: 'order.paid', locale });
-    if (!mountedRef.current) return;
-    setBusy(false);
-    if (res.ok) setPreview(res.value as { subject: string; textBody: string });
-  }
-
-  async function replay(outboxId: string) {
-    if (busy) return;
-    setBusy(true);
-    const res = await callAdminOp('operator.commsOutboxReplay', { outboxId, locale });
-    if (!mountedRef.current) return;
-    setBusy(false);
-    setMsg(res.ok ? `Replayed ${outboxId}` : res.code);
-    if (res.ok) await load();
-  }
+  }, [locale, onUnauthorized]);
 
   return h('section', { className: 'panel', 'data-testid': 'admin-comms-view' },
-    h('h2', null, (locale as string) === 'pl' ? 'Komunikacja i Outbox' : 'Communications & Outbox'),
-    h('button', { type: 'button', disabled: busy, onClick: () => void previewTpl() }, 'Preview order.paid template'),
-    preview ? h('pre', null, `${preview.subject}\n${preview.textBody}`) : null,
-    msg ? h('p', { role: 'status' }, msg) : null,
-    h('ul', null,
-      items.map(i => h('li', { key: i.outboxId },
-        `${i.eventType} · ${i.status} · attempts: ${i.attempts} `,
-        h('button', { type: 'button', disabled: busy, onClick: () => void replay(i.outboxId) }, 'Replay'),
-      )),
-    ),
+    h('h2', null, pl ? 'Kolejka zdarzeń' : 'Event outbox'),
+    h('p', null, pl
+      ? 'Tylko do odczytu. Podgląd wiadomości i ponowna wysyłka są niedostępne. Sprawdź doręczenie u dostawcy.'
+      : 'Read only. You cannot preview or send messages here. Check delivery with the provider.'),
+    msg ? h('p', { role: 'alert' }, msg) : null,
+    h('ul', null, items.map(i => h('li', { key: i.outboxId },
+      `${i.eventType} · ${i.status} · ${pl ? 'próby' : 'attempts'}: ${i.attempts}`,
+    ))),
   );
 }
 
