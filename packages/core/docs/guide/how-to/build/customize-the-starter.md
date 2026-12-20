@@ -921,6 +921,28 @@ Keep the labelled tax amount and the quoted total visible at both capture widths
 (320 and 1280 pixels). If the sheet reports a hidden marked amount, show the
 total inside the marked element at the reported width.
 
+### Put an existing bundle on a product detail page
+
+In the managed client, add `productBundleCodes?(sku: string): readonly string[]`
+to `CustomizationFragments` in `owned/fragments.ts`. Implement the method in the
+same file on the exported `fragments` object. For example, if you have already
+configured a `PAIR` card containing `ITEM-01`, use this method.
+
+```ts
+productBundleCodes(sku) {
+  return sku === 'ITEM-01' ? ['PAIR'] : [];
+},
+```
+
+The method selects visible cards from `offer.bundleOffers`. It leaves the
+catalogue and existing pricing, mode, cart and checkout rules in place.
+Omit the method to keep the catalogue alone. Unknown codes and cards without
+this SKU are ignored. Once the catalogue loads, cards appear once in
+configuration order. With multiple
+variants on a slug, select one explicitly using `?sku=`. Test the purchase
+starting at `/products/<slug>` at 320 and 1280 px. Confirm that a different
+SKU has no unintended action. A client you own needs its own rendering.
+
 ## Configure subscription editing
 
 `owned/subscription-editing.ts` derives `StoreConfig.subscriptionEditing` from
