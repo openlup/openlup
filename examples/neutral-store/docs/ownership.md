@@ -413,7 +413,7 @@ missing responses leave an unknown outcome for review. If the provider
 reuses an ID within the pair, `ambiguousReceipts` counts all affected
 receipts. They appear as `ambiguous` even if an earlier read reported
 delivery. Compare the provider's records against the original message
-keys before acting. Never resend to resolve these outcomes.
+keys before acting. Keep delivery paused until the outcome is known.
 
 A terminal observation stops polling. Later feedback needs the separate
 native callback integration. Neither command can send a message.
