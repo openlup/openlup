@@ -132,6 +132,19 @@ it("admin dunning lists only unresolved renewals, with the recorded retry schedu
       await h.pool.query("UPDATE public.subscription_retry_obligations SET next_retry_at=now()+interval '1 day' WHERE renewal_operation_id=$1", [f.operation]);
       expect(await retry()).toMatchObject({ ok: false });
       await h.pool.query("UPDATE public.subscription_retry_obligations SET next_retry_at=now() WHERE renewal_operation_id=$1", [f.operation]);
+      // Legacy sandbox rows can lack a mirror. An explicit loss of method blocks even a due soft retry.
+      expect(await list()).toMatchObject({ items: [{ issue: "transient", retryEligible: true }] });
+      await h.pool.query("INSERT INTO public.subscription_method_states(subscription_id,health_state) VALUES($1,'method_missing')", [f.subscription]);
+      expect(await account()).toMatchObject({ issue: "method", nextRetryAt: null });
+      expect(await list()).toMatchObject({ items: [{ issue: "method", nextRetryAt: null, retryEligible: false }] });
+      expect(await retry()).toMatchObject({ ok: false, code: "starter_dunning_retry_not_due" });
+      expect(dispatches).toBe(0);
+      expect(await call(h.pool, "subscription_retry_candidates", [1])).toEqual([]);
+      expect((await h.pool.query("SELECT id FROM public.subscription_retry_job_candidates(now(),1,'native')")).rows).toEqual([]);
+      await expect(call(h.pool, "subscription_retry_prepare", [f.operation, randomUUID(), request({ ...f, original })]))
+        .rejects.toThrow("subscription_retry_recovery_not_authorized");
+      await h.pool.query("UPDATE public.subscription_method_states SET health_state='healthy' WHERE subscription_id=$1", [f.subscription]);
+      expect(await list()).toMatchObject({ items: [{ issue: "transient", retryEligible: true }] });
       const revoked = await recordRenewalMethod(h.pool, f, randomUUID());
       await call(h.pool, "payment_method_ref_deactivate", [randomUUID(), revoked.paymentMethodRef.id, "revoked", {}]);
       expect(await account()).toMatchObject({ issue: "method", nextRetryAt: null });

@@ -2558,19 +2558,41 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await expect(cDrawer).toBeHidden();
   await expect(inspectCustomer1).toBeFocused();
 
-  await page.getByTestId('admin-tab-dunning').click();
-  const retryRenewal = page.getByTestId('dunning-retry-dddddddd-dddd-4ddd-8ddd-ddddddddddd1');
-  await expect(retryRenewal).toBeVisible();
-  // A stale list read can still describe the just-queued attempt as due.
   await stubFirst(page, '**/api/actions/operator.dunningList', async route => {
     const response = await route.fetch();
     const data = await response.json();
+    data.value.totalCount = 26;
+    await route.fulfill({ response, json: data });
+  });
+  await page.getByTestId('admin-tab-dunning').click();
+  const retryRenewal = page.getByTestId('dunning-retry-dddddddd-dddd-4ddd-8ddd-ddddddddddd1');
+  await expect(retryRenewal).toBeVisible();
+  const dunning = page.getByTestId('admin-dunning-view');
+  const nextDunning = dunning.getByRole('button', { name: 'Next', exact: true });
+  await expect(nextDunning).toBeEnabled();
+  let answerRetry!: () => void, answerList!: () => void;
+  const retryReply = new Promise<void>(resolve => { answerRetry = resolve; });
+  const listReply = new Promise<void>(resolve => { answerList = resolve; });
+  await stubFirst(page, '**/api/actions/operator.dunningRetry', async route => {
+    await retryReply;
+    await route.continue();
+  });
+  // A stale list read can still describe the just-queued attempt as due.
+  await stubFirst(page, '**/api/actions/operator.dunningList', async route => {
+    await listReply;
+    const response = await route.fetch();
+    const data = await response.json();
+    data.value.totalCount = 26;
     Object.assign(data.value.items[0], { state: 'retry_scheduled', retryEligible: true, nextRetryAt: new Date().toISOString() });
     await route.fulfill({ response, json: data });
   });
   await retryRenewal.click();
-  const dunning = page.getByTestId('admin-dunning-view');
+  await expect(nextDunning).toBeDisabled();
+  answerRetry();
   await expect(dunning).toContainText('Retry queued');
+  await expect(nextDunning).toBeDisabled();
+  answerList();
+  await expect(nextDunning).toBeEnabled();
   await expect(dunning.getByRole('listitem')).toContainText('Payment pending');
   await expect(dunning.getByRole('button', { name: 'Retry renewal' })).toHaveCount(0);
 

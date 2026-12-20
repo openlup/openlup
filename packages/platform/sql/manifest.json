@@ -1149,10 +1149,10 @@
       },
       {
         "file": "db/platform/migrations/20261219231801_subscription_retry_decision.sql",
-        "sha256": "5f9267cfa76c8ba48fbba18d0cb2f85b4efa0f637ab07037e2943d86ec9dffb0"
+        "sha256": "fff48e0240cb771c3c56c5d2437e56dc84eb91570cacf9ba65bd274e7bf4efce"
       }
     ],
-    "objectInventorySha256": "920c9b778e54c56d54c44891ab31fefcc735163d6b404d67fb389564334d518f",
+    "objectInventorySha256": "1d29cbfd109b1a56835bacd209befdc731d9541f697d6ebb224bf90a62c9c463",
     "qualified": {
       "baseline": {
         "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2325,15 +2325,15 @@
         },
         {
           "file": "db/platform/migrations/20261219231801_subscription_retry_decision.sql",
-          "sha256": "5f9267cfa76c8ba48fbba18d0cb2f85b4efa0f637ab07037e2943d86ec9dffb0"
+          "sha256": "fff48e0240cb771c3c56c5d2437e56dc84eb91570cacf9ba65bd274e7bf4efce"
         }
       ],
       "objectInventorySha256": {
         "bootstrapMigrator": {
-          "withRestore": "b84be8b4e3b2c2e641d7ce3d55a5131e2fde5ead0823e2ba1831bdf9bce5829d"
+          "withRestore": "a40fa00abb48fab1f7e394f134e9d6286e16c355a1b7a2cc9265a49b0e552d1f"
         },
         "separateMigrator": {
-          "withRestore": "8206a0f4f0e0903539228fcadad42e73550b38b8eeb95a9ad62f361ca9a7e6d9"
+          "withRestore": "98ea4b3b433a83f5722098803ae258110c91f195d0be52411ac8a31f3e60c3aa"
         }
       }
     },
@@ -3501,12 +3501,12 @@
         },
         {
           "file": "db/platform/migrations/20261219231801_subscription_retry_decision.sql",
-          "sha256": "5f9267cfa76c8ba48fbba18d0cb2f85b4efa0f637ab07037e2943d86ec9dffb0"
+          "sha256": "fff48e0240cb771c3c56c5d2437e56dc84eb91570cacf9ba65bd274e7bf4efce"
         }
       ],
       "objectInventorySha256": {
-        "installerManaged": "19b2ee04ecb93332a087e26e63c3b643394e41f542603e274f37168804170f86",
-        "operatorProvisioned": "ad42131df665c24eb5f51ccaf5cbe94fe8086ec4740cd9a392286763f3a96e39"
+        "installerManaged": "9ef6200321145e0db1e1745ca3f0feb71f3aa8e53c7a4d1d353896b5ac3c4b7c",
+        "operatorProvisioned": "e70cf15d4ea1c7be5f5be98a0e575772b6e867eaa3cfe06261e61a26d8c4b38a"
       }
     }
   },
@@ -4944,7 +4944,7 @@
     {
       "file": "20261219231801_subscription_retry_decision.sql",
       "source": "db/platform/migrations/20261219231801_subscription_retry_decision.sql",
-      "sha256": "5f9267cfa76c8ba48fbba18d0cb2f85b4efa0f637ab07037e2943d86ec9dffb0"
+      "sha256": "fff48e0240cb771c3c56c5d2437e56dc84eb91570cacf9ba65bd274e7bf4efce"
     },
     {
       "file": "q2_00000000000000_platform_baseline.sql",
