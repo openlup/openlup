@@ -110,6 +110,8 @@ export function composeAuthenticatedRecovery(pool: Pool, options?: { channelKey?
           if (row.state === 'prepared') return success('authorized_retry', row.dispatched ? 'dispatched' : 'processing');
           return success('authorized_retry', eligible() ? 'scheduled' : 'review_required');
         }
+        // Unsettled evidence about an earlier attempt needs a person. Never authorize or start a payment.
+        if (row.route === 'reconcile' && row.state === 'waiting') return success('authorized_retry', 'review_required');
         if (!['retry', 'customer'].includes(row.route) || row.case_attempt !== row.retry_attempt
           || (payload.expectedAttempt !== undefined && payload.expectedAttempt !== row.retry_attempt)
           || row.pricing_mode === 'net_fixed' || row.active_token !== true || row.subscription_status !== 'active' || row.case_status !== 'open'
