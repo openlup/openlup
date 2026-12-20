@@ -24,7 +24,9 @@ const pageSize = 100;
 type Cursor = { decided: boolean; requestedAt: string; requestId: string };
 
 // Keyset order: pending first, then newest first, with the id breaking timestamp ties.
-async function receipts(db: PoolClient, customer: string | null, id?: string, after?: Cursor) {
+// Only a paged (operator) list returns a cursor; customer replies keep next null.
+async function receipts(db: PoolClient, customer: string | null, id?: string, page?: { after?: Cursor | undefined }) {
+  const after = page?.after;
   const rows = (await db.query(`SELECT * FROM (SELECT r.id AS "requestId", r.kind, r.entity_id AS "entityId",
     r.occurred_at, coalesce(d.kind,'pending') AS status, d.id IS NOT NULL AS decided,
     to_char(r.occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS position,
@@ -40,7 +42,7 @@ async function receipts(db: PoolClient, customer: string | null, id?: string, af
   [customer, id ?? null, after?.decided ?? null, after?.requestedAt ?? null, after?.requestId ?? null])).rows;
   if (id && !rows.length) return refused('starter_support_not_found');
   const shown = rows.slice(0, pageSize), last = shown.at(-1);
-  const next = rows.length > pageSize && last
+  const next = page && rows.length > pageSize && last
     ? { decided: last.decided, requestedAt: last.position, requestId: last.requestId } : null;
   return { ok: true as const, value: supportResult.parse({ next, requests: shown.map(row => ({
     requestId: row.requestId, kind: row.kind, entityId: row.entityId, requestedAt: row.occurred_at.toISOString(),
@@ -67,13 +69,6 @@ export function submitRequest(pool: Pool, context: ActionContext, kind: string, 
       return value ? { ok: true, value } : refused('starter_invoice_not_found');
     }
     if (prior) return receipts(db, customerRef, prior.id);
-    // A repeat under a new key returns the open request; a decision allows a new one.
-    const open = (await db.query(`SELECT r.id FROM public.customer_support_receipts() r
-      WHERE r.client_id=$1 AND r.kind=$2 AND r.entity_id IS NOT DISTINCT FROM $3::uuid
-        AND NOT EXISTS (SELECT FROM public.customer_support_receipts() d
-          WHERE d.client_id=r.client_id AND d.entity_id=r.id AND d.kind IN ('forwarded','declined'))
-      ORDER BY r.occurred_at DESC, r.id DESC LIMIT 1`, [customerRef, kind, entity])).rows[0];
-    if (open) return receipts(db, customerRef, open.id);
     if (kind === 'address' && !(await db.query(`SELECT 1 FROM public.commerce_orders o
       WHERE o.id=$1 AND o.client_id=$2 AND o.status IN ('pending_payment','paid')
         AND NOT EXISTS (SELECT FROM public.fulfillment_shipments WHERE order_id=o.id)`,
@@ -105,7 +100,7 @@ export function operatorSupport(pool: Pool, authorize: (context: ActionContext) 
     const parsed = operatorSupportInput.safeParse(payload);
     if (!parsed.success) return refused('starter_input_invalid');
     const input = parsed.data;
-    if (input.action === 'list') return transaction(pool, db => receipts(db, null, input.requestId, input.after));
+    if (input.action === 'list') return transaction(pool, db => receipts(db, null, input.requestId, { after: input.after }));
     const { action, requestId } = input;
     return transaction(pool, async db => {
       await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['starter.review:' + requestId.toLowerCase()]);

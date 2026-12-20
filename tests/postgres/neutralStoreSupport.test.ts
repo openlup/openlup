@@ -121,52 +121,49 @@ const page = (result: Awaited<ReturnType<ReturnType<typeof supportActions>['queu
   return supportResult.parse(result.value);
 };
 
-it('returns the open request for a repeat with a new key and accepts a new request after the decision', async () => {
+it('pages the queue through pending and decided rows without skipping or repeating tied rows', async () => {
   const { submit, queue } = supportActions();
   const buyer = await seedCustomer();
-  const open = await submit({ action: 'export' }, buyer);
-  const repeat = await submit({ action: 'export' }, { ...buyer, commandKey: randomUUID() });
-  expect(repeat).toEqual(open);
-  expect(await submit({ action: 'erasure' }, { ...buyer, commandKey: randomUUID() })).toMatchObject({ ok: true });
-  const owned = page(await submit({ action: 'list' }, buyer)).requests;
-  expect(owned.filter(row => row.kind === 'export')).toHaveLength(1);
-  const requestId = page(open).requests[0]!.requestId;
-  expect(await queue({ action: 'declined', requestId }, operator)).toMatchObject({ ok: true });
-  const fresh = page(await submit({ action: 'export' }, { ...buyer, commandKey: randomUUID() })).requests[0]!;
-  expect(fresh).toMatchObject({ kind: 'export', status: 'pending' });
-  expect(fresh.requestId).not.toBe(requestId);
-  expect(page(await submit({ action: 'list' }, buyer)).requests.filter(row => row.kind === 'export')
-    .map(row => row.status).sort()).toEqual(['declined', 'pending']);
-});
-
-it('pages past 100 open requests without skipping or repeating tied rows and keeps decisions last', async () => {
-  const { queue } = supportActions();
-  const buyer = await seedCustomer();
-  // Legacy pending rows at tied and sub-millisecond timestamps, older than any other request.
-  const seeded = (await db.owner.query(`INSERT INTO public.customer_account_events(client_id,event_type,entity_type,payload,occurred_at)
-    SELECT $1,'customer.support_requested','export',jsonb_build_object('idempotencyKey',gen_random_uuid()::text),
-      CASE WHEN i=0 THEN timestamptz '2000-01-01T00:00:00Z' ELSE timestamptz '2000-01-02T00:00:00Z' + (i % 2) * interval '1 microsecond' END
-    FROM generate_series(0,102) i RETURNING id, occurred_at`, [buyer.actor.customerRef])).rows as { id: string; occurred_at: Date }[];
+  // One bulk insert: legacy requests at tied and sub-millisecond timestamps, older than any other
+  // request, with 120 of them decided so that a page boundary falls inside the decided region.
+  const seeded = (await db.owner.query(`WITH req AS (
+      INSERT INTO public.customer_account_events(client_id,event_type,entity_type,payload,occurred_at)
+      SELECT $1,'customer.support_requested','export',jsonb_build_object('idempotencyKey',gen_random_uuid()::text),
+        CASE WHEN i=0 THEN timestamptz '2000-01-01T00:00:00Z' ELSE timestamptz '2000-01-02T00:00:00Z' + (i % 2) * interval '1 microsecond' END
+      FROM generate_series(0,222) i RETURNING id, occurred_at),
+    rev AS (INSERT INTO public.customer_account_events(client_id,event_type,entity_type,entity_id,payload,occurred_at)
+      SELECT $1,'operator.support_reviewed','forwarded',id,'{}',now()
+      FROM (SELECT id FROM req WHERE occurred_at > timestamptz '2000-01-01T00:00:00Z' ORDER BY id LIMIT 120) d RETURNING entity_id)
+    SELECT req.id, req.occurred_at, rev.entity_id IS NOT NULL AS decided FROM req LEFT JOIN rev ON rev.entity_id=req.id`,
+  [buyer.actor.customerRef])).rows as { id: string; occurred_at: Date; decided: boolean }[];
   const oldest = seeded.find(row => row.occurred_at.getUTCDate() === 1)!.id;
-  const decided = seeded.filter(row => row.id !== oldest).slice(0, 2).map(row => row.id);
-  await db.owner.query(`INSERT INTO public.customer_account_events(client_id,event_type,entity_type,entity_id,payload,occurred_at)
-    SELECT $1,'operator.support_reviewed','forwarded',id,'{}',now() FROM unnest($2::uuid[]) id`, [buyer.actor.customerRef, decided]);
+  const decided = seeded.filter(row => row.decided).map(row => row.id);
+  expect(decided).toHaveLength(120);
   const expected = (await db.owner.query(`SELECT r.id FROM public.customer_support_receipts() r
     WHERE r.kind IN ('invoice','address','export','erasure')
     ORDER BY EXISTS (SELECT FROM public.customer_support_receipts() d WHERE d.client_id=r.client_id AND d.entity_id=r.id
       AND d.kind IN ('forwarded','declined')), r.occurred_at DESC, r.id DESC`)).rows.map(row => row.id as string);
-  expect(expected.length).toBeGreaterThan(100);
-  expect(expected.length).toBeLessThanOrEqual(200);
+  expect(expected.length).toBeGreaterThan(200);
+  expect(expected.length).toBeLessThanOrEqual(300);
   const first = page(await queue({ action: 'list' }, operator));
   expect(first.requests).toHaveLength(100);
   expect(first.next).toMatchObject({ decided: false, requestId: first.requests.at(-1)!.requestId });
   const second = page(await queue({ action: 'list', after: first.next! }, operator));
-  expect(second.next).toBeNull();
-  const ids = [...first.requests, ...second.requests].map(row => row.requestId);
-  expect(ids).toEqual(expected);
-  const pending = second.requests.filter(row => row.status === 'pending');
+  expect(second.requests).toHaveLength(100);
+  // The second page ends among decided rows, so the third page starts from a decided cursor.
+  expect(second.next).toMatchObject({ decided: true, requestId: second.requests.at(-1)!.requestId });
+  const third = page(await queue({ action: 'list', after: second.next! }, operator));
+  expect(third.next).toBeNull();
+  expect(third.requests.length).toBeGreaterThan(0);
+  expect(third.requests.every(row => row.status !== 'pending')).toBe(true);
+  const rows = [...first.requests, ...second.requests, ...third.requests];
+  expect(rows.map(row => row.requestId)).toEqual(expected);
+  const pending = rows.filter(row => row.status === 'pending');
   expect(pending.at(-1)!.requestId).toBe(oldest);
-  expect(first.requests.every(row => row.status === 'pending')).toBe(true);
-  expect(second.requests.slice(pending.length).every(row => row.status !== 'pending')).toBe(true);
-  expect(second.requests.map(row => row.requestId)).toEqual(expect.arrayContaining(decided));
+  expect(rows.slice(pending.length).every(row => row.status !== 'pending')).toBe(true);
+  expect(rows.map(row => row.requestId)).toEqual(expect.arrayContaining(decided));
+  // The customer history takes no cursor, so it never offers one even past 100 requests.
+  const history = page(await submit({ action: 'list' }, buyer));
+  expect(history.requests).toHaveLength(100);
+  expect(history.next).toBeNull();
 });

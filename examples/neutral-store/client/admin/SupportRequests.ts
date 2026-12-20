@@ -27,7 +27,11 @@ export function SupportRequests({ pl, onUnauthorized, busy, setBusy, refreshPriv
     // A failed next page keeps the rows already shown and the cursor for a retry.
     if (!parsed || !parsed.success) { if (!after) { setRows([]); setNext(null); } setError(true); return; }
     const page = parsed.data.requests;
-    setRows(after ? previous => [...previous, ...page] : page);
+    // A row decided between page loads can come back on the next page; keep the first copy.
+    setRows(after ? previous => {
+      const shown = new Set(previous.map(row => row.requestId));
+      return [...previous, ...page.filter(row => !shown.has(row.requestId))];
+    } : page);
     setNext(parsed.data.next);
   }
   useEffect(() => {

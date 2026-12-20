@@ -17,10 +17,8 @@ None of these submissions changes an order, a document or personal data.
 Keep the reference returned by the host. On a lost response retry the same
 button with unchanged input. After reloading, check the history before
 starting another request. API callers must retain the original Idempotency-Key.
-Reusing it with different input fails. While a request of the same kind is
-pending, a new one returns that open request; address requests match by order. After
-staff record a decision, a new request is accepted. The history shows up to
-100 requests, pending first. Staff can look up an older reference directly.
+Reusing it with different input fails. The history shows up to 100 requests,
+pending first. Staff can look up an older reference directly.
 
 ## Review a request
 
