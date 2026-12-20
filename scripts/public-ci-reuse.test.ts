@@ -758,6 +758,15 @@ describe("exact-tree merge_group reuse", () => {
       reuse_pgtap: true,
       reuse_blob_s3: true,
     });
+
+    // Fails closed if scope-gate reran on attempt 2 ("Re-run all jobs" leaves run-scoped attempt-1 pr-tested-tree stale).
+    const rerunAll = makeMovedFixture(["M", "docs/platform/README.md"]);
+    for (const job of rerunAll.state.jobs) {
+      if (job.run_attempt === 1) {
+        rerunAll.state.jobs.push({ ...job, id: job.id + 100, run_attempt: 2, conclusion: "success" });
+      }
+    }
+    expect(await completedPullRequestLanesForMergeGroup(rerunAll.input)).toEqual(NO_REUSE_LANES);
   });
 
   it("blocks partial reuse on real-git 3-way rename propagation and stacked-PR revert merge-base shifts", async () => {

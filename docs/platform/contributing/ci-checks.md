@@ -344,14 +344,14 @@ runs `scripts/public-ci-reuse.mjs`; dependent heavy jobs share its decision so a
 reused producer never leaves a consumer without artifacts. On main pushes, expensive steps skip
 only with successful exact-commit merge-group evidence; on merge groups, all heavy jobs skip
 only when the PR's latest `pull_request` run succeeded on the exact same Git tree and
-unchanged `main` base parent (proven via the per-run `pr-tested-tree` artifact) and touched
-no CI or reuse control files. When `main` advanced cleanly after the PR's green `pull_request`
-run (where `pr_base_sha` matched `parent1_sha` and every tree-bound PR check shared
-`scope-gate`'s `run_attempt`), `reuse-gate` reconstructs the PR tested tree via
+unchanged `main` base parent (proven via the attempt-1 `pr-tested-tree` artifact with
+`pr_base_sha === parent1_sha` and every tree-bound PR check completing on attempt 1) and touched
+no CI or reuse control files. When `main` advanced cleanly after that green `pull_request`
+run, `reuse-gate` reconstructs the PR tested tree via
 `git merge-tree --write-tree --no-messages`, verifies it equals `tested_tree_sha`, and
 evaluates the union of `parent1..base` and `tested_tree_sha..checkoutTree` (treating both `D`
 and `T` as deletions) with the fail-closed workflow scope oracle so independent heavy lanes
-whose inputs did not change and whose PR job completed on that attempt (`install-proof`,
+whose inputs did not change and whose PR job completed on attempt 1 (`install-proof`,
 `managed-services`, `pgtap`, `blob-s3`) may be reused while `typecheck`, `self-check`, and all
 root `test-full-shard` runners still execute on the new merged tree. Event-bound cheap checks (`dco`, `self-check`, `gitleaks`,
 `native-review`) always run, and the six required context names and native-review dependencies stay fixed.

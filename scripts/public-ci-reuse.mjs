@@ -526,10 +526,13 @@ export async function completedPullRequestLanesForMergeGroup({
       throw new ReuseEvidenceError('pull_request jobs metadata is invalid or duplicated', false);
     }
     const scopeMatches = jobs.filter(job => job.name === 'scope-gate');
-    const scopeAttempt = scopeMatches.reduce((attempt, job) => Math.max(attempt, job.run_attempt), 0);
-    const scopeSelected = scopeMatches.filter(job => job.run_attempt === scopeAttempt);
-    if (scopeSelected.length !== 1) throw new ReuseEvidenceError('missing or duplicate pull_request check scope-gate', false);
-    const scopeJob = scopeSelected[0];
+    // pr-tested-tree is a run-scoped artifact uploaded without overwrite; require a single
+    // attempt-1 scope-gate so a "Re-run all jobs" attempt cannot pair attempt-2 jobs with an attempt-1 artifact.
+    if (scopeMatches.length !== 1 || scopeMatches[0].run_attempt !== 1) {
+      throw new ReuseEvidenceError('pull_request check scope-gate must complete uniquely on attempt 1', false);
+    }
+    const scopeAttempt = 1;
+    const scopeJob = scopeMatches[0];
     if (scopeJob.status !== 'completed') throw new ReuseEvidenceError(`pull_request check scope-gate status is ${shortStatus(scopeJob.status)}`, false);
     if (scopeJob.conclusion !== 'success') throw new ReuseEvidenceError(`pull_request check scope-gate conclusion is ${shortStatus(scopeJob.conclusion)}`, false);
     for (const name of PR_CHECKS) {
