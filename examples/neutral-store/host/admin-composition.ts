@@ -1,4 +1,4 @@
-import { renewalReview, reviewFor, retryHours } from './renewal-review.ts';
+import { readRecoveryPage, renewalReview, reviewFor, retryHours, type RecoveryReporting } from './renewal-review.ts';
 import type { OperatorInvitationStore } from '@openlup/platform/identity';
 import type { Pool } from 'pg';
 import { createPostgresStockAvailability } from '@openlup/platform/inventory';
@@ -54,6 +54,7 @@ export function composeAdminPortalActions(input: {
     Promise<{ ok: true; principalId: string } | { ok: false; code: string }>;
   removeOperator?: OperatorInvitationStore['remove'];
   sandboxRetriesOnly?: boolean;
+  recoveryReporting?: RecoveryReporting;
   // Only enqueue after subscription_retry_prepare grants execute for this key.
   retryDunning?: (input: { operationId: string; prepareKey: string; expectedAttempt?: number; reason?: string }) => Promise<{ ok: true; status: string; queued: boolean } | { ok: false; code: string }>;
   issueReturnRefund?: (input: { returnRef: string; reason: string; amountMinor?: number }) => Promise<{ ok: true; status: string; refundedAmountMinor: number | null } | { ok: false; code: string }>;
@@ -453,7 +454,11 @@ export function composeAdminPortalActions(input: {
       if (!(await requireOp(context))) return refused('operator_required');
       const parsed = operatorSchemas.dunningListInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      const { page, pageSize } = parsed.data;
+      const { page, pageSize, includeRecovery } = parsed.data;
+      if (includeRecovery && !input.recoveryReporting) return refused('starter_recovery_reporting_required');
+      const recovery = includeRecovery && input.recoveryReporting
+        ? await readRecoveryPage(input.recoveryReporting, page, pageSize).catch(() => null) : undefined;
+      if (recovery === null) return refused('starter_recovery_report_unavailable');
       const result = await pool.query(
         `${renewalReview(input.sandboxRetriesOnly)}
          SELECT page.*, page.state = 'retry_scheduled' AND page.eligible_at <= now() AS retry_eligible, totals.total_count FROM (SELECT count(*)::int AS total_count FROM cases) totals
@@ -464,6 +469,7 @@ export function composeAdminPortalActions(input: {
       const hours = await retryHours(pool, context.config).catch(() => null);
       if (!result || !hours) return refused('operator_dunning_unavailable');
       return success({
+        ...(recovery ? { recovery } : {}),
         items: result.rows.filter(r => r.id).map(r => ({
           ...reviewFor(r), subscriptionId: r.subscription_id, cycleId: r.cycle_id,
           customerEmail: r.email, state: r.state, failureCode: r.failure_code,

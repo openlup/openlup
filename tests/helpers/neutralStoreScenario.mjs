@@ -17,6 +17,8 @@ export async function bindScenarioServer() {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const proof = process.argv[2] === '--sandbox-retry-proof';
   if (proof) process.argv.splice(2, 1);
+  const withReporting = process.argv.at(-1) === '--fixture-recovery-reader';
+  if (withReporting) process.argv.pop();
   const { server, base } = await bindScenarioServer();
   const { parseHostArguments } = await import('../../examples/neutral-store/shared/config.ts');
   const { selectConfiguration } = await import('../../examples/neutral-store/owned/store.config.ts');
@@ -31,7 +33,16 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     config.renewal.sandbox.retry = 'ambiguous';
   }
   const keyring = await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile);
-  const bindings = await composeNativeBindings(options.databaseUrl, createOriginPolicy(config, options.port), config, keyring);
+  let recoveryReporting;
+  if (withReporting) {
+    const { Pool } = await import('pg');
+    const url = new URL(options.databaseUrl);
+    url.username = 'recovery_reader';
+    recoveryReporting = { pool: new Pool({ connectionString: url.toString() }),
+      scope: { installation: config.id, provider: 'sandbox', mode: 'test' } };
+  }
+  const bindings = await composeNativeBindings(options.databaseUrl, createOriginPolicy(config, options.port), config, keyring,
+    undefined, { recoveryReporting });
   server.on('request', createApplication(bindings, proof ? config : undefined).listeners('request')[0]);
   server.requestTimeout = 25000;
   server.headersTimeout = 10000;
@@ -40,7 +51,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const stop = () => {
     if (closing) return;
     closing = true;
-    server.close(() => { void bindings.close().finally(() => { process.exitCode = 0; }); });
+    server.close(() => { void Promise.all([bindings.close(), recoveryReporting?.pool.end()]).finally(() => { process.exitCode = 0; }); });
     server.closeIdleConnections();
   };
   process.once('SIGINT', stop);

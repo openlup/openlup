@@ -70,12 +70,12 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
     }
     host = undefined; cookies.clear();
   }
-  async function startHost() {
+  async function startHost(reporting = false) {
     const hostUrl = new URL(runtimeUrl); hostUrl.password = ''; hostUrl.protocol = 'postgresql:';
     parseHostArguments(['--database-url', hostUrl.toString()]);
     host = spawn(process.execPath, ['--experimental-strip-types', resolve('tests/helpers/neutralStoreScenario.mjs'),
       '--sandbox-retry-proof', '--configuration', config.id, '--port', new URL(base).port, '--database-url', hostUrl.toString(),
-      '--quote-acceptance-key-file', keyringFile],
+      '--quote-acceptance-key-file', keyringFile, ...(reporting ? ['--fixture-recovery-reader'] : [])],
     { cwd: state, env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' }, stdio: ['ignore', 'pipe', 'pipe'] });
     await new Promise<void>((done, fail) => {
       const timer = setTimeout(() => fail(new Error('recovery_host_start_timeout')), 15_000);
@@ -745,6 +745,36 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
     expect(await digest()).toBe(beforeUsed);
   }, 15_000);
 
+  async function mountReporting(email: string, operationId: string) {
+    const input = { includeRecovery: true, pageSize: 100 };
+    const report = () => call('operator.dunningList', input, email);
+    expect(await report()).toEqual({ ok: false, code: 'starter_recovery_reporting_required' });
+    await stopHost();
+    await owner.query(`CREATE ROLE recovery_reader LOGIN NOSUPERUSER NOINHERIT NOBYPASSRLS PASSWORD 'synthetic-conformance';
+      GRANT USAGE ON SCHEMA public TO recovery_reader;
+      GRANT SELECT (id,payment_id) ON public.payment_provider_states TO recovery_reader;
+      GRANT SELECT ON public.subscription_retry_obligations, public.subscription_retry_receipts, public.subscription_dunning_cases,
+        public.subscription_cycles, public.commerce_settlement_intents, public.commerce_orders, public.commerce_order_items,
+        public.subscription_activations, public.subscription_renewal_operations, public.subscription_cycle_preparations,
+        public.commerce_settlement_transitions, public.payment_truth_events, public.payment_provider_attempts,
+        public.payment_provider_attempt_evidence, public.payment_refund_evidence, public.payment_simulator_observations,
+        public.payment_simulator_attempts, public.subscription_renewal_outcomes TO recovery_reader;
+      GRANT EXECUTE ON FUNCTION public.commerce_read_paid_order_money_v2(uuid) TO recovery_reader;`);
+    // This disposable database holds only this installation's synthetic facts.
+    for (const table of ['payment_provider_states', 'payment_provider_attempts', 'payment_provider_attempt_evidence',
+      'payment_refund_evidence', 'subscription_cycle_preparations']) {
+      await owner.query(`CREATE POLICY fixture_read ON public.${table} FOR SELECT TO recovery_reader USING (true)`);
+    }
+    await startHost(true);
+    expect((await call('operator.dunningList', input)).ok).toBe(false);
+    await signIn(email, true);
+    expect(await report()).toEqual({ ok: false, code: 'starter_recovery_report_unavailable' });
+    await owner.query('GRANT EXECUTE ON FUNCTION public.subscription_retry_decision TO recovery_reader');
+    expect((await owner.query(`SELECT has_table_privilege('recovery_reader','public.subscription_retry_obligations','UPDATE') AS writable`)).rows[0].writable).toBe(false);
+    expect(await report()).toMatchObject({ ok: true, value: { recovery: { mode: 'test',
+      obligations: expect.arrayContaining([expect.objectContaining({ operationId, state: 'outstanding' })]) } } });
+  }
+
   it('captures a human-operator link once and refuses missing or changed capture on replay', async () => {
     const f = await declined(true);
     const operator = await administrator();
@@ -766,7 +796,7 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
     const before = await digest();
     expect((await call('operator.recovery', { ...input, customerRef: clientId, caseRef: f.row.caseId }, operatorEmail, key)).ok).toBe(true);
     expect(await digest()).toBe(before); expect((await readFile(path, 'utf8')) === bytes).toBe(true);
-    await stopHost(); await startHost(); await signIn(operatorEmail, true);
+    await mountReporting(operatorEmail, f.operationId);
     expect((await call('operator.recovery', input, operatorEmail, key)).ok).toBe(true);
     expect((await readFile(path, 'utf8')) === bytes).toBe(true);
     const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
@@ -816,6 +846,7 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
         reason: 'Synthetic recovery revalidation' })).toEqual({ revoked: true });
     } finally { await invitations.close(); }
     expect((await call('operator.recovery', input, operatorEmail, key)).ok).toBe(false);
+    expect((await call('operator.dunningList', { includeRecovery: true }, operatorEmail)).ok).toBe(false);
     const raw = new URL(notice.recovery_url_path, base).searchParams.get('token')!;
     expect(logs.includes(raw)).toBe(false);
   }, 250_000);

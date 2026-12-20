@@ -15,6 +15,7 @@ import { createPostgresDestinationPort } from "@openlup/platform/commerce/server
 import { lifecycleInstallation, call, type LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
 import { renewal as renewalFixture } from "./subscriptionNativeFixture.js";
+import { readRecoveryPage } from "../../examples/neutral-store/host/renewal-review.ts";
 import { readActiveCardHandoff } from "../../examples/neutral-store/host/purchase-composition.ts";
 
 type ProviderIntent = Awaited<ReturnType<StripePaymentAdapterConfig["client"]["retrievePaymentIntent"]>>;
@@ -427,6 +428,14 @@ it("recovers with the recorded replacement and retains committed accepted-event 
   fake.assertDrained();
 });
 
+function recoveryPage() {
+  return readRecoveryPage({ pool: env.owner, scope: {
+    installation: "test-shop", provider: rail.provider, account: ownAccountRef, mode: "test",
+  } }, 1, 100);
+}
+async function recoveryTotals() {
+  return (await recoveryPage()).pageTotals.filter(item => item.state === "recovered");
+}
 it("observes a cumulative partial refund without cancelling or pausing service", async () => {
   const intent = (await env.owner.query("SELECT settlement_intent_id FROM public.subscription_retry_obligations WHERE subscription_id=$1", [subscriptionId])).rows[0].settlement_intent_id;
   const result = await rail.ingress.receive(signed("charge.refunded", { id: "ch_recovery", payment_intent: "pi_recovery", amount: 200,
@@ -439,6 +448,7 @@ it("observes a cumulative partial refund without cancelling or pausing service",
   });
   const resultRows = await report.read([purchase.order_id]);
   expect(resultRows.rows).toMatchObject([{ capturedMinor: "200", refundedMinor: "60", capturedLessEvidencedRefundMinor: "140" }]);
+  expect(await recoveryTotals()).toMatchObject([{ count: 1, amountMinor: "200", refundedMinor: "60", afterRefundMinor: "140" }]);
   // Retain the signed snapshot while varying only the typed projection in a rolled-back copy.
   const db = await env.owner.connect();
   try {
@@ -473,6 +483,7 @@ it("takes the maximum cumulative refund and emits one evidence-gated financial n
   const afterReplay = await createPostgresCommerceSettlementReadPort(env.owner, {
     installation: "test-shop", mode: "test",
   }).read([intent.order_id]);
+  expect(await recoveryTotals()).toMatchObject([{ count: 1, amountMinor: "200", refundedMinor: "200", afterRefundMinor: "0" }]);
   expect(afterReplay.rows).toMatchObject([{ capturedMinor: "200", refundedMinor: "200", capturedLessEvidencedRefundMinor: "0" }]);
   expect((await rail.ingress.receive(signed("charge.refunded", { id: "ch_recovery", payment_intent: "pi_recovery", amount: 200,
     amount_refunded: 200, currency: "xxx", metadata: { paymentIntentId: intent.settlement_intent_id } }))).status).toBe(200);
@@ -631,6 +642,7 @@ describe("exact local-intent search after uncertain dispatch", () => {
     expect(["corrected", "ignored"]).toContain(readback.correctionStatus);
     expect(await rail.ingress.receive(event)).toMatchObject({ status: 200, data: { replayed: true } });
     expect(await createPostgresRetryStore(env.runtime).read(fixture.operation)).toMatchObject({ state: "recovered", retryAttempt: 1 });
+    expect((await recoveryPage()).obligations.find(item => item.operationId === fixture.operation)?.cause).toBe("transient");
     expect((await env.owner.query(`SELECT
       (SELECT count(*)::int FROM public.subscription_retry_receipts r JOIN public.subscription_retry_obligations o
         ON o.id=r.obligation_id WHERE o.renewal_operation_id=$2 AND r.kind='recovery') AS recoveries,
@@ -826,11 +838,20 @@ describe("reviewed native execution boundaries", () => {
       JOIN public.subscription_retry_receipts r ON r.obligation_id=o.id AND r.kind='failure'
       WHERE o.renewal_operation_id=$1 AND r.attempt_sequence=o.attempt_sequence`, [f.operation])).rows;
     expect(await decision()).toEqual([{ retry_attempt: 1, decision: { route, failureClass } }]);
+    const original = async () => (await recoveryPage()).obligations.find(item => item.operationId === f.operation);
+    expect(await original()).toMatchObject({ cause: route === "retry" ? "transient" : "final", amountMinor: "200", ageSeconds: expect.any(Number) });
     expect(requests).toHaveLength(before + 1);
     if (source === "direct" && route === "customer") {
       await env.owner.query("UPDATE public.payment_provider_attempts SET request_payload=request_payload-'paymentMethodRef' WHERE settlement_intent_id=$1", [prepared.settlementIntentId]);
       expect(await decision()).toEqual([{ retry_attempt: 1, decision: { route: "reconcile" } }]);
     } else if (source === "webhook" && route === "retry") {
+      await env.owner.query(`UPDATE public.payment_provider_attempt_evidence SET payload=payload#-'{openlupEvidence,fingerprint}'
+        WHERE settlement_intent_id=$1 AND provider_payment_id=$2`, [prepared.settlementIntentId, remoteId]);
+      expect((await original())?.cause).toBe("unclassified");
+      await env.owner.query(`UPDATE public.payment_provider_attempt_evidence
+        SET payload=jsonb_set(payload,'{openlupEvidence,fingerprint}',to_jsonb(event_fingerprint))
+        WHERE settlement_intent_id=$1 AND provider_payment_id=$2`, [prepared.settlementIntentId, remoteId]);
+      expect(await decision()).toEqual([{ retry_attempt: 1, decision: { route, failureClass } }]);
       const conflict = signed("payment_intent.payment_failed", { id: remoteId, amount: 200, currency: "xxx",
         metadata: { paymentIntentId: prepared.settlementIntentId }, last_payment_error: { code: "card_declined", decline_code: "stolen_card" } });
       expect(await local.ingress.receive(conflict)).toMatchObject({ status: 200 });
@@ -858,6 +879,7 @@ describe("reviewed native execution boundaries", () => {
       try { expect(await selected.retryPayments.execute(retry)).toMatchObject({ status: "failed" }); }
       finally { declineCode = null; }
       expect(await decision()).toEqual([{ retry_attempt: 2, decision: { route: "retry", failureClass: "soft_retryable" } }]);
+      expect((await original())?.cause).toBe("final");
       await call(env.runtime, "payment_method_ref_switch_active", [randomUUID(), old!.id, f.subscription]);
       expect(await decision()).toEqual([{ retry_attempt: 2, decision: { route: "customer", methodUnavailable: true, failureClass: "soft_retryable" } }]);
       const due = new Date(Date.parse((await store.read(f.operation))!.nextRetryAt!) + 1000).toISOString();
@@ -868,6 +890,7 @@ describe("reviewed native execution boundaries", () => {
       await env.owner.query(`UPDATE public.payment_provider_attempt_evidence SET provider_payment_id='other'
         WHERE settlement_intent_id=$1 AND provider_payment_id=$2`, [prepared.settlementIntentId, remoteId]);
       expect(await decision()).toEqual([{ retry_attempt: 2, decision: { route: "reconcile" } }]);
+      expect((await original())?.cause).toBe("unclassified");
     }
   });
   it("locks the exact prepared retry before applying interrupted SCA and refuses a switched active attempt", async () => {
