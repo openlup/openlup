@@ -116,10 +116,17 @@ export interface AccountMutationsTemplate {
   close: () => Promise<void>;
 }
 
+export interface AccountMutationsPrefixCluster {
+  measure: (manifest: CompleteManifest, catalogRoot: string) => Promise<string>;
+  cloneAt: (manifest: CompleteManifest, catalogRoot: string, label?: string, upgradeRoot?: string) => Promise<AccountMutationsStore>;
+  close: () => Promise<void>;
+}
+
 const CLUSTER_ROLE_SNAPSHOT_SQL = `SELECT json_build_object(
   'roles', (SELECT coalesce(json_agg(r ORDER BY r.rolname), '[]'::json) FROM (
-    SELECT rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, rolreplication, rolbypassrls, rolconfig
-    FROM pg_catalog.pg_roles
+    SELECT r.rolname, r.rolsuper, r.rolinherit, r.rolcreaterole, r.rolcreatedb, r.rolcanlogin, r.rolreplication, r.rolbypassrls, r.rolconfig, a.rolpassword
+    FROM pg_catalog.pg_roles r
+    LEFT JOIN pg_catalog.pg_authid a ON a.oid = r.oid
   ) r),
   'members', (SELECT coalesce(json_agg(m ORDER BY m.role_name, m.member_name, m.grantor_name), '[]'::json) FROM (
     SELECT r.rolname AS role_name, u.rolname AS member_name, g.rolname AS grantor_name,
@@ -172,7 +179,7 @@ async function provisionAccountMutationsRoles(
   connectionString: string,
   profile: AccountProfile,
   password: string,
-  targetDatabase: "postgres" | "template_migrated",
+  targetDatabase: string,
 ): Promise<{ installation: AccountMutationsInstallation; dbOwner: string; runtimeLogin: string }> {
   const m = "account_m", r = "account_r", s = "account_s", o = "account_o";
   const admin = profile.startsWith("admin-"), separate = profile === "separate" || admin, operatorMode = profile === "admin-operator";
@@ -181,7 +188,7 @@ async function provisionAccountMutationsRoles(
     await owner.query(`CREATE ROLE ${m} LOGIN ${admin ? "NOINHERIT NOSUPERUSER" : "INHERIT SUPERUSER"} ${admin && !operatorMode ? "CREATEROLE" : "NOCREATEROLE"} NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
     if (targetDatabase === "postgres") await owner.query(`ALTER DATABASE postgres OWNER TO ${m}`);
   }
-  if (targetDatabase !== "postgres") {
+  if (targetDatabase && targetDatabase !== "postgres") {
     await owner.query(`CREATE DATABASE "${targetDatabase}" OWNER ${dbOwner}`);
   }
   if (profile !== "legacy") {
@@ -561,4 +568,264 @@ export async function createAccountMutationsTemplate(
     await closePostgres(container, [bootstrap]);
     throw error;
   }
+}
+
+type PrefixUnitRef = { file: string; sha256: string };
+type SealedPrefixTemplate = { units: PrefixUnitRef[]; dbName: string; inventory: string };
+
+function prefixUnitsFor(manifest: CompleteManifest, profile: "legacy" | "bootstrap" | "separate"): PrefixUnitRef[] {
+  const plan = profile === "legacy" ? manifest : manifest.qualified;
+  return [plan.baseline, ...plan.forward].map(unit => ({ file: unit.file, sha256: unit.sha256 }));
+}
+
+function isExactUnitPrefix(shorter: readonly PrefixUnitRef[], longer: readonly PrefixUnitRef[]): boolean {
+  if (shorter.length > longer.length) return false;
+  for (let i = 0; i < shorter.length; i += 1) {
+    if (shorter[i]!.file !== longer[i]!.file || shorter[i]!.sha256 !== longer[i]!.sha256) return false;
+  }
+  return true;
+}
+
+/**
+ * Maintain a single disposable PostgreSQL cluster for monotonically increasing
+ * migration prefixes within one test suite. Each unique prefix is built once by
+ * cloning the longest already-sealed ancestor template and applying only the
+ * remaining forward delta, while enforcing cluster-role invariance across steps
+ * and clones.
+ */
+export function createAccountMutationsPrefixCluster(
+  profile: "legacy" | "bootstrap" | "separate" = "bootstrap",
+  label = "prefix-cluster",
+  options?: { seedManifest?: CompleteManifest | (() => CompleteManifest) },
+): AccountMutationsPrefixCluster {
+  type StartedCluster = {
+    container: Awaited<ReturnType<typeof runPostgresContainer>>;
+    bootstrap: Pool;
+    password: string;
+    installation: AccountMutationsInstallation;
+    dbOwner: string;
+    runtimeLogin: string;
+    migrationLogin: string;
+  };
+  let startedPromise: Promise<StartedCluster> | undefined;
+  let startedCluster: StartedCluster | undefined;
+  let baselineRoleDigest: string | undefined;
+  const templates: SealedPrefixTemplate[] = [];
+  const activeClones = new Set<{ dbName: string; pools: Pool[]; closed: boolean }>();
+  let templateSequence = 0;
+  let cloneSequence = 0;
+  let clusterClosed = false;
+  let closePromise: Promise<void> | undefined;
+  let ddlChain: Promise<unknown> = Promise.resolve();
+
+  const enqueueDdl = <T>(work: () => Promise<T>): Promise<T> => {
+    const next = ddlChain.then(work, work);
+    ddlChain = next.then(() => undefined, () => undefined);
+    return next;
+  };
+
+  const ensureStarted = (): Promise<StartedCluster> => {
+    if (clusterClosed) return Promise.reject(new Error("account_mutations_prefix_cluster_closed"));
+    if (!startedPromise) {
+      startedPromise = (async () => {
+        const container = await runPostgresContainer({
+          name: `account-prefix-${profile}-${label}-${process.pid}`,
+          password: "synthetic-conformance",
+          tmpfsSizeMb: 768,
+        });
+        const bootstrap = new Pool({ connectionString: container.connectionString });
+        bootstrap.on("error", () => {});
+        try {
+          if (!await waitForPostgresTcpReady(container.connectionString)) {
+            throw new Error("account_mutations_postgres_unavailable");
+          }
+          const password = randomUUID();
+          const { installation, dbOwner, runtimeLogin } = await provisionAccountMutationsRoles(
+            bootstrap, container.connectionString, profile, password, "",
+          );
+          const migrationLogin = installation.generation === "legacy" ? "postgres" : installation.migrationLogin;
+          const cluster: StartedCluster = { container, bootstrap, password, installation, dbOwner, runtimeLogin, migrationLogin };
+          startedCluster = cluster;
+          return cluster;
+        } catch (error) {
+          await closePostgres(container, [bootstrap]);
+          startedPromise = undefined;
+          throw error;
+        }
+      })();
+    }
+    return startedPromise;
+  };
+
+  const buildSealedPrefixLocked = async (
+    cluster: StartedCluster,
+    targetManifest: CompleteManifest,
+    catalogRoot: string,
+  ): Promise<SealedPrefixTemplate> => {
+    const targetUnits = prefixUnitsFor(targetManifest, profile);
+    let best: SealedPrefixTemplate | undefined;
+    for (const candidate of templates) {
+      if (isExactUnitPrefix(candidate.units, targetUnits) && (!best || candidate.units.length > best.units.length)) {
+        best = candidate;
+      }
+    }
+    if (best && best.units.length === targetUnits.length) {
+      return best;
+    }
+    if (!best && templates.length > 0) {
+      throw new Error("account_mutations_prefix_cluster_non_monotonic");
+    }
+    const dbName = `tpl_prefix_${++templateSequence}`;
+    if (best) {
+      await cluster.bootstrap.query(`CREATE DATABASE "${dbName}" TEMPLATE "${best.dbName}" OWNER ${cluster.dbOwner}`);
+    } else {
+      await cluster.bootstrap.query(`CREATE DATABASE "${dbName}" OWNER ${cluster.dbOwner}`);
+    }
+    const dbConn = cluster.container.connectionStringFor(dbName);
+    const migrationUrl = loginUrlFor(dbConn, cluster.migrationLogin, cluster.password);
+    const migrator = new Pool({ connectionString: migrationUrl, options: migrationStartupOptions(cluster.installation) });
+    migrator.on("error", () => {});
+    let inventory = "";
+    try {
+      try {
+        await createInventoryRunner(migrationUrl, migrator, cluster.installation, sha256 => { inventory = sha256; }, catalogRoot).apply();
+      } catch (error) {
+        if (!inventory || !(error instanceof Error) || !error.message.includes("object inventory SHA-256 mismatch")) {
+          throw error;
+        }
+      }
+    } catch (error) {
+      await endPoolsSafely([migrator]);
+      await cluster.bootstrap.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`).catch(() => {});
+      throw error;
+    }
+    await endPoolsSafely([migrator]);
+    const roleDigest = await readClusterRoleDigest(cluster.bootstrap);
+    if (baselineRoleDigest === undefined) {
+      baselineRoleDigest = roleDigest;
+    } else if (roleDigest !== baselineRoleDigest) {
+      await cluster.bootstrap.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`).catch(() => {});
+      throw new Error("account_mutations_prefix_cluster_role_mutation_during_migration");
+    }
+    await cluster.bootstrap.query(`ALTER DATABASE "${dbName}" IS_TEMPLATE = true`);
+    await cluster.bootstrap.query(`ALTER DATABASE "${dbName}" ALLOW_CONNECTIONS = false`);
+    const sealed: SealedPrefixTemplate = { units: targetUnits, dbName, inventory };
+    templates.push(sealed);
+    return sealed;
+  };
+
+  const ensurePrefixLocked = async (
+    targetManifest: CompleteManifest,
+    catalogRoot: string,
+  ): Promise<{ cluster: StartedCluster; sealed: SealedPrefixTemplate }> => {
+    if (clusterClosed) throw new Error("account_mutations_prefix_cluster_closed");
+    const cluster = await ensureStarted();
+    if (options?.seedManifest && templates.length === 0) {
+      const resolvedSeed = typeof options.seedManifest === "function" ? options.seedManifest() : options.seedManifest;
+      await withPlatformCatalog(resolvedSeed, async seedRoot => {
+        await buildSealedPrefixLocked(cluster, resolvedSeed, seedRoot);
+      });
+    }
+    const sealed = await buildSealedPrefixLocked(cluster, targetManifest, catalogRoot);
+    return { cluster, sealed };
+  };
+
+  return {
+    measure(targetManifest: CompleteManifest, catalogRoot: string): Promise<string> {
+      return enqueueDdl(async () => {
+        const { sealed } = await ensurePrefixLocked(targetManifest, catalogRoot);
+        return sealed.inventory;
+      });
+    },
+    cloneAt(
+      targetManifest: CompleteManifest,
+      catalogRoot: string,
+      cloneLabel?: string,
+      upgradeRoot?: string,
+    ): Promise<AccountMutationsStore> {
+      return enqueueDdl(async () => {
+        const { cluster, sealed } = await ensurePrefixLocked(targetManifest, catalogRoot);
+        const dbName = `prefix_clone_${++cloneSequence}${sanitizeCloneSuffix(cloneLabel)}`;
+        await cluster.bootstrap.query(`CREATE DATABASE "${dbName}" TEMPLATE "${sealed.dbName}" OWNER ${cluster.dbOwner}`);
+        const clonePools: Pool[] = [];
+        try {
+          const cloneConn = cluster.container.connectionStringFor(dbName);
+          const openPool = (url: string, poolOptions?: string) => {
+            const value = new Pool({ connectionString: url, options: poolOptions });
+            clonePools.push(value);
+            return value;
+          };
+          const owner = openPool(cloneConn);
+          const cloneMigrationUrl = loginUrlFor(cloneConn, cluster.migrationLogin, cluster.password);
+          const migrator = openPool(cloneMigrationUrl, migrationStartupOptions(cluster.installation));
+          const runtime = profile === "legacy" ? owner : openPool(loginUrlFor(cloneConn, cluster.runtimeLogin, cluster.password));
+          let cloneInventory = sealed.inventory;
+          const runner = createInventoryRunner(cloneMigrationUrl, migrator, cluster.installation, sha256 => { cloneInventory = sha256; }, upgradeRoot);
+          const record = { dbName, pools: clonePools, closed: false };
+          activeClones.add(record);
+          return {
+            owner,
+            migrator,
+            installation: cluster.installation,
+            runtime,
+            runner,
+            get inventory() { return cloneInventory; },
+            close: async () => {
+              if (record.closed) return;
+              record.closed = true;
+              activeClones.delete(record);
+              try {
+                await endPoolsSafely(record.pools);
+              } finally {
+                await enqueueDdl(async () => {
+                  if (!clusterClosed && !cluster.bootstrap.ended) {
+                    await cluster.bootstrap.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
+                  }
+                });
+              }
+            },
+          };
+        } catch (error) {
+          await endPoolsSafely(clonePools);
+          await cluster.bootstrap.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`).catch(() => {});
+          throw error;
+        }
+      });
+    },
+    close(): Promise<void> {
+      if (closePromise) return closePromise;
+      clusterClosed = true;
+      closePromise = (async () => {
+        await ddlChain;
+        if (startedPromise) {
+          await Promise.allSettled([startedPromise]);
+        }
+        const cluster = startedCluster;
+        if (!cluster) return;
+        const remainingPools: Pool[] = [cluster.bootstrap];
+        let roleMismatchError: Error | undefined;
+        try {
+          const openClones = [...activeClones];
+          activeClones.clear();
+          for (const entry of openClones) {
+            entry.closed = true;
+            for (const value of entry.pools) {
+              value.on("error", () => {});
+              remainingPools.push(value);
+            }
+          }
+          if (baselineRoleDigest !== undefined) {
+            const finalRoleDigest = await readClusterRoleDigest(cluster.bootstrap);
+            if (finalRoleDigest !== baselineRoleDigest) {
+              roleMismatchError = new Error("account_mutations_prefix_cluster_role_mutation_leaked");
+            }
+          }
+        } finally {
+          await closePostgres(cluster.container, [...new Set(remainingPools)]);
+        }
+        if (roleMismatchError) throw roleMismatchError;
+      })();
+      return closePromise;
+    },
+  };
 }
