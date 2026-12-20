@@ -288,6 +288,7 @@ async function closePrefixCluster(): Promise<void> {
   const active = [...prefixClusters.values()];
   prefixClusters.clear();
   if (active.length === 0) return;
+  await Promise.allSettled(active.map(cluster => cluster.ddlChain));
   for (const cluster of active) cluster.bootstrap.on("error", () => {});
   await closePostgres(
     active.map(cluster => cluster.container),
@@ -302,13 +303,14 @@ function ensurePrefixTemplateCluster(
   const existing = prefixClusterPromises.get(key);
   if (existing) return existing;
   const starting = (async (): Promise<PrefixClusterState> => {
-    const started = await runPostgresContainer({
-      name: `renewal-prefix-tpl-${process.pid}-${randomBytes(3).toString("hex")}`,
-      password: secret,
-      tmpfsSizeMb: 768,
-    });
+    let started: PostgresContainer | undefined;
     const pools: Pool[] = [];
     try {
+      started = await runPostgresContainer({
+        name: `renewal-prefix-tpl-${process.pid}-${randomBytes(3).toString("hex")}`,
+        password: secret,
+        tmpfsSizeMb: 768,
+      });
       expect(await waitForPostgresTcpReady(started.connectionString)).toBe(true);
       const bootstrap = new Pool({ connectionString: started.connectionString });
       bootstrap.on("error", () => {});
@@ -389,7 +391,7 @@ function ensurePrefixTemplateCluster(
       return state;
     } catch (error) {
       prefixClusterPromises.delete(key);
-      await closePostgres(started, pools);
+      if (started) await closePostgres(started, pools);
       throw error;
     }
   })();
@@ -453,7 +455,7 @@ export async function withOccupiedRenewalPrefix(work: (target: {
   const migrator = new Pool({ connectionString, options: qualifiedPostgresStartupOptions(selection) });
   const db = new Pool({ connectionString: runtimeConnection });
   for (const p of [owner, migrator, db]) p.on("error", () => {});
-  let workFailed = false;
+  let cleanupError: unknown;
   try {
     const through = renewalFixtureRunner(connectionString, migrator, selection, plans[1]!);
     await work({
@@ -461,11 +463,7 @@ export async function withOccupiedRenewalPrefix(work: (target: {
       applyForward: barrier => barrier ? applyWithCaptureBarrier(migrator, () => through.apply(), barrier) : through.apply(),
       applyCurrent: () => renewalFixtureRunner(connectionString, migrator, selection, full).apply(),
     });
-  } catch (error) {
-    workFailed = true;
-    throw error;
   } finally {
-    let cleanupError: unknown;
     await Promise.allSettled([owner, migrator, db].filter(p => !p.ended).map(p => p.end()));
     try {
       await enqueuePrefixDdl(cluster, async () => {
@@ -482,8 +480,8 @@ export async function withOccupiedRenewalPrefix(work: (target: {
     } catch (error) {
       cleanupError ??= error;
     }
-    if (!workFailed && cleanupError) throw cleanupError;
   }
+  if (cleanupError) throw cleanupError;
 }
 
 export async function purchase(captured = true, declared = true, paidAt = at, target = { connectionString: runtimeUrl, db: runtime }, cadenceDays = 28) {
