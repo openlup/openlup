@@ -356,12 +356,17 @@ it('explains an elevated runtime refusal without disclosing database details', a
 
 it('distinguishes worker acknowledgements and uncertain attempts from explicit refusals', async () => {
   await fixture('paid');
-  const missing = await fixture('paid');
+  const malformed = await fixture('paid');
   await owner.query(`UPDATE public.outbox_events SET payload=jsonb_set(payload,'{orderUuid}',to_jsonb(gen_random_uuid()))
-    WHERE aggregate_id=$1 AND event_type='commerce.order.paid.email'`, [missing.orderId]);
+    WHERE aggregate_id=$1 AND event_type='commerce.order.paid.email'`, [malformed.orderId]);
+  // Use a coherent event for an unreadable order. A mismatched identifier is discarded before recipient lookup.
+  const missing = await fixture('paid'), unreadable = randomUUID();
+  await owner.query(`UPDATE public.outbox_events SET aggregate_id=$2::uuid, idempotency_key='order_paid_email:'||$2::uuid::text,
+    payload=payload||jsonb_build_object('orderUuid',$2::uuid,'orderId','order_'||$2::uuid::text)
+    WHERE aggregate_id=$1 AND event_type='commerce.order.paid.email'`, [missing.orderId, unreadable]);
   await local(async directory => {
     const host = createPaidMailHost({ executor: runtime, config: config(), capture: createPrivateCapture(directory) });
-    expect(await host.run()).toMatchObject({ processed: 2 });
+    expect(await host.run()).toMatchObject({ processed: 2, discarded: 1 });
   });
   const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
   try {
@@ -370,7 +375,7 @@ it('distinguishes worker acknowledgements and uncertain attempts from explicit r
       await receipts.recordFailed({ idempotencyKey: 'store-email:' + digest, commandFingerprint: digest, errorCode });
     }
     expect(await reconcileStoreEmail(runtimeUrl, {}, { inspect: true })).toMatchObject({
-      paidQueue: [{ state: 'captured', count: 1 }, { state: 'suppressed', count: 1 }],
+      paidQueue: [{ state: 'captured', count: 1 }, { state: 'discarded', count: 1 }, { state: 'suppressed', count: 1 }],
       storeWideUnknownAttempts: 2, storeWideRefusals: 1,
     });
   } finally { await receipts.close(); }
