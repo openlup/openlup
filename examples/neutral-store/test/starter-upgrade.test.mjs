@@ -465,13 +465,14 @@ if (command === 'proof') {
 }
 `;
 
-async function mockInstall(t, root, target, put) {
+async function mockInstall(t, root, target, put, afterInstall = '') {
   await put('bin/npm', `#!/bin/sh
 set -eu
 for name in core outbox platform; do
   mkdir -p "node_modules/@openlup/$name"
   printf '%s\\n' '{"version":"${target}"}' > "node_modules/@openlup/$name/package.json"
 done
+${afterInstall}
 `);
   await chmod(join(root, 'bin/npm'), 0o755);
   const originalPath = env.PATH;
@@ -553,12 +554,42 @@ test('candidate rehearsal keeps store dependencies and uses the selected archive
   assert.equal(await rehearse(), 0);
   assert.equal(await read('package.json'), JSON.stringify(owned));
   assert.equal(await read('package-lock.json'), shopLock);
+  await put('package-lock.json', '{');
+  await assert.rejects(rehearse(), {
+    code: 'starter_upgrade_candidate_invalid', fix: /store.*npm v3.*package-lock\.json/u,
+    recheck: `Run \`./lifecycle upgrade --to ${target} --candidate '${dir}' --rehearse\` again.`,
+  });
+  assert.equal(await read('package-lock.json'), '{');
+  await put('package-lock.json', shopLock);
   await put('package.json', JSON.stringify({ ...manifest, dependencies: Object.fromEntries(Object.entries(dependencies).reverse()) }));
   assert.equal(await rehearse(), 0);
+
+  const selectedCore = await readFile(join(dir, 'selected-core.tgz'));
   await writeFile(join(dir, 'selected-core.tgz'), await readFile(join(dir, 'other-core.tgz')));
   await assert.rejects(rehearse(), { code: 'starter_upgrade_candidate_invalid' });
   await unlink(join(dir, 'selected-core.tgz'));
   await assert.rejects(rehearse(), { code: 'starter_upgrade_candidate_invalid' });
+  await writeFile(join(dir, 'selected-core.tgz'), selectedCore);
+
+  // A clean installed lock must not hide a mixed resolution, or vice versa.
+  await mockInstall(t, root, target, put, 'if [ "$1" = ci ]; then cp installed.json node_modules/.package-lock.json; fi');
+  const alias = { ...shop['node_modules/@openlup/core'], name: '@openlup/core' };
+  const mixed = { ...owned, devDependencies: { ...owned.devDependencies, 'legacy-core': 'npm:@openlup/core@' + target } };
+  await put('package.json', JSON.stringify(mixed));
+  await put('package-lock.json', JSON.stringify({ lockfileVersion: 3, packages: { ...shop, '': mixed, 'node_modules/legacy-core': alias } }));
+  await put('installed.json', lock);
+  await assert.rejects(rehearse(), { code: 'starter_upgrade_candidate_invalid', observed: /node_modules\/legacy-core/u });
+  await put('package.json', JSON.stringify(owned));
+  await put('package-lock.json', shopLock);
+  for (const [key, record] of [
+    ['legacy-core', alias],
+    ['other-core', { resolved: `https://registry.npmjs.org/@openlup/core/-/core-${target}.tgz` }],
+    ['@openlup/core', shop['node_modules/@openlup/core']],
+  ]) {
+    const nested = 'node_modules/local-tool/node_modules/' + key;
+    await put('installed.json', JSON.stringify({ lockfileVersion: 3, packages: { ...packages, [nested]: record } }));
+    await assert.rejects(rehearse(), error => error.code === 'starter_upgrade_candidate_invalid' && error.observed.includes(nested));
+  }
   assert.equal(await read('package-lock.json'), shopLock);
   assert.equal(await read('AGENTS.md'), `Store header\r\n${block('Old rules')}\nStore footer\r\n`);
 });
