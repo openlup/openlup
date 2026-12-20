@@ -494,7 +494,6 @@
     "packages/platform/test/payments/repairAuthority.test.ts": 8,
     "packages/platform/test/payments/repairContinuity.test.ts": 7,
     "packages/platform/test/payments/scriptedFake.test.ts": 6,
-    "packages/platform/test/payments/tpay/conformance.test.ts": 11264,
     "packages/platform/test/payments/transientSecret.test.ts": 5,
     "packages/platform/test/payments/truth.test.ts": 7,
     "packages/platform/test/payments/verifiedIngress.test.ts": 34,

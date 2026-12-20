@@ -534,7 +534,7 @@ const blobContentCache = new Map<string, Buffer>();
 
 function tryStat(path: string) {
   try {
-    return statSync(path);
+    return statSync(path, { bigint: true });
   } catch {
     return null;
   }
@@ -543,16 +543,18 @@ function tryStat(path: string) {
 function repoCacheIdentity(root: string): string | null {
   try {
     const resolved = realpathSync(root);
-    const rootStat = statSync(resolved);
+    const rootStat = statSync(resolved, { bigint: true });
     // Only cache when root is a repository worktree root or Git directory, so --full-tree matches root-relative paths.
     const dotGit = tryStat(join(resolved, ".git"));
     if (dotGit) {
-      return `${resolved}\0${rootStat.dev}:${rootStat.ino}\0${dotGit.dev}:${dotGit.ino}`;
+      const filePart = dotGit.isFile() ? `:${dotGit.mtimeNs}:${dotGit.size}` : "";
+      return `${resolved}\0${rootStat.dev}:${rootStat.ino}:${rootStat.birthtimeNs}\0${dotGit.dev}:${dotGit.ino}:${dotGit.birthtimeNs}${filePart}`;
     }
     const headStat = tryStat(join(resolved, "HEAD"));
     const objectsStat = tryStat(join(resolved, "objects"));
-    if (headStat && objectsStat?.isDirectory()) {
-      return `${resolved}\0${rootStat.dev}:${rootStat.ino}\0${headStat.dev}:${headStat.ino}:${objectsStat.dev}:${objectsStat.ino}`;
+    const refsStat = tryStat(join(resolved, "refs"));
+    if (headStat?.isFile() && objectsStat?.isDirectory() && refsStat?.isDirectory()) {
+      return `${resolved}\0${rootStat.dev}:${rootStat.ino}:${rootStat.birthtimeNs}\0${objectsStat.dev}:${objectsStat.ino}:${objectsStat.birthtimeNs}:${refsStat.dev}:${refsStat.ino}:${refsStat.birthtimeNs}`;
     }
     return null;
   } catch {
@@ -604,7 +606,7 @@ function readCachedBlobBytes(root: string, identity: string, oid: string): Buffe
 }
 
 function isSimpleCachedPath(path: string): boolean {
-  return SAFE_CACHED_PATH.test(path) && !path.endsWith("/") && !path.includes("//") && !path.split("/").some((segment) => segment === "." || segment === "..");
+  return !path.includes("\0") && SAFE_CACHED_PATH.test(path) && !path.endsWith("/") && !path.includes("//") && !path.split("/").some((segment) => segment === "." || segment === "..");
 }
 
 export function blob(root: string, revision: string, path: string): Buffer | undefined {
@@ -670,7 +672,10 @@ export function readPrecedingBlobs(root: string, revision: string, directory: st
       const fetched = readDocumentationObjects(root, missingOids);
       for (let index = 0; index < missingOids.length; index++) {
         const oid = missingOids[index]!;
-        const bytes = fetched[index]!;
+        const raw = fetched[index];
+        if (!raw) throw new Error(`reviewed replacement missing git object: ${oid}`);
+        // Detach each cached blob from the combined cat-file --batch slab so evicted slabs can be GC'd.
+        const bytes = Buffer.from(raw);
         resolvedByOid.set(oid, bytes);
         if (blobContentCache.size >= MAX_CACHED_BLOBS) {
           const oldest = blobContentCache.keys().next().value;
