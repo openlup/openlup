@@ -438,7 +438,7 @@ export async function runJobsControlSubcommand(subcommand, { values, positionals
   }
   const instanceKey = composed ? composed.instanceKey : target;
 
-  // eslint-disable-next-line no-restricted-syntax -- tool entry consumes v4 job-ledger helpers only for explicit jobs control subcommands
+  // eslint-disable-next-line openlup/import-boundaries -- tool entry consumes v4 job-ledger helpers only for explicit jobs control subcommands
   const ledger = await import("@openlup/platform/job-ledger");
 
   if (subcommand === "receipt") {

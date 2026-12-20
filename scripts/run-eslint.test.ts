@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_LOCAL_ESLINT_CONCURRENCY,
+  SYNTAX_CACHE_LOCATION,
+  TYPE_AWARE_LINT_TARGETS,
   eslintInvocation,
+  eslintInvocations,
   resolveEslintConcurrency,
 } from "./run-eslint.mjs";
 
@@ -35,5 +38,36 @@ describe("run-eslint", () => {
     expect(eslintInvocation(["--concurrency=1", "."], {}).args).toEqual([
       "--cache", "--cache-strategy", "content", "--concurrency=1", ".",
     ]);
+  });
+
+  it("splits whole-repository '.' runs into a cached syntax pass and a single-process uncached type-aware pass", () => {
+    const localPasses = eslintInvocations(["."], {});
+    expect(localPasses).toHaveLength(2);
+    expect(localPasses[0]!.env.OPENLUP_ESLINT_MODE).toBe("syntax");
+    expect(localPasses[0]!.args).toEqual([
+      "--concurrency", "4", "--cache", "--cache-strategy", "content", "--cache-location", SYNTAX_CACHE_LOCATION, ".",
+    ]);
+    expect(localPasses[1]!.env.OPENLUP_ESLINT_MODE).toBe("type-aware");
+    expect(localPasses[1]!.args).toEqual(["--concurrency", "off", ...TYPE_AWARE_LINT_TARGETS]);
+
+    const ciUncached = eslintInvocations(["."], { CI: "true" });
+    expect(ciUncached[0]!.args).toEqual(["--concurrency", "auto", "."]);
+    expect(ciUncached[1]!.args).toEqual(["--concurrency", "off", ...TYPE_AWARE_LINT_TARGETS]);
+
+    const ciCached = eslintInvocations(["."], { CI: "true", OPENLUP_ESLINT_SYNTAX_CACHE: "1" });
+    expect(ciCached[0]!.args).toEqual([
+      "--concurrency", "auto", "--cache", "--cache-strategy", "content", "--cache-location", SYNTAX_CACHE_LOCATION, ".",
+    ]);
+    expect(ciCached[1]!.args).toEqual(["--concurrency", "off", ...TYPE_AWARE_LINT_TARGETS]);
+  });
+
+  it("keeps single-pass invocation for targeted files, --fix, --output-file, and explicit OPENLUP_ESLINT_MODE", () => {
+    expect(eslintInvocations(["scripts/run-eslint.mjs"], {})).toHaveLength(1);
+    expect(eslintInvocations(["--fix", "."], {})).toHaveLength(1);
+    expect(eslintInvocations(["--output-file", "out.txt", "."], {})).toHaveLength(1);
+    expect(eslintInvocations(["--output-file=out.txt", "."], {})).toHaveLength(1);
+    const pinned = eslintInvocations(["."], { OPENLUP_ESLINT_MODE: "syntax" });
+    expect(pinned).toHaveLength(1);
+    expect(pinned[0]!.env.OPENLUP_ESLINT_MODE).toBe("syntax");
   });
 });

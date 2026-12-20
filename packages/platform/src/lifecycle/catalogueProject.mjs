@@ -48,7 +48,7 @@ export async function runCatalogue(command, args, path, json, { emit, refuse, re
       await checkApplicationScratch(sourcePath, scratch);
       fix = "Check that --trusted-packs resolves to a module exporting catalogueConformance with JSON fixture data and registered content validators.";
       const { catalogueConformance } = await import(pathToFileURL(sourcePath).href);
-      // eslint-disable-next-line no-restricted-syntax -- the installed bin loads the internal projector through a package-private import
+      // eslint-disable-next-line openlup/import-boundaries -- the installed bin loads the internal projector through a package-private import
       const { projectCatalogExtensionConformance } = await import("#catalog-testing/projector");
       const projection = projectCatalogExtensionConformance(catalogueConformance);
       fix = "Check that the OS temporary directory is writable and the scratch subject stays intact.";
@@ -66,7 +66,7 @@ export async function runCatalogue(command, args, path, json, { emit, refuse, re
       report = await projection.check(bytes.toString("utf8"));
       transport.checkMilliseconds = performance.now() - checking;
     } else {
-      // eslint-disable-next-line no-restricted-syntax -- tool entry loads the installed testing subpath
+      // eslint-disable-next-line openlup/import-boundaries -- tool entry loads the installed testing subpath
       const { runCatalogExtensionConformance } = await import("@openlup/platform/catalog/testing");
       const text = await fs.readFile(resolve(path), "utf8");
       parse = true;

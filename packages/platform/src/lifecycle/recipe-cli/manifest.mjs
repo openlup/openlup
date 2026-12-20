@@ -1,7 +1,7 @@
 // Single-source recipe manifest validation backed by @openlup/platform/recipe-guardrails.
 import { validateFileListUniqueness } from "./fsUtils.mjs";
 
-// eslint-disable-next-line no-restricted-syntax -- the installed CLI reads its built recipe-guardrails module via package imports
+// eslint-disable-next-line openlup/import-boundaries -- the installed CLI reads its built recipe-guardrails module via package imports
 export const recipeGuardrails = await import("#recipe-guardrails");
 
 export function validateManifestShape(manifest) {

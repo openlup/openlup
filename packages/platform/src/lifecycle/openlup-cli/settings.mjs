@@ -148,19 +148,19 @@ function validateShippingFlatMinor(value) {
 }
 
 async function loadDomainCapabilities() {
-  // eslint-disable-next-line no-restricted-syntax -- tool entry composes existing installed capabilities only for connected settings
+  // eslint-disable-next-line openlup/import-boundaries -- tool entry composes existing installed capabilities only for connected settings
   const accountSupport = await import("@openlup/platform/account-support");
-  // eslint-disable-next-line no-restricted-syntax -- tool entry composes existing installed capabilities only for connected settings
+  // eslint-disable-next-line openlup/import-boundaries -- tool entry composes existing installed capabilities only for connected settings
   const commerceServer = await import("@openlup/platform/commerce/server");
-  // eslint-disable-next-line no-restricted-syntax -- tool entry composes existing installed capabilities only for connected settings
+  // eslint-disable-next-line openlup/import-boundaries -- tool entry composes existing installed capabilities only for connected settings
   const inventory = await import("@openlup/platform/inventory");
-  // eslint-disable-next-line no-restricted-syntax -- tool entry composes existing installed capabilities only for connected settings
+  // eslint-disable-next-line openlup/import-boundaries -- tool entry composes existing installed capabilities only for connected settings
   const payments = await import("@openlup/platform/payments");
-  // eslint-disable-next-line no-restricted-syntax -- tool entry composes existing installed capabilities only for connected settings
+  // eslint-disable-next-line openlup/import-boundaries -- tool entry composes existing installed capabilities only for connected settings
   const promotions = await import("@openlup/platform/promotions");
-  // eslint-disable-next-line no-restricted-syntax -- tool entry composes existing installed capabilities only for connected settings
+  // eslint-disable-next-line openlup/import-boundaries -- tool entry composes existing installed capabilities only for connected settings
   const shipping = await import("@openlup/platform/shipping");
-  // eslint-disable-next-line no-restricted-syntax -- tool entry composes existing installed capabilities only for connected settings
+  // eslint-disable-next-line openlup/import-boundaries -- tool entry composes existing installed capabilities only for connected settings
   const subscriptions = await import("@openlup/platform/subscriptions");
   inventorySettingKey = inventory.describeRenewalStockProtectionSetting().key;
   return { accountSupport, commerceServer, inventory, payments, promotions, shipping, subscriptions };
@@ -1214,7 +1214,7 @@ export async function runSettingsCli(args, { cliEntrypointPath }) {
     apply: applySettings,
     formatPreview: formatSettingsPreview,
   };
-  // eslint-disable-next-line no-restricted-syntax -- tool entry loads the existing installed server subpath only for settings
+  // eslint-disable-next-line openlup/import-boundaries -- tool entry loads the existing installed server subpath only for settings
   const { runSettingsCommand } = await import("@openlup/platform/operations/server");
   const readStdin = async () => {
     process.stdin.setEncoding("utf8");
@@ -1235,7 +1235,7 @@ export async function runSettingsCli(args, { cliEntrypointPath }) {
     const write = process.stdout.write.bind(process.stdout);
     process.stdout.write = process.stderr.write.bind(process.stderr);
     globalThis.console = new Console(process.stderr);
-    // eslint-disable-next-line no-restricted-syntax -- tool entry uses the same public preview contract as the catalogue generator
+    // eslint-disable-next-line openlup/import-boundaries -- tool entry uses the same public preview contract as the catalogue generator
     const { renewalStockProtectionPreviewResult } = await import("@openlup/platform/inventory");
     const activeChildren = new Set();
     const cleanupChildren = () => {
