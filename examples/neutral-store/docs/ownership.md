@@ -331,20 +331,27 @@ Edit localized paid subjects and labels in `owned/renewal-copy.ts`.
 | Subscription notices, dunning, operator escalation and winback | `host/lifecycle-notices.ts` and `host/operator-recovery.ts` | Private capture and native receipts |
 | Parcels, returns, confirmed refunds and available documents | `host/post-purchase-mail.ts` via `renewal` | Private capture or one test recipient |
 
-The worker checks the sales channel's buyer communication owner on every event.
+The post-purchase handlers check the sales channel's buyer communication owner.
 A channel-owned notice settles with `skipped: channel_owns_buyer_comms`.
 Keep the private mailbox and delivery receipts when switching modes. Redelivery
 of an accepted or captured event does not send another copy.
 
 The starter consumes shipment dispatch and delivery, return decisions and
 `commerce.order.refund_processed`. An internal hold, manual refund mark or
-return approval cannot confirm a payment. For local simulations, use controlled
-events for each parcel with a tracking number, a customer-visible exception,
-`commerce.return.received`, a partial refund linked by `returnRequestId` and
-`accounting.document.available`. Those events need a matching shipment,
-physical receipt, settled refund positions or account download authorization.
-The starter does not emit these simulation events automatically. Document
-notices omit the file and download ticket.
+return approval cannot confirm a payment. The starter does not produce the
+following controlled events automatically. For local simulations, include
+`orderUuid` and supply the matching facts for each notice.
+
+- For each parcel, include `shipmentUuid` and `trackingNumber`. A tracked delivery
+  or exception needs a matching tracking operation on that shipment. For a
+  customer-visible exception, set `customerNotification` to `shipment_exception`.
+- For `commerce.return.received`, include the `returnRequestId` of a physical receipt.
+- For a partial `commerce.order.refund_processed`, include `returnRequestId`,
+  `refundEvidenceVersion` set to `provider-refund.v2`, `refundCents` and `currency`.
+  The settled amount and paid quantities must match exactly one approved partial
+  refund request. Ambiguous matches produce no notice.
+- For `accounting.document.available`, include a `documentRef` the account can
+  download. The notice omits the file and download ticket.
 
 The host reads the email mode at startup. The `renewal` and
 `checkout-recovery` commands read it on each invocation. Keep them aligned.

@@ -746,33 +746,45 @@ it('routes post-purchase mail by parcel and paid component and requires independ
         expect(message.text).toContain(orderId);
         return message.text!;
       }
-      const shipmentUuid = randomUUID();
+      const shipmentUuid = randomUUID(), replacement = randomUUID();
       await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES('mail-test','3pl',true)");
-      await owner.query(`INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,status,handed_over_at,create_idempotency_key)
-        VALUES($1,$2,'mail-test','3pl','handed_over',now(),$3)`, [shipmentUuid, orderId, randomUUID()]);
+      // Additional native shipments are replacements. One shipment can carry multiple tracking references.
+      await owner.query(`INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,status,handed_over_at,
+        create_idempotency_key,sequence_no,replaces_shipment_id,replacement_reason)
+        VALUES($1,$2,'mail-test','3pl','handed_over',now(),$3,0,NULL,NULL),
+              ($4,$2,'mail-test','3pl','handed_over',now(),$5,1,$1,'lost')`, [shipmentUuid, orderId, randomUUID(), replacement, randomUUID()]);
       await owner.query(`INSERT INTO public.shipment_external_refs(shipment_id,ref_role,external_id)
-        VALUES($1,'tracking','PARCEL-A'),($1,'tracking','PARCEL-B')`, [shipmentUuid]);
-      expect(await dispatch(event('commerce.shipment.dispatched', { shipmentUuid, trackingNumber: 'OTHER' })))
+        VALUES($1,'tracking','ORIGINAL'),($1,'tracking','OTHER'),($2,'tracking','PARCEL-A'),($2,'tracking','PARCEL-B')`, [shipmentUuid, replacement]);
+      const track = (id: string, providerTrackingId: string, status: string) =>
+        runtime.query('SELECT public.fulfillment_operator_record_tracking($1,$2,$3,NULL)',
+          [randomUUID(), id, { status, providerTrackingId }]);
+      expect(await dispatch(event('commerce.shipment.dispatched', { shipmentUuid, trackingNumber: 'PARCEL-A' })))
         .toMatchObject({ detail: { skipped: 'parcel_unconfirmed' } });
       expect(await dispatch(event('commerce.shipment.delivered', { shipmentUuid })))
         .toMatchObject({ detail: { skipped: 'parcel_unconfirmed' } });
       for (const trackingNumber of ['PARCEL-A', 'PARCEL-B']) {
-        const text = await sendOnce(event('commerce.shipment.dispatched', { shipmentUuid, trackingNumber }), trackingNumber);
+        const text = await sendOnce(event('commerce.shipment.dispatched', { shipmentUuid: replacement, trackingNumber }), trackingNumber);
         expect(text).not.toContain(trackingNumber === 'PARCEL-A' ? 'PARCEL-B' : 'PARCEL-A');
       }
-      await owner.query("UPDATE public.fulfillment_shipments SET status='exception' WHERE id=$1", [shipmentUuid]);
+      await track(shipmentUuid, 'ORIGINAL', 'exception');
       expect(await dispatch(event('commerce.shipment.exception', { holdUuid: randomUUID() })))
         .toMatchObject({ kind: 'processed', detail: { skipped: 'internal_fulfillment_hold' } });
-      await sendOnce(event('commerce.shipment.exception', { shipmentUuid, trackingNumber: 'PARCEL-B',
-        customerNotification: 'shipment_exception' }), 'PARCEL-B');
-      await owner.query("UPDATE public.fulfillment_shipments SET status='delivered',delivered_at=now() WHERE id=$1", [shipmentUuid]);
-      await sendOnce(event('commerce.shipment.delivered', { shipmentUuid, trackingNumber: 'PARCEL-A' }), 'PARCEL-A');
+      await sendOnce(event('commerce.shipment.exception', { shipmentUuid, trackingNumber: 'ORIGINAL',
+        customerNotification: 'shipment_exception' }), 'ORIGINAL');
+      expect(await dispatch(event('commerce.shipment.exception', { shipmentUuid, trackingNumber: 'OTHER',
+        customerNotification: 'shipment_exception' }))).toMatchObject({ detail: { skipped: 'parcel_unconfirmed' } });
+      await track(replacement, 'PARCEL-A', 'delivered');
+      await sendOnce(event('commerce.shipment.delivered', { shipmentUuid: replacement, trackingNumber: 'PARCEL-A' }), 'PARCEL-A');
+      expect.soft(await dispatch(event('commerce.shipment.delivered', { shipmentUuid: replacement, trackingNumber: 'PARCEL-B' })))
+        .toMatchObject({ detail: { skipped: 'parcel_unconfirmed' } });
+      expect(await dispatch(event('commerce.shipment.delivered', { shipmentUuid, trackingNumber: 'ORIGINAL' })))
+        .toMatchObject({ detail: { skipped: 'parcel_unconfirmed' } });
       const item = (await owner.query(`SELECT id, line_amount_minor::int AS amount FROM public.commerce_order_items
         WHERE order_id=$1 AND coalesce(source_line_ordinal,line_ordinal)=1`, [orderId])).rows[0];
-      const request = async (status: 'approved' | 'rejected') => {
+      const request = async (status: 'approved' | 'rejected', mode = 'partial', amount = item.amount) => {
         const id = randomUUID();
         await owner.query(`INSERT INTO public.commerce_return_requests(id,order_id,requested_by,reason_code,status,refund_mode,refund_amount_minor)
-          VALUES ($1,$2,$3,'other','requested','partial',$4)`, [id, orderId, clientId, item.amount]);
+          VALUES ($1,$2,$3,'other','requested',$4,$5)`, [id, orderId, clientId, mode, amount]);
         await owner.query(`INSERT INTO public.commerce_return_lines(return_request_id,order_item_id,quantity,restock_disposition,sku)
           VALUES ($1,$2,1,'quarantine','untrusted')`, [id, item.id]);
         await owner.query('UPDATE public.commerce_return_requests SET status=$2 WHERE id=$1', [id, status]);
@@ -802,9 +814,18 @@ it('routes post-purchase mail by parcel and paid component and requires independ
       await external.recordExternal({ ...command(1), providerEventId: 'evt:' + orderId + ':first' });
       expect(await dispatch(event('commerce.order.refund_processed', { ...refund.payload, refundCents: item.amount + 1 })))
         .toMatchObject({ detail: { skipped: 'refund_unconfirmed' } });
+      const refuseRefund = async (id: string) => {
+        expect.soft(await dispatch(event('commerce.order.refund_processed', { ...refund.payload, returnRequestId: id })))
+          .toMatchObject({ detail: { skipped: 'refund_unconfirmed' } });
+      };
+      await refuseRefund(await request('approved', 'none'));
+      await refuseRefund(await request('approved', 'partial', item.amount + 1));
       const refunded = await sendOnce(refund, returnRequestId);
       expect(refunded).toMatch(/refund/i);
       expect(refunded).toContain('XTS');
+      // A second compatible approval makes the one settlement ambiguous for both requests.
+      await refuseRefund(await request('approved'));
+      await refuseRefund(returnRequestId);
       await payment.refund('refunded', 7799 - item.amount, 'last');
       const [full] = (await owner.query(`SELECT * FROM public.outbox_events
         WHERE aggregate_id=$1 AND event_type='commerce.order.refund_processed'`, [orderId])).rows;
@@ -835,9 +856,9 @@ it('routes post-purchase mail by parcel and paid component and requires independ
         VALUES('mail-fixture','external','Mail fixture','channel') RETURNING id)
         UPDATE public.commerce_orders SET source_kind='external',source_order_ref=$2,source_channel_id=channel.id
         FROM channel WHERE commerce_orders.id=$1`, [orderId, randomUUID()]);
-      expect(await dispatch(event('commerce.shipment.delivered', { shipmentUuid, trackingNumber: 'PARCEL-B' })))
+      expect(await dispatch(event('commerce.shipment.delivered', { shipmentUuid: replacement, trackingNumber: 'PARCEL-A' })))
         .toEqual({ kind: 'processed', detail: { skipped: 'channel_owns_buyer_comms' } });
-      expect(transport.sent).toHaveLength(10);
+      expect(transport.sent).toHaveLength(13);
       expect(await readdir(directory)).toEqual([]);
     });
   } finally { await receipts.close(); }

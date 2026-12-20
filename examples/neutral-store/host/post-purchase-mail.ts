@@ -42,8 +42,8 @@ interface Dependencies {
   emailPort: TransactionalEmailPort<Locale>;
 }
 
-// A return-linked amount must match the paid positions and quantities of
-// this request. The order-level provider readback is cumulative.
+// Settlement positions carry no return ID. Require exactly one matching
+// request and settlement pair before naming a return. Full refunds are cumulative.
 async function confirmedRefund(db: SqlExecutor, orderId: string, payload: OutboxEventRow['payload']) {
   const request = payload.returnRequestId;
   if (payload.refundEvidenceVersion !== 'provider-refund.v2' || !Number.isSafeInteger(payload.refundCents)
@@ -56,9 +56,11 @@ async function confirmedRefund(db: SqlExecutor, orderId: string, payload: Outbox
       AND CASE WHEN $4::uuid IS NULL THEN o.status='refunded' AND o.total_amount_minor=$3
         AND public.commerce_order_provider_refund_evidence(o.id) @> jsonb_build_object(
           'currency',o.currency_code,'refundCents',$3::bigint,'refundEvidenceVersion','provider-refund.v2')
-      ELSE public.payment_order_refund_balance(o.id)->>'status'='confirmed' AND EXISTS (
-        SELECT FROM public.commerce_return_requests r, jsonb_array_elements(public.payment_order_refunds(o.id)) f
-        WHERE r.id=$4 AND r.order_id=o.id AND r.requested_by=o.client_id AND r.status='approved'
+      ELSE public.payment_order_refund_balance(o.id)->>'status'='confirmed' AND (
+        SELECT array_agg(r.id)=ARRAY[$4::uuid]
+        FROM public.commerce_return_requests r, jsonb_array_elements(public.payment_order_refunds(o.id)) f
+        WHERE r.order_id=o.id AND r.requested_by=o.client_id AND r.status='approved'
+          AND r.refund_mode='partial' AND r.refund_amount_minor=$3
           AND f->>'status'='settled' AND (f->>'amountMinor')::bigint=$3 AND f->>'currency'=o.currency_code
           AND (SELECT jsonb_object_agg(p->>'sourceOrdinal',p->'quantity') FROM jsonb_array_elements(f->'positions') p)
             = (SELECT jsonb_object_agg(ordinal,qty) FROM (
@@ -102,12 +104,19 @@ export function postPurchaseHandlers(input: Dependencies): OutboxHandler[] {
           return skip('internal_fulfillment_hold');
         if (!isUuid(p.shipmentUuid) || (p.trackingNumber !== undefined &&
           (typeof p.trackingNumber !== 'string' || !/^[^\r\n]{1,160}$/u.test(p.trackingNumber)))) return invalid;
+        // A shipment can have several tracking numbers. Its arrival alone
+        // cannot establish which tracking number was delivered.
+        const trackingStatus = eventType === 'commerce.shipment.dispatched' ? null
+          : eventType === 'commerce.shipment.delivered' ? 'delivered' : 'exception';
         const parcel = (await executor.query(`SELECT status,handed_over_at,delivered_at
           FROM public.fulfillment_shipments s WHERE id=$1 AND order_id=$2 AND ($3::text IS NULL OR EXISTS (
-            SELECT FROM public.shipment_external_refs t WHERE t.shipment_id=s.id AND t.ref_role='tracking' AND t.external_id=$3))`,
-        [p.shipmentUuid, orderUuid, p.trackingNumber ?? null])).rows[0];
+            SELECT FROM public.shipment_external_refs t WHERE t.shipment_id=s.id AND t.ref_role='tracking' AND t.external_id=$3
+              AND ($4::text IS NULL OR EXISTS (
+                SELECT FROM public.fulfillment_shipment_operations op WHERE op.order_id=s.order_id AND op.shipment_id=s.id
+                  AND op.operation_type='shipment_advanced' AND op.payload->>'status'=$4 AND op.payload->>'providerTrackingId'=$3))))`,
+        [p.shipmentUuid, orderUuid, p.trackingNumber ?? null, trackingStatus])).rows[0];
         if (!parcel || (eventType === 'commerce.shipment.dispatched' && !parcel.handed_over_at)
-          || (eventType === 'commerce.shipment.delivered' && !parcel.delivered_at)
+          || (eventType === 'commerce.shipment.delivered' && (parcel.status !== 'delivered' || !parcel.delivered_at))
           || (eventType === 'commerce.shipment.exception' && parcel.status !== 'exception')) return skip('parcel_unconfirmed');
         lines.push((pl ? 'Przesyłka ' : 'Parcel ') + (p.trackingNumber ?? p.shipmentUuid));
       } else if (isReturn) {
