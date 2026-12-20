@@ -103,3 +103,70 @@ it('grants only after trusted acceptance and loses access on revocation', async 
   expect((await actions['operator.adminRemove']!({ principalId: target.principalId, reason: 'Left' }, operator)).ok).toBe(true);
   expect((await read()).ok).toBe(false);
 });
+
+async function seedCustomer() {
+  const client = randomUUID(), principal = randomUUID();
+  await db.owner.query('INSERT INTO public.platform_human_principals(principal_id,email) VALUES ($1,$2)', [principal, principal + '@example.invalid']);
+  await db.owner.query(`INSERT INTO public.clients(id,principal_id,email,lifecycle_stage,created_at,updated_at)
+    VALUES ($1,$2,$3,'customer',now(),now())`, [client, principal, principal + '@example.invalid']);
+  return { config, commandKey: randomUUID(), actor: { principalRef: principal, customerRef: client, operatorRef: null } };
+}
+const supportActions = () => ({
+  submit: composePortalCapabilities(db.runtime, async () => false)['account.support']!,
+  queue: composeAdminPortalActions({ pool: db.runtime, sessions: createSessions(false),
+    authorizeOperator: async context => context.actor.operatorRef === operatorRef })['operator.support']!,
+});
+const page = (result: Awaited<ReturnType<ReturnType<typeof supportActions>['queue']>>) => {
+  if (!result.ok) throw new Error('support list refused: ' + result.code);
+  return supportResult.parse(result.value);
+};
+
+it('returns the open request for a repeat with a new key and accepts a new request after the decision', async () => {
+  const { submit, queue } = supportActions();
+  const buyer = await seedCustomer();
+  const open = await submit({ action: 'export' }, buyer);
+  const repeat = await submit({ action: 'export' }, { ...buyer, commandKey: randomUUID() });
+  expect(repeat).toEqual(open);
+  expect(await submit({ action: 'erasure' }, { ...buyer, commandKey: randomUUID() })).toMatchObject({ ok: true });
+  const owned = page(await submit({ action: 'list' }, buyer)).requests;
+  expect(owned.filter(row => row.kind === 'export')).toHaveLength(1);
+  const requestId = page(open).requests[0]!.requestId;
+  expect(await queue({ action: 'declined', requestId }, operator)).toMatchObject({ ok: true });
+  const fresh = page(await submit({ action: 'export' }, { ...buyer, commandKey: randomUUID() })).requests[0]!;
+  expect(fresh).toMatchObject({ kind: 'export', status: 'pending' });
+  expect(fresh.requestId).not.toBe(requestId);
+  expect(page(await submit({ action: 'list' }, buyer)).requests.filter(row => row.kind === 'export')
+    .map(row => row.status).sort()).toEqual(['declined', 'pending']);
+});
+
+it('pages past 100 open requests without skipping or repeating tied rows and keeps decisions last', async () => {
+  const { queue } = supportActions();
+  const buyer = await seedCustomer();
+  // Legacy pending rows at tied and sub-millisecond timestamps, older than any other request.
+  const seeded = (await db.owner.query(`INSERT INTO public.customer_account_events(client_id,event_type,entity_type,payload,occurred_at)
+    SELECT $1,'customer.support_requested','export',jsonb_build_object('idempotencyKey',gen_random_uuid()::text),
+      CASE WHEN i=0 THEN timestamptz '2000-01-01T00:00:00Z' ELSE timestamptz '2000-01-02T00:00:00Z' + (i % 2) * interval '1 microsecond' END
+    FROM generate_series(0,102) i RETURNING id, occurred_at`, [buyer.actor.customerRef])).rows as { id: string; occurred_at: Date }[];
+  const oldest = seeded.find(row => row.occurred_at.getUTCDate() === 1)!.id;
+  const decided = seeded.filter(row => row.id !== oldest).slice(0, 2).map(row => row.id);
+  await db.owner.query(`INSERT INTO public.customer_account_events(client_id,event_type,entity_type,entity_id,payload,occurred_at)
+    SELECT $1,'operator.support_reviewed','forwarded',id,'{}',now() FROM unnest($2::uuid[]) id`, [buyer.actor.customerRef, decided]);
+  const expected = (await db.owner.query(`SELECT r.id FROM public.customer_support_receipts() r
+    WHERE r.kind IN ('invoice','address','export','erasure')
+    ORDER BY EXISTS (SELECT FROM public.customer_support_receipts() d WHERE d.client_id=r.client_id AND d.entity_id=r.id
+      AND d.kind IN ('forwarded','declined')), r.occurred_at DESC, r.id DESC`)).rows.map(row => row.id as string);
+  expect(expected.length).toBeGreaterThan(100);
+  expect(expected.length).toBeLessThanOrEqual(200);
+  const first = page(await queue({ action: 'list' }, operator));
+  expect(first.requests).toHaveLength(100);
+  expect(first.next).toMatchObject({ decided: false, requestId: first.requests.at(-1)!.requestId });
+  const second = page(await queue({ action: 'list', after: first.next! }, operator));
+  expect(second.next).toBeNull();
+  const ids = [...first.requests, ...second.requests].map(row => row.requestId);
+  expect(ids).toEqual(expected);
+  const pending = second.requests.filter(row => row.status === 'pending');
+  expect(pending.at(-1)!.requestId).toBe(oldest);
+  expect(first.requests.every(row => row.status === 'pending')).toBe(true);
+  expect(second.requests.slice(pending.length).every(row => row.status !== 'pending')).toBe(true);
+  expect(second.requests.map(row => row.requestId)).toEqual(expect.arrayContaining(decided));
+});

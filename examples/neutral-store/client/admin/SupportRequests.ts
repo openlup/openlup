@@ -1,5 +1,5 @@
 import { createElement as h, useEffect, useRef, useState } from 'react';
-import { describeRequest, supportResult, type SupportRequest } from '../../shared/support.ts';
+import { describeRequest, supportResult, type SupportCursor, type SupportRequest } from '../../shared/support.ts';
 import { callAdminOp } from './api.ts';
 
 export function SupportRequests({ pl, onUnauthorized, busy, setBusy, refreshPrivacy }: {
@@ -7,24 +7,28 @@ export function SupportRequests({ pl, onUnauthorized, busy, setBusy, refreshPriv
   setBusy: (busy: boolean) => void; refreshPrivacy: () => Promise<void>;
 }) {
   const [rows, setRows] = useState<SupportRequest[]>([]);
+  const [next, setNext] = useState<SupportCursor | null>(null);
   const [error, setError] = useState(false);
   const current = useRef<AbortController | null>(null);
   const search = useRef<HTMLInputElement>(null);
-  async function run(action: 'list' | 'declined' | 'forwarded', requestId?: string, initial = false) {
+  async function run(action: 'list' | 'declined' | 'forwarded', requestId?: string, initial = false, after?: SupportCursor) {
     current.current?.abort();
     const controller = current.current = new AbortController();
     setBusy(true);
     setError(false);
-    const response = await callAdminOp('operator.support', { action, requestId }, { signal: controller.signal });
+    const response = await callAdminOp('operator.support', after ? { action, after } : { action, requestId }, { signal: controller.signal });
     if (controller.signal.aborted) return;
     // A lost decision reply can still mean the outstanding list changed.
-    if (!initial && (response.ok || response.code !== 'operator_required')) await refreshPrivacy();
+    if (!initial && !after && (response.ok || response.code !== 'operator_required')) await refreshPrivacy();
     if (controller.signal.aborted) return;
     setBusy(false);
     if (!response.ok && response.code === 'operator_required') return onUnauthorized();
     const parsed = response.ok && supportResult.safeParse(response.value);
-    if (!parsed || !parsed.success) { setRows([]); setError(true); return; }
-    setRows(parsed.data.requests);
+    // A failed next page keeps the rows already shown and the cursor for a retry.
+    if (!parsed || !parsed.success) { if (!after) { setRows([]); setNext(null); } setError(true); return; }
+    const page = parsed.data.requests;
+    setRows(after ? previous => [...previous, ...page] : page);
+    setNext(parsed.data.next);
   }
   useEffect(() => {
     void run('list', undefined, true);
@@ -42,5 +46,7 @@ export function SupportRequests({ pl, onUnauthorized, busy, setBusy, refreshPriv
       row.status === 'pending' && h('button', { type: 'button', disabled: busy,
         onClick: () => void run('forwarded', row.requestId) }, pl ? 'Zapisz przekazanie' : 'Record handoff'),
       row.status === 'pending' && h('button', { type: 'button', disabled: busy,
-        onClick: () => void run('declined', row.requestId) }, pl ? 'Zapisz odmowę' : 'Record refusal')))));
+        onClick: () => void run('declined', row.requestId) }, pl ? 'Zapisz odmowę' : 'Record refusal')))),
+    next && h('button', { type: 'button', disabled: busy, onClick: () => void run('list', undefined, false, next) },
+      pl ? 'Pokaż więcej' : 'Load more'));
 }
