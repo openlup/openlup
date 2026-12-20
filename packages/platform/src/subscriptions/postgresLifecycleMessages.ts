@@ -62,8 +62,8 @@ type NoticeReceipt = { state: "accepted" | "failed"; deliveryReference: string |
 export interface NativeLifecycleMessagesOptions {
   /** Opt in to current, correlated renewal amounts and suppress obsolete reminders. */
   requireUpcomingCharge?: boolean;
-  /** With requireUpcomingCharge, classify only bind failures proving an unsent capture obsolete.
-   * A true result permanently suppresses this reminder source when there is no prior receipt. */
+  /** With requireUpcomingCharge, classify only bind failures proving this reminder obsolete.
+   * A true result stops future dispatch for this source. Failed receipts still need reconciliation. */
   isObsoleteCapture?(error: unknown): boolean;
   /** Neutral safety defaults: 60-second lease, 6 attempts, 900-second backoff. Starter hosts supply explicit configured values. */
   dispatch?: { leaseSeconds?: number; maxAttempts?: number; transientBackoffSeconds?: number };
@@ -222,10 +222,13 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
             const kind = aliases[String(row.kind)] ?? String(row.kind);
             // A second worker may have selected this source before the first suppressed it.
             const upcoming = source === "reminder" && kind === "subscription.renewal_upcoming" && options.requireUpcomingCharge;
-            if (upcoming && (await db.query(`SELECT id FROM public.outbox_events
+            const suppressionKey = `notice-suppressed:${source}:${row.id}`;
+            if (upcoming && (await db.query(`SELECT id FROM public.subscription_events
+              WHERE subscription_id=$1::uuid AND event_type='subscription.notice.suppressed' AND idempotency_key=$2
+              UNION ALL SELECT id FROM public.outbox_events
               WHERE aggregate_type='subscription_notice' AND aggregate_id=$1::uuid
-              AND event_type='subscription.notice.suppressed' AND idempotency_key=$2`,
-            [row.subscription_id, `${row.subscription_id}:notice-suppressed:${source}:${row.id}`])).rows.length) {
+              AND event_type='subscription.notice.suppressed' AND idempotency_key=$3`,
+            [row.subscription_id, suppressionKey, `${row.subscription_id}:${suppressionKey}`])).rows.length) {
               result.skipped++; continue;
             }
             const payload = (row.payload ?? {}) as Record<string, unknown>;
@@ -263,9 +266,10 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
             const clientId = String(row.client_id);
             const renewalAt = payload.renewalAt;
             const suppressUpcoming = async (reason: "renewal_no_longer_eligible" | "renewal_capture_obsolete") => {
-              if (prior !== null) throw new Error("subscription_notice_reconciliation_required");
+              // Stop future dispatch without changing evidence of any earlier delivery attempt.
               await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.suppressed",
-                `notice-suppressed:${source}:${row.id}`, { reason, source, sourceId: String(row.id) }, true);
+                suppressionKey, { reason, source, sourceId: String(row.id) }, true);
+              if (prior?.state === "failed") throw new Error("subscription_notice_reconciliation_required");
               result.skipped++;
             };
             if (upcoming) {
@@ -343,7 +347,7 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
             try {
               bound = await options.bind(notice, recipient);
             } catch (error) {
-              if (!upcoming || prior !== null || !options.isObsoleteCapture?.(error)) throw error;
+              if (!upcoming || !options.isObsoleteCapture?.(error)) throw error;
               await suppressUpcoming("renewal_capture_obsolete");
               continue;
             }

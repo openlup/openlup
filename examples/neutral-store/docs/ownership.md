@@ -272,12 +272,16 @@ Before capture, the starter locks the agreement and checks that it is still
 active with the same future renewal time. If delivery stops after capture,
 a retry requires an identical message. After binding, the worker checks the
 exact renewal time, charge, items and recipient again before dispatch.
-If the saved message or those facts differ, the worker records
-`renewal_capture_obsolete` for that reminder. The suppression is permanent
-even if the original terms return. Other reminders, including a new eligible
-date for this agreement, can proceed. Check the receipt before treating a
-capture as sent. A failed receipt still needs reconciliation. Accepted
-messages are never sent again.
+If the saved message or those facts differ, the worker permanently stops
+dispatch for that reminder, even if the original terms return. Other
+reminders, including a new eligible date for this agreement, can proceed.
+The suppression key survives outbox compaction. Its reason may be removed.
+A failed receipt remains available for reconciliation. A missing receipt
+does not establish whether an earlier attempt reached the recipient.
+Accepted messages are never sent again.
+
+A caller that leaves `requireUpcomingCharge` unset or false retains the
+original message format and reuses an existing capture on retry.
 
 `./lifecycle browser` is the managed local PostgreSQL recipe for the
 database browser configuration. Its private fixture connections and host state

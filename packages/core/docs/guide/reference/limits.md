@@ -430,15 +430,22 @@ Follow the account link to check which changes are still available.
 
 After binding and before dispatch, the worker checks the exact renewal
 time, projected charge including items, and current recipient again.
-If these no longer match, it suppresses the unsent reminder. A prior
-delivery attempt requires reconciliation and prevents this suppression.
+If these no longer match, it permanently stops dispatch for that reminder
+source, even if the previous facts return. A new reminder has its own key.
 
 Hosts with immutable captures can also supply `isObsoleteCapture` to
-identify a bind error that proves the saved message or recipient changed
-before sending. With `requireUpcomingCharge` enabled and no prior receipt,
-a positive result permanently suppresses only that reminder source. Never
-classify a storage failure or uncertain delivery as an obsolete capture.
-Omitting the classifier keeps bind failures on the existing error path.
+identify a bind error that proves the reminder is obsolete, such as a
+changed renewal time, message or recipient. With `requireUpcomingCharge`
+enabled, a positive result stops dispatch for that source. Never classify
+a storage failure or uncertain delivery as an obsolete capture. Omitting
+the classifier keeps bind failures on the existing error path.
+
+Suppression leaves the capture and delivery receipt unchanged. For a failed
+receipt the worker counts a failure and reports
+`subscription_notice_reconciliation_required` through the optional `onError`
+callback after recording the stop. Reconcile the earlier attempt separately.
+A missing receipt cannot rule out delivery. Outbox compaction preserves the
+suppression key but may discard the reason.
 
 Skip, slide, pause, resume, cancellation/save offers, order-now and reactivation
 use trusted host timing. Browser data cannot establish charge eligibility.

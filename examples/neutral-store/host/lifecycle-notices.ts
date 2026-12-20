@@ -136,14 +136,17 @@ export function createLifecycleNoticeHost(input: {
     if (!isNoticeKind(notice.kind)) return fail();
     const kind = notice.kind;
     return input.withTransaction(async db => {
-      const upcoming = kind === 'subscription.renewal_upcoming';
+      const upcoming = kind === 'subscription.renewal_upcoming' && notice.payload.upcomingCharge !== undefined;
       const owner = (upcoming
-        ? await db.query(`SELECT status FROM public.subscriptions WHERE id=$1::uuid AND client_id=$2::uuid
-            AND status='active' AND next_cycle_at=$3::timestamptz AND next_cycle_at>clock_timestamp() FOR UPDATE`,
+        ? await db.query(`SELECT status, status='active' AND next_cycle_at IS NOT NULL
+            AND next_cycle_at=$3::timestamptz AND next_cycle_at>clock_timestamp() AS eligible
+            FROM public.subscriptions WHERE id=$1::uuid AND client_id=$2::uuid FOR UPDATE`,
           [notice.subscriptionId, notice.clientId, notice.payload.renewalAt])
         : await db.query('SELECT status FROM public.subscriptions WHERE id=$1::uuid AND client_id=$2::uuid',
           [notice.subscriptionId, notice.clientId])).rows[0];
       if (!owner) return fail();
+      if (upcoming && owner.eligible === false) throw new ObsoleteUpcomingCapture('starter_upcoming_capture_obsolete');
+      if (upcoming && owner.eligible !== true) return fail();
       const existing = await capture.read(notice.messageKey);
       if (existing === null) {
         if (await input.receipts.readReceipt(notice.messageKey)) return fail();
@@ -199,7 +202,7 @@ export function createLifecycleNoticeHost(input: {
           ? `${String(payload.amountMinor)} ${payload.currency} (${copy.minorUnits})` : copy.unknown;
         const url = token ? new URL(routes.repair[locale], input.publicOrigin) : null;
         if (url && token) url.searchParams.set('token', token);
-        const lines = notice.kind === 'subscription.renewal_upcoming'
+        const lines = upcoming
           ? [subject, ...describeUpcoming(payload, locale, config)]
           : [subject, `${copy.amount}: ${amount}`];
         if (['payment_failed', 'payment_expired', 'payment_recovery'].includes(notice.kind)) {
@@ -278,7 +281,7 @@ export function createLifecycleNoticeHost(input: {
           account.searchParams.set('sub', notice.subscriptionId);
           if (notice.kind === 'subscription.renewal_at_risk') account.searchParams.set('sekcja', 'payments');
           lines.push(`${portalCopy[locale].careAccountLink}: ${account.href}`);
-          if (notice.kind !== 'subscription.renewal_upcoming' && typeof payload.renewalAt === 'string') lines.push(`${copy.charge}: ${payload.renewalAt}`);
+          if (!upcoming && typeof payload.renewalAt === 'string') lines.push(`${copy.charge}: ${payload.renewalAt}`);
           if (typeof payload.resumeAt === 'string') lines.push(`${portalCopy[locale].careNext}: ${payload.resumeAt}`);
           if (typeof payload.cause === 'string') lines.push(`${copy.cause}: ${payload.cause === 'missing' ? copy.methodMissing : copy.cannotRecur}`);
         }

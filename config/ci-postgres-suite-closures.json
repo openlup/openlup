@@ -1183,7 +1183,11 @@
       "@managedCompat"
     ],
     "tests/postgres/subscriptionRetainedRenewal.test.ts": [
+      "@starter",
       "packages/core/docs/guide/upgrade/database-migrations.md",
+      "tests/postgres/checkoutBundleFixture.ts",
+      "tests/postgres/checkoutGroupFixture.ts",
+      "tests/postgres/subscriptionLifecycleClosureFixture.ts",
       "tests/postgres/subscriptionNativeFixture.ts",
       "tests/postgres/subscriptionPublicRenewal.worker.mjs",
       "tests/postgres/subscriptionPublicRenewalCases.ts",

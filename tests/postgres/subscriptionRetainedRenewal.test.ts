@@ -12,6 +12,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { api, purchase, admin, at, days, deps, executor, facts, inventory, now, rpc, runtime, runtimeLogin, transaction, checkout, destinations, fulfillment, identity, payments, runtimeUrl, captureStore, withRestoredStore, expectFrozenGenerationShape, frozenGenerationSql, plantExcludedFrozenFields } from "./subscriptionPublicRenewalFixture.js";
 import { allPublicRows } from "./subscriptionStockWaitCases.js";
 import { captureSandboxPurchase } from "../helpers/captureSandboxPurchase.js";
+import type { SubscriptionQueryExecutor } from "@openlup/platform/subscriptions";
 import type { RenewalRetainedTerms } from "@openlup/platform/subscriptions/contracts";
 
 const terms = (discount = 51): RenewalRetainedTerms => ({ version: "native.renewal-terms.v1",
@@ -751,7 +752,21 @@ it("keeps upcoming payments separate for two agreements sharing a mixed checkout
   ]);
 });
 
-it("checks the exact due time before capture and refuses a stale unsent net estimate on retry", async () => {
+// Allow a competing writer to commit between candidate selection and the source advisory lock.
+function reminderSession(afterSelection?: () => Promise<void>) {
+  return async <T>(work: (db: SubscriptionQueryExecutor) => Promise<T>) => {
+    const db = await runtime.connect();
+    try {
+      return await work({ async query(text, values) {
+        const result = await db.query(text, values);
+        if (text.includes("WITH sources AS")) await afterSelection?.();
+        return result;
+      } });
+    } finally { db.release(); }
+  };
+}
+
+it("checks the exact due time before capture and refuses a stale net estimate on retry", async () => {
   const { subscriptionId: id } = await active({ version: "native.renewal-terms.v1", pricingMode: "net_fixed" });
   const other = await active();
   const queue = async (subscription = id, source = randomUUID()) => {
@@ -775,16 +790,7 @@ it("checks the exact due time before capture and refuses a stale unsent net esti
     const run = (limit = 100, options: { omitClassifier?: boolean; afterSelection?: () => Promise<void>;
       beforeBind?: (key: string) => Promise<void>; afterBind?: () => Promise<void> } = {}) => api.createPostgresLifecycleMessages({
       ...(options.omitClassifier ? { delivery: host.delivery } : host), requireUpcomingCharge: true,
-      async withSession(work) {
-        const db = await runtime.connect();
-        try {
-          return await work({ async query(text, values) {
-            const result = await db.query(text, values);
-            if (text.includes("WITH sources AS")) await options.afterSelection?.();
-            return result;
-          } });
-        } finally { db.release(); }
-      },
+      withSession: reminderSession(options.afterSelection),
       async bind(notice, recipient) {
         if (![id, other.subscriptionId].includes(notice.subscriptionId) || notice.kind !== "subscription.renewal_upcoming") return host.bind(notice, recipient);
         attempts.push(notice.messageKey);
@@ -802,6 +808,9 @@ it("checks the exact due time before capture and refuses a stale unsent net esti
     await run();
     expect(attempts).toEqual([obsolete]);
     expect(await capture.read(obsolete)).toBeNull();
+    expect((await admin.query(`SELECT status FROM public.outbox_events
+      WHERE aggregate_id=$1 AND event_type='subscription.notice.suppressed' AND idempotency_key=$2`,
+    [id, id + ":notice-suppressed:reminder:" + obsolete.split(":").at(-1)])).rows).toEqual([{ status: "processed" }]);
     await admin.query("UPDATE public.subscriptions SET next_cycle_at=now()+interval '5 days' WHERE id=$1", [id]);
     await admin.query("UPDATE public.subscriptions SET next_cycle_at=now()+interval '3 days' WHERE id=$1", [other.subscriptionId]);
     const current = await queue(id, "00000000-0000-4000-8000-000000000001");
@@ -884,6 +893,106 @@ it("checks the exact due time before capture and refuses a stale unsent net esti
     expect((await admin.query(`SELECT payload->>'sourceId' AS source FROM public.outbox_events
       WHERE aggregate_id=ANY($1::uuid[]) AND event_type='subscription.notice.suppressed' AND payload->>'reason'='renewal_capture_obsolete'
       ORDER BY source`, [[id, other.subscriptionId]])).rows)
-      .toEqual([current, changed, rescheduled, moved].sort().map(key => ({ source: key.split(":").at(-1) })));
+      .toEqual([obsolete, current, changed, rescheduled, moved, attempted].sort().map(key => ({ source: key.split(":").at(-1) })));
   } finally { await receipts.close(); await rm(directory, { recursive: true, force: true }); }
 });
+
+it.each(["rescheduled", "capture changed", "status at bind", "date removed at bind", "drift after bind", "legacy stop"])(
+  "keeps the failed receipt and frees a one-item batch after %s", async scenario => {
+    const { subscriptionId: id } = await active(), other = await active();
+    const first = "00000000-0000-4000-8000-" + randomUUID().slice(-12);
+    const second = "00000000-0000-4000-8001-" + randomUUID().slice(-12);
+    const key = "subscription-notice:reminder:" + first, next = "subscription-notice:reminder:" + second;
+    const when = new Date(Date.now() + 10 * 86400000).toISOString();
+    await admin.query("UPDATE public.subscriptions SET next_cycle_at=$2 WHERE id=ANY($1::uuid[])", [[id,other.subscriptionId],when]);
+    await admin.query(`INSERT INTO public.subscription_reminder_ledger(id,subscription_id,reminder_kind,reminder_day,renewal_at)
+      SELECT CASE WHEN id=$1 THEN $3::uuid ELSE $4::uuid END,id,'renewal_due_soon',(next_cycle_at AT TIME ZONE 'UTC')::date,next_cycle_at
+      FROM public.subscriptions WHERE id IN ($1,$2)`, [id,other.subscriptionId,first,second]);
+    const directory = await mkdtemp(resolve(".context/scratch", "reminder-"));
+    const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+    try {
+      const capture = createPrivateCapture(directory);
+      const host = createLifecycleNoticeHost({ config: configurations.supplements!, publicOrigin: "http://localhost:4319",
+        capture, receipts, withTransaction: transaction });
+      const errors: string[] = [], sends: string[] = [];
+      const move = () => admin.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at+interval '7 days' WHERE id=$1", [id]);
+      let retry = false;
+      const run = (afterSelection?: () => Promise<void>) => api.createPostgresLifecycleMessages({
+        ...host, requireUpcomingCharge: true,
+        withSession: reminderSession(afterSelection),
+        async bind(notice, recipient) {
+          if (notice.messageKey !== key) return host.bind(notice, recipient);
+          if (retry && scenario === "status at bind") await admin.query("UPDATE public.subscriptions SET status='cancelled' WHERE id=$1", [id]);
+          if (retry && scenario === "date removed at bind") await admin.query("UPDATE public.subscriptions SET next_cycle_at=NULL WHERE id=$1", [id]);
+          const command = await host.bind(notice, recipient);
+          if (!retry) throw new Error("stop after capture");
+          if (scenario === "drift after bind") await move();
+          return command;
+        },
+        delivery: { ...host.delivery, async send(command) { sends.push(command.idempotencyKey); return host.delivery.send(command); } },
+        onError(context, error) { if (context.id === first) errors.push(String(error)); },
+      }).run(1);
+      expect(await run()).toMatchObject({ failed: 1 });
+      const original = await capture.read(key);
+      expect(original).not.toBeNull();
+      const receipt = await receipts.recordFailed({ idempotencyKey: key, commandFingerprint: "a".repeat(64), errorCode: "captured_delivery_failed" });
+      retry = true;
+      if (scenario === "rescheduled") await move();
+      if (scenario === "capture changed") await admin.query("UPDATE public.subscription_renewal_term_lines SET quantity=3 WHERE subscription_id=$1", [id]);
+      const identity = "notice-suppressed:reminder:" + first;
+      if (scenario === "legacy stop") {
+        expect(await run(async () => {
+          await admin.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key)
+            VALUES($1,'subscription.notice.suppressed',$2)`, [id, identity]);
+        })).toMatchObject({ skipped: 1 });
+        expect(errors).toEqual(["Error: stop after capture"]);
+      } else {
+        expect(await run()).toMatchObject({ failed: 1, skipped: 0 });
+        expect(errors).toEqual(["Error: stop after capture", "Error: subscription_notice_reconciliation_required"]);
+        expect((await admin.query(`SELECT status FROM public.outbox_events
+          WHERE aggregate_id=$1 AND event_type='subscription.notice.suppressed' AND idempotency_key=$2`,
+        [id, id + ":" + identity])).rows).toEqual([{ status: "processed" }]);
+      }
+      expect(await run()).toMatchObject({ sent: 1 });
+      expect(await receipts.readReceipt(next)).toMatchObject({ state: "accepted" });
+      expect(sends).toEqual([next]);
+      expect(await receipts.readReceipt(key)).toEqual(receipt);
+      expect(await capture.read(key)).toEqual(original);
+    } finally { await receipts.close(); await rm(directory, { recursive: true, force: true }); }
+  });
+
+it.each([{}, { requireUpcomingCharge: undefined }, { requireUpcomingCharge: false }])(
+  "keeps the original starter reminder bytes and capture reuse for %o", async options => {
+    const { subscriptionId: id } = await active();
+    const source = "00000000-0000-4000-8000-" + randomUUID().slice(-12);
+    const key = "subscription-notice:reminder:" + source;
+    const when = new Date(Date.now() + 10 * 86400000).toISOString();
+    await admin.query("UPDATE public.subscriptions SET next_cycle_at=$2 WHERE id=$1", [id,when]);
+    await admin.query(`INSERT INTO public.subscription_reminder_ledger(id,subscription_id,reminder_kind,reminder_day,renewal_at)
+      VALUES($1,$2,'renewal_due_soon',($3::timestamptz AT TIME ZONE 'UTC')::date,$3::timestamptz)`, [source,id,when]);
+    const directory = await mkdtemp(resolve(".context/scratch", "original-"));
+    const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+    try {
+      const capture = createPrivateCapture(directory);
+      const config = structuredClone(configurations.supplements!);
+      config.renewal.notices.locale = "en";
+      config.renewal.notices.countryLocales = {};
+      const host = createLifecycleNoticeHost({ config, publicOrigin: "http://localhost:4319", capture, receipts, withTransaction: transaction });
+      const send = vi.fn(host.delivery.send).mockRejectedValueOnce(new Error("delivery unavailable"));
+      const worker = api.createPostgresLifecycleMessages({
+        ...host, ...options, delivery: { ...host.delivery, send },
+        async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
+      });
+      expect(await worker.run(1)).toMatchObject({ failed: 1 });
+      const original = await capture.read(key);
+      expect(original).toMatchObject({ body: [
+        "Upcoming subscription renewal", "Amount: Not available", "Current subscription status: active",
+        "View your subscription: http://localhost:4319/account?sub=" + id, "Charge date: " + when.replace("Z", "000Z"),
+      ].join("\n") });
+      await admin.query("UPDATE public.subscriptions SET status='cancelled' WHERE id=$1", [id]);
+      expect(await worker.run(1)).toMatchObject({ sent: 1 });
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(await capture.read(key)).toEqual(original);
+      expect(await receipts.readReceipt(key)).toMatchObject({ state: "accepted" });
+    } finally { await receipts.close(); await rm(directory, { recursive: true, force: true }); }
+  });

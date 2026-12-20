@@ -9,4 +9,5 @@ cadence, shipping, discount, tax status and prior paid renewal in
 Migration: Set `requireUpcomingCharge` to opt in. Existing hosts retain
 their current payload by default. Hosts with immutable captures can supply
 `isObsoleteCapture` to classify a proven pre-send mismatch during binding.
-With no prior receipt this permanently suppresses only that reminder source.
+A proven mismatch permanently stops dispatch for that source. The worker
+preserves any failed receipt and reports the need for reconciliation.
