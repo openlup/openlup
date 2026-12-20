@@ -85,8 +85,11 @@ function sourceKey(source: Record<string, unknown>) {
 }
 
 async function evidenceBatch(pool: Pool, keys: string[]) {
-  const rows = (await pool.query(`SELECT r.idempotency_key,r.command_fingerprint,r.delivery_reference,r.created_at,s.observed_at,
+  const rows = (await pool.query(`SELECT r.idempotency_key,r.command_fingerprint,r.delivery_reference,
+    CASE WHEN r.error_code IS DISTINCT FROM 'email_delivery_deferred'
+      THEN coalesce(r.failed_at,r.created_at) END AS attempted_at,s.observed_at,
     s.recipient_fingerprint,CASE WHEN r.error_code='email_delivery_refused' THEN 'refused'
+      WHEN r.error_code='email_delivery_deferred' THEN 'deferred'
       WHEN r.state<>'accepted' OR s.abandoned_at IS NOT NULL OR EXISTS (
         SELECT FROM public.transactional_delivery_receipts other WHERE other.delivery_reference=r.delivery_reference
           AND other.idempotency_key LIKE 'store-email:%' AND other.idempotency_key<>r.idempotency_key)
@@ -97,10 +100,10 @@ async function evidenceBatch(pool: Pool, keys: string[]) {
       ON s.source_key=r.idempotency_key AND s.binding||':'||s.message_id=r.delivery_reference
     WHERE r.idempotency_key=ANY($1::text[])`, [keys.map(receiptKey)])).rows;
   const receipts = new Map(rows.map(row => [row.idempotency_key, row]));
-  return (key: string, captured = false) => {
+  return (key: string) => {
     const row = receipts.get(receiptKey(key));
-    const view: Item['evidence'] = { state: row?.result ?? (captured ? 'captured' : 'none'),
-      attemptedAt: iso(row?.created_at), observedAt: iso(row?.observed_at) };
+    const view: Item['evidence'] = { state: row?.result ?? 'none',
+      attemptedAt: iso(row?.attempted_at), observedAt: iso(row?.observed_at) };
     return { view, row };
   };
 }
@@ -144,7 +147,14 @@ const summaries: Record<string, [string, string]> = {
 
 async function inspect(evidence: Awaited<ReturnType<typeof evidenceBatch>>, tools: MailTools, config: StoreConfig, source: Record<string, unknown>, pl: boolean) {
   const id = String(source.id), kind = String(source.kind);
-  const { view, row } = evidence(sourceKey(source), source.email_state === 'captured' || source.state === 'accepted');
+  const key = sourceKey(source);
+  const { view, row } = evidence(key);
+  // A reclaimed order event can lose the original capture metadata.
+  if (view.state === 'none' || view.state === 'deferred') {
+    const captured = source.source ? source.state === 'accepted'
+      : source.email_state === 'captured' || await tools.capture.read(key) !== null;
+    if (captured) view.state = 'captured';
+  }
   let reason = source.skipped;
   if (row?.suppressed) reason = 'recipient_suppressed';
   const suppression = reason == null ? null : skipped.has(String(reason)) ? String(reason) : 'suppressed';
@@ -155,7 +165,7 @@ async function inspect(evidence: Awaited<ReturnType<typeof evidenceBatch>>, tool
     suppression, evidence: view, eligibility: ['unknown', 'accepted', 'delayed', 'sent'].includes(view.state) ? 'readback' : 'closed',
     copy: null,
   };
-  let message = null;
+  let message: StoreEmailMessage | null = null;
   if (kind === delivered) {
     const child = copyId(id);
     const audit = await tools.capture.read(child);
@@ -167,8 +177,9 @@ async function inspect(evidence: Awaited<ReturnType<typeof evidenceBatch>>, tool
         item.copy = { parent: id, id: child, reason: audit.reason, evidence: copy.view };
       }
       if (!copy.row || ['unknown','accepted','sent','delayed'].includes(copy.view.state)) item.eligibility = 'readback';
-    } else if (!source.current) item.eligibility = 'superseded';
-    else if (!suppression && source.status === 'processed' && view.state === 'delivered'
+    } else if (!source.current) {
+      if (item.eligibility !== 'readback') item.eligibility = 'superseded';
+    } else if (!suppression && source.status === 'processed' && view.state === 'delivered'
       && (source.email_state === 'accepted' || source.dedupe === 'email_already_sent')) {
       message = reconstruct(config, tools, source, row);
       if (message) item.eligibility = 'eligible';
