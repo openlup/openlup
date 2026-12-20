@@ -1,6 +1,7 @@
 import { selectPlatformMigrationManifest } from "../../scripts/platform-migration-manifest.js";
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { env as processEnvironment } from 'node:process';
 import { Pool, type PoolClient } from 'pg';
 import { createPostgresMigrationRunner } from '../../server/adapters/postgres/migrationRunner.js';
 import { closePostgres, dockerAvailable,runPostgresContainer,waitForPostgresTcpReady,type PostgresContainer } from './postgresContainer.js';
@@ -18,14 +19,14 @@ export function nativeHarness(label:string) {
    const leased=await tryLeaseTemplateDatabase('legacy',label);
    if (leased) {
     lease=leased; connectionString=leased.ownerUrl; pool=new Pool({connectionString});
-    console.log(`P4 ${label} template clone ms=${Date.now()-at}`);
+    if (processEnvironment.OPENLUP_TEST_TIMINGS === "1") console.log(`P4 ${label} template clone ms=${Date.now()-at}`);
     return;
    }
    if (!await dockerAvailable()) throw new Error('P4 native proof requires Docker PostgreSQL');
    container=await runPostgresContainer({name:`m08-p4-${label}-${process.pid}`,password:'synthetic-conformance'});
    if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error('P4 PostgreSQL unavailable');
    connectionString=container.connectionString;
-   console.log(`P4 ${label} Docker setup ms=${Date.now()-at}`);
+   if (processEnvironment.OPENLUP_TEST_TIMINGS === "1") console.log(`P4 ${label} Docker setup ms=${Date.now()-at}`);
    pool=new Pool({connectionString});await this.runner().apply();
   },
   async stop(extraContainers:PostgresContainer[]=[],extraPools:Pool[]=[]){

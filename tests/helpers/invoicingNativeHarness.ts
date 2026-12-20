@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { env as processEnvironment } from "node:process";
 import { Pool } from "pg";
 import { createPostgresPaymentTruthPort } from "@openlup/platform/payments";
 import type { PaymentTruthEvent } from "@openlup/platform/payments/contracts";
@@ -105,7 +106,7 @@ export function invoicingNativeHarness() {
       await pool.query("UPDATE public.fulfillment_shipments SET handed_over_at=now() WHERE id=$1",[witness.shipment]);
       await pool.query(`INSERT INTO public.fulfillment_shipment_operations(shipment_id,order_id,operation_type,idempotency_key,payload)
         SELECT $1,$2,'shipment_advanced','scale-handoff-'||n,'{"toStatus":"handed_over"}' FROM generate_series(1,20000) n`,[witness.shipment,witness.order]);
-      console.log(`M09 scale seed paid=20000 handoff=20000 ms=${Math.round(performance.now()-scaleAt)}`);
+      if (processEnvironment.OPENLUP_TEST_TIMINGS === "1") console.log(`M09 scale seed paid=20000 handoff=20000 ms=${Math.round(performance.now()-scaleAt)}`);
       prefixRows = (await pool.query("SELECT * FROM public.commerce_orders WHERE id=$1", [witness.order])).rows;
       prefixHistory = (await pool.query("SELECT * FROM public.platform_schema_migrations ORDER BY position")).rows;
       // Model interruption after the first new unit, then resume the exact prefix.
@@ -117,7 +118,7 @@ export function invoicingNativeHarness() {
       upgradeFiles = [...firstApplied,...(await this.runner().apply()).applied];
       // Capture native runner replay before semantic cases mutate fixture data.
       replay = { ...(await this.runner().apply()), pending: (await this.runner().status()).pending };
-      console.log(`M09 setup fresh+prefix-upgrade ms=${Math.round(performance.now()-at)}`);
+      if (processEnvironment.OPENLUP_TEST_TIMINGS === "1") console.log(`M09 setup fresh+prefix-upgrade ms=${Math.round(performance.now()-at)}`);
     },
     async stop() {
       try { await closePostgres(container, pool); }

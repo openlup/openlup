@@ -23,6 +23,8 @@ import {
 import { MATURITY_REFERENCE, generatedCarrier, ownerOutputCarrier, runDerivedOutputGenerators, syncMaturityReference } from "./agent-review-generators.mjs";
 import { localFixtureEnvironment } from "./fixtures/landing-test-environment.ts";
 import * as toolchain from "./local-toolchain.mjs";
+import { runBounded } from "./preflight/exec.ts";
+import { HOSTED_TESTS_LOG_PATH, formatHostedFailureNotes } from "./preflight/checks.ts";
 
 type FakeSpawnResult = { status: number | null; stdout?: string; stderr?: string; error?: NodeJS.ErrnoException };
 function mockChildProcesses(handler: (bin: string, args: readonly string[] | undefined, options: SpawnSyncOptions | SpawnOptions | undefined) => FakeSpawnResult): void {
@@ -1841,6 +1843,55 @@ describe("shift-left preflight guards and --affected discovery", () => {
       expect(narrowedWarn.detail).not.toContain("--full-affected");
       expect(narrowedWarn.detail).toContain("1 skipped or todo case(s)");
       expect(narrowedWarn.notes?.some((n) => n.includes("mandatory local real-PG check") && n.includes("tests/postgres/payments.test.ts"))).toBe(true);
+    });
+
+    it("caps parallel check concurrency while preserving canonical output order", async () => {
+      let active = 0;
+      let peak = 0;
+      const results = await runBounded([1, 2, 3, 4, 5, 6, 7], 3, async (item) => {
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise((resolveTimer) => setTimeout(resolveTimer, (8 - item) * 2));
+        active -= 1;
+        return item * 10;
+      });
+      expect(peak).toBeLessThanOrEqual(3);
+      expect(results).toEqual([10, 20, 30, 40, 50, 60, 70]);
+      // Non-finite limit safely falls back to serial execution (limit = 1).
+      expect(await runBounded([1, 2], Number.NaN, async (item) => item + 1)).toEqual([2, 3]);
+    });
+
+    it("skips expensive Wave 2b typecheck after a Wave 1 failure even when package build passes", async () => {
+      const calls: string[] = [];
+      mockChildProcesses((command, args) => {
+        const call = `${command} ${(args ?? []).join(" ")}`;
+        calls.push(call);
+        if (command === "git") {
+          if (args?.includes("--show-toplevel")) return { status: 0, stdout: process.cwd() };
+          if (args?.includes("merge-base")) return { status: 0, stdout: "a".repeat(40) };
+          return { status: 0, stdout: "" };
+        }
+        if (call.includes("ast-grep")) return { status: 1, stdout: "rule failure", stderr: "" };
+        if (command === "gitleaks") return { status: null, error: Object.assign(new Error("missing"), { code: "ENOENT" }) };
+        return { status: 0, stdout: "" };
+      });
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      expect(await main(now)).toBe(1);
+      expect(calls.some((call) => call.includes("--typecheck"))).toBe(false);
+      expect(log.mock.calls.flat().join("\n")).toContain("SKIP typecheck: skipped after prior failure(s): ast-grep");
+    });
+
+    it("surfaces FAIL lines and saved log path in hosted failure notes", () => {
+      const noisy = [
+        "FAIL src/bad.test.ts > fails cleanly",
+        "AssertionError: expected 1 to be 2",
+        ...Array.from({ length: 45 }, (_, index) => `trailing noise line ${index}`),
+      ].join("\n");
+      const notes = formatHostedFailureNotes(noisy, HOSTED_TESTS_LOG_PATH);
+      expect(notes[0]).toContain(HOSTED_TESTS_LOG_PATH);
+      expect(notes).toContain("FAIL src/bad.test.ts > fails cleanly");
+      expect(notes).toContain("AssertionError: expected 1 to be 2");
     });
   });
 });

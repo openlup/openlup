@@ -36,6 +36,7 @@
 
 import { execFile } from "node:child_process";
 import { createServer } from "node:net";
+import { env as processEnvironment } from "node:process";
 import { promisify } from "node:util";
 import type { Pool } from "pg";
 import { imageReference, pullWithRetry, readCiImage, readCiImages, resolvePinnedImage } from "../../scripts/ci-image-pull.mjs";
@@ -103,14 +104,20 @@ export async function closePostgres(
     failures.push(error);
   } finally {
     clearTimeout(timer);
-    console.info(`PostgreSQL pools.close ms=${Math.round(performance.now() - started)}`);
+    if (processEnvironment.OPENLUP_TEST_TIMINGS === "1") {
+      console.info(`PostgreSQL pools.close ms=${Math.round(performance.now() - started)}`);
+    }
   }
   const removing = performance.now();
   try {
     await Promise.all((Array.isArray(container) ? container : [container]).map(async value => {
       try { await value?.remove(); } catch (error) { failures.push(error); }
     }));
-  } finally { console.info(`PostgreSQL containers.remove ms=${Math.round(performance.now() - removing)}`); }
+  } finally {
+    if (processEnvironment.OPENLUP_TEST_TIMINGS === "1") {
+      console.info(`PostgreSQL containers.remove ms=${Math.round(performance.now() - removing)}`);
+    }
+  }
   if (failures.length) throw Object.assign(new Error("PostgreSQL cleanup failed"), { errors: [...failures] });
 }
 

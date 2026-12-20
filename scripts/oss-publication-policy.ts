@@ -81,6 +81,7 @@ export const PUBLIC_PACKAGE_COMMANDS: PublicPackageCommand[] = [
   publicCommand("test:affected", "node scripts/affected-tests.mjs --run"),
   publicCommand("test:hosted", "node scripts/test-hosted.mjs"),
   publicCommand("test:scoped", "scope_file=$(mktemp) && trap 'rm -f \"$scope_file\"' EXIT && export OPENLUP_VITEST_EXCLUDE_FILE=\"$scope_file\" && node scripts/ci-test-scope.mjs && npm test"),
+  publicCommand("test:unit", "node scripts/run-vitest.mjs --unit run"),
 ];
 export const PUBLIC_PACKAGE_EXECUTION_SURFACES: PublicPackageExecutionSurface[] = [
   { path: "examples/neutral-store/package.json", digest: "sha256-470a56209613f0de2bb69c92065204cc17630215cb7b77b271279ee24726f34e" },

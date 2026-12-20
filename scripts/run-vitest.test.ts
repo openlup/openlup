@@ -10,7 +10,7 @@ const scratch = mkdtempSync(join(tmpdir(), "vitest-worker-witness-"));
 const bin = join(scratch, "bin");
 mkdirSync(bin);
 const executable = join(bin, "vitest");
-writeFileSync(executable, `#!${process.execPath}\nimport {env} from 'node:process'; console.log(JSON.stringify({workers:env.VITEST_MAX_WORKERS,args:process.argv.slice(2)}));\n`);
+writeFileSync(executable, `#!${process.execPath}\nimport {env} from 'node:process'; console.log(JSON.stringify({workers:env.VITEST_MAX_WORKERS,fastUnit:env.OPENLUP_VITEST_FAST_UNIT,args:process.argv.slice(2)}));\n`);
 chmodSync(executable, 0o700);
 const docker = join(bin, "docker");
 writeFileSync(docker, `#!${process.execPath}\n`);
@@ -28,6 +28,7 @@ const SCRUBBED_WITNESS_ENV = [
   "AI_RESOURCE_GATE_LANE",
   "AI_RESOURCE_GATE_RESOURCE",
   "OPENLUP_VITEST_EXCLUDE_FILE",
+  "OPENLUP_VITEST_FAST_UNIT",
   "OPENLUP_DISABLE_RESOURCE_GATE",
   "OPENLUP_COVERAGE_WAIT",
   "OPENLUP_COVERAGE_RESOURCE",
@@ -148,4 +149,31 @@ it("defaults local config workers to 37.5% and keeps explicit pins and CI schedu
   expect(configWorkers({})).toBe("37.5%");
   expect(configWorkers({ VITEST_MAX_WORKERS: "3" })).toBe("3");
   expect(configWorkers({ CI: "true" })).toBeNull();
+
+  const pluginsOut = spawnSync(process.execPath, ["--input-type=module", "-e",
+    "import { loadConfigFromFile } from 'vite'; const { config } = await loadConfigFromFile({ command: 'serve', mode: 'test' }, 'vitest.config.ts'); console.log(JSON.stringify(config.test.projects.map(p => ({ name: p.test.name, hasReact: (p.plugins ?? []).flat().some(pl => String(pl?.name ?? '').includes('react')), include: p.test.include ?? [] }))));"],
+  { cwd: resolve("."), env: { ...processEnvironment }, encoding: "utf8", timeout: 30_000 });
+  expect(pluginsOut.status, pluginsOut.stderr).toBe(0);
+  const projects = JSON.parse(pluginsOut.stdout.trim().split("\n").at(-1)!) as Array<{ name: string; hasReact: boolean; include: string[] }>;
+  expect(projects.map(({ name, hasReact }) => ({ name, hasReact }))).toEqual([
+    { name: "node", hasReact: false },
+    { name: "node-forks", hasReact: false },
+    { name: "dom", hasReact: true },
+  ]);
+  const nodeForks = projects.find((project) => project.name === "node-forks");
+  expect(nodeForks?.include).toContain("packages/platform/test/subscriptions/cancelOfferPolicy.test.ts");
+  expect(nodeForks?.include).toContain("packages/platform/test/account-support/accountReadModels.test.ts");
 }, 60_000);
+
+it("supports --unit fast-unit mode, clears inherited fast-unit env on normal runs, and refuses combining --unit with --config", () => {
+  const unitRun = run({ VITEST_MAX_WORKERS: "2" }, ["--unit", "run"]);
+  expect(unitRun).toEqual({ workers: "2", fastUnit: "1", args: ["run"] });
+  const clearedNormal = run({ VITEST_MAX_WORKERS: "2", OPENLUP_VITEST_FAST_UNIT: "1" }, ["run", "example.test.ts"]);
+  expect(clearedNormal).toEqual({ workers: "2", args: ["run", "example.test.ts"] });
+  const env: NodeJS.ProcessEnv = { ...processEnvironment, PATH: `${bin}${delimiter}${processEnvironment.PATH}` };
+  const refused = spawnSync(process.execPath, [resolve("scripts/run-vitest.mjs"), "--unit", "run", "--config", "other.ts"], {
+    cwd: scratch, env, encoding: "utf8", timeout: 5_000,
+  });
+  expect(refused.status).toBe(2);
+  expect(refused.stderr).toContain("run-vitest --unit is honoured only by the repository root vitest.config.ts");
+});

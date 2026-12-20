@@ -22,6 +22,34 @@ import {
 } from "./types.ts";
 
 export const STACK_BASE_SHA = /^[0-9a-f]{40}$/u;
+export const DEFAULT_PREFLIGHT_CONCURRENCY = 4;
+
+export function preflightConcurrency(): number {
+  const raw = processEnvironment.OPENLUP_PREFLIGHT_CONCURRENCY?.trim();
+  if (raw && /^[1-9]\d*$/u.test(raw)) return Number.parseInt(raw, 10);
+  return DEFAULT_PREFLIGHT_CONCURRENCY;
+}
+
+/** Run async work over `items` with at most `limit` in flight, preserving input order. */
+export async function runBounded<T, R>(
+  items: readonly T[],
+  limit: number,
+  work: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const safeLimit = Number.isFinite(limit) && limit >= 1 ? Math.floor(limit) : 1;
+  const cap = Math.max(1, Math.min(safeLimit, items.length));
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const worker = async () => {
+    while (nextIndex < items.length) {
+      const current = nextIndex++;
+      results[current] = await work(items[current]!, current);
+    }
+  };
+  await Promise.all(Array.from({ length: cap }, worker));
+  return results;
+}
 
 export function execute(command: string, args: readonly string[], options: SpawnSyncOptions = {}): Outcome {
   const started = Date.now();
@@ -135,7 +163,11 @@ export async function runCheckWaves(
   started: number,
   timings: CheckTiming[],
   initial: CheckResult,
-  waves: ReadonlyArray<{ parallel: boolean; skipOnPriorFailure?: boolean; checks: ReadonlyArray<CheckSpec> }>,
+  waves: ReadonlyArray<{
+    parallel: boolean;
+    skipOnPriorFailure?: boolean | ((priorFailed: readonly string[]) => boolean);
+    checks: ReadonlyArray<CheckSpec>;
+  }>,
 ): Promise<number> {
   const results = [initial];
   const run = (spec: CheckSpec) => runTimedCheck(...spec);
@@ -147,7 +179,10 @@ export async function runCheckWaves(
   for (const wave of waves) {
     if (wave.skipOnPriorFailure) {
       const priorFailed = results.filter((result) => result.status === "FAIL").map((result) => result.check);
-      if (priorFailed.length > 0) {
+      const shouldSkip = typeof wave.skipOnPriorFailure === "function"
+        ? priorFailed.length > 0 && wave.skipOnPriorFailure(priorFailed)
+        : priorFailed.length > 0;
+      if (shouldSkip) {
         for (const [name] of wave.checks) {
           report({
             name,
@@ -164,7 +199,7 @@ export async function runCheckWaves(
     }
     if (wave.parallel) {
       process.stderr.write(`preflight: running ${wave.checks.map(([name]) => name).join(", ")} in parallel\n`);
-      (await Promise.all(wave.checks.map(run))).forEach(report);
+      (await runBounded(wave.checks, preflightConcurrency(), run)).forEach(report);
     } else {
       for (const spec of wave.checks) {
         process.stderr.write(`preflight: running ${spec[0]}\n`);

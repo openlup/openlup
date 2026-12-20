@@ -350,7 +350,7 @@ authority. Review evidence grants no merge, release, settings or credential righ
    or update tests as called for by the [test guide](#test-scope-and-diagnostics),
    and update the documentation it makes stale. The reviewer checks this work.
    During implementation, run only the tests being written, using
-   `npm run test:hosted -- <files>` for root tests (and owning workspace tests
+   `npm run test:hosted -- <files>` for root tests (or `npm run test:unit` for the Docker-free root unit suite, and owning workspace tests
    for separate runners), plus `npm run lint` and
    `npx --no -- ast-grep scan --error=no-suppress-all --error=unused-suppression`.
    Use `npm run preflight -- --affected` as the single **budget-capped**

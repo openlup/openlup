@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import path from 'node:path';
 import { combinedOutput, execCommand, isDirectCliInvocation, requireFlagValue } from './exec.mjs';
 import { runHostProbe } from './safe-run.mjs';
+
+const PREFLIGHT_AFFECTED_RECEIPT_REL = '.context/scratch/preflight-affected-receipt.json';
+const PREFLIGHT_RECEIPT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 const DCO_LINE_RE = /^Signed-off-by:\s+.+\s+<[^<>\s]+>$/m;
 const HEX_SHA_RE = /^[0-9a-f]{40}$/i;
@@ -111,6 +115,40 @@ function getLocalHead(repoDir, exec = execCommand) {
   return { ok: true, sha: sha.toLowerCase() };
 }
 
+export function readValidPreflightReceipt(repoDir, expectedHead, exec = execCommand, nowMs = Date.now()) {
+  const receiptPath = path.join(repoDir, PREFLIGHT_AFFECTED_RECEIPT_REL);
+  if (!fs.existsSync(receiptPath)) return { valid: false, reason: 'missing' };
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+  } catch {
+    return { valid: false, reason: 'unreadable' };
+  }
+  if (
+    !parsed || typeof parsed !== 'object'
+    || parsed.schemaVersion !== 1 || parsed.affected !== true || parsed.clean !== true
+    || typeof parsed.head !== 'string' || parsed.head.toLowerCase() !== expectedHead.toLowerCase()
+    || typeof parsed.tree !== 'string' || !HEX_SHA_RE.test(parsed.tree)
+    || typeof parsed.mergeBase !== 'string' || !HEX_SHA_RE.test(parsed.mergeBase)
+    || typeof parsed.at !== 'string'
+  ) {
+    return { valid: false, reason: 'head_or_schema_mismatch' };
+  }
+  const recordedMs = Date.parse(parsed.at);
+  if (!Number.isFinite(recordedMs) || recordedMs > nowMs + 60_000 || nowMs - recordedMs > PREFLIGHT_RECEIPT_MAX_AGE_MS) {
+    return { valid: false, reason: 'stale' };
+  }
+  const treeRes = exec('git', ['-C', repoDir, 'rev-parse', 'HEAD^{tree}']);
+  if (treeRes.status !== 0 || (treeRes.stdout ?? '').trim().toLowerCase() !== parsed.tree.toLowerCase()) {
+    return { valid: false, reason: 'tree_mismatch' };
+  }
+  const baseRes = exec('git', ['-C', repoDir, 'merge-base', 'HEAD', 'origin/main']);
+  if (baseRes.status !== 0 || (baseRes.stdout ?? '').trim().toLowerCase() !== parsed.mergeBase.toLowerCase()) {
+    return { valid: false, reason: 'merge_base_changed' };
+  }
+  return { valid: true, receipt: parsed };
+}
+
 function runPreflight(repoDir, exec = execCommand, stdio = 'inherit') {
   const res = exec('npm', ['run', 'preflight', '--', '--affected'], {
     cwd: repoDir,
@@ -205,16 +243,25 @@ export function createPullRequest(options = {}) {
     };
   }
 
-  // 3. Draft-by-default; --ready gated on preflight
+  // 3. Draft-by-default; --ready gated on preflight (or a valid clean HEAD receipt)
+  let preflightRan = false;
+  let preflightReceiptReused = false;
   if (ready) {
-    const preflight = runPreflight(repoDir, exec, preflightStdio);
-    if (!preflight.ok) {
-      return {
-        ok: false,
-        exitCode: 1,
-        code: preflight.code,
-        error: preflight.error,
-      };
+    const receipt = readValidPreflightReceipt(repoDir, head.sha, exec);
+    if (receipt.valid) {
+      preflightReceiptReused = true;
+      process.stderr.write(`pr:open: reusing clean preflight --affected receipt for ${head.sha.slice(0, 12)}\n`);
+    } else {
+      const preflight = runPreflight(repoDir, exec, preflightStdio);
+      preflightRan = true;
+      if (!preflight.ok) {
+        return {
+          ok: false,
+          exitCode: 1,
+          code: preflight.code,
+          error: preflight.error,
+        };
+      }
     }
   }
 
@@ -316,7 +363,8 @@ export function createPullRequest(options = {}) {
     isDraft: remoteDraft,
     headRefOid: remoteHead,
     appendedDco,
-    preflightRan: ready,
+    preflightRan,
+    preflightReceiptReused,
   };
 }
 
@@ -413,19 +461,28 @@ export function promotePullRequestReady(options = {}) {
     };
   }
 
-  // 3. Preflight gate (unless explicitly skipped with --reason)
+  // 3. Preflight gate (unless explicitly skipped with --reason or backed by a clean HEAD receipt)
+  let preflightRan = false;
+  let preflightReceiptReused = false;
   if (!skipPreflight) {
-    process.stderr.write(
-      `pr:open: running npm run preflight -- --affected (if it already exited 0 on ${head.sha.slice(0, 12)}, use --skip-preflight --reason "preflight --affected exited 0 on ${head.sha.slice(0, 12)}")\n`,
-    );
-    const preflight = runPreflight(repoDir, exec, preflightStdio);
-    if (!preflight.ok) {
-      return {
-        ok: false,
-        exitCode: 1,
-        code: preflight.code,
-        error: preflight.error,
-      };
+    const receipt = readValidPreflightReceipt(repoDir, head.sha, exec);
+    if (receipt.valid) {
+      preflightReceiptReused = true;
+      process.stderr.write(`pr:open: reusing clean preflight --affected receipt for ${head.sha.slice(0, 12)}\n`);
+    } else {
+      process.stderr.write(
+        `pr:open: running npm run preflight -- --affected (if it already exited 0 on ${head.sha.slice(0, 12)}, use --skip-preflight --reason "preflight --affected exited 0 on ${head.sha.slice(0, 12)}")\n`,
+      );
+      const preflight = runPreflight(repoDir, exec, preflightStdio);
+      preflightRan = true;
+      if (!preflight.ok) {
+        return {
+          ok: false,
+          exitCode: 1,
+          code: preflight.code,
+          error: preflight.error,
+        };
+      }
     }
   }
 
@@ -466,7 +523,8 @@ export function promotePullRequestReady(options = {}) {
     url: after.data.url,
     isDraft: false,
     headRefOid: afterHead,
-    preflightRan: !skipPreflight,
+    preflightRan,
+    preflightReceiptReused,
     skipReason: skipPreflight ? reason.trim() : null,
   };
 }
