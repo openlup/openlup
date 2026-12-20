@@ -536,11 +536,14 @@ it("support exception queue reads live owner cases across pages and operators", 
   await owner.query(`INSERT INTO public.fulfillment_shipments(order_id,port_key,provider_type,create_idempotency_key,status)
     VALUES($1,'queue-port','3pl',$2,'exception')`, [orderId, randomUUID()]);
   await owner.query("INSERT INTO public.commerce_order_holds(order_id,reason) VALUES($1,'manual_support')", [orderId]);
-  await owner.query(`WITH doc AS (INSERT INTO public.accounting_documents(order_id,document_ref,total_gross_minor)
-    VALUES($1,$2,1000) RETURNING id), positions AS (
+  await owner.query(`WITH doc AS (INSERT INTO public.accounting_documents(order_id,document_ref,total_gross_minor,updated_at)
+    VALUES($1,$2,1000,'2026-08-03 09:00Z') RETURNING id), positions AS (
       INSERT INTO public.accounting_document_positions(document_id,position_ordinal,description,quantity,unit_gross_minor,total_gross_minor)
-      SELECT id,1,'Unit',1,1000,1000 FROM doc)
-    INSERT INTO public.accounting_document_requests(document_id,request_kind,status) SELECT id,'issue','failed' FROM doc`, [orderId, randomUUID()]);
+      SELECT id,1,'Unit',1,1000,1000 FROM doc), requests AS (
+      INSERT INTO public.accounting_document_requests(document_id,request_kind,status,updated_at)
+      SELECT id,'issue','failed','2026-08-04 10:00Z' FROM doc)
+    INSERT INTO public.accounting_document_deliveries(document_id,channel,recipient_reference,status,updated_at)
+    SELECT id,'email','recipient','failed','2026-08-04 09:00Z' FROM doc`, [orderId, randomUUID()]);
   const net = await preparedRenewal();
   await owner.query(`UPDATE public.subscription_renewal_operations SET cycle_snapshot='{"pricingSnapshot":{"pricingMode":"net_fixed"}}' WHERE id=$1`, [net]);
   const op = await preparedRenewal();
@@ -579,6 +582,14 @@ it("support exception queue reads live owner cases across pages and operators", 
   expect(scoped.every(row => row.action === "inspect_order" && row.orderId === orderId)).toBe(true);
   await owner.query("UPDATE public.commerce_order_holds SET status='released',released_at=now() WHERE order_id=$1", [orderId]);
   expect((await read({ scope })).items).toEqual(scoped.filter(row => row.kind !== "hold"));
+  const documentDue = async () => (await read({ scope })).items.filter(row => row.kind === "document").map(row => row.dueAt);
+  expect(await documentDue()).toEqual(["2026-08-04T13:00:00.000Z"]);
+  await owner.query(`UPDATE public.accounting_document_deliveries SET status='pending'
+    WHERE document_id IN (SELECT id FROM public.accounting_documents WHERE order_id=$1)`, [orderId]);
+  expect(await documentDue()).toEqual(["2026-08-04T14:00:00.000Z"]);
+  await owner.query(`UPDATE public.accounting_documents SET submission_state='rejected',
+    submission_updated_at='2026-08-04 08:00Z',updated_at='2026-08-04 11:00Z' WHERE order_id=$1`, [orderId]);
+  expect(await documentDue()).toEqual(["2026-08-04T12:00:00.000Z"]);
   expect(await adminActions(operator,false)("operator.exceptionsList", { after: first.next })).toMatchObject({ ok: false, code: "operator_required" });
   expect(await act("operator.exceptionsList", { limit: 0 })).toMatchObject({ ok: false, code: "starter_input_invalid" });
   const unavailablePool = new Pool();

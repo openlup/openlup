@@ -30,5 +30,8 @@ have a four-hour P2 target. These are illustrative elapsed-time targets in
 `host/support-exceptions.ts`. They use the source timestamp, including the
 latest record update when no failure timestamp exists. Updates can move a
 deadline. The queue groups activation gaps per order and failures per document.
-It stores no ticket history. The query checks owner functions over order
+Each document deadline runs from the earliest current failure. The queue
+uses the submission timestamp for a rejection (falling back to the document
+update), and the request or delivery row's update for a failed request or
+a failed or abandoned delivery. It stores no ticket history. The query checks owner functions over order
 history, so measure read time on the store's volume before adopting it.

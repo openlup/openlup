@@ -39,10 +39,16 @@ ${renewalReview()}, faults(kind,source,opened,order_id,client_id,subscription_id
   SELECT 'refund', o.id, coalesce(o.refunded_at,o.updated_at), o.id, NULL, NULL
   FROM public.commerce_orders o WHERE public.payment_order_refund_balance(o.id)->>'status'='payment_review'
   UNION ALL
-  SELECT 'document', d.id, d.updated_at, d.order_id, NULL, NULL
-  FROM public.accounting_documents d WHERE d.submission_state='rejected'
-    OR EXISTS (SELECT FROM public.accounting_document_requests r WHERE r.document_id=d.id AND r.status='failed')
-    OR EXISTS (SELECT FROM public.accounting_document_deliveries l WHERE l.document_id=d.id AND l.status IN ('failed','abandoned'))
+  SELECT 'document', d.id, min(failure.opened), d.order_id, NULL, NULL
+  FROM public.accounting_documents d JOIN (
+    SELECT id AS document_id, coalesce(submission_updated_at, updated_at) AS opened
+    FROM public.accounting_documents WHERE submission_state='rejected'
+    UNION ALL
+    SELECT document_id, updated_at FROM public.accounting_document_requests WHERE status='failed'
+    UNION ALL
+    SELECT document_id, updated_at FROM public.accounting_document_deliveries WHERE status IN ('failed','abandoned')
+  ) failure ON failure.document_id=d.id
+  GROUP BY d.id
 ), projected AS (
   SELECT f.kind, f.kind||':'||f.source AS reference, f.order_id AS "orderId",
     coalesce(f.client_id,o.client_id) AS "customerId", coalesce(f.subscription_id,c.subscription_id,a.subscription_id) AS "subscriptionId",
