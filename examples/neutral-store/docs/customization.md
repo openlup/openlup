@@ -928,8 +928,10 @@ rules with `node --test owned/catalogue-rules.test.cjs`.
 
 Activating a bundle alone does not list it. Check the number of enabled
 storefront cards in the operator catalogue, then [match the offer](#offer-a-virtual-bundle)
-and repeat the server quote. Catalogue publication and price changes use
-`npm run catalogue:apply` with the publication binding enabled.
+and repeat the server quote. With the publication binding enabled, run
+`npm run catalogue:apply` to publish the catalogue. After Activation, this
+command only verifies live prices. To review and change a live base price,
+run `npm run catalogue:apply -- --reprice`.
 
 ## Acquisition location choices
 
