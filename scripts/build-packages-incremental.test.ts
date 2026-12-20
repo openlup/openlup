@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -256,14 +256,19 @@ describe("build-packages-incremental", () => {
       { skipped: false, seeded: false },
     ]);
 
-    // Different lockfile contents (even with identical length) fail closed instead of seeding.
+    // Different lockfile contents with identical size AND mtime fail closed instead of seeding.
     const lockSeedWs = makeWorkspace();
     mkdirSync(join(lockSeedWs, "node_modules"), { recursive: true });
-    writeFileSync(join(lockSeedWs, "node_modules/.package-lock.json"), '{"v":"1"}\n');
+    const seedLockPath = join(lockSeedWs, "node_modules/.package-lock.json");
+    writeFileSync(seedLockPath, '{"v":"1"}\n');
+    const fixedTime = new Date(1_700_000_000_000);
+    utimesSync(seedLockPath, fixedTime, fixedTime);
     buildPackagesIncremental({ rootDir: lockSeedWs, packages: ["packages/core"], stdio: "pipe" });
     const lockDriftWs = makeWorkspace();
     mkdirSync(join(lockDriftWs, "node_modules"), { recursive: true });
-    writeFileSync(join(lockDriftWs, "node_modules/.package-lock.json"), '{"v":"2"}\n');
+    const driftLockPath = join(lockDriftWs, "node_modules/.package-lock.json");
+    writeFileSync(driftLockPath, '{"v":"2"}\n');
+    utimesSync(driftLockPath, fixedTime, fixedTime);
     const lockDrift = buildPackagesIncremental({
       rootDir: lockDriftWs,
       seedRootDir: lockSeedWs,
@@ -273,6 +278,41 @@ describe("build-packages-incremental", () => {
     expect(lockDrift.map((r) => ({ skipped: r.skipped, seeded: r.seeded }))).toEqual([
       { skipped: false, seeded: false },
     ]);
+
+    // Symlinked (broken or valid) entries inside seed dist/ fail closed cleanly and fall back to tsc.
+    const symlinkSeedWs = makeWorkspace();
+    buildPackagesIncremental({ rootDir: symlinkSeedWs, packages: ["packages/core"], stdio: "pipe" });
+    const brokenSeedFile = join(symlinkSeedWs, "packages/core/dist/index.js");
+    rmSync(brokenSeedFile);
+    symlinkSync(join(symlinkSeedWs, "does-not-exist.js"), brokenSeedFile);
+    const fromBrokenSymlinkWs = makeWorkspace();
+    const fromBroken = buildPackagesIncremental({
+      rootDir: fromBrokenSymlinkWs,
+      seedRootDir: symlinkSeedWs,
+      packages: ["packages/core"],
+      stdio: "pipe",
+    });
+    expect(fromBroken.map((r) => ({ skipped: r.skipped, seeded: r.seeded }))).toEqual([
+      { skipped: false, seeded: false },
+    ]);
+    expect(lstatSync(join(fromBrokenSymlinkWs, "packages/core/dist/index.js")).isFile()).toBe(true);
+    expect(readFileSync(join(fromBrokenSymlinkWs, "packages/core/dist/index.js"), "utf8")).toContain("packages/core");
+
+    const externalTarget = join(symlinkSeedWs, "external.js");
+    writeFileSync(externalTarget, 'export const pkg = "packages/core";\n');
+    rmSync(brokenSeedFile);
+    symlinkSync(externalTarget, brokenSeedFile);
+    const fromValidSymlinkWs = makeWorkspace();
+    const fromValid = buildPackagesIncremental({
+      rootDir: fromValidSymlinkWs,
+      seedRootDir: symlinkSeedWs,
+      packages: ["packages/core"],
+      stdio: "pipe",
+    });
+    expect(fromValid.map((r) => ({ skipped: r.skipped, seeded: r.seeded }))).toEqual([
+      { skipped: false, seeded: false },
+    ]);
+    expect(lstatSync(join(fromValidSymlinkWs, "packages/core/dist/index.js")).isFile()).toBe(true);
 
     // Corrupted seed dist/ fails closed and compiles target via tsc instead of copying tainted bytes.
     writeFileSync(join(seedWs, "packages/core/dist/index.js"), 'export const pkg = "TAMPERED";\n');

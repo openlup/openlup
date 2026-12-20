@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, cpSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, relative, resolve } from "node:path";
 import { env as processEnvironment } from "node:process";
@@ -183,6 +183,24 @@ function lockfilesMatchExactly(seedLock, targetLock) {
   }
 }
 
+function containsSymlinkRecursive(dir) {
+  if (!lstatSync(dir).isDirectory()) return true;
+  const stack = [dir];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const fullPath = join(current, entry.name);
+      if (entry.isSymbolicLink()) return true;
+      if (entry.isDirectory()) {
+        stack.push(fullPath);
+      } else if (!entry.isFile()) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function trySeedPackageBuild(absDir, seedPackageDir, {
   tscBin,
   upstreamBuildInfos,
@@ -203,42 +221,49 @@ function trySeedPackageBuild(absDir, seedPackageDir, {
   const seedDistDir = join(absSeed, "dist");
   const seedTsbuildinfo = join(absSeed, TSBUILDINFO_FILENAME);
   const seedFingerprintPath = join(absSeed, BUILD_FINGERPRINT_FILENAME);
-  if (!existsSync(seedDistDir) || !existsSync(seedTsbuildinfo) || !existsSync(seedFingerprintPath)) {
-    return false;
-  }
-  if (hasOrphanDistFiles(absSeed)) return false;
-
-  const resolvedSeedLock = seedLockfilePath ?? findNearestNodeModulesLockfile(absSeed);
-  const resolvedTargetLock = lockfilePath ?? findNearestNodeModulesLockfile(absDir);
-  if (!lockfilesMatchExactly(resolvedSeedLock, resolvedTargetLock)) return false;
-
-  const seedInput = computePackageBuildInputHash(absSeed, {
-    tscBin,
-    upstreamBuildInfos: seedUpstreamBuildInfos,
-    lockfilePath: resolvedSeedLock,
-    rootDir: seedRootDir,
-  });
-  const seedOutput = computePackageBuildOutputHash(absSeed);
-  if (!seedInput || !seedOutput) return false;
-  let storedSeed = "";
+  let targetInput = null;
+  let seedOutput = null;
   try {
-    storedSeed = readFileSync(seedFingerprintPath, "utf8").trim();
+    if (!existsSync(seedDistDir) || !existsSync(seedTsbuildinfo) || !existsSync(seedFingerprintPath)) {
+      return false;
+    }
+    if (!lstatSync(seedTsbuildinfo).isFile() || containsSymlinkRecursive(seedDistDir)) {
+      return false;
+    }
+    if (hasOrphanDistFiles(absSeed)) return false;
+
+    const resolvedSeedLock = seedLockfilePath ?? findNearestNodeModulesLockfile(absSeed);
+    const resolvedTargetLock = lockfilePath ?? findNearestNodeModulesLockfile(absDir);
+    if (!lockfilesMatchExactly(resolvedSeedLock, resolvedTargetLock)) return false;
+
+    const seedInput = computePackageBuildInputHash(absSeed, {
+      tscBin,
+      upstreamBuildInfos: seedUpstreamBuildInfos,
+      lockfilePath: resolvedSeedLock,
+      rootDir: seedRootDir,
+    });
+    seedOutput = computePackageBuildOutputHash(absSeed);
+    if (!seedInput || !seedOutput) return false;
+    const storedSeed = readFileSync(seedFingerprintPath, "utf8").trim();
+    if (storedSeed !== `${seedInput}:${seedOutput}`) return false;
+
+    targetInput = computePackageBuildInputHash(absDir, {
+      tscBin,
+      upstreamBuildInfos,
+      lockfilePath: resolvedTargetLock,
+      rootDir,
+    });
+    if (!targetInput || targetInput !== seedInput) return false;
   } catch {
     return false;
   }
-  if (storedSeed !== `${seedInput}:${seedOutput}`) return false;
-
-  const targetInput = computePackageBuildInputHash(absDir, {
-    tscBin,
-    upstreamBuildInfos,
-    lockfilePath: resolvedTargetLock,
-    rootDir,
-  });
-  if (!targetInput || targetInput !== seedInput) return false;
 
   try {
     cpSync(seedDistDir, distDir, { recursive: true });
     copyFileSync(seedTsbuildinfo, tsbuildinfoPath);
+    if (computePackageBuildOutputHash(absDir) !== seedOutput) {
+      throw new Error("seed output hash mismatch after copy");
+    }
     writeFileSync(fingerprintPath, `${targetInput}:${seedOutput}\n`, "utf8");
     return true;
   } catch {
