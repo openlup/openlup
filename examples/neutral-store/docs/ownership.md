@@ -247,8 +247,38 @@ Playwright configurations under `.context/` are generated private state.
 notice windows, operator caps and retry offsets.
 General portal and care-message copy remains in `owned/copy.ts`. The managed
 portal, command binder and scheduled care entry compose installed native owners.
-The private care capture reuses the existing filesystem protocol and native
-transactional receipts. Run summaries and message bodies are generated state.
+The care worker enables `reconcileChanges` on the native subscription dispatcher.
+It is the sole consumer of stock-wait notices in this starter. Do not mount
+another stock handler. It confirms activation, address and package edits,
+skips, date changes, pauses, resumes, cancellation and reactivation. Both
+customer and operator edits use the same event. The accepted parcel decision
+determines whether the current shipment changed. A pause ending is a forecast.
+Only a committed resume changes the subscription state. Neither proves payment.
+
+To change reminder timing, run
+`npm run settings -- list --goal 'at-risk notices' --json` and
+`npm run settings -- show renewal.subscriptionCare.notices --json`.
+Edit that group in `owned/renewal.config.ts`. The two method causes
+(missing and unsuitable for unattended payment) each have a separate
+`atRiskMaxDaysPerCause` cap. Accepted and disabled days count in UTC.
+Operator escalation uses active `commerce_payment_critical` recipients,
+`operatorMaxAttempts` and `operatorHorizonSeconds`. To customize change
+subjects and labels, supply the optional `changes` group for each locale
+in `owned/renewal-copy.ts`. See `RenewalNoticeText` in
+`shared/renewal-config.ts` for the required labels in that group.
+
+Preview with synthetic purchases in an isolated store. Leave the mode at
+`capture`, change one address after handover and run `./lifecycle care`
+twice with the selected configuration and runtime database. This runs
+auto-resume and winback as well. Check the next-parcel wording and a single
+accepted native receipt. Private files under `.context/captured-messages`
+include rendered content and run summaries. A file alone proves no send.
+Match `messageKey` to `transactional_delivery_receipts.idempotency_key`.
+Customer changes use `subscription-notice:event:<event-id>`, operator alerts
+use `subscription-notice:dunning:<notification-id>`, and stock messages
+preserve `subscription_stock_wait:<case-id>:started` or `:resumed`.
+Look for `subscription.notice.suppressed` when a reminder becomes stale.
+Keep receipts and private artifacts across retries and configuration changes.
 The account's owned read includes native winback status/refusal and receipt
 reference; it provides no consent writer. The native default retention gate ON
 is retained without seeding settings. Generic edit commands remain unmounted.
@@ -330,10 +360,11 @@ Edit localized paid subjects and labels in `owned/renewal-copy.ts`.
 | Customer and operator challenges and OTPs | `host/order-mail.ts` | Private identity mailbox or one test recipient |
 | Purchase recovery links | `host/checkout-recovery.ts` | Private capture or one test recipient |
 | Recovery waves, initial declines, checkout expiry and confirmed order cancellation | `host/paid-mail.ts` via `checkout-recovery` | Private capture or one test recipient |
-| Subscription notices, dunning, operator escalation and winback | `host/lifecycle-notices.ts` and `host/operator-recovery.ts` | Private capture and native receipts |
+| Subscription changes, reminders, method warnings, stock delays and operator escalation | `host/lifecycle-notices.ts` via `care` | Private capture by default or one test recipient |
+| Dunning, recovery links for unpaid renewals and winback | `host/lifecycle-notices.ts` and `host/operator-recovery.ts` | Private capture and native receipts |
 | Shipment, return and refund notices | Paid handler refuses these methods | Unmounted |
 
-The host reads the email mode at startup. The `renewal` and
+The host reads the email mode at startup. The `renewal`, `care` and
 `checkout-recovery` commands read it on each invocation. Keep them aligned.
 Set `supportEmail` in the selected store profile to include a contact.
 The guest link uses the admitted checkout origin. Keep the private mailbox

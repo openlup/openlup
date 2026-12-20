@@ -13,15 +13,18 @@ import { closePostgres, runPostgresContainer, waitForPostgresTcpReady, type Post
 import { pathToFileURL } from 'node:url';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { createPostgresTransactionalDeliveryStore } from '@openlup/platform/communications';
+import { createInMemoryEmailTransport, createPostgresTransactionalDeliveryStore } from '@openlup/platform/communications';
+import { createStoreEmailDelivery } from '../../examples/neutral-store/host/email-delivery.ts';
+import { createOwnedTestEmailTransport } from '../../examples/neutral-store/owned/email-transport.ts';
 import { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
-import { createLifecycleNoticeHost } from '../../examples/neutral-store/host/lifecycle-notices.ts';
+import { createCareCapture, createLifecycleNoticeHost } from '../../examples/neutral-store/host/lifecycle-notices.ts';
 import { expect, it, vi } from 'vitest';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
 import { composeRenewalSandbox } from '../../examples/neutral-store/host/renewal-sandbox.ts';
 import { createRenewalJob, renewalLedgerReady, summarizeRenewalRun } from '../../examples/neutral-store/host/renewal-job.ts';
 import { readAccountRenewal } from '../../examples/neutral-store/host/account-renewal.ts';
-import { api, active, admin, deps, payments, executor, facts, inventory, now, retire, runtime, runtimeUrl, stock, transaction } from './subscriptionPublicRenewalFixture.js';
+import { binding, parcel, resizeForRenewal } from './subscriptionPublicRenewalCases.js';
+import { api, active, admin, deps, destinations, later, payments, executor, facts, inventory, now, retire, runtime, runtimeUrl, stock, transaction } from './subscriptionPublicRenewalFixture.js';
 
 // Native installation/pack takes its fixture's setup allowance. Case bounds are
 // measured independently below before the checkpoint; no hosted timing claim.
@@ -483,3 +486,172 @@ export default defineConfig({testDir:'../browser',testMatch:'renewal.proof.ts',w
     await rm(directory, { recursive: true, force: true }); await rm(configuration, { force: true });
   }
 }, 30_000);
+
+it('reconciles one notice per effective change, a paused renewal and a repaired method with guarded test delivery', async () => {
+  await retire();
+  const { subscriptionId, clientId } = await active();
+  const client = (await runtime.query('SELECT email,principal_id FROM public.clients WHERE id=$1', [clientId])).rows[0];
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  await mkdir('.context/scratch', { recursive: true });
+  const directory = await mkdtemp(resolve('.context/scratch/notice-care-'));
+  const capture = createPrivateCapture(directory);
+  const preview = createInMemoryEmailTransport();
+  const config = structuredClone(configurations.supplements!);
+  config.renewal.notices.locale = 'en';
+  const delivery = createStoreEmailDelivery({ receipts, env: { OPENLUP_EMAIL_MODE: 'test',
+    OPENLUP_EMAIL_TEST_RECIPIENT: client.email, OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic' },
+    createTransport: policy => createOwnedTestEmailTransport(policy, { providerKind: 'synthetic', sendTest: preview.send }) });
+  const run = async () => {
+    const host = createLifecycleNoticeHost({ config, publicOrigin: 'http://localhost:4319', withTransaction: transaction,
+      capture, receipts, email: delivery });
+    await api.createPostgresLifecycleMessages({ ...host, reconcileChanges: true,
+      async bind(notice, recipient) {
+        if (notice.subscriptionId !== subscriptionId) throw new Error('unselected_notice');
+        const binding = await host.bind(notice, recipient);
+        if (notice.kind === 'subscription.renewal_at_risk') {
+          await admin.query("UPDATE public.subscription_method_states SET health_state='healthy' WHERE subscription_id=$1", [subscriptionId]);
+        }
+        return binding;
+      },
+      async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
+    }).run(100);
+  };
+  const apply = async (action: string, key = randomUUID()) => (await runtime.query(
+    'SELECT public.subscription_command_apply($1,$2,$3,$4,$5,$6,clock_timestamp(),$7) AS result',
+    [client.principal_id, clientId, key, subscriptionId, action, JSON.stringify(action === 'reactivate' ? { confirmedChargeTiming: true } : {}),
+      JSON.stringify(config.renewal.subscriptionCare.terms)])).rows[0].result;
+  try {
+    await run();
+    expect(preview.sent).toHaveLength(1);
+    expect(preview.sent[0]!.subject).toContain('enrollment');
+    await admin.query("UPDATE public.subscriptions SET next_cycle_at=now()+interval '4 days',updated_at=now()-interval '6 days' WHERE id=$1", [subscriptionId]);
+    await runtime.query('SELECT public.dunning_lifecycle_renewal_reminder_enqueue(100)');
+    expect((await runtime.query('SELECT id FROM public.subscription_reminder_ledger WHERE subscription_id=$1', [subscriptionId])).rows).toHaveLength(1);
+    expect(await apply('pause')).toMatchObject({ status: 'applied' });
+    await admin.query("UPDATE public.subscription_pause_windows SET ends_at=now()+interval '2 days' WHERE subscription_id=$1", [subscriptionId]);
+    await run();
+    expect(preview.sent).toHaveLength(3);
+    expect(preview.sent.some(message => message.text?.includes('Pause ends'))).toBe(true);
+    const key = randomUUID();
+    const resume = await apply('resume', key);
+    expect(resume.status).toBe('applied');
+    expect((await apply('resume', key)).eventId).toBe(resume.eventId);
+    await run(); await run();
+    expect(preview.sent).toHaveLength(4);
+    expect(preview.sent[3]!.text).toContain('does not confirm payment');
+    const receipt = await receipts.readReceipt('subscription-notice:event:' + resume.eventId);
+    expect(receipt?.deliveryReference).toMatch(/^email:/);
+    await admin.query("UPDATE public.subscription_method_states SET health_state='method_missing' WHERE subscription_id=$1", [subscriptionId]);
+    await run();
+    expect(preview.sent).toHaveLength(4);
+    const warning = (await runtime.query("SELECT id,status FROM public.outbox_events WHERE aggregate_id=$1 AND event_type='subscription.notice.at_risk'", [subscriptionId])).rows;
+    expect(warning).toEqual([{ id: expect.any(String), status: 'processed' }]);
+    expect(await capture.read('subscription-notice:event:' + warning[0].id)).toBeNull();
+    for (const action of ['skip_next_cycle', 'cancel', 'reactivate']) {
+      expect(await apply(action)).toMatchObject({ status: 'applied' });
+      await run(); await run();
+    }
+    expect(preview.sent).toHaveLength(7);
+    expect(preview.sent[4]!.text).toContain('Next cycle');
+    expect(preview.sent[6]!.subject).toContain('reactivated');
+  } finally { await receipts.close(); await rm(directory, { recursive: true, force: true }); }
+}, 30000);
+
+it('captures one effective package, stock and parcel notice per source across both actor roles', async () => {
+  await retire(); await stock(0);
+  const f = await active();
+  const client = (await runtime.query('SELECT principal_id FROM public.clients WHERE id=$1', [f.clientId])).rows[0];
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  await mkdir('.context/scratch', { recursive: true });
+  const dir = await mkdtemp(resolve('.context/scratch/notice-care-'));
+  const capture = createPrivateCapture(dir);
+  const config = structuredClone(configurations.supplements!);
+  config.renewal.notices.locale = 'en';
+  const run = async () => {
+    const host = createLifecycleNoticeHost({ config, publicOrigin: 'http://localhost:4319', withTransaction: transaction, capture, receipts });
+    const worker = api.createPostgresLifecycleMessages({ ...host, reconcileChanges: true,
+      async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
+    });
+    await worker.run(100); await worker.run(100);
+  };
+  const verify = async (key: string, text: string) => {
+    expect(await capture.read(key)).toMatchObject({ body: expect.stringContaining(text), clientId: f.clientId });
+    expect(await receipts.readReceipt(key)).toMatchObject({ state: 'accepted', attemptCount: 1 });
+  };
+  try {
+    await resizeForRenewal(f);
+    const resize = (await runtime.query("SELECT id FROM public.subscription_events WHERE subscription_id=$1 AND event_type='subscription.customer_self_service.resize_bundle'", [f.subscriptionId])).rows[0];
+    const d = await deps(f.subscriptionId, 'succeeded');
+    expect(await binding(d, () => now).services.run()).toMatchObject({ renewals: [{ reason: 'inventory_unavailable' }] });
+    const wait = (await runtime.query('SELECT id,cycle_number,renewal_operation_id FROM public.subscription_stock_wait_cases WHERE subscription_id=$1', [f.subscriptionId])).rows[0];
+    await run();
+    await verify('subscription-notice:event:' + resize.id, 'Package updated');
+    await verify('subscription_stock_wait:' + wait.id + ':started', 'Cycle #' + wait.cycle_number);
+    await stock(1000);
+    const worker = binding(d, () => later);
+    expect(await worker.services.run()).toMatchObject({ renewals: [{ status: 'succeeded' }] });
+    const order = (await runtime.query('SELECT id FROM public.commerce_orders WHERE renewal_operation_id=$1', [wait.renewal_operation_id])).rows[0];
+    const shipment = await parcel(order.id);
+    expect(await worker.realizationAdmitted(order.id)).toMatchObject({ state: 'resumed' });
+    await admin.query("UPDATE public.fulfillment_shipments SET status='handed_over',handed_over_at=now() WHERE id=$1", [shipment]);
+    const port = destinations.createPostgresDestinationPort(runtime);
+    const before = await port.read('shipment', shipment);
+    const operator = randomUUID();
+    await admin.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)", [operator, operator + '@example.invalid']);
+    await admin.query("INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at) VALUES($1,'admin','active','legacy',now())", [operator]);
+    await admin.query('INSERT INTO public.platform_communication_operators(principal_id,active) VALUES($1,true)', [operator]);
+    for (const actor of [client.principal_id, operator]) {
+      const key = randomUUID(), address = { newAddress: { recipientName: 'Future only', line1: 'Future lane', city: 'Fixture', postalCode: '00000', country: 'ZZ' } };
+      const edit = async () => (await (actor === operator
+        ? runtime.query('SELECT public.customer_support_change_shipping_destination($1,$2,$3,2,$4,now()) AS result', [actor, f.subscriptionId, address, key])
+        : runtime.query('SELECT public.subscription_change_shipping_destination($1,$2,$3,$4,$5,2,now()) AS result', [actor, f.clientId, key, f.subscriptionId, address]))).rows[0].result;
+      const result = await edit();
+      expect(result).toMatchObject({ outcome: 'applied_from_next_parcel', replayed: false });
+      expect(await edit()).toMatchObject({ replayed: true });
+      await run();
+      const event = (await runtime.query("SELECT id FROM public.subscription_events WHERE subscription_id=$1 AND payload->>'actorId'=$2 AND event_type='subscription.customer_self_service.change_shipping_address'", [f.subscriptionId, actor])).rows;
+      expect(event).toHaveLength(1);
+      await verify('subscription-notice:event:' + event[0].id, 'next parcel');
+      expect(await port.read('shipment', shipment)).toEqual(before);
+    }
+    await verify('subscription_stock_wait:' + wait.id + ':resumed', 'stock delay has ended');
+    expect((await runtime.query('SELECT status FROM public.outbox_events WHERE aggregate_id=$1', [wait.id])).rows)
+      .toEqual([{ status: 'processed' }, { status: 'processed' }]);
+  } finally { await receipts.close(); await rm(dir, { recursive: true, force: true }); }
+}, 30000);
+
+it('delivers only the critical case reference to the configured operator once', async () => {
+  await retire();
+  const id = randomUUID(), email = id + '@example.invalid';
+  await admin.query("INSERT INTO public.notification_recipients(id,email,notification_type) VALUES($1,$2,'commerce_payment_critical')", [id, email]);
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  await mkdir('.context/scratch', { recursive: true });
+  const dir = await mkdtemp(resolve('.context/scratch/notice-care-'));
+  const capture = createPrivateCapture(dir);
+  const preview = createInMemoryEmailTransport();
+  try {
+    const f = await active();
+    const caseId = randomUUID();
+    await admin.query('INSERT INTO public.subscription_dunning_cases(id,subscription_id,client_id,idempotency_key) VALUES($1,$2,$3,$4)',
+      [caseId, f.subscriptionId, f.clientId, 'case:' + caseId]);
+    await runtime.query("SELECT public.dunning_lifecycle_queue_notice($1::uuid,'payment_failed','subscription-payment-failed-1',1,NULL)", [caseId]);
+    const transport = createStoreEmailDelivery({ receipts, env: { OPENLUP_EMAIL_MODE: 'test',
+      OPENLUP_EMAIL_TEST_RECIPIENT: email, OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic' },
+      createTransport: policy => createOwnedTestEmailTransport(policy, { providerKind: 'synthetic', sendTest: preview.send }) });
+    const extra = createCareCapture({ config: configurations.supplements!, publicOrigin: 'http://localhost:4319', capture, receipts, email: transport });
+    const worker = api.createPostgresLifecycleMessages({ reconcileChanges: true, bindOperator: extra.bindOperator,
+      async bind() { throw new Error('unselected_notice'); }, delivery: extra.delivery,
+      async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
+    });
+    await worker.run(100); await worker.run(100);
+    expect(preview.sent).toHaveLength(1);
+    expect(preview.sent[0]!.to).toBe(email);
+    expect(preview.sent[0]!.text).toContain(caseId);
+    expect(preview.sent[0]!.text).not.toContain(f.clientId);
+    expect((await runtime.query("SELECT status,delivery_ref FROM public.subscription_dunning_notifications WHERE case_id=$1 AND recipient_kind='operator'", [caseId])).rows)
+      .toEqual([{ status: 'sent', delivery_ref: expect.stringMatching(/^email:/) }]);
+  } finally {
+    await admin.query('UPDATE public.notification_recipients SET active=false WHERE id=$1', [id]);
+    await receipts.close(); await rm(dir, { recursive: true, force: true });
+  }
+}, 30000);

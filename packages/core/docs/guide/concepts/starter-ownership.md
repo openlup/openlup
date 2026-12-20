@@ -327,8 +327,13 @@ configuration cannot replace retained terms or a frozen cycle's shipping amount.
 
 `owned/renewal.config.ts` supplies timing, cancellation reasons, notice windows,
 operator caps and retry offsets. General portal and care-message copy belongs
-in `owned/copy.ts`. Native ports own lifecycle effects and transactional
-receipts. The account reads winback status, refusal and receipt reference;
+in `owned/copy.ts`. Set the optional `changes` labels per locale in
+`owned/renewal-copy.ts` for change confirmations. Native ports own lifecycle
+effects and transactional receipts. The starter selects `reconcileChanges`
+for activation, package and address edits, schedule changes, cancellation,
+reactivation and stock-wait notices. Leave the native stock outbox to that
+single worker. Resume and end-of-pause messages do not establish payment.
+The account reads winback status, refusal and receipt reference;
 that read grants no consent writer. The starter leaves the native default
 retention gate in place. Arbitrary future-term edits refuse with
 `subscription_command_unsupported_action`.

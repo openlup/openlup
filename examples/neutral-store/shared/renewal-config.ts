@@ -8,6 +8,8 @@ import { assertLocaleCopy, supportedLocales, configuredLocales, type Locale, typ
 export interface RenewalNoticeText {
   paid: { subject: string; order: string; item: string; quantity: string; subtotal: string; discount: string; total: string };
   payment_failed: string; payment_expired: string; payment_recovery: string; payment_recovered: string;
+  changes?: { address: string; parcel: string; pack: string; skip: string; slide: string; reactivated: string; pauseEnd: string;
+    paused: string; payment: string; waiting: string; resumed: string; cycle: string; effective: string; changed: string };
   lifecycle: string; active: string; amount: string; retry: string; charge: string;
   repair: string; expires: string; unknown: string; address: string; addressApplied: string; addressNextParcel: string; status: string; minorUnits: string; cause: string;
   needsConfirmation: string; cannotRecur: string; methodDead: string; methodDataInvalid: string; methodMissing: string;
