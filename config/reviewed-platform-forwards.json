@@ -11852,6 +11852,20 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "canonical-customer-email-parity",
+        "path": "db/platform/migrations/20261219231805_canonical_customer_email_parity.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.commerce_canonical_customer_email(text)",
+            "beforeSha256": "63fb2454190f57c542cc6a64210377e43f069b381896749021fc3aa1b30941a1",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -18100,6 +18114,17 @@
           "signature": "public.customer_support_receipts()",
           "beforeSha256": null,
           "afterSha256": "23bc3123ed434d0814c16e1abe78a96b6d4de5e130a13263e0579d6b31e35e79"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231805_canonical_customer_email_parity.sql",
+      "sha256": "359cfe06a9de14cd674f8b8db99958dc7fd313063653138429712c7394fb0e68",
+      "functions": [
+        {
+          "signature": "public.commerce_canonical_customer_email(text)",
+          "beforeSha256": "63fb2454190f57c542cc6a64210377e43f069b381896749021fc3aa1b30941a1",
+          "afterSha256": "7706e5f89e3bbf9978dfbb793565880ebb9c7e90cbc60176b4620dedbe90ee9e"
         }
       ]
     }

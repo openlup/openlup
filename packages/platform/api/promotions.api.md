@@ -1546,7 +1546,11 @@ export interface QuoteCustomerEligibilityResolution {
     source: "anonymous" | "resolved_client";
     matchKind: "exact" | "plus_normalized" | null;
 }
-/** Exact first, then at most 25 oldest candidates; never changes stored contact. */
+/**
+ * Exact stored email first, then the oldest client in the same canonical family.
+ * PostgreSQL's `commerce_canonical_customer_email` owns the family key (plus tag,
+ * Gmail dot folding); the lookup never changes stored contact.
+ */
 export declare function createPostgresQuoteCustomerEligibility(executor: PgQueryExecutor): {
     resolve(email: string | null): Promise<QuoteCustomerEligibilityResolution>;
     /** Final family check uses the same native paid-subscription facts as quotes. */

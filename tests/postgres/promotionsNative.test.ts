@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { Pool, type PoolClient } from "pg";
 import { evaluatePromos } from "@openlup/core/promo";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { createPostgresCommercePromoDataPort, createPostgresPromotionClaimSweepPort, PROMOTIONS_MIGRATIONS } from "@openlup/platform/promotions";
+import { createPostgresCommercePromoDataPort, createPostgresPromotionClaimSweepPort, createPostgresQuoteCustomerEligibility, PROMOTIONS_MIGRATIONS } from "@openlup/platform/promotions";
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
 import { closePostgres, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, dockerAvailable, runPostgresContainer, waitForPostgresTcpReady, type PostgresContainer } from "../helpers/postgresContainer.js";
 
@@ -18,6 +18,8 @@ const definition = (id: string, status = "active") => ({ id, status, code: null,
 const executor = (db: Pool | PoolClient) => ({ query: (sql: string, values?: readonly unknown[]) => db.query(sql, values ? [...values] : undefined) });
 const read = () => createPostgresCommercePromoDataPort(executor(pool));
 const sweep = () => createPostgresPromotionClaimSweepPort(executor(pool));
+// Assembled so that synthetic mailbox fixtures never appear as literal addresses.
+const mail = (local: string, domain: string) => [local, domain].join("@");
 async function snapshot() {
   const result: Record<string, unknown> = {};
   for (const table of ["commerce_orders", "commerce_order_items", "commerce_order_adjustments", "commerce_promotion_claims", "commerce_promotion_claim_events", "commerce_order_draft_receipts", "outbox_events"])
@@ -37,6 +39,26 @@ async function draft(key: string, expires = "2026-10-20T11:00:00.000Z") {
   await db.query("INSERT INTO public.outbox_events(aggregate_type,aggregate_id,event_type,idempotency_key,payload) VALUES ('commerce_order',$1,'commerce.order_draft.created',$2,'{}')", [order, key]);
   await db.query("COMMIT");
   } catch (error) { await db.query("ROLLBACK"); throw error; } finally { db.release(); }
+  return order;
+}
+async function promotedDraft(promotionId: string, clientId: string) {
+  const money = (amountMinor: number) => ({ amountMinor, currency: "XXX" });
+  const quote = { currency: "XXX", taxIncluded: true, lines: [{ sku: "PROMO-LIMIT-SKU", productSlug: "promo-limit-prod", quantity: 1, unitPriceGross: money(1000), lineSubtotalGross: money(1000), tax: { included: true, country: "ZZ", category: "standard", vatRateBps: 0, legalBasis: "Synthetic", netAmount: money(1000), vatAmount: money(0), grossAmount: money(1000) } }], discounts: [{ promotionId, name: "Limited", amountOffMinor: 100, appliesTo: "order_total", source: "automatic" }], context: { mode: "one_time", cadenceDays: null, promoCodes: [] }, subtotalGross: money(1000), discountTotalGross: money(100), shippingGross: money(0), shippingDiscountGross: money(0), totalGross: money(900), netTotal: money(900), taxTotal: money(0) };
+  const draftSnapshot = { contractVersion: "commerce.v0", source: "commerce.order_draft.bff.v0", status: "draft", paymentStatus: "not_started", currency: "XXX", taxIncluded: true, lines: quote.lines, discounts: quote.discounts, context: quote.context, totals: { subtotalGross: quote.subtotalGross, discountTotalGross: quote.discountTotalGross, shippingGross: quote.shippingGross, shippingDiscountGross: quote.shippingDiscountGross, totalGross: quote.totalGross, netTotal: quote.netTotal, taxTotal: quote.taxTotal } };
+  return pool.query("SELECT public.commerce_create_promoted_order_draft_with_outbox($1,$2::jsonb,$3::jsonb,$4::uuid)", [`promoted:${randomUUID()}`, JSON.stringify({ contractVersion: "commerce.v0", quote }), JSON.stringify(draftSnapshot), clientId]);
+}
+/** Reserves one active claim for `clientId` against `promotionId`. */
+async function reserveClaim(promotionId: string, clientId: string) {
+  const order = randomUUID();
+  const tx = await pool.connect();
+  try {
+    await tx.query("BEGIN");
+    await tx.query("INSERT INTO public.commerce_orders(id,client_id,currency_code,total_amount_minor) VALUES ($1,$2,'XXX',900)", [order, clientId]);
+    await tx.query("INSERT INTO public.commerce_order_items(order_id,line_ordinal,quantity,unit_amount_minor,line_amount_minor) VALUES ($1,1,1,900,900)", [order]);
+    const adjustment = (await tx.query("INSERT INTO public.commerce_order_adjustments(order_id,kind,scope,amount_minor,promotion_id,definition_fingerprint) SELECT $1,'promotion_discount','order_total',100,promotion_id,definition_fingerprint FROM public.commerce_promotion_definitions WHERE promotion_id=$2 RETURNING id", [order, promotionId])).rows[0].id;
+    await tx.query("INSERT INTO public.commerce_promotion_claims(promotion_id,definition_fingerprint,adjustment_id,order_id,client_id,amount_off_minor,reserved_at,expires_at) SELECT promotion_id,definition_fingerprint,$1,$2,$3,100,now(),now()+interval '1 hour' FROM public.commerce_promotion_definitions WHERE promotion_id=$4", [adjustment, order, clientId, promotionId]);
+    await tx.query("COMMIT");
+  } catch (error) { await tx.query("ROLLBACK"); throw error; } finally { tx.release(); }
   return order;
 }
 beforeAll(async () => {
@@ -166,11 +188,69 @@ it("counts canonical plus-address families and active unexpired reservations, ig
   } catch (error) { await tx.query("ROLLBACK"); throw error; } finally { tx.release(); }
   const counts = await read().redemptionCounts(aliasClient);
   expect(counts.get(limitedId)).toEqual({ global: 1, perCustomer: 0 });
-  const money = (amountMinor: number) => ({ amountMinor, currency: "XXX" });
-  const quote = { currency: "XXX", taxIncluded: true, lines: [{ sku: "PROMO-LIMIT-SKU", productSlug: "promo-limit-prod", quantity: 1, unitPriceGross: money(1000), lineSubtotalGross: money(1000), tax: { included: true, country: "ZZ", category: "standard", vatRateBps: 0, legalBasis: "Synthetic", netAmount: money(1000), vatAmount: money(0), grossAmount: money(1000) } }], discounts: [{ promotionId: limitedId, name: "Limited", amountOffMinor: 100, appliesTo: "order_total", source: "automatic" }], context: { mode: "one_time", cadenceDays: null, promoCodes: [] }, subtotalGross: money(1000), discountTotalGross: money(100), shippingGross: money(0), shippingDiscountGross: money(0), totalGross: money(900), netTotal: money(900), taxTotal: money(0) };
-  const draftSnapshot = { contractVersion: "commerce.v0", source: "commerce.order_draft.bff.v0", status: "draft", paymentStatus: "not_started", currency: "XXX", taxIncluded: true, lines: quote.lines, discounts: quote.discounts, context: quote.context, totals: { subtotalGross: quote.subtotalGross, discountTotalGross: quote.discountTotalGross, shippingGross: quote.shippingGross, shippingDiscountGross: quote.shippingDiscountGross, totalGross: quote.totalGross, netTotal: quote.netTotal, taxTotal: quote.taxTotal } };
-  await expect(pool.query("SELECT public.commerce_create_promoted_order_draft_with_outbox($1,$2::jsonb,$3::jsonb,$4::uuid)", [`alias-blocked:${randomUUID()}`, JSON.stringify({ contractVersion: "commerce.v0", quote }), JSON.stringify(draftSnapshot), aliasClient]))
+  await expect(promotedDraft(limitedId, aliasClient))
     .rejects.toMatchObject({ code: "40001", message: "commerce_promotion_customer_limit_reached" });
   await pool.query("UPDATE public.commerce_orders SET status='paid',paid_at=$2 WHERE id=$1", [baseOrder, at]);
   expect((await read().redemptionCounts(aliasClient)).get(limitedId)).toEqual({ global: 1, perCustomer: 1 });
+});
+
+// Expected values follow the managed definition in
+// supabase/migrations/20261219090000_security_managed_closure_and_recovery.sql.
+const canonicalCases: ReadonlyArray<readonly [string | null, string | null]> = [
+  [mail("A.l.i.c.e+x", "googlemail.com"), mail("alice", "gmail.com")],
+  [mail("  Alice.Smith+promo1", "Googlemail.com "), mail("alicesmith", "gmail.com")],
+  [mail("a.b+tag", "GMAIL.com"), mail("ab", "gmail.com")],
+  [mail(".", "gmail.com"), mail("", "gmail.com")],
+  [mail("a.b", "gmail.com.example"), mail("a.b", "gmail.com.example")],
+  [mail("a.b", "example.com"), mail("a.b", "example.com")],
+  [mail("ab", "example.com"), mail("ab", "example.com")],
+  [mail("first+tag", "corp.example"), mail("first", "corp.example")],
+  [mail("Bob+tag", "Example.COM"), mail("bob", "example.com")],
+  [mail("a+b+c", "example.com"), mail("a", "example.com")],
+  [mail("x+t", mail("y", "example.com")), mail("x", mail("y", "example.com"))],
+  [mail("+tag", "example.com"), mail("", "example.com")],
+  [mail("", "example.com"), mail("", "example.com")],
+  ["no-at-sign", "no-at-sign"],
+  ["  MiXeD  ", "mixed"],
+  ["\t", "\t"],
+  ["", null],
+  ["   ", null],
+  [null, null],
+];
+
+it("canonicalizes customer email with the managed rule, including Gmail dot folding and blank input", async () => {
+  const managed = /CREATE OR REPLACE FUNCTION public\.commerce_canonical_customer_email\(p_email text\)[\s\S]*?\n\$\$;/u
+    .exec(readFileSync("supabase/migrations/20261219090000_security_managed_closure_and_recovery.sql", "utf8"))?.[0];
+  expect(managed).toBeDefined();
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("CREATE SCHEMA managed_parity");
+    await client.query(managed!.replace("public.commerce_canonical_customer_email(", "managed_parity.commerce_canonical_customer_email("));
+    const rows = (await client.query(
+      "SELECT public.commerce_canonical_customer_email(input) AS native, managed_parity.commerce_canonical_customer_email(input) AS managed FROM unnest($1::text[]) WITH ORDINALITY AS t(input, n) ORDER BY n",
+      [canonicalCases.map(([input]) => input)],
+    )).rows;
+    expect(rows).toEqual(canonicalCases.map(([, expected]) => ({ native: expected, managed: expected })));
+  } finally { await client.query("ROLLBACK"); client.release(); }
+  const attributes = (await pool.query("SELECT provolatile, proisstrict, proconfig FROM pg_proc WHERE oid='public.commerce_canonical_customer_email(text)'::regprocedure")).rows;
+  expect(attributes).toEqual([{ provolatile: "i", proisstrict: true, proconfig: ["search_path=pg_catalog, pg_temp"] }]);
+});
+
+it("counts Gmail dot and Googlemail variants as one customer for per-customer limits", async () => {
+  const dotted = randomUUID(), undotted = randomUUID(), promotionId = "mailbox-family-promo";
+  await pool.query("INSERT INTO public.clients(id,email) VALUES ($1,$2)", [dotted, mail("family.member", "gmail.com")]);
+  await pool.query("INSERT INTO public.clients(id,email) VALUES ($1,$2)", [undotted, mail("familymember", "googlemail.com")]);
+  await pool.query("INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,active) VALUES ($1,$2,true)",
+    [promotionId, { ...definition(promotionId, "active"), redemption_limit_per_customer: 1 }]);
+  const order = await reserveClaim(promotionId, dotted);
+  await expect(promotedDraft(promotionId, undotted))
+    .rejects.toMatchObject({ code: "40001", message: "commerce_promotion_customer_limit_reached" });
+  await pool.query("UPDATE public.commerce_orders SET status='paid',paid_at=$2 WHERE id=$1", [order, at]);
+  expect((await read().redemptionCounts(undotted)).get(promotionId)).toEqual({ global: 1, perCustomer: 1 });
+  await expect(createPostgresQuoteCustomerEligibility(executor(pool)).resolve(mail(" Family.Member+promo", "GMAIL.com ")))
+    .resolves.toEqual({ clientId: dotted, source: "resolved_client", matchKind: "plus_normalized" });
+  // A plus tag that leaves no local part never resolves a shared family.
+  await expect(createPostgresQuoteCustomerEligibility(executor(pool)).resolve(mail("+promo", "gmail.com")))
+    .resolves.toEqual({ clientId: null, source: "anonymous", matchKind: null });
 });

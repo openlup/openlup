@@ -76,12 +76,11 @@ export interface QuoteCustomerEligibilityResolution {
   matchKind: "exact" | "plus_normalized" | null;
 }
 
-function plusNormalize(email: string): string {
-  const normalized = email.trim().toLowerCase(), at = normalized.lastIndexOf("@");
-  return at <= 0 ? normalized : `${normalized.slice(0, at).replace(/\+.*/, "")}${normalized.slice(at)}`;
-}
-
-/** Exact first, then at most 25 oldest candidates; never changes stored contact. */
+/**
+ * Exact stored email first, then the oldest client in the same canonical family.
+ * PostgreSQL's `commerce_canonical_customer_email` owns the family key (plus tag,
+ * Gmail dot folding); the lookup never changes stored contact.
+ */
 export function createPostgresQuoteCustomerEligibility(executor: PgQueryExecutor) {
   return {
     async resolve(email: string | null): Promise<QuoteCustomerEligibilityResolution> {
@@ -93,11 +92,10 @@ export function createPostgresQuoteCustomerEligibility(executor: PgQueryExecutor
         [normalized],
       )).rows[0];
       if (exact) return { clientId: String(exact.id), source: "resolved_client", matchKind: "exact" };
-      const key = plusNormalize(normalized), at = key.lastIndexOf("@");
-      if (at <= 0) return anonymous;
+      // A key without a local part (no "@", or nothing before it once the tag is removed) never forms a family.
       const canonical = (await executor.query(
-        "SELECT id FROM public.clients WHERE email IS NOT NULL AND public.commerce_canonical_customer_email(email)=$1 ORDER BY created_at LIMIT 1",
-        [key],
+        "SELECT id FROM public.clients WHERE email IS NOT NULL AND public.commerce_canonical_customer_email(email)=public.commerce_canonical_customer_email($1) AND strpos(public.commerce_canonical_customer_email($1),'@')>1 ORDER BY created_at LIMIT 1",
+        [normalized],
       )).rows[0];
       return canonical ? { clientId: String(canonical.id), source: "resolved_client", matchKind: "plus_normalized" } : anonymous;
     },

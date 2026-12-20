@@ -33150,6 +33150,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/managedSecurityUpgradePreflight.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/managedStorageTransfer.proof.ts",
       "class": "public-output"
     },

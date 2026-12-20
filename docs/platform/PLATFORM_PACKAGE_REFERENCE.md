@@ -2057,8 +2057,10 @@ manifest identity changes in this move.
 
 `createPostgresQuoteCustomerEligibility` is a trusted-server read adapter.
 `resolve(email)` trims and lowercases the lookup, prefers an exact stored email,
-then checks at most the 25 oldest matching candidates after local-part plus-tag
-normalization. It returns `clientId`, `source` and `matchKind`; plus-normalized
+then returns the oldest client with the same canonical key from
+`public.commerce_canonical_customer_email`: the local-part plus tag is removed,
+and dots are removed from Gmail local parts, with `googlemail.com` treated as
+`gmail.com`. A key with no local part never matches. It returns `clientId`, `source` and `matchKind`; plus-normalized
 evidence is only for promotion eligibility and must never grant recognition,
 login, sessions or past-order access. The result of `resolve` must stay inside
 the server and must never be sent to the browser.
