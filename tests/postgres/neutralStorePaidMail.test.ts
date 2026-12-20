@@ -804,3 +804,132 @@ it('keeps the original order and settled payment through checkout and receipt ma
       .toEqual([{ status: 'paid', payment: 'settled' }]);
   });
 }, 10_000);
+
+it('separates draft marketing from pending payment and requires first-wave acceptance on the same profile', async () => {
+  const { runCheckoutRecovery } = await import('../../examples/neutral-store/host/paid-mail.ts');
+  const draft = await fixture('pending_payment'), pending = await fixture('pending_payment');
+  const start = Date.now() - 2 * 3600000;
+  const at = (hours: number, delta = 0) => new Date(start + hours * 3600000 + delta).toISOString();
+  await owner.query('UPDATE public.commerce_orders SET created_at=$1 WHERE id=ANY($2::uuid[])', [at(0), [draft.orderId, pending.orderId]]);
+  await owner.query(`INSERT INTO public.commerce_settlement_intents(order_id,channel_key,amount_minor,currency_code,open_idempotency_key,updated_at)
+    VALUES($1,'sandbox',2000,$2,$3,$4)`, [pending.orderId, config().market.currency, randomUUID(), at(0)]);
+  await local(async directory => {
+    const capture = createPrivateCapture(directory);
+    const run = (now: string, delivery?: ReturnType<typeof createStoreEmailDelivery>) =>
+      runCheckoutRecovery({ executor: runtime, config: config(), publicOrigin: 'http://127.0.0.1:4319', capture, now, ...(delivery ? { delivery } : {}) });
+    const waves = async (id: string) => (await owner.query(`SELECT e.payload->>'stage' AS stage,
+        e.metadata->>'skipped' AS skipped, r.state FROM public.outbox_events e
+      LEFT JOIN public.transactional_delivery_receipts r ON r.idempotency_key='checkout-reminder:'||e.id
+      WHERE e.aggregate_id=$1 AND e.event_type='commerce.checkout_recovery' ORDER BY stage`, [id])).rows;
+    for (const delta of [-1, 0]) {
+      await run(at(1, delta));
+      expect(await waves(pending.orderId)).toEqual([]);
+    }
+    await run(at(1, 1));
+    expect(await waves(draft.orderId)).toEqual([{ stage: 'first', skipped: 'draft_marketing_disabled', state: null }]);
+    const first = { stage: 'first', skipped: null, state: 'accepted' };
+    expect(await waves(pending.orderId)).toEqual([first]);
+    for (const delta of [-1, 0]) {
+      await run(at(20, delta));
+      expect(await waves(pending.orderId)).toEqual([first]);
+    }
+    const inbox = createInMemoryEmailTransport();
+    const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+    try {
+      const delivery = createStoreEmailDelivery({ receipts, env: { OPENLUP_EMAIL_MODE: 'test',
+        OPENLUP_EMAIL_TEST_RECIPIENT: pending.email, OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic' },
+      createTransport: policy => createGuardedEmailTransport({ policy, providerKind: 'synthetic', send: message => inbox.send(message) }) });
+      await run(at(20, 1), delivery);
+      expect(await waves(pending.orderId)).toEqual([first]);
+      expect(inbox.sent).toHaveLength(0);
+    } finally { await receipts.close(); }
+    await run(at(20, 1));
+    await run(at(21));
+    expect(await waves(pending.orderId)).toEqual([first, { ...first, stage: 'last' }]);
+    const ids = (await owner.query(`SELECT id FROM public.outbox_events
+      WHERE aggregate_id=$1 AND event_type='commerce.checkout_recovery'`, [pending.orderId])).rows;
+    for (const { id } of ids) expect(await capture.read('checkout-mail:' + id))
+      .toMatchObject({ kind: 'checkout_recovery', orderId: pending.orderId, recipient: pending.email });
+    await owner.query("UPDATE public.commerce_orders SET status='paid',paid_at=now() WHERE id=$1", [pending.orderId]);
+    expect(await reconcileStoreEmail(runtimeUrl, {}, { inspect: true })).toMatchObject({ checkoutRecovery: [
+      { stage: 'first', outcome: 'captured', paidAfterWave: 0 },
+      { stage: 'first', outcome: 'suppressed', paidAfterWave: 0 },
+      { stage: 'last', outcome: 'captured', paidAfterWave: 1 },
+    ] });
+  });
+  await owner.query("UPDATE public.commerce_orders SET status='cancelled' WHERE id=$1", [draft.orderId]);
+}, 10_000);
+
+it('respects active payment and operator precedence, then rechecks conversion after claiming a test send', async () => {
+  const { runCheckoutRecovery } = await import('../../examples/neutral-store/host/paid-mail.ts');
+  const publicOrigin = 'http://127.0.0.1:4319';
+  const active = await fixture('pending_payment'), rotated = await fixture('pending_payment'), paid = await fixture('pending_payment');
+  const targets = [active, rotated, paid];
+  for (const f of targets) {
+    await owner.query("UPDATE public.commerce_orders SET created_at=now()-interval '2 hours' WHERE id=$1", [f.orderId]);
+    await owner.query(`INSERT INTO public.commerce_settlement_intents(order_id,channel_key,amount_minor,currency_code,open_idempotency_key,updated_at)
+      VALUES($1,'sandbox',2000,$2,$3,now()-$4::interval)`, [f.orderId, config().market.currency, randomUUID(), f === active ? '1 minute' : '2 hours']);
+  }
+  await owner.query(`INSERT INTO public.commerce_checkout_recovery_tokens(order_id,client_id,token_hash,expires_at,revoked_at)
+    VALUES($1,$2,$3,now()+interval '1 day',now())`, [rotated.orderId, rotated.clientId, createHash('sha256').update(randomUUID()).digest('hex')]);
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  try {
+    await local(async directory => {
+      const capture = createPrivateCapture(directory);
+      await capture.writeOnce('checkout-recovery:' + paid.orderId, { kind: 'checkout-recovery', orderRef: paid.orderId,
+        email: paid.email, locale: 'en', origin: publicOrigin, channelKey: 'sandbox' });
+      let claims = 0;
+      const inbox = createInMemoryEmailTransport();
+      const delivery = createStoreEmailDelivery({ receipts: { ...receipts, async recordFailed(input) {
+        const claim = await receipts.recordFailed(input);
+        if (input.errorCode === 'email_delivery_unknown') {
+          claims++;
+          await owner.query("UPDATE public.commerce_orders SET status='paid',paid_at=now() WHERE id=$1", [paid.orderId]);
+        }
+        return claim;
+      } }, env: { OPENLUP_EMAIL_MODE: 'test', OPENLUP_EMAIL_TEST_RECIPIENT: paid.email,
+        OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic' },
+      createTransport: policy => createGuardedEmailTransport({ policy, providerKind: 'synthetic', send: message => inbox.send(message) }) });
+      await runCheckoutRecovery({ executor: runtime, config: config(), publicOrigin, capture, delivery });
+      expect(claims).toBe(1);
+      expect(inbox.sent).toHaveLength(0);
+      const events = async (id: string) => (await owner.query(`SELECT e.metadata->>'skipped' AS skipped, r.state
+        FROM public.outbox_events e LEFT JOIN public.transactional_delivery_receipts r ON r.idempotency_key='checkout-reminder:'||e.id
+        WHERE e.aggregate_id=$1 AND e.event_type='commerce.checkout_recovery'`, [id])).rows;
+      expect(await events(active.orderId)).toEqual([]);
+      expect(await events(rotated.orderId)).toEqual([{ skipped: 'requested_link_precedence', state: null }]);
+      expect(await events(paid.orderId)).toEqual([{ skipped: 'order_not_recoverable', state: null }]);
+    });
+  } finally {
+    await receipts.close();
+    await owner.query("UPDATE public.commerce_orders SET status='cancelled' WHERE id=ANY($1::uuid[]) AND status='pending_payment'",
+      [targets.map(f => f.orderId)]);
+  }
+}, 10_000);
+
+it('a failed first capture never unlocks the final wave and owned schedule drift refuses before dispatch', async () => {
+  const { runCheckoutRecovery } = await import('../../examples/neutral-store/host/paid-mail.ts');
+  const f = await fixture('pending_payment');
+  await owner.query("UPDATE public.commerce_orders SET created_at=now()-interval '21 hours' WHERE id=$1", [f.orderId]);
+  await owner.query(`INSERT INTO public.commerce_settlement_intents(order_id,channel_key,amount_minor,currency_code,open_idempotency_key,updated_at)
+    VALUES($1,'sandbox',2000,$2,$3,now()-interval '21 hours')`, [f.orderId, config().market.currency, randomUUID()]);
+  let attempts = 0;
+  const run = (store = config()) => runCheckoutRecovery({ executor: runtime, config: store,
+    publicOrigin: 'http://127.0.0.1:4319', capture: { async read() { return null; },
+      async writeOnce(_key, value) {
+        if (value && typeof value === 'object' && !Array.isArray(value) && value.orderId === f.orderId) attempts++;
+        throw new Error('synthetic_capture_failure');
+      } } });
+  const drift = config();
+  drift.checkoutRecoveryReminders = { ...drift.checkoutRecoveryReminders, revision: 'uninstalled' };
+  await expect(run(drift)).rejects.toThrow('starter_installed_policy_drift');
+  expect(attempts).toBe(0);
+  await run();
+  await run();
+  expect(attempts).toBe(1);
+  expect((await owner.query(`SELECT e.payload->>'stage' AS stage, r.state FROM public.outbox_events e
+    LEFT JOIN public.transactional_delivery_receipts r ON r.idempotency_key='checkout-reminder:'||e.id
+    WHERE e.aggregate_id=$1 AND e.event_type='commerce.checkout_recovery'`, [f.orderId])).rows)
+    .toEqual([{ stage: 'first', state: null }]);
+  await owner.query("UPDATE public.commerce_orders SET status='cancelled' WHERE id=$1", [f.orderId]);
+}, 10_000);

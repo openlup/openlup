@@ -211,7 +211,7 @@ export function CardPayment({ card, locale }: { card: CardView; locale: Locale }
 const recoveryCopy = {
   recoveryPaid: 'Payment received.',
   recoveryCancelled: 'This order was cancelled.',
-  recoveryChanged: 'This order changed. Start a new checkout from your cart.',
+  recoveryChanged: 'This order changed. Review your items, prices and payment details again before placing a new order.',
   recoveryExpired: 'This payment link or order has expired.',
   recoveryUnavailable: 'This order cannot be paid here. Check your account for payment options.',
 } as const;

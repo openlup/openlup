@@ -26,6 +26,19 @@ async function report(db: pg.PoolClient, binding: string | null) {
       count(*)::int AS count, min(available_at) FILTER
         (WHERE status IN ('pending','processing','failed') AND available_at<=now()) AS "oldestDueAt"
     FROM public.outbox_events WHERE event_type='commerce.order.paid.email' GROUP BY 1 ORDER BY 1`);
+  // Attribute each converted order to its latest confirmed automated wave only.
+  const { rows: checkoutRecovery } = await db.query(`WITH waves AS (
+      SELECT CASE e.payload->>'stage' WHEN 'first' THEN 'first' WHEN 'last' THEN 'last' ELSE 'legacy' END AS stage,
+        CASE WHEN e.metadata ? 'skipped' THEN 'suppressed'
+          WHEN e.metadata->>'email' IN ('accepted','captured') THEN e.metadata->>'email' ELSE e.status END AS outcome,
+        r.accepted_at, o.paid_at,
+        row_number() OVER (PARTITION BY e.aggregate_id ORDER BY r.accepted_at DESC NULLS LAST,e.id) AS position
+      FROM public.outbox_events e JOIN public.commerce_orders o ON o.id=e.aggregate_id
+      LEFT JOIN public.transactional_delivery_receipts r ON r.idempotency_key='checkout-reminder:'||e.id AND r.state='accepted'
+      WHERE e.event_type='commerce.checkout_recovery' AND e.metadata->>'source'='checkout_recovery_waves')
+    SELECT stage,outcome,count(*)::int AS count,
+      count(*) FILTER (WHERE position=1 AND paid_at>=accepted_at)::int AS "paidAfterWave"
+    FROM waves GROUP BY stage,outcome ORDER BY stage,outcome`);
   const { rows } = await db.query(`SELECT CASE
       WHEN s.abandoned_at IS NOT NULL AND (s.observed_state IS NULL OR s.observed_state IN ('sent','delayed'))
       THEN 'unknown' ELSE coalesce(s.observed_state,'accepted') END AS state,
@@ -41,7 +54,7 @@ async function report(db: pg.PoolClient, binding: string | null) {
       AND error_code='email_delivery_unknown') AS "storeWideUnknownAttempts",
     (SELECT count(*)::int FROM public.transactional_delivery_receipts WHERE idempotency_key LIKE 'store-email:%'
       AND error_code='email_delivery_refused') AS "storeWideRefusals"`, [binding]);
-  return { ...health, paidQueue, bindingSelected: binding !== null, observations: rows,
+  return { ...health, paidQueue, checkoutRecovery, bindingSelected: binding !== null, observations: rows,
     oldestOutstandingAt: rows.filter(row => ['delayed','sent','accepted','unknown'].includes(row.state))
       .map(row => row.oldest.toISOString()).sort()[0] ?? null };
 }

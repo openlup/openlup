@@ -490,6 +490,15 @@ if (command === 'refusals') {
       process.exitCode = 2;
     }
   }
+} else if (command === 'checkout-recovery' && args.includes('--preview')) {
+  const { selectConfiguration } = await import('./owned/store.config.ts');
+  const { assertConfig } = await import('./shared/config.ts');
+  const { previewCheckoutReminders } = await import('./host/checkout-reminders.ts');
+  args.splice(args.indexOf('--preview'), 1);
+  const config = selectConfiguration(lifecycleOptions(args));
+  assertConfig(config);
+  process.stdout.write(JSON.stringify({ kind: 'owned_preview', configuration: config.id,
+    reminders: previewCheckoutReminders(config.checkoutRecoveryReminders) }) + '\n');
 } else if (command === 'preview') {
   if (args.length === 2 && args.includes('--states') && json) {
     const { fixtureStateList } = await import('./host/fixture-mode.ts');
@@ -664,7 +673,7 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
 } else {
-  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
+  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> [--preview | --database-url <runtime-url>] | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
   process.exitCode = 2;
 }
 

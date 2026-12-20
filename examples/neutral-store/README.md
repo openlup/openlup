@@ -973,8 +973,10 @@ a delivery claim.
 `host/paid-mail.ts` composes the native job lease, first/final wave producer,
 canonical expiry and initial-checkout sweeps, reconciliation and the existing
 outbox handlers. Private messages reuse the atomic local capture protocol.
-When the schedule has a first wave, only its confirmed capture in the selected
-profile qualifies the final wave; a last-only schedule has no predecessor gate.
+Preview [checkout reminder rules](docs/ownership.md#checkout-reminders) with
+`./lifecycle checkout-recovery --configuration supplements --preview`. Draft
+marketing stays disabled. When a first wave is configured, only a confirmed
+send in the selected profile qualifies the final wave.
 Checkout expiry links inspect the source and recovery lineage. Live pending-order
 links support original-order sandbox continuation payment. Dedicated token pay,
 exact cookie-authorized inline retry and the embedded-browser buyer-link control

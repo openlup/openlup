@@ -28,10 +28,11 @@ const fixes = {
 type EmailIssue = keyof typeof fixes;
 
 export interface StoreEmailDelivery {
+  readonly testProfile?: string;
   readonly issue?: { code: EmailIssue; fix: string };
   readonly mode: 'capture' | 'test' | 'disabled' | 'unavailable';
   read(messageKey: string): Promise<StoreEmailResult | null>;
-  send(message: StoreEmailMessage, capture: () => Promise<void>, signal?: AbortSignal): Promise<StoreEmailResult>;
+  send(message: StoreEmailMessage, capture: () => Promise<void>, signal?: AbortSignal, authorize?: () => Promise<boolean>): Promise<StoreEmailResult>;
 }
 
 export interface StoreEmailOptions {
@@ -88,6 +89,7 @@ export function createStoreEmailDelivery(input: StoreEmailOptions & {
 
   return {
     mode,
+    ...(mode === 'test' ? { testProfile: 'test_' + digest(emailBinding(from, allowed)).slice(0, 40) } : {}),
     ...(issue ? { issue: { code: issue, fix: fixes[issue] } } : {}),
     async read(key) {
       try {
@@ -95,7 +97,7 @@ export function createStoreEmailDelivery(input: StoreEmailOptions & {
         return receipt ? project(receipt) : null;
       } catch { return unavailable; }
     },
-    async send({ messageKey, templateReference, recipient, subject, body }, capture, signal) {
+    async send({ messageKey, templateReference, recipient, subject, body }, capture, signal, authorize) {
       if (mode === 'disabled' || mode === 'unavailable') return { state: mode };
       if (!messageKey.trim() || !templateReference.trim() || !body.trim() || !subject.trim()
         || /[\r\n]/u.test(subject)) return { state: 'refused' };
@@ -110,6 +112,7 @@ export function createStoreEmailDelivery(input: StoreEmailOptions & {
         }
         if (signal?.aborted) return unavailable;
         if (mode === 'capture') {
+          if (authorize && !await authorize()) return { state: 'refused' };
           await capture();
           return { state: 'captured' };
         }
@@ -131,6 +134,10 @@ export function createStoreEmailDelivery(input: StoreEmailOptions & {
       } catch { return unavailable; }
 
       try {
+        // A checkout may have settled while the durable send claim was being written.
+        if (authorize && !await authorize()) {
+          return project(await receipts.recordFailed({ ...command, errorCode: 'email_delivery_refused' }));
+        }
         if (signal?.aborted) return unknown;
         const html = '<pre>' + body.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;') + '</pre>';
         const { outcome } = await transport.send({ from, to: recipient, subject, html, text: body,
