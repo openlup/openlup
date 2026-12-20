@@ -22,7 +22,8 @@ import { purchaseReceipt } from './acquisition-predecessors.ts';
 import { purchaseLabel } from '../shared/offer.ts';
 import { assertRenewalConfig } from '../shared/renewal-config.ts';
 import { composeSizedPaidEmailNote } from './editor-mail.ts';
-import { createPaidMailArtifacts, paidMailKey } from './paid-mail-artifact.ts';
+import type { StoreEmailDelivery } from './email-delivery.ts';
+import { createPaidMailArtifacts, paidMailKey, type PaidMailArtifactV1 } from './paid-mail-artifact.ts';
 import { createPrivateCapture, type PrivateCapture } from './private-capture.ts';
 import { resolveOrderDestinationSubdivision } from './us-exclusive-tax.ts';
 
@@ -101,7 +102,7 @@ const amount = (value: unknown): number => {
 const refuse = async (): Promise<never> => { throw new Error('starter_paid_mail_method_not_selected'); };
 
 /** Only the paid-email handler is registered; all other email methods refuse. */
-export function createPaidMailHost(input: { executor: SqlExecutor; config: StoreConfig; capture?: PrivateCapture; publicOrigin?: string }) {
+export function createPaidMailHost(input: { executor: SqlExecutor; config: StoreConfig; capture?: PrivateCapture; publicOrigin?: string; delivery?: StoreEmailDelivery }) {
   const { executor, config } = input;
   assertRenewalConfig(config.renewal, config.market.locales);
   const artifacts = createPaidMailArtifacts(input.capture ?? createPrivateCapture());
@@ -160,7 +161,13 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
   const emailPort: TransactionalEmailPort<Locale> = {
     async findExistingSend(template, eventId) {
       if (template !== OUTBOX_ORDER_PAID_TEMPLATE_SLUG) return refuse();
-      return await artifacts.read(paidMailKey(eventId)) !== null;
+      const key = paidMailKey(eventId);
+      const prior = await input.delivery?.read(key);
+      if (prior) {
+        if (prior.state === 'accepted') return true;
+        throw new Error('starter_paid_mail_' + prior.state);
+      }
+      return await artifacts.read(key) !== null;
     },
     async sendOrderPaidConfirmation(send) {
       send.signal.throwIfAborted();
@@ -238,10 +245,19 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
           bodyText = body.join('\n');
         }
         send.signal.throwIfAborted();
-        await artifacts.writeOnce(key, { schemaVersion: 1, kind: 'order_paid', messageKey: key,
+        const message: PaidMailArtifactV1 = { schemaVersion: 1, kind: 'order_paid', messageKey: key,
           outboxEventId: send.outboxEventId, orderId: send.orderId, recipient: send.to,
           recipientReference: `client:${order.client_id}`, templateReference: `template:${OUTBOX_ORDER_PAID_TEMPLATE_SLUG}:${locale}`,
-          locale, subject, body: bodyText });
+          locale, subject, body: bodyText };
+        const capture = () => artifacts.writeOnce(key, message);
+        if (!input.delivery) await capture();
+        else {
+          const result = await input.delivery.send(message, capture, send.signal);
+          if (result.state !== 'accepted' && result.state !== 'captured') {
+            return { ok: false, messageId: null, httpStatus: 0,
+              providerError: 'starter_paid_mail_' + result.state, aborted: send.signal.aborted };
+          }
+        }
       }
       return { ok: true, messageId: key, httpStatus: 200, providerError: null, aborted: false };
     },
@@ -259,13 +275,16 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
       return parsed.success ? { ok: true, data: parsed.data }
         : { ok: false, outcome: { kind: 'discard', reason: 'invalid_payload' } };
     },
-    mapSendOutcome: outcome => outcome.ok ? { kind: 'processed' } : { kind: 'retry', reason: 'starter_paid_mail_unavailable' },
+    mapSendOutcome: outcome => outcome.ok ? { kind: 'processed' } : { kind: 'retry', reason: outcome.providerError ?? 'starter_paid_mail_unavailable' },
   } satisfies Pick<CommerceEmailRuntime<Locale>, 'resolveLocale' | 'genericItemLabel' | 'formatMoney' | 'presentPaidOrder' | 'parseOutboxPayload' | 'mapSendOutcome'>;
   const registry = createOutboxDispatchRegistry({ uniqueRegistry, fulfillmentEnabled: false,
     extraHandlers: [createOutboxOrderPaidEmailHandler({ runtime, emailPort, recipientPort, linesPort,
       describeParcel: composeSizedPaidEmailNote(executor, config) })] });
   return { emailPort, registry, async run() {
+    const mode = input.delivery?.mode;
     return runOutboxDispatchWorker({ store: createPostgresOutboxStore(executor), registry,
+      beforeBatch: async () => mode === 'disabled' || mode === 'unavailable'
+        ? { allowed: false, reason: 'starter_paid_mail_' + mode } : { allowed: true },
       knownEventTypes: PLATFORM_EVENT_VOCABULARY.map(entry => entry.eventType),
       config: { ...readOutboxDispatchConfig({}), batchSize: config.renewal.batchLimit, softBudgetMs: 15_000 },
       logger: { warn: () => {}, error: () => {} } });

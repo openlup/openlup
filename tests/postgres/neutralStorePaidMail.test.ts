@@ -8,6 +8,8 @@ import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
 import { applyDemoSeed, demonstrationMarker } from '../../examples/neutral-store/installation/install.ts';
 import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
+import { createGuardedEmailTransport, createInMemoryEmailTransport, createPostgresTransactionalDeliveryStore } from '@openlup/platform/communications';
+import { createStoreEmailDelivery, emailBinding } from '../../examples/neutral-store/host/email-delivery.ts';
 import { createPaidMailHost } from '../../examples/neutral-store/host/paid-mail.ts';
 import { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
 import { createPaidMailArtifacts, paidMailKey } from '../../examples/neutral-store/host/paid-mail-artifact.ts';
@@ -262,6 +264,72 @@ it('paid sized renewal receipts include the frozen parcel note while classic rec
     }
   });
 }, 30_000);
+
+it('leaves queued work untouched when email is disabled or misconfigured', async () => {
+  const { orderId } = await fixture('paid');
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  try {
+    for (const [mode, reason] of [['disabled', 'disabled'], ['test', 'unavailable'], ['typo', 'unavailable']] as const) {
+      const delivery = createStoreEmailDelivery({ receipts, env: { OPENLUP_EMAIL_MODE: mode } });
+      expect(await createPaidMailHost({ executor: runtime, config: config(), delivery }).run())
+        .toMatchObject({ skipped: true, reason: 'starter_paid_mail_' + reason, claimed: 0 });
+    }
+    expect((await owner.query(`SELECT attempts,status FROM public.outbox_events
+      WHERE aggregate_id=$1 AND event_type='commerce.order.paid.email'`, [orderId])).rows)
+      .toEqual([{ attempts: 0, status: 'pending' }]);
+  } finally { await receipts.close(); }
+});
+
+it('sends one scoped paid receipt through a guarded test adapter and dedupes a lost acknowledgement', async () => {
+  const { email } = await fixture('paid');
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  try {
+    await local(async directory => {
+      const transport = createInMemoryEmailTransport({ idPrefix: 'synthetic' });
+      const create = () => createStoreEmailDelivery({ receipts, env: {
+        OPENLUP_EMAIL_MODE: 'test', OPENLUP_EMAIL_TEST_RECIPIENT: email,
+        OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic',
+      }, createTransport: policy => createGuardedEmailTransport({ policy, providerKind: 'synthetic',
+        send: message => transport.send(message) }) });
+      const host = () => createPaidMailHost({ executor: runtime, config: config(),
+        capture: createPrivateCapture(directory), delivery: create() });
+      const [row] = await createPostgresOutboxStore(runtime).claimBatch({ eventTypes: [...host().registry.keys()],
+        knownEventTypes: ['commerce.order.paid'], batchSize: 10, visibilitySeconds: 300, maxAttempts: 8 });
+      const dispatch = () => host().registry.get(row!.event_type)!.handle(row!, new AbortController().signal);
+      expect(await dispatch()).toEqual({ kind: 'processed' });
+      expect(await dispatch()).toMatchObject({ kind: 'processed', detail: { dedupe: 'email_already_sent' } });
+      expect(transport.sent).toMatchObject([{ to: email, text: expect.stringContaining('Frozen item'),
+        idempotencyKey: expect.stringMatching(/^store-email:[a-f0-9]{64}$/) }]);
+      const receipt = await receipts.readReceipt(transport.sent[0]!.idempotencyKey!);
+      expect(receipt).toMatchObject({ state: 'accepted', deliveryReference: emailBinding('store@example.test', email) + ':synthetic-1' });
+      expect(JSON.stringify(receipt)).not.toContain(email);
+      expect(await readdir(directory)).toEqual([]);
+    });
+  } finally { await receipts.close(); }
+});
+
+it('reserves before transport, keeps ambiguous attempts unknown across workers and refuses changed content', async () => {
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  const message = { messageKey: randomUUID(), recipient: 'buyer@example.test', subject: 'Subject',
+    body: 'Private message', templateReference: 'template:notice' };
+  const noCapture = async () => { throw new Error('unexpected capture'); };
+  let calls = 0;
+  try {
+    const create = () => createStoreEmailDelivery({ receipts, env: {
+      OPENLUP_EMAIL_MODE: 'test', OPENLUP_EMAIL_TEST_RECIPIENT: message.recipient,
+      OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic',
+    }, createTransport: policy => createGuardedEmailTransport({ policy, providerKind: 'synthetic',
+      async send() { calls++; throw new Error('response lost'); } }) });
+    const send = () => create().send(message, noCapture);
+    const results = await Promise.all([send(), send(), send()]);
+    expect(results.map(r => r.state)).toEqual(['unknown', 'unknown', 'unknown']);
+    expect(await create().read(message.messageKey)).toEqual({ state: 'unknown' });
+    expect(await send()).toEqual({ state: 'unknown' });
+    expect(await create().send({ ...message, body: 'Changed' }, noCapture)).toEqual({ state: 'conflict' });
+    expect(await createStoreEmailDelivery({ receipts, env: {} }).send(message, noCapture)).toEqual({ state: 'unknown' });
+    expect(calls).toBe(1);
+  } finally { await receipts.close(); }
+});
 
 it('a second claimant is fenced, and a reclaimed send dedupes before reading the changed recipient', async () => {
   const f = await fixture('paid'), owned = config();

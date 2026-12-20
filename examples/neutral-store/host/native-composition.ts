@@ -308,6 +308,17 @@ export async function loadOwnedTaxQuoteAdapter(): Promise<TaxCalculationPortV1 |
   return candidate;
 }
 
+export async function loadOwnedEmailModule() {
+  const ownedEmail = new URL('../owned/email-transport.ts', import.meta.url);
+  return existsSync(ownedEmail) ? await import(ownedEmail.href) as {
+    createOwnedEmailTransport?: (input?: { transport?: EmailTransport }) => {
+      mode: 'sandbox' | 'provider';
+      transport: EmailTransport;
+    };
+    createOwnedTestEmailTransport?: import('./email-delivery.ts').StoreEmailOptions['createTransport'];
+  } : undefined;
+}
+
 /** Local demonstration only. Publication uses a private credential on the same database. */
 export async function composeNativeBindings(connectionString: string, origin: OriginPolicy, config: StoreConfig, quoteAcceptanceKeyring?: PromotionAcceptanceKeyring,
   publicationPassword?: string, options?: {
@@ -354,15 +365,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       };
     }).createOwnedFulfillmentRegistry?.(options?.fulfillmentAdapters ? { adapters: options.fulfillmentAdapters } : {})
     : undefined;
-  const ownedEmail = new URL('../owned/email-transport.ts', import.meta.url);
-  const ownedEmailComposition = existsSync(ownedEmail)
-    ? (await import(ownedEmail.href) as {
-      createOwnedEmailTransport?: (input?: { transport?: EmailTransport }) => {
-        mode: 'sandbox' | 'provider';
-        transport: EmailTransport;
-      };
-    }).createOwnedEmailTransport?.(options?.emailTransport ? { transport: options.emailTransport } : {})
-    : undefined;
+  const ownedEmailComposition = (await loadOwnedEmailModule())?.createOwnedEmailTransport?.(
+    options?.emailTransport ? { transport: options.emailTransport } : {});
   const ownedInvoice = new URL('../owned/invoice-provider.ts', import.meta.url);
   const ownedInvoiceComposition = existsSync(ownedInvoice)
     ? (await import(ownedInvoice.href) as {

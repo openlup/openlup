@@ -1,6 +1,7 @@
 import {
   createInMemoryEmailTransport,
   guardEmailTransport,
+  type EmailEgressPolicy,
   type EmailTransport,
   type InMemoryEmailTransport,
 } from '@openlup/platform/communications';
@@ -40,4 +41,13 @@ export function createOwnedEmailTransport(
     transport: guardEmailTransport(options.transport),
     captured: null,
   };
+}
+
+/**
+ * Opt in by returning an admitted test adapter constructed with this policy.
+ * The adapter must use the supplied policy for every request. Keep credentials
+ * inside the decision and pass the message idempotency key to the provider.
+ */
+export function createOwnedTestEmailTransport(_policy: EmailEgressPolicy): EmailTransport | null {
+  return null;
 }
