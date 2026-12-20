@@ -251,6 +251,30 @@ The account's owned read includes native winback status/refusal and receipt
 reference; it provides no consent writer. The native default retention gate ON
 is retained without seeding settings. Generic edit commands remain unmounted.
 
+The scheduled care job opts into `requireUpcomingCharge`. A reminder uses
+the selected agreement's current items, cadence, shipping policy and discount.
+The same pricing owner computes the upcoming amount before and after the
+introductory discount. Previewing a change of package does not apply it.
+Times use the market timezone, including the account edit cutoff.
+With variable tax the next price is a pre-tax estimate. The first reminder
+omits the checkout total because it may cover other agreements or one-time
+items. Later reminders compare the latest paid renewal in the same currency,
+including orders in fulfillment or already fulfilled.
+
+Use the optional `upcoming` labels on the locale in `owned/renewal-copy.ts`
+to change the shipping, cutoff, prior payment, cadence and price explanations.
+Follow the account link and sign in to check the available actions. A
+superseded date, blocked delivery, stock wait or an already opened renewal
+stops that reminder. A new date needs its own eligible reminder. Inspect
+the suppression event and the current agreement before changing policy.
+
+Before capture, the starter locks the agreement and checks that it is still
+active with the same future renewal time. If delivery stops after
+capture, a retry requires an identical message. A changed price, date or
+template can therefore leave a capture without an accepted receipt. Check
+the receipt before treating a capture as sent. Accepted messages are never
+sent again.
+
 `./lifecycle browser` is the managed local PostgreSQL recipe for the
 database browser configuration. Its private fixture connections and host state
 live under `.context/care-browser`, never in the archive. It owns and removes
@@ -268,21 +292,6 @@ migration runner owns the database schema; no starter migration or grant is adde
 
 `owned/acquisition-policy.ts` owns account validation, fictional phone and checkout
 link timing values; the installed `checkoutRecoveryReminders` schedule in
-The scheduled care job opts into `requireUpcomingCharge`. A reminder uses
-the selected agreement's current items, cadence, shipping policy and discount.
-The same pricing owner computes the upcoming amount before and after the
-introductory discount. Previewing a change of package does not apply it.
-Times use the market timezone, including the account edit cutoff.
-With variable tax the next price is a pre-tax estimate. Only a paid order
-for this agreement in the same currency can supply a prior amount.
-
-Use the optional `upcoming` labels on the locale in `owned/renewal-copy.ts`
-to change the shipping, cutoff, prior payment, cadence and price explanations.
-Follow the account link and sign in to check the available actions. A
-superseded date, blocked delivery, stock wait or an already opened renewal
-stops that reminder. A new date needs its own eligible reminder. Inspect
-the suppression event and the current agreement before changing policy.
-
 `owned/store.config.ts` owns reminder hours and stages. English and Polish copy stays in `owned/copy.ts`. The managed account
 and operator pages bind native capabilities through `host/e4-composition.ts` and
 `host/native-composition.ts`. The host derives identity and command keys from the

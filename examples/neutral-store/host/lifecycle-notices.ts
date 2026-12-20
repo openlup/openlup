@@ -135,8 +135,13 @@ export function createLifecycleNoticeHost(input: {
     if (!isNoticeKind(notice.kind)) return fail();
     const kind = notice.kind;
     return input.withTransaction(async db => {
-      const owner = (await db.query('SELECT status FROM public.subscriptions WHERE id=$1::uuid AND client_id=$2::uuid',
-        [notice.subscriptionId, notice.clientId])).rows[0];
+      const upcoming = kind === 'subscription.renewal_upcoming';
+      const owner = (upcoming
+        ? await db.query(`SELECT status FROM public.subscriptions WHERE id=$1::uuid AND client_id=$2::uuid
+            AND status='active' AND next_cycle_at=$3::timestamptz AND next_cycle_at>clock_timestamp() FOR UPDATE`,
+          [notice.subscriptionId, notice.clientId, notice.payload.renewalAt])
+        : await db.query('SELECT status FROM public.subscriptions WHERE id=$1::uuid AND client_id=$2::uuid',
+          [notice.subscriptionId, notice.clientId])).rows[0];
       if (!owner) return fail();
       const existing = await capture.read(notice.messageKey);
       if (existing === null) {
@@ -156,7 +161,8 @@ export function createLifecycleNoticeHost(input: {
         || !sameId(record.operationId, current ? String(current.operation_id) : null)
         || !sameId(record.orderId, current ? String(current.order_id) : null)
         || !sameId(record.obligationId, current ? String(current.obligation_id) : null))) return fail();
-      if (!record) {
+      // Re-render an unaccepted reminder. Only an identical private capture may be retried.
+      if (!record || upcoming) {
         // A reclaimed command cannot regenerate missing private bearer material.
         if (needsToken && Number(current?.attempt_count) !== 1) return fail();
         let token: string | null = null, expiresAt: string | null = null;
@@ -283,8 +289,8 @@ export function createLifecycleNoticeHost(input: {
           obligationId: current ? String(current.obligation_id) : null, token, recoveryUrl: url?.href ?? null, expiresAt, recipient: recipient.email,
           recipientReference: `client:${notice.clientId}`, templateReference: `template:${notice.templateSlug}:${locale}`,
           locale, subject, body: lines.join('\n') };
-        await capture.writeOnce(notice.messageKey, record);
-        const committed = await capture.read(notice.messageKey);
+        if (!existing) await capture.writeOnce(notice.messageKey, record);
+        const committed = existing ?? await capture.read(notice.messageKey);
         if (!committed) return fail();
         if (Object.keys(record).some(key => committed[key as keyof NoticeArtifactV1] !== record![key as keyof NoticeArtifactV1])) return fail();
       }

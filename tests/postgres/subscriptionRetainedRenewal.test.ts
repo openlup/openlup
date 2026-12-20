@@ -1,3 +1,9 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { createPostgresTransactionalDeliveryStore } from "@openlup/platform/communications";
+import { createLifecycleNoticeHost } from "../../examples/neutral-store/host/lifecycle-notices.ts";
+import { createPrivateCapture } from "../../examples/neutral-store/host/private-capture.ts";
+import { configurations } from "../../examples/neutral-store/owned/store.config.ts";
+import { paidGroupOrder } from "./checkoutGroupFixture.js";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
@@ -679,10 +685,18 @@ it("projects the upcoming renewal from retained money without charging or gradua
   expect((await api.runOneAutomaticSubscriptionRenewal(d.input, d.due, asOf)).status).toBe("succeeded");
   expect(d.execute.mock.calls[0][0].amountMinor).toBe(186);
   await queue(0);
-  await worker.run(100);
-  expect(failures).toEqual([]);
-  expect(bound[1]).toMatchObject({ upcomingCharge: { amountMinor: 300, previousMinor: 186, previousDiscount: 51, cadenceDays: 30,
-    discountMinor: 0, shippingMinor: 0, items: [{ sku: "G7-REFILL", quantity: 3 }] } });
+  for (const status of ["paid", "fulfillment_pending", "fulfilled"]) {
+    if (status !== "paid") {
+      const updated = await admin.query(`UPDATE public.commerce_orders SET status=$2 WHERE subscription_cycle_id IN
+        (SELECT id FROM public.subscription_cycles WHERE subscription_id=$1) AND id<>$3`, [id, status, f.orderId]);
+      expect(updated.rowCount).toBe(1);
+    }
+    bound.length = 0;
+    await worker.run(100);
+    expect(failures).toEqual([]);
+    expect(bound).toMatchObject([{ upcomingCharge: { amountMinor: 300, previousMinor: 186, previousDiscount: 51, cadenceDays: 30,
+      discountMinor: 0, shippingMinor: 0, items: [{ sku: "G7-REFILL", quantity: 3 }] } }]);
+  }
   expect((await runtime.query("SELECT id FROM public.subscription_events WHERE subscription_id=$1 AND event_type='subscription.starter_graduated'", [id])).rows).toHaveLength(0);
   for (const held of ["delivery", "stock"]) {
     const other = await active();
@@ -706,4 +720,90 @@ it("projects the upcoming renewal from retained money without charging or gradua
       .toEqual([{ reason: "renewal_no_longer_eligible" }]);
   }
 
+});
+
+it("keeps upcoming payments separate for two agreements sharing a mixed checkout", async () => {
+  const purchase = await paidGroupOrder({ owner: admin, runtime });
+  const { groups } = await api.activateNativePurchaseGroups(runtime, purchase);
+  const ids = groups.map(group => group.subscriptionId);
+  await admin.query(`INSERT INTO public.subscription_reminder_ledger(subscription_id,reminder_kind,reminder_day,renewal_at)
+    SELECT id,'renewal_due_soon',(next_cycle_at AT TIME ZONE 'UTC')::date,next_cycle_at
+    FROM public.subscriptions WHERE id=ANY($1::uuid[])`, [ids]);
+  const charges = new Map<string, unknown>();
+  const run = (options: { requireUpcomingCharge?: boolean }) => api.createPostgresLifecycleMessages({
+    ...options,
+    async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
+    bind: async notice => {
+      if (notice.kind === "subscription.renewal_upcoming") charges.set(notice.subscriptionId, notice.payload.upcomingCharge);
+      return { recipientReference: "client:" + notice.clientId, templateReference: notice.templateSlug };
+    },
+    delivery: { readReceipt: async () => null, send: async () => ({ state: "accepted", deliveryReference: "synthetic" }) },
+  }).run(100);
+  await run({});
+  for (const id of ids) {
+    expect(charges.has(id!)).toBe(true);
+    expect(charges.get(id!)).toBeUndefined();
+  }
+  await run({ requireUpcomingCharge: true });
+  expect(ids.map(id => charges.get(id!))).toMatchObject([
+    { cadenceDays: 28, amountMinor: 7799, previousMinor: null },
+    { cadenceDays: 56, amountMinor: 4400, previousMinor: null },
+  ]);
+});
+
+it("checks the exact due time before capture and refuses a stale unsent net estimate on retry", async () => {
+  const { subscriptionId: id } = await active({ version: "native.renewal-terms.v1", pricingMode: "net_fixed" });
+  const queue = async () => {
+    const row = (await admin.query(`INSERT INTO public.subscription_reminder_ledger(subscription_id,reminder_kind,reminder_day,renewal_at)
+      SELECT id,'renewal_due_soon',(next_cycle_at AT TIME ZONE 'UTC')::date,next_cycle_at
+      FROM public.subscriptions WHERE id=$1 RETURNING id`, [id])).rows[0];
+    return "subscription-notice:reminder:" + row.id;
+  };
+  await admin.query("UPDATE public.subscriptions SET next_cycle_at=now()+interval '10 days' WHERE id=$1", [id]);
+  const obsolete = await queue();
+  const directory = await mkdtemp(resolve(".context/scratch", "estimate-"));
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  try {
+    const capture = createPrivateCapture(directory);
+    const config = structuredClone(configurations.supplements!);
+    config.renewal.notices.locale = "en";
+    config.renewal.notices.countryLocales = {};
+    const host = createLifecycleNoticeHost({ config, publicOrigin: "http://localhost:4319", capture, receipts, withTransaction: transaction });
+    const attempts: string[] = [];
+    let interrupt = true;
+    const run = () => api.createPostgresLifecycleMessages({
+      requireUpcomingCharge: true,
+      async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
+      async bind(notice, recipient) {
+        if (notice.subscriptionId !== id || notice.kind !== "subscription.renewal_upcoming") return host.bind(notice, recipient);
+        attempts.push(notice.messageKey);
+        // Commit a new date on another connection after projection and before host binding.
+        if (notice.messageKey === obsolete) {
+          await admin.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at+interval '1 day' WHERE id=$1", [id]);
+        }
+        const result = await host.bind(notice, recipient);
+        if (interrupt) throw new Error("synthetic stop after capture");
+        return result;
+      },
+      delivery: host.delivery,
+    }).run(100);
+    await run();
+    expect(attempts).toEqual([obsolete]);
+    expect(await capture.read(obsolete)).toBeNull();
+    const current = await queue();
+    await run();
+    expect(await capture.read(current)).toMatchObject({ body: expect.stringContaining("Estimate before tax") });
+    expect(await receipts.readReceipt(current)).toBeNull();
+    interrupt = false;
+    const quantity = (units: number) => admin.query("UPDATE public.subscription_renewal_term_lines SET quantity=$2 WHERE subscription_id=$1", [id, units]);
+    await quantity(3);
+    await run();
+    expect(await receipts.readReceipt(current)).toBeNull();
+    await quantity(2);
+    await run();
+    expect(await receipts.readReceipt(current)).toMatchObject({ state: "accepted" });
+    await quantity(3);
+    await run();
+    expect(attempts).toEqual([obsolete, current, current, current]);
+  } finally { await receipts.close(); await rm(directory, { recursive: true, force: true }); }
 });

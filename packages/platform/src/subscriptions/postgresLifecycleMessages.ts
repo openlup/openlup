@@ -13,8 +13,10 @@ async function upcomingCharge(db: SubscriptionQueryExecutor, subscriptionId: str
     LEFT JOIN LATERAL (
       SELECT o.total_amount_minor, o.metadata#>>'{cycleSnapshot,pricingSnapshot,discountAmountMinor}' AS discount
       FROM public.subscription_cycles c
-      JOIN public.commerce_orders o ON o.subscription_cycle_id=c.id AND o.currency_code=snapshot.currency_code
-      WHERE c.subscription_id=s.id AND c.status='paid' AND o.status='paid' AND c.scheduled_at<s.next_cycle_at
+      -- Checkout can include one-time items and other agreements. Only a paid renewal is comparable.
+      LEFT JOIN public.commerce_orders o ON o.subscription_cycle_id=c.id AND o.currency_code=snapshot.currency_code
+        AND o.status IN ('paid','fulfillment_pending','fulfilled')
+      WHERE c.subscription_id=s.id AND c.id<>snapshot.activation_cycle_id AND c.status='paid' AND c.scheduled_at<s.next_cycle_at
       ORDER BY c.scheduled_at DESC,c.id DESC LIMIT 1
     ) prior ON true
     WHERE s.status='active' AND s.next_cycle_at>clock_timestamp() AND snapshot.delivery_admission='allowed'

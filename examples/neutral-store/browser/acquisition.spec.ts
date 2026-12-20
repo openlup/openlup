@@ -1155,6 +1155,12 @@ test('clock-driven finite auto-resume captures the resumed confirmation once', a
 for (const locale of market.locales) for (const kind of ['subscription.renewal_upcoming', 'subscription.pause_reminder_due', 'subscription.renewal_at_risk']) {
   test(`${locale}: captured ${kind} targets the owned subscription through sign-in`, async ({ page }) => {
     const f = await purchase(page);
+    const sibling = kind === 'subscription.renewal_upcoming' ? await purchase(page, f.email) : null;
+    const siblingBefore = sibling && await state(sibling);
+    if (sibling) {
+      expect(sibling.clientId).toBe(f.clientId);
+      expect(sibling.subscriptionId).not.toBe(f.subscriptionId);
+    }
     if (kind === 'subscription.pause_reminder_due') {
       // Trusted native command, followed by a clock-only fixture adjustment of the finite window.
       const principal = (await owner.query('SELECT principal_id FROM public.clients WHERE id=$1', [f.clientId])).rows[0].principal_id;
@@ -1195,6 +1201,7 @@ for (const locale of market.locales) for (const kind of ['subscription.renewal_u
         await confirm(dialog, copy[locale].reschedule);
         expect((await state(f)).next_cycle_at.toISOString().slice(0, 10)).toBe(target);
       }
+      expect(await state(sibling!)).toEqual(siblingBefore);
     }
   });
 }
