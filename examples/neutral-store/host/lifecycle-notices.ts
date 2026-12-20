@@ -76,6 +76,7 @@ export function createLifecycleNoticeHost(input: {
 }) {
   const { config } = input;
   const capture = createNoticeArtifacts(input.capture);
+  class ObsoleteUpcomingCapture extends Error {}
   assertRenewalConfig(config.renewal, config.market.locales);
   const origin = new URL(input.publicOrigin);
   if (origin.origin !== input.publicOrigin || origin.username || origin.password) throw new Error('starter_notice_origin_invalid');
@@ -156,7 +157,7 @@ export function createLifecycleNoticeHost(input: {
       const needsToken = notice.source === 'dunning' && ['payment_failed', 'payment_expired', 'payment_recovery'].includes(notice.kind);
       const current = needsToken ? await authority(db, notice) : null;
       if (record && (record.kind !== kind || !sameId(record.noticeId, notice.id) || !sameId(record.subscriptionId, notice.subscriptionId)
-        || !sameId(record.clientId, notice.clientId) || record.recipient !== recipient.email
+        || !sameId(record.clientId, notice.clientId) || (!upcoming && record.recipient !== recipient.email)
         || !sameId(record.caseId, current ? String(current.case_id) : null)
         || !sameId(record.operationId, current ? String(current.operation_id) : null)
         || !sameId(record.orderId, current ? String(current.order_id) : null)
@@ -289,6 +290,14 @@ export function createLifecycleNoticeHost(input: {
           obligationId: current ? String(current.obligation_id) : null, token, recoveryUrl: url?.href ?? null, expiresAt, recipient: recipient.email,
           recipientReference: `client:${notice.clientId}`, templateReference: `template:${notice.templateSlug}:${locale}`,
           locale, subject, body: lines.join('\n') };
+        if (existing && upcoming) {
+          if (existing.recipientReference !== record.recipientReference
+            || existing.templateReference !== `template:${notice.templateSlug}:${existing.locale}`) return fail();
+          if (existing.recipient !== record.recipient || existing.locale !== record.locale
+            || existing.subject !== record.subject || existing.body !== record.body) {
+            throw new ObsoleteUpcomingCapture('starter_upcoming_capture_obsolete');
+          }
+        }
         if (!existing) await capture.writeOnce(notice.messageKey, record);
         const committed = existing ?? await capture.read(notice.messageKey);
         if (!committed) return fail();
@@ -321,7 +330,8 @@ export function createLifecycleNoticeHost(input: {
       return { deliveryReference: `captured-notice:${hash(command.idempotencyKey)}` };
     },
   } });
-  return { bind, delivery: { async send(command: TransactionalDeliveryCommand) {
+  return { bind, isObsoleteCapture: (error: unknown) => error instanceof ObsoleteUpcomingCapture,
+    delivery: { async send(command: TransactionalDeliveryCommand) {
     if (!await capture.read(command.idempotencyKey)) return fail();
     try { return await engine.send(command); }
     catch (error) {

@@ -1627,6 +1627,9 @@ type NoticeReceipt = {
 export interface NativeLifecycleMessagesOptions {
     /** Opt in to current, correlated renewal amounts and suppress obsolete reminders. */
     requireUpcomingCharge?: boolean;
+    /** With requireUpcomingCharge, classify only bind failures proving an unsent capture obsolete.
+     * A true result permanently suppresses this reminder source when there is no prior receipt. */
+    isObsoleteCapture?(error: unknown): boolean;
     /** Neutral safety defaults: 60-second lease, 6 attempts, 900-second backoff. Starter hosts supply explicit configured values. */
     dispatch?: {
         leaseSeconds?: number;

@@ -269,11 +269,14 @@ stops that reminder. A new date needs its own eligible reminder. Inspect
 the suppression event and the current agreement before changing policy.
 
 Before capture, the starter locks the agreement and checks that it is still
-active with the same future renewal time. If delivery stops after
-capture, a retry requires an identical message. A changed price, date or
-template can therefore leave a capture without an accepted receipt. Check
-the receipt before treating a capture as sent. Accepted messages are never
-sent again.
+active with the same future renewal time. If delivery stops after capture,
+a retry requires an identical message. When the rendered content or email
+address changes before the first send, the worker records
+`renewal_capture_obsolete` for that reminder. The suppression is permanent
+even if the original terms return. Other reminders, including a new eligible
+date for this agreement, can proceed. Check the receipt before treating a
+capture as sent. A failed receipt still needs reconciliation. Accepted
+messages are never sent again.
 
 `./lifecycle browser` is the managed local PostgreSQL recipe for the
 database browser configuration. Its private fixture connections and host state

@@ -428,6 +428,13 @@ reminder records a suppression. The amount includes shipping and reflects
 the retained discount. For net pricing the amount excludes unsettled tax.
 Follow the account link to check which changes are still available.
 
+Hosts with immutable captures can also supply `isObsoleteCapture` to
+identify a bind error that proves the saved message or recipient changed
+before sending. With `requireUpcomingCharge` enabled and no prior receipt,
+a positive result permanently suppresses only that reminder source. Never
+classify a storage failure or uncertain delivery as an obsolete capture.
+Omitting the classifier keeps bind failures on the existing error path.
+
 Skip, slide, pause, resume, cancellation/save offers, order-now and reactivation
 use trusted host timing. Browser data cannot establish charge eligibility.
 Pause and cancel remain available with an open payment case, subject to the
