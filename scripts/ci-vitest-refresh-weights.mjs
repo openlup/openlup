@@ -4,7 +4,7 @@ import { digestKeyForPath } from "./ci-vitest-duration-keys.ts";
 // Match Vitest project/file summaries, leaving individual cases and skipped files alone.
 const FILE_TIMING = /(?:^|\s)[✓❯]\s+(?:(\S+)\s+)?(\S+)\s+\(\d+ tests?[^)]*\)\s+(\d+)\s*ms\s*$/u;
 const TEST_PATH = /^(?!\/)(?!.*(?:^|\/)\.\.?\/)[\w@./[\]-]+\.(?:test|spec)\.[cm]?[jt]sx?$/u;
-const ROOT_PROJECTS = new Set(["node", "dom"]); // Project names in vitest.config.ts.
+const ROOT_PROJECTS = new Set(["node", "node-forks", "dom"]); // Project names in vitest.config.ts.
 
 function readFileTimings(log, files) {
   const timings = new Map();
@@ -16,7 +16,7 @@ function readFileTimings(log, files) {
     if (!files.has(file) || !TEST_PATH.test(file)) continue;
     const project = label?.replace(/^\|(.+)\|$/u, "$1");
     if (project !== undefined && !ROOT_PROJECTS.has(project)) {
-      throw new Error(`Unrecognized Vitest project ${JSON.stringify(project)} in file timing for ${file}. Expected node or dom.`);
+      throw new Error(`Unrecognized Vitest project ${JSON.stringify(project)} in file timing for ${file}. Expected node, node-forks, or dom.`);
     }
     const duration = Number(raw);
     if (!Number.isSafeInteger(duration)) continue;

@@ -12,7 +12,15 @@ import { coverageArtifactWaitMs, readCoverageStageBinding, readValidatedCoverage
 // skip scoped to test commands and leave package.json scripts cross-platform.
 process.env.VITEST_SKIP_INSTALL_CHECKS ??= "1";
 
-const vitestArgs = process.argv.slice(2);
+const rawArgs = process.argv.slice(2);
+const isFastUnit = rawArgs[0] === "--unit";
+const vitestArgs = isFastUnit ? rawArgs.slice(1) : rawArgs;
+const configIndex = vitestArgs.findIndex((arg) => arg === "--config" || arg === "-c" || arg.startsWith("--config="));
+if (isFastUnit && configIndex !== -1) {
+  console.error("run-vitest --unit is honoured only by the repository root vitest.config.ts, "
+    + `but this run passes ${vitestArgs[configIndex]}.`);
+  process.exit(2);
+}
 const exactExcludeFile = process.env.OPENLUP_VITEST_EXCLUDE_FILE;
 if (exactExcludeFile) {
   // This used to push `--exclude <file>` per line. It excluded nothing. Vitest 4
@@ -26,7 +34,6 @@ if (exactExcludeFile) {
   // A run pointed at a different config cannot honour the contract - that config
   // never reads the variable. Refuse instead of running the files the caller
   // asked to skip.
-  const configIndex = vitestArgs.findIndex((arg) => arg === "--config" || arg === "-c" || arg.startsWith("--config="));
   if (configIndex !== -1) {
     const requested = readFileSync(exactExcludeFile, "utf8")
       .split(/\r?\n/)
@@ -78,6 +85,7 @@ const disposableRun = randomUUID();
 const env = {
   ...process.env,
   OPENLUP_DISPOSABLE_RUN_FROM_WRAPPER: disposableRun,
+  ...(isFastUnit ? { OPENLUP_VITEST_FAST_UNIT: "1" } : {}),
   ...(tempCoverageDir ? { VITEST_COVERAGE_DIR: tempCoverageDir } : {}),
 };
 delete env.AI_RESOURCE_GATE_WAIT_SECONDS_FILE;

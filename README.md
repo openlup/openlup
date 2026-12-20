@@ -253,6 +253,7 @@ npm run pretest
 npm run oss:published-tree -- --policy
 npm run oss:published-tree -- --inventory
 npm run oss:published-tree -- --typecheck
+npm run test:unit
 npm test
 npm run build
 ```

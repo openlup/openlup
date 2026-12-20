@@ -7,6 +7,7 @@ import { env as processEnvironment } from "node:process";
 import path from "path";
 import { flatTestTimeoutMs, type DurationSections } from "./scripts/ci-vitest-duration-keys.ts";
 import { WeightedSequencer } from "./scripts/ci-vitest-sequencer.ts";
+import { GIT_FIXTURE_SUITES } from "./scripts/ci-vitest-shard.mjs";
 import { hasTargetedTestArgs } from "./scripts/disposable-docker.mjs";
 
 // The wrapper pins only its own child; a nested invocation gets a new identity.
@@ -20,6 +21,8 @@ processEnvironment.OPENLUP_DISPOSABLE_RUN = process[disposableRunKey];
 delete processEnvironment.OPENLUP_DISPOSABLE_RUN_FROM_WRAPPER;
 
 const isCoverageRun = process.argv.includes("--coverage");
+const isFastUnitRun = processEnvironment.OPENLUP_VITEST_FAST_UNIT === "1";
+const hasBailFlag = process.argv.some((arg) => arg === "--bail" || arg.startsWith("--bail="));
 const isCoverageShard = process.env.VITEST_COVERAGE_SHARD === "1";
 const useSerialCoverage = isCoverageRun && process.env.VITEST_COVERAGE_SERIAL === "1";
 const isHostedCi = process.env.CI === "true";
@@ -69,6 +72,22 @@ function readExactExclusions(): string[] {
 }
 
 const exactExclusions = readExactExclusions();
+// Suites that call worker_threads-unsupported Node APIs (`process.chdir` or
+// `process.umask`) stay on the `forks` pool while the remaining root suites run
+// on `threads` for lower RSS and faster worker reuse.
+const NODE_FORKS_COMPAT_FILES = [
+  "packages/platform/test/lifecycle/appUpgrade.test.ts",
+  "scripts/agent-review-derived-carriers.test.ts",
+  "scripts/preflight.test.ts",
+  "tests/postgres/neutralStorePaidMail.test.ts",
+] as const;
+const FAST_UNIT_EXCLUDES = isFastUnitRun
+  ? [
+      "tests/postgres/**",
+      "server/adapters/s3/objectStorageConformance.test.ts",
+      ...GIT_FIXTURE_SUITES,
+    ]
+  : [];
 
 // Local runs default to 37.5% of cores, which is 6 of 16 on the measured host.
 // That keeps overlapping runs on one shared machine and Docker engine
@@ -116,7 +135,8 @@ export default defineConfig({
     // path on hosted runners.
     fileParallelism: useSerialCoverage ? false : undefined,
     maxWorkers: useSerialCoverage ? 1 : useCiCoverageWorkers ? 2 : localWorkerCap,
-    sequence: {
+    pool: "threads",
+    sequence: isFastUnitRun || hasBailFlag ? undefined : {
       sequencer: WeightedSequencer,
     },
     projects: [
@@ -146,11 +166,23 @@ export default defineConfig({
           ],
           exclude: [
             ...exactExclusions,
+            ...FAST_UNIT_EXCLUDES,
+            ...NODE_FORKS_COMPAT_FILES,
             "**/node_modules/**",
             "src/components/**",
             "src/hooks/**",
             "src/test/**",
           ],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "node-forks",
+          environment: "node",
+          pool: "forks",
+          include: [...NODE_FORKS_COMPAT_FILES],
+          exclude: [...exactExclusions, ...FAST_UNIT_EXCLUDES],
         },
       },
       {
@@ -170,7 +202,7 @@ export default defineConfig({
           ],
           // Spelled out only so the exact exclusions above can be appended; the
           // rest is Vitest's own default, which this project used implicitly.
-          exclude: [...defaultExclude, ...exactExclusions],
+          exclude: [...defaultExclude, ...exactExclusions, ...FAST_UNIT_EXCLUDES],
         },
       },
     ],

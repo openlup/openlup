@@ -10,7 +10,7 @@ const scratch = mkdtempSync(join(tmpdir(), "vitest-worker-witness-"));
 const bin = join(scratch, "bin");
 mkdirSync(bin);
 const executable = join(bin, "vitest");
-writeFileSync(executable, `#!${process.execPath}\nimport {env} from 'node:process'; console.log(JSON.stringify({workers:env.VITEST_MAX_WORKERS,args:process.argv.slice(2)}));\n`);
+writeFileSync(executable, `#!${process.execPath}\nimport {env} from 'node:process'; console.log(JSON.stringify({workers:env.VITEST_MAX_WORKERS,fastUnit:env.OPENLUP_VITEST_FAST_UNIT,args:process.argv.slice(2)}));\n`);
 chmodSync(executable, 0o700);
 const docker = join(bin, "docker");
 writeFileSync(docker, `#!${process.execPath}\n`);
@@ -91,3 +91,14 @@ it("defaults local config workers to 37.5% and keeps explicit pins and CI schedu
   expect(configWorkers({ VITEST_MAX_WORKERS: "3" })).toBe("3");
   expect(configWorkers({ CI: "true" })).toBeNull();
 }, 60_000);
+
+it("supports --unit fast-unit mode and refuses combining --unit with a custom --config", () => {
+  const unitRun = run({ VITEST_MAX_WORKERS: "2" }, ["--unit", "run"]);
+  expect(unitRun).toEqual({ workers: "2", fastUnit: "1", args: ["run"] });
+  const env: NodeJS.ProcessEnv = { ...processEnvironment, PATH: `${bin}${delimiter}${processEnvironment.PATH}` };
+  const refused = spawnSync(process.execPath, [resolve("scripts/run-vitest.mjs"), "--unit", "run", "--config", "other.ts"], {
+    cwd: scratch, env, encoding: "utf8", timeout: 5_000,
+  });
+  expect(refused.status).toBe(2);
+  expect(refused.stderr).toContain("run-vitest --unit is honoured only by the repository root vitest.config.ts");
+});

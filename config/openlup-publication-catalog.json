@@ -34192,6 +34192,16 @@
       ],
       "publicCiEntrypoint": ".github/workflows/published-tree-ci.yml",
       "seededFalsifier": "scripts/oss-published-tree-check.test.ts"
+    },
+    {
+      "name": "test:unit",
+      "command": "node scripts/run-vitest.mjs --unit run",
+      "publicDocs": [
+        "CONTRIBUTING.md",
+        "README.md"
+      ],
+      "publicCiEntrypoint": ".github/workflows/published-tree-ci.yml",
+      "seededFalsifier": "scripts/oss-published-tree-check.test.ts"
     }
   ],
   "packageExecutionSurfaces": [
@@ -34205,7 +34215,7 @@
     },
     {
       "path": "package.json",
-      "digest": "sha256-855804e824a468046afbee3e2f06ca3090cc55d2c23d71b2e969d86d8c92be5b"
+      "digest": "sha256-7f2d07e85893cb4c7ceef22c6339c39dfd38aaaa556a7a824c43810b1098a014"
     },
     {
       "path": "packages/core/package.json",
