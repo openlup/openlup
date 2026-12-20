@@ -719,6 +719,11 @@
     "tests/postgres/m19StorePromotionIdentity.test.ts": [
       "@src"
     ],
+    "tests/postgres/managedSecurityUpgradePreflight.test.ts": [
+      "@managedCompat",
+      "packages/core/docs/guide/upgrade/",
+      "scripts/public-reference/subscription-prereqs.sql"
+    ],
     "tests/postgres/managedStorageTransfer.test.ts": [
       "@managedCompat",
       "tests/postgres/managedStorageTransfer.proof.ts"
@@ -992,7 +997,9 @@
       "tests/postgres/subscriptionNativeFixture.ts",
       "tests/postgres/subscriptionRegistrationFixture.ts"
     ],
-    "tests/postgres/promotionsNative.test.ts": [],
+    "tests/postgres/promotionsNative.test.ts": [
+      "supabase/migrations/20261219090000_security_managed_closure_and_recovery.sql"
+    ],
     "tests/postgres/purchaseReservationDonor.test.ts": [
       "@managedCompat"
     ],

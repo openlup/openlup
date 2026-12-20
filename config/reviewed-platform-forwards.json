@@ -11871,6 +11871,20 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "canonical-customer-email-parity",
+        "path": "db/platform/migrations/20261219231805_canonical_customer_email_parity.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.commerce_canonical_customer_email(text)",
+            "beforeSha256": "63fb2454190f57c542cc6a64210377e43f069b381896749021fc3aa1b30941a1",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -18135,6 +18149,17 @@
           "signature": "public.subscription_try_schedule_recovery_retry(uuid,text,timestamptz,text)",
           "beforeSha256": "2a1ccdaa115b09b70f144902443864ea7226d7fee3882d5a7261e52274930ee3",
           "afterSha256": "fd65c8b5e86013589a743b69550ea3461d3aae10340cb03ad95becda0542b045"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231805_canonical_customer_email_parity.sql",
+      "sha256": "359cfe06a9de14cd674f8b8db99958dc7fd313063653138429712c7394fb0e68",
+      "functions": [
+        {
+          "signature": "public.commerce_canonical_customer_email(text)",
+          "beforeSha256": "63fb2454190f57c542cc6a64210377e43f069b381896749021fc3aa1b30941a1",
+          "afterSha256": "7706e5f89e3bbf9978dfbb793565880ebb9c7e90cbc60176b4620dedbe90ee9e"
         }
       ]
     }

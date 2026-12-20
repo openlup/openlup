@@ -57,7 +57,9 @@ describe("Postgres promotion claim adapters", () => {
   it("resolves canonical customer eligibility without unanchored ILIKE/LIMIT 25 scans", async () => {
     const query = vi.fn(async (sql: string, _values?: readonly unknown[]) => {
       if (sql.includes("lower(btrim(email))=$1")) return { rows: [] };
-      if (sql.includes("commerce_canonical_customer_email(email)=$1")) return { rows: [{ id: "client-base" }] };
+      if (sql.includes("commerce_canonical_customer_email(email)=public.commerce_canonical_customer_email($1)")) {
+        return { rows: [{ id: "client-base" }] };
+      }
       if (sql.includes("commerce_promotion_paid_order_counts($1::uuid)")) return { rows: [{ result: true }] };
       throw new Error(`unexpected SQL: ${sql}`);
     });
@@ -68,6 +70,9 @@ describe("Postgres promotion claim adapters", () => {
       matchKind: "plus_normalized",
     });
     expect(query.mock.calls.some(([sql]) => /ILIKE|LIMIT 25/i.test(sql))).toBe(false);
+    // The database derives the canonical key; the adapter sends the trimmed, lowercased input.
+    expect(query.mock.calls.filter(([sql]) => sql.includes("commerce_canonical_customer_email")).map(([, values]) => values))
+      .toEqual([["alice+promo@example.com"]]);
     await expect(eligibility.hasPaidSubscription("client-base")).resolves.toBe(true);
   });
 });
