@@ -556,7 +556,7 @@ describe("complete public CI", () => {
       expect(workflowJob(noInstallJob)).toContain("          package-manager-cache: false\n");
     }
     expect(typecheck).toContain("uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0");
-    expect(typecheck).toContain("if: needs.reuse-gate.outputs.reuse != 'true' && !(github.event_name == 'push' && github.ref == 'refs/heads/main')");
+    expect(typecheck).toContain("if: needs.reuse-gate.outputs.reuse != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main')");
     expect(typecheck).toContain("if: needs.reuse-gate.outputs.reuse != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'");
     expect(typecheck).toContain("uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0");
     expect(typecheck).toContain(".context/scratch/tsc");
@@ -567,8 +567,9 @@ describe("complete public CI", () => {
     expect(typecheckSeed).toContain("OPENLUP_TYPECHECK_CI_CACHE: '1'");
     const selfCheck = workflowJob("self-check");
     expect(selfCheck).toContain("uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0");
-    expect(selfCheck).toContain("if: !(github.event_name == 'push' && github.ref == 'refs/heads/main')");
+    expect(selfCheck).toContain("if: github.event_name != 'push' || github.ref != 'refs/heads/main'");
     expect(selfCheck).toContain("if: github.event_name == 'push' && github.ref == 'refs/heads/main'");
+    expect(workflow).not.toMatch(/^\s+if:\s+!/mu);
     expect(selfCheck).toContain("uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0");
     expect(selfCheck).toContain("packages/ui/smoke/neutrality.ts");
     expect(selfCheck).toContain("packages/core/scripts/neutrality-*.ts");

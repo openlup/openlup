@@ -203,7 +203,7 @@ jobs:
       # merge_group runs restore them read-only so unreviewed PR code cannot poison
       # .tsbuildinfo verdicts or waste cache quota on ephemeral queue refs.
       - name: Restore incremental TypeScript build caches (read-only)
-        if: needs.reuse-gate.outputs.reuse != 'true' && !(github.event_name == 'push' && github.ref == 'refs/heads/main')
+        if: needs.reuse-gate.outputs.reuse != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -721,7 +721,7 @@ jobs:
       # Neutrality scan cache is saved only on trusted main pushes; pull_request and
       # merge_group runs restore it read-only.
       - name: Restore neutrality scan cache (read-only)
-        if: !(github.event_name == 'push' && github.ref == 'refs/heads/main')
+        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/openlup-cache/neutrality-v1
