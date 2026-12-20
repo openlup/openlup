@@ -342,10 +342,14 @@ requires success from each dependency. `install-starter` may skip when
 `run_browser` is explicitly `false`. On main pushes and merge groups, `reuse-gate`
 runs `scripts/public-ci-reuse.mjs`; dependent heavy jobs share its decision so a
 reused producer never leaves a consumer without artifacts. On main pushes, expensive steps skip
-only with successful exact-commit merge-group evidence; on merge groups, they skip
+only with successful exact-commit merge-group evidence; on merge groups, all heavy jobs skip
 only when the PR's latest `pull_request` run succeeded on the exact same Git tree and
 unchanged `main` base parent (proven via the per-run `pr-tested-tree` artifact) and touched
-no CI or reuse control files. Event-bound cheap checks (`dco`, `self-check`, `gitleaks`,
+no CI or reuse control files. When `main` advanced cleanly after the PR's green `pull_request`
+run without touching CI/reuse files, `reuse-gate` evaluates the `parent1..base` diff with the
+fail-closed workflow scope oracle so independent heavy lanes whose inputs did not change
+(`install-proof`, `managed-services`, `pgtap`, `blob-s3`) may be reused while `typecheck`,
+`self-check`, and all root `test-full-shard` runners still execute on the new merged tree. Event-bound cheap checks (`dco`, `self-check`, `gitleaks`,
 `native-review`) always run, and the six required context names and native-review dependencies stay fixed.
 
 `install-packages` runs the shared package gate after both reference-profile builds,

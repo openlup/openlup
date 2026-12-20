@@ -4,15 +4,19 @@ import { join } from "node:path";
 import { deflateRawSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import {
+  ALL_REUSE_LANES,
   completedMergeGroup,
   completedPullRequestForMergeGroup,
+  completedPullRequestLanesForMergeGroup,
   extractSingleZipEntry,
   GITHUB_API_OVERALL_DEADLINE_MS,
   GITHUB_API_TIMEOUT_MS,
   hasSensitiveCiPath,
+  NO_REUSE_LANES,
   PR_TESTED_TREE_ARTIFACT,
   PR_TESTED_TREE_FILENAME,
   resolveReuseDecision,
+  resolveReuseLanes,
   reuseDecisionLog,
   writePrTestedTree,
 } from "./public-ci-reuse.mjs";
@@ -573,5 +577,107 @@ describe("exact-tree merge_group reuse", () => {
     })).toBe(false);
     expect(mgCalls).toBe(2);
     expect(mgReasons).toEqual(["GitHub API overall deadline exceeded"]);
+  });
+
+  it("reuses only disjoint heavy lanes on merge_group when main advanced cleanly since the green PR run", async () => {
+    const oldMain = "9".repeat(40);
+    const makeMovedFixture = (baseNameStatus: string[], {
+      includeManaged = true,
+      managedConclusion = "success",
+      includeBlob = true,
+      blobConclusion = "skipped",
+      ancestorOk = true,
+    } = {}) => {
+      const f = mergeGroupFixture();
+      f.state.prTreePayload.parent1_sha = oldMain;
+      f.state.prTreePayload.tested_tree_sha = "8".repeat(40);
+      if (includeManaged) {
+        f.state.jobs.push({
+          id: 60, run_id: f.state.run.id, run_attempt: 1, name: "managed-services",
+          head_sha: f.state.pr.head.sha, status: "completed", conclusion: managedConclusion,
+        });
+      }
+      if (includeBlob) {
+        f.state.jobs.push({
+          id: 61, run_id: f.state.run.id, run_attempt: 1, name: "blob-s3",
+          head_sha: f.state.pr.head.sha, status: "completed", conclusion: blobConclusion,
+        });
+      }
+      const origRunGit = f.input.runGit;
+      f.input.runGit = (args: string[]) => {
+        if (args[0] === "merge-base" && args[1] === "--is-ancestor") {
+          if (!ancestorOk) throw new Error("not ancestor");
+          return "";
+        }
+        if (args[0] === "diff" && args.includes("--name-status")) {
+          return baseNameStatus.length ? `${baseNameStatus.join("\0")}\0` : "";
+        }
+        return origRunGit(args);
+      };
+      return f;
+    };
+
+    // Main advanced on docs only: reuse all 4 independent heavy lanes while keeping full reuse=false.
+    const docOnly = makeMovedFixture(["M", "docs/platform/README.md"]);
+    const docLanes = await resolveReuseLanes(docOnly.input);
+    expect(docLanes).toEqual({
+      reuse: false,
+      reuse_install_proof: true,
+      reuse_managed_services: true,
+      reuse_pgtap: true,
+      reuse_blob_s3: true,
+    });
+    expect(reuseDecisionLog(docLanes.reuse, "merge_group", "base moved", docLanes))
+      .toContain("Partial merge-group reuse (install-proof, managed-services, pgtap, blob-s3)");
+
+    // Main advanced on packages/platform/src/: install-proof and blob-s3 must rerun; managed-services & pgtap reuse.
+    const pkgMove = makeMovedFixture(["M", "packages/platform/src/orders/index.ts"]);
+    expect(await completedPullRequestLanesForMergeGroup(pkgMove.input)).toEqual({
+      reuse: false,
+      reuse_install_proof: false,
+      reuse_managed_services: true,
+      reuse_pgtap: true,
+      reuse_blob_s3: false,
+    });
+
+    // Main advanced on supabase/migrations/: pgtap and managed-services must rerun; install-proof & blob-s3 reuse.
+    const sqlMove = makeMovedFixture(["A", "supabase/migrations/20270101000000_add.sql"]);
+    expect(await completedPullRequestLanesForMergeGroup(sqlMove.input)).toEqual({
+      reuse: false,
+      reuse_install_proof: true,
+      reuse_managed_services: false,
+      reuse_pgtap: false,
+      reuse_blob_s3: true,
+    });
+
+    // File deletion on main triggers run_package_gates (docs link checks) -> install-proof must rerun.
+    const deleteMove = makeMovedFixture(["D", "docs/platform/obsolete.md"]);
+    expect(await completedPullRequestLanesForMergeGroup(deleteMove.input)).toEqual({
+      reuse: false,
+      reuse_install_proof: false,
+      reuse_managed_services: true,
+      reuse_pgtap: true,
+      reuse_blob_s3: true,
+    });
+
+    // Non-required lane failed or absent in PR run -> that lane must NOT be reused.
+    const failedManaged = makeMovedFixture(["M", "docs/platform/README.md"], { managedConclusion: "failure", includeBlob: false });
+    expect(await completedPullRequestLanesForMergeGroup(failedManaged.input)).toEqual({
+      reuse: false,
+      reuse_install_proof: true,
+      reuse_managed_services: false,
+      reuse_pgtap: true,
+      reuse_blob_s3: false,
+    });
+
+    // Sensitive CI path changed on main or non-ancestor parent1 -> fail closed to NO_REUSE_LANES.
+    const ciMove = makeMovedFixture(["M", ".github/workflows/published-tree-ci.yml"]);
+    expect(await completedPullRequestLanesForMergeGroup(ciMove.input)).toEqual(NO_REUSE_LANES);
+    const badAncestor = makeMovedFixture(["M", "docs/platform/README.md"], { ancestorOk: false });
+    expect(await completedPullRequestLanesForMergeGroup(badAncestor.input)).toEqual(NO_REUSE_LANES);
+
+    // Exact-tree match still returns ALL_REUSE_LANES.
+    const exact = mergeGroupFixture();
+    expect(await resolveReuseLanes(exact.input)).toEqual(ALL_REUSE_LANES);
   });
 });

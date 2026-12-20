@@ -669,7 +669,7 @@ describe("complete public CI", () => {
     const shard = workflowJob("test-full-shard");
     expect(shard).toContain("name: test-full-shard (${{ matrix.shard }}/10)");
     const eventFence = workflowJob("dco").split("\n").find(line => line.startsWith("    if:"))!;
-    const pgtapFence = eventFence.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.scope-gate.outputs.run_pgtap != 'false' && ");
+    const pgtapFence = eventFence.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.reuse-gate.outputs.reuse_pgtap != 'true' && needs.scope-gate.outputs.run_pgtap != 'false' && ");
     const prepFence = eventFence.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.reuse-gate.outputs.reuse != 'true' && ");
     const shardFence = eventFence.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.reuse-gate.outputs.reuse != 'true' && needs.test-prep.result == 'success' && ");
     expect(prep).toContain("needs: [reuse-gate]");
@@ -705,23 +705,26 @@ describe("complete public CI", () => {
     expect(aggregate).toContain("\n    timeout-minutes: 2\n");
     expect(aggregate).toContain("REUSE_RESULT: ${{ needs.reuse-gate.result }}");
     expect(aggregate).toContain("REUSE: ${{ needs.reuse-gate.outputs.reuse }}");
+    expect(aggregate).toContain("REUSE_PGTAP: ${{ needs.reuse-gate.outputs.reuse_pgtap }}");
     expect(aggregate).toContain("RUN_PGTAP: ${{ needs.scope-gate.outputs.run_pgtap }}");
     expect(aggregate).toContain("SHARD_RESULT: ${{ needs.test-full-shard.result }}");
     expect(workflowJob("pgtap").split("\n").find(line => line.startsWith("    if:"))).toBe(pgtapFence);
     expect(aggregate).toContain("PGTAP_RESULT: ${{ needs.pgtap.result }}");
-    const expectedTestCommand = '(test "$REUSE_RESULT" = "success" && test "$REUSE" = "true" && test "$SHARD_RESULT" = "skipped" && test "$PGTAP_RESULT" = "skipped") || (test "$SHARD_RESULT" = "success" && (test "$PGTAP_RESULT" = "success" || (test "$RUN_PGTAP" = "false" && test "$PGTAP_RESULT" = "skipped")))';
+    const expectedTestCommand = '(test "$REUSE_RESULT" = "success" && test "$REUSE" = "true" && test "$SHARD_RESULT" = "skipped" && test "$PGTAP_RESULT" = "skipped") || (test "$SHARD_RESULT" = "success" && (test "$PGTAP_RESULT" = "success" || ((test "$RUN_PGTAP" = "false" || (test "$REUSE_RESULT" = "success" && test "$REUSE_PGTAP" = "true")) && test "$PGTAP_RESULT" = "skipped")))';
     const commands = workflowCommands(aggregate);
     expect(commands).toEqual([expectedTestCommand]);
     const cases: WorkflowCase[] = [];
     for (const reuseResult of ["success", "skipped", "failure"]) {
       for (const reuse of ["true", "false", ""]) {
-        for (const runPgtap of ["true", "false", ""]) {
-          for (const shardResult of ["success", "failure", "skipped"]) {
-            for (const pgtap of ["success", "failure", "skipped"]) {
-              const env = { REUSE_RESULT: reuseResult, REUSE: reuse, RUN_PGTAP: runPgtap, SHARD_RESULT: shardResult, PGTAP_RESULT: pgtap };
-              const pass = (reuseResult === "success" && reuse === "true" && shardResult === "skipped" && pgtap === "skipped")
-                || (shardResult === "success" && (pgtap === "success" || (runPgtap === "false" && pgtap === "skipped")));
-              cases.push({ env, pass });
+        for (const reusePgtap of ["true", "false", ""]) {
+          for (const runPgtap of ["true", "false", ""]) {
+            for (const shardResult of ["success", "failure", "skipped"]) {
+              for (const pgtap of ["success", "failure", "skipped"]) {
+                const env = { REUSE_RESULT: reuseResult, REUSE: reuse, REUSE_PGTAP: reusePgtap, RUN_PGTAP: runPgtap, SHARD_RESULT: shardResult, PGTAP_RESULT: pgtap };
+                const pass = (reuseResult === "success" && reuse === "true" && shardResult === "skipped" && pgtap === "skipped")
+                  || (shardResult === "success" && (pgtap === "success" || ((runPgtap === "false" || (reuseResult === "success" && reusePgtap === "true")) && pgtap === "skipped")));
+                cases.push({ env, pass });
+              }
             }
           }
         }
@@ -733,7 +736,7 @@ describe("complete public CI", () => {
     const pack = workflowJob("install-pack"), packages = workflowJob("install-packages"), starter = workflowJob("install-starter"), browser = workflowJob("install-browser"), aggregate = workflowJob("install-proof");
     const fixture = workflowJob("install-fixture");
     const eventFence = workflowJob("dco").split("\n").find(line => line.startsWith("    if:"))!;
-    const packFence = eventFence.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && ");
+    const packFence = eventFence.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.reuse-gate.outputs.reuse_install_proof != 'true' && ");
     const consumerFence = eventFence.replace("${{ ", "${{ !cancelled() && needs.install-pack.result == 'success' && ");
     const starterFence = eventFence.replace("${{ ", "${{ !cancelled() && needs.install-pack.result == 'success' && needs.install-pack.outputs.run_package_gates != 'false' && ");
     const browserFence = eventFence.replace("${{ ", "${{ !cancelled() && needs.install-pack.result == 'success' && needs.install-pack.outputs.run_browser != 'false' && ");
@@ -771,6 +774,7 @@ describe("complete public CI", () => {
     expect(aggregate).toContain("\n    timeout-minutes: 2\n");
     expect(aggregate).toContain("REUSE_RESULT: ${{ needs.reuse-gate.result }}");
     expect(aggregate).toContain("REUSE: ${{ needs.reuse-gate.outputs.reuse }}");
+    expect(aggregate).toContain("REUSE_INSTALL_PROOF: ${{ needs.reuse-gate.outputs.reuse_install_proof }}");
     expect(aggregate).toContain("PACK_RESULT: ${{ needs.install-pack.result }}");
     expect(aggregate).toContain("PACKAGE_RESULT: ${{ needs.install-packages.result }}");
     expect(aggregate).toContain("STARTER_RESULT: ${{ needs.install-starter.result }}");
@@ -782,12 +786,12 @@ describe("complete public CI", () => {
     expect(command).toBeTruthy();
     const cases: WorkflowCase[] = [];
     for (const reuseResult of ["success", "skipped", "failure"]) {
-      for (const reuse of ["true", "false", ""]) {
+      for (const [reuse, reuseInstallProof] of [["true", "true"], ["false", "true"], ["false", "false"], ["", ""]] as const) {
         for (const packed of ["success", "failure", "skipped"]) {
           for (const pkgs of ["success", "failure", "skipped"]) {
             for (const brw of ["success", "failure", "skipped"]) {
               for (const runBrowser of ["true", "false", ""]) {
-                const reusedPackages = reuseResult === "success" && reuse === "true" && packed === "skipped" && pkgs === "skipped";
+                const reusedPackages = reuseResult === "success" && (reuse === "true" || reuseInstallProof === "true") && packed === "skipped" && pkgs === "skipped";
                 const provedPackages = packed === "success" && pkgs === "success";
                 const starterVariants = reusedPackages || provedPackages
                   ? [["success", "true"], ["success", ""], ["skipped", "false"], ["skipped", "true"], ["skipped", ""], ["failure", "true"], ["failure", "false"], ["cancelled", "true"]] as const
@@ -795,7 +799,7 @@ describe("complete public CI", () => {
                 const fixtureResults = reusedPackages || provedPackages ? ["success", "failure", "cancelled", "skipped", ""] : [brw];
                 for (const [starterResult, runPackageGates] of starterVariants) {
                   for (const fixtureResult of fixtureResults) {
-                    const env = { REUSE_RESULT: reuseResult, REUSE: reuse, PACK_RESULT: packed, PACKAGE_RESULT: pkgs,
+                    const env = { REUSE_RESULT: reuseResult, REUSE: reuse, REUSE_INSTALL_PROOF: reuseInstallProof, PACK_RESULT: packed, PACKAGE_RESULT: pkgs,
                       STARTER_RESULT: starterResult, BROWSER_RESULT: brw, FIXTURE_RESULT: fixtureResult,
                       RUN_PACKAGE_GATES: runPackageGates, RUN_BROWSER: runBrowser };
                     const proved = (status: string) => status === "success" || (runBrowser === "false" && status === "skipped");
@@ -1084,10 +1088,10 @@ describe("the workflow stays in step with what it claims to run", () => {
     expect(workflow).not.toContain("needs: applies");
     const predicate = "    if: ${{ github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}";
     const reusePredicate = predicate.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && ");
-    const packPredicate = predicate.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && ");
-    const pgtapPredicate = predicate.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.scope-gate.outputs.run_pgtap != 'false' && ");
-    const managedServicesPredicate = predicate.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.scope-gate.outputs.run_managed_services != 'false' && ");
-    const blobS3Predicate = predicate.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.scope-gate.outputs.run_blob_s3 != 'false' && ");
+    const packPredicate = predicate.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.reuse-gate.outputs.reuse_install_proof != 'true' && ");
+    const pgtapPredicate = predicate.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.reuse-gate.outputs.reuse_pgtap != 'true' && needs.scope-gate.outputs.run_pgtap != 'false' && ");
+    const managedServicesPredicate = predicate.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.reuse-gate.outputs.reuse_managed_services != 'true' && needs.scope-gate.outputs.run_managed_services != 'false' && ");
+    const blobS3Predicate = predicate.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.reuse-gate.outputs.reuse_blob_s3 != 'true' && needs.scope-gate.outputs.run_blob_s3 != 'false' && ");
     const packConsumerPredicate = predicate.replace("${{ ", "${{ !cancelled() && needs.install-pack.result == 'success' && ");
     const browserConsumerPredicate = predicate.replace("${{ ", "${{ !cancelled() && needs.install-pack.result == 'success' && needs.install-pack.outputs.run_browser != 'false' && ");
     expect(workflow.split("\n").filter((line) => line === predicate)).toHaveLength(4);
