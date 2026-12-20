@@ -139,7 +139,20 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
     event.preventDefault();
     if (inFlight || submit.disabled || submit.getAttribute('aria-disabled') === 'true' || !form.isConnected || !form.reportValidity()) return;
     const requestGeneration = ++generation;
+    const submittedWithFocus = document.activeElement === submit;
     const current = () => form.isConnected && generation === requestGeneration;
+    const focusFailure = () => {
+      // Disabling a focused submit button can drop focus back to the document.
+      if (submittedWithFocus && current() && document.activeElement === document.body) {
+        output.tabIndex = -1;
+        output.focus();
+      }
+    };
+    const showLocalRefusal = (code: string) => {
+      if (!current()) return;
+      output.replaceChildren(refusal(context, code));
+      focusFailure();
+    };
     void (async () => {
       let values: ActionInput = {};
       for (const { spec, control } of controls) {
@@ -151,7 +164,7 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
         if (options.transform) values = options.transform(values);
         values = { ...values, ...options.input?.(), locale: context.locale };
       } catch {
-        output.replaceChildren(refusal(context, 'starter_input_invalid'));
+        showLocalRefusal('starter_input_invalid');
         return;
       }
       const input = JSON.stringify(values);
@@ -166,7 +179,7 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
           if (!current() || !prepared) return;
           values = prepared;
         } catch {
-          if (current()) output.replaceChildren(refusal(context, 'starter_transport_unavailable'));
+          showLocalRefusal('starter_transport_unavailable');
           return;
         } finally { busy(false); }
       }
@@ -180,7 +193,7 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
         else {
           // A changed input is a new command. A refreshed prepared value keeps the key.
           const key = (priorInput === input ? commandKey : undefined) ?? createBrowserIdentifier();
-          if (key === undefined) { output.replaceChildren(refusal(context, browserIdentifierUnavailable)); return; }
+          if (key === undefined) { showLocalRefusal(browserIdentifierUnavailable); return; }
           commandKey = key;
           priorInput = input;
           result = await act(options.operation, values, key);
@@ -207,9 +220,12 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
         if (result.ok) {
           for (const { spec, control } of controls) if (spec.type === 'password') control.value = '';
           options.onSuccess?.(result.value);
-        } else options.onFailure?.(result.code);
+        } else {
+          options.onFailure?.(result.code);
+          focusFailure();
+        }
       } catch {
-        if (current()) output.replaceChildren(refusal(context, 'starter_transport_unavailable'));
+        showLocalRefusal('starter_transport_unavailable');
       } finally {
         busy(false);
         form.removeAttribute('aria-busy');
@@ -217,7 +233,7 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
     })().catch(() => {
       busy(false);
       form.removeAttribute('aria-busy');
-      if (current()) output.replaceChildren(refusal(context, 'starter_transport_unavailable'));
+      showLocalRefusal('starter_transport_unavailable');
     });
   });
   return form;
