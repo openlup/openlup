@@ -25,13 +25,25 @@ for released, reconstructed and candidate modes. Keep `.starter-origin.json`
 and the selected lockfile. Extraction does not install dependencies or establish
 purchase behavior; a reconstructed starter retains its explicit reason.
 
-## Focused checks
+## Fast local loop (no Docker or database)
 
-Pure tests, typecheck and build check local rules and application composition.
-They do not establish durable purchase, upgrade survival or provider delivery.
-The default `npm run test:browser` preview cannot qualify a database purchase.
-Use the database-backed gate below for that boundary. Never change a required
-purchase result to `host_binding_required` to pass a database-less run.
+Use these commands during ordinary edits to check application rules, types, build output and
+fixture storefront journeys without starting Docker or PostgreSQL:
+
+```sh
+npm test
+npm run typecheck
+npm run build
+npm run proof:fixture
+```
+
+`npm test` runs Node's test runner over application tests and intentionally excludes
+`owned/client/`, which keeps its own independent test suite when scaffolded. Pure tests,
+typecheck, build and fixture proofs check local rules and application composition; they do not
+establish durable purchase, upgrade survival or provider delivery. The default
+`npm run test:browser` preview cannot qualify a database purchase. Use the database-backed gate
+below for that boundary. Never change a required purchase result to `host_binding_required` to
+pass a database-less run.
 
 ## Fixture preview
 
@@ -173,10 +185,11 @@ npm run proof:fixture -- --scenario duplicate_submit --width 1280
 
 ## Database-backed purchase acceptance recipe
 
-`./lifecycle browser` creates fresh PostgreSQL installations and restricted hosts
-for both configurations. It runs the selected database browser groups, including
-purchase, subscription activation, renewal and recovery, and removes its hosts
-and containers. To select affected specs with that same setup, use, for example:
+`./lifecycle browser` runs the full database-backed Playwright suite (all 11 browser groups)
+by creating fresh PostgreSQL installations and restricted hosts for both configurations,
+verifying purchase, subscription activation, renewal and recovery, and removing its hosts and
+containers afterwards. Expect several minutes for the full suite. To run a single affected spec
+with that same database setup, pass the spec path directly:
 
 ```sh
 ./lifecycle browser browser/acquisition.spec.ts

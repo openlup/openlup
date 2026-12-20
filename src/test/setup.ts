@@ -59,11 +59,18 @@ const NEEDS_APP_SETUP =
   || repositoryRelative.startsWith("api/")
   || repositoryRelative.startsWith("tests/");
 
+// Only client (`src/`) and DOM tests touch `@/checkout/machine/commerceRequestCache`.
+// Skip importing it for `server/`, `api/`, and `tests/` node suites.
+const NEEDS_COMMERCE_REQUEST_CACHE =
+  HAS_DOM || !repositoryRelative || repositoryRelative.startsWith("src/");
+
 let cleanupDom: (() => void) | undefined;
 let clearAllRequestCaches: (() => void) | undefined;
 
 if (NEEDS_APP_SETUP) {
-  ({ clearAllRequestCaches } = await import("@/checkout/machine/commerceRequestCache"));
+  if (NEEDS_COMMERCE_REQUEST_CACHE) {
+    ({ clearAllRequestCaches } = await import("@/checkout/machine/commerceRequestCache"));
+  }
 
   vi.stubEnv("VITE_SUPABASE_URL", "https://example.supabase.co");
   vi.stubEnv("VITE_SUPABASE_ANON_KEY", "test-anon-key");

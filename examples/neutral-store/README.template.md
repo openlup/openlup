@@ -76,9 +76,17 @@ loop, owned configuration and application-file upgrades. `docs/proof.md` gives t
 modes and archived evidence. Reconstructed extraction retains its
 explicit reason and does not claim original released-starter provenance.
 
-After installing dependencies, build and
-serve the database-free demonstration with the `build` and `start` package
-scripts; on macOS and Linux the `dev` script runs the watched edit loop.
+After installing dependencies, verify local tests, types and the database-free
+build without Docker using:
+
+```sh
+npm test
+npm run typecheck
+npm run build
+```
+
+Serve the database-free demonstration with the `start` package script; on macOS
+and Linux the `dev` script runs the watched edit loop.
 This database-free demonstration supplies one-time estimates; subscription prices
 require the installed local demonstration. Its localized `host_binding_required` guidance
 points to `./lifecycle up`. Installed quotes serve both purchase modes. Known
