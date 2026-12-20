@@ -151,7 +151,7 @@ export function composeSandboxDunningRetry(pool: Pool, config: StoreConfig) {
       await db.query('BEGIN');
       await db.query(`SELECT id FROM public.subscriptions WHERE id=(
         SELECT subscription_id FROM public.subscription_renewal_operations WHERE id=$1) FOR UPDATE`, [operationId]);
-      const current = (await db.query(`SELECT page.cycle_snapshot, o.id, now()::text AS at
+      const current = (await db.query(`SELECT page.cycle_snapshot, o.id
         FROM public.subscription_renewal_operations page
         JOIN public.subscription_retry_obligations o ON o.renewal_operation_id=page.id AND o.subscription_id=page.subscription_id
         JOIN public.subscription_dunning_cases c ON c.id=o.case_id AND c.retry_attempt=o.retry_attempt
@@ -177,15 +177,25 @@ export function composeSandboxDunningRetry(pool: Pool, config: StoreConfig) {
       if (!mandate.authorized || !mandate.methodEvidenceRef || mandate.authorizationRef !== snapshot.authorizationRef
         || mandate.paymentMethodRef !== request.paymentMethodRef) return refused('starter_dunning_retry_not_due');
       sandbox.policy.validateInput(request);
+      const at = (await db.query('SELECT clock_timestamp()::text AS at')).rows[0].at;
       const prepared = await store.prepare(operationId, prepareKey, {
         paymentIntentId: row.settlementIntentId, orderRef: row.orderId, paymentMethodRef: mandate.paymentMethodRef,
         methodEvidenceRef: mandate.methodEvidenceRef,
         amountMinor: request.amountMinor, currency: request.currency, idempotencyKey: request.executionIdempotencyKey,
         providerIdempotencyKey: request.externalIdempotencyKey, providerRequestFingerprint: request.requestFingerprint,
-      }, current.at);
-      if (!prepared.execute || prepared.obligationId !== current.id || prepared.attemptSequence !== row.externalAttemptSequence + 1
-        || !(await db.query('SELECT public.subscription_retry_job_claim_readback($1,$2,$3) AS deadline',
-          [current.id, prepared.attemptSequence, current.at])).rows[0]?.deadline) return refused('starter_dunning_retry_unconfirmed');
+      }, at);
+      if (!prepared.execute || prepared.obligationId !== current.id || prepared.attemptSequence !== row.externalAttemptSequence + 1)
+        return refused('starter_dunning_retry_unconfirmed');
+      const claim = await db.query('SELECT public.subscription_retry_job_claim_readback($1,$2,clock_timestamp())::text AS deadline',
+        [current.id, prepared.attemptSequence]);
+      // Prepare locks the reservation and its stock rows. Both it and the lease claim can wait.
+      const check = await db.query(`SELECT count(*)=count(s.stale_after) AND min(s.stale_after)>clock_timestamp()
+          AND $2::timestamptz>clock_timestamp() AS fresh
+        FROM public.fulfillment_inventory_reservations r
+        JOIN public.fulfillment_inventory_reservation_lines l ON l.reservation_id=r.id
+        LEFT JOIN public.fulfillment_stock_current s ON s.source_key=r.source_key AND s.sku=l.sku
+        WHERE r.renewal_operation_id=$1 AND r.status='committed'`, [operationId, claim.rows[0]?.deadline]);
+      if (check.rows[0]?.fresh !== true) return refused('starter_dunning_retry_unconfirmed');
       await db.query('COMMIT');
       // A lost reply leaves a prepared claim. Never dispatch a second time.
       await sandbox.retry.payments.execute(request);
