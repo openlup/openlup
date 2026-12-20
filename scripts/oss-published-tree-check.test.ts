@@ -9,7 +9,7 @@ import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { resolvePublicTypecheckArgs, runPublicTypecheckProjects } from "./oss-public-typecheck.ts";
 
@@ -663,6 +663,7 @@ describe("complete public CI", () => {
       'node --experimental-strip-types scripts/packages/guide-tutorial.ts --page packages/core/docs/guide/start/tutorial.md --packages "$RUNNER_TEMP/package-gates" --database-url "postgresql://postgres@127.0.0.1:$OPENLUP_PROOF_SERVICE_PORT/postgres"',
       "docker rm --force install-proof-postgres",
     ]);
+    expect(workflowJob("install-packages")).toContain("          fetch-depth: 0\n");
   });
   it("partitions complete root discovery across exactly ten independent runners and fails closed", () => {
     const prep = workflowJob("test-prep");
@@ -670,13 +671,13 @@ describe("complete public CI", () => {
     expect(shard).toContain("name: test-full-shard (${{ matrix.shard }}/10)");
     const eventFence = workflowJob("dco").split("\n").find(line => line.startsWith("    if:"))!;
     const pgtapFence = eventFence.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.scope-gate.outputs.run_pgtap != 'false' && ");
-    const prepFence = eventFence.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.reuse-gate.outputs.reuse != 'true' && ");
+    const prepFence = eventFence.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && ");
     const shardFence = eventFence.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.reuse-gate.outputs.reuse != 'true' && needs.test-prep.result == 'success' && ");
-    expect(prep).toContain("needs: [reuse-gate]");
+    expect(prep).toContain("needs: [reuse-gate, scope-gate]");
     expect(prep.split("\n").find(line => line.startsWith("    if:"))).toBe(prepFence);
     expect(prep).toContain("          fetch-depth: 0\n");
     expect(prep).toContain("          cache: npm\n");
-    expect(prep).toContain("        env:\n          OPENLUP_VITEST_EXCLUDE_FILE: ${{ github.workspace }}/.context/scratch/ci-test-exclude.txt");
+    expect(prep).toContain("        env:\n          OPENLUP_VITEST_EXCLUDE_FILE: ${{ github.workspace }}/.context/scratch/ci-test-exclude.txt\n          OPENLUP_CI_DEDUP_PACKAGE_TESTS: ${{ needs.scope-gate.outputs.run_package_gates == 'true' && '1' || '0' }}");
     expect(prep).toContain("uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9");
     expect(prep).toContain("name: test-prep\n");
     const planStep = prep.split(/(?=^ {6}- )/mu).find(step => /run: node scripts\/ci-vitest-shard\.mjs/u.test(step));
@@ -881,7 +882,7 @@ describe("complete public CI", () => {
     expect(workflowCommands(fixture).at(-1)).toBe('node --experimental-strip-types scripts/starter-browser-ci.mjs --manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --tier fixture');
   });
   it("runs package proof, root shards and database diagnostics independently", () => {
-    expect(workflowJob("test-prep")).toContain("    needs: [reuse-gate]\n");
+    expect(workflowJob("test-prep")).toContain("    needs: [reuse-gate, scope-gate]\n");
     for (const name of ["install-pack", "pgtap"]) expect(workflowJob(name)).toContain("    needs: [reuse-gate, scope-gate]\n");
     for (const name of ["install-packages", "install-starter", "install-browser", "install-fixture", "lookup-matrix"]) expect(workflowJob(name)).toContain("    needs: [install-pack]\n");
     expect(workflowJob("test-full-shard")).toContain("    needs: [reuse-gate, test-prep]\n");
@@ -937,12 +938,18 @@ describe("complete public CI", () => {
       .map((command: string) => command === "npm run release:check" ? "npm run release:admission" : command));
     for (const directory of ["packages/outbox", "packages/platform"]) expect(JSON.parse(readFileSync(join(ROOT, directory, "package.json"), "utf8")).scripts["ci:required"]).toBe("npm run test:coverage && npm run test:consumer");
     const { createVitest } = await import("vitest/node");
-    const root = await createVitest("test", { root: ROOT, watch: false });
+    // Clear any ambient CI shard exclusion file so root discovery proves the unscoped config collects packages/outbox.
+    vi.stubEnv("OPENLUP_VITEST_EXCLUDE_FILE", "");
+    let root: Awaited<ReturnType<typeof createVitest>> | undefined;
     try {
+      root = await createVitest("test", { root: ROOT, watch: false });
       const selected = await root.globTestSpecifications(["packages/outbox"]);
       expect(selected.some(({ moduleId }) => moduleId.endsWith("packages/outbox/test/packageContract.test.ts"))).toBe(true);
       expect((await root.globTestSpecifications(["packages/core"])).length).toBe(0);
-    } finally { await root.close(); }
+    } finally {
+      await root?.close();
+      vi.unstubAllEnvs();
+    }
     const standalone = await createVitest("test", { root: join(ROOT, "packages/core"), config: join(ROOT, "packages/core/vitest.config.ts"), watch: false });
     try {
       const files = (await standalone.globTestSpecifications()).map(({ moduleId }) => moduleId);
@@ -1097,7 +1104,7 @@ describe("the workflow stays in step with what it claims to run", () => {
     expect(workflow.split("\n").filter((line) => line === packConsumerPredicate)).toHaveLength(1);
     expect(workflow.split("\n").filter((line) => line === browserConsumerPredicate)).toHaveLength(2);
     expect(workflow.split("\n").filter((line) => line === reusePredicate)).toHaveLength(1);
-    expect(workflow.split("\n").filter((line) => line === packPredicate)).toHaveLength(1);
+    expect(workflow.split("\n").filter((line) => line === packPredicate)).toHaveLength(2);
     expect(workflow.split("\n").filter((line) => line === pgtapPredicate)).toHaveLength(1);
     expect(workflow.split("\n").filter((line) => line === managedServicesPredicate)).toHaveLength(1);
     expect(workflow.split("\n").filter((line) => line === blobS3Predicate)).toHaveLength(1);
