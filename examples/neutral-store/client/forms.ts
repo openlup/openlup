@@ -133,6 +133,7 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
     event.preventDefault();
     if (inFlight || submit.disabled || submit.getAttribute('aria-disabled') === 'true' || !form.isConnected || !form.reportValidity()) return;
     const requestGeneration = ++generation;
+    const submittedWithFocus = document.activeElement === submit;
     const current = () => form.isConnected && generation === requestGeneration;
     void (async () => {
       let values: ActionInput = {};
@@ -201,7 +202,14 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
         if (result.ok) {
           for (const { spec, control } of controls) if (spec.type === 'password') control.value = '';
           options.onSuccess?.(result.value);
-        } else options.onFailure?.(result.code);
+        } else {
+          options.onFailure?.(result.code);
+          // Disabling a focused submit button can drop focus back to the document.
+          if (submittedWithFocus && current() && document.activeElement === document.body) {
+            output.tabIndex = -1;
+            output.focus();
+          }
+        }
       } catch {
         if (current()) output.replaceChildren(refusal(context, 'starter_transport_unavailable'));
       } finally {

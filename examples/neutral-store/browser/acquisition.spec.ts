@@ -1470,9 +1470,20 @@ for (const locale of market.locales) {
     await section.getByRole('button', { name: copy[locale].save, exact: true }).click();
     await expect(section.locator('[name=firstName]')).toHaveValue('Example Name');
     await expect(section.locator('[name=phone]')).toHaveValue('+999123456789');
-    await section.locator('[name=firstName]').fill('x'); await section.getByRole('button', { name: copy[locale].save, exact: true }).click();
+    const save = section.getByRole('button', { name: copy[locale].save, exact: true });
+    await section.locator('[name=firstName]').fill('x');
+    await save.press('Enter');
     await expect(section.locator('.action-result')).toContainText('starter_input_invalid');
     await expect(section.locator('[name=firstName]')).toHaveValue('x');
+    await expect(section.locator('.action-result')).toBeFocused();
+    const phone = section.locator('[name=phone]');
+    await page.route('**/api/actions/account.profile', async route => {
+      await phone.focus();
+      await route.continue();
+    }, { times: 1 });
+    await save.press('Enter');
+    await expect(section.locator('.action-result')).toContainText('starter_input_invalid');
+    await expect(phone).toBeFocused();
     expect((await call(page, 'account.profile', { email: 'different@example.test' })).code).toBe('starter_input_invalid');
     const key = randomUUID(); expect((await call(page, 'account.profile', { firstName: 'Recorded' }, key)).ok).toBe(true);
     expect((await call(page, 'account.profile', { firstName: 'Current', phone: null })).ok).toBe(true);
