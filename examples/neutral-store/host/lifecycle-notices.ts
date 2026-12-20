@@ -28,7 +28,7 @@ async function deliverNotice(email: StoreEmailDelivery | undefined, message: Sto
   return { deliveryReference: captured };
 }
 
-/** Native subscription notices have one owner; the separate outbox host selects only paid-order mail. */
+/** Native subscription notices run separately from the order and post-purchase outbox handlers. */
 export function createLifecycleNoticeHost(input: {
   config: StoreConfig; publicOrigin: string;
   withTransaction<T>(work: (db: Executor) => Promise<T>): Promise<T>;

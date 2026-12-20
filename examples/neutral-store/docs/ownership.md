@@ -307,6 +307,37 @@ live under `.context/care-browser`, never in the archive. It owns and removes
 only its newly created containers and child processes. The installed package
 migration runner owns the database schema; no starter migration or grant is added.
 
+### Operator subscription changes
+
+Sign in as an admin and open **Customers & Subscriptions**. Select the
+subscription by ID, enter the reason for the customer record and confirm
+cancellation separately. Pause is indefinite in the drawer. Resume requires
+a usable saved payment method. A date change uses UTC, respects the edit
+window and cannot advance the current or delivery-protected date.
+Cancellation stops future renewals and does not refund paid orders.
+
+Update custom clients with the host. Read `operator.customerDetail` and send
+the selected `subscriptionId`, its opaque `revision` and a nonblank `reason`
+with `operator.subscriptionPause`, `operator.subscriptionResume`,
+`operator.subscriptionCancel` or `operator.subscriptionNextDate`.
+Cancellation requires `confirmed: true`. A date change requires an ISO
+`nextCycleAt` with an offset. Optional `pauseDays` must match the configured
+day preset. Older requests without the revision fail with `starter_input_invalid`.
+
+- After a lost reply, retry the same body and `Idempotency-Key` as the same
+  admin. While you stay in **Customers & Subscriptions**, reopen the original
+  customer's drawer to retry, even if you inspected another customer.
+  The command owner records the operator separately from the buyer.
+  A replay reports the original result. A same-day no-op reports `updated: false`.
+- On `starter_subscription_stale`, reread the subscription, review the
+  change again and use a new key. For a payment block, check the current
+  attempt and the saved method before deciding how to proceed.
+
+From the OpenLup source root, recheck with
+`npm --prefix . run test:hosted -- tests/postgres/omsControlPlaneNative.test.ts`.
+This uses a disposable PostgreSQL database and captured notices. The fixture
+preview checks the drawer and retry request only.
+
 ## Account, checkout and parcel controls
 
 `owned/acquisition-policy.ts` owns account validation, fictional phone and checkout
@@ -345,11 +376,50 @@ available to resolve pending requests.
 
 `host/paid-mail.ts` additionally owns a separate bounded checkout-recovery entry
 using the native job lease, producer and scoped outbox authorization. It registers
-recovery, initial payment decline, checkout expiry and confirmed order
-cancellation handlers. Paid receipts and subscription notices run separately. Captures are generated
-private state, never tracked configuration or served assets. When the schedule has a
-first wave, a captured send's native profile receipt gates the final wave; an
-enqueue or skipped send does not. A last-only schedule has no predecessor gate.
+checkout reminders, initial declines, expiry and confirmed order cancellation.
+Paid receipts, post-purchase mail and subscription notices run separately. Captures are generated
+private state, never tracked configuration or served assets.
+
+### Checkout reminders
+
+Run `./lifecycle checkout-recovery --configuration supplements --preview` offline
+to see the owned schedule, activity window and first-send requirement. The preview
+does not inspect orders, write a receipt or contact a provider. Edit
+`checkoutRecoveryReminders` in `owned/store.config.ts` for new episodes.
+Install the revision before dispatch. The worker checks for drift unless the
+database owns settings. Existing episodes retain their pinned hours. Keep the
+last payment wave inside the checkout lifetime in `owned/acquisition-policy.ts`.
+The preview compares against this overall lifetime. Inventory can expire first.
+The shipped one-time order reserves stock for 30 minutes. Its expiry sweep
+precedes the 1-hour and 20-hour waves, so neither pending reminder reaches
+that order. Do not extend a stock hold just to send a reminder.
+
+`host/checkout-reminders.ts` and `host/paid-mail.ts` apply the following rules.
+
+- A draft without a settlement intent cannot receive a payment reminder.
+  Draft marketing stays disabled. Enabling it would require verified permission
+  for the recipient and purpose, a current suppression check and a separate
+  marketing sender. The configured draft hours alone have no sending effect.
+- For an unpaid order, a requested buyer or operator link or an earlier link
+  revocation takes precedence over automatic reminders for that order. A queued
+  or recent decline notice also suppresses the competing reminder. The native
+  authorizer checks active payment and recent activity again before dispatch.
+- The first and last waves use the original order and the native episode limit.
+  A configured first wave must have confirmed evidence in the same delivery
+  profile. Capture cannot qualify a test send. Changing the test mailboxes
+  changes the profile. A last-only schedule needs no predecessor.
+- An expired keyed selection cannot be recreated from a link. A current link
+  prompts a fresh review after confirmed non-settlement. An unresolved payment
+  leaves the buyer with the account status check.
+
+`mail-status` reports automated waves by stage and outcome. `paidAfterWave`
+counts an order once under its latest confirmed wave if payment followed that
+confirmation. This measures timing only. Capture and test acceptance provide
+no evidence of an inbox delivery or a causal effect on purchases.
+Before the starter separated test mailboxes, both modes used the
+`starter_capture` profile. The report groups those historical receipts under
+`captured`. Check the original transport receipt before attributing an older
+send to a test mailbox.
 
 Human admins require the documented owner-provisioned Commerce operator row for
 parcel operations, plus the separate communications roster for operator links.
@@ -373,7 +443,32 @@ Edit localized paid subjects and labels in `owned/renewal-copy.ts`.
 | Recovery waves, initial declines, checkout expiry and confirmed order cancellation | `host/paid-mail.ts` via `checkout-recovery` | Private capture or one test recipient |
 | Subscription changes, reminders, method warnings, stock delays and operator escalation | `host/lifecycle-notices.ts` via `care` | Private capture by default or one test recipient |
 | Dunning, recovery links for unpaid renewals and winback | `host/lifecycle-notices.ts` and `host/operator-recovery.ts` | Private capture and native receipts |
-| Shipment, return and refund notices | Paid handler refuses these methods | Unmounted |
+| Parcels, returns, confirmed refunds and available documents | `host/post-purchase-mail.ts` via `renewal` | Private capture or one test recipient |
+
+The post-purchase handlers check the sales channel's buyer communication owner.
+A channel-owned notice settles with `skipped: channel_owns_buyer_comms`.
+Keep the private mailbox and delivery receipts when switching modes. Redelivery
+of an accepted or captured event does not send another copy.
+
+The starter consumes shipment dispatch and delivery, return decisions and
+`commerce.order.refund_processed`. An internal hold, manual refund mark or
+return approval cannot confirm a payment. The starter does not produce the
+following controlled events automatically. For local simulations, include
+`orderUuid` in the payload. For `commerce.return.*` events, set the outbox
+`aggregate_type` to `commerce_return` and `aggregate_id` to `returnRequestId`.
+For the other notices below, use `commerce_order` and `orderUuid`.
+Supply the matching facts for each notice.
+
+- For each parcel, include `shipmentUuid` and `trackingNumber`. A tracked delivery
+  or exception needs a matching tracking operation on that shipment. For a
+  customer-visible exception, set `customerNotification` to `shipment_exception`.
+- For `commerce.return.received`, include the `returnRequestId` of a physical receipt.
+- For a partial `commerce.order.refund_processed`, include `returnRequestId`,
+  `refundEvidenceVersion` set to `provider-refund.v2`, `refundCents` and `currency`.
+  The settled amount and paid quantities must match exactly one approved partial
+  refund request. Ambiguous matches produce no notice.
+- For `accounting.document.available`, include a `documentRef` the account can
+  download. The notice omits the file and download ticket.
 
 The host reads the email mode at startup. The `renewal`, `care` and
 `checkout-recovery` commands read it on each invocation. Keep them aligned.
@@ -449,7 +544,11 @@ Keep the same sender and approved test recipient to inspect that pair's
 observations and last successful poll even after disabling the sender.
 A missing pair sets `bindingSelected` to false. A null last success time
 means no successful run was observed. Compare it with the cadence of your
-own scheduler. Inspect older pairs separately after a configuration change.
+own scheduler. After removing or changing the pair, check
+`unmatchedOutstanding` and `oldestUnmatchedAt` for unresolved receipts
+outside the selection, including unknown and ambiguous results. Restore
+the original pair to inspect those observations. Reconciliation only
+polls the selected pair.
 
 To poll, export `readOwnedTestEmailStatus(messageId, signal)` from
 `owned/email-transport.ts`. Use the same test account as the sender.
@@ -463,12 +562,23 @@ return { ok: true, httpStatus: 200, messageId: record.id,
 
 Map status to `sent`, `delayed`, `delivered`, `bounced`, `complained`,
 `failed` or null for a pending read. Return `ok: false` and the actual
-HTTP status on a failed lookup. Schedule `./lifecycle mail-reconcile` in
-test mode with the same runtime arguments. No scheduler starts by itself.
-A pass claims one lease, registers up to 20 accepted receipts and polls up
-to 20 pending IDs within a 30-second read budget. A missing reader refuses
-with `email_observation_binding_required`. Failed lookups exit nonzero.
-Three consecutive missing responses leave an unknown outcome for review.
+HTTP status on a failed lookup, for example `{ ok: false, httpStatus: 404 }`.
+
+Schedule `./lifecycle mail-reconcile` in test mode with the same runtime
+arguments. No scheduler starts by itself. A pass claims one lease,
+registers up to 20 accepted receipts and polls up to 20 pending IDs.
+Each read has 1.5 seconds within the 30-second read budget. A missing
+reader refuses with `email_observation_binding_required`.
+
+Failed lookups exit nonzero and leave other IDs eligible for polling.
+Check the account and reader mapping for `mismatches`, and the database
+and receipt references for `registrationFailures`. Three consecutive
+missing responses leave an unknown outcome for review. If the provider
+reuses an ID within the pair, `ambiguousReceipts` counts all affected
+receipts. They appear as `ambiguous` even if an earlier read reported
+delivery. Compare the provider's records against the original message
+keys before acting. Keep delivery paused until the outcome is known.
+
 A terminal observation stops polling. Later feedback needs the separate
 native callback integration. Neither command can send a message.
 

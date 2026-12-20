@@ -1,0 +1,192 @@
+import type { SqlExecutor } from '@openlup/core/readiness';
+import { platformOwnsBuyerEmail, type OutboxEventRow, type OutboxHandler, type OutboxHandlerOutcome,
+  type TransactionalEmailPort, type TransactionalEmailSendOutcome } from '@openlup/platform/commerce';
+import { createOutboxOrderRefundedEmailHandler, createOutboxReturnApprovedEmailHandler,
+  createOutboxReturnRejectedEmailHandler, createOutboxShipmentDeliveredEmailHandler,
+  createOutboxShipmentDispatchedEmailHandler, createOutboxShipmentExceptionEmailHandler,
+  type CommerceEmailRuntime } from '@openlup/platform/commerce/server';
+import { createPostgresInvoiceAccountHistory } from '@openlup/platform/invoicing/postgres';
+import { formatCurrencyMinor } from '@openlup/platform/market-packs';
+import type { Locale, StoreConfig } from '../shared/config.ts';
+import { isPolish, resolveLocale } from '../shared/locales.ts';
+import type { StoreEmailDelivery } from './email-delivery.ts';
+import { checkoutContact, contactOrder, signedBody } from './order-mail.ts';
+import type { PrivateCapture } from './private-capture.ts';
+import { isUuid } from './recurring-fence.ts';
+
+// Only the financial event may bind the refund handler. The order status
+// event commerce.order.refunded is also possible without a money movement.
+const refunded = 'commerce.order.refund_processed';
+const received = 'commerce.return.received';
+const available = 'accounting.document.available';
+export const postPurchaseEvents = [refunded, received, available];
+const subjects = {
+  'commerce.shipment.dispatched': ['Parcel dispatched', 'Przesyłka nadana'],
+  'commerce.shipment.delivered': ['Parcel delivered', 'Przesyłka doręczona'],
+  'commerce.shipment.exception': ['Delivery problem', 'Problem z dostawą'],
+  'commerce.return.approved': ['Return approved', 'Zwrot zatwierdzony'],
+  'commerce.return.rejected': ['Return declined', 'Zwrot odrzucony'],
+  [received]: ['Returned items received', 'Zwrócone produkty dotarły do nas'],
+  [refunded]: ['Refund confirmed', 'Zwrot płatności potwierdzony'],
+  [available]: ['Document available in your account', 'Dokument dostępny na koncie'],
+} as const;
+const skip = (skipped: string): OutboxHandlerOutcome => ({ kind: 'processed', detail: { skipped } });
+const invalid: OutboxHandlerOutcome = { kind: 'discard', reason: 'invalid_post_purchase_event' };
+
+interface Dependencies {
+  executor: SqlExecutor;
+  config: StoreConfig;
+  capture: PrivateCapture;
+  delivery: StoreEmailDelivery;
+  runtime: Pick<CommerceEmailRuntime<Locale>, 'parseOutboxPayload' | 'resolveLocale' | 'mapSendOutcome'>;
+  emailPort: TransactionalEmailPort<Locale>;
+}
+
+// Settlement positions carry no return ID. Require exactly one matching
+// request and settlement pair before naming a return. Full refunds are cumulative.
+async function confirmedRefund(db: SqlExecutor, orderId: string, payload: OutboxEventRow['payload']) {
+  const request = payload.returnRequestId;
+  if (payload.refundEvidenceVersion !== 'provider-refund.v2' || !Number.isSafeInteger(payload.refundCents)
+    || Number(payload.refundCents) <= 0 || typeof payload.currency !== 'string'
+    || (request !== undefined && !isUuid(request))) return false;
+  const { rows } = await db.query(`SELECT 1 FROM public.commerce_orders o
+    JOIN public.commerce_settlement_intents i ON i.order_id=o.id AND i.status='settled'
+    WHERE o.id=$1 AND o.currency_code=$2 AND i.currency_code=o.currency_code
+      AND o.metadata->>'source' IS DISTINCT FROM 'admin_manual_refund'
+      AND CASE WHEN $4::uuid IS NULL THEN o.status='refunded' AND o.total_amount_minor=$3
+        AND public.commerce_order_provider_refund_evidence(o.id) @> jsonb_build_object(
+          'currency',o.currency_code,'refundCents',$3::bigint,'refundEvidenceVersion','provider-refund.v2')
+      ELSE public.payment_order_refund_balance(o.id)->>'status'='confirmed' AND (
+        SELECT array_agg(r.id)=ARRAY[$4::uuid]
+        FROM public.commerce_return_requests r, jsonb_array_elements(public.payment_order_refunds(o.id)) f
+        WHERE r.order_id=o.id AND r.requested_by=o.client_id AND r.status='approved'
+          AND r.refund_mode='partial' AND r.refund_amount_minor=$3
+          AND f->>'status'='settled' AND (f->>'amountMinor')::bigint=$3 AND f->>'currency'=o.currency_code
+          AND (SELECT jsonb_object_agg(p->>'sourceOrdinal',p->'quantity') FROM jsonb_array_elements(f->'positions') p)
+            = (SELECT jsonb_object_agg(ordinal,qty) FROM (
+              SELECT coalesce(item.source_line_ordinal,item.line_ordinal) AS ordinal,sum((l->>'quantity')::int) AS qty
+              FROM jsonb_array_elements(public.commerce_return_contents(r.id)->'lines') l
+              JOIN public.commerce_order_items item ON item.id=(l->>'orderItemId')::uuid
+              WHERE item.order_id=o.id GROUP BY 1) lines)
+      ) END`, [orderId, payload.currency, payload.refundCents, request ?? null]);
+  return rows.length === 1;
+}
+
+export function postPurchaseHandlers(input: Dependencies): OutboxHandler[] {
+  const { executor, config, capture, delivery } = input;
+  return (Object.keys(subjects) as (keyof typeof subjects)[]).map(eventType => ({
+    eventType, timeoutMs: 10_000,
+    async handle(row, signal) {
+      const p = row.payload, orderUuid = p.orderUuid, request = p.returnRequestId;
+      const isReturn = eventType.startsWith('commerce.return.');
+      if (row.event_type !== eventType || !isUuid(row.id) || !isUuid(orderUuid)
+        || (p.orderId !== undefined && p.orderId !== 'order_' + orderUuid)
+        || (isReturn ? row.aggregate_type !== 'commerce_return' || row.aggregate_id !== request || !isUuid(request)
+          : row.aggregate_type !== 'commerce_order' || row.aggregate_id !== orderUuid)) return invalid;
+      const order = (await executor.query(`SELECT o.source_kind,c.email,c.country,c.principal_id,s.buyer_comms_owner,root.id AS contact_id
+        FROM public.commerce_orders o ${contactOrder} JOIN public.clients c ON c.id=o.client_id
+        LEFT JOIN public.sales_channels s ON s.id=o.source_channel_id WHERE o.id=$1`, [orderUuid])).rows[0];
+      if (!order || typeof order.email !== 'string' || !order.email.trim()) return skip('recipient_unresolved');
+      if (order.source_kind !== 'storefront' && order.buyer_comms_owner !== 'platform'
+        && order.buyer_comms_owner !== 'channel') return skip('channel_policy_unknown');
+      if (!platformOwnsBuyerEmail({ sourceKind: String(order.source_kind), buyerCommsOwner: String(order.buyer_comms_owner) }))
+        return skip('channel_owns_buyer_comms');
+
+      const recipient = { email: order.email, firstName: null };
+      const original = await checkoutContact(capture, String(order.contact_id), recipient.email);
+      const locale = resolveLocale(original?.locale ?? input.runtime.resolveLocale(
+        typeof order.country === 'string' ? order.country : null), config.market);
+      const pl = isPolish(locale), subject = subjects[eventType][pl ? 1 : 0];
+      const orderId = 'order_' + orderUuid;
+      const lines = [subject, config.renewal.notices.copy[locale].paid.order + ' ' + orderId];
+      if (eventType.startsWith('commerce.shipment.')) {
+        if (eventType === 'commerce.shipment.exception' && p.customerNotification !== 'shipment_exception')
+          return skip('internal_fulfillment_hold');
+        if (!isUuid(p.shipmentUuid) || (p.trackingNumber !== undefined &&
+          (typeof p.trackingNumber !== 'string' || !/^[^\r\n]{1,160}$/u.test(p.trackingNumber)))) return invalid;
+        // A shipment can have several tracking numbers. Its arrival alone
+        // cannot establish which tracking number was delivered.
+        const trackingStatus = eventType === 'commerce.shipment.dispatched' ? null
+          : eventType === 'commerce.shipment.delivered' ? 'delivered' : 'exception';
+        const parcel = (await executor.query(`SELECT status,handed_over_at,delivered_at
+          FROM public.fulfillment_shipments s WHERE id=$1 AND order_id=$2 AND ($3::text IS NULL OR EXISTS (
+            SELECT FROM public.shipment_external_refs t WHERE t.shipment_id=s.id AND t.ref_role='tracking' AND t.external_id=$3
+              AND ($4::text IS NULL OR EXISTS (
+                SELECT FROM public.fulfillment_shipment_operations op WHERE op.order_id=s.order_id AND op.shipment_id=s.id
+                  AND op.operation_type='shipment_advanced' AND op.payload->>'status'=$4 AND op.payload->>'providerTrackingId'=$3))))`,
+        [p.shipmentUuid, orderUuid, p.trackingNumber ?? null, trackingStatus])).rows[0];
+        if (!parcel || (eventType === 'commerce.shipment.dispatched' && !parcel.handed_over_at)
+          || (eventType === 'commerce.shipment.delivered' && (parcel.status !== 'delivered' || !parcel.delivered_at))
+          || (eventType === 'commerce.shipment.exception' && parcel.status !== 'exception')) return skip('parcel_unconfirmed');
+        lines.push((pl ? 'Przesyłka ' : 'Parcel ') + (p.trackingNumber ?? p.shipmentUuid));
+      } else if (isReturn) {
+        const ret = (await executor.query(`SELECT r.status,public.commerce_return_contents(r.id) AS contents
+          FROM public.commerce_return_requests r JOIN public.commerce_orders o ON o.id=r.order_id
+          WHERE r.id=$1 AND r.order_id=$2 AND r.requested_by=o.client_id`, [request, orderUuid])).rows[0];
+        const facts = ret?.contents as { receivedAt: string | null; lines: { sku: string | null; quantity: number }[] } | undefined;
+        if (!facts?.lines.length || (eventType === received ? !facts.receivedAt : eventType !== 'commerce.return.' + ret?.status))
+          return skip('return_unconfirmed');
+        lines.push((pl ? 'Zgłoszenie ' : 'Request ') + request,
+          ...facts.lines.map(line => (line.sku ?? config.renewal.notices.copy[locale].paid.item) + ' × ' + line.quantity));
+      } else if (eventType === refunded) {
+        if (!await confirmedRefund(executor, orderUuid, p)) return skip('refund_unconfirmed');
+        if (request) lines.push((pl ? 'Zgłoszenie ' : 'Request ') + request);
+      } else {
+        const sandbox = config.documents.sandbox;
+        if (!isUuid(p.documentRef) || !isUuid(order.principal_id) || !sandbox.enabled) return skip('document_unavailable');
+        const ticket = await createPostgresInvoiceAccountHistory(executor).resolveDownload({
+          accountRef: order.principal_id, orderId: orderUuid, documentRef: p.documentRef });
+        if (ticket.kind === 'unknown') return { kind: 'retry', reason: 'starter_document_access_unknown' };
+        if (ticket.kind !== 'authorized' || ticket.identity.providerRef !== sandbox.providerRef) return skip('document_unavailable');
+        lines.push((pl ? 'Dokument ' : 'Document ') + p.documentRef);
+      }
+
+      // Each closure belongs to one outbox invocation. The installed ports
+      // carry the order but omit the parcel and request from their send inputs.
+      const messageKey = 'post-purchase:' + row.id;
+      const prior = await delivery.read(messageKey);
+      if (prior && prior.state !== 'accepted') return { kind: 'retry', reason: 'starter_post_purchase_' + prior.state };
+      if (prior || await capture.read(messageKey) !== null)
+        return { kind: 'processed', detail: { dedupe: 'email_already_sent' } };
+      async function send(amount?: string | null): Promise<TransactionalEmailSendOutcome> {
+        const message = { messageKey, subject, body: signedBody(config, [...lines, ...(amount ? [amount] : [])].join('\n')),
+          templateReference: `template:${eventType}:${locale}`, recipient: recipient.email };
+        const result = await delivery.send(message, () => capture.writeOnce(messageKey, message), signal);
+        const ok = result.state === 'accepted' || result.state === 'captured';
+        return { ok, messageId: ok ? messageKey : null, httpStatus: ok ? 200 : 0, aborted: signal.aborted,
+          providerError: ok ? null : 'starter_post_purchase_' + result.state };
+      }
+      const runtime: CommerceEmailRuntime<Locale> = {
+        ...input.runtime, resolveLocale: () => locale, genericItemLabel: () => config.renewal.notices.copy[locale].paid.item,
+        formatMoney: (value, currency) => formatCurrencyMinor(value, { currency, locale }),
+        providerOwnsDeliveredNotification: () => false, presentPaidOrder: () => null,
+        normalizeCarrierKind: () => null, carrierTrackingUrl: () => null, legacyTrackingUrl: () => null,
+        createTransactionalEmailHandler: spec => ({ eventType: spec.eventType, timeoutMs: spec.timeoutMs,
+          async handle(event, abort) {
+            const parsed = runtime.parseOutboxPayload(spec.schema, event.payload);
+            if (!parsed.ok) return parsed.outcome;
+            const to = await spec.recipientPort.resolve(spec.resolveKey(parsed.data), abort);
+            if (!to) return skip('recipient_unresolved');
+            return runtime.mapSendOutcome(await spec.send({ row: event, payload: parsed.data, recipient: to, signal: abort }));
+          } }),
+      };
+      if (eventType === received || eventType === available) return runtime.mapSendOutcome(await send());
+      const deps = { runtime, recipientPort: { resolve: async () => recipient },
+        emailPort: { ...input.emailPort, findExistingSend: async () => false,
+          sendOrderRefundedNotice: ({ amountLabel }) => send(request ? amountLabel
+            : (pl ? 'Łączna kwota zwrotów ' : 'Total refunded ') + amountLabel),
+          sendShipmentDispatchedNotice: () => send(), sendShipmentDeliveredNotice: () => send(),
+          sendShipmentExceptionNotice: () => send(), sendReturnApprovedNotice: () => send(), sendReturnRejectedNotice: () => send(),
+        } satisfies TransactionalEmailPort<Locale> };
+      const handler = {
+        'commerce.shipment.dispatched': createOutboxShipmentDispatchedEmailHandler,
+        'commerce.shipment.delivered': createOutboxShipmentDeliveredEmailHandler,
+        'commerce.shipment.exception': createOutboxShipmentExceptionEmailHandler,
+        'commerce.return.approved': createOutboxReturnApprovedEmailHandler,
+        'commerce.return.rejected': createOutboxReturnRejectedEmailHandler,
+        [refunded]: createOutboxOrderRefundedEmailHandler,
+      }[eventType](deps);
+      return handler.handle({ ...row, payload: { ...p, orderId } }, signal);
+    },
+  }));
+}

@@ -313,10 +313,13 @@ privately, including a size-aware parcel note where applicable. It starts no
 scheduler. Subscription notices have a separate entry.
 
 In starters with the email test adapter, `OPENLUP_EMAIL_MODE=test` can send
-real paid receipts to one approved address. See “Email delivery and preview”
-in the starter ownership guide before opting in. The factory defaults
-to no sender. Missing test settings or a missing sender pause paid mail.
-Set `OPENLUP_EMAIL_MODE=disabled` to leave queued receipts untouched.
+real sign-in and order mail to one approved address. The renewal pass also
+selects parcel, return, confirmed refund and document availability notices.
+For the events that need simulation and the required test settings, see
+“Email delivery and preview” in the starter ownership guide. The factory
+defaults to no sender. Missing test settings or a missing sender pause these
+messages. Set `OPENLUP_EMAIL_MODE=disabled` to leave queued mail untouched.
+Subscription notices keep their separate local capture.
 
 Shipping fee and free-delivery threshold are owned offer values passed to the
 native shipping policy. Purchase retains the accepted shipping agreement for

@@ -22,7 +22,7 @@ type Payment = (orderId: string, at: string, total: number, currency?: string, p
   refund(status: "partially_refunded" | "refunded", amount: number, label: string, key?: string, observation?: Record<string, unknown> | null): Promise<unknown>;
 }>;
 
-export async function providerPayment(env: LifecycleInstallation, orderId: string, at: string, total = 190, currency = "XXX", profile?: PaymentProviderProfile) {
+export async function providerPayment(env: Pick<LifecycleInstallation, "runtime">, orderId: string, at: string, total = 190, currency = "XXX", profile?: PaymentProviderProfile) {
   const channel = profile?.provider ?? "synthetic-provider";
   const cumulative = profile?.refund_kind === "cumulative-snapshot";
   function snapshot(amount: number) {
@@ -81,7 +81,7 @@ export async function providerPayment(env: LifecycleInstallation, orderId: strin
   return { capture, refund, dispute, intentId, attempt, fingerprint: createHash("sha256").update(settled.external_ref ?? settled.id).digest("hex") };
 }
 
-export function harness(env: LifecycleInstallation, orderId: string, loseResponse = false, priorCalls = 0) {
+export function harness(env: Pick<LifecycleInstallation, "runtime">, orderId: string, loseResponse = false, priorCalls = 0) {
   const calls: PaymentRefundCreateRequest[] = [];
   const capabilities = { providerKind: "synthetic-provider", supportedCurrencies: ["XXX", "XTS", "USD"],
     refundCreate: "supported", refundObservation: "supported" } as const;

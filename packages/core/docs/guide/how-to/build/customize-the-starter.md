@@ -1575,9 +1575,9 @@ From the application directory, load the recorded project name and set
 
 | Command | Work selected |
 | --- | --- |
-| `docker compose --project-name "$PROJECT" exec -T application ./lifecycle renewal --configuration "$CONFIGURATION"` | Drain paid-order mail, then attempt a bounded sandbox renewal pass when enabled. |
+| `docker compose --project-name "$PROJECT" exec -T application ./lifecycle renewal --configuration "$CONFIGURATION"` | Drain receipts and post-purchase notices, then attempt a bounded sandbox renewal pass when enabled. |
 | `docker compose --project-name "$PROJECT" exec -T application ./lifecycle care --configuration "$CONFIGURATION"` | Run auto-resume, subscription notices and winback when care is enabled. |
-| `docker compose --project-name "$PROJECT" exec -T application ./lifecycle checkout-recovery --configuration "$CONFIGURATION"` | Reconcile reminders, enqueue eligible waves, expire checkouts and process recovery mail. |
+| `docker compose --project-name "$PROJECT" exec -T application ./lifecycle checkout-recovery --configuration "$CONFIGURATION"` | Reconcile reminders, enqueue eligible waves, expire checkouts and process reminders, initial declines, expiry and cancellation mail. |
 
 For a nondefault local port, add `--port "$OPENLUP_STARTER_PORT"` to `care`
 and `checkout-recovery` so locally generated links use that port. A configured
@@ -1589,8 +1589,9 @@ with the same `--configuration "$CONFIGURATION"` and its existing restricted
 `--database-url "$RUNTIME_URL"` binding. Select one command per invocation.
 By default, messages are captured locally. This does not establish delivery.
 With the [opt-in email test adapter](../../concepts/starter-ownership.md#paid-order-messages-and-shipping),
-`renewal` can send real paid receipts to one approved address, including
-when you pass `--diagnostics`. That option runs the pass and reports
+both `renewal` and `checkout-recovery` can send real order mail to one approved
+address. The host can also send sign-in messages to that address.
+Invoking `renewal` with `--diagnostics` still runs the pass and reports
 `paidMail.emailMode` and any configuration error in `paidMail.emailIssue`.
 The same test route applies to subscription changes, upcoming reminders,
 payment method warnings, stock delays and operator escalation in `care`.
@@ -1605,7 +1606,7 @@ entries or refuses with `starter_database_retry_budget`: database guards exhaust
 on attempt four. This does not install a provider ladder; provider-recorded
 failures retain the SQL default `[24,72,168]` hours described under
 [durable retry timing](../../concepts/subscriptions.md#durable-retry-timing).
-Renewal is disabled by default. Paid-order mail runs in either configuration.
+Renewal is disabled by default. Receipts and post-purchase mail run in either configuration.
 From the application directory, find the owned switch with
 `npm run settings -- list --goal 'enable scheduled sandbox subscription renewal' --json`.
 Use `npm run settings -- show renewal.enabled --json` to check the selected

@@ -107,6 +107,7 @@ export async function inspectRecovery(configuration: string, token: string, orde
 
   // The host can admit a replacement even when the ordinary order read refuses an expired link.
   const recovery = await actWithNewKey('checkout.recovery', { token, action: 'inspect' });
+  if (!recovery.ok && recovery.code === 'starter_recovery_payment_unresolved') return recovery;
   if (recovery.ok && isRecord(recovery.value)) {
     const value: Record<string, unknown> = recovery.value;
     if (value.terminalStatus === 'paid' && typeof value.latestOrderRef === 'string') {

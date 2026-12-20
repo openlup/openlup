@@ -354,8 +354,10 @@ real-HTTP proofs. Separate local real-browser evidence passes the unchanged
 required journey and recovery checks in both configurations; those browser runs
 are not a committed root-job witness.
 
-`host/native-composition.ts` writes the private captured mailbox to
+By default `host/order-mail.ts` writes sign-in messages to
 `/application/.context/captured-messages/identity.jsonl` as `node`, mode 0600.
+The [opt-in test adapter](docs/ownership.md#email-delivery-and-preview) instead
+sends sign-in mail to the approved address.
 
 The native action bindings are `auth.verify`, `auth.callback` and `auth.operator`;
 there is no public operator bootstrap. `host/sessions.ts` limits opaque sessions
@@ -376,6 +378,13 @@ invitations and staff removal. The native starter keeps those writes unavailable
 until connected. To disable one, remove its binding, restart and reload the
 workspace. Check that the corresponding control explains why it is unavailable.
 The fixture simulates these integrations.
+
+The communications tab lists shared events for inspection. Event processing
+does not establish email delivery. Verify receipt with the provider for the
+same message. This view cannot preview or send a message again.
+Older clients receive `starter_template_preview_unavailable` or
+`starter_outbox_read_only`. Refresh the tab to recheck event status. Never
+reset a business event to repeat an email.
 
 A connected `retryDunning` handler must claim the attempt through
 `subscription_retry_prepare` with the supplied `prepareKey`. Queue work only
@@ -435,7 +444,7 @@ After Activation, `catalogue:apply` verifies live prices. Use `npm run catalogue
 
 ### Read the private demonstration mailbox
 
-Use a separate private terminal in the same Compose project to find the newest
+In capture mode, use a private terminal in the same Compose project to find the newest
 operator sign-in message for the invited administrator.
 
 ```sh
@@ -886,8 +895,9 @@ handler below does not dispatch subscription notices. Signed opt-out retains its
 
 The Compose renewal invocation mounts the package’s paid-order email
 handler through [the paid-mail host](host/paid-mail.ts). With the recorded project and selected configuration, run
-`docker compose --project-name "$PROJECT" exec -T application ./lifecycle renewal --configuration "$CONFIGURATION"`. Only
-`commerce.order.paid.email` is claimable. Other known event types stay untouched.
+`docker compose --project-name "$PROJECT" exec -T application ./lifecycle renewal --configuration "$CONFIGURATION"`.
+The pass handles `commerce.order.paid.email` and selected
+[post-purchase notices](host/post-purchase-mail.ts).
 The Core vocabulary includes the sibling `commerce.settlement.settled` fact.
 It stays pending without a handler or message record and cannot block the paid
 receipt even when it sorts first on the same order aggregate. This uses the
@@ -903,8 +913,8 @@ for the optional single-recipient test route and producer inventory.
 Subject and summary labels live in the per-locale `paid` values in
 [owned notice copy](owned/renewal-copy.ts). Locale selection uses the same
 `renewal.notices.locale` and `countryLocales` as subscription notice copy.
-Copy for every configured locale must be complete and nonempty. All other email
-send methods refuse with `starter_paid_mail_method_not_selected`.
+Copy for every configured locale must be complete and nonempty. The paid receipt
+port refuses unrelated methods with `starter_paid_mail_method_not_selected`.
 
 ## Subscription care candidate
 
@@ -976,8 +986,10 @@ a delivery claim.
 `host/paid-mail.ts` composes the native job lease, first/final wave producer,
 canonical expiry and initial-checkout sweeps, reconciliation and the existing
 outbox handlers. Private messages reuse the atomic local capture protocol.
-When the schedule has a first wave, only its confirmed capture in the selected
-profile qualifies the final wave; a last-only schedule has no predecessor gate.
+Preview [checkout reminder rules](docs/ownership.md#checkout-reminders) with
+`./lifecycle checkout-recovery --configuration supplements --preview`. Draft
+marketing stays disabled. When a first wave is configured, only a confirmed
+send in the selected profile qualifies the final wave.
 Checkout expiry links inspect the source and recovery lineage. Live pending-order
 links support original-order sandbox continuation payment. Dedicated token pay,
 exact cookie-authorized inline retry and the embedded-browser buyer-link control
