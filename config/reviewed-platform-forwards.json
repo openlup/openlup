@@ -11825,6 +11825,20 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "recovery-reconciliation-guard",
+        "path": "db/platform/migrations/20261219231802_recovery_reconciliation_guard.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.subscription_try_schedule_recovery_retry(uuid,text,timestamptz,text)",
+            "beforeSha256": "3698b9e4f45c0db399a615b60518e41dae69caf3e23e50d616cfc78999221dcc",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -18051,6 +18065,17 @@
           "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
           "beforeSha256": null,
           "afterSha256": "3cae9a0a271919ce4c93cdae056b49279ca01bc5afe7f0ebf86ad64427ca8de7"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231802_recovery_reconciliation_guard.sql",
+      "sha256": "3e374a27a5385bc3dcbbb79f210ebb9ce4dd645014d77f50445e916b3ba3f735",
+      "functions": [
+        {
+          "signature": "public.subscription_try_schedule_recovery_retry(uuid,text,timestamptz,text)",
+          "beforeSha256": "3698b9e4f45c0db399a615b60518e41dae69caf3e23e50d616cfc78999221dcc",
+          "afterSha256": "2a1ccdaa115b09b70f144902443864ea7226d7fee3882d5a7261e52274930ee3"
         }
       ]
     }

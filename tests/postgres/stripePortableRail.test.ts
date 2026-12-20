@@ -873,7 +873,8 @@ describe("reviewed native execution boundaries", () => {
         metadata: { paymentIntentId: prepared.settlementIntentId }, last_payment_error: { code: "card_declined", decline_code: "stolen_card" } });
       expect(await local.ingress.receive(conflict)).toMatchObject({ status: 200 });
       expect(await decision()).toEqual([{ retry_attempt: 1, decision: { route: "reconcile" } }]);
-    } else if (source === "webhook") {
+    }
+    if (source === "webhook") {
       const o = await call(env.owner, "subscription_retry_read", [f.operation]);
       const reference = `pm_new_${f.subscription}`, methods = createPostgresPaymentMethodStore(env.runtime);
       const old = await methods.read(rail.provider, primary);
@@ -884,13 +885,38 @@ describe("reviewed native execution boundaries", () => {
       await env.owner.query("SELECT public.dunning_lifecycle_issue_recovery_token($1,$2,now()+interval '30 days')", [o.case_id, hash]);
       const token = (await env.owner.query("SELECT id FROM public.commerce_checkout_recovery_tokens WHERE token_hash=$1", [hash])).rows[0].id;
       const auth = await call(env.runtime, "subscription_retry_authorize_recovery", [f.operation, token, reference, replacement.id, time]);
-      expect(await call(env.runtime, "subscription_retry_schedule_recovery", [f.operation, randomUUID(), auth.id, time])).toMatchObject({ scheduled: true });
-      const store = createPostgresRetryStore(env.runtime);
-      time = new Date(Date.parse((await store.read(f.operation))!.nextRetryAt!) + 1000).toISOString();
       const retry = { ...input(), executionIdempotencyKey: randomUUID(), externalIdempotencyKey: randomUUID(), paymentMethodRef: reference };
       const request = { paymentIntentId: retry.paymentIntentId, orderRef: retry.orderRef, amountMinor: retry.amountMinor,
         currency: retry.currency, idempotencyKey: retry.executionIdempotencyKey, providerIdempotencyKey: retry.externalIdempotencyKey,
         providerRequestFingerprint: retry.requestFingerprint, paymentMethodRef: reference };
+      const store = createPostgresRetryStore(env.runtime);
+      const schedule = () => call(env.runtime, "subscription_retry_schedule_recovery", [f.operation, randomUUID(), auth.id, time]);
+      if (route === "retry") {
+        // A fresh method cannot settle contradictory observations of the failed attempt.
+        const snapshot = async () => ({ payment: await state(), recovery: (await env.owner.query(`SELECT
+          to_jsonb(c) AS dunning, to_jsonb(a) AS authority, to_jsonb(m) AS method,
+          (SELECT count(*) FROM public.subscription_events WHERE subscription_id=c.subscription_id) AS events
+          FROM public.subscription_dunning_cases c JOIN public.payment_method_recovery_authorities a ON a.case_id=c.id
+          LEFT JOIN public.subscription_method_states m ON m.subscription_id=c.subscription_id
+          WHERE c.id=$1 AND a.id=$2`, [o.case_id, auth.id])).rows });
+        const bound = await snapshot();
+        expect(bound.recovery).toMatchObject([{ authority: { used_at: expect.any(String), scheduled_at: null } }]);
+        const refused = { scheduled: false, reason: "recovery_not_ready" };
+        expect(await methods.schedule(o.case_id, reference, time)).toEqual(refused);
+        expect(await snapshot()).toEqual(bound);
+        expect(await schedule()).toEqual(refused);
+        expect(await snapshot()).toEqual(bound);
+        expect(await decision()).toEqual([{ retry_attempt: 1, decision: { route: "reconcile" } }]);
+        const due = new Date(Date.parse((await store.read(f.operation))!.nextRetryAt!) + 1000).toISOString();
+        expect((await store.candidates(500, due)).some(row => row.operationId === f.operation)).toBe(false);
+        await expect(store.prepare(f.operation, retry.executionIdempotencyKey, request, due))
+          .rejects.toThrow("subscription_retry_recovery_not_authorized");
+        expect(await snapshot()).toEqual(bound);
+        expect(requests).toHaveLength(before + 1);
+        return;
+      }
+      expect(await schedule()).toMatchObject({ scheduled: true });
+      time = new Date(Date.parse((await store.read(f.operation))!.nextRetryAt!) + 1000).toISOString();
       await store.prepare(f.operation, retry.executionIdempotencyKey, request, time);
       declineCode = "insufficient_funds";
       try { expect(await selected.retryPayments.execute(retry)).toMatchObject({ status: "failed" }); }
