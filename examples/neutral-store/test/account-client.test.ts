@@ -25,6 +25,10 @@ test('renewal review gives separate remedies and keeps provider detail out of ac
     assert.deepEqual(reviewFor({ ...row, state: 'retry_processing' }), { ...base, issue: 'unresolved' });
     assert.deepEqual(reviewFor({ ...row, state: 'delivery_hold' }), { ...base, issue: 'delivery' });
   }
+  for (const failure_code of ['payment_outcome_unconfirmed', 'failure_evidence_inconsistent', 'attempt_history_gap', 'legacy_carrier', 'refused_method_unknown']) {
+    assert.deepEqual(reviewFor({ id: 'renewal-1', failure_code, state: 'review_required' }),
+      { operationId: 'renewal-1', netFixed: false, nextRetryAt: null, issue: 'unresolved' });
+  }
 });
 
 test('renewal facts give the customer a matching reference, with timing only when eligible', () => {

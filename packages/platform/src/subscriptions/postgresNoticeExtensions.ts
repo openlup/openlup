@@ -167,8 +167,10 @@ export const decisionProbe = "EXISTS (SELECT FROM pg_catalog.pg_proc WHERE prona
 // A lease protects the delivery command, not the underlying payment state.
 // Older standalone cases have no retry obligation. For native renewals also
 // fence the exact failed rung and its frozen schedule, including a new repair.
+// A reconcile decision reaches only the operator, and only when its cause
+// confirms the failure. Money may have moved under any other cause.
 export async function paymentNoticeCurrent(db: SubscriptionQueryExecutor, row: Record<string, unknown>) {
-  const route = row.decision_installed === true ? "public.subscription_retry_decision(o.id,now())->>'route'" : "'manual'::text";
+  const decision = row.decision_installed === true ? "public.subscription_retry_decision(o.id,now())" : "'{\"route\":\"manual\"}'::jsonb";
   return (await db.query(`SELECT n.id, CASE WHEN o.id IS NOT NULL AND n.recipient_kind='customer' THEN
       n.notification_kind='payment_failed' AND decision.route='retry'
         AND coalesce(o.renewal_quarantined_until<=o.next_retry_at,true)
@@ -178,7 +180,8 @@ export async function paymentNoticeCurrent(db: SubscriptionQueryExecutor, row: R
     LEFT JOIN public.subscription_cycles sc ON sc.id=c.cycle_id AND sc.subscription_id=s.id
     LEFT JOIN public.subscription_retry_obligations o ON o.cycle_id=sc.id
     LEFT JOIN public.commerce_settlement_intents i ON i.id=o.settlement_intent_id AND i.order_id=o.order_id
-    LEFT JOIN LATERAL (SELECT ${route} AS route) decision ON o.id IS NOT NULL
+    LEFT JOIN LATERAL (SELECT d->>'route' AS route,d->>'reconcileReason' AS reconcile_reason
+      FROM (SELECT ${decision} AS d) verdict) decision ON o.id IS NOT NULL
     WHERE n.id=$1::uuid AND n.claim_token=$2::uuid AND n.status='sending' AND n.lease_expires_at>clock_timestamp()
       AND (n.recipient_kind='customer' AND n.recipient_ref=c.client_id
         OR n.recipient_kind='operator' AND public.subscription_dunning_operator_delivery_eligible(n.id,n.claim_token))
@@ -197,7 +200,9 @@ export async function paymentNoticeCurrent(db: SubscriptionQueryExecutor, row: R
             WHERE r.obligation_id=o.id AND r.kind='failure' AND r.result->'next_retry_at'='null'::jsonb))
           AND (n.notification_kind<>'payment_failed' OR (o.next_retry_at IS NOT NULL AND
             (n.recipient_kind='operator' OR (n.payload->>'nextRetryAt')::timestamptz=o.next_retry_at)))
-          AND decision.route IN ('retry','customer','manual')))
+          AND (decision.route IN ('retry','customer','manual')
+            OR (n.recipient_kind='operator' AND n.notification_kind='payment_failed' AND decision.route='reconcile'
+              AND decision.reconcile_reason IN ('attempt_history_gap','legacy_carrier','refused_method_unknown')))))
       END`, [row.notification_id ?? row.id, row.claim_token])).rows[0];
 }
 
