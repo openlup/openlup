@@ -134,7 +134,7 @@ browser recipes and its ordinary tests. This classification does not replace
 the source-release witnesses or claim a native database result.
 
 An admitted new checkout issues a 256-bit recovery token through the native
-PostgreSQL port. Only its SHA-256 hash is stored. Checkout creation, reminder
+PostgreSQL port. The token registry stores only its SHA-256 hash. Checkout creation, reminder
 waves and signed-in recovery issue links whose continuation authority ends 24 hours after order
 creation; these issuers preserve earlier links. Links in checkout-expiry notices instead
 expire 30 days after order creation and retain the terminal source order.
@@ -144,8 +144,10 @@ for that order; its continuation authority ends at the earlier of issuance plus
 24 hours or order creation plus 30 days. Payment prevents further payment through any link;
 other links remain subject to their own expiry and the operator revocation rule.
 Payment-case links rotate separately, leaving one live link per case.
-The token is returned only in the creating response and a separate private
-captured checkout-recovery message, never an authentication challenge or event.
+The creating response returns the token. The host also sends a checkout
+link to private capture or the single approved test recipient. Authentication
+challenges stay separate. Later notices can carry their own tokens in the
+checkout outbox.
 The completion page reads the URL token once and replaces history synchronously
 before configuration fetch or rendering. Request bodies carry the token; memory
 and session storage preserve reload convenience but grant no authority. An unchanged repeated submit for the same unpaid order returns a further token; when a limited or paid repeat omits it, the tab keeps its existing token for that order. A different order never inherits that token. A new token replaces the token stored in this tab; this storage update does not revoke other links. Operator issuance revokes them through the native issuer.
@@ -302,7 +304,7 @@ available to resolve pending requests.
 
 `host/paid-mail.ts` additionally owns a separate bounded checkout-recovery entry
 using the native job lease, producer and scoped outbox authorization. It registers
-checkout reminders, initial declines, expiry and cancellation for that invocation.
+checkout reminders, initial declines, expiry and confirmed order cancellation.
 Paid receipts, post-purchase mail and subscription notices run separately. Captures are generated
 private state, never tracked configuration or served assets. When the schedule has a
 first wave, a captured send's native profile receipt gates the final wave; an
@@ -359,9 +361,13 @@ Set `supportEmail` in the selected store profile to include a contact.
 The guest link uses the admitted checkout origin. Keep the private mailbox
 on a shared, persistent volume. In test mode it preserves the checkout
 address, locale, origin and payment channel without storing the link.
-The worker checks the original contact and live token before sending a link.
-Use the same public origin for the host and worker. If the origin, channel
-or address changes, inspect the pending notice before retrying.
+A replacement uses the same customer's original checkout contact and language.
+The worker checks the live token and settlement channel against the order
+named in the link. Use the same public origin for the host and worker.
+If the origin, channel or address changes, inspect the pending notice before
+retrying. Test delivery holds links for older contacts missing the original
+origin or channel. Restore the original binding from the private volume if
+available. Otherwise start a fresh checkout.
 
 Only the paid event produces a receipt. The checkout worker handles
 `commerce.order.cancelled` from the installed order trigger. Unpaid

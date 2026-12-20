@@ -261,6 +261,8 @@ test('resolveProp65Warning and paid-mail host render sales tax and Prop 65 notic
       if (sql.includes('COALESCE(o.tax_minor,0)')) {
         return {
           rows: [{
+            contact_id: orderUuid,
+            email: 'buyer@example.test',
             currency_code: 'USD',
             country: 'US',
             total_amount_minor: 4183,
@@ -287,10 +289,13 @@ test('resolveProp65Warning and paid-mail host render sales tax and Prop 65 notic
           }] as unknown as Row[],
         };
       }
-      if (sql.includes('SELECT client_id,metadata FROM public.commerce_orders')) {
+      if (sql.includes('AS shipping_minor') && sql.includes('o.paid_at IS NOT NULL')) {
         return {
           rows: [{
             client_id: clientId,
+            contact_id: orderUuid,
+            currency_code: 'USD',
+            shipping_minor: 0,
             metadata: { orderDraftSnapshot: { lines: [{ sku: firstProduct.sku, title: firstProduct.slug }] } },
           }] as unknown as Row[],
         };
@@ -307,7 +312,7 @@ test('resolveProp65Warning and paid-mail host render sales tax and Prop 65 notic
     aggregate_type: 'commerce_order',
     aggregate_id: orderUuid,
     event_type: COMMERCE_ORDER_PAID_EMAIL_EVENT_TYPE,
-    idempotency_key: `paid:${orderUuid}`,
+    idempotency_key: `order_paid_email:${orderUuid}`,
     payload: { orderUuid, orderId: `order_${orderUuid}`, mode: 'one_time' },
     metadata: {},
     status: 'pending',

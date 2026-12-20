@@ -109,9 +109,9 @@ async function lifecycle(directory: string, owned: StoreConfig) {
 // Local action cases completed within the file's 4.38 s total, including installation.
 // Retain 10 s per action; the installation has its separate 60 s hook allowance.
 it.each([
-  ['XTS', 'XTS\u00a024.00', 'XTS\u00a04.00', 'XTS\u00a020.00'],
-  ['JPY', '¥2,400', '¥400', '¥2,000'],
-  ['KWD', 'KWD\u00a02.400', 'KWD\u00a00.400', 'KWD\u00a02.000'],
+  ['XTS', '24,00\u00a0XTS', '4,00\u00a0XTS', '20,00\u00a0XTS'],
+  ['JPY', '2400\u00a0JPY', '400\u00a0JPY', '2000\u00a0JPY'],
+  ['KWD', '2,400\u00a0KWD', '0,400\u00a0KWD', '2,000\u00a0KWD'],
 ])('the lifecycle entry captures one %s paid receipt with owned locale, recipient and totals; replay is inert', async (currency, subtotal, discount, total) => {
   const f = await fixture('paid', currency), owned = config();
   owned.renewal.notices.countryLocales = { [owned.market.country]: 'pl' };
@@ -396,7 +396,7 @@ it('leases a status pass across restarts without dispatching accepted mail again
   } finally { await receipts.close(); }
 }, 15_000);
 
-it('sends one scoped paid receipt through a guarded test adapter and dedupes a lost acknowledgement', async () => {
+it('sends one scoped paid receipt through a guarded test adapter despite a lost acknowledgement and a second paid event', async () => {
   const { email } = await fixture('paid');
   const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
   try {
@@ -414,6 +414,15 @@ it('sends one scoped paid receipt through a guarded test adapter and dedupes a l
       const dispatch = () => host().registry.get(row!.event_type)!.handle(row!, new AbortController().signal);
       expect(await dispatch()).toEqual({ kind: 'processed', detail: { email: 'accepted' } });
       expect(await dispatch()).toMatchObject({ kind: 'processed', detail: { dedupe: 'email_already_sent' } });
+      expect(await createPostgresOutboxStore(runtime).markProcessed({
+        eventId: row!.id, claimToken: String(row!.metadata.claimToken),
+      })).toEqual({ applied: true });
+      const duplicate = (await owner.query(`INSERT INTO public.outbox_events(aggregate_type,aggregate_id,event_type,idempotency_key,payload,metadata)
+        SELECT aggregate_type,aggregate_id,event_type,idempotency_key||':reissued',payload,metadata
+        FROM public.outbox_events WHERE id=$1 RETURNING id`, [row!.id])).rows[0];
+      expect(await host().run()).toMatchObject({ discarded: 1, discardedEventIds: [duplicate.id] });
+      expect((await owner.query('SELECT error FROM public.outbox_events WHERE id=$1', [duplicate.id])).rows[0].error)
+        .toContain('invalid_paid_order_event');
       expect(transport.sent).toMatchObject([{ to: email, text: expect.stringContaining('Frozen item'),
         idempotencyKey: expect.stringMatching(/^store-email:[a-f0-9]{64}$/) }]);
       const receipt = await receipts.readReceipt(transport.sent[0]!.idempotencyKey!);
@@ -640,6 +649,99 @@ it('routes actual customer and operator codes to the guarded inbox, expires code
       expect(await readdir(directory)).toEqual([]);
     } finally { await bindings.close(); }
   });
+}, 10_000);
+
+it.each(['expired', 'paid'])('uses the Polish guest contact for a real %s replacement and keeps its own order binding', async outcome => {
+  const { composeNativeBindings } = await import('../../examples/neutral-store/host/native-composition.ts');
+  const { createOriginPolicy } = await import('../../examples/neutral-store/host/origin-policy.ts');
+  const { dispatchAction } = await import('../../examples/neutral-store/host/bindings.ts');
+  const { runCheckoutRecovery } = await import('../../examples/neutral-store/host/paid-mail.ts');
+  const { hashCheckoutRecoveryToken } = await import('@openlup/platform/commerce/server');
+  const { copy } = await import('../../examples/neutral-store/owned/copy.ts');
+  const store = config(), publicOrigin = 'http://localhost:4319', address = randomUUID() + '@example.test';
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  const inbox = createInMemoryEmailTransport();
+  const email = {
+    env: { OPENLUP_EMAIL_MODE: 'test', OPENLUP_EMAIL_FROM: 'store@example.test',
+      OPENLUP_EMAIL_TEST_RECIPIENT: address, OPENLUP_EMAIL_API_KEY: 'synthetic' },
+    createTransport: (policy: import('@openlup/platform/communications').EmailEgressPolicy) =>
+      createGuardedEmailTransport({ policy, providerKind: 'synthetic', send: message => inbox.send(message) }),
+  };
+  await local(async directory => {
+    const capture = createPrivateCapture(directory), delivery = createStoreEmailDelivery({ ...email, receipts });
+    const bindings = await composeNativeBindings(runtimeUrl, createOriginPolicy(store, 4319), store,
+      { current: 'fixture-only-acceptance-key-00000000000000' }, undefined, { email, captureDirectory: directory });
+    const call = async (operation: Parameters<typeof dispatchAction>[1], payload: Record<string, unknown>) => {
+      const result = await dispatchAction(bindings, operation, payload, { config: store, commandKey: randomUUID(),
+        actor: { customerRef: null, operatorRef: null, requestOrigin: publicOrigin,
+          requesterKey: createHash('sha256').update(randomUUID()).digest('hex') } });
+      if (!result.ok) throw new Error(operation + '_' + result.code);
+      return result.value as Record<string, string>;
+    };
+    const expire = async (id: string) => {
+      await owner.query("UPDATE public.commerce_orders SET created_at=now()-interval '30 minutes' WHERE id=$1", [id]);
+      await owner.query(`UPDATE public.fulfillment_inventory_reservations SET created_at=now()-interval '30 minutes',
+        expires_at=now()-interval '5 minutes' WHERE purchase_order_id=$1`, [id]);
+    };
+    const run = (mailbox = capture) => runCheckoutRecovery({ executor: runtime, config: store, publicOrigin, capture: mailbox, delivery });
+    try {
+      const input = {
+        locale: 'pl', email: address, configuration: store.id, country: store.market.country,
+        termsAccepted: true, termsRevision: store.legal.revision, firstName: 'Example', lastName: 'Buyer',
+        phone: '000000000', line1: '1 Example Lane', city: 'Example City', postalCode: '00000',
+        cart: { schemaVersion: 1, configuration: store.id, mode: 'one_time', cadenceDays: null,
+          lines: [{ sku: store.offer.products[0]!.sku, quantity: 1 }] },
+      };
+      const quote = await call('offer.validate', input);
+      const { orderRef, token } = await call('checkout.create', { ...input, expectedTotal: quote.expectedTotal });
+      const prefix = store.renewal.notices.copy.pl.amount + ': ';
+      const amount = inbox.sent[0]?.text?.split('\n').find(line => line.startsWith(prefix))?.slice(prefix.length);
+      expect(amount).toBeTruthy();
+      await call('payment.simulate', { orderRef, token, outcome: 'refused' });
+      await expire(orderRef!);
+      if (outcome === 'expired') {
+        const original = { kind: 'checkout-recovery', orderRef: orderRef!, email: address, locale: 'pl' };
+        // Re-claim the same expiry under legacy, incomplete and mismatched private records.
+        const contacts: Record<string, string>[] = [
+          { completionUrl: 'http://127.0.0.1:4319/' }, { origin: publicOrigin }, { channelKey: 'sandbox' },
+          { origin: publicOrigin, channelKey: 'other' }, { origin: 'http://127.0.0.1:4319', channelKey: 'sandbox' },
+        ];
+        for (const [index, fields] of contacts.entries()) {
+          const incompatible = createPrivateCapture(join(directory, 'contact-' + index));
+          await incompatible.writeOnce('checkout-recovery:' + orderRef, { ...original, ...fields });
+          await run(incompatible);
+          expect(inbox.sent.length).toBe(1);
+          const held = await owner.query(`UPDATE public.outbox_events SET available_at=now()
+            WHERE aggregate_id=$1 AND event_type='commerce.checkout.expired' AND status='failed' RETURNING attempts,error`, [orderRef]);
+          const error = !fields.origin || fields.origin !== publicOrigin ? 'starter_checkout_mail_origin_unavailable'
+            : fields.channelKey ? 'starter_checkout_mail_identity_changed' : 'starter_checkout_mail_channel_unavailable';
+          expect(held.rows).toEqual([{ attempts: index + 1, error }]);
+        }
+      }
+      await run();
+      expect(inbox.sent.at(-1)?.subject).toBe(copy.pl.checkoutExpiredSubject);
+      const { latestOrderRef, attemptRef } = await call('checkout.recovery', { action: 'pay', token });
+      expect(latestOrderRef).not.toBe(orderRef);
+      expect(await capture.read('checkout-recovery:' + latestOrderRef)).toBeNull();
+      const count = inbox.sent.length;
+      if (outcome === 'paid') {
+        await call('checkout.recoverySimulate', { token, orderRef: latestOrderRef, attemptRef, outcome: 'captured' });
+        await createPaidMailHost({ executor: runtime, config: store, capture, delivery }).run();
+        expect(inbox.sent[count]?.subject).toBe(store.renewal.notices.copy.pl.paid.subject);
+        expect(inbox.sent[count]?.text).toContain('Razem: ' + amount);
+      } else {
+        await expire(latestOrderRef!);
+        await run();
+        expect(inbox.sent[count]?.subject).toBe(copy.pl.checkoutExpiredSubject);
+        const link = new URL(inbox.sent[count]!.text!.split('\n').find(line => line.startsWith(publicOrigin + '/'))!);
+        const hash = hashCheckoutRecoveryToken(link.searchParams.get('token')!);
+        expect((await runtime.query('SELECT order_id FROM public.commerce_checkout_recovery_tokens WHERE token_hash=$1', [hash])).rows)
+          .toEqual([{ order_id: latestOrderRef }]);
+      }
+      expect(inbox.sent.length).toBe(count + 1);
+      expect(inbox.sent[count]?.text).toContain(latestOrderRef!);
+    } finally { await bindings.close(); }
+  }).finally(() => receipts.close());
 }, 10_000);
 
 it('dispatches the installed paid-to-cancelled trigger while leaving unpaid cancellations silent', async () => {
