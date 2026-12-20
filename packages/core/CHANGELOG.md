@@ -10,6 +10,23 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.16.0]
+
+- Publishable on the npm `latest` dist-tag as `1.16.0`, from tag
+  `openlup-core-v1.16.0`.
+
+Checkout observations can retain a validated box and renewal groups.
+When reading observed lines, check for a bundle before reading its SKU.
+Existing single-schedule SKU observations require no changes.
+
+- Fix `buildLineBreakdown` (`@openlup/core/pricing`) so subscription prices resolved via shared fallback entries emit a `mode_discount` component with `reason_code: "subscription_price_fallback"` when charged below the one-time anchor.
+- Add `currentReadiness: "unverified"`, optional `client`, and optional `recheck` summary fields to the bounded `openlup-context mcp --checkout-report` tool output (`@openlup/core`).
+
+Migration: When inspecting a v2 line, replace unconditional reads of
+`line.sku` with `line.bundle ? line.bundle.code : line.sku` for display.
+Keep the full bundle choices when reporting a validated selection. Older
+SKU-only goals and observations require no changes.
+
 ## [1.15.0]
 
 - Publishable on the npm `latest` dist-tag as `1.15.0`, from tag
@@ -109,25 +126,3 @@ When upgrading an existing store, compare the new entry for
 The managed editor supports a confirmed change to the next eligible box.
 Keep the cards and set `offer.bundleSales` to `false` to stop new sales.
 See [Sell a virtual bundle](docs/guide/how-to/build/bundles.md#sell-a-virtual-bundle).
-
-## [1.13.0]
-
-- Publishable on the npm `latest` dist-tag as `1.13.0`, from tag
-  `openlup-core-v1.13.0`.
-- Updated the reader guide and starter documentation (`migrate-to-storefront-skeleton.md`, `customize-the-starter.md`, `concepts/subscriptions.md`, `upgrade/database-migrations.md`, and `upgrade/v1-13-0.md`, plus monorepo `docs/platform/` guides) for the thin storefront skeleton layout and `renewal.enabled` starter settings discovery. No `@openlup/core` runtime export or SQL schema change.
-
-### Starter application (examples/neutral-store)
-
-- Added the thin storefront skeleton layout (`./lifecycle scaffold skeleton`) with 8 consolidated `owned/` modules, pre-scaffolded React + Vite + SSR `owned/client/`, `_managed/` runtime isolation, complete typed operations, and wired ESLint guardrails in `verify`, plus buyer-flow, quote/consent, tax-pending, ROSCA disclosure server verification, `providerBindings`, and `--serve-single-port` fixes (`FE-FIX-R`).
-- Added the `examples/neutral-store/release-inputs/openlup-core-v1.12.0/` carrier pair (retained alongside `1.7.0–1.11.0`) and enforced prior-pair retention in `bumpSet`.
-- Expose the starter's existing sandbox renewal switch as `renewal.enabled`
-  through its owned settings bindings and the starter settings catalogue.
-  New and upgraded stores retain their existing renewal default and policy.
-
-Migration: In an upgraded starter, copy the `renewal.enabled` entry from the
-matching starter's `owned/settings-host.ts` into the `entries` registry, beside
-`renewal.retryBackoffHours`. Apply just the new entry to a customized host and
-keep a compatible entry you already own. Verify it through the starter settings catalogue. A missing entry returns
-`commerce_setting_unknown`. A non-boolean value fails the settings check.
-The binding reads the existing `owned/renewal.config.ts` value. No installed
-policy or provider changes are required. No `@openlup/core` code changes required.

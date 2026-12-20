@@ -4,6 +4,28 @@ Status: historical record, 2026-11-11.
 
 Releases moved verbatim out of the packed `CHANGELOG.md`, which keeps the current release and the two previous ones.
 
+## [1.13.0]
+
+- Publishable on the npm `latest` dist-tag as `1.13.0`, from tag
+  `openlup-core-v1.13.0`.
+- Updated the reader guide and starter documentation (`migrate-to-storefront-skeleton.md`, `customize-the-starter.md`, `concepts/subscriptions.md`, `upgrade/database-migrations.md`, and `upgrade/v1-13-0.md`, plus monorepo `docs/platform/` guides) for the thin storefront skeleton layout and `renewal.enabled` starter settings discovery. No `@openlup/core` runtime export or SQL schema change.
+
+### Starter application (examples/neutral-store)
+
+- Added the thin storefront skeleton layout (`./lifecycle scaffold skeleton`) with 8 consolidated `owned/` modules, pre-scaffolded React + Vite + SSR `owned/client/`, `_managed/` runtime isolation, complete typed operations, and wired ESLint guardrails in `verify`, plus buyer-flow, quote/consent, tax-pending, ROSCA disclosure server verification, `providerBindings`, and `--serve-single-port` fixes (`FE-FIX-R`).
+- Added the `examples/neutral-store/release-inputs/openlup-core-v1.12.0/` carrier pair (retained alongside `1.7.0–1.11.0`) and enforced prior-pair retention in `bumpSet`.
+- Expose the starter's existing sandbox renewal switch as `renewal.enabled`
+  through its owned settings bindings and the starter settings catalogue.
+  New and upgraded stores retain their existing renewal default and policy.
+
+Migration: In an upgraded starter, copy the `renewal.enabled` entry from the
+matching starter's `owned/settings-host.ts` into the `entries` registry, beside
+`renewal.retryBackoffHours`. Apply just the new entry to a customized host and
+keep a compatible entry you already own. Verify it through the starter settings catalogue. A missing entry returns
+`commerce_setting_unknown`. A non-boolean value fails the settings check.
+The binding reads the existing `owned/renewal.config.ts` value. No installed
+policy or provider changes are required. No `@openlup/core` code changes required.
+
 ## [1.12.0]
 
 - Publishable on the npm `latest` dist-tag as `1.12.0`, from tag

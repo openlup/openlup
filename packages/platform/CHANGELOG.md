@@ -10,6 +10,163 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.16.0]
+
+- Publishable on the npm `latest` dist-tag as `1.16.0`, from tag
+  `openlup-platform-v1.16.0`.
+
+Add persistent platform sessions, salted HMAC-SHA256 6-digit OTP and OIDC PKCE helpers, customer order history/detail ports (`encodeCustomerOrderCursor`, `decodeCustomerOrderCursor`, `readCustomerOrderSummariesPage`), `commerce_order_notes` with DSAR redaction, and PostgreSQL OMS read/notes/CSV export support (`formatOmsOrdersCsv`, 5,000-row cap) for the Customer Account and Admin OMS portals, alongside subscription package edit review (`createSubscriptionEditSession`, `createCareWriteTracker`, `bindEditCycle`, `previewShipping`), deliberate admin order decisions, derived renewal states, physical return receipts (`commerce_return_receipts`), original order refund balance reads (`payment_order_refund_balance`), and guarded test-mail reconciliation.
+
+Migration: Apply native migrations `20261207140023_catalog_price_setup_v1_target_readiness.sql`, `20261207140024_platform_sessions_and_otp.sql`, `20261207140025_commerce_order_notes.sql`, `20261219231500_commerce_return_receipts.sql`, and `20261219231800_order_refund_balance.sql` in chronological order before deploying matching catalogue readiness, portal, return-receipt, or refund-balance handlers. Existing unpaginated customer order readers keep their defaults.
+
+Version 2 checkout goals accept a box, renewal groups and an optional
+expected purchase total. Check for a bundle before reading a line SKU.
+Inspect the verification findings for missing component, promotion and
+group evidence. A valid selection alone cannot establish readiness.
+
+Migration: When inspecting a v2 line, replace unconditional reads of
+`line.sku` with `line.bundle ? line.bundle.code : line.sku` for display.
+Keep the full bundle choices when reporting a validated selection. Older
+SKU-only goals and observations require no changes.
+
+The US test-card checkout can sell subscriptions on separate schedules
+in one order. The first delivery is shared. Each subscription then renews
+on its own with the original card, its own address and tax calculation.
+
+Migration: Apply `20261207140029_checkout_group_obligations.sql` before
+updating the starter and renewal worker. Follow “Separate renewal intervals”
+in the checkout guide. Existing single schedules keep their current method.
+Set `offer.independentRenewals` to `false` to stop new grouped purchases.
+Keep the migration and original account for servicing existing payments.
+Revoking a shared card stops charges on every linked subscription.
+
+The US test-card checkout can combine a virtual subscription box and a
+one-time extra on one schedule. The catalogue accepts explicit net targets.
+Existing callers keep gross pricing. One optional automatic fixed discount
+can apply to a single loose unit with the configured SKU.
+
+Migration: Apply `20261207140028_checkout_net_box.sql` and update the
+starter host and renewal worker together. Follow the net pricing instructions
+in the reader guide under “Sell a virtual bundle”.
+Use the same account and tax configuration for existing subscriptions.
+Disable new box sales with `offer.bundleSales: false`. Keep the migration,
+receipts and catalogue available for servicing. Live sales, coupon entry and
+merchant-initiated refunds stay outside this test profile.
+
+The native starter can exercise a mixed USD net-price checkout with one
+renewal interval on its offline card fixture. Account order details now
+add destination tax to the agreed net amounts once. The existing account
+reader signature and response shape are unchanged.
+
+Migration: Apply `20261207140026_checkout_us_mixed.sql` before updating the
+native checkout host. Previously a tax-exclusive cart used one mode per
+order. Keep those carts unchanged. For the controlled mixed exercise, pass
+`lineKey` and `mode` together on each invocation line and keep their order
+through tax calculation. Update the worker and host together before accepting
+the first mixed order. Keep the original offline adapter, tax bridge and
+receipts available for renewal and repair even after disabling new sales.
+For mixed US orders using `@openlup/platform/payments/stripe` in test mode,
+also apply
+`20261207140027_checkout_payment_scope.sql`. Update the host and renewal
+worker together. Set the adapter's own account reference to the test account
+in the store's USD payment limits. Keep that account available for recovery.
+The operator can reconcile signed initial-order refunds against paid positions
+with a tax adapter that supports line reversals and recovery. Live sales and
+store-initiated provider refunds remain outside this flow.
+
+When PostgreSQL skips a locked or superseded prepared retry, the native retry
+driver keeps the original diagnostic and withholds the escalation callback.
+A still-prepared attempt remains eligible for readback after its lease expires.
+This change does not authorize another payment attempt.
+
+Set `reconcileChanges: true` on `createPostgresLifecycleMessages` to include
+reactivations, checkout bundle edits and stock waits. The worker rechecks
+current facts, recipients and applicable delivery controls after binding.
+Stage notices marked `reconciled` until send. Use `discardBinding` to clear
+temporary renderings after dispatch. Return true from `isObsoleteCapture`
+only for a proven stale capture before transport or a changed frozen
+recipient after a recorded attempt. The worker suppresses future dispatch
+and reports a failure for reconciliation even if the native receipt is
+missing. Preserve the capture and transport receipt. An unavailable receipt
+read is transient. A still-eligible change with updated facts during
+rendering is deferred under its original key.
+
+If a transport keeps separate durable evidence, implement
+`hasPriorAttempt(messageKey)` to report a recorded attempt when the native
+receipt is missing. Return false for a deferred or unattempted notice.
+Throw if evidence is unavailable so the worker can retry before recording
+a suppression or policy refusal. A stop after an attempt counts as a
+failure for reconciliation, including a recipient change detected after
+binding an upcoming reminder. This check leaves native receipts unchanged.
+
+Implement `reconcileAtRiskReceipt` to restore accepted warning receipts without
+sending. The worker checks up to 100 unresolved keys per subscription and
+cause under lock before applying the day cap. It fails that warning if
+the callback throws or the backlog exceeds this bound.
+
+Migration: Existing callers can leave this option unset. Before opting in,
+bind these notice kinds and stop any other consumer of stock-wait notices.
+
+When the previous payment attempt needs reconciliation, a replacement
+payment method can no longer trigger a new recovery schedule. Both token
+redemption and a method webhook return `scheduled=false` with
+`recovery_not_ready` from the recorded-method scheduler. Check the original
+attempt with the provider before retrying. A saved method alone does not
+confirm the payment outcome.
+
+Apply `20261219231802_recovery_reconciliation_guard.sql` before relying on
+this refusal. The migration preserves existing schedules and method bindings.
+Continue reconciling attempts already in flight.
+
+A sandbox retry can now bind a method to its current evidence. Return
+`methodEvidenceRef` from `readFrozenMandate` or include it in a direct
+`NativeRetryRequest`. The neutral starter supplies it for scheduled and
+operator retries. A change to that evidence before preparation prevents
+dispatch, even when the method reference stays the same.
+
+Apply `20261219231801_subscription_retry_decision.sql` before enabling
+this check. Existing integrations that omit the optional field retain
+their request shape. Reconcile previously prepared attempts as usual.
+
+Set `freshOperationIds` on the driver or the binding's `retry` options
+to restrict new attempts by canonical renewal operation UUID on each run.
+An empty set still permits failure propagation and prepared readback.
+Omitting it keeps the existing selection.
+
+Portable search and Customer 360 lookup, search and snapshot now have stable
+schemas, types and version constants on `./account-support/read-contracts`.
+Portable summary, detail and the combined read port remain experimental.
+`stockWaitHealth` and its projection, state and notice types are stable.
+The database reader, admin page, operator summary and timeline remain experimental.
+
+Migration: Keep existing imports and v2 payloads. The PostgreSQL report now
+refers to the shared read declarations in the read-contracts report. Compare
+stock wait evidence at the same observation time without changing alert rules.
+Use `./communications` for the stable `runCommunicationsAdapterConformance`
+export. Its `./communications/testing` alias remains test support only.
+
+Use `v1,<base64>` for HMAC-SHA256 signatures with `verifyStandardWebhookSignature`.
+The verifier now ignores unsupported version prefixes. Legacy bare digests
+and space-separated signatures for key rotation remain supported.
+
+`createPostgresLifecycleMessages` can include the next renewal's items,
+cadence, shipping, discount, tax status and prior paid renewal in
+`payload.upcomingCharge`. Obsolete or blocked reminders are suppressed.
+
+Migration: Set `requireUpcomingCharge` to opt in. Existing hosts retain
+their current payload by default. Hosts with immutable captures can supply
+`isObsoleteCapture` to classify a proven pre-send mismatch during binding.
+A proven mismatch permanently stops dispatch for that source. The worker
+preserves any failed receipt and reports the need for reconciliation.
+
+Defense-in-depth hardening across native SQL, managed SQL, HTTP/BFF routes, authentication, outbound egress, storage adapters, MCP context tools, and starter order recap/unsubscribe endpoints:
+
+- Native SQL (`20261219090001_security_v5_native_remediation.sql`): adds `commerce_canonical_customer_email`, advisory-locked promotion redemptions accounting for active reservations, communication-preference privacy export/erasure, SHA-256 `grant_digest` lookup on `subscriber_review_access_grants`, fail-closed filterless `compileUpdate`, bounded tax-bridge LRU/TTL caches, and strict storage key/header checks (`Content-Security-Policy: sandbox` on media streaming).
+- Managed SQL (`supabase/migrations/20261219090000_security_managed_closure_and_recovery.sql` and `supabase/migrations/20261219220000_revoke_default_browser_select.sql`): pins `pg_temp` in `SECURITY DEFINER` search paths, tightens role/function ACLs and admin RLS, validates payment method chargeability on expired dunning recovery redeem, restricts public feedback/signup helpers to `service_role`, adds `identity_find_auth_user_by_email`, and revokes default `public` table `SELECT` privileges from `anon` and `authenticated` for newly created tables.
+- Runtime, BFF & starter opt-ins: normalizes auth email redirect origins, refuses machine actors across admin preflight/privileged routes, enforces 256-bit minimum customer session token entropy, adds `createHardenedFetch` SSRF/DNS-rebinding guards, supports RFC 8058 `POST` one-click unsubscribe with opt-in `UNSUBSCRIBE_GET_MODE=confirm_post`, and adds time-bounded HMAC-SHA256 `recapToken` verification on order recap reads (`COMMERCE_ORDER_RECAP_TOKEN_SECRET`, opt-in strict enforcement via `COMMERCE_ORDER_RECAP_REQUIRE_TOKEN=true`).
+
+Migration: Apply native `20261219090001_security_v5_native_remediation.sql` (and on managed PostgreSQL apply `supabase/migrations/20261219090000_security_managed_closure_and_recovery.sql` followed by `supabase/migrations/20261219220000_revoke_default_browser_select.sql`) in chronological order before deploying the `1.16.0` runtime. New managed tables requiring direct browser reads must declare explicit `GRANT SELECT` alongside RLS policies. To enforce signed order recap tokens and zero-mutation `GET` unsubscribe pages without breaking `1.x` defaults, configure `COMMERCE_ORDER_RECAP_TOKEN_SECRET`, `COMMERCE_ORDER_RECAP_REQUIRE_TOKEN=true`, and `UNSUBSCRIBE_GET_MODE=confirm_post`.
+
 ## [1.15.0]
 
 - Publishable on the npm `latest` dist-tag as `1.15.0`, from tag
@@ -251,43 +408,3 @@ Keep the optional `vatAllocation` field on a bundle quote so validators use
 the same rounding as the invoice. The fixed composition feed excludes
 choice offers. Use `listCheckoutBundles` to discover their groups and
 pricing rules.
-
-## [1.13.0]
-
-- Publishable on the npm `latest` dist-tag as `1.13.0`, from tag
-  `openlup-platform-v1.13.0`.
-
-- `@openlup/platform/lifecycle`: Added `@experimental` storefront client DX guardrails (`createStorefrontEslintConfig` and associated types) for flagging accidental server/database/host/Node imports (`require()`, `import = require()`, dynamic `import(expr)`, Node environment reads), direct `/api/actions/*` `fetch()`/`Request`/`sendBeacon` calls, and minor-unit monetary arithmetic (`* 100`, `/ 100`, `* 0.01`, `/ 0.01`) across `.ts`/`.tsx`/`.js`/`.jsx`/`.mjs`/`.mts`, while permitting `React.lazy`, third-party UI libraries, and ordinary UI math.
-
-Migration: None required; all additions to `@openlup/platform/lifecycle` are additive `@experimental` exports.
-
-- `@openlup/platform/payments` & `@openlup/platform/subscriptions`: Added `PaymentReadbackDiagnostic`, optional `PaymentReadbackEnvelope.diagnostic`, and `PaymentReadbackPort.read(..., { includeDiagnostic })`, plus widened `GovernedSubscriptionPolicyErrorCode` with `"subscription_disclosure_mismatch"` and added server-side expected disclosure text verification options to `assertSubscriptionDisclosure`.
-- `@openlup/platform/storefront`: Updated `createQuoteSession` (require recurring consent whenever `recurringTotal` or `disclosures` are present regardless of `mode`, accept `tax_calculated_at_address`, and bound `validUntil === null` to a 15-minute session TTL), `evaluateSubscriptionActionAvailability` (fail closed on `skip` when `nowMs === null`, require `paymentMethodChargeable` before allowing `resume`), and `formatAmount` (derive default currency fraction digits cleanly even on invalid locale strings such as `JPY`/`KWD`).
-
-Migration: Backward-compatible for callers; exhaustive switches over `GovernedSubscriptionPolicyErrorCode` should handle `"subscription_disclosure_mismatch"`.
-
-- Native renewal retry scheduling shares one bounded batch between due retries, prepared-attempt readbacks and retained failure handoffs. If the batch has fewer slots than eligible work types, the leading type rotates across runs. A readback is reserved for its exact generation and provider attempts are correlated to the stored request before observation. The neutral starter's opt-in renewal diagnostics distinguish stalled work from an idle or disabled run without exposing provider payloads.
-
-Migration: Apply the new native subscription retry queue forward before starting the updated renewal worker. Existing payment, retry and recovery receipts are unchanged. An older worker can still use the migrated schema after rollback.
-
-- Native starter package edits acquire the same command-key lock as lifecycle commands before locking the subscription. A completed edit replays under verified ownership even after the active offer switches to the sized editor.
-- The optional PostgreSQL apply scope in `createOfferDispatchedSubscriptionEditor` keeps ownership, historical receipt replay and new edit admission on one transaction. Existing non-PostgreSQL or custom dispatcher bindings can keep their existing composition.
-- The experimental `pausePostgresSubscriptionAfterExhaustion` operation lets an authorized adoption host opt into pausing after the current native renewal exhausts its three-rung retry schedule. Existing renewal and dunning behavior stays in effect unless the host calls it.
-
-- Escalate crashed or structurally unrecoverable prepared retry attempts past
-  the configured timeout out of the 30-second readback loop with an explicit
-  actionable status (`prepared_timeout_escalated`) and callback alert, while
-  preserving `prepared` as an irreversible dispatch fence.
-- Bound stock-wait candidate selection and stale-case cleanup cursor scans with
-  `LIMIT`, and restrict scheduled renewal provider method loading to due
-  subscriptions and active retry/stock-wait obligations.
-
-Migration: Apply `20261207140006_subscription_retry_prepared_escalation_and_stock_wait_bounds.sql`
-before starting the updated native subscription job.
-
-- Bound native renewal stock-wait selection and stale-case cleanup by the
-  configured batch size on each pass. A busy wait is left eligible for a later
-  run so other stock waits and normal due renewals can progress.
-
-Migration: Apply `20261207140005_subscription_stock_wait_job_limits.sql` before
-starting the updated native subscription job.
