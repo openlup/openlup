@@ -120,7 +120,7 @@ export function CommunicationsView({ locale, onUnauthorized }: { readonly locale
     h('h2', null, pl ? 'Kolejka zdarzeń' : 'Event outbox'),
     h('p', null, pl
       ? 'Tylko do odczytu. Podgląd wiadomości i ponowna wysyłka są niedostępne. Sprawdź doręczenie u dostawcy.'
-      : 'Read only. Message preview and resend are unavailable. Check delivery with the provider.'),
+      : 'Read only. You cannot preview or send messages here. Check delivery with the provider.'),
     msg ? h('p', { role: 'alert' }, msg) : null,
     h('ul', null, items.map(i => h('li', { key: i.outboxId },
       `${i.eventType} · ${i.status} · ${pl ? 'próby' : 'attempts'}: ${i.attempts}`,

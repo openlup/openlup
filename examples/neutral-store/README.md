@@ -379,10 +379,10 @@ The fixture simulates these integrations.
 
 The communications tab lists shared events for inspection. Event processing
 does not establish email delivery. Verify receipt with the provider for the
-same message. The starter has no template preview or message-only resend.
+same message. This view cannot preview or send a message again.
 Older clients receive `starter_template_preview_unavailable` or
 `starter_outbox_read_only`. Refresh the tab to recheck event status. Never
-reset a business event to resend an email.
+reset a business event to repeat an email.
 
 A connected `retryDunning` handler must claim the attempt through
 `subscription_retry_prepare` with the supplied `prepareKey`. Queue work only
