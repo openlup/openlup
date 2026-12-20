@@ -903,7 +903,9 @@ For a paid order with a resolvable contact and its emitted paid-mail event, the
 pass produces one [private receipt record](host/paid-mail-artifact.ts) under
 `.context/captured-messages`. It reads the order's contact, frozen lines and
 catalogue/discount/charged totals from the installed native tables. Replay and
-reclaimed events reuse the original record. No real mail provider is active.
+reclaimed events reuse the original record. This local default needs no provider.
+See [email delivery and preview](docs/ownership.md#email-delivery-and-preview)
+for the optional single-recipient test route and producer inventory.
 
 Subject and summary labels live in the per-locale `paid` values in
 [owned notice copy](owned/renewal-copy.ts). Locale selection uses the same

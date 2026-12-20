@@ -403,14 +403,15 @@ startup.
 
 | Action | What happens | Refusal code |
 | --- | --- | --- |
-| Deliver paid-order receipts to real recipients | Messages are captured privately on the local filesystem. A captured receipt does not establish email delivery. Subscription notices use their own local capture. | —; no real email transport |
+| Deliver paid-order receipts to real recipients | Private local capture is the default and does not establish delivery. The [opt-in test adapter](../concepts/starter-ownership.md#paid-order-messages-and-shipping) can send real email to one approved address. Subscription notices use separate local capture. | `starter_paid_mail_unavailable` for incomplete test settings |
 | Use paid-order mail capture as a general event dispatcher | That dispatcher selects paid-order mail only. A settlement event can remain pending independently. | —; other events are not dispatched by this worker |
 
-A paid order with an emitted paid-mail event and contact produces a deduplicated private
-message record; unpaid and cancelled orders emit no such event. Reclaimed sends
-deduplicate. Running the one-shot renewal command also drains paid mail when
-renewal execution is disabled. A pending settlement event neither creates a
-message record nor blocks the paid receipt.
+In capture mode a paid order with an emitted paid-mail event and contact
+produces a deduplicated private message. Unpaid and cancelled orders emit no
+such event. Reclaimed sends deduplicate. The one-shot renewal command checks
+paid mail even when renewal execution is disabled. Disabling mail leaves the
+queue untouched. A pending settlement event neither creates a message record
+nor blocks the paid receipt.
 
 ## Subscription care
 

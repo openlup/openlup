@@ -308,10 +308,15 @@ submit in the current session. See the [refusal rows](../reference/limits.md#sub
 ## Paid-order messages and shipping
 
 `owned/renewal-copy.ts` supplies localized paid-message subjects and labels.
-The managed paid-mail entry selects paid-order email and captures the recipient
-and rendered body privately, including a size-aware parcel note where applicable.
-It runs a bounded pass without starting a scheduler or sending real mail.
-Subscription notices have a separate entry.
+By default, the bounded renewal pass captures the recipient and rendered body
+privately, including a size-aware parcel note where applicable. It starts no
+scheduler. Subscription notices have a separate entry.
+
+In starters with the email test adapter, `OPENLUP_EMAIL_MODE=test` can send
+real paid receipts to one approved address. See “Email delivery and preview”
+in the starter ownership guide before opting in. The factory defaults
+to no sender. Missing test settings or a missing sender pause paid mail.
+Set `OPENLUP_EMAIL_MODE=disabled` to leave queued receipts untouched.
 
 Shipping fee and free-delivery threshold are owned offer values passed to the
 native shipping policy. Purchase retains the accepted shipping agreement for

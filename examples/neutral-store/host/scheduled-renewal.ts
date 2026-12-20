@@ -26,9 +26,10 @@ import { assertRenewalConfig, assertSubscriptionCare } from '../shared/renewal-c
 import { ensureStarterRenewalEvidence } from './acquisition-predecessors.ts';
 import { createRenewalJob, renewalLedgerReady, summarizeRenewalRun } from './renewal-job.ts';
 import { composeRenewalSandbox } from './renewal-sandbox.ts';
+import { createStoreEmailDelivery, type StoreEmailOptions } from './email-delivery.ts';
 import { createPaidMailHost } from './paid-mail.ts';
 import {
-  createStarterPersonalDataRegistry, loadOwnedPaymentRailModule, loadOwnedTaxQuoteAdapter, resolveOwnedPaymentComposition,
+  createStarterPersonalDataRegistry, loadOwnedEmailModule, loadOwnedPaymentRailModule, loadOwnedTaxQuoteAdapter, resolveOwnedPaymentComposition,
 } from './native-composition.ts';
 import { composePortablePaymentRail } from './portable-rail-composition.ts';
 import { referenceCardProvider, createUsRenewalDynamicTaxPort, createUsTaxLifecycleBridge, matchesMixedPaymentScope, mixedPaymentScope, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
@@ -47,6 +48,7 @@ export interface ScheduledRenewalProviderRail {
 }
 
 export interface ScheduledRenewalOptions {
+  email?: StoreEmailOptions;
   stripeRail?: ScheduledRenewalProviderRail;
   composeProviderRail?: (context: {
     executor: pg.Pool;
@@ -86,6 +88,7 @@ export async function runScheduledRenewal(
 ) {
   assertRenewalConfig(config.renewal, config.market.locales);
   const pool = new pg.Pool({ connectionString, max: 4 });
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString });
   try {
     const role = (await pool.query(`SELECT session_user AS login,current_user AS role,rolsuper,rolbypassrls
       FROM pg_roles WHERE rolname=current_user`)).rows[0];
@@ -93,12 +96,19 @@ export async function runScheduledRenewal(
       || role.rolsuper !== false || role.rolbypassrls !== false) throw new Error('starter_runtime_connection_required');
     const now = options.now ?? (() => new Date().toISOString());
     const publicOrigin = options.publicOrigin ?? config.publicOrigin;
-    const paidMail = await createPaidMailHost({
+    const env = options.email?.env ?? {};
+    const createTransport = options.email?.createTransport ?? (env.OPENLUP_EMAIL_MODE === 'test'
+      ? (await loadOwnedEmailModule().catch(() => undefined))?.createOwnedTestEmailTransport : undefined);
+    const delivery = createStoreEmailDelivery({ env, receipts, ...(createTransport ? { createTransport } : {}) });
+    const dispatch = await createPaidMailHost({
+      delivery,
       executor: pool,
       config,
       ...(options.capture ? { capture: options.capture } : {}),
       ...(publicOrigin ? { publicOrigin } : {}),
     }).run();
+    const paidMail = options.diagnostics ? { ...dispatch, emailMode: delivery.mode,
+      ...(delivery.issue ? { emailIssue: delivery.issue } : {}) } : dispatch;
     if (!config.renewal.enabled) return {
       kind: 'refused' as const, code: 'disabled', paidMail,
       ...(options.diagnostics ? { diagnostics: { state: 'disabled' as const } } : {}),
@@ -358,7 +368,7 @@ export async function runScheduledRenewal(
       : retry);
     return { ...result, retries, paidMail, diagnostics: { state, ...counts } };
   } finally {
-    await pool.end();
+    await Promise.all([receipts.close(), pool.end()]);
   }
 }
 

@@ -578,7 +578,7 @@ if (command === 'refusals') {
         const { runScheduledCare, runScheduledRenewal } = await import('./host/scheduled-renewal.ts');
         let result;
         if (command === 'renewal') {
-          result = await runScheduledRenewal(connectionString, config, { diagnostics });
+          result = await runScheduledRenewal(connectionString, config, { diagnostics, email: { env } });
         } else {
           result = await runScheduledCare(connectionString, config, { publicOrigin });
         }

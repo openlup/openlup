@@ -347,6 +347,56 @@ stock, fingerprint and replay fences. No arrival attestation caller exists.
 Fresh sandbox attempt dispatch can issue continuation; the embedded-browser
 buyer control uses that exact cookie. Checkout creation never issues it.
 
+## Email delivery and preview
+
+Run `node --test owned/email-transport.test.ts` from the application directory
+for an offline preview with synthetic content and a scripted provider response.
+Edit localized paid subjects and labels in `owned/renewal-copy.ts`.
+
+| Message | Producer | Route |
+| --- | --- | --- |
+| Paid orders and renewal receipts | `host/paid-mail.ts` via `renewal` | Private capture by default or one test recipient |
+| Customer and operator challenges and OTPs | `host/native-composition.ts` | Private identity mailbox |
+| Purchase recovery links | `host/checkout-recovery.ts` | Private capture |
+| Recovery waves and expiry | `host/paid-mail.ts` via `checkout-recovery` | Private capture |
+| Subscription notices, dunning, operator escalation and winback | `host/lifecycle-notices.ts` and `host/operator-recovery.ts` | Private capture and native receipts |
+| Shipment, return and refund notices | Paid handler refuses these methods | Unmounted |
+
+The renewal command reads its server environment once per invocation.
+`OPENLUP_EMAIL_MODE` defaults to `capture`. For an authorized test store only,
+`test` requires `OPENLUP_EMAIL_FROM`, one exact
+`OPENLUP_EMAIL_TEST_RECIPIENT` and a runtime secret in
+`OPENLUP_EMAIL_API_KEY`. Set these in the process running the command.
+
+In `owned/email-transport.ts`, replace the `null` default for `sender` in
+`createOwnedTestEmailTransport` with your test provider's `{ providerKind, sendTest }`.
+The factory binds the host policy with `createGuardedEmailTransport`.
+Your `sendTest(message, decision)` must use `message.to` unchanged,
+`decision.credential` and `message.idempotencyKey`. Return the provider's
+`EmailSendResult`. Follow the synthetic sender in `owned/email-transport.test.ts`
+to verify that denied requests never reach your sender. Do not substitute an
+existing transport with its own policy. It could redirect mail before the host
+can check the result.
+
+A configured adapter can send real email to the approved address. Other addresses
+are refused. There is no forwarding or production mode. Missing configuration
+in test mode or an unrecognized mode pauses paid mail before claiming work.
+`renewal --diagnostics` **runs the normal renewal pass**. Check
+`paidMail.emailMode` in the result. If it is `unavailable`,
+`paidMail.emailIssue.code` identifies the first invalid binding and
+`paidMail.emailIssue.fix` names the setting or factory to correct. For example,
+`missing_credential` requires the runtime key and `adapter_unconfigured`
+means the factory still returns `null`.
+
+Set the mode to `disabled` to pause paid mail. Restore `capture` for new local
+receipts. Keep the private mailbox and database intact across changes.
+The provider path reserves the event key in `transactional_delivery_receipts`
+before sending. Acceptance records a scoped provider reference and does
+not prove inbox delivery. A failed receipt with `email_delivery_unknown`
+means the provider may have accepted the send. Check provider evidence
+before acting. Never delete or rekey the receipt to retry. Replays cannot
+send again, and reusing a provider key for changed content conflicts.
+
 ## Expired checkout recovery and order holds
 
 Hold and release resolve the human administrator before every command and replay.

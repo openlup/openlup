@@ -1587,7 +1587,11 @@ These commands change the demonstration database and private message captures.
 A standalone scheduler can invoke `./lifecycle renewal|care|checkout-recovery`
 with the same `--configuration "$CONFIGURATION"` and its existing restricted
 `--database-url "$RUNTIME_URL"` binding. Select one command per invocation.
-Messages are captured locally, which does not establish delivery to recipients.
+By default, messages are captured locally. This does not establish delivery.
+With the [opt-in email test adapter](../../concepts/starter-ownership.md#paid-order-messages-and-shipping),
+`renewal` can send real paid receipts to one approved address, including
+when you pass `--diagnostics`. That option runs the pass and reports
+`paidMail.emailMode` and any configuration error in `paidMail.emailIssue`.
 
 `owned/renewal.config.ts` controls renewal enablement, population, retry timing,
 batch limits and leases. Startup requires exactly three `retryBackoffHours`
