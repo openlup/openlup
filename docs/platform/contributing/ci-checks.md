@@ -342,10 +342,18 @@ requires success from each dependency. `install-starter` may skip when
 `run_browser` is explicitly `false`. On main pushes and merge groups, `reuse-gate`
 runs `scripts/public-ci-reuse.mjs`; dependent heavy jobs share its decision so a
 reused producer never leaves a consumer without artifacts. On main pushes, expensive steps skip
-only with successful exact-commit merge-group evidence; on merge groups, they skip
+only with successful exact-commit merge-group evidence; on merge groups, all heavy jobs skip
 only when the PR's latest `pull_request` run succeeded on the exact same Git tree and
-unchanged `main` base parent (proven via the per-run `pr-tested-tree` artifact) and touched
-no CI or reuse control files. Event-bound cheap checks (`dco`, `self-check`, `gitleaks`,
+unchanged `main` base parent (proven via the attempt-1 `pr-tested-tree` artifact with
+`pr_base_sha === parent1_sha` and every tree-bound PR check completing on attempt 1) and touched
+no CI or reuse control files. When `main` advanced cleanly after that green `pull_request`
+run, `reuse-gate` reconstructs the PR tested tree via
+`git merge-tree --write-tree --no-messages`, verifies it equals `tested_tree_sha`, and
+evaluates the union of `parent1..base` and `tested_tree_sha..checkoutTree` (treating both `D`
+and `T` as deletions) with the fail-closed workflow scope oracle so independent heavy lanes
+whose inputs did not change and whose PR job completed on attempt 1 (`install-proof`,
+`managed-services`, `pgtap`, `blob-s3`) may be reused while `typecheck`, `self-check`, and all
+root `test-full-shard` runners still execute on the new merged tree. Event-bound cheap checks (`dco`, `self-check`, `gitleaks`,
 `native-review`) always run, and the six required context names and native-review dependencies stay fixed.
 
 `install-packages` runs the shared package gate after both reference-profile builds,
@@ -662,8 +670,9 @@ node --experimental-strip-types scripts/packages/required-package-gates.ts \
 npm run test:scoped
 # Hosted test-prep runs once before the ten test-full-shard jobs (after reuse-gate and scope-gate):
 # node scripts/ci-test-scope.mjs (OPENLUP_VITEST_EXCLUDE_FILE -> .context/scratch/ci-test-exclude.txt;
-#   sets OPENLUP_CI_DEDUP_PACKAGE_TESTS=1 when scope-gate run_package_gates == 'true' so packages/outbox
-#   and packages/platform suites already run in full by install-packages are not duplicated in root shards)
+#   sets OPENLUP_CI_DEDUP_PACKAGE_TESTS=1 when scope-gate run_package_gates == 'true' and
+#   reuse-gate reuse_install_proof != 'true' so packages/outbox and packages/platform suites
+#   already run in full by install-packages on this tree are not duplicated in root shards)
 # node scripts/build-packages-incremental.mjs (shared as the test-prep artifact)
 # Hosted test-full-shard runs ten parallel independent installations with that artifact:
 # node scripts/ci-vitest-shard.mjs --shard N --total 10 --skip-pretest (N = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)

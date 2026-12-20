@@ -1,6 +1,7 @@
 // A main push may reuse completed checks of the very same merge-group commit.
-// A main merge_group may reuse completed checks of the PR's latest pull_request run
-// only when the exact tested Git tree and base parent match and no CI/reuse files changed.
+// A main merge_group reuses all checks when the exact tested Git tree and base parent match
+// with no CI/reuse file edits, or reuses only disjoint heavy lanes when main advanced cleanly
+// and the reconstructed tested-tree..checkout-tree diff touches neither CI/reuse files nor that lane's inputs.
 // Missing, ambiguous or unavailable evidence means running the normal commands.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
@@ -8,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { env as processEnvironment } from 'node:process';
 import { inflateRawSync } from 'node:zlib';
 import { REQUIRED_CONTEXTS } from './packages/release-gate.ts';
+import { workflowScopeFromPaths } from './ci-test-scope.mjs';
 
 const REPOSITORY = 'openlup/openlup';
 const REPOSITORY_ID = 1376035358;
@@ -151,6 +153,7 @@ export function writePrTestedTree({
     return skip('HEAD is not a two-parent pull_request merge commit');
   }
   const [mergeCommitSha, parent1Sha, parent2Sha] = parents;
+  if (parent1Sha !== prBaseSha) return skip('HEAD first parent does not match pull request base SHA');
   if (parent2Sha !== prHeadSha) return skip('HEAD second parent does not match pull request head SHA');
   if (!SHA.test(testedTreeSha)) return skip('invalid HEAD tree SHA');
   const record = {
@@ -354,7 +357,49 @@ export async function completedMergeGroup({
   return runWithRetries({ verifyOnce, attempts, delaysMs, sleep, fail, now, deadlineAt });
 }
 
-export async function completedPullRequestForMergeGroup({
+export const NO_REUSE_LANES = Object.freeze({
+  reuse: false,
+  reuse_install_proof: false,
+  reuse_managed_services: false,
+  reuse_pgtap: false,
+  reuse_blob_s3: false,
+});
+export const ALL_REUSE_LANES = Object.freeze({
+  reuse: true,
+  reuse_install_proof: true,
+  reuse_managed_services: true,
+  reuse_pgtap: true,
+  reuse_blob_s3: true,
+});
+
+function parseNameStatusDiff(raw) {
+  if (typeof raw !== 'string' || !raw || !raw.endsWith('\0')) return null;
+  const tokens = raw.slice(0, -1).split('\0');
+  if (tokens.length === 0 || tokens.length % 2 !== 0) return null;
+  const paths = [];
+  let hasDeletion = false;
+  for (let index = 0; index < tokens.length; index += 2) {
+    const status = tokens[index];
+    const path = tokens[index + 1];
+    if (!/^[AMDT]$/u.test(status ?? '') || !path) return null;
+    // Treat both deletions (D) and type changes (T, e.g. regular file -> dangling symlink) as deletions.
+    if (status === 'D' || status === 'T') hasDeletion = true;
+    paths.push(path);
+  }
+  return { paths, hasDeletion };
+}
+
+function laneCompletedInPr(jobs, name, expectedAttempt) {
+  const matches = jobs.filter(job => job.name === name);
+  const maxAttempt = matches.reduce((attempt, job) => Math.max(attempt, job.run_attempt), 0);
+  if (maxAttempt !== expectedAttempt) return false;
+  const selected = matches.filter(job => job.run_attempt === maxAttempt);
+  if (selected.length !== 1) return false;
+  const job = selected[0];
+  return job.status === 'completed' && (job.conclusion === 'success' || job.conclusion === 'skipped');
+}
+
+export async function completedPullRequestLanesForMergeGroup({
   eventName,
   ref,
   sha,
@@ -374,7 +419,7 @@ export async function completedPullRequestForMergeGroup({
 }) {
   const fail = reason => {
     onReason?.(reason);
-    return false;
+    return { ...NO_REUSE_LANES };
   };
   if (eventName !== 'merge_group') return fail(`eventName ${shortStatus(eventName)} is not merge_group`);
   if (event?.action !== 'checks_requested') return fail(`merge_group action ${shortStatus(event?.action)} is not checks_requested`);
@@ -480,9 +525,24 @@ export async function completedPullRequestForMergeGroup({
       || new Set(jobs.map(job => job.id)).size !== jobs.length) {
       throw new ReuseEvidenceError('pull_request jobs metadata is invalid or duplicated', false);
     }
+    const scopeMatches = jobs.filter(job => job.name === 'scope-gate');
+    // pr-tested-tree is a run-scoped artifact uploaded without overwrite; require a single
+    // attempt-1 scope-gate so a "Re-run all jobs" attempt cannot pair attempt-2 jobs with an attempt-1 artifact.
+    if (scopeMatches.length !== 1 || scopeMatches[0].run_attempt !== 1) {
+      throw new ReuseEvidenceError('pull_request check scope-gate must complete uniquely on attempt 1', false);
+    }
+    const scopeAttempt = 1;
+    const scopeJob = scopeMatches[0];
+    if (scopeJob.status !== 'completed') throw new ReuseEvidenceError(`pull_request check scope-gate status is ${shortStatus(scopeJob.status)}`, false);
+    if (scopeJob.conclusion !== 'success') throw new ReuseEvidenceError(`pull_request check scope-gate conclusion is ${shortStatus(scopeJob.conclusion)}`, false);
     for (const name of PR_CHECKS) {
       const matches = jobs.filter(job => job.name === name);
       const maxAttempt = matches.reduce((attempt, job) => Math.max(attempt, job.run_attempt), 0);
+      // Only native-review (which checks out ref: main and is rerun by ci-receipt-rerun) may pass
+      // on a different attempt than scope-gate; every tree-bound check must share scope-gate's attempt.
+      if (name !== 'native-review' && maxAttempt !== scopeAttempt) {
+        throw new ReuseEvidenceError(`pull_request check ${name} run_attempt differs from scope-gate`, false);
+      }
       const selected = matches.filter(job => job.run_attempt === maxAttempt);
       if (selected.length !== 1) throw new ReuseEvidenceError(`missing or duplicate pull_request check ${name}`, false);
       const job = selected[0];
@@ -493,7 +553,7 @@ export async function completedPullRequestForMergeGroup({
       }
     }
 
-    // Verify exact tested tree via the immutable per-run pr-tested-tree artifact.
+    // Verify tested tree via the immutable per-run pr-tested-tree artifact.
     const artifactListing = await get(`/actions/runs/${run.id}/artifacts?name=${PR_TESTED_TREE_ARTIFACT}&per_page=100`);
     const artifacts = artifactListing?.artifacts;
     if (!Array.isArray(artifacts) || artifactListing.total_count !== 1 || artifacts.length !== 1) {
@@ -518,10 +578,68 @@ export async function completedPullRequestForMergeGroup({
       || payload.event !== 'pull_request'
       || payload.pr !== prNumber
       || payload.pr_head_sha !== prHeadSha
-      || payload.parent1_sha !== group.base_sha
       || payload.parent2_sha !== prHeadSha
-      || payload.tested_tree_sha !== checkoutTree) {
+      || !SHA.test(payload.parent1_sha ?? '')
+      || payload.pr_base_sha !== payload.parent1_sha
+      || !SHA.test(payload.tested_tree_sha ?? '')) {
       throw new ReuseEvidenceError('pr-tested-tree does not match merge_group base_sha, PR head or tree', false);
+    }
+
+    let decision;
+    let movedReason = null;
+    if (payload.parent1_sha === group.base_sha) {
+      if (payload.tested_tree_sha !== checkoutTree) {
+        throw new ReuseEvidenceError('pr-tested-tree does not match merge_group base_sha, PR head or tree', false);
+      }
+      decision = { ...ALL_REUSE_LANES };
+    } else {
+      // Base moved on main since the PR's green run. Reconstruct the exact PR tested tree via
+      // git merge-tree --write-tree, verify it equals payload.tested_tree_sha, and evaluate
+      // BOTH parent1_sha..base_sha AND tested_tree_sha..checkoutTree with the fail-closed scope oracle.
+      // Diffing the actual tested and merge_group trees prevents 3-way merge rename propagation
+      // and merge-base shifts (e.g. stacked PR + revert on main) from bypassing lane invalidation.
+      let reconstructedTree;
+      let baseDiffRaw;
+      let treeDiffRaw;
+      try {
+        runGit(['merge-base', '--is-ancestor', payload.parent1_sha, group.base_sha]);
+        reconstructedTree = runGit(['merge-tree', '--write-tree', '--no-messages', payload.parent1_sha, parent2Sha]).trim();
+        if (!SHA.test(reconstructedTree) || reconstructedTree !== payload.tested_tree_sha) {
+          throw new Error('reconstructed PR tree mismatch');
+        }
+        baseDiffRaw = runGit(['diff', '--no-renames', '--name-status', '-z', payload.parent1_sha, group.base_sha, '--']);
+        treeDiffRaw = runGit(['diff', '--no-renames', '--name-status', '-z', payload.tested_tree_sha, checkoutTree, '--']);
+      } catch {
+        throw new ReuseEvidenceError('pr-tested-tree does not match merge_group base_sha, PR head or tree', false);
+      }
+      const parsedBaseDiff = parseNameStatusDiff(baseDiffRaw);
+      const parsedTreeDiff = parseNameStatusDiff(treeDiffRaw);
+      if (!parsedBaseDiff || !parsedTreeDiff) {
+        throw new ReuseEvidenceError('unable to parse base or tested-tree diff for partial reuse', false);
+      }
+      const combinedPaths = [...new Set([...parsedBaseDiff.paths, ...parsedTreeDiff.paths])];
+      const combinedHasDeletion = parsedBaseDiff.hasDeletion || parsedTreeDiff.hasDeletion;
+      if (hasSensitiveCiPath(combinedPaths)) {
+        throw new ReuseEvidenceError('main moved on CI/reuse files since pull_request proof', false);
+      }
+      const combinedScope = workflowScopeFromPaths(combinedPaths, { hasDeletion: combinedHasDeletion });
+      decision = {
+        reuse: false,
+        reuse_install_proof: !combinedScope.run_install_pack
+          && !combinedScope.run_package_gates
+          && !combinedScope.run_reference_build
+          && !combinedScope.run_install_browser,
+        reuse_managed_services: !combinedScope.run_managed_services && laneCompletedInPr(jobs, 'managed-services', scopeAttempt),
+        reuse_pgtap: !combinedScope.run_pgtap,
+        reuse_blob_s3: !combinedScope.run_blob_s3 && laneCompletedInPr(jobs, 'blob-s3', scopeAttempt),
+      };
+      const anyReused = decision.reuse_install_proof
+        || decision.reuse_managed_services
+        || decision.reuse_pgtap
+        || decision.reuse_blob_s3;
+      movedReason = anyReused
+        ? 'base moved on main since pull_request proof; reusing only disjoint lanes'
+        : 'base moved on main since pull_request proof; all lanes require re-verification';
     }
 
     // Revalidate latest-run selection and attempt after collecting proof (TOCTOU guard).
@@ -533,22 +651,45 @@ export async function completedPullRequestForMergeGroup({
     if (!sameSuccess(run, revalidatedRun)) {
       throw new ReuseEvidenceError('pull_request run superseded during verification', false);
     }
-    return true;
+    if (movedReason) onReason?.(movedReason);
+    return decision;
   };
 
   return runWithRetries({ verifyOnce, attempts, delaysMs, sleep, fail, now, deadlineAt });
 }
 
-export async function resolveReuseDecision(options) {
-  if (options?.eventName === 'push') return completedMergeGroup(options);
-  if (options?.eventName === 'merge_group') return completedPullRequestForMergeGroup(options);
-  options?.onReason?.(`eventName ${shortStatus(options?.eventName)} does not support reuse`);
-  return false;
+export async function completedPullRequestForMergeGroup(options) {
+  const decision = await completedPullRequestLanesForMergeGroup(options);
+  return decision.reuse;
 }
 
-export function reuseDecisionLog(reuse, eventName, reason) {
+export async function resolveReuseLanes(options) {
+  if (options?.eventName === 'push') {
+    const reuse = await completedMergeGroup(options);
+    return reuse ? { ...ALL_REUSE_LANES } : { ...NO_REUSE_LANES };
+  }
+  if (options?.eventName === 'merge_group') return completedPullRequestLanesForMergeGroup(options);
+  options?.onReason?.(`eventName ${shortStatus(options?.eventName)} does not support reuse`);
+  return { ...NO_REUSE_LANES };
+}
+
+export async function resolveReuseDecision(options) {
+  const decision = await resolveReuseLanes(options);
+  return decision.reuse;
+}
+
+export function reuseDecisionLog(reuse, eventName, reason, lanes = undefined) {
   if (reuse) return `Reusing verified checks for this exact ${eventName} candidate.`;
+  const reusedLanes = lanes
+    ? ['install-proof', 'managed-services', 'pgtap', 'blob-s3'].filter((lane, index) => {
+      const keys = ['reuse_install_proof', 'reuse_managed_services', 'reuse_pgtap', 'reuse_blob_s3'];
+      return lanes[keys[index]] === true;
+    })
+    : [];
   const escaped = JSON.stringify(reason).replace(/[\u2028\u2029]/gu, character => character === '\u2028' ? '\\u2028' : '\\u2029');
+  if (reusedLanes.length > 0) {
+    return `Partial merge-group reuse (${reusedLanes.join(', ')}); running merged-tree checks (${escaped}).`;
+  }
   return `Running checks: no complete reuse proof for this candidate (${escaped}).`;
 }
 
@@ -569,10 +710,10 @@ async function main() {
     console.log(wrote ? `Recorded pull_request tested tree to ${args[1]}.` : `Skipped pr-tested-tree artifact (${reason}).`);
     return;
   }
-  let reuse = false;
+  let lanes = { ...NO_REUSE_LANES };
   let reason = 'malformed local inputs';
   try {
-    reuse = await resolveReuseDecision({
+    lanes = await resolveReuseLanes({
       eventName: processEnvironment.GITHUB_EVENT_NAME,
       ref: processEnvironment.GITHUB_REF,
       sha: processEnvironment.GITHUB_SHA,
@@ -582,7 +723,17 @@ async function main() {
       onReason: value => { reason = value; },
     });
   } catch { /* Ordinary execution is the fallback, including malformed local inputs. */ }
-  appendFileSync(processEnvironment.GITHUB_OUTPUT, `reuse=${reuse}\n`);
-  console.log(reuseDecisionLog(reuse, processEnvironment.GITHUB_EVENT_NAME, reason));
+  appendFileSync(
+    processEnvironment.GITHUB_OUTPUT,
+    [
+      `reuse=${lanes.reuse}`,
+      `reuse_install_proof=${lanes.reuse_install_proof}`,
+      `reuse_managed_services=${lanes.reuse_managed_services}`,
+      `reuse_pgtap=${lanes.reuse_pgtap}`,
+      `reuse_blob_s3=${lanes.reuse_blob_s3}`,
+      '',
+    ].join('\n'),
+  );
+  console.log(reuseDecisionLog(lanes.reuse, processEnvironment.GITHUB_EVENT_NAME, reason, lanes));
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

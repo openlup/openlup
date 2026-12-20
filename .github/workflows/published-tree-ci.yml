@@ -1,9 +1,10 @@
 # The checks this tree runs on itself.
 #
 # Main pushes reuse expensive checks only after exact-commit merge-group proof;
-# merge groups reuse expensive checks only after exact-tree pull-request proof
-# with unchanged base parent and no CI/reuse file edits. Unavailable evidence
-# runs the ordinary commands. Event-bound cheap checks always run.
+# merge groups reuse all expensive checks on exact-tree pull-request proof with
+# unchanged base parent, or reuse only disjoint heavy lanes (install-proof,
+# managed-services, pgtap, blob-s3) when main advanced cleanly without touching
+# CI/reuse files or that lane's inputs. Unavailable evidence runs ordinary commands.
 # Six required mechanical checks preserve the protected-main contract. Root test shards
 # feed the required test aggregate; pgTAP creates a disposable local CLI stack
 # as a raw diagnostic. The optional native context runs after the fast mechanical
@@ -120,6 +121,10 @@ jobs:
       pull-requests: read
     outputs:
       reuse: ${{ steps.reused.outputs.reuse }}
+      reuse_install_proof: ${{ steps.reused.outputs.reuse_install_proof }}
+      reuse_managed_services: ${{ steps.reused.outputs.reuse_managed_services }}
+      reuse_pgtap: ${{ steps.reused.outputs.reuse_pgtap }}
+      reuse_blob_s3: ${{ steps.reused.outputs.reuse_blob_s3 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -292,7 +297,7 @@ jobs:
   install-pack:
     name: install-pack
     needs: [reuse-gate, scope-gate]
-    if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
+    if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.reuse-gate.outputs.reuse_install_proof != 'true' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -605,6 +610,7 @@ jobs:
         env:
           REUSE_RESULT: ${{ needs.reuse-gate.result }}
           REUSE: ${{ needs.reuse-gate.outputs.reuse }}
+          REUSE_INSTALL_PROOF: ${{ needs.reuse-gate.outputs.reuse_install_proof }}
           PACK_RESULT: ${{ needs.install-pack.result }}
           PACKAGE_RESULT: ${{ needs.install-packages.result }}
           STARTER_RESULT: ${{ needs.install-starter.result }}
@@ -613,7 +619,7 @@ jobs:
           RUN_PACKAGE_GATES: ${{ needs.install-pack.outputs.run_package_gates }}
           RUN_BROWSER: ${{ needs.install-pack.outputs.run_browser }}
         run: |
-          if test "$REUSE_RESULT" = "success" && test "$REUSE" = "true" &&
+          if test "$REUSE_RESULT" = "success" && (test "$REUSE" = "true" || test "$REUSE_INSTALL_PROOF" = "true") &&
             test "$PACK_RESULT" = "skipped" && test "$PACKAGE_RESULT" = "skipped" &&
             test "$STARTER_RESULT" = "skipped" &&
             test "$BROWSER_RESULT" = "skipped" && test "$FIXTURE_RESULT" = "skipped"; then
@@ -649,7 +655,7 @@ jobs:
       - name: Select tooling fixtures from the event diff
         env:
           OPENLUP_VITEST_EXCLUDE_FILE: ${{ github.workspace }}/.context/scratch/ci-test-exclude.txt
-          OPENLUP_CI_DEDUP_PACKAGE_TESTS: ${{ needs.scope-gate.outputs.run_package_gates == 'true' && '1' || '0' }}
+          OPENLUP_CI_DEDUP_PACKAGE_TESTS: ${{ needs.scope-gate.outputs.run_package_gates == 'true' && needs.reuse-gate.outputs.reuse_install_proof != 'true' && '1' || '0' }}
         run: mkdir -p .context/scratch && node scripts/ci-test-scope.mjs
       - name: Build workspace packages once for all test shards
         run: node scripts/build-packages-incremental.mjs
@@ -745,10 +751,11 @@ jobs:
         env:
           REUSE_RESULT: ${{ needs.reuse-gate.result }}
           REUSE: ${{ needs.reuse-gate.outputs.reuse }}
+          REUSE_PGTAP: ${{ needs.reuse-gate.outputs.reuse_pgtap }}
           RUN_PGTAP: ${{ needs.scope-gate.outputs.run_pgtap }}
           SHARD_RESULT: ${{ needs.test-full-shard.result }}
           PGTAP_RESULT: ${{ needs.pgtap.result }}
-        run: (test "$REUSE_RESULT" = "success" && test "$REUSE" = "true" && test "$SHARD_RESULT" = "skipped" && test "$PGTAP_RESULT" = "skipped") || (test "$SHARD_RESULT" = "success" && (test "$PGTAP_RESULT" = "success" || (test "$RUN_PGTAP" = "false" && test "$PGTAP_RESULT" = "skipped")))
+        run: (test "$REUSE_RESULT" = "success" && test "$REUSE" = "true" && test "$SHARD_RESULT" = "skipped" && test "$PGTAP_RESULT" = "skipped") || (test "$SHARD_RESULT" = "success" && (test "$PGTAP_RESULT" = "success" || ( (test "$RUN_PGTAP" = "false" || (test "$REUSE_RESULT" = "success" && test "$REUSE_PGTAP" = "true")) && test "$PGTAP_RESULT" = "skipped")))
 
   self-check:
     name: self-check
@@ -900,7 +907,7 @@ jobs:
   pgtap:
     name: pgtap
     needs: [reuse-gate, scope-gate]
-    if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.scope-gate.outputs.run_pgtap != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
+    if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.reuse-gate.outputs.reuse_pgtap != 'true' && needs.scope-gate.outputs.run_pgtap != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -940,7 +947,7 @@ jobs:
   managed-services:
     name: managed-services
     needs: [reuse-gate, scope-gate]
-    if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.scope-gate.outputs.run_managed_services != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
+    if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.reuse-gate.outputs.reuse_managed_services != 'true' && needs.scope-gate.outputs.run_managed_services != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -974,7 +981,7 @@ jobs:
   blob-s3:
     name: blob-s3
     needs: [reuse-gate, scope-gate]
-    if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.scope-gate.outputs.run_blob_s3 != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
+    if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.reuse-gate.outputs.reuse_blob_s3 != 'true' && needs.scope-gate.outputs.run_blob_s3 != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
