@@ -87,11 +87,15 @@ const DOCKER_REQUIRING_ROOT_SUITES = [
   "scripts/packages/outbox-consumer-proof.test.ts",
 ] as const;
 // Suites that call worker_threads-unsupported Node APIs (`process.chdir` or
-// `process.umask`) or rely on per-process `${process.pid}` Docker container names
-// stay on the `forks` pool while the remaining ~2,380 root suites run on `threads`.
+// `process.umask`), mutate process-wide `TZ` (Node.js worker_threads ignore
+// dynamic `process.env.TZ` tzset() updates), or rely on per-process
+// `${process.pid}` Docker container names stay on the `forks` pool while the
+// remaining ~2,380 root suites run on `threads`.
 const NODE_FORKS_COMPAT_FILES = [
   ...DOCKER_REQUIRING_ROOT_SUITES,
+  "packages/platform/test/account-support/accountReadModels.test.ts",
   "packages/platform/test/lifecycle/appUpgrade.test.ts",
+  "packages/platform/test/subscriptions/cancelOfferPolicy.test.ts",
   "scripts/agent-review-derived-carriers.test.ts",
   "scripts/preflight.test.ts",
 ] as const;

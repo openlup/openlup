@@ -151,14 +151,18 @@ it("defaults local config workers to 37.5% and keeps explicit pins and CI schedu
   expect(configWorkers({ CI: "true" })).toBeNull();
 
   const pluginsOut = spawnSync(process.execPath, ["--input-type=module", "-e",
-    "import { loadConfigFromFile } from 'vite'; const { config } = await loadConfigFromFile({ command: 'serve', mode: 'test' }, 'vitest.config.ts'); console.log(JSON.stringify(config.test.projects.map(p => ({ name: p.test.name, hasReact: (p.plugins ?? []).flat().some(pl => String(pl?.name ?? '').includes('react')) }))));"],
+    "import { loadConfigFromFile } from 'vite'; const { config } = await loadConfigFromFile({ command: 'serve', mode: 'test' }, 'vitest.config.ts'); console.log(JSON.stringify(config.test.projects.map(p => ({ name: p.test.name, hasReact: (p.plugins ?? []).flat().some(pl => String(pl?.name ?? '').includes('react')), include: p.test.include ?? [] }))));"],
   { cwd: resolve("."), env: { ...processEnvironment }, encoding: "utf8", timeout: 30_000 });
   expect(pluginsOut.status, pluginsOut.stderr).toBe(0);
-  expect(JSON.parse(pluginsOut.stdout.trim().split("\n").at(-1)!)).toEqual([
+  const projects = JSON.parse(pluginsOut.stdout.trim().split("\n").at(-1)!) as Array<{ name: string; hasReact: boolean; include: string[] }>;
+  expect(projects.map(({ name, hasReact }) => ({ name, hasReact }))).toEqual([
     { name: "node", hasReact: false },
     { name: "node-forks", hasReact: false },
     { name: "dom", hasReact: true },
   ]);
+  const nodeForks = projects.find((project) => project.name === "node-forks");
+  expect(nodeForks?.include).toContain("packages/platform/test/subscriptions/cancelOfferPolicy.test.ts");
+  expect(nodeForks?.include).toContain("packages/platform/test/account-support/accountReadModels.test.ts");
 }, 60_000);
 
 it("supports --unit fast-unit mode, clears inherited fast-unit env on normal runs, and refuses combining --unit with --config", () => {
