@@ -15,6 +15,7 @@ import { createPostgresDestinationPort } from "@openlup/platform/commerce/server
 import { lifecycleInstallation, call, type LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
 import { renewal as renewalFixture } from "./subscriptionNativeFixture.js";
+import { readRecoveryPage } from "../../examples/neutral-store/host/renewal-review.ts";
 import { readActiveCardHandoff } from "../../examples/neutral-store/host/purchase-composition.ts";
 
 type ProviderIntent = Awaited<ReturnType<StripePaymentAdapterConfig["client"]["retrievePaymentIntent"]>>;
@@ -427,6 +428,12 @@ it("recovers with the recorded replacement and retains committed accepted-event 
   fake.assertDrained();
 });
 
+async function recoveryTotals() {
+  const { pageTotals } = await readRecoveryPage({ pool: env.owner, scope: {
+    installation: "test-shop", provider: rail.provider, account: ownAccountRef, mode: "test",
+  } }, 1, 100);
+  return pageTotals.filter(item => item.state === "recovered");
+}
 it("observes a cumulative partial refund without cancelling or pausing service", async () => {
   const intent = (await env.owner.query("SELECT settlement_intent_id FROM public.subscription_retry_obligations WHERE subscription_id=$1", [subscriptionId])).rows[0].settlement_intent_id;
   const result = await rail.ingress.receive(signed("charge.refunded", { id: "ch_recovery", payment_intent: "pi_recovery", amount: 200,
@@ -439,6 +446,7 @@ it("observes a cumulative partial refund without cancelling or pausing service",
   });
   const resultRows = await report.read([purchase.order_id]);
   expect(resultRows.rows).toMatchObject([{ capturedMinor: "200", refundedMinor: "60", capturedLessEvidencedRefundMinor: "140" }]);
+  expect(await recoveryTotals()).toMatchObject([{ count: 1, amountMinor: "200", refundedMinor: "60", afterRefundMinor: "140" }]);
   // Retain the signed snapshot while varying only the typed projection in a rolled-back copy.
   const db = await env.owner.connect();
   try {
@@ -473,6 +481,7 @@ it("takes the maximum cumulative refund and emits one evidence-gated financial n
   const afterReplay = await createPostgresCommerceSettlementReadPort(env.owner, {
     installation: "test-shop", mode: "test",
   }).read([intent.order_id]);
+  expect(await recoveryTotals()).toMatchObject([{ count: 1, amountMinor: "200", refundedMinor: "200", afterRefundMinor: "0" }]);
   expect(afterReplay.rows).toMatchObject([{ capturedMinor: "200", refundedMinor: "200", capturedLessEvidencedRefundMinor: "0" }]);
   expect((await rail.ingress.receive(signed("charge.refunded", { id: "ch_recovery", payment_intent: "pi_recovery", amount: 200,
     amount_refunded: 200, currency: "xxx", metadata: { paymentIntentId: intent.settlement_intent_id } }))).status).toBe(200);

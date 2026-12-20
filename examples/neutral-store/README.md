@@ -942,6 +942,56 @@ access-grant references contain the native token UUID. The [mounted care command
 subscription-notice outbox handler is registered. The separate paid-order
 handler below does not dispatch subscription notices. Signed opt-out retains its separate pending binding. The care command also selects native reminders, at-risk warnings and operator escalation with owned timing and caps; it activates no other retention planner.
 
+A payment retry and a message retry have separate clocks. A temporary delivery
+failure reschedules only the message. Before binding a repair link and again
+before sending, the worker checks the lease and current case. It skips a stale
+failure or exhaustion alert after payment, cancellation or a newer attempt.
+The host omits a retry date when the payment requires customer action. Once a
+transport accepts a message it cannot be recalled. Keep its idempotency key
+when reconciling a lost reply. Recovery uses one confirmation per case, subject
+to the existing recipient policy and freshness window.
+
+### Reconcile failed renewals
+
+This optional read uses the [settlement reader](../../packages/core/docs/guide/concepts/orders.md#read-a-bounded-settlement-report).
+In the server options to `composeNativeBindings`, supply `recoveryReporting`
+with a dedicated read-only `pool` for the same installation and a trusted
+`scope` containing the installation, provider, mode and provider account.
+For a local simulation use `{ installation: 'demo', provider: 'sandbox', mode: 'test' }`.
+The host owns the pool. In addition to settlement reads, grant that reporting
+role read access to retry obligations, receipts and dunning cases and execution
+of `subscription_retry_decision`. Keep reporting access separate from the
+storefront role. Ensure row-level policies permit this role to read all settlement
+evidence for the installation. A filtered result can conceal a refund. Test the
+role against a known refunded order before using the report.
+
+As an administrator call `operator.dunningList` with
+`{ "includeRecovery": true, "page": 1, "pageSize": 25 }`. If you receive
+`starter_recovery_reporting_required`, configure the reporting pool first.
+For `starter_recovery_report_unavailable`, check its access and retry the
+read. Omit `includeRecovery` to keep the ordinary work list.
+
+- Use `recovery.totalCount` to page through all original retry obligations.
+  The work list has a separate count and includes earlier preflight blocks.
+  Match each `obligationId` to one renewal reference and one order.
+- Compare `recovery.pageTotals` with the returned `recovery.obligations` by
+  first failure cause, settlement channel, currency and state. Amounts are
+  decimal strings in minor units. Age starts at the first decline. Each page
+  reads one snapshot of at most 100 obligations. Refresh by replacing that page.
+  This is offset paging. Concurrent changes may duplicate or omit obligations
+  across pages. Do not sum pages during writes. Use a stable reporting snapshot
+  for a complete reconciliation and verify unique IDs against the count.
+- `outstanding` and `exhausted` are unpaid. Exhaustion stops automatic attempts
+  and can still accept a late payment. Keep paused and cancelled cases separate.
+  `unresolved` includes attempts under review, missing cases and payments outside
+  the configured scope. Check the original order before acting.
+- Count only `recovered` and `operator_assisted` as observed payments in the
+  configured scope. The latter requires a successful recovery linked to the
+  exact operator retry preparation. The starter cannot identify offline
+  write-offs or attribute a payment to a particular email. A later refund
+  leaves the original amount visible. `refundedMinor` and `afterRefundMinor`
+  stay null when any balance in the group lacks consistent evidence.
+
 ### Private paid-order receipts
 
 The Compose renewal invocation mounts the package’s paid-order email

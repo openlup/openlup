@@ -1,6 +1,8 @@
 import type { Pool, PoolClient } from 'pg';
 import type { StoreConfig } from '../shared/config.ts';
 import { readSubscriptionRetrySchedulePolicy } from '@openlup/platform/subscriptions';
+import { createPostgresCommerceSettlementReadPort } from '@openlup/platform/commerce/server/postgres';
+import type { OperationValue } from '../shared/api.ts';
 import type { PortalSubscription } from '../shared/renewal-config.ts';
 
 // A refused original can outlive a recovered retry. Only the current unpaid
@@ -85,3 +87,73 @@ export const sandboxRetryReady = `EXISTS (
       AND NOT public.subscription_method_uses_recorded_refs(m.subscription_id)
       AND m.health_state='healthy' AND m.method_ref LIKE 'sandbox:%' AND m.evidence_ref LIKE 'sandbox:%'
 )`;
+export type RecoveryReporting = {
+  pool: Pool;
+  scope: Parameters<typeof createPostgresCommerceSettlementReadPort>[1];
+};
+type RecoveryPage = NonNullable<OperationValue<'operator.dunningList'>['recovery']>;
+type RecoveryRow = RecoveryPage['obligations'][number];
+
+// Read the original obligation and its settlement batch in one snapshot.
+// Count neither message attempts nor authorizations as paid renewals.
+export async function readRecoveryPage({ pool, scope }: RecoveryReporting, page: number, size: number): Promise<RecoveryPage> {
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const { rows } = await db.query(`SELECT o.id, o.renewal_operation_id, o.order_id, o.cycle_id, o.settlement_intent_id,
+        i.amount_minor AS amount, i.currency_code, i.channel_key, first_failure.result->>'failure_class' AS failure_code,
+        greatest(0,floor(extract(epoch FROM now()-coalesce((first_failure.result->>'failed_at')::timestamptz,o.created_at)))) AS age,
+        CASE WHEN c.status='paused' OR sc.status='skipped' THEN 'paused'
+             WHEN c.status='cancelled' OR sc.status='cancelled' OR i.status='cancelled' THEN 'cancelled'
+             WHEN o.state<>'waiting' OR i.status<>'failed' OR sc.status<>'payment_pending'
+               OR c.status IS DISTINCT FROM 'open' OR c.retry_attempt<>o.retry_attempt
+               OR public.subscription_retry_decision(o.id,now())->>'route' IN ('manual','reconcile') THEN 'unresolved'
+             WHEN o.next_retry_at IS NULL THEN 'exhausted' ELSE 'outstanding' END AS state,
+        prep.receipt_key=recovery.input->>'prepareKey' AND (
+          prep.receipt_key='operator-dunning:'||o.id::text||':'||o.attempt_sequence
+          OR prep.receipt_key ~ ('^operator-dunning:[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}:'||o.id::text||':'||o.attempt_sequence||'$')
+        ) AS assisted
+      FROM public.subscription_retry_obligations o
+      JOIN public.subscription_cycles sc ON sc.id=o.cycle_id
+      JOIN public.commerce_settlement_intents i ON i.id=o.settlement_intent_id
+      LEFT JOIN public.subscription_dunning_cases c ON c.id=o.case_id
+      LEFT JOIN public.subscription_retry_receipts first_failure ON first_failure.obligation_id=o.id
+        AND first_failure.kind='failure' AND first_failure.attempt_sequence=0
+      LEFT JOIN public.subscription_retry_receipts prep ON prep.obligation_id=o.id
+        AND prep.kind='prepare' AND prep.attempt_sequence=o.attempt_sequence
+      LEFT JOIN public.subscription_retry_receipts recovery ON recovery.obligation_id=o.id
+        AND recovery.kind='recovery' AND recovery.attempt_sequence=o.attempt_sequence
+      ORDER BY o.created_at,o.id LIMIT $1 OFFSET $2`, [size, (page-1)*size]);
+    const totalCount = (await db.query('SELECT count(*)::int AS n FROM public.subscription_retry_obligations')).rows[0].n;
+    const reader = createPostgresCommerceSettlementReadPort(db, scope);
+    const payments = rows.length ? (await reader.read(rows.map(row => row.order_id))).rows : [];
+    const obligations = rows.map<RecoveryRow>(row => {
+      const payment = payments.find(item => item.orderId === row.order_id)!;
+      const paid = payment.eligible && payment.intentId === row.settlement_intent_id && payment.renewalId === row.renewal_operation_id
+        && payment.cycleId === row.cycle_id && payment.currency === row.currency_code && payment.capturedMinor === row.amount;
+      const state = paid ? (row.assisted ? 'operator_assisted' : 'recovered') : row.state;
+      return { obligationId: row.id, operationId: row.renewal_operation_id, orderId: row.order_id, state,
+        cause: renewalIssue(row), channel: row.channel_key, currency: row.currency_code, amountMinor: row.amount,
+        ageSeconds: ['outstanding','exhausted','unresolved'].includes(state) ? Number(row.age) : null,
+        refundedMinor: paid ? payment.refundedMinor : null, afterRefundMinor: paid ? payment.capturedLessEvidencedRefundMinor : null };
+    });
+    const pageTotals: RecoveryPage['pageTotals'] = [];
+    const add = (a: string | null, b: string | null) => a === null || b === null ? null : String(BigInt(a) + BigInt(b));
+    for (const row of obligations) {
+      const { cause, channel, currency, state, amountMinor, refundedMinor, afterRefundMinor, ageSeconds } = row;
+      const total = pageTotals.find(t => t.cause === cause && t.channel === channel && t.currency === currency && t.state === state);
+      if (!total) pageTotals.push({ cause, channel, currency, state, amountMinor, refundedMinor, afterRefundMinor,
+        oldestAgeSeconds: ageSeconds, count: 1 });
+      else {
+        total.count++;
+        total.amountMinor = String(BigInt(total.amountMinor) + BigInt(amountMinor));
+        total.refundedMinor = add(total.refundedMinor, refundedMinor);
+        total.afterRefundMinor = add(total.afterRefundMinor, afterRefundMinor);
+        if (ageSeconds !== null) total.oldestAgeSeconds = Math.max(total.oldestAgeSeconds ?? 0, ageSeconds);
+      }
+    }
+    return { mode: scope.mode, totalCount, obligations, pageTotals };
+  } finally {
+    try { await db.query('ROLLBACK'); } finally { db.release(); }
+  }
+}

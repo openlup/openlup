@@ -1104,7 +1104,9 @@
     ],
     "tests/postgres/subscriptionMethodHealthCompatibility.test.ts": [],
     "tests/postgres/subscriptionNoticeDelivery.test.ts": [
-      "tests/postgres/m19NoticeFixture.ts"
+      "@starter",
+      "tests/postgres/m19NoticeFixture.ts",
+      "tests/postgres/subscriptionNativeFixture.ts"
     ],
     "tests/postgres/subscriptionNoticeProducers.test.ts": [
       "tests/postgres/m19NoticeFixture.ts"

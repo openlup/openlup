@@ -10,6 +10,11 @@ import { createPostgresMigrationRunner } from "../../server/adapters/postgres/mi
 import { qualifiedPostgresStartupOptions, type QualifiedPostgresInstallation } from "../../server/adapters/postgres/qualifiedInstall.js";
 import { closePostgres, runPostgresContainer, waitForPostgresTcpReady, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, type PostgresContainer } from "../helpers/postgresContainer.js";
 import { fixture as parcelFixture } from "../helpers/fulfillmentNative.js";
+import { composeAdminPortalActions } from "../../examples/neutral-store/host/admin-composition.ts";
+import { createSessions } from "../../examples/neutral-store/host/sessions.ts";
+import { configurations } from "../../examples/neutral-store/owned/store.config.ts";
+import { dunningListResult } from "../../examples/neutral-store/shared/operator-operation-schemas.ts";
+import { call, claimFixtureRenewal, failure as decline, positive, prepareOriginal, request, sandboxRenewal, seedRenewal } from "./subscriptionNativeFixture.js";
 import { nativeNoticeOrder } from "./m19NoticeFixture.js";
 
 type Delivery = NativeLifecycleMessagesOptions["delivery"];
@@ -119,6 +124,135 @@ const accepted: Delivery = {
   readReceipt: async () => null,
   send: async command => ({ state: "accepted", deliveryReference: `captured:${command.idempotencyKey}` }),
 };
+
+const context = { config: configurations.supplements!, actor: { operatorRef: randomUUID(), customerRef: null }, commandKey: randomUUID() };
+function list(enabled = true, authorized = true, mode: "test" | "live" = "test") {
+  return composeAdminPortalActions({ pool: runtime, sessions: createSessions(false), authorizeOperator: async () => authorized,
+    ...(enabled ? { recoveryReporting: { pool: admin, scope: { installation: "fixture", provider: "sandbox", mode } } } : {}),
+  })["operator.dunningList"]!;
+}
+async function report(page = 1, pageSize = 25, mode: "test" | "live" = "test") {
+  const result = await list(true, true, mode)({ includeRecovery: true, page, pageSize }, context);
+  if (!result.ok) throw new Error(result.code);
+  return dunningListResult.parse(result.value).recovery!;
+}
+async function capture(f: Awaited<ReturnType<typeof sandboxRenewal>>, intent: string, prepareKey?: string) {
+  const at = new Date().toISOString(), fingerprint = "e".repeat(64);
+  const attempt = await call(admin, "payment_simulator_begin_attempt", [randomUUID(), intent, fingerprint, {}, at]);
+  const observation = await call(admin, "payment_simulator_record_observation", [attempt.id, randomUUID(), fingerprint, "captured", at]);
+  const key = randomUUID();
+  return () => call(runtime, "subscription_retry_record_recovery", [f.operation, key, {
+    ...positive(f, prepareKey, at), evidenceKey: "sandbox:" + observation.id, sourceKind: "accepted_event",
+    sourceReference: observation.id, attemptRef: attempt.id, observedStatus: "captured", observedAt: at, payloadFingerprint: fingerprint,
+  }]);
+}
+
+it("withdraws a claimed exhaustion notice when callbacks settle the same obligation during binding", async () => {
+  const f = await sandboxRenewal(admin), original = await prepareOriginal(admin, f);
+  const failed = await call(runtime, "subscription_retry_apply_failure", [f.operation, randomUUID(), decline(), { backoffHours: [] }]);
+  const opened = await call(runtime, "subscription_retry_open_case", [f.operation, "failed", "/repair"]);
+  await call(runtime, "dunning_lifecycle_issue_recovery_token", [opened.caseId, "f".repeat(64), "2099-01-01"]);
+  expect(await report()).toMatchObject({ totalCount: 1, obligations: [{ obligationId: failed.id, state: "exhausted" }],
+    pageTotals: [{ count: 1, cause: "transient", currency: "XXX", channel: "sandbox", amountMinor: "200", oldestAgeSeconds: expect.any(Number) }] });
+  const sent: string[] = [];
+  let outcomes: unknown[] = [];
+  const worker = binding("UTC", { ...accepted, async send(command) {
+    sent.push(command.templateReference);
+    return accepted.send(command);
+  } }, { async bind(value) {
+    if (value.id === opened.notificationId) {
+      const settle = await capture(f, original.settlementIntentId);
+      outcomes = await Promise.all([settle(), settle()]);
+    }
+    return { recipientReference: value.clientId, templateReference: value.templateSlug };
+  } });
+  await worker.run();
+  expect(outcomes).toEqual([expect.objectContaining({ state: "recovered" }), outcomes[0]]);
+  expect(sent).toEqual([]);
+  expect(await notice(opened.notificationId)).toMatchObject({ status: "skipped" });
+  await worker.run();
+  await worker.run();
+  expect(sent).toEqual(["subscription-payment-recovered"]);
+  expect(await report()).toMatchObject({ totalCount: 1, obligations: [{ obligationId: failed.id, orderId: original.orderId,
+    operationId: f.operation, state: "recovered", amountMinor: "200", refundedMinor: null, afterRefundMinor: null }],
+    pageTotals: [{ count: 1, state: "recovered", amountMinor: "200", oldestAgeSeconds: null }] });
+  expect((await report(1, 25, "live")).pageTotals).toMatchObject([{ state: "unresolved", afterRefundMinor: null }]);
+  expect((await runtime.query(`SELECT o.state,o.next_retry_at,
+      (SELECT count(*)::int FROM public.subscription_retry_receipts WHERE obligation_id=o.id AND kind='recovery') AS recoveries,
+      (SELECT count(*)::int FROM public.commerce_checkout_recovery_tokens WHERE order_id=o.order_id AND revoked_at IS NULL) AS links
+    FROM public.subscription_retry_obligations o WHERE id=$1`, [failed.id])).rows)
+    .toEqual([{ state: "recovered", next_retry_at: null, recoveries: 1, links: 0 }]);
+});
+
+it("reports one obligation per order across manual retry, cancellation and pending cases without granting authority", async () => {
+  expect(await list(false)({ includeRecovery: true }, context)).toEqual({ ok: false, code: "starter_recovery_reporting_required" });
+  expect(await list(true, false)({ includeRecovery: true }, context)).toEqual({ ok: false, code: "operator_required" });
+  expect(await list()({ includeRecovery: true, provider: "sandbox" }, context)).toEqual({ ok: false, code: "starter_input_invalid" });
+  const defaultList = await list()({}, context);
+  expect(defaultList.ok).toBe(true);
+  if (defaultList.ok) expect(defaultList.value).not.toHaveProperty("recovery");
+  async function example(open = true, currency = "XXX", channel = "sandbox") {
+    const seed = await seedRenewal(admin, 10, 1, randomUUID(), false, channel);
+    const snapshot = { ...seed.snapshot, currency };
+    const fingerprint = createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
+    const f = await claimFixtureRenewal(admin, { ...seed, snapshot, fingerprint });
+    const original = await prepareOriginal(admin, f);
+    const failed = await call(runtime, "subscription_retry_apply_failure", [f.operation, randomUUID(), decline()]);
+    if (open) await call(runtime, "subscription_retry_open_case", [f.operation, "failed", "/repair"]);
+    return { ...f, original, failed };
+  }
+  const manual = await example(), cancelled = await example(), pending = await example(false);
+  await example(true, "XTS");
+  await example(true, "XXX", "fixture");
+  const before = await report();
+  expect(before.pageTotals.filter(item => item.state === "outstanding")).toEqual(expect.arrayContaining([
+    expect.objectContaining({ channel: "sandbox", currency: "XXX", count: 2, amountMinor: "400" }),
+    expect.objectContaining({ channel: "sandbox", currency: "XTS", count: 1, amountMinor: "200" }),
+    expect.objectContaining({ channel: "fixture", currency: "XXX", count: 1, amountMinor: "200" }),
+  ]));
+  const key = `operator-dunning:${context.actor.operatorRef}:${manual.failed.id}:1`;
+  await call(runtime, "subscription_retry_prepare", [manual.operation, key, request(manual), manual.failed.next_retry_at]);
+  expect((await report()).obligations.find(item => item.operationId === manual.operation)?.state).toBe("unresolved");
+  await (await capture(manual, manual.original.settlementIntentId, key))();
+  expect(await call(runtime, "subscription_command_apply", [randomUUID(), cancelled.client, randomUUID(), cancelled.subscription,
+    "cancel", {}, new Date().toISOString()])).toMatchObject({ status: "applied" });
+  const current = await report();
+  expect(current.obligations).toEqual(expect.arrayContaining([
+    expect.objectContaining({ obligationId: manual.failed.id, state: "operator_assisted" }),
+    expect.objectContaining({ obligationId: cancelled.failed.id, state: "cancelled" }),
+    expect.objectContaining({ obligationId: pending.failed.id, state: "unresolved" }),
+  ]));
+  expect(current.pageTotals.reduce((sum, item) => sum + BigInt(item.amountMinor), 0n)).toBe(BigInt(current.totalCount) * 200n);
+  const ids = (await Promise.all([report(1, 3), report(2, 3)])).flatMap(batch => batch.obligations.map(item => item.obligationId));
+  expect(ids).toEqual(current.obligations.map(item => item.obligationId));
+  expect(await report(100)).toEqual({ totalCount: current.totalCount, mode: "test", obligations: [], pageTotals: [] });
+});
+
+it("backs off a delivery independently and suppresses payment dates requiring customer action", async () => {
+  const f = await sandboxRenewal(admin);
+  await prepareOriginal(admin, f);
+  const failed = await call(runtime, "subscription_retry_apply_failure", [f.operation, randomUUID(), decline(0, new Date().toISOString(), "sca_required")]);
+  const opened = await call(runtime, "subscription_retry_open_case", [f.operation, "failed", "/repair"]);
+  expect(failed.next_retry_at).toBeTruthy();
+  const messages: NativeLifecycleNotice[] = [];
+  const worker = binding("UTC", { ...accepted, async send() {
+    return { state: "failed", deliveryReference: null, retryable: true };
+  } }, { async bind(value) {
+    messages.push(value);
+    return { recipientReference: value.clientId, templateReference: value.templateSlug };
+  } });
+  await worker.run();
+  const mailed = await notice(opened.notificationId);
+  expect(mailed).toMatchObject({ status: "queued", attempt_count: 1 });
+  expect(mailed.scheduled_at.getTime()).toBeLessThan(Date.parse(failed.next_retry_at));
+  const rendered = messages.find(item => item.id === opened.notificationId);
+  expect(rendered?.payload.failureClass).toBe("sca_required");
+  expect(rendered?.payload.nextRetryAt).toBeUndefined();
+  expect(mailed.payload.nextRetryAt).toBeTruthy();
+  expect(await call(runtime, "subscription_retry_read", [f.operation])).toMatchObject({
+    next_retry_at: failed.next_retry_at, attempt_sequence: 0, retry_attempt: 1,
+  });
+});
 
 // The longest case waits 4.1 seconds; the measured full matrix takes 18.43 seconds. Each case has a 30-second budget.
 describe.each(["UTC", "Etc/GMT-9", "Etc/GMT+5"])("native notice policy in %s", zone => {

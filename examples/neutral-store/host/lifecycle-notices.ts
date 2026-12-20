@@ -209,7 +209,7 @@ export function createLifecycleNoticeHost(input: {
             ? 'Anulowanie weszło w życie — żadne kolejne opłaty cykliczne nie zostaną pobrane dla tej subskrypcji.'
             : 'Cancellation confirmed — no further recurring charges will be made for this subscription.');
         }
-        if (typeof payload.nextRetryAt === 'string') lines.push(`${copy.retry}: ${new Intl.DateTimeFormat(locale, {
+        if (typeof payload.nextRetryAt === 'string' && Date.parse(payload.nextRetryAt) > Date.now()) lines.push(`${copy.retry}: ${new Intl.DateTimeFormat(locale, {
           timeZone: config.market.timezone, dateStyle: 'long' }).format(new Date(payload.nextRetryAt))}`);
         if (notice.kind === 'subscription.address_changed') lines.push(payload.outcome === 'applied' ? copy.addressApplied
           : payload.outcome === 'applied_from_next_parcel' ? copy.addressNextParcel : copy.address);

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { subscriptionLifecycleTemplate } from "./lifecycleMessages.js";
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
-import { completeSystemNotice, reconcileSystemNotices, runAtRiskNotices, runOperatorNotices, systemNoticeIdentity } from "./postgresNoticeExtensions.js";
+import { completeSystemNotice, decisionProbe, paymentNoticeCurrent, reconcileSystemNotices, runAtRiskNotices, runOperatorNotices, systemNoticeIdentity } from "./postgresNoticeExtensions.js";
 
 export interface NativeLifecycleNotice {
   id: string; messageKey: string; source: "dunning" | "event" | "reminder";
@@ -101,7 +101,7 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
         await reconcileSystemNotices(db);
         await runAtRiskNotices(options, db, limit, policy, result);
         await runOperatorNotices(options, db, limit, policy, result);
-        const dunning = (await db.query("SELECT * FROM public.subscription_dunning_claim_batch($1::integer,$2::integer,$3::integer)",
+        const dunning = (await db.query(`SELECT *,${decisionProbe} FROM public.subscription_dunning_claim_batch($1::integer,$2::integer,$3::integer)`,
           [limit, dispatch.leaseSeconds, dispatch.maxAttempts])).rows;
         const sources = (await db.query(`WITH sources AS (
           SELECT e.id,'event' AS source,e.subscription_id,s.client_id,e.event_type AS kind,e.payload,false AS outbox
@@ -260,7 +260,22 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
             const notice: NativeLifecycleNotice = { id: String(row.id), messageKey: key, source,
               subscriptionId: String(row.subscription_id), clientId: String(row.client_id), kind, templateSlug,
               payload: (recoverySource?.payload ?? payload) as Record<string, unknown>, recoveryUrlPath: row.recovery_url_path == null ? null : String(row.recovery_url_path) };
-            const receipt = await delivery.send({ ...await options.bind(notice, recipient), idempotencyKey: key });
+            const skipPayment = async () => {
+              if (await settle("skipped", "notice_payment_ineligible")) result.skipped++; else result.stale++;
+            };
+            // Binding can issue a repair link. A callback can also settle the
+            // cycle while the host is rendering, before transport acceptance.
+            if (source === "dunning") {
+              const current = await paymentNoticeCurrent(db, row);
+              if (!current) { await skipPayment(); continue; }
+              if (current.show_retry === false) delete notice.payload.nextRetryAt;
+            }
+            const command = await options.bind(notice, recipient);
+            if (source === "dunning") {
+              const current = await paymentNoticeCurrent(db, row);
+              if (!current || (current.show_retry === false && notice.payload.nextRetryAt)) { await skipPayment(); continue; }
+            }
+            const receipt = await delivery.send({ ...command, idempotencyKey: key });
             if (receipt.state === "failed") {
               if (receipt.retryable !== undefined && typeof receipt.retryable !== "boolean") {
                 throw new Error("subscription_notice_receipt_invalid");

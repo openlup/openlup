@@ -1,4 +1,4 @@
-import { renewalReview, reviewFor, retryHours, sandboxRetryReady } from './renewal-review.ts';
+import { readRecoveryPage, renewalReview, reviewFor, retryHours, sandboxRetryReady, type RecoveryReporting } from './renewal-review.ts';
 import type { OperatorInvitationStore } from '@openlup/platform/identity';
 import type { Pool } from 'pg';
 import { createPostgresSubscriptionCommandStore } from '@openlup/platform/subscriptions';
@@ -47,6 +47,7 @@ export function composeAdminPortalActions(input: {
   pool: Pool;
   sessions: SessionStore;
   authorizeOperator: (context: ActionContext) => Promise<boolean>;
+  recoveryReporting?: RecoveryReporting;
   readStoreAdminActions?: () => readonly StoreAdminActionDescriptor[];
   inviteOperator?: (input: { actorPrincipalId: string; email: string; role: 'admin' | 'distributor' }) =>
     Promise<{ ok: true; principalId: string } | { ok: false; code: string }>;
@@ -451,7 +452,11 @@ export function composeAdminPortalActions(input: {
       if (!(await requireOp(context))) return refused('operator_required');
       const parsed = operatorSchemas.dunningListInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      const { page, pageSize } = parsed.data;
+      const { page, pageSize, includeRecovery } = parsed.data;
+      if (includeRecovery && !input.recoveryReporting) return refused('starter_recovery_reporting_required');
+      const recovery = includeRecovery && input.recoveryReporting
+        ? await readRecoveryPage(input.recoveryReporting, page, pageSize).catch(() => null) : undefined;
+      if (recovery === null) return refused('starter_recovery_report_unavailable');
       const result = await pool.query(
         `${renewalReview}
          SELECT page.*, page.state = 'retry_scheduled' AND page.eligible_at <= now()
@@ -463,6 +468,7 @@ export function composeAdminPortalActions(input: {
       const hours = await retryHours(pool, context.config).catch(() => null);
       if (!result || !hours) return refused('operator_dunning_unavailable');
       return success({
+        ...(recovery ? { recovery } : {}),
         items: result.rows.filter(r => r.id).map(r => ({
           ...reviewFor(r), subscriptionId: r.subscription_id, cycleId: r.cycle_id,
           customerEmail: r.email, state: r.state, failureCode: r.failure_code,

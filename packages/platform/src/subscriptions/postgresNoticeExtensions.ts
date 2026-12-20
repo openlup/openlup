@@ -67,11 +67,46 @@ export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, 
   }
 }
 
+// Retain the prior notice contract on supported installations before the decision function.
+export const decisionProbe = "EXISTS (SELECT FROM pg_catalog.pg_proc WHERE pronamespace='public'::regnamespace AND proname='subscription_retry_decision') AS decision_installed";
+
+// A lease protects the delivery command, not the underlying payment state.
+// Older standalone cases have no retry obligation. For native renewals also
+// fence the exact failed rung and its frozen schedule, including a new repair.
+export async function paymentNoticeCurrent(db: SubscriptionQueryExecutor, row: Record<string, unknown>) {
+  const route = row.decision_installed === true ? "public.subscription_retry_decision(o.id,now())->>'route'" : "'retry'::text";
+  return (await db.query(`SELECT n.id, CASE WHEN o.id IS NOT NULL AND n.recipient_kind='customer' THEN
+      n.notification_kind='payment_failed' AND decision.route='retry'
+        AND coalesce(o.renewal_quarantined_until<=o.next_retry_at,true)
+      END AS show_retry FROM public.subscription_dunning_notifications n
+    JOIN public.subscription_dunning_cases c ON c.id=n.case_id AND c.subscription_id=n.subscription_id
+    JOIN public.subscriptions s ON s.id=c.subscription_id AND s.client_id=c.client_id
+    LEFT JOIN public.subscription_cycles sc ON sc.id=c.cycle_id AND sc.subscription_id=s.id
+    LEFT JOIN public.subscription_retry_obligations o ON o.cycle_id=sc.id
+    LEFT JOIN public.commerce_settlement_intents i ON i.id=o.settlement_intent_id AND i.order_id=o.order_id
+    LEFT JOIN LATERAL (SELECT ${route} AS route) decision ON o.id IS NOT NULL
+    WHERE n.id=$1::uuid AND n.claim_token=$2::uuid AND n.status='sending' AND n.lease_expires_at>clock_timestamp()
+      AND (n.recipient_kind='customer' AND n.recipient_ref=c.client_id
+        OR n.recipient_kind='operator' AND public.subscription_dunning_operator_delivery_eligible(n.id,n.claim_token))
+      AND CASE WHEN n.notification_kind='payment_recovered' THEN c.status='recovered'
+        AND (o.id IS NULL OR (i.status='settled' AND sc.status='paid'))
+      ELSE s.status='active' AND c.status IN ('open','expired')
+        AND (c.cycle_id IS NULL OR sc.status='payment_pending')
+        AND (n.notification_kind<>'payment_failed' OR n.retry_attempt=c.retry_attempt)
+        AND (n.notification_kind<>'payment_expired' OR c.next_retry_at IS NULL)
+        AND (o.id IS NULL OR (o.case_id=c.id AND c.status='open' AND o.state='waiting' AND i.status='failed'
+          AND o.retry_attempt=c.retry_attempt AND o.next_retry_at IS NOT DISTINCT FROM c.next_retry_at
+          AND (n.notification_kind<>'payment_failed' OR (o.next_retry_at IS NOT NULL AND
+            (n.recipient_kind='operator' OR (n.payload->>'nextRetryAt')::timestamptz=o.next_retry_at)))
+          AND decision.route IN ('retry','customer','manual')))
+      END`, [row.notification_id ?? row.id, row.claim_token])).rows[0];
+}
+
 /** Only these explicit fields can reach the host's operator mail binder. */
 export async function runOperatorNotices(options: NativeLifecycleMessagesOptions, db: SubscriptionQueryExecutor,
   limit: number, policy: Policy, result: Counters): Promise<void> {
   if (!options.bindOperator) return;
-  const rows = (await db.query("SELECT * FROM public.subscription_dunning_claim_operator_batch($1,$2,$3,$4)",
+  const rows = (await db.query(`SELECT *,${decisionProbe} FROM public.subscription_dunning_claim_operator_batch($1,$2,$3,$4)`,
     [limit, policy.operatorLeaseSeconds, policy.operatorMaxAttempts, policy.operatorHorizonSeconds])).rows;
   for (const row of rows) {
     const key = `subscription-notice:dunning:${row.notification_id}`;
@@ -93,12 +128,14 @@ export async function runOperatorNotices(options: NativeLifecycleMessagesOptions
     try {
       const prior = await options.delivery.readReceipt(key);
       if (prior?.state === "accepted" && prior.deliveryReference) { await settle("sent", prior.deliveryReference); continue; }
-      const eligible = (await db.query("SELECT public.subscription_dunning_operator_delivery_eligible($1::uuid,$2::uuid) AS ok",
-        [row.notification_id, row.claim_token])).rows[0]?.ok;
+      const eligible = await paymentNoticeCurrent(db, row);
       const enabled = (await db.query("SELECT public.communications_notification_control_enabled($1::text[]) AS enabled", [[String(row.template_slug)]])).rows[0]?.enabled;
-      if (eligible !== true || enabled !== true) { await settle("skipped", "notice_policy_refused"); continue; }
+      if (!eligible || enabled !== true) { await settle("skipped", "notice_policy_refused"); continue; }
       const command = await options.bindOperator({ notificationId: String(row.notification_id), caseId: String(row.case_id),
         templateSlug: String(row.template_slug) }, { email: String(row.recipient_email) });
+      if (!await paymentNoticeCurrent(db, row)) {
+        await settle("skipped", "notice_payment_ineligible"); continue;
+      }
       const receipt = await options.delivery.send({ ...command, idempotencyKey: key });
       if (receipt.state === "accepted") {
         if (receipt.deliveryReference) await settle("sent", receipt.deliveryReference);
