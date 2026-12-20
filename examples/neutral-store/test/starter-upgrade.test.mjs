@@ -508,3 +508,57 @@ test('starterUpgrade warns on stderr when a locally edited managed file is prese
   const warnings = errorLog.mock.calls.map(call => String(call.arguments[0]));
   assert.ok(warnings.some(line => line.includes('locally edited managed file(s) preserved') && line.includes('custom-managed.txt')));
 });
+
+test('candidate rehearsal keeps store dependencies and uses the selected archives even at the same version', async t => {
+  const { root, run, put, read, target } = await store(t);
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'starter-packs-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, 'package'));
+  const pack = async (name, marker) => {
+    const path = join(dir, marker + '-' + name.split('/').at(-1) + '.tgz');
+    await writeFile(join(dir, 'package/package.json'), JSON.stringify({ name, version: target, marker }));
+    execFileSync('tar', ['-czf', path, 'package'], { cwd: dir });
+    const integrity = 'sha512-' + createHash('sha512').update(await readFile(path)).digest('base64');
+    return { version: target, resolved: 'file:' + path, integrity };
+  };
+  const names = ['@openlup/core', '@openlup/outbox', '@openlup/platform'];
+  const dependencies = Object.fromEntries(names.map(name => [name, target]));
+  const manifest = { name: 'store', version: '0.0.0', type: 'module', dependencies };
+  const packages = { '': manifest };
+  for (const name of names) packages['node_modules/' + name] = await pack(name, 'selected');
+  const lock = JSON.stringify({ lockfileVersion: 3, packages });
+  for (const [file, body] of Object.entries({
+    'package.json': JSON.stringify(manifest), 'package-lock.json': lock,
+    '.starter-origin.json': JSON.stringify({ mode: 'candidate', setVersion: target, lockfileSha256: hash(lock) }),
+    'ownership.json': JSON.stringify({ managed: ['managed.txt', 'starter-upgrade.mjs'], generated: [] }),
+    'AGENTS.md': block('New rules'), 'managed.txt': 'after\n', 'starter-upgrade.mjs': 'export {};\n',
+  })) await writeFile(join(dir, file), body);
+  await put('.npmrc', `offline=true\ncache=${dir}/cache\n`);
+  await put('lifecycle.mjs', proofFixture);
+  await put('client-unit.mjs', `
+    import { readFileSync } from 'node:fs';
+    import assert from 'node:assert/strict';
+    const read = path => JSON.parse(readFileSync(path));
+    for (const name of ${JSON.stringify(names)}) assert.equal(read('node_modules/'+name+'/package.json').marker, 'selected');
+    if (read('package.json').devDependencies) assert.equal(read('node_modules/local-tool/package.json').marker, 'owned');
+    else assert.equal(readFileSync('package-lock.json', 'utf8'), ${JSON.stringify(lock)});
+  `);
+  const rehearse = () => run('--candidate', dir, '--rehearse');
+  const owned = { ...manifest, devDependencies: { 'local-tool': target } };
+  const shop = { '': owned, 'node_modules/local-tool': await pack('local-tool', 'owned') };
+  for (const name of names) shop['node_modules/' + name] = await pack(name, 'other');
+  const shopLock = JSON.stringify({ lockfileVersion: 3, packages: shop });
+  await put('package.json', JSON.stringify(owned));
+  await put('package-lock.json', shopLock);
+  assert.equal(await rehearse(), 0);
+  assert.equal(await read('package.json'), JSON.stringify(owned));
+  assert.equal(await read('package-lock.json'), shopLock);
+  await put('package.json', JSON.stringify({ ...manifest, dependencies: Object.fromEntries(Object.entries(dependencies).reverse()) }));
+  assert.equal(await rehearse(), 0);
+  await writeFile(join(dir, 'selected-core.tgz'), await readFile(join(dir, 'other-core.tgz')));
+  await assert.rejects(rehearse(), { code: 'starter_upgrade_candidate_invalid' });
+  await unlink(join(dir, 'selected-core.tgz'));
+  await assert.rejects(rehearse(), { code: 'starter_upgrade_candidate_invalid' });
+  assert.equal(await read('package-lock.json'), shopLock);
+  assert.equal(await read('AGENTS.md'), `Store header\r\n${block('Old rules')}\nStore footer\r\n`);
+});

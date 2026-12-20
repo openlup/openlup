@@ -5,7 +5,7 @@ import { cp, lstat, mkdtemp, open, readFile, readdir, readlink, realpath, rename
 import { tmpdir } from 'node:os';
 import { join, relative, resolve, sep } from 'node:path';
 import { env } from 'node:process';
-import { parseArgs } from 'node:util';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { refusal } from './installation/refusals.ts';
 import { starterRefusals } from './lifecycle-refusals.mjs';
 
@@ -302,6 +302,48 @@ async function warnPreservedManagedPaths(root, plan) {
   }
 }
 
+async function prepareCandidateLock(root, candidate, environment, recheck) {
+  const path = join(root, 'package-lock.json');
+  const current = await readJsonIfFile(join(root, 'package.json'));
+  const selected = json(candidate.lock).packages;
+  const invalid = observed => refuse('starter_upgrade_candidate_invalid', path, observed, recheck);
+  const check = packages => {
+    for (const name of STARTER_MANAGED_PACKAGES) {
+      const key = 'node_modules/' + name;
+      const pin = selected?.[key], actual = packages?.[key];
+      if (!pin?.resolved?.startsWith('file:/') || pin.version !== candidate.snapshot.version
+        || !actual?.resolved?.startsWith('file:') || actual.link || actual.version !== pin.version
+        || actual.integrity !== pin.integrity || resolve(root, actual.resolved.slice(5)) !== pin.resolved.slice(5)
+        || Object.keys(packages).some(entry => entry.endsWith('/' + key)))
+        invalid(`Expected a single local candidate archive for ${name}. Check the store dependency pins.`);
+    }
+  };
+  check(selected);
+  for (const name of STARTER_MANAGED_PACKAGES) {
+    const pin = selected['node_modules/' + name];
+    const bytes = await readFile(pin.resolved.slice(5)).catch(() => undefined);
+    if (!bytes || 'sha512-' + createHash('sha512').update(bytes).digest('base64') !== pin.integrity)
+      invalid(`The selected ${name} archive is unavailable or differs from its candidate lock.`);
+  }
+  if (isDeepStrictEqual(dependencyPinMap(current), dependencyPinMap(candidate.manifest))) {
+    await writeFile(path, candidate.lock);
+  } else {
+    // Resolve the store's graph in the rehearsal copy. npm may relativize local tarball paths.
+    const lock = await readJsonIfFile(path);
+    if (lock?.lockfileVersion !== 3 || !lock.packages?.[''])
+      invalid('Restore the store npm v3 lock before rehearsing its custom dependencies.');
+    for (const name of STARTER_MANAGED_PACKAGES) {
+      const key = 'node_modules/' + name;
+      lock.packages[key] = selected[key];
+    }
+    await writeFile(path, JSON.stringify(lock));
+    if (subprocess(root, 'npm', ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'], environment).status !== 0)
+      invalid('Could not resolve the store dependencies with these archives. Check the store pins and npm diagnostics.');
+    check((await readJsonIfFile(path))?.packages);
+  }
+  return async () => check((await readJsonIfFile(join(root, 'node_modules/.package-lock.json')))?.packages);
+}
+
 async function proof(root, tier, upgrade, baseline, lifecycle, recheck, candidate) {
   const { from, to } = upgrade;
   const processEnvironment = { ...env, OPENLUP_STOREFRONT_UPGRADE: JSON.stringify({ from, to }) };
@@ -332,23 +374,19 @@ async function proof(root, tier, upgrade, baseline, lifecycle, recheck, candidat
   };
   console.log(`Upgrade proof ${from} → ${to} (${upgrade.source}); local evidence only.`);
   if (tier !== 'postgres') console.log('compositions not exercised');
-  const currentManifest = await readJsonIfFile(join(root, 'package.json'));
-  const candidateLockMatches = Boolean(
-    candidate?.manifest && currentManifest
-    && JSON.stringify(dependencyPinMap(currentManifest)) === JSON.stringify(dependencyPinMap(candidate.manifest)),
-  );
   const phases = [
-    ['package install', () => subprocess(root, 'npm', [candidateLockMatches ? 'ci' : 'install', '--no-audit', '--no-fund'], processEnvironment)],
+    ['package install', () => subprocess(root, 'npm', [candidate ? 'ci' : 'install', '--no-audit', '--no-fund'], processEnvironment)],
     ['owned client install', () => node([existsSync(join(root, '_managed/client-unit.mjs')) ? '_managed/client-unit.mjs' : 'client-unit.mjs', 'install'])],
     ['fixture proof', () => prove('fixture', 'fixture_preview')],
     ...(tier === 'postgres' ? [['PostgreSQL proof', () => prove('postgres', 'postgres_sandbox')]] : []),
   ];
   let status = 0;
   try {
-    if (candidateLockMatches) await writeFile(join(root, 'package-lock.json'), candidate.lock);
+    const checkInstalled = candidate && await prepareCandidateLock(root, candidate, processEnvironment, recheck);
     for (const [phase, run] of phases) {
       status = run().status ?? 1;
       if (phase === 'package install' && status === 0) {
+        await checkInstalled?.();
         for (const name of ['core', 'outbox', 'platform']) {
           const manifest = json(await readFile(join(root, `node_modules/@openlup/${name}/package.json`)));
           if (manifest.version !== to) {

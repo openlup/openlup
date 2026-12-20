@@ -191,6 +191,14 @@ input commits; never regenerate the lock or silently switch to local candidates.
 
 ## Contributor candidate workflow
 
+Run the extracted candidate's `./lifecycle upgrade --root /path/to/store --to X.Y.Z --candidate "$PWD" --rehearse`
+with its three local archives available. The temporary copy uses the candidate lock
+when dependency pins match. For custom pins, retain the store's npm v3 lock.
+The rehearsal resolves the store dependencies with the three candidate records
+and checks their paths and SHA-512 identities before running client proof.
+If resolution fails, review npm diagnostics and the store pins, then retry with
+the complete extraction. The source store stays unchanged.
+
 From this checkout's root, using Node.js 24 and npm 11.19.0 after installing the
 root dependencies and building the packages, run:
 
