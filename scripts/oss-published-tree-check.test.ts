@@ -729,15 +729,17 @@ describe("complete public CI", () => {
     }
     expectWorkflowCases(commands[0]!, cases);
   });
-  it("requires package, fixture and browser proof with explicit reuse and scope skips", () => {
-    const pack = workflowJob("install-pack"), packages = workflowJob("install-packages"), browser = workflowJob("install-browser"), aggregate = workflowJob("install-proof");
+  it("requires package, starter, fixture and browser proof with explicit reuse and scope skips", () => {
+    const pack = workflowJob("install-pack"), packages = workflowJob("install-packages"), starter = workflowJob("install-starter"), browser = workflowJob("install-browser"), aggregate = workflowJob("install-proof");
     const fixture = workflowJob("install-fixture");
     const eventFence = workflowJob("dco").split("\n").find(line => line.startsWith("    if:"))!;
     const packFence = eventFence.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && ");
     const consumerFence = eventFence.replace("${{ ", "${{ !cancelled() && needs.install-pack.result == 'success' && ");
+    const starterFence = eventFence.replace("${{ ", "${{ !cancelled() && needs.install-pack.result == 'success' && needs.install-pack.outputs.run_package_gates != 'false' && ");
     const browserFence = eventFence.replace("${{ ", "${{ !cancelled() && needs.install-pack.result == 'success' && needs.install-pack.outputs.run_browser != 'false' && ");
     expect(pack.split("\n").find(line => line.startsWith("    if:"))).toBe(packFence);
     expect(packages.split("\n").find(line => line.startsWith("    if:"))).toBe(consumerFence);
+    expect(starter.split("\n").find(line => line.startsWith("    if:"))).toBe(starterFence);
     expect(browser.split("\n").find(line => line.startsWith("    if:"))).toBe(browserFence);
     expect(fixture.split("\n").find(line => line.startsWith("    if:"))).toBe(browserFence);
     expect(aggregate.split("\n").find(line => line.startsWith("    if:"))).toBe(eventFence.replace("${{ ", "${{ !cancelled() && "));
@@ -751,23 +753,30 @@ describe("complete public CI", () => {
     expect(pack).not.toContain("      reuse: ${{ needs.reuse-gate.outputs.reuse }}");
     expect(packages).toContain("needs: [install-pack]");
     expect(packages).not.toContain("needs.install-pack.outputs.reuse");
+    expect(packages).toContain("OPENLUP_SKIP_STARTER_CONSUMER: '1'");
+    expect(starter).toContain("needs: [install-pack]");
+    expect(starter).not.toContain("needs.install-pack.outputs.reuse");
+    expect(starter).not.toContain("scripts/public-ci-reuse.mjs");
+    expect(starter).not.toMatch(/docker login|GH_TOKEN|^ {4}services:/mu);
     const depAuditStep = packages.split("      - name: Refuse newly introduced vulnerable dependencies\n")[1]?.split(/(?=^ {6}- )/mu)[0];
     expect(depAuditStep).not.toContain("        if:");
     expect(depAuditStep).not.toMatch(/run_(?:reference_build|package_gates|pack|browser|pgtap)/u);
     expect(browser).toContain("needs: [install-pack]");
     expect(browser).not.toContain("needs.install-pack.outputs.reuse");
     expect(browser).not.toContain("scripts/public-ci-reuse.mjs");
-    expect(browser).toContain("fail-fast: false\n      max-parallel: 10");
-    expect(browser).toContain("groups: ['0', '10', '1', '2', '3,5', '4', '6', '7', '8', '9']");
+    expect(browser).toContain("fail-fast: false\n      max-parallel: 8");
+    expect(browser).toContain("groups: ['0', '10', '1', '2,4', '3,5', '6', '7,8', '9']");
     expect(aggregate).toContain("name: install-proof\n");
-    expect(aggregate).toContain("needs: [reuse-gate, install-pack, install-packages, install-browser, install-fixture]");
+    expect(aggregate).toContain("needs: [reuse-gate, install-pack, install-packages, install-starter, install-browser, install-fixture]");
     expect(aggregate).toContain("\n    timeout-minutes: 2\n");
     expect(aggregate).toContain("REUSE_RESULT: ${{ needs.reuse-gate.result }}");
     expect(aggregate).toContain("REUSE: ${{ needs.reuse-gate.outputs.reuse }}");
     expect(aggregate).toContain("PACK_RESULT: ${{ needs.install-pack.result }}");
     expect(aggregate).toContain("PACKAGE_RESULT: ${{ needs.install-packages.result }}");
+    expect(aggregate).toContain("STARTER_RESULT: ${{ needs.install-starter.result }}");
     expect(aggregate).toContain("BROWSER_RESULT: ${{ needs.install-browser.result }}");
     expect(aggregate).toContain("FIXTURE_RESULT: ${{ needs.install-fixture.result }}");
+    expect(aggregate).toContain("RUN_PACKAGE_GATES: ${{ needs.install-pack.outputs.run_package_gates }}");
     expect(aggregate).toContain("RUN_BROWSER: ${{ needs.install-pack.outputs.run_browser }}");
     const command = aggregate.split("        run: |\n")[1]?.trim();
     expect(command).toBeTruthy();
@@ -780,14 +789,21 @@ describe("complete public CI", () => {
               for (const runBrowser of ["true", "false", ""]) {
                 const reusedPackages = reuseResult === "success" && reuse === "true" && packed === "skipped" && pkgs === "skipped";
                 const provedPackages = packed === "success" && pkgs === "success";
+                const starterVariants = reusedPackages || provedPackages
+                  ? [["success", "true"], ["success", ""], ["skipped", "false"], ["skipped", "true"], ["skipped", ""], ["failure", "true"], ["failure", "false"], ["cancelled", "true"]] as const
+                  : [[pkgs, "true"]] as const;
                 const fixtureResults = reusedPackages || provedPackages ? ["success", "failure", "cancelled", "skipped", ""] : [brw];
-                for (const fixtureResult of fixtureResults) {
-                  const env = { REUSE_RESULT: reuseResult, REUSE: reuse, PACK_RESULT: packed, PACKAGE_RESULT: pkgs,
-                    BROWSER_RESULT: brw, FIXTURE_RESULT: fixtureResult, RUN_BROWSER: runBrowser };
-                  const proved = (status: string) => status === "success" || (runBrowser === "false" && status === "skipped");
-                  const pass = (reusedPackages && brw === "skipped" && fixtureResult === "skipped")
-                    || (provedPackages && proved(brw) && proved(fixtureResult));
-                  cases.push({ env, pass });
+                for (const [starterResult, runPackageGates] of starterVariants) {
+                  for (const fixtureResult of fixtureResults) {
+                    const env = { REUSE_RESULT: reuseResult, REUSE: reuse, PACK_RESULT: packed, PACKAGE_RESULT: pkgs,
+                      STARTER_RESULT: starterResult, BROWSER_RESULT: brw, FIXTURE_RESULT: fixtureResult,
+                      RUN_PACKAGE_GATES: runPackageGates, RUN_BROWSER: runBrowser };
+                    const proved = (status: string) => status === "success" || (runBrowser === "false" && status === "skipped");
+                    const provedStarter = starterResult === "success" || (runPackageGates === "false" && starterResult === "skipped");
+                    const pass = (reusedPackages && starterResult === "skipped" && brw === "skipped" && fixtureResult === "skipped")
+                      || (provedPackages && provedStarter && proved(brw) && proved(fixtureResult));
+                    cases.push({ env, pass });
+                  }
                 }
               }
             }
@@ -798,21 +814,21 @@ describe("complete public CI", () => {
     expectWorkflowCases(command!, cases);
   }, 30_000);
   it("transfers only public verified packs with pinned official artifact actions", () => {
-    const pack = workflowJob("install-pack"), packages = workflowJob("install-packages"), browser = workflowJob("install-browser"), matrix = workflowJob("lookup-matrix");
+    const pack = workflowJob("install-pack"), packages = workflowJob("install-packages"), starter = workflowJob("install-starter"), browser = workflowJob("install-browser"), matrix = workflowJob("lookup-matrix");
     const fixture = workflowJob("install-fixture");
-    for (const job of [browser, fixture]) expect(job).toContain("run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false");
+    for (const job of [starter, browser, fixture]) expect(job).toContain("run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false");
     const upload = pack.split("      - name: Share verified candidate packages\n")[1]!;
     expect(upload).toContain("if: needs.scope-gate.outputs.run_install_pack != 'false'");
     expect(upload).toContain("uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9");
     expect(upload).toContain("name: install-packages\n");
     expect(upload).toContain("path: |\n            ${{ runner.temp }}/package-gates/packages-manifest.json\n            ${{ runner.temp }}/package-gates/*.tgz\n");
     expect(upload).toContain("if-no-files-found: error\n          retention-days: 1");
-    for (const consumer of [packages, browser, fixture, matrix]) {
+    for (const consumer of [packages, starter, browser, fixture, matrix]) {
       expect(consumer).toContain("uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333");
       expect(consumer).toContain("name: install-packages\n          path: ${{ runner.temp }}/package-gates");
       expect(consumer).not.toContain("upload-artifact");
     }
-    for (const consumer of [browser, fixture]) expect(consumer).not.toMatch(/packages:check|required-package-gates/u);
+    for (const consumer of [starter, browser, fixture]) expect(consumer).not.toMatch(/packages:check|required-package-gates/u);
     expect(matrix).not.toMatch(/packages:check|required-package-gates/u);
     expect(matrix).toContain('node scripts/agent-context/evaluate.mjs "$consumer"');
     expect(matrix).toContain("npm install --offline --registry=http://127.0.0.1:9 ");
@@ -864,11 +880,12 @@ describe("complete public CI", () => {
   it("runs package proof, root shards and database diagnostics independently", () => {
     expect(workflowJob("test-prep")).toContain("    needs: [reuse-gate]\n");
     for (const name of ["install-pack", "pgtap"]) expect(workflowJob(name)).toContain("    needs: [reuse-gate, scope-gate]\n");
-    for (const name of ["install-packages", "install-browser", "install-fixture", "lookup-matrix"]) expect(workflowJob(name)).toContain("    needs: [install-pack]\n");
+    for (const name of ["install-packages", "install-starter", "install-browser", "install-fixture", "lookup-matrix"]) expect(workflowJob(name)).toContain("    needs: [install-pack]\n");
     expect(workflowJob("test-full-shard")).toContain("    needs: [reuse-gate, test-prep]\n");
     for (const [name, timeoutMinutes] of [
       ["install-pack", 5],
       ["install-packages", 25],
+      ["install-starter", 20],
       ["install-browser", "${{ matrix.groups == '6' && 22 || 12 }}"],
       ["install-fixture", 20],
       ["test-prep", 10],
@@ -1036,7 +1053,7 @@ describe("the workflow stays in step with what it claims to run", () => {
       expect(job).not.toContain("scripts/public-ci-reuse.mjs");
       expect(job.split("\n").find(line => line.startsWith("    if:"))).toContain("needs.reuse-gate.outputs.reuse != 'true'");
     }
-    for (const name of ["install-packages", "install-browser", "install-fixture", "lookup-matrix"]) {
+    for (const name of ["install-packages", "install-starter", "install-browser", "install-fixture", "lookup-matrix"]) {
       const job = workflowJob(name);
       expect(job).not.toContain("scripts/public-ci-reuse.mjs");
       expect(job.split("\n").find(line => line.startsWith("    if:"))).toContain("needs.install-pack.result == 'success'");
@@ -1063,7 +1080,7 @@ describe("the workflow stays in step with what it claims to run", () => {
   });
   it("exposes six required contexts, three raw diagnostics and optional native admission with trusted event fences", () => {
     const jobs = [...(workflow.split("\njobs:\n")[1] ?? "").matchAll(/^ {2}([a-z][a-z0-9-]*):$/gm)].map((match) => match[1]);
-    expect(jobs).toEqual(["dco", "reuse-gate", "scope-gate", "typecheck", "typecheck-cache-seed", "install-pack", "install-packages", "install-browser", "install-fixture", "lookup-matrix", "install-proof", "test-prep", "test-full-shard", "test", "self-check", "gitleaks", "pgtap", "managed-services", "blob-s3", "native-review"]);
+    expect(jobs).toEqual(["dco", "reuse-gate", "scope-gate", "typecheck", "typecheck-cache-seed", "install-pack", "install-packages", "install-starter", "install-browser", "install-fixture", "lookup-matrix", "install-proof", "test-prep", "test-full-shard", "test", "self-check", "gitleaks", "pgtap", "managed-services", "blob-s3", "native-review"]);
     expect(workflow).not.toContain("needs: applies");
     const predicate = "    if: ${{ github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}";
     const reusePredicate = predicate.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && ");
@@ -1238,7 +1255,7 @@ describe("the workflow stays in step with what it claims to run", () => {
     expect(uses.length).toBeGreaterThan(0);
     expect(uses.every((sha) => /^[a-f0-9]{40}$/u.test(sha))).toBe(true);
     expect(readFileSync(join(ROOT, ".nvmrc"), "utf8").trim()).toBe("24.21.0");
-    for (const name of ["typecheck", "install-pack", "install-packages", "install-browser", "install-fixture", "lookup-matrix", "test-prep", "test-full-shard", "pgtap", "managed-services", "blob-s3"]) {
+    for (const name of ["typecheck", "install-pack", "install-packages", "install-starter", "install-browser", "install-fixture", "lookup-matrix", "test-prep", "test-full-shard", "pgtap", "managed-services", "blob-s3"]) {
       const job = workflowJob(name);
       expect(job).toContain('test "$(node -p \'process.versions.node.split(".")[0]\')" = "24"');
       expect(job).toContain('test "$(npm --version)" = "11.19.0"');

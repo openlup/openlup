@@ -402,6 +402,7 @@ jobs:
         env:
           OPENLUP_PROOF_SERVICE_CONTAINER: ${{ steps.postgres.outputs.container }}
           OPENLUP_PROOF_SERVICE_PORT: ${{ steps.postgres.outputs.port }}
+          OPENLUP_SKIP_STARTER_CONSUMER: '1'
         run: node --experimental-strip-types scripts/packages/required-package-gates.ts --packages "$RUNNER_TEMP/package-gates" --expected-commit "$(git rev-parse HEAD)"
       - name: Guide tutorial against the packed candidate
         if: needs.install-pack.outputs.run_package_gates != 'false'
@@ -413,6 +414,40 @@ jobs:
         if: always() && steps.postgres.outcome != 'skipped'
         run: docker rm --force install-proof-postgres
 
+  install-starter:
+    name: install-starter
+    needs: [install-pack]
+    if: ${{ !cancelled() && needs.install-pack.result == 'success' && needs.install-pack.outputs.run_package_gates != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.21.0
+          cache: npm
+      - name: Assert Node and npm contract
+        run: |
+          test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
+          test "$(npm --version)" = "11.19.0"
+          test "$(node -p 'require("./package.json").engines.node')" = "24.x"
+          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.19.0"
+      - run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false
+      - name: Download verified candidate packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: install-packages
+          path: ${{ runner.temp }}/package-gates
+      - name: Build workspace package declarations for starter source tests
+        run: node scripts/build-packages-incremental.mjs
+      - name: Neutral starter cold-consumer and source-release proof
+        run: OPENLUP_PACK_MANIFEST="$RUNNER_TEMP/package-gates/packages-manifest.json" OPENLUP_PACK_COMMIT="$(git rev-parse HEAD)" node --experimental-strip-types scripts/packages/cold-consumer/harness.ts --starter-only
+
   install-browser:
     name: install-browser (${{ matrix.groups }})
     if: ${{ !cancelled() && needs.install-pack.result == 'success' && needs.install-pack.outputs.run_browser != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
@@ -423,13 +458,13 @@ jobs:
       contents: read
       actions: read
       packages: read
-    # Separate runners isolate the catalogue products (group 9) and the remainder (group 10), group 1
-    # (catalogue upgrade), group 2, the storefront proof (group 6) and each pending-attempt group (7-8).
+    # Separate runners isolate the catalogue products (group 9), remainder (group 10), group 1
+    # (catalogue upgrade), the storefront proof (group 6), and balanced group pairs (2,4; 3,5; 7,8).
     strategy:
       fail-fast: false
-      max-parallel: 10
+      max-parallel: 8
       matrix:
-        groups: ['0', '10', '1', '2', '3,5', '4', '6', '7', '8', '9']
+        groups: ['0', '10', '1', '2,4', '3,5', '6', '7,8', '9']
     steps:
       - name: Start browser shard budget
         run: printf 'OPENLUP_STARTER_BROWSER_JOB_STARTED_MS=%s\n' "$(date +%s%3N)" >> "$GITHUB_ENV"
@@ -559,27 +594,31 @@ jobs:
   install-proof:
     name: install-proof
     if: ${{ !cancelled() && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
-    needs: [reuse-gate, install-pack, install-packages, install-browser, install-fixture]
+    needs: [reuse-gate, install-pack, install-packages, install-starter, install-browser, install-fixture]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      # Reuse skips all child jobs. Patch scope can skip both browser proofs when run_browser is explicitly 'false'.
+      # Reuse skips all child jobs. Patch scope can skip starter when run_package_gates is 'false', and both browser proofs when run_browser is explicitly 'false'.
       - name: Require package proof, fixture proof and every browser shard to succeed
         env:
           REUSE_RESULT: ${{ needs.reuse-gate.result }}
           REUSE: ${{ needs.reuse-gate.outputs.reuse }}
           PACK_RESULT: ${{ needs.install-pack.result }}
           PACKAGE_RESULT: ${{ needs.install-packages.result }}
+          STARTER_RESULT: ${{ needs.install-starter.result }}
           BROWSER_RESULT: ${{ needs.install-browser.result }}
           FIXTURE_RESULT: ${{ needs.install-fixture.result }}
+          RUN_PACKAGE_GATES: ${{ needs.install-pack.outputs.run_package_gates }}
           RUN_BROWSER: ${{ needs.install-pack.outputs.run_browser }}
         run: |
           if test "$REUSE_RESULT" = "success" && test "$REUSE" = "true" &&
             test "$PACK_RESULT" = "skipped" && test "$PACKAGE_RESULT" = "skipped" &&
+            test "$STARTER_RESULT" = "skipped" &&
             test "$BROWSER_RESULT" = "skipped" && test "$FIXTURE_RESULT" = "skipped"; then
             exit 0
           fi
           test "$PACK_RESULT" = "success" && test "$PACKAGE_RESULT" = "success" &&
+            [[ "$STARTER_RESULT" = "success" || ( "$RUN_PACKAGE_GATES" = "false" && "$STARTER_RESULT" = "skipped" ) ]] &&
             [[ "$BROWSER_RESULT" = "success" || ( "$RUN_BROWSER" = "false" && "$BROWSER_RESULT" = "skipped" ) ]] &&
             [[ "$FIXTURE_RESULT" = "success" || ( "$RUN_BROWSER" = "false" && "$FIXTURE_RESULT" = "skipped" ) ]]
 

@@ -336,8 +336,9 @@ See [Test scope and diagnostics](testing.md#test-scope-and-diagnostics) for sele
 sharding, discovery and test-author guidance.
 
 The required `install-proof` context checks the cold pack, `install-packages`,
-`install-fixture` and all `install-browser` shards. On an ordinary run it
-requires success from each dependency. Both browser proofs may skip when
+`install-starter`, `install-fixture` and all `install-browser` shards. On an ordinary run it
+requires success from each dependency. `install-starter` may skip when
+`run_package_gates` is explicitly `false`, and both browser proofs may skip when
 `run_browser` is explicitly `false`. On main pushes and merge groups, `reuse-gate`
 runs `scripts/public-ci-reuse.mjs`; dependent heavy jobs share its decision so a
 reused producer never leaves a consumer without artifacts. On main pushes, expensive steps skip
@@ -370,14 +371,17 @@ qualification also has `packages: read` for the pinned PostgreSQL mirror. See th
 for trust, evidence and support limits. The workflow adds no required PR check,
 does not hold publication open and does not delay the next dispatch.
 
-After `install-pack` produces the candidate package set, `install-browser` runs
-the starter's installed PostgreSQL browser journeys in ten shards, with up to nine in parallel, through
+After `install-pack` produces the candidate package set, `install-starter` runs
+the neutral starter's cold-consumer and source-release proofs in parallel with
+`install-packages` (which sets `OPENLUP_SKIP_STARTER_CONSUMER=1` so the starter proof
+runs once under `install-proof`), and `install-browser` runs
+the starter's installed PostgreSQL browser journeys in eight shards, with up to eight in parallel, through
 [`starter-browser-ci.mjs`](../../../scripts/starter-browser-ci.mjs). Pinned official artifact
 actions transfer only the verified manifest and public tarballs from the package
 job, retained for one day; private browser output is never uploaded. Each shard
 verifies all manifest hashes, the package inventory and the exact checkout commit
 before installing, then checks installed-package confinement. The zero-based
-`--groups` selections are `0`, `10`, `1`, `2`, `3,5`, `4`, `6`, `7`, `8` and `9`, covering every group once.
+`--groups` selections are `0`, `10`, `1`, `2,4`, `3,5`, `6`, `7,8` and `9`, covering every group once.
 The separate `install-fixture` job extracts the starter from the same verified
 candidate set and runs `proof:fixture` without PostgreSQL. It installs the
 Chromium headless shell and records install, browser download, type-check,
@@ -410,8 +414,9 @@ The script captures output privately, scans it for credentials, removes its
 hosts, containers, databases, roles and scratch files on success or failure, and
 prints the public image identity, counts, timings and bounded failure diagnostics. It uploads no artifacts.
 After each group's journeys, `Starter browser test duration:` lines list each test slowest first from the Playwright JSON report, capped at 60 with a total line.
-Current deadlines are 20 minutes each for package and fixture proof, 12 per
-browser shard and 2 for the aggregate. Set each job deadline to at least 1.3
+Current deadlines are 25 minutes for package proof, 20 minutes each for starter
+and fixture proof, 12 per standard browser shard (22 for group 6) and 2 for the
+aggregate. Set each job deadline to at least 1.3
 times its slowest observed hosted run.
 Playwright retries nothing. In hosted CI only, a group whose journeys fail
 reruns once, with fresh databases, hosts and state, in the same shard, after the
