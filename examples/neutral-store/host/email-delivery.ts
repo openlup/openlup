@@ -27,11 +27,13 @@ const fixes = {
 } as const;
 type EmailIssue = keyof typeof fixes;
 
+export type EmailAuthorization = () => Promise<boolean | 'defer'>;
 export interface StoreEmailDelivery {
+  readonly testProfile?: string;
   readonly issue?: { code: EmailIssue; fix: string };
   readonly mode: 'capture' | 'test' | 'disabled' | 'unavailable';
   read(messageKey: string): Promise<StoreEmailResult | null>;
-  send(message: StoreEmailMessage, capture: () => Promise<void>, signal?: AbortSignal): Promise<StoreEmailResult>;
+  send(message: StoreEmailMessage, capture: () => Promise<void>, signal?: AbortSignal, authorize?: EmailAuthorization): Promise<StoreEmailResult>;
 }
 
 export interface StoreEmailOptions {
@@ -88,14 +90,15 @@ export function createStoreEmailDelivery(input: StoreEmailOptions & {
 
   return {
     mode,
+    ...(mode === 'test' ? { testProfile: 'test_' + digest(emailBinding(from, allowed)).slice(0, 40) } : {}),
     ...(issue ? { issue: { code: issue, fix: fixes[issue] } } : {}),
     async read(key) {
       try {
         const receipt = await receipts.readReceipt(keyFor(key));
-        return receipt ? project(receipt) : null;
+        return receipt && receipt.errorCode !== 'email_delivery_deferred' ? project(receipt) : null;
       } catch { return unavailable; }
     },
-    async send({ messageKey, templateReference, recipient, subject, body }, capture, signal) {
+    async send({ messageKey, templateReference, recipient, subject, body }, capture, signal, authorize) {
       if (mode === 'disabled' || mode === 'unavailable') return { state: mode };
       if (!messageKey.trim() || !templateReference.trim() || !body.trim() || !subject.trim()
         || (mode === 'test' && /[\r\n]/u.test(subject))) return { state: 'refused' };
@@ -106,16 +109,18 @@ export function createStoreEmailDelivery(input: StoreEmailOptions & {
         const prior = await receipts.readReceipt(idempotencyKey);
         if (prior) {
           if (mode !== 'capture' && prior.commandFingerprint !== commandFingerprint) return { state: 'conflict' };
-          return project(prior);
+          if (prior.errorCode !== 'email_delivery_deferred') return project(prior);
         }
         if (signal?.aborted) return unavailable;
         if (mode === 'capture') {
+          if (authorize && await authorize() !== true) return { state: 'refused' };
           await capture();
           return { state: 'captured' };
         }
         if (!transport || recipient !== allowed) return { state: 'refused' };
         // The installed RPC serializes concurrent writers and increments attemptCount.
-        // Only the insert winner may send. A crash or missing acknowledgement keeps
+        // Only the next claim after an explicitly unsent deferral, or the initial
+        // insert winner, may send. A crash or missing acknowledgement keeps
         // this key on hold, including after the provider's dedupe window expires.
         let claim: TransactionalDeliveryReceipt;
         try {
@@ -127,10 +132,16 @@ export function createStoreEmailDelivery(input: StoreEmailOptions & {
           if (!current || current.idempotencyKey !== idempotencyKey) return unavailable;
           return current.commandFingerprint === commandFingerprint ? project(current) : { state: 'conflict' };
         }
-        if (claim.state === 'accepted' || claim.attemptCount !== 1) return project(claim);
+        if (claim.state === 'accepted' || claim.attemptCount !== (prior?.attemptCount ?? 0) + 1) return project(claim);
       } catch { return unavailable; }
 
       try {
+        // A checkout may have settled while the durable send claim was being written.
+        const allowed = authorize ? await authorize() : true;
+        if (allowed !== true) {
+          const errorCode = allowed === 'defer' ? 'email_delivery_deferred' : 'email_delivery_refused';
+          return project(await receipts.recordFailed({ ...command, errorCode }));
+        }
         if (signal?.aborted) return unknown;
         const html = '<pre>' + body.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;') + '</pre>';
         const { outcome } = await transport.send({ from, to: recipient, subject, html, text: body,

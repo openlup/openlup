@@ -755,3 +755,27 @@ test('checkout.recovery action pay returns starter_recovery_paid for fulfillment
     }
   }
 });
+
+test('expired keyed selections require proof of non-settlement before a new review, with no draft writes', async () => {
+  for (const state of ['refused', 'indeterminate', 'captured']) {
+    const { pool, tokens } = recoveryStore(() => ({ status: 'expired', technicallyExpired: true,
+      createdAt: new Date().toISOString(), quoteSnapshot: { quote: { context: { purchaseSelection: { lines: [] } } } } }),
+    () => 'order_not_recoverable');
+    const read = pool.query.bind(pool);
+    const db = { async query(sql: string) {
+      if (sql.includes('FROM public.commerce_settlement_intents')) return { rows: [{ id: orderId, status: 'failed',
+        channel_key: 'sandbox', amount_minor: 100, currency_code: 'XXX' }] };
+      if (sql.includes('payment_simulator_read_attempt')) return { rows: [{ result: { state, latestObservation: { outcome: state } } }] };
+      return read(sql);
+    } } as unknown as Pool;
+    const run = composeExpiredRecovery(db, {} as never, tokens)['checkout.recovery']!;
+    for (const action of ['inspect', 'pay']) {
+      const result = await run({ action, token: recoveryToken }, recoveryContext());
+      if (state === 'refused' && action === 'inspect') {
+        assert.ok(result.ok);
+        assert.equal((result.value as { terminalStatus: string }).terminalStatus, 'order_changed');
+      } else assert.deepEqual(result, { ok: false, code: 'starter_recovery_' +
+        (state === 'refused' ? 'order_changed' : state === 'captured' && action === 'pay' ? 'paid' : 'payment_unresolved') });
+    }
+  }
+});

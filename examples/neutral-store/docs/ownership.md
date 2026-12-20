@@ -337,9 +337,48 @@ available to resolve pending requests.
 using the native job lease, producer and scoped outbox authorization. It registers
 checkout reminders, initial declines, expiry and confirmed order cancellation.
 Paid receipts, post-purchase mail and subscription notices run separately. Captures are generated
-private state, never tracked configuration or served assets. When the schedule has a
-first wave, a captured send's native profile receipt gates the final wave; an
-enqueue or skipped send does not. A last-only schedule has no predecessor gate.
+private state, never tracked configuration or served assets.
+
+### Checkout reminders
+
+Run `./lifecycle checkout-recovery --configuration supplements --preview` offline
+to see the owned schedule, activity window and first-send requirement. The preview
+does not inspect orders, write a receipt or contact a provider. Edit
+`checkoutRecoveryReminders` in `owned/store.config.ts` for new episodes.
+Install the revision before dispatch. The worker checks for drift unless the
+database owns settings. Existing episodes retain their pinned hours. Keep the
+last payment wave inside the checkout lifetime in `owned/acquisition-policy.ts`.
+The preview compares against this overall lifetime. Inventory can expire first.
+The shipped one-time order reserves stock for 30 minutes. Its expiry sweep
+precedes the 1-hour and 20-hour waves, so neither pending reminder reaches
+that order. Do not extend a stock hold just to send a reminder.
+
+`host/checkout-reminders.ts` and `host/paid-mail.ts` apply the following rules.
+
+- A draft without a settlement intent cannot receive a payment reminder.
+  Draft marketing stays disabled. Enabling it would require verified permission
+  for the recipient and purpose, a current suppression check and a separate
+  marketing sender. The configured draft hours alone have no sending effect.
+- For an unpaid order, a requested buyer or operator link or an earlier link
+  revocation takes precedence over automatic reminders for that order. A queued
+  or recent decline notice also suppresses the competing reminder. The native
+  authorizer checks active payment and recent activity again before dispatch.
+- The first and last waves use the original order and the native episode limit.
+  A configured first wave must have confirmed evidence in the same delivery
+  profile. Capture cannot qualify a test send. Changing the test mailboxes
+  changes the profile. A last-only schedule needs no predecessor.
+- An expired keyed selection cannot be recreated from a link. A current link
+  prompts a fresh review after confirmed non-settlement. An unresolved payment
+  leaves the buyer with the account status check.
+
+`mail-status` reports automated waves by stage and outcome. `paidAfterWave`
+counts an order once under its latest confirmed wave if payment followed that
+confirmation. This measures timing only. Capture and test acceptance provide
+no evidence of an inbox delivery or a causal effect on purchases.
+Before the starter separated test mailboxes, both modes used the
+`starter_capture` profile. The report groups those historical receipts under
+`captured`. Check the original transport receipt before attributing an older
+send to a test mailbox.
 
 Human admins require the documented owner-provisioned Commerce operator row for
 parcel operations, plus the separate communications roster for operator links.

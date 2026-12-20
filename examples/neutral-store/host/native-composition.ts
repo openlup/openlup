@@ -37,6 +37,7 @@ import { composeAuthenticatedRecovery, composeSandboxDunningRetry } from './auth
 import pg from 'pg';
 import type { StoreConfig } from '../shared/config.ts';
 import type { OwnedPaymentElement } from '../shared/payment-element.ts';
+import { assertReminderSchedule } from './checkout-reminders.ts';
 import { readCheckoutRecoveryReminderSchedule } from '@openlup/platform/commerce/server';
 import { createPostgresStockAvailability, readRenewalStockProtectionPolicy } from '@openlup/platform/inventory';
 import { createStoreEmailDelivery, type StoreEmailOptions } from './email-delivery.ts';
@@ -431,14 +432,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       if (installed.revision !== expected.revision || installed.renewalProtectionDays !== expected.renewalProtectionDays) {
         throw new Error('starter_installed_policy_drift');
       }
-      const expectedReminders = config.checkoutRecoveryReminders;
-      if (reminders.revision !== expectedReminders.revision
-        || ['abandonedCart', 'checkoutRecovery'].some(key => {
-          const field = key as 'abandonedCart' | 'checkoutRecovery';
-          return reminders[field].length !== expectedReminders[field].length
-            || reminders[field].some((wave, i) => wave.stage !== expectedReminders[field][i]?.stage
-              || wave.afterHours !== expectedReminders[field][i]?.afterHours);
-        })) throw new Error('starter_installed_policy_drift');
+      assertReminderSchedule(config, reminders);
     }
     if (!(await pool.query("SELECT to_regprocedure('public.invoicing_capture_duty_with_buyer(text,text,uuid,uuid,jsonb,timestamp with time zone)') IS NOT NULL AS ready")).rows[0]?.ready)
       throw new Error('starter_billing_installation_required');

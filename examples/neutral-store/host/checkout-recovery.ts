@@ -64,7 +64,7 @@ import { catalogAdmissionRefusal, readAuthorizedPaymentRecovery, createPostgresP
   createPostgresExpiredCheckoutRecoveryPort, createPostgresExpiredCheckoutDraftPort, createPostgresExpiredCheckoutRuntime,
   createPostgresExpiredCheckoutCompensation, checkoutRecoveryExecutionFingerprint, ExpiredCheckoutRecoveryError,
   classifyCheckoutRecoveryTokenState, type NativeCheckoutRecoveryOrder, type CheckoutRecoveryInspectionResult } from '@openlup/platform/commerce/server';
-import { normalizeSandboxPaymentRecoveryEvidence, createPostgresSandboxExpiredCheckoutSafety, createPostgresSandboxPaymentSimulator } from '@openlup/platform/payments';
+import { normalizeSandboxPaymentRecoveryEvidence, createPostgresProviderExpiredCheckoutSafety, createPostgresSandboxExpiredCheckoutSafety, createPostgresSandboxPaymentSimulator } from '@openlup/platform/payments';
 import { createPostgresNativeCheckoutHostPort } from '@openlup/platform/commerce/server/native-checkout';
 import { createPostgresNativeCheckoutSubscriptionPort } from '@openlup/platform/subscriptions';
 import { createPostgresPurchaseReservationPort } from '@openlup/platform/inventory';
@@ -212,6 +212,21 @@ export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTr
     // An attached cycle means the order was paid. The simulate refuses it like any settled attempt.
     if (original.subscriptionCycleId !== null || latest.subscriptionCycleId !== null)
       return action === 'simulate' ? refuse('unavailable') : linkRefusal(refuse('unavailable'));
+    // A keyed selection needs fresh buyer review. Never propose that review while
+    // the original payment may still settle, or rebuild its lines as a v1 cart.
+    const snapshot = latest.quoteSnapshot;
+    if ((latest.technicallyExpired || latest.status === 'expired') && isRecord(snapshot) && isRecord(snapshot.quote) && isRecord(snapshot.quote.context)
+      && Object.hasOwn(snapshot.quote.context, 'purchaseSelection')) {
+      if (action === 'simulate') return refuse('unavailable');
+      if (expiredLink) return refuse('expired');
+      const safety = channelKey === 'sandbox' ? createPostgresSandboxExpiredCheckoutSafety(pool)
+        : createPostgresProviderExpiredCheckoutSafety(pool);
+      const prior = await safety.verifyPriorPayment(latest).catch(() => 'unavailable');
+      if (prior === 'paid' && action === 'pay') return paidRefusal();
+      if (prior !== 'safe' || !latest.technicallyExpired || !latestDraft.quote_matches || !['expired', 'cancelled'].includes(latest.status))
+        return linkRefusal(refuse('payment_unresolved'));
+      // Native inspection still owns eligibility, the episode window and the keyed quote refusal.
+    }
     if (latestDraft.governed && latest.technicallyExpired
       && (latest.status === 'expired' || latest.status === 'cancelled') && action !== 'simulate') {
       // The governed refusal means "not paid", so an expired link answers like its paid counterpart.
