@@ -1472,6 +1472,14 @@ for (const locale of market.locales) {
     await expect(section.locator('[name=phone]')).toHaveValue('+999123456789');
     const save = section.getByRole('button', { name: copy[locale].save, exact: true });
     await section.locator('[name=firstName]').fill('x');
+    await page.evaluate(() => {
+      crypto.getRandomValues = () => { throw new Error('Entropy unavailable'); };
+    });
+    try { await save.press('Enter'); }
+    finally { await page.evaluate(() => Reflect.deleteProperty(crypto, 'getRandomValues')); }
+    await expect(section.locator('.action-result')).toContainText('starter_browser_identifier_unavailable');
+    await expect(section.locator('[name=firstName]')).toHaveValue('x');
+    await expect(section.locator('.action-result')).toBeFocused();
     await save.press('Enter');
     await expect(section.locator('.action-result')).toContainText('starter_input_invalid');
     await expect(section.locator('[name=firstName]')).toHaveValue('x');
