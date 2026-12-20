@@ -14,7 +14,7 @@ import { composeNativePrivacy } from "../../server/runtime/auth/privacyBinding.j
 import { withPlatformCatalog } from "../helpers/issuedPlatformCatalog.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
 import { captureStoreJourney, journeyCensus, journeySelection, storeJourneyResources, type JourneyInstallation } from "../helpers/storeJourney.js";
-import { installAccountMutations, type AccountMutationsStore } from "./customerAccountMutations.fixture.js";
+import { createAccountMutationsPrefixCluster, type AccountMutationsStore } from "./customerAccountMutations.fixture.js";
 import { insertDestinationOrder, readSnapshot, reachDestinationCutoff, snapshot } from "./destinationDocumentFixture.js";
 import { backendPid } from "./destinationReceiptFixture.js";
 import { issue, write } from "./orderMoneyV2Guards.fixture.js";
@@ -40,8 +40,15 @@ const verifiedDispatch = manifest.forward.find(entry => entry.file.endsWith("_fu
 const replayGuidance = manifest.forward.find(entry => entry.file.endsWith("_commerce_destination_v2_renewal_replay_guidance.sql"));
 if (!parcelVerification || !replayGuidance) throw new Error("Parcel evidence upgrade boundaries missing");
 
+const upgradeCluster = createAccountMutationsPrefixCluster("bootstrap", "renewal-destination", {
+  seedManifest: () => catalogueAt(migration.file, false),
+});
+
 beforeAll(async () => { store = await resources.installation("renewal-destination"); }, postgresSetupTimeoutMs);
-afterAll(() => resources.close(), postgresTeardownTimeoutMs);
+afterAll(async () => {
+  try { await resources.close(); }
+  finally { await upgradeCluster.close(); }
+}, postgresTeardownTimeoutMs);
 
 const data = async (db: Db, sql: string, args: unknown[] = []) => (await db.query(sql, args)).rows;
 const unavailable = (detail = "subscriptionId") => ({
@@ -147,14 +154,11 @@ async function measuredUpgrade(file: string, label: string,
   const prefix = landedTail ? catalogueAt(landedTail, true) : immediate;
   await withPlatformCatalog(candidate, async upgradeRoot => {
     if (file !== manifest.qualified.forward.at(-1)?.file) {
-      const measured = await installAccountMutations("bootstrap", true, `${label}-target`, upgradeRoot);
-      try {
-        candidate.qualified.objectInventorySha256.bootstrapMigrator.withRestore = measured.inventory;
-        writeFileSync(join(upgradeRoot, catalogPath), JSON.stringify(candidate));
-      } finally { await measured.close(); }
+      candidate.qualified.objectInventorySha256.bootstrapMigrator.withRestore = await upgradeCluster.measure(candidate, upgradeRoot);
+      writeFileSync(join(upgradeRoot, catalogPath), JSON.stringify(candidate));
     }
     await withPlatformCatalog(prefix, async root => {
-      const store = await installAccountMutations("bootstrap", true, label, root, upgradeRoot);
+      const store = await upgradeCluster.cloneAt(prefix, root, label, upgradeRoot);
       try {
         if (store.installation.generation !== "qualified-v2") throw new Error("Expected restricted qualified runtime");
         prefix.qualified.objectInventorySha256.bootstrapMigrator.withRestore = store.inventory;
@@ -172,11 +176,8 @@ async function measuredUpgrade(file: string, label: string,
           .toEqual([{ catalog_path: tail.file, sha256: tail.sha256 }]);
         const previous = [prefix.qualified.baseline, ...prefix.qualified.forward].map(unit => unit.file);
         if (landedTail) await withPlatformCatalog(immediate, async bridgeRoot => {
-          const measured = await installAccountMutations("bootstrap", true, `${label}-base`, bridgeRoot);
-          try {
-            immediate.qualified.objectInventorySha256.bootstrapMigrator.withRestore = measured.inventory;
-            writeFileSync(join(bridgeRoot, catalogPath), JSON.stringify(immediate));
-          } finally { await measured.close(); }
+          immediate.qualified.objectInventorySha256.bootstrapMigrator.withRestore = await upgradeCluster.measure(immediate, bridgeRoot);
+          writeFileSync(join(bridgeRoot, catalogPath), JSON.stringify(immediate));
           const bridge = runnerAt(bridgeRoot);
           const intervening = immediate.qualified.forward.slice(prefix.qualified.forward.length).map(unit => unit.file);
           expect(await bridge.apply()).toEqual({ applied: intervening });
