@@ -898,6 +898,20 @@ is no automatic retry or operator retry button for it. If an attempt is pending
 or its outcome is uncertain, reconcile that exact attempt with the provider
 before taking any further action. Never initiate a second payment to test it.
 
+The US test profile cannot reuse its tax calculation for a retry. The
+calculation expires after one hour. Even the shortest retry delay starts
+one hour after refusal. The pending tax transaction belongs to the original
+calculation. A replacement quote cannot be substituted in place. The scheduled
+provider path also lacks an authorized retry binding for this card.
+Changing the retry schedule cannot unlock collection.
+
+Use the original renewal reference to reconcile the provider account, attempt,
+currency, authorized amount, destination and tax calculation. Verify the actual
+capture time with the provider. A timestamp adjusted for tax posting cannot
+prove timely capture. Escalate a late success or missing evidence for payment
+and tax review. A changed amount or authorization requires applicable new
+confirmation before any charge. The starter has no automatic path for that case.
+
 For a stock, delivery or tax block, check availability, the prior delivery or
 the calculation respectively. A deferral before an operation exists appears
 only in the worker result. A customer may need to confirm payment or update a

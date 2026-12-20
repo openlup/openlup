@@ -291,7 +291,10 @@ test('capability preview distinguishes selection restrictions and never asserts 
   current.purchase.taxBasis = 'tax_exclusive';
   assert.equal(report().selection.mixed, 'exclusive_tax');
   assert.equal(report().renewal.nativeRetry, 'net_fixed_excluded');
+  assert.deepEqual(report().renewal.netRecovery, { action: 'merchant_review', automatic: false, reference: 'renewal',
+    next: 'Match the renewal reference and customer email in Dunning & Failed Renewals. Separately reconcile the original payment, any pending attempt and the tax calculation with the providers before acting.' });
   current.purchase.taxBasis = 'tax_inclusive';
+  assert.equal(report().renewal.netRecovery, undefined);
   current.quote.acquisition.enabled = true;
   current.offer.independentRenewals = true;
   assert.equal(report().selection.mixed, 'acquisition_enabled');
