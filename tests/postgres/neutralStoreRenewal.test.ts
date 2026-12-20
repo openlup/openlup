@@ -898,3 +898,68 @@ it.each(['refused', 'unknown'])('retires a changed recipient after email outcome
     [subscriptionId, first])).rows).toEqual([{ reason: 'notice_capture_obsolete' }]);
   } finally { await receipts.close(); await rm(dir, { recursive: true, force: true }); }
 }, 30000);
+
+it.each(['accepted', 'refused', 'unknown'])('counts only durable email acceptance when a warning moves to another UTC day after %s', async outcome => {
+  await retire();
+  const { subscriptionId, clientId } = await active();
+  const recipient = (await runtime.query('SELECT email FROM public.clients WHERE id=$1', [clientId])).rows[0].email;
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  const dir = await mkdtemp(resolve('.context/scratch/notice-care-'));
+  const capture = createPrivateCapture(dir);
+  const preview = createInMemoryEmailTransport();
+  const email = createStoreEmailDelivery({ receipts, env: { OPENLUP_EMAIL_MODE: 'test',
+    OPENLUP_EMAIL_TEST_RECIPIENT: recipient, OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic' },
+    createTransport: policy => createOwnedTestEmailTransport(policy, { providerKind: 'synthetic', async sendTest(message) {
+      const response = await preview.send(message);
+      if (preview.sent.length === 1 && outcome === 'unknown') throw new Error('lost_ack');
+      if (preview.sent.length === 1 && outcome === 'refused') {
+        return { outcome: { ...response.outcome, ok: false, httpStatus: 422, resendId: null }, providerResponse: {} };
+      }
+      return response;
+    } }) });
+  const send = vi.spyOn(email, 'send');
+  const run = async (loseWrite = false) => {
+    const host = createLifecycleNoticeHost({ config: configurations.supplements!, publicOrigin: 'http://localhost:4319',
+      withTransaction: transaction, capture, email,
+      receipts: loseWrite ? { ...receipts, async recordAccepted() { throw new Error('write_lost'); } } : receipts });
+    return api.createPostgresLifecycleMessages({ ...host, reconcileChanges: true, notices: { atRiskMaxDaysPerCause: 1 },
+      async bind(notice, target) {
+        if (notice.subscriptionId !== subscriptionId || notice.kind !== 'subscription.renewal_at_risk') throw new Error('unselected_notice');
+        return host.bind(notice, target);
+      },
+      async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
+    }).run(1);
+  };
+  const warnings = async () => (await runtime.query(`SELECT id,status FROM public.outbox_events WHERE aggregate_id=$1
+    AND event_type='subscription.notice.at_risk' ORDER BY created_at`, [subscriptionId])).rows;
+  try {
+    await admin.query("UPDATE public.subscriptions SET next_cycle_at=now()+interval '3 days' WHERE id=$1", [subscriptionId]);
+    await admin.query("UPDATE public.subscription_method_states SET health_state='method_missing' WHERE subscription_id=$1", [subscriptionId]);
+    await run(true);
+    const [first] = await warnings();
+    expect(first.status).toBe('pending');
+    const key = 'subscription-notice:event:' + first.id;
+    const evidence = await email.read(key);
+    expect(evidence?.state).toBe(outcome);
+    const prior = await receipts.readReceipt(key);
+    expect(prior).toEqual(outcome === 'accepted' ? null : expect.objectContaining({ state: 'failed' }));
+    await admin.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at+interval '24 hours' WHERE id=$1", [subscriptionId]);
+    if (outcome === 'accepted') {
+      vi.spyOn(email, 'read').mockResolvedValueOnce({ state: 'unavailable' });
+      await run();
+      expect(await warnings()).toEqual([first]);
+      expect(await receipts.readReceipt(key)).toBeNull();
+    }
+    await run(); await run();
+    expect(send).toHaveBeenCalledTimes(outcome === 'accepted' ? 1 : 2);
+    expect(preview.sent).toHaveLength(outcome === 'accepted' ? 1 : 2);
+    expect(await email.read(key)).toEqual(evidence);
+    if (outcome === 'accepted') {
+      expect(await warnings()).toEqual([{ id: first.id, status: 'processed' }]);
+      expect(await receipts.readReceipt(key)).toMatchObject({ ...evidence, attemptCount: 1 });
+    } else {
+      expect(await receipts.readReceipt(key)).toEqual(prior);
+      expect(await warnings()).toEqual([first, { id: expect.any(String), status: 'processed' }]);
+    }
+  } finally { await receipts.close(); await rm(dir, { recursive: true, force: true }); }
+}, 30000);

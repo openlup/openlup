@@ -261,6 +261,14 @@ To change reminder timing, run
 Edit that group in `owned/renewal.config.ts`. The two method causes
 (missing and unsuitable for unattended payment) each have a separate
 `atRiskMaxDaysPerCause` cap. Accepted and disabled days count in UTC.
+When a test email was accepted but its native receipt write failed, the
+worker restores that receipt before checking the cap, even if renewal
+moved to another day. It never resends to restore a receipt. A refused or
+unknown email consumes no day. Unavailable evidence or more than 100
+unresolved keys for one subscription and cause stops that warning for
+reconciliation. The scan selects the earliest `batchLimit` renewal times
+before checking caps and open cases. A full batch can delay later warnings.
+
 Operator escalation uses active `commerce_payment_critical` recipients,
 `operatorMaxAttempts` and `operatorHorizonSeconds`. To customize change
 subjects and labels, supply the optional `changes` group for each locale

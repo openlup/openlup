@@ -13,6 +13,8 @@ export async function noticeSuppressed(db: SubscriptionQueryExecutor, subscripti
   [subscriptionId, identity, `${subscriptionId}:${identity}`])).rows.length > 0;
 }
 
+export const maxNoticeBatch = 100;
+
 /** Outcome history is separate from deliverable aliases and policy refusals. */
 export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, db: SubscriptionQueryExecutor,
   limit: number, policy: Policy, result: Counters): Promise<void> {
@@ -31,6 +33,25 @@ export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, 
     }
     let bindingKey: string | undefined;
     try {
+      // A transport may have committed acceptance before the native write was lost.
+      // Check unresolved keys across days before admitting another day for this cause.
+      if (options.reconcileChanges && options.reconcileAtRiskReceipt) {
+        const pending = (await db.query(`SELECT id,true AS outbox FROM public.outbox_events
+          WHERE aggregate_type='subscription_notice' AND aggregate_id=$1::uuid AND status='pending'
+            AND event_type='subscription.notice.at_risk' AND split_part(idempotency_key,':',3)=$2
+          UNION ALL SELECT id,false FROM public.subscription_events e
+          WHERE subscription_id=$1::uuid AND event_type='subscription.notice.at_risk' AND payload->>'cause'=$2
+            AND NOT EXISTS (SELECT 1 FROM public.transactional_delivery_receipts r
+              WHERE r.idempotency_key='subscription-notice:event:'||e.id::text AND r.state='accepted')
+          LIMIT $3`, [row.subscription_id, cause, maxNoticeBatch + 1])).rows;
+        if (pending.length > maxNoticeBatch) throw new Error("subscription_notice_reconciliation_required");
+        for (const source of pending) {
+          const id = String(source.id);
+          const restored = await options.reconcileAtRiskReceipt({ id, subscriptionId: String(row.subscription_id),
+            clientId: String(row.client_id), messageKey: `subscription-notice:event:${id}`, templateSlug });
+          if (restored && source.outbox) await completeSystemNotice(db, id);
+        }
+      }
       const history = (await db.query(`WITH notices AS (${systemNoticeEvents}) SELECT DISTINCT n.payload->>'renewalDay' AS day
         FROM notices n LEFT JOIN public.transactional_delivery_receipts r
           ON r.idempotency_key='subscription-notice:event:'||n.id::text

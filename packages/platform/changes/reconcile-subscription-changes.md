@@ -14,5 +14,11 @@ missing. Preserve the capture and transport receipt. An unavailable receipt
 read is transient. A still-eligible change with updated facts during
 rendering is deferred under its original key.
 
+If a transport keeps separate durable evidence, implement
+`reconcileAtRiskReceipt` to restore accepted warning receipts without
+sending. The worker checks up to 100 unresolved keys per subscription and
+cause under lock before applying the day cap. It fails that warning if
+the callback throws or the backlog exceeds this bound.
+
 Migration: Existing callers can leave this option unset. Before opting in,
 bind these notice kinds and stop any other consumer of stock-wait notices.

@@ -357,7 +357,22 @@ export function createLifecycleNoticeHost(input: {
         `captured-notice:${hash(command.idempotencyKey)}`);
     },
   } });
-  return { bind, isObsoleteCapture: (error: unknown) => error instanceof ObsoleteCapture,
+  const reconcileAtRiskReceipt: NonNullable<NativeLifecycleMessagesOptions['reconcileAtRiskReceipt']> = async notice => {
+    const evidence = await input.email?.read(notice.messageKey);
+    if (evidence?.state === 'unavailable') return fail();
+    if (evidence?.state !== 'accepted') return false;
+    const record = await capture.read(notice.messageKey);
+    const deliveryReference = evidence.deliveryReference;
+    if (!deliveryReference || !record || record.kind !== 'subscription.renewal_at_risk'
+      || !sameId(record.noticeId, notice.id) || !sameId(record.subscriptionId, notice.subscriptionId)
+      || !sameId(record.clientId, notice.clientId) || record.recipientReference !== `client:${record.clientId}`
+      || record.templateReference !== `template:${notice.templateSlug}:${record.locale}`) return fail();
+    // Replay the original command against committed evidence only. Never invoke the sender.
+    await createTransactionalDelivery({ store: input.receipts, delivery: { async deliver() { return { deliveryReference }; } } })
+      .send({ idempotencyKey: notice.messageKey, recipientReference: record.recipientReference, templateReference: record.templateReference });
+    return true;
+  };
+  return { bind, ...(input.email ? { reconcileAtRiskReceipt } : {}), isObsoleteCapture: (error: unknown) => error instanceof ObsoleteCapture,
     discardBinding: (key: string) => pending.delete(key),
     delivery: { async send(command: TransactionalDeliveryCommand) {
     const rendered = pending.get(command.idempotencyKey);

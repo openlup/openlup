@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { subscriptionLifecycleTemplate } from "./lifecycleMessages.js";
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
-import { currentChange, noticeSuppressed, stockNotices, completeSystemNotice, reconcileSystemNotices, runAtRiskNotices, runOperatorNotices, systemNoticeIdentity } from "./postgresNoticeExtensions.js";
+import { maxNoticeBatch, currentChange, noticeSuppressed, stockNotices, completeSystemNotice, reconcileSystemNotices, runAtRiskNotices, runOperatorNotices, systemNoticeIdentity } from "./postgresNoticeExtensions.js";
 
 export interface NativeLifecycleNotice {
   id: string; messageKey: string; source: "dunning" | "event" | "reminder";
@@ -18,6 +18,9 @@ export interface NativeLifecycleMessagesOptions {
   reconcileChanges?: boolean;
   /** Stop dispatch only for a proven stale capture or changed frozen recipient. Preserve prior attempts for reconciliation. */
   isObsoleteCapture?(error: unknown): boolean;
+  /** Under the cause lock, restore an accepted native receipt from durable evidence without sending.
+   * Return true only after restoration. Throw if evidence is unavailable. Used only with reconcileChanges. */
+  reconcileAtRiskReceipt?(notice: Pick<NativeLifecycleNotice, "id" | "subscriptionId" | "clientId" | "messageKey" | "templateSlug">): Promise<boolean>;
   /** Release in-memory renderings after an opted-in bind, including on deferral. */
   discardBinding?(messageKey: string): void;
   /** Neutral safety defaults: 60-second lease, 6 attempts, 900-second backoff. Starter hosts supply explicit configured values. */
@@ -103,7 +106,7 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
   if (options.reconcileChanges) eventKinds.push(reactivate, bundle);
   return {
     async run(limit = 25) {
-      if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error("subscription_notice_limit_invalid");
+      if (!Number.isInteger(limit) || limit < 1 || limit > maxNoticeBatch) throw new Error("subscription_notice_limit_invalid");
       return options.withSession(async db => {
         const result = { sent: 0, replayed: 0, requeued: 0, failed: 0, skipped: 0, busy: 0, stale: 0 };
         const enabledBySlug = new Map<string, unknown>();

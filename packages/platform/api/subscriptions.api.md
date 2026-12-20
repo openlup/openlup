@@ -1628,6 +1628,9 @@ export interface NativeLifecycleMessagesOptions {
     reconcileChanges?: boolean;
     /** Stop dispatch only for a proven stale capture or changed frozen recipient. Preserve prior attempts for reconciliation. */
     isObsoleteCapture?(error: unknown): boolean;
+    /** Under the cause lock, restore an accepted native receipt from durable evidence without sending.
+     * Return true only after restoration. Throw if evidence is unavailable. Used only with reconcileChanges. */
+    reconcileAtRiskReceipt?(notice: Pick<NativeLifecycleNotice, "id" | "subscriptionId" | "clientId" | "messageKey" | "templateSlug">): Promise<boolean>;
     /** Release in-memory renderings after an opted-in bind, including on deferral. */
     discardBinding?(messageKey: string): void;
     /** Neutral safety defaults: 60-second lease, 6 attempts, 900-second backoff. Starter hosts supply explicit configured values. */
