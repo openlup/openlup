@@ -136,3 +136,32 @@ and existing [distribution boundary](../DISTRIBUTION_EVIDENCE.md#released-starte
 [Deliver a change](../../../CONTRIBUTING.md#deliver-a-change) governs task authority
 and delivery. The original external benchmark evidence is the source of the
 dated baseline; this page records the procedure, not a completed rerun.
+
+## Account change and maintenance rehearsal
+
+Use two separate disposable copies. Record the exact revision, package
+versions, lock digest, client routes, locale, adapter and cache state.
+Keep the regression location and the expected patch out of the participant
+brief. Never run this exercise against a live store.
+
+- Ask the adopter to change the next renewal card and add a local component.
+  Verify the date action on an eligible agreement, then disconnect it in the
+  fixture and require an actionable refusal. Record edits, any copied code
+  and every private import. Repeat the same task manually.
+- Give the maintainer a copy where a pending retry appears paid. Require a
+  failing focused test before the smallest correction. Check the original
+  agreement, the amount, the absence of another dispatch, unrelated actions
+  and the release impact. Revert the planted change after the exercise.
+- For a quick preservation check, run
+  `node --test --test-name-pattern 'owned renewal card' test/starter-upgrade.test.mjs`
+  from the starter. This uses synthetic snapshots. It compares rendered output
+  and dependency files across an upgrade, a second edit and replay.
+  For a released installation supply the exact released lock separately, install
+  it and repeat the browser case before and after the upgrade. Record installation
+  time separately. A fixture result cannot establish release compatibility.
+
+For a comparison use ten matched baseline and candidate pairs per role, five
+in English and five in Polish. Keep the model, tools and cache conditions
+matched. Retain refusals, incorrect readiness claims and side effects alongside
+successful changes. Report the sample size and missing telemetry. A single
+rehearsal cannot establish a productivity or cost improvement.

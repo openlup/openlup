@@ -130,7 +130,7 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
       body = <AuthView key={path} config={config} locale={locale} isCallback={route.key === 'callback'} onNavigate={navigate} />;
     } else if (route.key === 'repair') {
       pageTitle = `${pl ? 'Aktualizacja płatności' : 'Payment repair'} — ${config.brand.name}`;
-      body = <PaymentRepairView key={path} config={config} locale={locale} />;
+      body = <PaymentRepairView key={path + location.search} config={config} locale={locale} />;
     } else if (route.key === 'returns') {
       isSsr = true;
       pageTitle = `${pl ? 'Zwroty i wymiana' : 'Returns & Exchanges'} — ${config.brand.name}`;
@@ -172,6 +172,6 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
     event.preventDefault();
     navigate(url.pathname + url.search + url.hash);
   });
-  window.addEventListener('popstate', () => render(false));
+  window.addEventListener('popstate', () => { captureRecoveryEntry(); render(false); });
   render(true);
 }).catch(() => createRoot(mountNode).render(<main><p role="alert">Store configuration is unavailable. Try reloading this page.</p></main>));

@@ -1441,6 +1441,48 @@ test.describe(() => {
   test.describe('owned account', () => {
     test.use({ timezoneId: 'UTC' });
 
+    test('reviews the unpaid renewal and reconciles one lost authorization in both views', async ({ page }) => {
+      const orderRef = randomUUID(), subscriptionRef = randomUUID();
+      const renewal = { orderRef, subscriptionRef, total: { currency: 'USD', amountMinor: 2731 } };
+      const requests: Request[] = [];
+      let scheduled = false;
+      await page.route('**/api/actions/payment.recover', async route => {
+        requests.push(route.request());
+        if (route.request().postDataJSON().action === 'authorize') {
+          scheduled = true;
+          return route.abort();
+        }
+        await route.fulfill({ json: { ok: true, value: scheduled
+          ? { state: 'authorized_retry', renewal: { ...renewal, phase: 'scheduled' } }
+          : { state: 'awaiting_confirmation', renewal } } });
+      });
+      await withOwnedPreview(async owned => {
+        for (const base of [origin, owned]) {
+          scheduled = false;
+          requests.length = 0;
+          const repair = base + '/account/payment/recover';
+          const authorize = page.getByRole('button', { name: base === origin ? 'Authorize sandbox recovery' : 'Authorize payment retry' });
+          await page.goto(repair + '?token=' + 'A'.repeat(43));
+          await expect(page.getByText(`Order ${orderRef} $27.31 Subscription ${subscriptionRef}`, { exact: true })).toBeVisible();
+          expect(requests.map(request => request.postDataJSON().action)).toEqual(['read']);
+          await authorize.click();
+          await expect(page.getByText(/Retry scheduled\./u)).toBeVisible();
+          await expect(authorize).toHaveCount(0);
+          expect(requests.map(request => request.postDataJSON().action)).toEqual(['read', 'authorize', 'read']);
+          for (const request of requests.slice(1)) expect(request.postDataJSON()).toMatchObject({ orderRef, token: 'A'.repeat(43) });
+
+          // A different account selection cannot spend the credential retained from that link.
+          if (base === owned) {
+            await page.goto(base + '/api/fixtures/state/account.renewal_refused');
+            await page.getByRole('link', { name: 'Resolve payment issue' }).click();
+          } else await page.goto(repair + '?orderRef=' + randomUUID());
+          await expect(page.getByText('Ask support for a fresh link for this renewal.')).toBeVisible();
+          await expect(authorize).toHaveCount(0);
+          expect(requests).toHaveLength(3);
+        }
+      });
+    });
+
     test('reviews one agreement and retries the same lost skip in both account views', async ({ page }) => {
       const now = '2027-01-01T10:00:00Z', subscriptionRef = randomUUID(), careRevision = 'a'.repeat(64);
       await page.clock.setFixedTime(new Date(now));
@@ -1595,7 +1637,9 @@ test.describe(() => {
           await page.goto(base + '/api/fixtures/state/account.signed_in');
           await page.getByRole('tab', { name: 'Payment methods' }).click();
           await expect(panel).toContainText(message);
-          await expect(panel).toContainText('You cannot add or replace a payment method here.');
+          await expect(panel).toContainText('This list does not identify a default.');
+          await expect(panel).toContainText('See each subscription for card changes.');
+          await expect(panel).toContainText('Contact support to revoke a method.');
           await expect(panel.getByRole('button')).toHaveCount(0);
           await expect(panel).not.toContainText(/★|••••|null|undefined/u);
         await page.unroute('**/api/actions/account.paymentMethods');

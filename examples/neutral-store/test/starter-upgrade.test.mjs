@@ -5,6 +5,9 @@ import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, rm
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { env } from 'node:process';
+import { pathToFileURL } from 'node:url';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import test from 'node:test';
 import * as lifecycle from '@openlup/platform/lifecycle';
 import { storefrontProofMatrix as computeRealProofMatrix } from '../browser/storefront-proof-kit.ts';
@@ -247,6 +250,37 @@ test('a failed origin write reports how to resume the same target after managed 
   await put(name, pending);
   assert.equal(await run(), 0);
   assert.equal(JSON.parse(await read(name)).upgrade.to, target);
+});
+
+test('an owned renewal card survives a managed upgrade, a second edit and replay', async t => {
+  const { root, run, read, put } = await store(t);
+  const component = 'owned/client/src/renewal.mjs';
+  const manifest = '{"name":"example-store","private":true}\n';
+  const lock = '{"name":"example-store","lockfileVersion":3,"packages":{}}\n';
+  await put('package.json', manifest);
+  await put('package-lock.json', lock);
+  const card = label => `export default function Renewal({ h, date }) {
+  return h('p', { className: 'delivery' }, '${label} ', h('time', null, date));
+}\n`;
+  const check = async (label, managed) => {
+    const source = await read(component);
+    assert.equal(source, card(label));
+    const url = pathToFileURL(join(root, component));
+    url.searchParams.set('revision', hash(source));
+    const { default: Renewal } = await import(url.href);
+    const html = renderToStaticMarkup(createElement(Renewal, { h: createElement, date: '2027-02-26' }));
+    assert.equal(html, `<p class="delivery">${label} <time>2027-02-26</time></p>`);
+    assert.equal(await read('managed.txt'), managed);
+    assert.equal(await read('package.json'), manifest);
+    assert.equal(await read('package-lock.json'), lock);
+  };
+  await put(component, card('Next renewal'));
+  await check('Next renewal', 'before\n');
+  assert.equal(await run(), 0);
+  await check('Next renewal', 'after\n');
+  await put(component, card('Kolejne odnowienie'));
+  assert.equal(await run(), 0);
+  await check('Kolejne odnowienie', 'after\n');
 });
 
 test('rehearsal exercises the target type map only in the temporary copy', async t => {

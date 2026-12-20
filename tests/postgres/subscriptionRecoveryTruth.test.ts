@@ -110,6 +110,8 @@ describe.each(["legacy", "qualified-v2", "qualified-admin"] as const)("retry rec
     expect(after.terms.next_cycle_number).toBe(3);
     expect(after.stock).toEqual([expect.objectContaining({ status: "committed", expires_at: null })]);
     expect(after.cases[0].status).toBe("recovered");
+    expect((await owner.query("SELECT status FROM public.commerce_settlement_intents WHERE id=$1 AND order_id=$2",
+      [f.original.settlementIntentId, f.original.orderId])).rows).toEqual([{ status: "settled" }]);
     expect(after.recoveryReceipts).toEqual([expect.objectContaining({ kind: "recovery", result: expect.objectContaining({ state: "recovered" }) })]);
     expect((await owner.query("SELECT status FROM public.commerce_orders WHERE id=$1", [f.original.orderId])).rows).toEqual([{ status: "paid" }]);
     expect((await owner.query("SELECT count(*)::int AS n FROM public.commerce_settlement_transitions WHERE intent_id=$1 AND outcome='succeeded'", [f.original.settlementIntentId])).rows).toEqual([{ n: 1 }]);

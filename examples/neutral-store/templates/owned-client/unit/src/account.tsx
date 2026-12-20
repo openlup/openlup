@@ -7,6 +7,7 @@ import {
 import {
   accountStateAnchors,
   orderFacts, orderTarget, renewalFacts, watchAccountSession,
+  cardReplacement, savedMethodUsage, type CardChange,
   addressBlocker,
   addressRemedy,
   careEffect,
@@ -138,7 +139,8 @@ const accountCopy = {
   paymentMethodsTitle: ['Saved payment methods', 'Zapisane metody płatności'],
   paymentMethodsUnavailable: ['We could not load your saved payment methods.', 'Nie udało się wczytać zapisanych metod płatności.'],
   noPaymentMethods: ['No saved payment methods found.', 'Brak zapisanych metod płatności.'],
-  paymentSetupUnavailable: ['You cannot add or replace a payment method here.', 'Nie można tu dodać ani zmienić metody płatności.'],
+  paymentSetupUnavailable: ['This list does not identify a default. See each subscription for card changes. Contact support to revoke a method.',
+    'Ta lista nie wskazuje domyślnej metody. Opcje wymiany karty znajdziesz przy subskrypcji. Aby wycofać metodę, skontaktuj się z obsługą.'],
   privacyTitle: ['Data export and account deletion', 'Eksport danych i usunięcie konta'],
   privacyUnavailable: ['You can’t request a data export or account deletion here.', 'Tutaj nie można zgłosić prośby o eksport danych ani usunięcie konta.'],
   supportTitle: ['Profile & Support', 'Profil i wsparcie'],
@@ -487,6 +489,7 @@ export function AccountView({
                   {method.last4 && ` •••• ${method.last4}`}
                   {method.expMonth && method.expYear && ` (${String(method.expMonth).padStart(2, '0')}/${method.expYear})`}
                   {method.isDefault ? ' ★' : ''}
+                  {savedMethodUsage(method.id, subs, locale)}
                 </li>
               ))}
             </ul>
@@ -651,6 +654,8 @@ function SubscriptionCard({
   onReload: () => Promise<void>;
   onNotice: (m: string | null) => void;
 }) {
+  const [cardChange, setCardChange] = useState<CardChange>();
+  const change = cardReplacement(sub, locale, cardChange, setCardChange, onReload);
   const [offerStep, setOfferStep] = useState<'none' | 'ask' | 'ready' | 'offer'>('none');
   const [preset, setPreset] = useState('1_month');
   const [saveOffer, setSaveOffer] = useState<NonNullable<AccountReadValue['saveOffer']> | null>(null);
@@ -746,6 +751,13 @@ function SubscriptionCard({
       </p>
       {scheduled && <p><strong>{tr(locale, 'nextRenewal')}:</strong> {fmtDate(sub.nextCycleAt, locale)}</p>}
       {renewalFacts(sub, locale).map((text, i) => <p key={i}>{text}</p>)}
+      {change && <div>
+        <p>{change.hint}</p>
+        {change.message && <p role="status">{change.message}</p>}
+        {change.link && <a href={change.link.url} target="_blank" rel="noopener noreferrer">{change.link.text}</a>}
+        {change.run && <button type="button" disabled={change.busy} onClick={change.run}>{change.label}</button>}
+        {change.cancel && <button type="button" onClick={change.cancel.run}>{change.cancel.label}</button>}
+      </div>}
       {pendingCharge && <p><strong>{tr(locale, 'pendingCharge')}:</strong> {fmtDate(pendingCharge.chargeAt, locale)}</p>}
       {scheduled && !pendingCharge && sub.chargeAt && <p><strong>{tr(locale, 'nextCharge')}:</strong> {fmtDate(sub.chargeAt, locale)}</p>}
       {scheduled && !sub.promisedArrival.available && <p>{tr(locale, 'arrivalUnknown')}</p>}
@@ -757,7 +769,8 @@ function SubscriptionCard({
       {sub.action && (
         <div className="refusal" role="alert" {...{ [attribute.state]: accountStateAnchors.subscription_payment_blocked }}>
           <p>{tr(locale, 'paymentIssue')}</p>
-          <a {...{ [attribute.action]: action.repair_payment }} href={routes.repair[locale]}>{tr(locale, 'repairLink')}</a>
+          <a {...{ [attribute.action]: action.repair_payment }}
+            href={`${routes.repair[locale]}?subscriptionRef=${encodeURIComponent(sub.subscriptionId)}`}>{tr(locale, 'repairLink')}</a>
         </div>
       )}
       {editor && (

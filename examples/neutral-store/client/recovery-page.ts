@@ -1,12 +1,9 @@
 import type { PageContext } from './context.ts';
 import { routes } from '../shared/routes.ts';
-import { demoRecoveryConfiguration, type RecoveryState } from '../shared/recovery-config.ts';
-import { isRecord } from '../shared/offer.ts';
+import { demoRecoveryConfiguration } from '../shared/recovery-config.ts';
+import { readRecoveryView, recoveryDetail } from '../shared/account-client.ts';
 import { el, link, button } from './dom.ts';
 import { nativeActions } from './forms.ts';
-import { actWithNewKey } from './api.ts';
-import { currentRecoveryToken } from './recovery-session.ts';
-
 export function authenticatedRepairPage(context: PageContext): HTMLElement {
   const copy = context.config.recovery ?? demoRecoveryConfiguration;
   const state = el('section', { class: 'panel', 'aria-live': 'polite' }, el('p', {}, context.t('loading')));
@@ -14,23 +11,20 @@ export function authenticatedRepairPage(context: PageContext): HTMLElement {
     el('p', {}, copy.states.support[context.locale]),
     link(context.t('support'), routes.support[context.locale]),
     el('p', { class: 'notice' }, context.t('subscriptionInvariant')), nativeActions(context, ['N6']));
-  const request = async (action: 'read' | 'authorize') => {
-    const token = currentRecoveryToken();
-    if (!token) { render('unavailable'); return; }
-    const result = await actWithNewKey('payment.recover', { token, action, locale: context.locale });
+  const request = async (action: 'read' | 'authorize', orderRef?: string) => {
+    state.replaceChildren(el('p', {}, context.t('loading')));
+    const view = await readRecoveryView(action, context.locale, orderRef);
     if (!page.isConnected) return;
-    if (!result.ok) { render(result.code === 'customer_session_required' ? 'login_required' : 'unavailable'); return; }
-    const value = isRecord(result.value) ? result.value.state : null;
-    render(typeof value === 'string' && Object.hasOwn(copy.states, value) ? value as RecoveryState : 'unavailable');
-  };
-  const render = (value: RecoveryState) => {
+    const value = view.state;
     state.replaceChildren(el('p', {}, copy.states[value][context.locale]));
+    const detail = recoveryDetail(view, context.locale);
+    if (detail) state.append(el('p', {}, detail));
     if (value === 'login_required') {
       state.append(link(context.t('signIn'), routes.auth[context.locale]));
       state.append(button(context.t('continue'), () => { void request('read'); }));
     }
     if (value === 'awaiting_confirmation' || value === 'exhausted') {
-      state.append(button(context.t('repairAction'), () => { void request('authorize'); }));
+      state.append(button(context.t('repairAction'), () => { void request('authorize', view.renewal?.orderRef); }));
     }
     if (value === 'authorized_retry' || value === 'awaiting_confirmation') {
       state.append(button(context.t('continue'), () => { void request('read'); }));

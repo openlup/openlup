@@ -38,6 +38,7 @@ export default function SubscribeThankYouPage() {
   const orderRef = params.get("order");
   const orderId = params.get("orderId");
   const clientId = params.get("clientId");
+  const recapToken = params.get("recapToken");
   const [recap, setRecap] = useState<OrderRecapResponse | null>(null);
 
   useEffect(() => {
@@ -46,7 +47,7 @@ export default function SubscribeThankYouPage() {
     // A recap that does not answer is not a reason to doubt the payment: the
     // customer reached this page because the payment control plane reported
     // `paid`. The confirmation stands and only the detail is withheld.
-    void getCommerceOrderRecap({ orderId, clientId })
+    void getCommerceOrderRecap({ orderId, clientId, ...(recapToken ? { recapToken } : {}) })
       .then((response) => {
         if (!cancelled) setRecap(response);
       })
@@ -54,7 +55,7 @@ export default function SubscribeThankYouPage() {
     return () => {
       cancelled = true;
     };
-  }, [orderId, clientId]);
+  }, [orderId, clientId, recapToken]);
 
   if (!orderRef && !orderId) {
     return (

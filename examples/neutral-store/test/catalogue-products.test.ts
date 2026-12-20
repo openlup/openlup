@@ -300,6 +300,17 @@ test('capability preview distinguishes selection restrictions and never asserts 
   assert.equal(report().selection.independent, 'independent_disabled');
   assert.equal(report().catalogue.activeSellable, 'unknown');
   assert.equal(report().runtime.provider, 'unknown');
+  const care = current.renewal.subscriptionCare;
+  delete current.supportEmail;
+  assert.equal(report().customerAccount.supportContact.configuration, 'missing');
+  assert.equal(report().customerAccount.activeReschedule.policy, care.actions.active.includes('slide') ? 'declared' : 'disabled');
+  current.supportEmail = 'private@example.test';
+  care.actions.active = care.actions.active.filter(action => action !== 'slide');
+  assert.equal(report().customerAccount.activeReschedule.policy, 'disabled');
+  assert.equal(report().customerAccount.supportContact.configuration, 'declared');
+  assert.equal(report().customerAccount.runtime, 'unknown');
+  assert.equal(JSON.stringify(report()).includes(current.supportEmail), false);
+  assert.deepEqual(report().customerAccount.routes.map(route => route.locale), current.market.locales);
   assert.equal(profileCapabilities(current, versions, false).packages.stockWaitTimeline, 'missing');
   assert.throws(() => profileCapabilities(current, { ...versions, core: '1.13.0' }, true), /starter_package_mismatch/);
   Object.assign(current.purchase, { taxBasis: 'unknown' });

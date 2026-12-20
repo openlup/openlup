@@ -192,6 +192,8 @@ const subscriptionTerms = subscriptionWindow.extend({ cadenceDays: count, templa
   recurringTotal: money.nullable() });
 const variant = z.object({ variantId: id, isAddon: z.boolean(), sortOrder: z.number().int() });
 const renewalSubscription = subscriptionWindow.extend({
+  cardBinding: z.union([z.object({ kind: z.literal('individual'), methodId: uuid }),
+    z.object({ kind: z.enum(['group', 'unavailable']), unusable: z.boolean().optional(), methodId: uuid.optional() })]).optional(),
   careRevision: checkoutScope.optional(), cadenceDays: count.optional(),
   shippingSavedAddressId: id.nullable(), blocker: text.nullable(), pause: record.nullable(), winback: record.nullable(),
   chargeAt: date.nullable(), nextCharge: money.extend({ source: text, cadenceDays: count.optional(),
@@ -425,7 +427,9 @@ const declarations = [
   ['checkout.continuation', checked('public', { input: continuation, request: z.object({ ...continuation.options[0].shape, action: z.enum(['resume', 'abandon']), checkoutScope: z.unknown().optional() }), result: z.union([resumeWire, abandonment]), select: continuationWire })],
   ['checkout.read', checked('public', { input: checkoutReference, request: readRequest, result: checkoutRead, wire: readWire })],
   ['payment.simulate', checked('public', { input: z.union([z.object({ ...paymentReference, orderRef: uuid.optional(), outcome }), fixtureReference.extend({ attemptRef: fixtureOrderRef.optional(), outcome })]), request: simulationRequest, result: z.union([nativeOrder.extend({ renewalAttachment: z.enum(['complete', 'pending']).optional() }).refine(retainedAmounts, taxCurrencyIssue), fixtureRead]) })],
-  ['payment.recover', checked('public', { input: z.object({ token: text.regex(/^(?:rcv_)?[A-Za-z0-9_-]{43}$/u), action: z.enum(['authorize', 'read']).nullish(), orderRef: uuid.optional(), caseRef: uuid.optional(), operationRef: uuid.optional(), locale: text.optional() }), result: z.object({ state: z.enum(['recovered', 'awaiting_confirmation', 'authorized_retry', 'method_unavailable', 'exhausted']) }) })],
+  ['payment.recover', checked('public', { input: z.object({ token: text.regex(/^(?:rcv_)?[A-Za-z0-9_-]{43}$/u), action: z.enum(['authorize', 'read']).nullish(), orderRef: uuid.optional(), caseRef: uuid.optional(), operationRef: uuid.optional(), includeDetails: z.boolean().optional(), locale: text.optional() }), result: z.object({ state: z.enum(['recovered', 'awaiting_confirmation', 'authorized_retry', 'method_unavailable', 'exhausted']),
+    renewal: z.object({ orderRef: uuid, subscriptionRef: uuid, total: money,
+      phase: z.enum(['scheduled', 'processing', 'dispatched', 'review_required']).optional() }).optional() }) })],
   ['account.billing', checkedAtBinding('customer', { input: accountSchemas.billingInput, result: accountSchemas.billingResult })],
   ['account.defaults', checkedAtBinding('customer', { input: accountSchemas.defaultsInput, result: accountSchemas.defaultsResult })],
   ['account.addresses', checkedAtBinding('customer', { input: accountSchemas.addressesInput, result: accountSchemas.addressesResult })],

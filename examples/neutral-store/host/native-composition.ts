@@ -1,3 +1,4 @@
+import { composeCardSetup, readCardBindings, type HostedCardSetup } from './account-card.ts';
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import { expiryInstantFromMonthYear } from '@openlup/core/payment';
 import { operationTypes, type OperationValue } from '../shared/operation-types.ts';
@@ -233,6 +234,7 @@ export function createStarterPersonalDataRegistry(additional: readonly PersonalD
 }
 
 export interface OwnedPaymentRailModuleLike {
+  readonly ownedCardSetup?: HostedCardSetup;
   readonly ownedPaymentAdapters?: readonly PaymentAdapter[] | undefined;
   readonly ownedPaymentElement?: OwnedPaymentElement | undefined;
   readonly createOwnedPaymentRail?: (input?: {
@@ -318,6 +320,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     taxLifecycle?: UsTaxLifecycleBridge;
     channelKey?: string;
     paymentRail?: PostgresProviderPaymentRail;
+    cardSetup?: HostedCardSetup;
     /** The offline fixture uses an explicit marker. Provider test accounts use the adapter scope. */
     paymentAdapter?: PaymentAdapter & { offlineMixedCard?: true };
     paymentRailMode?: 'test' | 'live';
@@ -514,6 +517,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     : undefined;
   const webhookActivation = createInitialPurchaseActivation(pool);
   const paymentMethodStore = createPostgresPaymentMethodStore(pool);
+  let cardSetup: ReturnType<typeof composeCardSetup>;
   const activePaymentRail = options?.paymentRail
     ?? (configuredPaymentAdapter
       ? (() => {
@@ -539,6 +543,9 @@ export async function composeNativeBindings(connectionString: string, origin: Or
           mode,
           truth: config.purchase.sandbox,
           resolveMethodOwner: async (evidence) => {
+            // Hosted setup is confirmed on the account. A delayed registration
+            // webhook must never upsert an old card or supersede a newer one.
+            if (cardSetup) return null;
             const intentRef = evidence.intentRef;
             if (typeof intentRef === 'string' && uuid(intentRef)) {
               const { rows } = await pool.query<{ client_id: string }>(
@@ -652,18 +659,24 @@ export async function composeNativeBindings(connectionString: string, origin: Or
             if (activation?.renewalAttachment === 'pending') throw new Error('starter_renewal_attachment_pending');
           },
         };
-        const ownedComposed = ownedRailModule?.createOwnedPaymentRail?.({
-          adapters: [adapter],
-          executor: railConfig.executor,
-          railMode: railConfig.mode,
-          truth: railConfig.truth,
-          resolveMethodOwner: railConfig.resolveMethodOwner,
-          resolveSavedMethodOwner: railConfig.resolveSavedMethodOwner,
-          composeWebhook: railConfig.composeWebhook,
-          afterProcessed: railConfig.afterProcessed,
-        });
-        const rail = ownedComposed?.rails.get(adapter.capabilities.providerKind)
-          ?? createPostgresProviderPaymentRail(railConfig);
+        const createRail = (executor: PaymentProviderExecutor) => {
+          const ownedComposed = ownedRailModule?.createOwnedPaymentRail?.({
+            adapters: [adapter],
+            executor,
+            railMode: railConfig.mode,
+            truth: railConfig.truth,
+            resolveMethodOwner: railConfig.resolveMethodOwner,
+            resolveSavedMethodOwner: railConfig.resolveSavedMethodOwner,
+            composeWebhook: railConfig.composeWebhook,
+            afterProcessed: railConfig.afterProcessed,
+          });
+          return ownedComposed?.rails.get(adapter.capabilities.providerKind)
+            ?? createPostgresProviderPaymentRail({ ...railConfig, executor });
+        };
+        const rail = createRail(pool);
+        if ((options?.channelKey ?? rail.provider) === rail.provider) {
+          cardSetup = composeCardSetup(pool, rail, options?.cardSetup ?? ownedRailModule?.ownedCardSetup);
+        }
         renewalRef.current = createPostgresProviderRenewalBinding({
           enabled: true,
           channelKey: adapter.capabilities.providerKind,
@@ -701,7 +714,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
           },
           search: async () => [],
         });
-        return rail;
+        return cardSetup ? { ...rail, ingress: cardSetup.ingress(db => createRail(db).ingress) } : rail;
       })()
       : undefined);
   const channelKey = options?.channelKey ?? activePaymentRail?.provider ?? 'sandbox';
@@ -824,6 +837,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     // Release the actor transaction before the projection borrows this pool.
     const renewal = actor && await readAccountRenewal(pool, { principalId: actor.actorId, clientId: actor.clientId });
     const ids = renewal ? renewal.subscriptions.map(row => String(row.subscriptionId)) : [];
+    const cards = actor && await readCardBindings(pool, { principalId: actor.actorId, clientId: actor.clientId }, ids, cardSetup?.provider);
     const offers = actor && await offerAcceptor(pool, context.config.renewal.subscriptionCare).readPresentations({
       actor, subscriptionIds: offerId ? [...new Set([...ids, offerId])] : ids, now: new Date().toISOString(),
     });
@@ -832,7 +846,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       profile: account.profile && context.actor.customerRef ? { ...account.profile,
         phone: (await readPostgresCustomerAccountClient(pool, { principalId: principal, clientId: context.actor.customerRef }))?.phone ?? null } : account.profile,
       renewal: renewal && { subscriptions: renewal.subscriptions.map(row => ({
-        ...row, saveOfferGeneration: offers?.get(String(row.subscriptionId))?.generation ?? null,
+        ...row, cardBinding: cards?.get(String(row.subscriptionId)), saveOfferGeneration: offers?.get(String(row.subscriptionId))?.generation ?? null,
       })) },
       ...(offerId ? { saveOffer: offers?.get(offerId) ?? null } : {}),
       subscriptionEditors: await readEditorSubscriptions(pool, context.actor, context.config),
@@ -1029,12 +1043,19 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         isDefault: null,
       });
     }
-    return success({ methods, setupAvailable: false });
+    return success({ methods, setupAvailable: !!cardSetup });
   };
   actions['account.paymentMethodSetup'] = async (payload, context) => {
     if (!context.actor.principalRef || !context.actor.customerRef) return refused('customer_session_required');
     const parsed = accountSchemas.paymentMethodSetupInput.safeParse(payload);
     if (!parsed.success) return refused('starter_input_invalid');
+    if (cardSetup && 'phase' in parsed.data) {
+      try {
+        return success(await cardSetup.execute({ principalId: context.actor.principalRef, clientId: context.actor.customerRef }, parsed.data));
+      } catch {
+        return { ...refused('starter_card_setup_uncertain'), status: 503 as const };
+      }
+    }
     return success({ status: 'unconfigured', reasonCode: 'native_prepared_attempt_store_unsupported' });
   };
   actions['account.deliveryAlignmentConfirm'] = async (payload, context) => {

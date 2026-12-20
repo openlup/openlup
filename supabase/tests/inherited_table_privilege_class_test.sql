@@ -156,7 +156,8 @@ SELECT is(
 
 -- Part C: the default that created the class. Only the entry whose owning role matches the
 -- role that creates the table applies, and every migration in this repository runs as
--- `postgres`, so that entry is the reachable one.
+-- `postgres`, so that entry is the reachable one. After revoking default browser SELECT,
+-- the entry remains present (for openlup_mcp_reader) while both browser roles hold nothing.
 SELECT is(
   (SELECT count(*)::integer
      FROM pg_default_acl AS acl
@@ -177,27 +178,23 @@ SELECT is(
     WHERE ns.nspname = 'public'
       AND acl.defaclobjtype = 'r'
       AND pg_get_userbyid(acl.defaclrole) = 'postgres'
-      AND entry.grantee::regrole::text IN ('anon', 'authenticated')
-      AND entry.privilege_type <> 'SELECT'),
+      AND entry.grantee::regrole::text IN ('anon', 'authenticated')),
   NULL,
-  'the reachable default no longer hands a browser role anything beyond SELECT on a new public table'
+  'the reachable default grants browser roles no privileges (including SELECT) on a new public table'
 );
 
 SELECT is(
-  (SELECT string_agg(browser.role_name, ', ' ORDER BY browser.role_name)
-     FROM (VALUES ('anon'), ('authenticated')) AS browser(role_name)
-    WHERE NOT EXISTS (
-      SELECT 1
-        FROM pg_default_acl AS acl
-        JOIN pg_namespace AS ns ON ns.oid = acl.defaclnamespace
-        CROSS JOIN LATERAL aclexplode(acl.defaclacl) AS entry
-       WHERE ns.nspname = 'public'
-         AND acl.defaclobjtype = 'r'
-         AND pg_get_userbyid(acl.defaclrole) = 'postgres'
-         AND entry.grantee::regrole::text = browser.role_name
-         AND entry.privilege_type = 'SELECT')),
+  (SELECT string_agg(entry.grantee::regrole::text, ', ' ORDER BY entry.grantee::regrole::text)
+     FROM pg_default_acl AS acl
+     JOIN pg_namespace AS ns ON ns.oid = acl.defaclnamespace
+     CROSS JOIN LATERAL aclexplode(acl.defaclacl) AS entry
+    WHERE ns.nspname = 'public'
+      AND acl.defaclobjtype = 'r'
+      AND pg_get_userbyid(acl.defaclrole) = 'postgres'
+      AND entry.grantee::regrole::text IN ('anon', 'authenticated')
+      AND entry.privilege_type = 'SELECT'),
   NULL,
-  'the reachable default still grants SELECT to both browser roles, so RLS remains the read control rather than a missing grant'
+  'the reachable default no longer grants SELECT to either browser role, closing implicit public-table reads'
 );
 
 -- The strongest form of the Part C claim: create a table and read what it actually got. This
@@ -210,24 +207,20 @@ SELECT is(
      FROM pg_class AS rel
      CROSS JOIN LATERAL aclexplode(coalesce(rel.relacl, acldefault('r', rel.relowner))) AS entry
     WHERE rel.oid = 'public.inherited_privilege_class_probe'::regclass
-      AND entry.grantee::regrole::text IN ('anon', 'authenticated')
-      AND entry.privilege_type <> 'SELECT'),
+      AND entry.grantee::regrole::text IN ('anon', 'authenticated')),
   NULL,
-  'a table created now grants a browser role nothing beyond SELECT, so the default really applies to new tables'
+  'a table created now grants browser roles no default privileges at all'
 );
 
 SELECT is(
-  (SELECT string_agg(browser.role_name, ', ' ORDER BY browser.role_name)
-     FROM (VALUES ('anon'), ('authenticated')) AS browser(role_name)
-    WHERE NOT EXISTS (
-      SELECT 1
-        FROM pg_class AS rel
-        CROSS JOIN LATERAL aclexplode(coalesce(rel.relacl, acldefault('r', rel.relowner))) AS entry
-       WHERE rel.oid = 'public.inherited_privilege_class_probe'::regclass
-         AND entry.grantee::regrole::text = browser.role_name
-         AND entry.privilege_type = 'SELECT')),
+  (SELECT string_agg(entry.grantee::regrole::text, ', ' ORDER BY entry.grantee::regrole::text)
+     FROM pg_class AS rel
+     CROSS JOIN LATERAL aclexplode(coalesce(rel.relacl, acldefault('r', rel.relowner))) AS entry
+    WHERE rel.oid = 'public.inherited_privilege_class_probe'::regclass
+      AND entry.grantee::regrole::text IN ('anon', 'authenticated')
+      AND entry.privilege_type = 'SELECT'),
   NULL,
-  'a table created now still grants SELECT to both browser roles, so the narrowing did not silently take reads away'
+  'a table created now grants neither anon nor authenticated default SELECT, so browser reads require an explicit GRANT'
 );
 
 DROP TABLE public.inherited_privilege_class_probe;

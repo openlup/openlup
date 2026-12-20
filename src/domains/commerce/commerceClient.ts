@@ -101,6 +101,9 @@ export function getCommerceOrderRecap(
     orderId: request.orderId,
     clientId: request.clientId,
   });
+  if (request.recapToken) {
+    params.set("recapToken", request.recapToken);
+  }
   if (request.contractVersion) {
     params.set("contractVersion", request.contractVersion);
   }

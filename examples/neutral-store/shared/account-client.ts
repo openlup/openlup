@@ -26,19 +26,21 @@ export type CareWriteOp = 'subscription.command' | 'subscription.savedAddress' |
 export type AccountTimelineEvent = { eventId: string; eventType: string; entityType: string; entityId: string | null; occurredAt: string };
 
 const repairTokenRe = /^(?:rcv_)?[A-Za-z0-9_-]{43}$/u, repairStorageKey = 'neutral-store:subscription-recovery:v1';
-let recoveryToken: string | null = null;
+let recoveryToken: string | null | undefined;
 const pick = (pair: readonly [string, string], locale: Locale) => pair[(locale as string) === 'pl' ? 1 : 0];
 export function captureRecoveryEntry(): void {
   if (resolveRoute(location.pathname).key !== 'repair') return;
   const query = new URLSearchParams(location.search), value = query.get('token');
-  if (value === null) return;
-  recoveryToken = repairTokenRe.test(value) ? value : null;
+  const selected = query.has('orderRef') || query.has('subscriptionRef');
+  if (value === null && !selected) return;
+  // An account selection cannot reuse a previous renewal link in this tab.
+  recoveryToken = !selected && query.getAll('token').length === 1 && value && repairTokenRe.test(value) ? value : null;
   try { if (recoveryToken) sessionStorage.setItem(repairStorageKey, recoveryToken); else sessionStorage.removeItem(repairStorageKey); } catch { /* memory holds token */ }
   query.delete('token');
   history.replaceState(null, '', location.pathname + (query.size ? `?${query}` : '') + location.hash);
 }
 export function currentRecoveryToken(): string | null {
-  if (recoveryToken) return recoveryToken;
+  if (recoveryToken !== undefined) return recoveryToken;
   try { const s = sessionStorage.getItem(repairStorageKey); return s && repairTokenRe.test(s) ? s : null; } catch { return null; }
 }
 export function safeAccountReturn(locale: Locale, search = ''): string {
@@ -190,6 +192,33 @@ export async function recoverSubscriptionPayment(action: 'read' | 'authorize', l
   const value = isRecord(result.value) ? result.value.state : null;
   return typeof value === 'string' && Object.hasOwn((config.recovery ?? demoRecoveryConfiguration).states, value) ? (value as RecoveryState) : 'unavailable';
 }
+type RecoveryRenewal = NonNullable<OperationValue<'payment.recover'>['renewal']>;
+export type RecoveryView = { state: RecoveryState; renewal?: RecoveryRenewal };
+export async function readRecoveryView(action: 'read' | 'authorize', locale: Locale, reviewedOrder?: string): Promise<RecoveryView> {
+  const token = currentRecoveryToken();
+  if (!token || (action === 'authorize' && !reviewedOrder)) return { state: 'unavailable' };
+  const input = { token, locale, includeDetails: true, ...(reviewedOrder ? { orderRef: reviewedOrder } : {}) };
+  let result = await actWithNewKey('payment.recover', { ...input, action });
+  // The host may have committed the schedule before the reply was lost.
+  if (action === 'authorize' && uncertainAction(result)) {
+    result = await actWithNewKey('payment.recover', { ...input, action: 'read' });
+  }
+  if (!result.ok) return { state: result.code === 'customer_session_required' ? 'login_required' : 'unavailable' };
+  const value = result.value as OperationValue<'payment.recover'>;
+  return value?.renewal && (!reviewedOrder || value.renewal.orderRef === reviewedOrder) ? { state: value.state, renewal: value.renewal } : { state: 'unavailable' };
+}
+export function recoveryDetail(view: RecoveryView, locale: Locale): string {
+  const r = view.renewal;
+  if (!r) return view.state === 'unavailable' ? pick(['Ask support for a fresh link for this renewal.', 'Poproś obsługę o nowy link do tego odnowienia.'], locale) : '';
+  const phase = {
+    scheduled: ['Retry scheduled.', 'Zaplanowano ponowienie.'],
+    processing: ['Checking the payment attempt.', 'Sprawdzamy próbę płatności.'],
+    dispatched: ['Sent for payment. Waiting for confirmation.', 'Wysłano do płatności. Czekamy na potwierdzenie.'],
+    review_required: ['Contact support to verify the result.', 'Poproś obsługę o sprawdzenie wyniku.'],
+  } as const;
+  return [pick(['Order', 'Zamówienie'], locale), r.orderRef, price(r.total, locale),
+    pick(['Subscription', 'Subskrypcja'], locale), r.subscriptionRef, r.phase ? pick(phase[r.phase], locale) : ''].join(' ').trim();
+}
 const errorPairs: Record<string, readonly [string, string]> = {
   starter_subscription_stale: ['This subscription or address changed. Refresh and review it again.', 'Subskrypcja lub adres uległy zmianie. Odśwież dane i sprawdź je ponownie.'],
   cycle_locked: ['This delivery is already locked. Check again after processing.', 'Ta dostawa jest już zablokowana. Sprawdź ponownie po zakończeniu przetwarzania.'],
@@ -332,6 +361,72 @@ export const readPaymentMethods = (locale: Locale) =>
   actWithNewKey('account.paymentMethods', { locale });
 export const startPaymentMethodSetup = (locale: Locale, returnUrl?: string) =>
   actWithNewKey('account.paymentMethodSetup', { locale, ...(returnUrl !== undefined ? { returnUrl } : {}) });
+
+export type CardChange = {
+  methodId: string; requestId: string; url?: string | undefined; busy?: boolean; message?: string; uncertain?: boolean;
+};
+
+type CardSubscription = Pick<PortalSubscription, 'subscriptionId' | 'cardBinding'>;
+
+function cardLabel(id: string, locale: Locale) {
+  return pick(['Card ID ', 'Identyfikator karty '], locale) + id.slice(-8);
+}
+
+export function savedMethodUsage(id: string, subscriptions: readonly CardSubscription[], locale: Locale) {
+  const sub = subscriptions.find(row => row.cardBinding?.kind !== 'group' && row.cardBinding?.methodId === id);
+  return sub ? ' · ' + cardLabel(id, locale) + pick([' · Subscription ', ' · Subskrypcja '], locale) + sub.subscriptionId : '';
+}
+
+/** Both account views keep handoff URLs in memory and require a separate confirmation. */
+export function cardReplacement(sub: CardSubscription, locale: Locale,
+  previous: CardChange | undefined, update: (next?: CardChange) => void, reload: () => void) {
+  const t = (en: string, pl: string) => pick([en, pl], locale);
+  const binding = sub.cardBinding;
+  if (!binding) return;
+  const label = binding.methodId ? cardLabel(binding.methodId, locale) + '. ' : '';
+  if (binding.kind !== 'individual') {
+    const warning = binding.unusable
+      ? t('The saved method cannot be used for automatic renewals. ', 'Zapisana metoda nie pozwala na automatyczne odnowienia. ') : '';
+    return { hint: label + warning + (binding.kind === 'group'
+      ? t('The accepted checkout terms bind this payment method. Changing your default cannot change it. Contact support or cancel before starting a new agreement.',
+        'Metodę płatności określają zaakceptowane warunki. Zmiana domyślnej metody jej nie zmieni. Skontaktuj się z obsługą lub anuluj subskrypcję przed zawarciem nowej umowy.')
+      : t('Card replacement is unavailable. Changing your default does not update this subscription. Contact support.',
+        'Wymiana karty jest niedostępna. Zmiana domyślnej metody nie zmieni tej subskrypcji. Skontaktuj się z obsługą.')) };
+  }
+  const methodId = binding.methodId;
+  // Keep the terminal notice after a successful refresh changes the method ID.
+  const state = previous?.methodId === methodId || previous?.requestId === '' ? previous : undefined;
+  const url = state?.url;
+  const run = async () => {
+    const requestId = state?.requestId || createBrowserIdentifier();
+    const phase = url ? 'confirm' : 'start';
+    if (!requestId) return update({ methodId, requestId: '', message: friendlyAccountError(browserIdentifierUnavailable, locale) });
+    const target = { subscriptionId: sub.subscriptionId, methodId, requestId };
+    update({ ...target, busy: true, url });
+    const response = await act('account.paymentMethodSetup', { ...target, phase, locale }, requestId);
+    if (!response.ok && !uncertainAction(response)) return update({ methodId, requestId: '', message: friendlyAccountError(response.code, locale) });
+    if (!response.ok) return update({ ...target, url, uncertain: true,
+      message: t('No confirmation. Retry this step to check.', 'Brak potwierdzenia. Ponów ten krok, aby sprawdzić wynik.') });
+    const { status, setupUrl } = response.value;
+    if (status === 'ready' && setupUrl?.startsWith('https://')) return update({ ...target, url: setupUrl });
+    if (status === 'pending') return update({ ...target, url,
+      message: t('Waiting for the provider. Check again after setup.', 'Czekamy na operatora. Sprawdź ponownie po zapisaniu karty.') });
+    update({ methodId, requestId: '', message: status === 'replaced'
+      ? t('Card replaced.', 'Karta została wymieniona.')
+      : status === 'cancelled' ? t('Setup cancelled.', 'Anulowano konfigurację.')
+        : t('Replacement unavailable. Review this agreement or contact support.', 'Wymiana niedostępna. Sprawdź umowę lub skontaktuj się z obsługą.') });
+    if (status !== 'cancelled') reload();
+  };
+  return {
+    hint: label + t('Only future renewals of this subscription will change. No purchase now. Your default and other agreements stay unchanged. Replacement does not revoke the old card.',
+      'Zmiana obejmuje tylko przyszłe odnowienia tej subskrypcji. Teraz nic nie kupujesz. Domyślna metoda i pozostałe umowy nie zmienią się. Wymiana nie unieważnia starej karty.'),
+    message: state?.message, busy: state?.busy, run,
+    label: url ? t('Confirm replacement', 'Potwierdź wymianę') : t('Replace card', 'Wymień kartę'),
+    link: !state?.uncertain && url && { url, text: t('Set up the card in a new tab, then return here', 'Zapisz kartę w nowej karcie przeglądarki i wróć tutaj') },
+    cancel: url && !state?.busy && !state?.uncertain ? { label: t('Cancel', 'Anuluj'), run: () => update() } : undefined,
+  };
+}
+
 export const confirmDeliveryAlignment = (input: { subscriptionRef: string; shipmentRef: string; locale: Locale }) =>
   actWithNewKey('account.deliveryAlignmentConfirm', { ...input, deliveredConfirmed: true as const });
 export async function requestCustomerOtp(email: string): Promise<{ ok: boolean; status: number; code?: string; retryAfterSeconds?: number }> {

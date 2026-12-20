@@ -16,6 +16,7 @@ import {
   type OrderRecapResponse,
   type OrderRecapV3Response,
 } from "../../../src/domains/commerce/orderRecapContracts.js";
+import { verifyOrderRecapToken } from "./orderRecapToken.js";
 
 /** Internal recap superset assembled by the existing ownership-guarded read. */
 export type OrderRecapData = Omit<OrderRecapResponse, "contractVersion" | "items"> & {
@@ -40,11 +41,15 @@ export interface OrderRecapReadPort {
 export interface CommerceOrderRecapHandlerDeps {
   recapPort: OrderRecapReadPort;
   mutationsEnabled: () => boolean;
+  recapTokenSecret?: string;
+  requireSignedToken?: boolean | (() => boolean);
 }
 
 export function createCommerceOrderRecapHandler({
   recapPort,
   mutationsEnabled,
+  recapTokenSecret,
+  requireSignedToken,
 }: CommerceOrderRecapHandlerDeps) {
   return async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
     if (req.method !== "GET") {
@@ -69,6 +74,23 @@ export function createCommerceOrderRecapHandler({
       sendBffError(res, "BAD_REQUEST", "Invalid order recap request", {
         details: parsed.error.flatten(),
       });
+      return;
+    }
+
+    const strict = typeof requireSignedToken === "function"
+      ? requireSignedToken()
+      : Boolean(requireSignedToken);
+    if (parsed.data.recapToken !== undefined) {
+      if (!verifyOrderRecapToken(parsed.data.recapToken, {
+        orderId: parsed.data.orderId,
+        clientId: parsed.data.clientId,
+        secret: recapTokenSecret ?? "",
+      })) {
+        sendBffError(res, "NOT_FOUND", "Order recap not found");
+        return;
+      }
+    } else if (strict) {
+      sendBffError(res, "NOT_FOUND", "Order recap not found");
       return;
     }
 
