@@ -725,7 +725,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         try {
           await recovery.deliver({ email, rawToken: recoveryToken, orderRef: orderId,
             expiresAt, context, locale: payload.locale, total: present(current).total });
-        } catch { console.warn('starter_checkout_mail_unavailable', orderId); }
+        } catch { console.warn('checkout.mail_unavailable', orderId); }
       } else if (current.status === 'pending_payment') {
         // A repeat that completed an interrupted creation also gets a way to pay, never a mail.
         const issued = await continuationToken(db, orderId);
