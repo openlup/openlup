@@ -1,3 +1,4 @@
+import { mailHistory, sendCopy } from '../../examples/neutral-store/host/mail-history.ts';
 import { reconcileStoreEmail, type ReadEmailStatus } from '../../examples/neutral-store/host/email-status.ts';
 import { randomUUID, createHash } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -559,6 +560,18 @@ it('reserves before transport, keeps ambiguous attempts unknown across workers a
   } finally { await receipts.close(); }
 });
 
+async function expectCaptured(capture: ReturnType<typeof createPrivateCapture>, orderId: string, messageId: string) {
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  try {
+    const delivery = createStoreEmailDelivery({ receipts, env: {} });
+    const history = await mailHistory(runtime, { capture, delivery }, config(), { scope: 'order', reference: orderId });
+    expect(history.items.find(item => item.messageId === messageId)).toMatchObject({
+      eligibility: 'closed', evidence: { state: 'captured', attemptedAt: null, observedAt: null },
+    });
+    expect(JSON.stringify(history)).not.toMatch(/@|https?:|recoveryUrl|recipient/u);
+  } finally { await receipts.close(); }
+}
+
 it('a second claimant is fenced, and a reclaimed send dedupes before reading the changed recipient', async () => {
   const f = await fixture('paid'), owned = config();
   await local(async directory => {
@@ -580,6 +593,7 @@ it('a second claimant is fenced, and a reclaimed send dedupes before reading the
     expect(await host.run()).toMatchObject({ claimed: 0 });
     expect((await owner.query('SELECT status,attempts,metadata FROM public.outbox_events WHERE id=$1', [row.id])).rows[0])
       .toMatchObject({ status: 'processed', attempts: 2, metadata: { dedupe: 'email_already_sent' } });
+    await expectCaptured(capture, f.orderId, row.id);
   });
 }, 10_000);
 
@@ -884,6 +898,7 @@ it('dispatches the installed paid-to-cancelled trigger while leaving unpaid canc
       kind: 'order_cancelled', recipient: f.email, body: expect.stringContaining(f.orderId), recoveryUrl: null,
     });
     expect((await owner.query('SELECT status FROM public.outbox_events WHERE id=$1', [events[0].id])).rows[0].status).toBe('processed');
+    await expectCaptured(capture, f.orderId, events[0].id);
   });
 }, 10_000);
 
@@ -892,7 +907,7 @@ it('rechecks the initial decline link and paid state, and dispatches native chec
   const { generateCheckoutRecoveryToken, hashCheckoutRecoveryToken } = await import('@openlup/platform/commerce/server');
   const expired = await fixture('pending_payment');
   await owner.query("UPDATE public.commerce_orders SET status='expired',created_at=now()-interval '2 days' WHERE id=$1", [expired.orderId]);
-  const events: string[] = [];
+  const events: string[] = [], orders: string[] = [];
   for (const status of ['live', 'stale', 'paid']) {
     const f = await fixture(status === 'paid' ? 'paid' : 'pending_payment');
     const token = generateCheckoutRecoveryToken();
@@ -904,6 +919,7 @@ it('rechecks the initial decline link and paid state, and dispatches native chec
     [f.orderId, { orderUuid: f.orderId, orderId: 'order_' + f.orderId, recoveryToken: token },
       { source: 'payment_provider_result_apply_recoverable_decline' }])).rows[0];
     events.push(event.id);
+    orders.push(f.orderId);
   }
   await local(async directory => {
     const capture = createPrivateCapture(directory);
@@ -912,6 +928,8 @@ it('rechecks the initial decline link and paid state, and dispatches native chec
     for (const id of events.slice(1)) expect(await capture.read('checkout-mail:' + id)).toBeNull();
     const expiry = (await owner.query("SELECT id FROM public.outbox_events WHERE aggregate_id=$1 AND event_type='commerce.checkout.expired'", [expired.orderId])).rows[0];
     expect((await capture.read('checkout-mail:' + expiry.id) as { kind: string })?.kind).toBe('checkout_expired');
+    await expectCaptured(capture, expired.orderId, expiry.id);
+    await expectCaptured(capture, orders[0]!, events[0]!);
   });
 }, 10_000);
 
@@ -1308,7 +1326,11 @@ it('defers a claimed first wave when activity starts and sends once when it stop
         OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic' },
       createTransport: policy => createGuardedEmailTransport({ policy, providerKind: 'synthetic', send: message => inbox.send(message) }) });
       const run = () => runCheckoutRecovery({ executor: runtime, config: config(), publicOrigin, capture, delivery });
+      const history = async () => (await mailHistory(runtime, { capture, delivery }, config(),
+        { scope: 'order', reference: f.orderId })).items.find(item => item.kind === 'commerce.checkout_recovery');
       await run();
+      expect(await history()).toMatchObject({ eligibility: 'closed', evidence: { state: 'deferred', attemptedAt: null } });
+      const retryStart = (await owner.query('SELECT clock_timestamp() AS stamp')).rows[0].stamp;
       expect(inbox.sent).toHaveLength(0);
       await owner.query("UPDATE public.commerce_settlement_intents SET updated_at=now()-interval '2 hours' WHERE order_id=$1", [f.orderId]);
       expect((await owner.query(`UPDATE public.outbox_events SET available_at=now() WHERE aggregate_id=$1
@@ -1317,13 +1339,15 @@ it('defers a claimed first wave when activity starts and sends once when it stop
       await run();
       await run();
       expect(inbox.sent).toHaveLength(1);
+      const sent = await history();
+      expect(sent).toMatchObject({ eligibility: 'readback', evidence: { state: 'accepted' } });
+      expect(Date.parse(sent!.evidence.attemptedAt!)).toBeGreaterThanOrEqual(retryStart.getTime());
     });
   } finally { await receipts.close(); }
   await owner.query("UPDATE public.commerce_orders SET status='cancelled' WHERE id=$1", [f.orderId]);
 });
 
 it('inspects by owner and copies one proven parcel email without running commerce again', async () => {
-  const { mailHistory, sendCopy } = await import('../../examples/neutral-store/host/mail-history.ts');
   const { orderId, email, clientId } = await fixture('paid');
   const shipment = await dispatchShipment(orderId);
   await owner.query("UPDATE public.fulfillment_shipments SET status='delivered',delivered_at=now() WHERE id=$1", [shipment]);
@@ -1358,11 +1382,19 @@ it('inspects by owner and copies one proven parcel email without running commerc
       expect((await byAgreement()).items[0]).toMatchObject({ eligibility: 'readback', evidence: { state: 'unknown' } });
       await receipts.recordFailed({ ...guarded, errorCode: 'email_delivery_refused' });
       expect((await byAgreement()).items[0]).toMatchObject({ eligibility: 'closed', evidence: { state: 'refused' } });
-      const original = (await byDelivery()).items.find(item => item.kind === 'commerce.shipment.delivered')!;
+      const tracked = randomUUID();
+      await owner.query(`INSERT INTO public.outbox_events(id,aggregate_type,aggregate_id,event_type,idempotency_key,payload)
+        VALUES ($1::uuid,'commerce_order',$2,'commerce.shipment.delivered',$1::text,$3)`,
+      [tracked, orderId, { orderUuid: orderId, shipmentUuid: shipment, trackingNumber: 'private-tracking' }]);
+      await receipts.recordFailed({ commandFingerprint: fingerprint, errorCode: 'email_delivery_unknown',
+        idempotencyKey: 'store-email:' + createHash('sha256').update('post-purchase:' + tracked).digest('hex') });
+      expect((await byDelivery()).items.find(item => item.messageId === tracked))
+        .toMatchObject({ eligibility: 'readback', evidence: { state: 'unknown' } });
+      const original = (await byDelivery()).items.find(item => item.kind === 'commerce.shipment.delivered' && item.messageId !== tracked)!;
       expect(original).toMatchObject({ eligibility: 'readback', evidence: { state: 'accepted' } });
       const request = { messageId: original.messageId, reason: 'customer_request', confirmed: true } as const;
       const actor = randomUUID();
-      for (const id of [expired, notice]) {
+      for (const id of [expired, notice, tracked]) {
         expect(await sendCopy(runtime, tools, store, { ...request, messageId: id }, actor, async () => true)).toBeNull();
       }
       const send = () => sendCopy(runtime, tools, store, request, actor, async () => true);

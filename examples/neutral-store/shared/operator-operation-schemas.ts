@@ -494,7 +494,7 @@ export const returnIssueRefundResult = z.strictObject({
 export const commsHistoryInput = z.strictObject({
   scope: z.enum(['order', 'agreement', 'delivery']), reference: guid, locale,
 });
-const evidence = z.enum(['none', 'captured', 'accepted', 'sent', 'delayed', 'delivered', 'bounced', 'complained', 'failed', 'refused', 'unknown']);
+const evidence = z.enum(['none', 'captured', 'deferred', 'accepted', 'sent', 'delayed', 'delivered', 'bounced', 'complained', 'failed', 'refused', 'unknown']);
 const auditReason = z.enum(['customer_request', 'missing_copy']);
 const attempt = z.strictObject({ state: evidence, attemptedAt: date.nullable(), observedAt: date.nullable() });
 export const commsHistoryResult = z.strictObject({

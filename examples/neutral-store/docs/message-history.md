@@ -12,8 +12,12 @@ messages are excluded. The fixture has no customer history.
 
 The v1 preview describes the message with private fields removed. It does
 not reproduce the original bytes. Processing attempts count work on the
-source. Delivery evidence shows the transport attempt time, result and latest
-provider observation time when recorded. A local capture stays local.
+source. Delivery evidence shows the latest recorded send claim or failure
+time, result and provider observation time when available. **Deferred** means
+the host postponed sending before contacting the provider. No provider check
+is needed for that deferral. A later attempt has its own timestamp.
+**Captured** records a local message without exposing its contents.
+An unknown result requires a provider check even when a copy is unavailable.
 Acceptance alone cannot prove delivery. A suppression reason explains why
 processing stopped when the source recorded one.
 

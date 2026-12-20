@@ -110,7 +110,7 @@ function MessageHistory({ locale, onUnauthorized }: { locale: Locale; onUnauthor
     superseded: pl ? 'Wiadomość nieaktualna' : 'Message no longer current',
   };
   const labels: Record<string, string> = {
-    none: 'Brak potwierdzenia', captured: 'Zapis lokalny', accepted: 'Przyjęto', sent: 'Wysłano',
+    none: 'Brak potwierdzenia', captured: 'Zapis lokalny', deferred: 'Wysyłka odroczona', accepted: 'Przyjęto', sent: 'Wysłano',
     delivered: 'Doręczono', delayed: 'Opóźnienie', bounced: 'Odbito', complained: 'Skarga',
     refused: 'Odmowa', failed: 'Błąd', unknown: 'Wynik nieznany',
   };
