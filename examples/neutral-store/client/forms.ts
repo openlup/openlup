@@ -4,6 +4,7 @@ import type { CopyKey } from '../owned/copy.ts';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { act, actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction } from './api.ts';
 import { append, button, el, renderValue } from './dom.ts';
+import { bundleCards } from '../shared/cart-draft.ts';
 import { limitFor, nativeLimits, operationLimits, otherLimits } from '../shared/limits.ts';
 import { sandboxOutcomeAttribute } from '../shared/storefront-bindings.ts';
 
@@ -273,6 +274,10 @@ export function refusedAction(context: PageContext, label: CopyKey, code?: strin
   const output = el('div', { 'aria-live': 'polite' });
   return el('div', { class: 'refused-action' },
     button(context.t(label), () => { output.replaceChildren(refusal(context, reason, detail)); }, 'secondary'), output);
+}
+
+export function bundleOfferStatus(context: PageContext) {
+  return el('p', {}, context.t('catalogAuthoringBody'), ' ', context.t('bundlePurchaseLater'), ': ', String(bundleCards(context.config).length));
 }
 
 export function nativeActions(context: PageContext, ids: readonly string[]): HTMLElement {

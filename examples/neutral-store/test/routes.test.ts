@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { matchesClientPrefix } from '../client-unit.mjs';
 import { exactClientPrefixes, matchesOwnedClientPrefix, messageDestinations, nonSsrOwnedPaths, resolveRoute, routes } from '../shared/routes.ts';
-import { nativeLimits } from '../shared/limits.ts';
+import { limitFor, nativeLimits } from '../shared/limits.ts';
 import { operations, isOperation } from '../shared/api.ts';
 import { copy } from '../owned/copy.ts';
 
@@ -38,6 +38,7 @@ test('malformed path encoding is an unknown page, never an exception', () => {
 test('configured locales supply every copy key and every named-limit action', () => {
   for (const locale of market.locales) assert.deepEqual(Object.keys(copy[locale]).sort(), [...copyKeys].sort());
   assert.equal(nativeLimits.length, 14);
+  for (const action of ['addNote', 'correctEmail'] as const) assert.equal(limitFor(action), undefined);
   for (const limit of nativeLimits) {
     assert.ok(limit.code.trim());
     for (const action of limit.actions) {

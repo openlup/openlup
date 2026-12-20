@@ -536,6 +536,8 @@ export const catalogStockListResult = z.strictObject({
   items: z.array(z.strictObject({
     sku: text,
     availableQuantity: minor.nullable(),
+    source: nullableText,
+    ageSeconds: minor.nullable(),
     stale: z.boolean(),
     updatedAt: date.nullable(),
   })),
@@ -547,4 +549,10 @@ export const systemDiagnosticsResult = z.strictObject({
   failedRenewalCount: minor,
   activeHoldsCount: minor,
   activeOperatorsCount: minor,
+  access: z.strictObject({
+    mode: z.enum(['fixture', 'postgres']),
+    omsAddNote: z.boolean(),
+    customerCorrectEmail: z.boolean(),
+    notificationOperator: z.boolean(),
+  }),
 });

@@ -848,9 +848,14 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     defaultCadenceDays: config.offer.defaultCadenceDays,
   });
   actions['operator.catalogStockList'] = async () => success({
-    items: config.offer.products.map(p => ({ sku: p.sku, availableQuantity: config.purchase.stock.quantities[p.sku] ?? 50, stale: false, updatedAt: null })),
+    items: config.offer.products.map(({ sku }) => {
+      const availableQuantity = config.purchase.stock.quantities[sku] ?? null;
+      return { sku, availableQuantity, source: availableQuantity === null ? null : 'fixture',
+        stale: false, updatedAt: null, ageSeconds: null };
+    }),
   });
   actions['operator.systemDiagnostics'] = async () => success({
+    access: { mode: 'fixture', omsAddNote: true, customerCorrectEmail: true, notificationOperator: false },
     checkedAt: fxIso(0),
     pendingOutboxCount: fxOutboxReplayed ? 1 : 0,
     failedRenewalCount: fxDunningQueued ? 0 : 1,

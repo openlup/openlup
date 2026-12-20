@@ -753,6 +753,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   }, quoteAcceptanceKeyring));
   Object.assign(actions, composeAdminPortalActions({
     pool,
+    resolveCatalogue: storefront.resolveCatalogue,
     sessions,
     authorizeOperator: async context => {
       const auth = await operatorAuth.authorize(context.actor.sessionToken ?? '', { allowedRoles: ['admin'] });

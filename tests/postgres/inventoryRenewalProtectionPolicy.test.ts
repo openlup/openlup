@@ -15,6 +15,8 @@ import { qualifiedPostgresStartupOptions } from "../../server/adapters/postgres/
 import { assertNativeStoreForward, readReviewedForwardRegistry, sqlStatements } from "../../scripts/reviewed-platform-forward.js";
 import { closePostgres, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer, waitForPostgresTcpReady, type PostgresContainer } from "../helpers/postgresContainer.js";
 import { configurations, selectConfiguration } from "../../examples/neutral-store/owned/store.config.ts";
+import { catalogStockListResult } from "../../examples/neutral-store/shared/operator-operation-schemas.ts";
+import { createPostgresSessionStore } from "../../examples/neutral-store/host/sessions.ts";
 import { composeNativeBindings } from "../../examples/neutral-store/host/native-composition.ts";
 import { sizedHostPorts } from "../../examples/neutral-store/host/editor-ports.ts";
 import { applyDemoSeed } from "../../examples/neutral-store/installation/install.ts";
@@ -261,6 +263,50 @@ it("a custom runtime needs a direct validator grant only for direct calls", asyn
   } finally {
     try { await client.query("ROLLBACK"); } finally { client.release(); }
   }
+});
+
+it("operator availability follows installed checkout priority, sync time and active rosters", async () => {
+  const config = structuredClone(selectConfiguration()), principalId = randomUUID(), owner = randomUUID(), email = "operator@example.test";
+  const zero = "OP-ZERO", stale = "OP-STALE";
+  config.offer.products = [sku, noStockSku, zero, stale].map(code => ({ ...config.offer.products[0]!, sku: code }));
+  const url = new URL(resource!.connectionString); url.username = "starter_runtime"; url.password = "synthetic-runtime";
+  await installRenewalStockProtectionPolicy(db, config.inventory.renewalProtection);
+  await installCheckoutRecoveryReminderSchedule(db, config.checkoutRecoveryReminders);
+  const bindings = await composeNativeBindings(url.toString(), createOriginPolicy(config, 4319), config);
+  try {
+    await db.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES ($1,$2),($3,'owner@example.test')", [principalId, email, owner]);
+    await db.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+      VALUES ($1,'admin','active','legacy',now()),($2,'admin','active','legacy',now())`, [principalId, owner]);
+    const session = await createPostgresSessionStore(db, false).issuer("operator").issue({ principalId, email, role: "admin" });
+    const context = { config, commandKey: randomUUID(), actor: { operatorRef: principalId, customerRef: null, sessionToken: session.accessToken } };
+    const read = (op: "operator.catalogStockList" | "operator.systemDiagnostics") => bindings.actions[op]!({}, context);
+    const diagnostics = () => read("operator.systemDiagnostics");
+    expect(await diagnostics()).toMatchObject({ ok: true, value: { access: {
+      mode: "postgres", omsAddNote: false, customerCorrectEmail: true, notificationOperator: false } } });
+    await db.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'Operator')", [principalId]);
+    await db.query("INSERT INTO public.platform_communication_operators(principal_id,active) VALUES($1,true)", [principalId]);
+    expect(await diagnostics()).toMatchObject({ value: { access: { omsAddNote: true, notificationOperator: true } } });
+    await db.query("UPDATE public.platform_communication_operators SET active=false WHERE principal_id=$1", [principalId]);
+    expect(await diagnostics()).toMatchObject({ value: { access: { omsAddNote: true, notificationOperator: false } } });
+    await db.query(`INSERT INTO public.fulfillment_stock_current(source_key,sku,total_quantity,for_sale_quantity,reserved_unavailable_quantity,
+      inventory_class,last_synced_at,stale_after,sync_run_id,idempotency_key,operation_fingerprint)
+      SELECT $1,code,n,n,0,'sellable',now()-interval '2 hours',expiry,'fixture',code,repeat('a',64)
+      FROM (VALUES ($2::text,0,now()+interval '1 hour'), ($3::text,88,now()-interval '1 hour')) s(code,n,expiry)`, [source, zero, stale]);
+    const result = await read("operator.catalogStockList");
+    // 100 observed minus five held/committed and 34 protected for upcoming renewals.
+    if (!result.ok) throw new Error(result.code);
+    const { items } = catalogStockListResult.parse(result.value);
+    expect(items).toMatchObject([
+      { sku, source, availableQuantity: 61, stale: false, updatedAt: new Date(asOf).toISOString() },
+      { sku: noStockSku, source: null, availableQuantity: null, updatedAt: null, ageSeconds: null },
+      { sku: zero, source, availableQuantity: 0, stale: false },
+      { sku: stale, source, availableQuantity: 0, stale: true, ageSeconds: expect.any(Number) },
+    ]);
+    expect(items[3]!.ageSeconds).toBeGreaterThanOrEqual(7199);
+    await db.query("SELECT public.platform_revoke_human_membership($1,$2,'offboarding')", [owner, principalId]);
+    for (const op of ["operator.catalogStockList", "operator.systemDiagnostics"] as const)
+      expect(await read(op)).toEqual({ ok: false, code: "operator_required" });
+  } finally { await bindings.close(); }
 });
 
 it("restricted native startup refuses drift before serving or writing, with installer-only policy writes", async () => {
