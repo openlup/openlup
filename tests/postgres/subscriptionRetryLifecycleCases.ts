@@ -1,6 +1,7 @@
 import type { Pool } from 'pg';
 import { randomUUID } from 'node:crypto';
 import { expect,it } from 'vitest';
+import { postgresBackendPid,waitForPostgresBlocker } from './postgresLockWitness.js';
 import { AT,alignmentInvariant,call,failure,later,positive,prepareOriginal,sandboxRenewal as renewal,request,unchangedIdentity } from './subscriptionNativeFixture.js';
 export function registerRetryCases(h:{pool:Pool}) {
 async function declined(classification='temporary') {
@@ -35,6 +36,43 @@ it('selects a fresh eligible retry before the limit and fences unconfirmed custo
  for (const row of stopped) expect((await call(h.pool, 'subscription_retry_read', [row.operation])).attempt_sequence).toBe(0);
  await h.pool.query('UPDATE public.subscription_retry_obligations SET next_retry_at=NULL WHERE id=ANY($1::uuid[])',
   [[...stopped, due].map(f => f.row.id)]);
+});
+it('rechecks the healthy sandbox method after a concurrent switch and holds it through fresh prepare', async () => {
+ const f = await declined(), key = randomUUID(), stale = request(f), at = later(24);
+ await h.pool.query(`INSERT INTO public.subscription_renewal_attachments(order_id,subscription_id,purchase_facts,completed_at)
+  VALUES($1,$2,'{"settlementChannelKey":"sandbox"}',$3)`, [f.original.orderId,f.subscription,AT]);
+ await h.pool.query(`INSERT INTO public.subscription_method_states(subscription_id,health_state,method_ref,evidence_ref)
+  VALUES($1,'healthy',$2,'first')`, [f.subscription,stale.paymentMethodRef]);
+ const transition = await h.pool.connect(), worker = await h.pool.connect();
+ try {
+  await transition.query('BEGIN');
+  const current = { ...stale, paymentMethodRef: 'method-2', methodEvidenceRef: 'second' };
+  await call(transition,'subscription_transition_sandbox_method',[f.subscription,randomUUID(),'healthy','healthy',current.paymentMethodRef,'second']);
+  expect(await call(worker,'subscription_retry_candidates',[1,at])).toMatchObject([{id:f.row.id}]);
+  const pid = await postgresBackendPid(worker);
+  const attempt = call(worker,'subscription_retry_prepare',[f.operation,key,stale,at]);
+  await waitForPostgresBlocker(transition,pid,await postgresBackendPid(transition));
+  await Promise.all([transition.query('COMMIT'),expect(attempt).rejects.toThrow('subscription_retry_recovery_not_authorized')]);
+  expect(await call(worker,'subscription_retry_read',[f.operation])).toMatchObject({state:'waiting',attempt_sequence:0});
+  await expect(call(worker,'subscription_retry_prepare',[f.operation,key,{ ...current, methodEvidenceRef:'first' },at]))
+   .rejects.toThrow('subscription_retry_recovery_not_authorized');
+  // A transition takes the method lock before its event references the subscription.
+  await transition.query('BEGIN');
+  await transition.query('SELECT FROM public.subscription_method_states WHERE subscription_id=$1 FOR UPDATE',[f.subscription]);
+  await expect(call(worker,'subscription_retry_prepare',[f.operation,key,current,at])).rejects.toMatchObject({code:'55P03'});
+  await transition.query('COMMIT');
+  await worker.query('BEGIN');
+  expect(await call(worker,'subscription_retry_prepare',[f.operation,key,current,at])).toMatchObject({execute:true});
+  await expect(transition.query('SELECT FROM public.subscription_method_states WHERE subscription_id=$1 FOR UPDATE NOWAIT',
+   [f.subscription])).rejects.toMatchObject({code:'55P03'});
+  await worker.query('COMMIT');
+  await call(transition,'subscription_transition_sandbox_method',[f.subscription,randomUUID(),'healthy','healthy','method-3','third']);
+  expect(await call(worker,'subscription_retry_prepare',[f.operation,key,current,at])).toMatchObject({execute:false,replayed:true,request:current});
+ } finally {
+  await transition.query('ROLLBACK');
+  await worker.query('ROLLBACK');
+  transition.release(); worker.release();
+ }
 });
 it('checks an unrecorded fallback reference against earlier refusals under the prepare locks', async () => {
  const f = await declined();
@@ -149,6 +187,9 @@ it('a class stop needs a consumed same-case token and durable healthy method evi
  const scheduled=await call(h.pool,'subscription_retry_schedule_recovery',[f.operation,key,auth.id,later(1)]);
  expect(await call(h.pool,'subscription_retry_schedule_recovery',[f.operation,key,auth.id,later(1)])).toEqual(scheduled);
  const prepareKey=`recover-${f.operation}`;
+ await h.pool.query("UPDATE public.subscription_method_states SET method_ref='method-1',evidence_ref='rotated' WHERE subscription_id=$1",[f.subscription]);
+ await expect(call(h.pool,'subscription_retry_prepare',[f.operation,prepareKey,request(f),later(1)])).rejects.toThrow('subscription_retry_recovery_not_authorized');
+ await h.pool.query("UPDATE public.subscription_method_states SET evidence_ref='usable-evidence' WHERE subscription_id=$1",[f.subscription]);
  await call(h.pool,'subscription_retry_prepare',[f.operation,prepareKey,request(f),later(1)]);
  await call(h.pool,'subscription_retry_record_recovery',[f.operation,`paid-${f.operation}`,await sandboxPositive(f,prepareKey,later(2))]);
  expect((await h.pool.query('SELECT consumed_at FROM public.subscription_retry_recovery_authorizations WHERE id=$1',[auth.id])).rows[0].consumed_at).not.toBeNull();

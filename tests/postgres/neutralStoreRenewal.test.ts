@@ -327,10 +327,17 @@ it('uses the current server-authorized repair method and evidence on the origina
     config: configurations.supplements!.renewal, now: () => liveNow,
     failureTemplate: 'failed', recoveredTemplate: 'recovered', recoveryPath: '/recover' });
   await host.refresh();
+  const writer = api.createPostgresPurchaseRenewalWriter(executor);
   const driver = api.createNativeRetryDriver({ executor, withTransaction: transaction, decode: d.codec.decode,
     ...host.retry, validateInput: host.policy.validateInput, classifyFailure: host.policy.classifyFailure,
+    payments: { ...host.retry.payments, async execute(request) {
+      // The exact committed preparation owns dispatch even after a subsequent host refresh.
+      await writer.transitionMethod({ subscriptionId: purchase.subscriptionId, eventKey: randomUUID(),
+        expectedState: 'healthy', healthState: 'healthy', methodRef, evidenceRef: 'sandbox:after-prepare' });
+      await host.refresh();
+      return host.retry.payments.execute(request);
+    } },
     failureTemplate: 'failed', recoveryPath: '/recover' });
-  const writer = api.createPostgresPurchaseRenewalWriter(executor);
   await writer.transitionMethod({ subscriptionId: purchase.subscriptionId, eventKey: randomUUID(),
     expectedState: 'healthy', healthState: 'healthy', methodRef: 'sandbox:different', evidenceRef: 'sandbox:changed' });
   // Neither a cached method nor an older grant authorizes the changed credential.
@@ -342,6 +349,11 @@ it('uses the current server-authorized repair method and evidence on the origina
   await writer.transitionMethod({ subscriptionId: purchase.subscriptionId, eventKey: randomUUID(),
     expectedState: 'healthy', healthState: 'healthy', methodRef, evidenceRef });
   await host.refresh();
+  for (const patch of [{ payerAccountRef: 'other:payer' }, { authorizationRef: 'other:authorization' },
+    { unattendedChargeAuthorizedAt: 'infinity' }, { settlementChannelKey: 'other' }]) {
+    expect((await host.retry.readFrozenMandate({ ...snapshot, ...patch })).authorized).toBe(false);
+  }
+  expect((await host.retry.readFrozenMandate({ ...snapshot, payerAccountRef: null })).authorized).toBe(true);
   expect(await driver.run(liveNow, 10)).toEqual([{ operationId: initial.operationId, status: 'succeeded' }]);
   const attempt = await payments.createPostgresSandboxPaymentSimulator(executor, {
     dunningTemplateSlug: 'failed', recoveryTemplateSlug: 'recovered', recoveryUrlPath: '/recover' })

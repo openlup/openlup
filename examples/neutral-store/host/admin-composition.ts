@@ -1,4 +1,4 @@
-import { readRecoveryPage, renewalReview, reviewFor, retryHours, sandboxRetryReady, type RecoveryReporting } from './renewal-review.ts';
+import { readRecoveryPage, renewalReview, reviewFor, retryHours, type RecoveryReporting } from './renewal-review.ts';
 import type { OperatorInvitationStore } from '@openlup/platform/identity';
 import type { Pool } from 'pg';
 import { createPostgresSubscriptionCommandStore } from '@openlup/platform/subscriptions';
@@ -458,9 +458,8 @@ export function composeAdminPortalActions(input: {
         ? await readRecoveryPage(input.recoveryReporting, page, pageSize).catch(() => null) : undefined;
       if (recovery === null) return refused('starter_recovery_report_unavailable');
       const result = await pool.query(
-        `${renewalReview}
-         SELECT page.*, page.state = 'retry_scheduled' AND page.eligible_at <= now()
-                AND ${input.sandboxRetriesOnly ? sandboxRetryReady : 'true'} AS retry_eligible, totals.total_count FROM (SELECT count(*)::int AS total_count FROM cases) totals
+        `${renewalReview(input.sandboxRetriesOnly)}
+         SELECT page.*, page.state = 'retry_scheduled' AND page.eligible_at <= now() AS retry_eligible, totals.total_count FROM (SELECT count(*)::int AS total_count FROM cases) totals
          LEFT JOIN (SELECT * FROM cases ORDER BY updated_at DESC, id LIMIT $1 OFFSET $2) page ON true
          ORDER BY page.updated_at DESC, page.id`,
         [pageSize, (page - 1) * pageSize],
@@ -488,7 +487,7 @@ export function composeAdminPortalActions(input: {
       if (!parsed.success) return refused('starter_input_invalid');
       if (!input.retryDunning) return refused('dunning_retry_rail_required');
       const row = (await pool.query(
-        `${renewalReview} SELECT id, obligation_id, retry_attempt, attempt_sequence + 1 AS next_sequence
+        `${renewalReview(input.sandboxRetriesOnly)} SELECT id, obligation_id, retry_attempt, attempt_sequence + 1 AS next_sequence
            FROM cases WHERE id = $1::uuid AND state = 'retry_scheduled' AND eligible_at <= now()`,
         [parsed.data.operationId],
       )).rows[0];
@@ -807,7 +806,7 @@ export function composeAdminPortalActions(input: {
       if (!(await requireOp(context))) return refused('operator_required');
       if (!operatorSchemas.systemDiagnosticsInput.safeParse(payload).success) return refused('starter_input_invalid');
       const result = await pool.query(
-        `${renewalReview}
+        `${renewalReview(input.sandboxRetriesOnly)}
          SELECT (SELECT count(*)::int FROM public.outbox_events WHERE status = 'pending') AS "pendingOutboxCount",
                 (SELECT count(*)::int FROM cases) AS "failedRenewalCount",
                 (SELECT count(*)::int FROM public.commerce_order_holds WHERE status = 'active') AS "activeHoldsCount",

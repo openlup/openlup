@@ -12,6 +12,8 @@ export interface NativeRetryFailure {
 export interface NativeRetryRequest {
   paymentIntentId: string; orderRef: string; amountMinor: number; currency: string;
   idempotencyKey: string; providerIdempotencyKey: string; providerRequestFingerprint: string; paymentMethodRef: string;
+  /** Bind a sandbox method to the evidence checked before preparation. */
+  methodEvidenceRef?: string;
 }
 export interface NativeRetryPositive {
   prepareKey?: string; evidenceKey: string; occurredAt: string; firstRecordedAt: string;

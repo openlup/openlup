@@ -2,7 +2,7 @@
 -- existing failure without changing any provider fingerprint or historical rung.
 -- openlup:allow-grant: service-only triage without provider identifiers or payloads.
 CREATE FUNCTION public.subscription_retry_decision(p_obligation uuid,p_now timestamptz,p_method text DEFAULT NULL)
-RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   o public.subscription_retry_obligations;
   failure jsonb;
@@ -18,6 +18,7 @@ DECLARE
   bound boolean;
   valid boolean;
   recorded public.payment_method_refs;
+  sandbox public.subscription_method_states;
   attempt public.payment_provider_attempts;
 BEGIN
   SELECT * INTO o FROM public.subscription_retry_obligations WHERE id=p_obligation;
@@ -113,20 +114,30 @@ BEGIN
     bound:=FOUND;
     IF NOT public.subscription_method_chargeable_unattended(o.subscription_id,dispatch_at) THEN candidate:=NULL; END IF;
   ELSE
-    SELECT a.method_ref,a.consumed_at IS NULL AND r.id IS NOT NULL AND m.health_state='healthy'
-      AND (m.method_ref IS NULL OR m.method_ref=a.method_ref) INTO candidate,valid
+    -- Only fresh prepare supplies a method. Never wait behind a transition
+    -- holding the mirror while its event needs the subscription lock.
+    IF p_method IS NOT NULL THEN
+      SELECT * INTO sandbox FROM public.subscription_method_states WHERE subscription_id=o.subscription_id FOR SHARE NOWAIT;
+    ELSE
+      SELECT * INTO sandbox FROM public.subscription_method_states WHERE subscription_id=o.subscription_id;
+    END IF;
+    SELECT a.method_ref,a.consumed_at IS NULL AND r.id IS NOT NULL AND sandbox.health_state='healthy'
+      AND (sandbox.method_ref IS NULL OR sandbox.method_ref=a.method_ref)
+      AND (sandbox.evidence_ref IS NULL OR sandbox.evidence_ref=a.method_evidence_ref) INTO candidate,valid
     FROM public.subscription_retry_recovery_authorizations a
     LEFT JOIN public.subscription_retry_receipts r ON r.obligation_id=a.obligation_id AND r.kind='schedule'
       AND r.input->>'authorizationId'=a.id::text AND r.attempt_sequence=o.attempt_sequence
-    LEFT JOIN public.subscription_method_states m ON m.subscription_id=o.subscription_id
     WHERE a.obligation_id=o.id AND a.retry_attempt=o.retry_attempt;
     bound:=FOUND;
     IF NOT bound THEN
-      IF cardinality(refused)=0 THEN
+      -- A legacy subscription may have no mirror. Explicitly unhealthy methods cannot dispatch.
+      IF sandbox.subscription_id IS NOT NULL AND sandbox.health_state IS DISTINCT FROM 'healthy' THEN
+        candidate:=NULL;
+      ELSIF sandbox.method_ref IS NULL AND cardinality(refused)=0 THEN
         RETURN jsonb_build_object('route',CASE WHEN needs_grant THEN 'customer' ELSE 'retry' END,'failureClass',code);
+      ELSE
+        candidate:=coalesce(sandbox.method_ref,p_method);
       END IF;
-      SELECT method_ref INTO candidate FROM public.subscription_method_states WHERE subscription_id=o.subscription_id;
-      candidate:=coalesce(candidate,p_method);
     END IF;
   END IF;
   IF candidate IS NULL OR (candidate<>ALL(refused)) IS NOT TRUE OR (p_method IS NOT NULL AND candidate<>p_method)
@@ -262,6 +273,9 @@ BEGIN
   NOT EXISTS(SELECT 1 FROM public.subscription_method_states WHERE subscription_id=o.subscription_id AND health_state='healthy')) THEN RAISE EXCEPTION 'subscription_retry_method_mismatch'; END IF;
  END IF;
  IF (public.subscription_retry_decision(o.id,p_now,p_input->>'paymentMethodRef')->>'route' IN ('retry','authorized')) IS NOT TRUE THEN
+  RAISE EXCEPTION 'subscription_retry_recovery_not_authorized' USING ERRCODE='22023'; END IF;
+ IF NOT real_method AND p_input ? 'methodEvidenceRef' AND NOT EXISTS (
+  SELECT FROM public.subscription_method_states WHERE subscription_id=o.subscription_id AND evidence_ref=p_input->>'methodEvidenceRef') THEN
   RAISE EXCEPTION 'subscription_retry_recovery_not_authorized' USING ERRCODE='22023'; END IF;
  SELECT * INTO reservation FROM public.fulfillment_inventory_reservations WHERE renewal_operation_id=op.id FOR UPDATE;
  IF reservation.id IS NULL OR reservation.operation_fingerprint<>o.operation_fingerprint THEN RAISE EXCEPTION 'subscription_retry_stock_binding_missing'; END IF;

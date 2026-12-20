@@ -1140,6 +1140,7 @@ export interface NativeRetryDriverOptions {
         authorized: boolean;
         authorizationRef: string;
         paymentMethodRef: string;
+        methodEvidenceRef?: string;
     }>;
     retryInput(snapshot: RenewalFrozenSnapshot, row: NativeRetryRow): RenewalExecutionRequest;
     validateInput(input: RenewalExecutionRequest): void;
@@ -2012,6 +2013,8 @@ export interface NativeRetryRequest {
     providerIdempotencyKey: string;
     providerRequestFingerprint: string;
     paymentMethodRef: string;
+    /** Bind a sandbox method to the evidence checked before preparation. */
+    methodEvidenceRef?: string;
 }
 export interface NativeRetryPositive {
     prepareKey?: string;
