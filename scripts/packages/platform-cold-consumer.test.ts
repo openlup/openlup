@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isolatedConsumerEnv } from "./pack-manifest-input.ts";
+import { packWorkspaceTarballsSync } from "../../tests/helpers/packWorkspaceTarball.ts";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import {
   platformConsumerInstallArgs,
@@ -572,10 +573,15 @@ let packedA1Consumer: string;
 const packedA1Originals: [string, Buffer][] = [];
 function packedA1Fixture(consumer: string) {
   writeFileSync(join(consumer, "package.json"), '{"type":"module"}');
-  for (const name of ["core", "platform"]) {
-    const output = JSON.parse(execFileSync("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", consumer], { cwd: join(root, "packages", name), encoding: "utf8", env: { ...isolatedConsumerEnv(), npm_config_cache: join(consumer, "cache") } }));
+  const names = ["core", "platform"] as const;
+  const tarballs = packWorkspaceTarballsSync(
+    names.map(name => join(root, "packages", name)),
+    consumer,
+    { env: { ...isolatedConsumerEnv(), npm_config_cache: join(consumer, "cache") } },
+  );
+  for (const [index, name] of names.entries()) {
     const target = join(consumer, "node_modules/@openlup", name); mkdirSync(target, { recursive: true });
-    execFileSync("tar", ["-xzf", join(consumer, output[0].filename), "-C", target, "--strip-components=1"]);
+    execFileSync("tar", ["-xzf", tarballs[index]!, "-C", target, "--strip-components=1"]);
   }
   cpSync(join(root, "node_modules/zod"), join(consumer, "node_modules/zod"), { recursive: true });
   installA1HostBinding(consumer);

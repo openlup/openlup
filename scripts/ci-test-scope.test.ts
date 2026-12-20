@@ -154,6 +154,15 @@ describe('conservative tooling scope', () => {
     expect(excludedToolingTests(['packages/core/src/index.ts']))
       .toContain('scripts/pgtap-parity.test.ts');
     expect(excludedToolingTests(['scripts/pgtap-parity.mjs'])).toEqual([]);
+    const packHelperExcluded = excludedToolingTests(['tests/helpers/packWorkspaceTarball.ts']);
+    for (const consumer of [
+      'scripts/packages/distribution-cli-settings.test.ts',
+      'scripts/packages/outbox-consumer-proof.test.ts',
+      'scripts/packages/platform-cold-consumer.test.ts',
+      'scripts/packages/reference-delegation-consumer.test.ts',
+    ]) {
+      expect(packHelperExcluded).not.toContain(consumer);
+    }
   });
   it('excludes bounded migration-pinning, registry, delegation, release-docs and postgres catalog suites on unrelated changes while keeping repo-wide scanners', () => {
     const excluded = excludedToolingTests(['src/pages/Home.tsx']);

@@ -3,9 +3,10 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, chmodSync, existsSync, symlinkSync, writeFileSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, it } from "vitest";
+import { packWorkspaceTarballsSync } from "../../tests/helpers/packWorkspaceTarball.ts";
 import { isolatedConsumerEnv } from "./pack-manifest-input.ts";
 import { preparePostgresProofImage } from "./outbox-disposable-postgres.ts";
 import { IMAGE_PULL_BUDGET_MS } from "../ci-image-pull.mjs";
@@ -22,10 +23,15 @@ beforeAll(() => {
   // Owned warm mechanical fixtures, not cold-producer/candidate evidence.
   scratch = mkdtempSync(join(tmpdir(), "outbox-consumer-falsifiers-")); basePacks = join(scratch, "packs"); mkdirSync(basePacks);
   const config = JSON.parse(readFileSync(join(root, "config/openlup-packages.json"), "utf8"));
-  const packages = config.packages.filter((p: { publish: boolean }) => p.publish).map((p: { name: string; directory: string }) => {
+  const publishable = config.packages.filter((p: { publish: boolean }) => p.publish) as { name: string; directory: string }[];
+  const packedPaths = packWorkspaceTarballsSync(
+    publishable.map((p) => join(root, p.directory)),
+    basePacks,
+    { env: { ...env, npm_config_cache: join(scratch, "cache") }, timeoutMs: 30_000 },
+  );
+  const packages = publishable.map((p, index) => {
     const metadata = JSON.parse(readFileSync(join(root, p.directory, "package.json"), "utf8"));
-    const [pack] = JSON.parse(execFileSync("npm", ["pack", "--ignore-scripts", "--json", "--workspaces=false", "--cache", join(scratch, "cache"), "--pack-destination", basePacks], { cwd: join(root, p.directory), env, encoding: "utf8", timeout: 30_000 }));
-    return { name: p.name, version: metadata.version, filename: pack.filename };
+    return { name: p.name, version: metadata.version, filename: basename(packedPaths[index]!) };
   });
   writeFileSync(join(basePacks, "packages-manifest.json"), JSON.stringify({ schemaVersion: 2, commit, packages })); rehash(basePacks);
 }, 30_000);
