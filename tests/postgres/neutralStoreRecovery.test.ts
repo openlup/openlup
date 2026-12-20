@@ -725,6 +725,28 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
     expect(logs.includes(raw)).toBe(false);
   }, 495_000);
 
+  it('answers a reconcile obligation with review, starts no payment and shows the operator its cause', async () => {
+    const f = await declined(true), token = await issue(f);
+    const email = operatorEmail;
+    await administrator();
+    await signIn(email, true);
+    await signIn(f.email);
+    await owner.query(`UPDATE public.subscription_retry_receipts SET attempt_sequence=7 WHERE kind='failure'
+      AND obligation_id=(SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1)`, [f.operationId]);
+    const before = await digest();
+    for (const action of ['read', 'authorize']) {
+      expect(await call('payment.recover', { token, action }, f.email)).toEqual({ ok: true, value: { state: 'authorized_retry' } });
+      expect(await call('payment.recover', { token, action, includeDetails: true, orderRef: f.row.orderId }, f.email)).toMatchObject({
+        ok: true, value: { state: 'authorized_retry', renewal: { orderRef: f.row.orderId, nextRetryAt: null, phase: 'review_required' } } });
+    }
+    expect(await digest()).toBe(before);
+    expect((await runtime.query(`SELECT count(*)::int AS n FROM public.subscription_retry_recovery_authorizations a
+      JOIN public.subscription_retry_obligations o ON o.id=a.obligation_id WHERE o.renewal_operation_id=$1`, [f.operationId])).rows[0].n).toBe(0);
+    expect(await call('operator.dunningList', {}, email)).toMatchObject({ value: { items: expect.arrayContaining([
+      expect.objectContaining({ operationId: f.operationId, state: 'review_required', failureCode: 'attempt_history_gap',
+        issue: 'unresolved', retryEligible: false, nextRetryAt: null })]) } });
+  }, 60_000);
+
   it('refuses unusable credentials without changing the original obligation', async () => {
     const f = await declined(); await signIn(f.email);
     const expired = await issue(f, 1);

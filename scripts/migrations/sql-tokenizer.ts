@@ -1,3 +1,5 @@
+import { realpathSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { documentationGit, readDocumentationObjects } from "../documentation-git.ts";
 import { sqlSha256, type PlatformSqlToken } from "./types.ts";
 
@@ -518,7 +520,108 @@ export function expandOnlyPlatformForward(sql: string, reviewedCreationTable: bo
 }
 
 export const git = (root: string, args: string[]) => documentationGit(root, args);
+
+const FULL_SHA = /^[0-9a-f]{40}$/u;
+const CACHED_TREE_PREFIXES = ["config/", "db/platform/migrations/", "supabase/migrations/"] as const;
+const CACHED_TREE_ROOTS = ["config", "db/platform/migrations", "supabase/migrations"] as const;
+const SAFE_CACHED_PATH = /^(?:config|db\/platform\/migrations|supabase\/migrations)\/[^*?[\]\\]+$/u;
+const MAX_CACHED_TREES = 64;
+const MAX_CACHED_BLOBS = 512;
+
+type TreeEntry = { mode: string; type: string; oid: string };
+const revisionTreeCache = new Map<string, Map<string, TreeEntry>>();
+const blobContentCache = new Map<string, Buffer>();
+
+function tryStat(path: string) {
+  try {
+    return statSync(path, { bigint: true });
+  } catch {
+    return null;
+  }
+}
+
+function repoCacheIdentity(root: string): string | null {
+  try {
+    const resolved = realpathSync(root);
+    const rootStat = statSync(resolved, { bigint: true });
+    // Only cache when root is a repository worktree root or Git directory, so --full-tree matches root-relative paths.
+    const dotGit = tryStat(join(resolved, ".git"));
+    if (dotGit) {
+      const filePart = dotGit.isFile() ? `:${dotGit.mtimeNs}:${dotGit.size}` : "";
+      return `${resolved}\0${rootStat.dev}:${rootStat.ino}:${rootStat.birthtimeNs}\0${dotGit.dev}:${dotGit.ino}:${dotGit.birthtimeNs}${filePart}`;
+    }
+    const headStat = tryStat(join(resolved, "HEAD"));
+    const objectsStat = tryStat(join(resolved, "objects"));
+    const refsStat = tryStat(join(resolved, "refs"));
+    if (headStat?.isFile() && objectsStat?.isDirectory() && refsStat?.isDirectory()) {
+      return `${resolved}\0${rootStat.dev}:${rootStat.ino}:${rootStat.birthtimeNs}\0${objectsStat.dev}:${objectsStat.ino}:${objectsStat.birthtimeNs}:${refsStat.dev}:${refsStat.ino}:${refsStat.birthtimeNs}`;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function getCachedRevisionTree(root: string, identity: string, revision: string): Map<string, TreeEntry> {
+  const key = `${identity}\0${revision}`;
+  const hit = revisionTreeCache.get(key);
+  if (hit) {
+    revisionTreeCache.delete(key);
+    revisionTreeCache.set(key, hit);
+    return hit;
+  }
+  const listing = git(root, ["ls-tree", "-rtz", "--full-tree", revision, "--", ...CACHED_TREE_ROOTS]).toString("utf8");
+  const entries = new Map<string, TreeEntry>();
+  for (const row of listing.split("\0")) {
+    if (!row) continue;
+    const tab = row.indexOf("\t");
+    if (tab < 0) continue;
+    const [mode, type, oid] = row.slice(0, tab).split(" ");
+    const entryPath = row.slice(tab + 1);
+    if (mode && type && oid) entries.set(entryPath, { mode, type, oid });
+  }
+  if (revisionTreeCache.size >= MAX_CACHED_TREES) {
+    const oldest = revisionTreeCache.keys().next().value;
+    if (oldest !== undefined) revisionTreeCache.delete(oldest);
+  }
+  revisionTreeCache.set(key, entries);
+  return entries;
+}
+
+function readCachedBlobBytes(root: string, identity: string, oid: string): Buffer {
+  const key = `${identity}\0${oid}`;
+  const hit = blobContentCache.get(key);
+  if (hit) {
+    blobContentCache.delete(key);
+    blobContentCache.set(key, hit);
+    return Buffer.from(hit);
+  }
+  const bytes = git(root, ["cat-file", "blob", oid]);
+  if (blobContentCache.size >= MAX_CACHED_BLOBS) {
+    const oldest = blobContentCache.keys().next().value;
+    if (oldest !== undefined) blobContentCache.delete(oldest);
+  }
+  blobContentCache.set(key, bytes);
+  return Buffer.from(bytes);
+}
+
+function isSimpleCachedPath(path: string): boolean {
+  return !path.includes("\0") && SAFE_CACHED_PATH.test(path) && !path.endsWith("/") && !path.includes("//") && !path.split("/").some((segment) => segment === "." || segment === "..");
+}
+
 export function blob(root: string, revision: string, path: string): Buffer | undefined {
+  if (FULL_SHA.test(revision) && isSimpleCachedPath(path)) {
+    const identity = repoCacheIdentity(root);
+    if (identity) {
+      const tree = getCachedRevisionTree(root, identity, revision);
+      const entry = tree.get(path);
+      if (!entry) return undefined;
+      if (entry.mode !== "100644" || entry.type !== "blob" || !FULL_SHA.test(entry.oid)) {
+        throw new Error(`reviewed replacement requires a regular file: ${path}`);
+      }
+      return readCachedBlobBytes(root, identity, entry.oid);
+    }
+  }
   const listing = git(root, ["ls-tree", "-z", revision, "--", path]).toString("utf8");
   if (!listing) return undefined;
   const match = /^100644 blob ([a-f0-9]{40})\t[^\0]+\0$/u.exec(listing);
@@ -535,14 +638,66 @@ export function headerAttributes(statement: string): string {
 }
 
 export function readPrecedingBlobs(root: string, revision: string, directory: string, beforePath: string, sqlOnly: boolean): { path: string; bytes: Buffer }[] {
+  const identity = FULL_SHA.test(revision) && CACHED_TREE_PREFIXES.includes(directory as (typeof CACHED_TREE_PREFIXES)[number])
+    ? repoCacheIdentity(root)
+    : null;
+  const preceding: { path: string; oid: string }[] = [];
+  if (identity) {
+    const tree = getCachedRevisionTree(root, identity, revision);
+    for (const [priorPath, entry] of tree.entries()) {
+      if (entry.type === "tree" || !priorPath.startsWith(directory)) continue;
+      if ((sqlOnly && !priorPath.endsWith(".sql")) || priorPath >= beforePath) continue;
+      if (entry.mode !== "100644" || entry.type !== "blob" || !FULL_SHA.test(entry.oid)) {
+        throw new Error(`reviewed replacement requires a regular file: ${priorPath}`);
+      }
+      preceding.push({ path: priorPath, oid: entry.oid });
+    }
+    preceding.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
+    const resolvedByOid = new Map<string, Buffer>();
+    const missingOids: string[] = [];
+    for (const source of preceding) {
+      if (resolvedByOid.has(source.oid)) continue;
+      const cacheKey = `${identity}\0${source.oid}`;
+      const cached = blobContentCache.get(cacheKey);
+      if (cached) {
+        blobContentCache.delete(cacheKey);
+        blobContentCache.set(cacheKey, cached);
+        resolvedByOid.set(source.oid, cached);
+      } else {
+        resolvedByOid.set(source.oid, Buffer.alloc(0));
+        missingOids.push(source.oid);
+      }
+    }
+    if (missingOids.length > 0) {
+      const fetched = readDocumentationObjects(root, missingOids);
+      for (let index = 0; index < missingOids.length; index++) {
+        const oid = missingOids[index]!;
+        const raw = fetched[index];
+        if (!raw) throw new Error(`reviewed replacement missing git object: ${oid}`);
+        // Detach each cached blob from the combined cat-file --batch slab so evicted slabs can be GC'd.
+        const bytes = Buffer.from(raw);
+        resolvedByOid.set(oid, bytes);
+        if (blobContentCache.size >= MAX_CACHED_BLOBS) {
+          const oldest = blobContentCache.keys().next().value;
+          if (oldest !== undefined) blobContentCache.delete(oldest);
+        }
+        blobContentCache.set(`${identity}\0${oid}`, bytes);
+      }
+    }
+    return preceding.map((source) => ({
+      path: source.path,
+      bytes: Buffer.from(resolvedByOid.get(source.oid)!),
+    }));
+  }
   const entries = git(root, ["ls-tree", "-rz", "--full-tree", revision, "--", directory]).toString("utf8").split("\0").filter(Boolean);
-  const preceding = entries.flatMap(entry => {
+  for (const entry of entries) {
     const priorPath = entry.slice(entry.indexOf("\t") + 1);
-    if ((sqlOnly && !priorPath.endsWith(".sql")) || priorPath >= beforePath) return [];
+    if ((sqlOnly && !priorPath.endsWith(".sql")) || priorPath >= beforePath) continue;
     const regular = /^100644 blob ([a-f0-9]{40})\t/u.exec(entry);
     if (!regular) throw new Error(`reviewed replacement requires a regular file: ${priorPath}`);
-    return [{ path: priorPath, oid: regular[1]! }];
-  }).sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
+    preceding.push({ path: priorPath, oid: regular[1]! });
+  }
+  preceding.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
   const sources = readDocumentationObjects(root, preceding.map(source => source.oid));
   return preceding.map((source, index) => ({ path: source.path, bytes: sources[index]! }));
 }

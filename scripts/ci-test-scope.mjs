@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { accessSync, appendFileSync, constants, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, appendFileSync, constants, globSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { env as processEnvironment } from 'node:process';
 import { pathToFileURL } from 'node:url';
@@ -503,7 +503,25 @@ export function scopeFromLocal({ base = 'origin/main', cwd = process.cwd(), git 
   }
 }
 
-export function writeTestScope({ output, eventName, eventPath, base, cwd } = {}) {
+// Package suites already executed in full (with V8 coverage) by install-packages
+// when run_package_gates == 'true'. Returning exact repository-relative paths
+// keeps vitest.config.ts's exact-path exclusion validation intact.
+export const PACKAGE_GATE_DEDUP_PATTERNS = [
+  'packages/outbox/test/**/*.{test,spec}.ts',
+  'packages/platform/test/**/*.{test,spec}.ts',
+];
+
+export function packageGateCoveredTests({ cwd = process.cwd() } = {}) {
+  const files = globSync(PACKAGE_GATE_DEDUP_PATTERNS, {
+    cwd,
+    exclude: ['**/node_modules/**'],
+  });
+  return [...new Set(files.map(file => file.replaceAll('\\', '/')))]
+    .filter(file => !file.startsWith('/') && !file.split('/').includes('..') && !/[*?{}]/u.test(file))
+    .sort();
+}
+
+export function writeTestScope({ output, eventName, eventPath, base, cwd, dedupPackageTests = false } = {}) {
   // Clear a previous selection first. An unreadable event must not reuse it.
   writeFileSync(output, '');
   let excluded = [];
@@ -512,8 +530,22 @@ export function writeTestScope({ output, eventName, eventPath, base, cwd } = {})
       ? scopeFromLocal({ base, cwd })
       : scopeFromEvent({ eventName, event: JSON.parse(readFileSync(eventPath, 'utf8')), cwd });
   } catch { /* No exclusions on any event-read/selection error. */ }
+  const toolingCount = excluded.length;
+  let dedupedCount = 0;
+  if (dedupPackageTests) {
+    try {
+      const covered = packageGateCoveredTests({ cwd });
+      dedupedCount = covered.length;
+      excluded = [...new Set([...excluded, ...covered])].sort();
+    } catch { /* Fail closed: run package tests in root shards if discovery fails. */ }
+  }
   writeFileSync(output, excluded.length ? `${excluded.join('\n')}\n` : '');
-  console.log(`Test scope: ${excluded.length} bounded tooling files excluded (${base ?? eventName ?? 'origin/main'}).`);
+  const scopeLabel = base ?? eventName ?? 'origin/main';
+  console.log(
+    dedupedCount
+      ? `Test scope: ${excluded.length} test files excluded (${scopeLabel}; ${toolingCount} bounded tooling, ${dedupedCount} package-gate tests deduplicated).`
+      : `Test scope: ${excluded.length} bounded tooling files excluded (${scopeLabel}).`,
+  );
   return excluded;
 }
 
@@ -559,7 +591,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       console.error('Missing OPENLUP_VITEST_EXCLUDE_FILE; set it to a writable output path or pass --workflow-outputs.');
       process.exit(2);
     }
-    writeTestScope({ output: excludeOutput, base: args[1],
-      eventName: processEnvironment.GITHUB_EVENT_NAME, eventPath: processEnvironment.GITHUB_EVENT_PATH });
+    writeTestScope({
+      output: excludeOutput,
+      base: args[1],
+      eventName: processEnvironment.GITHUB_EVENT_NAME,
+      eventPath: processEnvironment.GITHUB_EVENT_PATH,
+      dedupPackageTests: processEnvironment.OPENLUP_CI_DEDUP_PACKAGE_TESTS === '1',
+    });
   }
 }

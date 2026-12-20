@@ -6,7 +6,7 @@ import { delimiter, extname, join, posix, resolve } from 'node:path';
 import ts from 'typescript';
 import { afterEach, describe, expect, it } from 'vitest';
 import { PG_CLOSURE_AXES } from './agent-review-registry.mjs';
-import { ALL_WORKFLOW_SCOPES_TRUE, CONTROL_POSTGRES_SUITES, excludedToolingTests, isGlobalBailoutScript, loadPostgresSuiteClosures, NON_BAILOUT_SCRIPTS, PACKAGE_DOC_MD, PACKAGES_NON_DOC, parsePostgresSuiteClosures, PG_AXES, POSTGRES_SUITE_CLOSURES_PATH, resolveGitExecutable, ROOT_DOC_FILES, scopeFromEvent, scopeFromLocal, SHARED_INPUTS, TOOLING_INPUTS, WORKFLOW_BLOB_S3_INPUTS, workflowScopeFromEvent, workflowScopeFromPaths, writeTestScope, writeWorkflowScope } from './ci-test-scope.mjs';
+import { ALL_WORKFLOW_SCOPES_TRUE, CONTROL_POSTGRES_SUITES, excludedToolingTests, isGlobalBailoutScript, loadPostgresSuiteClosures, NON_BAILOUT_SCRIPTS, PACKAGE_DOC_MD, packageGateCoveredTests, PACKAGES_NON_DOC, parsePostgresSuiteClosures, PG_AXES, POSTGRES_SUITE_CLOSURES_PATH, resolveGitExecutable, ROOT_DOC_FILES, scopeFromEvent, scopeFromLocal, SHARED_INPUTS, TOOLING_INPUTS, WORKFLOW_BLOB_S3_INPUTS, workflowScopeFromEvent, workflowScopeFromPaths, writeTestScope, writeWorkflowScope } from './ci-test-scope.mjs';
 
 const base = 'a'.repeat(40);
 const all = Object.keys(TOOLING_INPUTS).sort();
@@ -1645,5 +1645,25 @@ describe('PostgreSQL suite closures registry', () => {
     });
     expect(result.status).toBe(2);
     expect(result.stderr).toContain('OPENLUP_VITEST_EXCLUDE_FILE');
+  });
+
+  it('deduplicates packages/outbox and packages/platform tests only when dedupPackageTests is explicitly enabled', () => {
+    const dir = scratch();
+    const covered = packageGateCoveredTests();
+    expect(covered.length).toBeGreaterThan(500);
+    expect(covered.some((file) => file.startsWith('packages/outbox/test/'))).toBe(true);
+    expect(covered.some((file) => file.startsWith('packages/platform/test/'))).toBe(true);
+    expect(covered.every((file) => !file.startsWith('packages/core/') && !/[*?{}]/u.test(file))).toBe(true);
+    const outOff = join(dir, 'exclude-off.txt');
+    const outOn = join(dir, 'exclude-on.txt');
+    const excludedOff = writeTestScope({ output: outOff, base: 'HEAD' });
+    const excludedOn = writeTestScope({ output: outOn, base: 'HEAD', dedupPackageTests: true });
+    expect(excludedOff.some((file) => file.startsWith('packages/platform/test/'))).toBe(false);
+    expect(excludedOff.some((file) => file.startsWith('packages/outbox/test/'))).toBe(false);
+    for (const sample of ['packages/outbox/test/packageContract.test.ts', 'packages/platform/test/packageBoundary.test.ts']) {
+      expect(excludedOn).toContain(sample);
+    }
+    const lines = readFileSync(outOn, 'utf8').trim().split('\n');
+    expect(lines).toEqual(excludedOn);
   });
 });

@@ -74,9 +74,14 @@ describe("explicit OTP handler composition", () => {
     await route({ ...request({ email: "customer@example.invalid", token: "one-time-code-1234" }), headers: { "content-type": "text/plain" }, socket: { remoteAddress: "203.0.113.11" } } as unknown as VercelRequest, badCt.res);
     expect(badCt.status).toBe(400);
 
-    const cross = createResponse();
-    await route({ ...request({ email: "customer@example.invalid", token: "one-time-code-1234" }), headers: { origin: "https://evil.example" }, socket: { remoteAddress: "203.0.113.12" } } as unknown as VercelRequest, cross.res);
-    expect(cross.status).toBe(403);
+    vi.stubEnv("APP_BASE_URL", "https://shop.example.invalid");
+    try {
+      const cross = createResponse();
+      await route({ ...request({ email: "customer@example.invalid", token: "one-time-code-1234" }), headers: { origin: "https://evil.example" }, socket: { remoteAddress: "203.0.113.12" } } as unknown as VercelRequest, cross.res);
+      expect(cross.status).toBe(403);
+    } finally {
+      vi.unstubAllEnvs();
+    }
 
     for (let i = 0; i < 10; i += 1) {
       const okAttempt = createResponse();

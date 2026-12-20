@@ -179,17 +179,17 @@ describe("bundle-aware admin preflight", () => {
     expect(forbidden.status).toHaveBeenCalledWith(403);
   });
 
-  it("authorizes a durable machine admin on GET, refuses machine write on POST, and maps checker errors to 503", async () => {
+  it("authorizes a durable machine admin on GET and POST (direct operator writes keep their exemption), and maps checker errors to 503", async () => {
     const allowed = response();
     await expect(preflightAdminBffRoute(request(TOKEN, "GET"), allowed.res, route, DIRECT_ENV, {
       checkerFactory: async () => checker(),
     })).resolves.toBe(true);
 
-    const refusedWrite = response();
-    await expect(preflightAdminBffRoute(request(TOKEN, "POST"), refusedWrite.res, route, DIRECT_ENV, {
+    const operatorWrite = response();
+    await expect(preflightAdminBffRoute(request(TOKEN, "POST"), operatorWrite.res, route, DIRECT_ENV, {
       checkerFactory: async () => checker(),
-    })).resolves.toBe(false);
-    expect(refusedWrite.status).toHaveBeenCalledWith(403);
+    })).resolves.toBe(true);
+    expect(operatorWrite.status).not.toHaveBeenCalled();
 
     const unavailable = response();
     await expect(preflightAdminBffRoute(request(TOKEN, "GET"), unavailable.res, route, DIRECT_ENV, {

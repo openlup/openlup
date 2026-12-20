@@ -1,16 +1,17 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { env } from "node:process";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { needsForwardApproval } from "./agent-review-queue.mjs";
 import { assertAppendOnlyMigrationHistory } from "./oss-published-tree-check.ts";
 import { assertAdmittedPlatformForward } from "./oss-source-release-contract.ts";
+import { blob, readPrecedingBlobs } from "./migrations/sql-tokenizer.ts";
 import { PLATFORM_BASELINE_FILE, PLATFORM_MIGRATION_MANIFEST, sha256 } from "./platform-migration-manifest.ts";
 import { assertNativeStoreForward, isExpandOnlyPlatformForward, assertCoLocatedForwardApproval, hasExactManagedForward, managedForwardPrefixSha256, PG_SUITE_CLOSURES_PATH, readReviewedForwardRegistry, renderQualifiedSecurityDefiner, REVIEWED_FORWARD_PATH, sqlSha256, type NativeStoreSlot, type ReviewedForwardRegistry } from "./reviewed-platform-forward.ts";
-import { admissionRuleFiles } from "./sql-admit.ts";
+import { admissionRuleFiles, sqlAdmit } from "./sql-admit.ts";
 import { definitionPath, definitionPin, definitionSlot, definitionSql, grantPath, grantSlot, grantSql } from "../tests/helpers/issuedPlatformCatalog.ts";
 
 const CLI = resolve("scripts/sql-admit.ts");
@@ -35,6 +36,8 @@ function registry(): ReviewedForwardRegistry {
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+const compileCacheDir = mkdtempSync(join(tmpdir(), "openlup-sql-admit-cache-"));
+afterAll(() => { rmSync(compileCacheDir, { recursive: true, force: true }); });
 type Fixture = ReturnType<typeof fixture>;
 function fixture(baselineSql = baseline) {
   const root = mkdtempSync(join(tmpdir(), "openlup-sql-admit-fixture-"));
@@ -50,7 +53,22 @@ function fixture(baselineSql = baseline) {
 // Fixture bases hold no admission code, so the version check would refuse them; the stale-rules tests below cover that gate.
 const STALE = "--allow-stale-rules";
 function cli(root: string, args: string[], extra?: Record<string, string>) {
-  return spawnSync(process.execPath, ["--experimental-strip-types", CLI, ...args], { cwd: root, encoding: "utf8", timeout: 60_000, ...(extra ? { env: { ...env, ...extra } } : {}) });
+  return spawnSync(process.execPath, ["--experimental-strip-types", CLI, ...args], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 60_000,
+    env: { ...env, NODE_COMPILE_CACHE: compileCacheDir, ...extra },
+  });
+}
+async function runAdmit(root: string, args: string[]) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const status = await sqlAdmit(root, args, (line) => { out.push(line); }, (line) => { err.push(line); });
+  return {
+    status,
+    stdout: out.length ? `${out.join("\n")}\n` : "",
+    stderr: err.length ? `${err.join("\n")}\n` : "",
+  };
 }
 const verdictLines = (stdout: string) => stdout.split("\n").flatMap((line) => {
   const match = /^(PASS|REFUSED) +(.+?) \[(.+?)\](?:: (.*))?$/u.exec(line);
@@ -95,7 +113,7 @@ describe("checkout owner execute on self-check, queue and release", () => {
     ["missing reservation", "checkout_owner_slot_invalid"],
     ["co-located control", "checkout_owner_forward_unverified"],
     ["guard drift", "checkout_owner_forward_unverified"],
-  ])("applies the same grant verdict with %s", (scenario, refusal) => {
+  ])("applies the same grant verdict with %s", async (scenario, refusal) => {
     const f = fixture(), value = registry();
     const bindDefinition = { file: definitionPath, sha256: sqlSha256(definitionSql) };
     f.put(definitionPath, definitionSql);
@@ -114,7 +132,7 @@ describe("checkout owner execute on self-check, queue and release", () => {
     f.put(REVIEWED_FORWARD_PATH, encode(value));
     f.put(PLATFORM_MIGRATION_MANIFEST, manifest([bindDefinition, { file: grantPath, sha256: sqlSha256(text) }]));
     const head = f.commit();
-    const result = cli(f.root, ["--base", base, "--head", head, STALE]);
+    const result = await runAdmit(f.root, ["--base", base, "--head", head, STALE]);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(refusal ? 1 : 0);
     expect(verdictLines(result.stdout)).toEqual(directVerdicts(f, base, head).verdicts);
@@ -198,7 +216,7 @@ END; $$;
     ["a co-located rule change", 1, [pass, pass, refuse(coLocated), refuse(coLocated)]],
     ["co-introduced predecessors", 1, [pass, pass, refuse(unissued), refuse(unissued), refuse(unissued), refuse(unissued)]],
     ["the old function lookup without the authority ledger", 1, Array.from({ length: 4 }, () => refuse(noAuthorityLedger))],
-  ] as const)("checks %s for the qualified catalogue read grant", (scenario, exit, expected) => {
+  ] as const)("checks %s for the qualified catalogue read grant", async (scenario, exit, expected) => {
     const f = fixture(), { value, rows } = stagePredecessors(f);
     const base = scenario === "co-introduced predecessors" ? f.base : f.commit();
     const entry = slot(nativePath, "catalogue-read-grant");
@@ -213,7 +231,7 @@ END; $$;
     f.put(nativePath, sql);
     if (scenario === "a co-located rule change") f.put("scripts/reviewed-platform-forward.ts", "// Changed admission rule.\n");
     const head = f.commit();
-    const result = cli(f.root, ["--base", base, "--head", head, STALE]);
+    const result = await runAdmit(f.root, ["--base", base, "--head", head, STALE]);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(exit);
     const reported = verdictLines(result.stdout);
@@ -252,7 +270,7 @@ END; $$;
     ["the grant outside a declared slot", 1, [unregistered, pass, unregistered, pass, pass]],
     ["a co-located rule change", 1, [pass, pass, ruleChange, ruleChange]],
     ["an unterminated earlier forward", 1, [pass, earlierScanRefusal, earlierScanRefusal, earlierScanRefusal, earlierScanRefusal]],
-  ] as const)("checks %s for the qualified price list basis SELECT", (scenario, exit, expected) => {
+  ] as const)("checks %s for the qualified price list basis SELECT", async (scenario, exit, expected) => {
     const f = fixture(`${baseline}\nCREATE TABLE public.price_lists (id uuid);\n`);
     const value = registry(), slots = value.nativeStoreForwardClass!.slots, pins = value.nativeStoreForwards!;
     slots.push({ ...slot(column, "price-list-basis-column"), existingTableStatements: [addColumn, addCheck] });
@@ -278,7 +296,7 @@ END; $$;
     f.put(PLATFORM_MIGRATION_MANIFEST, manifest(rows, f.baselineSql));
     if (scenario === "a co-located rule change") f.put("scripts/reviewed-platform-forward.ts", "// Changed admission rule.\n");
     const head = f.commit();
-    const result = cli(f.root, ["--base", base, "--head", head, STALE]);
+    const result = await runAdmit(f.root, ["--base", base, "--head", head, STALE]);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(exit);
     const reported = verdictLines(result.stdout);
@@ -324,7 +342,7 @@ END; $$;
       ["the intact grant outside the guard", 1, false, 1, malformedGrant, `${guarded.replace(grantLine, "")}${grantStatement}\n`],
       ["the pinned CREATE after the grant", 0, false, 1, [lateCreate, pass, lateCreate, lateCreate, lateCreate]],
     ] as const : []),
-  ] as const)("checks %s through trusted admission", (scenario, issued, changeRule, exit, expected, text = guarded) => {
+  ] as const)("checks %s through trusted admission", async (scenario, issued, changeRule, exit, expected, text = guarded) => {
     const f = fixture(), value = registry();
     const slots = value.nativeStoreForwardClass!.slots, pins = value.nativeStoreForwards!;
     const writeRegistry = (includeIntervening = false) => {
@@ -354,7 +372,7 @@ END; $$;
     writeRegistry(unterminated);
     if (changeRule) f.put("scripts/reviewed-platform-forward.ts", "// Changed admission rule.\n");
     const head = f.commit();
-    const result = cli(f.root, ["--base", base, "--head", head, STALE]);
+    const result = await runAdmit(f.root, ["--base", base, "--head", head, STALE]);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(exit);
     const reported = verdictLines(result.stdout);
@@ -403,7 +421,7 @@ END; $$;
     ["different slot only at approval", unissued],
     ["grant missing final LF", exactGrant],
     ["replacement combined with grant", exactGrant],
-  ] as const)("checks %s through trusted admission", (scenario, refusal, replaced: readonly string[] = [writer], driftHelper = false) => {
+  ] as const)("checks %s through trusted admission", async (scenario, refusal, replaced: readonly string[] = [writer], driftHelper = false) => {
     const f = fixture(), value = registry();
     const slots = value.nativeStoreForwardClass!.slots, pins = value.nativeStoreForwards!;
     const creates = new Map<string, string>();
@@ -468,7 +486,7 @@ END; $$;
     pins.push(grantPin);
     const head = commit(value, new Map([...issuedFiles, [grant, text]]));
 
-    const result = cli(f.root, ["--base", base, "--head", head, STALE]);
+    const result = await runAdmit(f.root, ["--base", base, "--head", head, STALE]);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(refusal ? 1 : 0);
     const verdicts = verdictLines(result.stdout);
@@ -654,7 +672,7 @@ CREATE CONSTRAINT TRIGGER subscription_quote_previews_catalog_final AFTER INSERT
     ["a co-located rule change", 1, [ok, ok, coLocated, coLocated]],
     ["a co-located installation matrix change", 1, [ok, ok, coLocated, coLocated]],
     ["a co-introduced predecessor", 1, [unapproved, unissued, unapproved, unissued, unissued]],
-  ] as const)("checks %s for receipt-backed preview acceptance", (scenario, exit, verdicts) => {
+  ] as const)("checks %s for receipt-backed preview acceptance", async (scenario, exit, verdicts) => {
     const f = fixture(), source = readFileSync(preimage);
     const rows = [{ file: preimage, sha256: sha256(source) }];
     f.put(preimage, source);
@@ -669,7 +687,7 @@ CREATE CONSTRAINT TRIGGER subscription_quote_previews_catalog_final AFTER INSERT
     if (scenario === "a co-located rule change") f.put("scripts/reviewed-platform-forward.ts", "// Changed admission rule.\n");
     if (scenario === "a co-located installation matrix change") f.put("tests/postgres/subscriptionExactInstallation.test.ts", "// Changed installation proof.\n");
     const head = f.commit();
-    const result = cli(f.root, ["--base", base, "--head", head, STALE]);
+    const result = await runAdmit(f.root, ["--base", base, "--head", head, STALE]);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(exit);
     const reported = verdictLines(result.stdout);
@@ -679,7 +697,7 @@ CREATE CONSTRAINT TRIGGER subscription_quote_previews_catalog_final AFTER INSERT
 });
 
 describe("qualified SECURITY DEFINER replacement in sql:admit", () => {
-  it.each([true, false])("matches PR and queue admission with the exact guard present = %s", withGuard => {
+  it.each([true, false])("matches PR and queue admission with the exact guard present = %s", async withGuard => {
     const signature = "public.catalog_price_setup_region_code()", searchPath = "pg_catalog, pg_temp";
     const prior = `CREATE FUNCTION ${signature} RETURNS text LANGUAGE sql SECURITY INVOKER SET search_path = ${searchPath} AS $$ SELECT 'prior' $$;`;
     const replacement = prior.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION").replace("'prior'", "'replacement'");
@@ -691,7 +709,7 @@ describe("qualified SECURITY DEFINER replacement in sql:admit", () => {
       { signature, beforeSha256, afterSha256: sqlSha256(replacement) },
     ]);
     const head = f.commit();
-    const result = cli(f.root, ["--base", f.base, "--head", head, STALE]);
+    const result = await runAdmit(f.root, ["--base", f.base, "--head", head, STALE]);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(withGuard ? 0 : 1);
     const direct = directVerdicts(f, f.base, head).verdicts;
@@ -755,9 +773,9 @@ const cases: Case[] = [
 ];
 
 describe("sql:admit", () => {
-  it.each(cases)("reports the hosted verdict for $name", ({ exit, refusal, hint, queue, build, also }) => {
+  it.each(cases)("reports the hosted verdict for $name", async ({ exit, refusal, hint, queue, build, also }) => {
     const f = fixture(), { base, head } = build(f);
-    const result = cli(f.root, ["--base", base, "--head", head, STALE]);
+    const result = await runAdmit(f.root, ["--base", base, "--head", head, STALE]);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(exit);
     expect(result.stdout).toContain("WARNING  admission code differs from");
@@ -989,14 +1007,14 @@ describe("SECURITY DEFINER trailing pg_temp rule in sql:admit and hosted checks"
     ["public, pg_catalog (missing pg_temp)", "public, pg_catalog", "public, pg_catalog"],
     ["pg_temp, pg_catalog (pg_temp not last)", "pg_temp, pg_catalog", "pg_temp, pg_catalog"],
     ["pg_temp, public, pg_temp (duplicate pg_temp)", "pg_temp, public, pg_temp", "pg_temp, public, pg_temp"],
-  ])("refuses a new native-store SECURITY DEFINER forward with %s in sql:admit and direct checks", (_label, searchPathSql, slotSearchPath) => {
+  ])("refuses a new native-store SECURITY DEFINER forward with %s in sql:admit and direct checks", async (_label, searchPathSql, slotSearchPath) => {
     const f = fixture();
     const { def, text } = nativeFnSql("DEFINER", searchPathSql);
     const entry = slot(nativePath);
     entry.createdFunctions = [{ signature, searchPath: slotSearchPath }];
     stageNativeForward(f, text, entry, [{ signature, beforeSha256: null, afterSha256: sqlSha256(def) }]);
     const head = f.commit();
-    const result = cli(f.root, ["--base", f.base, "--head", head, STALE]);
+    const result = await runAdmit(f.root, ["--base", f.base, "--head", head, STALE]);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(1);
     const expected = `SECURITY DEFINER function ${signature} must place pg_temp last in SET search_path (for example: SET search_path = pg_catalog, pg_temp)`;
@@ -1008,14 +1026,14 @@ describe("SECURITY DEFINER trailing pg_temp rule in sql:admit and hosted checks"
     ["DEFINER with pg_catalog, pg_temp", "DEFINER", "pg_catalog, pg_temp", "pg_catalog, pg_temp"],
     ["DEFINER with public, pg_catalog, pg_temp", "DEFINER", "public, pg_catalog, pg_temp", "public, pg_catalog, pg_temp"],
     ["INVOKER with public, pg_catalog", "INVOKER", "public, pg_catalog", "public, pg_catalog"],
-  ] as const)("admits a new native-store forward with %s in sql:admit and direct checks", (_label, security, searchPathSql, slotSearchPath) => {
+  ] as const)("admits a new native-store forward with %s in sql:admit and direct checks", async (_label, security, searchPathSql, slotSearchPath) => {
     const f = fixture();
     const { def, text } = nativeFnSql(security, searchPathSql);
     const entry = slot(nativePath);
     entry.createdFunctions = [{ signature, searchPath: slotSearchPath }];
     stageNativeForward(f, text, entry, [{ signature, beforeSha256: null, afterSha256: sqlSha256(def) }]);
     const head = f.commit();
-    const result = cli(f.root, ["--base", f.base, "--head", head, STALE]);
+    const result = await runAdmit(f.root, ["--base", f.base, "--head", head, STALE]);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
     expect(verdictLines(result.stdout)).toEqual(directVerdicts(f, f.base, head).verdicts);
@@ -1037,13 +1055,13 @@ describe("SECURITY DEFINER trailing pg_temp rule in sql:admit and hosted checks"
     ["pg_temp, pg_catalog", "CREATE FUNCTION public.fixture_managed(p_id uuid) RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_temp, pg_catalog AS $$ SELECT 1; $$;\n"],
     ["pg_temp, public, pg_temp", "CREATE FUNCTION public.fixture_managed(p_id uuid) RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_temp, public, pg_temp AS $$ SELECT 1; $$;\n"],
     ["duplicate quoted SEARCH_PATH", 'CREATE FUNCTION public.fixture_managed(p_id uuid) RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET "SEARCH_PATH" = public AS $$ SELECT 1; $$;\n'],
-  ])("refuses a newly added managed exact forward with %s across sql:admit, self-check and queue", (_label, sqlText) => {
+  ])("refuses a newly added managed exact forward with %s across sql:admit, self-check and queue", async (_label, sqlText) => {
     const f = fixture();
     const { approval, head } = stageManaged(f, sqlText);
     const expected = "SECURITY DEFINER function public.fixture_managed(uuid) must place pg_temp last in SET search_path (for example: SET search_path = pg_catalog, pg_temp)";
     expect(() => assertAdmittedPlatformForward(f.root, approval, head, managedPath, Buffer.from(sqlText))).toThrow(expected);
     expect(() => assertCoLocatedForwardApproval(f.root, approval, head)).toThrow(expected);
-    const result = cli(f.root, ["--base", approval, "--head", head, STALE]);
+    const result = await runAdmit(f.root, ["--base", approval, "--head", head, STALE]);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(1);
     expect(result.stdout).toContain(expected);
@@ -1096,12 +1114,12 @@ describe("SECURITY DEFINER trailing pg_temp rule in sql:admit and hosted checks"
     ["quoted public, pg_catalog, pg_temp", 'CREATE FUNCTION public.fixture_managed(p_id uuid) RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = "public", "pg_catalog", "pg_temp" AS $$ SELECT 1; $$;\n'],
     ["uppercase PG_CATALOG, PG_TEMP", "CREATE FUNCTION public.fixture_managed(p_id uuid) RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = PG_CATALOG, PG_TEMP AS $$ SELECT 1; $$;\n"],
     ["SECURITY INVOKER without pg_temp", "CREATE FUNCTION public.fixture_managed(p_id uuid) RETURNS void LANGUAGE sql SECURITY INVOKER SET search_path = public, pg_catalog AS $$ SELECT 1; $$;\n"],
-  ])("admits a newly added managed exact forward with %s", (_label, sqlText) => {
+  ])("admits a newly added managed exact forward with %s", async (_label, sqlText) => {
     const f = fixture();
     const { approval, head } = stageManaged(f, sqlText);
     expect(() => assertAdmittedPlatformForward(f.root, approval, head, managedPath, Buffer.from(sqlText))).not.toThrow();
     expect(() => assertCoLocatedForwardApproval(f.root, approval, head)).not.toThrow();
-    const result = cli(f.root, ["--base", approval, "--head", head, STALE]);
+    const result = await runAdmit(f.root, ["--base", approval, "--head", head, STALE]);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
     expect(verdictLines(result.stdout)).toEqual(directVerdicts(f, approval, head).verdicts);
@@ -1124,7 +1142,7 @@ describe("PostgreSQL suite closures admission in queue and sql:admit", () => {
     expect(needsForwardApproval([PG_SUITE_CLOSURES_PATH, "supabase/migrations/20990101000000_expand.sql"])).toBe(true);
   });
 
-  it("admits append-only PG suite closures alongside SQL and refuses removals through sql:admit", () => {
+  it("admits append-only PG suite closures alongside SQL and refuses removals through sql:admit", async () => {
     const f = fixture();
     f.put(PG_SUITE_CLOSURES_PATH, initialClosures);
     const base = f.commit();
@@ -1137,7 +1155,7 @@ describe("PostgreSQL suite closures admission in queue and sql:admit", () => {
       "tests/postgres/z.test.ts": ["@mcp"],
     }));
     const validHead = f.commit();
-    const passResult = cli(f.root, ["--base", base, "--head", validHead, STALE]);
+    const passResult = await runAdmit(f.root, ["--base", base, "--head", validHead, STALE]);
     expect(passResult.stderr).toBe("");
     expect(passResult.status).toBe(0);
     expect(verdictLines(passResult.stdout)).toEqual(directVerdicts(f, base, validHead).verdicts);
@@ -1146,7 +1164,7 @@ describe("PostgreSQL suite closures admission in queue and sql:admit", () => {
     f.put("supabase/migrations/20990101000000_expand.sql", "CREATE TABLE public.fixture_expand (id uuid);\n");
     f.put(PG_SUITE_CLOSURES_PATH, closuresDoc({ "tests/postgres/m.test.ts": ["@starter"] }));
     const refusedHead = f.commit();
-    const refusedResult = cli(f.root, ["--base", base, "--head", refusedHead, STALE]);
+    const refusedResult = await runAdmit(f.root, ["--base", base, "--head", refusedHead, STALE]);
     expect(refusedResult.stderr).toBe("");
     expect(refusedResult.status).toBe(1);
     expect(refusedResult.stdout).toContain(`${PG_SUITE_CLOSURES_PATH} is append-only while introducing SQL: removed suite tests/postgres/a.test.ts`);
@@ -1155,7 +1173,7 @@ describe("PostgreSQL suite closures admission in queue and sql:admit", () => {
 });
 
 describe("transaction-aware SQL lock-safety in sql:admit and self-check", () => {
-  it("checks only newly appended forwards without retroactively failing historical hot-table migrations", () => {
+  it("checks only newly appended forwards without retroactively failing historical hot-table migrations", async () => {
     const f = fixture();
     const historicalPath = "supabase/migrations/20261120000000_historical_hot_index.sql";
     const historicalSql = "CREATE INDEX idx_historical_orders ON public.commerce_orders (created_at);\n";
@@ -1166,7 +1184,7 @@ describe("transaction-aware SQL lock-safety in sql:admit and self-check", () => 
     f.git("switch", "-q", "-c", "unrelated-forward");
     f.put("supabase/migrations/20990101000000_unrelated.sql", "CREATE TABLE public.fixture_unrelated (id uuid);\n");
     const unrelatedHead = f.commit();
-    const unrelatedResult = cli(f.root, ["--base", base, "--head", unrelatedHead, STALE]);
+    const unrelatedResult = await runAdmit(f.root, ["--base", base, "--head", unrelatedHead, STALE]);
     expect(unrelatedResult.stderr).toBe("");
     expect(unrelatedResult.status).toBe(0);
     expect(verdictLines(unrelatedResult.stdout)).toEqual(directVerdicts(f, base, unrelatedHead).verdicts);
@@ -1182,7 +1200,7 @@ describe("transaction-aware SQL lock-safety in sql:admit and self-check", () => 
     ].join("\n");
     f.put("supabase/migrations/20990102000000_safe_hot.sql", safeHotSql);
     const safeHead = f.commit();
-    const safeResult = cli(f.root, ["--base", base, "--head", safeHead, STALE]);
+    const safeResult = await runAdmit(f.root, ["--base", base, "--head", safeHead, STALE]);
     expect(safeResult.stderr).toBe("");
     expect(safeResult.status).toBe(0);
     expect(verdictLines(safeResult.stdout)).toEqual(directVerdicts(f, base, safeHead).verdicts);
@@ -1196,11 +1214,56 @@ describe("transaction-aware SQL lock-safety in sql:admit and self-check", () => 
     ].join("\n");
     f.put("supabase/migrations/20990103000000_unsafe_hot.sql", unsafeHotSql);
     const unsafeHead = f.commit();
-    const unsafeResult = cli(f.root, ["--base", base, "--head", unsafeHead, STALE]);
+    const unsafeResult = await runAdmit(f.root, ["--base", base, "--head", unsafeHead, STALE]);
     expect(unsafeResult.stderr).toBe("");
     expect(unsafeResult.status).toBe(1);
     expect(unsafeResult.stdout).toContain("lock-safety: ALTER TABLE public.subscriptions ADD COLUMN mandatory_tier NOT NULL without DEFAULT");
     expect(unsafeResult.stdout).toContain("capability needed: bound hot-table DDL with SET LOCAL lock_timeout");
     expect(verdictLines(unsafeResult.stdout)).toEqual(directVerdicts(f, base, unsafeHead).verdicts);
   }, ADMISSION_CASE_TIMEOUT_MS);
+});
+
+describe("sql-tokenizer cached Git tree and blob reader", () => {
+  it("isolates returned buffers, refuses non-regular files and directories, and keys by repository identity", () => {
+    const f = fixture();
+    const sqlPath = "supabase/migrations/20261120000001_alpha.sql";
+    const subDirSql = "supabase/migrations/sub/20261120000002_nested.sql";
+    const execPath = "supabase/migrations/20261120000003_exec.sql";
+    const linkPath = "config/symlink-entry.json";
+    f.put(sqlPath, "SELECT 1;\n");
+    f.put(subDirSql, "SELECT 2;\n");
+    f.put(execPath, "SELECT 3;\n");
+    chmodSync(join(f.root, execPath), 0o755);
+    symlinkSync("target.json", join(f.root, linkPath));
+    const rev = f.commit();
+
+    // Buffer mutation isolation across repeated cached reads.
+    const first = blob(f.root, rev, sqlPath);
+    expect(first?.toString("utf8")).toBe("SELECT 1;\n");
+    first!.fill(0x58);
+    expect(blob(f.root, rev, sqlPath)?.toString("utf8")).toBe("SELECT 1;\n");
+
+    // Non-regular entries (executable file, symlink, directory) are refused identically to raw ls-tree.
+    expect(() => blob(f.root, rev, execPath)).toThrow(`reviewed replacement requires a regular file: ${execPath}`);
+    expect(() => blob(f.root, rev, linkPath)).toThrow(`reviewed replacement requires a regular file: ${linkPath}`);
+    expect(() => blob(f.root, rev, "supabase/migrations/sub")).toThrow("reviewed replacement requires a regular file: supabase/migrations/sub");
+    expect(blob(f.root, rev, "config/does-not-exist.json")).toBeUndefined();
+
+    // readPrecedingBlobs skips tree entries (sub/) while isolating buffers and refusing non-regular files.
+    const preceding = readPrecedingBlobs(f.root, rev, "supabase/migrations/", "supabase/migrations/20261120000003_exec.sql", true);
+    expect(preceding.map((entry) => entry.path)).toContain(sqlPath);
+    const alphaEntry = preceding.find((entry) => entry.path === sqlPath)!;
+    alphaEntry.bytes.fill(0x59);
+    const precedingAgain = readPrecedingBlobs(f.root, rev, "supabase/migrations/", "supabase/migrations/20261120000003_exec.sql", true);
+    expect(precedingAgain.find((entry) => entry.path === sqlPath)?.bytes.toString("utf8")).toBe("SELECT 1;\n");
+    expect(() => readPrecedingBlobs(f.root, rev, "supabase/migrations/", "supabase/migrations/20261120000004_after.sql", true))
+      .toThrow(`reviewed replacement requires a regular file: ${execPath}`);
+
+    // Replacing a repository at the exact same path must not serve cached trees/blobs from the removed repository.
+    const savedRoot = f.root;
+    rmSync(savedRoot, { recursive: true, force: true });
+    mkdirSync(savedRoot, { recursive: true });
+    execFileSync("git", ["-C", savedRoot, "init", "-q", "-b", "main"]);
+    expect(() => blob(savedRoot, rev, sqlPath)).toThrow();
+  });
 });
