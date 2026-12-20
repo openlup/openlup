@@ -2054,6 +2054,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/account-card.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/account-cart.ts",
       "class": "public-output"
     },

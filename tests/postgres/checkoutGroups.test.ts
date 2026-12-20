@@ -9,6 +9,7 @@ import {
   createPostgresSandboxRenewalRail, createSandboxRenewalPolicy, resolveNativePurchaseGroupRefund,
   resumeNativePurchaseGroups, runOneAutomaticSubscriptionRenewal, simulateNativePurchaseGroupRefund, type SubscriptionQueryExecutor,
 } from "@openlup/platform/subscriptions";
+import { readCardBindings } from "../../examples/neutral-store/host/account-card.ts";
 import { readAccountRenewal } from "../../examples/neutral-store/host/account-renewal.ts";
 import { readEditorSubscriptions } from "../../examples/neutral-store/host/subscription-editors.ts";
 import { paidOrderState } from "../../examples/neutral-store/host/acquisition-predecessors.ts";
@@ -332,6 +333,8 @@ it("shows the same paid and free delivery totals in both account views and worke
   const money = (amountMinor: number) => ({ amountMinor, currency: input.facts.currency });
   const store = createPostgresRenewalStore(runtime, codec, work => transaction(runtime, work));
   const { subscriptions } = await readAccountRenewal(runtime, { principalId, clientId });
+  const bindings = await readCardBindings(runtime, { principalId, clientId }, [short, long], input.facts.settlementChannelKey);
+  expect([bindings.get(short), bindings.get(long)]).toEqual([{ kind: "group" }, { kind: "group" }]);
   const editor = await readEditorSubscriptions(runtime, { customerRef: clientId, principalRef: principalId, operatorRef: null });
   const due = await store.listDue(100, new Date(Date.now() + 57 * 86_400_000).toISOString());
   for (const [id, total, shipping] of [[long, 4400, 500], [short, 7799, 0]] as const) {

@@ -1595,7 +1595,9 @@ test.describe(() => {
           await page.goto(base + '/api/fixtures/state/account.signed_in');
           await page.getByRole('tab', { name: 'Payment methods' }).click();
           await expect(panel).toContainText(message);
-          await expect(panel).toContainText('You cannot add or replace a payment method here.');
+          await expect(panel).toContainText('This list does not identify a default.');
+          await expect(panel).toContainText('See each subscription for card changes.');
+          await expect(panel).toContainText('Contact support to revoke a method.');
           await expect(panel.getByRole('button')).toHaveCount(0);
           await expect(panel).not.toContainText(/★|••••|null|undefined/u);
         await page.unroute('**/api/actions/account.paymentMethods');

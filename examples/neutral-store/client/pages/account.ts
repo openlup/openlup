@@ -3,7 +3,7 @@ import { careAvailability, type CareAction, type PortalSubscription } from '../.
 import type { PageContext } from '../context.ts';
 import type { CopyKey } from '../../owned/copy.ts';
 import { isRecord } from '../../shared/offer.ts';
-import { addressBlocker, addressRemedy, careEffect, careTarget, chargeTimingDate, friendlyAccountError, needsUSAddressRegion, readAccountData, renewalFacts, watchAccountSession, renewalDateTarget, requiresChargeTimingConfirmation, savedShippingAddresses, type CareWriteOp } from '../../shared/account-client.ts';
+import { cardReplacement, type CardChange, addressBlocker, addressRemedy, careEffect, careTarget, chargeTimingDate, friendlyAccountError, needsUSAddressRegion, readAccountData, renewalFacts, watchAccountSession, renewalDateTarget, requiresChargeTimingConfirmation, savedShippingAddresses, type CareWriteOp } from '../../shared/account-client.ts';
 import type { ActionInput, SubscriptionCancelFeedbackInput } from '../../shared/api.ts';
 import type { SubscriptionSaveOfferPresentation } from '@openlup/platform/subscriptions/contracts';
 import { isPolish, routes } from '../../shared/routes.ts';
@@ -25,6 +25,12 @@ export { accountReturn, addressForm, addressOutcomeMessage, authPage, callbackPa
 
 export function accountPage(context: PageContext): HTMLElement {
   const initialAccount = readAccountData();
+  const limits = nativeActions(context, ['N5', 'N6', 'N8', 'N9']);
+  void initialAccount.then(result => {
+    if (result.ok && result.value.renewal?.subscriptions.some(row => row.cardBinding?.kind === 'individual')) {
+      limits.replaceWith(nativeActions(context, ['N5', 'N8', 'N9']));
+    }
+  });
   const page = el('div', {}, el('h1', {}, context.t('account')),
     el('p', {}, context.t('accountBody')),
     el('div', { class: 'actions' }, link(context.t('signIn'), routes.auth[context.locale] + '?' + new URLSearchParams({ returnTo: accountReturn(context) }), 'button-link'),
@@ -35,7 +41,7 @@ export function accountPage(context: PageContext): HTMLElement {
     subscriptionPortal(context, initialAccount),
     subscriptionEditorEntries(context, initialAccount),
     communicationChoices(context),
-    nativeActions(context, ['N5', 'N6', 'N8', 'N9']),
+    limits,
     actionForm(context, { operation: 'auth.signOut', submit: 'signOut' }));
   context.onDispose(watchAccountSession(() => page.isConnected));
   return page;
@@ -82,7 +88,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     const evidence = el('div'), actions = el('div', { class: 'actions' }), slot = el('div');
     const card = el('article', { class: 'panel', id: `subscription-${row.subscriptionId}`, tabindex: -1,
       'data-subscription': row.subscriptionId }, el('h3', {}, row.subscriptionId), evidence, actions, slot);
-    return { row, card, evidence, actions, slot, present: true, interaction: undefined as Interaction | undefined,
+    return { row, card, evidence, actions, slot, change: undefined as CardChange | undefined, present: true, interaction: undefined as Interaction | undefined,
       pending: new Map<Write, Pending>(), cancelKey: '', reason: '', message: undefined as HTMLElement | undefined };
   }
   function cancellable(card: ReturnType<typeof makeCard>) {
@@ -140,6 +146,18 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       append(evidence, el('p', {}, `${context.t('careNext')}: ${date(context, row.nextCycleAt)}`));
     }
     for (const text of renewalFacts(row, context.locale)) append(evidence, el('p', {}, text));
+    const change = cardReplacement(row, context.locale, card.change, next => { card.change = next; patchCard(card); }, () => void refresh());
+    if (change) {
+      append(evidence, el('p', {}, change.hint));
+      if (change.message) append(evidence, el('p', { role: 'status' }, change.message));
+      if (change.link) append(evidence, el('a', { href: change.link.url, target: '_blank', rel: 'noopener noreferrer' }, change.link.text));
+      if (change.run) {
+        const submit = button(change.label, change.run);
+        submit.disabled = !!change.busy;
+        append(evidence, submit);
+      }
+      if (change.cancel) append(evidence, button(change.cancel.label, change.cancel.run));
+    }
     if (row.pause) append(evidence, renderValue(row.pause));
     if (row.action || context.query.get('sekcja') === 'payments' && target === row.subscriptionId) {
       append(evidence, el('section', { 'aria-label': context.t('carePayment') }, el('h4', {}, context.t('carePayment')), renderValue(row.action), renderValue(row.payment)));

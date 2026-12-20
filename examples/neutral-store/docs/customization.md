@@ -187,8 +187,49 @@ confirmation hidden without an identified, delivered replacement.
 
 In `account.paymentMethods`, handle null `last4`, `expMonth`, `expYear` and
 `isDefault` as unknown. Keep a failed read distinct from an empty list.
-A purchase provider alone cannot replace a saved method. The starter returns
-`setupAvailable: false` and `account.paymentMethodSetup` reports `unconfigured`.
+A purchase provider alone cannot replace a saved method. Without explicit
+setup support the starter returns `setupAvailable: false` and
+`account.paymentMethodSetup` reports `unconfigured`.
+
+### Replace a subscription card
+
+Use `cardReplacement` from `shared/account-client.ts` on each agreement.
+Only an eligible individual card can change. A checkout group keeps its
+accepted method. Changing a default or replacing a card on one subscription
+neither revokes a card nor updates other subscriptions. Contact support
+about revocation or a new agreement when the binding cannot change.
+
+The card ID shown on a subscription is the end of its local method ID.
+Use `savedMethodUsage` to match a saved card by its full ID. An unmatched
+card has no known assignment in this view. A recorded method that cannot
+fund automatic renewals gets a separate warning even if another saved
+method works. Its cause may be unknown.
+
+To opt in, export `ownedCardSetup` implementing `HostedCardSetup` from
+`host/account-card.ts` in your `owned/payment-rail.ts`. Use the selected
+adapter instance, its scoped merchant account and mode, and an exact HTTPS
+`redirectOrigin`. The adapter must support unattended payments and readback.
+Its `methodPort.setupMethod` must only collect a new card, preserve the
+idempotency key and metadata, and leave the provider default unchanged.
+Keep the hosted URL transient. Never collect card details in the starter.
+
+Implement `read(requestId)` against the provider. Require a unique, current,
+completed setup from `account.card-update`, an attached active card authorized
+for unattended renewals, and verified metadata for this customer, subscription,
+original method and request. Return only normalized fields and an opaque new
+reference. Refuse ambiguous, superseded or revoked results. The buyer confirms
+in the original tab. Only that action can link the new card. Registration
+callbacks cannot apply setup when this option is enabled. Lifecycle events
+still handle revocation.
+
+Route every payment webhook through the starter and use a session-preserving
+PostgreSQL connection. All instances sharing a provider must use the same
+configuration. The starter serializes webhook processing and confirmation
+from provider readback through commit for that provider. Bound the duration
+of `read` and ensure your provider retries HTTP 503 responses. A concurrent
+delivery or confirmation may receive 503 and must retry. Test cancellation,
+lost replies, late callbacks and the next eligible renewal on your adapter
+before enabling it.
 
 ### Link profile settings and order actions
 

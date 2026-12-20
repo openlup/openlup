@@ -99,6 +99,7 @@
     "client/admin/mount.ts",
     "host/account-cart.ts",
     "installation/account-cart.ts",
+    "host/account-card.ts",
     "host/account-renewal.ts",
     "host/admin-composition.ts",
     "host/lifecycle-notices.ts",
