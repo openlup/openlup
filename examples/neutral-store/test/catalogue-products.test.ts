@@ -262,6 +262,9 @@ test('capability preview distinguishes selection restrictions and never asserts 
   const current = structuredClone(config);
   const versions = { core: '1.14.0', outbox: '1.14.0', platform: '1.14.0' };
   const report = () => profileCapabilities(current, versions, true);
+  assert.equal(report().operatorOutbox.access, 'read_only');
+  assert.equal(report().operatorOutbox.preview, 'starter_template_preview_unavailable');
+  assert.equal(report().operatorOutbox.replay, 'starter_outbox_read_only');
   const first = current.offer.products[0]!;
   current.offer.products = [
     { ...first, sku: 'A', permittedPurchaseModes: ['one_time'] },
