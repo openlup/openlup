@@ -583,7 +583,9 @@ if (command === 'refusals') {
             if (result.renewalAttachment !== 'complete') process.exitCode = 1;
           } else {
             const { runCheckoutRecovery } = await import('./host/paid-mail.ts');
-            process.stdout.write(JSON.stringify(await runCheckoutRecovery({ executor: pool, config, publicOrigin })) + '\n');
+            const { composeStoreEmail } = await import('./host/native-composition.ts');
+            const delivery = await composeStoreEmail(connectionString, pool, { env });
+            process.stdout.write(JSON.stringify(await runCheckoutRecovery({ executor: pool, config, publicOrigin, delivery })) + '\n');
           }
         } finally { await pool.end(); }
       } else {

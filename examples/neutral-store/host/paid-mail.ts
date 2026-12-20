@@ -1,5 +1,6 @@
+import { checkoutContact, signedBody } from './order-mail.ts';
 import { isPolish, resolveLocale as configuredLocale } from '../shared/locales.ts';
-import { createPostgresBuyerCheckoutLinkPort, createPostgresCheckoutRecoveryWaves, createPostgresOperatorCheckoutLinkStore, createOutboxCheckoutRecoveryEmailHandler, createOutboxCheckoutExpiredEmailHandler } from '@openlup/platform/commerce/server';
+import { hashCheckoutRecoveryToken, createPostgresBuyerCheckoutLinkPort, createPostgresCheckoutRecoveryWaves, createPostgresOperatorCheckoutLinkStore, createOutboxCheckoutRecoveryEmailHandler, createOutboxCheckoutExpiredEmailHandler, createOutboxPaymentFailedEmailHandler } from '@openlup/platform/commerce/server';
 import type { OrderPaymentLifecyclePort } from '@openlup/platform/commerce';
 import { createPostgresPlatformJobRunLedger } from '@openlup/platform/job-ledger';
 import { createCheckoutRecoveryWaveJob } from '@openlup/platform/composition';
@@ -26,6 +27,14 @@ import type { StoreEmailDelivery } from './email-delivery.ts';
 import { createPaidMailArtifacts, paidMailKey, type PaidMailArtifactV1 } from './paid-mail-artifact.ts';
 import { createPrivateCapture, type PrivateCapture } from './private-capture.ts';
 import { resolveOrderDestinationSubdivision } from './us-exclusive-tax.ts';
+
+// The installed trigger spells this differently from the single-l accounting event.
+const cancellation = 'commerce.order.cancelled';
+const knownEventTypes = [...PLATFORM_EVENT_VOCABULARY.map(entry => entry.eventType), cancellation];
+
+// Replacement orders keep their own settlement and bearer. Only the contact follows the recovery root.
+const contactOrder = `JOIN public.commerce_orders root ON root.id=COALESCE(o.recovery_root_order_id,o.id)
+  AND root.client_id=o.client_id AND root.recovery_root_order_id IS NULL`;
 
 export interface RenewalReceiptFormatInput {
   locale: Locale;
@@ -105,7 +114,8 @@ const refuse = async (): Promise<never> => { throw new Error('starter_paid_mail_
 export function createPaidMailHost(input: { executor: SqlExecutor; config: StoreConfig; capture?: PrivateCapture; publicOrigin?: string; delivery?: StoreEmailDelivery }) {
   const { executor, config } = input;
   assertRenewalConfig(config.renewal, config.market.locales);
-  const artifacts = createPaidMailArtifacts(input.capture ?? createPrivateCapture());
+  const capture = input.capture ?? createPrivateCapture();
+  const artifacts = createPaidMailArtifacts(capture);
   const notices = config.renewal.notices;
   const publicOrigin = input.publicOrigin ?? config.publicOrigin ?? 'http://127.0.0.1:4319';
   const resolveLocale = (country: string | null | undefined): Locale =>
@@ -118,10 +128,10 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
       return { email: String(row.email), firstName: text(row.first_name), country: text(row.country) };
     },
   };
-  const linesPort: OrderPaidLinesPort = {
+  const linesFor = (selectLocale: (locale: Locale) => void): OrderPaidLinesPort => ({
     async read(orderUuid) {
-      const order = (await executor.query(`SELECT o.currency_code,o.total_amount_minor,COALESCE(o.tax_minor,0) AS tax_minor,o.metadata,c.country
-        FROM public.commerce_orders o LEFT JOIN public.clients c ON c.id=o.client_id WHERE o.id=$1::uuid`, [orderUuid])).rows[0];
+      const order = (await executor.query(`SELECT o.currency_code,o.total_amount_minor,COALESCE(o.tax_minor,0) AS tax_minor,o.metadata,c.country,c.email,root.id AS contact_id
+        FROM public.commerce_orders o ${contactOrder} JOIN public.clients c ON c.id=o.client_id WHERE o.id=$1::uuid`, [orderUuid])).rows[0];
       if (!order || !text(order.currency_code)) return null;
       const rows = (await executor.query(`SELECT quantity,line_ordinal,source_line_ordinal,line_amount_minor,catalog_line_amount_minor,
         promotion_discount_allocated_minor FROM public.commerce_order_items
@@ -133,7 +143,9 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
         ? (record(cycleSnapshot.orderSnapshot).lines as unknown[]) : [];
       const snapshots = Array.isArray(draft.lines) ? draft.lines : [];
       const accepted = purchaseReceipt(draft).purchaseLines;
-      const locale = resolveLocale(accepted ? text(order.country) : null);
+      const original = await checkoutContact(capture, String(order.contact_id), String(order.email));
+      const locale = configuredLocale(original?.locale ?? resolveLocale(text(order.country)), config.market);
+      selectLocale(locale);
       const lines = rows.map(row => {
         const index = Number(row.source_line_ordinal ?? row.line_ordinal) - 1;
         const snapshot = record(snapshots[index]);
@@ -153,11 +165,12 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
       const taxMinor = persistedTax > 0 ? persistedTax : fallbackTax;
       return { currency: String(order.currency_code),
         subtotalMinor: lines.reduce((sum, line) => sum + line.lineTotalMinor, 0),
-        discountMinor: rows.reduce((sum, row) => sum + amount(row.promotion_discount_allocated_minor ?? 0), 0),
+        discountMinor: rows.reduce((sum, row) => sum + amount(row.promotion_discount_allocated_minor ?? 0), 0)
+          + amount(record(record(draft.totals).shippingDiscountGross).amountMinor ?? 0),
         ...(taxMinor > 0 ? { taxMinor } : {}),
         totalMinor: amount(order.total_amount_minor), lines };
     },
-  };
+  });
   const emailPort: TransactionalEmailPort<Locale> = {
     async findExistingSend(template, eventId) {
       if (template !== OUTBOX_ORDER_PAID_TEMPLATE_SLUG) return refuse();
@@ -174,9 +187,15 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
       const key = paidMailKey(send.outboxEventId);
       if (!await artifacts.read(key)) {
         const orderUuid = uuidFromOrderRef(send.orderId);
-        const order = (await executor.query('SELECT client_id,metadata FROM public.commerce_orders WHERE id=$1::uuid', [orderUuid])).rows[0];
+        const order = (await executor.query(`SELECT o.client_id,o.metadata,o.currency_code,root.id AS contact_id,
+          COALESCE((SELECT sum(a.amount_minor) FROM public.commerce_order_adjustments a
+            WHERE a.order_id=o.id AND a.kind='shipping_charge'),0) AS shipping_minor
+          FROM public.commerce_orders o ${contactOrder} JOIN public.clients c ON c.id=o.client_id
+          WHERE o.id=$1::uuid AND c.email=$2 AND o.paid_at IS NOT NULL`, [orderUuid, send.to])).rows[0];
         if (!order?.client_id) throw new Error('starter_paid_mail_identity_unavailable');
-        const locale = configuredLocale(send.locale ?? notices.locale, config.market), copy = notices.copy[locale].paid;
+        const original = await checkoutContact(capture, String(order.contact_id), send.to);
+        const locale = configuredLocale(original?.locale ?? send.locale ?? notices.locale, config.market), copy = notices.copy[locale].paid;
+        const shippingLabel = formatCurrencyMinor(amount(order.shipping_minor), { currency: String(order.currency_code), locale });
         const metadata = record(order.metadata);
         const draft = record(metadata.orderDraftSnapshot);
         const cycleSnapshot = record(metadata.cycleSnapshot);
@@ -196,9 +215,7 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
         const renewalOrder = isRenewal
           ? (await executor.query(`SELECT o.currency_code,o.renewal_operation_id,
             c.subscription_id,s.cadence_days,
-            to_char(s.next_cycle_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS next_cycle_at,
-            COALESCE((SELECT sum(a.amount_minor) FROM public.commerce_order_adjustments a
-              WHERE a.order_id=o.id AND a.kind='shipping_charge'),0) AS shipping_minor
+            to_char(s.next_cycle_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS next_cycle_at
             FROM public.commerce_orders o
             LEFT JOIN public.subscription_cycles c ON c.id=o.subscription_cycle_id
             LEFT JOIN public.subscriptions s ON s.id=c.subscription_id
@@ -206,11 +223,9 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
           : undefined;
         let subject = copy.subject;
         let bodyText: string;
-        if (isRenewal && text(renewalOrder?.subscription_id)) {
+        if (!send.totals || (isRenewal && !text(renewalOrder?.subscription_id))) throw new Error('starter_paid_mail_identity_unavailable');
+        if (isRenewal) {
           const subscriptionId = String(renewalOrder!.subscription_id);
-          const shippingMinor = amount(renewalOrder!.shipping_minor ?? 0);
-          const currencyCode = text(renewalOrder!.currency_code) ?? config.market.currency;
-          const shippingLabel = shippingMinor > 0 ? formatCurrencyMinor(shippingMinor, { currency: currencyCode, locale }) : null;
           const subdivisionCode = await resolveOrderDestinationSubdivision(executor, orderUuid, subscriptionId).catch(() => null);
           const formatted = formatRenewalReceiptEmail({
             locale,
@@ -223,7 +238,7 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
             shippingLabel,
             taxLabel: send.totals?.taxLabel ?? null,
             subdivisionCode,
-            totalLabel: send.totals?.totalLabel ?? formatCurrencyMinor(0, { currency: currencyCode, locale }),
+            totalLabel: send.totals.totalLabel,
             nextCycleAt: text(renewalOrder!.next_cycle_at),
             publicOrigin,
             copy,
@@ -238,6 +253,7 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
             ...send.items.map(item => `${item.name} — ${copy.quantity}: ${item.quantity} — ${item.lineTotalLabel}`)];
           if (send.totals?.subtotalLabel != null) body.push(`${copy.subtotal}: ${send.totals.subtotalLabel}`);
           if (send.totals?.discountLabel != null) body.push(`${copy.discount}: ${send.totals.discountLabel}`);
+          body.push(`${isPolish(locale) ? 'Dostawa' : 'Shipping'}: ${shippingLabel}`);
           if (send.totals?.taxLabel != null) body.push(`${taxCopy}: ${send.totals.taxLabel}`);
           if (send.totals) body.push(`${copy.total}: ${send.totals.totalLabel}`);
           if (send.parcelNote) body.push(send.parcelNote);
@@ -248,11 +264,11 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
         const message: PaidMailArtifactV1 = { schemaVersion: 1, kind: 'order_paid', messageKey: key,
           outboxEventId: send.outboxEventId, orderId: send.orderId, recipient: send.to,
           recipientReference: `client:${order.client_id}`, templateReference: `template:${OUTBOX_ORDER_PAID_TEMPLATE_SLUG}:${locale}`,
-          locale, subject, body: bodyText };
-        const capture = () => artifacts.writeOnce(key, message);
-        if (!input.delivery) await capture();
+          locale, subject, body: signedBody(config, bodyText) };
+        const write = () => artifacts.writeOnce(key, message);
+        if (!input.delivery) await write();
         else {
-          const result = await input.delivery.send(message, capture, send.signal);
+          const result = await input.delivery.send(message, write, send.signal);
           if (result.state !== 'accepted' && result.state !== 'captured') {
             return { ok: false, messageId: null, httpStatus: 0,
               providerError: 'starter_paid_mail_' + result.state, aborted: send.signal.aborted };
@@ -266,28 +282,42 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
     sendOrderCanceledNotice: refuse, sendOrderRefundedNotice: refuse, sendShipmentDispatchedNotice: refuse,
     sendShipmentDeliveredNotice: refuse, sendShipmentExceptionNotice: refuse,
   };
-  const runtime: Parameters<typeof createOutboxOrderPaidEmailHandler<Locale>>[0]['runtime'] = {
-    resolveLocale, genericItemLabel: locale => notices.copy[locale].paid.item,
-    formatMoney: (amountMinor, currency) => formatCurrencyMinor(amountMinor, { currency, locale: resolveLocale(null) }),
-    presentPaidOrder: () => null,
-    parseOutboxPayload: (schema, payload) => {
-      const parsed = schema.safeParse(payload);
-      return parsed.success ? { ok: true, data: parsed.data }
-        : { ok: false, outcome: { kind: 'discard', reason: 'invalid_payload' } };
-    },
-    mapSendOutcome: outcome => outcome.ok
-      ? { kind: 'processed', detail: { email: input.delivery?.mode === 'test' ? 'accepted' : 'captured' } }
-      : { kind: 'retry', reason: outcome.providerError ?? 'starter_paid_mail_unavailable' },
-  } satisfies Pick<CommerceEmailRuntime<Locale>, 'resolveLocale' | 'genericItemLabel' | 'formatMoney' | 'presentPaidOrder' | 'parseOutboxPayload' | 'mapSendOutcome'>;
+  // The installed formatter takes only amount and currency. Scope its locale to one dispatch
+  // so concurrent orders cannot borrow each other's language, and dedupe still precedes all reads.
+  const describeParcel = composeSizedPaidEmailNote(executor, config);
+  const confirmation = () => {
+    let locale = resolveLocale(null);
+    const linesPort = linesFor(selected => { locale = selected; });
+    const runtime: Parameters<typeof createOutboxOrderPaidEmailHandler<Locale>>[0]['runtime'] = {
+      resolveLocale: () => locale, genericItemLabel: language => notices.copy[language].paid.item,
+      formatMoney: (amountMinor, currency) => formatCurrencyMinor(amountMinor, { currency, locale }),
+      presentPaidOrder: () => null,
+      parseOutboxPayload: (schema, payload) => {
+        const parsed = schema.safeParse(payload);
+        return parsed.success ? { ok: true, data: parsed.data }
+          : { ok: false, outcome: { kind: 'discard', reason: 'invalid_payload' } };
+      },
+      mapSendOutcome: outcome => outcome.ok
+        ? { kind: 'processed', detail: { email: input.delivery?.mode === 'test' ? 'accepted' : 'captured' } }
+        : { kind: 'retry', reason: outcome.providerError ?? 'starter_paid_mail_unavailable' },
+    };
+    return createOutboxOrderPaidEmailHandler({ runtime, emailPort, recipientPort, linesPort, describeParcel });
+  };
+  const paid: ReturnType<typeof confirmation> = { ...confirmation(), async handle(row, signal) {
+    // Only the canonical per-order producer can initiate a receipt, even with a second event ID.
+    if (row.aggregate_type !== 'commerce_order' || row.payload.orderUuid !== row.aggregate_id
+      || row.payload.orderId !== 'order_' + row.aggregate_id || row.idempotency_key !== 'order_paid_email:' + row.aggregate_id)
+      return { kind: 'discard', reason: 'invalid_paid_order_event' };
+    return confirmation().handle(row, signal);
+  } };
   const registry = createOutboxDispatchRegistry({ uniqueRegistry, fulfillmentEnabled: false,
-    extraHandlers: [createOutboxOrderPaidEmailHandler({ runtime, emailPort, recipientPort, linesPort,
-      describeParcel: composeSizedPaidEmailNote(executor, config) })] });
+    extraHandlers: [paid] });
   return { emailPort, registry, async run() {
     const mode = input.delivery?.mode;
     return runOutboxDispatchWorker({ store: createPostgresOutboxStore(executor), registry,
       beforeBatch: async () => mode === 'disabled' || mode === 'unavailable'
         ? { allowed: false, reason: 'starter_paid_mail_' + mode } : { allowed: true },
-      knownEventTypes: PLATFORM_EVENT_VOCABULARY.map(entry => entry.eventType),
+      knownEventTypes,
       config: { ...readOutboxDispatchConfig({}), batchSize: config.renewal.batchLimit, softBudgetMs: 15_000 },
       logger: { warn: () => {}, error: () => {} } });
   } };
@@ -300,7 +330,7 @@ export function checkoutRecoveryIsFinal(input: { reminderHours: number; stage?: 
 }
 
 export async function runCheckoutRecovery(input: { executor: import('pg').Pool; config: StoreConfig; publicOrigin: string;
-  capture?: PrivateCapture; now?: string; enabled?: boolean }) {
+  capture?: PrivateCapture; now?: string; enabled?: boolean; delivery?: StoreEmailDelivery }) {
   const { executor, config } = input, at = input.now ?? new Date().toISOString(), schedule = checkoutRecoverySchedule;
   const policy = checkoutWavePolicy;
   const waves = createPostgresCheckoutRecoveryWaves(executor, policy);
@@ -332,28 +362,64 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
       subscriptionActivationAbandoned: row.metadata?.subscriptionActivation === 'abandoned' } : null;
   } };
   const key = (eventId: string) => `checkout-mail:${eventId}`;
-  const send = async (send: { to: string; orderId: string; recoveryToken?: string | null; outboxEventId: string; locale?: Locale; signal: AbortSignal; linkSource?: string }, expired: boolean, final = false) => {
+  const existing = async (eventId: string) => {
+    const prior = await input.delivery?.read(key(eventId));
+    if (prior && prior.state !== 'accepted') throw new Error('starter_checkout_mail_' + prior.state);
+    return !!prior || await capture.read(key(eventId)) !== null;
+  };
+  type CheckoutNotice = 'checkout_recovery' | 'checkout_expired' | 'payment_failed' | 'order_cancelled';
+  const send = async (send: { to: string; orderId: string; recoveryToken?: string | null; outboxEventId: string;
+    locale?: Locale; signal: AbortSignal; linkSource?: string }, kind: CheckoutNotice, final = false) => {
     send.signal.throwIfAborted();
-    const language = configuredLocale(send.locale ?? locale(null), config.market), selected = copy[language];
-    const url = new URL(routes.completion[language], input.publicOrigin);
+    const id = uuidFromOrderRef(send.orderId);
+    const order = (await executor.query(`SELECT o.currency_code,o.total_amount_minor,i.channel_key,root.id AS contact_id
+      FROM public.commerce_orders o ${contactOrder} JOIN public.clients c ON c.id=o.client_id
+      LEFT JOIN LATERAL (SELECT channel_key FROM public.commerce_settlement_intents WHERE order_id=o.id
+        ORDER BY updated_at DESC,id DESC LIMIT 1) i ON true WHERE o.id=$1 AND c.email=$2
+        AND ($3::text IS NULL OR EXISTS (SELECT 1 FROM public.commerce_checkout_recovery_tokens t
+          WHERE t.order_id=o.id AND t.client_id=o.client_id AND t.token_hash=$3 AND t.revoked_at IS NULL
+          AND t.expires_at>clock_timestamp()))`, [id, send.to, send.recoveryToken ? hashCheckoutRecoveryToken(send.recoveryToken) : null])).rows[0];
+    if (!order) throw new Error('starter_checkout_mail_identity_changed');
+    const original = await checkoutContact(capture, order.contact_id, send.to);
+    const language = configuredLocale(original?.locale ?? send.locale ?? locale(null), config.market), selected = copy[language];
+    const labels = config.renewal.notices.copy[language];
+    if (send.recoveryToken && input.delivery?.mode === 'test') {
+      if (!original || original.origin !== input.publicOrigin) throw new Error('starter_checkout_mail_origin_unavailable');
+      if (typeof original.channelKey !== 'string' || !original.channelKey.trim())
+        throw new Error('starter_checkout_mail_channel_unavailable');
+    }
+    if (send.recoveryToken && original?.channelKey && order.channel_key !== original.channelKey)
+      throw new Error('starter_checkout_mail_identity_changed');
+    const origin = typeof original?.origin === 'string' ? original.origin : input.publicOrigin;
+    const url = new URL(routes.completion[language], origin);
     if (send.recoveryToken) url.searchParams.set('token', send.recoveryToken);
     if (send.linkSource) url.searchParams.set('source', send.linkSource);
     const messageKey = key(send.outboxEventId);
-    if (!await capture.read(messageKey)) await capture.writeOnce(messageKey, { schemaVersion: 1,
-      kind: expired ? 'checkout_expired' : 'checkout_recovery', outboxEventId: send.outboxEventId,
-      orderId: send.orderId, recipient: send.to, locale: language,
-      subject: expired ? selected.checkoutExpiredSubject : final ? selected.checkoutFinalSubject : selected.checkoutFirstSubject,
-      body: [expired ? selected.checkoutExpiredBody : selected.checkoutMailBody, ...(send.recoveryToken ? [url.href] : [])].join('\n'),
-      recoveryUrl: send.recoveryToken ? url.href : null });
-    if (!await capture.read(messageKey)) throw new Error('starter_private_capture_unavailable');
+    const subject = kind === 'order_cancelled' ? (isPolish(language) ? 'Zamówienie anulowane' : 'Order cancelled')
+      : kind === 'payment_failed' ? selected.guidanceTitle : kind === 'checkout_expired' ? selected.checkoutExpiredSubject
+        : final ? selected.checkoutFinalSubject : selected.checkoutFirstSubject;
+    const body = signedBody(config, [subject, `${labels.paid.order}: ${send.orderId}`,
+      `${labels.amount}: ${formatCurrencyMinor(amount(order.total_amount_minor), { currency: order.currency_code, locale: language })}`,
+      ...(send.recoveryToken ? [kind === 'checkout_expired' ? selected.checkoutExpiredBody : selected.checkoutMailBody, url.href] : [])].join('\n'));
+    const message = { schemaVersion: 1, kind, messageKey, outboxEventId: send.outboxEventId,
+      templateReference: `template:${kind}:${language}`, orderId: send.orderId, recipient: send.to, locale: language,
+      subject, body, recoveryUrl: send.recoveryToken ? url.href : null };
+    const write = () => capture.writeOnce(messageKey, message);
+    if (!input.delivery) await write();
+    else {
+      const result = await input.delivery.send(message, write, send.signal);
+      if (result.state !== 'accepted' && result.state !== 'captured') return { ok: false, messageId: null,
+        httpStatus: 0, providerError: 'starter_checkout_mail_' + result.state, aborted: send.signal.aborted };
+    }
     return { ok: true, messageId: messageKey, httpStatus: 200, providerError: null, aborted: false };
   };
   const email: TransactionalEmailPort<Locale> = {
-    findExistingSend: async (_template, eventId) => await capture.read(key(eventId)) !== null,
-    sendCheckoutRecovery: sendInput => send(sendInput, false, checkoutRecoveryIsFinal(sendInput)),
-    sendCheckoutExpiredNotice: sendInput => send(sendInput, true),
+    findExistingSend: async (_template, eventId) => existing(eventId),
+    sendCheckoutRecovery: value => send(value, 'checkout_recovery', checkoutRecoveryIsFinal(value)),
+    sendCheckoutExpiredNotice: value => send(value, 'checkout_expired'),
+    sendPaymentFailedNotice: value => send(value, 'payment_failed'),
     sendReturnApprovedNotice: refuse, sendReturnRejectedNotice: refuse, sendOrderConfirmation: refuse,
-    sendOrderPaidConfirmation: refuse, sendPaymentFailedNotice: refuse, sendOrderCanceledNotice: refuse,
+    sendOrderPaidConfirmation: refuse, sendOrderCanceledNotice: refuse,
     sendOrderRefundedNotice: refuse, sendShipmentDispatchedNotice: refuse, sendShipmentDeliveredNotice: refuse,
     sendShipmentExceptionNotice: refuse,
   };
@@ -361,12 +427,18 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
     resolveLocale: locale, formatMoney: (amount, currency) => `${currency} ${amount}`,
     parseOutboxPayload: (schema, payload) => { const parsed = schema.safeParse(payload); return parsed.success
       ? { ok: true, data: parsed.data } : { ok: false, outcome: { kind: 'discard', reason: 'invalid_payload' } }; },
-    mapSendOutcome: outcome => outcome.ok ? { kind: 'processed' } : { kind: 'retry', reason: 'checkout_capture_failed' },
+    mapSendOutcome: outcome => outcome.ok ? { kind: 'processed' } : { kind: 'retry', reason: outcome.providerError ?? 'checkout_capture_failed' },
   };
   const automatic = createOutboxCheckoutRecoveryEmailHandler({ runtime,
     emailPort: withCheckoutRecoverySendEvidence(email, waves), recipientPort: recipients, lifecyclePort: lifecycle });
   const operator = createOutboxCheckoutRecoveryEmailHandler({ runtime, emailPort: email, recipientPort: recipients, lifecyclePort: lifecycle });
   const expiredHandler = createOutboxCheckoutExpiredEmailHandler({ runtime, emailPort: email, recipientPort: recipients, lifecyclePort: lifecycle });
+  const failedHandler = createOutboxPaymentFailedEmailHandler({ runtime, emailPort: email, recipientPort: recipients, lifecyclePort: lifecycle });
+  const checked = (handler: typeof expiredHandler): typeof expiredHandler => ({ ...handler, async handle(row, signal) {
+    if (row.aggregate_type !== 'commerce_order' || row.payload.orderUuid !== row.aggregate_id
+      || row.payload.orderId !== 'order_' + row.aggregate_id) return { kind: 'discard', reason: 'invalid_checkout_event' };
+    return handler.handle(row, signal);
+  } });
   const registry = uniqueRegistry([
     { ...automatic, async handle(row, signal) {
       const operatorIssued = row.metadata.source === 'admin_payment_link';
@@ -378,12 +450,28 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
         ? { kind: 'retry' as const, reason: gate.reason }
         : { kind: 'processed' as const, detail: { skipped: gate.reason ?? 'not_authorized' } };
       // Reclaimed automatic mail must restore confirmed evidence even when the private send already exists.
-      if (!operatorIssued && !buyerRequested && await capture.read(key(row.id))) await waves.recordConfirmedSend(row.id, key(row.id));
+      if (!operatorIssued && !buyerRequested && await existing(row.id)) await waves.recordConfirmedSend(row.id, key(row.id));
       return (operatorIssued || buyerRequested ? operator : automatic).handle(row, signal);
-    } }, expiredHandler,
+    } }, checked(expiredHandler), checked(failedHandler),
+    { eventType: cancellation, timeoutMs: 10_000, async handle(row, signal) {
+      const id = row.aggregate_id;
+      if (row.aggregate_type !== 'commerce_order' || row.payload.orderUuid !== id || row.idempotency_key !== 'order_cancelled:' + id
+        || row.metadata.source !== 'commerce_order_emit_cancelled_notification') return { kind: 'discard', reason: 'invalid_cancellation' };
+      if (await existing(row.id)) return { kind: 'processed', detail: { dedupe: 'email_already_sent' } };
+      const fact = (await executor.query(`SELECT 1 FROM public.commerce_orders WHERE id=$1 AND status='cancelled'
+        AND cancelled_at IS NOT NULL AND paid_at IS NOT NULL AND metadata->>'suppressOrderCanceledEmail' IS DISTINCT FROM 'true'`, [id])).rows[0];
+      if (!fact) return { kind: 'processed', detail: { skipped: 'order_not_cancelled' } };
+      const recipient = await recipients.resolve(id, signal);
+      if (!recipient) return { kind: 'processed', detail: { skipped: 'recipient_unresolved' } };
+      return runtime.mapSendOutcome(await send({ to: recipient.email, orderId: 'order_' + id,
+        outboxEventId: row.id, signal, locale: locale(recipient.country) }, 'order_cancelled'));
+    } },
   ]);
+  const mode = input.delivery?.mode;
   const delivered = await runOutboxDispatchWorker({ store: createPostgresOutboxStore(executor), registry,
-    knownEventTypes: PLATFORM_EVENT_VOCABULARY.map(entry => entry.eventType),
+    beforeBatch: async () => mode === 'disabled' || mode === 'unavailable'
+      ? { allowed: false, reason: 'starter_checkout_mail_' + mode } : { allowed: true },
+    knownEventTypes,
     config: { ...readOutboxDispatchConfig({}), batchSize: schedule.batchSize, softBudgetMs: schedule.softBudgetMs }, logger: { warn: () => {}, error: () => {} } });
-  return { enqueued, expired, initial, reconciled, delivered };
+  return { enqueued, expired, initial, reconciled, delivered, ...(mode ? { emailMode: mode } : {}) };
 }
