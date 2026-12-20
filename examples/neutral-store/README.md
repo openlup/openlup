@@ -191,6 +191,19 @@ input commits; never regenerate the lock or silently switch to local candidates.
 
 ## Contributor candidate workflow
 
+For an upgrade rehearsal, use an extraction created by `extract.mjs` with
+`--mode candidate`, the matching set version, source revision, manifest and
+qualified lockfile. Keep all three local archives available. In that extraction,
+run `npm ci`, then replace `X.Y.Z` with the set version and run
+`./lifecycle upgrade --root /path/to/store --to X.Y.Z --candidate "$PWD" --rehearse`.
+
+The temporary copy uses the candidate lock when dependency pins match.
+For custom pins, retain the store's npm v3 lock.
+The rehearsal resolves the store dependencies with the three candidate records
+and checks their paths and SHA-512 identities before running client proof.
+If resolution fails, review npm diagnostics and the store pins, then retry with
+the complete extraction. The source store stays unchanged.
+
 From this checkout's root, using Node.js 24 and npm 11.19.0 after installing the
 root dependencies and building the packages, run:
 
@@ -213,7 +226,9 @@ Known price refusals explain the repair through the allowlist in
 `owned/quote-copy.ts`; unknown failures remain generic. Refreshing withholds the
 previous price, including when a superseded success arrives after a failure.
 
-From the repository root, candidate extraction preserves local tarball pins:
+For local development, the default extraction and `./lifecycle candidate` preserve
+local tarball pins. This legacy workflow lacks the qualified origin and lock
+digest required for an upgrade rehearsal. Start at the repository root.
 
 ```sh
 node examples/neutral-store/extract.mjs ../candidate-store

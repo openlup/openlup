@@ -63,6 +63,11 @@ monorepo instead, and this file does not apply there.
   release authority apply only inside the OpenLup monorepo.
 - **Your brand, copy, catalogue, local policy and provider choices** live in this application,
   never in an installed package.
+- **Place a bundle on a product page.** With selection v2 and `offer.bundleOffers` in
+  `owned/store.config.ts`, add `productBundleCodes?(sku: string): readonly string[]` to
+  `CustomizationFragments` in `owned/fragments.ts`. Implement it on `fragments` with the
+  configured codes for that SKU and `[]` elsewhere. Use the managed cart and checkout.
+  Buy from `/products/<slug>` at 320 and 1280 px. Select `?sku=` for variants.
 <!-- END:openlup-agent-rules -->
 
 ## This application
@@ -80,7 +85,6 @@ and limits. `npm run build` then `npm start` remains the ordinary one-shot previ
 | --- | --- | --- |
 | Brand, copy, media, offer or cadence | `owned/store.config.ts`, `owned/copy.ts`, `public/media/`; start at `node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md` | `npm test`, `npm run typecheck`, `npm run build`; add new media to `ownership.json` |
 | Languages and default | `market.locales` and `market.defaultLocale` from `owned/market.config.ts`, composed in `owned/store.config.ts`; supply every configured locale in owned copy | `test/locales.test.ts`; startup names missing copy keys/locales and refuses unsupported locales (currently only `en` and `pl`) |
-| Bundle on a product detail page | Set `offer.purchaseSelectionVersion = 2` and configure `offer.bundleOffers` in `owned/store.config.ts`. In `owned/fragments.ts` add `productBundleCodes?(sku: string): readonly string[]` to `CustomizationFragments` and implement `productBundleCodes(sku)` on `fragments`. Return the card codes for this SKU and `[]` otherwise. The managed client reuses its cart and checkout. | Buy from `/products/<slug>` at 320 and 1280 px. Select `?sku=` for variants. A catalogue purchase alone leaves the detail page untested. |
 | Product, offer or checkout presentation | The fragments in `owned/fragments.ts` | Typecheck and build, then relevant browser proof |
 | Edit cutoff for new subscriptions | `subscriptionCreation.editWindowHours` in `owned/store.config.ts` (default 72, integer 1–720) | `test/subscription-creation.test.ts`; startup code `starter_subscription_creation_invalid`; frozen on new rows, existing subscriptions unchanged |
 | Subscription cadence, SKU and quantity admission | `subscriptionOffers` in `owned/store.config.ts`; `shared/policy.ts` owns the typed set/range helper | `test/subscription-offer.test.ts`, `test/offer.test.ts`, editor and checkout witnesses; keep managed files unchanged |
