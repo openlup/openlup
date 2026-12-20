@@ -883,18 +883,22 @@ it('delivers only the critical case reference to the configured operator once', 
   }
 }, 30000);
 
-it.each(['refused', 'unknown'])('retires a changed recipient after email outcome %s without blocking the next confirmation', async outcome => {
+it.each([
+  ['refused', 'event', 3],
+  ['unknown', 'event', 1],
+  ['unknown', 'reminder', 5],
+] as const)('retires a changed recipient after email outcome %s for %s without blocking the next confirmation', async (outcome, source, index) => {
   await retire();
   const { subscriptionId, clientId } = await active();
   const original = (await runtime.query('SELECT email FROM public.clients WHERE id=$1', [clientId])).rows[0].email;
   const updated = randomUUID() + '@example.invalid';
-  // Sort these two events ahead of unrelated work from the shared installation.
-  const first = '00000000-0000-4000-8000-00000000000' + (outcome === 'refused' ? '3' : '1');
-  const second = '00000000-0000-4000-8000-00000000000' + (outcome === 'refused' ? '4' : '2');
+  // Sort these two notices ahead of unrelated work from the shared installation.
+  const first = '00000000-0000-4000-8000-00000000000' + index;
+  const second = '00000000-0000-4000-8000-00000000000' + (index + 1);
   await admin.query(`INSERT INTO public.subscription_events(id,subscription_id,event_type,idempotency_key,payload)
     SELECT id,$1,'subscription.customer_self_service.change_shipping_address',id::text,'{"outcome":"applied"}'
-    FROM unnest($2::uuid[]) AS id`, [subscriptionId, [first, second]]);
-  const key = 'subscription-notice:event:' + first, next = 'subscription-notice:event:' + second;
+    FROM unnest($2::uuid[]) AS id`, [subscriptionId, source === 'reminder' ? [second] : [first, second]]);
+  const key = 'subscription-notice:' + source + ':' + first, next = 'subscription-notice:event:' + second;
   const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
   const dir = await mkdtemp(resolve('.context/scratch/notice-care-'));
   const capture = createPrivateCapture(dir);
@@ -914,7 +918,7 @@ it.each(['refused', 'unknown'])('retires a changed recipient after email outcome
       withTransaction: transaction, capture, email,
       // Model a crash after the email claim but before recording the native failure.
       receipts: outcome === 'unknown' ? { ...receipts, async recordFailed() { throw new Error('write_lost'); } } : receipts });
-    return api.createPostgresLifecycleMessages({ ...host, reconcileChanges: true,
+    return api.createPostgresLifecycleMessages({ ...host, reconcileChanges: true, requireUpcomingCharge: true,
       onError(context, error) { if (context.id === first) errors.push(error); },
       async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
     }).run(1);
@@ -923,6 +927,9 @@ it.each(['refused', 'unknown'])('retires a changed recipient after email outcome
     // The warning uses a separate lock and outbox, but shares the same frozen recipient.
     await admin.query("UPDATE public.subscriptions SET next_cycle_at=now()+interval '3 days' WHERE id=$1", [subscriptionId]);
     await admin.query("UPDATE public.subscription_method_states SET health_state='method_missing' WHERE subscription_id=$1", [subscriptionId]);
+    if (source === 'reminder') await admin.query(`INSERT INTO public.subscription_reminder_ledger(id,subscription_id,reminder_kind,reminder_day,renewal_at)
+      SELECT $2::uuid,id,'renewal_due_soon',(next_cycle_at AT TIME ZONE 'UTC')::date,next_cycle_at
+      FROM public.subscriptions WHERE id=$1`, [subscriptionId, first]);
     await run(original);
     const warning = (await runtime.query(`SELECT id FROM public.outbox_events WHERE aggregate_id=$1
       AND event_type='subscription.notice.at_risk' AND status='pending'`, [subscriptionId])).rows[0];

@@ -288,14 +288,18 @@ preserve `subscription_stock_wait:<case-id>:started` or `:resumed`.
 Look for `subscription.notice.suppressed` when a change or reminder becomes stale.
 The worker checks the recipient and delivery controls again after rendering.
 A package resize during enrollment rendering defers the confirmation until
-the next run. A paused enrollment omits the charge date. Address and package
-confirmations describe the accepted change even if the schedule moves.
+the next run. An eligible contact edit during rendering can also defer a
+staged confirmation. For an upcoming charge reminder, a changed recipient
+permanently stops that reminder instead. A paused enrollment omits the
+charge date. Address and package confirmations describe the accepted
+change even if the schedule moves.
 The worker suppresses a stale private capture before transport. If the
 mailbox changes after a recorded email attempt, it also stops dispatch
-under that key. Both cases record `notice_capture_obsolete` and count as
-failures for reconciliation. Check the original artifact, email receipt
-and native receipt before intervening. A crash can leave only the email
-receipt. Suppression cannot resolve an uncertain delivery attempt.
+under that key. With `reconcileChanges`, both cases record
+`notice_capture_obsolete` and count as failures for reconciliation, including
+for upcoming reminders with no native receipt. Check the original artifact,
+email receipt and native receipt before intervening. A crash can leave only
+the email receipt. Suppression cannot resolve an uncertain delivery attempt.
 If the receipt cannot be read, the worker retries the read on a later run.
 Keep receipts and private artifacts across retries and configuration changes.
 The account's owned read includes native winback status/refusal and receipt
@@ -324,8 +328,11 @@ active with the same future renewal time. If delivery stops after capture,
 a retry requires an identical message. After binding, the worker checks the
 exact renewal time, charge, items and recipient again before dispatch.
 If the saved message or those facts differ, the worker permanently stops
-dispatch for that reminder, even if the original terms return. Other
-reminders, including a new eligible date for this agreement, can proceed.
+dispatch for that reminder, even if the original terms return. A mismatch
+detected after binding records `renewal_capture_obsolete`. A host using
+`requireUpcomingCharge` alone also records that reason for an obsolete
+capture detected during binding. Other reminders, including a new eligible
+date for this agreement, can proceed.
 The suppression key survives outbox compaction. Its reason may be removed.
 A failed receipt remains available for reconciliation. A missing receipt
 does not establish whether an earlier attempt reached the recipient.

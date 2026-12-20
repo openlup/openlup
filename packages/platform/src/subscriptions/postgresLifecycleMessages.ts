@@ -386,7 +386,7 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
             try { command = await options.bind(notice, recipient); }
             catch (error) {
               if ((!reconciled && !upcoming) || !options.isObsoleteCapture?.(error)) throw error;
-              await suppress(upcoming ? "renewal_capture_obsolete" : "notice_capture_obsolete"); continue;
+              await suppress(reconciled ? "notice_capture_obsolete" : "renewal_capture_obsolete"); continue;
             }
             if (!upcoming && options.reconcileChanges && kind === "subscription.renewal_upcoming" &&
               !(await db.query(`SELECT id FROM public.subscriptions WHERE id=$1::uuid AND client_id=$2::uuid
@@ -413,6 +413,8 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
               // Dunning already froze the message and grant. Only staged notices can be rendered again.
               if (!contact || (!reconciled && contact.email !== recipient.email)) { await refusePolicy(); continue; }
               const changed = reconciled && !isDeepStrictEqual(contact, recipient);
+              // A projected reminder cannot refresh its recipient, even if the original details return.
+              if (changed && upcoming) { await suppress("renewal_capture_obsolete"); continue; }
               // A new mailbox needs its own consent check and must always bind again.
               if (contact.email !== recipient.email && (await db.query(
                 "SELECT public.communications_recipient_consent_state($1,$2::text[]) AS state",
