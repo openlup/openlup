@@ -12,7 +12,7 @@ const configuredWorkers = rawWorkers && /^[1-9]\d*$/u.test(rawWorkers)
 export default defineConfig({
   test: {
     environment: "node",
-    include: ["test/**/*.test.ts"],
+    include: ["test/**/*.{test,spec}.ts"],
     maxWorkers: configuredWorkers,
     coverage: {
       provider: "v8",
