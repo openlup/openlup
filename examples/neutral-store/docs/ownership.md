@@ -270,8 +270,9 @@ the suppression event and the current agreement before changing policy.
 
 Before capture, the starter locks the agreement and checks that it is still
 active with the same future renewal time. If delivery stops after capture,
-a retry requires an identical message. When the rendered content or email
-address changes before the first send, the worker records
+a retry requires an identical message. After binding, the worker checks the
+exact renewal time, charge, items and recipient again before dispatch.
+If the saved message or those facts differ, the worker records
 `renewal_capture_obsolete` for that reminder. The suppression is permanent
 even if the original terms return. Other reminders, including a new eligible
 date for this agreement, can proceed. Check the receipt before treating a

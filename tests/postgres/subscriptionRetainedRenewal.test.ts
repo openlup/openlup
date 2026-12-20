@@ -772,7 +772,8 @@ it("checks the exact due time before capture and refuses a stale unsent net esti
     const host = createLifecycleNoticeHost({ config, publicOrigin: "http://localhost:4319", capture, receipts, withTransaction: transaction });
     const attempts: string[] = [];
     let interrupt = true;
-    const run = (limit = 100, options: { omitClassifier?: boolean; afterSelection?: () => Promise<void> } = {}) => api.createPostgresLifecycleMessages({
+    const run = (limit = 100, options: { omitClassifier?: boolean; afterSelection?: () => Promise<void>;
+      beforeBind?: (key: string) => Promise<void>; afterBind?: () => Promise<void> } = {}) => api.createPostgresLifecycleMessages({
       ...(options.omitClassifier ? { delivery: host.delivery } : host), requireUpcomingCharge: true,
       async withSession(work) {
         const db = await runtime.connect();
@@ -791,7 +792,9 @@ it("checks the exact due time before capture and refuses a stale unsent net esti
         if (notice.messageKey === obsolete) {
           await admin.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at+interval '1 day' WHERE id=$1", [id]);
         }
+        await options.beforeBind?.(notice.messageKey);
         const result = await host.bind(notice, recipient);
+        await options.afterBind?.();
         if (interrupt) throw new Error("synthetic stop after capture");
         return result;
       },
@@ -810,9 +813,14 @@ it("checks the exact due time before capture and refuses a stale unsent net esti
     const quantity = (units: number) => admin.query("UPDATE public.subscription_renewal_term_lines SET quantity=$2 WHERE subscription_id=$1", [id, units]);
     await quantity(3);
     expect(await run(1, { omitClassifier: true })).toMatchObject({ failed: 1 });
+    await quantity(2);
     // Pause before the source lock. Another worker suppresses the mismatch, then serves the next agreement.
     await run(1, { afterSelection: async () => {
-      await run(1);
+      // The retry already projected the original quantity. Commit a same-date edit during binding.
+      await run(1, { beforeBind: async key => {
+        expect(key).toBe(current);
+        await quantity(3);
+      } });
       expect(await receipts.readReceipt(current)).toBeNull();
       await run(1);
       expect(await receipts.readReceipt(next)).toMatchObject({ state: "accepted" });
@@ -837,7 +845,6 @@ it("checks the exact due time before capture and refuses a stale unsent net esti
     await run();
     expect(attempts).toEqual([obsolete, current, current, current, next, fresh, fresh]);
 
-    // An email change invalidates a valid capture, but an attempted delivery still needs reconciliation.
     interrupt = true;
     const queueLater = async (subscription: string) => {
       await admin.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at+interval '1 day' WHERE id=$1", [subscription]);
@@ -846,19 +853,37 @@ it("checks the exact due time before capture and refuses a stale unsent net esti
       expect(await capture.read(key)).not.toBeNull();
       return key;
     };
+    // A change already visible on retry still goes through the host's immutable-capture classifier.
+    const changed = await queueLater(id);
+    await quantity(2);
+    interrupt = false;
+    await run();
+    expect(await receipts.readReceipt(changed)).toBeNull();
+    // A date change after the host releases the agreement lock also invalidates the bound command.
+    interrupt = true;
+    const rescheduled = await queueLater(id);
+    interrupt = false;
+    await run(100, { afterBind: async () => {
+      await admin.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at+interval '1 hour' WHERE id=$1", [id]);
+    } });
+    expect(await receipts.readReceipt(rescheduled)).toBeNull();
+    // An email change during binding invalidates a capture, but a prior attempt still needs reconciliation.
+    interrupt = true;
     const attempted = await queueLater(other.subscriptionId);
     await receipts.recordFailed({ idempotencyKey: attempted, commandFingerprint: "a".repeat(64), errorCode: "captured_delivery_failed" });
     const moved = await queueLater(id);
-    for (const subscription of [id, other.subscriptionId]) {
+    interrupt = false;
+    await run(100, { beforeBind: async key => {
+      const subscription = key === moved ? id : other.subscriptionId;
       await admin.query("UPDATE public.clients SET email=$2 WHERE id=(SELECT client_id FROM public.subscriptions WHERE id=$1)",
         [subscription, randomUUID() + "@example.invalid"]);
-    }
-    interrupt = false;
+    } });
     await run();
     expect(await receipts.readReceipt(moved)).toBeNull();
     expect(await receipts.readReceipt(attempted)).toMatchObject({ state: "failed", attemptCount: 1 });
     expect((await admin.query(`SELECT payload->>'sourceId' AS source FROM public.outbox_events
       WHERE aggregate_id=ANY($1::uuid[]) AND event_type='subscription.notice.suppressed' AND payload->>'reason'='renewal_capture_obsolete'
-      ORDER BY source`, [[id, other.subscriptionId]])).rows).toEqual([current, moved].sort().map(key => ({ source: key.split(":").at(-1) })));
+      ORDER BY source`, [[id, other.subscriptionId]])).rows)
+      .toEqual([current, changed, rescheduled, moved].sort().map(key => ({ source: key.split(":").at(-1) })));
   } finally { await receipts.close(); await rm(directory, { recursive: true, force: true }); }
 });

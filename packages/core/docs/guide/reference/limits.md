@@ -428,6 +428,11 @@ reminder records a suppression. The amount includes shipping and reflects
 the retained discount. For net pricing the amount excludes unsettled tax.
 Follow the account link to check which changes are still available.
 
+After binding and before dispatch, the worker checks the exact renewal
+time, projected charge including items, and current recipient again.
+If these no longer match, it suppresses the unsent reminder. A prior
+delivery attempt requires reconciliation and prevents this suppression.
+
 Hosts with immutable captures can also supply `isObsoleteCapture` to
 identify a bind error that proves the saved message or recipient changed
 before sending. With `requireUpcomingCharge` enabled and no prior receipt,
