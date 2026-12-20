@@ -663,6 +663,7 @@ describe("complete public CI", () => {
       'node --experimental-strip-types scripts/packages/guide-tutorial.ts --page packages/core/docs/guide/start/tutorial.md --packages "$RUNNER_TEMP/package-gates" --database-url "postgresql://postgres@127.0.0.1:$OPENLUP_PROOF_SERVICE_PORT/postgres"',
       "docker rm --force install-proof-postgres",
     ]);
+    expect(workflowJob("install-packages")).toContain("          fetch-depth: 0\n");
   });
   it("partitions complete root discovery across exactly ten independent runners and fails closed", () => {
     const prep = workflowJob("test-prep");

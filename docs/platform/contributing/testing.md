@@ -250,7 +250,7 @@ These local witnesses do not establish real-provider or hosted qualification.
 | Durable SQL behavior | `supabase/tests` for managed pgTAP; selected portable/installed DB conformance stays with its owning runner. |
 | Browser journey | Explicit Playwright/profile runner; not root Vitest. Follow the [subscription](../../../docs/platform/SUBSCRIPTION_REFERENCE.md) or [identity](../../../docs/platform/IDENTITY.md) owner. |
 
-The [root config](../../../vitest.config.ts) is the exact discovery inventory: it accepts `.test.ts`/`.spec.ts` in its Node roots, and `.test.tsx`/`.spec.tsx` in its DOM roots. Checkout helper discovery is narrowly `tests/preview/checkout/helpers/**/*.test.ts`. Prefer `.test` names consistent with adjacent files and boundary rules; in `packages/outbox/test` and `packages/platform/test` use `.test.ts` only, because their package-local configs collect only that suffix. Verify a new file appears with `list --filesOnly`; placement alone is not execution evidence.
+The [root config](../../../vitest.config.ts) is the exact discovery inventory: it accepts `.test.ts`/`.spec.ts` in its Node roots, and `.test.tsx`/`.spec.tsx` in its DOM roots. Checkout helper discovery is narrowly `tests/preview/checkout/helpers/**/*.test.ts`. Prefer `.test` names consistent with adjacent files and boundary rules; package-local configs in `packages/outbox` and `packages/platform` mirror the root `.test.ts`/`.spec.ts` suffix pattern under `test/`. Verify a new file appears with `list --filesOnly`; placement alone is not execution evidence.
 
 Use the smallest proof that can detect the failure:
 

@@ -530,6 +530,7 @@ export function writeTestScope({ output, eventName, eventPath, base, cwd, dedupP
       ? scopeFromLocal({ base, cwd })
       : scopeFromEvent({ eventName, event: JSON.parse(readFileSync(eventPath, 'utf8')), cwd });
   } catch { /* No exclusions on any event-read/selection error. */ }
+  const toolingCount = excluded.length;
   let dedupedCount = 0;
   if (dedupPackageTests) {
     try {
@@ -539,8 +540,12 @@ export function writeTestScope({ output, eventName, eventPath, base, cwd, dedupP
     } catch { /* Fail closed: run package tests in root shards if discovery fails. */ }
   }
   writeFileSync(output, excluded.length ? `${excluded.join('\n')}\n` : '');
-  const dedupNote = dedupedCount ? `, ${dedupedCount} package-gate tests deduplicated` : '';
-  console.log(`Test scope: ${excluded.length} bounded tooling files excluded (${base ?? eventName ?? 'origin/main'}${dedupNote}).`);
+  const scopeLabel = base ?? eventName ?? 'origin/main';
+  console.log(
+    dedupedCount
+      ? `Test scope: ${excluded.length} test files excluded (${scopeLabel}; ${toolingCount} bounded tooling, ${dedupedCount} package-gate tests deduplicated).`
+      : `Test scope: ${excluded.length} bounded tooling files excluded (${scopeLabel}).`,
+  );
   return excluded;
 }
 
