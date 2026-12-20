@@ -48,6 +48,10 @@ export function profileCapabilities(config: StoreConfig, versions: Versions, tim
   return {
     schemaVersion: 1, scope: 'local_profile', configuration: config.id,
     layout,
+    operatorOutbox: {
+      access: 'read_only', preview: 'starter_template_preview_unavailable', replay: 'starter_outbox_read_only',
+      next: 'Inspect event status in Communications. Check delivery separately with the provider.',
+    },
     customerAccount: {
       routes: account,
       clientDeclaration: proofPath,

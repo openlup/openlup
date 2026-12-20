@@ -94,6 +94,17 @@ test('preview a scoped test message offline and verify refusal and acknowledgeme
   assert.equal(requests, 0);
   const delivery = createStoreEmailDelivery({ receipts, env, createTransport });
   assert.equal(delivery.mode, 'test');
+  const explicit = createStoreEmailDelivery({ receipts, env: { OPENLUP_EMAIL_MODE: 'capture' }, createTransport });
+  for (const subject of ['Order received\n', 'Order received\r']) {
+    const localized = { ...message, subject };
+    for (const mailbox of [local, explicit]) {
+      const before: number = captures;
+      assert.deepEqual(await mailbox.send(localized, capture), { state: 'captured' });
+      assert.equal(captures, before + 1);
+    }
+    assert.deepEqual(await delivery.send(localized, capture), { state: 'refused' });
+    assert.equal(requests, 0);
+  }
   for (const recipient of ['other@example.test', message.recipient + ',other@example.test']) {
     assert.deepEqual(await delivery.send({ ...message, recipient }, capture), { state: 'refused' });
   }
@@ -126,7 +137,7 @@ test('preview a scoped test message offline and verify refusal and acknowledgeme
     assert.deepEqual(await delivery.send({ ...message, messageKey: 'preview:' + requests }, capture), { state });
   }
   assert.equal(requests, 4);
-  assert.equal(captures, 1);
+  assert.equal(captures, 5);
   assert.deepEqual(preview.sent[0], { from: env.OPENLUP_EMAIL_FROM, to: message.recipient, subject: message.subject,
     text: message.body, html: '<pre>Item &lt;one&gt; &amp; &lt;two&gt;</pre>',
     idempotencyKey: preview.sent[0]?.idempotencyKey });
