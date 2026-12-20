@@ -60,6 +60,7 @@ export const orderRecapRequestSchema = z
   .object({
     orderId: uuidSchema,
     clientId: uuidSchema,
+    recapToken: z.string().trim().min(1).max(512).optional(),
     contractVersion: z
       .enum([
         ORDER_RECAP_V2_CONTRACT_VERSION,

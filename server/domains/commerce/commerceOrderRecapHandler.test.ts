@@ -4,6 +4,10 @@ import {
   createCommerceOrderRecapHandler,
   type OrderRecapData,
 } from "./commerceOrderRecapHandler.js";
+import {
+  createOrderRecapToken,
+  verifyOrderRecapToken,
+} from "./orderRecapToken.js";
 
 const ORDER_ID = "11111111-1111-4111-8111-111111111111";
 const CLIENT_ID = "22222222-2222-4222-8222-222222222222";
@@ -200,6 +204,66 @@ describe("commerce order recap handler", () => {
     await handler(request({ orderId: ORDER_ID, clientId: CLIENT_ID }), res);
     expect(res.setHeader).toHaveBeenCalledWith("Cache-Control", "private, no-store");
     expect(res.setHeader).toHaveBeenCalledWith("Referrer-Policy", "no-referrer");
+  });
+
+  it("validates order recap HMAC tokens bound to orderId, clientId, and expiry", () => {
+    const secret = "recap-token-test-secret-0123456789abcdef";
+    let clock = 1_700_000_000_000;
+    const token = createOrderRecapToken({
+      orderId: ORDER_ID,
+      clientId: CLIENT_ID,
+      secret,
+      ttlSeconds: 600,
+      now: () => clock,
+    });
+    expect(verifyOrderRecapToken(token, { orderId: ORDER_ID, clientId: CLIENT_ID, secret, now: () => clock })).toBe(true);
+    expect(verifyOrderRecapToken(token, { orderId: ORDER_ID, clientId: ORDER_ID, secret, now: () => clock })).toBe(false);
+    expect(verifyOrderRecapToken(`${token}tamper`, { orderId: ORDER_ID, clientId: CLIENT_ID, secret, now: () => clock })).toBe(false);
+    expect(verifyOrderRecapToken(token, { orderId: ORDER_ID, clientId: CLIENT_ID, secret: "short", now: () => clock })).toBe(false);
+    clock += 601_000;
+    expect(verifyOrderRecapToken(token, { orderId: ORDER_ID, clientId: CLIENT_ID, secret, now: () => clock })).toBe(false);
+  });
+
+  it("rejects tampered recapToken even in non-strict mode without touching the port", async () => {
+    const secret = "recap-token-test-secret-0123456789abcdef";
+    const getOrderRecap = vi.fn(async () => RECAP);
+    const handler = createCommerceOrderRecapHandler({
+      mutationsEnabled: () => true,
+      recapPort: { getOrderRecap },
+      recapTokenSecret: secret,
+    });
+    const res = createResponse();
+    await handler(request({ orderId: ORDER_ID, clientId: CLIENT_ID, recapToken: "invalid.token" }), res);
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(getOrderRecap).not.toHaveBeenCalled();
+  });
+
+  it("enforces signed recapToken in strict mode and allows valid signed tokens", async () => {
+    const secret = "recap-token-test-secret-0123456789abcdef";
+    const getOrderRecap = vi.fn(async () => RECAP);
+    const handler = createCommerceOrderRecapHandler({
+      mutationsEnabled: () => true,
+      recapPort: { getOrderRecap },
+      recapTokenSecret: secret,
+      requireSignedToken: true,
+    });
+
+    const missingRes = createResponse();
+    await handler(request({ orderId: ORDER_ID, clientId: CLIENT_ID }), missingRes);
+    expect(missingRes.status).toHaveBeenCalledWith(404);
+    expect(getOrderRecap).not.toHaveBeenCalled();
+
+    const wrongClientToken = createOrderRecapToken({ orderId: ORDER_ID, clientId: ORDER_ID, secret });
+    const wrongRes = createResponse();
+    await handler(request({ orderId: ORDER_ID, clientId: CLIENT_ID, recapToken: wrongClientToken }), wrongRes);
+    expect(wrongRes.status).toHaveBeenCalledWith(404);
+    expect(getOrderRecap).not.toHaveBeenCalled();
+
+    const validToken = createOrderRecapToken({ orderId: ORDER_ID, clientId: CLIENT_ID, secret });
+    const validRes = createResponse();
+    await handler(request({ orderId: ORDER_ID, clientId: CLIENT_ID, recapToken: validToken }), validRes);
+    expect(validRes.status).toHaveBeenCalledWith(200);
+    expect(getOrderRecap).toHaveBeenCalledTimes(1);
   });
 });
 
