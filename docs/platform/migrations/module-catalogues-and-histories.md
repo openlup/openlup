@@ -377,6 +377,7 @@ composition; the existing sandbox case handoff remains selected separately.
 | Unmatched or already processed setup delivery | Setup close returns `updated=false`; no payment effect is inferred. |
 | Existing checkout token without recorded recovery context | `recovery_not_ready`; record a new authorized recovery token instead of inferring purpose or redemption from revocation. |
 | No matching case or retry obligation | `case_not_found` or `recovery_not_ready`; a method update never reconstructs failed work. |
+| Recorded method with a waiting retry whose decision is `reconcile` | After `20261219231802_recovery_reconciliation_guard.sql`, both scheduling entries return `scheduled=false` and `recovery_not_ready`. Reconcile the original attempt before retrying. The existing method binding and due date remain intact. |
 | Previously dispatched authority | Preserve the recorded method and dispatch fence. Reconcile that attempt before a later rung can use another method. |
 
 ### Upgrade native method authority
