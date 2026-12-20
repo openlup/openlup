@@ -1,7 +1,7 @@
 -- A due date is timing, never independent permission to collect. Read the
 -- existing failure without changing any provider fingerprint or historical rung.
 -- openlup:allow-grant: service-only triage without provider identifiers or payloads.
-CREATE FUNCTION public.subscription_retry_decision(p_obligation uuid,p_now timestamptz)
+CREATE FUNCTION public.subscription_retry_decision(p_obligation uuid,p_now timestamptz,p_method text DEFAULT NULL)
 RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   o public.subscription_retry_obligations;
@@ -9,26 +9,51 @@ DECLARE
   code text;
   evidence_code text;
   route text;
-  authorized_method text;
-  refused_method text;
+  rung record;
+  sequence_no integer:=0;
+  refused text[]:='{}';
+  candidate text;
+  dispatch_at timestamptz;
+  needs_grant boolean;
+  bound boolean;
+  valid boolean;
+  recorded public.payment_method_refs;
   attempt public.payment_provider_attempts;
 BEGIN
   SELECT * INTO o FROM public.subscription_retry_obligations WHERE id=p_obligation;
   IF NOT FOUND OR o.state='recovered' THEN RETURN NULL; END IF;
   IF o.state='prepared' THEN RETURN '{"route":"reconcile"}'::jsonb; END IF;
-  SELECT input INTO failure FROM public.subscription_retry_receipts
-   WHERE obligation_id=o.id AND kind='failure' AND attempt_sequence=o.attempt_sequence;
-  code:=o.failure_class;
-  IF (failure ? 'paymentAttemptId') IS NOT TRUE AND (o.failure_reason='provider_webhook_failed'
-      OR EXISTS (SELECT FROM public.payment_provider_states WHERE id=o.settlement_intent_id)) THEN
-    RETURN '{"route":"reconcile"}'::jsonb;
-  END IF;
-  IF failure ? 'paymentAttemptId' THEN
+  -- Replay immutable failures in sequence, including the original. Only the
+  -- last attempt must still be active. A later soft failure cannot erase a stop.
+  FOR rung IN SELECT r.attempt_sequence,r.input,p.input AS preparation
+    FROM public.subscription_retry_receipts r LEFT JOIN public.subscription_retry_receipts p
+      ON p.obligation_id=r.obligation_id AND p.kind='prepare' AND p.attempt_sequence=r.attempt_sequence
+    WHERE r.obligation_id=o.id AND r.kind='failure' ORDER BY r.attempt_sequence LOOP
+    failure:=rung.input;
+    code:=failure->>'failureClass';
+    IF rung.attempt_sequence<>sequence_no OR (sequence_no>0 AND rung.preparation IS NULL)
+      OR (sequence_no=o.attempt_sequence AND code IS DISTINCT FROM o.failure_class) THEN
+      RETURN '{"route":"reconcile"}'::jsonb;
+    END IF;
+    sequence_no:=sequence_no+1;
+    IF NOT (failure ? 'paymentAttemptId') THEN
+      IF failure->>'reason'='provider_webhook_failed' OR EXISTS (
+        SELECT FROM public.payment_provider_states WHERE id=o.settlement_intent_id) THEN
+        RETURN '{"route":"reconcile"}'::jsonb;
+      END IF;
+      IF code IN ('hard_do_not_retry','mandate_dead') AND rung.attempt_sequence>0 THEN
+        refused:=array_append(refused,rung.preparation->>'paymentMethodRef');
+      END IF;
+      CONTINUE;
+    END IF;
     SELECT a.* INTO attempt FROM public.payment_provider_states s
-      JOIN public.payment_provider_attempts a ON a.id=s.active_attempt_id AND a.settlement_intent_id=s.id
+      JOIN public.payment_provider_attempts a ON a.settlement_intent_id=s.id AND a.payment_id=s.payment_id
       WHERE s.id=o.settlement_intent_id AND a.id::text=failure->>'paymentAttemptId'
         AND s.id::text=failure->>'paymentIntentId' AND a.provider=failure->>'provider'
-        AND a.status='failed' AND s.status='failed';
+        AND a.status='failed' AND s.status='failed'
+        AND (rung.attempt_sequence<>o.attempt_sequence OR a.id=s.active_attempt_id)
+        AND (rung.attempt_sequence=0 OR (a.idempotency_key=rung.preparation->>'idempotencyKey'
+          AND a.request_payload->>'paymentMethodRef'=rung.preparation->>'paymentMethodRef'));
     IF NOT FOUND OR public.payment_provider_capture_review_required(o.settlement_intent_id,attempt.id)
       OR EXISTS (SELECT FROM public.payment_provider_attempt_evidence e WHERE e.settlement_intent_id=o.settlement_intent_id
         AND e.signature_verified AND e.event_type='payment.succeeded') THEN
@@ -61,54 +86,68 @@ BEGIN
           AND e.payload#>>'{openlupEvidence,refusal,code}' IS DISTINCT FROM code) THEN
       RETURN '{"route":"reconcile"}'::jsonb;
     END IF;
-  END IF;
-  IF o.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed' THEN
-    route:='manual';
-  ELSIF code IN ('hard_do_not_retry','mandate_dead','fix_and_retry_customer_action','sca_required') THEN
     IF code IN ('hard_do_not_retry','mandate_dead') THEN
-      -- A new token cannot make a rejected credential usable again.
-      SELECT input->>'paymentMethodRef' INTO refused_method FROM public.subscription_retry_receipts
-        WHERE obligation_id=o.id AND kind='prepare' AND attempt_sequence=o.attempt_sequence;
+      IF nullif(btrim(attempt.request_payload->>'paymentMethodRef'),'') IS NULL THEN
+        RETURN '{"route":"reconcile"}'::jsonb;
+      END IF;
+      refused:=array_append(refused,attempt.request_payload->>'paymentMethodRef');
     END IF;
-    IF public.subscription_method_uses_recorded_refs(o.subscription_id) THEN
-      SELECT a.method_ref INTO authorized_method FROM public.payment_method_recovery_authorities a
-        JOIN public.commerce_checkout_recovery_tokens t ON t.id=a.token_id
-        WHERE a.id=o.method_recovery_authority_id AND a.case_id=o.case_id AND a.subscription_id=o.subscription_id
-          AND a.cycle_id=o.cycle_id AND a.retry_attempt=o.retry_attempt AND a.used_at IS NOT NULL
-          AND a.scheduled_at IS NOT NULL AND a.dispatch_key IS NULL AND a.revoked_at IS NULL
-          AND t.order_id=o.order_id AND t.revoked_at IS NULL AND t.expires_at>p_now
-          AND a.method_id=public.subscription_active_method_id(o.subscription_id)
-          AND public.subscription_method_chargeable_unattended(o.subscription_id,p_now);
-    ELSE
-      SELECT a.method_ref INTO authorized_method FROM public.subscription_retry_recovery_authorizations a
-        JOIN public.subscription_retry_receipts r ON r.obligation_id=a.obligation_id AND r.kind='schedule'
-          AND r.input->>'authorizationId'=a.id::text AND r.attempt_sequence=o.attempt_sequence
-        JOIN public.subscription_method_states m ON m.subscription_id=o.subscription_id AND m.health_state='healthy'
-        WHERE a.obligation_id=o.id AND a.retry_attempt=o.retry_attempt AND a.consumed_at IS NULL;
-    END IF;
-    IF code IN ('hard_do_not_retry','mandate_dead') AND
-       (authorized_method=refused_method OR authorized_method=attempt.request_payload->>'paymentMethodRef') THEN
-      authorized_method:=NULL;
-    END IF;
-    route:=CASE WHEN authorized_method IS NOT NULL THEN 'authorized' ELSE 'customer' END;
-  ELSIF public.subscription_method_has_recorded_ref(o.subscription_id)
-    AND NOT public.subscription_method_chargeable_unattended(o.subscription_id,p_now) THEN
-    RETURN jsonb_build_object('route','customer','failureClass',code,'methodUnavailable',true);
+  END LOOP;
+  IF sequence_no<>o.attempt_sequence+1 THEN RETURN '{"route":"reconcile"}'::jsonb; END IF;
+  IF o.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed' THEN
+    RETURN jsonb_build_object('route','manual','failureClass',code);
+  END IF;
+  dispatch_at:=greatest(p_now,o.next_retry_at,o.renewal_quarantined_until);
+  needs_grant:=o.retry_attempt>=4 OR coalesce(code IN ('hard_do_not_retry','mandate_dead','fix_and_retry_customer_action','sca_required'),false);
+  -- An earlier rung's pointer is inert. Any grant on this rung must survive
+  -- the same checks as freeze, even when the last failure was temporary.
+  IF public.subscription_method_uses_recorded_refs(o.subscription_id) THEN
+    SELECT * INTO recorded FROM public.payment_method_refs WHERE id=public.subscription_active_method_id(o.subscription_id);
+    candidate:=recorded.provider_method_ref;
+    SELECT a.case_id=o.case_id AND a.subscription_id=o.subscription_id AND a.cycle_id=o.cycle_id
+      AND a.order_id=o.order_id AND a.used_at IS NOT NULL AND a.scheduled_at IS NOT NULL
+      AND a.dispatch_key IS NULL AND a.revoked_at IS NULL AND a.method_id=recorded.id AND a.method_ref=candidate
+      AND t.order_id=o.order_id AND t.revoked_at IS NULL AND t.expires_at>dispatch_at INTO valid
+    FROM public.payment_method_recovery_authorities a LEFT JOIN public.commerce_checkout_recovery_tokens t ON t.id=a.token_id
+    WHERE a.id=o.method_recovery_authority_id AND a.retry_attempt=o.retry_attempt;
+    bound:=FOUND;
+    IF NOT public.subscription_method_chargeable_unattended(o.subscription_id,dispatch_at) THEN candidate:=NULL; END IF;
   ELSE
-    route:='retry';
+    SELECT a.method_ref,a.consumed_at IS NULL AND r.id IS NOT NULL AND m.health_state='healthy'
+      AND (m.method_ref IS NULL OR m.method_ref=a.method_ref) INTO candidate,valid
+    FROM public.subscription_retry_recovery_authorizations a
+    LEFT JOIN public.subscription_retry_receipts r ON r.obligation_id=a.obligation_id AND r.kind='schedule'
+      AND r.input->>'authorizationId'=a.id::text AND r.attempt_sequence=o.attempt_sequence
+    LEFT JOIN public.subscription_method_states m ON m.subscription_id=o.subscription_id
+    WHERE a.obligation_id=o.id AND a.retry_attempt=o.retry_attempt;
+    bound:=FOUND;
+    IF NOT bound THEN
+      IF cardinality(refused)=0 THEN
+        RETURN jsonb_build_object('route',CASE WHEN needs_grant THEN 'customer' ELSE 'retry' END,'failureClass',code);
+      END IF;
+      SELECT method_ref INTO candidate FROM public.subscription_method_states WHERE subscription_id=o.subscription_id;
+      candidate:=coalesce(candidate,p_method);
+    END IF;
+  END IF;
+  IF candidate IS NULL OR (candidate<>ALL(refused)) IS NOT TRUE OR (p_method IS NOT NULL AND candidate<>p_method)
+    OR ((needs_grant OR bound) AND valid IS NOT TRUE) THEN
+    IF NOT needs_grant THEN RETURN jsonb_build_object('route','customer','failureClass',code,'methodUnavailable',true); END IF;
+    route:='customer';
+  ELSE
+    route:=CASE WHEN needs_grant THEN 'authorized' ELSE 'retry' END;
   END IF;
   RETURN jsonb_build_object('route',route,'failureClass',code);
 END;
 $$;
-REVOKE ALL ON FUNCTION public.subscription_retry_decision(uuid,timestamptz) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.subscription_retry_decision(uuid,timestamptz,text) FROM PUBLIC;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.subscription_retry_decision(uuid,timestamptz) FROM anon';
+  EXECUTE 'REVOKE ALL ON FUNCTION public.subscription_retry_decision(uuid,timestamptz,text) FROM anon';
 END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.subscription_retry_decision(uuid,timestamptz) FROM authenticated';
+  EXECUTE 'REVOKE ALL ON FUNCTION public.subscription_retry_decision(uuid,timestamptz,text) FROM authenticated';
 END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN
-  EXECUTE 'GRANT EXECUTE ON FUNCTION public.subscription_retry_decision(uuid,timestamptz) TO service_role';
+  EXECUTE 'GRANT EXECUTE ON FUNCTION public.subscription_retry_decision(uuid,timestamptz,text) TO service_role';
 END IF; END; $$;
 
 CREATE OR REPLACE FUNCTION public.subscription_retry_job_candidates(p_now timestamptz,p_limit integer,p_population text)
@@ -222,7 +261,7 @@ BEGIN
  IF a.id IS NOT NULL AND (a.method_ref IS DISTINCT FROM p_input->>'paymentMethodRef' OR
   NOT EXISTS(SELECT 1 FROM public.subscription_method_states WHERE subscription_id=o.subscription_id AND health_state='healthy')) THEN RAISE EXCEPTION 'subscription_retry_method_mismatch'; END IF;
  END IF;
- IF (public.subscription_retry_decision(o.id,p_now)->>'route' IN ('retry','authorized')) IS NOT TRUE THEN
+ IF (public.subscription_retry_decision(o.id,p_now,p_input->>'paymentMethodRef')->>'route' IN ('retry','authorized')) IS NOT TRUE THEN
   RAISE EXCEPTION 'subscription_retry_recovery_not_authorized' USING ERRCODE='22023'; END IF;
  SELECT * INTO reservation FROM public.fulfillment_inventory_reservations WHERE renewal_operation_id=op.id FOR UPDATE;
  IF reservation.id IS NULL OR reservation.operation_fingerprint<>o.operation_fingerprint THEN RAISE EXCEPTION 'subscription_retry_stock_binding_missing'; END IF;

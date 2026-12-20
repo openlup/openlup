@@ -824,19 +824,50 @@ describe("reviewed native execution boundaries", () => {
     const decision = async () => (await env.runtime.query(`SELECT o.retry_attempt,
       public.subscription_retry_decision(o.id,now()) AS decision FROM public.subscription_retry_obligations o
       JOIN public.subscription_retry_receipts r ON r.obligation_id=o.id AND r.kind='failure'
-      WHERE o.renewal_operation_id=$1`, [f.operation])).rows;
+      WHERE o.renewal_operation_id=$1 AND r.attempt_sequence=o.attempt_sequence`, [f.operation])).rows;
     expect(await decision()).toEqual([{ retry_attempt: 1, decision: { route, failureClass } }]);
     expect(requests).toHaveLength(before + 1);
-    if (source === "webhook" && route === "retry") {
+    if (source === "direct" && route === "customer") {
+      await env.owner.query("UPDATE public.payment_provider_attempts SET request_payload=request_payload-'paymentMethodRef' WHERE settlement_intent_id=$1", [prepared.settlementIntentId]);
+      expect(await decision()).toEqual([{ retry_attempt: 1, decision: { route: "reconcile" } }]);
+    } else if (source === "webhook" && route === "retry") {
       const conflict = signed("payment_intent.payment_failed", { id: remoteId, amount: 200, currency: "xxx",
         metadata: { paymentIntentId: prepared.settlementIntentId }, last_payment_error: { code: "card_declined", decline_code: "stolen_card" } });
       expect(await local.ingress.receive(conflict)).toMatchObject({ status: 200 });
       expect(await decision()).toEqual([{ retry_attempt: 1, decision: { route: "reconcile" } }]);
     } else if (source === "webhook") {
-      // Corrupt the receipt linkage only on this disposable owner connection.
+      const o = await call(env.owner, "subscription_retry_read", [f.operation]);
+      const reference = `pm_new_${f.subscription}`, methods = createPostgresPaymentMethodStore(env.runtime);
+      const old = await methods.read(rail.provider, primary);
+      const replacement = await methods.upsert({ key: randomUUID(), clientId: f.client, subscriptionId: f.subscription,
+        provider: rail.provider, methodKind: "card", customer: "cus_primary", reference, mandate: null, status: "active",
+        active: true, expiresAt: null, consent: { recoveryCaseId: o.case_id }, payload: {} });
+      const hash = randomUUID().replaceAll("-", "").repeat(2);
+      await env.owner.query("SELECT public.dunning_lifecycle_issue_recovery_token($1,$2,now()+interval '30 days')", [o.case_id, hash]);
+      const token = (await env.owner.query("SELECT id FROM public.commerce_checkout_recovery_tokens WHERE token_hash=$1", [hash])).rows[0].id;
+      const auth = await call(env.runtime, "subscription_retry_authorize_recovery", [f.operation, token, reference, replacement.id, time]);
+      expect(await call(env.runtime, "subscription_retry_schedule_recovery", [f.operation, randomUUID(), auth.id, time])).toMatchObject({ scheduled: true });
+      const store = createPostgresRetryStore(env.runtime);
+      time = new Date(Date.parse((await store.read(f.operation))!.nextRetryAt!) + 1000).toISOString();
+      const retry = { ...input(), executionIdempotencyKey: randomUUID(), externalIdempotencyKey: randomUUID(), paymentMethodRef: reference };
+      const request = { paymentIntentId: retry.paymentIntentId, orderRef: retry.orderRef, amountMinor: retry.amountMinor,
+        currency: retry.currency, idempotencyKey: retry.executionIdempotencyKey, providerIdempotencyKey: retry.externalIdempotencyKey,
+        providerRequestFingerprint: retry.requestFingerprint, paymentMethodRef: reference };
+      await store.prepare(f.operation, retry.executionIdempotencyKey, request, time);
+      declineCode = "insufficient_funds";
+      try { expect(await selected.retryPayments.execute(retry)).toMatchObject({ status: "failed" }); }
+      finally { declineCode = null; }
+      expect(await decision()).toEqual([{ retry_attempt: 2, decision: { route: "retry", failureClass: "soft_retryable" } }]);
+      await call(env.runtime, "payment_method_ref_switch_active", [randomUUID(), old!.id, f.subscription]);
+      expect(await decision()).toEqual([{ retry_attempt: 2, decision: { route: "customer", methodUnavailable: true, failureClass: "soft_retryable" } }]);
+      const due = new Date(Date.parse((await store.read(f.operation))!.nextRetryAt!) + 1000).toISOString();
+      await expect(store.prepare(f.operation, randomUUID(), { ...request, idempotencyKey: randomUUID(),
+        providerIdempotencyKey: randomUUID(), paymentMethodRef: primary }, due)).rejects.toThrow("subscription_retry_recovery_not_authorized");
+      expect(requests).toHaveLength(before + 2);
+      // Corrupt only the now-historical event on this disposable owner connection.
       await env.owner.query(`UPDATE public.payment_provider_attempt_evidence SET provider_payment_id='other'
-        WHERE settlement_intent_id=$1`, [prepared.settlementIntentId]);
-      expect(await decision()).toEqual([{ retry_attempt: 1, decision: { route: "reconcile" } }]);
+        WHERE settlement_intent_id=$1 AND provider_payment_id=$2`, [prepared.settlementIntentId, remoteId]);
+      expect(await decision()).toEqual([{ retry_attempt: 2, decision: { route: "reconcile" } }]);
     }
   });
   it("locks the exact prepared retry before applying interrupted SCA and refuses a switched active attempt", async () => {

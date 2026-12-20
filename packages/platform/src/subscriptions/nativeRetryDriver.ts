@@ -7,9 +7,16 @@ import type { NativeRetryFailure, NativeRetryPreparation, NativeRetryRow, Native
 import type { RenewalExecutionRequest, RenewalFrozenSnapshot, RenewalPaymentEvidence, RenewalPaymentRail } from "./contracts/renewal.js";
 
 const customerActions: readonly string[] = PAYMENT_FAILURE_CLASSES.filter(code => failureClassDecision(code).customerActionRequired);
-function needsDecision(code: string | null, reason: string | null) {
-  return (code !== null && customerActions.includes(code)) || reason === "provider_webhook_failed";
-}
+// A predecessor cannot verify signed classifications or freeze a replacement
+// against the full refusal history. Leave those obligations for the SQL upgrade.
+const predecessorEligible = `o.retry_attempt<4 AND coalesce(o.failure_class,'')<>ALL($3::text[])
+  AND o.failure_reason IS DISTINCT FROM 'provider_webhook_failed'
+  AND NOT EXISTS (SELECT FROM public.subscription_retry_receipts h WHERE h.obligation_id=o.id AND h.kind='failure'
+    AND (h.input->>'failureClass' IN ('hard_do_not_retry','mandate_dead') OR h.input->>'reason'='provider_webhook_failed'))
+  AND (NOT public.subscription_method_uses_recorded_refs(o.subscription_id) OR
+    (public.subscription_method_chargeable_unattended(o.subscription_id,$1::timestamptz)
+     AND (public.payment_method_recovery_authority_read(o.method_recovery_authority_id)->>'retry_attempt')::integer
+       IS DISTINCT FROM o.retry_attempt))`;
 
 export type NativeRetryDiagnosticReason =
   | "provider_pending"
@@ -138,21 +145,22 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
       to_regprocedure('public.subscription_retry_job_candidates(timestamp with time zone,integer,text)') IS NOT NULL
       AND to_regprocedure('public.subscription_retry_job_claim_readback(uuid,integer,timestamp with time zone)') IS NOT NULL
       AND to_regprocedure('public.subscription_retry_job_current_deadline(uuid,integer)') IS NOT NULL AS installed,
-      to_regprocedure('public.subscription_retry_decision(uuid,timestamp with time zone)') IS NOT NULL AS decision_installed`,
+      to_regprocedure('public.subscription_retry_decision(uuid,timestamp with time zone,text)') IS NOT NULL AS decision_installed`,
       )).rows[0];
       queueInstalled = schema?.installed === true;
       decisionInstalled = schema?.decision_installed === true;
     }
     const queued = queueInstalled;
-    const selected = queued ? (await options.executor.query(`SELECT * FROM public.subscription_retry_job_candidates(
-      $1::timestamptz,$2::integer,$3::text)`, [now, limit, options.population ?? "native"])).rows : [];
+    const population = options.population ?? "native";
+    const selected = !queued ? [] : decisionInstalled
+      ? (await options.executor.query(`SELECT * FROM public.subscription_retry_job_candidates(
+      $1::timestamptz,$2::integer,$3::text)`, [now, limit, population])).rows
+      : (await options.executor.query(`SELECT q.*,CASE WHEN q.state='waiting' THEN
+          (SELECT ${predecessorEligible} FROM public.subscription_retry_obligations o WHERE o.id=q.id) END AS eligible
+        FROM (SELECT * FROM public.subscription_retry_job_candidates($1::timestamptz,$2::integer,$4::text)) q`, [now, limit, customerActions, population])).rows;
     // Preserve the predecessor's lane turns and prepared leases. Refill slots
     // occupied by blocked waiting rows from a filtered, bounded waiting query.
-    const rows = decisionInstalled ? selected : selected.filter(raw => {
-      const failure = raw.failure_input as NativeRetryFailure | null;
-      return raw.state !== "waiting" || raw.failure_propagation_pending || !failure
-        || !needsDecision(failure.failureClass, failure.reason);
-    });
+    const rows = selected.filter(raw => raw.eligible !== false || raw.failure_propagation_pending);
     if (!queued || rows.length < selected.length) {
       const extra = await options.executor.query(`SELECT o.*,op.cycle_snapshot,
         latest.receipt_key AS failure_key,latest.input AS failure_input,
@@ -174,7 +182,7 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
         AND o.id<>ALL($5::uuid[])
         AND ((NOT $4::boolean AND o.state='prepared')
           OR (o.state='waiting' AND ((o.next_retry_at<=$1::timestamptz
-            AND coalesce(o.failure_class,'')<>ALL($3::text[]) AND o.failure_reason IS DISTINCT FROM 'provider_webhook_failed')
+            AND ${predecessorEligible})
             OR (latest.receipt_key IS NOT NULL AND (c.id IS NULL OR c.retry_attempt<(latest.result->>'retry_attempt')::integer)))))
       ORDER BY o.next_retry_at NULLS FIRST,o.id LIMIT $2::integer`,
       [now, limit - rows.length, customerActions, queued, selected.map(row => row.id)]);
@@ -253,9 +261,15 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
           prepareKey = String(raw.prepare_key);
         } else {
           if (!row.nextRetryAt || nativeInstant(row.nextRetryAt) > nativeInstant(now)) continue;
-          // Older schemas cannot verify a webhook's missing class or safely
-          // admit a customer-authorized exception for these classes.
-          if (!decisionInstalled && needsDecision(row.failureClass, row.failureReason)) continue;
+          // A propagation slot is not authority for a fresh dispatch.
+          if (!decisionInstalled || raw.failure_propagation_pending) {
+            const admitted = decisionInstalled
+              ? "public.subscription_retry_decision(o.id,$1::timestamptz)->>'route' IN ('retry','authorized')"
+              : predecessorEligible;
+            const check = await options.executor.query(`SELECT ${admitted} AS eligible FROM public.subscription_retry_obligations o
+              WHERE o.renewal_operation_id=$2::uuid`, decisionInstalled ? [now, operationId] : [now, operationId, customerActions]);
+            if (check.rows[0]?.eligible !== true) continue;
+          }
           const mandate = await options.readFrozenMandate(snapshot);
           const supplied = options.retryInput(snapshot, row);
           const paymentIntentId = canonicalUuid(supplied.paymentIntentId), orderRef = canonicalUuid(supplied.orderRef);

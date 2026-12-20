@@ -36,6 +36,28 @@ it('selects a fresh eligible retry before the limit and fences unconfirmed custo
  await h.pool.query('UPDATE public.subscription_retry_obligations SET next_retry_at=NULL WHERE id=ANY($1::uuid[])',
   [[...stopped, due].map(f => f.row.id)]);
 });
+it('checks an unrecorded fallback reference against earlier refusals under the prepare locks', async () => {
+ const f = await declined();
+ const fail = async (sequence: number, at: string, code: string) => {
+  await call(h.pool, 'subscription_retry_apply_failure', [f.operation, randomUUID(), failure(sequence, at, code)]);
+  await call(h.pool, 'subscription_retry_open_case', [f.operation, 'failed', '/recover']);
+ };
+ const prepare = (method: string, at: string) => call(h.pool, 'subscription_retry_prepare',
+  [f.operation, randomUUID(), { ...request(f), paymentMethodRef: method }, at]);
+ await prepare('refused', later(24));
+ await fail(1, later(24), 'hard_do_not_retry');
+ const caseId = (await call(h.pool, 'subscription_retry_read', [f.operation])).case_id;
+ const hash = randomUUID().replaceAll('-', '').repeat(2);
+ await call(h.pool, 'dunning_lifecycle_issue_recovery_token', [caseId, hash, '2028-01-01']);
+ const token = (await h.pool.query('SELECT id FROM public.commerce_checkout_recovery_tokens WHERE token_hash=$1', [hash])).rows[0].id;
+ await h.pool.query("INSERT INTO public.subscription_method_states(subscription_id,health_state) VALUES($1,'healthy')", [f.subscription]);
+ const grant = await call(h.pool, 'subscription_retry_authorize_recovery', [f.operation, token, 'replacement', 'evidence', later(25)]);
+ await call(h.pool, 'subscription_retry_schedule_recovery', [f.operation, randomUUID(), grant.id, later(25)]);
+ await prepare('replacement', later(25));
+ await fail(2, later(25), 'soft_retryable');
+ await expect(prepare('refused', later(194))).rejects.toThrow('subscription_retry_recovery_not_authorized');
+ expect(await prepare('different', later(194))).toMatchObject({ execute: true, attemptSequence: 3 });
+});
 it('F16 settles the original declined cycle, advances atomically, preserves keys and replays without another charge',async()=>{
  const f=await declined();
  expect((await h.pool.query('SELECT * FROM public.subscription_list_due_renewals($1,500)',[AT])).rows.some((r:{subscription_id:string})=>r.subscription_id===f.subscription)).toBe(false);

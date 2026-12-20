@@ -139,7 +139,20 @@ it("admin dunning lists only unresolved renewals, with the recorded retry schedu
       expect(dispatches).toBe(0);
       expect(await call(h.pool, "subscription_retry_candidates", [1])).toEqual([]);
       expect((await h.pool.query("SELECT id FROM public.subscription_retry_job_candidates(now(),1,'native')")).rows).toEqual([]);
-      await recordRenewalMethod(h.pool, f);
+      const caseId = (await call(h.pool, "subscription_retry_read", [f.operation])).case_id;
+      const method = await call(h.pool, "payment_method_ref_upsert", [randomUUID(), f.client, f.subscription,
+        "card_rail", "card", `customer:${f.client}`, "method-1", null, "active", true, null, { recoveryCaseId: caseId }, {}]);
+      const hash = randomUUID().replaceAll("-", "").repeat(2);
+      await h.pool.query("SELECT public.dunning_lifecycle_issue_recovery_token($1,$2,now()+interval '30 days')", [caseId, hash]);
+      const token = (await h.pool.query("SELECT id FROM public.commerce_checkout_recovery_tokens WHERE token_hash=$1", [hash])).rows[0].id;
+      const grant = await call(h.pool, "subscription_retry_authorize_recovery", [f.operation, token, "method-1", method.paymentMethodRef.id]);
+      expect(await call(h.pool, "subscription_retry_schedule_recovery", [f.operation, randomUUID(), grant.id])).toMatchObject({ scheduled: true });
+      await h.pool.query("UPDATE public.commerce_checkout_recovery_tokens SET created_at=now()-interval '2 days',expires_at=now()-interval '1 day' WHERE id=$1", [token]);
+      expect(await account()).toMatchObject({ issue: "method", nextRetryAt: null });
+      expect(await list()).toMatchObject({ items: [{ issue: "method", nextRetryAt: null, retryEligible: false }] });
+      expect(await retry()).toMatchObject({ ok: false, code: "starter_dunning_retry_not_due" });
+      expect(dispatches).toBe(0);
+      await h.pool.query("UPDATE public.commerce_checkout_recovery_tokens SET expires_at=now()+interval '30 days' WHERE id=$1", [token]);
       expect(await retry()).toMatchObject({ ok: false, code: "starter_dunning_retry_unconfirmed" });
       claimRetry = true;
       expect(await retry()).toMatchObject({ ok: true, value: { queued: true, status: "pending" } });
