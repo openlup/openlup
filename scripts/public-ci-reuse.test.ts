@@ -7,6 +7,8 @@ import {
   completedMergeGroup,
   completedPullRequestForMergeGroup,
   extractSingleZipEntry,
+  GITHUB_API_OVERALL_DEADLINE_MS,
+  GITHUB_API_TIMEOUT_MS,
   hasSensitiveCiPath,
   PR_TESTED_TREE_ARTIFACT,
   PR_TESTED_TREE_FILENAME,
@@ -518,5 +520,58 @@ describe("exact-tree merge_group reuse", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("enforces the 20s per-request timeout and bounded 120s overall deadline across retries", async () => {
+    expect(GITHUB_API_TIMEOUT_MS).toBe(20_000);
+    expect(GITHUB_API_OVERALL_DEADLINE_MS).toBe(120_000);
+
+    // Push path: advancing clock past the overall deadline aborts retries and fails closed.
+    const fPush = fixture();
+    let pushTime = 1_000;
+    let pushCalls = 0;
+    const pushReasons: string[] = [];
+    const seenSignals: AbortSignal[] = [];
+    fPush.input.fetcher = async (_url, options) => {
+      pushCalls += 1;
+      if (options?.signal) seenSignals.push(options.signal);
+      pushTime += 20_000;
+      const err = new Error("aborted");
+      err.name = "TimeoutError";
+      throw err;
+    };
+    expect(await completedMergeGroup({
+      ...fPush.input,
+      now: () => pushTime,
+      overallDeadlineMs: 21_000,
+      delaysMs: [2000, 5000],
+      sleep: async ms => { pushTime += ms; },
+      onReason: reason => { pushReasons.push(reason); },
+    })).toBe(false);
+    expect(pushCalls).toBe(1);
+    expect(seenSignals).toHaveLength(1);
+    expect(seenSignals[0]!.aborted).toBe(false);
+    expect(pushReasons).toEqual(["GitHub API overall deadline exceeded"]);
+
+    // Merge-group path: exhausting the overall deadline mid-verification stops before further API calls.
+    const fPr = mergeGroupFixture();
+    let mgTime = 1_000;
+    let mgCalls = 0;
+    const mgReasons: string[] = [];
+    const origFetcher = fPr.input.fetcher;
+    fPr.input.fetcher = async (url, options) => {
+      mgCalls += 1;
+      mgTime += 15_000;
+      return origFetcher(url, options);
+    };
+    expect(await completedPullRequestForMergeGroup({
+      ...fPr.input,
+      now: () => mgTime,
+      overallDeadlineMs: 20_000,
+      delaysMs: [0, 0],
+      onReason: reason => { mgReasons.push(reason); },
+    })).toBe(false);
+    expect(mgCalls).toBe(2);
+    expect(mgReasons).toEqual(["GitHub API overall deadline exceeded"]);
   });
 });

@@ -170,18 +170,32 @@ export function writePrTestedTree({
   return true;
 }
 
-function createApiGetter(token, fetcher) {
+export const GITHUB_API_TIMEOUT_MS = 20_000;
+// Keep all GitHub API requests and retry backoffs strictly inside reuse-gate's 5-minute job
+// timeout so degraded API responses fail closed to reuse=false instead of timing out the job.
+export const GITHUB_API_OVERALL_DEADLINE_MS = 120_000;
+
+function createApiGetter(token, fetcher, {
+  now = Date.now,
+  requestTimeoutMs = GITHUB_API_TIMEOUT_MS,
+  deadlineAt = Infinity,
+} = {}) {
   const headers = {
     Accept: 'application/vnd.github+json',
     Authorization: `Bearer ${token}`,
     'X-GitHub-Api-Version': '2022-11-28',
   };
   const request = async path => {
+    const remainingMs = deadlineAt - now();
+    if (remainingMs <= 0) {
+      throw new ReuseEvidenceError('GitHub API overall deadline exceeded', false);
+    }
+    const perRequestTimeoutMs = Math.max(1, Math.min(requestTimeoutMs, remainingMs));
     let response;
     try {
       response = await fetcher(`https://api.github.com/repos/${REPOSITORY}${path}`, {
         headers,
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(perRequestTimeoutMs),
       });
     } catch (error) {
       const detail = error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'network error';
@@ -213,7 +227,15 @@ function createApiGetter(token, fetcher) {
   };
 }
 
-async function runWithRetries({ verifyOnce, attempts = 3, delaysMs = [2000, 5000], sleep, fail }) {
+async function runWithRetries({
+  verifyOnce,
+  attempts = 3,
+  delaysMs = [2000, 5000],
+  sleep,
+  fail,
+  now = Date.now,
+  deadlineAt = Infinity,
+}) {
   const maxAttempts = Number.isSafeInteger(attempts) && attempts > 0 ? attempts : 1;
   let lastReason = 'evidence unavailable';
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -224,6 +246,10 @@ async function runWithRetries({ verifyOnce, attempts = 3, delaysMs = [2000, 5000
       lastReason = error instanceof ReuseEvidenceError ? error.message : 'unexpected verification error';
       if (!retryable || attempt >= maxAttempts) return fail(lastReason);
       const delay = delaysMs[attempt - 1] ?? delaysMs.at(-1) ?? 0;
+      const remainingMs = deadlineAt - now();
+      if (remainingMs <= 0 || delay >= remainingMs) {
+        return fail('GitHub API overall deadline exceeded');
+      }
       if (delay > 0) await sleep(delay);
     }
   }
@@ -241,6 +267,9 @@ export async function completedMergeGroup({
   attempts = 3,
   delaysMs = [2000, 5000],
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  now = Date.now,
+  requestTimeoutMs = GITHUB_API_TIMEOUT_MS,
+  overallDeadlineMs = GITHUB_API_OVERALL_DEADLINE_MS,
   onReason = undefined,
 }) {
   const fail = reason => {
@@ -255,7 +284,8 @@ export async function completedMergeGroup({
   if (event.ref !== ref || event.after !== sha) return fail('event ref or after SHA mismatch');
   if (!token) return fail('missing GitHub token');
 
-  const { getJson: get } = createApiGetter(token, fetcher);
+  const deadlineAt = now() + overallDeadlineMs;
+  const { getJson: get } = createApiGetter(token, fetcher, { now, requestTimeoutMs, deadlineAt });
   const identity = run => positive(run?.id) && positive(run.workflow_id) && positive(run.run_attempt)
     && run.event === 'merge_group' && run.head_sha === sha && run.path === WORKFLOW
     && repository(run.repository) && repository(run.head_repository)
@@ -321,7 +351,7 @@ export async function completedMergeGroup({
     return true;
   };
 
-  return runWithRetries({ verifyOnce, attempts, delaysMs, sleep, fail });
+  return runWithRetries({ verifyOnce, attempts, delaysMs, sleep, fail, now, deadlineAt });
 }
 
 export async function completedPullRequestForMergeGroup({
@@ -337,6 +367,9 @@ export async function completedPullRequestForMergeGroup({
   attempts = 3,
   delaysMs = [2000, 5000],
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  now = Date.now,
+  requestTimeoutMs = GITHUB_API_TIMEOUT_MS,
+  overallDeadlineMs = GITHUB_API_OVERALL_DEADLINE_MS,
   onReason = undefined,
 }) {
   const fail = reason => {
@@ -381,7 +414,8 @@ export async function completedPullRequestForMergeGroup({
   }
   if (!SHA.test(checkoutTree)) return fail('invalid merge_group tree SHA');
 
-  const { getJson: get, getBuffer } = createApiGetter(token, fetcher);
+  const deadlineAt = now() + overallDeadlineMs;
+  const { getJson: get, getBuffer } = createApiGetter(token, fetcher, { now, requestTimeoutMs, deadlineAt });
   const verifyOnce = async () => {
     const pr = await get(`/pulls/${prNumber}`);
     if (pr?.number !== prNumber || pr.state !== 'open' || pr.draft !== false || pr.merged === true
@@ -502,7 +536,7 @@ export async function completedPullRequestForMergeGroup({
     return true;
   };
 
-  return runWithRetries({ verifyOnce, attempts, delaysMs, sleep, fail });
+  return runWithRetries({ verifyOnce, attempts, delaysMs, sleep, fail, now, deadlineAt });
 }
 
 export async function resolveReuseDecision(options) {

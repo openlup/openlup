@@ -95,7 +95,7 @@ export function resolvePublicTypecheckArgs(
   env: Readonly<Record<string, string | undefined>> = processEnvironment,
 ): { args: string[]; buildInfoDir?: string } {
   const args = [compiler, "-p", project, "--noEmit", "--pretty", "false"];
-  const useIncremental = env.CI !== "true"
+  const useIncremental = (env.CI !== "true" || env.OPENLUP_TYPECHECK_CI_CACHE === "1")
     && env.OPENLUP_PREFLIGHT_NO_CACHE !== "1"
     && existsSync(join(root, ".git"));
   if (!useIncremental) return { args };
