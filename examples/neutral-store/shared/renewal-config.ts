@@ -6,6 +6,7 @@ import { assertChoice, type Choice } from './policy.ts';
 import { assertLocaleCopy, supportedLocales, configuredLocales, type Locale, type LocaleCopy } from './locales.ts';
 
 export interface RenewalNoticeText {
+  upcoming?: { shipping: string; cutoff: string; prior: string; cadence: string; estimated: string; changed: string; expired: string };
   paid: { subject: string; order: string; item: string; quantity: string; subtotal: string; discount: string; total: string };
   payment_failed: string; payment_expired: string; payment_recovery: string; payment_recovered: string;
   lifecycle: string; active: string; amount: string; retry: string; charge: string;

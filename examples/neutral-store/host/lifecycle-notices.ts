@@ -1,3 +1,6 @@
+import { editCutoff } from '@openlup/platform/account-support';
+import { formatCurrencyMinor } from '@openlup/platform/market-packs';
+import type { Locale } from '../shared/locales.ts';
 import { isPolish, resolveLocale } from '../shared/locales.ts';
 import { customerCauseForFailureClass } from '@openlup/core/payment';
 import { createHash } from 'node:crypto';
@@ -17,6 +20,54 @@ const fail = (): never => { throw new Error('starter_notice_identity_unavailable
 const sameId = (left: string | null, right: string | null) => left === null || right === null
   ? left === right : left.replace(/[{}-]/g, '').toLowerCase() === right.replace(/[{}-]/g, '').toLowerCase();
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
+type Charge = {
+  amountMinor: number; currency: string; shippingMinor: number; discountMinor: number; taxPending: boolean;
+  previousMinor: number | null; previousDiscount: number; cadenceDays: number; editWindowHours: number | null;
+  items: { sku: string; quantity: number }[];
+};
+
+export function describeUpcoming(payload: Record<string, unknown>, locale: Locale, config: StoreConfig) {
+  const copy = config.renewal.notices.copy[locale], pl = isPolish(locale);
+  const charge = payload.upcomingCharge as Charge | undefined;
+  if (!charge || payload.phaseFactsAllowed !== true || typeof payload.renewalAt !== 'string'
+    || !Number.isFinite(Date.parse(payload.renewalAt)) || !charge.items.length
+    || !Number.isSafeInteger(charge.cadenceDays) || charge.cadenceDays <= 0) throw new Error('starter_upcoming_charge_unavailable');
+  const money = (minor: number) => {
+    if (!Number.isSafeInteger(minor) || minor < 0) throw new Error('starter_upcoming_money_unavailable');
+    return formatCurrencyMinor(minor, { currency: charge.currency, locale });
+  };
+  const timeZone = config.market.timezone;
+  const local = new Intl.DateTimeFormat(locale, { timeZone, dateStyle: 'long', timeStyle: 'short' });
+  const cutoff = editCutoff(payload.renewalAt, charge.editWindowHours);
+  const labels = copy.upcoming ?? (pl ? {
+    shipping: 'Dostawa', cutoff: 'Termin zmian', prior: 'Poprzednia płatność', cadence: 'Odstęp w dniach',
+    estimated: 'Szacunek przed podatkiem. Podatek zostanie naliczony przy odnowieniu.',
+    changed: 'Kwota zmieniła się. Sprawdź pozycje i dostawę przed odnowieniem.',
+    expired: 'Poprzedni rabat już nie obowiązuje.',
+  } : {
+    shipping: 'Shipping', cutoff: 'Change by', prior: 'Previous payment', cadence: 'Days between deliveries',
+    estimated: 'Estimate before tax. Tax will be calculated at renewal.',
+    changed: 'The amount changed. Review the items and shipping before renewal.',
+    expired: 'The previous discount no longer applies.',
+  });
+  const lines = [
+    `${copy.charge}: ${local.format(new Date(payload.renewalAt))} (${timeZone})`,
+    `${labels.cadence}: ${charge.cadenceDays}`,
+    ...charge.items.map(item => `${config.offer.products.find(product => product.sku === item.sku)?.name[locale] ?? item.sku} × ${item.quantity}`),
+    `${labels.shipping}: ${money(charge.shippingMinor)}`,
+  ];
+  if (charge.discountMinor > 0) lines.push(`${copy.paid.discount}: ${money(charge.discountMinor)}`);
+  if (charge.taxPending) lines.push(labels.estimated);
+  lines.push(`${copy.amount}: ${money(charge.amountMinor)}`);
+  if (charge.previousMinor !== null) {
+    lines.push(`${labels.prior}: ${money(charge.previousMinor)}`);
+    if (charge.previousDiscount > 0 && !charge.discountMinor) lines.push(labels.expired);
+    else if (!charge.taxPending && charge.previousMinor !== charge.amountMinor) lines.push(labels.changed);
+  }
+  if (cutoff) lines.push(`${labels.cutoff}: ${local.format(new Date(cutoff))} (${timeZone})`);
+  return lines;
+}
+
 /** Native subscription notices have one owner; the separate outbox host selects only paid-order mail. */
 export function createLifecycleNoticeHost(input: {
   config: StoreConfig; publicOrigin: string;
@@ -141,7 +192,9 @@ export function createLifecycleNoticeHost(input: {
           ? `${String(payload.amountMinor)} ${payload.currency} (${copy.minorUnits})` : copy.unknown;
         const url = token ? new URL(routes.repair[locale], input.publicOrigin) : null;
         if (url && token) url.searchParams.set('token', token);
-        const lines = [subject, `${copy.amount}: ${amount}`];
+        const lines = notice.kind === 'subscription.renewal_upcoming'
+          ? [subject, ...describeUpcoming(payload, locale, config)]
+          : [subject, `${copy.amount}: ${amount}`];
         if (['payment_failed', 'payment_expired', 'payment_recovery'].includes(notice.kind)) {
           const cause = customerCauseForFailureClass(typeof payload.failureClass === 'string' ? payload.failureClass : null);
           const descriptions = { needs_confirmation: copy.needsConfirmation, method_cannot_recur: copy.cannotRecur,
@@ -218,7 +271,7 @@ export function createLifecycleNoticeHost(input: {
           account.searchParams.set('sub', notice.subscriptionId);
           if (notice.kind === 'subscription.renewal_at_risk') account.searchParams.set('sekcja', 'payments');
           lines.push(`${portalCopy[locale].careAccountLink}: ${account.href}`);
-          if (typeof payload.renewalAt === 'string') lines.push(`${copy.charge}: ${payload.renewalAt}`);
+          if (notice.kind !== 'subscription.renewal_upcoming' && typeof payload.renewalAt === 'string') lines.push(`${copy.charge}: ${payload.renewalAt}`);
           if (typeof payload.resumeAt === 'string') lines.push(`${portalCopy[locale].careNext}: ${payload.resumeAt}`);
           if (typeof payload.cause === 'string') lines.push(`${copy.cause}: ${payload.cause === 'missing' ? copy.methodMissing : copy.cannotRecur}`);
         }

@@ -419,6 +419,15 @@ message record nor blocks the paid receipt.
 | Collect retention consent in the portal | No retention-consent capture is provided. Newsletter preferences do not grant retention consent; scheduled winback uses the native retention gate. | —; no consent capture control |
 | Use signed unsubscribe or a legacy participant unsubscribe source | Signed unsubscribe is unbound. The legacy action has no participant source and refuses locally. | `host_binding_required` for signed unsubscribe; `native_legacy_tester_source_unavailable` for the legacy action |
 
+The starter requests a current price with `requireUpcomingCharge` on
+`createPostgresLifecycleMessages`. Other hosts retain the original payload
+unless they opt in. With this option the upcoming notice includes
+`payload.upcomingCharge` only for an active, correlated agreement with a
+matching future date and available renewal terms. A blocked or obsolete
+reminder records a suppression. The amount includes shipping and reflects
+the retained discount. For net pricing the amount excludes unsettled tax.
+Follow the account link to check which changes are still available.
+
 Skip, slide, pause, resume, cancellation/save offers, order-now and reactivation
 use trusted host timing. Browser data cannot establish charge eligibility.
 Pause and cancel remain available with an open payment case, subject to the

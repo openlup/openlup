@@ -1,7 +1,51 @@
+import { correlation, lines } from "./nativeRenewalCodec.js";
+import { nativeRenewalPrice, nativeRetainedTerms, readGraduation } from "./nativeRenewalTerms.js";
 import { createHash } from "node:crypto";
 import { subscriptionLifecycleTemplate } from "./lifecycleMessages.js";
-import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
+import { SNAPSHOT_SQL, subscriptionRecord, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 import { completeSystemNotice, reconcileSystemNotices, runAtRiskNotices, runOperatorNotices, systemNoticeIdentity } from "./postgresNoticeExtensions.js";
+
+async function upcomingCharge(db: SubscriptionQueryExecutor, subscriptionId: string, renewalAt: string) {
+  const row = (await db.query(`SELECT snapshot.*, s.edit_window_hours, prior.total_amount_minor AS previous_minor,
+    prior.discount AS previous_discount
+    FROM (${SNAPSHOT_SQL}) snapshot
+    JOIN public.subscriptions s ON s.id=$1::uuid
+    LEFT JOIN LATERAL (
+      SELECT o.total_amount_minor, o.metadata#>>'{cycleSnapshot,pricingSnapshot,discountAmountMinor}' AS discount
+      FROM public.subscription_cycles c
+      JOIN public.commerce_orders o ON o.subscription_cycle_id=c.id AND o.currency_code=snapshot.currency_code
+      WHERE c.subscription_id=s.id AND c.status='paid' AND o.status='paid' AND c.scheduled_at<s.next_cycle_at
+      ORDER BY c.scheduled_at DESC,c.id DESC LIMIT 1
+    ) prior ON true
+    WHERE s.status='active' AND s.next_cycle_at>clock_timestamp() AND snapshot.delivery_admission='allowed'
+      AND NOT EXISTS (SELECT FROM public.subscription_stock_wait_cases w WHERE w.subscription_id=s.id
+        AND w.scheduled_at=s.next_cycle_at AND w.state IN ('waiting','stock_secured'))
+      AND NOT EXISTS (SELECT FROM public.subscription_delivery_alignment_cases a
+        WHERE a.subscription_id=s.id AND a.state IN ('protected','manual_review'))
+      AND NOT EXISTS (SELECT FROM public.subscription_renewal_operations op
+        WHERE op.subscription_id=s.id AND op.scheduled_at=s.next_cycle_at)`, [subscriptionId,renewalAt])).rows[0];
+  if (!row || !row.purchase_facts) return null;
+  const cycle = correlation(row);
+  if (cycle.status !== "correlated") return null;
+  const terms = nativeRetainedTerms(row), marker = terms?.starterPack;
+  let items = lines(row.bundle_template == null ? row.lines : subscriptionRecord(row.bundle_template).lines);
+  let cadenceDays = Number(row.cadence_days);
+  if (marker && cycle.logicalCycleNumber >= 3) {
+    if (Number(row.template_version) === marker.basisTemplateVersion) {
+      const plan = await readGraduation(db, subscriptionId, marker, items, terms.linePricing ?? []);
+      items = plan.finalLines;
+      cadenceDays = marker.graduation.cadenceDays;
+    } else if (cadenceDays === marker.starterIntervalDays && !terms.normalCadenceDays?.includes(cadenceDays)) {
+      cadenceDays = marker.graduation.cadenceDays;
+    }
+  }
+  const price = nativeRenewalPrice(row, items, cycle.logicalCycleNumber, terms ?? null);
+  return { amountMinor: price.totalAmountMinor, currency: price.currency, shippingMinor: price.shippingAmountMinor,
+    discountMinor: price.discountAmountMinor ?? 0, taxPending: price.pricingMode === "net_fixed",
+    previousMinor: row.previous_minor == null ? null : Number(row.previous_minor),
+    previousDiscount: Number(row.previous_discount ?? 0), cadenceDays, editWindowHours: row.edit_window_hours,
+    items: items.map(({ sku, quantity }) => ({ sku, quantity })) };
+}
 
 export interface NativeLifecycleNotice {
   id: string; messageKey: string; source: "dunning" | "event" | "reminder";
@@ -11,6 +55,8 @@ export interface NativeLifecycleNotice {
 type NoticeCommand = { idempotencyKey: string; recipientReference: string; templateReference: string; accessGrantReference?: string };
 type NoticeReceipt = { state: "accepted" | "failed"; deliveryReference: string | null; retryable?: boolean };
 export interface NativeLifecycleMessagesOptions {
+  /** Opt in to current, correlated renewal amounts and suppress obsolete reminders. */
+  requireUpcomingCharge?: boolean;
   /** Neutral safety defaults: 60-second lease, 6 attempts, 900-second backoff. Starter hosts supply explicit configured values. */
   dispatch?: { leaseSeconds?: number; maxAttempts?: number; transientBackoffSeconds?: number };
   /** Neutral safety default: 172800-second recency. Starter hosts supply an explicit configured window. */
@@ -197,6 +243,16 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
               [row.subscription_id, payload.renewalAt])).rows[0];
               payload.phaseFactsAllowed = facts?.matching === true;
               payload.phaseFacts = facts?.matching === true ? facts.facts ?? null : null;
+            }
+            if (kind === "subscription.renewal_upcoming" && options.requireUpcomingCharge) {
+              const charge = payload.phaseFactsAllowed && typeof payload.renewalAt === "string"
+                ? await upcomingCharge(db, String(row.subscription_id), payload.renewalAt) : null;
+              if (!charge) {
+                await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.suppressed",
+                  `notice-suppressed:${source}:${row.id}`, { reason: "renewal_no_longer_eligible", source, sourceId: String(row.id) }, true);
+                result.skipped++; continue;
+              }
+              payload.upcomingCharge = charge;
             }
             if (source === "dunning" && kind === "payment_recovered" && !(await db.query(`SELECT id
               FROM public.subscription_dunning_cases WHERE id=$1::uuid AND subscription_id=$2::uuid

@@ -645,3 +645,65 @@ it("projects only the frozen renewal terms and opaque retained provenance", asyn
   } finally { await db.query("ROLLBACK"); db.release(); }
   expect(await allPublicRows(admin)).toEqual(before);
 }, 30_000);
+
+it("projects the upcoming renewal from retained money without charging or graduating early", async () => {
+  const f = await active();
+  const id = f.subscriptionId;
+  const asOf = new Date(Date.now() + 4 * 86400000).toISOString();
+  await admin.query("UPDATE public.subscriptions SET next_cycle_at=$2::timestamptz WHERE id=$1", [id,asOf]);
+  const bound: Record<string, unknown>[] = [];
+  const failures: string[] = [];
+  const worker = api.createPostgresLifecycleMessages({
+    requireUpcomingCharge: true,
+    async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
+    bind: async notice => {
+      if (notice.subscriptionId === id && notice.kind === "subscription.renewal_upcoming") bound.push(notice.payload);
+      return { recipientReference: "client:" + notice.clientId, templateReference: notice.templateSlug };
+    },
+    delivery: { readReceipt: async () => null, send: async () => ({ state: "accepted", deliveryReference: "synthetic" }) },
+    onError(context, error) { if (context.subscriptionId === id) failures.push(String(error)); },
+  });
+  const queue = async (delta: number, subscription = id) => admin.query(`INSERT INTO public.subscription_reminder_ledger
+    (subscription_id,reminder_kind,reminder_day,renewal_at)
+    SELECT id,'renewal_due_soon',(next_cycle_at AT TIME ZONE 'UTC')::date + $2::int,
+      next_cycle_at + make_interval(days=>$2::int) FROM public.subscriptions WHERE id=$1`, [subscription,delta]);
+  await queue(0);
+  await queue(-1);
+  await worker.run(100);
+  expect(failures).toEqual([]);
+  expect(bound).toMatchObject([{ phaseFactsAllowed: true, upcomingCharge: {
+    amountMinor: 186, currency: "XXX", shippingMinor: 37, discountMinor: 51,
+    items: [{ sku: "G7-REFILL", quantity: 2 }], taxPending: false } }]);
+  expect((await runtime.query("SELECT id FROM public.subscription_renewal_operations WHERE subscription_id=$1", [id])).rows).toEqual([]);
+  const d = await driver(id, asOf);
+  expect((await api.runOneAutomaticSubscriptionRenewal(d.input, d.due, asOf)).status).toBe("succeeded");
+  expect(d.execute.mock.calls[0][0].amountMinor).toBe(186);
+  await queue(0);
+  await worker.run(100);
+  expect(failures).toEqual([]);
+  expect(bound[1]).toMatchObject({ upcomingCharge: { amountMinor: 300, previousMinor: 186, previousDiscount: 51, cadenceDays: 30,
+    discountMinor: 0, shippingMinor: 0, items: [{ sku: "G7-REFILL", quantity: 3 }] } });
+  expect((await runtime.query("SELECT id FROM public.subscription_events WHERE subscription_id=$1 AND event_type='subscription.starter_graduated'", [id])).rows).toHaveLength(0);
+  for (const held of ["delivery", "stock"]) {
+    const other = await active();
+    const subscription = other.subscriptionId;
+    await admin.query("UPDATE public.subscriptions SET next_cycle_at=$2::timestamptz WHERE id=$1", [subscription,asOf]);
+    if (held === "delivery") {
+      await admin.query("UPDATE public.subscription_renewal_terms SET delivery_admission='blocked', delivery_block_reason='held' WHERE subscription_id=$1", [subscription]);
+    } else {
+      const operation = randomUUID(), identity = `subscription:${subscription}:cycle:${asOf}`, fingerprint = "a".repeat(64);
+      await admin.query(`INSERT INTO public.subscription_renewal_operations
+        (id,subscription_id,scheduled_at,cycle_number,identity_key,operation_fingerprint,cycle_snapshot,state,claim_token,claimed_by,claimed_at,lease_expires_at)
+        VALUES($1,$2,$3,1,$4,$5,'{}','reserved',$6,'fixture',$3,$7)`, [operation, subscription, asOf, identity, fingerprint, randomUUID(), days(asOf, 1)]);
+      await admin.query(`INSERT INTO public.subscription_stock_wait_cases(subscription_id,client_id,renewal_operation_id,scheduled_at,
+        cycle_number,state,due_snapshot,cycle_snapshot,fingerprint,identity_key,deficits)
+        VALUES($1,$2,$3,$4,1,'waiting','{}','{}',$5,$6,'[]')`, [subscription,other.clientId,operation,asOf,fingerprint,identity]);
+    }
+    await queue(0, subscription);
+    await worker.run(100);
+    expect((await admin.query(`SELECT payload->>'reason' AS reason FROM public.outbox_events
+      WHERE aggregate_id=$1 AND event_type='subscription.notice.suppressed'`, [subscription])).rows)
+      .toEqual([{ reason: "renewal_no_longer_eligible" }]);
+  }
+
+});
