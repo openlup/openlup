@@ -1460,7 +1460,7 @@ for (const locale of market.locales) {
       await expect(reference).toBeVisible();
       await expect(reference).toHaveAttribute('data-full-order-ref', f.orderRef);
       await expect(reference).toHaveText(f.orderRef.slice(0, 8));
-    } else await expect(page.locator('main')).toContainText(f.orderRef);
+    } else await expect(page.locator('main').getByText(f.orderRef, { exact: true })).toBeVisible();
     await context.clearCookies(); await signIn(page, second.email, locale);
     const initial = (await runtime.query('SELECT id FROM public.subscription_activations WHERE order_id=$1', [second.orderRef])).rows[0].id;
     expect((await call(page, 'checkout.recoveryStart', { subscriptionRef: initial })).value.recoverable).toBe(true);
