@@ -425,7 +425,6 @@ describe('conservative tooling scope', () => {
       'tests/postgres/m14RestrictedConnectedRestoreMatrixRdsManaged.test.ts',
       'tests/postgres/m14RestrictedConnectedRestoreMatrixRdsOperator.test.ts',
       'tests/postgres/subscriptionNoticeProducers.test.ts',
-      'tests/postgres/subscriptionRetainedRenewal.test.ts',
     ];
     const starterPgSuites = [
       'tests/postgres/customerCheckoutLinks.test.ts',
@@ -435,6 +434,7 @@ describe('conservative tooling scope', () => {
       'tests/postgres/neutralStoreQuote.test.ts',
       'tests/postgres/neutralStoreRecovery.test.ts',
       'tests/postgres/neutralStoreUuid.test.ts',
+      'tests/postgres/subscriptionRetainedRenewal.test.ts',
     ];
     const renewalPgSuites = [
       'tests/postgres/subscriptionPublicRenewal.test.ts',
