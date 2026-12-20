@@ -560,10 +560,14 @@ describe("complete public CI", () => {
     expect(typecheck).toContain("if: needs.reuse-gate.outputs.reuse != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'");
     expect(typecheck).toContain("uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0");
     expect(typecheck).toContain(".context/scratch/tsc");
+    expect(typecheck).toContain(".context/scratch/eslint");
+    expect(typecheck).toContain("OPENLUP_ESLINT_SYNTAX_CACHE: '1'");
     expect(typecheck).toContain("OPENLUP_TYPECHECK_CI_CACHE: '1'");
     const typecheckSeed = workflowJob("typecheck-cache-seed");
     expect(typecheckSeed).toContain("github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.reuse-gate.result == 'success' && needs.reuse-gate.outputs.reuse == 'true'");
     expect(typecheckSeed).toContain("uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0");
+    expect(typecheckSeed).toContain(".context/scratch/eslint");
+    expect(typecheckSeed).toContain("OPENLUP_ESLINT_SYNTAX_CACHE: '1'");
     expect(typecheckSeed).toContain("OPENLUP_TYPECHECK_CI_CACHE: '1'");
     const selfCheck = workflowJob("self-check");
     expect(selfCheck).toContain("uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0");

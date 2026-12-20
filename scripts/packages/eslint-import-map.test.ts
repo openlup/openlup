@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { env as processEnvironment } from "node:process";
 import { fileURLToPath } from "node:url";
 import { ESLint, type Linter } from "eslint";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -54,7 +55,7 @@ async function boundaryMessages(config: Linter.Config[], source: string, filenam
   // A parse failure or unmatched config is not proof that a boundary refused.
   expect(messages.filter(({ fatal, ruleId }) => fatal || ruleId === null)).toEqual([]);
   return messages
-    .filter(({ ruleId }) => ruleId === "no-restricted-imports" || ruleId === "no-restricted-syntax")
+    .filter(({ ruleId }) => ruleId === "no-restricted-imports" || ruleId === "no-restricted-syntax" || ruleId === "openlup/import-boundaries")
     .map(({ message }) => message);
 }
 
@@ -337,7 +338,7 @@ describe("eslint platform module boundaries", { timeout: 60_000 }, () => {
     const messages = (await linterFor(config).lintText(source, { filePath: resolve(root, filename), warnIgnored: true }))[0]!.messages;
     expect(messages.filter(({ fatal, ruleId }) => fatal || ruleId === null)).toEqual([]);
     return messages
-      .filter(({ ruleId }) => ["no-restricted-imports", "no-restricted-syntax", "@typescript-eslint/no-restricted-imports"].includes(ruleId!))
+      .filter(({ ruleId }) => ["no-restricted-imports", "no-restricted-syntax", "@typescript-eslint/no-restricted-imports", "openlup/import-boundaries"].includes(ruleId!))
       .map(({ message }) => message);
   }
 
@@ -750,7 +751,7 @@ describe("eslint platform module boundaries", { timeout: 60_000 }, () => {
     ];
     for (const source of admitted) {
       const messages = await lint(source, "packages/platform/src/storefront/usesOwn.ts");
-      expect(messages.filter(({ fatal, ruleId }) => fatal || ruleId === null || ["no-restricted-globals", "no-restricted-imports", "no-restricted-syntax"].includes(ruleId)), source).toEqual([]);
+      expect(messages.filter(({ fatal, ruleId }) => fatal || ruleId === null || ["no-restricted-globals", "no-restricted-imports", "no-restricted-syntax", "openlup/import-boundaries"].includes(ruleId)), source).toEqual([]);
     }
     // The rule is scoped to the storefront module: another module's source is unaffected.
     expect((await lint("export const read = () => sessionStorage;\n", "packages/platform/src/kernel/usesGlobal.ts"))
@@ -944,7 +945,7 @@ describe("eslint starter browser-bundled source boundary", { timeout: 60_000 }, 
     const messages = (await linterFor(config).lintText(source, { filePath: resolve(root, filename), warnIgnored: true }))[0]!.messages;
     expect(messages.filter(({ fatal, ruleId }) => fatal || ruleId === null)).toEqual([]);
     return messages
-      .filter(({ ruleId }) => ["no-restricted-imports", "no-restricted-syntax", "@typescript-eslint/no-restricted-imports", "@typescript-eslint/no-import-type-side-effects"].includes(ruleId!))
+      .filter(({ ruleId }) => ["no-restricted-imports", "no-restricted-syntax", "@typescript-eslint/no-restricted-imports", "@typescript-eslint/no-import-type-side-effects", "openlup/import-boundaries"].includes(ruleId!))
       .map(({ message }) => message);
   }
 
@@ -1138,5 +1139,53 @@ describe("eslint Playwright route stubs in starter and preview specs", { timeout
     expect(await boundaryMessages(config, "import value from '@openlup/core/not-exported';\nexport { value };\n", files[0]!))
       .toContainEqual(expect.stringContaining(exportsMessage));
     expect(await boundaryMessages(config, "await page.route('**/a', h, { times: 1 });", "examples/neutral-store/host/x.ts")).toEqual([]);
+  });
+});
+
+describe("eslint compact flat config and OPENLUP_ESLINT_MODE split", { timeout: 60_000 }, () => {
+  it("keeps the flat config compact and separates syntax and type-aware modes without losing rules", async () => {
+    const previous = processEnvironment.OPENLUP_ESLINT_MODE;
+    try {
+      delete processEnvironment.OPENLUP_ESLINT_MODE;
+      vi.resetModules();
+      const allConfig = (await import("../../eslint.config.js")).default as Linter.Config[];
+      expect(allConfig.length).toBeLessThan(150);
+
+      // Custom inline plugins must embed content digests into serialized rule options
+      // so ESLint's --cache --cache-strategy content invalidates on rule/manifest edits.
+      const repoLinter = new ESLint({ cwd: root });
+      const platformCfg = await repoLinter.calculateConfigForFile(resolve(root, "packages/platform/src/kernel/index.ts"));
+      expect(platformCfg.rules["openlup/import-boundaries"]?.[1]).toMatchObject({
+        mode: "platform-source",
+        digest: expect.stringMatching(/^[a-f0-9]{16}$/u),
+      });
+      const starterCfg = await repoLinter.calculateConfigForFile(resolve(root, "examples/neutral-store/owned/client/src/view.tsx"));
+      expect(starterCfg.rules["starter-ownership/client-imports"]?.[1]).toMatchObject({
+        digest: expect.stringMatching(/^[a-f0-9]{16}$/u),
+      });
+
+      processEnvironment.OPENLUP_ESLINT_MODE = "syntax";
+      vi.resetModules();
+      const syntaxConfig = (await import("../../eslint.config.js")).default as Linter.Config[];
+      const hasProject = (cfg: Linter.Config[]) => cfg.some((entry) =>
+        Boolean(entry.languageOptions && typeof entry.languageOptions === "object"
+          && "parserOptions" in entry.languageOptions && entry.languageOptions.parserOptions
+          && typeof entry.languageOptions.parserOptions === "object" && "project" in entry.languageOptions.parserOptions));
+      expect(hasProject(syntaxConfig)).toBe(false);
+
+      processEnvironment.OPENLUP_ESLINT_MODE = "type-aware";
+      vi.resetModules();
+      const typeAwareConfig = (await import("../../eslint.config.js")).default as Linter.Config[];
+      expect(hasProject(typeAwareConfig)).toBe(true);
+      expect(typeAwareConfig.length).toBeLessThanOrEqual(5);
+
+      processEnvironment.OPENLUP_ESLINT_MODE = "invalid-mode";
+      vi.resetModules();
+      await expect(import("../../eslint.config.js")).rejects.toThrow(/Unsupported OPENLUP_ESLINT_MODE/u);
+    } finally {
+      if (previous === undefined) delete processEnvironment.OPENLUP_ESLINT_MODE;
+      else processEnvironment.OPENLUP_ESLINT_MODE = previous;
+      vi.resetModules();
+    }
   });
 });

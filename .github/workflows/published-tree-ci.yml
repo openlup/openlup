@@ -203,41 +203,45 @@ jobs:
       # Verification caches are saved only on trusted main pushes; pull_request and
       # merge_group runs restore them read-only so unreviewed PR code cannot poison
       # .tsbuildinfo verdicts or waste cache quota on ephemeral queue refs.
-      - name: Restore incremental TypeScript build caches (read-only)
+      - name: Restore incremental TypeScript and ESLint syntax caches (read-only)
         if: needs.reuse-gate.outputs.reuse != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .context/scratch/tsc
+            .context/scratch/eslint
             packages/core/dist
             packages/core/.tsbuildinfo-build
             packages/outbox/dist
             packages/outbox/.tsbuildinfo-build
             packages/platform/dist
             packages/platform/.tsbuildinfo-build
-          key: typecheck-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json') }}-${{ github.sha }}
+          key: typecheck-v2-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json', 'eslint.config.js', 'package.json', 'packages/*/package.json', 'examples/neutral-store/test/owned-client-imports.ts', 'examples/neutral-store/shared/refusals.ts') }}-${{ github.sha }}
           restore-keys: |
-            typecheck-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json') }}-
-      - name: Restore and save incremental TypeScript build caches (main only)
+            typecheck-v2-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json', 'eslint.config.js', 'package.json', 'packages/*/package.json', 'examples/neutral-store/test/owned-client-imports.ts', 'examples/neutral-store/shared/refusals.ts') }}-
+      - name: Restore and save incremental TypeScript and ESLint syntax caches (main only)
         if: needs.reuse-gate.outputs.reuse != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .context/scratch/tsc
+            .context/scratch/eslint
             packages/core/dist
             packages/core/.tsbuildinfo-build
             packages/outbox/dist
             packages/outbox/.tsbuildinfo-build
             packages/platform/dist
             packages/platform/.tsbuildinfo-build
-          key: typecheck-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json') }}-${{ github.sha }}
+          key: typecheck-v2-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json', 'eslint.config.js', 'package.json', 'packages/*/package.json', 'examples/neutral-store/test/owned-client-imports.ts', 'examples/neutral-store/shared/refusals.ts') }}-${{ github.sha }}
           restore-keys: |
-            typecheck-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json') }}-
+            typecheck-v2-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json', 'eslint.config.js', 'package.json', 'packages/*/package.json', 'examples/neutral-store/test/owned-client-imports.ts', 'examples/neutral-store/shared/refusals.ts') }}-
       # NOT `npm run typecheck`. The release contract names every compiler project and carries the
       # signed preview-debt ratchet. The source-only measurement baseline is deliberately absent.
       # A new unresolved edge fails, and so does a signed edge that is gone.
       - name: Package and domain import boundaries
         if: needs.reuse-gate.outputs.reuse != 'true'
+        env:
+          OPENLUP_ESLINT_SYNTAX_CACHE: '1'
         run: npm run lint
       - run: npm run oss:published-tree -- --typecheck
         if: needs.reuse-gate.outputs.reuse != 'true'
@@ -261,25 +265,28 @@ jobs:
           node-version: 24.21.0
           cache: npm
       - run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false
-      - name: Restore and save incremental TypeScript build caches (main only)
+      - name: Restore and save incremental TypeScript and ESLint syntax caches (main only)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .context/scratch/tsc
+            .context/scratch/eslint
             packages/core/dist
             packages/core/.tsbuildinfo-build
             packages/outbox/dist
             packages/outbox/.tsbuildinfo-build
             packages/platform/dist
             packages/platform/.tsbuildinfo-build
-          key: typecheck-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json') }}-${{ github.sha }}
+          key: typecheck-v2-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json', 'eslint.config.js', 'package.json', 'packages/*/package.json', 'examples/neutral-store/test/owned-client-imports.ts', 'examples/neutral-store/shared/refusals.ts') }}-${{ github.sha }}
           restore-keys: |
-            typecheck-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json') }}-
-      - name: Refresh incremental package builds and typecheck cache on main
+            typecheck-v2-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json', 'eslint.config.js', 'package.json', 'packages/*/package.json', 'examples/neutral-store/test/owned-client-imports.ts', 'examples/neutral-store/shared/refusals.ts') }}-
+      - name: Refresh incremental package builds, ESLint syntax cache and typecheck cache on main
         env:
           OPENLUP_TYPECHECK_CI_CACHE: '1'
+          OPENLUP_ESLINT_SYNTAX_CACHE: '1'
         run: |
           node scripts/build-packages-incremental.mjs
+          OPENLUP_ESLINT_MODE=syntax node scripts/run-eslint.mjs --cache --cache-strategy content --cache-location .context/scratch/eslint/syntax.cache .
           npm run oss:published-tree -- --typecheck
 
   install-pack:

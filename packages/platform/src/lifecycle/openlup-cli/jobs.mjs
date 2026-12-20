@@ -909,7 +909,7 @@ export async function runJobsCommand(args) {
     let report;
     let cronManifest;
     try {
-      // eslint-disable-next-line no-restricted-syntax -- tool entry inspects installed composition contracts only under explicit --app
+      // eslint-disable-next-line openlup/import-boundaries -- tool entry inspects installed composition contracts only under explicit --app
       const { evaluateJobHealth, projectCronManifest } = await import("@openlup/platform/composition");
       const effectiveTick = tickGranularitySeconds ?? loadedApp.tickGranularitySeconds ?? 60;
       const effectiveHostTimeout = hostTimeoutBudgetSeconds ?? loadedApp.hostTimeoutBudgetSeconds;
