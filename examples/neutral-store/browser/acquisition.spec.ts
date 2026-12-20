@@ -1485,10 +1485,10 @@ for (const locale of market.locales) {
     await expect(section.locator('[name=firstName]')).toHaveValue('x');
     await expect(section.locator('.action-result')).toBeFocused();
     const phone = section.locator('[name=phone]');
-    await page.route('**/api/actions/account.profile', async route => {
+    await stubFirst(page, '**/api/actions/account.profile', async route => {
       await phone.focus();
       await route.continue();
-    }, { times: 1 });
+    });
     await save.press('Enter');
     await expect(section.locator('.action-result')).toContainText('starter_input_invalid');
     await expect(phone).toBeFocused();
