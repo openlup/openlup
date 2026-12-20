@@ -11,7 +11,7 @@ import { carriesPrivateOperationalCoordinate } from "./oss-public-coordinate-det
 import { runPlatformMigrationManifestCheck } from "./platform-migration-manifest.ts";
 import { comparePublicTypecheck, readPublicTypecheckCompatibility, runPublicTypecheckProjects, summarizePublicDiagnostics } from "./oss-public-typecheck.ts";
 import { assertDocumentationNavigation, readDocumentationState } from "./documentation-routing.ts";
-import { documentationGit, resolveDocumentationBase, type DocumentationBase } from "./documentation-git.ts";
+import { documentationGit, readDocumentationObjects, resolveDocumentationBase, type DocumentationBase } from "./documentation-git.ts";
 import { evaluatePlatformMigrationManifest, evaluatePlatformMigrationManifestHistory, isQualifiedPlatformMigrationPath, type PlatformMigrationManifest } from "./platform-migration-manifest.ts";
 import { UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST } from "./migrations/types.ts";
 import { assertAdmittedPlatformForward, deriveSourceReleaseContract } from "./oss-source-release-contract.ts";
@@ -43,10 +43,6 @@ function migrationSnapshot(root: string, revision: string): Map<string, Migratio
     return { path: match[3]!, mode: match[1]!, oid: match[2]! };
   });
   return new Map(entries.map((entry) => [entry.path, entry]));
-}
-
-function readMigrationBlob(root: string, entry: MigrationEntry): string {
-  return documentationGit(root, ["cat-file", "blob", entry.oid]).toString("utf8");
 }
 
 export function assertAppendOnlyMigrationHistory(root: string, base: string, head: string, { enforceUtc = true } = {}): string[] {
@@ -93,9 +89,17 @@ export function assertAppendOnlyMigrationHistory(root: string, base: string, hea
     throw new Error("migration history requires the frozen managed baseline");
   const priorEntry = before.get(MIGRATION_MANIFEST), currentEntry = after.get(MIGRATION_MANIFEST);
   if (!priorEntry || !currentEntry || priorEntry.mode !== "100644" || currentEntry.mode !== "100644") throw new Error("migration history requires both regular portable manifests");
-  const prior = JSON.parse(readMigrationBlob(root, priorEntry)) as PlatformMigrationManifest;
-  const current = JSON.parse(readMigrationBlob(root, currentEntry)) as PlatformMigrationManifest;
-  const migrations = [...after.values()].filter(({ path }) => path.startsWith(MIGRATION_RAILS[0])).map((entry) => ({ file: entry.path, content: readMigrationBlob(root, entry) }));
+  const migrationEntries = [...after.values()].filter(({ path }) => path.startsWith(MIGRATION_RAILS[0]));
+  const batchEntries = [priorEntry, currentEntry, ...migrationEntries];
+  const batchBlobs = readDocumentationObjects(root, batchEntries.map((entry) => entry.oid));
+  const readBatchText = (index: number): string => {
+    const raw = batchBlobs[index];
+    if (!raw) throw new Error(`migration history missing git object: ${batchEntries[index]!.oid}`);
+    return raw.toString("utf8");
+  };
+  const prior = JSON.parse(readBatchText(0)) as PlatformMigrationManifest;
+  const current = JSON.parse(readBatchText(1)) as PlatformMigrationManifest;
+  const migrations = migrationEntries.map((entry, index) => ({ file: entry.path, content: readBatchText(index + 2) }));
   const errors = evaluatePlatformMigrationManifest({ manifest: current, migrations });
   if (errors.length) throw new Error(`migration history manifest refuses: ${errors.join("; ")}`);
   const historyErrors = evaluatePlatformMigrationManifestHistory(prior, current, additions.filter((path) => path.startsWith(MIGRATION_RAILS[0])));
@@ -226,8 +230,25 @@ export function syncPublicOutputCatalog(root: string): string[] {
   return missing;
 }
 
+const PROHIBITED_PROVENANCE = new RegExp(["real GitHub", " schedule|Production runs ", "measured|production runs ", "measured on|github\\.com\\/example\\/app"].join(""), "iu");
+
+function checkRepositoryDocReferencesText(path: string, contents: string, paths: Set<string>): void {
+  if (PROHIBITED_PROVENANCE.test(contents)) throw new Error(`${path}: private schedule provenance or dead runtime default is present in the public tree`);
+  for (const match of contents.matchAll(/["']\/(docs\/[A-Za-z0-9_.@%+[\]/-]+\.md)(?:#[A-Za-z0-9_.:-]+)?["']/gu)) if (!paths.has(match[1]!)) throw new Error(`${path}: runtime runbook reference is absent from the public tree: ${match[0]}`);
+  for (const match of contents.matchAll(/["'](\.agents\/hooks\/[A-Za-z0-9_.@%+[\]/-]+)["']/gu)) if (!paths.has(match[1]!)) throw new Error(`${path}: runtime support reference is absent from the public tree: ${match[0]}`);
+}
+
 function assertMaterializedMarkdownLinks(root: string, paths: Iterable<string>): void {
-  const inventory = new Set(paths); const exactPath = /^(?:(?:\.\.?\/)|(?:\.github|api|config|db|deploy|docs|mcp|packages|scripts|server|src|supabase|tests)\/)[A-Za-z0-9_.@%+[\]/-]+\.(?:md|json|ts|tsx|js|mjs|cjs|sh|sql|toml|ya?ml)(?:#[A-Za-z0-9_.:-]+)?$/u;
+  const inventory = new Set(paths);
+  const directories = new Set<string>();
+  for (const item of inventory) {
+    let slash = item.indexOf("/");
+    while (slash >= 0) {
+      directories.add(item.slice(0, slash));
+      slash = item.indexOf("/", slash + 1);
+    }
+  }
+  const exactPath = /^(?:(?:\.\.?\/)|(?:\.github|api|config|db|deploy|docs|mcp|packages|scripts|server|src|supabase|tests)\/)[A-Za-z0-9_.@%+[\]/-]+\.(?:md|json|ts|tsx|js|mjs|cjs|sh|sql|toml|ya?ml)(?:#[A-Za-z0-9_.:-]+)?$/u;
   const variants = (path: string): string[] => path.endsWith(".mjs") ? [path, `${path.slice(0, -4)}.mts`] : path.endsWith(".cjs") ? [path, `${path.slice(0, -4)}.cts`] : path.endsWith(".js") ? [path, `${path.slice(0, -3)}.ts`, `${path.slice(0, -3)}.tsx`] : [path];
   for (const path of inventory) {
     if (!path.endsWith(".md")) continue;
@@ -235,7 +256,7 @@ function assertMaterializedMarkdownLinks(root: string, paths: Iterable<string>):
     for (const [, raw] of markdown.matchAll(/\]\(([^)]+)\)/gu)) {
       if (raw.startsWith("#") || /^(?:[a-z][a-z0-9+.-]*:|\/)/iu.test(raw)) continue;
       const target = raw.split(/[?#]/u)[0]; const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-      const candidate = posix.normalize(posix.join(parent, target)).replace(/\/$/u, ""); const materialized = candidate !== ".." && !candidate.startsWith("../") && (inventory.has(candidate) || (target.endsWith("/") && [...inventory].some((item) => item.startsWith(`${candidate}/`)))); if (target !== "" && !materialized) throw new Error(`${path}: local Markdown link is missing ${raw}`);
+      const candidate = posix.normalize(posix.join(parent, target)).replace(/\/$/u, ""); const materialized = candidate !== ".." && !candidate.startsWith("../") && (inventory.has(candidate) || (target.endsWith("/") && directories.has(candidate))); if (target !== "" && !materialized) throw new Error(`${path}: local Markdown link is missing ${raw}`);
     }
     for (const [, raw] of markdown.matchAll(/`([^`\n]+)`/gu)) {
       if (!exactPath.test(raw)) continue;
@@ -245,7 +266,7 @@ function assertMaterializedMarkdownLinks(root: string, paths: Iterable<string>):
       if (!candidates.some((candidate) => inventory.has(candidate))) throw new Error(`${path}: inline-code repository path is missing ${raw}`);
     }
   }
-} function assertMaterializedRepositoryDocReferences(root: string, paths: Set<string>): void { for (const path of paths) { const bytes = readFileSync(join(root, path)); if (bytes.includes(0)) continue; const contents = bytes.toString("utf8"); if (new RegExp(["real GitHub", " schedule|Production runs ", "measured|production runs ", "measured on|github\\.com\\/example\\/app"].join(""), "iu").test(contents)) throw new Error(`${path}: private schedule provenance or dead runtime default is present in the public tree`); for (const match of contents.matchAll(/["']\/(docs\/[A-Za-z0-9_.@%+[\]/-]+\.md)(?:#[A-Za-z0-9_.:-]+)?["']/gu)) if (!paths.has(match[1]!)) throw new Error(`${path}: runtime runbook reference is absent from the public tree: ${match[0]}`); for (const match of contents.matchAll(/["'](\.agents\/hooks\/[A-Za-z0-9_.@%+[\]/-]+)["']/gu)) if (!paths.has(match[1]!)) throw new Error(`${path}: runtime support reference is absent from the public tree: ${match[0]}`); } }
+} function assertMaterializedRepositoryDocReferences(root: string, paths: Set<string>): void { for (const path of paths) { const bytes = readFileSync(join(root, path)); if (bytes.includes(0)) continue; checkRepositoryDocReferencesText(path, bytes.toString("utf8"), paths); } }
 
 function assertMaterializedExecutionReferences(root: string, paths: Set<string>, commands: Set<string>): void {
   const packageCommands = (path: string): readonly [string, Set<string>] => { let parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ""; for (;;) { const manifest = parent === "" ? MANIFEST : `${parent}/${MANIFEST}`; if (paths.has(manifest)) return [manifest, new Set(Object.keys((JSON.parse(readFileSync(join(root, manifest), "utf8")) as { scripts?: Record<string, string> }).scripts ?? {}))]; if (parent === "") return [MANIFEST, commands]; parent = parent.includes("/") ? parent.slice(0, parent.lastIndexOf("/")) : ""; } };
@@ -314,16 +335,53 @@ function assertPackageExecutionSurfaces(root: string, paths: Set<string>, allowe
   }
 }
 
-export function assertMaterializedPublicationCatalog(root: string, catalogSource: string, observedPaths?: Iterable<string>): void {
+function assertMaterializedPublicationCatalogWithCache(
+  root: string,
+  catalogSource: string,
+  observedPaths?: Iterable<string>,
+  precomputed?: {
+    inventory: Array<{ path: string; mode: string }>;
+    effective: ReturnType<typeof effectivePublicCatalogPaths>;
+    catalog: ReturnType<typeof parsePublicPublicationCatalog>;
+  },
+): void {
   const observed = observedPaths ? [...observedPaths] : trackedFiles(root);
-  for (const path of observed) { const bytes = readFileSync(join(root, path)); if (!bytes.includes(0) && carriesPrivateOperationalCoordinate(bytes.toString("utf8"), path)) throw new Error(`${PUBLICATION_CATALOG_PATH}: ${path} carries unapproved adopter-owned materialized state`); } assertMaterializedRepositoryDocReferences(root, new Set(observed));
-  const effective = liveCatalogPaths(root, catalogSource, observed);
-  const { catalog } = validatePublicPolicyState(
+  const observedSet = new Set(observed);
+  const allowedEntrypoints = new Set<string>(PUBLIC_EXECUTION_ENTRYPOINTS);
+  const scannedEntrypointLeaks = new Set<string>();
+  let firstDocRefError: Error | undefined;
+  for (const path of observed) {
+    const bytes = readFileSync(join(root, path));
+    const isBinary = bytes.includes(0);
+    if (!isBinary) {
+      const contents = bytes.toString("utf8");
+      if (carriesPrivateOperationalCoordinate(contents, path)) {
+        throw new Error(`${PUBLICATION_CATALOG_PATH}: ${path} carries unapproved adopter-owned materialized state`);
+      }
+      if (!firstDocRefError) {
+        try {
+          checkRepositoryDocReferencesText(path, contents, observedSet);
+        } catch (error) {
+          firstDocRefError = error as Error;
+        }
+      }
+      if (!allowedEntrypoints.has(path) && isDirectExecutionEntrypoint(path, contents)) {
+        scannedEntrypointLeaks.add(path);
+      }
+    } else if (!allowedEntrypoints.has(path) && ((bytes[0] === 0x23 && bytes[1] === 0x21) || /\.(?:[cm]?[jt]sx?|ba?sh)$/u.test(path))) {
+      if (isDirectExecutionEntrypoint(path, bytes.toString("utf8"))) {
+        scannedEntrypointLeaks.add(path);
+      }
+    }
+  }
+  if (firstDocRefError) throw firstDocRefError;
+  const effective = precomputed?.effective ?? liveCatalogPaths(root, catalogSource, observed, precomputed?.inventory);
+  const catalog = precomputed?.catalog ?? validatePublicPolicyState(
     root,
     readFileSync(join(root, PUBLIC_POLICY_REGISTRY_PATH), "utf8"),
     catalogSource,
     effective.map((row) => row.path),
-  );
+  ).catalog;
   assertMaterializedOutputInventory(root, effective.map((row) => row.path), observed);
   const scripts = JSON.parse(readFileSync(join(root, MANIFEST), "utf8") as string) as { scripts?: Record<string, string> };
   const actualScripts = Object.entries(scripts.scripts ?? {}).sort(([left], [right]) => left.localeCompare(right));
@@ -332,10 +390,12 @@ export function assertMaterializedPublicationCatalog(root: string, catalogSource
   const commands = new Set(actualScripts.map(([name]) => name));
   const paths = new Set(effective.map((row) => row.path));
   assertMaterializedExecutionReferences(root, paths, commands);
-  const allowedEntrypoints = new Set<string>(PUBLIC_EXECUTION_ENTRYPOINTS);
   assertPackageExecutionSurfaces(root, paths, allowedEntrypoints, catalog.packageExecutionSurfaces);
-  const leakedEntrypoints = [...paths].filter((path) => existsSync(join(root, path)) &&
-    isDirectExecutionEntrypoint(path, readFileSync(join(root, path), "utf8")) && !allowedEntrypoints.has(path));
+  const leakedEntrypoints = [...paths].filter((path) => {
+    if (allowedEntrypoints.has(path)) return false;
+    if (observedSet.has(path)) return scannedEntrypointLeaks.has(path);
+    return existsSync(join(root, path)) && isDirectExecutionEntrypoint(path, readFileSync(join(root, path), "utf8"));
+  });
   if (leakedEntrypoints.length > 0) throw new Error(`${PUBLICATION_CATALOG_PATH}: unregistered direct execution entrypoint(s): ${leakedEntrypoints.join(", ")}`);
   for (const guard of catalog.guardViability) {
     if (guard.status === "withheld") {
@@ -352,6 +412,10 @@ export function assertMaterializedPublicationCatalog(root: string, catalogSource
       throw new Error(`${PUBLICATION_CATALOG_PATH}: published guard ${guard.id} is not viable in the materialized catalogue`);
     }
   }
+}
+
+export function assertMaterializedPublicationCatalog(root: string, catalogSource: string, observedPaths?: Iterable<string>): void {
+  assertMaterializedPublicationCatalogWithCache(root, catalogSource, observedPaths);
 }
 
 /** `linkInventory`: the paths local Markdown links may target; by default the authored rows, else the effective catalogue with pattern-admitted pages. */
@@ -399,33 +463,46 @@ export async function typecheckVerdict(root: string, contractSource: string, log
   return verdict.ok;
 }
 
-export function liveSourceInventory(root: string): Array<{ path: string; mode: string }> {
-  return [...new Set(trackedFiles(root))].sort().map((path) => {
+function statInventoryPaths(root: string, paths: readonly string[]): Array<{ path: string; mode: string }> {
+  return paths.map((path) => {
     const stat = lstatSync(join(root, path));
     return { path, mode: stat.isFile() ? (stat.mode & 0o111 ? "100755" : "100644") : "unsupported" };
   });
 }
 
-function liveCatalogPaths(root: string, source: string, paths: readonly string[]) {
-  return effectivePublicCatalogPaths(source, paths.map((path) => {
-    const stat = lstatSync(join(root, path));
-    return { path, mode: stat.isFile() ? (stat.mode & 0o111 ? "100755" : "100644") : "unsupported" };
-  }), (path) => readFileSync(join(root, path)));
+export function liveSourceInventory(root: string, precomputedTracked?: readonly string[]): Array<{ path: string; mode: string }> {
+  const uniqueSorted = [...new Set(precomputedTracked ?? trackedFiles(root))].sort();
+  return statInventoryPaths(root, uniqueSorted);
 }
 
-export function reportSourceReleaseSnapshot(root: string, log: (line: string) => void): void {
+function liveCatalogPaths(
+  root: string,
+  source: string,
+  paths: readonly string[],
+  precomputedInventory?: Array<{ path: string; mode: string }>,
+) {
+  return effectivePublicCatalogPaths(source, precomputedInventory ?? statInventoryPaths(root, paths), (path) => readFileSync(join(root, path)));
+}
+
+export function reportSourceReleaseSnapshot(
+  root: string,
+  log: (line: string) => void,
+  precomputedInventory?: Array<{ path: string; mode: string }>,
+): void {
   const current = readFileSync(join(root, SOURCE_RELEASE_CONTRACT_PATH), "utf8");
   validateSourceReleaseContract(current);
-  const derived = deriveSourceReleaseContract((path) => existsSync(join(root, path)) ? readFileSync(join(root, path)) : undefined, liveSourceInventory(root));
+  const derived = deriveSourceReleaseContract((path) => existsSync(join(root, path)) ? readFileSync(join(root, path)) : undefined, precomputedInventory ?? liveSourceInventory(root));
   log(`- computed bindings ok; committed snapshot ${derived.contents === current ? "fresh" : "stale (refreshed at release prep)"}`);
 }
 
 function evaluateSharedTreeChecks(root: string, log: (line: string) => void) {
   const catalogSource = readFileSync(join(root, PUBLICATION_CATALOG_PATH), "utf8");
   const tracked = trackedFiles(root);
-  const state = validatePublicPolicyState(root, readFileSync(join(root, PUBLIC_POLICY_REGISTRY_PATH), "utf8"), catalogSource, liveCatalogPaths(root, catalogSource, tracked).map((row) => row.path));
-  assertMaterializedPublicationCatalog(root, catalogSource, tracked);
-  reportSourceReleaseSnapshot(root, log);
+  const inventory = liveSourceInventory(root, tracked);
+  const effective = liveCatalogPaths(root, catalogSource, tracked, inventory);
+  const state = validatePublicPolicyState(root, readFileSync(join(root, PUBLIC_POLICY_REGISTRY_PATH), "utf8"), catalogSource, effective.map((row) => row.path));
+  assertMaterializedPublicationCatalogWithCache(root, catalogSource, tracked, { inventory, effective, catalog: state.catalog });
+  reportSourceReleaseSnapshot(root, log, inventory);
   return { tracked, state };
 }
 

@@ -696,6 +696,9 @@ describe("complete public CI", () => {
     expect(shard).toContain("name: test-prep\n");
     const scopedStep = shard.split(/(?=^ {6}- )/mu).find(step => /run: node scripts\/ci-vitest-shard\.mjs/u.test(step));
     expect(scopedStep).toContain("        env:\n          OPENLUP_VITEST_EXCLUDE_FILE: ${{ github.workspace }}/.context/scratch/ci-test-exclude.txt");
+    expect(scopedStep).toContain("          OPENLUP_NEUTRALITY_SEED_DIR: ${{ runner.temp }}/openlup-cache/neutrality-v1");
+    expect(shard).toContain("uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9");
+    expect(shard).toContain("path: ${{ runner.temp }}/openlup-cache/neutrality-v1");
     expect(shard).not.toMatch(/^ {4}env:/mu);
     expect(shard.indexOf("uses: actions/download-artifact@")).toBeLessThan(shard.indexOf("run: node scripts/ci-vitest-shard.mjs"));
     expect(workflow).not.toMatch(/^ {2}test-full:$/mu);

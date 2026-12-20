@@ -9,7 +9,7 @@ import { INVENTORY_PATH, MIGRATION_REGISTRIES, inventoryEnvelope } from '../agen
 import { syncSqlReference } from '../agent-review-generators.mjs';
 import { carrierLocale, landingMerge } from '../agent-review-landing.mjs';
 import { captureCommittedReviewCandidate, proveReviewIntegration } from '../agent-review-session.mjs';
-import { fixtureNpmCli, linkFixtureInstallation, localFixtureEnvironment, runFixtureCommand } from './landing-test-environment.ts';
+import { copyNeutralityCache, fixtureNpmCli, linkFixtureInstallation, localFixtureEnvironment, runFixtureCommand } from './landing-test-environment.ts';
 import { checkPlatformMigrationProjection } from '../packages/platform-migration-projection.ts';
 import { selectPlatformMigrationManifest, type PlatformMigrationManifest } from '../platform-migration-manifest.ts';
 
@@ -212,6 +212,7 @@ export async function createDerivedFixture(options: { runInitialLanding?: boolea
       cpSync(join(source, path), join(state.root, path));
     }
     linkFixtureInstallation(source, state.root);
+    copyNeutralityCache(source, state.root, fixtureEnvironment);
     state.git('config', 'user.name', 'Fixture');
     state.git('config', 'user.email', 'fixture@example.invalid');
     state.base = state.commit();

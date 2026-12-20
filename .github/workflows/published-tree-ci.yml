@@ -715,11 +715,20 @@ jobs:
         with:
           path: .context/scratch/cache/pgtap-debs
           key: pgtap-debs-${{ hashFiles('config/ci-postgres-packages.json') }}
+      # Read-only restore of main's content-addressed neutrality cache so preflight/landing integration suites skip cold scans.
+      - name: Restore neutrality scan cache (read-only)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/openlup-cache/neutrality-v1
+          key: neutrality-v1-${{ hashFiles('scripts/public-ci-neutrality.mjs', 'packages/ui/smoke/neutrality.ts', 'packages/core/scripts/neutrality-*.ts') }}-${{ github.sha }}
+          restore-keys: |
+            neutrality-v1-${{ hashFiles('scripts/public-ci-neutrality.mjs', 'packages/ui/smoke/neutrality.ts', 'packages/core/scripts/neutrality-*.ts') }}-
       # Every shard verifies the precomputed deterministic LPT shard plan against weights and excludes.
       - name: Complete published root test shard
         env:
           OPENLUP_VITEST_EXCLUDE_FILE: ${{ github.workspace }}/.context/scratch/ci-test-exclude.txt
           OPENLUP_PGTAP_DEB_CACHE: ${{ github.workspace }}/.context/scratch/cache/pgtap-debs
+          OPENLUP_NEUTRALITY_SEED_DIR: ${{ runner.temp }}/openlup-cache/neutrality-v1
         run: node scripts/ci-vitest-shard.mjs --shard ${{ matrix.shard }} --total 10 --plan .context/scratch/ci-vitest-shard-plan.json --skip-pretest
 
   test:
