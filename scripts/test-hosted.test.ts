@@ -72,9 +72,17 @@ describe("hosted-parity test runs", () => {
   });
 
   it("refuses to run without a test file", () => {
-    for (const argv of [[], ["--coverage"], ["--testNamePattern=refuses", "--reporter=verbose"]]) {
+    for (const argv of [
+      [],
+      ["--coverage"],
+      ["--testNamePattern=refuses", "--reporter=verbose"],
+      ["-t", "foo"],
+      ["--reporter", "dot"],
+      ["--config", "vitest.config.ts"],
+    ]) {
       expect(hostedTestRun(argv, contributor)).toEqual({ refusal: expect.stringContaining("at least one test file") });
     }
+    expect(hostedTestRun(["-t", "foo", "a.test.ts"], contributor).files).toEqual(["a.test.ts"]);
     const cli = spawnSync(process.execPath, [resolve("scripts/test-hosted.mjs"), "--coverage"], { encoding: "utf8", timeout: 5_000 });
     expect(cli.status).toBe(2);
     expect(cli.stderr).toContain("needs at least one test file");

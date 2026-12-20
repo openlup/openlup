@@ -5,11 +5,12 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants, statSync } from "node:fs";
-import { devNull } from "node:os";
+import { constants as osConstants, devNull } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { env as processEnvironment } from "node:process";
 import { pathToFileURL } from "node:url";
 import { buildShardCommand, withLocalBinOnPath } from "./ci-vitest-shard.mjs";
+import { VITEST_VALUE_FLAGS } from "./disposable-docker.mjs";
 
 // GitHub's standard Linux runner for public repositories has 4 vCPUs, and
 // Vitest's run-mode default is one worker fewer than the CPU count.
@@ -49,15 +50,28 @@ const isCoverageArgument = (arg) => arg === "--coverage" || arg.startsWith("--co
 
 /**
  * The child command for `npm run test:hosted -- <files> [vitest options]`.
- * Files are the arguments that do not start with "-"; pass option values with
- * "=" (for example `--testNamePattern=name`). Without a file the run is
- * refused, so it never starts the whole suite.
+ * Positional file arguments are separated from known value-bearing Vitest flags
+ * (shared via `VITEST_VALUE_FLAGS`); without at least one file the run is
+ * refused so it never starts the whole suite.
  */
 export function hostedTestRun(argv, environment) {
   const skipPretest = argv.includes("--skip-pretest");
   const ignored = argv.filter(isCoverageArgument);
   const args = argv.filter((arg) => arg !== "--skip-pretest" && !isCoverageArgument(arg));
-  const files = args.filter((arg) => !arg.startsWith("-"));
+  const files = [];
+  let skipNextValue = false;
+  for (const arg of args) {
+    if (skipNextValue) {
+      skipNextValue = false;
+      continue;
+    }
+    if (arg === "--") continue;
+    if (arg.startsWith("-")) {
+      if (!arg.includes("=") && VITEST_VALUE_FLAGS.has(arg)) skipNextValue = true;
+      continue;
+    }
+    files.push(arg);
+  }
   if (files.length === 0) {
     return { refusal: "test:hosted needs at least one test file: npm run test:hosted -- <files> [vitest options]" };
   }
@@ -140,9 +154,27 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const spawnCommand = gated ? gated.command : run.command;
   const spawnArgs = gated ? gated.args : run.args;
   const child = spawn(spawnCommand, spawnArgs, { stdio: "inherit", env: run.env, shell: !gated && run.command === "npm" && process.platform === "win32" });
+  const forwardSignal = (signal) => {
+    child.kill(signal);
+  };
+  process.on("SIGINT", forwardSignal);
+  process.on("SIGTERM", forwardSignal);
+  const cleanupSignals = () => {
+    process.removeListener("SIGINT", forwardSignal);
+    process.removeListener("SIGTERM", forwardSignal);
+  };
   child.on("error", (error) => {
+    cleanupSignals();
     console.error(error);
     process.exitCode = 1;
   });
-  child.on("exit", (code) => { process.exitCode = code ?? 1; });
+  child.on("exit", (code, signal) => {
+    cleanupSignals();
+    if (signal) {
+      const sigNum = osConstants.signals[signal];
+      process.exitCode = typeof sigNum === "number" ? 128 + sigNum : 1;
+      return;
+    }
+    process.exitCode = code ?? 1;
+  });
 }
