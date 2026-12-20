@@ -271,6 +271,7 @@ export const customerDetailResult = z.strictObject({
   }),
   subscriptions: z.array(z.strictObject({
     subscriptionId: uuid,
+    revision: text.regex(/^[a-f0-9]{64}$/u),
     status: text,
     cadenceDays: minor,
     nextCycleAt: date.nullable(),
@@ -298,28 +299,23 @@ export const customerCorrectEmailResult = z.strictObject({
   sessionsRevoked: z.boolean(),
 });
 
+const subscriptionReview = {
+  subscriptionId: uuid,
+  revision: text.regex(/^[a-f0-9]{64}$/u),
+  reason: text.trim().min(1).max(500),
+  locale,
+};
 export const adminSubscriptionPauseInput = z.strictObject({
-  subscriptionId: uuid,
-  reason: text.trim().min(1).max(500),
-  pauseDays: z.coerce.number().int().min(1).max(365).optional(),
-  locale,
+  ...subscriptionReview, pauseDays: z.coerce.number().int().min(1).max(365).optional(),
 });
-export const adminSubscriptionReasonInput = z.strictObject({
-  subscriptionId: uuid,
-  reason: text.trim().min(1).max(500),
-  locale,
-});
-export const adminSubscriptionNextDateInput = z.strictObject({
-  subscriptionId: uuid,
-  nextCycleAt: date,
-  reason: text.trim().min(1).max(500),
-  locale,
-});
+export const adminSubscriptionReasonInput = z.strictObject(subscriptionReview);
+export const adminSubscriptionCancelInput = z.strictObject({ ...subscriptionReview, confirmed: z.literal(true) });
+export const adminSubscriptionNextDateInput = z.strictObject({ ...subscriptionReview, nextCycleAt: date });
 export const adminSubscriptionMutationResult = z.strictObject({
   subscriptionId: uuid,
   status: text,
   nextCycleAt: date.nullable(),
-  updated: z.literal(true),
+  updated: z.boolean(),
 });
 
 export const dunningListInput = z.strictObject({
