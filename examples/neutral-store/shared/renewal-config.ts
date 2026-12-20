@@ -91,6 +91,7 @@ export function assertSubscriptionCare(config: SubscriptionCareConfig): void {
 export interface PortalSubscription {
   subscriptionId: string; status: string; nextCycleAt: string | null; editCutoffAt: string | null;
   careRevision?: string | undefined; cadenceDays?: number | undefined;
+  review?: NonNullable<OperationValue<'account.read'>['renewal']>['subscriptions'][number]['review'];
   cardBinding?: NonNullable<OperationValue<'account.read'>['renewal']>['subscriptions'][number]['cardBinding'];
   nextCharge?: NonNullable<OperationValue<'account.read'>['renewal']>['subscriptions'][number]['nextCharge'];
   saveOfferGeneration?: string | null;

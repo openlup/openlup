@@ -134,7 +134,7 @@ browser recipes and its ordinary tests. This classification does not replace
 the source-release witnesses or claim a native database result.
 
 An admitted new checkout issues a 256-bit recovery token through the native
-PostgreSQL port. Only its SHA-256 hash is stored. Checkout creation, reminder
+PostgreSQL port. The token registry stores only its SHA-256 hash. Checkout creation, reminder
 waves and signed-in recovery issue links whose continuation authority ends 24 hours after order
 creation; these issuers preserve earlier links. Links in checkout-expiry notices instead
 expire 30 days after order creation and retain the terminal source order.
@@ -144,8 +144,10 @@ for that order; its continuation authority ends at the earlier of issuance plus
 24 hours or order creation plus 30 days. Payment prevents further payment through any link;
 other links remain subject to their own expiry and the operator revocation rule.
 Payment-case links rotate separately, leaving one live link per case.
-The token is returned only in the creating response and a separate private
-captured checkout-recovery message, never an authentication challenge or event.
+The creating response returns the token. The host also sends a checkout
+link to private capture or the single approved test recipient. Authentication
+challenges stay separate. Later notices can carry their own tokens in the
+checkout outbox.
 The completion page reads the URL token once and replaces history synchronously
 before configuration fetch or rendering. Request bodies carry the token; memory
 and session storage preserve reload convenience but grant no authority. An unchanged repeated submit for the same unpaid order returns a further token; when a limited or paid repeat omits it, the tab keeps its existing token for that order. A different order never inherits that token. A new token replaces the token stored in this tab; this storage update does not revoke other links. Operator issuance revokes them through the native issuer.
@@ -296,6 +298,37 @@ live under `.context/care-browser`, never in the archive. It owns and removes
 only its newly created containers and child processes. The installed package
 migration runner owns the database schema; no starter migration or grant is added.
 
+### Operator subscription changes
+
+Sign in as an admin and open **Customers & Subscriptions**. Select the
+subscription by ID, enter the reason for the customer record and confirm
+cancellation separately. Pause is indefinite in the drawer. Resume requires
+a usable saved payment method. A date change uses UTC, respects the edit
+window and cannot advance the current or delivery-protected date.
+Cancellation stops future renewals and does not refund paid orders.
+
+Update custom clients with the host. Read `operator.customerDetail` and send
+the selected `subscriptionId`, its opaque `revision` and a nonblank `reason`
+with `operator.subscriptionPause`, `operator.subscriptionResume`,
+`operator.subscriptionCancel` or `operator.subscriptionNextDate`.
+Cancellation requires `confirmed: true`. A date change requires an ISO
+`nextCycleAt` with an offset. Optional `pauseDays` must match the configured
+day preset. Older requests without the revision fail with `starter_input_invalid`.
+
+- After a lost reply, retry the same body and `Idempotency-Key` as the same
+  admin. While you stay in **Customers & Subscriptions**, reopen the original
+  customer's drawer to retry, even if you inspected another customer.
+  The command owner records the operator separately from the buyer.
+  A replay reports the original result. A same-day no-op reports `updated: false`.
+- On `starter_subscription_stale`, reread the subscription, review the
+  change again and use a new key. For a payment block, check the current
+  attempt and the saved method before deciding how to proceed.
+
+From the OpenLup source root, recheck with
+`npm --prefix . run test:hosted -- tests/postgres/omsControlPlaneNative.test.ts`.
+This uses a disposable PostgreSQL database and captured notices. The fixture
+preview checks the drawer and retry request only.
+
 ## Account, checkout and parcel controls
 
 `owned/acquisition-policy.ts` owns account validation, fictional phone and checkout
@@ -334,8 +367,8 @@ available to resolve pending requests.
 
 `host/paid-mail.ts` additionally owns a separate bounded checkout-recovery entry
 using the native job lease, producer and scoped outbox authorization. It registers
-only checkout recovery and expiry handlers in that invocation. Paid receipts and
-subscription notices keep their separate selections. Captures are generated
+checkout reminders, initial declines, expiry and confirmed order cancellation.
+Paid receipts, post-purchase mail and subscription notices run separately. Captures are generated
 private state, never tracked configuration or served assets. When the schedule has a
 first wave, a captured send's native profile receipt gates the final wave; an
 enqueue or skipped send does not. A last-only schedule has no predecessor gate.
@@ -347,6 +380,158 @@ Commerce operator row; withdraw by revoking membership. Native ports own provide
 stock, fingerprint and replay fences. No arrival attestation caller exists.
 Fresh sandbox attempt dispatch can issue continuation; the embedded-browser
 buyer control uses that exact cookie. Checkout creation never issues it.
+
+## Email delivery and preview
+
+Run `node --test owned/email-transport.test.ts` from the application directory
+for an offline preview with synthetic content and a scripted provider response.
+Edit localized paid subjects and labels in `owned/renewal-copy.ts`.
+
+| Message | Producer | Route |
+| --- | --- | --- |
+| Paid orders and renewal receipts | `host/paid-mail.ts` via `renewal` | Private capture by default or one test recipient |
+| Customer and operator challenges and OTPs | `host/order-mail.ts` | Private identity mailbox or one test recipient |
+| Purchase recovery links | `host/checkout-recovery.ts` | Private capture or one test recipient |
+| Recovery waves, initial declines, checkout expiry and confirmed order cancellation | `host/paid-mail.ts` via `checkout-recovery` | Private capture or one test recipient |
+| Subscription notices, dunning, operator escalation and winback | `host/lifecycle-notices.ts` and `host/operator-recovery.ts` | Private capture and native receipts |
+| Parcels, returns, confirmed refunds and available documents | `host/post-purchase-mail.ts` via `renewal` | Private capture or one test recipient |
+
+The post-purchase handlers check the sales channel's buyer communication owner.
+A channel-owned notice settles with `skipped: channel_owns_buyer_comms`.
+Keep the private mailbox and delivery receipts when switching modes. Redelivery
+of an accepted or captured event does not send another copy.
+
+The starter consumes shipment dispatch and delivery, return decisions and
+`commerce.order.refund_processed`. An internal hold, manual refund mark or
+return approval cannot confirm a payment. The starter does not produce the
+following controlled events automatically. For local simulations, include
+`orderUuid` in the payload. For `commerce.return.*` events, set the outbox
+`aggregate_type` to `commerce_return` and `aggregate_id` to `returnRequestId`.
+For the other notices below, use `commerce_order` and `orderUuid`.
+Supply the matching facts for each notice.
+
+- For each parcel, include `shipmentUuid` and `trackingNumber`. A tracked delivery
+  or exception needs a matching tracking operation on that shipment. For a
+  customer-visible exception, set `customerNotification` to `shipment_exception`.
+- For `commerce.return.received`, include the `returnRequestId` of a physical receipt.
+- For a partial `commerce.order.refund_processed`, include `returnRequestId`,
+  `refundEvidenceVersion` set to `provider-refund.v2`, `refundCents` and `currency`.
+  The settled amount and paid quantities must match exactly one approved partial
+  refund request. Ambiguous matches produce no notice.
+- For `accounting.document.available`, include a `documentRef` the account can
+  download. The notice omits the file and download ticket.
+
+The host reads the email mode at startup. The `renewal` and
+`checkout-recovery` commands read it on each invocation. Keep them aligned.
+Set `supportEmail` in the selected store profile to include a contact.
+The guest link uses the admitted checkout origin. Keep the private mailbox
+on a shared, persistent volume. In test mode it preserves the checkout
+address, locale, origin and payment channel without storing the link.
+A replacement uses the same customer's original checkout contact and language.
+The worker checks the live token and settlement channel against the order
+named in the link. Use the same public origin for the host and worker.
+If the origin, channel or address changes, inspect the pending notice before
+retrying. Test delivery holds links for older contacts missing the original
+origin or channel. Restore the original binding from the private volume if
+available. Otherwise start a fresh checkout.
+
+Only the paid event produces a receipt. The checkout worker handles
+`commerce.order.cancelled` from the installed order trigger. Unpaid
+abandonment and provider cancellations suppressed by the trigger do not
+produce that notice. Subscription cancellation has its own delivery path.
+A failed checkout message leaves the original purchase available for payment.
+
+Run the database browser proof named `one guest order across the guarded mailbox`
+in `browser/lost-response.spec.ts` with the seeded supplements fixture.
+It uses an isolated database and an in-memory adapter to exercise the checkout
+link, scheduled receipt, account sign-in and expired link across sessions.
+
+
+`OPENLUP_EMAIL_MODE` defaults to `capture`. For an authorized test store only,
+`test` requires `OPENLUP_EMAIL_FROM`, one exact
+`OPENLUP_EMAIL_TEST_RECIPIENT` and a runtime secret in
+`OPENLUP_EMAIL_API_KEY`. Set these in the process running the command.
+
+In `owned/email-transport.ts`, replace the `null` default for `sender` in
+`createOwnedTestEmailTransport` with your test provider's `{ providerKind, sendTest }`.
+The factory binds the host policy with `createGuardedEmailTransport`.
+Your `sendTest(message, decision)` must use `message.to` unchanged,
+`decision.credential` and `message.idempotencyKey`. Return the provider's
+`EmailSendResult`. Follow the synthetic sender in `owned/email-transport.test.ts`
+to verify that denied requests never reach your sender. Do not substitute an
+existing transport with its own policy. It could redirect mail before the host
+can check the result.
+
+A configured adapter can send real email to the approved address. Other addresses
+are refused. There is no forwarding or production mode. Missing configuration
+in test mode or an unrecognized mode pauses the email workers before claiming work.
+`renewal --diagnostics` **runs the normal renewal pass**. Check
+`paidMail.emailMode` in the result. If it is `unavailable`,
+`paidMail.emailIssue.code` identifies the first invalid binding and
+`paidMail.emailIssue.fix` names the setting or factory to correct. For example,
+`missing_credential` requires the runtime key and `adapter_unconfigured`
+means the factory still returns `null`.
+
+Set the mode to `disabled` to pause sign-in and order mail. Restore `capture` for new local
+receipts. Keep the private mailbox and database intact across changes.
+The provider path reserves the event key in `transactional_delivery_receipts`
+before sending. Acceptance records a scoped provider reference and does
+not prove inbox delivery. A failed receipt with `email_delivery_unknown`
+means the provider may have accepted the send. Check provider evidence
+before acting. Never delete or rekey the receipt to retry. Replays cannot
+send again, and reusing a provider key for changed content conflicts.
+
+### Follow delivery after acceptance
+
+Run `./lifecycle mail-status` with the usual configuration and runtime
+database arguments. This read-only command works without a sender or a
+credential. It reports the paid queue, the oldest due time in each state
+and store-wide counts of refused and uncertain attempts. A captured message
+stays local. A skipped missing recipient is suppressed. A discarded row
+requires review. Historical or deduplicated rows can be simply processed.
+Use the separate observations for delivery evidence.
+
+Keep the same sender and approved test recipient to inspect that pair's
+observations and last successful poll even after disabling the sender.
+A missing pair sets `bindingSelected` to false. A null last success time
+means no successful run was observed. Compare it with the cadence of your
+own scheduler. After removing or changing the pair, check
+`unmatchedOutstanding` and `oldestUnmatchedAt` for unresolved receipts
+outside the selection, including unknown and ambiguous results. Restore
+the original pair to inspect those observations. Reconciliation only
+polls the selected pair.
+
+To poll, export `readOwnedTestEmailStatus(messageId, signal)` from
+`owned/email-transport.ts`. Use the same test account as the sender.
+Honor cancellation and return the provider's actual message ID and
+recipient, for example on a successful read:
+
+```ts
+return { ok: true, httpStatus: 200, messageId: record.id,
+  recipientEmail: record.to, state: record.status }
+```
+
+Map status to `sent`, `delayed`, `delivered`, `bounced`, `complained`,
+`failed` or null for a pending read. Return `ok: false` and the actual
+HTTP status on a failed lookup, for example `{ ok: false, httpStatus: 404 }`.
+
+Schedule `./lifecycle mail-reconcile` in test mode with the same runtime
+arguments. No scheduler starts by itself. A pass claims one lease,
+registers up to 20 accepted receipts and polls up to 20 pending IDs.
+Each read has 1.5 seconds within the 30-second read budget. A missing
+reader refuses with `email_observation_binding_required`.
+
+Failed lookups exit nonzero and leave other IDs eligible for polling.
+Check the account and reader mapping for `mismatches`, and the database
+and receipt references for `registrationFailures`. Three consecutive
+missing responses leave an unknown outcome for review. If the provider
+reuses an ID within the pair, `ambiguousReceipts` counts all affected
+receipts. They appear as `ambiguous` even if an earlier read reported
+delivery. Compare the provider's records against the original message
+keys before acting. Keep delivery paused until the outcome is known.
+
+A terminal observation stops polling. Later feedback needs the separate
+native callback integration. Neither command can send a message.
 
 ## Expired checkout recovery and order holds
 

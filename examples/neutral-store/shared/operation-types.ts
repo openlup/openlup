@@ -192,6 +192,7 @@ const subscriptionTerms = subscriptionWindow.extend({ cadenceDays: count, templa
   recurringTotal: money.nullable() });
 const variant = z.object({ variantId: id, isAddon: z.boolean(), sortOrder: z.number().int() });
 const renewalSubscription = subscriptionWindow.extend({
+  review: operatorSchemas.renewalReview.optional(),
   cardBinding: z.union([z.object({ kind: z.literal('individual'), methodId: uuid }),
     z.object({ kind: z.enum(['group', 'unavailable']), unusable: z.boolean().optional(), methodId: uuid.optional() })]).optional(),
   careRevision: checkoutScope.optional(), cadenceDays: count.optional(),
@@ -503,7 +504,7 @@ const declarations = [
   ['operator.customerCorrectEmail', checked('operator', { input: operatorSchemas.customerCorrectEmailInput, result: operatorSchemas.customerCorrectEmailResult })],
   ['operator.subscriptionPause', checked('operator', { input: operatorSchemas.adminSubscriptionPauseInput, result: operatorSchemas.adminSubscriptionMutationResult })],
   ['operator.subscriptionResume', checked('operator', { input: operatorSchemas.adminSubscriptionReasonInput, result: operatorSchemas.adminSubscriptionMutationResult })],
-  ['operator.subscriptionCancel', checked('operator', { input: operatorSchemas.adminSubscriptionReasonInput, result: operatorSchemas.adminSubscriptionMutationResult })],
+  ['operator.subscriptionCancel', checked('operator', { input: operatorSchemas.adminSubscriptionCancelInput, result: operatorSchemas.adminSubscriptionMutationResult })],
   ['operator.subscriptionNextDate', checked('operator', { input: operatorSchemas.adminSubscriptionNextDateInput, result: operatorSchemas.adminSubscriptionMutationResult })],
   ['operator.dunningList', checked('operator', { input: operatorSchemas.dunningListInput, result: operatorSchemas.dunningListResult })],
   ['operator.dunningRetry', checked('operator', { input: operatorSchemas.dunningRetryInput, result: operatorSchemas.dunningRetryResult })],

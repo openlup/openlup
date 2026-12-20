@@ -14,7 +14,7 @@ import { createPersonalDataContributorRegistry, createCustomerBillingPrivacyCont
   createIdentityPersonalDataContributor, createPostgresPrivacyStore, createTaxCalculationPrivacyContributor,
   PrivacyRefusal, type IdentityPrivacyPolicy, type PersonalDataContributor } from '@openlup/platform/identity';
 import type { PersonalDataObligation } from '@openlup/platform/identity/contracts';
-import { createEcommerceEventPrivacyContributor } from '@openlup/platform/communications';
+import { createEcommerceEventPrivacyContributor, createPostgresTransactionalDeliveryStore } from '@openlup/platform/communications';
 import { destinationV2Capabilities } from '@openlup/platform/commerce/server/destinations';
 import type { TaxCalculationPortV1 } from '@openlup/platform/tax';
 import type { PgQueryExecutor } from '@openlup/platform/data';
@@ -39,7 +39,8 @@ import type { StoreConfig } from '../shared/config.ts';
 import type { OwnedPaymentElement } from '../shared/payment-element.ts';
 import { readCheckoutRecoveryReminderSchedule } from '@openlup/platform/commerce/server';
 import { createPostgresStockAvailability, readRenewalStockProtectionPolicy } from '@openlup/platform/inventory';
-import { mkdir, appendFile } from 'node:fs/promises';
+import { createStoreEmailDelivery, type StoreEmailOptions } from './email-delivery.ts';
+import { identityMail, signedBody } from './order-mail.ts';
 import { resolve } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { resolveCustomerSessionBinding, createCapturedCustomerChallengeDelivery,
@@ -308,6 +309,25 @@ export async function loadOwnedTaxQuoteAdapter(): Promise<TaxCalculationPortV1 |
   return candidate;
 }
 
+export async function loadOwnedEmailModule() {
+  const ownedEmail = new URL('../owned/email-transport.ts', import.meta.url);
+  return existsSync(ownedEmail) ? await import(ownedEmail.href) as {
+    createOwnedEmailTransport?: (input?: { transport?: EmailTransport }) => {
+      mode: 'sandbox' | 'provider';
+      transport: EmailTransport;
+    };
+    readOwnedTestEmailStatus?: import('./email-status.ts').ReadEmailStatus;
+    createOwnedTestEmailTransport?: import('./email-delivery.ts').StoreEmailOptions['createTransport'];
+  } : undefined;
+}
+
+export async function composeStoreEmail(connectionString: string, pool: pg.Pool, options: StoreEmailOptions) {
+  const createTransport = options.createTransport ?? (options.env.OPENLUP_EMAIL_MODE === 'test'
+    ? (await loadOwnedEmailModule())?.createOwnedTestEmailTransport : undefined);
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString }, { pool });
+  return createStoreEmailDelivery({ env: options.env, receipts, ...(createTransport ? { createTransport } : {}) });
+}
+
 /** Local demonstration only. Publication uses a private credential on the same database. */
 export async function composeNativeBindings(connectionString: string, origin: OriginPolicy, config: StoreConfig, quoteAcceptanceKeyring?: PromotionAcceptanceKeyring,
   publicationPassword?: string, options?: {
@@ -327,6 +347,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     paymentElement?: ApplicationBindings['paymentElement'];
     fulfillmentAdapters?: readonly FulfillmentProviderAdapter[];
     emailTransport?: EmailTransport;
+    email?: StoreEmailOptions;
     invoiceProvider?: InvoiceProviderPort;
     otpSecret?: string;
     oauthCookieSecret?: string;
@@ -354,15 +375,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       };
     }).createOwnedFulfillmentRegistry?.(options?.fulfillmentAdapters ? { adapters: options.fulfillmentAdapters } : {})
     : undefined;
-  const ownedEmail = new URL('../owned/email-transport.ts', import.meta.url);
-  const ownedEmailComposition = existsSync(ownedEmail)
-    ? (await import(ownedEmail.href) as {
-      createOwnedEmailTransport?: (input?: { transport?: EmailTransport }) => {
-        mode: 'sandbox' | 'provider';
-        transport: EmailTransport;
-      };
-    }).createOwnedEmailTransport?.(options?.emailTransport ? { transport: options.emailTransport } : {})
-    : undefined;
+  const ownedEmailComposition = (await loadOwnedEmailModule())?.createOwnedEmailTransport?.(
+    options?.emailTransport ? { transport: options.emailTransport } : {});
   const ownedInvoice = new URL('../owned/invoice-provider.ts', import.meta.url);
   const ownedInvoiceComposition = existsSync(ownedInvoice)
     ? (await import(ownedInvoice.href) as {
@@ -446,15 +460,16 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   const configuredCaptureDirectory = options?.captureDirectory?.trim();
   const captureDirectory = resolve(configuredCaptureDirectory || '.context/captured-messages');
   const privateCapture = configuredCaptureDirectory ? createPrivateCapture(captureDirectory) : undefined;
-  const captured = createCapturedCustomerChallengeDelivery(async message => {
-    await mkdir(captureDirectory, { recursive: true, mode: 0o700 });
-    await appendFile(resolve(captureDirectory, 'identity.jsonl'), JSON.stringify(message) + '\n', { mode: 0o600 });
+  const delivery = await composeStoreEmail(connectionString, pool, options?.email ?? { env });
+  const identity = identityMail(config, delivery, captureDirectory);
+  const challenges = (actor: 'customer' | 'operator') => createCapturedCustomerChallengeDelivery(async message => {
+    await identity.send(actor, message);
   });
   const resolved = resolveCustomerSessionBinding({ PLATFORM_BUNDLE: 'node-postgres', DATABASE_URL: connectionString },
-    { pool, issuer: sessions.issuer('customer'), delivery: captured });
+    { pool, issuer: sessions.issuer('customer'), delivery: challenges('customer') });
   if (!resolved.binding) { await Promise.all([pool.end(), publication?.close()]); throw new Error('starter_customer_session_binding_required'); }
   const customer = resolved.binding;
-  const operator = createOperatorSessionService({ store: operators, delivery: captured, issuer: sessions.issuer('operator') });
+  const operator = createOperatorSessionService({ store: operators, delivery: challenges('operator'), issuer: sessions.issuer('operator') });
   const operatorAuth = createOperatorAdminAuth({ authority: operators, verifier: {
     async verifyAccessToken(token) {
       const found = await Promise.resolve(sessions.read({ headers: { cookie: 'starter_session=' + token } }));
@@ -474,14 +489,19 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     deliver: async (input: Parameters<ReturnType<typeof createCheckoutRecoveryDelivery>>[0]) => {
       const admittedOrigin = input.context.actor.requestOrigin;
       if (!admittedOrigin) throw new Error('starter_recovery_origin_required');
-      const deliver = privateCapture
-        ? createCheckoutRecoveryDelivery(admittedOrigin, async message => {
-            const key = `checkout-recovery:${message.orderRef.toLowerCase()}`;
-            await privateCapture.writeOnce(key, { ...message });
-            const committed = await privateCapture.read(key);
-            if (!committed) throw new Error('starter_private_capture_unavailable');
-          })
-        : createCheckoutRecoveryDelivery(admittedOrigin);
+      const capture = privateCapture ?? createPrivateCapture();
+      const deliver = createCheckoutRecoveryDelivery(admittedOrigin, async message => {
+        const messageKey = `checkout-recovery:${message.orderRef.toLowerCase()}`;
+        const contact = { kind: message.kind, orderRef: message.orderRef, email: message.email,
+          locale: input.locale, origin: admittedOrigin, channelKey };
+        // Re-quote needs the original contact even when no email is sent. Never persist a test bearer.
+        if (delivery.mode !== 'capture') await capture.writeOnce(messageKey, contact);
+        const body = signedBody(config, message.body);
+        const result = await delivery.send({ messageKey, recipient: message.email, subject: message.subject,
+          body, templateReference: 'template:checkout-recovery:' + input.locale },
+        () => capture.writeOnce(messageKey, { ...message, ...contact, body }));
+        if (result.state !== 'accepted' && result.state !== 'captured') throw new Error('starter_checkout_mail_' + result.state);
+      });
       await deliver(input);
     },
   };
@@ -753,6 +773,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   }, quoteAcceptanceKeyring));
   Object.assign(actions, composeAdminPortalActions({
     pool,
+    resolveCatalogue: storefront.resolveCatalogue,
     sessions,
     authorizeOperator: async context => {
       const auth = await operatorAuth.authorize(context.actor.sessionToken ?? '', { allowedRoles: ['admin'] });
@@ -796,7 +817,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   actions['auth.request'] = async (payload, context) => {
     if (!email(payload.email, context.config.purchase.inputLimits.email)) return refused('starter_input_invalid');
     const started = Date.now();
-    await customer.requestChallenge(payload.email.trim());
+    const target = payload.email.trim();
+    await identity.request(payload.locale, () => customer.requestChallenge(target));
     await pad(started);
     return success({ accepted: true });
   };
@@ -806,7 +828,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     if (Object.hasOwn(payload, 'token')) return verify('operator')(payload, context);
     if (!email(payload.email, context.config.purchase.inputLimits.email)) return refused('starter_input_invalid');
     const started = Date.now();
-    await operator.requestChallenge(payload.email.trim(), async () => { await pad(started); await context.accept?.(); });
+    const target = payload.email.trim();
+    await identity.request(payload.locale, () => operator.requestChallenge(target, async () => { await pad(started); await context.accept?.(); }));
     return success({ accepted: true });
   };
   actions['auth.signOut'] = async (_payload, context) => {
@@ -1177,18 +1200,17 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       privacyDsar: true,
       deliveryAlignment: true,
       subscriptions: true,
-      customerOtp: true,
-      operatorOtp: true,
+      customerOtp: delivery.mode === 'capture' || delivery.mode === 'test',
+      operatorOtp: delivery.mode === 'capture' || delivery.mode === 'test',
       oauthProviders,
     }),
     customerOtp: {
-      async requestCode(targetEmail) {
+      async requestCode(targetEmail, locale) {
         const result = await customerOtpStore.issueCode(targetEmail);
         if (!result.deliverable) return { delivered: false };
-        await mkdir(captureDirectory, { recursive: true, mode: 0o700 });
-        await appendFile(resolve(captureDirectory, 'identity.jsonl'),
-          JSON.stringify({ kind: 'customer_otp', email: result.email, code: result.code, expiresAt: result.expiresAt }) + '\n', { mode: 0o600 });
-        return { delivered: true, expiresAt: result.expiresAt };
+        const delivered = await identity.send('customer', { kind: 'customer_otp', email: result.email,
+          code: result.code, expiresAt: result.expiresAt }, locale);
+        return delivered ? { delivered, expiresAt: result.expiresAt } : { delivered };
       },
       verifyCode: input => customerOtpStore.verifyCode(input),
       async issueSession(identity) {
@@ -1197,7 +1219,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       },
     },
     operatorOtp: {
-      async requestCode(targetEmail) {
+      async requestCode(targetEmail, locale) {
         await bootstrapInitialAdminIfEmpty({
           email: targetEmail,
           ...(initialAdminEmail ? { initialAdminEmail } : {}),
@@ -1205,10 +1227,9 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         });
         const result = await operatorOtpStore.issueCode(targetEmail);
         if (!result.deliverable) return { delivered: false };
-        await mkdir(captureDirectory, { recursive: true, mode: 0o700 });
-        await appendFile(resolve(captureDirectory, 'identity.jsonl'),
-          JSON.stringify({ kind: 'operator_otp', email: result.email, code: result.code, expiresAt: result.expiresAt }) + '\n', { mode: 0o600 });
-        return { delivered: true, expiresAt: result.expiresAt };
+        const delivered = await identity.send('operator', { kind: 'operator_otp', email: result.email,
+          code: result.code, expiresAt: result.expiresAt }, locale);
+        return delivered ? { delivered, expiresAt: result.expiresAt } : { delivered };
       },
       verifyCode: input => operatorOtpStore.verifyCode(input),
       async issueSession(identity) {

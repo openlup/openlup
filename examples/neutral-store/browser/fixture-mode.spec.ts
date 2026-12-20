@@ -2328,12 +2328,76 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await expect(evidence.getByTestId('oms-line-totals')).toContainText(await orders.locator('tbody tr').first().locator('td').nth(4).innerText());
   await expect(evidence.getByRole('link', { name: 'Invoice and payment recovery' }))
     .toHaveAttribute('href', '?orderTools=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1#orders');
+  const otherBuyer = { customerId: randomUUID(), email: 'other@example.test', subscriptionCount: 0, orderCount: 0 };
+  await stubFirst(page, '**/api/actions/operator.customersList', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.value.customers.push({ ...json.value.customers[0], ...otherBuyer });
+    json.value.totalCount++;
+    await route.fulfill({ response, json });
+  });
+  await page.route('**/api/actions/operator.customerDetail', async route => {
+    if (route.request().postDataJSON().customerId !== otherBuyer.customerId) return route.fallback();
+    const response = await route.fetch();
+    const json = await response.json();
+    Object.assign(json.value.customer, { customerId: otherBuyer.customerId, email: otherBuyer.email, principalId: otherBuyer.customerId });
+    Object.assign(json.value, { subscriptions: [], orders: [] });
+    await route.fulfill({ response, json });
+  });
   await drawer.getByRole('link', { name: 'buyer@example.test' }).click();
   const linkedBuyer = page.getByTestId('admin-customer-drawer');
   await expect(linkedBuyer).toContainText('Marketing email consent · Unknown');
   await expect(linkedBuyer).not.toContainText('Confirmed courier pickup');
-  await linkedBuyer.getByRole('button', { name: 'Pause' }).click();
+  const pause = linkedBuyer.getByRole('button', { name: 'Pause' });
+  await expect(pause).toBeDisabled();
+  await linkedBuyer.getByLabel('Reason for change').fill('Customer requested a later delivery');
+  await linkedBuyer.getByLabel('New date and time (UTC)').fill('2027-02-20T14:00');
+  await linkedBuyer.getByRole('button', { name: 'Shift next date' }).click();
+  await expect(linkedBuyer).toContainText('2027-02-20T14:00:00.000Z');
+  await linkedBuyer.getByLabel('Reason for change').fill('Customer requested time away');
+  const cancel = linkedBuyer.getByRole('button', { name: 'Cancel subscription' });
+  await expect(cancel).toBeDisabled();
+  await linkedBuyer.getByLabel('I confirm stopping future renewals').check();
+  await expect(cancel).toBeEnabled();
+  const pauseRequests: string[] = [];
+  let releasePause!: () => void;
+  const pauseGate = new Promise<void>(resolve => { releasePause = resolve; });
+  await page.route('**/api/actions/operator.subscriptionPause', async route => {
+    const req = route.request();
+    pauseRequests.push(JSON.stringify([req.headers()['idempotency-key'], req.postDataJSON()]));
+    if (pauseRequests.length === 1) { await pauseGate; return route.abort(); }
+    await route.continue();
+  });
+  await pause.click();
+  await expect.poll(() => pauseRequests.length).toBe(1);
+  const retryPause = linkedBuyer.getByRole('button', { name: 'Retry same request' });
+  const inspectBuyer = page.getByTestId('inspect-customer-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1');
+  const inspectOther = page.getByTestId('inspect-customer-' + otherBuyer.customerId);
+  await inspectOther.click();
+  await expect(linkedBuyer).toContainText(otherBuyer.email);
+  const lostPause = page.waitForEvent('requestfailed', req => req.url().endsWith('/operator.subscriptionPause'));
+  releasePause();
+  await lostPause;
+  await expect(retryPause).toHaveCount(0);
+  await inspectBuyer.click();
+  await expect(retryPause).toBeEnabled();
+  await inspectOther.click();
+  await expect(linkedBuyer).toContainText(otherBuyer.email);
+  await expect(retryPause).toHaveCount(0);
+  await inspectBuyer.click();
+  await expect(retryPause).toBeEnabled();
+  await linkedBuyer.getByRole('button', { name: 'Close' }).click();
+  await expect(linkedBuyer).toBeHidden();
+  await inspectBuyer.click();
+  await expect(linkedBuyer.getByLabel('Reason for change')).toBeDisabled();
+  await expect(linkedBuyer.getByRole('status')).toContainText('No confirmation received. Pause');
+  await expect(linkedBuyer.getByRole('status')).toContainText('Customer requested time away');
+  await retryPause.click();
   await expect(linkedBuyer).toContainText('paused');
+  expect(pauseRequests).toEqual([pauseRequests[0], pauseRequests[0]]);
+  expect(JSON.parse(pauseRequests[0]!)[0]).toBeTruthy();
+  expect(pauseRequests[0]).toContain('Customer requested time away');
+  await expect(cancel).toBeDisabled();
   await linkedBuyer.getByRole('link', { name: 'OL-1001' }).click();
   await expect(evidence).toContainText('Activation · active');
   await expect(evidence).toContainText('Subscription · paused');
@@ -2494,19 +2558,41 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await expect(cDrawer).toBeHidden();
   await expect(inspectCustomer1).toBeFocused();
 
-  await page.getByTestId('admin-tab-dunning').click();
-  const retryRenewal = page.getByTestId('dunning-retry-dddddddd-dddd-4ddd-8ddd-ddddddddddd1');
-  await expect(retryRenewal).toBeVisible();
-  // A stale list read can still describe the just-queued attempt as due.
   await stubFirst(page, '**/api/actions/operator.dunningList', async route => {
     const response = await route.fetch();
     const data = await response.json();
+    data.value.totalCount = 26;
+    await route.fulfill({ response, json: data });
+  });
+  await page.getByTestId('admin-tab-dunning').click();
+  const retryRenewal = page.getByTestId('dunning-retry-dddddddd-dddd-4ddd-8ddd-ddddddddddd1');
+  await expect(retryRenewal).toBeVisible();
+  const dunning = page.getByTestId('admin-dunning-view');
+  const nextDunning = dunning.getByRole('button', { name: 'Next', exact: true });
+  await expect(nextDunning).toBeEnabled();
+  let answerRetry!: () => void, answerList!: () => void;
+  const retryReply = new Promise<void>(resolve => { answerRetry = resolve; });
+  const listReply = new Promise<void>(resolve => { answerList = resolve; });
+  await stubFirst(page, '**/api/actions/operator.dunningRetry', async route => {
+    await retryReply;
+    await route.continue();
+  });
+  // A stale list read can still describe the just-queued attempt as due.
+  await stubFirst(page, '**/api/actions/operator.dunningList', async route => {
+    await listReply;
+    const response = await route.fetch();
+    const data = await response.json();
+    data.value.totalCount = 26;
     Object.assign(data.value.items[0], { state: 'retry_scheduled', retryEligible: true, nextRetryAt: new Date().toISOString() });
     await route.fulfill({ response, json: data });
   });
   await retryRenewal.click();
-  const dunning = page.getByTestId('admin-dunning-view');
+  await expect(nextDunning).toBeDisabled();
+  answerRetry();
   await expect(dunning).toContainText('Retry queued');
+  await expect(nextDunning).toBeDisabled();
+  answerList();
+  await expect(nextDunning).toBeEnabled();
   await expect(dunning.getByRole('listitem')).toContainText('Payment pending');
   await expect(dunning.getByRole('button', { name: 'Retry renewal' })).toHaveCount(0);
 
@@ -2561,11 +2647,21 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
       await expect(view).toContainText('Refund settlement is not connected');
       await expect(view.getByRole('button', { name: 'Issue refund' })).toHaveCount(0);
     }
+    if (tab === 'settings') {
+      await expect(view).toContainText('Source: fixture');
+      await expect(view).toContainText('Last sync: unknown');
+    }
+    if (tab === 'communications') {
+      await expect(view).toContainText('Read only');
+      await expect(view).toContainText('order.paid');
+      await expect(view.locator('button')).toHaveCount(0);
+    }
     if (tab === 'diagnostics') {
       await expect(view.getByRole('alert')).toContainText('Could not load diagnostics');
       await expect(view).not.toContainText('Failed renewals');
       await view.getByRole('button', { name: 'Try again' }).click();
       await expect(view).toContainText('Failed renewals');
+      await expect(view).toContainText('Scripted fixture · Order notes: yes · Email correction: yes');
     }
     if (tab === 'privacy') {
       await expect(view).toContainText('Export approval is not connected');

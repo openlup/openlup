@@ -382,7 +382,7 @@ test('paid receipts keep each accepted interval even for repeated physical SKUs'
     if (sql.includes('accounting_documents')) return { rows: [] };
     if (sql.includes('commerce_order_items')) return { rows: quote.lines.map((_, i) => ({ quantity: 1, line_ordinal: i + 1, line_amount_minor: 100 })) };
     if (sql.includes('commerce_orders')) return { rows: [{ quote, principal_id: null, client_id: clientId, email: 'buyer@example.test',
-      currency_code: 'USD', total_amount_minor: 300, metadata: { orderDraftSnapshot: quote } }] };
+      contact_id: orderId, currency_code: 'USD', total_amount_minor: 300, tax_minor: 0, shipping_minor: 0, metadata: { orderDraftSnapshot: quote } }] };
     return { rows: [] };
   } } as unknown as Pool;
   const receipt = await paidOrderState(db, orderId);
@@ -412,7 +412,7 @@ test('paid receipts keep each accepted interval even for repeated physical SKUs'
   } });
   const result = await mail.registry.get(eventType)!.handle({
     id: subscriptionId, aggregate_type: 'commerce_order', aggregate_id: orderId, event_type: eventType,
-    idempotency_key: 'paid:' + orderId, payload: { orderUuid: orderId, orderId: 'order_' + orderId, mode: 'subscription_cycle' },
+    idempotency_key: 'order_paid_email:' + orderId, payload: { orderUuid: orderId, orderId: 'order_' + orderId, mode: 'subscription_cycle' },
     metadata: {}, status: 'pending', attempts: 0, error: null, available_at: at, processed_at: null, created_at: at,
   }, new AbortController().signal);
   assert.equal(result.kind, 'processed');

@@ -3,6 +3,7 @@
 // about 20 s of Playwright time for its 16 tests in both projects; the case-independent cases run in one project.
 // Quota: each case makes at most 3 metered creates and 5 repeats under keys of its own, well inside the 36 creates and
 // 36 repeats per requester per 180 s (12 repeats per key); beforeAll truncates the attempt ledger once per project.
+import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -697,4 +698,106 @@ test('lost response: a command conflict keeps the key and pending recovery after
   expect(keyOf(next.request)).toBe(keyOf(first.request));
   expect(next.answer).toMatchObject({ ok: true });
   await oneOrderAndOneHold(email);
+});
+
+test('lost response: one guest order across the guarded mailbox, another browser and signed-in history', async ({ browser }) => {
+  onlySupplements();
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { createGuardedEmailTransport, createInMemoryEmailTransport } = await import('@openlup/platform/communications');
+  const { createApplication } = await import('../host/server.ts');
+  const { composeNativeBindings } = await import('../host/native-composition.ts');
+  const { createOriginPolicy } = await import('../host/origin-policy.ts');
+  const { createPrivateCapture } = await import('../host/private-capture.ts');
+  const { runScheduledRenewal } = await import('../host/scheduled-renewal.ts');
+  const { demonstrationMarker } = await import('../installation/install.ts');
+  const { formatCurrencyMinor } = await import('@openlup/platform/market-packs');
+  // The scheduled pass owns this entire disposable queue. No shared fixture rows are claimed.
+  const database = 'mail_' + randomUUID().replaceAll('-', '');
+  const runtime = new URL(material.runtimeUrl);
+  runtime.pathname = '/' + database;
+  const store = structuredClone(configurations[material.id]!);
+  const mailbox = createInMemoryEmailTransport(), address = buyer('mail');
+  const email = {
+    env: { OPENLUP_EMAIL_MODE: 'test', OPENLUP_EMAIL_FROM: 'store@example.test',
+      OPENLUP_EMAIL_TEST_RECIPIENT: address, OPENLUP_EMAIL_API_KEY: 'synthetic' },
+    createTransport: (policy: import('@openlup/platform/communications').EmailEgressPolicy) =>
+      createGuardedEmailTransport({ policy, providerKind: 'synthetic', send: message => mailbox.send(message) }),
+  };
+  const directory = await mkdtemp(resolve(material.state, 'mail-'));
+  expect((await owner.query("SELECT shobj_description(oid, 'pg_database') AS marker FROM pg_database WHERE datname=current_database()")).rows[0].marker).toBe(demonstrationMarker);
+  await owner.query(`CREATE DATABASE ${database} TEMPLATE catalogue_browser_template`);
+  try {
+    await owner.query(`COMMENT ON DATABASE ${database} IS '${demonstrationMarker}'`);
+    let origin = createOriginPolicy(store, 0);
+    const bindings = await composeNativeBindings(runtime.href, { secureCookies: false, originFor: host => origin.originFor(host) },
+      store, { current: randomUUID() }, undefined, { email, captureDirectory: directory });
+    const server = createApplication(bindings, store, 0, { dataMode: 'database' }).listen(0, '127.0.0.1');
+    const pages: Page[] = [];
+    try {
+      await once(server, 'listening');
+      const port = (server.address() as { port: number }).port;
+      origin = createOriginPolicy(store, port);
+      const baseURL = `http://127.0.0.1:${port}`;
+      const session = async () => {
+        const page = await browser.newPage({ baseURL });
+        pages.push(page);
+        return page;
+      };
+      const guest = await session();
+      await openCheckout(guest, 'one_time');
+      await details(guest, address);
+      const created = (await submit(guest)).answer;
+      if (created === 'lost' || !created.ok) throw new Error('guest_checkout_required');
+      const { orderRef, total } = created.value as { orderRef: string; total: { currency: string; amountMinor: number } };
+      const run = () => runScheduledRenewal(runtime.href, store, { email, diagnostics: true, capture: createPrivateCapture(directory) });
+      expect((await run())?.paidMail.claimed).toBe(0);
+      expect(mailbox.sent.length).toBe(1);
+      const url = mailbox.sent[0]?.text?.split('\n').find(line => line.startsWith(baseURL + routes.completion[locale] + '?'));
+      if (!url) throw new Error('guest_mail_link_required');
+      const other = await session();
+      await other.goto('/');
+      await other.evaluate(link => location.assign(link), url);
+      await expect(other.locator('main')).toContainText(orderRef);
+      await other.getByRole('button', { name: t.recoveryPay, exact: true }).click();
+      await other.getByRole('button', { name: t.simulatePaid, exact: true }).click();
+      await expect(other.locator('main')).toContainText(t.recoveryPaid);
+      expect((await run())?.paidMail.processed).toBe(1);
+      expect((await run())?.paidMail.claimed).toBe(0);
+      expect(mailbox.sent.length).toBe(2);
+      expect(mailbox.sent[1]?.subject).toBe(store.renewal.notices.copy[locale].paid.subject);
+      expect(mailbox.sent[1]?.text).toContain(orderRef);
+      expect(mailbox.sent[1]?.text).toContain(formatCurrencyMinor(total.amountMinor, { currency: total.currency, locale }));
+      const account = await session();
+      await account.goto(routes.auth[locale]);
+      await account.getByLabel(t.email, { exact: true }).fill(address);
+      await account.getByRole('button', { name: t.sendSignIn, exact: true }).click();
+      await expect(account.locator('.action-result').first()).toContainText('accepted');
+      const token = mailbox.sent[2]?.text?.split('\n').find(line => /^[A-Za-z0-9_-]{43}$/u.test(line));
+      if (!token) throw new Error('customer_challenge_required');
+      await account.getByLabel(t.otp, { exact: true }).evaluate((control, value) => { (control as HTMLInputElement).value = value; }, token);
+      await account.getByRole('button', { name: t.verifyOtp, exact: true }).click();
+      await expect(account.locator(`[data-order="${orderRef}"]`)).toBeVisible();
+      expect(mailbox.sent.every(message => message.to === address)).toBe(true);
+      const admin = new URL(material.ownerUrl);
+      admin.pathname = runtime.pathname;
+      const clock = new pg.Client({ connectionString: admin.href });
+      await clock.connect();
+      try {
+        await clock.query(`UPDATE public.commerce_checkout_recovery_tokens SET created_at=now()-interval '2 days',
+          expires_at=now()-interval '1 day' WHERE order_id=$1`, [orderRef]);
+      } finally { await clock.end(); }
+      const expired = await session();
+      await expired.goto('/');
+      await expired.evaluate(link => location.assign(link), url);
+      await expect(expired.locator('main')).toContainText(t.recoveryExpired);
+      await expect(expired.locator('main')).not.toContainText(orderRef);
+    } finally {
+      await Promise.all(pages.map(page => page.close()));
+      await new Promise<void>(done => server.close(() => done()));
+      await bindings.close();
+    }
+  } finally {
+    await owner.query(`DROP DATABASE ${database}`);
+    await rm(directory, { recursive: true, force: true });
+  }
 });

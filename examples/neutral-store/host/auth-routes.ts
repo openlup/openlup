@@ -49,7 +49,7 @@ export interface ConfiguredOauthProvider {
 }
 
 export interface OtpActorPort {
-  requestCode(email: string): Promise<{ delivered: boolean; code?: string; expiresAt?: string }>;
+  requestCode(email: string, locale?: string): Promise<{ delivered: boolean; code?: string; expiresAt?: string }>;
   verifyCode(input: { email: string; code: string }): Promise<OtpVerifyResult>;
   issueSession(identity: { principalId: string; email: string; role?: string }): Promise<{ accessToken: string; expiresAt: string; cookie: string }>;
 }
@@ -314,7 +314,8 @@ export async function handleAuthHttpRequest(
         return true;
       }
       const started = Date.now();
-      await port.requestCode(rawEmail);
+      const locale = parsedBody.value.locale;
+      await port.requestCode(rawEmail, typeof locale === 'string' ? locale : undefined);
       const elapsed = Date.now() - started;
       if (padMs > elapsed) await setTimeout(padMs - elapsed);
       sendJson(response, 202, { ok: true, accepted: true });

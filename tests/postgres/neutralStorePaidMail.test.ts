@@ -1,13 +1,20 @@
+import { reconcileStoreEmail, type ReadEmailStatus } from '../../examples/neutral-store/host/email-status.ts';
 import { randomUUID, createHash } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { execFile, spawn } from 'node:child_process';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
 import { applyDemoSeed, demonstrationMarker } from '../../examples/neutral-store/installation/install.ts';
 import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
+import { createPostgresDeliveryReconciliationPort, createGuardedEmailTransport, createInMemoryEmailTransport, createPostgresTransactionalDeliveryStore } from '@openlup/platform/communications';
+import { createStoreEmailDelivery, emailBinding } from '../../examples/neutral-store/host/email-delivery.ts';
+import { runScheduledRenewal } from '../../examples/neutral-store/host/scheduled-renewal.ts';
+import { createOwnedTestEmailTransport } from '../../examples/neutral-store/owned/email-transport.ts';
 import { createPaidMailHost } from '../../examples/neutral-store/host/paid-mail.ts';
 import { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
 import { createPaidMailArtifacts, paidMailKey } from '../../examples/neutral-store/host/paid-mail-artifact.ts';
@@ -42,7 +49,10 @@ beforeAll(async () => {
     stock: createPostgresFulfillmentStockSyncPort(runtime, { sourceKey: `starter-demo:${config().id}`, readLocalInventoryStock: async () => [] }),
     close: async () => {} });
 }, 60_000);
-beforeEach(async () => { await owner.query('DELETE FROM public.outbox_events'); });
+beforeEach(async () => {
+  await owner.query('DELETE FROM public.outbox_events');
+  await owner.query("DELETE FROM public.transactional_delivery_receipts WHERE idempotency_key LIKE 'store-email:%'");
+});
 afterAll(async () => { await closePostgres(container, [owner, migration, runtime].filter(Boolean)); }, postgresTeardownTimeoutMs);
 
 it('claims through the installed restricted runtime without supplementary grants', async () => {
@@ -102,9 +112,9 @@ async function lifecycle(directory: string, owned: StoreConfig) {
 // Local action cases completed within the file's 4.38 s total, including installation.
 // Retain 10 s per action; the installation has its separate 60 s hook allowance.
 it.each([
-  ['XTS', 'XTS\u00a024.00', 'XTS\u00a04.00', 'XTS\u00a020.00'],
-  ['JPY', '¥2,400', '¥400', '¥2,000'],
-  ['KWD', 'KWD\u00a02.400', 'KWD\u00a00.400', 'KWD\u00a02.000'],
+  ['XTS', '24,00\u00a0XTS', '4,00\u00a0XTS', '20,00\u00a0XTS'],
+  ['JPY', '2400\u00a0JPY', '400\u00a0JPY', '2000\u00a0JPY'],
+  ['KWD', '2,400\u00a0KWD', '0,400\u00a0KWD', '2,000\u00a0KWD'],
 ])('the lifecycle entry captures one %s paid receipt with owned locale, recipient and totals; replay is inert', async (currency, subtotal, discount, total) => {
   const f = await fixture('paid', currency), owned = config();
   owned.renewal.notices.countryLocales = { [owned.market.country]: 'pl' };
@@ -263,6 +273,292 @@ it('paid sized renewal receipts include the frozen parcel note while classic rec
   });
 }, 30_000);
 
+const testProfile = { OPENLUP_EMAIL_MODE: 'test', OPENLUP_EMAIL_FROM: 'store@example.test',
+  OPENLUP_EMAIL_TEST_RECIPIENT: 'buyer@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic-only' };
+
+it.each([
+  ['disabled', { OPENLUP_EMAIL_MODE: 'disabled' }, null],
+  ['invalid_mode', { OPENLUP_EMAIL_MODE: 'typo' }, 'OPENLUP_EMAIL_MODE'],
+  ['invalid_sender', { OPENLUP_EMAIL_FROM: '' }, 'OPENLUP_EMAIL_FROM'],
+  ['invalid_recipient', { OPENLUP_EMAIL_TEST_RECIPIENT: '*' }, 'OPENLUP_EMAIL_TEST_RECIPIENT'],
+  ['missing_credential', { OPENLUP_EMAIL_API_KEY: ' ' }, 'OPENLUP_EMAIL_API_KEY'],
+  ['adapter_unconfigured', {}, 'createOwnedTestEmailTransport'],
+] as const)('renewal --diagnostics identifies %s and leaves the paid event pending', async (code, override, binding) => {
+  const { orderId } = await fixture('paid');
+  const target = new URL(runtimeUrl);
+  target.protocol = 'postgresql:';
+  target.password = '';
+  await local(async directory => {
+    const { stdout, stderr } = await promisify(execFile)(process.execPath, [
+      fileURLToPath(new URL('../../examples/neutral-store/lifecycle.mjs', import.meta.url)),
+      'renewal', '--diagnostics', '--configuration', config().id, '--database-url', target.href,
+    ], { cwd: directory, env: { PGPASSWORD: 'synthetic-conformance', ...testProfile, ...override } });
+    const mode = binding ? 'unavailable' : 'disabled';
+    const { paidMail } = JSON.parse(stdout);
+    expect(paidMail).toMatchObject({ emailMode: mode, skipped: true, reason: 'starter_paid_mail_' + mode, claimed: 0 });
+    if (binding) expect(paidMail.emailIssue).toEqual({ code, fix: expect.stringContaining(binding) });
+    else expect(paidMail.emailIssue).toBeUndefined();
+    for (const value of ['typo', testProfile.OPENLUP_EMAIL_FROM, testProfile.OPENLUP_EMAIL_TEST_RECIPIENT,
+      testProfile.OPENLUP_EMAIL_API_KEY, 'Frozen item']) expect(stdout + stderr).not.toContain(value);
+    expect(await readdir(directory)).toEqual([]);
+    expect((await owner.query(`SELECT attempts,status FROM public.outbox_events
+      WHERE aggregate_id=$1 AND event_type='commerce.order.paid.email'`, [orderId])).rows)
+      .toEqual([{ attempts: 0, status: 'pending' }]);
+  });
+});
+
+it('the scheduled pass delivers to the approved address through the owned test sender', async () => {
+  const { email } = await fixture('paid');
+  const transport = createInMemoryEmailTransport();
+  await local(async directory => {
+    const result = await runScheduledRenewal(runtimeUrl, config(), { diagnostics: true, capture: createPrivateCapture(directory),
+      email: { env: { ...testProfile, OPENLUP_EMAIL_TEST_RECIPIENT: email },
+        createTransport: policy => createOwnedTestEmailTransport(policy, {
+          providerKind: 'synthetic', sendTest: message => transport.send(message),
+        }) } });
+    expect(result.paidMail).toMatchObject({ emailMode: 'test', claimed: 1, processed: 1 });
+    expect(transport.sent).toMatchObject([{ to: email, from: testProfile.OPENLUP_EMAIL_FROM,
+      text: expect.stringContaining('Frozen item') }]);
+    expect(await readdir(directory)).toEqual([]);
+  });
+});
+
+it('can inspect the paid queue from the CLI without any email configuration', async () => {
+  await fixture('paid');
+  const target = new URL(runtimeUrl);
+  target.protocol = 'postgresql:';
+  target.password = '';
+  const { stdout } = await promisify(execFile)(process.execPath, [
+    fileURLToPath(new URL('../../examples/neutral-store/lifecycle.mjs', import.meta.url)),
+    'mail-status', '--configuration', config().id, '--database-url', target.href,
+  ], { env: { PGPASSWORD: 'synthetic-conformance' } });
+  expect(JSON.parse(stdout)).toMatchObject({ kind: 'diagnostics', bindingSelected: false,
+    paidQueue: [{ state: 'queued', count: 1, oldestDueAt: expect.any(String) }] });
+  expect(stdout).not.toContain('example.test');
+  expect((await owner.query("SELECT attempts FROM public.outbox_events WHERE event_type='commerce.order.paid.email'")).rows)
+    .toEqual([{ attempts: 0 }]);
+});
+
+it('explains an elevated runtime refusal without disclosing database details', async () => {
+  const target = new URL(runtimeUrl);
+  target.protocol = 'postgresql:';
+  target.password = '';
+  await owner.query('ALTER ROLE starter_runtime BYPASSRLS');
+  try {
+    await expect(promisify(execFile)(process.execPath, [
+      fileURLToPath(new URL('../../examples/neutral-store/lifecycle.mjs', import.meta.url)),
+      'mail-status', '--configuration', config().id, '--database-url', target.href,
+    ], { env: { PGPASSWORD: 'synthetic-conformance' } })).rejects.toMatchObject({
+      code: 1, stdout: expect.stringMatching(/starter_runtime_connection_required.*NOBYPASSRLS.*mail-status/), stderr: '',
+    });
+  } finally { await owner.query('ALTER ROLE starter_runtime NOBYPASSRLS'); }
+});
+
+it('distinguishes worker acknowledgements and uncertain attempts from explicit refusals', async () => {
+  await fixture('paid');
+  const malformed = await fixture('paid');
+  await owner.query(`UPDATE public.outbox_events SET payload=jsonb_set(payload,'{orderUuid}',to_jsonb(gen_random_uuid()))
+    WHERE aggregate_id=$1 AND event_type='commerce.order.paid.email'`, [malformed.orderId]);
+  // Use a coherent event for an unreadable order. A mismatched identifier is discarded before recipient lookup.
+  const missing = await fixture('paid'), unreadable = randomUUID();
+  await owner.query(`UPDATE public.outbox_events SET aggregate_id=$2::uuid, idempotency_key='order_paid_email:'||$2::uuid::text,
+    payload=payload||jsonb_build_object('orderUuid',$2::uuid,'orderId','order_'||$2::uuid::text)
+    WHERE aggregate_id=$1 AND event_type='commerce.order.paid.email'`, [missing.orderId, unreadable]);
+  await local(async directory => {
+    const host = createPaidMailHost({ executor: runtime, config: config(), capture: createPrivateCapture(directory) });
+    expect(await host.run()).toMatchObject({ processed: 2, discarded: 1 });
+  });
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  try {
+    for (const errorCode of ['email_delivery_unknown', 'email_delivery_refused', 'email_delivery_unknown']) {
+      const digest = createHash('sha256').update(randomUUID()).digest('hex');
+      await receipts.recordFailed({ idempotencyKey: 'store-email:' + digest, commandFingerprint: digest, errorCode });
+    }
+    expect(await reconcileStoreEmail(runtimeUrl, {}, { inspect: true })).toMatchObject({
+      paidQueue: [{ state: 'captured', count: 1 }, { state: 'discarded', count: 1 }, { state: 'suppressed', count: 1 }],
+      storeWideUnknownAttempts: 2, storeWideRefusals: 1,
+    });
+  } finally { await receipts.close(); }
+});
+
+it('isolates repeated provider IDs and failed reads without starving other accepted messages', async () => {
+  const email = randomUUID() + '@example.test';
+  const env = { ...testProfile, OPENLUP_EMAIL_TEST_RECIPIENT: email };
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  const calls: string[] = [];
+  let sends = 0;
+  try {
+    const send = async (idPrefix: string) => {
+      const transport = createInMemoryEmailTransport({ idPrefix });
+      const delivery = createStoreEmailDelivery({ receipts, env,
+        createTransport: policy => createGuardedEmailTransport({ policy, providerKind: 'synthetic',
+          send: message => { sends++; return transport.send(message); } }) });
+      const message = { messageKey: randomUUID(), recipient: email, subject: 'Test', body: 'Test', templateReference: 'test' };
+      const dispatch = () => delivery.send(message, async () => {});
+      expect(await dispatch()).toMatchObject({ state: 'accepted' });
+      return dispatch;
+    };
+    const run = () => reconcileStoreEmail(runtimeUrl, env, { async read(messageId) {
+      calls.push(messageId);
+      if (messageId === 'error-1') throw new Error('lookup unavailable');
+      if (messageId === 'racing-1') await send('racing');
+      return { ok: true, httpStatus: 200, messageId, state: 'delivered',
+        recipientEmail: messageId === 'wrong-1' ? 'wrong@example.test' : email };
+    } });
+    const first = await send('repeated');
+    await send('wrong');
+    await send('error');
+    await send('good');
+    expect(await run()).toMatchObject({ result: { failures: 2, reconciled: 2 } });
+    expect((await runtime.query(`SELECT count(*)::int AS attempted FROM public.communication_native_sends
+      WHERE binding=$1 AND last_poll_at IS NOT NULL`, [emailBinding(env.OPENLUP_EMAIL_FROM, email)])).rows[0].attempted).toBe(4);
+    // A later collision invalidates even a previously delivered projection.
+    await send('repeated');
+    await send('collision');
+    await send('collision');
+    await send('racing');
+    await send('another');
+    calls.length = 0;
+    expect(await run()).toMatchObject({ result: { ambiguousReceipts: 6, reconciled: 1 } });
+    expect(calls.sort()).toEqual(['another-1', 'error-1', 'racing-1', 'wrong-1']);
+    calls.length = 0;
+    expect(await run()).toMatchObject({ result: { ambiguousReceipts: 6, reconciled: 0 } });
+    expect(calls.sort()).toEqual(['error-1', 'wrong-1']);
+    expect(await reconcileStoreEmail(runtimeUrl, env, { inspect: true })).toMatchObject({
+      observations: [{ state: 'accepted', count: 2 }, { state: 'ambiguous', count: 6 }, { state: 'delivered', count: 2 }],
+    });
+    expect(await first()).toMatchObject({ state: 'accepted' });
+    expect(sends).toBe(10);
+  } finally { await receipts.close(); }
+}, 15_000);
+
+it('leases a status pass across restarts without dispatching accepted mail again', async () => {
+  const { email } = await fixture('paid');
+  const env = { OPENLUP_EMAIL_MODE: 'test', OPENLUP_EMAIL_TEST_RECIPIENT: email,
+    OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic' };
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  const transport = createInMemoryEmailTransport({ idPrefix: 'observed' });
+  try {
+    const delivery = createStoreEmailDelivery({ receipts, env,
+      createTransport: policy => createGuardedEmailTransport({ policy, providerKind: 'synthetic',
+        send: message => transport.send(message) }) });
+    const send = () => delivery.send({ messageKey: email, templateReference: 'test-receipt',
+      recipient: email, subject: 'Test', body: 'Test' }, async () => { throw new Error('unexpected capture'); });
+    expect(await send()).toMatchObject({ state: 'accepted' });
+    expect(await reconcileStoreEmail(runtimeUrl, {}, { inspect: true })).toMatchObject({
+      bindingSelected: false, paidQueue: [{ state: 'queued', count: 1 }],
+      unmatchedOutstanding: 1, oldestUnmatchedAt: expect.any(String) });
+    const inspect = () => reconcileStoreEmail(runtimeUrl, env, { inspect: true });
+    const run = (read?: ReadEmailStatus) => reconcileStoreEmail(runtimeUrl, env, read ? { read } : {});
+    expect(await inspect()).toMatchObject({ lastSuccessAt: null, oldestOutstandingAt: expect.any(String),
+      observations: [{ state: 'accepted', count: 1 }] });
+    expect(await run()).toMatchObject({ code: 'email_observation_binding_required' });
+    const response = { messageId: 'observed-1', recipientEmail: email, ok: true, httpStatus: 200, state: 'delayed' } as const;
+    expect(await run(async () => ({ ...response, ok: false, httpStatus: 503 })))
+      .toMatchObject({ result: { failures: 1 } });
+    expect(await run(async () => ({ ...response, recipientEmail: 'other@example.test' })))
+      .toMatchObject({ result: { failures: 1, reconciled: 0, mismatches: 1 } });
+    let second;
+    expect(await run(async id => {
+      second = await run(async () => response);
+      return { ...response, messageId: id };
+    })).toMatchObject({ result: { reconciled: 1 } });
+    expect(second).toMatchObject({ code: 'busy_or_disabled' });
+    expect(await inspect()).toMatchObject({ observations: [{ state: 'delayed', count: 1 }] });
+    expect(await run(async () => ({ ...response, state: 'delivered' }))).toMatchObject({ result: { terminalPolled: 1 } });
+    expect(await run(async () => response)).toMatchObject({ result: { checked: 0 } });
+    const status = await inspect();
+    expect(status).toMatchObject({ lastSuccessAt: expect.any(Date), oldestOutstandingAt: null,
+      observations: [{ state: 'delivered', count: 1 }] });
+    expect(JSON.stringify(status)).not.toContain(email);
+    const port = createPostgresDeliveryReconciliationPort({ connectionString: runtimeUrl }, {
+      binding: emailBinding(env.OPENLUP_EMAIL_FROM, email) });
+    try {
+      const row = await port.findByMessageId(response.messageId);
+      const event = { sendId: row!.id, messageId: response.messageId, observationKey: 'feedback',
+        kind: 'complained', occurredAt: new Date().toISOString(), recipientEmail: email, source: 'callback' } as const;
+      await port.applyObservation(event);
+      await port.applyObservation(event);
+      await port.applyObservation({ ...event, observationKey: 'earlier', kind: 'sent', occurredAt: now });
+      expect(await inspect()).toMatchObject({ observations: [{ state: 'complained', count: 1 }] });
+    } finally { await port.close(); }
+    expect(await send()).toMatchObject({ state: 'accepted' });
+    expect(transport.sent).toHaveLength(1);
+    await delivery.send({ messageKey: email + '-missing', templateReference: 'test-receipt',
+      recipient: email, subject: 'Test', body: 'Test' }, async () => {});
+    const missing: ReadEmailStatus = async () => ({ ok: false, httpStatus: 404 });
+    for (const abandoned of [0, 0, 1]) expect(await run(missing)).toMatchObject({ result: { abandoned } });
+    expect(await inspect()).toMatchObject({ observations: [{ state: 'complained' }, { state: 'unknown' }] });
+    expect(await run(missing)).toMatchObject({ result: { checked: 0 } });
+    for (const other of [{}, testProfile]) {
+      expect(await reconcileStoreEmail(runtimeUrl, other, { inspect: true })).toMatchObject({
+        observations: [], unmatchedOutstanding: 1, oldestUnmatchedAt: expect.any(String),
+      });
+    }
+    expect(await inspect()).toMatchObject({ unmatchedOutstanding: 0, oldestUnmatchedAt: null });
+  } finally { await receipts.close(); }
+}, 15_000);
+
+it('sends one scoped paid receipt through a guarded test adapter despite a lost acknowledgement and a second paid event', async () => {
+  const { email } = await fixture('paid');
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  try {
+    await local(async directory => {
+      const transport = createInMemoryEmailTransport({ idPrefix: 'synthetic' });
+      const create = () => createStoreEmailDelivery({ receipts, env: {
+        OPENLUP_EMAIL_MODE: 'test', OPENLUP_EMAIL_TEST_RECIPIENT: email,
+        OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic',
+      }, createTransport: policy => createGuardedEmailTransport({ policy, providerKind: 'synthetic',
+        send: message => transport.send(message) }) });
+      const host = () => createPaidMailHost({ executor: runtime, config: config(),
+        capture: createPrivateCapture(directory), delivery: create() });
+      const [row] = await createPostgresOutboxStore(runtime).claimBatch({ eventTypes: [...host().registry.keys()],
+        knownEventTypes: ['commerce.order.paid'], batchSize: 10, visibilitySeconds: 300, maxAttempts: 8 });
+      const dispatch = () => host().registry.get(row!.event_type)!.handle(row!, new AbortController().signal);
+      expect(await dispatch()).toEqual({ kind: 'processed', detail: { email: 'accepted' } });
+      expect(await dispatch()).toMatchObject({ kind: 'processed', detail: { dedupe: 'email_already_sent' } });
+      expect(await createPostgresOutboxStore(runtime).markProcessed({
+        eventId: row!.id, claimToken: String(row!.metadata.claimToken),
+      })).toEqual({ applied: true });
+      const duplicate = (await owner.query(`INSERT INTO public.outbox_events(aggregate_type,aggregate_id,event_type,idempotency_key,payload,metadata)
+        SELECT aggregate_type,aggregate_id,event_type,idempotency_key||':reissued',payload,metadata
+        FROM public.outbox_events WHERE id=$1 RETURNING id`, [row!.id])).rows[0];
+      expect(await host().run()).toMatchObject({ discarded: 1, discardedEventIds: [duplicate.id] });
+      expect((await owner.query('SELECT error FROM public.outbox_events WHERE id=$1', [duplicate.id])).rows[0].error)
+        .toContain('invalid_paid_order_event');
+      expect(transport.sent).toMatchObject([{ to: email, text: expect.stringContaining('Frozen item'),
+        idempotencyKey: expect.stringMatching(/^store-email:[a-f0-9]{64}$/) }]);
+      const receipt = await receipts.readReceipt(transport.sent[0]!.idempotencyKey!);
+      expect(receipt).toMatchObject({ state: 'accepted', deliveryReference: emailBinding('store@example.test', email) + ':synthetic-1' });
+      expect(JSON.stringify(receipt)).not.toContain(email);
+      expect(await readdir(directory)).toEqual([]);
+    });
+  } finally { await receipts.close(); }
+});
+
+it('reserves before transport, keeps ambiguous attempts unknown across workers and refuses changed content', async () => {
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  const message = { messageKey: randomUUID(), recipient: 'buyer@example.test', subject: 'Subject',
+    body: 'Private message', templateReference: 'template:notice' };
+  const noCapture = async () => { throw new Error('unexpected capture'); };
+  let calls = 0;
+  try {
+    const create = () => createStoreEmailDelivery({ receipts, env: {
+      OPENLUP_EMAIL_MODE: 'test', OPENLUP_EMAIL_TEST_RECIPIENT: message.recipient,
+      OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic',
+    }, createTransport: policy => createGuardedEmailTransport({ policy, providerKind: 'synthetic',
+      async send() { calls++; throw new Error('response lost'); } }) });
+    const send = () => create().send(message, noCapture);
+    const results = await Promise.all([send(), send(), send()]);
+    expect(results.map(r => r.state)).toEqual(['unknown', 'unknown', 'unknown']);
+    expect(await create().read(message.messageKey)).toEqual({ state: 'unknown' });
+    expect(await send()).toEqual({ state: 'unknown' });
+    expect(await create().send({ ...message, body: 'Changed' }, noCapture)).toEqual({ state: 'conflict' });
+    expect(await createStoreEmailDelivery({ receipts, env: {} }).send(message, noCapture)).toEqual({ state: 'unknown' });
+    expect(calls).toBe(1);
+  } finally { await receipts.close(); }
+});
+
 it('a second claimant is fenced, and a reclaimed send dedupes before reading the changed recipient', async () => {
   const f = await fixture('paid'), owned = config();
   await local(async directory => {
@@ -273,7 +569,7 @@ it('a second claimant is fenced, and a reclaimed send dedupes before reading the
     const rows = await store.claimBatch(claim); expect(rows).toHaveLength(1);
     const row = rows[0]!;
     expect(await store.claimBatch(claim)).toEqual([]);
-    expect(await host.registry.get(row.event_type)!.handle(row, new AbortController().signal)).toEqual({ kind: 'processed' });
+    expect(await host.registry.get(row.event_type)!.handle(row, new AbortController().signal)).toEqual({ kind: 'processed', detail: { email: 'captured' } });
     const original = await capture.read(paidMailKey(row.id));
     await owner.query('UPDATE public.clients SET email=$2 WHERE id=$1', [f.clientId, `${randomUUID()}@example.test`]);
     // Lost acknowledgement: the original lease expires before a replacement pass.
@@ -325,15 +621,15 @@ it('the paid artifact preserves atomic bytes and refuses corrupt identities with
 });
 
 
-async function realPurchase(directory: string, owned: StoreConfig): Promise<string> {
+async function realPurchase(directory: string, owned: StoreConfig, captureDirectory?: string): Promise<string> {
   const script = `
     import {readFileSync} from 'node:fs';
     import {randomUUID,createHash} from 'node:crypto';
     import {composeNativeBindings} from ${JSON.stringify(new URL('../../examples/neutral-store/host/native-composition.ts', import.meta.url).href)};
     import {createOriginPolicy} from ${JSON.stringify(new URL('../../examples/neutral-store/host/origin-policy.ts', import.meta.url).href)};
     import {dispatchAction} from ${JSON.stringify(new URL('../../examples/neutral-store/host/bindings.ts', import.meta.url).href)};
-    const {url,config}=JSON.parse(readFileSync(0,'utf8'));
-    const bindings=await composeNativeBindings(url,createOriginPolicy(config,4319),config);
+    const {url,config,captureDirectory}=JSON.parse(readFileSync(0,'utf8'));
+    const bindings=await composeNativeBindings(url,createOriginPolicy(config,4319),config,undefined,undefined,{captureDirectory});
     const context=()=>({config,commandKey:randomUUID(),actor:{customerRef:null,operatorRef:null,
       requesterKey:createHash('sha256').update(randomUUID()).digest('hex'),requestOrigin:'http://localhost:4319'}});
     try {
@@ -345,8 +641,15 @@ async function realPurchase(directory: string, owned: StoreConfig): Promise<stri
           lines:[{sku:config.offer.products[0].sku,quantity:1}]}};
       const reviewed=await dispatchAction(bindings,'offer.validate',input,context());
       if(!reviewed.ok) throw new Error('paid_mail_purchase_quote_'+reviewed.code);
-      const created=await dispatchAction(bindings,'checkout.create',{...input,expectedTotal:reviewed.value.expectedTotal},context());
+      const session=context();
+      const create=()=>dispatchAction(bindings,'checkout.create',{...input,expectedTotal:reviewed.value.expectedTotal},session);
+      const created=await create();
       if(!created.ok) throw new Error('paid_mail_purchase_create_'+created.code);
+      if(captureDirectory){
+        const replay=await create();
+        if(!replay.ok || replay.value.orderRef!==created.value.orderRef || !replay.replayed)
+          throw new Error('paid_mail_purchase_replay_failed');
+      }
       const paid=await dispatchAction(bindings,'payment.simulate',{
         orderRef:created.value.orderRef,token:created.value.token,outcome:'captured'},context());
       if(!paid.ok || paid.value.status!=='paid') throw new Error('paid_mail_purchase_settlement_required');
@@ -367,7 +670,7 @@ async function realPurchase(directory: string, owned: StoreConfig): Promise<stri
         fail(new Error(named?.[1] ?? 'paid_mail_purchase_failed'));
       } else done(JSON.parse(output).orderId);
     });
-    child.stdin.end(JSON.stringify({ url: runtimeUrl, config: owned }));
+    child.stdin.end(JSON.stringify({ url: runtimeUrl, config: owned, captureDirectory }));
   });
 }
 
@@ -406,3 +709,420 @@ it.each(['settlement first', 'paid first'] as const)('a real purchase captures o
     expect(await readdir(mailbox)).toHaveLength(1);
   });
 }, 10_000);
+
+it('routes actual customer and operator codes to the guarded inbox, expires codes, then runs the scheduled receipt once', async () => {
+  const { composeNativeBindings } = await import('../../examples/neutral-store/host/native-composition.ts');
+  const { createOriginPolicy } = await import('../../examples/neutral-store/host/origin-policy.ts');
+  const { runScheduledRenewal } = await import('../../examples/neutral-store/host/scheduled-renewal.ts');
+  const { createPostgresOperatorIdentityStore } = await import('@openlup/platform/identity');
+  const f = await fixture('paid'), store = config();
+  store.supportEmail = 'help@example.test';
+  const operators = createPostgresOperatorIdentityStore({ connectionString: runtimeUrl });
+  try { await operators.bootstrapFirstAdministrator({ email: f.email }); } finally { await operators.close(); }
+  const inbox = createInMemoryEmailTransport();
+  const email = {
+    env: { OPENLUP_EMAIL_MODE: 'test', OPENLUP_EMAIL_FROM: 'store@example.test',
+      OPENLUP_EMAIL_TEST_RECIPIENT: f.email, OPENLUP_EMAIL_API_KEY: 'synthetic' },
+    createTransport: (policy: import('@openlup/platform/communications').EmailEgressPolicy) =>
+      createGuardedEmailTransport({ policy, providerKind: 'synthetic', send: message => inbox.send(message) }),
+  };
+  await local(async directory => {
+    const bindings = await composeNativeBindings(runtimeUrl, createOriginPolicy(store, 4319), store,
+      undefined, undefined, { email, captureDirectory: directory });
+    try {
+      const customer = bindings.authHandlers!.customerOtp!, operator = bindings.authHandlers!.operatorOtp!;
+      expect((await customer.requestCode(f.email, 'pl')).delivered).toBe(true);
+      const readCode = (index: number) => inbox.sent[index]?.text?.match(/\b\d{6}\b/u)?.[0] ?? '';
+      expect(readCode(0).length).toBe(6);
+      expect(inbox.sent[0]?.subject).toContain('logowania');
+      await owner.query(`UPDATE public.customer_identity_challenges SET created_at=now()-interval '11 minutes',
+        expires_at=now()-interval '1 minute' WHERE client_id=$1`, [f.clientId]);
+      expect((await customer.verifyCode({ email: f.email, code: readCode(0) })).ok).toBe(false);
+      expect((await operator.requestCode(f.email)).delivered).toBe(true);
+      expect(readCode(1).length).toBe(6);
+      const proof = { email: f.email, code: readCode(1) };
+      expect((await operator.verifyCode(proof)).ok).toBe(true);
+      expect((await operator.verifyCode(proof)).ok).toBe(false);
+      const run = () => runScheduledRenewal(runtimeUrl, store, { email, diagnostics: true, capture: createPrivateCapture(directory) });
+      expect((await run())?.paidMail).toMatchObject({ emailMode: 'test', processed: 1 });
+      expect((await run())?.paidMail).toMatchObject({ claimed: 0 });
+      expect(inbox.sent.length).toBe(3);
+      expect(inbox.sent.every(message => message.to === f.email && message.text?.includes(store.supportEmail!))).toBe(true);
+      expect(inbox.sent[2]?.text).toContain(f.orderId);
+      expect(await readdir(directory)).toEqual([]);
+    } finally { await bindings.close(); }
+  });
+}, 10_000);
+
+it.each(['expired', 'paid'])('uses the Polish guest contact for a real %s replacement and keeps its own order binding', async outcome => {
+  const { composeNativeBindings } = await import('../../examples/neutral-store/host/native-composition.ts');
+  const { createOriginPolicy } = await import('../../examples/neutral-store/host/origin-policy.ts');
+  const { dispatchAction } = await import('../../examples/neutral-store/host/bindings.ts');
+  const { runCheckoutRecovery } = await import('../../examples/neutral-store/host/paid-mail.ts');
+  const { hashCheckoutRecoveryToken } = await import('@openlup/platform/commerce/server');
+  const { copy } = await import('../../examples/neutral-store/owned/copy.ts');
+  const store = config(), publicOrigin = 'http://localhost:4319', address = randomUUID() + '@example.test';
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  const inbox = createInMemoryEmailTransport();
+  const email = {
+    env: { OPENLUP_EMAIL_MODE: 'test', OPENLUP_EMAIL_FROM: 'store@example.test',
+      OPENLUP_EMAIL_TEST_RECIPIENT: address, OPENLUP_EMAIL_API_KEY: 'synthetic' },
+    createTransport: (policy: import('@openlup/platform/communications').EmailEgressPolicy) =>
+      createGuardedEmailTransport({ policy, providerKind: 'synthetic', send: message => inbox.send(message) }),
+  };
+  await local(async directory => {
+    const capture = createPrivateCapture(directory), delivery = createStoreEmailDelivery({ ...email, receipts });
+    const bindings = await composeNativeBindings(runtimeUrl, createOriginPolicy(store, 4319), store,
+      { current: 'fixture-only-acceptance-key-00000000000000' }, undefined, { email, captureDirectory: directory });
+    const call = async (operation: Parameters<typeof dispatchAction>[1], payload: Record<string, unknown>) => {
+      const result = await dispatchAction(bindings, operation, payload, { config: store, commandKey: randomUUID(),
+        actor: { customerRef: null, operatorRef: null, requestOrigin: publicOrigin,
+          requesterKey: createHash('sha256').update(randomUUID()).digest('hex') } });
+      if (!result.ok) throw new Error(operation + '_' + result.code);
+      return result.value as Record<string, string>;
+    };
+    const expire = async (id: string) => {
+      await owner.query("UPDATE public.commerce_orders SET created_at=now()-interval '30 minutes' WHERE id=$1", [id]);
+      await owner.query(`UPDATE public.fulfillment_inventory_reservations SET created_at=now()-interval '30 minutes',
+        expires_at=now()-interval '5 minutes' WHERE purchase_order_id=$1`, [id]);
+    };
+    const run = (mailbox = capture) => runCheckoutRecovery({ executor: runtime, config: store, publicOrigin, capture: mailbox, delivery });
+    try {
+      const input = {
+        locale: 'pl', email: address, configuration: store.id, country: store.market.country,
+        termsAccepted: true, termsRevision: store.legal.revision, firstName: 'Example', lastName: 'Buyer',
+        phone: '000000000', line1: '1 Example Lane', city: 'Example City', postalCode: '00000',
+        cart: { schemaVersion: 1, configuration: store.id, mode: 'one_time', cadenceDays: null,
+          lines: [{ sku: store.offer.products[0]!.sku, quantity: 1 }] },
+      };
+      const quote = await call('offer.validate', input);
+      const { orderRef, token } = await call('checkout.create', { ...input, expectedTotal: quote.expectedTotal });
+      const prefix = store.renewal.notices.copy.pl.amount + ': ';
+      const amount = inbox.sent[0]?.text?.split('\n').find(line => line.startsWith(prefix))?.slice(prefix.length);
+      expect(amount).toBeTruthy();
+      await call('payment.simulate', { orderRef, token, outcome: 'refused' });
+      await expire(orderRef!);
+      if (outcome === 'expired') {
+        const original = { kind: 'checkout-recovery', orderRef: orderRef!, email: address, locale: 'pl' };
+        // Re-claim the same expiry under legacy, incomplete and mismatched private records.
+        const contacts: Record<string, string>[] = [
+          { completionUrl: 'http://127.0.0.1:4319/' }, { origin: publicOrigin }, { channelKey: 'sandbox' },
+          { origin: publicOrigin, channelKey: 'other' }, { origin: 'http://127.0.0.1:4319', channelKey: 'sandbox' },
+        ];
+        for (const [index, fields] of contacts.entries()) {
+          const incompatible = createPrivateCapture(join(directory, 'contact-' + index));
+          await incompatible.writeOnce('checkout-recovery:' + orderRef, { ...original, ...fields });
+          await run(incompatible);
+          expect(inbox.sent.length).toBe(1);
+          const held = await owner.query(`UPDATE public.outbox_events SET available_at=now()
+            WHERE aggregate_id=$1 AND event_type='commerce.checkout.expired' AND status='failed' RETURNING attempts,error`, [orderRef]);
+          const error = !fields.origin || fields.origin !== publicOrigin ? 'starter_checkout_mail_origin_unavailable'
+            : fields.channelKey ? 'starter_checkout_mail_identity_changed' : 'starter_checkout_mail_channel_unavailable';
+          expect(held.rows).toEqual([{ attempts: index + 1, error }]);
+        }
+      }
+      await run();
+      expect(inbox.sent.at(-1)?.subject).toBe(copy.pl.checkoutExpiredSubject);
+      const { latestOrderRef, attemptRef } = await call('checkout.recovery', { action: 'pay', token });
+      expect(latestOrderRef).not.toBe(orderRef);
+      expect(await capture.read('checkout-recovery:' + latestOrderRef)).toBeNull();
+      const count = inbox.sent.length;
+      if (outcome === 'paid') {
+        await call('checkout.recoverySimulate', { token, orderRef: latestOrderRef, attemptRef, outcome: 'captured' });
+        await createPaidMailHost({ executor: runtime, config: store, capture, delivery }).run();
+        expect(inbox.sent[count]?.subject).toBe(store.renewal.notices.copy.pl.paid.subject);
+        expect(inbox.sent[count]?.text).toContain('Razem: ' + amount);
+      } else {
+        await expire(latestOrderRef!);
+        await run();
+        expect(inbox.sent[count]?.subject).toBe(copy.pl.checkoutExpiredSubject);
+        const link = new URL(inbox.sent[count]!.text!.split('\n').find(line => line.startsWith(publicOrigin + '/'))!);
+        const hash = hashCheckoutRecoveryToken(link.searchParams.get('token')!);
+        expect((await runtime.query('SELECT order_id FROM public.commerce_checkout_recovery_tokens WHERE token_hash=$1', [hash])).rows)
+          .toEqual([{ order_id: latestOrderRef }]);
+      }
+      expect(inbox.sent.length).toBe(count + 1);
+      expect(inbox.sent[count]?.text).toContain(latestOrderRef!);
+      if (outcome === 'paid') {
+        const shipment = await dispatchShipment(latestOrderRef!);
+        const mail = createPaidMailHost({ executor: runtime, config: store, capture, delivery });
+        const changeAddress = (email: string) => owner.query(`UPDATE public.clients SET email=$2
+          WHERE id=(SELECT client_id FROM public.commerce_orders WHERE id=$1)`, [latestOrderRef, email]);
+        await changeAddress(randomUUID() + '@example.test');
+        await mail.run();
+        expect(inbox.sent).toHaveLength(count + 1);
+        const held = await owner.query(`UPDATE public.outbox_events SET available_at=now()
+          WHERE aggregate_id=$1 AND event_type='commerce.shipment.dispatched' AND status='failed' RETURNING error`, [latestOrderRef]);
+        expect(held.rows).toEqual([{ error: 'starter_checkout_mail_identity_changed' }]);
+
+        await changeAddress(address);
+        await mail.run();
+        expect(inbox.sent).toHaveLength(count + 2);
+        expect(inbox.sent.at(-1)).toMatchObject({ to: address, subject: 'Przesyłka nadana' });
+        expect(inbox.sent.at(-1)?.text).toContain(latestOrderRef!);
+        expect(inbox.sent.at(-1)?.text).toContain(shipment);
+      }
+    } finally { await bindings.close(); }
+  }).finally(() => receipts.close());
+}, 10_000);
+
+it('dispatches the installed paid-to-cancelled trigger while leaving unpaid cancellations silent', async () => {
+  const { runCheckoutRecovery } = await import('../../examples/neutral-store/host/paid-mail.ts');
+  const f = await fixture('paid');
+  await fixture('cancelled');
+  await owner.query("UPDATE public.commerce_orders SET status='cancelled',cancelled_at=now() WHERE id=$1", [f.orderId]);
+  const events = (await owner.query("SELECT id FROM public.outbox_events WHERE event_type='commerce.order.cancelled'")).rows;
+  expect(events).toHaveLength(1);
+  await local(async directory => {
+    const capture = createPrivateCapture(directory);
+    const run = () => runCheckoutRecovery({ executor: runtime, config: config(), publicOrigin: 'http://127.0.0.1:4319', capture });
+    await createPaidMailHost({ executor: runtime, config: config(), capture }).run();
+    await run();
+    expect(await capture.read('checkout-mail:' + events[0].id)).toMatchObject({
+      kind: 'order_cancelled', recipient: f.email, body: expect.stringContaining(f.orderId), recoveryUrl: null,
+    });
+    expect((await owner.query('SELECT status FROM public.outbox_events WHERE id=$1', [events[0].id])).rows[0].status).toBe('processed');
+  });
+}, 10_000);
+
+it('rechecks the initial decline link and paid state, and dispatches native checkout expiry', async () => {
+  const { runCheckoutRecovery } = await import('../../examples/neutral-store/host/paid-mail.ts');
+  const { generateCheckoutRecoveryToken, hashCheckoutRecoveryToken } = await import('@openlup/platform/commerce/server');
+  const expired = await fixture('pending_payment');
+  await owner.query("UPDATE public.commerce_orders SET status='expired',created_at=now()-interval '2 days' WHERE id=$1", [expired.orderId]);
+  const events: string[] = [];
+  for (const status of ['live', 'stale', 'paid']) {
+    const f = await fixture(status === 'paid' ? 'paid' : 'pending_payment');
+    const token = generateCheckoutRecoveryToken();
+    await owner.query(`INSERT INTO public.commerce_checkout_recovery_tokens(order_id,client_id,token_hash,created_at,expires_at)
+      VALUES($1,$2,$3,now()-interval '2 hours',now() + $4::interval)`,
+    [f.orderId, f.clientId, hashCheckoutRecoveryToken(token), status === 'stale' ? '-1 hour' : '1 hour']);
+    const event = (await owner.query(`INSERT INTO public.outbox_events(aggregate_type,aggregate_id,event_type,idempotency_key,payload,metadata)
+      VALUES('commerce_order',$1::uuid,'commerce.payment.failed','payment_failed:'||$1::text,$2,$3) RETURNING id`,
+    [f.orderId, { orderUuid: f.orderId, orderId: 'order_' + f.orderId, recoveryToken: token },
+      { source: 'payment_provider_result_apply_recoverable_decline' }])).rows[0];
+    events.push(event.id);
+  }
+  await local(async directory => {
+    const capture = createPrivateCapture(directory);
+    await runCheckoutRecovery({ executor: runtime, config: config(), publicOrigin: 'http://127.0.0.1:4319', capture });
+    expect((await capture.read('checkout-mail:' + events[0]) as { kind: string })?.kind).toBe('payment_failed');
+    for (const id of events.slice(1)) expect(await capture.read('checkout-mail:' + id)).toBeNull();
+    const expiry = (await owner.query("SELECT id FROM public.outbox_events WHERE aggregate_id=$1 AND event_type='commerce.checkout.expired'", [expired.orderId])).rows[0];
+    expect((await capture.read('checkout-mail:' + expiry.id) as { kind: string })?.kind).toBe('checkout_expired');
+  });
+}, 10_000);
+
+it('keeps the original order and settled payment through checkout and receipt mailbox failure', async () => {
+  await local(async directory => {
+    const blocked = join(directory, 'file');
+    await writeFile(blocked, 'not a directory');
+    const orderId = await realPurchase(directory, config(), blocked);
+    const host = createPaidMailHost({ executor: runtime, config: config(), capture: createPrivateCapture(blocked) });
+    expect(await host.run()).toMatchObject({ claimed: 1, processed: 0 });
+    expect((await runtime.query(`SELECT o.status,i.status AS payment FROM public.commerce_orders o
+      JOIN public.commerce_settlement_intents i ON i.order_id=o.id
+      WHERE o.client_id=(SELECT client_id FROM public.commerce_orders WHERE id=$1)`, [orderId])).rows)
+      .toEqual([{ status: 'paid', payment: 'settled' }]);
+  });
+}, 10_000);
+
+it('routes post-purchase mail by parcel and paid component and requires independent refund evidence', async () => {
+  const { bundleFixture } = await import('./checkoutBundleFixture.js');
+  const { providerPayment, harness } = await import('./checkoutOrderRefunds.js');
+  const bundle = await bundleFixture({ owner, runtime }, 'XTS');
+  const first = await bundle.component(), second = await bundle.component();
+  const code = await bundle.offer({ [first]: 1, [second]: 1 }, 7799);
+  const pair = await bundle.purchase([{ lineKey: 'pair', mode: 'one_time', quantity: 1, bundle: { code } }]);
+  const { orderId, clientId } = await pair.submit();
+  const payment = await providerPayment({ runtime }, orderId, new Date().toISOString(), 7799, 'XTS');
+  const email = clientId + '@example.invalid';
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  try {
+    await local(async directory => {
+      const transport = createInMemoryEmailTransport({ idPrefix: 'post-purchase' });
+      const delivery = createStoreEmailDelivery({ receipts, env: { OPENLUP_EMAIL_MODE: 'test',
+        OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_TEST_RECIPIENT: email, OPENLUP_EMAIL_API_KEY: 'synthetic' },
+        createTransport: policy => createGuardedEmailTransport({ policy, providerKind: 'synthetic',
+          send: message => transport.send(message) }) });
+      const store = config();
+      const principal = randomUUID();
+      await owner.query('UPDATE public.clients SET principal_id=$2 WHERE id=$1', [clientId, principal]);
+      const host = () => createPaidMailHost({ executor: runtime, config: store,
+        capture: createPrivateCapture(directory), delivery });
+      function event(type: string, payload: Record<string, unknown> = {}) {
+        const returned = type.startsWith('commerce.return.');
+        return { id: randomUUID(), aggregate_type: returned ? 'commerce_return' : 'commerce_order',
+          aggregate_id: returned ? String(payload.returnRequestId) : orderId, event_type: type,
+          idempotency_key: randomUUID(), created_at: now, available_at: now, status: 'processing',
+          attempts: 1, processed_at: null, error: null, metadata: {}, payload: { orderUuid: orderId, ...payload } };
+      }
+      const dispatch = (row: ReturnType<typeof event>) =>
+        host().registry.get(row.event_type)!.handle(row, new AbortController().signal);
+      async function sendOnce(row: ReturnType<typeof event>, ref: string) {
+        const count = transport.sent.length;
+        expect(await dispatch(row)).toMatchObject({ kind: 'processed', detail: { email: 'accepted' } });
+        expect(await dispatch(row)).toMatchObject({ kind: 'processed', detail: { dedupe: 'email_already_sent' } });
+        expect(transport.sent).toHaveLength(count + 1);
+        const message = transport.sent[count]!;
+        expect(message.to).toBe(email);
+        expect(message.text).toContain(ref);
+        expect(message.text).toContain(orderId);
+        return message.text!;
+      }
+      const shipmentUuid = randomUUID(), replacement = randomUUID();
+      await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES('mail-test','3pl',true)");
+      // Additional native shipments are replacements. One shipment can carry multiple tracking references.
+      await owner.query(`INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,status,handed_over_at,
+        create_idempotency_key,sequence_no,replaces_shipment_id,replacement_reason)
+        VALUES($1,$2,'mail-test','3pl','handed_over',now(),$3,0,NULL,NULL),
+              ($4,$2,'mail-test','3pl','handed_over',now(),$5,1,$1,'lost')`, [shipmentUuid, orderId, randomUUID(), replacement, randomUUID()]);
+      await owner.query(`INSERT INTO public.shipment_external_refs(shipment_id,ref_role,external_id)
+        VALUES($1,'tracking','ORIGINAL'),($1,'tracking','OTHER'),($2,'tracking','PARCEL-A'),($2,'tracking','PARCEL-B')`, [shipmentUuid, replacement]);
+      const track = (id: string, providerTrackingId: string, status: string) =>
+        runtime.query('SELECT public.fulfillment_operator_record_tracking($1,$2,$3,NULL)',
+          [randomUUID(), id, { status, providerTrackingId }]);
+      expect(await dispatch(event('commerce.shipment.dispatched', { shipmentUuid, trackingNumber: 'PARCEL-A' })))
+        .toMatchObject({ detail: { skipped: 'parcel_unconfirmed' } });
+      expect(await dispatch(event('commerce.shipment.delivered', { shipmentUuid })))
+        .toMatchObject({ detail: { skipped: 'parcel_unconfirmed' } });
+      for (const trackingNumber of ['PARCEL-A', 'PARCEL-B']) {
+        const text = await sendOnce(event('commerce.shipment.dispatched', { shipmentUuid: replacement, trackingNumber }), trackingNumber);
+        expect(text).not.toContain(trackingNumber === 'PARCEL-A' ? 'PARCEL-B' : 'PARCEL-A');
+      }
+      await track(shipmentUuid, 'ORIGINAL', 'exception');
+      expect(await dispatch(event('commerce.shipment.exception', { holdUuid: randomUUID() })))
+        .toMatchObject({ kind: 'processed', detail: { skipped: 'internal_fulfillment_hold' } });
+      await sendOnce(event('commerce.shipment.exception', { shipmentUuid, trackingNumber: 'ORIGINAL',
+        customerNotification: 'shipment_exception' }), 'ORIGINAL');
+      expect(await dispatch(event('commerce.shipment.exception', { shipmentUuid, trackingNumber: 'OTHER',
+        customerNotification: 'shipment_exception' }))).toMatchObject({ detail: { skipped: 'parcel_unconfirmed' } });
+      await track(replacement, 'PARCEL-A', 'delivered');
+      await sendOnce(event('commerce.shipment.delivered', { shipmentUuid: replacement, trackingNumber: 'PARCEL-A' }), 'PARCEL-A');
+      expect.soft(await dispatch(event('commerce.shipment.delivered', { shipmentUuid: replacement, trackingNumber: 'PARCEL-B' })))
+        .toMatchObject({ detail: { skipped: 'parcel_unconfirmed' } });
+      expect(await dispatch(event('commerce.shipment.delivered', { shipmentUuid, trackingNumber: 'ORIGINAL' })))
+        .toMatchObject({ detail: { skipped: 'parcel_unconfirmed' } });
+      const item = (await owner.query(`SELECT id, line_amount_minor::int AS amount FROM public.commerce_order_items
+        WHERE order_id=$1 AND coalesce(source_line_ordinal,line_ordinal)=1`, [orderId])).rows[0];
+      const request = async (status: 'approved' | 'rejected', mode = 'partial', amount = item.amount) => {
+        const id = randomUUID();
+        await owner.query(`INSERT INTO public.commerce_return_requests(id,order_id,requested_by,reason_code,status,refund_mode,refund_amount_minor)
+          VALUES ($1,$2,$3,'other','requested',$4,$5)`, [id, orderId, clientId, mode, amount]);
+        await owner.query(`INSERT INTO public.commerce_return_lines(return_request_id,order_item_id,quantity,restock_disposition,sku)
+          VALUES ($1,$2,1,'quarantine','untrusted')`, [id, item.id]);
+        await owner.query('UPDATE public.commerce_return_requests SET status=$2 WHERE id=$1', [id, status]);
+        const [row] = (await owner.query('SELECT * FROM public.outbox_events WHERE aggregate_id=$1', [id])).rows;
+        const body = await sendOnce(row, id);
+        expect(body).toContain(first);
+        expect(body).not.toContain(second);
+        expect(body).not.toMatch(/refund|untrusted/i);
+        return id;
+      };
+      await request('rejected');
+      const returnRequestId = await request('approved');
+      const received = event('commerce.return.received', { returnRequestId });
+      expect(await dispatch(received)).toMatchObject({ detail: { skipped: 'return_unconfirmed' } });
+      const actor = randomUUID();
+      await owner.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'mail')", [actor]);
+      await runtime.query("SELECT public.commerce_return_receive($1,$2,'intact',$3,$4)",
+        [returnRequestId, actor, { [item.id]: 1 }, randomUUID()]);
+      expect(await sendOnce(received, returnRequestId)).not.toMatch(/refund/i);
+      const refund = event('commerce.order.refund_processed', { returnRequestId, refundEvidenceVersion: 'provider-refund.v2',
+        refundCents: item.amount, currency: 'XTS' });
+      expect(await dispatch(refund)).toMatchObject({ detail: { skipped: 'refund_unconfirmed' } });
+      expect(host().registry.has('commerce.order.refunded')).toBe(false);
+      const { external, command } = harness({ runtime }, orderId);
+      await payment.refund('partially_refunded', item.amount, 'first');
+      expect(await dispatch(refund)).toMatchObject({ detail: { skipped: 'refund_unconfirmed' } });
+      await external.recordExternal({ ...command(1), providerEventId: 'evt:' + orderId + ':first' });
+      expect(await dispatch(event('commerce.order.refund_processed', { ...refund.payload, refundCents: item.amount + 1 })))
+        .toMatchObject({ detail: { skipped: 'refund_unconfirmed' } });
+      const refuseRefund = async (id: string) => {
+        expect.soft(await dispatch(event('commerce.order.refund_processed', { ...refund.payload, returnRequestId: id })))
+          .toMatchObject({ detail: { skipped: 'refund_unconfirmed' } });
+      };
+      await refuseRefund(await request('approved', 'none'));
+      await refuseRefund(await request('approved', 'partial', item.amount + 1));
+      const refunded = await sendOnce(refund, returnRequestId);
+      expect(refunded).toMatch(/refund/i);
+      expect(refunded).toContain('XTS');
+      // A second compatible approval makes the one settlement ambiguous for both requests.
+      await refuseRefund(await request('approved'));
+      await refuseRefund(returnRequestId);
+      await payment.refund('refunded', 7799 - item.amount, 'last');
+      const [full] = (await owner.query(`SELECT * FROM public.outbox_events
+        WHERE aggregate_id=$1 AND event_type='commerce.order.refund_processed'`, [orderId])).rows;
+      expect(await sendOnce(full, orderId)).toMatch(/77[.,]99/);
+      await owner.query(`UPDATE public.commerce_orders
+        SET metadata=metadata||'{"source":"admin_manual_refund"}'::jsonb WHERE id=$1`, [orderId]);
+      expect(await dispatch({ ...full, id: randomUUID() })).toMatchObject({ detail: { skipped: 'refund_unconfirmed' } });
+      expect(await dispatch(event('accounting.document.available', { documentRef: randomUUID() })))
+        .toMatchObject({ detail: { skipped: 'document_unavailable' } });
+      // Controlled positive authorization from the invoice owner. No PDF bytes or ticket in email.
+      const invoices = await import('@openlup/platform/invoicing/postgres');
+      const { vi } = await import('vitest');
+      const documentRef = randomUUID();
+      const documents = invoices.createPostgresInvoiceAccountHistory(runtime);
+      const access = vi.spyOn(invoices, 'createPostgresInvoiceAccountHistory').mockReturnValue({
+        ...documents, async resolveDownload(input) {
+          expect(input).toEqual({ accountRef: principal, orderId, documentRef });
+          return { kind: 'authorized', artifactRef: 'private-ticket', fileName: 'invoice.pdf', parentDocumentRef: null,
+            identity: { providerRef: store.documents.sandbox.providerRef, documentRef, orderRef: orderId,
+              providerDocumentRef: 'internal-id', invoiceRef: 'invoice', parentProviderDocumentRef: null } };
+        },
+      });
+      try {
+        expect(await sendOnce(event('accounting.document.available', { documentRef }), documentRef))
+          .not.toMatch(/private-ticket|invoice.pdf|internal-id/);
+      } finally { access.mockRestore(); }
+      await owner.query(`WITH channel AS (INSERT INTO public.sales_channels(slug,kind,display_name,buyer_comms_owner)
+        VALUES('mail-fixture','external','Mail fixture','channel') RETURNING id)
+        UPDATE public.commerce_orders SET source_kind='external',source_order_ref=$2,source_channel_id=channel.id
+        FROM channel WHERE commerce_orders.id=$1`, [orderId, randomUUID()]);
+      expect(await dispatch(event('commerce.shipment.delivered', { shipmentUuid: replacement, trackingNumber: 'PARCEL-A' })))
+        .toEqual({ kind: 'processed', detail: { skipped: 'channel_owns_buyer_comms' } });
+      expect(transport.sent).toHaveLength(13);
+      expect(await readdir(directory)).toEqual([]);
+    });
+  } finally { await receipts.close(); }
+});
+
+async function dispatchShipment(orderId: string) {
+  const shipment = randomUUID();
+  await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES('mail-capture','3pl',true) ON CONFLICT DO NOTHING");
+  await owner.query(`INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,status,handed_over_at,create_idempotency_key)
+    VALUES($1,$2,'mail-capture','3pl','handed_over',now(),$3)`, [shipment, orderId, randomUUID()]);
+  await owner.query("INSERT INTO public.shipment_external_refs(shipment_id,ref_role,external_id) VALUES($1,'tracking',$2)",
+    [shipment, randomUUID()]);
+  return shipment;
+}
+
+it('captures the installed dispatch event once and keeps it local after a mode change', async () => {
+  const { orderId, email } = await fixture('paid');
+  const shipment = await dispatchShipment(orderId);
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  try {
+    await local(async directory => {
+      const capture = createPrivateCapture(directory);
+      const localHost = createPaidMailHost({ executor: runtime, config: config(), capture,
+        delivery: createStoreEmailDelivery({ receipts, env: {} }) });
+      // Preserve aggregate order. The earlier paid receipt may take the first pass.
+      await localHost.run();
+      await localHost.run();
+      const [row] = (await owner.query(`SELECT * FROM public.outbox_events
+        WHERE aggregate_id=$1 AND event_type='commerce.shipment.dispatched'`, [orderId])).rows;
+      expect(row.status).toBe('processed');
+      expect(await capture.read('post-purchase:' + row.id)).toMatchObject({ recipient: email, body: expect.stringContaining(shipment) });
+      const transport = createInMemoryEmailTransport();
+      const switched = createPaidMailHost({ executor: runtime, config: config(), capture,
+        delivery: createStoreEmailDelivery({ receipts, env: { OPENLUP_EMAIL_MODE: 'test',
+          OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_TEST_RECIPIENT: email, OPENLUP_EMAIL_API_KEY: 'synthetic' },
+          createTransport: policy => createGuardedEmailTransport({ policy, providerKind: 'synthetic',
+            send: message => transport.send(message) }) }) });
+      expect(await switched.registry.get(row.event_type)!.handle(row, new AbortController().signal))
+        .toMatchObject({ detail: { dedupe: 'email_already_sent' } });
+      expect(transport.sent).toHaveLength(0);
+    });
+  } finally { await receipts.close(); }
+});

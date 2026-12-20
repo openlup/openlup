@@ -1,5 +1,8 @@
+import { renewalReview, reviewFor } from './renewal-review.ts';
 import type { OperatorInvitationStore } from '@openlup/platform/identity';
 import type { Pool } from 'pg';
+import { createPostgresStockAvailability } from '@openlup/platform/inventory';
+import { createPostgresSubscriptionCommandStore } from '@openlup/platform/subscriptions';
 import { CommerceOmsConflictError } from '@openlup/platform/commerce';
 import {
   OMS_CSV_EXPORT_MAX_ROWS,
@@ -11,6 +14,8 @@ import {
   createPostgresCommerceOmsPort,
 } from '@openlup/platform/commerce/server/postgres';
 import type { OperationValue } from '../shared/api.ts';
+import { admitCareCommand } from '../shared/renewal-config.ts';
+import { careTransaction } from './account-renewal.ts';
 import * as operatorSchemas from '../shared/operator-operation-schemas.ts';
 import type { ActionBinding, ActionContext, ApplicationBindings } from './bindings.ts';
 import { inspectGroupActivation, repairGroups } from './group-activation.ts';
@@ -22,40 +27,20 @@ const success = (value: unknown, replayed?: boolean) => ({ ok: true as const, va
 const toIso = (v: unknown, fallback = new Date().toISOString()) =>
   v instanceof Date ? v.toISOString() : typeof v === 'string' && v ? v : fallback;
 
-// A refused original can outlive a recovered retry. Only the current unpaid
-// obligation can establish a schedule. The retry owner still rechecks at dispatch.
-const renewalReview = `WITH cases AS (
-  SELECT op.id, op.subscription_id, sc.id AS cycle_id, c.email, r.retry_attempt,
-         r.id AS obligation_id, r.attempt_sequence,
-         COALESCE(r.failure_class, op.terminal_reason) AS failure_code,
-         GREATEST(op.updated_at, r.updated_at) AS updated_at,
-         CASE WHEN r.state = 'prepared' THEN 'retry_processing'
-              WHEN r.id IS NULL THEN 'refused'
-              WHEN r.next_retry_at IS NULL OR s.status <> 'active'
-                OR d.status IS DISTINCT FROM 'open' OR d.retry_attempt <> r.retry_attempt
-                OR op.cycle_snapshot->'pricingSnapshot'->>'pricingMode' = 'net_fixed'
-                THEN 'review_required'
-              ELSE 'retry_scheduled' END AS state,
-         GREATEST(r.next_retry_at, r.renewal_quarantined_until) AS eligible_at
-    FROM public.subscription_renewal_operations op
-    JOIN public.subscriptions s ON s.id = op.subscription_id
-    JOIN public.clients c ON c.id = s.client_id
-    LEFT JOIN public.subscription_cycles sc ON sc.renewal_operation_id = op.id
-    LEFT JOIN public.subscription_retry_obligations r ON r.renewal_operation_id = op.id
-    LEFT JOIN public.subscription_dunning_cases d ON d.id = r.case_id
-    LEFT JOIN public.commerce_settlement_intents i ON i.renewal_operation_id = op.id
-   WHERE op.state = 'refused' AND s.status <> 'cancelled'
-     AND (sc.status = 'payment_pending' OR (
-       sc.id IS NULL AND s.status = 'active' AND op.scheduled_at = s.next_cycle_at
-       AND op.terminal_reason NOT IN ('subscription_paused', 'subscription_resumed', 'subscription_cancelled')
-       AND NOT EXISTS (SELECT 1 FROM public.subscription_stock_wait_cases w
-                        WHERE w.renewal_operation_id = op.id AND w.state = 'closed'
-                          AND w.block_reason = 'schedule_superseded')
-     ))
-     AND (i.status IS DISTINCT FROM 'settled' OR r.state = 'prepared')
-     AND (r.id IS NULL OR r.state IN ('waiting','prepared'))
-     AND (d.id IS NULL OR d.status IN ('open', 'expired'))
-)`;
+// A pause-date edit can leave updated_at unchanged. Include the open windows
+// in the revision shown in the drawer and compare again after the writer lock.
+const operatorRevision = `encode(sha256(convert_to(jsonb_build_array(
+  s.id,s.client_id,s.status,s.next_cycle_at,s.updated_at,s.template_version,s.cadence_days,s.edit_window_hours,
+  (SELECT jsonb_agg(jsonb_build_array(w.id,w.pause_preset,w.ends_at) ORDER BY w.id)
+   FROM public.subscription_pause_windows w WHERE w.subscription_id=s.id AND w.resumed_at IS NULL)
+)::text,'UTF8')),'hex')`;
+
+const subscriptionInputs = {
+  pause: operatorSchemas.adminSubscriptionPauseInput,
+  resume: operatorSchemas.adminSubscriptionReasonInput,
+  cancel: operatorSchemas.adminSubscriptionCancelInput,
+  slide_next_cycle: operatorSchemas.adminSubscriptionNextDateInput,
+};
 
 export type StoreAdminActionDescriptor = Readonly<OperationValue<'operator.workspaceMetadata'>['storeAdminActions'][number]>;
 
@@ -63,6 +48,7 @@ export function composeAdminPortalActions(input: {
   pool: Pool;
   sessions: SessionStore;
   authorizeOperator: (context: ActionContext) => Promise<boolean>;
+  resolveCatalogue?: ApplicationBindings['resolveCatalogue'];
   readStoreAdminActions?: () => readonly StoreAdminActionDescriptor[];
   inviteOperator?: (input: { actorPrincipalId: string; email: string; role: 'admin' | 'distributor' }) =>
     Promise<{ ok: true; principalId: string } | { ok: false; code: string }>;
@@ -87,6 +73,71 @@ export function composeAdminPortalActions(input: {
   const requireOp = async (context: ActionContext): Promise<string | null> => {
     if (!context.actor.operatorRef || !(await authorizeOperator(context))) return null;
     return context.actor.operatorRef;
+  };
+
+  const subscriptionCommand = (action: keyof typeof subscriptionInputs): ActionBinding => async (payload, context) => {
+    const actorId = await requireOp(context);
+    if (!actorId) return refused('operator_required');
+    const parsed = subscriptionInputs[action].safeParse(payload);
+    if (!parsed.success) return refused('starter_input_invalid');
+    const { subscriptionId, revision, reason } = parsed.data;
+    const pauseDays = 'pauseDays' in parsed.data ? parsed.data.pauseDays : undefined;
+    const newNextCycleAt = 'nextCycleAt' in parsed.data && typeof parsed.data.nextCycleAt === 'string' ? parsed.data.nextCycleAt : null;
+    const care = context.config.renewal.subscriptionCare;
+    // The colon cannot occur in a buyer's wire key. Keep the principal as the
+    // actor, even if the same person also holds a customer session.
+    const idempotencyKey = `operator:${context.commandKey}`;
+    try {
+      return await careTransaction(pool)(async db => {
+        // Match the native owner's lock order. Re-read related rows in a new
+        // statement after any concurrent buyer change has committed.
+        await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text||':'||$2::text,0))", [actorId, idempotencyKey]);
+        const { rows: [locked] } = await db.query('SELECT client_id FROM public.subscriptions WHERE id=$1 FOR UPDATE', [subscriptionId]);
+        if (!locked) return refused('starter_subscription_not_found');
+        // PostgreSQL now() predates the lock wait. Use one post-lock instant for eligibility and application.
+        const { rows: [command] } = await db.query(`SELECT to_json(statement_timestamp()) AS at, EXISTS(
+          SELECT 1 FROM public.subscription_command_receipts WHERE actor_id=$1 AND idempotency_key=$2
+        ) AS recorded`, [actorId, idempotencyKey]);
+        const now = String(command!.at);
+        // Only the command owner can decide replay versus fingerprint conflict.
+        if (!command!.recorded) {
+          const { rows: [facts] } = await db.query(`SELECT ${operatorRevision} AS revision,
+            public.subscription_lifecycle_assert_unlocked_cycle(s.id,s.next_cycle_at),
+            $2::timestamptz < greatest(s.next_cycle_at,
+              (SELECT max(aligned_next_cycle_at) FROM public.subscription_delivery_alignment_cases
+               WHERE subscription_id=s.id AND state IN ('protected','manual_review','aligned'))) AS earlier,
+            CASE WHEN $3 <> 'resume' THEN true
+              WHEN public.subscription_method_uses_recorded_refs(s.id)
+                THEN public.subscription_method_chargeable_unattended(s.id,$4::timestamptz)
+              ELSE EXISTS(SELECT 1 FROM public.subscription_method_states WHERE subscription_id=s.id AND health_state='healthy')
+            END AS chargeable
+            FROM public.subscriptions s WHERE s.id=$1`, [subscriptionId, newNextCycleAt, action, now]);
+          if (facts?.revision !== revision) return refused('starter_subscription_stale');
+          if (facts.earlier) return refused('subscription_delivery_alignment_monotonic_violation');
+          if (!facts.chargeable) return refused('subscription_command_payment_blocked');
+          if (pauseDays !== undefined && pauseDays !== care.terms.pauseDays) return refused('starter_pause_preset_not_admitted');
+        }
+        const commands = createPostgresSubscriptionCommandStore({
+          lifecycleTerms: care.terms,
+          withTransaction: work => work(db),
+          // Like direct buyer cancellation, cancellation remains available without a retention path.
+          admitSubscriptionCommand: facts => { if (action !== 'cancel') admitCareCommand(care, facts); },
+        });
+        const result = await commands.apply({ actorId, clientId: String(locked.client_id), idempotencyKey, subscriptionId,
+          now, action, payload: { actorKind: 'operator', operatorId: actorId, revision, reason,
+            ...(action === 'pause' && { pausePreset: pauseDays === undefined ? 'indefinite' : '2_weeks', pauseDays }),
+            ...(action === 'cancel' && { confirmed: true }),
+            ...(newNextCycleAt && { newNextCycleAt }),
+          } });
+        if (result.status === 'refused') return refused(String(result.reason));
+        return success({ subscriptionId, status: result.subscriptionStatus, nextCycleAt: result.nextCycleAt,
+          updated: result.eventId !== null }, result.status === 'replayed');
+      });
+    } catch (error) {
+      if (error instanceof Error && ['subscription_lifecycle_payment_blocked', 'starter_subscription_action_not_admitted',
+        'starter_pause_preset_not_admitted'].includes(error.message)) return refused(error.message);
+      throw error;
+    }
   };
 
   const resolveActor = async (context: ActionContext): Promise<{ operatorPrincipalId: string; commerceOperatorId: string | null } | null> => {
@@ -327,8 +378,8 @@ export function composeAdminPortalActions(input: {
       if (!client) return refused('starter_customer_not_found');
       const [subsRes, ordersRes] = await Promise.all([
         pool.query(
-          `SELECT id, status, cadence_days, next_cycle_at
-             FROM public.subscriptions WHERE client_id = $1::uuid ORDER BY created_at DESC`,
+          `SELECT id, status, cadence_days, next_cycle_at, ${operatorRevision} AS revision
+             FROM public.subscriptions s WHERE client_id = $1::uuid ORDER BY created_at DESC`,
           [customerId],
         ),
         pool.query(
@@ -350,6 +401,7 @@ export function composeAdminPortalActions(input: {
         },
         subscriptions: subsRes.rows.map(s => ({
           subscriptionId: String(s.id),
+          revision: s.revision,
           status: String(s.status),
           cadenceDays: Number(s.cadence_days ?? 30),
           nextCycleAt: s.next_cycle_at ? toIso(s.next_cycle_at) : null,
@@ -391,151 +443,10 @@ export function composeAdminPortalActions(input: {
       return success({ customerId, previousEmail, email: normalized, sessionsRevoked });
     },
 
-    'operator.subscriptionPause': (async (payload, context) => {
-      if (!(await requireOp(context))) return refused('operator_required');
-      const parsed = operatorSchemas.adminSubscriptionPauseInput.safeParse(payload);
-      if (!parsed.success) return refused('starter_input_invalid');
-      return withTx(async db => {
-        const locked = (await db.query(
-          `SELECT id, status, next_cycle_at FROM public.subscriptions WHERE id = $1::uuid FOR UPDATE`,
-          [parsed.data.subscriptionId],
-        )).rows[0];
-        if (!locked || locked.status !== 'active') return refused('starter_subscription_not_found');
-        if (locked.next_cycle_at) {
-          try {
-            await db.query(`SELECT public.subscription_lifecycle_assert_unlocked_cycle($1::uuid, $2::timestamptz)`, [locked.id, locked.next_cycle_at]);
-          } catch (error) {
-            if (error instanceof Error && error.message.includes('subscription_lifecycle_payment_blocked')) {
-              return refused('subscription_lifecycle_payment_blocked');
-            }
-            throw error;
-          }
-        }
-        const row = (await db.query(
-          `UPDATE public.subscriptions SET status = 'paused', updated_at = now()
-            WHERE id = $1::uuid AND status = 'active'
-            RETURNING id, status, next_cycle_at`,
-          [parsed.data.subscriptionId],
-        )).rows[0];
-        return row
-          ? success({ subscriptionId: String(row.id), status: String(row.status), nextCycleAt: row.next_cycle_at ? toIso(row.next_cycle_at) : null, updated: true as const })
-          : refused('starter_subscription_not_found');
-      });
-    }) satisfies ActionBinding,
-
-    'operator.subscriptionResume': async (payload, context) => {
-      if (!(await requireOp(context))) return refused('operator_required');
-      const parsed = operatorSchemas.adminSubscriptionReasonInput.safeParse(payload);
-      if (!parsed.success) return refused('starter_input_invalid');
-      return withTx(async db => {
-        const locked = (await db.query(
-          `SELECT id, status, next_cycle_at FROM public.subscriptions WHERE id = $1::uuid FOR UPDATE`,
-          [parsed.data.subscriptionId],
-        )).rows[0];
-        if (!locked || locked.status !== 'paused') return refused('starter_subscription_not_found');
-        if (locked.next_cycle_at) {
-          try {
-            await db.query(`SELECT public.subscription_lifecycle_assert_unlocked_cycle($1::uuid, $2::timestamptz)`, [locked.id, locked.next_cycle_at]);
-          } catch (error) {
-            if (error instanceof Error && error.message.includes('subscription_lifecycle_payment_blocked')) {
-              return refused('subscription_lifecycle_payment_blocked');
-            }
-            throw error;
-          }
-        }
-        const row = (await db.query(
-          `UPDATE public.subscriptions SET status = 'active', updated_at = now()
-            WHERE id = $1::uuid AND status = 'paused'
-            RETURNING id, status, next_cycle_at`,
-          [parsed.data.subscriptionId],
-        )).rows[0];
-        return row
-          ? success({ subscriptionId: String(row.id), status: String(row.status), nextCycleAt: row.next_cycle_at ? toIso(row.next_cycle_at) : null, updated: true as const })
-          : refused('starter_subscription_not_found');
-      });
-    },
-
-    'operator.subscriptionCancel': async (payload, context) => {
-      if (!(await requireOp(context))) return refused('operator_required');
-      const parsed = operatorSchemas.adminSubscriptionReasonInput.safeParse(payload);
-      if (!parsed.success) return refused('starter_input_invalid');
-      return withTx(async db => {
-        const locked = (await db.query(
-          `SELECT id, status, next_cycle_at FROM public.subscriptions WHERE id = $1::uuid FOR UPDATE`,
-          [parsed.data.subscriptionId],
-        )).rows[0];
-        if (!locked || !['active', 'paused'].includes(String(locked.status))) return refused('starter_subscription_not_found');
-        if (locked.next_cycle_at) {
-          try {
-            await db.query(`SELECT public.subscription_lifecycle_assert_unlocked_cycle($1::uuid, $2::timestamptz)`, [locked.id, locked.next_cycle_at]);
-          } catch (error) {
-            if (error instanceof Error && error.message.includes('subscription_lifecycle_payment_blocked')) {
-              return refused('subscription_lifecycle_payment_blocked');
-            }
-            throw error;
-          }
-        }
-        const row = (await db.query(
-          `UPDATE public.subscriptions SET status = 'cancelled', cancellation_reason = $2, ended_at = now(), updated_at = now()
-            WHERE id = $1::uuid AND status IN ('active', 'paused')
-            RETURNING id, status, next_cycle_at`,
-          [parsed.data.subscriptionId, parsed.data.reason],
-        )).rows[0];
-        return row
-          ? success({ subscriptionId: String(row.id), status: String(row.status), nextCycleAt: row.next_cycle_at ? toIso(row.next_cycle_at) : null, updated: true as const })
-          : refused('starter_subscription_not_found');
-      });
-    },
-
-    'operator.subscriptionNextDate': async (payload, context) => {
-      if (!(await requireOp(context))) return refused('operator_required');
-      const parsed = operatorSchemas.adminSubscriptionNextDateInput.safeParse(payload);
-      if (!parsed.success) return refused('starter_input_invalid');
-      const requestedMs = Date.parse(parsed.data.nextCycleAt);
-      if (!Number.isFinite(requestedMs)) return refused('starter_input_invalid');
-      return withTx(async db => {
-        const locked = (await db.query(
-          `SELECT id, status, next_cycle_at FROM public.subscriptions WHERE id = $1::uuid FOR UPDATE`,
-          [parsed.data.subscriptionId],
-        )).rows[0];
-        if (!locked || !['active', 'paused'].includes(String(locked.status))) return refused('starter_subscription_not_found');
-        if (locked.next_cycle_at) {
-          try {
-            await db.query(`SELECT public.subscription_lifecycle_assert_unlocked_cycle($1::uuid, $2::timestamptz)`, [locked.id, locked.next_cycle_at]);
-          } catch (error) {
-            if (error instanceof Error && error.message.includes('subscription_lifecycle_payment_blocked')) {
-              return refused('subscription_lifecycle_payment_blocked');
-            }
-            throw error;
-          }
-        }
-        const alignmentFloorRes = await db.query(
-          `SELECT MAX(aligned_next_cycle_at) AS min_aligned
-             FROM public.subscription_delivery_alignment_cases
-            WHERE subscription_id = $1::uuid
-              AND state IN ('protected', 'manual_review', 'aligned')
-              AND aligned_next_cycle_at IS NOT NULL`,
-          [parsed.data.subscriptionId],
-        );
-        const candidates = [locked.next_cycle_at, alignmentFloorRes.rows[0]?.min_aligned]
-          .filter(Boolean)
-          .map(v => Date.parse(toIso(v)))
-          .filter(Number.isFinite);
-        const monotonicFloor = candidates.length > 0 ? Math.max(...candidates) : null;
-        if (monotonicFloor !== null && requestedMs < monotonicFloor) {
-          return refused('subscription_delivery_alignment_monotonic_violation');
-        }
-        const row = (await db.query(
-          `UPDATE public.subscriptions SET next_cycle_at = $2::timestamptz, updated_at = now()
-            WHERE id = $1::uuid AND status IN ('active', 'paused')
-            RETURNING id, status, next_cycle_at`,
-          [parsed.data.subscriptionId, parsed.data.nextCycleAt],
-        )).rows[0];
-        return row
-          ? success({ subscriptionId: String(row.id), status: String(row.status), nextCycleAt: row.next_cycle_at ? toIso(row.next_cycle_at) : null, updated: true as const })
-          : refused('starter_subscription_not_found');
-      });
-    },
+    'operator.subscriptionPause': subscriptionCommand('pause'),
+    'operator.subscriptionResume': subscriptionCommand('resume'),
+    'operator.subscriptionCancel': subscriptionCommand('cancel'),
+    'operator.subscriptionNextDate': subscriptionCommand('slide_next_cycle'),
 
     'operator.dunningList': async (payload, context) => {
       if (!(await requireOp(context))) return refused('operator_required');
@@ -552,10 +463,9 @@ export function composeAdminPortalActions(input: {
       if (!result) return refused('operator_dunning_unavailable');
       return success({
         items: result.rows.filter(r => r.id).map(r => ({
-          operationId: r.id, subscriptionId: r.subscription_id, cycleId: r.cycle_id,
+          ...reviewFor(r), subscriptionId: r.subscription_id, cycleId: r.cycle_id,
           customerEmail: r.email, state: r.state, failureCode: r.failure_code,
           attemptCount: r.retry_attempt, retryEligible: r.retry_eligible,
-          nextRetryAt: r.state === 'retry_scheduled' ? toIso(r.eligible_at) : null,
           updatedAt: toIso(r.updated_at),
         })),
         totalCount: result.rows[0].total_count,
@@ -776,12 +686,7 @@ export function composeAdminPortalActions(input: {
       if (!(await requireOp(context))) return refused('operator_required');
       const parsed = operatorSchemas.commsPreviewInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      const key = parsed.data.templateKey;
-      return success({
-        templateKey: key,
-        subject: `[${context.config.id}] Notification: ${key}`,
-        textBody: `Transactional message template "${key}" rendered for locale ${parsed.data.locale ?? context.config.market.defaultLocale}.`,
-      });
+      return refused('starter_template_preview_unavailable');
     },
 
     'operator.commsOutboxList': async (payload, context) => {
@@ -811,13 +716,7 @@ export function composeAdminPortalActions(input: {
       if (!(await requireOp(context))) return refused('operator_required');
       const parsed = operatorSchemas.commsOutboxReplayInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      const res = await pool.query(
-        `UPDATE public.outbox_events SET status = 'pending', available_at = now()
-          WHERE id = $1::uuid RETURNING id, status`,
-        [parsed.data.outboxId],
-      );
-      const row = res.rows[0];
-      return row ? success({ outboxId: String(row.id), status: String(row.status), replayed: true }) : refused('starter_outbox_not_found');
+      return refused('starter_outbox_read_only');
     },
 
     'operator.privacyListRequests': async (payload, context) => {
@@ -883,25 +782,45 @@ export function composeAdminPortalActions(input: {
     'operator.catalogStockList': async (payload, context) => {
       if (!(await requireOp(context))) return refused('operator_required');
       if (!operatorSchemas.catalogStockListInput.safeParse(payload).success) return refused('starter_input_invalid');
-      return success({
-        items: context.config.offer.products.map(product => ({
-          sku: product.sku,
-          availableQuantity: context.config.purchase.stock.quantities[product.sku] ?? null,
-          stale: false,
-          updatedAt: null,
-        })),
-      });
+      const catalogue = await input.resolveCatalogue?.(context.config);
+      if (catalogue && !catalogue.ok) return refused(catalogue.code);
+      const skus = (catalogue?.value.products ?? context.config.offer.products).map(product => product.sku);
+      const sourceKey = `starter-demo:${context.config.id}`;
+      // Keep checkout availability and the sync timestamp on the same stock revision.
+      return withTx(async db => {
+        await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+        const now = new Date();
+        const stock = await createPostgresStockAvailability(db, { sourceKey, now: () => now.toISOString() }).readInstalled(skus);
+        const sync = await db.query<{ sku: string; last_synced_at: Date }>(
+          'SELECT sku, last_synced_at FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=ANY($2::text[])',
+          [sourceKey, skus]);
+        const times = new Map(sync.rows.map(row => [row.sku, row.last_synced_at]));
+        return success({ items: skus.map(sku => {
+          const row = stock.get(sku);
+          if (!row || row.source === 'missing') return { sku, source: null, availableQuantity: null,
+            updatedAt: null, ageSeconds: null, stale: false };
+          const synced = times.get(sku);
+          return { sku, source: sourceKey, availableQuantity: row.availableForNewPurchases, stale: row.stale,
+            updatedAt: synced?.toISOString() ?? null,
+            ageSeconds: synced ? Math.max(0, Math.floor((now.getTime() - synced.getTime()) / 1000)) : null };
+        }) });
+      }).catch(() => refused('operator_stock_unavailable'));
     },
 
     'operator.systemDiagnostics': async (payload, context) => {
-      if (!(await requireOp(context))) return refused('operator_required');
+      const actorId = await requireOp(context);
+      if (!actorId) return refused('operator_required');
       if (!operatorSchemas.systemDiagnosticsInput.safeParse(payload).success) return refused('starter_input_invalid');
       const result = await pool.query(
         `${renewalReview}
          SELECT (SELECT count(*)::int FROM public.outbox_events WHERE status = 'pending') AS "pendingOutboxCount",
                 (SELECT count(*)::int FROM cases) AS "failedRenewalCount",
                 (SELECT count(*)::int FROM public.commerce_order_holds WHERE status = 'active') AS "activeHoldsCount",
-                (SELECT count(*)::int FROM public.platform_human_memberships WHERE membership_state = 'active') AS "activeOperatorsCount"`,
+                (SELECT count(*)::int FROM public.platform_human_memberships WHERE membership_state = 'active') AS "activeOperatorsCount",
+                json_build_object('mode','postgres','customerCorrectEmail',true,
+                  'omsAddNote',public.oms_control_resolve_operator($1::uuid) IS NOT NULL,
+                  'notificationOperator',EXISTS(SELECT 1 FROM public.platform_communication_operators
+                    WHERE principal_id=$1 AND active)) AS access`, [actorId],
       ).catch(() => null);
       if (!result?.rows[0]) return refused('operator_diagnostics_unavailable');
       return success({ checkedAt: new Date().toISOString(), ...result.rows[0] });

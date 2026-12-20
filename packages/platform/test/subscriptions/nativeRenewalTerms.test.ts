@@ -290,6 +290,29 @@ describe("retained renewal pricing characterization", () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it.each(["hard_do_not_retry", "mandate_dead", "sca_required", "fix_and_retry_customer_action", null])(
+    "does not dispatch %s on a predecessor without retry admission", async failureClass => {
+      const codec = createNativeRenewalCodec();
+      const snapshot = codec.freeze(row(), { subscriptionId: sub, scheduledAt: at, scheduledInstant: Date.parse(at) });
+      const wire = codec.encode(snapshot);
+      const waiting = { renewal_operation_id: sub, state: "waiting", attempt_sequence: 0, cycle_snapshot: wire,
+        logical_cycle_number: snapshot.cycle.logicalCycleNumber, next_retry_at: at, failure_class: failureClass,
+        failure_reason: failureClass ? "declined" : "provider_webhook_failed" };
+      const executor = { query: vi.fn(async (sql: string) => {
+        if (sql.includes("to_regprocedure")) return { rows: [{ installed: true, decision_installed: false }] };
+        if (sql.includes("subscription_retry_read(")) return { rows: [{ response: waiting }] };
+        return { rows: [waiting] };
+      }) };
+      const execute = vi.fn(), readFrozenMandate = vi.fn();
+      const driver = createNativeRetryDriver({ executor, withTransaction: work => work(executor), decode: codec.decode,
+        readFrozenMandate, retryInput: () => { throw new Error("not expected"); }, validateInput: () => {},
+        payments: { execute, readOutcome: vi.fn() }, failureTemplate: "failure", recoveredTemplate: "recovery",
+        recoveryPath: null, classifyFailure: () => "temporary" });
+      expect(await driver.run(at, 1)).toEqual([]);
+      expect(readFrozenMandate).not.toHaveBeenCalled();
+      expect(execute).not.toHaveBeenCalled();
+    });
+
   it("skips propagateFailure transaction in retry driver when failure_propagation_pending is false and runs it when true", async () => {
     const codec = createNativeRenewalCodec(), schedule = { subscriptionId: sub, scheduledAt: at, scheduledInstant: Date.parse(at) };
     const snapshot = codec.freeze(row(), schedule);

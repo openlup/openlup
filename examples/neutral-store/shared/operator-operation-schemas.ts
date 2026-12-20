@@ -271,6 +271,7 @@ export const customerDetailResult = z.strictObject({
   }),
   subscriptions: z.array(z.strictObject({
     subscriptionId: uuid,
+    revision: text.regex(/^[a-f0-9]{64}$/u),
     status: text,
     cadenceDays: minor,
     nextCycleAt: date.nullable(),
@@ -298,38 +299,38 @@ export const customerCorrectEmailResult = z.strictObject({
   sessionsRevoked: z.boolean(),
 });
 
+const subscriptionReview = {
+  subscriptionId: uuid,
+  revision: text.regex(/^[a-f0-9]{64}$/u),
+  reason: text.trim().min(1).max(500),
+  locale,
+};
 export const adminSubscriptionPauseInput = z.strictObject({
-  subscriptionId: uuid,
-  reason: text.trim().min(1).max(500),
-  pauseDays: z.coerce.number().int().min(1).max(365).optional(),
-  locale,
+  ...subscriptionReview, pauseDays: z.coerce.number().int().min(1).max(365).optional(),
 });
-export const adminSubscriptionReasonInput = z.strictObject({
-  subscriptionId: uuid,
-  reason: text.trim().min(1).max(500),
-  locale,
-});
-export const adminSubscriptionNextDateInput = z.strictObject({
-  subscriptionId: uuid,
-  nextCycleAt: date,
-  reason: text.trim().min(1).max(500),
-  locale,
-});
+export const adminSubscriptionReasonInput = z.strictObject(subscriptionReview);
+export const adminSubscriptionCancelInput = z.strictObject({ ...subscriptionReview, confirmed: z.literal(true) });
+export const adminSubscriptionNextDateInput = z.strictObject({ ...subscriptionReview, nextCycleAt: date });
 export const adminSubscriptionMutationResult = z.strictObject({
   subscriptionId: uuid,
   status: text,
   nextCycleAt: date.nullable(),
-  updated: z.literal(true),
+  updated: z.boolean(),
 });
 
+export const renewalReview = z.strictObject({
+  operationId: uuid,
+  issue: z.enum(['stock','delivery','tax','confirmation','method','final','transient','unresolved','unclassified']),
+  netFixed: z.boolean(),
+  nextRetryAt: date.nullable(),
+});
 export const dunningListInput = z.strictObject({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
   locale,
 });
 export const dunningListResult = z.strictObject({
-  items: z.array(z.strictObject({
-    operationId: uuid,
+  items: z.array(renewalReview.extend({
     subscriptionId: uuid,
     cycleId: uuid.nullable(),
     customerEmail: nullableText,
@@ -337,7 +338,6 @@ export const dunningListResult = z.strictObject({
     failureCode: nullableText,
     attemptCount: minor.nullable(),
     retryEligible: z.boolean(),
-    nextRetryAt: date.nullable(),
     updatedAt: date,
   })),
   totalCount: minor,
@@ -536,6 +536,8 @@ export const catalogStockListResult = z.strictObject({
   items: z.array(z.strictObject({
     sku: text,
     availableQuantity: minor.nullable(),
+    source: nullableText,
+    ageSeconds: minor.nullable(),
     stale: z.boolean(),
     updatedAt: date.nullable(),
   })),
@@ -547,4 +549,10 @@ export const systemDiagnosticsResult = z.strictObject({
   failedRenewalCount: minor,
   activeHoldsCount: minor,
   activeOperatorsCount: minor,
+  access: z.strictObject({
+    mode: z.enum(['fixture', 'postgres']),
+    omsAddNote: z.boolean(),
+    customerCorrectEmail: z.boolean(),
+    notificationOperator: z.boolean(),
+  }),
 });

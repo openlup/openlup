@@ -40,7 +40,7 @@ export function OperatorAuthGate({
   async function handleRequest(event: FormEvent) {
     event.preventDefault();
     setStatus(null);
-    const res = await operatorOtp(email);
+    const res = await operatorOtp(email, undefined, locale);
     if (!res.ok) {
       setStatus(res.code ?? 'otp_request_failed');
       return;

@@ -2154,6 +2154,14 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/email-delivery.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/email-status.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/fixture-actions.ts",
       "class": "public-output"
     },
@@ -2198,6 +2206,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/order-mail.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/origin-policy.ts",
       "class": "public-output"
     },
@@ -2211,6 +2223,10 @@
     },
     {
       "path": "examples/neutral-store/host/portable-rail-composition.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/post-purchase-mail.ts",
       "class": "public-output"
     },
     {
@@ -2255,6 +2271,10 @@
     },
     {
       "path": "examples/neutral-store/host/renewal-job.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/renewal-review.ts",
       "class": "public-output"
     },
     {

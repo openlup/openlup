@@ -7,7 +7,7 @@ import { isRecord } from '../../shared/offer.ts';
 import { purchaseSummary } from '../../shared/checkout-browser.ts';
 import { isPolish, routes } from '../../shared/routes.ts';
 import { el, link, append, renderValue } from '../dom.ts';
-import { refusal, actionForm, confirmCarrierCancellation, nativeActions, otherRefusal, readPanel, refusedAction, type FieldSpec } from '../forms.ts';
+import { refusal, actionForm, bundleOfferStatus, confirmCarrierCancellation, nativeActions, otherRefusal, readPanel, refusedAction, type FieldSpec } from '../forms.ts';
 
 const orderRef: FieldSpec = { name: 'orderRef', label: 'orderRef' };
 const customerRef: FieldSpec = { name: 'customerRef', label: 'customerRef' };
@@ -164,7 +164,7 @@ function returnActions(context: PageContext): HTMLElement {
             ...(Number.isSafeInteger(values.refundAmountCents) ? { refundAmountCents: values.refundAmountCents } : {}) } : {}) };
       },
     })),
-    ...(['restockReturn', 'refundReturn'] as const).map(key => otherRefusal(context, key)));
+    otherRefusal(context, 'restockReturn'));
 }
 
 function bundleActions(context: PageContext): HTMLElement {
@@ -173,7 +173,7 @@ function bundleActions(context: PageContext): HTMLElement {
     fields: [{ name: 'bundleCode', label: 'bundleCode' }, ...fields], input: () => ({ action }),
   });
   return el('section', { id: 'catalogue', class: 'panel' }, el('h2', {}, context.t('bundles')),
-    el('p', {}, context.t('catalogAuthoringBody')),
+    bundleOfferStatus(context),
     readPanel(context, 'bundles', 'operator.bundles'),
     actionForm(context, {
       operation: 'operator.bundle', submit: 'read', fields: [{ name: 'bundleCode', label: 'bundleCode' }],
@@ -198,8 +198,7 @@ function bundleActions(context: PageContext): HTMLElement {
       make('bundleActivate', 'activate'), make('bundleDeactivate', 'deactivate'),
       make('bundleArchive', 'archive'), make('bundleRestore', 'restore'),
       make('bundleClone', 'clone', [{ name: 'newCode', label: 'actionRef' }])) ,
-    catalogDraftActions(context),
-    otherRefusal(context, 'publishCatalog'));
+    catalogDraftActions(context));
 }
 
 function catalogDraftActions(context: PageContext): HTMLElement {

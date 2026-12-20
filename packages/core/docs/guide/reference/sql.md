@@ -312,6 +312,7 @@ in [Upgrade the database](../upgrade/database-migrations.md).
 | [`20261219090001_security_v5_native_remediation.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/sql/20261219090001_security_v5_native_remediation.sql) |
 | [`20261219231500_commerce_return_receipts.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/sql/20261219231500_commerce_return_receipts.sql) |
 | [`20261219231800_order_refund_balance.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/sql/20261219231800_order_refund_balance.sql) |
+| [`20261219231801_subscription_retry_decision.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/sql/20261219231801_subscription_retry_decision.sql) |
 | [`q2_00000000000000_platform_baseline.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/sql/q2_00000000000000_platform_baseline.sql) |
 | [`q2_20260810180001_self_host_actor_auth.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/sql/q2_20260810180001_self_host_actor_auth.sql) |
 | [`q2_20260816140000_acquisition_case_foundation.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/packages/platform/sql/q2_20260816140000_acquisition_case_foundation.sql) |

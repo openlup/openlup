@@ -1,6 +1,8 @@
 import {
+  createGuardedEmailTransport,
   createInMemoryEmailTransport,
   guardEmailTransport,
+  type EmailEgressPolicy,
   type EmailTransport,
   type InMemoryEmailTransport,
 } from '@openlup/platform/communications';
@@ -40,4 +42,23 @@ export function createOwnedEmailTransport(
     transport: guardEmailTransport(options.transport),
     captured: null,
   };
+}
+
+interface TestEmailSender {
+  providerKind: string;
+  sendTest: Parameters<typeof createGuardedEmailTransport>[0]['send'];
+}
+
+/**
+ * Replace the null default with your test sender. Send directly to message.to
+ * with the decision credential and the message idempotency key. A transport
+ * with its own recipient policy could redirect an approved message.
+ */
+export function createOwnedTestEmailTransport(
+  policy: EmailEgressPolicy,
+  sender: TestEmailSender | null = null,
+): EmailTransport | null {
+  if (!sender) return null;
+  return createGuardedEmailTransport({ policy, providerKind: sender.providerKind,
+    send: (message, decision) => sender.sendTest(message, decision) });
 }

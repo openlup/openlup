@@ -341,17 +341,41 @@ export function orderFacts(order: OperationValue<'account.orderDetail'>['order']
   return rows;
 }
 
-export function renewalFacts(sub: Pick<PortalSubscription, 'status' | 'editCutoffAt' | 'nextCharge'>, locale: Locale) {
+function renewalGuidance(review: NonNullable<PortalSubscription['review']>, locale: Locale) {
+  const t = (en: string, pl: string) => pick([en, pl], locale);
+  const issue = review.nextRetryAt && ['confirmation', 'method', 'final'].includes(review.issue)
+    ? t('Payment update recorded.', 'Zapisano zmianę płatności.')
+    : {
+    stock: t('Waiting for stock. Check availability with the store.', 'Brakuje towaru. Sprawdź dostępność w sklepie.'),
+    delivery: t('Check the previous delivery before renewing.', 'Sprawdź poprzednią dostawę przed odnowieniem.'),
+    tax: t('The store needs to verify tax for this renewal.', 'Sklep musi zweryfikować podatek dla tego odnowienia.'),
+    confirmation: t('Payment needs your confirmation.', 'Płatność wymaga Twojego potwierdzenia.'),
+    method: t('Check or replace your saved payment method.', 'Sprawdź lub zmień zapisaną metodę płatności.'),
+    final: t('Payment declined. Use a different method.', 'Płatność odrzucona. Użyj innej metody.'),
+    transient: t('Payment declined for now.', 'Płatność tymczasowo odrzucona.'),
+    unresolved: t('Payment outcome unknown. Wait for verification before paying again.', 'Wynik płatności jest nieznany. Poczekaj na weryfikację przed kolejną płatnością.'),
+    unclassified: t('Renewal unsuccessful.', 'Nie udało się odnowić subskrypcji.'),
+  }[review.issue];
+  const next = review.issue === 'unresolved'
+    ? t('Check the original payment with the store.', 'Sprawdź w sklepie pierwotną płatność.')
+    : review.netFixed ? t('Contact the store for manual review. No automatic retry.', 'Skontaktuj się ze sklepem. Płatność nie zostanie ponowiona automatycznie.')
+    : review.nextRetryAt ? t('Next eligible attempt', 'Najbliższa możliwa próba') + ' ' + new Date(review.nextRetryAt).toLocaleString(locale, { timeZoneName: 'short' })
+    : t('Contact the store with this reference.', 'Podaj sklepowi ten numer sprawy.');
+  return [issue, next, t('Renewal reference', 'Numer odnowienia') + ' ' + review.operationId];
+}
+
+export function renewalFacts(sub: Pick<PortalSubscription, 'status' | 'editCutoffAt' | 'nextCharge' | 'review'>, locale: Locale) {
   const t = (en: string, pl: string) => pick([en, pl], locale);
   const charge = sub.nextCharge;
   const frozen = charge?.source === 'frozen_obligation';
-  if (!frozen && sub.status !== 'active') return [];
+  if (!frozen && sub.status !== 'active' && !sub.review) return [];
   const rows: string[] = [];
   if (charge?.cadenceDays) rows.push(purchaseLabel('subscription', locale, charge.cadenceDays));
   for (const item of charge?.items ?? []) rows.push(`${item.quantity} × ${item.sku}`);
   rows.push(charge ? [frozen ? t('Pending payment', 'Oczekująca płatność')
     : t('Estimate before any additional tax', 'Szacunkowo przed dodatkowym podatkiem'), price(charge, locale)].join(' — ')
     : t('Next amount unknown', 'Kwota jeszcze nieznana'));
+  if (sub.review) return [...rows, ...renewalGuidance(sub.review, locale)];
   if (!frozen && sub.editCutoffAt) rows.push(t('Edit deadline', 'Termin zmian') + ' ' + new Date(sub.editCutoffAt).toLocaleString(locale, { timeZoneName: 'short' }));
   rows.push(frozen ? t('Check payment status before changing delivery.', 'Sprawdź płatność przed zmianą dostawy.')
     : t('Review the delivery address and available changes.', 'Sprawdź adres dostawy i dostępne zmiany.'));
