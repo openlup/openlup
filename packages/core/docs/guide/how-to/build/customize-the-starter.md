@@ -923,6 +923,9 @@ total inside the marked element at the reported width.
 
 ### Put an existing bundle on a product detail page
 
+Bundle cards require `offer.purchaseSelectionVersion = 2` in
+`owned/store.config.ts`. Setting `offer.bundleSales = false` hides all cards.
+
 In the managed client, add `productBundleCodes?(sku: string): readonly string[]`
 to `CustomizationFragments` in `owned/fragments.ts`. Implement the method in the
 same file on the exported `fragments` object. For example, if you have already

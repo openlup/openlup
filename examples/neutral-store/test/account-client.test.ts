@@ -427,24 +427,26 @@ test('productPage validates via validateCheckoutCart, cartPage uses replace navi
     cfg.offer.bundleSales = false;
     assert.equal(cards(withOffers).length, 0);
     cfg.offer.bundleSales = true;
-    const siblings = [first, { ...first, sku: 'OTHER' }];
+    const siblingSku = sku === 'OTHER' ? 'OTHER-2' : 'OTHER';
+    const missingSku = sku === 'UNKNOWN' ? 'UNKNOWN-2' : 'UNKNOWN';
+    const siblings = [first, { ...first, sku: siblingSku }];
     // Even a hook returning PAIR for every SKU cannot place it on an unrelated sibling.
     const all = { ...fragments, productBundleCodes: () => ['PAIR'] };
     const shared = { ...withOffers, fragments: all, catalogueProducts: siblings };
     assert.equal(cards(shared).length, 0);
     const select = (value: string) => cards({ ...shared, query: new URLSearchParams({ sku: value }) });
-    assert.equal(select('OTHER').length, 0);
-    assert.equal(select('UNKNOWN').length, 0);
+    assert.equal(select(siblingSku).length, 0);
+    assert.equal(select(missingSku).length, 0);
     assert.equal(select(sku).length, 1);
     cfg.offer.bundleOffers = [{
       ...fixed[0]!, contents: { pricing: 'fixed', groups: [{ quantity: 1, skus: [sku] }] },
     }];
     assert.equal(select(sku).length, 1);
-    assert.equal(select('OTHER').length, 0);
-    const siblingCard = { ...fixed[0]!, contents: [{ sku: 'OTHER', quantity: 2 }] };
+    assert.equal(select(siblingSku).length, 0);
+    const siblingCard = { ...fixed[0]!, contents: [{ sku: siblingSku, quantity: 2 }] };
     cfg.offer.bundleOffers = [siblingCard, { ...siblingCard, code: 'SECOND' }];
-    const forOther = { ...fragments, productBundleCodes: (selected: string) => selected === 'OTHER' ? ['SECOND', 'PAIR', 'SECOND'] : [] };
-    const other = cards({ ...shared, fragments: forOther, query: new URLSearchParams({ sku: 'OTHER' }) });
+    const forOther = { ...fragments, productBundleCodes: (selected: string) => selected === siblingSku ? ['SECOND', 'PAIR', 'SECOND'] : [] };
+    const other = cards({ ...shared, fragments: forOther, query: new URLSearchParams({ sku: siblingSku }) });
     assert.deepEqual(other.map(card => card.getAttribute('data-bundle-code')), ['PAIR', 'SECOND']);
     cfg.offer.bundleOffers = fixed;
 
