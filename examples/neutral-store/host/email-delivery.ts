@@ -117,7 +117,16 @@ export function createStoreEmailDelivery(input: StoreEmailOptions & {
         // The installed RPC serializes concurrent writers and increments attemptCount.
         // Only the insert winner may send. A crash or missing acknowledgement keeps
         // this key on hold, including after the provider's dedupe window expires.
-        const claim = await receipts.recordFailed({ ...command, errorCode: 'email_delivery_unknown' });
+        let claim: TransactionalDeliveryReceipt;
+        try {
+          claim = await receipts.recordFailed({ ...command, errorCode: 'email_delivery_unknown' });
+        } catch {
+          // A concurrent claim or lost acknowledgement can leave a committed
+          // receipt. Reading it back never grants permission to send.
+          const current = await receipts.readReceipt(idempotencyKey);
+          if (!current || current.idempotencyKey !== idempotencyKey) return unavailable;
+          return current.commandFingerprint === commandFingerprint ? project(current) : { state: 'conflict' };
+        }
         if (claim.state === 'accepted' || claim.attemptCount !== 1) return project(claim);
       } catch { return unavailable; }
 

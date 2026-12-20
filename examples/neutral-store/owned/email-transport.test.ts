@@ -76,9 +76,13 @@ test('preview a scoped test message offline and verify refusal and acknowledgeme
       return result;
     },
   });
-  assert.equal(createStoreEmailDelivery({ receipts, env }).issue?.code, 'adapter_unavailable');
-  assert.equal(createStoreEmailDelivery({ receipts, env,
-    createTransport: () => ({ providerKind: 'raw', send: preview.send }) }).issue?.code, 'adapter_unadmitted');
+  const missing = createStoreEmailDelivery({ receipts, env });
+  assert.equal(missing.mode, 'unavailable');
+  assert.equal(missing.issue?.code, 'adapter_unavailable');
+  const raw = createStoreEmailDelivery({ receipts, env,
+    createTransport: () => ({ providerKind: 'raw', send: preview.send }) });
+  assert.equal(raw.mode, 'unavailable');
+  assert.equal(raw.issue?.code, 'adapter_unadmitted');
   const failed = createStoreEmailDelivery({ receipts, env, createTransport: () => { throw new Error(env.OPENLUP_EMAIL_API_KEY); } });
   assert.equal(failed.issue?.code, 'adapter_failed');
   assert.ok(!JSON.stringify(failed.issue).includes(env.OPENLUP_EMAIL_API_KEY));
@@ -97,6 +101,27 @@ test('preview a scoped test message offline and verify refusal and acknowledgeme
     assert.equal(createStoreEmailDelivery({ receipts, createTransport, env: { ...env, OPENLUP_EMAIL_TEST_RECIPIENT: address } }).mode, 'unavailable');
   }
   assert.equal(requests, 0);
+  // A claim can commit even when the worker never receives its acknowledgement.
+  for (const [result, state] of [['committed', 'unknown'], ['changed', 'conflict'], ['missing', 'unavailable']] as const) {
+    let committed: import('@openlup/platform/communications/contracts').TransactionalDeliveryReceipt | null = null;
+    const calls: string[] = [];
+    const uncertain = createStoreEmailDelivery({ env, createTransport, receipts: {
+      ...receipts,
+      async readReceipt(key) {
+        calls.push('read');
+        return committed?.idempotencyKey === key ? committed : null;
+      },
+      async recordFailed(input) {
+        calls.push('claim');
+        if (result !== 'missing') committed = { ...input, state: 'failed', attemptCount: 1, deliveryReference: null,
+          commandFingerprint: result === 'changed' ? '0'.repeat(64) : input.commandFingerprint };
+        throw new Error('lost claim acknowledgement');
+      },
+    } });
+    assert.deepEqual(await uncertain.send(message, capture), { state });
+    assert.deepEqual(calls, ['read', 'claim', 'read']);
+    assert.equal(requests, 0);
+  }
   for (const state of ['unknown', 'unknown', 'unknown', 'refused']) {
     assert.deepEqual(await delivery.send({ ...message, messageKey: 'preview:' + requests }, capture), { state });
   }
