@@ -1190,7 +1190,7 @@ for (const locale of market.locales) for (const kind of ['subscription.renewal_u
       const config = configurations[material.id]!;
       expect(captured.body).toContain(config.market.timezone);
       expect(captured.body).not.toContain(config.renewal.notices.copy[locale].minorUnits);
-      if (locale === 'en') {
+      if (!isPolish(locale)) {
         const original = (await state(f)).next_cycle_at.getTime();
         await confirm(await open(page, f, locale, copy[locale].careSkip), copy[locale].careSkip);
         expect((await state(f)).next_cycle_at.getTime()).toBe(original + f.cadenceDays * 86400000);
