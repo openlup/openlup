@@ -145,6 +145,11 @@ export function createLifecycleNoticeHost(input: {
     if (rows.length !== 1) return fail();
     return String(rows[0]!.id);
   }
+  async function readEmailAttempt(key: string) {
+    const evidence = await input.email?.read(key);
+    if (evidence?.state === 'unavailable') return fail();
+    return evidence ?? null;
+  }
   async function bind(notice: NativeLifecycleNotice, recipient: { email: string; firstName: string | null; country: string | null }) {
     if (!isNoticeKind(notice.kind)) return fail();
     const kind = notice.kind;
@@ -182,9 +187,7 @@ export function createLifecycleNoticeHost(input: {
         || !sameId(record.obligationId, current ? String(current.obligation_id) : null))) return fail();
       // A recorded email attempt stays bound to its original bytes and mailbox.
       // Before a first attempt, compare a fresh rendering with any frozen artifact.
-      const priorEmail = existing && input.email && refreshable
-        ? await input.email.read(notice.messageKey) : null;
-      if (priorEmail?.state === 'unavailable') return fail();
+      const priorEmail = existing && input.email && refreshable ? await readEmailAttempt(notice.messageKey) : null;
       if (priorEmail && record?.recipient !== recipient.email) throw new ObsoleteCapture('starter_notice_capture_obsolete');
       // A pending failure can outlive its retry permission. Re-render with
       // the frozen token and compare before reusing the captured command.
@@ -425,8 +428,7 @@ export function createLifecycleNoticeHost(input: {
     },
   } });
   const reconcileAtRiskReceipt: NonNullable<NativeLifecycleMessagesOptions['reconcileAtRiskReceipt']> = async notice => {
-    const evidence = await input.email?.read(notice.messageKey);
-    if (evidence?.state === 'unavailable') return fail();
+    const evidence = await readEmailAttempt(notice.messageKey);
     if (evidence?.state !== 'accepted') return false;
     const record = await capture.read(notice.messageKey);
     const deliveryReference = evidence.deliveryReference;
@@ -439,7 +441,8 @@ export function createLifecycleNoticeHost(input: {
       .send({ idempotencyKey: notice.messageKey, recipientReference: record.recipientReference, templateReference: record.templateReference });
     return true;
   };
-  return { bind, ...(input.email ? { reconcileAtRiskReceipt } : {}), isObsoleteCapture: (error: unknown) => error instanceof ObsoleteCapture,
+  const hasPriorAttempt = async (key: string) => (await readEmailAttempt(key)) !== null;
+  return { bind, ...(input.email ? { reconcileAtRiskReceipt, hasPriorAttempt } : {}), isObsoleteCapture: (error: unknown) => error instanceof ObsoleteCapture,
     discardBinding: (key: string) => pending.delete(key),
     delivery: { async send(command: TransactionalDeliveryCommand) {
     const rendered = pending.get(command.idempotencyKey);

@@ -884,17 +884,20 @@ it('delivers only the critical case reference to the configured operator once', 
 }, 30000);
 
 it.each([
-  ['refused', 'event', 3],
-  ['unknown', 'event', 1],
-  ['unknown', 'reminder', 5],
-] as const)('retires a changed recipient after email outcome %s for %s without blocking the next confirmation', async (outcome, source, index) => {
+  ['refused', 'event', 'before bind', 3],
+  ['unknown', 'event', 'before bind', 1],
+  ['unknown', 'reminder', 'before bind', 5],
+  ['unknown', 'reminder', 'after bind', 11],
+  ['unknown', 'reminder', 'after contact', 9],
+  ['unknown', 'event', 'disabled', 7],
+] as const)('retires a changed recipient after email outcome %s for %s (%s) without blocking the next confirmation', async (outcome, source, stage, index) => {
   await retire();
   const { subscriptionId, clientId } = await active();
   const original = (await runtime.query('SELECT email FROM public.clients WHERE id=$1', [clientId])).rows[0].email;
   const updated = randomUUID() + '@example.invalid';
   // Sort these two notices ahead of unrelated work from the shared installation.
-  const first = '00000000-0000-4000-8000-00000000000' + index;
-  const second = '00000000-0000-4000-8000-00000000000' + (index + 1);
+  const id = (n: number) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
+  const first = id(index), second = id(index + 1);
   await admin.query(`INSERT INTO public.subscription_events(id,subscription_id,event_type,idempotency_key,payload)
     SELECT id,$1,'subscription.customer_self_service.change_shipping_address',id::text,'{"outcome":"applied"}'
     FROM unnest($2::uuid[]) AS id`, [subscriptionId, source === 'reminder' ? [second] : [first, second]]);
@@ -904,6 +907,9 @@ it.each([
   const capture = createPrivateCapture(dir);
   const preview = createInMemoryEmailTransport();
   const errors: unknown[] = [];
+  const move = () => admin.query('UPDATE public.clients SET email=$2 WHERE id=$1', [clientId, updated]);
+  const controls = ['subscription-renewal-at-risk', ...(stage === 'disabled' ? ['subscription-address-changed'] : [])];
+  const enable = () => admin.query('DELETE FROM public.communication_delivery_controls WHERE control_key=ANY($1::text[])', [controls]);
   const run = async (allowed: string, unavailable = false) => {
     const email = createStoreEmailDelivery({ receipts, env: { OPENLUP_EMAIL_MODE: 'test',
       OPENLUP_EMAIL_TEST_RECIPIENT: allowed, OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic' },
@@ -918,9 +924,28 @@ it.each([
       withTransaction: transaction, capture, email,
       // Model a crash after the email claim but before recording the native failure.
       receipts: outcome === 'unknown' ? { ...receipts, async recordFailed() { throw new Error('write_lost'); } } : receipts });
+    let bound = false;
     return api.createPostgresLifecycleMessages({ ...host, reconcileChanges: true, requireUpcomingCharge: true,
       onError(context, error) { if (context.id === first) errors.push(error); },
-      async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
+      async bind(notice, target) {
+        const command = await host.bind(notice, target);
+        bound = allowed === updated && notice.id === first;
+        if (bound && stage === 'after bind') await move();
+        return command;
+      },
+      async withSession(work) {
+        const db = await runtime.connect();
+        try {
+          return await work({ async query(sql, params) {
+            const result = await db.query(sql, params);
+            // Change the mailbox after the worker reads contact, before the final projection.
+            if (bound && stage === 'after contact' && sql.includes('WHERE public.communications_notification_control_enabled')) {
+              await move();
+            }
+            return result;
+          } });
+        } finally { db.release(); }
+      },
     }).run(1);
   };
   try {
@@ -940,13 +965,17 @@ it.each([
     const providerKey = 'store-email:' + createHash('sha256').update(key).digest('hex');
     const provider = await receipts.readReceipt(providerKey);
     expect(provider).toMatchObject({ state: 'failed', errorCode: 'email_delivery_' + outcome });
-    await admin.query('UPDATE public.clients SET email=$2 WHERE id=$1', [clientId, updated]);
+    if (stage === 'before bind' || stage === 'disabled') await move();
+    if (stage !== 'before bind') await admin.query(`INSERT INTO public.communication_delivery_controls(control_key,enabled)
+      SELECT key,false FROM unnest($1::text[]) AS key`, [controls]);
     await run(updated, true);
+    expect((await runtime.query('SELECT reason FROM public.subscription_notice_refusals WHERE source_id=$1', [first])).rows).toEqual([]);
     expect(await receipts.readReceipt(next)).toBeNull();
     errors.length = 0;
     const stopped = await run(updated);
     expect(stopped.failed).toBeGreaterThanOrEqual(2);
     expect(errors).toEqual([expect.objectContaining({ message: 'subscription_notice_reconciliation_required' })]);
+    if (stage !== 'before bind') await enable();
     await run(updated);
     expect(await receipts.readReceipt(next)).toMatchObject({ state: 'accepted', attemptCount: 1 });
     expect(preview.sent.map(message => message.to)).toEqual([original, original, updated]);
@@ -956,10 +985,16 @@ it.each([
     expect(await receipts.readReceipt(providerKey)).toEqual(provider);
     expect(await receipts.readReceipt(key)).toEqual(outer);
     expect(await capture.read(key)).toEqual(frozen);
-    expect((await runtime.query(`SELECT payload->>'reason' AS reason FROM public.outbox_events
+    if (stage === 'disabled') {
+      expect((await runtime.query('SELECT reason FROM public.subscription_notice_refusals WHERE source_id=$1', [first])).rows)
+        .toEqual([{ reason: 'notice_policy_refused' }]);
+    } else expect((await runtime.query(`SELECT payload->>'reason' AS reason FROM public.outbox_events
       WHERE aggregate_id=$1 AND event_type='subscription.notice.suppressed' AND payload->>'sourceId'=$2`,
-    [subscriptionId, first])).rows).toEqual([{ reason: 'notice_capture_obsolete' }]);
-  } finally { await receipts.close(); await rm(dir, { recursive: true, force: true }); }
+    [subscriptionId, first])).rows).toEqual([{ reason: stage === 'before bind' ? 'notice_capture_obsolete' : 'renewal_capture_obsolete' }]);
+  } finally {
+    if (stage !== 'before bind') await enable();
+    await receipts.close(); await rm(dir, { recursive: true, force: true });
+  }
 }, 30000);
 
 it.each(['accepted', 'refused', 'unknown'])('counts only durable email acceptance when a warning moves to another UTC day after %s', async outcome => {

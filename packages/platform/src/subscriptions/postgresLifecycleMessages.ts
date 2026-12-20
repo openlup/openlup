@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { subscriptionLifecycleTemplate } from "./lifecycleMessages.js";
 import { SNAPSHOT_SQL, subscriptionRecord, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
-import { maxNoticeBatch, currentChange, noticeSuppressed, stockNotices, completeSystemNotice, decisionProbe, paymentNoticeCurrent, reconcileSystemNotices, runAtRiskNotices, runOperatorNotices, systemNoticeIdentity } from "./postgresNoticeExtensions.js";
+import { maxNoticeBatch, currentChange, noticeSuppressed, requiresNoticeReconciliation, stockNotices, completeSystemNotice, decisionProbe, paymentNoticeCurrent, reconcileSystemNotices, runAtRiskNotices, runOperatorNotices, systemNoticeIdentity } from "./postgresNoticeExtensions.js";
 
 type Recipient = { email: string; firstName: string | null; country: string | null };
 async function upcomingCharge(db: SubscriptionQueryExecutor, subscriptionId: string, renewalAt: string, clientId: string) {
@@ -68,6 +68,9 @@ export interface NativeLifecycleMessagesOptions {
   reconcileChanges?: boolean;
   /** Stop dispatch only for a proven stale capture or changed frozen recipient. Preserve prior attempts for reconciliation. */
   isObsoleteCapture?(error: unknown): boolean;
+  /** With reconcileChanges, check separate durable transport evidence before suppression or refusal
+   * when no native receipt exists. Return false for an unattempted notice and throw if unavailable. */
+  hasPriorAttempt?(messageKey: string): Promise<boolean>;
   /** Under the cause lock, restore an accepted native receipt from durable evidence without sending.
    * Return true only after restoration. Throw if evidence is unavailable. Used only with reconcileChanges. */
   reconcileAtRiskReceipt?(notice: Pick<NativeLifecycleNotice, "id" | "subscriptionId" | "clientId" | "messageKey" | "templateSlug">): Promise<boolean>;
@@ -251,13 +254,12 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
             }
             const payload = (row.payload ?? {}) as Record<string, unknown>;
             const suppress = async (reason: string) => {
+              const reconcile = reconciled ? await requiresNoticeReconciliation(options, key, prior, reason)
+                : upcoming && prior?.state === "failed";
               await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.suppressed",
                 `notice-suppressed:${source}:${row.id}`, { reason, source, sourceId: String(row.id) }, true);
               await settle("skipped", reason);
-              // A crash can leave an email attempt without a native receipt.
-              if (((reconciled || upcoming) && prior?.state === "failed") || (reconciled && reason === "notice_capture_obsolete")) {
-                throw new Error("subscription_notice_reconciliation_required");
-              }
+              if (reconcile) throw new Error("subscription_notice_reconciliation_required");
               result.skipped++;
             };
             const change = options.reconcileChanges && source === "event" && kind !== "subscription.pause_reminder_due"
@@ -360,10 +362,11 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
                 const skipped = (await db.query("SELECT public.subscription_dunning_mark_result($1::uuid,$2::uuid,'skipped','notice_policy_refused',NULL) AS ok", [row.id, row.claim_token])).rows[0]?.ok;
                 if (skipped !== true) { result.stale++; return; }
               } else {
+                const reconcile = await requiresNoticeReconciliation(options, key, prior);
                 await db.query(`INSERT INTO public.subscription_notice_refusals(source,source_id,reason)
                   VALUES($1,$2::uuid,'notice_policy_refused') ON CONFLICT (source,source_id) DO NOTHING`, [source, row.id]);
                 await settle("skipped", "notice_policy_refused");
-                if (reconciled && prior?.state === "failed") throw new Error("subscription_notice_reconciliation_required");
+                if (reconcile) throw new Error("subscription_notice_reconciliation_required");
               }
               result.skipped++;
             };

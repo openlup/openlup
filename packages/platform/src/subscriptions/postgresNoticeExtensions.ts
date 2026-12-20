@@ -13,6 +13,15 @@ export async function noticeSuppressed(db: SubscriptionQueryExecutor, subscripti
   [subscriptionId, identity, `${subscriptionId}:${identity}`])).rows.length > 0;
 }
 
+// A crash can leave a transport attempt without a native receipt. Check before
+// writing the terminal marker so an unavailable evidence store leaves work pending.
+export async function requiresNoticeReconciliation(options: NativeLifecycleMessagesOptions, key: string,
+  prior: { state: "accepted" | "failed" } | null | undefined, reason?: string) {
+  if (!options.reconcileChanges) return false;
+  if (prior) return prior.state === "failed";
+  return reason === "notice_capture_obsolete" || (await options.hasPriorAttempt?.(key) ?? false);
+}
+
 export const maxNoticeBatch = 100;
 
 /** Outcome history is separate from deliverable aliases and policy refusals. */
@@ -84,23 +93,22 @@ export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, 
         result.skipped++; continue;
       }
       const suppress = async (reason: string) => {
+        const reconcile = await requiresNoticeReconciliation(options, key, prior, reason);
         await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.suppressed",
           `notice-suppressed:event:${stored.id}`, { reason, source: "event", sourceId: stored.id }, true);
         if (stored.outbox) await completeSystemNotice(db, stored.id);
-        // A crash can leave an email attempt without a native receipt.
-        if (prior?.state === "failed" || reason === "notice_capture_obsolete") {
-          throw new Error("subscription_notice_reconciliation_required");
-        }
+        if (reconcile) throw new Error("subscription_notice_reconciliation_required");
         result.skipped++;
       };
       if (options.reconcileChanges || enabled === undefined) {
         enabled = (await db.query("SELECT public.communications_notification_control_enabled($1::text[]) AS enabled", [[templateSlug]])).rows[0]?.enabled === true;
       }
       const recordDisabled = async () => {
+        const reconcile = await requiresNoticeReconciliation(options, key, prior);
         await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.at_risk_outcome",
           `at-risk-outcome:${cause}:${day}`, { ...payload, noticeId: stored.id, outcome: "disabled" }, true);
         if (stored.outbox) await completeSystemNotice(db, stored.id);
-        if (prior?.state === "failed") throw new Error("subscription_notice_reconciliation_required");
+        if (reconcile) throw new Error("subscription_notice_reconciliation_required");
         result.skipped++;
       };
       if (!enabled) { await recordDisabled(); continue; }

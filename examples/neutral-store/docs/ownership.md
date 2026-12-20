@@ -293,14 +293,21 @@ staged confirmation. For an upcoming charge reminder, a changed recipient
 permanently stops that reminder instead. A paused enrollment omits the
 charge date. Address and package confirmations describe the accepted
 change even if the schedule moves.
-The worker suppresses a stale private capture before transport. If the
-mailbox changes after a recorded email attempt, it also stops dispatch
-under that key. With `reconcileChanges`, both cases record
-`notice_capture_obsolete` and count as failures for reconciliation, including
-for upcoming reminders with no native receipt. Check the original artifact,
-email receipt and native receipt before intervening. A crash can leave only
-the email receipt. Suppression cannot resolve an uncertain delivery attempt.
-If the receipt cannot be read, the worker retries the read on a later run.
+
+With `reconcileChanges`, the host can detect a stale private capture or
+a changed mailbox after a recorded attempt during binding. The worker
+records `notice_capture_obsolete` and counts a failure for reconciliation.
+If the worker detects a recipient mismatch on a projected reminder after
+binding, it records `renewal_capture_obsolete`. A first rendering with no
+attempt counts as skipped in that case.
+
+A crash can leave only the email receipt. Before a suppression or policy
+refusal, the worker uses `hasPriorAttempt` when the native receipt is missing
+and the stop alone does not establish a failure. An accepted, refused or
+uncertain email attempt makes that stop a failure for reconciliation.
+A deferred email has no attempt. If the evidence is unavailable, the worker
+leaves the notice pending and retries the read on a later run. Check the
+original artifact and both receipts before intervening.
 Keep receipts and private artifacts across retries and configuration changes.
 The account's owned read includes native winback status/refusal and receipt
 reference; it provides no consent writer. The native default retention gate ON
