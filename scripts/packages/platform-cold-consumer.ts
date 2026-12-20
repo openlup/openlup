@@ -162,21 +162,12 @@ const adapter = await import("@openlup/platform/communications/resend");
 `);
 }
 
-export function runPlatformColdConsumer(checkout = root, environment = processEnvironment): Promise<void> {
+export function runNeutralStarterColdConsumer(checkout = root, environment = processEnvironment): Promise<void> {
   const manifest = environment.OPENLUP_PACK_MANIFEST, commit = environment.OPENLUP_PACK_COMMIT;
   if (!manifest || !commit || !/^[a-f0-9]{40}$/u.test(commit)) throw new Error("Missing or malformed OPENLUP_PACK_MANIFEST / OPENLUP_PACK_COMMIT");
   const resolvedManifest = resolve(manifest);
-  const packs = readCurrentPackManifest(checkout, resolvedManifest, commit); // Refuse before install or service startup.
-  command(process.execPath, ["scripts/settings-catalogue.ts"], checkout, isolatedConsumerEnv());
-  const projectionErrors = checkPlatformMigrationProjection(checkout);
-  if (projectionErrors.length) throw new Error(projectionErrors.join("\n"));
-  const inputs = ["@openlup/core", "@openlup/platform"].map(name => {
-    const pack = packs.get(name);
-    if (!pack) throw new Error(`Verified manifest has no ${name} tarball (platform must be publishable in the package inventory)`);
-    return pack;
-  });
+  readCurrentPackManifest(checkout, resolvedManifest, commit); // Refuse before temp setup or starter execution.
   return (async () => {
-    const consumer = mkdtempSync(join(tmpdir(), "openlup-platform-consumer-"));
     const starterTmp = mkdtempSync(join(tmpdir(), "openlup-starter-tmp-"));
     const starter = spawnNeutralStarterConsumer(checkout, resolvedManifest, commit, starterTmp);
     let starterSettled = false;
@@ -191,8 +182,76 @@ export function runPlatformColdConsumer(checkout = root, environment = processEn
       }
     };
     const removeTempRoots = () => {
-      rmSync(consumer, { recursive: true, force: true, maxRetries: 3 });
       rmSync(starterTmp, { recursive: true, force: true, maxRetries: 3 });
+    };
+    const onSignal = (signal: NodeJS.Signals) => {
+      if (shuttingDownBySignal) return;
+      shuttingDownBySignal = true;
+      process.removeListener("SIGTERM", onSigterm);
+      process.removeListener("SIGINT", onSigint);
+      void stopStarter(signal).finally(() => { removeTempRoots(); process.exit(signal === "SIGINT" ? 130 : 143); });
+    };
+    const onSigterm = () => onSignal("SIGTERM");
+    const onSigint = () => onSignal("SIGINT");
+    process.once("SIGTERM", onSigterm);
+    process.once("SIGINT", onSigint);
+    try {
+      const starterOutcome = await starterDone;
+      if (shuttingDownBySignal) return;
+      if (starterOutcome.ok) {
+        if (starterOutcome.stdout) process.stdout.write(starterOutcome.stdout);
+        if (starterOutcome.stderr) process.stderr.write(starterOutcome.stderr);
+      } else {
+        const failure = starterOutcome.error as Error & { stdout?: string; stderr?: string };
+        if (failure.stdout) process.stdout.write(failure.stdout);
+        if (failure.stderr) process.stderr.write(failure.stderr);
+        throw failure;
+      }
+    } finally {
+      process.removeListener("SIGTERM", onSigterm);
+      process.removeListener("SIGINT", onSigint);
+      if (!shuttingDownBySignal) {
+        await stopStarter("SIGTERM");
+        removeTempRoots();
+      }
+    }
+  })();
+}
+
+export function runPlatformColdConsumer(checkout = root, environment = processEnvironment): Promise<void> {
+  const manifest = environment.OPENLUP_PACK_MANIFEST, commit = environment.OPENLUP_PACK_COMMIT;
+  if (!manifest || !commit || !/^[a-f0-9]{40}$/u.test(commit)) throw new Error("Missing or malformed OPENLUP_PACK_MANIFEST / OPENLUP_PACK_COMMIT");
+  const resolvedManifest = resolve(manifest);
+  const packs = readCurrentPackManifest(checkout, resolvedManifest, commit); // Refuse before install or service startup.
+  const skipStarter = environment.OPENLUP_SKIP_STARTER_CONSUMER === "1";
+  command(process.execPath, ["scripts/settings-catalogue.ts"], checkout, isolatedConsumerEnv());
+  const projectionErrors = checkPlatformMigrationProjection(checkout);
+  if (projectionErrors.length) throw new Error(projectionErrors.join("\n"));
+  const inputs = ["@openlup/core", "@openlup/platform"].map(name => {
+    const pack = packs.get(name);
+    if (!pack) throw new Error(`Verified manifest has no ${name} tarball (platform must be publishable in the package inventory)`);
+    return pack;
+  });
+  return (async () => {
+    const consumer = mkdtempSync(join(tmpdir(), "openlup-platform-consumer-"));
+    const starterTmp = skipStarter ? null : mkdtempSync(join(tmpdir(), "openlup-starter-tmp-"));
+    const starter = starterTmp ? spawnNeutralStarterConsumer(checkout, resolvedManifest, commit, starterTmp) : null;
+    let starterSettled = !starter;
+    const starterDone = starter
+      ? starter.done.then(output => ({ ok: true as const, ...output }), error => ({ ok: false as const, error })).finally(() => { starterSettled = true; })
+      : null;
+    let shuttingDownBySignal = false;
+    const stopStarter = async (signal: NodeJS.Signals) => {
+      if (starter && starterDone && !starterSettled) {
+        killProcessGroup(starter.child, signal);
+        const killTimer = setTimeout(() => { killProcessGroup(starter.child, "SIGKILL"); }, 5_000);
+        killTimer.unref();
+        try { await starterDone; } finally { clearTimeout(killTimer); }
+      }
+    };
+    const removeTempRoots = () => {
+      rmSync(consumer, { recursive: true, force: true, maxRetries: 3 });
+      if (starterTmp) rmSync(starterTmp, { recursive: true, force: true, maxRetries: 3 });
     };
     const onSignal = (signal: NodeJS.Signals) => {
       if (shuttingDownBySignal) return;
@@ -301,18 +360,22 @@ export function runPlatformColdConsumer(checkout = root, environment = processEn
       assertInstalledPackages(consumer, ["@openlup/outbox"]);
       proveHeavyManagedConsumer(consumer);
       proveDockerPostgres(consumer, environment, PG_ISREADY_COMMAND, ROLE_FREE_TRANSACTION_LANE, WAREHOUSE_ADAPTER_ENTRY);
-      const starterOutcome = await starterDone;
-      if (shuttingDownBySignal) return;
-      if (starterOutcome.ok) {
-        if (starterOutcome.stdout) process.stdout.write(starterOutcome.stdout);
-        if (starterOutcome.stderr) process.stderr.write(starterOutcome.stderr);
-      } else {
-        const failure = starterOutcome.error as Error & { stdout?: string; stderr?: string };
-        if (failure.stdout) process.stdout.write(failure.stdout);
-        if (failure.stderr) process.stderr.write(failure.stderr);
-        throw failure;
+      if (starterDone) {
+        const starterOutcome = await starterDone;
+        if (shuttingDownBySignal) return;
+        if (starterOutcome.ok) {
+          if (starterOutcome.stdout) process.stdout.write(starterOutcome.stdout);
+          if (starterOutcome.stderr) process.stderr.write(starterOutcome.stderr);
+        } else {
+          const failure = starterOutcome.error as Error & { stdout?: string; stderr?: string };
+          if (failure.stdout) process.stdout.write(failure.stdout);
+          if (failure.stderr) process.stderr.write(failure.stderr);
+          throw failure;
+        }
       }
-      console.log("Platform cold consumer PASS; verified tarballs, isolated optional peers, no live provider");
+      console.log(skipStarter
+        ? "Platform cold consumer PASS; verified tarballs, isolated optional peers, no live provider (starter proof delegated)"
+        : "Platform cold consumer PASS; verified tarballs, isolated optional peers, no live provider");
     } finally {
       process.removeListener("SIGTERM", onSigterm);
       process.removeListener("SIGINT", onSigint);
@@ -324,4 +387,13 @@ export function runPlatformColdConsumer(checkout = root, environment = processEn
   })();
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) await runPlatformColdConsumer();
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  const cliArgs = process.argv.slice(2);
+  if (cliArgs.length === 1 && cliArgs[0] === "--starter-only") {
+    await runNeutralStarterColdConsumer();
+  } else if (cliArgs.length === 0) {
+    await runPlatformColdConsumer();
+  } else {
+    throw new Error("Use platform-cold-consumer.ts with no arguments or --starter-only");
+  }
+}

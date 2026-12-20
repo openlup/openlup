@@ -107,6 +107,7 @@ export function runRequiredPackageGates(
           OPENLUP_PACK_COMMIT: commit,
           OPENLUP_DIST_READY: "1",
           VITEST_MAX_WORKERS: resolvePackageGateVitestWorkers(),
+          ...(processEnvironment.OPENLUP_SKIP_STARTER_CONSUMER === "1" ? { OPENLUP_SKIP_STARTER_CONSUMER: "1" } : {}),
         };
         try {
           const { stdout, stderr } = await runAsync(["--workspace", `./${workspace}`, "run", "ci:required"], root, env);

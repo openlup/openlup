@@ -125,12 +125,14 @@ export function spawnNeutralStarterConsumer(
   const qualificationUrl = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), "..", "exact-set-qualification.mjs")).href;
   const packInputUrl = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), "..", "pack-manifest-input.ts")).href;
   const script = `
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
-import { proveNeutralStarterConsumer } from ${JSON.stringify(qualificationUrl)};
+import { promisify } from "node:util";
+import { proveNeutralStarterConsumer, starterDependencyMatchesPlatform } from ${JSON.stringify(qualificationUrl)};
 import { isolatedConsumerEnv, readCurrentPackManifest } from ${JSON.stringify(packInputUrl)};
+const execFileAsync = promisify(execFile);
 const [checkout, manifestPath, commit] = process.argv.slice(1);
 const packs = readCurrentPackManifest(checkout, manifestPath, commit);
 const lock = JSON.parse(readFileSync(join(checkout, "package-lock.json"), "utf8"));
@@ -140,15 +142,55 @@ const locked = (name) => {
   return name + "@" + version;
 };
 const artifacts = mkdtempSync(join(tmpdir(), "openlup-starter-packs-"));
-const packEnv = { ...isolatedConsumerEnv(), npm_config_cache: join(artifacts, ".npm-cache") };
+const basePackEnv = isolatedConsumerEnv();
+const verifyInstalledDir = (name) => {
+  const directory = join(checkout, "node_modules", name);
+  if (!lstatSync(directory).isDirectory() || lstatSync(directory).isSymbolicLink()) throw new Error("Consumer input " + name + " must be an ordinary installed directory");
+  const version = JSON.parse(readFileSync(join(directory, "package.json"), "utf8")).version;
+  if (name + "@" + version !== locked(name)) throw new Error("Consumer input " + name + " differs from the lockfile");
+  return directory;
+};
 try {
-  const packInstalled = (name) => {
+  // Pre-pack the locked starter dependency closure in parallel with per-worker npm caches
+  // so proveNeutralStarterConsumer stays synchronous while avoiding ~47 serial npm pack calls.
+  const starterMeta = JSON.parse(readFileSync(join(checkout, "examples/neutral-store/package.json"), "utf8"));
+  const platform = { os: process.platform, cpu: process.arch, libc: process.platform === "linux"
+    ? ((process.report.getReport()).header.glibcVersionRuntime ? "glibc" : "musl") : undefined };
+  const deps = new Set();
+  const collect = (name, optional = false) => {
+    if (deps.has(name) || name.startsWith("@openlup/")) return;
     const directory = join(checkout, "node_modules", name);
-    if (!lstatSync(directory).isDirectory() || lstatSync(directory).isSymbolicLink()) throw new Error("Consumer input " + name + " must be an ordinary installed directory");
-    const version = JSON.parse(readFileSync(join(directory, "package.json"), "utf8")).version;
-    if (name + "@" + version !== locked(name)) throw new Error("Consumer input " + name + " differs from the lockfile");
+    if (!lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) return;
+    const dependency = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
+    if (!starterDependencyMatchesPlatform(dependency, optional, platform)) return;
+    deps.add(name);
+    for (const child of Object.keys(dependency.dependencies ?? {})) collect(child);
+    for (const child of Object.keys(dependency.optionalDependencies ?? {})) {
+      if (lstatSync(join(checkout, "node_modules", child), { throwIfNoEntry: false })) collect(child, true);
+    }
+  };
+  for (const name of [...Object.keys(starterMeta.dependencies ?? {}), ...Object.keys(starterMeta.devDependencies ?? {}), "zod"]) collect(name);
+  const prepacked = new Map();
+  const queue = [...deps].sort();
+  const workers = Math.max(1, Math.min(4, availableParallelism(), queue.length));
+  await Promise.all(Array.from({ length: workers }, async (_, index) => {
+    const workerEnv = { ...basePackEnv, npm_config_cache: join(artifacts, ".npm-cache-" + index) };
+    for (let name = queue.shift(); name; name = queue.shift()) {
+      const directory = verifyInstalledDir(name);
+      const { stdout } = await execFileAsync("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", artifacts], {
+        cwd: directory, env: workerEnv, encoding: "utf8", timeout: 120_000, maxBuffer: 8 * 1024 * 1024,
+      });
+      const [info] = JSON.parse(stdout);
+      prepacked.set(name, join(artifacts, info.filename));
+    }
+  }));
+  const fallbackEnv = { ...basePackEnv, npm_config_cache: join(artifacts, ".npm-cache-sync") };
+  const packInstalled = (name) => {
+    const cached = prepacked.get(name);
+    if (cached) return cached;
+    const directory = verifyInstalledDir(name);
     const [info] = JSON.parse(execFileSync("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", artifacts], {
-      cwd: directory, env: packEnv, encoding: "utf8", timeout: 120_000, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
+      cwd: directory, env: fallbackEnv, encoding: "utf8", timeout: 120_000, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
     }));
     return join(artifacts, info.filename);
   };

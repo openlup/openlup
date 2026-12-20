@@ -51,6 +51,7 @@ import {
   catalogMigrationExpectations,
   proveCatalogCompositionConsumer,
   proveCatalogConformanceConsumer,
+  runNeutralStarterColdConsumer,
   runPlatformColdConsumer
 } from "./platform-cold-consumer.ts";
 import { proveSelfServiceConsumer, proveSavedAddressFormatsConsumer, proveHeavyManagedConsumer } from "./platform-cold-consumer.ts";
@@ -2304,3 +2305,16 @@ export function createJobsInput() {
   expect(doctor.report.findings.map(f => f.code)).toContain("cron_cadence_quantized");
   expect(doctor.cronManifest.crons.find(c => c.instanceKey === "promotion-claim-sweep")?.effectiveIntervalSeconds).toBe(120);
 }, 30_000);
+
+it("fails closed on missing/malformed starter-only env or unexpected CLI flags", () => {
+  expect(() => runNeutralStarterColdConsumer(root, {})).toThrow("Missing or malformed OPENLUP_PACK_MANIFEST / OPENLUP_PACK_COMMIT");
+  expect(() => runNeutralStarterColdConsumer(root, { OPENLUP_PACK_MANIFEST: "/nonexistent/manifest.json", OPENLUP_PACK_COMMIT: "not-a-sha" }))
+    .toThrow("Missing or malformed OPENLUP_PACK_MANIFEST / OPENLUP_PACK_COMMIT");
+  const badArg = spawnSync(
+    process.execPath,
+    ["--experimental-strip-types", join(root, "scripts/packages/platform-cold-consumer.ts"), "--unknown-flag"],
+    { cwd: root, encoding: "utf8" },
+  );
+  expect(badArg.status).not.toBe(0);
+  expect(badArg.stderr).toContain("Use platform-cold-consumer.ts with no arguments or --starter-only");
+});
