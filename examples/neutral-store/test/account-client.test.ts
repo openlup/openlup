@@ -353,6 +353,7 @@ test('productPage validates via validateCheckoutCart, cartPage uses replace navi
     cfg.offer.purchaseSelectionVersion = 2;
     cfg.offer.minUnits = 1;
     cfg.offer.maxUnits = 3;
+    cfg.offer.bundleSales = true;
     const sku = cfg.offer.products[0]!.sku;
     const secondProduct = cfg.offer.products[1] ?? cfg.offer.products[0]!;
     cfg.offer.bundleOffers = [{
@@ -397,6 +398,57 @@ test('productPage validates via validateCheckoutCart, cartPage uses replace navi
     findAll(pdpEl, n => n.tagName === 'BUTTON')[0]!.click();
     assert.ok(findAll(pdpEl, n => n.tagName === 'CODE' && n.children.some(c => c.textContent === 'maximum_units')).length > 0);
     assert.equal((cartState as { lines: unknown[] }).lines.length, 1);
+
+    // The merchant picks codes. Only the selected product and available cards can add a bundle.
+    const first = cfg.offer.products[0]!;
+    const detail = makeCtx('product', first.slug).ctx;
+    const cards = (ctx: typeof detail) => findAll(productPage(ctx as never), n => n.getAttribute('data-bundle-code') !== null);
+    const { offerIntro, productCard, checkoutSummary } = fragments;
+    const withoutHook = { offerIntro, productCard, checkoutSummary };
+    assert.equal(cards({ ...detail, fragments: withoutHook }).length, 0);
+    const fixed = cfg.offer.bundleOffers;
+    cfg.offer.bundleOffers = [fixed[0]!, { ...fixed[0]!, code: 'SECOND' }];
+    const placement = { ...fragments, productBundleCodes: (selected: string) => selected === sku ? ['PAIR', 'PAIR', 'UNKNOWN'] : ['UNKNOWN'] };
+    const withOffers = { ...detail, fragments: placement };
+    assert.equal(cards({ ...withOffers, catalogueSettled: false }).length, 0);
+    assert.equal(cards({ ...withOffers, catalogueProducts: [] }).length, 0);
+    const failed = { ...withOffers, catalogueError: 'starter_catalogue_unavailable' };
+    assert.equal(cards(failed).length, 0);
+    const unknown = { ...fragments, productBundleCodes: () => ['UNKNOWN'] };
+    assert.equal(cards({ ...detail, fragments: unknown }).length, 0);
+    const prev = cartState;
+    cartState = { schemaVersion: 2, configuration: cfg.id, lines: [] };
+    const mounted = cards(withOffers);
+    assert.equal(mounted.length, 1);
+    assert.equal(mounted[0]!.getAttribute('data-bundle-code'), 'PAIR');
+    findAll(mounted[0], n => n.tagName === 'BUTTON')[0]!.click();
+    assert.deepEqual((cartState as { lines: { bundle: unknown }[] }).lines[0]?.bundle, { code: 'PAIR' });
+    cartState = prev;
+    cfg.offer.bundleSales = false;
+    assert.equal(cards(withOffers).length, 0);
+    cfg.offer.bundleSales = true;
+    const siblingSku = sku === 'OTHER' ? 'OTHER-2' : 'OTHER';
+    const missingSku = sku === 'UNKNOWN' ? 'UNKNOWN-2' : 'UNKNOWN';
+    const siblings = [first, { ...first, sku: siblingSku }];
+    // Even a hook returning PAIR for every SKU cannot place it on an unrelated sibling.
+    const all = { ...fragments, productBundleCodes: () => ['PAIR'] };
+    const shared = { ...withOffers, fragments: all, catalogueProducts: siblings };
+    assert.equal(cards(shared).length, 0);
+    const select = (value: string) => cards({ ...shared, query: new URLSearchParams({ sku: value }) });
+    assert.equal(select(siblingSku).length, 0);
+    assert.equal(select(missingSku).length, 0);
+    assert.equal(select(sku).length, 1);
+    cfg.offer.bundleOffers = [{
+      ...fixed[0]!, contents: { pricing: 'fixed', groups: [{ quantity: 1, skus: [sku] }] },
+    }];
+    assert.equal(select(sku).length, 1);
+    assert.equal(select(siblingSku).length, 0);
+    const siblingCard = { ...fixed[0]!, contents: [{ sku: siblingSku, quantity: 2 }] };
+    cfg.offer.bundleOffers = [siblingCard, { ...siblingCard, code: 'SECOND' }];
+    const forOther = { ...fragments, productBundleCodes: (selected: string) => selected === siblingSku ? ['SECOND', 'PAIR', 'SECOND'] : [] };
+    const other = cards({ ...shared, fragments: forOther, query: new URLSearchParams({ sku: siblingSku }) });
+    assert.deepEqual(other.map(card => card.getAttribute('data-bundle-code')), ['PAIR', 'SECOND']);
+    cfg.offer.bundleOffers = fixed;
 
     // P3: cartPage reopen (remove) and demoReset both pass { replace: true }.
     const cartCtx = makeCtx('cart');

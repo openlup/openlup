@@ -1115,6 +1115,11 @@ test('fixture applies the seeded bundle at the one-time threshold and prices shi
 
 test('a configured card retains its commercial line, split cents and identical checkout replay', async () => {
   const owned = structuredClone(selectConfiguration());
+  // The target ladder includes the full price of two units. Keep it independent of the store's catalogue.
+  owned.offer.products[0]!.unitPrice.amountMinor = 3900;
+  // Switching the contents below must still allow the same target, so only the accepted selection changes.
+  owned.offer.products[1]!.unitPrice.amountMinor = 3900;
+  owned.offer.bundleSales = true;
   const sku = owned.offer.products[0]!.sku;
   const pair = { code: 'PAIR', title: { en: 'Pair', pl: 'Para' }, permittedPurchaseModes: ['one_time'] as const,
     contents: [{ sku, quantity: 2 }], fixtureTargetMinor: 7799 };

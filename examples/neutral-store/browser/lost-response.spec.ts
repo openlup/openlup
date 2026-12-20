@@ -1,6 +1,6 @@
 // Witness of one checkout key per purchase in a tab, against installed PostgreSQL hosts.
 // CI: titles start "lost response:", so the file runs in the remainder browser group. Locally it adds
-// about 20 s of Playwright time for its 16 tests in both projects; the case-independent cases run in one project.
+// about 20 s of Playwright time across both projects; the case-independent cases run in one project.
 // Quota: each case makes at most 3 metered creates and 5 repeats under keys of its own, well inside the 36 creates and
 // 36 repeats per requester per 180 s (12 repeats per key); beforeAll truncates the attempt ledger once per project.
 import { once } from 'node:events';
@@ -13,6 +13,7 @@ import { createPostgresAccountLinkStore } from '@openlup/platform/identity';
 import { copy } from '../owned/copy.ts';
 import { quoteCopy } from '../owned/quote-copy.ts';
 import { bindOfflineCardElement, offlineCardModule } from './card-payment-element.ts';
+import { stubFirst } from './route-stub.ts';
 import { market } from '../owned/market.config.ts';
 import { configurations } from '../owned/store.config.ts';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
@@ -383,6 +384,55 @@ test('lost response: an edited cart is refused and starting over leaves one orde
   expect(rows).toEqual([{ id: firstOrder, status: 'cancelled' }, { id: expect.any(String), status: 'pending_payment' }]);
   expect(await heldOrders(email)).toEqual([rows[1]!.id]);
   expect(await held(rows[1]!.id)).toBeGreaterThan(0);
+});
+
+test('lost response: the automatic replay alone opens payment for the original order', async ({ page }) => {
+  onlySupplements();
+  const email = buyer('automatic');
+  await openCheckout(page, 'one_time');
+  await details(page, email);
+
+  const creates: Request[] = [];
+  const create = (request: Request) => request.url().endsWith('/api/actions/checkout.create');
+  page.on('request', request => { if (create(request)) creates.push(request); });
+  let original: string | undefined;
+  await stubFirst(page, '**/api/actions/checkout.create', async route => {
+    const response = await route.fetch();
+    const result = await response.json();
+    expect(result).toMatchObject({ ok: true, value: { status: 'pending_payment', orderRef: expect.any(String) } });
+    original = result.value.orderRef;
+    await route.abort();
+  });
+
+  // Subscribe before clicking. A recovered checkout may already have disabled the submit button.
+  const failed = page.waitForEvent('requestfailed', create);
+  const repeated = page.waitForResponse(response => create(response.request()));
+  const [, lost, replay] = await Promise.all([placeOrder(page).click(), failed, repeated]);
+  expect(original).toBeTruthy();
+  expect(creates.length).toBe(2);
+  expect(lost === creates[0]).toBe(true);
+  expect(replay.request() === creates[1]).toBe(true);
+  expect(keyOf(lost)).toBeTruthy();
+  expect(lost.headers()[checkoutScopeHeader]).toBeTruthy();
+  expect(lost.postData()).toBeTruthy();
+  expect(keyOf(replay.request()) === keyOf(lost), 'same checkout key').toBe(true);
+  expect(replay.request().headers()[checkoutScopeHeader] === lost.headers()[checkoutScopeHeader], 'same checkout scope').toBe(true);
+  expect(replay.request().postData() === lost.postData(), 'same reviewed payload').toBe(true);
+  expect(await replay.json()).toMatchObject({ ok: true, replayed: true, value: { orderRef: original, status: 'pending_payment' } });
+  expect(await oneOrderAndOneHold(email)).toBe(original);
+
+  await panel(page).getByRole('link', { name: t.completion, exact: true }).click();
+  await page.getByRole('button', { name: t.simulatePaid, exact: true }).click();
+  await expect(page.locator('main')).toContainText(t.recoveryPaid);
+  expect(creates.length).toBe(2);
+  expect(await orders(email)).toEqual([{ id: original, status: 'paid' }]);
+  const counts = await owner.query(`SELECT
+    (SELECT count(*)::int FROM public.commerce_order_draft_receipts WHERE order_id=$1) AS receipts,
+    (SELECT count(*)::int FROM public.commerce_settlement_intents WHERE order_id=$1) AS intents,
+    (SELECT count(*)::int FROM public.payment_simulator_attempts a
+      JOIN public.commerce_settlement_intents i ON i.id=a.settlement_intent_id WHERE i.order_id=$1) AS attempts,
+    (SELECT count(*)::int FROM public.outbox_events WHERE aggregate_id=$1 AND event_type='commerce.order.paid') AS paid`, [original]);
+  expect(counts.rows).toEqual([{ receipts: 1, intents: 1, attempts: 1, paid: 1 }]);
 });
 
 test('lost response: a guest can pay after a retry without a reload', async ({ page }) => {

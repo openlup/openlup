@@ -111,6 +111,13 @@ export function productPage(context: PageContext): HTMLElement {
   if (!product) return el('section', {}, el('h1', {}, context.t('notFound')),
     context.catalogueError ? refusal(context, context.catalogueError, context.t('applicationUnavailable')) : null,
     link(context.t('catalog'), routes.catalog[context.locale]));
+  // The ordinary detail view can default to a first variant. Never guess a bundle placement.
+  const unambiguous = selections.length === 1 || context.catalogueProducts.filter(item => item.slug === slug).length === 1;
+  const codes = context.catalogueSettled !== false && !context.catalogueError && unambiguous
+    ? context.fragments.productBundleCodes?.(product.sku) : undefined;
+  const offers = codes && codes.length ? bundleCards(context.config).filter(card => codes.includes(card.code)
+    && ('groups' in card.contents ? card.contents.groups.some(group => group.skus.includes(product.sku))
+      : card.contents.some(item => item.sku === product.sku))) : [];
   const minimum = product.minQuantity ?? 1;
   const quantity = field(context, { name: 'quantity', label: 'quantity', type: 'number', value: String(minimum),
     min: minimum, max: context.config.offer.maxUnits });
@@ -148,7 +155,8 @@ export function productPage(context: PageContext): HTMLElement {
         return warning ? el('aside', { class: 'prop65-warning', role: 'note', 'data-prop65': 'true' }, warning) : null;
       })(),
       nativeUnitPrice(context, product),
-      quantity.wrapper, add, output));
+      quantity.wrapper, add, output,
+      ...offers.map(card => bundleCard(context, card))));
 }
 
 export function builderPage(context: PageContext): HTMLElement {

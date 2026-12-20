@@ -14,7 +14,10 @@ export interface PageContext {
   catalogueError?: string;
   /** False while the storefront catalogue request is open; absent means validate against the products at hand. */
   catalogueSettled?: boolean;
-  fragments: CustomizationFragments;
+  fragments: CustomizationFragments & {
+    /** Select existing offer codes for this exact SKU. The managed client owns purchase behavior. */
+    productBundleCodes?(sku: string): readonly string[];
+  };
   t: (key: CopyKey) => string;
   money: (minor: number) => string;
   accountCart?: ReturnType<typeof import('./account-cart.ts').bindAccountCart>;
