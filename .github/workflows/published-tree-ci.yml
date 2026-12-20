@@ -1,9 +1,10 @@
 # The checks this tree runs on itself.
 #
 # Main pushes reuse expensive checks only after exact-commit merge-group proof;
-# merge groups reuse expensive checks only after exact-tree pull-request proof
-# with unchanged base parent and no CI/reuse file edits. Unavailable evidence
-# runs the ordinary commands. Event-bound cheap checks always run.
+# merge groups reuse all expensive checks on exact-tree pull-request proof with
+# unchanged base parent, or reuse only disjoint heavy lanes (install-proof,
+# managed-services, pgtap, blob-s3) when main advanced cleanly without touching
+# CI/reuse files or that lane's inputs. Unavailable evidence runs ordinary commands.
 # Six required mechanical checks preserve the protected-main contract. Root test shards
 # feed the required test aggregate; pgTAP creates a disposable local CLI stack
 # as a raw diagnostic. The optional native context runs after the fast mechanical
@@ -742,7 +743,7 @@ jobs:
           RUN_PGTAP: ${{ needs.scope-gate.outputs.run_pgtap }}
           SHARD_RESULT: ${{ needs.test-full-shard.result }}
           PGTAP_RESULT: ${{ needs.pgtap.result }}
-        run: (test "$REUSE_RESULT" = "success" && test "$REUSE" = "true" && test "$SHARD_RESULT" = "skipped" && test "$PGTAP_RESULT" = "skipped") || (test "$SHARD_RESULT" = "success" && (test "$PGTAP_RESULT" = "success" || ((test "$RUN_PGTAP" = "false" || (test "$REUSE_RESULT" = "success" && test "$REUSE_PGTAP" = "true")) && test "$PGTAP_RESULT" = "skipped")))
+        run: (test "$REUSE_RESULT" = "success" && test "$REUSE" = "true" && test "$SHARD_RESULT" = "skipped" && test "$PGTAP_RESULT" = "skipped") || (test "$SHARD_RESULT" = "success" && (test "$PGTAP_RESULT" = "success" || ( (test "$RUN_PGTAP" = "false" || (test "$REUSE_RESULT" = "success" && test "$REUSE_PGTAP" = "true")) && test "$PGTAP_RESULT" = "skipped")))
 
   self-check:
     name: self-check

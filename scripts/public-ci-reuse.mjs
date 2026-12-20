@@ -1,6 +1,7 @@
 // A main push may reuse completed checks of the very same merge-group commit.
-// A main merge_group may reuse completed checks of the PR's latest pull_request run
-// only when the exact tested Git tree and base parent match and no CI/reuse files changed.
+// A main merge_group reuses all checks when the exact tested Git tree and base parent match
+// with no CI/reuse file edits, or reuses only disjoint heavy lanes when main advanced cleanly
+// and the reconstructed tested-tree..checkout-tree diff touches neither CI/reuse files nor that lane's inputs.
 // Missing, ambiguous or unavailable evidence means running the normal commands.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
@@ -379,8 +380,9 @@ function parseNameStatusDiff(raw) {
   for (let index = 0; index < tokens.length; index += 2) {
     const status = tokens[index];
     const path = tokens[index + 1];
-    if (!/^[AMDTCUX]$/u.test(status ?? '') || !path) return null;
-    if (status === 'D') hasDeletion = true;
+    if (!/^[AMDT]$/u.test(status ?? '') || !path) return null;
+    // Treat both deletions (D) and type changes (T, e.g. regular file -> dangling symlink) as deletions.
+    if (status === 'D' || status === 'T') hasDeletion = true;
     paths.push(path);
   }
   return { paths, hasDeletion };
@@ -560,43 +562,66 @@ export async function completedPullRequestLanesForMergeGroup({
       || payload.pr !== prNumber
       || payload.pr_head_sha !== prHeadSha
       || payload.parent2_sha !== prHeadSha
-      || !SHA.test(payload.parent1_sha ?? '')) {
+      || !SHA.test(payload.parent1_sha ?? '')
+      || !SHA.test(payload.tested_tree_sha ?? '')) {
       throw new ReuseEvidenceError('pr-tested-tree does not match merge_group base_sha, PR head or tree', false);
     }
 
     let decision;
+    let movedReason = null;
     if (payload.parent1_sha === group.base_sha) {
       if (payload.tested_tree_sha !== checkoutTree) {
         throw new ReuseEvidenceError('pr-tested-tree does not match merge_group base_sha, PR head or tree', false);
       }
       decision = { ...ALL_REUSE_LANES };
     } else {
-      // Base moved on main since the PR's green run. Only heavy independent lanes whose
-      // fail-closed scope inputs did not change in parent1_sha..base_sha may be reused;
-      // typecheck, self-check, and all root test shards still run on the new merged tree.
+      // Base moved on main since the PR's green run. Reconstruct the exact PR tested tree via
+      // git merge-tree --write-tree, verify it equals payload.tested_tree_sha, and evaluate
+      // BOTH parent1_sha..base_sha AND tested_tree_sha..checkoutTree with the fail-closed scope oracle.
+      // Diffing the actual tested and merge_group trees prevents 3-way merge rename propagation
+      // and merge-base shifts (e.g. stacked PR + revert on main) from bypassing lane invalidation.
+      let reconstructedTree;
       let baseDiffRaw;
+      let treeDiffRaw;
       try {
         runGit(['merge-base', '--is-ancestor', payload.parent1_sha, group.base_sha]);
+        reconstructedTree = runGit(['merge-tree', '--write-tree', '--no-messages', payload.parent1_sha, parent2Sha]).trim();
+        if (!SHA.test(reconstructedTree) || reconstructedTree !== payload.tested_tree_sha) {
+          throw new Error('reconstructed PR tree mismatch');
+        }
         baseDiffRaw = runGit(['diff', '--no-renames', '--name-status', '-z', payload.parent1_sha, group.base_sha, '--']);
+        treeDiffRaw = runGit(['diff', '--no-renames', '--name-status', '-z', payload.tested_tree_sha, checkoutTree, '--']);
       } catch {
         throw new ReuseEvidenceError('pr-tested-tree does not match merge_group base_sha, PR head or tree', false);
       }
       const parsedBaseDiff = parseNameStatusDiff(baseDiffRaw);
-      if (!parsedBaseDiff || hasSensitiveCiPath(parsedBaseDiff.paths)) {
+      const parsedTreeDiff = parseNameStatusDiff(treeDiffRaw);
+      if (!parsedBaseDiff || !parsedTreeDiff) {
+        throw new ReuseEvidenceError('unable to parse base or tested-tree diff for partial reuse', false);
+      }
+      const combinedPaths = [...new Set([...parsedBaseDiff.paths, ...parsedTreeDiff.paths])];
+      const combinedHasDeletion = parsedBaseDiff.hasDeletion || parsedTreeDiff.hasDeletion;
+      if (hasSensitiveCiPath(combinedPaths)) {
         throw new ReuseEvidenceError('main moved on CI/reuse files since pull_request proof', false);
       }
-      const baseScope = workflowScopeFromPaths(parsedBaseDiff.paths, { hasDeletion: parsedBaseDiff.hasDeletion });
+      const combinedScope = workflowScopeFromPaths(combinedPaths, { hasDeletion: combinedHasDeletion });
       decision = {
         reuse: false,
-        reuse_install_proof: !baseScope.run_install_pack
-          && !baseScope.run_package_gates
-          && !baseScope.run_reference_build
-          && !baseScope.run_install_browser,
-        reuse_managed_services: !baseScope.run_managed_services && laneCompletedInPr(jobs, 'managed-services'),
-        reuse_pgtap: !baseScope.run_pgtap,
-        reuse_blob_s3: !baseScope.run_blob_s3 && laneCompletedInPr(jobs, 'blob-s3'),
+        reuse_install_proof: !combinedScope.run_install_pack
+          && !combinedScope.run_package_gates
+          && !combinedScope.run_reference_build
+          && !combinedScope.run_install_browser,
+        reuse_managed_services: !combinedScope.run_managed_services && laneCompletedInPr(jobs, 'managed-services'),
+        reuse_pgtap: !combinedScope.run_pgtap,
+        reuse_blob_s3: !combinedScope.run_blob_s3 && laneCompletedInPr(jobs, 'blob-s3'),
       };
-      onReason?.('base moved on main since pull_request proof; reusing only disjoint lanes');
+      const anyReused = decision.reuse_install_proof
+        || decision.reuse_managed_services
+        || decision.reuse_pgtap
+        || decision.reuse_blob_s3;
+      movedReason = anyReused
+        ? 'base moved on main since pull_request proof; reusing only disjoint lanes'
+        : 'base moved on main since pull_request proof; all lanes require re-verification';
     }
 
     // Revalidate latest-run selection and attempt after collecting proof (TOCTOU guard).
@@ -608,6 +633,7 @@ export async function completedPullRequestLanesForMergeGroup({
     if (!sameSuccess(run, revalidatedRun)) {
       throw new ReuseEvidenceError('pull_request run superseded during verification', false);
     }
+    if (movedReason) onReason?.(movedReason);
     return decision;
   };
 
