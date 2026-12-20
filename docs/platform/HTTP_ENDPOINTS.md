@@ -217,9 +217,9 @@ Use POST for the starter paths below. The general admission class comes from the
 | `/api/actions/operator.returnInspect` | Record return inspection details | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.returnRecordReceipt` | Record parcel receipt for a return request | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.returnIssueRefund` | Issue refund settlement for an inspected return | operator | Host return refund settlement rail · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
-| `/api/actions/operator.commsPreview` | Render a communication template preview | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
-| `/api/actions/operator.commsOutboxList` | List queued communication outbox items | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
-| `/api/actions/operator.commsOutboxReplay` | Replay an eligible communication outbox item | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
+| `/api/actions/operator.commsPreview` | Report that template preview is unavailable in the starter | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
+| `/api/actions/operator.commsOutboxList` | Inspect the shared event outbox | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
+| `/api/actions/operator.commsOutboxReplay` | Refuse replay of shared events in the starter | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.privacyListRequests` | List personal data export and erasure requests | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.privacyApproveExport` | Approve a pending personal data export request | operator | Host privacy export approval handler · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.privacyExecuteErasure` | Execute an eligible personal data erasure request | operator | Host privacy erasure execution handler · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
