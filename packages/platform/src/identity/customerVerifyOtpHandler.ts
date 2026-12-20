@@ -12,7 +12,7 @@ function reserveOtpVerifyAttempt(key: string, now = Date.now()): boolean {
   const existing = verifyAttemptsByClient.get(key);
   if (!existing || existing.resetAt <= now) {
     if (existing) verifyAttemptsByClient.delete(key);
-    if (verifyAttemptsByClient.size >= 2_048) verifyAttemptsByClient.delete(verifyAttemptsByClient.keys().next().value!);
+    if (verifyAttemptsByClient.size >= 50_000) verifyAttemptsByClient.delete(verifyAttemptsByClient.keys().next().value!);
     verifyAttemptsByClient.set(key, { count: 1, resetAt: now + 900_000 });
     return true;
   }

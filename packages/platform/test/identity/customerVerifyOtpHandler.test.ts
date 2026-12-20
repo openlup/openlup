@@ -75,7 +75,7 @@ describe("customer OTP verification attempt limit", () => {
       await verify({ email: "evicted@example.test", token: INVALID_TOKEN, peer: "198.51.100.13" });
     }
     expect(await verify({ email: "evicted@example.test", token: VALID_TOKEN, peer: "198.51.100.13" })).toBe(429);
-    for (let index = 0; index < 2_048; index += 1) {
+    for (let index = 0; index < 50_000; index += 1) {
       await verify({ email: `filler-${index}@example.test`, token: INVALID_TOKEN, peer: "198.51.100.14" });
     }
     expect(await verify({ email: "evicted@example.test", token: VALID_TOKEN, peer: "198.51.100.13" })).toBe(200);
