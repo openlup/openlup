@@ -350,9 +350,14 @@ test('operator detail reads both modes of A and the one-time B from the original
       activeHoldCount: 0, activeHoldReasons: [], actions: omsControlPlaneActions('paid', 0), createdAt: at, updatedAt: at } } as const;
   const original = orderResult.parse(detail);
   let reads = 0;
-  const pool = { async query(_query: string, values: unknown[]) {
+  const pool = { async query(query: string, values: unknown[]) {
+    assert.match(query, /payment_order_refunds\(/);
+    assert.doesNotMatch(query, /payment_order_refund_balance/);
     assert.deepEqual(values, [orderId]);
-    return { rows: [{ id: 'pending', quote: ++reads === 1 ? { context: { purchaseSelection: selection }, lines: selection.lines } : null }] };
+    return { rows: [{ id: 'pending', quote: ++reads === 1 ? {
+      context: { purchaseSelection: selection, get bundleAllocations() { throw new Error('summary read bundle allocations'); } },
+      lines: selection.lines,
+    } : null }] };
   } } as unknown as Pool;
   const shown = orderResult.parse(await operatorPurchaseDetail(pool, original));
   assert.deepEqual(shown, { ...detail, purchaseLines: selection.lines });

@@ -192,7 +192,9 @@ export function hasOriginalCardReview(snapshot: AcceptedQuoteSnapshot): boolean 
 
 // The caller has already authorized the paid order. Keep the token response
 // minimal and never return quote metadata, customer details or payment data.
-export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string, operatorDetail = false) {
+export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string, projection: 'receipt' | 'order' | 'oms' = 'receipt') {
+  const operatorDetail = projection !== 'receipt';
+  const full = projection === 'oms';
   const { rows: [order] } = await db.query(`SELECT (
       SELECT a.id FROM public.subscription_activations a
       LEFT JOIN public.subscription_renewal_terms t ON t.subscription_id=a.subscription_id
@@ -200,10 +202,11 @@ export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string, 
     ) AS id, o.metadata#>'{quoteSnapshot,quote}' AS quote,
       EXISTS (SELECT 1 FROM public.subscription_purchase_group_links(o.id,NULL) g WHERE g.order_id=o.id
         AND g.status IN ('pending','refund_required')) AS group_pending
-      ${operatorDetail ? ', public.payment_order_refunds(o.id) AS refunds, public.payment_order_refund_balance(o.id) AS balance' : ''}
+      ${operatorDetail ? ', public.payment_order_refunds(o.id) AS refunds' : ''}
+      ${full ? ', public.payment_order_refund_balance(o.id) AS balance' : ''}
     FROM public.commerce_orders o WHERE o.id=$1::uuid`, [orderRef]);
   const quote = order?.quote;
-  const allocations = operatorDetail && isRecord(quote) && isRecord(quote.context) && quote.context.bundleAllocations;
+  const allocations = full && isRecord(quote) && isRecord(quote.context) && quote.context.bundleAllocations;
   const { purchaseLines } = purchaseReceipt(quote);
   const bundleComponents = purchaseLines && Array.isArray(allocations) ? allocations.flatMap(part =>
     isRecord(part) && purchaseLines.some(line => line.lineKey === part.lineKey)
@@ -211,7 +214,7 @@ export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string, 
       : []) : [];
   return {
     ...(order?.id || order?.group_pending ? { activationPending: true as const } : {}),
-    ...(operatorDetail && order?.balance ? { refundBalance: order.balance } : {}),
+    ...(full && order?.balance ? { refundBalance: order.balance } : {}),
     ...(operatorDetail && Array.isArray(order?.refunds) ? { refunds: order.refunds } : {}),
     ...(purchaseLines ? { purchaseLines } : {}),
     ...(bundleComponents.length ? { bundleComponents } : {}),
@@ -219,9 +222,11 @@ export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string, 
 }
 
 // Both operator reads describe the same accepted purchase. No token, quote or provider payload crosses this boundary.
-export async function operatorPurchaseFacts(db: NativeCheckoutQuery, order: { orderId: string; status: string }) {
+export async function operatorPurchaseFacts(
+  db: NativeCheckoutQuery, order: { orderId: string; status: string }, projection: 'order' | 'oms' = 'oms',
+) {
   if (!['paid', 'fulfillment_pending', 'fulfilled', 'refunded'].includes(order.status)) return {};
-  const { purchaseLines, bundleComponents, refunds, refundBalance } = await paidOrderState(db, order.orderId, true);
+  const { purchaseLines, bundleComponents, refunds, refundBalance } = await paidOrderState(db, order.orderId, projection);
   return { ...(purchaseLines ? { purchaseLines } : {}), ...(bundleComponents ? { bundleComponents } : {}),
     ...(refunds ? { refunds } : {}), ...(refundBalance ? { refundBalance } : {}) };
 }
