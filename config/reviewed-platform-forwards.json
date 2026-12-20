@@ -11810,6 +11810,11 @@
             "signature": "public.subscription_retry_prepare(uuid,text,jsonb,timestamptz)",
             "beforeSha256": "0f9f7fc4a022e4a40239bb9d546c7de2bd1ea1f4f2b10c2c237470dc11cc3297",
             "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_try_schedule_recovery_retry(uuid,text,timestamptz,text)",
+            "beforeSha256": "195349b58c0d763a34f0fff806ed9df27131cbda86188758ba7ca5eccd660e77",
+            "searchPath": "pg_catalog, pg_temp"
           }
         ],
         "createdFunctions": [
@@ -18020,7 +18025,7 @@
     },
     {
       "path": "db/platform/migrations/20261219231801_subscription_retry_decision.sql",
-      "sha256": "f06ee79f3e7d1b314cb37d170379445eae9d3d2e95a9be348ab2c24893445014",
+      "sha256": "7a1a4e64e5a1dcca98175eaba34670df2efab3b3762bbfeeab26c58bdbc5ae07",
       "functions": [
         {
           "signature": "public.subscription_retry_job_candidates(timestamptz,integer,text)",
@@ -18038,9 +18043,14 @@
           "afterSha256": "5812604ddb6873a5c2671e2edd6dd7f4d0e9ea6e00994e720d803bb82f1dc258"
         },
         {
+          "signature": "public.subscription_try_schedule_recovery_retry(uuid,text,timestamptz,text)",
+          "beforeSha256": "195349b58c0d763a34f0fff806ed9df27131cbda86188758ba7ca5eccd660e77",
+          "afterSha256": "3698b9e4f45c0db399a615b60518e41dae69caf3e23e50d616cfc78999221dcc"
+        },
+        {
           "signature": "public.subscription_retry_decision(uuid,timestamptz)",
           "beforeSha256": null,
-          "afterSha256": "337ffd6eddaa4b2be158860c923c8cdeb095e1f0477e22aeee97579cd2c2d6e0"
+          "afterSha256": "05936da785023d95b39dee163b7af9d43cfe147dfcb591c39d84a070acabeed8"
         }
       ]
     }

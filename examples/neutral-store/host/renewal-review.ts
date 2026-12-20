@@ -5,7 +5,8 @@ import type { PortalSubscription } from '../shared/renewal-config.ts';
 export const renewalReview = `WITH cases AS (
   SELECT op.id, op.subscription_id, sc.id AS cycle_id, c.email, c.id AS client_id, c.principal_id, r.retry_attempt,
          r.id AS obligation_id, r.attempt_sequence,
-         COALESCE(decision->>'failureClass', r.failure_class, op.terminal_reason) AS failure_code,
+         CASE WHEN decision->>'methodUnavailable' = 'true' THEN 'payment_method_unavailable'
+              ELSE COALESCE(decision->>'failureClass', r.failure_class, op.terminal_reason) END AS failure_code,
          coalesce(op.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed',false) AS net_fixed,
          GREATEST(op.updated_at, r.updated_at) AS updated_at,
          CASE WHEN op.state = 'attempt_prepared' OR decision->>'route' = 'reconcile' THEN 'retry_processing'

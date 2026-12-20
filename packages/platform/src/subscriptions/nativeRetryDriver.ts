@@ -6,6 +6,11 @@ import { createPostgresRetryStore, retryRowUpdatedAt } from "./postgresRetryStor
 import type { NativeRetryFailure, NativeRetryPreparation, NativeRetryRow, NativeRetryRequest } from "./postgresRetryStore.js";
 import type { RenewalExecutionRequest, RenewalFrozenSnapshot, RenewalPaymentEvidence, RenewalPaymentRail } from "./contracts/renewal.js";
 
+const customerActions: readonly string[] = PAYMENT_FAILURE_CLASSES.filter(code => failureClassDecision(code).customerActionRequired);
+function needsDecision(code: string | null, reason: string | null) {
+  return (code !== null && customerActions.includes(code)) || reason === "provider_webhook_failed";
+}
+
 export type NativeRetryDiagnosticReason =
   | "provider_pending"
   | "provider_evidence_unavailable"
@@ -139,9 +144,17 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
       decisionInstalled = schema?.decision_installed === true;
     }
     const queued = queueInstalled;
-    const rows = (queued ? await options.executor.query(`SELECT * FROM public.subscription_retry_job_candidates(
-      $1::timestamptz,$2::integer,$3::text)`, [now, limit, options.population ?? "native"])
-      : await options.executor.query(`SELECT o.*,op.cycle_snapshot,
+    const selected = queued ? (await options.executor.query(`SELECT * FROM public.subscription_retry_job_candidates(
+      $1::timestamptz,$2::integer,$3::text)`, [now, limit, options.population ?? "native"])).rows : [];
+    // Preserve the predecessor's lane turns and prepared leases. Refill slots
+    // occupied by blocked waiting rows from a filtered, bounded waiting query.
+    const rows = decisionInstalled ? selected : selected.filter(raw => {
+      const failure = raw.failure_input as NativeRetryFailure | null;
+      return raw.state !== "waiting" || raw.failure_propagation_pending || !failure
+        || !needsDecision(failure.failureClass, failure.reason);
+    });
+    if (!queued || rows.length < selected.length) {
+      const extra = await options.executor.query(`SELECT o.*,op.cycle_snapshot,
         latest.receipt_key AS failure_key,latest.input AS failure_input,
         (latest.receipt_key IS NOT NULL
           AND (c.id IS NULL OR COALESCE(c.retry_attempt<(latest.result->>'retry_attempt')::integer,true))) AS failure_propagation_pending,
@@ -158,10 +171,15 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
         AND prep.kind='prepare' AND prep.attempt_sequence=o.attempt_sequence
       WHERE (o.renewal_quarantined_until IS NULL OR o.renewal_quarantined_until<=$1::timestamptz)
         AND COALESCE(op.cycle_snapshot->'pricingSnapshot'->>'pricingMode','gross_fixed')<>'net_fixed'
-        AND (o.state='prepared'
-          OR (o.state='waiting' AND (o.next_retry_at<=$1::timestamptz
+        AND o.id<>ALL($5::uuid[])
+        AND ((NOT $4::boolean AND o.state='prepared')
+          OR (o.state='waiting' AND ((o.next_retry_at<=$1::timestamptz
+            AND coalesce(o.failure_class,'')<>ALL($3::text[]) AND o.failure_reason IS DISTINCT FROM 'provider_webhook_failed')
             OR (latest.receipt_key IS NOT NULL AND (c.id IS NULL OR c.retry_attempt<(latest.result->>'retry_attempt')::integer)))))
-      ORDER BY o.next_retry_at NULLS FIRST,o.id LIMIT $2::integer`, [now, limit])).rows;
+      ORDER BY o.next_retry_at NULLS FIRST,o.id LIMIT $2::integer`,
+      [now, limit - rows.length, customerActions, queued, selected.map(row => row.id)]);
+      rows.push(...extra.rows);
+    }
     const results: { operationId: string; status: string; reason?: NativeRetryDiagnosticReason }[] = [];
     function addResult(operationId: string, status: string, reason?: NativeRetryDiagnosticReason) {
       results.push({ operationId, status, ...(config.diagnostics && reason ? { reason } : {}) });
@@ -237,10 +255,7 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
           if (!row.nextRetryAt || nativeInstant(row.nextRetryAt) > nativeInstant(now)) continue;
           // Older schemas cannot verify a webhook's missing class or safely
           // admit a customer-authorized exception for these classes.
-          if (!decisionInstalled) {
-            const code = PAYMENT_FAILURE_CLASSES.find(value => value === row.failureClass);
-            if ((code && failureClassDecision(code).customerActionRequired) || row.failureReason === "provider_webhook_failed") continue;
-          }
+          if (!decisionInstalled && needsDecision(row.failureClass, row.failureReason)) continue;
           const mandate = await options.readFrozenMandate(snapshot);
           const supplied = options.retryInput(snapshot, row);
           const paymentIntentId = canonicalUuid(supplied.paymentIntentId), orderRef = canonicalUuid(supplied.orderRef);

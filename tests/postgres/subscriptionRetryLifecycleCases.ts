@@ -19,7 +19,7 @@ async function sandboxPositive(f:Awaited<ReturnType<typeof declined>>,key?:strin
   attemptRef:attempt.id,observedStatus:'captured',observedAt:at,payloadFingerprint:fingerprint};
 }
 it('selects a fresh eligible retry before the limit and fences unconfirmed customer action at prepare', async () => {
- const stopped = [];
+ const stopped: Awaited<ReturnType<typeof declined>>[] = [];
  for (const code of ['hard_do_not_retry', 'sca_required', 'mandate_dead', 'fix_and_retry_customer_action']) {
   const f = await declined(code);
   stopped.push(f);

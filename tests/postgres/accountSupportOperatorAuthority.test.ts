@@ -8,7 +8,7 @@ import { composeAdminPortalActions } from "../../examples/neutral-store/host/adm
 import { createSessions } from "../../examples/neutral-store/host/sessions.ts";
 import { configurations } from "../../examples/neutral-store/owned/store.config.ts";
 import { dunningListResult } from "../../examples/neutral-store/shared/operator-operation-schemas.ts";
-import { renewal, seedRenewal, claimFixtureRenewal, AT, later, call, prepareOriginal, failure, request, sandboxRenewal } from "./subscriptionNativeFixture.js";
+import { renewal, seedRenewal, claimFixtureRenewal, AT, later, call, prepareOriginal, failure, request, recordRenewalMethod, sandboxRenewal } from "./subscriptionNativeFixture.js";
 import { createPostgresOperatorAuthority } from "@openlup/platform/account-support";
 import { createPostgresSubscriptionCommands } from "@openlup/platform/subscriptions";
 import type { SubscriptionCommand } from "@openlup/platform/subscriptions/contracts";
@@ -131,6 +131,15 @@ it("admin dunning lists only unresolved renewals, with the recorded retry schedu
       await h.pool.query("UPDATE public.subscription_retry_obligations SET next_retry_at=now()+interval '1 day' WHERE renewal_operation_id=$1", [f.operation]);
       expect(await retry()).toMatchObject({ ok: false });
       await h.pool.query("UPDATE public.subscription_retry_obligations SET next_retry_at=now() WHERE renewal_operation_id=$1", [f.operation]);
+      const revoked = await recordRenewalMethod(h.pool, f, randomUUID());
+      await call(h.pool, "payment_method_ref_deactivate", [randomUUID(), revoked.paymentMethodRef.id, "revoked", {}]);
+      expect(await account()).toMatchObject({ issue: "method", nextRetryAt: null });
+      expect(await list()).toMatchObject({ items: [{ issue: "method", nextRetryAt: null, retryEligible: false }] });
+      expect(await retry()).toMatchObject({ ok: false, code: "starter_dunning_retry_not_due" });
+      expect(dispatches).toBe(0);
+      expect(await call(h.pool, "subscription_retry_candidates", [1])).toEqual([]);
+      expect((await h.pool.query("SELECT id FROM public.subscription_retry_job_candidates(now(),1,'native')")).rows).toEqual([]);
+      await recordRenewalMethod(h.pool, f);
       expect(await retry()).toMatchObject({ ok: false, code: "starter_dunning_retry_unconfirmed" });
       claimRetry = true;
       expect(await retry()).toMatchObject({ ok: true, value: { queued: true, status: "pending" } });
