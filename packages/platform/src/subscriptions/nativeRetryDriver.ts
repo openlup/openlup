@@ -49,7 +49,7 @@ export interface NativeRetryDriverOptions {
   preparedTimeoutMs?: number;
   /** Optional elapsed ms before an acknowledged `provider_pending` attempt escalates (unset keeps long-running async polling active). */
   pendingTimeoutMs?: number;
-  /** Alert sink invoked once when an unresolved prepared attempt exceeds its timeout threshold. */
+  /** Reports a timed-out prepared attempt after SQL confirms escalation. A driver that detected a predecessor without that function reports the timeout locally. Deduplicate deliveries by obligation and attempt sequence. */
   onPreparedEscalation?: (alert: NativeRetryPreparedEscalationAlert) => Promise<void> | void;
   executor: SubscriptionQueryExecutor;
   withTransaction<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T>;
@@ -133,7 +133,6 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
   }
   let queueInstalled = false;
   let decisionInstalled = false;
-  let escalationChecked = false;
   let escalationInstalled = false;
   async function run(now: string, limit: number, config: { diagnostics?: boolean } = {}) {
     // Classify before limiting. Prepared reconciliation must never consume the
@@ -206,19 +205,25 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
       const preparedMs = Date.parse(preparedSince);
       if (!Number.isFinite(nowMs) || !Number.isFinite(preparedMs) || nowMs - preparedMs < thresholdMs) return false;
       const preparedIso = new Date(preparedMs).toISOString();
-      if (!escalationChecked) {
+      // A predecessor may gain the function while this worker is running.
+      if (!escalationInstalled) {
         escalationInstalled = (await options.executor.query(
           `SELECT to_regprocedure('public.subscription_retry_job_escalate_prepared(uuid,integer,timestamp with time zone,text)') IS NOT NULL AS installed`,
         )).rows[0]?.installed === true;
-        escalationChecked = true;
       }
-      let escalatedAt = nativeInstant(now);
+      let escalatedAt: string;
       if (escalationInstalled) {
         const escalated = await options.executor.query(
           `SELECT to_char(public.subscription_retry_job_escalate_prepared($1::uuid,$2::integer,$3::timestamptz,$4::text) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS escalated_at`,
           [obligationId, attemptSequence, now, reason],
         );
-        if (typeof escalated.rows[0]?.escalated_at === "string") escalatedAt = escalated.rows[0].escalated_at;
+        // SKIP LOCKED or a stale attempt can leave the ordinary readback lease in place.
+        const recordedAt = escalated.rows[0]?.escalated_at;
+        if (typeof recordedAt !== "string") return false;
+        escalatedAt = recordedAt;
+      } else {
+        // Predecessor schemas only support the local timeout notification.
+        escalatedAt = nativeInstant(now);
       }
       await options.onPreparedEscalation?.({ operationId, obligationId, attemptSequence, preparedAt: preparedIso, escalatedAt, reason });
       addResult(operationId, "prepared_timeout_escalated", "prepared_timeout_escalated");

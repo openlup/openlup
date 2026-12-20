@@ -313,6 +313,46 @@ describe("retained renewal pricing characterization", () => {
       expect(execute).not.toHaveBeenCalled();
     });
 
+  it("rechecks a predecessor after upgrade and reports only a confirmed escalation with its SQL time", async () => {
+    const codec = createNativeRenewalCodec();
+    const snapshot = codec.freeze(row(), { subscriptionId: sub, scheduledAt: at, scheduledInstant: Date.parse(at) });
+    const prepared = {
+      id: sub, renewal_operation_id: sub, state: "prepared", attempt_sequence: 1, settlement_intent_id: client,
+      updated_at: "2025-12-31T23:40:00Z", cycle_snapshot: codec.encode(snapshot),
+      logical_cycle_number: snapshot.cycle.logicalCycleNumber, operation_fingerprint: "fingerprint",
+    };
+    let installed = false;
+    let recorded: string | null = null;
+    const executor = { query: async (sql: string) => {
+      if (sql.includes("to_regprocedure")) return { rows: [{ installed: !sql.includes("subscription_retry_job_escalate_prepared") || installed }] };
+      if (sql.includes("subscription_retry_job_escalate_prepared(")) return { rows: [{ escalated_at: recorded }] };
+      if (sql.includes("subscription_retry_job_claim_readback(")) return { rows: [{ deadline: at }] };
+      if (sql.includes("subscription_retry_read(")) return { rows: [{ response: prepared }] };
+      if (sql.includes("subscription_retry_job_candidates(")) return { rows: [prepared] };
+      throw new Error("unexpected retry query");
+    } };
+    const alert = vi.fn(), execute = vi.fn();
+    const driver = createNativeRetryDriver({ executor, decode: codec.decode, withTransaction: work => work(executor),
+      onPreparedEscalation: alert, payments: { execute, readOutcome: vi.fn() },
+      readFrozenMandate: vi.fn(), retryInput: vi.fn(), validateInput: vi.fn(), classifyFailure: vi.fn(),
+      failureTemplate: "failure", recoveredTemplate: "recovery", recoveryPath: null,
+    });
+    const run = () => driver.run(at, 1, { diagnostics: true });
+    const escalated = [{ operationId: sub, status: "prepared_timeout_escalated", reason: "prepared_timeout_escalated" }];
+    expect(await run()).toEqual(escalated);
+    expect(alert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ escalatedAt: at }));
+    alert.mockClear();
+
+    installed = true;
+    expect(await run()).toEqual([{ operationId: sub, status: "error", reason: "prepared_receipt_missing" }]);
+    expect(alert).not.toHaveBeenCalled();
+
+    recorded = new Date(Date.parse(at) - 877).toISOString();
+    expect(await run()).toEqual(escalated);
+    expect(alert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ escalatedAt: recorded, reason: "prepared_receipt_missing" }));
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it("skips propagateFailure transaction in retry driver when failure_propagation_pending is false and runs it when true", async () => {
     const codec = createNativeRenewalCodec(), schedule = { subscriptionId: sub, scheduledAt: at, scheduledInstant: Date.parse(at) };
     const snapshot = codec.freeze(row(), schedule);
