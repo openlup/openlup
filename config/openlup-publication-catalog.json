@@ -1858,6 +1858,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client/admin/ExceptionsView.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/admin/OperatorAuthGate.ts",
       "class": "public-output"
     },
@@ -2050,11 +2054,19 @@
       "class": "platform-documentation"
     },
     {
+      "path": "examples/neutral-store/docs/message-history.md",
+      "class": "platform-documentation"
+    },
+    {
       "path": "examples/neutral-store/docs/ownership.md",
       "class": "platform-documentation"
     },
     {
       "path": "examples/neutral-store/docs/proof.md",
+      "class": "platform-documentation"
+    },
+    {
+      "path": "examples/neutral-store/docs/support-exceptions.md",
       "class": "platform-documentation"
     },
     {
@@ -2206,6 +2218,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/mail-history.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/native-composition.ts",
       "class": "public-output"
     },
@@ -2331,6 +2347,10 @@
     },
     {
       "path": "examples/neutral-store/host/subscription-editors.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/support-exceptions.ts",
       "class": "public-output"
     },
     {

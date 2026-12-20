@@ -681,13 +681,13 @@ test('managed dispatch retains the original ordered names and admission', async 
   'operator.returnApprove', 'operator.returnReject',
   'operator.bundles', 'operator.bundle', 'operator.bundleCommand', 'operator.catalogDrafts', 'operator.catalogPublication',
   'operator.reviews', 'operator.reviewModerate', 'operator.partners', 'operator.partnerTransition',
-  'operator.omsListOrders', 'operator.omsGetOrderDetail', 'operator.omsGroupActivation', 'operator.omsAddNote', 'operator.omsExportCsv',
+  'operator.exceptionsList', 'operator.omsListOrders', 'operator.omsGetOrderDetail', 'operator.omsGroupActivation', 'operator.omsAddNote', 'operator.omsExportCsv',
   'operator.customersList', 'operator.customerDetail', 'operator.customerCorrectEmail',
   'operator.subscriptionPause', 'operator.subscriptionResume', 'operator.subscriptionCancel', 'operator.subscriptionNextDate',
   'operator.dunningList', 'operator.dunningRetry',
   'operator.support', 'operator.adminList', 'operator.adminInvite', 'operator.adminRemove', 'operator.workspaceMetadata',
   'operator.returnsList', 'operator.returnInspect', 'operator.returnRecordReceipt', 'operator.returnIssueRefund',
-  'operator.commsPreview', 'operator.commsOutboxList', 'operator.commsOutboxReplay',
+  'operator.commsHistory', 'operator.commsCopy', 'operator.commsPreview', 'operator.commsOutboxList', 'operator.commsOutboxReplay',
   'operator.privacyListRequests', 'operator.privacyApproveExport', 'operator.privacyExecuteErasure',
   'operator.settingsRead', 'operator.catalogStockList', 'operator.systemDiagnostics',
   'review.read', 'review.submit', 'unsubscribe.apply',
@@ -1097,6 +1097,7 @@ test('all declared managed wire contracts are enforced', async t => {
     'operator.partners': {},
     'unsubscribe.apply': { token: 'example' },
     'account.paymentMethodSetup': {},
+    'operator.exceptionsList': {},
     'operator.omsListOrders': {},
     'operator.omsGetOrderDetail': { orderId: reference },
     'operator.omsGroupActivation': { orderId: reference, action: 'repair' },
@@ -1121,6 +1122,8 @@ test('all declared managed wire contracts are enforced', async t => {
     'operator.returnInspect': { returnRef: reference },
     'operator.returnRecordReceipt': { returnRef: reference, receivedCondition: 'opened', lines: [{ orderItemId: reference, quantity: 1 }] },
     'operator.returnIssueRefund': { returnRef: reference, reason: 'refund' },
+    'operator.commsHistory': { scope: 'order', reference },
+    'operator.commsCopy': { messageId: reference, reason: 'customer_request', confirmed: true },
     'operator.commsPreview': { templateKey: 'order.paid' },
     'operator.commsOutboxList': {},
     'operator.commsOutboxReplay': { outboxId: reference },
@@ -1133,7 +1136,7 @@ test('all declared managed wire contracts are enforced', async t => {
   };
   const atBinding = operations.filter(name => managedOperations[name].request === null);
   const limits = Object.keys(operationLimits);
-  assert.equal(operations.length, 117);
+  assert.equal(operations.length, 120);
   assert.deepEqual([...Object.keys(samples), ...limits, ...atBinding].sort(), [...operations].sort());
   t.mock.method(console, 'error', () => {});
   for (const operation of operations) {
@@ -2063,8 +2066,16 @@ test('communications outbox is read-only even for older operator clients', async
   const operator = { ...context, actor: { customerRef: null, operatorRef: reference } };
   const replay = () => actions['operator.commsOutboxReplay']!({ outboxId: reference }, operator);
   const preview = () => actions['operator.commsPreview']!({ templateKey: 'order.paid' }, operator);
-  for (const call of [preview, replay]) assert.deepEqual(await call(), { ok: false, code: 'operator_required' });
+  const history = () => actions['operator.commsHistory']!({ scope: 'order', reference }, operator);
+  const copy = () => actions['operator.commsCopy']!({ messageId: reference, reason: 'customer_request', confirmed: true }, operator);
+  for (const call of [preview, replay, history, copy]) assert.deepEqual(await call(), { ok: false, code: 'operator_required' });
   authorized = true;
+  for (const invalid of [{ reason: 'customer_request' }, { confirmed: true }, { confirmed: false, reason: 'customer_request' },
+    { confirmed: true, reason: 'customer_request', recipient: 'other@example.invalid' }]) {
+    assert.deepEqual(await actions['operator.commsCopy']!({ messageId: reference, ...invalid }, operator),
+      { ok: false, code: 'starter_input_invalid' });
+  }
+  assert.deepEqual(await copy(), { ok: false, code: 'starter_outbox_read_only' });
   assert.deepEqual(await replay(), { ok: false, code: 'starter_outbox_read_only' });
   assert.deepEqual(await preview(), { ok: false, code: 'starter_template_preview_unavailable' });
   assert.equal(query.mock.callCount(), 0, 'no event is read, claimed or reset, regardless of type or status');

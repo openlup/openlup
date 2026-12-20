@@ -7,6 +7,7 @@ import {
   type AdminWorkspaceExtensions,
 } from './admin-extensions.ts';
 import { adminTarget, clearAdminTarget, callAdminOp, isAbortedResult } from './api.ts';
+import { ExceptionsView } from './ExceptionsView.ts';
 import { CustomersView } from './CustomersView.ts';
 import { DunningView, StaffAccessView } from './DunningAndStaffView.ts';
 import { OperatorAuthGate } from './OperatorAuthGate.ts';
@@ -20,6 +21,7 @@ import {
 } from './SecondaryOperationsViews.ts';
 
 type AdminTabId =
+  | 'exceptions'
   | 'orders'
   | 'customers'
   | 'dunning'
@@ -43,7 +45,7 @@ export function AdminShell({
   readonly extensions?: AdminWorkspaceExtensions;
 }) {
   const [meta, setMeta] = useState<WorkspaceMeta | 'loading' | 'sign-in' | 'error'>('loading');
-  const [tab, setTab] = useState<AdminTabId>(() => adminTarget('customer') ? 'customers' : 'orders');
+  const [tab, setTab] = useState<AdminTabId>(() => new URLSearchParams(location.search).has('exceptions') ? 'exceptions' : adminTarget('customer') ? 'customers' : 'orders');
 
   const refreshMetadata = useCallback(async (signal?: AbortSignal) => {
     const res = await callAdminOp('operator.workspaceMetadata', { locale }, { ...(signal ? { signal } : {}) });
@@ -76,6 +78,7 @@ export function AdminShell({
 
   const tabs: Array<{ id: AdminTabId; label: string; visible: boolean }> = [
     { id: 'orders', label: (locale as string) === 'pl' ? 'Zamówienia' : 'Orders', visible: true },
+    { id: 'exceptions', label: (locale as string) === 'pl' ? 'Wyjątki' : 'Exceptions', visible: true },
     { id: 'customers', label: (locale as string) === 'pl' ? 'Klienci' : 'Customers', visible: true },
     { id: 'dunning', label: (locale as string) === 'pl' ? 'Windykacja' : 'Dunning', visible: true },
     { id: 'staff', label: (locale as string) === 'pl' ? 'Personel' : 'Staff', visible: true },
@@ -105,6 +108,7 @@ export function AdminShell({
         onClick: () => { if (item.id !== tab) clearAdminTarget(); setTab(item.id); },
       }, item.label)),
     ),
+    tab === 'exceptions' ? h(ExceptionsView, { locale, onUnauthorized }) : null,
     tab === 'orders' ? h(OrdersView, { locale, orderControls: config.orderControls, extensions, onUnauthorized }) : null,
     tab === 'customers' ? h(CustomersView, { locale, extensions, onUnauthorized }) : null,
     tab === 'dunning' ? h(DunningView, { locale, onUnauthorized, canRetry: meta.capabilities.dunningRetry }) : null,

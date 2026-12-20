@@ -769,6 +769,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     return auth.ok && auth.principalId.toLowerCase() === context.actor.operatorRef?.toLowerCase();
   }, quoteAcceptanceKeyring));
   Object.assign(actions, composeAdminPortalActions({
+    mail: { delivery, capture: privateCapture ?? createPrivateCapture() },
     ...(sandboxWrites && config.renewal.enabled ? { sandboxRetriesOnly: true, retryDunning: composeSandboxDunningRetry(pool, config) } : {}),
     ...(options?.staff ? staffBindings(options.staff) : {}),
     ...(options?.recoveryReporting ? { recoveryReporting: options.recoveryReporting } : {}),

@@ -86,6 +86,8 @@ operator.cancelUnpaid | Cancel an unpaid order | Commerce operator record
 operator.catalogDrafts | Read, write or prepare catalogue drafts | Publication preparation can require the catalogue publication connection
 operator.catalogPublication | Read or operate catalogue publication and price setup | Catalogue publication connection
 operator.catalogStockList | Read catalogue stock and inventory projections
+operator.commsHistory | Inspect redacted customer message history
+operator.commsCopy | Request one confirmed copy of a delivered parcel notice
 operator.commsOutboxList | Inspect the shared event outbox
 operator.commsOutboxReplay | Refuse replay of shared events in the starter
 operator.commsPreview | Report that template preview is unavailable in the starter
@@ -106,6 +108,7 @@ operator.omsAddNote | Add an internal operator note to an order
 operator.omsExportCsv | Export filtered OMS orders as CSV
 operator.omsGetOrderDetail | Read detailed OMS order view and notes
 operator.omsGroupActivation | Retry pending subscription groups or reserve a paid group for refund | Commerce operator record
+operator.exceptionsList | Review support exceptions across orders and subscriptions
 operator.omsListOrders | List and filter OMS orders
 operator.order | Read details for an order
 operator.orders | List orders in the operator console
