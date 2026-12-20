@@ -375,6 +375,10 @@ that order. Do not extend a stock hold just to send a reminder.
 counts an order once under its latest confirmed wave if payment followed that
 confirmation. This measures timing only. Capture and test acceptance provide
 no evidence of an inbox delivery or a causal effect on purchases.
+Before the starter separated test mailboxes, both modes used the
+`starter_capture` profile. The report groups those historical receipts under
+`captured`. Check the original transport receipt before attributing an older
+send to a test mailbox.
 
 Human admins require the documented owner-provisioned Commerce operator row for
 parcel operations, plus the separate communications roster for operator links.
