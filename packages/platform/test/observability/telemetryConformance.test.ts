@@ -237,4 +237,17 @@ describe("@openlup/platform/observability and /testing", () => {
       "jwt=[redacted_jwt] key=[redacted_key] wh=[redacted_key] db=postgres://app:[redacted]@db.example.invalid/main",
     );
   });
+  it("still redacts every key the 1.15.0 substring matcher redacted", () => {
+    // The 1.15.0 key matcher, kept here as the compatibility floor.
+    const released = /(secret|token|password|passwd|authorization|cookie|api[_-]?key|credential|email|phone|ssn|card[_-]?number|cvv|iban)/iu;
+    const keys = [
+      "secret", "accessToken", "password", "passwd", "authorization", "cookie", "apiKey", "api_key", "credential",
+      "email", "phone", "ssn", "SSN", "customerssn", "customerSsn", "customer_ssn", "businessName",
+      "cardNumber", "card_number", "cvv", "cvv2", "CVV2", "cardCvv", "cvvCode", "iban",
+    ];
+    for (const key of keys) {
+      expect({ key, released: released.test(key) }).toEqual({ key, released: true });
+      expect({ key, scrubbed: scrubTelemetryAttributes({ [key]: "value" })?.[key] }).toEqual({ key, scrubbed: "[redacted]" });
+    }
+  });
 });

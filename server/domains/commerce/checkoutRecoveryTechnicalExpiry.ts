@@ -1,9 +1,10 @@
 import { classifyExpiredRecovery } from "./checkoutExpiredRecoveryPolicy.js";
 import type { ExpiredCheckoutRecoveryService } from "./expiredCheckoutRecoveryService.js";
-import type {
-  CheckoutRecoveryTokenContext,
-  CheckoutRecoveryTokenInspection,
-  CheckoutRecoveryTokenPort,
+import {
+  classifyCheckoutRecoveryTokenState,
+  type CheckoutRecoveryTokenContext,
+  type CheckoutRecoveryTokenInspection,
+  type CheckoutRecoveryTokenPort,
 } from "./checkoutRecoveryToken.js";
 import type {
   CheckoutRecoveryOrderReadPort,
@@ -40,7 +41,8 @@ export async function classifyTechnicalExpiryForRedeem(input: {
     snapshot?.status === "pending_payment" &&
     snapshot.paymentIntentId &&
     snapshot.clientId === inspection.clientId &&
-    snapshot.technicallyExpired !== true
+    snapshot.technicallyExpired !== true &&
+    classifyCheckoutRecoveryTokenState(inspection.tokenState) === "continuation"
   ) {
     return { kind: "retry_existing", inspection, snapshot };
   }
