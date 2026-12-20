@@ -315,6 +315,7 @@ export async function loadOwnedEmailModule() {
       mode: 'sandbox' | 'provider';
       transport: EmailTransport;
     };
+    readOwnedTestEmailStatus?: import('./email-status.ts').ReadEmailStatus;
     createOwnedTestEmailTransport?: import('./email-delivery.ts').StoreEmailOptions['createTransport'];
   } : undefined;
 }

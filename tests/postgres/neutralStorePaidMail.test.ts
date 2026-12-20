@@ -1,3 +1,4 @@
+import { reconcileStoreEmail, type ReadEmailStatus } from '../../examples/neutral-store/host/email-status.ts';
 import { randomUUID, createHash } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,7 +11,7 @@ import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
 import { applyDemoSeed, demonstrationMarker } from '../../examples/neutral-store/installation/install.ts';
 import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
-import { createGuardedEmailTransport, createInMemoryEmailTransport, createPostgresTransactionalDeliveryStore } from '@openlup/platform/communications';
+import { createPostgresDeliveryReconciliationPort, createGuardedEmailTransport, createInMemoryEmailTransport, createPostgresTransactionalDeliveryStore } from '@openlup/platform/communications';
 import { createStoreEmailDelivery, emailBinding } from '../../examples/neutral-store/host/email-delivery.ts';
 import { runScheduledRenewal } from '../../examples/neutral-store/host/scheduled-renewal.ts';
 import { createOwnedTestEmailTransport } from '../../examples/neutral-store/owned/email-transport.ts';
@@ -319,6 +320,82 @@ it('the scheduled pass delivers to the approved address through the owned test s
   });
 });
 
+it('can inspect the paid queue from the CLI without any email configuration', async () => {
+  await fixture('paid');
+  const target = new URL(runtimeUrl);
+  target.protocol = 'postgresql:';
+  target.password = '';
+  const { stdout } = await promisify(execFile)(process.execPath, [
+    fileURLToPath(new URL('../../examples/neutral-store/lifecycle.mjs', import.meta.url)),
+    'mail-status', '--configuration', config().id, '--database-url', target.href,
+  ], { env: { PGPASSWORD: 'synthetic-conformance' } });
+  expect(JSON.parse(stdout)).toMatchObject({ kind: 'diagnostics', bindingSelected: false,
+    paidQueue: [{ state: 'queued', count: 1, oldestDueAt: expect.any(String) }] });
+  expect(stdout).not.toContain('example.test');
+  expect((await owner.query("SELECT attempts FROM public.outbox_events WHERE event_type='commerce.order.paid.email'")).rows)
+    .toEqual([{ attempts: 0 }]);
+});
+
+it('leases a status pass across restarts without dispatching accepted mail again', async () => {
+  const { email } = await fixture('paid');
+  const env = { OPENLUP_EMAIL_MODE: 'test', OPENLUP_EMAIL_TEST_RECIPIENT: email,
+    OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic' };
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  const transport = createInMemoryEmailTransport({ idPrefix: 'observed' });
+  try {
+    const delivery = createStoreEmailDelivery({ receipts, env,
+      createTransport: policy => createGuardedEmailTransport({ policy, providerKind: 'synthetic',
+        send: message => transport.send(message) }) });
+    const send = () => delivery.send({ messageKey: email, templateReference: 'test-receipt',
+      recipient: email, subject: 'Test', body: 'Test' }, async () => { throw new Error('unexpected capture'); });
+    expect(await send()).toMatchObject({ state: 'accepted' });
+    expect(await reconcileStoreEmail(runtimeUrl, {}, { inspect: true })).toMatchObject({
+      bindingSelected: false, paidQueue: [{ state: 'queued', count: 1 }] });
+    const inspect = () => reconcileStoreEmail(runtimeUrl, env, { inspect: true });
+    const run = (read?: ReadEmailStatus) => reconcileStoreEmail(runtimeUrl, env, read ? { read } : {});
+    expect(await inspect()).toMatchObject({ lastSuccessAt: null, oldestOutstandingAt: expect.any(String),
+      observations: [{ state: 'accepted', count: 1 }] });
+    expect(await run()).toMatchObject({ code: 'email_observation_binding_required' });
+    const response = { messageId: 'observed-1', recipientEmail: email, ok: true, httpStatus: 200, state: 'delayed' } as const;
+    expect(await run(async () => ({ ...response, ok: false, httpStatus: 503 })))
+      .toMatchObject({ result: { failures: 1 } });
+    expect(await run(async () => ({ ...response, recipientEmail: 'other@example.test' })))
+      .toMatchObject({ code: 'email_reconciliation_failed' });
+    let second;
+    expect(await run(async id => {
+      second = await run(async () => response);
+      return { ...response, messageId: id };
+    })).toMatchObject({ result: { reconciled: 1 } });
+    expect(second).toMatchObject({ code: 'busy_or_disabled' });
+    expect(await inspect()).toMatchObject({ observations: [{ state: 'delayed', count: 1 }] });
+    expect(await run(async () => ({ ...response, state: 'delivered' }))).toMatchObject({ result: { terminalPolled: 1 } });
+    expect(await run(async () => response)).toMatchObject({ result: { checked: 0 } });
+    const status = await inspect();
+    expect(status).toMatchObject({ lastSuccessAt: expect.any(Date), oldestOutstandingAt: null,
+      observations: [{ state: 'delivered', count: 1 }] });
+    expect(JSON.stringify(status)).not.toContain(email);
+    const port = createPostgresDeliveryReconciliationPort({ connectionString: runtimeUrl }, {
+      binding: emailBinding(env.OPENLUP_EMAIL_FROM, email) });
+    try {
+      const row = await port.findByMessageId(response.messageId);
+      const event = { sendId: row!.id, messageId: response.messageId, observationKey: 'feedback',
+        kind: 'complained', occurredAt: new Date().toISOString(), recipientEmail: email, source: 'callback' } as const;
+      await port.applyObservation(event);
+      await port.applyObservation(event);
+      await port.applyObservation({ ...event, observationKey: 'earlier', kind: 'sent', occurredAt: now });
+      expect(await inspect()).toMatchObject({ observations: [{ state: 'complained', count: 1 }] });
+    } finally { await port.close(); }
+    expect(await send()).toMatchObject({ state: 'accepted' });
+    expect(transport.sent).toHaveLength(1);
+    await delivery.send({ messageKey: email + '-missing', templateReference: 'test-receipt',
+      recipient: email, subject: 'Test', body: 'Test' }, async () => {});
+    const missing: ReadEmailStatus = async messageId => ({ ...response, messageId, ok: false, httpStatus: 404 });
+    for (const abandoned of [0, 0, 1]) expect(await run(missing)).toMatchObject({ result: { abandoned } });
+    expect(await inspect()).toMatchObject({ observations: [{ state: 'complained' }, { state: 'unknown' }] });
+    expect(await run(missing)).toMatchObject({ result: { checked: 0 } });
+  } finally { await receipts.close(); }
+}, 15_000);
+
 it('sends one scoped paid receipt through a guarded test adapter and dedupes a lost acknowledgement', async () => {
   const { email } = await fixture('paid');
   const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
@@ -335,7 +412,7 @@ it('sends one scoped paid receipt through a guarded test adapter and dedupes a l
       const [row] = await createPostgresOutboxStore(runtime).claimBatch({ eventTypes: [...host().registry.keys()],
         knownEventTypes: ['commerce.order.paid'], batchSize: 10, visibilitySeconds: 300, maxAttempts: 8 });
       const dispatch = () => host().registry.get(row!.event_type)!.handle(row!, new AbortController().signal);
-      expect(await dispatch()).toEqual({ kind: 'processed' });
+      expect(await dispatch()).toEqual({ kind: 'processed', detail: { email: 'accepted' } });
       expect(await dispatch()).toMatchObject({ kind: 'processed', detail: { dedupe: 'email_already_sent' } });
       expect(transport.sent).toMatchObject([{ to: email, text: expect.stringContaining('Frozen item'),
         idempotencyKey: expect.stringMatching(/^store-email:[a-f0-9]{64}$/) }]);
@@ -380,7 +457,7 @@ it('a second claimant is fenced, and a reclaimed send dedupes before reading the
     const rows = await store.claimBatch(claim); expect(rows).toHaveLength(1);
     const row = rows[0]!;
     expect(await store.claimBatch(claim)).toEqual([]);
-    expect(await host.registry.get(row.event_type)!.handle(row, new AbortController().signal)).toEqual({ kind: 'processed' });
+    expect(await host.registry.get(row.event_type)!.handle(row, new AbortController().signal)).toEqual({ kind: 'processed', detail: { email: 'captured' } });
     const original = await capture.read(paidMailKey(row.id));
     await owner.query('UPDATE public.clients SET email=$2 WHERE id=$1', [f.clientId, `${randomUUID()}@example.test`]);
     // Lost acknowledgement: the original lease expires before a replacement pass.
