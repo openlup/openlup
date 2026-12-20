@@ -490,6 +490,26 @@ prepayment for multiple cycles. For the sandbox use its native renewal
 worker. For US orders keep the original test payment account available
 for each subscription.
 
+### Recover an unpaid renewal
+
+Keep the initial checkout continuation separate. Opening payment recovery
+from an order or subscription clears any recovery link saved in the tab.
+Ask support for a fresh link if you no longer have the one sent for this
+renewal. A notification alone never
+charges the customer. After sign-in, read `payment.recover` with
+`action: 'read'` and `includeDetails: true`. Show the returned order,
+subscription and amount. Submit the same order reference on confirmation.
+
+A fresh link for the same unpaid renewal shows an existing schedule without
+asking for another confirmation. After a lost authorization reply, both views
+read the status once with the same link and order.
+
+A scheduled retry waits for the worker. A prepared retry needs readback.
+The starter shows dispatch only for a matching simulator attempt. Refresh
+the status after a lost response and reconcile any uncertain outcome before
+trying again. Only `recovered` confirms settlement on the original order.
+Keep declined net-fixed renewals in manual review.
+
 Set `offer.independentRenewals` to `false` to stop new grouped purchases.
 Keep the workers and migrations. If activation stops after capture, retry
 the original activation with its saved terms. After registration the

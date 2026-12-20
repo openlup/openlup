@@ -26,19 +26,21 @@ export type CareWriteOp = 'subscription.command' | 'subscription.savedAddress' |
 export type AccountTimelineEvent = { eventId: string; eventType: string; entityType: string; entityId: string | null; occurredAt: string };
 
 const repairTokenRe = /^(?:rcv_)?[A-Za-z0-9_-]{43}$/u, repairStorageKey = 'neutral-store:subscription-recovery:v1';
-let recoveryToken: string | null = null;
+let recoveryToken: string | null | undefined;
 const pick = (pair: readonly [string, string], locale: Locale) => pair[(locale as string) === 'pl' ? 1 : 0];
 export function captureRecoveryEntry(): void {
   if (resolveRoute(location.pathname).key !== 'repair') return;
   const query = new URLSearchParams(location.search), value = query.get('token');
-  if (value === null) return;
-  recoveryToken = repairTokenRe.test(value) ? value : null;
+  const selected = query.has('orderRef') || query.has('subscriptionRef');
+  if (value === null && !selected) return;
+  // An account selection cannot reuse a previous renewal link in this tab.
+  recoveryToken = !selected && query.getAll('token').length === 1 && value && repairTokenRe.test(value) ? value : null;
   try { if (recoveryToken) sessionStorage.setItem(repairStorageKey, recoveryToken); else sessionStorage.removeItem(repairStorageKey); } catch { /* memory holds token */ }
   query.delete('token');
   history.replaceState(null, '', location.pathname + (query.size ? `?${query}` : '') + location.hash);
 }
 export function currentRecoveryToken(): string | null {
-  if (recoveryToken) return recoveryToken;
+  if (recoveryToken !== undefined) return recoveryToken;
   try { const s = sessionStorage.getItem(repairStorageKey); return s && repairTokenRe.test(s) ? s : null; } catch { return null; }
 }
 export function safeAccountReturn(locale: Locale, search = ''): string {
@@ -189,6 +191,33 @@ export async function recoverSubscriptionPayment(action: 'read' | 'authorize', l
   if (!result.ok) return result.code === 'customer_session_required' ? 'login_required' : 'unavailable';
   const value = isRecord(result.value) ? result.value.state : null;
   return typeof value === 'string' && Object.hasOwn((config.recovery ?? demoRecoveryConfiguration).states, value) ? (value as RecoveryState) : 'unavailable';
+}
+type RecoveryRenewal = NonNullable<OperationValue<'payment.recover'>['renewal']>;
+export type RecoveryView = { state: RecoveryState; renewal?: RecoveryRenewal };
+export async function readRecoveryView(action: 'read' | 'authorize', locale: Locale, reviewedOrder?: string): Promise<RecoveryView> {
+  const token = currentRecoveryToken();
+  if (!token || (action === 'authorize' && !reviewedOrder)) return { state: 'unavailable' };
+  const input = { token, locale, includeDetails: true, ...(reviewedOrder ? { orderRef: reviewedOrder } : {}) };
+  let result = await actWithNewKey('payment.recover', { ...input, action });
+  // The host may have committed the schedule before the reply was lost.
+  if (action === 'authorize' && uncertainAction(result)) {
+    result = await actWithNewKey('payment.recover', { ...input, action: 'read' });
+  }
+  if (!result.ok) return { state: result.code === 'customer_session_required' ? 'login_required' : 'unavailable' };
+  const value = result.value as OperationValue<'payment.recover'>;
+  return value?.renewal && (!reviewedOrder || value.renewal.orderRef === reviewedOrder) ? { state: value.state, renewal: value.renewal } : { state: 'unavailable' };
+}
+export function recoveryDetail(view: RecoveryView, locale: Locale): string {
+  const r = view.renewal;
+  if (!r) return view.state === 'unavailable' ? pick(['Ask support for a fresh link for this renewal.', 'Poproś obsługę o nowy link do tego odnowienia.'], locale) : '';
+  const phase = {
+    scheduled: ['Retry scheduled.', 'Zaplanowano ponowienie.'],
+    processing: ['Checking the payment attempt.', 'Sprawdzamy próbę płatności.'],
+    dispatched: ['Sent for payment. Waiting for confirmation.', 'Wysłano do płatności. Czekamy na potwierdzenie.'],
+    review_required: ['Contact support to verify the result.', 'Poproś obsługę o sprawdzenie wyniku.'],
+  } as const;
+  return [pick(['Order', 'Zamówienie'], locale), r.orderRef, price(r.total, locale),
+    pick(['Subscription', 'Subskrypcja'], locale), r.subscriptionRef, r.phase ? pick(phase[r.phase], locale) : ''].join(' ').trim();
 }
 const errorPairs: Record<string, readonly [string, string]> = {
   starter_subscription_stale: ['This subscription or address changed. Refresh and review it again.', 'Subskrypcja lub adres uległy zmianie. Odśwież dane i sprawdź je ponownie.'],
