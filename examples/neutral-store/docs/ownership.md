@@ -397,6 +397,58 @@ means the provider may have accepted the send. Check provider evidence
 before acting. Never delete or rekey the receipt to retry. Replays cannot
 send again, and reusing a provider key for changed content conflicts.
 
+### Follow delivery after acceptance
+
+Run `./lifecycle mail-status` with the usual configuration and runtime
+database arguments. This read-only command works without a sender or a
+credential. It reports the paid queue, the oldest due time in each state
+and store-wide counts of refused and uncertain attempts. A captured message
+stays local. A skipped missing recipient is suppressed. A discarded row
+requires review. Historical or deduplicated rows can be simply processed.
+Use the separate observations for delivery evidence.
+
+Keep the same sender and approved test recipient to inspect that pair's
+observations and last successful poll even after disabling the sender.
+A missing pair sets `bindingSelected` to false. A null last success time
+means no successful run was observed. Compare it with the cadence of your
+own scheduler. After removing or changing the pair, check
+`unmatchedOutstanding` and `oldestUnmatchedAt` for unresolved receipts
+outside the selection, including unknown and ambiguous results. Restore
+the original pair to inspect those observations. Reconciliation only
+polls the selected pair.
+
+To poll, export `readOwnedTestEmailStatus(messageId, signal)` from
+`owned/email-transport.ts`. Use the same test account as the sender.
+Honor cancellation and return the provider's actual message ID and
+recipient, for example on a successful read:
+
+```ts
+return { ok: true, httpStatus: 200, messageId: record.id,
+  recipientEmail: record.to, state: record.status }
+```
+
+Map status to `sent`, `delayed`, `delivered`, `bounced`, `complained`,
+`failed` or null for a pending read. Return `ok: false` and the actual
+HTTP status on a failed lookup, for example `{ ok: false, httpStatus: 404 }`.
+
+Schedule `./lifecycle mail-reconcile` in test mode with the same runtime
+arguments. No scheduler starts by itself. A pass claims one lease,
+registers up to 20 accepted receipts and polls up to 20 pending IDs.
+Each read has 1.5 seconds within the 30-second read budget. A missing
+reader refuses with `email_observation_binding_required`.
+
+Failed lookups exit nonzero and leave other IDs eligible for polling.
+Check the account and reader mapping for `mismatches`, and the database
+and receipt references for `registrationFailures`. Three consecutive
+missing responses leave an unknown outcome for review. If the provider
+reuses an ID within the pair, `ambiguousReceipts` counts all affected
+receipts. They appear as `ambiguous` even if an earlier read reported
+delivery. Compare the provider's records against the original message
+keys before acting. Keep delivery paused until the outcome is known.
+
+A terminal observation stops polling. Later feedback needs the separate
+native callback integration. Neither command can send a message.
+
 ## Expired checkout recovery and order holds
 
 Hold and release resolve the human administrator before every command and replay.

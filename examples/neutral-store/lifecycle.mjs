@@ -507,7 +507,7 @@ if (command === 'refusals') {
   await markDisposable(args);
 } else if (command === 'settings' && args.slice(0, [...args, '--'].indexOf('--')).includes('--help')) {
   delegate(resolve(root, 'node_modules/.bin/openlup'), ['settings', ...args]);
-} else if (['checkout-recovery', 'order-evidence', 'activation-gaps', 'repair-activation', 'care', 'renewal', 'settings'].includes(command)) {
+} else if (['mail-status', 'mail-reconcile', 'checkout-recovery', 'order-evidence', 'activation-gaps', 'repair-activation', 'care', 'renewal', 'settings'].includes(command)) {
   const evidence = command === 'order-evidence';
   const repair = command === 'repair-activation';
   const gaps = command === 'activation-gaps';
@@ -551,7 +551,19 @@ if (command === 'refusals') {
       const connectionString = runtimeConnectionString(options.databaseUrl);
       if (!connectionString) throw new Error('starter_runtime_connection_required');
       const publicOrigin = config.publicOrigin ?? `http://127.0.0.1:${options.port}`;
-      if (command === 'checkout-recovery' || repair || gaps || evidence) {
+      if (command === 'mail-status' || command === 'mail-reconcile') {
+        const { reconcileStoreEmail } = await import('./host/email-status.ts');
+        const inspect = command === 'mail-status';
+        let read;
+        if (!inspect && env.OPENLUP_EMAIL_MODE === 'test') {
+          const { loadOwnedEmailModule } = await import('./host/native-composition.ts');
+          read = (await loadOwnedEmailModule().catch(() => undefined))?.readOwnedTestEmailStatus;
+        }
+        const result = await reconcileStoreEmail(connectionString, env, { inspect, read })
+          .catch(() => ({ kind: 'refused', code: 'email_status_unavailable' }));
+        process.stdout.write(JSON.stringify(result) + '\n');
+        if (result.kind === 'refused' || result.result?.failures) process.exitCode = 1;
+      } else if (command === 'checkout-recovery' || repair || gaps || evidence) {
         const { default: pg } = await import('pg');
         const pool = new pg.Pool({ connectionString });
         try {
@@ -650,7 +662,7 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
 } else {
-  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
+  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
   process.exitCode = 2;
 }
 

@@ -2158,6 +2158,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/email-status.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/fixture-actions.ts",
       "class": "public-output"
     },

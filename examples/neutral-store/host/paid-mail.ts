@@ -275,7 +275,9 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
       return parsed.success ? { ok: true, data: parsed.data }
         : { ok: false, outcome: { kind: 'discard', reason: 'invalid_payload' } };
     },
-    mapSendOutcome: outcome => outcome.ok ? { kind: 'processed' } : { kind: 'retry', reason: outcome.providerError ?? 'starter_paid_mail_unavailable' },
+    mapSendOutcome: outcome => outcome.ok
+      ? { kind: 'processed', detail: { email: input.delivery?.mode === 'test' ? 'accepted' : 'captured' } }
+      : { kind: 'retry', reason: outcome.providerError ?? 'starter_paid_mail_unavailable' },
   } satisfies Pick<CommerceEmailRuntime<Locale>, 'resolveLocale' | 'genericItemLabel' | 'formatMoney' | 'presentPaidOrder' | 'parseOutboxPayload' | 'mapSendOutcome'>;
   const registry = createOutboxDispatchRegistry({ uniqueRegistry, fulfillmentEnabled: false,
     extraHandlers: [createOutboxOrderPaidEmailHandler({ runtime, emailPort, recipientPort, linesPort,
