@@ -249,11 +249,11 @@ From the selected immutable checkout, use its recorded Node/npm toolchain:
 
 ```sh
 npm ci
-npm run pretest
 npm run oss:published-tree -- --policy
 npm run oss:published-tree -- --inventory
 npm run oss:published-tree -- --typecheck
 npm run test:unit
+npm run preflight -- --affected
 npm test
 npm run build
 ```

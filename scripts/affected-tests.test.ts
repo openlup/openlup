@@ -539,9 +539,9 @@ describe("affected-tests", () => {
     });
     expect(text).toContain("Base ref: origin/main");
     expect(text).toContain("scripts/ci-vitest-shard.test.ts [import-graph]");
-    expect(text).toContain("npx --no -- vitest run scripts/ci-vitest-shard.test.ts");
-    expect(text).not.toContain("npx --no -- vitest run packages/core/test/bundle.test.ts");
-    expect(text).toContain("npm --workspace @openlup/core run ci");
+    expect(text).toContain("npm test -- scripts/ci-vitest-shard.test.ts");
+    expect(text).not.toContain("npm test -- packages/core/test/bundle.test.ts");
+    expect(text).toContain("npm --workspace @openlup/core run test:smoke");
     expect(text).toContain("Separate-runner tests (1, not passed to root Vitest):");
 
     const hostedText = formatAffectedTestsText({
