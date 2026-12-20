@@ -102,21 +102,23 @@ export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, 
       if (options.reconcileChanges) {
         // Recheck this subscription, irrespective of how the scan page changed during binding.
         const current = (await db.query(`SELECT public.communications_notification_control_enabled($1::text[]) AS enabled,
-            public.dunning_lifecycle_recipient(s.client_id)=$2::jsonb AS same_recipient
+            public.dunning_lifecycle_recipient(s.client_id)=$2::jsonb AS same_recipient,
+            s.next_cycle_at=$6::timestamptz AS same_instant
           FROM public.subscriptions s
           JOIN LATERAL jsonb_to_record(CASE WHEN public.subscription_method_uses_recorded_refs(s.id)
             THEN public.subscription_method_health_read(s.id) ELSE
               (SELECT to_jsonb(m) FROM public.subscription_method_states m WHERE m.subscription_id=s.id)
             END) method(health_state text,narrow_activation_gap boolean) ON true
           WHERE s.id=$3::uuid AND s.client_id=$4::uuid AND s.status='active'
-            AND method.health_state=$5 AND NOT method.narrow_activation_gap AND s.next_cycle_at=$6::timestamptz
+            AND method.health_state=$5 AND NOT method.narrow_activation_gap
+            AND (s.next_cycle_at AT TIME ZONE 'UTC')::date=($6::timestamptz AT TIME ZONE 'UTC')::date
             AND s.next_cycle_at BETWEEN now()+make_interval(hours=>24*$7::integer) AND now()+make_interval(hours=>24*$8::integer)
             AND NOT EXISTS (SELECT 1 FROM public.subscription_dunning_cases d WHERE d.subscription_id=s.id AND d.status='open')`,
         [[templateSlug], JSON.stringify(recipient), row.subscription_id, row.client_id, row.health_state, renewalAt,
           policy.atRiskMinDays, policy.atRiskMaxDays])).rows[0];
         if (!current) { await suppress("method_risk_resolved"); continue; }
         if (current.enabled !== true) { await recordDisabled(); continue; }
-        if (current.same_recipient !== true) { result.skipped++; continue; }
+        if (current.same_recipient !== true || current.same_instant !== true) { result.requeued++; continue; }
       }
       const receipt = await options.delivery.send({ ...command, idempotencyKey: key });
       if (receipt.state !== "accepted" || !receipt.deliveryReference) { result.failed++; continue; }

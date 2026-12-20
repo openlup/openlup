@@ -43,6 +43,7 @@ export interface NativeLifecycleMessagesOptions {
   /** Optional sink notified when per-notice dispatch throws; never aborts the batch. */
   onError?(context: { source: NativeLifecycleNotice["source"]; id: string; subscriptionId: string }, error: unknown): void;
 }
+const recipientHash = (email: string) => createHash("sha256").update(email.trim().toLowerCase()).digest("hex");
 const aliases: Record<string, string> = {
   "subscription.customer_self_service.swap_base_line": "subscription.package_changed",
   "subscription.customer_self_service.update_base_mix": "subscription.package_changed",
@@ -275,7 +276,7 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
               );
             }
             const enabled = enabledBySlug.get(templateSlug);
-            const emailHash = recipient && createHash("sha256").update(recipient.email.trim().toLowerCase()).digest("hex");
+            const emailHash = recipient && recipientHash(recipient.email);
             const consentPurpose = source === "dunning" ? "subscription_dunning" : "transactional";
             let consent: unknown;
             if (recipient) {
@@ -326,19 +327,23 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
               [row.subscription_id, row.client_id, payload.pauseWindowId, payload.pauseEndsAt])).rows.length) {
               await suppress("pause_window_resolved"); continue;
             }
-            if (change) {
-              const current = await currentChange(db, row, kind);
-              if (!current) { await suppress("change_superseded"); continue; }
-              // Still relevant, but the next run must render the new facts under the same key.
-              if (!isDeepStrictEqual(change, current)) { result.requeued++; continue; }
-            }
-            // Rendering can span a contact edit, suppression or template shutdown.
-            if (options.reconcileChanges && !(await db.query(`SELECT 1
-              WHERE public.dunning_lifecycle_recipient($1::uuid)=$2::jsonb
-                AND public.communications_notification_control_enabled($3::text[])
-                AND public.communications_recipient_consent_state($4,$5::text[])='unknown'`,
-            [clientId, JSON.stringify(recipient), ["subscription", templateSlug], emailHash, [consentPurpose]])).rows.length) {
-              await refusePolicy(); continue;
+            if (options.reconcileChanges) {
+              const current = change && await currentChange(db, row, kind);
+              if (change && !current) { await suppress("change_superseded"); continue; }
+              // A real policy refusal takes precedence over refreshable rendering changes.
+              const contact = (await db.query(`SELECT public.dunning_lifecycle_recipient($1::uuid) AS recipient
+                WHERE public.communications_notification_control_enabled($2::text[])
+                  AND public.communications_recipient_consent_state($3,$4::text[])='unknown'`,
+              [clientId, ["subscription", templateSlug], emailHash, [consentPurpose]])).rows[0]?.recipient as typeof recipient | null;
+              const changed = !isDeepStrictEqual(contact, recipient);
+              if (!contact || (!reconciled && changed)) { await refusePolicy(); continue; }
+              // A new mailbox needs its own consent check and must always bind again.
+              if (contact.email !== recipient.email && (await db.query(
+                "SELECT public.communications_recipient_consent_state($1,$2::text[]) AS state",
+                [recipientHash(contact.email), [consentPurpose]])).rows[0]?.state !== "unknown") {
+                await refusePolicy(); continue;
+              }
+              if (changed || !isDeepStrictEqual(change, current)) { result.requeued++; continue; }
             }
             const receipt = await delivery.send({ ...command, idempotencyKey: key });
             if (receipt.state === "failed") {
