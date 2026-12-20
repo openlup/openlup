@@ -1,11 +1,66 @@
 import { createElement as h, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import type { OperationValue } from '../api.ts';
+import { act, createBrowserIdentifier, browserIdentifierUnavailable, uncertainAction, type OperationInput, type OperationValue } from '../api.ts';
 import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions } from './admin-extensions.ts';
 import { adminTarget, clearAdminTarget, attachDialogFocusTrap, callAdminOp, focusFirstInDialog, formatMinorMoney, isAbortedResult } from './api.ts';
 
 type CustomerListRow = OperationValue<'operator.customersList'>['customers'][number];
 type CustomerDetailPayload = OperationValue<'operator.customerDetail'>;
+
+type Subscription = CustomerDetailPayload['subscriptions'][number];
+type ChangeOperation = 'operator.subscriptionPause' | 'operator.subscriptionResume' | 'operator.subscriptionCancel' | 'operator.subscriptionNextDate';
+type Change = { [K in ChangeOperation]: { operation: K; input: OperationInput<K> } }[ChangeOperation];
+
+type PendingAction = 'busy' | (Change & { key: string });
+
+function retryLabel(change: Change, pl: boolean) {
+  switch (change.operation) {
+    case 'operator.subscriptionPause': return pl ? 'Wstrzymaj' : 'Pause';
+    case 'operator.subscriptionResume': return pl ? 'Wznów' : 'Resume';
+    case 'operator.subscriptionCancel': return pl ? 'Anuluj subskrypcję' : 'Cancel subscription';
+    case 'operator.subscriptionNextDate': return (pl ? 'Przesuń termin na ' : 'Shift next date to ') + change.input.nextCycleAt;
+  }
+}
+
+function SubscriptionControls({ sub, busy, locale, send }: {
+  sub: Subscription; busy: boolean; locale: Locale; send: (change: Change) => void;
+}) {
+  const pl = (locale as string) === 'pl';
+  const [reason, setReason] = useState('');
+  const [nextDate, setNextDate] = useState('');
+  const target = new Date(nextDate + 'Z');
+  const [confirmed, setConfirmed] = useState(false);
+  const input = { subscriptionId: sub.subscriptionId, revision: sub.revision, reason: reason.trim(), locale };
+  const disabled = busy || !input.reason;
+  const active = sub.status === 'active';
+  return h('div', { className: 'panel' },
+    h('p', null, `${sub.subscriptionId} · ${sub.status} · ${sub.cadenceDays} d · ${pl ? 'Następny cykl' : 'Next cycle'}: ${active && sub.nextCycleAt ? sub.nextCycleAt : '—'}`),
+    active || sub.status === 'paused' ? h('fieldset', { disabled: busy },
+      h('legend', null, pl ? 'Zmień subskrypcję' : 'Change subscription'),
+      h('label', null, pl ? 'Powód zmiany' : 'Reason for change', h('input', {
+        required: true, maxLength: 500, value: reason,
+        onChange: (e: { target: { value: string } }) => { setReason(e.target.value); setConfirmed(false); },
+      })),
+      h('div', { className: 'actions' },
+        h('button', { type: 'button', disabled,
+          onClick: () => send({ operation: active ? 'operator.subscriptionPause' : 'operator.subscriptionResume', input }),
+        }, active ? (pl ? 'Wstrzymaj' : 'Pause') : (pl ? 'Wznów' : 'Resume')),
+        active ? h('label', null, pl ? 'Nowa data i godzina (UTC)' : 'New date and time (UTC)', h('input', {
+          type: 'datetime-local', value: nextDate, onChange: (e: { target: { value: string } }) => setNextDate(e.target.value),
+        })) : null,
+        active ? h('button', { type: 'button', disabled: disabled || !Number.isFinite(target.getTime()),
+          onClick: () => send({ operation: 'operator.subscriptionNextDate', input: { ...input, nextCycleAt: target.toISOString() } }),
+        }, pl ? 'Przesuń termin' : 'Shift next date') : null,
+      ),
+      h('label', null, h('input', { type: 'checkbox', checked: confirmed,
+        onChange: (e: { target: { checked: boolean } }) => setConfirmed(e.target.checked),
+      }), pl ? 'Potwierdzam zakończenie kolejnych odnowień tej subskrypcji' : 'I confirm stopping future renewals for this subscription'),
+      h('button', { type: 'button', disabled: disabled || !confirmed,
+        onClick: () => send({ operation: 'operator.subscriptionCancel', input: { ...input, confirmed: true } }),
+      }, pl ? 'Anuluj subskrypcję' : 'Cancel subscription'),
+    ) : null,
+  );
+}
 
 export function CustomersView({
   locale,
@@ -22,10 +77,21 @@ export function CustomersView({
   const [detail, setDetail] = useState<CustomerDetailPayload | null>(null);
   const [newEmail, setNewEmail] = useState('');
   const [emailReason, setEmailReason] = useState('Customer requested correction');
-  const [nextDateIso, setNextDateIso] = useState('2027-02-15T12:00:00.000Z');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  const [busyCustomerId, setBusyCustomerId] = useState<string | null>(null);
-  const busy = detail !== null && busyCustomerId === detail.customer.customerId;
+  // A drawer can close or switch customers before an action returns.
+  const [pending, setPending] = useState<ReadonlyMap<string, PendingAction>>(new Map());
+  const action = detail ? pending.get(detail.customer.customerId) : undefined;
+  const busy = action === 'busy';
+  const retry = busy ? undefined : action;
+
+  function setCustomerAction(customerId: string, value?: PendingAction) {
+    setPending(current => {
+      const next = new Map(current);
+      if (value) next.set(customerId, value);
+      else next.delete(customerId);
+      return next;
+    });
+  }
   const mountedRef = useRef(true);
   const listAbortRef = useRef<AbortController | null>(null);
   const listSeqRef = useRef(0);
@@ -52,6 +118,7 @@ export function CustomersView({
     activeCustomerIdRef.current = null;
     clearAdminTarget();
     setDetail(null);
+    setStatusMsg(null);
   }, []);
 
   const isDrawerOpen = Boolean(detail);
@@ -95,6 +162,10 @@ export function CustomersView({
     if (clearStatus) {
       triggerFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setStatusMsg(null);
+      if (activeCustomerIdRef.current !== customerId) {
+        activeCustomerIdRef.current = null;
+        setDetail(null);
+      }
     }
     detailAbortRef.current?.abort();
     const controller = new AbortController();
@@ -116,9 +187,9 @@ export function CustomersView({
 
   async function submitEmailCorrection(event: FormEvent) {
     event.preventDefault();
-    if (!detail || busyCustomerId === detail.customer.customerId) return;
+    if (!detail || busy) return;
     const customerId = detail.customer.customerId;
-    setBusyCustomerId(customerId);
+    setCustomerAction(customerId, 'busy');
     try {
       const res = await callAdminOp('operator.customerCorrectEmail', {
         customerId,
@@ -139,36 +210,40 @@ export function CustomersView({
         await inspectCustomer(customerId, false);
       }
     } finally {
-      if (mountedRef.current) {
-        setBusyCustomerId(current => current === customerId ? null : current);
-      }
+      if (mountedRef.current) setCustomerAction(customerId, retry);
     }
   }
 
-  async function runSubMutation(
-    op: 'operator.subscriptionPause' | 'operator.subscriptionResume' | 'operator.subscriptionCancel' | 'operator.subscriptionNextDate',
-    subscriptionId: string,
-  ) {
-    if (!detail || busyCustomerId === detail.customer.customerId) return;
+  async function runSubMutation(change: Change, key = createBrowserIdentifier()) {
+    if (!detail || busy) return;
+    if (!key) { setStatusMsg(browserIdentifierUnavailable); return; }
     const customerId = detail.customer.customerId;
-    setBusyCustomerId(customerId);
+    setCustomerAction(customerId, 'busy');
     setStatusMsg(null);
+    let unresolved: PendingAction | undefined;
     try {
-      const res = op === 'operator.subscriptionNextDate'
-        ? await callAdminOp(op, { subscriptionId, nextCycleAt: nextDateIso, reason: 'Operator schedule shift', locale })
-        : await callAdminOp(op, { subscriptionId, reason: 'Operator support action', locale });
+      const res = await act(change.operation, change.input, key);
+      if (uncertainAction(res)) {
+        unresolved = { ...change, key };
+        return;
+      }
       if (!mountedRef.current || activeCustomerIdRef.current !== customerId) return;
       if (!res.ok) {
         if (res.code === 'operator_required') { onUnauthorized(); return; }
-        setStatusMsg(res.code);
+        const stale = res.code === 'starter_subscription_stale';
+        const payment = ['subscription_command_payment_blocked', 'subscription_lifecycle_payment_blocked', 'subscription_command_operation_busy'].includes(res.code);
+        const advice = stale ? (pl ? 'Sprawdź aktualny stan.' : 'Review the latest subscription.')
+          : payment ? (pl ? 'Sprawdź płatność oraz metodę płatności.' : 'Check the payment and saved method.')
+            : (pl ? 'Sprawdź stan i termin odnowienia.' : 'Check the status and renewal date.');
+        setStatusMsg(`${advice} (${res.code})`);
+        if (stale) await inspectCustomer(customerId, false);
         return;
       }
-      setStatusMsg((locale as string) === 'pl' ? 'Subskrypcja zaktualizowana.' : 'Subscription updated.');
+      setStatusMsg(res.value.updated ? (pl ? 'Subskrypcja zaktualizowana.' : 'Subscription updated.')
+        : (pl ? 'Termin bez zmian.' : 'Date unchanged.'));
       await inspectCustomer(customerId, false);
     } finally {
-      if (mountedRef.current) {
-        setBusyCustomerId(current => current === customerId ? null : current);
-      }
+      if (mountedRef.current) setCustomerAction(customerId, unresolved);
     }
   }
 
@@ -186,7 +261,7 @@ export function CustomersView({
       }),
       h('button', { type: 'submit' }, (locale as string) === 'pl' ? 'Szukaj' : 'Search'),
     ),
-    statusMsg ? h('p', { role: 'status' }, statusMsg) : null,
+    !detail && statusMsg ? h('p', { role: 'status' }, statusMsg) : null,
     h('ul', { 'data-testid': 'admin-customers-list' },
       rows.map(row => h('li', { key: row.customerId },
         `${row.email} (${row.firstName ?? ''} ${row.lastName ?? ''}) · subs: ${row.subscriptionCount} · orders: ${row.orderCount} `,
@@ -233,20 +308,17 @@ export function CustomersView({
           h('button', { type: 'submit', disabled: busy }, (locale as string) === 'pl' ? 'Zapisz e-mail i unieważnij sesje' : 'Correct email & revoke sessions'),
         ),
         h('h4', null, (locale as string) === 'pl' ? 'Subskrypcje' : 'Subscriptions'),
-        detail.subscriptions.map(sub => h('div', { key: sub.subscriptionId, className: 'panel' },
-          h('p', null, `${sub.subscriptionId} · ${sub.status} · cadence ${sub.cadenceDays}d · next: ${sub.status === 'active' && sub.nextCycleAt ? sub.nextCycleAt : '—'}`),
-          h('div', { className: 'actions' },
-            h('button', { type: 'button', disabled: busy, onClick: () => void runSubMutation('operator.subscriptionPause', sub.subscriptionId) }, 'Pause'),
-            h('button', { type: 'button', disabled: busy, onClick: () => void runSubMutation('operator.subscriptionResume', sub.subscriptionId) }, 'Resume'),
-            h('button', { type: 'button', disabled: busy, onClick: () => void runSubMutation('operator.subscriptionCancel', sub.subscriptionId) }, 'Cancel'),
-            h('input', {
-              type: 'text',
-              value: nextDateIso,
-              onChange: (e: { target: { value: string } }) => setNextDateIso(e.target.value),
-            }),
-            h('button', { type: 'button', disabled: busy, onClick: () => void runSubMutation('operator.subscriptionNextDate', sub.subscriptionId) }, 'Shift next date'),
-          ),
-        )),
+        statusMsg ? h('p', { role: 'status' }, statusMsg) : null,
+        retry ? h('div', null,
+          h('p', { role: 'status' }, pl ? 'Brak potwierdzenia. ' : 'No confirmation received. ',
+            retryLabel(retry, pl), ' · ', retry.input.subscriptionId, ' · ', retry.input.reason),
+          h('button', { type: 'button', onClick: () => void runSubMutation(retry, retry.key) },
+            pl ? 'Ponów to samo żądanie' : 'Retry same request'),
+        ) : null,
+        detail.subscriptions.map(sub => h(SubscriptionControls, {
+          key: sub.subscriptionId + sub.revision, sub, busy: busy || Boolean(retry), locale,
+          send: change => void runSubMutation(change),
+        })),
         h('h4', null, (locale as string) === 'pl' ? 'Zamówienia' : 'Recent orders'),
         h('ul', null,
           detail.orders.map(o => h('li', { key: o.orderId },

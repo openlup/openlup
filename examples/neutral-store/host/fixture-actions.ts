@@ -776,7 +776,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   });
   actions['operator.customerDetail'] = async () => success({
     customer: { customerId: fxClient1, principalId: fxClient1, email: fxCustomerEmail, firstName: 'Jan', lastName: 'Kowalski', phone: null, lifecycleStage: 'customer', createdAt: fxIso(-30) },
-    subscriptions: [{ subscriptionId: fxSub1, status: fxSubStatus, cadenceDays: config.offer.defaultCadenceDays, nextCycleAt: fxSubNextCycleAt }],
+    subscriptions: [{ subscriptionId: fxSub1, revision: digest(JSON.stringify([fxSub1, fxSubStatus, fxSubNextCycleAt])), status: fxSubStatus, cadenceDays: config.offer.defaultCadenceDays, nextCycleAt: fxSubNextCycleAt }],
     orders: fxOrdersData().map(o => ({ orderId: o.orderId, orderNumber: o.orderNumber, status: o.status, totalMinor: o.total.amountMinor, currency: o.total.currency, createdAt: o.createdAt })),
     consent: { marketingEmail: null },
   });
