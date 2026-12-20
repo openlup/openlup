@@ -191,7 +191,6 @@
     "host/staff.ts",
     "index.html",
     "installation/install.ts",
-    "installation/support.ts",
     "lifecycle",
     "lifecycle.mjs",
     "starter-upgrade.mjs",

@@ -1,4 +1,3 @@
-import { installSupportView } from './support.ts';
 import { readStarterDiagnostic, starterDiagnostic } from '../shared/refusals.ts';
 import { CheckoutRecoveryScheduleChangeBlockedError, installCheckoutRecoveryReminderSchedule, readCheckoutRecoveryReminderObservation } from '@openlup/platform/commerce/server';
 import { FulfillmentStockReplayConflictError } from '@openlup/platform/fulfillment';
@@ -353,7 +352,6 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
       throw installerRoleRequired();
     }
     if (!isDemonstrationMarker(target.marker)) throw demonstrationDatabaseRequired();
-    await connection.query(installSupportView(runtimeRole));
     const legacyDefinition = createCatalogProductTypeRegistry(fixtures.flatMap(({ pack }) =>
       (pack as CatalogPackInput).types)).resolve(starterCatalogueType);
     let legacyPack;

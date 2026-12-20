@@ -24,7 +24,7 @@ async function receipts(db: PoolClient, customer: string | null, id?: string) {
   const rows = (await db.query(`SELECT r.id AS "requestId", r.kind, r.entity_id AS "entityId",
     r.occurred_at, coalesce(d.kind,'pending') AS status,
     CASE WHEN d.id IS NULL THEN 'customer' ELSE 'operator' END AS actor
-    FROM public.starter_support_v1 r LEFT JOIN public.starter_support_v1 d
+    FROM public.customer_support_receipts() r LEFT JOIN public.customer_support_receipts() d
       ON d.client_id=r.client_id AND d.entity_id=r.id AND d.kind IN ('forwarded','declined')
     WHERE r.kind IN ('invoice','address','export','erasure')
       AND ($1::uuid IS NULL OR r.client_id=$1) AND ($2::uuid IS NULL OR r.id=$2)
@@ -45,7 +45,7 @@ export function submitRequest(pool: Pool, context: ActionContext, kind: string, 
       return refused('customer_session_required');
     const prior = (await db.query(`SELECT id, kind=$3 AND entity_id IS NOT DISTINCT FROM $4::uuid AND
         (details_digest IS NOT DISTINCT FROM sha256(convert_to(($5::jsonb)::text,'UTF8'))) AS matches
-      FROM public.starter_support_v1 WHERE client_id=$1 AND command_digest=sha256(convert_to($2,'UTF8'))
+      FROM public.customer_support_receipts() WHERE client_id=$1 AND command_digest=sha256(convert_to($2,'UTF8'))
       ORDER BY occurred_at,id LIMIT 1`, [customerRef, context.commandKey, kind, entity,
       invoice ? JSON.stringify(invoice.details) : null])).rows[0];
     if (prior && !prior.matches) return conflict();
@@ -89,8 +89,8 @@ export function operatorSupport(pool: Pool, authorize: (context: ActionContext) 
       if (action === 'list') return receipts(db, null, requestId);
       await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['starter.review:' + requestId.toLowerCase()]);
       const row = (await db.query(`SELECT r.client_id, c.principal_id, d.kind AS outcome
-        FROM public.starter_support_v1 r JOIN public.clients c ON c.id=r.client_id
-        LEFT JOIN public.starter_support_v1 d ON d.client_id=r.client_id AND d.entity_id=r.id AND d.kind IN ('forwarded','declined')
+        FROM public.customer_support_receipts() r JOIN public.clients c ON c.id=r.client_id
+        LEFT JOIN public.customer_support_receipts() d ON d.client_id=r.client_id AND d.entity_id=r.id AND d.kind IN ('forwarded','declined')
         WHERE r.id=$1 AND r.kind IN ('address','invoice','export','erasure')`, [requestId])).rows[0];
       if (!row?.principal_id) return refused('starter_support_not_found');
       if (row.outcome && row.outcome !== action) return conflict();

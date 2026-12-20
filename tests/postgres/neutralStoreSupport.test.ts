@@ -3,7 +3,6 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createDirectOperatorInvitationStore, createDirectOperatorIdentityDirectory } from '@openlup/platform/identity';
 import { createAccountMutationsTemplate, type AccountMutationsStore, type AccountMutationsTemplate } from './customerAccountMutations.fixture.js';
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from '../helpers/postgresContainer.js';
-import { installSupportView } from '../../examples/neutral-store/installation/support.ts';
 import { composePortalCapabilities } from '../../examples/neutral-store/host/e4-composition.ts';
 import { composeAdminPortalActions } from '../../examples/neutral-store/host/admin-composition.ts';
 import { staffBindings } from '../../examples/neutral-store/host/staff.ts';
@@ -21,9 +20,6 @@ beforeAll(async () => {
   template = await createAccountMutationsTemplate('separate', 'starter-support');
   db = await template.clone('support');
   if (db.installation.generation !== 'qualified-v2') throw new Error('qualified installation required');
-  const view = installSupportView(db.installation.runtimeLogin);
-  await db.migrator.query(view);
-  await db.migrator.query(view);
   for (const id of [principalRef, operatorRef]) await db.owner.query(
     'INSERT INTO public.platform_human_principals(principal_id,email) VALUES ($1,$2)', [id, id + '@example.invalid']);
   await db.owner.query(`INSERT INTO public.platform_human_memberships(principal_id, role, membership_state, membership_provenance, membership_accepted_at)
@@ -44,6 +40,13 @@ beforeAll(async () => {
   } finally { c.release(); }
 }, postgresSetupTimeoutMs);
 afterAll(async () => { await template?.close(); }, postgresTeardownTimeoutMs);
+
+it('can restart the migration runner after installing the support receipt reader', async () => {
+  expect((await db.runtime.query("SELECT has_table_privilege('public.customer_account_events','SELECT') AS raw, has_function_privilege('public.customer_support_receipts()', 'EXECUTE') AS receipts")).rows)
+    .toEqual([{ raw: false, receipts: true }]);
+  expect(await db.runner.apply()).toEqual({ applied: [] });
+  expect((await db.runner.status()).pending).toEqual([]);
+});
 
 it('replays a lost reply after review, refuses cross-account access and keeps request bodies private', async () => {
   const account = composePortalCapabilities(db.runtime, async () => false);

@@ -769,9 +769,9 @@ export function composeAdminPortalActions(input: {
       if (!operatorSchemas.privacyListRequestsInput.safeParse(payload).success) return refused('starter_input_invalid');
       const res = await pool.query(
         `SELECT r.id AS erasure_id, r.client_id AS subject_id, r.kind, r.occurred_at AS requested_at, NULL::timestamptz AS completed_at
-           FROM public.starter_support_v1 r
+           FROM public.customer_support_receipts() r
           WHERE r.kind IN ('export','erasure')
-            AND NOT EXISTS (SELECT FROM public.starter_support_v1 d WHERE d.entity_id=r.id AND d.client_id=r.client_id AND d.kind='declined')
+            AND NOT EXISTS (SELECT FROM public.customer_support_receipts() d WHERE d.entity_id=r.id AND d.client_id=r.client_id AND d.kind='declined')
             AND NOT EXISTS (SELECT FROM public.identity_privacy_erasures e WHERE e.client_id=r.client_id AND e.completed_at>=r.occurred_at)
           UNION ALL
           (SELECT erasure_id, COALESCE(client_id, principal_id), 'erasure', completed_at, completed_at

@@ -2386,10 +2386,6 @@
       "class": "public-output"
     },
     {
-      "path": "examples/neutral-store/installation/support.ts",
-      "class": "public-output"
-    },
-    {
       "path": "examples/neutral-store/lifecycle",
       "class": "public-output"
     },

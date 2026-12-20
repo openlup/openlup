@@ -55,9 +55,9 @@ open the queue. A support roster entry alone never grants admin access.
 ## Upgrade
 
 Apply the starter upgrade and run the installation service again as the
-installer. It refreshes the restricted starter_support_v1 view. A missing
-view blocks receipt reads and submission. Never grant the runtime role raw
-event access. Keep the view when rolling back clients so retries retain history.
+installer. The portable migration adds the restricted customer_support_receipts
+function. A missing function blocks receipt reads and submission. Never grant the runtime role raw
+event access. Keep the function when rolling back clients so retries retain history.
 
 For an existing owned client, compare owned/client/src/account.tsx with the
 managed template at templates/owned-client/unit/src/account.tsx. Copy the
