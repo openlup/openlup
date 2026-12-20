@@ -752,6 +752,7 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
     await stopHost();
     await owner.query(`CREATE ROLE recovery_reader LOGIN NOSUPERUSER NOINHERIT NOBYPASSRLS PASSWORD 'synthetic-conformance';
       GRANT USAGE ON SCHEMA public TO recovery_reader;
+      GRANT SELECT (id,payment_id) ON public.payment_provider_states TO recovery_reader;
       GRANT SELECT ON public.subscription_retry_obligations, public.subscription_retry_receipts, public.subscription_dunning_cases,
         public.subscription_cycles, public.commerce_settlement_intents, public.commerce_orders, public.commerce_order_items,
         public.subscription_activations, public.subscription_renewal_operations, public.subscription_cycle_preparations,
@@ -760,7 +761,7 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
         public.payment_simulator_attempts, public.subscription_renewal_outcomes TO recovery_reader;
       GRANT EXECUTE ON FUNCTION public.commerce_read_paid_order_money_v2(uuid) TO recovery_reader;`);
     // This disposable database holds only this installation's synthetic facts.
-    for (const table of ['payment_provider_attempts', 'payment_provider_attempt_evidence',
+    for (const table of ['payment_provider_states', 'payment_provider_attempts', 'payment_provider_attempt_evidence',
       'payment_refund_evidence', 'subscription_cycle_preparations']) {
       await owner.query(`CREATE POLICY fixture_read ON public.${table} FOR SELECT TO recovery_reader USING (true)`);
     }

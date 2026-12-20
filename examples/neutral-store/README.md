@@ -953,7 +953,11 @@ A payment retry and a message retry have separate clocks. A temporary delivery
 failure reschedules only the message. Before binding a repair link and again
 before sending, the worker checks the lease and current case. It skips a stale
 failure or exhaustion alert after payment, cancellation or a newer attempt.
-The host omits a retry date when the payment requires customer action. Once a
+A case has one exhaustion notice. A later failed replacement cannot reuse it.
+The host omits a native retry date when payment requires customer action or the
+installed database lacks `subscription_retry_decision`. If a pending failure
+message no longer matches the saved body, binding fails before transport.
+Check the case and delivery receipt before handling an expired lease. Once a
 transport accepts a message it cannot be recalled. Keep its idempotency key
 when reconciling a lost reply. Recovery uses one confirmation per case, subject
 to the existing recipient policy and freshness window.
@@ -966,8 +970,11 @@ with a dedicated read-only `pool` for the same installation and a trusted
 `scope` containing the installation, provider, mode and provider account.
 For a local simulation use `{ installation: 'demo', provider: 'sandbox', mode: 'test' }`.
 The host owns the pool. In addition to settlement reads, grant that reporting
-role read access to retry obligations, receipts and dunning cases and execution
-of `subscription_retry_decision`. Keep reporting access separate from the
+role read access to retry obligations, receipts and dunning cases, execution
+of `subscription_retry_decision` and `SELECT (id, payment_id)` on
+`public.payment_provider_states`. Include the corresponding rows in its read
+policy for that table, `payment_provider_attempts` and
+`payment_provider_attempt_evidence`. Keep reporting access separate from the
 storefront role. Ensure row-level policies permit this role to read all settlement
 evidence for the installation. A filtered result can conceal a refund. Test the
 role against a known refunded order before using the report.
@@ -982,7 +989,10 @@ read. Omit `includeRecovery` to keep the ordinary work list.
   The work list has a separate count and includes earlier preflight blocks.
   Match each `obligationId` to one renewal reference and one order.
 - Compare `recovery.pageTotals` with the returned `recovery.obligations` by
-  first failure cause, settlement channel, currency and state. Amounts are
+  first failure cause, settlement channel, currency and state. A webhook cause
+  comes from the verified, processed event for the original failed attempt.
+  Missing or mismatched evidence leaves the cause `unclassified`. A later
+  attempt or settlement does not change the first failure cause. Amounts are
   decimal strings in minor units. Age starts at the first decline. Each page
   reads one snapshot of at most 100 obligations. Refresh by replacing that page.
   This is offset paging. Concurrent changes may duplicate or omit obligations

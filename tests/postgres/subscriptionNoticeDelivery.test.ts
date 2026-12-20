@@ -1,6 +1,6 @@
 /** Native lifecycle delivery characterization through the installed restricted runtime. */
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createPostgresLifecycleMessages, type NativeLifecycleMessagesOptions, type NativeLifecycleNotice } from "@openlup/platform/subscriptions";
@@ -10,6 +10,8 @@ import { createPostgresMigrationRunner } from "../../server/adapters/postgres/mi
 import { qualifiedPostgresStartupOptions, type QualifiedPostgresInstallation } from "../../server/adapters/postgres/qualifiedInstall.js";
 import { closePostgres, runPostgresContainer, waitForPostgresTcpReady, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, type PostgresContainer } from "../helpers/postgresContainer.js";
 import { fixture as parcelFixture } from "../helpers/fulfillmentNative.js";
+import { createLifecycleNoticeHost } from "../../examples/neutral-store/host/lifecycle-notices.ts";
+import { createPrivateCapture } from "../../examples/neutral-store/host/private-capture.ts";
 import { composeAdminPortalActions } from "../../examples/neutral-store/host/admin-composition.ts";
 import { createSessions } from "../../examples/neutral-store/host/sessions.ts";
 import { configurations } from "../../examples/neutral-store/owned/store.config.ts";
@@ -228,7 +230,8 @@ it("reports one obligation per order across manual retry, cancellation and pendi
   expect(await report(100)).toEqual({ totalCount: current.totalCount, mode: "test", obligations: [], pageTotals: [] });
 });
 
-it("backs off a delivery independently and suppresses payment dates requiring customer action", async () => {
+it.each([true, false])("backs off a delivery independently and suppresses customer-action dates with decision installed=%s", async installed => {
+  const standalone = await failure();
   const f = await sandboxRenewal(admin);
   await prepareOriginal(admin, f);
   const failed = await call(runtime, "subscription_retry_apply_failure", [f.operation, randomUUID(), decline(0, new Date().toISOString(), "sca_required")]);
@@ -241,7 +244,11 @@ it("backs off a delivery independently and suppresses payment dates requiring cu
     messages.push(value);
     return { recipientReference: value.clientId, templateReference: value.templateSlug };
   } });
-  await worker.run();
+  // Hide only the optional function to exercise the supported predecessor path.
+  if (!installed) await admin.query("ALTER FUNCTION public.subscription_retry_decision RENAME TO fixture_hidden_decision");
+  try { await worker.run(); }
+  finally { if (!installed) await admin.query("ALTER FUNCTION public.fixture_hidden_decision RENAME TO subscription_retry_decision"); }
+  expect(messages.find(item => item.id === standalone.noticeId)?.payload.nextRetryAt).toBeTruthy();
   const mailed = await notice(opened.notificationId);
   expect(mailed).toMatchObject({ status: "queued", attempt_count: 1 });
   expect(mailed.scheduled_at.getTime()).toBeLessThan(Date.parse(failed.next_retry_at));
@@ -252,6 +259,69 @@ it("backs off a delivery independently and suppresses payment dates requiring cu
   expect(await call(runtime, "subscription_retry_read", [f.operation])).toMatchObject({
     next_retry_at: failed.next_retry_at, attempt_sequence: 0, retry_attempt: 1,
   });
+});
+
+it("withdraws the original exhaustion alert when the replacement fails on the same case", async () => {
+  const f = await sandboxRenewal(admin), original = await prepareOriginal(admin, f);
+  const at = new Date().toISOString();
+  await call(runtime, "subscription_retry_apply_failure", [f.operation, randomUUID(), decline(0, at, "hard_do_not_retry")]);
+  const open = () => call(runtime, "subscription_retry_open_case", [f.operation, "failed", "/repair"]);
+  const first = await open();
+  expect(await notice(first.notificationId)).toMatchObject({ notification_kind: "payment_expired", status: "queued" });
+  const hash = "b".repeat(64);
+  await call(runtime, "dunning_lifecycle_issue_recovery_token", [first.caseId, hash, "2099-01-01"]);
+  const token = (await admin.query("SELECT id FROM public.commerce_checkout_recovery_tokens WHERE token_hash=$1", [hash])).rows[0];
+  await admin.query("INSERT INTO public.subscription_method_states(subscription_id,health_state) VALUES($1,'healthy')", [f.subscription]);
+  const auth = await call(runtime, "subscription_retry_authorize_recovery", [f.operation, token.id, "method-1", "repair", at]);
+  await call(runtime, "subscription_retry_schedule_recovery", [f.operation, randomUUID(), auth.id, at]);
+  await call(runtime, "subscription_retry_prepare", [f.operation, randomUUID(), request({ ...f, original }), at]);
+  await call(runtime, "subscription_retry_apply_failure", [f.operation, randomUUID(), decline(1, at, "sca_required"), { backoffHours: [] }]);
+  expect(await open()).toMatchObject({ notificationId: first.notificationId, retryAttempt: 2 });
+  const bound: string[] = [];
+  await binding("UTC", accepted, { async bind(value) {
+    bound.push(value.id);
+    return { recipientReference: value.clientId, templateReference: value.templateSlug };
+  } }).run();
+  expect(bound).not.toContain(first.notificationId);
+  expect(await notice(first.notificationId)).toMatchObject({ status: "skipped" });
+});
+
+it("refuses a saved retry promise on lease reclaim if the method has become unavailable", async () => {
+  const f = await sandboxRenewal(admin);
+  await prepareOriginal(admin, f);
+  await call(runtime, "subscription_retry_apply_failure", [f.operation, randomUUID(), decline(0, new Date().toISOString())]);
+  const { notificationId } = await call(runtime, "subscription_retry_open_case", [f.operation, "failed", "/repair"]);
+  const key = `subscription-notice:dunning:${notificationId}`, directory = `.context/scratch/v/repair-${randomUUID()}`;
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  const capture = createPrivateCapture(directory);
+  const host = () => createLifecycleNoticeHost({ config: context.config, publicOrigin: "http://localhost:4319", capture, receipts,
+    async withTransaction(work) {
+      const db = await runtime.connect();
+      try { await db.query("BEGIN"); const result = await work(db); await db.query("COMMIT"); return result; }
+      catch (error) { await db.query("ROLLBACK"); throw error; }
+      finally { db.release(); }
+    },
+  });
+  const reclaim = async () => {
+    await admin.query("UPDATE public.subscription_dunning_notifications SET lease_expires_at=now()-interval '1 second' WHERE id=$1", [notificationId]);
+    const restarted = host();
+    await binding("UTC", restarted.delivery, restarted).run();
+  };
+  try {
+    const initial = host();
+    await binding("UTC", { ...initial.delivery, async send() { throw new Error("interrupted"); } }, initial).run();
+    const artifact = await capture.read(key);
+    const copy = context.config.renewal.notices;
+    expect(JSON.stringify(artifact).includes(copy.copy[copy.locale].retry)).toBe(true);
+    await admin.query("INSERT INTO public.subscription_method_states(subscription_id,health_state) VALUES($1,'method_missing')", [f.subscription]);
+    await reclaim();
+    expect(await receipts.readReceipt(key)).toBeNull();
+    expect(await notice(notificationId)).toMatchObject({ status: "sending", attempt_count: 2 });
+    await admin.query("UPDATE public.subscription_method_states SET health_state='healthy' WHERE subscription_id=$1", [f.subscription]);
+    await reclaim();
+    expect(await receipts.readReceipt(key)).toMatchObject({ state: "accepted" });
+    expect(JSON.stringify(await capture.read(key)) === JSON.stringify(artifact)).toBe(true);
+  } finally { await receipts.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
 // The longest case waits 4.1 seconds; the measured full matrix takes 18.43 seconds. Each case has a 30-second budget.

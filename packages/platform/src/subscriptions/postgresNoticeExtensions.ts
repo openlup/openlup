@@ -67,14 +67,14 @@ export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, 
   }
 }
 
-// Retain the prior notice contract on supported installations before the decision function.
+// Older installations can deliver a repair notice but cannot verify an automatic retry.
 export const decisionProbe = "EXISTS (SELECT FROM pg_catalog.pg_proc WHERE pronamespace='public'::regnamespace AND proname='subscription_retry_decision') AS decision_installed";
 
 // A lease protects the delivery command, not the underlying payment state.
 // Older standalone cases have no retry obligation. For native renewals also
 // fence the exact failed rung and its frozen schedule, including a new repair.
 export async function paymentNoticeCurrent(db: SubscriptionQueryExecutor, row: Record<string, unknown>) {
-  const route = row.decision_installed === true ? "public.subscription_retry_decision(o.id,now())->>'route'" : "'retry'::text";
+  const route = row.decision_installed === true ? "public.subscription_retry_decision(o.id,now())->>'route'" : "'manual'::text";
   return (await db.query(`SELECT n.id, CASE WHEN o.id IS NOT NULL AND n.recipient_kind='customer' THEN
       n.notification_kind='payment_failed' AND decision.route='retry'
         AND coalesce(o.renewal_quarantined_until<=o.next_retry_at,true)
@@ -96,6 +96,11 @@ export async function paymentNoticeCurrent(db: SubscriptionQueryExecutor, row: R
         AND (n.notification_kind<>'payment_expired' OR c.next_retry_at IS NULL)
         AND (o.id IS NULL OR (o.case_id=c.id AND c.status='open' AND o.state='waiting' AND i.status='failed'
           AND o.retry_attempt=c.retry_attempt AND o.next_retry_at IS NOT DISTINCT FROM c.next_retry_at
+          -- Exhaustion uses one attempt-zero notice per case, even after a
+          -- replacement fails. Only the first exhausted rung owns that notice.
+          AND (n.notification_kind<>'payment_expired' OR o.attempt_sequence=(
+            SELECT min(r.attempt_sequence) FROM public.subscription_retry_receipts r
+            WHERE r.obligation_id=o.id AND r.kind='failure' AND r.result->'next_retry_at'='null'::jsonb))
           AND (n.notification_kind<>'payment_failed' OR (o.next_retry_at IS NOT NULL AND
             (n.recipient_kind='operator' OR (n.payload->>'nextRetryAt')::timestamptz=o.next_retry_at)))
           AND decision.route IN ('retry','customer','manual')))

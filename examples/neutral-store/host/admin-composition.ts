@@ -47,12 +47,12 @@ export function composeAdminPortalActions(input: {
   pool: Pool;
   sessions: SessionStore;
   authorizeOperator: (context: ActionContext) => Promise<boolean>;
-  recoveryReporting?: RecoveryReporting;
   readStoreAdminActions?: () => readonly StoreAdminActionDescriptor[];
   inviteOperator?: (input: { actorPrincipalId: string; email: string; role: 'admin' | 'distributor' }) =>
     Promise<{ ok: true; principalId: string } | { ok: false; code: string }>;
   removeOperator?: OperatorInvitationStore['remove'];
   sandboxRetriesOnly?: boolean;
+  recoveryReporting?: RecoveryReporting;
   // Only enqueue after subscription_retry_prepare grants execute for this key.
   retryDunning?: (input: { operationId: string; prepareKey: string; expectedAttempt?: number; reason?: string }) => Promise<{ ok: true; status: string; queued: boolean } | { ok: false; code: string }>;
   issueReturnRefund?: (input: { returnRef: string; reason: string; amountMinor?: number }) => Promise<{ ok: true; status: string; refundedAmountMinor: number | null } | { ok: false; code: string }>;

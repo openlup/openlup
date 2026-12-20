@@ -107,7 +107,27 @@ export async function readRecoveryPage({ pool, scope }: RecoveryReporting, page:
   try {
     await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
     const { rows } = await db.query(`SELECT o.id, o.renewal_operation_id, o.order_id, o.cycle_id, o.settlement_intent_id,
-        i.amount_minor AS amount, i.currency_code, i.channel_key, first_failure.result->>'failure_class' AS failure_code,
+        i.amount_minor AS amount, i.currency_code, i.channel_key,
+        -- A later retry can change the active attempt and a late success can
+        -- change its status. Match only the original receipt's verified event.
+        CASE WHEN first_failure.input->>'reason'='provider_webhook_failed' THEN (
+          SELECT e.payload#>>'{openlupEvidence,refusal,code}'
+          FROM public.payment_provider_states s
+          JOIN public.payment_provider_attempts a ON a.settlement_intent_id=s.id AND a.payment_id=s.payment_id
+          JOIN public.payment_provider_attempt_evidence e ON e.settlement_intent_id=s.id AND e.payment_attempt_id=a.id
+            AND e.provider=a.provider AND e.provider_payment_id=a.provider_attempt_id
+          WHERE s.id=o.settlement_intent_id AND s.id::text=first_failure.input->>'paymentIntentId'
+            AND a.id::text=first_failure.input->>'paymentAttemptId' AND a.provider=first_failure.input->>'provider'
+            AND e.id::text=first_failure.input->>'evidenceKey' AND e.signature_verified AND e.processing_status='processed'
+            AND e.event_type='payment.failed' AND e.payload#>>'{openlupEvidence,kind}'='money'
+            AND e.payload#>>'{openlupEvidence,outcome}'='failed'
+            AND e.payload#>>'{openlupEvidence,fingerprint}'=e.event_fingerprint
+            AND e.payload#>>'{openlupEvidence,refusal,code}' IN ('hard_do_not_retry','mandate_dead','sca_required',
+              'fix_and_retry_customer_action','soft_retryable','soft_retry_delayed','indeterminate')
+            AND (first_failure.input->>'failureClass' IS NULL
+              OR first_failure.input->>'failureClass'=e.payload#>>'{openlupEvidence,refusal,code}')
+            AND (a.failure_class IS NULL OR a.failure_class=e.payload#>>'{openlupEvidence,refusal,code}')
+        ) ELSE first_failure.result->>'failure_class' END AS failure_code,
         greatest(0,floor(extract(epoch FROM now()-coalesce((first_failure.result->>'failed_at')::timestamptz,o.created_at)))) AS age,
         CASE WHEN c.status='paused' OR sc.status='skipped' THEN 'paused'
              WHEN c.status='cancelled' OR sc.status='cancelled' OR i.status='cancelled' THEN 'cancelled'
