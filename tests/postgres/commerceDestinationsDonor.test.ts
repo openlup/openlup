@@ -2,11 +2,11 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { Pool, type PoolClient } from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { runManagedCompatPostgres } from "../helpers/managedCompatPostgres.js";
+import { leaseManagedCompatPostgres } from "../helpers/managedCompatPostgres.js";
 import { closePostgres, waitForPostgresTcpReady, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, type PostgresContainer } from "../helpers/postgresContainer.js";
 let container: PostgresContainer | undefined, pool: Pool, db: PoolClient;
 beforeAll(async () => {
- container = await runManagedCompatPostgres({ name: `g3-donor-${process.pid}`, password: "synthetic-conformance" });
+ container = await leaseManagedCompatPostgres({ name: `g3-donor-${process.pid}`, password: "synthetic-conformance" });
  expect(await waitForPostgresTcpReady(container.connectionString)).toBe(true);
  pool = new Pool({ connectionString: container.connectionString.replace("postgres://postgres:", "postgres://supabase_admin:"), max: 1 });
  db = await pool.connect();

@@ -821,5 +821,5 @@ it("upgrades occupied v1 and retained v2 roots with exact legacy bytes and one p
       } finally { await restricted.end(); }
     }
     expect(await applicationRows()).toEqual(rows);
-  });
+  }, undefined, { isolated: true });
 }, postgresSetupTimeoutMs);

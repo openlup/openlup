@@ -6,7 +6,7 @@ import { assertManagedCommerceForward, batchedFunctionDefinitions, readReviewedF
 import { reviewedBatchPaths } from "../../scripts/reviewed-batch-rail.js";
 import { readManagedMigrationChain } from "../../scripts/public-ci-pgtap.mjs";
 import { closePostgres, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, waitForPostgresTcpReady, type PostgresContainer } from "../helpers/postgresContainer.js";
-import { runManagedCompatPostgres } from "../helpers/managedCompatPostgres.js";
+import { leaseManagedCompatPostgres } from "../helpers/managedCompatPostgres.js";
 
 const registry = readReviewedForwardRegistry(readFileSync("config/reviewed-platform-forwards.json"));
 const commerce = registry.managedCommerceForwards!;
@@ -20,7 +20,7 @@ let db: PoolClient;
 
 beforeAll(async () => {
   readManagedMigrationChain(process.cwd());
-  container = await runManagedCompatPostgres({ name: `starter-cadence-${process.pid}`, password: "synthetic-conformance" });
+  container = await leaseManagedCompatPostgres({ name: `starter-cadence-${process.pid}`, password: "synthetic-conformance" });
   expect(await waitForPostgresTcpReady(container.connectionString)).toBe(true);
   pool = new Pool({ connectionString: container.connectionString.replace("postgres://postgres:", "postgres://supabase_admin:"), max: 1 });
   db = await pool.connect();

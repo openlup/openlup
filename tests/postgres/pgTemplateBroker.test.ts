@@ -8,7 +8,7 @@ import { leaseFromEndpoint, startPgTemplateBroker } from "../helpers/pgTemplateB
 
 const describeIfDocker = (await dockerAvailable()) ? describe : describe.skip;
 
-it.each(["legacy", "qualified-admin", "qualified-v2", "qualified-v2-separate"] as const)("uses one control POST per socket for %s", async profile => {
+it.each(["legacy", "qualified-admin", "qualified-v2", "qualified-v2-separate", "managed-compat"] as const)("uses one control POST per socket for %s", async profile => {
   const requests: { path: string | undefined; socket: number }[] = [];
   let socketId = 0;
   let responseMode: "ok" | "refuse" | "reset" = "ok";
@@ -212,6 +212,37 @@ describeIfDocker("PostgreSQL template broker (cloning, isolation, ownership & dr
           await Promise.all([sepOwnerA.end(), sepPoolA.end(), sepPoolB.end(), sepRuntimeA.end(), sepRestoreA.end()]);
         }
         await Promise.all([sepA.release(), sepB.release()]);
+
+        // 5. Managed-compat profile: clones isolated databases with supabase.sql schemas,
+        // postgres + supabase_admin logins, pre-created NOLOGIN roles, and fails closed on password mutation.
+        const [mcA, mcB] = await Promise.all([
+          leaseFromEndpoint(broker, "managed-compat", "mcA"),
+          leaseFromEndpoint(broker, "managed-compat", "mcB"),
+        ]);
+        expect(broker.activeClusterCount()).toBe(4);
+        expect(mcA.dbName).not.toBe(mcB.dbName);
+        const mcPostgres = new Pool({ connectionString: mcA.ownerUrl });
+        const mcAdmin = new Pool({ connectionString: mcA.migrationUrl });
+        try {
+          const [pgUser, adminUser, schemas] = await Promise.all([
+            mcPostgres.query<{ current_user: string; rolsuper: boolean }>("SELECT current_user, rolsuper FROM pg_roles WHERE rolname = current_user"),
+            mcAdmin.query<{ current_user: string; rolsuper: boolean }>("SELECT current_user, rolsuper FROM pg_roles WHERE rolname = current_user"),
+            mcAdmin.query<{ nspname: string }>("SELECT nspname FROM pg_namespace WHERE nspname IN ('auth', 'extensions', 'storage', 'cron') ORDER BY nspname"),
+          ]);
+          expect(pgUser.rows[0]).toEqual({ current_user: "postgres", rolsuper: false });
+          expect(adminUser.rows[0]).toEqual({ current_user: "supabase_admin", rolsuper: true });
+          expect(schemas.rows.map(r => r.nspname)).toEqual(["auth", "cron", "extensions", "storage"]);
+        } finally {
+          await Promise.all([mcPostgres.end(), mcAdmin.end()]);
+        }
+        await mcA.release();
+        const mcMutate = new Pool({ connectionString: mcB.migrationUrl });
+        try {
+          await mcMutate.query("ALTER ROLE postgres PASSWORD 'mutated-witness-password'");
+        } finally {
+          await mcMutate.end();
+        }
+        await expect(mcB.release()).rejects.toThrow(/cluster_role_mutation_detected/);
       } finally {
         await broker.close();
       }
