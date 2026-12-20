@@ -6,7 +6,7 @@ import { delimiter, extname, join, posix, resolve } from 'node:path';
 import ts from 'typescript';
 import { afterEach, describe, expect, it } from 'vitest';
 import { PG_CLOSURE_AXES } from './agent-review-registry.mjs';
-import { ALL_WORKFLOW_SCOPES_TRUE, CONTROL_POSTGRES_SUITES, excludedToolingTests, isGlobalBailoutScript, loadPostgresSuiteClosures, NON_BAILOUT_SCRIPTS, PACKAGE_DOC_MD, PACKAGES_NON_DOC, parsePostgresSuiteClosures, PG_AXES, POSTGRES_SUITE_CLOSURES_PATH, resolveGitExecutable, ROOT_DOC_FILES, scopeFromEvent, scopeFromLocal, SHARED_INPUTS, TOOLING_INPUTS, workflowScopeFromEvent, workflowScopeFromPaths, writeTestScope, writeWorkflowScope } from './ci-test-scope.mjs';
+import { ALL_WORKFLOW_SCOPES_TRUE, CONTROL_POSTGRES_SUITES, excludedToolingTests, isGlobalBailoutScript, loadPostgresSuiteClosures, NON_BAILOUT_SCRIPTS, PACKAGE_DOC_MD, PACKAGES_NON_DOC, parsePostgresSuiteClosures, PG_AXES, POSTGRES_SUITE_CLOSURES_PATH, resolveGitExecutable, ROOT_DOC_FILES, scopeFromEvent, scopeFromLocal, SHARED_INPUTS, TOOLING_INPUTS, WORKFLOW_BLOB_S3_INPUTS, workflowScopeFromEvent, workflowScopeFromPaths, writeTestScope, writeWorkflowScope } from './ci-test-scope.mjs';
 
 const base = 'a'.repeat(40);
 const all = Object.keys(TOOLING_INPUTS).sort();
@@ -996,6 +996,32 @@ describe('PostgreSQL AST closure soundness', () => {
     expect(violations).toEqual([]);
   });
 
+  it('proves WORKFLOW_BLOB_S3_INPUTS covers the full AST closure and embedded script imports of objectStorageConformance.test.ts', () => {
+    const rootDir = process.cwd();
+    const { collectClosure } = createAstClosureScanner(rootDir);
+    const rootDocSet = new Set(ROOT_DOC_FILES);
+    const isGlobalBailout = (dep: string) => {
+      if (!dep.endsWith('/') && !dep.includes('/') && !rootDocSet.has(dep)) return true;
+      if (dep.split('/').some(seg => seg.startsWith('.'))) return true;
+      if (isGlobalBailoutScript(dep)) return true;
+      return SHARED_INPUTS.some(shared => covers(shared, dep));
+    };
+    const deps = collectClosure('server/adapters/s3/objectStorageConformance.test.ts', { stopAtPackages: false, followScripts: true });
+    const missing = deps.filter(dep => !isGlobalBailout(dep) && !WORKFLOW_BLOB_S3_INPUTS.some(input => covers(input, dep)));
+    expect(missing).toEqual([]);
+    // Verify embedded plain-Node script imports stay within WORKFLOW_BLOB_S3_INPUTS.
+    const scriptSource = readFileSync(resolve(rootDir, 'server/adapters/s3/objectStorageConformanceScript.mjs'), 'utf8');
+    const embeddedImports = [...scriptSource.matchAll(/from\s+["']([^"']+)["']/gu)].map(match => match[1]!);
+    expect(embeddedImports.length).toBeGreaterThan(0);
+    for (const spec of embeddedImports) {
+      if (spec.startsWith('node:')) continue;
+      expect(
+        spec.startsWith('@openlup/platform/') || spec.startsWith('@openlup/core/') || spec.startsWith('./server/adapters/s3/'),
+        `embedded S3 conformance import ${spec} must stay within WORKFLOW_BLOB_S3_INPUTS`,
+      ).toBe(true);
+    }
+  });
+
   it('retains the neutral-store PostgreSQL suites for client-unit edits within the starter scope', () => {
     const clientUnit = 'examples/neutral-store/client-unit.mjs';
     const starterEdit = excludedToolingTests([clientUnit]);
@@ -1129,6 +1155,7 @@ describe('workflow scope gate (--workflow-outputs)', () => {
     run_managed_services: false,
     run_reference_build: false,
     run_package_gates: false,
+    run_blob_s3: false,
     run_install_browser: false,
     run_install_pack: false,
   };
@@ -1189,6 +1216,19 @@ describe('workflow scope gate (--workflow-outputs)', () => {
       run_package_gates: true,
       run_install_pack: true,
     });
+    expect(workflowScopeFromPaths(['server/adapters/s3/transferObjectSource.ts'])).toEqual({
+      ...allFalse,
+      run_reference_build: true,
+      run_package_gates: true,
+      run_blob_s3: true,
+      run_install_pack: true,
+    });
+    for (const path of ['scripts/agent-context/evaluate.mjs', 'scripts/agent-context/matrix-exit.mjs']) {
+      expect(workflowScopeFromPaths([path]), path).toEqual({
+        ...allFalse,
+        run_install_pack: true,
+      });
+    }
     for (const path of [
       'db/platform/migrations/20990101000000_example.sql',
       'docs/platform/communications-conformance.mjs',
@@ -1214,6 +1254,16 @@ describe('workflow scope gate (--workflow-outputs)', () => {
       run_managed_services: false,
       run_reference_build: true,
       run_package_gates: true,
+      run_blob_s3: true,
+      run_install_browser: true,
+      run_install_pack: true,
+    });
+    expect(workflowScopeFromPaths(['packages/ui/src/index.ts'])).toEqual({
+      run_pgtap: false,
+      run_managed_services: false,
+      run_reference_build: true,
+      run_package_gates: true,
+      run_blob_s3: false,
       run_install_browser: true,
       run_install_pack: true,
     });
@@ -1222,6 +1272,7 @@ describe('workflow scope gate (--workflow-outputs)', () => {
       run_managed_services: false,
       run_reference_build: false,
       run_package_gates: true,
+      run_blob_s3: false,
       run_install_browser: false,
       run_install_pack: true,
     });
@@ -1230,6 +1281,7 @@ describe('workflow scope gate (--workflow-outputs)', () => {
       run_managed_services: false,
       run_reference_build: false,
       run_package_gates: true,
+      run_blob_s3: false,
       run_install_browser: true,
       run_install_pack: true,
     });
@@ -1238,19 +1290,28 @@ describe('workflow scope gate (--workflow-outputs)', () => {
       run_managed_services: false,
       run_reference_build: true,
       run_package_gates: true,
+      run_blob_s3: false,
       run_install_browser: true,
       run_install_pack: true,
     });
-    for (const path of ['examples/neutral-store/host/server.ts', 'tests/helpers/postgresContainer.ts']) {
-      expect(workflowScopeFromPaths([path]), path).toEqual({
-        run_pgtap: false,
-        run_managed_services: false,
-        run_reference_build: false,
-        run_package_gates: true,
-        run_install_browser: true,
-        run_install_pack: true,
-      });
-    }
+    expect(workflowScopeFromPaths(['examples/neutral-store/host/server.ts'])).toEqual({
+      run_pgtap: false,
+      run_managed_services: false,
+      run_reference_build: false,
+      run_package_gates: true,
+      run_blob_s3: false,
+      run_install_browser: true,
+      run_install_pack: true,
+    });
+    expect(workflowScopeFromPaths(['tests/helpers/postgresContainer.ts'])).toEqual({
+      run_pgtap: false,
+      run_managed_services: false,
+      run_reference_build: false,
+      run_package_gates: true,
+      run_blob_s3: true,
+      run_install_browser: true,
+      run_install_pack: true,
+    });
     for (const path of ['tests/postgres/m14ReleasedSchemaUpgrade.proof.ts', 'tests/postgres/m14ReleasedSchemaUpgradeChild.ts',
       'examples/storefront-fixture-ui/main.jsx', 'examples/storefront-fixture-ui/storefront.spec.js']) {
       expect(workflowScopeFromPaths([path]), path).toEqual({
@@ -1367,6 +1428,7 @@ describe('workflow scope gate (--workflow-outputs)', () => {
       'run_managed_services=false',
       'run_reference_build=false',
       'run_package_gates=false',
+      'run_blob_s3=false',
       'run_install_browser=false',
       'run_install_pack=false',
       '',
@@ -1389,6 +1451,7 @@ describe('workflow scope gate (--workflow-outputs)', () => {
       'run_managed_services=false',
       'run_reference_build=false',
       'run_package_gates=true',
+      'run_blob_s3=false',
       'run_install_browser=false',
       'run_install_pack=true',
       '',
@@ -1401,10 +1464,18 @@ describe('workflow scope gate (--workflow-outputs)', () => {
       'run_managed_services=true',
       'run_reference_build=true',
       'run_package_gates=true',
+      'run_blob_s3=true',
       'run_install_browser=true',
       'run_install_pack=true',
       '',
     ].join('\n'));
+
+    // Every declared WORKFLOW_BLOB_S3_INPUTS entry exists and triggers run_blob_s3.
+    for (const entry of WORKFLOW_BLOB_S3_INPUTS) {
+      expect(existsSync(resolve(process.cwd(), entry.replace(/\/$/u, ''))), entry).toBe(true);
+      const sample = entry.endsWith('/') ? `${entry}probe.ts` : entry;
+      expect(workflowScopeFromPaths([sample]).run_blob_s3, entry).toBe(true);
+    }
 
     expect(() => execFileSync(process.execPath, [resolve(process.cwd(), 'scripts/ci-test-scope.mjs'), '--workflow-outputs', 'extra'], {
       cwd,
