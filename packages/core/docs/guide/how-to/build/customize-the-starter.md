@@ -927,14 +927,14 @@ Bundle cards require `offer.purchaseSelectionVersion = 2` in
 `owned/store.config.ts`. Setting `offer.bundleSales = false` hides all cards.
 
 In the managed client, add `productBundleCodes?(sku: string): readonly string[]`
-to `CustomizationFragments` in `owned/fragments.ts`. Implement the method in the
-same file on the exported `fragments` object. For example, if you have already
-configured a `PAIR` card containing `ITEM-01`, use this method.
+to `CustomizationFragments` in `owned/fragments.ts`. If you configured a `PAIR`
+card containing `ITEM-01`, define this function above the exported `fragments`
+object. Add `productBundleCodes,` before `offerIntro(context)` inside that object.
 
 ```ts
-productBundleCodes(sku) {
+function productBundleCodes(sku: string): readonly string[] {
   return sku === 'ITEM-01' ? ['PAIR'] : [];
-},
+}
 ```
 
 The method selects visible cards from `offer.bundleOffers`. It leaves the
