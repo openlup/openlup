@@ -306,7 +306,7 @@ function mergeGroupFixture() {
   };
   // Attempt 1 had mechanical checks green and native-review failed; attempt 2 reran native-review to green.
   const jobs = [
-    ...["dco", "typecheck", "install-proof", "test", "self-check", "gitleaks", "pgtap"].map((name, idx) => ({
+    ...["scope-gate", "dco", "typecheck", "install-proof", "test", "self-check", "gitleaks", "pgtap"].map((name, idx) => ({
       id: idx + 1, run_id: run.id, run_attempt: 1, name, head_sha: prHeadSha, status: "completed", conclusion: "success",
     })),
     { id: 50, run_id: run.id, run_attempt: 1, name: "native-review", head_sha: prHeadSha, status: "completed", conclusion: "failure" },
@@ -522,6 +522,19 @@ describe("exact-tree merge_group reuse", () => {
         runGit: (args: string[]) => (args[0] === "rev-list" ? `${merge} ${base}\n` : `${tree}\n`),
       });
       expect(bad).toBe(false);
+
+      // Refuses when parent1_sha drifted from event.pull_request.base.sha.
+      const driftedBase = writePrTestedTree({
+        outputPath: join(dir, "drifted-base.json"),
+        eventName: "pull_request",
+        event: {
+          number: 42,
+          repository: { id: 1376035358, full_name: "openlup/openlup", private: false },
+          pull_request: { number: 42, base: { sha: "0".repeat(40) }, head: { sha: head } },
+        },
+        runGit: (args: string[]) => (args[0] === "rev-list" ? `${merge} ${base} ${head}\n` : `${tree}\n`),
+      });
+      expect(driftedBase).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -593,6 +606,7 @@ describe("exact-tree merge_group reuse", () => {
       ancestorOk = true,
     } = {}) => {
       const f = mergeGroupFixture();
+      f.state.prTreePayload.pr_base_sha = oldMain;
       f.state.prTreePayload.parent1_sha = oldMain;
       f.state.prTreePayload.tested_tree_sha = oldTestedTree;
       if (includeManaged) {
@@ -717,6 +731,33 @@ describe("exact-tree merge_group reuse", () => {
     // Exact-tree match still returns ALL_REUSE_LANES.
     const exact = mergeGroupFixture();
     expect(await resolveReuseLanes(exact.input)).toEqual(ALL_REUSE_LANES);
+
+    // Fails closed if pr_base_sha !== parent1_sha (PR scope-gate diffed an older base than parent1_sha).
+    const baseDrift = makeMovedFixture(["M", "docs/platform/README.md"]);
+    baseDrift.state.prTreePayload.pr_base_sha = "6".repeat(40);
+    expect(await completedPullRequestLanesForMergeGroup(baseDrift.input)).toEqual(NO_REUSE_LANES);
+
+    // Fails closed if a tree-bound check or optional lane ran on a higher run_attempt than scope-gate
+    // (partial "Re-run failed jobs" could have checked out a moved refs/pull/N/merge tree).
+    const retriedPgtap = makeMovedFixture(["M", "docs/platform/README.md"]);
+    retriedPgtap.state.jobs.push({
+      id: 70, run_id: retriedPgtap.state.run.id, run_attempt: 2, name: "pgtap",
+      head_sha: retriedPgtap.state.pr.head.sha, status: "completed", conclusion: "success",
+    });
+    expect(await completedPullRequestLanesForMergeGroup(retriedPgtap.input)).toEqual(NO_REUSE_LANES);
+
+    const retriedManaged = makeMovedFixture(["M", "docs/platform/README.md"]);
+    retriedManaged.state.jobs.push({
+      id: 71, run_id: retriedManaged.state.run.id, run_attempt: 2, name: "managed-services",
+      head_sha: retriedManaged.state.pr.head.sha, status: "completed", conclusion: "success",
+    });
+    expect(await completedPullRequestLanesForMergeGroup(retriedManaged.input)).toEqual({
+      reuse: false,
+      reuse_install_proof: true,
+      reuse_managed_services: false,
+      reuse_pgtap: true,
+      reuse_blob_s3: true,
+    });
   });
 
   it("blocks partial reuse on real-git 3-way rename propagation and stacked-PR revert merge-base shifts", async () => {

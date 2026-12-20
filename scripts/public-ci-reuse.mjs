@@ -153,6 +153,7 @@ export function writePrTestedTree({
     return skip('HEAD is not a two-parent pull_request merge commit');
   }
   const [mergeCommitSha, parent1Sha, parent2Sha] = parents;
+  if (parent1Sha !== prBaseSha) return skip('HEAD first parent does not match pull request base SHA');
   if (parent2Sha !== prHeadSha) return skip('HEAD second parent does not match pull request head SHA');
   if (!SHA.test(testedTreeSha)) return skip('invalid HEAD tree SHA');
   const record = {
@@ -388,9 +389,10 @@ function parseNameStatusDiff(raw) {
   return { paths, hasDeletion };
 }
 
-function laneCompletedInPr(jobs, name) {
+function laneCompletedInPr(jobs, name, expectedAttempt) {
   const matches = jobs.filter(job => job.name === name);
   const maxAttempt = matches.reduce((attempt, job) => Math.max(attempt, job.run_attempt), 0);
+  if (maxAttempt !== expectedAttempt) return false;
   const selected = matches.filter(job => job.run_attempt === maxAttempt);
   if (selected.length !== 1) return false;
   const job = selected[0];
@@ -523,9 +525,21 @@ export async function completedPullRequestLanesForMergeGroup({
       || new Set(jobs.map(job => job.id)).size !== jobs.length) {
       throw new ReuseEvidenceError('pull_request jobs metadata is invalid or duplicated', false);
     }
+    const scopeMatches = jobs.filter(job => job.name === 'scope-gate');
+    const scopeAttempt = scopeMatches.reduce((attempt, job) => Math.max(attempt, job.run_attempt), 0);
+    const scopeSelected = scopeMatches.filter(job => job.run_attempt === scopeAttempt);
+    if (scopeSelected.length !== 1) throw new ReuseEvidenceError('missing or duplicate pull_request check scope-gate', false);
+    const scopeJob = scopeSelected[0];
+    if (scopeJob.status !== 'completed') throw new ReuseEvidenceError(`pull_request check scope-gate status is ${shortStatus(scopeJob.status)}`, false);
+    if (scopeJob.conclusion !== 'success') throw new ReuseEvidenceError(`pull_request check scope-gate conclusion is ${shortStatus(scopeJob.conclusion)}`, false);
     for (const name of PR_CHECKS) {
       const matches = jobs.filter(job => job.name === name);
       const maxAttempt = matches.reduce((attempt, job) => Math.max(attempt, job.run_attempt), 0);
+      // Only native-review (which checks out ref: main and is rerun by ci-receipt-rerun) may pass
+      // on a different attempt than scope-gate; every tree-bound check must share scope-gate's attempt.
+      if (name !== 'native-review' && maxAttempt !== scopeAttempt) {
+        throw new ReuseEvidenceError(`pull_request check ${name} run_attempt differs from scope-gate`, false);
+      }
       const selected = matches.filter(job => job.run_attempt === maxAttempt);
       if (selected.length !== 1) throw new ReuseEvidenceError(`missing or duplicate pull_request check ${name}`, false);
       const job = selected[0];
@@ -563,6 +577,7 @@ export async function completedPullRequestLanesForMergeGroup({
       || payload.pr_head_sha !== prHeadSha
       || payload.parent2_sha !== prHeadSha
       || !SHA.test(payload.parent1_sha ?? '')
+      || payload.pr_base_sha !== payload.parent1_sha
       || !SHA.test(payload.tested_tree_sha ?? '')) {
       throw new ReuseEvidenceError('pr-tested-tree does not match merge_group base_sha, PR head or tree', false);
     }
@@ -611,9 +626,9 @@ export async function completedPullRequestLanesForMergeGroup({
           && !combinedScope.run_package_gates
           && !combinedScope.run_reference_build
           && !combinedScope.run_install_browser,
-        reuse_managed_services: !combinedScope.run_managed_services && laneCompletedInPr(jobs, 'managed-services'),
+        reuse_managed_services: !combinedScope.run_managed_services && laneCompletedInPr(jobs, 'managed-services', scopeAttempt),
         reuse_pgtap: !combinedScope.run_pgtap,
-        reuse_blob_s3: !combinedScope.run_blob_s3 && laneCompletedInPr(jobs, 'blob-s3'),
+        reuse_blob_s3: !combinedScope.run_blob_s3 && laneCompletedInPr(jobs, 'blob-s3', scopeAttempt),
       };
       const anyReused = decision.reuse_install_proof
         || decision.reuse_managed_services

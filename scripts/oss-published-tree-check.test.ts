@@ -786,7 +786,7 @@ describe("complete public CI", () => {
     expect(command).toBeTruthy();
     const cases: WorkflowCase[] = [];
     for (const reuseResult of ["success", "skipped", "failure"]) {
-      for (const [reuse, reuseInstallProof] of [["true", "true"], ["false", "true"], ["false", "false"], ["", ""]] as const) {
+      for (const [reuse, reuseInstallProof] of [["true", "true"], ["true", "false"], ["false", "true"], ["false", "false"], ["", ""]] as const) {
         for (const packed of ["success", "failure", "skipped"]) {
           for (const pkgs of ["success", "failure", "skipped"]) {
             for (const brw of ["success", "failure", "skipped"]) {
@@ -1034,7 +1034,7 @@ describe("the workflow stays in step with what it claims to run", () => {
   it("allows only expensive main-push and exact-tree merge-group work to reuse verified proof", () => {
     const gate = workflowJob("reuse-gate");
     expect(gate).toContain("    if: ${{ github.event.repository.private == false && (github.event_name == 'push' || github.event_name == 'merge_group') }}\n");
-    expect(gate).toContain("    outputs:\n      reuse: ${{ steps.reused.outputs.reuse }}\n");
+    expect(gate).toContain("    outputs:\n      reuse: ${{ steps.reused.outputs.reuse }}\n      reuse_install_proof: ${{ steps.reused.outputs.reuse_install_proof }}\n      reuse_managed_services: ${{ steps.reused.outputs.reuse_managed_services }}\n      reuse_pgtap: ${{ steps.reused.outputs.reuse_pgtap }}\n      reuse_blob_s3: ${{ steps.reused.outputs.reuse_blob_s3 }}\n");
     expect(gate).toContain("id: reused\n");
     expect(gate).toContain("run: node scripts/public-ci-reuse.mjs\n");
     expect(gate).toContain("fetch-depth: 0\n");

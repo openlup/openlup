@@ -346,10 +346,14 @@ only with successful exact-commit merge-group evidence; on merge groups, all hea
 only when the PR's latest `pull_request` run succeeded on the exact same Git tree and
 unchanged `main` base parent (proven via the per-run `pr-tested-tree` artifact) and touched
 no CI or reuse control files. When `main` advanced cleanly after the PR's green `pull_request`
-run without touching CI/reuse files, `reuse-gate` evaluates the `parent1..base` diff with the
-fail-closed workflow scope oracle so independent heavy lanes whose inputs did not change
-(`install-proof`, `managed-services`, `pgtap`, `blob-s3`) may be reused while `typecheck`,
-`self-check`, and all root `test-full-shard` runners still execute on the new merged tree. Event-bound cheap checks (`dco`, `self-check`, `gitleaks`,
+run (where `pr_base_sha` matched `parent1_sha` and every tree-bound PR check shared
+`scope-gate`'s `run_attempt`), `reuse-gate` reconstructs the PR tested tree via
+`git merge-tree --write-tree --no-messages`, verifies it equals `tested_tree_sha`, and
+evaluates the union of `parent1..base` and `tested_tree_sha..checkoutTree` (treating both `D`
+and `T` as deletions) with the fail-closed workflow scope oracle so independent heavy lanes
+whose inputs did not change and whose PR job completed on that attempt (`install-proof`,
+`managed-services`, `pgtap`, `blob-s3`) may be reused while `typecheck`, `self-check`, and all
+root `test-full-shard` runners still execute on the new merged tree. Event-bound cheap checks (`dco`, `self-check`, `gitleaks`,
 `native-review`) always run, and the six required context names and native-review dependencies stay fixed.
 
 `install-packages` runs the shared package gate after both reference-profile builds,
