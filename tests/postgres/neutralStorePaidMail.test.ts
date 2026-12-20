@@ -509,15 +509,15 @@ it('the paid artifact preserves atomic bytes and refuses corrupt identities with
 });
 
 
-async function realPurchase(directory: string, owned: StoreConfig): Promise<string> {
+async function realPurchase(directory: string, owned: StoreConfig, captureDirectory?: string): Promise<string> {
   const script = `
     import {readFileSync} from 'node:fs';
     import {randomUUID,createHash} from 'node:crypto';
     import {composeNativeBindings} from ${JSON.stringify(new URL('../../examples/neutral-store/host/native-composition.ts', import.meta.url).href)};
     import {createOriginPolicy} from ${JSON.stringify(new URL('../../examples/neutral-store/host/origin-policy.ts', import.meta.url).href)};
     import {dispatchAction} from ${JSON.stringify(new URL('../../examples/neutral-store/host/bindings.ts', import.meta.url).href)};
-    const {url,config}=JSON.parse(readFileSync(0,'utf8'));
-    const bindings=await composeNativeBindings(url,createOriginPolicy(config,4319),config);
+    const {url,config,captureDirectory}=JSON.parse(readFileSync(0,'utf8'));
+    const bindings=await composeNativeBindings(url,createOriginPolicy(config,4319),config,undefined,undefined,{captureDirectory});
     const context=()=>({config,commandKey:randomUUID(),actor:{customerRef:null,operatorRef:null,
       requesterKey:createHash('sha256').update(randomUUID()).digest('hex'),requestOrigin:'http://localhost:4319'}});
     try {
@@ -529,8 +529,15 @@ async function realPurchase(directory: string, owned: StoreConfig): Promise<stri
           lines:[{sku:config.offer.products[0].sku,quantity:1}]}};
       const reviewed=await dispatchAction(bindings,'offer.validate',input,context());
       if(!reviewed.ok) throw new Error('paid_mail_purchase_quote_'+reviewed.code);
-      const created=await dispatchAction(bindings,'checkout.create',{...input,expectedTotal:reviewed.value.expectedTotal},context());
+      const session=context();
+      const create=()=>dispatchAction(bindings,'checkout.create',{...input,expectedTotal:reviewed.value.expectedTotal},session);
+      const created=await create();
       if(!created.ok) throw new Error('paid_mail_purchase_create_'+created.code);
+      if(captureDirectory){
+        const replay=await create();
+        if(!replay.ok || replay.value.orderRef!==created.value.orderRef || !replay.replayed)
+          throw new Error('paid_mail_purchase_replay_failed');
+      }
       const paid=await dispatchAction(bindings,'payment.simulate',{
         orderRef:created.value.orderRef,token:created.value.token,outcome:'captured'},context());
       if(!paid.ok || paid.value.status!=='paid') throw new Error('paid_mail_purchase_settlement_required');
@@ -551,7 +558,7 @@ async function realPurchase(directory: string, owned: StoreConfig): Promise<stri
         fail(new Error(named?.[1] ?? 'paid_mail_purchase_failed'));
       } else done(JSON.parse(output).orderId);
     });
-    child.stdin.end(JSON.stringify({ url: runtimeUrl, config: owned }));
+    child.stdin.end(JSON.stringify({ url: runtimeUrl, config: owned, captureDirectory }));
   });
 }
 
@@ -588,5 +595,110 @@ it.each(['settlement first', 'paid first'] as const)('a real purchase captures o
       .toEqual({ status: 'pending', attempts: 0, processed_at: null });
     expect(await host.run()).toMatchObject({ claimed: 0, processed: 0 });
     expect(await readdir(mailbox)).toHaveLength(1);
+  });
+}, 10_000);
+
+it('routes actual customer and operator codes to the guarded inbox, expires codes, then runs the scheduled receipt once', async () => {
+  const { composeNativeBindings } = await import('../../examples/neutral-store/host/native-composition.ts');
+  const { createOriginPolicy } = await import('../../examples/neutral-store/host/origin-policy.ts');
+  const { runScheduledRenewal } = await import('../../examples/neutral-store/host/scheduled-renewal.ts');
+  const { createPostgresOperatorIdentityStore } = await import('@openlup/platform/identity');
+  const f = await fixture('paid'), store = config();
+  store.supportEmail = 'help@example.test';
+  const operators = createPostgresOperatorIdentityStore({ connectionString: runtimeUrl });
+  try { await operators.bootstrapFirstAdministrator({ email: f.email }); } finally { await operators.close(); }
+  const inbox = createInMemoryEmailTransport();
+  const email = {
+    env: { OPENLUP_EMAIL_MODE: 'test', OPENLUP_EMAIL_FROM: 'store@example.test',
+      OPENLUP_EMAIL_TEST_RECIPIENT: f.email, OPENLUP_EMAIL_API_KEY: 'synthetic' },
+    createTransport: (policy: import('@openlup/platform/communications').EmailEgressPolicy) =>
+      createGuardedEmailTransport({ policy, providerKind: 'synthetic', send: message => inbox.send(message) }),
+  };
+  await local(async directory => {
+    const bindings = await composeNativeBindings(runtimeUrl, createOriginPolicy(store, 4319), store,
+      undefined, undefined, { email, captureDirectory: directory });
+    try {
+      const customer = bindings.authHandlers!.customerOtp!, operator = bindings.authHandlers!.operatorOtp!;
+      expect((await customer.requestCode(f.email, 'pl')).delivered).toBe(true);
+      const readCode = (index: number) => inbox.sent[index]?.text?.match(/\b\d{6}\b/u)?.[0] ?? '';
+      expect(readCode(0).length).toBe(6);
+      expect(inbox.sent[0]?.subject).toContain('logowania');
+      await owner.query(`UPDATE public.customer_identity_challenges SET created_at=now()-interval '11 minutes',
+        expires_at=now()-interval '1 minute' WHERE client_id=$1`, [f.clientId]);
+      expect((await customer.verifyCode({ email: f.email, code: readCode(0) })).ok).toBe(false);
+      expect((await operator.requestCode(f.email)).delivered).toBe(true);
+      expect(readCode(1).length).toBe(6);
+      const proof = { email: f.email, code: readCode(1) };
+      expect((await operator.verifyCode(proof)).ok).toBe(true);
+      expect((await operator.verifyCode(proof)).ok).toBe(false);
+      const run = () => runScheduledRenewal(runtimeUrl, store, { email, diagnostics: true, capture: createPrivateCapture(directory) });
+      expect((await run())?.paidMail).toMatchObject({ emailMode: 'test', processed: 1 });
+      expect((await run())?.paidMail).toMatchObject({ claimed: 0 });
+      expect(inbox.sent.length).toBe(3);
+      expect(inbox.sent.every(message => message.to === f.email && message.text?.includes(store.supportEmail!))).toBe(true);
+      expect(inbox.sent[2]?.text).toContain(f.orderId);
+      expect(await readdir(directory)).toEqual([]);
+    } finally { await bindings.close(); }
+  });
+}, 10_000);
+
+it('dispatches the installed paid-to-cancelled trigger while leaving unpaid cancellations silent', async () => {
+  const { runCheckoutRecovery } = await import('../../examples/neutral-store/host/paid-mail.ts');
+  const f = await fixture('paid');
+  await fixture('cancelled');
+  await owner.query("UPDATE public.commerce_orders SET status='cancelled',cancelled_at=now() WHERE id=$1", [f.orderId]);
+  const events = (await owner.query("SELECT id FROM public.outbox_events WHERE event_type='commerce.order.cancelled'")).rows;
+  expect(events).toHaveLength(1);
+  await local(async directory => {
+    const capture = createPrivateCapture(directory);
+    const run = () => runCheckoutRecovery({ executor: runtime, config: config(), publicOrigin: 'http://127.0.0.1:4319', capture });
+    await createPaidMailHost({ executor: runtime, config: config(), capture }).run();
+    await run();
+    expect(await capture.read('checkout-mail:' + events[0].id)).toMatchObject({
+      kind: 'order_cancelled', recipient: f.email, body: expect.stringContaining(f.orderId), recoveryUrl: null,
+    });
+    expect((await owner.query('SELECT status FROM public.outbox_events WHERE id=$1', [events[0].id])).rows[0].status).toBe('processed');
+  });
+}, 10_000);
+
+it('rechecks the initial decline link and paid state, and dispatches native checkout expiry', async () => {
+  const { runCheckoutRecovery } = await import('../../examples/neutral-store/host/paid-mail.ts');
+  const { generateCheckoutRecoveryToken, hashCheckoutRecoveryToken } = await import('@openlup/platform/commerce/server');
+  const expired = await fixture('pending_payment');
+  await owner.query("UPDATE public.commerce_orders SET status='expired',created_at=now()-interval '2 days' WHERE id=$1", [expired.orderId]);
+  const events: string[] = [];
+  for (const status of ['live', 'stale', 'paid']) {
+    const f = await fixture(status === 'paid' ? 'paid' : 'pending_payment');
+    const token = generateCheckoutRecoveryToken();
+    await owner.query(`INSERT INTO public.commerce_checkout_recovery_tokens(order_id,client_id,token_hash,created_at,expires_at)
+      VALUES($1,$2,$3,now()-interval '2 hours',now() + $4::interval)`,
+    [f.orderId, f.clientId, hashCheckoutRecoveryToken(token), status === 'stale' ? '-1 hour' : '1 hour']);
+    const event = (await owner.query(`INSERT INTO public.outbox_events(aggregate_type,aggregate_id,event_type,idempotency_key,payload,metadata)
+      VALUES('commerce_order',$1::uuid,'commerce.payment.failed','payment_failed:'||$1::text,$2,$3) RETURNING id`,
+    [f.orderId, { orderUuid: f.orderId, orderId: 'order_' + f.orderId, recoveryToken: token },
+      { source: 'payment_provider_result_apply_recoverable_decline' }])).rows[0];
+    events.push(event.id);
+  }
+  await local(async directory => {
+    const capture = createPrivateCapture(directory);
+    await runCheckoutRecovery({ executor: runtime, config: config(), publicOrigin: 'http://127.0.0.1:4319', capture });
+    expect((await capture.read('checkout-mail:' + events[0]) as { kind: string })?.kind).toBe('payment_failed');
+    for (const id of events.slice(1)) expect(await capture.read('checkout-mail:' + id)).toBeNull();
+    const expiry = (await owner.query("SELECT id FROM public.outbox_events WHERE aggregate_id=$1 AND event_type='commerce.checkout.expired'", [expired.orderId])).rows[0];
+    expect((await capture.read('checkout-mail:' + expiry.id) as { kind: string })?.kind).toBe('checkout_expired');
+  });
+}, 10_000);
+
+it('keeps the original order and settled payment through checkout and receipt mailbox failure', async () => {
+  await local(async directory => {
+    const blocked = join(directory, 'file');
+    await writeFile(blocked, 'not a directory');
+    const orderId = await realPurchase(directory, config(), blocked);
+    const host = createPaidMailHost({ executor: runtime, config: config(), capture: createPrivateCapture(blocked) });
+    expect(await host.run()).toMatchObject({ claimed: 1, processed: 0 });
+    expect((await runtime.query(`SELECT o.status,i.status AS payment FROM public.commerce_orders o
+      JOIN public.commerce_settlement_intents i ON i.order_id=o.id
+      WHERE o.client_id=(SELECT client_id FROM public.commerce_orders WHERE id=$1)`, [orderId])).rows)
+      .toEqual([{ status: 'paid', payment: 'settled' }]);
   });
 }, 10_000);

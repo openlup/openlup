@@ -325,13 +325,34 @@ Edit localized paid subjects and labels in `owned/renewal-copy.ts`.
 | Message | Producer | Route |
 | --- | --- | --- |
 | Paid orders and renewal receipts | `host/paid-mail.ts` via `renewal` | Private capture by default or one test recipient |
-| Customer and operator challenges and OTPs | `host/native-composition.ts` | Private identity mailbox |
-| Purchase recovery links | `host/checkout-recovery.ts` | Private capture |
-| Recovery waves and expiry | `host/paid-mail.ts` via `checkout-recovery` | Private capture |
+| Customer and operator challenges and OTPs | `host/order-mail.ts` | Private identity mailbox or one test recipient |
+| Purchase recovery links | `host/checkout-recovery.ts` | Private capture or one test recipient |
+| Recovery waves, initial declines, checkout expiry and confirmed order cancellation | `host/paid-mail.ts` via `checkout-recovery` | Private capture or one test recipient |
 | Subscription notices, dunning, operator escalation and winback | `host/lifecycle-notices.ts` and `host/operator-recovery.ts` | Private capture and native receipts |
 | Shipment, return and refund notices | Paid handler refuses these methods | Unmounted |
 
-The renewal command reads its server environment once per invocation.
+The host reads the email mode at startup. The `renewal` and
+`checkout-recovery` commands read it on each invocation. Keep them aligned.
+Set `supportEmail` in the selected store profile to include a contact.
+The guest link uses the admitted checkout origin. Keep the private mailbox
+on a shared, persistent volume. In test mode it preserves the checkout
+address, locale, origin and payment channel without storing the link.
+The worker checks the original contact and live token before sending a link.
+Use the same public origin for the host and worker. If the origin, channel
+or address changes, inspect the pending notice before retrying.
+
+Only the paid event produces a receipt. The checkout worker handles
+`commerce.order.cancelled` from the installed order trigger. Unpaid
+abandonment and provider cancellations suppressed by the trigger do not
+produce that notice. Subscription cancellation has its own delivery path.
+A failed checkout message leaves the original purchase available for payment.
+
+Run the database browser proof named `one guest order across the guarded mailbox`
+in `browser/lost-response.spec.ts` with the seeded supplements fixture.
+It uses an isolated database and an in-memory adapter to exercise the checkout
+link, scheduled receipt, account sign-in and expired link across sessions.
+
+
 `OPENLUP_EMAIL_MODE` defaults to `capture`. For an authorized test store only,
 `test` requires `OPENLUP_EMAIL_FROM`, one exact
 `OPENLUP_EMAIL_TEST_RECIPIENT` and a runtime secret in
@@ -349,7 +370,7 @@ can check the result.
 
 A configured adapter can send real email to the approved address. Other addresses
 are refused. There is no forwarding or production mode. Missing configuration
-in test mode or an unrecognized mode pauses paid mail before claiming work.
+in test mode or an unrecognized mode pauses the email workers before claiming work.
 `renewal --diagnostics` **runs the normal renewal pass**. Check
 `paidMail.emailMode` in the result. If it is `unavailable`,
 `paidMail.emailIssue.code` identifies the first invalid binding and
@@ -357,7 +378,7 @@ in test mode or an unrecognized mode pauses paid mail before claiming work.
 `missing_credential` requires the runtime key and `adapter_unconfigured`
 means the factory still returns `null`.
 
-Set the mode to `disabled` to pause paid mail. Restore `capture` for new local
+Set the mode to `disabled` to pause sign-in and order mail. Restore `capture` for new local
 receipts. Keep the private mailbox and database intact across changes.
 The provider path reserves the event key in `transactional_delivery_receipts`
 before sending. Acceptance records a scoped provider reference and does

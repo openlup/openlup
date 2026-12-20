@@ -721,8 +721,11 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         const tokenId = await recovery.tokens.issue({ orderId, rawToken: recoveryToken, expiresAt: '' });
         const expiresAt = recovery.tokens.readExpiry ? await recovery.tokens.readExpiry(tokenId) : null;
         if (!expiresAt) throw new Error('checkout_recovery_storage_failed');
-        await recovery.deliver({ email, rawToken: recoveryToken, orderRef: orderId,
-          expiresAt, context, locale: payload.locale });
+        // The order and its payment intent are committed. A mailbox outage cannot compensate them.
+        try {
+          await recovery.deliver({ email, rawToken: recoveryToken, orderRef: orderId,
+            expiresAt, context, locale: payload.locale, total: present(current).total });
+        } catch { console.warn('starter_checkout_mail_unavailable', orderId); }
       } else if (current.status === 'pending_payment') {
         // A repeat that completed an interrupted creation also gets a way to pay, never a mail.
         const issued = await continuationToken(db, orderId);

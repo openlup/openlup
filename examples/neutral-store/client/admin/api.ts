@@ -90,14 +90,14 @@ export function attachDialogFocusTrap(
   };
 }
 
-export async function operatorOtp(email: string, code?: string): Promise<{ ok: boolean; code?: string }> {
+export async function operatorOtp(email: string, code?: string, locale?: string): Promise<{ ok: boolean; code?: string }> {
   const step = code === undefined ? 'request' : 'verify';
   try {
     const res = await fetch(`/api/auth/operator/otp/${step}`, {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', 'X-Starter-Request': '1' },
-      body: JSON.stringify({ email, code }),
+      body: JSON.stringify({ email, code, locale }),
     });
     const data = await res.json();
     if (res.ok && data?.ok === true && (step === 'request' ? data.accepted === true : typeof data.user?.id === 'string')) {

@@ -2206,6 +2206,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/order-mail.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/origin-policy.ts",
       "class": "public-output"
     },

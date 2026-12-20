@@ -1,3 +1,4 @@
+import { formatCurrencyMinor } from '@openlup/platform/market-packs';
 import { operationTypes } from '../shared/operation-types.ts';
 import type { Locale } from '../shared/locales.ts';
 import { createPrivateCapture, type PrivateCapture } from './private-capture.ts';
@@ -17,18 +18,20 @@ export interface CheckoutRecoveryMessage {
 }
 export interface PurchaseRecovery {
   tokens: PostgresCheckoutRecoveryTokenPort;
-  deliver(input: { email: string; rawToken: string; orderRef: string; expiresAt: string; context: ActionContext; locale: Locale }): Promise<void>;
+  deliver(input: { email: string; rawToken: string; orderRef: string; expiresAt: string; context: ActionContext; locale: Locale;
+    total?: { currency: string; amountMinor: number } }): Promise<void>;
 }
 
 /** Private delivery artifact, separate from authentication challenges and logs. */
 export function createCheckoutRecoveryDelivery(origin: string,
   capture: (message: CheckoutRecoveryMessage) => Promise<void> = captureRecoveryMessage): PurchaseRecovery['deliver'] {
-  return async ({ email, rawToken, orderRef, expiresAt, context, locale: language }) => {
+  return async ({ email, rawToken, orderRef, expiresAt, context, locale: language, total }) => {
     const copy = context.config.purchase.recoveryMessage;
     const completionUrl = checkoutCompletionUrl(origin, language, rawToken);
     await capture({ kind: 'checkout-recovery', email, subject: copy.subject[language],
       body: [copy.body[language], completionUrl.href, `${copy.expiryLabel[language]} ${expiresAt}`,
-        `${copy.orderLabel[language]} ${orderRef}`].join('\n'),
+        `${copy.orderLabel[language]} ${orderRef}`,
+        ...(total ? [`${context.config.renewal.notices.copy[language].amount}: ${formatCurrencyMinor(total.amountMinor, { currency: total.currency, locale: language })}`] : [])].join('\n'),
       completionUrl: completionUrl.href, expiresAt, orderRef });
   };
 }
