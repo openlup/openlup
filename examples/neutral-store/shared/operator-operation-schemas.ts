@@ -6,7 +6,7 @@ import { adminCommerceOrderDetailResponseSchema, adminCommerceOrderHoldResponseS
   omsFulfillmentBlockReasonSchema, omsFulfillmentStatusSchema, omsInventoryStatusSchema, omsPaymentStatusSchema,
 } from '@openlup/platform/commerce';
 import { customer360SearchResponseSchema, customer360SnapshotResponseSchema } from '@openlup/platform/account-support/read-contracts';
-import { buyerSnapshot, invoiceDate, orderRefunds, purchaseLines, returnResult as returnLifecycleResult } from './account-operation-schemas.ts';
+import { buyerSnapshot, invoiceDate, orderRefunds, purchaseLines, returnContents, returnedLine, returnResult as returnLifecycleResult } from './account-operation-schemas.ts';
 
 const text = z.string();
 const locale = z.unknown().optional();
@@ -406,7 +406,7 @@ export const returnsListInput = z.strictObject({
   locale,
 });
 export const returnsListResult = z.strictObject({
-  returns: z.array(z.strictObject({
+  returns: z.array(returnContents.extend({
     returnRequestId: uuid,
     orderId: uuid,
     status: text,
@@ -419,7 +419,7 @@ export const returnsListResult = z.strictObject({
   pageSize: count,
 });
 export const returnInspectInput = z.strictObject({ returnRef: guid, locale });
-export const returnInspectResult = z.strictObject({
+export const returnInspectResult = returnContents.extend({
   returnRequestId: uuid,
   orderId: uuid,
   status: text,
@@ -433,13 +433,13 @@ export const returnInspectResult = z.strictObject({
 });
 export const returnRecordReceiptInput = z.strictObject({
   returnRef: guid,
-  receivedCondition: z.enum(['intact', 'opened', 'damaged']).default('intact'),
-  note: text.max(500).optional(),
+  receivedCondition: z.enum(['intact', 'opened', 'damaged']),
+  lines: z.array(returnedLine).min(1).refine(lines => new Set(lines.map(line => line.orderItemId.toLowerCase())).size === lines.length),
   locale,
 });
 export const returnRecordReceiptResult = z.strictObject({
   returnRequestId: uuid,
-  status: text,
+  status: z.literal('approved'),
   receivedAt: date,
 });
 export const returnIssueRefundInput = z.strictObject({

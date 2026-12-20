@@ -1070,7 +1070,7 @@ test('all declared managed wire contracts are enforced', async t => {
     'operator.workspaceMetadata': {},
     'operator.returnsList': {},
     'operator.returnInspect': { returnRef: reference },
-    'operator.returnRecordReceipt': { returnRef: reference },
+    'operator.returnRecordReceipt': { returnRef: reference, receivedCondition: 'opened', lines: [{ orderItemId: reference, quantity: 1 }] },
     'operator.returnIssueRefund': { returnRef: reference, reason: 'refund' },
     'operator.commsPreview': { templateKey: 'order.paid' },
     'operator.commsOutboxList': {},
@@ -1259,6 +1259,25 @@ test('HTTP validates the binding envelope before routing and releasing cookies',
   // An unreadable catalogue is a dependency failure, not an invalid offer.validate success.
   assert.equal(JSON.parse(quote.bytes).code, 'starter_dependency_unavailable');
   assert.equal(quote.cookie, undefined);
+});
+
+test('physical return receipt requires the current operator and unambiguous contents', async t => {
+  const pool = new pg.Pool();
+  const query = t.mock.method(pool, 'query', async () => ({ rows: [] }));
+  let authorized = false;
+  const actions = composeAdminPortalActions({ pool, sessions: createSessions(false), authorizeOperator: async () => authorized });
+  const operator = { ...context, actor: { customerRef: null, operatorRef: reference } };
+  const line = { orderItemId: reference, quantity: 1 };
+  const input = { returnRef: reference, receivedCondition: 'opened', lines: [line] };
+  const receive = () => actions['operator.returnRecordReceipt']!(input, operator);
+  assert.deepEqual(await receive(), { ok: false, code: 'operator_required' });
+  assert.equal(query.mock.callCount(), 0);
+  authorized = true;
+  assert.deepEqual(await receive(), { ok: false, code: 'operator_required' });
+  assert.equal(query.mock.callCount(), 1);
+  for (const invalid of [{ returnRef: reference, note: 'received' }, { ...input, lines: [] },
+    { ...input, lines: [line, line] }, { ...input, receivedCondition: undefined }, { ...input, actorUserId: reference }])
+    assert.equal(operatorSchemas.returnRecordReceiptInput.safeParse(invalid).success, false);
 });
 
 test('admin metadata and dunning read failures cannot stand in for an active admin or an empty queue', async t => {

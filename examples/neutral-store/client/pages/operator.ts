@@ -164,7 +164,7 @@ function returnActions(context: PageContext): HTMLElement {
             ...(Number.isSafeInteger(values.refundAmountCents) ? { refundAmountCents: values.refundAmountCents } : {}) } : {}) };
       },
     })),
-    ...(['receiveReturn', 'restockReturn', 'refundReturn'] as const).map(key => otherRefusal(context, key)));
+    ...(['restockReturn', 'refundReturn'] as const).map(key => otherRefusal(context, key)));
 }
 
 function bundleActions(context: PageContext): HTMLElement {

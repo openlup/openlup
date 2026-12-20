@@ -1136,9 +1136,13 @@
     {
       "file": "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",
       "sha256": "09236824bc0b81ec36137fb758754f5018130f7dd17770469ef4fe2bb4fa54a3"
+    },
+    {
+      "file": "db/platform/migrations/20261219231500_commerce_return_receipts.sql",
+      "sha256": "7ffb5b44eea27543d4d07bb8ed0a4dd329b07ad42b11e969cf6bd2b76acedcab"
     }
   ],
-  "objectInventorySha256": "927f0e974e0504311b5f9093d37a1f9e6db69d8a9ab2884400883cdf5336eb15",
+  "objectInventorySha256": "9aa3c28ad037d4932c2c69cfdc6d67e0aa74219866bf6d965ce93050d30a4b44",
   "qualified": {
     "baseline": {
       "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2300,14 +2304,18 @@
       {
         "file": "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",
         "sha256": "09236824bc0b81ec36137fb758754f5018130f7dd17770469ef4fe2bb4fa54a3"
+      },
+      {
+        "file": "db/platform/migrations/20261219231500_commerce_return_receipts.sql",
+        "sha256": "7ffb5b44eea27543d4d07bb8ed0a4dd329b07ad42b11e969cf6bd2b76acedcab"
       }
     ],
     "objectInventorySha256": {
       "bootstrapMigrator": {
-        "withRestore": "6cab9b3f7d5b7588a46f16dfbe831ffe76325b2a5590cf1a5478be4a8a4f283c"
+        "withRestore": "c845d7e65eec2384731c127c406e78eb28867bdb7ad6bca402aaa20d72aa241e"
       },
       "separateMigrator": {
-        "withRestore": "0391dabce2de63053c2241de8b1c18f9fdce208be708e6cecb2cb2d647f4af08"
+        "withRestore": "62cc4ade6bff67f285f1c373258615f288b54db2d9cb4c161f02f8291e0d19dc"
       }
     }
   },
@@ -3464,11 +3472,15 @@
       {
         "file": "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",
         "sha256": "09236824bc0b81ec36137fb758754f5018130f7dd17770469ef4fe2bb4fa54a3"
+      },
+      {
+        "file": "db/platform/migrations/20261219231500_commerce_return_receipts.sql",
+        "sha256": "7ffb5b44eea27543d4d07bb8ed0a4dd329b07ad42b11e969cf6bd2b76acedcab"
       }
     ],
     "objectInventorySha256": {
-      "installerManaged": "43cc71c763a40e6bf43469237ffb3bdfdef0040a804a7eaf4b9ae85082b9c474",
-      "operatorProvisioned": "be8fbc7386a3f6b9888594142c2a0845dafe8158ae3bc3ec143044382123992a"
+      "installerManaged": "d01c8a6ecc1faaef27dea72360ff3f377bbc54b8ab84774828188ab6ff29c67c",
+      "operatorProvisioned": "c0bf8fb9ba1629ab6341507f1a8d06754e940bfb826dd6cb4b90fa46b61c6327"
     }
   }
 }

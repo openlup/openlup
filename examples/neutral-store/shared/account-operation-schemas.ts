@@ -49,9 +49,11 @@ export const orderRefunds = z.array(money.extend({
     vatRateBps: minor.max(10_000), netDeltaMinor: signedMinor.nonpositive(), taxDeltaMinor: signedMinor.nonpositive() })).min(1),
 }));
 const orderSummary = z.object({ refunds: orderRefunds.optional(), purchaseLines: purchaseLines.optional(), orderId: guid, status: id, total: money, createdAt: date, recoverableCheckout: z.boolean() });
+export const returnedLine = z.strictObject({ orderItemId: guid, quantity: count });
+export const returnContents = z.strictObject({ lines: z.array(returnedLine.extend({ sku: id.nullable() })), receivedAt: date.nullable() });
 export const accountOrder = z.object({ order: orderSummary.extend({
-  items: z.array(z.object({ orderItemId: guid, quantity: count, sku: id.nullable(), requestKey: id.nullable() })).optional(),
-  returns: z.array(z.object({ returnRequestId: guid, status: id })).optional(),
+  items: z.array(z.object({ orderItemId: guid, quantity: count, sku: id.nullable(), box: id.nullable(), requestKey: id.nullable() })).optional(),
+  returns: z.array(returnContents.extend({ returnRequestId: guid, status: id, reasonCode: id })).optional(),
 }), orders: z.never().optional() });
 export const accountOrderList = z.object({
   orders: z.array(orderSummary),
@@ -424,7 +426,7 @@ export const editorCatalogueInput = z.strictObject({ ...careReference, mode: z.e
 export const editorClassicCatalogue = z.object({ candidates: z.array(candidate), context: z.never().optional() });
 export const editorSizedCatalogue = z.object({ context: sizedContext, candidates: z.array(candidate) });
 
-const returnLine = z.strictObject({ orderItemId: guid, quantity: count, sku: trimmed(1, 120).optional(),
+const returnLine = returnedLine.extend({ sku: trimmed(1, 120).optional(),
   restockDisposition: z.enum(['restock', 'quarantine', 'scrap']).optional() });
 export const returnInput = z.strictObject({ orderRef: guid, reasonCode: id,
   lines: z.array(returnLine).min(1).refine(lines =>

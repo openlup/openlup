@@ -94,7 +94,8 @@ for (const profile of ['legacy', 'qualified-v2', 'qualified-admin'] as const) de
   const events = async (id: string) => (await owner.query('SELECT event_type,idempotency_key,payload,metadata FROM public.outbox_events WHERE aggregate_id=$1 ORDER BY event_type', [id])).rows;
   const effects = async () => {
     const output: Record<string, unknown> = {};
-    for (const table of ['commerce_orders', 'commerce_order_items', 'commerce_settlement_intents', 'payment_truth_events', 'subscriptions', 'fulfillment_inventory_reservations'])
+    for (const table of ['commerce_orders', 'commerce_order_items', 'commerce_settlement_intents', 'payment_truth_events', 'subscriptions', 'fulfillment_inventory_reservations',
+      'payment_order_refund_requests', 'fulfillment_stock_movements', 'fulfillment_stock_current'])
       output[table] = (await owner.query(`SELECT to_jsonb(t) AS row,xmin::text AS version FROM public.${table} t ORDER BY to_jsonb(t)::text`)).rows;
     return output;
   };
@@ -213,7 +214,7 @@ for (const profile of ['legacy', 'qualified-v2', 'qualified-admin'] as const) de
     await owner.query(`UPDATE public.commerce_orders SET metadata=jsonb_set(metadata,'{orderDraftSnapshot,lines}','[{"sku":"other-source"},{"sku":"frozen-source"}]') WHERE id=$1`, [f.order]);
     const made = await request(f);
     expect((await owner.query('SELECT sku FROM public.commerce_return_lines WHERE return_request_id=$1 AND order_item_id=$2', [made.returnRequestId, f.items[0]])).rows).toEqual([{ sku: 'frozen-source' }]);
-    const seed = await renewal(owner), original = await prepareOriginal(owner, seed), principal = randomUUID(), actor = randomUUID();
+    const seed = await renewal(owner, 10, 2), original = await prepareOriginal(owner, seed), principal = randomUUID(), actor = randomUUID();
     await owner.query('INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)', [principal, `${principal}@example.invalid`]);
     await owner.query('UPDATE public.clients SET principal_id=$2 WHERE id=$1', [seed.client, principal]);
     await owner.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'Operator')", [actor]);
@@ -222,6 +223,15 @@ for (const profile of ['legacy', 'qualified-v2', 'qualified-admin'] as const) de
     await owner.query("UPDATE public.catalog_skus SET sku=sku||'-changed' WHERE id IN(SELECT sku_id FROM public.commerce_order_items WHERE order_id=$1)", [original.orderId]);
     const renewed = await request({ principal, client: seed.client, actor, order: original.orderId, items, lines: items.map(orderItemId => ({ orderItemId, quantity: 1 })) });
     expect((await owner.query('SELECT sku FROM public.commerce_return_lines WHERE return_request_id=$1 AND order_item_id=$2', [renewed.returnRequestId, items[0]])).rows).toEqual([{ sku: seed.snapshot.lines[0].sku }]);
+    const contents = () => call(runtime, 'SELECT public.commerce_return_contents($1) AS value', [renewed.returnRequestId]);
+    const frozen = seed.snapshot.lines.map((line, index) => ({ ...line, lineOrdinal: index + 2 }));
+    await owner.query("UPDATE public.commerce_orders SET metadata=jsonb_set(metadata,'{cycleSnapshot,lines}',$2) WHERE id=$1", [original.orderId, JSON.stringify(frozen)]);
+    const expected = frozen.map(({ sku }, index) => ({ orderItemId: items[index], quantity: 1, sku }));
+    expect((await contents()).lines).toEqual(expected); // Unsplit renewals use array order.
+    await owner.query(`UPDATE public.commerce_order_items SET source_line_ordinal=line_ordinal+1,
+      catalog_unit_amount_minor=100,catalog_line_amount_minor=200,promotion_discount_allocated_minor=0,
+      promotion_allocation_fingerprint=repeat('a',64) WHERE order_id=$1`, [original.orderId]);
+    expect((await contents()).lines).toEqual(expected); // Discount splits retain the frozen ordinal.
   });
 
   it('accepts paid/fulfilled only, preserves the fixed reason set and cleanly refuses unknown reasons', async () => {
@@ -291,6 +301,61 @@ for (const profile of ['legacy', 'qualified-v2', 'qualified-admin'] as const) de
     finally { db.release(); }
     expect(await rows()).toEqual(original); expect(await events(pending.returnRequestId)).toEqual([]); expect(await effects()).toEqual(before);
     expect((await owner.query("SELECT prosecdef FROM pg_proc WHERE oid='public.commerce_emit_return_outbox()'::regprocedure")).rows).toEqual([{ prosecdef: false }]);
+  });
+
+  it('prevents moving a position into a decided request and preserves parent deletion cascades', async () => {
+    const f = await subject(), pending = await request(f, randomUUID(), [f.lines[0]]), rejected = await request(f, randomUUID(), [f.lines[1]]);
+    await reject(f, rejected.returnRequestId);
+    await expect(owner.query('UPDATE public.commerce_return_lines SET return_request_id=$2 WHERE return_request_id=$1',
+      [pending.returnRequestId, rejected.returnRequestId])).rejects.toThrow('commerce_return_lines_request_changed');
+    await expect(owner.query('DELETE FROM public.commerce_return_lines WHERE return_request_id=$1', [rejected.returnRequestId]))
+      .rejects.toThrow('commerce_return_lines_decided');
+    await owner.query('DELETE FROM public.commerce_return_requests WHERE id=$1', [rejected.returnRequestId]);
+    expect((await owner.query('SELECT 1 FROM public.commerce_return_lines WHERE return_request_id=$1', [rejected.returnRequestId])).rows).toEqual([]);
+  });
+
+  it('receives exact approved contents once, regardless of earlier notes or competing approvals', async () => {
+    const f = await subject(), [item, loose] = f.items as [string, string];
+    const lines = [{ orderItemId: item, quantity: 2 }];
+    const make = async () => (await request(f, randomUUID(), lines)).returnRequestId as string;
+    const id = await make(), other = await make(), key = randomUUID();
+    const read = () => call(runtime, 'SELECT public.commerce_return_contents($1) AS value', [id]);
+    const receive = (ref = id, quantities = { [item]: 2 }, condition = 'opened', command = key) =>
+      call(runtime, 'SELECT public.commerce_return_receive($1,$2,$3,$4,$5) AS value', [ref, f.actor, condition, quantities, command]);
+    await expect(receive()).rejects.toThrow('not_approved');
+    const append = () => runtime.query(`INSERT INTO public.commerce_return_lines(return_request_id,order_item_id,quantity,restock_disposition)
+      VALUES($1,$2,1,'quarantine')`, [id, loose]);
+    const decision = await runtime.connect();
+    try {
+      await decision.query('BEGIN');
+      await approve(f, id, randomUUID(), 'none', null, 'received:intact', decision);
+      const competing = expect(append()).rejects.toThrow('commerce_return_lines_decided');
+      await decision.query('COMMIT');
+      await competing;
+    } finally { await decision.query('ROLLBACK'); decision.release(); }
+    await expect(append()).rejects.toThrow('commerce_return_lines_decided');
+    await expect(owner.query('UPDATE public.commerce_return_lines SET quantity=1 WHERE return_request_id=$1', [id])).rejects.toThrow('commerce_return_lines_decided');
+    await expect(owner.query('DELETE FROM public.commerce_return_lines WHERE return_request_id=$1', [id])).rejects.toThrow('commerce_return_lines_decided');
+    await approve(f, other);
+    const displayed = [{ ...lines[0], sku: 'snapshot-sku' }];
+    expect(await read()).toEqual({ lines: displayed, receivedAt: null });
+    const before = await effects(), decisions = await rows();
+    for (const quantities of [{ [item]: 1 }, { [item]: 3 }, { [loose]: 2 }, { [item]: 2, [loose]: 1 }])
+      await expect(receive(id, quantities)).rejects.toThrow('contents');
+    const results = await Promise.all([receive(), receive()]);
+    const fresh = results.find(result => !result.replayed);
+    expect(fresh).toEqual({ returnRequestId: id, status: 'approved', replayed: false, receivedAt: expect.any(String) });
+    expect(results).toContainEqual({ ...fresh, replayed: true });
+    await expect(receive(id, { [loose]: 2 })).rejects.toThrow('conflict');
+    await expect(receive(id, undefined, 'damaged', randomUUID())).rejects.toThrow('conflict');
+    await expect(receive(other, undefined, 'opened', randomUUID())).rejects.toThrow('quantity');
+    expect(await read()).toEqual({ lines: displayed, receivedAt: fresh.receivedAt });
+    expect((await owner.query('SELECT received_by,quantities FROM public.commerce_return_receipts WHERE return_request_id=ANY($1)', [[id,other]])).rows)
+      .toEqual([{ received_by: f.actor, quantities: { [item]: 2 } }]);
+    expect(await rows()).toEqual(decisions);
+    expect(await effects()).toEqual(before);
+    await expect(append()).rejects.toThrow('commerce_return_lines_decided');
+    expect(await read()).toEqual({ lines: displayed, receivedAt: fresh.receivedAt });
   });
 
   it('retains the public PostgreSQL adapter contract for request and decisions', async () => {

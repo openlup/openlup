@@ -336,8 +336,9 @@ async function checkPages(orderRef) {
     assert.deepEqual((await page()).gaps, []);
     const line = ordered[0].orderItemId;
     const request = randomUUID();
-    await db.query("INSERT INTO public.commerce_return_requests(id,order_id,reason_code,status,refund_mode,refund_amount_minor,customer_note) VALUES ($1,$2,'other','approved','partial',50,'private')", [request,orderRef]);
+    await db.query("INSERT INTO public.commerce_return_requests(id,order_id,reason_code,status,refund_mode,refund_amount_minor,customer_note) VALUES ($1,$2,'other','requested','partial',50,'private')", [request,orderRef]);
     await db.query("INSERT INTO public.commerce_return_lines(return_request_id,order_item_id,quantity,restock_disposition,sku) VALUES ($1,$2,1,'quarantine','frozen')", [request,line]);
+    await db.query("UPDATE public.commerce_return_requests SET status='approved' WHERE id=$1", [request]);
     const seedOperation = state => db.query("INSERT INTO public.subscription_renewal_operations " +
       "(subscription_id,scheduled_at,cycle_number,identity_key,operation_fingerprint,cycle_snapshot,state,claim_token,claimed_by,claimed_at,lease_expires_at,terminal_at,terminal_outcome) " +
       "SELECT subscription_id,now()+$2::int*interval '1 day',$2,repeat('a',64)||$3,repeat('a',64),jsonb_build_object('pricingSnapshot',jsonb_build_object('pricingMode','net_fixed'))," +

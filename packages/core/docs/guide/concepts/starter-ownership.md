@@ -379,12 +379,14 @@ use the native trimmed-text boundary in the [order control schemas](https://gith
 
 Signed-in customers request returns for positive quantities from their own paid
 or fulfilled orders using configured reason codes. Keep the returned request
-reference: the operator approves or rejects that exact reference, without a
-returns list or detail reader. Each decision rechecks the human admin and
-Commerce row. Full, partial and no-refund modes record intent; partial requires
-an amount and can include zero. A repeated decision preserves its original note.
-These controls do not receive goods, restock, execute refunds or alter a
-subscription.
+reference. The operator approves or rejects that exact reference. Each decision
+rechecks the human admin and Commerce row. Full, partial and no-refund modes
+record intent. A partial decision requires an amount and can include zero.
+A repeated decision preserves its original note. In the native starter,
+the operator confirms receipt separately in **Returns** by checking every
+approved item and quantity against the parcel and choosing its condition.
+The customer can reopen the order to see the receipt time. These steps leave
+stock, payments, fulfillment and subscriptions unchanged.
 
 ## Payment guidance and sandbox continuation
 
