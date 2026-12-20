@@ -264,6 +264,35 @@ live under `.context/care-browser`, never in the archive. It owns and removes
 only its newly created containers and child processes. The installed package
 migration runner owns the database schema; no starter migration or grant is added.
 
+### Operator subscription changes
+
+Sign in as an admin and open **Customers & Subscriptions**. Select the
+subscription by ID, enter the reason for the customer record and confirm
+cancellation separately. Pause is indefinite in the drawer. Resume requires
+a usable saved payment method. A date change uses UTC, respects the edit
+window and cannot advance the current or delivery-protected date.
+Cancellation stops future renewals and does not refund paid orders.
+
+Update custom clients with the host. Read `operator.customerDetail` and send
+the selected `subscriptionId`, its opaque `revision` and a nonblank `reason`
+with `operator.subscriptionPause`, `operator.subscriptionResume`,
+`operator.subscriptionCancel` or `operator.subscriptionNextDate`.
+Cancellation requires `confirmed: true`. A date change requires an ISO
+`nextCycleAt` with an offset. Optional `pauseDays` must match the configured
+day preset. Older requests without the revision fail with `starter_input_invalid`.
+
+- After a lost reply, retry the same body and `Idempotency-Key` as the same
+  admin. The command owner records the operator separately from the buyer.
+  A replay reports the original result. A same-day no-op reports `updated: false`.
+- On `starter_subscription_stale`, reread the subscription, review the
+  change again and use a new key. For a payment block, check the current
+  attempt and the saved method before deciding how to proceed.
+
+From the OpenLup source root, recheck with
+`npm run test:hosted -- tests/postgres/omsControlPlaneNative.test.ts`.
+This uses a disposable PostgreSQL database and captured notices. The fixture
+preview checks the drawer and retry request only.
+
 ## Account, checkout and parcel controls
 
 `owned/acquisition-policy.ts` owns account validation, fictional phone and checkout

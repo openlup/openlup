@@ -9,7 +9,9 @@ import {
 import { OMS_CSV_EXPORT_MAX_ROWS } from "@openlup/platform/commerce/server";
 import { composeAdminPortalActions } from "../../examples/neutral-store/host/admin-composition.ts";
 import { customerDetailResult, omsGetOrderDetailResult } from "../../examples/neutral-store/shared/operator-operation-schemas.ts";
-import { activateNativePurchaseGroups } from "@openlup/platform/subscriptions";
+import { createCapturedTransactionalDelivery, createPostgresTransactionalDeliveryStore, createTransactionalDelivery } from "@openlup/platform/communications";
+import { careTransaction } from "../../examples/neutral-store/host/account-renewal.ts";
+import { activateNativePurchaseGroups, createPostgresLifecycleMessages, createPostgresSubscriptionCommands } from "@openlup/platform/subscriptions";
 import { paidGroupOrder } from "./checkoutGroupFixture.js";
 import { createSessions } from "../../examples/neutral-store/host/sessions.ts";
 import { configurations } from "../../examples/neutral-store/owned/store.config.ts";
@@ -26,7 +28,7 @@ const selected = selectPlatformMigrationManifest(JSON.parse(readFileSync("config
 const units = [selected.baseline, ...selected.forward];
 let container: PostgresContainer | undefined;
 const pools: Pool[] = [];
-let owner: Pool, runtime: Pool;
+let owner: Pool, runtime: Pool, runtimeUrl: string;
 let port: ReturnType<typeof createPostgresCommerceOmsControlPlane>;
 const visible: string[] = [], hidden: string[] = [];
 const markers: Record<string, string>[] = [
@@ -56,7 +58,8 @@ beforeAll(async () => {
   expect((await owner.query("SELECT catalog_path,sha256,position FROM public.platform_schema_migrations ORDER BY position")).rows)
     .toEqual(units.map((unit, position) => ({ catalog_path: unit.file, sha256: unit.sha256, position })));
   expect((await runner.apply()).applied).toEqual([]);
-  runtime = pool(url(selection.runtimeLogin));
+  runtimeUrl = url(selection.runtimeLogin);
+  runtime = pool(runtimeUrl);
   expect((await runtime.query(`SELECT current_user,session_user,rolsuper,rolbypassrls FROM pg_roles WHERE rolname=current_user`)).rows)
     .toEqual([{ current_user: selection.runtimeLogin, session_user: selection.runtimeLogin, rolsuper: false, rolbypassrls: false }]);
   for (const table of ["commerce_settlement_intents", "payment_truth_events"]) {
@@ -294,12 +297,88 @@ it("executes sessions RPCs, customer payment methods RPC, OMS port notes/destina
   expect(priv?.allowed).toBe(true);
 });
 
-function adminActions() {
-  const actions = composeAdminPortalActions({ pool: runtime, sessions: createSessions(false), authorizeOperator: async () => true });
-  const actor = { operatorRef: randomUUID(), customerRef: null };
-  return (key: keyof typeof actions, input: Record<string, unknown>) =>
-    actions[key]!(input, { actor, commandKey: randomUUID(), config: configurations.supplements! });
+function adminActions(operatorRef = randomUUID(), authorized = true) {
+  const actions = composeAdminPortalActions({ pool: runtime, sessions: createSessions(false), authorizeOperator: async () => authorized });
+  const actor = { operatorRef, customerRef: null };
+  return (key: keyof typeof actions, input: Record<string, unknown>, commandKey = randomUUID()) =>
+    actions[key]!(input, { actor, commandKey, config: configurations.supplements! });
 }
+
+async function reviewSubscription(act: ReturnType<typeof adminActions>, customerId: string, subscriptionId: string) {
+  const result = await act("operator.customerDetail", { customerId });
+  if (!result.ok) throw new Error(result.code);
+  const row = customerDetailResult.parse(result.value).subscriptions.find(item => item.subscriptionId === subscriptionId)!;
+  return { subscriptionId, revision: row.revision, reason: "Customer requested a schedule change" };
+}
+
+async function checkNoticeDelivery(events: string[]) {
+  const store = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl }), sent: string[] = [];
+  try {
+    const delivery = createTransactionalDelivery({ store, delivery: createCapturedTransactionalDelivery({ outcome(command) {
+      sent.push(command.idempotencyKey); return { state: "accepted" };
+    } }) });
+    const notices = createPostgresLifecycleMessages({ delivery: { send: delivery.send, readReceipt: store.readReceipt },
+      async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
+      async bind(notice) { return { recipientReference: `client:${notice.clientId}`, templateReference: notice.templateSlug }; } });
+    await notices.run(100); await notices.run(100);
+    for (const event of events) expect(sent.filter(id => id === `subscription-notice:event:${event}`)).toHaveLength(1);
+  } finally { await store.close(); }
+}
+
+it("serializes operator and buyer decisions, preserves payment locks and replays one attributable change", async () => {
+  const customerId = randomUUID(), subscriptionId = randomUUID(), actorId = randomUUID(), key = randomUUID();
+  await owner.query("INSERT INTO public.clients(id,email) VALUES($1,$2)", [customerId, `${customerId}@example.invalid`]);
+  await owner.query("INSERT INTO public.subscriptions(id,client_id,cadence_days,next_cycle_at) VALUES($1,$2,28,now()+interval '10 days')",
+    [subscriptionId, customerId]);
+  const act = adminActions(actorId);
+  const review = () => reviewSubscription(act, customerId, subscriptionId);
+  const initial = await review();
+  expect(await adminActions(actorId, false)("operator.subscriptionPause", initial, key)).toMatchObject({ code: "operator_required" });
+  expect(await act("operator.subscriptionPause", { subscriptionId, reason: initial.reason })).toMatchObject({ code: "starter_input_invalid" });
+  expect(await act("operator.subscriptionCancel", initial)).toMatchObject({ code: "starter_input_invalid" });
+  expect(await act("operator.subscriptionCancel", { ...initial, confirmed: true, reason: " " })).toMatchObject({ code: "starter_input_invalid" });
+  expect(await act("operator.subscriptionPause", { ...initial, pauseDays: 11 })).toMatchObject({ code: "starter_pause_preset_not_admitted" });
+  expect(await act("operator.subscriptionPause", initial, key)).toMatchObject({ ok: true, value: { status: "paused" } });
+  expect(await act("operator.subscriptionPause", { ...initial, reason: "New intent" }, key))
+    .toMatchObject({ code: "subscription_command_idempotency_conflict" });
+  expect(await act("operator.subscriptionCancel", { ...initial, confirmed: true })).toMatchObject({ code: "starter_subscription_stale" });
+  const paused = await review();
+  expect(await act("operator.subscriptionResume", paused)).toMatchObject({ code: "subscription_command_payment_blocked" });
+  await owner.query("INSERT INTO public.subscription_method_states(subscription_id,health_state) VALUES($1,'healthy')", [subscriptionId]);
+  expect(await act("operator.subscriptionResume", paused)).toMatchObject({ ok: true, value: { status: "active" } });
+  expect(await act("operator.subscriptionPause", initial, key)).toMatchObject({ ok: true, replayed: true, value: { status: "paused" } });
+  const resumed = await review();
+  const after = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
+  expect(await act("operator.subscriptionNextDate", { ...resumed, nextCycleAt: after(6) }))
+    .toMatchObject({ code: "subscription_delivery_alignment_monotonic_violation" });
+  const nextCycleAt = after(20);
+  expect(await act("operator.subscriptionNextDate", { ...resumed, nextCycleAt })).toMatchObject({ ok: true, value: { updated: true } });
+  const shifted = await review();
+  expect(await act("operator.subscriptionNextDate", { ...shifted, nextCycleAt })).toMatchObject({ ok: true, value: { updated: false } });
+  const events = (await owner.query(`SELECT e.id,e.payload->>'reason' AS reason,e.payload#>>'{payload,actorKind}' AS kind,r.actor_id
+    FROM public.subscription_events e JOIN public.subscription_command_receipts r ON r.result->>'eventId'=e.id::text
+    WHERE e.subscription_id=$1`, [subscriptionId])).rows;
+  expect(events).toHaveLength(3);
+  for (const event of events) expect(event).toMatchObject({ actor_id: actorId, reason: initial.reason, kind: "operator" });
+  await checkNoticeDelivery(events.map(event => event.id));
+  // Even a principal who holds both roles can reuse the raw wire key independently.
+  const buyer = createPostgresSubscriptionCommands({ withTransaction: careTransaction(runtime), async futureTerms() { throw new Error(); } });
+  const [operator, customer] = await Promise.all([
+    act("operator.subscriptionPause", shifted),
+    buyer.apply({ actor: { kind: "customer", actorId, clientId: customerId }, subscriptionId, idempotencyKey: key,
+      now: new Date().toISOString(), action: "pause", pausePreset: "indefinite", reason: null, survey: null, saveOffer: null }),
+  ]);
+  if (operator.ok) expect(customer).toMatchObject({ outcome: "refused", reason: "subscription_lifecycle_invalid_transition" });
+  else {
+    expect(operator.code).toBe("starter_subscription_stale");
+    expect(customer).toMatchObject({ outcome: "applied" });
+  }
+  expect((await owner.query("SELECT * FROM public.subscription_pause_windows WHERE subscription_id=$1 AND resumed_at IS NULL", [subscriptionId])).rows).toHaveLength(1);
+  const locked = await review();
+  await owner.query("INSERT INTO public.subscription_cycles(subscription_id,scheduled_at,status) VALUES($1,$2,'paid')", [subscriptionId, nextCycleAt]);
+  expect(await act("operator.subscriptionCancel", { ...locked, confirmed: true })).toMatchObject({ code: "subscription_lifecycle_payment_blocked" });
+  expect(await review()).toEqual(locked);
+}, 30_000);
 
 it("distinguishes captured and indeterminate events from settlement without exposing provider payloads", async () => {
   const act = adminActions();
@@ -351,8 +430,24 @@ it("joins only accepted bundle lines, group links, payment, returns and parcel-s
     { subscriptionStatus: "active", nextCycleAt: expect.any(String) },
     { subscriptionStatus: "active", nextCycleAt: expect.any(String) },
   ]);
-  expect(await act("operator.subscriptionPause", { subscriptionId: short!.subscriptionId, reason: "Pause" })).toMatchObject({ ok: true });
-  expect(await act("operator.subscriptionCancel", { subscriptionId: long!.subscriptionId, reason: "Cancel" })).toMatchObject({ ok: true });
+  const frozen = async () => (await owner.query("SELECT * FROM public.subscription_cycles WHERE id=$1", [short!.cycleId])).rows;
+  const before = await frozen();
+  expect(before).toHaveLength(1);
+  const sibling = await reviewSubscription(act, client, long!.subscriptionId!);
+  const selected = await reviewSubscription(act, client, short!.subscriptionId!);
+  expect(await act("operator.subscriptionPause", { ...selected, pauseDays: 14 })).toMatchObject({ ok: true });
+  expect((await owner.query("SELECT ends_at-starts_at=interval '14 days' AS timed FROM public.subscription_pause_windows WHERE subscription_id=$1",
+    [short!.subscriptionId])).rows).toEqual([{ timed: true }]);
+  expect(await reviewSubscription(act, client, long!.subscriptionId!)).toEqual(sibling);
+  const cancellation = { ...sibling, confirmed: true }, key = randomUUID();
+  expect(await act("operator.subscriptionCancel", cancellation, key)).toMatchObject({ ok: true });
+  expect(await act("operator.subscriptionCancel", cancellation, key)).toMatchObject({ ok: true, replayed: true });
+  expect(await frozen()).toEqual(before);
+  const cancelled = (await owner.query(`SELECT id FROM public.subscription_events
+    WHERE subscription_id=$1 AND event_type='subscription.customer_self_service.cancel'
+    AND payload->>'reason'=$2 AND payload#>>'{payload,confirmed}'='true'`, [long!.subscriptionId, sibling.reason])).rows;
+  expect(cancelled).toHaveLength(1);
+  await checkNoticeDelivery(cancelled.map(event => event.id));
   expect(await inspectGroups()).toMatchObject([
     { status: "active", subscriptionStatus: "paused", nextCycleAt: null },
     { status: "active", subscriptionStatus: "cancelled", nextCycleAt: null },
