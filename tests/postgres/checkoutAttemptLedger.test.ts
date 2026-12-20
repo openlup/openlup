@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { Pool, type PoolClient } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { restoreConnectedNativeStore } from "../../server/adapters/postgres/connectedStoreRestore.js";
-import { runManagedCompatPostgres } from "../helpers/managedCompatPostgres.js";
+import { leaseManagedCompatPostgres } from "../helpers/managedCompatPostgres.js";
 import { closePostgres, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, type PostgresContainer } from "../helpers/postgresContainer.js";
 import { captureStoreJourney, journeySelection, storeJourneyResources, type JourneyInstallation } from "../helpers/storeJourney.js";
 
@@ -28,7 +28,7 @@ let native: JourneyInstallation, managed: JourneyInstallation;
 
 beforeAll(async () => {
   native = await resources.installation("checkout-ledger");
-  managedContainer = await runManagedCompatPostgres({ name: `checkout-ledger-managed-${process.pid}`, password: randomUUID() });
+  managedContainer = await leaseManagedCompatPostgres({ name: `checkout-ledger-managed-${process.pid}`, password: randomUUID() });
   const connectionString = managedContainer.connectionString.replace("postgres://postgres:", "postgres://supabase_admin:");
   managedOwner = new Pool({ connectionString });
   const installer = await managedOwner.connect();

@@ -929,7 +929,9 @@
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
     "tests/postgres/paymentsNativeConformance.test.ts": [],
-    "tests/postgres/pgTemplateBroker.test.ts": [],
+    "tests/postgres/pgTemplateBroker.test.ts": [
+      "@managedCompat"
+    ],
     "tests/postgres/platformBffMovedRoutes.test.ts": [],
     "tests/postgres/platformManifestSuffix.test.ts": [],
     "tests/postgres/policyCloseDigest.test.ts": [

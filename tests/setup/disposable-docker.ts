@@ -3,6 +3,7 @@ import { env as processEnvironment } from "node:process";
 import { removeRunTarballCache } from "../helpers/packWorkspaceTarball.js";
 import type { TestProject } from "vitest/node";
 import { startPgTemplateBroker, type PgTemplateBroker } from "../helpers/pgTemplateBroker.js";
+import { runManagedCompatPostgres } from "../helpers/managedCompatPostgres.js";
 
 // Vitest loads this module in a separate runner for each inherited project.
 const runsKey = Symbol.for("openlup.disposable.setup");
@@ -20,7 +21,7 @@ export default async function setup(project?: TestProject) {
   if (!run) return;
   let brokerEntry = brokers.get(run);
   if (!brokerEntry && project) {
-    brokerEntry = { ready: startPgTemplateBroker() };
+    brokerEntry = { ready: startPgTemplateBroker({ managedCompatStarter: runManagedCompatPostgres }) };
     brokers.set(run, brokerEntry);
   }
   const broker = brokerEntry ? await brokerEntry.ready : undefined;

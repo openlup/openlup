@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { env as processEnvironment } from "node:process";
 import { Pool } from "pg";
 import { captureManagedSourceGraph } from "../../server/adapters/postgres/connectedManagedRetained.js";
-import { runManagedCompatPostgres } from "../helpers/managedCompatPostgres.js";
+import { leaseManagedCompatPostgres } from "../helpers/managedCompatPostgres.js";
 import { closePostgres, waitForPostgresTcpReady, type PostgresContainer } from "../helpers/postgresContainer.js";
 
 export const managed = (() => {
@@ -24,7 +24,7 @@ export const managed = (() => {
           throw new Error("Real managed witness requires a valid loopback port");
         connectionString = `postgresql://supabase_admin:postgres@127.0.0.1:${realPort}/postgres`;
       } else {
-        container = await runManagedCompatPostgres({ name: `m14-managed-journey-${process.pid}`, password: "synthetic-transfer" });
+        container = await leaseManagedCompatPostgres({ name: `m14-managed-journey-${process.pid}`, password: "synthetic-transfer" });
         if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error("Managed adapter source unavailable");
         connectionString = container.connectionString.replace("postgres://postgres:", "postgres://supabase_admin:");
       }
