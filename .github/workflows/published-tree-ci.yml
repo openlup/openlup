@@ -147,6 +147,7 @@ jobs:
       run_managed_services: ${{ steps.scope.outputs.run_managed_services }}
       run_reference_build: ${{ steps.scope.outputs.run_reference_build }}
       run_package_gates: ${{ steps.scope.outputs.run_package_gates }}
+      run_blob_s3: ${{ steps.scope.outputs.run_blob_s3 }}
       run_install_browser: ${{ steps.scope.outputs.run_install_browser }}
       run_install_pack: ${{ steps.scope.outputs.run_install_pack }}
     steps:
@@ -915,7 +916,7 @@ jobs:
   blob-s3:
     name: blob-s3
     needs: [reuse-gate, scope-gate]
-    if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.scope-gate.outputs.run_package_gates != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
+    if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.scope-gate.outputs.run_blob_s3 != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

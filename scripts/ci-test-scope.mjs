@@ -307,9 +307,6 @@ const WORKFLOW_PACKAGE_GATES_INPUTS = [
   'db/platform/migrations/',
   'server/',
   'docs/platform/communications-conformance.mjs',
-  // The lookup matrix runs against the shared pack, so a matrix change packs the candidate.
-  'scripts/agent-context/evaluate.mjs',
-  'scripts/agent-context/matrix-exit.mjs',
   'config/openlup-packages.json',
   'config/ci-images.json',
   'config/platform-migration-manifest.json',
@@ -318,6 +315,31 @@ const WORKFLOW_PACKAGE_GATES_INPUTS = [
   'config/documentation-guide-allowlist.json',
   'tests/helpers/postgresContainer.ts',
   'AGENTS.md',
+];
+// The lookup matrix runs against the shared cold pack; a matrix-only change
+// packs the candidate and runs lookup-matrix without rerunning install-packages.
+const WORKFLOW_LOOKUP_MATRIX_INPUTS = [
+  'scripts/agent-context/evaluate.mjs',
+  'scripts/agent-context/matrix-exit.mjs',
+];
+// S3 conformance (`server/adapters/s3/objectStorageConformance.test.ts`) runs
+// via `npm run test:hosted` -> `pretest` (`build-packages-incremental.mjs`)
+// against VersityGW using `@openlup/platform/{composition,kernel,portability}`
+// and `server/adapters/s3/transferObjectSource.ts`.
+export const WORKFLOW_BLOB_S3_INPUTS = [
+  'server/adapters/s3/',
+  'packages/platform/src/',
+  'packages/platform/package.json',
+  'packages/platform/tsconfig.build.json',
+  'packages/core/src/',
+  'packages/core/package.json',
+  'packages/core/tsconfig.build.json',
+  'packages/outbox/src/',
+  'packages/outbox/package.json',
+  'packages/outbox/tsconfig.build.json',
+  'scripts/test-hosted.mjs',
+  'tests/helpers/postgresContainer.ts',
+  'config/ci-images.json',
 ];
 const WORKFLOW_INSTALL_BROWSER_INPUTS = [
   PACKAGES_NON_DOC,
@@ -335,6 +357,7 @@ export const ALL_WORKFLOW_SCOPES_TRUE = Object.freeze({
   run_managed_services: true,
   run_reference_build: true,
   run_package_gates: true,
+  run_blob_s3: true,
   run_install_browser: true,
   run_install_pack: true,
 });
@@ -365,9 +388,10 @@ export function workflowScopeFromPaths(changedPaths, { hasDeletion = false } = {
   // Deleting or renaming any tracked file (reported as D under --no-renames) can
   // break repository-link existence checks in packages/core docs:check.
   const run_package_gates = hasDeletion || touched(WORKFLOW_PACKAGE_GATES_INPUTS);
+  const run_blob_s3 = touched(WORKFLOW_BLOB_S3_INPUTS);
   const run_install_browser = touched(WORKFLOW_INSTALL_BROWSER_INPUTS);
-  const run_install_pack = run_package_gates || run_install_browser;
-  return { run_pgtap, run_managed_services, run_reference_build, run_package_gates, run_install_browser, run_install_pack };
+  const run_install_pack = run_package_gates || run_install_browser || touched(WORKFLOW_LOOKUP_MATRIX_INPUTS);
+  return { run_pgtap, run_managed_services, run_reference_build, run_package_gates, run_blob_s3, run_install_browser, run_install_pack };
 }
 
 const isExecutableFile = candidate => {
@@ -505,6 +529,7 @@ export function writeWorkflowScope({ output, eventName, eventPath, cwd } = {}) {
     `run_managed_services=${scope.run_managed_services}`,
     `run_reference_build=${scope.run_reference_build}`,
     `run_package_gates=${scope.run_package_gates}`,
+    `run_blob_s3=${scope.run_blob_s3}`,
     `run_install_browser=${scope.run_install_browser}`,
     `run_install_pack=${scope.run_install_pack}`,
   ].join('\n');
