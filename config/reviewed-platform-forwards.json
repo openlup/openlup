@@ -11927,8 +11927,21 @@
         "dataStatements": []
       },
       {
+        "row": "account-sync-grant",
+        "path": "db/platform/migrations/20261219231809_account_sync_grant.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.customer_account_sync_grant_current_service(uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
         "row": "retention-delivery-window",
-        "path": "db/platform/migrations/20261219231809_retention_delivery_window.sql",
+        "path": "db/platform/migrations/20261219231810_retention_delivery_window.sql",
         "replacedFunctions": [
           {
             "signature": "public.subscriber_retention_plan_due(text,integer,timestamptz)",
@@ -18256,7 +18269,18 @@
       ]
     },
     {
-      "path": "db/platform/migrations/20261219231809_retention_delivery_window.sql",
+      "path": "db/platform/migrations/20261219231809_account_sync_grant.sql",
+      "sha256": "2cf2aff8111787308fb06c5e554c33f8c0518b9ef909b77c43306272cce51de3",
+      "functions": [
+        {
+          "signature": "public.customer_account_sync_grant_current_service(uuid)",
+          "beforeSha256": null,
+          "afterSha256": "cc96cd744f78e345022a761b0108f273a70a1b2182a3a8d0c83e7ea3ea2a882f"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231810_retention_delivery_window.sql",
       "sha256": "d1cf043635d35c2e80a7c64e3cdae9325f93789fef399c63f6a9df4556ead54b",
       "functions": [
         {

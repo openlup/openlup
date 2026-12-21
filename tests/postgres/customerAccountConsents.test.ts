@@ -158,6 +158,8 @@ it.each(profiles)("atomic actor account choices and refusals on %s", async profi
     for (const signature of ["public.customer_account_communication_choices_as_actor(uuid)", "public.customer_account_communication_choice_set_as_actor(uuid,text,boolean,text)"]) {
       expect((await owner.query("SELECT has_function_privilege('anon',$1,'EXECUTE') AS anon,has_function_privilege('authenticated',$1,'EXECUTE') AS actor", [signature])).rows[0]).toEqual({ anon: false, actor: true });
     }
+    expect((await owner.query(`SELECT rolname FROM pg_roles WHERE rolname IN ('anon','authenticated')
+      AND has_function_privilege(oid,'public.customer_account_sync_grant_current_service(uuid)','EXECUTE')`)).rows).toEqual([]);
     const granted = await set(customer, purposes[0], true, "newsletter-grant");
     expect(granted).toMatchObject({ replayed: false, choices: { marketingNewsletter: { state: "granted", granted: true, source: "customer_communication_preferences", reason: "customer_self_service_grant", consentCopyVersion: "customer_account_marketing_newsletter.v1" }, marketingGiftsDiscounts: { state: "unknown" } } });
     const concurrent = await Promise.all(Array.from({ length: 3 }, () => set(customer, purposes[1], true, "gifts-grant")));
@@ -219,12 +221,23 @@ it.each(profiles)("atomic actor account choices and refusals on %s", async profi
       expect((await evaluator.evaluate({ email: customer.email, purpose: purposes[1] })).allowed).toBe(false);
       for (const purpose of purposes) expect((await evaluator.evaluate({ email: suppressed.email, purpose })).allowed).toBe(false);
       const store = createPostgresCommunicationSyncStore({ connectionString: login(r) }, { binding: "account-test", providerKind: "synthetic", rail: db => createPostgresOutboxStore(db) }); closers.push(() => store.close());
+      // A later profile echo on the same aggregate does not change the grant.
+      await store.registerWork({ sourceKey: "profile-echo", contactId: fingerprint, normalizedEmail: customer.email,
+        eventType: "update", purpose: purposes[0], originProviderKind: "synthetic" });
+      // Replacing the local grant without new work cannot revive the old subscribe.
+      const erased = await subject();
+      const obsolete = await set(erased, purposes[0], true, "erased-grant");
+      expect(obsolete.workId).toBeTruthy();
+      await owner.query("DELETE FROM public.communication_recipient_consents WHERE recipient_fingerprint=$1", [hash(erased.email)]);
+      await owner.query("INSERT INTO public.communication_recipient_consents(recipient_fingerprint,purpose,state) VALUES($1,$2,'granted')", [hash(erased.email), purposes[0]]);
       const sent: { purpose: string; eventType: string; eventId: string }[] = [];
       const provider = { providerKind: "synthetic", capabilities: { subscribe: true, unsubscribe: true, suppress: true, unsuppress: false, doubleOptIn: false, emailChange: false, listMembership: false, webhookIdempotency: false, retryAfter: false },
         sync: async (event: { purpose: string; eventType: string; id: string }) => { sent.push({ purpose: event.purpose, eventType: event.eventType, eventId: event.id }); return { status: "sent" as const }; } };
       for (let i = 0; i < 20; i++) { const result = await runCommunicationSyncDispatch({ store, provider, registry }); expect(result.failures).toBe(0); if (result.checked === 0) break; }
-      expect(sent.filter(event => event.purpose === purposes[1] && event.eventType === "subscribe")).toHaveLength(1);
-      expect(sent.findIndex(event => event.eventId === concurrent[0].workId)).toBeLessThan(sent.findIndex(event => event.eventId === withdrawn.workId));
+      expect(sent).toContainEqual({ purpose: purposes[0], eventType: "subscribe", eventId: granted.workId });
+      expect(sent.some(event => event.eventId === obsolete.workId)).toBe(false);
+      expect(sent.some(event => event.eventId === concurrent[0].workId)).toBe(false);
+      expect(sent).toContainEqual({ purpose: purposes[1], eventType: "unsubscribe", eventId: withdrawn.workId });
       expect((await owner.query("SELECT count(*)::int AS n FROM public.outbox_events WHERE status <> 'processed'")).rows[0].n).toBe(0);
       expect(new Set(sent.map(event => event.eventId)).size).toBe(sent.length);
       expect((await runCommunicationSyncDispatch({ store, provider, registry })).checked).toBe(0);

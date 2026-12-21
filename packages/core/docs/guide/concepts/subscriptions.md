@@ -33,7 +33,7 @@ reconcile pending intents and delivery receipts. The native review job also
 runs the follow-up. The `subscriber-retention` delivery control pauses all
 native kinds together. It cannot stop an external sender.
 
-After applying `20261219231809_retention_delivery_window.sql`, the native
+After applying `20261219231810_retention_delivery_window.sql`, the native
 planner waits for every current parcel to have a delivery timestamp, delivered
 status and tracking evidence. It ignores superseded parcels. Count from the
 last arrival, even when an order ships in parts.
