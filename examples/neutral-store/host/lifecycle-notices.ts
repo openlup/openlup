@@ -235,7 +235,8 @@ export function createLifecycleNoticeHost(input: {
             'subscription.package_changed': change.pack,
             'subscription.address_changed': change.address,
             'subscription.cycle_skipped': change.skip,
-            'subscription.delivery_rescheduled': change.slide,
+            'subscription.delivery_rescheduled': notice.payload.afterDelivery === true
+              ? (pl ? 'Harmonogram po doręczeniu' : 'Schedule after delivery') : change.slide,
             'subscription_stock_wait.started': change.waiting,
             'subscription_stock_wait.resumed': change.resumed,
           } : {}),

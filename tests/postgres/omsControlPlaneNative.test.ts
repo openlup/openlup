@@ -582,6 +582,21 @@ it("support exception queue reads live owner cases across pages and operators", 
   expect(scoped.every(row => row.action === "inspect_order" && row.orderId === orderId)).toBe(true);
   await owner.query("UPDATE public.commerce_order_holds SET status='released',released_at=now() WHERE order_id=$1", [orderId]);
   expect((await read({ scope })).items).toEqual(scoped.filter(row => row.kind !== "hold"));
+  const deliveryRows = async () => (await read({ scope })).items.filter(row => row.kind === 'delivery');
+  const pending = randomUUID();
+  await owner.query(`INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,create_idempotency_key,status,
+      sequence_no,replaces_shipment_id,replacement_reason)
+    SELECT $2,order_id,port_key,provider_type,$3,'handed_over',1,id,'lost' FROM public.fulfillment_shipments WHERE order_id=$1`,
+    [orderId,pending,randomUUID()]);
+  expect(await deliveryRows()).toMatchObject([{ reference: 'delivery:' + pending }]);
+  await owner.query("UPDATE public.fulfillment_shipments SET status='cancelled',cancelled_at=now() WHERE id=$1", [pending]);
+  expect(await deliveryRows()).toMatchObject([{ reference: 'delivery:' + pending }]);
+  const finalParcel = randomUUID();
+  await owner.query(`INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,create_idempotency_key,status,
+      sequence_no,replaces_shipment_id,replacement_reason,delivered_at)
+    SELECT $2,order_id,port_key,provider_type,$3,'delivered',2,id,'lost',now() FROM public.fulfillment_shipments WHERE id=$1`,
+    [pending,finalParcel,randomUUID()]);
+  expect(await deliveryRows()).toEqual([]);
   const documentDue = async () => (await read({ scope })).items.filter(row => row.kind === "document").map(row => row.dueAt);
   expect(await documentDue()).toEqual(["2026-08-04T13:00:00.000Z"]);
   await owner.query(`UPDATE public.accounting_document_deliveries SET status='pending'

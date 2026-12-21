@@ -343,8 +343,31 @@ export async function stockNotices(db: SubscriptionQueryExecutor, limit: number,
     ORDER BY e.created_at,e.id LIMIT $1::integer`, [limit, maxAttempts])).rows;
 }
 
+// One receipt per agreement and aligned order, even when several parcels
+// settled together. A superseded parcel no longer counts toward arrival.
+export const deliverySchedules = `
+  SELECT a.id,a.subscription_id,s.client_id,to_jsonb(a.aligned_at) AS "changedAt",
+    to_jsonb(s.next_cycle_at) AS "nextCycleAt",true AS "afterDelivery"
+  FROM public.subscription_delivery_alignment_cases a
+  JOIN public.subscriptions s ON s.id=a.subscription_id
+  JOIN public.commerce_orders o ON o.id=a.predecessor_order_id AND o.client_id=s.client_id
+  WHERE a.state='aligned' AND a.aligned_next_cycle_at>a.observed_next_cycle_at
+    AND s.status='active' AND s.next_cycle_at=a.aligned_next_cycle_at AND s.next_cycle_at>clock_timestamp()
+    AND o.status IN ('paid','fulfillment_pending','fulfilled')
+    AND NOT EXISTS (SELECT FROM public.subscription_delivery_alignment_cases peer
+      WHERE peer.subscription_id=a.subscription_id AND (peer.state IN ('protected','manual_review')
+        OR (peer.predecessor_order_id=o.id AND peer.state='aligned' AND peer.aligned_next_cycle_at=s.next_cycle_at
+          AND peer.aligned_next_cycle_at>peer.observed_next_cycle_at AND (peer.aligned_at,peer.id)<(a.aligned_at,a.id))))
+    AND (SELECT bool_and(f.status='delivered' AND f.delivered_at IS NOT NULL)
+      FROM public.fulfillment_shipments f WHERE f.order_id=o.id
+        AND NOT EXISTS (SELECT FROM public.fulfillment_shipments successor WHERE successor.replaces_shipment_id=f.id))`;
+
 /** Use the accepted command for the affected parcel and cycle. Never read a requested address or requested date. */
 export async function currentChange(db: SubscriptionQueryExecutor, row: Record<string, unknown>, kind: string) {
+  if (row.kind === "subscription.delivery_rescheduled") {
+    return (await db.query(`SELECT "changedAt","nextCycleAt","afterDelivery" FROM (${deliverySchedules}) schedule
+      WHERE id=$1 AND subscription_id=$2 AND client_id=$3`, [row.id, row.subscription_id, row.client_id])).rows[0];
+  }
   if (row.stock_key) {
     return (await db.query(`SELECT c.cycle_number AS "cycleNumber",to_jsonb(c.scheduled_at) AS "scheduledAt"
       FROM public.subscription_stock_wait_cases c JOIN public.subscriptions s ON s.id=c.subscription_id AND s.client_id=c.client_id

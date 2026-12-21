@@ -72,6 +72,16 @@ async function confirmedRefund(db: SqlExecutor, orderId: string, payload: Outbox
   return rows.length === 1;
 }
 
+export function parcelDetails(locale: Locale, timeZone: string, replacement: unknown, arrived: unknown) {
+  const pl = isPolish(locale);
+  const lines = replacement ? [pl ? 'Przesyłka zastępcza' : 'Replacement parcel'] : [];
+  if (arrived) {
+    const local = new Intl.DateTimeFormat(locale, { timeZone, dateStyle: 'long', timeStyle: 'short' });
+    lines.push((pl ? 'Doręczono ' : 'Delivered on ') + local.format(new Date(String(arrived))) + ' (' + timeZone + ')');
+  } else lines.push(pl ? 'Brak prognozy doręczenia.' : 'Delivery estimate unavailable.');
+  return lines;
+}
+
 export function postPurchaseHandlers(input: Dependencies): OutboxHandler[] {
   const { executor, config, capture, delivery } = input;
   return (Object.keys(subjects) as (keyof typeof subjects)[]).map(eventType => ({
@@ -108,17 +118,22 @@ export function postPurchaseHandlers(input: Dependencies): OutboxHandler[] {
         // cannot establish which tracking number was delivered.
         const trackingStatus = eventType === 'commerce.shipment.dispatched' ? null
           : eventType === 'commerce.shipment.delivered' ? 'delivered' : 'exception';
-        const parcel = (await executor.query(`SELECT status,handed_over_at,delivered_at
-          FROM public.fulfillment_shipments s WHERE id=$1 AND order_id=$2 AND ($3::text IS NULL OR EXISTS (
+        const parcel = (await executor.query(`SELECT status,handed_over_at,delivered_at,replaces_shipment_id
+          FROM public.fulfillment_shipments s WHERE id=$1 AND order_id=$2
+          AND NOT EXISTS (SELECT FROM public.fulfillment_shipments successor WHERE successor.replaces_shipment_id=s.id)
+          AND ($3::text IS NULL OR EXISTS (
             SELECT FROM public.shipment_external_refs t WHERE t.shipment_id=s.id AND t.ref_role='tracking' AND t.external_id=$3
               AND ($4::text IS NULL OR EXISTS (
                 SELECT FROM public.fulfillment_shipment_operations op WHERE op.order_id=s.order_id AND op.shipment_id=s.id
                   AND op.operation_type='shipment_advanced' AND op.payload->>'status'=$4 AND op.payload->>'providerTrackingId'=$3))))`,
         [p.shipmentUuid, orderUuid, p.trackingNumber ?? null, trackingStatus])).rows[0];
-        if (!parcel || (eventType === 'commerce.shipment.dispatched' && !parcel.handed_over_at)
+        if (!parcel || (eventType === 'commerce.shipment.dispatched' && (!parcel.handed_over_at
+            || !['handed_over', 'in_transit'].includes(String(parcel.status))))
           || (eventType === 'commerce.shipment.delivered' && (parcel.status !== 'delivered' || !parcel.delivered_at))
           || (eventType === 'commerce.shipment.exception' && parcel.status !== 'exception')) return skip('parcel_unconfirmed');
         lines.push((pl ? 'Przesyłka ' : 'Parcel ') + (p.trackingNumber ?? p.shipmentUuid));
+        lines.push(...parcelDetails(locale, config.market.timezone, parcel.replaces_shipment_id,
+          eventType === 'commerce.shipment.delivered' ? parcel.delivered_at : null));
       } else if (isReturn) {
         const ret = (await executor.query(`SELECT r.status,public.commerce_return_contents(r.id) AS contents
           FROM public.commerce_return_requests r JOIN public.commerce_orders o ON o.id=r.order_id

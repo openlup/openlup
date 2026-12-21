@@ -6,7 +6,7 @@ import type { StoreConfig } from '../shared/config.ts';
 import { isPolish } from '../shared/locales.ts';
 import type { StoreEmailDelivery, StoreEmailMessage } from './email-delivery.ts';
 import { signedBody } from './order-mail.ts';
-import { subjects } from './post-purchase-mail.ts';
+import { parcelDetails, subjects } from './post-purchase-mail.ts';
 import type { PrivateCapture } from './private-capture.ts';
 import { paidMailKey } from './paid-mail-artifact.ts';
 
@@ -38,6 +38,8 @@ async function sources(pool: Pool, lookup: Lookup | { messageId: string }) {
       UNION ALL SELECT id,aggregate_id,'event',created_at,event_type,attempts,status
         FROM public.outbox_events WHERE aggregate_id=$1 AND aggregate_type='subscription_notice'
         AND event_type IN ('subscription.pause_reminder_due','subscription.notice.at_risk')
+      UNION ALL SELECT id,subscription_id,'event',aligned_at,'subscription.change',0,'recorded'
+        FROM public.subscription_delivery_alignment_cases WHERE subscription_id=$1 AND state='aligned'
       UNION ALL SELECT id,subscription_id,'reminder',enqueued_at,
         CASE reminder_kind WHEN 'pause_ending' THEN 'subscription.pause_reminder_due' ELSE 'subscription.renewal_upcoming' END,0,'recorded'
         FROM public.subscription_reminder_ledger WHERE subscription_id=$1
@@ -63,7 +65,7 @@ async function sources(pool: Pool, lookup: Lookup | { messageId: string }) {
   const exact = 'messageId' in lookup;
   return (await pool.query(`SELECT e.id,e.event_type AS kind,e.created_at,e.status,e.attempts,
       e.metadata->>'skipped' AS skipped,e.metadata->>'email' AS email_state,
-      e.metadata->>'dedupe' AS dedupe,o.id AS order_id,c.email,s.id AS shipment_id,
+      e.metadata->>'dedupe' AS dedupe,o.id AS order_id,c.email,s.id AS shipment_id,s.delivered_at,s.replaces_shipment_id,
       (e.idempotency_key='shipment_delivered:'||s.id AND e.payload->>'orderUuid'=o.id::text
         AND NOT e.payload ? 'trackingNumber' AND o.source_kind='storefront' AND o.status='paid'
         AND s.status='delivered' AND s.delivered_at IS NOT NULL
@@ -115,12 +117,16 @@ function reconstruct(config: StoreConfig, tools: MailTools, source: Record<strin
     || tools.delivery.mode !== 'test') return null;
   for (const locale of config.market.locales) {
     const pl = isPolish(locale), subject = subjects[delivered][pl ? 1 : 0];
-    const message: StoreEmailMessage = {
-      recipient: source.email, subject, messageKey: copyId(String(source.id)), templateReference: `template:${delivered}:${locale}`,
-      body: signedBody(config, [subject, config.renewal.notices.copy[locale].paid.order + ' order_' + source.order_id,
-        (pl ? 'Przesyłka ' : 'Parcel ') + source.shipment_id].join('\n')),
-    };
-    if (tools.delivery.matchesTestMessage?.(message, String(receipt.command_fingerprint), String(receipt.delivery_reference))) return message;
+    const details = parcelDetails(locale, config.market.timezone, source.replaces_shipment_id, source.delivered_at);
+    // Older accepted messages had no arrival line. Require an exact fingerprint for either format.
+    for (const suffix of [details, []]) {
+      const message: StoreEmailMessage = {
+        recipient: source.email, subject, messageKey: copyId(String(source.id)), templateReference: `template:${delivered}:${locale}`,
+        body: signedBody(config, [subject, config.renewal.notices.copy[locale].paid.order + ' order_' + source.order_id,
+          (pl ? 'Przesyłka ' : 'Parcel ') + source.shipment_id, ...suffix].join('\n')),
+      };
+      if (tools.delivery.matchesTestMessage?.(message, String(receipt.command_fingerprint), String(receipt.delivery_reference))) return message;
+    }
   }
   return null;
 }
