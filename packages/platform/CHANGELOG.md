@@ -15,14 +15,15 @@ in the source repository.
 - Publishable on the npm `latest` dist-tag as `1.16.0`, from tag
   `openlup-platform-v1.16.0`.
 
-Add persistent platform sessions, salted HMAC-SHA256 6-digit OTP and OIDC PKCE helpers, customer order history/detail ports (`encodeCustomerOrderCursor`, `decodeCustomerOrderCursor`, `readCustomerOrderSummariesPage`), `commerce_order_notes` with DSAR redaction, and PostgreSQL OMS read/notes/CSV export support (`formatOmsOrdersCsv`, 5,000-row cap) for the Customer Account and Admin OMS portals, alongside subscription package edit review (`createSubscriptionEditSession`, `createCareWriteTracker`, `bindEditCycle`, `previewShipping`), deliberate admin order decisions, derived renewal states, physical return receipts (`commerce_return_receipts`), original order refund balance reads (`payment_order_refund_balance`), and guarded test-mail reconciliation.
+Add persistent platform sessions, salted HMAC-SHA256 6-digit OTP and OIDC PKCE helpers, customer order history/detail ports (`encodeCustomerOrderCursor`, `decodeCustomerOrderCursor`, `readCustomerOrderSummariesPage`), `commerce_order_notes` with DSAR redaction, and PostgreSQL OMS read/notes/CSV export support (`formatOmsOrdersCsv`, 5,000-row cap) for the Customer Account and Admin OMS portals, alongside subscription package edit review (`createSubscriptionEditSession`, `createCareWriteTracker`), deliberate admin order decisions, derived renewal states, physical return receipts (`commerce_return_receipts`), original order refund balance reads (`payment_order_refund_balance`), and guarded test-mail reconciliation.
 
 Migration: Apply native migrations `20261207140023_catalog_price_setup_v1_target_readiness.sql`, `20261207140024_platform_sessions_and_otp.sql`, `20261207140025_commerce_order_notes.sql`, `20261219231500_commerce_return_receipts.sql`, and `20261219231800_order_refund_balance.sql` in chronological order before deploying matching catalogue readiness, portal, return-receipt, or refund-balance handlers. Existing unpaginated customer order readers keep their defaults.
 
 The Auth send-email hook in `./communications` now checks `redirect_to`
-before it sends. Its configured origin is the first of `APP_BASE_URL`,
-`CUSTOMER_AUTH_REDIRECT_ORIGIN` and `SITE_URL` that is set, otherwise the
-host's default origin. The hook answers 500 with `Email origin policy failed:
+before it sends. Its configured origin is the first that is set of
+`APP_BASE_URL`, the composition's `legacyBaseUrl`,
+`CUSTOMER_AUTH_REDIRECT_ORIGIN` and `SITE_URL`, otherwise the host's default
+origin. The hook answers 500 with `Email origin policy failed:
 invalid_email_origin` and sends no mail when:
 
 - `redirect_to` has a different origin or carries user credentials;
@@ -33,7 +34,8 @@ invalid_email_origin` and sends no mail when:
 A callback with one `returnTo` passes when the callback path and the decoded
 `returnTo` value each pass those rules and the target has no `returnTo` of
 its own. In 1.15.0 the hook accepted a `redirect_to` on another origin and
-did not check the path.
+did not check the path. A hidden preview origin error still reports the
+origin resolver's own code, as in 1.15.0.
 
 Migration: Before upgrading, set the configured origin to the `https`
 origin of every `redirect_to` the application sends, including `www` and
@@ -49,7 +51,8 @@ route only if a browser caller relied on them.
 client address and e-mail in a 15-minute window, then answers
 `RATE_LIMITED`. A successful verification releases the budget. Each process
 keeps its own count, so every instance of a multi-instance deployment allows
-its own 10 attempts. When `APP_BASE_URL`, `CUSTOMER_AUTH_REDIRECT_ORIGIN` or
+its own 10 attempts. The count is best effort: a process tracks at most
+50,000 address and e-mail pairs and drops the oldest when full. When `APP_BASE_URL`, `CUSTOMER_AUTH_REDIRECT_ORIGIN` or
 `SITE_URL` is set, a request whose `Origin` matches none of them gets
 `FORBIDDEN`. Without them the handler does not check `Origin`.
 
@@ -77,9 +80,6 @@ when that function is missing.
 `createAdminBffPreflight` again exempts direct (`node-postgres`)
 operator-token writes from the machine-write fence, as in 1.15.0.
 
-Telemetry attribute keys that contain `ssn` or `cvv`, such as `cvv2` and
-`customerSsn`, are redacted again.
-
 Native installations now canonicalize customer e-mail for promotion limits
 with the same rule as managed installations. Besides trimming, lowercasing and
 removing a `+tag`, `public.commerce_canonical_customer_email` removes dots
@@ -89,7 +89,9 @@ and undotted forms of one Gmail mailbox now count as one customer for
 per-customer redemption limits and paid-order counts.
 `createPostgresQuoteCustomerEligibility` now asks the database for that key,
 so its `plus_normalized` match kind also covers Gmail dot folding; the wire
-value is unchanged.
+value is unchanged. Its exact match now ignores case and surrounding spaces
+in the stored e-mail, so such a client reports `matchKind: "exact"` instead
+of `plus_normalized`.
 
 Migration: Native installations apply
 `20261219231805_canonical_customer_email_parity.sql`; it needs no backfill.
@@ -354,9 +356,150 @@ tests or proxies that match the SQL text see the qualified name.
 sets the `service_role` claim on the service lane, and always sends
 `role: "authenticated"` on the actor lane, ignoring a supplied `role` claim.
 
-The blob storage adapters refuse a list prefix that fails the key rules
-(`blob_prefix_invalid`) and an empty content type or one with control
-characters (`blob_content_type_invalid`).
+`list` on `createSupabaseBlobStorage`, and `list` and `listDetailed` on
+`createVercelBlobStorage`, refuse a prefix that fails the key rules
+(`blob_prefix_invalid`); an empty prefix still lists everything.
+`createS3BlobStorage` refuses an empty content type or one with control
+characters on `upload` and signed uploads (`blob_content_type_invalid`).
+Other adapters and methods are unchanged.
+
+`createCustomerMagicLinkHandler` now applies the same checks as the admin
+handler. A `Content-Type` that is present and not JSON gets `BAD_REQUEST`,
+and an `Origin` other than the resolved magic-link origin or one of
+`redirectOrigins` gets `FORBIDDEN`. Requests without these headers pass as
+before.
+
+Migration: Add every storefront origin that posts to the customer
+magic-link route to `redirectOrigins`, and send `application/json`.
+
+`adaptRequest` in `./http` now parses a buffered body as JSON only for
+`application/json`, an `application/*+json` type or
+`application/csp-report`, or when the `Content-Type` is absent or empty and
+the body starts with `{` or `[`. Any other type leaves `req.body` as the
+trimmed text. 1.15.0 parsed any body that started with `{` or `[`.
+
+Migration: Send a JSON content type, or parse a string `req.body` in the
+handler. For example, `navigator.sendBeacon` with a string body sends
+`text/plain`.
+
+`createBffDispatcher` in `./bff` answers 400 `BAD_REQUEST` with `Invalid
+request URL` when the request URL contains a backslash or starts with `//`,
+and when a route parameter has malformed percent-encoding. 1.15.0 routed
+such URLs by their path and threw on malformed encoding.
+`rewriteBffRouterRequestUrl` throws `URIError` for the same URL shapes.
+Neither reads the `Host` header any more.
+
+Identity erasure through `createPostgresPrivacyUnitOfWork` in `./identity`
+now also revokes the subject's platform sessions, redacts their order notes
+and clears the contact's external reference and metadata. It calls
+functions from `20261207140024_platform_sessions_and_otp.sql`,
+`20261207140025_commerce_order_notes.sql` and
+`20261219090001_security_v5_native_remediation.sql`, so erasure fails until
+they are applied.
+
+`createCustomerPreferencePrivacyContributor` also covers
+`customer.communication_preferences`. Its export adds a `communication`
+object and returns `{ payment: [], delivery: [] }` instead of `[]` for a
+subject without a contact. Without the communication-preference functions
+from `20261219090001_security_v5_native_remediation.sql`, the export reports
+incomplete coverage with an `unresolved` obligation, and erasure refuses
+with `PRIVACY_OWNERSHIP_UNDECLARED`.
+`createIdentityPersonalDataContributor` now treats `external_ref`, and a
+`metadata` object that holds only `checkout`, as owned contact fields. It
+exports them and no longer reports them as unresolved, so an erasure that
+1.15.0 refused for these fields can proceed.
+
+Migration: Apply the three migrations before deploying a server that runs
+privacy export or erasure. Update consumers that compare export payloads.
+
+`createPostgresPackageEditor` and `createPostgresSizedEditor` in
+`./subscriptions` now bind the preview `quoteHash` to the next cycle date.
+A preview taken before the upgrade or before a reschedule fails apply with
+`subscription_reprice_quote_not_accepted`. Previews of purchase-group
+subscriptions also carry `packageEdit.shipping`.
+
+Migration: Preview again after deploying, and do not keep quote hashes
+across the upgrade. Allow the optional `shipping` field in strict parsers.
+
+`createPostgresLifecycleMessages` rechecks every dunning notice before and
+after `bind`. A customer notice is skipped with `notice_payment_ineligible`
+when the subscription is no longer active, or the case, cycle, retry rung
+or retry date has moved on. An operator notice that fails the first check
+is skipped with `notice_policy_refused`. `payload.nextRetryAt` is removed
+unless `subscription_retry_decision` routes the attempt to `retry`; before
+`20261219231801_subscription_retry_decision.sql` it is always removed for
+native retry obligations.
+
+Migration: Make dunning templates work without `nextRetryAt`, and expect
+fewer sends and the new skip reasons in monitoring.
+
+`createNativeRetryDriver` dispatches a fresh retry only when
+`subscription_retry_decision` routes it to `retry` or `authorized`, also
+for rows selected for failure propagation. Without
+`20261219231801_subscription_retry_decision.sql` it uses a conservative
+filter: fewer than four attempts, no customer-action, hard-decline,
+mandate-dead or webhook failure, and a recorded method that can be charged
+unattended and was not already used for this attempt. A skipped row adds no
+result entry.
+
+Migration: Apply the migration before upgrading workers, and expect fewer
+automatic retries.
+
+`createPostgresCommerceOmsPort` in `./commerce/server/postgres` now answers
+`listOrders`, `getOrderDetail` and `addNote` instead of throwing
+`CommerceOmsPersistenceError`. Detail and notes need
+`20261207140025_commerce_order_notes.sql`. `listOrders` refuses the
+`attention_priority_desc` sort. Remove any fallback that relied on the
+error.
+
+The native checkout and acquisition persistence in
+`./commerce/server/native-checkout` refuse a new tax-exclusive order that
+carries a purchase selection with `CommerceOrderDraftPersistenceError`
+(`exclusive_purchase_selection_unavailable`) until
+`20261207140026_checkout_us_mixed.sql` is applied.
+
+`createDbBackedCommerceQuotePort` in `./pricing` throws `CommerceQuoteError`
+`PRICING_INVARIANT_VIOLATION` with reason
+`included_vat_quote_total_negative` instead of returning a negative net or
+tax total. Its quotes also carry the `subscription_price_fallback`
+component described for `@openlup/core`.
+
+The bundle catalogue stores in `./catalog` match `%`, `_` and `\` in the
+`listBundles` `query` literally instead of as wildcards.
+
+`editCutoff` in `./account-support` subtracts the edit window in absolute
+hours, as PostgreSQL does. In a process outside UTC the result can move by
+one hour across a daylight-saving change. Customer order detail from the
+PostgreSQL store can include `paidActivationGaps`, and provider audit
+payloads from `@openlup/platform/payments/stripe` add `cardOnly`, `providerChargeId`, `livemode` and
+`providerAccountRef`. Allow these fields in strict parsers. OMS order money
+derivation no longer logs mismatch diagnostics with `console.warn`.
+
+Experimental subpaths and options also change:
+
+- `./observability`: attribute keys containing `private_key`, `tax_id`,
+  `pesel`, `magic_link` or `session_id` (with `_`, `-` or no separator) and
+  keys with an `otp`, `pin` or `nip` segment, such as `user_pin` or
+  `smsOtp`, are redacted. String values also redact URL passwords, JWTs and
+  `sk_`, `rk_` and `whsec_` keys. Keys containing `ssn` or `cvv` stay
+  redacted.
+- `./recipe-guardrails`: recipe egress patterns and CSP directives refuse a
+  wildcard over a public suffix, such as `*.vercel.app` or `*.co.uk`, and
+  need at least two host labels. The ambient-fetch and environment-read
+  rules also refuse bracket, aliased and destructured access and network or
+  `process` module imports. Use explicit origins and ports.
+- `./lifecycle`: `evaluateCheckoutGoal` reports `checkout_promotion_unproven`
+  for a `mixed_extra` capability and new fix text for a refused v2
+  selection. Invalid v2 goals give different validation paths. `openlup
+  verify --app` adds `checkout.recheck` to JSON output and requirement and
+  recheck lines to text output.
+- `./adapter-kit`: `createHardenedFetch` also refuses `.localhost` names,
+  reports `PRIVATE_IP_REJECTED` when a name resolves to a private address
+  and `UPSTREAM_NETWORK_ERROR` when that lookup fails.
+- The `expectedOneTimePromotion` option of
+  `createPostgresAcquisitionCheckoutPersistence` also requires the
+  promotion to be inside its validity window, otherwise
+  `acquisition_terms_changed`.
 
 `expandCheckoutBundles` and `resolveCheckoutBundles` remain experimental and
 gain overloads with an optional `amountKind`. The API report lists the old
@@ -379,7 +522,7 @@ Defense-in-depth hardening spans native SQL, managed SQL, authentication redirec
 - Managed SQL (`supabase/migrations/20261219090000_security_managed_closure_and_recovery.sql` and `supabase/migrations/20261219220000_revoke_default_browser_select.sql`): pins `pg_temp` in `SECURITY DEFINER` search paths, tightens role and function ACLs plus admin RLS policies, validates payment method chargeability on expired dunning recovery redeem, adds `identity_find_auth_user_by_email`, and revokes default `public` table `SELECT` grants from `anon` and `authenticated` for newly created tables.
 - Runtime: checks auth e-mail redirect origins and paths, refuses filterless query-builder updates, pins data gateway claims to their lane, requires 256-bit customer session tokens, adds `createHardenedFetch` SSRF/DNS-rebinding protection, and validates blob list prefixes and content types. Workspace dev dependencies update `vite` to `8.1.7` and `minimatch` to `11.0.18`.
 
-The managed migration also narrows browser access. `authenticated` loses `INSERT` and full `SELECT` on `public.customer_account_events`, and the customer insert policy is dropped; browser sessions keep `SELECT` on `id`, `client_id`, `event_type`, `entity_type`, `entity_id`, `occurred_at` and `created_at` only. `anon` loses `SELECT` and `INSERT` on `public.admin_users`. Only `service_role` may execute `public_record_signup_attempt`, both `submit_package_ratings_by_hash` overloads, `get_feedback_by_hash`, `catalog_publication_require_human_admin`, `commerce_canonical_customer_email` and `identity_find_auth_user_by_email`.
+The managed migration also narrows browser access. `authenticated` loses `INSERT` and full `SELECT` on `public.customer_account_events`, and the customer insert policy is dropped; browser sessions keep `SELECT` on `id`, `client_id`, `event_type`, `entity_type`, `entity_id`, `occurred_at` and `created_at` only. `anon` loses `SELECT` and `INSERT` on `public.admin_users`. Admin policies on the legacy tester, waitlist, business inquiry and e-mail webhook attempt tables and one legacy event table now require `public.is_admin_user()`, an active membership with the `admin` role; 1.15.0 accepted any `admin_users` row, so inactive and non-admin members lose browser access to them. Only `service_role` may execute `public_record_signup_attempt`, both `submit_package_ratings_by_hash` overloads, `get_feedback_by_hash`, `catalog_publication_require_human_admin`, `commerce_canonical_customer_email` and `identity_find_auth_user_by_email`.
 
 Migration: Apply `20261219090001_security_v5_native_remediation.sql` in chronological native order (and `supabase/migrations/20261219090000_security_managed_closure_and_recovery.sql` followed by `supabase/migrations/20261219220000_revoke_default_browser_select.sql` on managed PostgreSQL) before deploying the `1.16.0` server runtime. Move any browser write or `payload` read of account events, and any browser call to the functions above, to a server path. Any newly added managed-rail table intended for direct browser reads must declare an explicit `GRANT SELECT` alongside RLS policies.
 
