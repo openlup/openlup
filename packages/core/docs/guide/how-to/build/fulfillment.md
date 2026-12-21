@@ -355,6 +355,8 @@ the order's recorded destination; it does not infer a replacement contact.
 Register the parcel-contact privacy contributor for order contacts and retained
 correction responses as well as parcel contacts. Erasure retains payload-free fences.
 
+## Recheck a delivery choice before accepting a quote
+
 For checkout selection, inject normalized dictionary/accepted-catalogue options
 and canonical point lookup/search ports into `createDeliverySelectionBoundary`.
 A valid dictionary without an allowlist offers nothing. A malformed dictionary
@@ -362,6 +364,44 @@ uses the accepted catalogue with optional narrowing. Excluded point sources do
 no I/O. Provider-selected transport remains unavailable wherever checkout or saved
 preferences require carrier/service strings. Correction makes no provider call,
 label acknowledgment, notification or subscription-cycle change.
+
+Keep map widgets and market policy in the store. For a pickup market, call
+`searchPort.searchPickupPoints({ carrierKind, postalCode })`, then resolve the
+chosen ID through `port.validatePickupPoint`. Store the normalized option and
+canonical point in the authorized server quote. Use `pickupPoint: null` for a
+courier. Before a **new** acceptance, use the current catalogue and point source
+for the selected market and service. Rebuild a static boundary if its inputs
+changed. The point lookup accepts only carrier and ID, so scope the adapter to
+the service when availability differs.
+
+```ts
+import { recheckDeliverySelection } from "@openlup/platform/shipping"
+
+const check = await recheckDeliverySelection(current.port, quote.delivery)
+if (!check.ok) return { accepted: false, reason: check.reason }
+```
+
+A missing, ambiguous or changed service returns `service_unavailable` before
+point lookup. Ask for a new quote. For `point_required` or `point_unavailable`,
+ask the buyer to choose a current point (“Choose a pickup point” / “Wybierz
+punkt odbioru”). A changed name or address also requires confirmation. For
+`point_unexpected`, clear the stale point and reconfirm courier delivery.
+If the adapter throws, stop acceptance and retry the lookup. Keep personal
+details out of diagnostics.
+
+Check price, destination and policy revisions separately. For courier orders
+using destination v2, bind the confirmed snapshot and service pins to the
+order. A renewal uses the subscription selection or inherits the original
+choice. Freeze the paid order's address and service on its parcel. A later
+subscription edit applies to a future parcel. On replay, recover the original
+result without consulting today's catalogue. Native v2 dispatch supports
+courier delivery only. Offer pickup only with a separate execution path that
+preserves the confirmed point.
+
+A reservation holds stock. A label records carrier evidence. Warehouse
+submission has its own receipt. If the warehouse response is lost, inspect
+the uncertain dispatch and reconcile the original request before any retry.
+With persisted acceptance, recover the acknowledgement without another post.
 
 ## Record handoff and arrival accurately
 

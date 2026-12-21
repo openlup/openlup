@@ -10,6 +10,10 @@ in the source repository.
 
 ## [Unreleased]
 
+- Add `recheckDeliverySelection` to `@openlup/platform/shipping` for stores
+  that verify a quoted service and pickup point before acceptance. Existing
+  checkout bindings are unchanged. No migration is required.
+
 ## [1.16.0]
 
 - Publishable on the npm `latest` dist-tag as `1.16.0`, from tag

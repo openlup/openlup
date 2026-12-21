@@ -1041,6 +1041,18 @@ export declare function createDeliverySelectionBoundary(input: {
     port: DeliverySelectionPort;
     searchPort: PickupPointSearchPort;
 };
+/** Recheck a server-held quote against current options and the carrier's canonical point. */
+export declare function recheckDeliverySelection(port: DeliverySelectionPort, quoted: {
+    option: DeliveryOption;
+    pickupPoint: PickupPoint | null;
+}): Promise<{
+    ok: true;
+    option: DeliveryOption;
+    pickupPoint: PickupPoint | null;
+} | {
+    ok: false;
+    reason: 'service_unavailable' | 'point_unexpected' | 'point_required' | 'point_unavailable';
+}>;
 ```
 ## dist/shipping/deliverySelectionHandler.d.ts
 
@@ -1105,7 +1117,7 @@ export {};
 export type { DeliverySelectionSummaryKind, DeliverySelectionSummary, DeliverySelectionSourceKey, DeliverySelectionSources, DeliverySelectionEvidence, } from "./contracts/delivery.js";
 export type { DeliverySelectionPort } from "./deliverySelectionPort.js";
 export type { PickupPointSearchPort } from "./pickupPointSearchPort.js";
-export { createDeliverySelectionBoundary } from './deliverySelectionBoundary.js';
+export { createDeliverySelectionBoundary, recheckDeliverySelection } from './deliverySelectionBoundary.js';
 export type { DeliverySelectionSchemas } from "./handlerSchemas.js";
 export { createDeliveryOptionsHandler, createPickupPointSearchHandler, createPickupPointValidationHandler, DELIVERY_SELECTION_CONTRACT_VERSION, PICKUP_POINT_SEARCH_CONTRACT_VERSION, } from "./deliverySelectionHandler.js";
 export { summarizeDeliverySelection } from "./deliverySelectionSummary.js";
