@@ -1994,6 +1994,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client/pages/product-draft.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/pages/sized-editor.ts",
       "class": "public-output"
     },
@@ -2119,6 +2123,10 @@
     },
     {
       "path": "examples/neutral-store/host/capabilities.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/catalogue-form.ts",
       "class": "public-output"
     },
     {

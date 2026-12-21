@@ -14,6 +14,7 @@ import { createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore,
   deriveSubscriptionUnitPrice } from '@openlup/platform/pricing';
 import { installationFinding } from '../shared/refusals.ts';
 import { isRecord } from '../shared/offer.ts';
+import { buildProduct, readProductForm } from './catalogue-form.ts';
 import { verifyStarterMedia } from './catalogue-media.ts';
 import type { ActionBinding, ActionContext, ApplicationBindings } from './bindings.ts';
 import { missingPackBuild, starterCatalogue, starterCatalogueType } from './editor-catalogue.ts';
@@ -328,12 +329,22 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
   };
   actions['operator.catalogDrafts'] = async (payload, context) => {
     if (!context.actor.operatorRef) return refused('operator_required');
-    const fields = payload.action === undefined ? [] : payload.action === 'example' ? ['action'] : payload.action === 'get'
+    const fields = payload.action === 'form' ? ['action', 'draftId'] : payload.action === 'build' ? ['action', 'type', 'fields']
+      : payload.action === undefined ? [] : payload.action === 'example' ? ['action'] : payload.action === 'get'
       ? ['action', 'draftId', 'revision'] : ['action', 'draftId', 'expectedRevision', payload.action === 'prepare' ? 'expectedHead' : 'payload'];
     if (!only(payload, fields)) return refused('starter_input_invalid');
     const parsed = catalogueSchemas.draftInput.safeParse(payload);
     if (!parsed.success) return refused(payload.action === 'prepare' ? 'starter_input_invalid' : 'catalog_draft_input_invalid');
     const request = parsed.data;
+    if (request.action === 'form' || request.action === 'build') {
+      if (!installed) return refused('starter_catalogue_rules_required');
+      if (context.config.purchase.taxBasis === 'tax_exclusive') return refused('starter_catalogue_advanced_draft');
+      if (request.action === 'build') return buildProduct(installed, request.type, request.fields, input.executor);
+      if (!request.draftId) return readProductForm(installed);
+      const saved = await drafts.get({ draftId: request.draftId }, context);
+      if ('reason' in saved) return publicationRefused(saved);
+      return saved.record ? readProductForm(installed, saved.record) : refused('draft_not_found');
+    }
     if (request.action === 'example') {
       if (installed) return success(publicationExample(installed));
       return { ...refused('starter_catalogue_rules_required'), ...(current ? { issues: [rulesVersionIssue(current.version)] } : {}) };
