@@ -428,6 +428,24 @@ amount changes the subscription or earlier renewals.
   It assigns the paid positions without requesting money. The reference
   test card supports only this path. Its tax helper performs this step.
 
+To enable **Request remaining order refund** in Returns, explicitly pass
+`returnRefunds: { pool, scope }` to `composeNativeBindings`. Use a separate
+read-only reporting pool on the same installation with complete settlement
+and dispute visibility. Supply the trusted installation, provider, account
+and mode in `scope`. The active adapter must match that account and mode and
+support both refund creation and observation. Leave the option unset to
+disable new requests. Keep observation and reconciliation running.
+
+Confirm physical receipt before requesting payment. Only an approved full
+return covering every original item and quantity can request the remaining
+balance including paid delivery. Review partial returns, explicit amounts,
+renewals, disputes and unmatched captures manually. The server uses
+`return:<canonical return UUID>` as the order refund command key. Never
+substitute a new key after a timeout. A pending or unknown result needs the
+original provider evidence and reconciliation described above. A refused
+request requires review. Verify tax posting separately before reporting a
+correction. The reference test card remains external-only.
+
 For an externally refunded initial test-card order, call `reconcileStripeOrderRefund`
 in `host/tax-transactions.ts` with `db`, `taxLifecycle` and a command containing
 `orderId`, `idempotencyKey`, `providerEventId` and the explicit paid `target`.

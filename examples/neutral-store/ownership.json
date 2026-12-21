@@ -280,6 +280,7 @@
     "host/quote-composition.ts",
     "host/shipping-change.ts",
     "host/quote-view.ts",
+    "host/return-refund.ts",
     "host/tax-transactions.ts",
     "host/us-exclusive-tax.ts",
     "installation/quote-seed.ts",
