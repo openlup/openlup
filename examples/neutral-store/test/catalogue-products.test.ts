@@ -285,7 +285,13 @@ test('capability preview distinguishes selection restrictions and never asserts 
     products: 2, oneTime: 2, subscription: 1, both: 1,
   });
   assert.equal(report().runtime.shippingResolver, 'unknown');
+  current.offer.bundleOffers = [{
+    code: 'PAIR', title: { en: 'Pair', pl: 'Para' }, permittedPurchaseModes: ['one_time', 'subscription'],
+    contents: { groups: [{ quantity: 2, skus: ['A', 'B'] }], pricing: 'sum' },
+  }];
   delete current.offer.purchaseSelectionVersion;
+  assert.equal(report().bundles.configured, 1);
+  assert.deepEqual(report().bundles.cards, []);
   assert.equal(report().selection.mixed, 'v2_disabled');
   current.offer.purchaseSelectionVersion = 2;
   current.purchase.taxBasis = 'tax_exclusive';
@@ -297,9 +303,14 @@ test('capability preview distinguishes selection restrictions and never asserts 
   assert.equal(report().renewal.netRecovery, undefined);
   current.quote.acquisition.enabled = true;
   current.offer.independentRenewals = true;
+  assert.deepEqual(report().bundles.cards, [{ code: 'PAIR', modes: ['one_time'], pricing: 'sum' }]);
   assert.equal(report().selection.mixed, 'acquisition_enabled');
   assert.equal(report().selection.independent, 'acquisition_enabled');
   current.quote.acquisition.enabled = false;
+  assert.deepEqual(report().bundles.cards, [{ code: 'PAIR', modes: ['one_time', 'subscription'], pricing: 'sum' }]);
+  assert.equal(report().bundles.runtime, 'unknown');
+  current.offer.bundleSales = false;
+  assert.deepEqual(report().bundles.cards, []);
   assert.equal(report().selection.mixed, 'requires_quote');
   assert.equal(report().selection.independent, 'requires_quote');
   current.offer.independentRenewals = false;

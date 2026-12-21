@@ -55,6 +55,17 @@ it("resolves effective offers as the runtime and admits only one basket against 
   });
   await expect(port.reserveOrderItems(second)).rejects.toThrow("inventory_external_provider_insufficient_available_stock");
   await expect(resolve()).rejects.toThrow("bundle_stock_unavailable");
+  // An activation preview cannot put a draft back on sale. A committed
+  // activation restores visibility but still requires new quote evidence.
+  const actor = randomUUID();
+  await env.runtime.query("SELECT public.admin_deactivate_bundle($1,$2)", [actor, code]);
+  const preview = await env.runtime.query("SELECT public.admin_activate_bundle($1,$2,'dry_run') AS result", [actor, code]);
+  expect(preview.rows[0].result.dryRun).toBe(true);
+  await expect(resolve()).rejects.toThrow("bundle_unavailable");
+  await expect(input.submit(randomUUID())).rejects.toThrow("commerce_order_draft_catalog_price_changed");
+  await env.runtime.query("SELECT public.admin_activate_bundle($1,$2)", [actor, code]);
+  await expect(resolve()).rejects.toThrow("bundle_stock_unavailable");
+  await expect(input.submit(randomUUID())).rejects.toThrow("commerce_order_draft_catalog_price_changed");
   expect(await port.reserveOrderItems(first)).toMatchObject({ replayed: true });
 });
 
@@ -239,7 +250,9 @@ it("edits a recurring choice before freeze and renews two split sets twice witho
   await installServicingMinimum(6);
   expect(await edit(1)).toEqual({ replay: true, templateVersion: 2 });
   await env.owner.query("UPDATE public.subscriptions SET next_cycle_at=$2 WHERE id=$1", [subscriptionId, next]);
-  await env.owner.query("UPDATE public.catalog_bundles SET status='archived' WHERE code=$1", [code]);
+  await env.runtime.query("SELECT public.admin_archive_bundle($1,$2)", [randomUUID(), code]);
+  await expect(purchase.submit(randomUUID())).rejects.toThrow("commerce_order_draft_catalog_price_changed");
+  expect(await purchase.submit()).toMatchObject({ orderId, replayed: true });
   await renewTwice(subscriptionId, 15598, b, 2);
 });
 
