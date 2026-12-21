@@ -817,7 +817,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   actions['operator.workspaceMetadata'] = async (_payload, context) => success({
     operator: { principalId: context.actor.operatorRef ?? fxAdmin1, email: 'admin@example.test', role: 'admin' },
     capabilities: { returns: true, communications: true, privacyDsar: true, settings: true, diagnostics: true,
-      dunningRetry: true, returnIssueRefund: true, privacyApproveExport: true, privacyExecuteErasure: true,
+      dunningRetry: true, returnDecideStock: false, returnIssueRefund: true, privacyApproveExport: true, privacyExecuteErasure: true,
       adminInvite: true, adminRemove: true },
     storeAdminActions: [{ id: 'refresh-diagnostics', label: 'Run store health snapshot', operation: 'operator.systemDiagnostics', scope: 'global' }],
   });
@@ -827,6 +827,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   actions['operator.returnApprove'] = async () => { fxReturnStatus = 'approved'; return success({ returnRequestId: fxReturn1, status: 'approved', replayed: false }); };
   actions['operator.returnReject'] = async () => { fxReturnStatus = 'rejected'; return success({ returnRequestId: fxReturn1, status: 'rejected', replayed: false }); };
   actions['operator.returnRecordReceipt'] = async () => refused('starter_return_receive_unavailable');
+  actions['operator.returnDecideStock'] = async () => refused('return_stock_owner_required');
   actions['operator.returnIssueRefund'] = async payload => { fxReturnStatus = 'refund_recorded'; return success({ returnRequestId: String(payload.returnRef), status: 'refund_recorded', refundedAmountMinor: Number(payload.amountMinor ?? fxUnitMinor) }); };
 
   actions['operator.commsHistory'] = async () => success({ items: [] });

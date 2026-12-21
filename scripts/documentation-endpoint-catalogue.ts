@@ -123,6 +123,7 @@ operator.release | Release an order fulfillment hold | Commerce operator record
 operator.replacement | Request a replacement shipment
 operator.returnApprove | Approve a return request | Commerce operator record
 operator.returnInspect | Record return inspection details
+operator.returnDecideStock | Decide stock disposition for a received return item | Host return stock owner
 operator.returnIssueRefund | Issue refund settlement for an inspected return | Host return refund settlement rail
 operator.returnRecordReceipt | Record parcel receipt for a return request
 operator.returnReject | Reject a return request | Commerce operator record

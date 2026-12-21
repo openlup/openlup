@@ -5,7 +5,7 @@ import type { AdminWorkspaceExtensions, StoreAdminActionDescriptor } from './adm
 import { SupportRequests } from './SupportRequests.ts';
 import { callAdminOp, isAbortedResult } from './api.ts';
 
-export function ReturnsView({ locale, onUnauthorized, canRefund }: { readonly canRefund: boolean; readonly locale: Locale; readonly onUnauthorized: () => void }) {
+export function ReturnsView({ locale, onUnauthorized, canDecideStock, canRefund }: { readonly canDecideStock: boolean; readonly canRefund: boolean; readonly locale: Locale; readonly onUnauthorized: () => void }) {
   type Queue = OperationValue<'operator.returnsList'>;
   type Request = Queue['returns'][number];
   const [queue, setQueue] = useState<Queue>({ returns: [], page: 1, pageSize: 25, totalCount: 0 });
@@ -37,6 +37,21 @@ export function ReturnsView({ locale, onUnauthorized, canRefund }: { readonly ca
 
   useEffect(() => { void load(1); }, [load]);
 
+  async function decideStock(event: FormEvent<HTMLFormElement>, returnRef: string, orderItemId: string) {
+    event.preventDefault();
+    if (busy) return;
+    const disposition = new FormData(event.currentTarget).get('disposition');
+    setBusy(true);
+    const res = await callAdminOp('operator.returnDecideStock', { returnRef, orderItemId, disposition, locale });
+    if (!mountedRef.current) return;
+    setBusy(false);
+    if (!res.ok && res.code === 'operator_required') return onUnauthorized();
+    setMsg(res.ok ? (pl ? 'Zapisano decyzję magazynową' : 'Stock decision recorded') + ' · ' + orderItemId
+      : res.code === 'return_stock_ineligible' ? (pl ? 'Stan towaru nie pozwala na tę decyzję.' : 'The item is ineligible for this decision.')
+      : res.code === 'return_stock_unknown' ? (pl ? 'Sprawdź wynik w magazynie przed ponowieniem.' : 'Check the warehouse outcome before retrying.')
+      : res.code);
+  }
+
   async function transition(op: 'operator.returnApprove' | 'operator.returnReject' | 'operator.returnRecordReceipt' | 'operator.returnIssueRefund',
     row: Request, condition?: string) {
     if (busy) return;
@@ -63,7 +78,18 @@ export function ReturnsView({ locale, onUnauthorized, canRefund }: { readonly ca
     h('ul', null,
       queue.returns.map(r => h('li', { key: r.returnRequestId, 'data-return-id': r.returnRequestId },
         `${r.returnRequestId} · ${r.orderId} · ${r.status} · ${r.reasonCode}`,
-        r.lines.map(line => h('p', { key: line.orderItemId }, `${line.sku ?? ''} × ${line.quantity} · ${line.orderItemId}`)),
+        r.lines.map(line => h('div', { key: line.orderItemId },
+          h('p', null, `${line.sku ?? ''} × ${line.quantity} · ${line.orderItemId}`),
+          canDecideStock && r.receivedAt ? h('form', {
+            onSubmit: (event: FormEvent<HTMLFormElement>) => void decideStock(event, r.returnRequestId, line.orderItemId),
+          }, h('label', null, pl ? 'Decyzja magazynowa' : 'Stock decision',
+            h('select', { name: 'disposition', required: true, defaultValue: '' },
+              h('option', { value: '' }, pl ? 'Wybierz' : 'Select'),
+              h('option', { value: 'quarantine' }, pl ? 'Kwarantanna' : 'Quarantine'),
+              h('option', { value: 'write_off' }, pl ? 'Odpisz ze stanu' : 'Write off'),
+              h('option', { value: 'restock' }, pl ? 'Przywróć tylko nienaruszony towar' : 'Restock intact goods only'))),
+          h('button', { type: 'submit', disabled: busy }, pl ? 'Zapisz decyzję' : 'Record decision')) : null)),
+        r.receivedAt && !canDecideStock ? h('p', null, pl ? 'Obsłuż towar w magazynie.' : 'Handle stock in the warehouse.') : null,
         r.status === 'requested' ? h('div', null,
           h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnApprove', r) },
             pl ? 'Zatwierdź z pełną refundacją' : 'Approve for full refund'),
