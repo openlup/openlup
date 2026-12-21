@@ -485,6 +485,11 @@ it("shares hard-hold accounting and stock locks with renewal and stock wait with
   const s = { id, sku, source: f.source }, input = await purchase(s, [8]);
   // Renewal now shares admission; concurrent entry is covered by the gate witness.
   const held = await port().reserveOrderItems(input);
+  // The remaining two units are protected before the renewal acquires its hard hold.
+  expect(await budget(s)).toMatchObject({ hard_hold_quantity: 8, soft_subscription_demand_quantity: 2, available_quantity: 0 });
+  const competing = await purchase(s, [1]);
+  await expect(port().reserveOrderItems(competing)).rejects.toThrow("inventory_external_provider_insufficient_available_stock");
+  expect(await rows(competing.orderId)).toEqual([]);
   const reserved = await call(runtime, "fulfillment_reserve_subscription_renewal", [f.operation, f.token, 900, AT]);
   expect(reserved).toMatchObject({ reserved: true });
   expect(await budget(s)).toMatchObject({ hard_hold_quantity: 10, soft_subscription_demand_quantity: 0, available_quantity: 0 });

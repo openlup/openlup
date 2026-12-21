@@ -566,11 +566,20 @@ export const settingsReadResult = z.strictObject({
   returnReasons: z.array(z.strictObject({ code: text })),
   defaultCadenceDays: count,
 });
-export const catalogStockListInput = z.strictObject({ locale });
+export const catalogStockListInput = z.strictObject({ locale, page: count.max(1_000_000).optional() });
 export const catalogStockListResult = z.strictObject({
+  waiting: z.strictObject({
+    ...page, protectionDays: count,
+    cases: z.array(z.strictObject({
+      id: guid, subscriptionId: guid, clientId: guid, cycleNumber: count, lastCheckedAt: date,
+      reviewBlock: z.boolean(),
+      deficits: z.array(z.strictObject({ sku: text, required: count, reserved: minor, missing: minor })),
+    })),
+  }).optional(),
   items: z.array(z.strictObject({
     sku: text,
     availableQuantity: minor.nullable(),
+    allocation: z.strictObject({ observed: minor.nullable(), held: minor, renewalDemand: minor }).optional(),
     source: nullableText,
     ageSeconds: minor.nullable(),
     stale: z.boolean(),

@@ -4,8 +4,8 @@ import { readRecoveryPage, renewalReview, reviewFor, retryHours, type RecoveryRe
 import { operatorSupport } from './support.ts';
 import type { OperatorInvitationStore } from '@openlup/platform/identity';
 import type { Pool } from 'pg';
-import { createPostgresStockAvailability } from '@openlup/platform/inventory';
-import { createPostgresSubscriptionCommandStore } from '@openlup/platform/subscriptions';
+import { createPostgresStockAvailability, readRenewalStockProtectionPolicy } from '@openlup/platform/inventory';
+import { createPostgresSubscriptionCommandStore, createPostgresStockWaitReads, stockWaitTimeline } from '@openlup/platform/subscriptions';
 import { CommerceOmsConflictError } from '@openlup/platform/commerce';
 import {
   OMS_CSV_EXPORT_MAX_ROWS,
@@ -832,26 +832,44 @@ export function composeAdminPortalActions(input: {
 
     'operator.catalogStockList': async (payload, context) => {
       if (!(await requireOp(context))) return refused('operator_required');
-      if (!operatorSchemas.catalogStockListInput.safeParse(payload).success) return refused('starter_input_invalid');
+      const parsed = operatorSchemas.catalogStockListInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
       const catalogue = await input.resolveCatalogue?.(context.config);
       if (catalogue && !catalogue.ok) return refused(catalogue.code);
-      const skus = (catalogue?.value.products ?? context.config.offer.products).map(product => product.sku);
+      const products = catalogue?.value.products ?? context.config.offer.products;
       const sourceKey = `starter-demo:${context.config.id}`;
       // Keep checkout availability and the sync timestamp on the same stock revision.
       return withTx(async db => {
         await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
         const now = new Date();
+        const waiting = await createPostgresStockWaitReads({
+          graph: 'native', withReadSnapshot: work => work(db),
+          authorizeOperator: async () => Boolean(context.actor.operatorRef), // requireOp checked membership above
+          authorizeEvidence: async () => false, readOwnedAccount: async () => null,
+        }).listAdmin({ state: 'waiting', page: parsed.data.page ?? 1, pageSize: 25 });
+        const skus = [...new Set([...products.map(product => product.sku),
+          ...waiting.cases.flatMap(row => row.deficits.map(line => line.sku))])];
+        const policy = await readRenewalStockProtectionPolicy(db);
         const stock = await createPostgresStockAvailability(db, { sourceKey, now: () => now.toISOString() }).readInstalled(skus);
         const sync = await db.query<{ sku: string; last_synced_at: Date }>(
           'SELECT sku, last_synced_at FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=ANY($2::text[])',
           [sourceKey, skus]);
         const times = new Map(sync.rows.map(row => [row.sku, row.last_synced_at]));
-        return success({ items: skus.map(sku => {
+        return success({ waiting: {
+          protectionDays: policy.renewalProtectionDays, page: waiting.page, pageSize: waiting.pageSize, totalCount: waiting.totalCount,
+          cases: waiting.cases.map(row => ({
+            id: row.id, subscriptionId: row.subscriptionId, clientId: row.clientId, cycleNumber: row.cycleNumber,
+            lastCheckedAt: row.lastCheckedAt, reviewBlock: stockWaitTimeline(row).next === 'review_block',
+            deficits: row.deficits.map(({ sku, required, reserved, missing }) => ({ sku, required, reserved, missing })),
+          })),
+        }, items: skus.map(sku => {
           const row = stock.get(sku);
-          if (!row || row.source === 'missing') return { sku, source: null, availableQuantity: null,
+          if (!row) throw new Error('operator_stock_unavailable');
+          const allocation = { observed: row.providerForSale, held: row.activeHolds, renewalDemand: row.renewalDemand };
+          if (row.source === 'missing') return { sku, allocation, source: null, availableQuantity: null,
             updatedAt: null, ageSeconds: null, stale: false };
           const synced = times.get(sku);
-          return { sku, source: sourceKey, availableQuantity: row.availableForNewPurchases, stale: row.stale,
+          return { sku, allocation, source: sourceKey, availableQuantity: row.availableForNewPurchases, stale: row.stale,
             updatedAt: synced?.toISOString() ?? null,
             ageSeconds: synced ? Math.max(0, Math.floor((now.getTime() - synced.getTime()) / 1000)) : null };
         }) });

@@ -2278,6 +2278,11 @@ for (const locale of market.locales) {
     try {
       const row = operator.locator(selector);
       await portalOperator(operator, locale);
+      await operator.getByTestId('admin-tab-settings').click();
+      const stock = operator.getByTestId('admin-settings-view');
+      await expect(stock).toContainText(isPolish(locale) ? 'Ochrona odnowień (dni)' : 'Renewal protection (days)');
+      await expect(stock.getByRole('listitem').filter({ hasText: sku }).first()).toContainText(
+        isPolish(locale) ? 'Odnowienia bez pokrycia w rezerwacjach' : 'Renewal demand after reservations');
       await operator.getByTestId('admin-tab-returns').click();
       await expect(row).toContainText(boxed);
       await expect(row).toContainText(sku);

@@ -306,6 +306,8 @@ test('capability preview distinguishes selection restrictions and never asserts 
   assert.equal(report().selection.independent, 'independent_disabled');
   assert.equal(report().catalogue.activeSellable, 'unknown');
   assert.equal(report().runtime.provider, 'unknown');
+  assert.equal(report().renewalStock.operation, 'operator.catalogStockList');
+  assert.equal(report().renewalStock.runtime, 'unknown');
   const care = current.renewal.subscriptionCare;
   delete current.supportEmail;
   assert.equal(report().customerAccount.supportContact.configuration, 'missing');

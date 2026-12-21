@@ -566,7 +566,8 @@
     ],
     "tests/postgres/inventoryRenewalProtectionPolicy.test.ts": [
       "@starter",
-      "tests/postgres/customerAccountMutations.fixture.ts"
+      "tests/postgres/customerAccountMutations.fixture.ts",
+      "tests/postgres/subscriptionNativeFixture.ts"
     ],
     "tests/postgres/invoicingBuyerCapture.test.ts": [
       "tests/postgres/customerAccountMutations.fixture.ts"
