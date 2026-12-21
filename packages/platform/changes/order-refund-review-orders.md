@@ -11,4 +11,4 @@ starter's support exception queue now reads refund review through it, with
 the same rows and order.
 
 Migration: Native installations apply
-`20261219231806_order_refund_review_orders.sql`. It only adds the function.
+`20261219231807_order_refund_review_orders.sql`. It only adds the function.
