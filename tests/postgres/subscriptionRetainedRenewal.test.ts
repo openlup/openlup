@@ -393,7 +393,7 @@ it("matches the independent invoice allocator at a fractional tie with paid deli
   expect(invoice.lines.reduce((sum, line) => sum + line.totalGrossMinor, 0)).toBe(386);
 }, 30_000);
 
-it("keeps the graduated cycle monotonic after late payment and parcel arrival", async () => {
+it("keeps the graduated cycle monotonic after late payment and parcel arrival", async ({ onTestFinished }) => {
   const f = await active(), next = await nextDelivery(f), late = days(next.when, 26 / 24);
   const d = await driver(f.subscriptionId, late);
   const paid = await api.runOneAutomaticSubscriptionRenewal(d.input, d.due, late);
@@ -402,6 +402,7 @@ it("keeps the graduated cycle monotonic after late payment and parcel arrival", 
   expect((await runtime.query("SELECT cadence_days,status,next_cycle_at=$2::timestamptz AS expected FROM public.subscriptions WHERE id=$1", [f.subscriptionId, days(next.when, 31)])).rows[0])
     .toEqual({ cadence_days: 30, status: "active", expected: true });
   await admin.query("SELECT public.subscription_delivery_alignment_set_mode('auto_align')");
+  onTestFinished(async () => { await admin.query("SELECT public.subscription_delivery_alignment_set_mode('off')"); });
   const shipment = await fulfillment.createPostgresFulfillmentShipmentSpinePort(executor, { portKey: "g7-parcels" })
     .createShipment({ idempotencyKey: `graduated-parcel:${op.orderId}`, orderId: String(op.orderId), requestedAt: at });
   // Admission establishes the outstanding parcel case. Recording an arrival
@@ -427,7 +428,6 @@ it("keeps the graduated cycle monotonic after late payment and parcel arrival", 
 
 // About 4x the slowest hosted run (21,103 ms), rounded up to 5 s.
 it("transfers paid shipping, retained terms, graduation agreements and frozen replay", async () => {
-  await admin.query("SELECT public.subscription_delivery_alignment_set_mode('off')");
   const f = await active(), d = await nextDelivery(f);
   const result = await api.runOneAutomaticSubscriptionRenewal(d.input, d.due, d.when);
   expect(result.status).toBe("succeeded");
@@ -679,7 +679,7 @@ it("projects the upcoming renewal from retained money without charging or gradua
   await worker.run(100);
   expect(failures).toEqual([]);
   expect(bound).toMatchObject([{ phaseFactsAllowed: true, upcomingCharge: {
-    amountMinor: 186, currency: "XXX", shippingMinor: 37, discountMinor: 51,
+    amountMinor: 186, regularAmountMinor: 300, currency: "XXX", shippingMinor: 37, discountMinor: 51,
     items: [{ sku: "G7-REFILL", quantity: 2 }], taxPending: false } }]);
   expect((await runtime.query("SELECT id FROM public.subscription_renewal_operations WHERE subscription_id=$1", [id])).rows).toEqual([]);
   const d = await driver(id, asOf);

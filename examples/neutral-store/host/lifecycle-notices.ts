@@ -33,7 +33,7 @@ async function deliverNotice(email: StoreEmailDelivery | undefined, message: Sto
 
 type Charge = {
   amountMinor: number; currency: string; shippingMinor: number; discountMinor: number; taxPending: boolean;
-  previousMinor: number | null; previousDiscount: number; cadenceDays: number; editWindowHours: number | null;
+  regularAmountMinor?: number; previousMinor: number | null; previousDiscount: number; cadenceDays: number; editWindowHours: number | null;
   items: { sku: string; quantity: number }[];
 };
 
@@ -70,6 +70,8 @@ export function describeUpcoming(payload: Record<string, unknown>, locale: Local
   if (charge.discountMinor > 0) lines.push(`${copy.paid.discount}: ${money(charge.discountMinor)}`);
   if (charge.taxPending) lines.push(labels.estimated);
   lines.push(`${copy.amount}: ${money(charge.amountMinor)}`);
+  if (charge.regularAmountMinor !== undefined) lines.push(
+    (pl ? 'Szacunkowa regularna kwota' : 'Estimated regular amount') + ': ' + money(charge.regularAmountMinor));
   if (charge.previousMinor !== null) {
     lines.push(`${labels.prior}: ${money(charge.previousMinor)}`);
     if (charge.previousDiscount > 0 && !charge.discountMinor) lines.push(labels.expired);

@@ -70,7 +70,7 @@ export { runRenewalBatchRows, type RunRenewalBatchOptions } from "./automaticRen
 export type { SubscriptionLifecycleFact } from "./contracts/messages.js";
 
 export { subscriptionLifecycleTemplate, createSubscriptionLifecycleMessages } from "./lifecycleMessages.js";
-export { createPostgresLifecycleMessages, type NativeLifecycleMessagesOptions, type NativeLifecycleNotice } from "./postgresLifecycleMessages.js";
+export { createPostgresLifecycleMessages, readStarterRenewalEstimate, type NativeLifecycleMessagesOptions, type NativeLifecycleNotice } from "./postgresLifecycleMessages.js";
 export { createSubscriptionCommandExamples } from "./commandExamples.js";
 export { createSubscriptionServices } from "./services.js";
 export { createPostgresSubscriptionWinback } from "./postgresWinback.js";

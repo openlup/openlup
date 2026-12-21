@@ -28,28 +28,60 @@ async function upcomingCharge(db: SubscriptionQueryExecutor, subscriptionId: str
         WHERE a.subscription_id=s.id AND a.state IN ('protected','manual_review'))
       AND NOT EXISTS (SELECT FROM public.subscription_renewal_operations op
         WHERE op.subscription_id=s.id AND op.scheduled_at=s.next_cycle_at)`, [subscriptionId,renewalAt,clientId])).rows[0];
+  const charge = await projectCharge(db, subscriptionId, row);
+  return charge ? { charge, recipient: row!.recipient as Recipient | null } : null;
+}
+
+/** Read the estimated starter charges for a verified customer and current schedule. Frozen payments take precedence. */
+export async function readStarterRenewalEstimate(db: SubscriptionQueryExecutor, input: {
+  principalId: string; clientId: string; subscriptionId: string; renewalAt: string;
+}) {
+  const { subscriptionId, renewalAt, clientId, principalId } = input;
+  const row = (await db.query(`SELECT snapshot.* FROM (${SNAPSHOT_SQL}) snapshot
+    JOIN public.subscriptions s ON s.id=$1::uuid
+    JOIN public.clients c ON c.id=s.client_id
+    WHERE c.id=$3::uuid AND c.principal_id=$4::uuid AND s.status='active'
+      AND snapshot.purchase_facts#>'{renewalTerms,starterPack}' IS NOT NULL
+      AND NOT EXISTS (SELECT FROM public.subscription_renewal_operations op
+        WHERE op.subscription_id=s.id AND op.scheduled_at=s.next_cycle_at)`, [subscriptionId,renewalAt,clientId,principalId])).rows[0];
+  const charge = await projectCharge(db, subscriptionId, row);
+  if (!charge) return null;
+  const { amountMinor, currency, regularAmountMinor, cadenceDays, items } = charge;
+  return { amountMinor, currency, cadenceDays, items, ...(regularAmountMinor === undefined ? {} : { regularAmountMinor }) };
+}
+
+async function projectCharge(db: SubscriptionQueryExecutor, subscriptionId: string, row?: Record<string, unknown>) {
   if (!row || !row.purchase_facts) return null;
   const cycle = correlation(row);
   if (cycle.status !== "correlated") return null;
   const terms = nativeRetainedTerms(row), marker = terms?.starterPack;
   let items = lines(row.bundle_template == null ? row.lines : subscriptionRecord(row.bundle_template).lines);
   let cadenceDays = Number(row.cadence_days);
-  if (marker && cycle.logicalCycleNumber >= 3) {
+  let regularAmountMinor: number | undefined;
+  if (marker && cycle.logicalCycleNumber >= 2) {
+    let regularItems = items;
+    let regularCadence = cadenceDays;
     if (Number(row.template_version) === marker.basisTemplateVersion) {
       const plan = await readGraduation(db, subscriptionId, marker, items, terms.linePricing ?? []);
-      items = plan.finalLines;
-      cadenceDays = marker.graduation.cadenceDays;
+      regularItems = plan.finalLines;
+      regularCadence = marker.graduation.cadenceDays;
     } else if (cadenceDays === marker.starterIntervalDays && !terms.normalCadenceDays?.includes(cadenceDays)) {
-      cadenceDays = marker.graduation.cadenceDays;
+      regularCadence = marker.graduation.cadenceDays;
+    }
+    if (cycle.logicalCycleNumber === 2) {
+      regularAmountMinor = nativeRenewalPrice(row, regularItems, 3, terms).totalAmountMinor;
+    } else {
+      items = regularItems;
+      cadenceDays = regularCadence;
     }
   }
   const price = nativeRenewalPrice(row, items, cycle.logicalCycleNumber, terms ?? null);
-  const charge = { amountMinor: price.totalAmountMinor, currency: price.currency, shippingMinor: price.shippingAmountMinor,
+  return { ...(regularAmountMinor === undefined ? {} : { regularAmountMinor }), amountMinor: price.totalAmountMinor, currency: price.currency, shippingMinor: price.shippingAmountMinor,
     discountMinor: price.discountAmountMinor ?? 0, taxPending: price.pricingMode === "net_fixed",
     previousMinor: row.previous_minor == null ? null : Number(row.previous_minor),
     previousDiscount: Number(row.previous_discount ?? 0), cadenceDays, editWindowHours: row.edit_window_hours,
     items: items.map(({ sku, quantity }) => ({ sku, quantity })) };
-  return { charge, recipient: row.recipient as Recipient | null };
+
 }
 
 export interface NativeLifecycleNotice {

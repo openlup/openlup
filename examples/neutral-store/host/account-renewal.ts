@@ -1,3 +1,4 @@
+import { readStarterRenewalEstimate } from '@openlup/platform/subscriptions';
 import { renewalReview, reviewFor } from './renewal-review.ts';
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
@@ -87,6 +88,8 @@ function accountSources(executor: Executor, scope: { principalId: string; client
       presentation: { display: () => { throw new Error('starter_account_section_unavailable'); } } },
     additional: { readExtension: unavailable, async readNextCharges(rows) {
       const result = await executor.query(`SELECT s.id,s.cadence_days,
+        op.id IS NULL AND s.status='active' AND s.next_cycle_at IS NOT NULL AND
+          public.subscription_renewal_purchase_terms(s.id)#>'{renewalTerms,starterPack}' IS NOT NULL AS starter,
         COALESCE(op.cycle_snapshot->'lines',to_jsonb(terms)#>'{bundle_template,lines}',
           (SELECT jsonb_agg(jsonb_build_object('sku',l.sku,'quantity',l.quantity) ORDER BY l.line_ordinal)
             FROM public.subscription_renewal_term_lines l WHERE l.subscription_id=s.id)) AS items,
@@ -111,12 +114,19 @@ function accountSources(executor: Executor, scope: { principalId: string; client
           ORDER BY operation.created_at,operation.id LIMIT 1) op ON true
         WHERE s.id=ANY($1::uuid[]) AND c.id=$2::uuid AND c.principal_id=$3::uuid`,
       [rows.map(row => row.id), clientId, scope.principalId]);
-      return new Map(result.rows.map(row => {
+      const estimates = new Map<string, Awaited<ReturnType<typeof readStarterRenewalEstimate>>>();
+      for (const row of result.rows) {
+        if (!row.starter) continue;
+        estimates.set(String(row.id), await readStarterRenewalEstimate(executor, {
+          ...scope, subscriptionId: String(row.id), renewalAt: String(row.charge_at),
+        }));
+      }
+      return new Map(result.rows.filter(row => !row.starter || estimates.get(String(row.id))).map(row => {
         const amountMinor = row.facts ? retainedTotal(row.facts, String(row.currency))(Number(row.amount)) : Number(row.amount);
         if (row.amount == null || !Number.isSafeInteger(amountMinor) || amountMinor < 0
           || typeof row.currency !== 'string' || !/^[A-Z]{3}$/.test(row.currency)) throw new Error('starter_account_charge_unavailable');
         const items = Array.isArray(row.items) ? row.items.map(({ sku, quantity }) => ({ sku, quantity })) : [];
-        return [String(row.id), { items, cadenceDays: row.cadence_days, source: row.source, amountMinor, currency: row.currency, chargeAt: row.charge_at }];
+        return [String(row.id), { items, cadenceDays: row.cadence_days, source: row.source, amountMinor, currency: row.currency, chargeAt: row.charge_at, ...estimates.get(String(row.id)) }];
       }));
     } },
   });

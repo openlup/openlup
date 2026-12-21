@@ -946,6 +946,21 @@ variants on a slug, select one explicitly using `?sku=`. Test the purchase
 starting at `/products/<slug>` at 320 and 1280 px. Confirm that a different
 SKU has no unintended action. A client you own needs its own rendering.
 
+## Check a staged renewal price
+
+For a single starter agreement with an introductory second delivery, compare
+the checkout schedule with the active account and upcoming reminder. Both
+show the next estimate and the regular estimate for the third cycle. The
+regular amount includes the retained shipping policy and the planned items
+after graduation. An edit can change the projection. Additional tax can
+still be due. Once payment is pending, show the frozen obligation instead.
+
+A custom host can call `readStarterRenewalEstimate` from
+`@openlup/platform/subscriptions` with the signed-in principal and client,
+subscription ID and scheduled instant. Use server records for these inputs.
+If the schedule no longer matches or no projection is available, refresh
+the account. Never use an estimate to collect a payment.
+
 ## Configure subscription editing
 
 `owned/subscription-editing.ts` derives `StoreConfig.subscriptionEditing` from

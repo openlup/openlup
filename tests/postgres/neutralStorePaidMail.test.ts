@@ -165,6 +165,8 @@ it('paid sized renewal receipts include the frozen parcel note while classic rec
         runOneAutomaticSubscriptionRenewal} from '@openlup/platform/subscriptions';
       import {composeNativeBindings} from ${JSON.stringify(new URL('native-composition.ts', host).href)};
       import {createOriginPolicy} from ${JSON.stringify(new URL('origin-policy.ts', host).href)};
+      import {readAccountRenewal} from ${JSON.stringify(new URL('account-renewal.ts', host).href)};
+      import {readStarterRenewalEstimate} from '@openlup/platform/subscriptions';
       import {readEditorSubscriptions} from ${JSON.stringify(new URL('subscription-editors.ts', host).href)};
       import {composeRenewalSandbox} from ${JSON.stringify(new URL('renewal-sandbox.ts', host).href)};
       const input=JSON.parse(readFileSync(0,'utf8')),config=input.config;
@@ -218,10 +220,24 @@ it('paid sized renewal receipts include the frozen parcel note while classic rec
             assert.equal(renewed.status,'succeeded',JSON.stringify(renewed));
             return (await pool.query('SELECT id AS order_id FROM public.commerce_orders WHERE renewal_operation_id=$1',[renewed.operationId])).rows[0];
           };
+          const ownerScope={principalId:principalRef,clientId:client.id};
+          const charges=async()=>(await readAccountRenewal(pool,ownerScope)).subscriptions[0].nextCharge;
+          const schedule=await charges();
+          assert.equal(schedule.amountMinor,quote.renewalSchedule.nextTotalMinor);
+          assert.equal(schedule.regularAmountMinor,quote.renewalSchedule.regularTotalMinor);
+          assert.equal(await readStarterRenewalEstimate(pool,{...ownerScope,principalId:randomUUID(),
+            subscriptionId:initial.subscriptionId,renewalAt:initial.nextCycleAt}),null);
           const first=(await renew()).order_id;
           // Exercise the graduation retry for a subscription whose attachment predates the fix.
           if (!sized) await pool.query('UPDATE public.subscriptions SET price_list_id=NULL,currency_code=NULL WHERE id=$1',[initial.subscriptionId]);
+          const regular=await charges();
+          assert.equal(regular.amountMinor,schedule.regularAmountMinor);
+          assert.equal(regular.regularAmountMinor,undefined);
           const introductoryOrders=[first,(await renew()).order_id];
+          for (const [index,id] of introductoryOrders.entries()) {
+            const paid=(await pool.query('SELECT total_amount_minor FROM public.commerce_orders WHERE id=$1',[id])).rows[0];
+            assert.equal(Number(paid.total_amount_minor),index===0?schedule.amountMinor:regular.amountMinor);
+          }
           assert.deepEqual(await context(),expectedContext);
           assert.equal((await pool.query("SELECT id FROM public.subscription_events WHERE subscription_id=$1 AND event_type='subscription.starter_graduated'",
             [initial.subscriptionId])).rowCount,1);
