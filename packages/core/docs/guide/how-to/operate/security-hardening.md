@@ -77,19 +77,13 @@ reject a mismatched Origin or content type with `FORBIDDEN`.
 Use [Identity](../../concepts/identity.md#magic-link-destinations) for redirect
 policy and live authorization rather than trusting browser-supplied roles.
 
-## Harden public order recap and unsubscribe links
-
-In the neutral starter and HTTP runtime helpers, opt into strict tokenized order
-recap reads and non-mutating `GET` unsubscribe confirmation:
-
-- Set a high-entropy `COMMERCE_ORDER_RECAP_TOKEN_SECRET` and enable
-  `COMMERCE_ORDER_RECAP_REQUIRE_TOKEN=true` so `GET /api/bff/commerce/order-recap`
-  requires a valid, time-bounded HMAC-SHA256 `recapToken` bound to the order and
-  client before returning order recap data (returning HTTP 404 otherwise so
-  missing and unauthorized order identifiers are indistinguishable).
-- Set `UNSUBSCRIBE_GET_MODE=confirm_post` on `/api/unsubscribe` so link prefetchers
-  or scanners hitting `GET` receive a non-mutating HTML confirmation form that
-  submits `POST`, while retaining RFC 8058 `POST` one-click opt-out support.
+Set the auth e-mail origin (`APP_BASE_URL`, `CUSTOMER_AUTH_REDIRECT_ORIGIN` or
+`SITE_URL`, first set wins) to the `https` origin of every `redirect_to` the
+application sends. The [Auth send-email hook](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/platform/src/communications/authSendEmailHook.ts)
+sends no mail and answers `invalid_email_origin` for another origin, a
+non-local `http` origin or a path that fails the return-path rules. Behind a
+proxy, pass `extractClientIp` to `createCustomerVerifyOtpHandler` so its
+attempt budget counts the client address rather than the proxy.
 
 ## Preserve audit and retention
 
