@@ -158,8 +158,12 @@ beforeEach(() => {
     // Session-scoped commerce caches are module singletons — reset between tests
     // whenever a suite has actually imported commerceRequestCache, without eagerly
     // loading that module graph for suites that never touch checkout.
-    const clearCaches = (globalThis as Record<PropertyKey, unknown>)[CLEAR_ALL_REQUEST_CACHES_HOOK];
-    if (typeof clearCaches === "function") (clearCaches as () => void)();
+    const clearers = (globalThis as Record<PropertyKey, unknown>)[CLEAR_ALL_REQUEST_CACHES_HOOK];
+    if (clearers instanceof Set) {
+      for (const clear of clearers) {
+        if (typeof clear === "function") (clear as () => void)();
+      }
+    }
   }
 });
 

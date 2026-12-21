@@ -197,9 +197,19 @@ it("keeps unit-pure strictly disjoint from other projects and free of isolation-
 
   const envMutate = `${"process"}\\.${"env"}`;
   const ISOLATION_BREAKING = new RegExp(
-    `\\bvi\\.(?:mock|doMock|unmock|resetModules|stubGlobal|stubEnv)\\b|@vitest-environment|\\bprocess\\.chdir\\b|\\bprocess\\.umask\\b|\\bchild_process\\b|\\b${envMutate}(?:\\.[A-Za-z0-9_]+|\\[[^\\]]+\\])\\s*=|\\bdelete\\s+${envMutate}\\b|\\b(?:Object\\.defineProperty\\(\\s*globalThis|globalThis(?:\\.[A-Za-z0-9_]+|\\[[^\\]]+\\])\\s*=|delete\\s+globalThis)\\b|\\bformStore\\b`,
+    `\\bvi\\.(?:mock|doMock|unmock|resetModules|stubGlobal|stubEnv)\\b|@vitest-environment|\\bprocess\\.chdir\\b|\\bprocess\\.umask\\b|\\bchild_process\\b|\\b${envMutate}(?:\\.[A-Za-z0-9_]+|\\[[^\\]]+\\])\\s*=(?!=)|\\bdelete\\s+${envMutate}\\b|\\bObject\\.defineProperty\\(\\s*globalThis\\b|\\bglobalThis(?:\\.[A-Za-z0-9_]+|\\[[^\\]]+\\])\\s*=(?!=)|\\bdelete\\s+globalThis\\b|\\bformStore\\b`,
     "u",
   );
+  // Self-check the guard regex so idiomatic whitespace assignments cannot evade it
+  // and read-only equality checks do not produce false positives.
+  expect(ISOLATION_BREAKING.test("globalThis.fetch = vi.fn();")).toBe(true);
+  expect(ISOLATION_BREAKING.test('globalThis["x"] = 1;')).toBe(true);
+  expect(ISOLATION_BREAKING.test("Object.defineProperty(globalThis, 'x', {});")).toBe(true);
+  expect(ISOLATION_BREAKING.test("delete globalThis.fetch;")).toBe(true);
+  expect(ISOLATION_BREAKING.test(`${"process"}.${"env"}.FOO = "bar";`)).toBe(true);
+  expect(ISOLATION_BREAKING.test(`${"process"}.${"env"}.FOO === "bar"`)).toBe(false);
+  expect(ISOLATION_BREAKING.test("globalThis.fetch === undefined")).toBe(false);
+
   const unsafe = pureFiles.filter((file) => ISOLATION_BREAKING.test(readFileSync(resolve(file), "utf8")));
   expect(
     unsafe,

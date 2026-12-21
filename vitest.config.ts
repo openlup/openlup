@@ -111,7 +111,7 @@ const UNIT_PURE_ROOT_GLOBS = [
   "src/lib/**/*.{test,spec}.ts",
 ] as const;
 const UNIT_PURE_ISOLATE_FILES = [
-  "src/domains/**/*Client.test.ts",
+  "src/domains/**/*Client.{test,spec}.ts",
   "server/domains/adminBffServiceRoleGateways.test.ts",
   "server/domains/commerce/adminPromotionCodesHandler.test.ts",
   "server/domains/commerce/commerceCheckoutCommandExecution.test.ts",
