@@ -14338,6 +14338,14 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/build-public-reference-bundles.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/build-public-reference-bundles.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/catalog-document-boundary.test.ts",
       "class": "public-output"
     },
@@ -33987,7 +33995,7 @@
     },
     {
       "name": "build:public-reference",
-      "command": "node scripts/build-packages-incremental.mjs && npm run guard:client-secret-boundary && npm run guard:public-reference-site-routes && npm run build:public-reference:client && npm run build:public-reference:ssr && npm run build:public-reference:prerender",
+      "command": "node scripts/build-packages-incremental.mjs && npm run guard:client-secret-boundary && npm run guard:public-reference-site-routes && node scripts/build-public-reference-bundles.mjs && npm run build:public-reference:prerender",
       "publicDocs": [
         "CONTRIBUTING.md",
         "README.md"
@@ -34287,7 +34295,7 @@
     },
     {
       "path": "package.json",
-      "digest": "sha256-7f2d07e85893cb4c7ceef22c6339c39dfd38aaaa556a7a824c43810b1098a014"
+      "digest": "sha256-d8085d74b7e8a8f0c7b91e85733f56d8840eb67dd2ae7cdf63e6d4fe0a77177f"
     },
     {
       "path": "packages/core/package.json",
