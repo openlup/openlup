@@ -13,3 +13,4 @@ export type * from "./analyticsContextPorts.js";
 export * from "./privacyContributor.js";
 export * from "./bindings.js";
 export * from "./conversionNormalization.js";
+export { compareCommerceConversions } from "./commerceConversions.js";

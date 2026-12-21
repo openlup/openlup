@@ -223,3 +223,47 @@ HttpOnly, Secure and SameSite=Lax; responses after synchronization are no-store.
 Supply your persistence and gateway authority: there is no default store or
 portable SQL for this endpoint. An `active` response describes the local
 context, not telemetry delivery; analytics failure must not gate commerce.
+
+## Compare conversions with settled orders
+
+Use one merchant, destination, reporting scope and cutoff per comparison. Keep
+the existing consent checks and merchant routing. The following map distinguishes
+observable facts from gaps in the standard analytics and ecommerce vocabulary.
+
+| Metric | Evidence and limits |
+| --- | --- |
+| Product selection | A server conversion can record `add_to_cart`. Selection alone has no standard event. |
+| Quote | Gap. `begin_checkout` cannot establish a quoted price. |
+| Order placed | Gap. Use the merchant's persisted order ID. Checkout start cannot confirm order creation. |
+| Paid purchase | Join `purchase` and `order.paid` to an eligible capture by order ID. |
+| Activation | Require the ledger's `activation` classification. `subscription.created` alone is insufficient. |
+| Renewal | `order.paid` with purchase kind `renewal` and a ledger renewal describe one purchase. |
+| Decline | Gap. A refused `payment_wait_end` is a buyer observation without payment identity. |
+| Recovery | Gap. `checkout.recovery_qualified`, clicks, messages and retry authorization cannot prove collection or attribution. |
+| Cancellation | `subscription.cancelled` records a lifecycle change without a cash movement. |
+| Reactivation | Gap. `subscription.resumed` after a pause does not prove a return from cancellation. |
+| Refund | Compare `refund` deltas against complete ledger coverage. `order.refund_status_changed` has no amount. |
+
+Pass the trusted result of `createPostgresCommerceReconciliationReadPort(...).read(orderIds)`
+and two arrays of consented `ConversionEventPayload` observations. Use empty
+arrays for unobserved channels. Preserve the same `eventId` on both channels
+and on replay, with one ID per purchase or refund operation. Keep the original
+ecommerce `sourceId` for exports. Join the buyer's `transaction_id` as `orderId`.
+Supply independently observed gross `valueMinor` in the order currency.
+The browser projection's `value` alone excludes tax and shipping.
+
+```ts
+import { compareCommerceConversions } from "@openlup/platform/marketing/server";
+
+const { orders, unmatched } = compareCommerceConversions(batch, { buyer, server });
+```
+
+Check each eligible order's purchase and refund by channel and combined.
+A combined match counts each ID once and checks the aggregate amount.
+It cannot verify individual refund operations or delivery to a destination.
+Conflicting IDs or amounts give a mismatch. Missing observations stay
+`unobserved`, including denied consent. Missing refund coverage gives
+`unknown` when a refund was observed. Investigate unmatched IDs outside the
+eligible orders. Record unsupported metrics as unobserved until independent
+evidence exists. Use only `batch.totals` by currency for captured and refunded
+amounts. Preserve null `capturedLessRefundsMinor` when coverage is incomplete.

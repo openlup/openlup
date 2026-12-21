@@ -1025,6 +1025,45 @@ export declare function createMarketingPrivacyBindings<Context>(input: Marketing
     }>;
 };
 ```
+## dist/marketing/server/commerceConversions.d.ts
+
+```ts
+import type { ConversionEventPayload } from "../contracts/index.js";
+type ReconciliationRow = Readonly<{
+    orderId: string;
+    eligible: boolean;
+    currency: string | null;
+    capturedMinor: string | null;
+    refundedMinor: string | null;
+}>;
+type Observations = readonly ConversionEventPayload[];
+type Comparison = "unobserved" | "matched" | "mismatch" | "unknown";
+/** Compare one merchant's gross minor-unit observations with one trusted reconciliation batch.
+ * The batch alone owns currency totals. This diagnostic never sends events or books revenue. */
+export declare function compareCommerceConversions(batch: {
+    schemaVersion: 2;
+    rows: readonly ReconciliationRow[];
+}, observations: {
+    buyer: Observations;
+    server: Observations;
+}): {
+    orders: {
+        orderId: string;
+        purchase: {
+            buyer: Comparison;
+            server: Comparison;
+            combined: Comparison;
+        };
+        refund: {
+            buyer: Comparison;
+            server: Comparison;
+            combined: Comparison;
+        };
+    }[];
+    unmatched: string[];
+};
+export {};
+```
 ## dist/marketing/server/conversionNormalization.d.ts
 
 ```ts
@@ -1103,6 +1142,7 @@ export type * from "./analyticsContextPorts.js";
 export * from "./privacyContributor.js";
 export * from "./bindings.js";
 export * from "./conversionNormalization.js";
+export { compareCommerceConversions } from "./commerceConversions.js";
 ```
 ## dist/marketing/server/prelaunchAcquisitionDirect.d.ts
 
