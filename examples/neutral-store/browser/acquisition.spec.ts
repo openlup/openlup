@@ -1643,7 +1643,7 @@ for (const locale of market.locales) {
       await review.click();
       const lookup = operator.locator('#orders form').filter({ has: operator.getByRole('button', { name: copy[locale].invoiceRequest, exact: true }) });
       await expect(lookup.locator('[name=orderRef]')).toHaveValue(f.orderRef);
-      await lookup.getByRole('button').click();
+      await lookup.getByRole('button', { name: copy[locale].invoiceRequest, exact: true }).click();
       await expect(lookup.locator('.action-result')).toContainText(invoiceId);
     } finally { await operator.close(); }
     expect((await call(page, 'account.read', {})).value.accountEvents.filter((row: { eventType: string }) => row.eventType === 'customer.invoice_correction_requested')).toHaveLength(2);
