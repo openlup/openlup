@@ -11899,6 +11899,19 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "order-refund-review-orders",
+        "path": "db/platform/migrations/20261219231807_order_refund_review_orders.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.payment_order_refund_review_orders()",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -18185,6 +18198,17 @@
           "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
           "beforeSha256": "ae3037f8aff9eec0788325b85b7183c1bae219128b947cf3d42094dc2a3a6745",
           "afterSha256": "010e1f8c7b426e4cb34d7984ce733ac88d18532f11bdbb4f5f0bcafb2a397af5"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231807_order_refund_review_orders.sql",
+      "sha256": "3218ac1e055c681f0b8452873e3fecf757ee394c01bb1baa894ea8390ff7121c",
+      "functions": [
+        {
+          "signature": "public.payment_order_refund_review_orders()",
+          "beforeSha256": null,
+          "afterSha256": "b40ad9ec2f12337cc53a220a689a1dded88ba97187364aca2747c221cf2a9e0c"
         }
       ]
     }
