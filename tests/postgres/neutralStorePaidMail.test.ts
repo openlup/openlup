@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { execFile, spawn } from 'node:child_process';
 import { Pool } from 'pg';
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
 import { applyDemoSeed, demonstrationMarker } from '../../examples/neutral-store/installation/install.ts';
 import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
@@ -448,6 +448,27 @@ it('isolates repeated provider IDs and failed reads without starving other accep
     expect(sends).toBe(10);
   } finally { await receipts.close(); }
 }, 15_000);
+
+it.each(['behind', 'ahead'])('polls only due receipts when the host clock runs %s', async skew => {
+  const env = { ...testProfile, OPENLUP_EMAIL_TEST_RECIPIENT: randomUUID() + '@example.test' };
+  const binding = emailBinding(env.OPENLUP_EMAIL_FROM, env.OPENLUP_EMAIL_TEST_RECIPIENT);
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  try {
+    for (const id of ['due', 'future']) await receipts.recordAccepted({
+      idempotencyKey: 'store-email:' + id, commandFingerprint: 'a'.repeat(64), deliveryReference: binding + ':' + id,
+    });
+    const { rows } = await owner.query(`UPDATE public.transactional_delivery_receipts
+      SET accepted_at=now()+interval '1 hour' WHERE idempotency_key='store-email:future'
+      RETURNING now()-interval '1 hour' AS behind, now()+interval '2 hours' AS ahead`);
+    vi.setSystemTime(rows[0][skew]);
+    const calls: string[] = [];
+    expect(await reconcileStoreEmail(runtimeUrl, env, { async read(id) {
+      calls.push(id);
+      return { ok: false, httpStatus: 503 };
+    } })).toMatchObject({ result: { checked: 1, failures: 1, failureBreakdown: { providerError: 1 } } });
+    expect(calls).toEqual(['due']);
+  } finally { vi.useRealTimers(); await receipts.close(); }
+});
 
 it('leases a status pass across restarts without dispatching accepted mail again', async () => {
   const { email } = await fixture('paid');

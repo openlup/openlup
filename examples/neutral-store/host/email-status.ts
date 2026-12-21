@@ -126,10 +126,12 @@ export async function reconcileStoreEmail(connectionString: string, env: Readonl
             AND state='accepted' AND delivery_reference=$1`, [binding + ':' + id]);
           return rows[0].unique_id;
         };
+        // Use the receipt writer's clock for the cutoff and all observations in this pass.
+        const { rows: [clock] } = await db.query('SELECT now() AS poll_at');
         const budget = AbortSignal.timeout(deadlineMs);
         const failed = (httpStatus: number) => ({ ok: false as const, httpStatus, recipientEmail: null });
         const poll = await runDeliveryReconciliation<Observation | (Failure & DeliveryStatusRead)>({
-          port, now: new Date().toISOString(), graceMinutes: 0, limit,
+          port, now: clock.poll_at.toISOString(), graceMinutes: 0, limit,
           async readEmail(id) {
             // Previously registered IDs can also become ambiguous. Let the native
             // poller record the attempt and continue without accepting evidence.
