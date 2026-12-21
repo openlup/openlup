@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   BUILD_FINGERPRINT_FILENAME,
+  BUILD_STAT_FILENAME,
+  STAT_RACY_WINDOW_MS,
   TSBUILDINFO_FILENAME,
   buildPackageIncremental,
   buildPackagesIncremental,
@@ -327,5 +329,44 @@ describe("build-packages-incremental", () => {
       { skipped: false, seeded: false },
     ]);
     expect(readFileSync(join(safeWs, "packages/core/dist/index.js"), "utf8")).toContain("packages/core");
+  });
+
+  it("uses the racy-clean stat fast-path only after the racy window and invalidates on any drift or force", () => {
+    const dir = createTempPackage();
+    const first = buildPackageIncremental(dir, { stdio: "pipe" });
+    expect(first.skipped).toBe(false);
+    expect(existsSync(join(dir, BUILD_STAT_FILENAME))).toBe(false);
+
+    // Inside the racy window right after tsc, stat fast-path stays off and does not stamp .stat.
+    const buildTime = Math.max(
+      statSync(join(dir, "dist/index.js")).mtimeMs,
+      statSync(join(dir, TSBUILDINFO_FILENAME)).mtimeMs,
+    );
+    const insideRacy = buildPackageIncremental(dir, { stdio: "pipe", nowMs: buildTime + 50 });
+    expect(insideRacy.skipped).toBe(true);
+    expect(insideRacy.statFastPath).toBe(false);
+    expect(existsSync(join(dir, BUILD_STAT_FILENAME))).toBe(false);
+
+    // First post-racy verified SHA-256 skip stamps .tsbuildinfo-build.stat.
+    const postRacy = buildTime + STAT_RACY_WINDOW_MS + 500;
+    const stamped = buildPackageIncremental(dir, { stdio: "pipe", nowMs: postRacy });
+    expect(stamped.skipped).toBe(true);
+    expect(stamped.statFastPath).toBe(false);
+    expect(existsSync(join(dir, BUILD_STAT_FILENAME))).toBe(true);
+
+    // Subsequent quiescent check hits the metadata-only stat fast-path.
+    const fast = buildPackageIncremental(dir, { stdio: "pipe", nowMs: postRacy + 100 });
+    expect(fast.skipped).toBe(true);
+    expect(fast.statFastPath).toBe(true);
+
+    // Any later source edit invalidates the stat fast-path and removes stale .stat before rebuilding.
+    writeFileSync(join(dir, "src/index.ts"), 'export const answer = 77;\nexport * from "./extra.js";\n');
+    const futureTouch = new Date(postRacy + 500);
+    utimesSync(join(dir, "src/index.ts"), futureTouch, futureTouch);
+    const rebuilt = buildPackageIncremental(dir, { stdio: "pipe", nowMs: postRacy + 600 });
+    expect(rebuilt.skipped).toBe(false);
+    expect(rebuilt.statFastPath).toBe(false);
+    expect(existsSync(join(dir, BUILD_STAT_FILENAME))).toBe(false);
+    expect(readFileSync(join(dir, "dist/index.js"), "utf8")).toContain("77");
   });
 });

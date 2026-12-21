@@ -1893,5 +1893,39 @@ describe("shift-left preflight guards and --affected discovery", () => {
       expect(notes).toContain("FAIL src/bad.test.ts > fails cleanly");
       expect(notes).toContain("AssertionError: expected 1 to be 2");
     });
+
+    it("supports --check fast inner loop and prints a compact failure digest on failures", async () => {
+      const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+      expect(await main(now, ["--check", "--fast"])).toBe(2);
+      expect(stderr).toHaveBeenCalledWith("preflight: --check cannot be combined with --fast, --area, or --affected");
+
+      const calls: string[] = [];
+      mockChildProcesses((command, args) => {
+        const call = `${command} ${(args ?? []).join(" ")}`;
+        calls.push(call);
+        if (command === "git") {
+          if (args?.includes("--show-toplevel")) return { status: 0, stdout: process.cwd() };
+          if (args?.includes("merge-base")) return { status: 0, stdout: "a".repeat(40) };
+          if (args?.includes("--name-status")) {
+            return { status: 0, stdout: "M\0scripts/build-packages-incremental.mjs\0M\0tests/postgres/skip.test.ts\0" };
+          }
+          return { status: 0, stdout: "" };
+        }
+        if (args?.[0] === "scripts/run-vitest.mjs") {
+          return { status: 1, stdout: "FAIL scripts/build-packages-incremental.test.ts\nAssertionError: expected 1 to be 2\n", stderr: "" };
+        }
+        return { status: 0, stdout: "", stderr: "" };
+      });
+      const lines: string[] = [];
+      vi.spyOn(console, "log").mockImplementation((value) => { lines.push(String(value)); });
+      vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+      expect(await main(now, ["--check"])).toBe(1);
+      expect(calls).toContain(`${process.execPath} scripts/build-packages-incremental.mjs`);
+      expect(calls).toContain(`${process.execPath} scripts/run-vitest.mjs --unit run --passWithNoTests scripts/build-packages-incremental.test.ts`);
+      expect(calls.some((call) => call.includes("--typecheck") || call.includes("oss:published-tree"))).toBe(false);
+      expect(lines.join("\n")).toContain("preflight: failure digest (1 failed check):");
+      expect(lines.join("\n")).toContain("FAIL scripts/build-packages-incremental.test.ts");
+    });
   });
 });

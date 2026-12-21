@@ -81,6 +81,55 @@ export async function eslintChanged(changes: readonly Change[], options?: SpawnO
     : { check: "eslint changed", status: "FAIL", detail: `eslint failed on ${files.length} changed file(s)`, notes: tail(result.output) };
 }
 
+/**
+ * Fast Docker-free, Git-fixture-free inner-loop unit test check.
+ * Uses the static depth-1 affected-test graph (~150 ms) instead of `vitest related`
+ * (which builds the entire Vite module graph across 2,700+ test files) and runs
+ * matching root unit suites via `run-vitest.mjs --unit run --passWithNoTests`
+ * (whose fast-unit profile excludes Docker and Git-fixture suites).
+ */
+export async function relatedTests(changes: readonly Change[], built: boolean): Promise<CheckResult> {
+  if (!built) return { check: "related tests", status: "SKIP", detail: "package build failed" };
+  const changedPaths = changes
+    .filter(({ path, deleted }) => !deleted && !isPostgresTestFile(path))
+    .map(({ path }) => path);
+  if (changedPaths.length === 0) return { check: "related tests", status: "SKIP", detail: "no changed non-postgres files" };
+  const graph = (findAffectedTests as unknown as (options: {
+    changedFiles: string[];
+    rootDir: string;
+    maxDepth?: number;
+    includePostgres?: boolean;
+  }) => { runners?: { rootVitest?: string[] } })({
+    changedFiles: changedPaths,
+    rootDir: process.cwd(),
+    maxDepth: 1,
+    includePostgres: false,
+  });
+  const candidates = [...new Set(
+    (graph.runners?.rootVitest ?? []).filter((path) => !isPostgresTestFile(path)),
+  )].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+  if (candidates.length === 0) {
+    return { check: "related tests", status: "SKIP", detail: "no depth-1 non-postgres root unit tests matched" };
+  }
+  const result = await executeAsync(
+    process.execPath,
+    ["scripts/run-vitest.mjs", "--unit", "run", "--passWithNoTests", ...candidates],
+  );
+  if (result.code === 0) {
+    return { check: "related tests", status: "PASS", detail: `${candidates.length} related unit test file(s) passed (${result.seconds} s)` };
+  }
+  const failedFiles = extractFailedVitestFiles(result.output);
+  const isolate = failedFiles.length > 0
+    ? `; isolate with: npx --no -- vitest run ${failedFiles.slice(0, 5).join(" ")}`
+    : "";
+  return {
+    check: "related tests",
+    status: "FAIL",
+    detail: `related unit tests failed (${candidates.length} file(s))${isolate}`,
+    notes: formatHostedFailureNotes(result.output, null),
+  };
+}
+
 export async function sqlAdmit(changes: readonly Change[]): Promise<CheckResult> {
   const triggers = sqlTreeChanges(changes);
   if (triggers.length === 0) return { check: "sql admit", status: "SKIP", detail: "no SQL under db/ or packages/*/sql/ changed" };
