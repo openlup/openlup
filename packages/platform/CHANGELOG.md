@@ -19,63 +19,9 @@ Add persistent platform sessions, salted HMAC-SHA256 6-digit OTP and OIDC PKCE h
 
 Migration: Apply native migrations `20261207140023_catalog_price_setup_v1_target_readiness.sql`, `20261207140024_platform_sessions_and_otp.sql`, `20261207140025_commerce_order_notes.sql`, `20261219231500_commerce_return_receipts.sql`, and `20261219231800_order_refund_balance.sql` in chronological order before deploying matching catalogue readiness, portal, return-receipt, or refund-balance handlers. Existing unpaginated customer order readers keep their defaults.
 
-The Auth send-email hook in `./communications` now checks `redirect_to`
-before it sends. Its configured origin is the first that is set of
-`APP_BASE_URL`, the composition's `legacyBaseUrl`,
-`CUSTOMER_AUTH_REDIRECT_ORIGIN` and `SITE_URL`, otherwise the host's default
-origin. The hook answers 500 with `Email origin policy failed:
-invalid_email_origin` and sends no mail when:
-
-- `redirect_to` has a different origin or carries user credentials;
-- the configured origin uses `http` on a host other than `localhost`,
-  `127.0.0.1` or `[::1]`;
-- the redirect path fails the magic-link return-path rules.
-
-A callback with one `returnTo` passes when the callback path and the decoded
-`returnTo` value each pass those rules and the target has no `returnTo` of
-its own. In 1.15.0 the hook accepted a `redirect_to` on another origin and
-did not check the path. A hidden preview origin error still reports the
-origin resolver's own code, as in 1.15.0.
-
-Migration: Before upgrading, set the configured origin to the `https`
-origin of every `redirect_to` the application sends, including `www` and
-apex variants and preview hosts, and make the auth provider's site URL use
-the same origin. A deployment accepts one origin, so give each preview
-deployment its own setting.
-
-The hook no longer sets CORS headers, including on `OPTIONS`. The auth
-service calls it server to server. Add your own CORS headers on the host
-route only if a browser caller relied on them.
-
-`createCustomerVerifyOtpHandler` now allows 10 verification attempts per
-client address and e-mail in a 15-minute window, then answers
-`RATE_LIMITED`. A successful verification releases the budget. Each process
-keeps its own count, so every instance of a multi-instance deployment allows
-its own 10 attempts. The count is best effort: a process tracks at most
-50,000 address and e-mail pairs and drops the oldest when full. When `APP_BASE_URL`, `CUSTOMER_AUTH_REDIRECT_ORIGIN` or
-`SITE_URL` is set, a request whose `Origin` matches none of them gets
-`FORBIDDEN`. Without them the handler does not check `Origin`.
-
-Migration: Behind a proxy or load balancer, pass `extractClientIp`, as for
-the magic-link handler. Otherwise every request counts against the proxy
-address, and one party's failed attempts can exhaust the budget for another
-customer's e-mail.
-
-`createAdminMagicLinkHandler` refuses a request whose `Content-Type` is not
-JSON with `BAD_REQUEST`, and an `Origin` other than the resolved magic-link
-origin or a configured redirect origin with `FORBIDDEN`. On `node-postgres`,
-setting `PLATFORM_OPERATOR_TOKEN` or `PLATFORM_OPERATOR_ID` without a valid
-operator configuration now resolves to `direct_admin_auth_config_invalid`
-instead of continuing with operator identity sign-in alone.
-
-Admin user handlers no longer return internal error text. An invite that
-fails without a mapped code, or with `IDENTITY_ACTION_FAILED`, answers
-`Admin user invite failed`. A removal that fails with `UPSTREAM_UNAVAILABLE`
-answers `Admin user revoke failed`. Mapped refusals such as
-`SELF_REVOKE_FORBIDDEN` keep their message. The managed invite and client
-auth-link gateways look up an auth user by e-mail with
-`identity_find_auth_user_by_email`, and page through the user list as before
-when that function is missing.
+The managed admin invite and client auth-link gateways in `./identity` look
+up an auth user by e-mail with `identity_find_auth_user_by_email`, and page
+through the user list as before when that function is missing.
 
 `createAdminBffPreflight` again exempts direct (`node-postgres`)
 operator-token writes from the machine-write fence, as in 1.15.0.
@@ -97,67 +43,6 @@ Migration: Native installations apply
 `20261219231805_canonical_customer_email_parity.sql`; it needs no backfill.
 Customers who previously redeemed under another Gmail spelling may now reach
 a per-customer limit sooner.
-
-Before a managed installation upgrades to this release, run this read-only
-preflight as the migration role. It reports what
-`20261219090000_security_managed_closure_and_recovery.sql` will refuse or
-change. The first query lists SECURITY DEFINER routines in `public` and
-`private` whose `search_path` does not end in `pg_temp`:
-
-```sql
-WITH definer AS (
-  SELECT n.nspname AS schema_name, p.proname AS routine_name,
-    pg_catalog.pg_get_function_identity_arguments(p.oid) AS identity_args,
-    pg_catalog.pg_get_userbyid(p.proowner) AS owner_name,
-    (SELECT pg_catalog.substr(cfg, 13) FROM pg_catalog.unnest(p.proconfig) AS cfg
-      WHERE cfg LIKE 'search_path=%' LIMIT 1) AS search_path
-  FROM pg_catalog.pg_proc p
-  JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-  WHERE n.nspname IN ('public', 'private') AND p.prosecdef
-    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend dep
-      WHERE dep.classid = 'pg_catalog.pg_proc'::regclass AND dep.objid = p.oid AND dep.deptype = 'e')
-), parsed AS (
-  SELECT definer.*, ARRAY(
-    SELECT token.value
-    FROM pg_catalog.unnest(pg_catalog.string_to_array(definer.search_path, ',')) WITH ORDINALITY AS raw(value, ordinal)
-    CROSS JOIN LATERAL (SELECT pg_catalog.btrim(pg_catalog.btrim(raw.value), '''') AS value) AS token
-    WHERE token.value <> '' ORDER BY raw.ordinal
-  ) AS tokens
-  FROM definer
-)
-SELECT schema_name, routine_name, identity_args, owner_name, search_path,
-  pg_catalog.cardinality(tokens) = 0 AS no_search_path,
-  '""' = ANY (tokens) AS empty_token,
-  owner_name <> current_user
-    AND NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user)
-    AND NOT pg_catalog.pg_has_role(current_user, owner_name, 'MEMBER WITH ADMIN OPTION') AS owner_not_administered
-FROM parsed
-WHERE pg_catalog.cardinality(tokens) = 0
-  OR pg_catalog.lower(tokens[pg_catalog.cardinality(tokens)]) <> 'pg_temp'
-ORDER BY schema_name, routine_name, identity_args;
-```
-
-- `no_search_path`: the upgrade sets `pg_catalog, pg_temp`, which breaks
-  unqualified references to `public`. Set an explicit `search_path` that
-  ends in `pg_temp` first.
-- `empty_token`: the upgrade aborts. Replace the empty `''` entry with an
-  explicit `search_path` that ends in `pg_temp`.
-- `owner_not_administered`: the upgrade aborts. Transfer the routine to the
-  migration role, or grant that role ADMIN on the owner.
-
-Rows without a flag are rewritten safely. The second query lists account
-events that would abort the new idempotency index:
-
-```sql
-SELECT client_id, event_type, payload ->> 'idempotencyKey' AS idempotency_key, count(*) AS row_count
-FROM public.customer_account_events
-WHERE payload ->> 'idempotencyKey' IS NOT NULL
-GROUP BY client_id, event_type, payload ->> 'idempotencyKey'
-HAVING count(*) > 1
-ORDER BY client_id, event_type, idempotency_key;
-```
-
-Keep one row for each listed key and remove the others before upgrading.
 
 Version 2 checkout goals accept a box, renewal groups and an optional
 expected purchase total. Check for a bundle before reading a line SKU.
@@ -309,12 +194,6 @@ to restrict new attempts by canonical renewal operation UUID on each run.
 An empty set still permits failure propagation and prepared readback.
 Omitting it keeps the existing selection.
 
-A custom `generateToken` for `createPostgresCustomerSessionBinding` or
-`resolveCustomerSessionBinding` must return a base64url token of at least 43
-characters (32 bytes); a shorter token makes `requestChallenge` throw
-`customer_challenge_token_entropy_insufficient`. Lengthen short tokens in
-test fixtures and proofs that supply their own `generateToken`.
-
 Recipe `server/` code may import only `node:crypto`, `node:buffer`,
 `node:url` and `node:util`; move any other Node built-in behind a port the
 application supplies, because the recipe isolation check now refuses it.
@@ -323,12 +202,6 @@ application supplies, because the recipe isolation check now refuses it.
 addresses as allowed origins and request targets. When `fetchImpl` is the
 global `fetch`, it also refuses hostnames that resolve to them. Use it only for
 public HTTPS origins and reach internal services through another client.
-
-`createCustomerVerifyOtpHandler` refuses a request whose `Content-Type` is not
-JSON with 400; send `application/json`.
-
-`createCustomerVerifyOtpHandler` returns 401 when the verified session e-mail
-differs from the request e-mail; send the e-mail the code was issued for.
 
 Portable search and Customer 360 lookup, search and snapshot now have stable
 schemas, types and version constants on `./account-support/read-contracts`.
@@ -341,53 +214,6 @@ refers to the shared read declarations in the read-contracts report. Compare
 stock wait evidence at the same observation time without changing alert rules.
 Use `./communications` for the stable `runCommunicationsAdapterConformance`
 export. Its `./communications/testing` alias remains test support only.
-
-Use `v1,<base64>` for HMAC-SHA256 signatures with `verifyStandardWebhookSignature`.
-A signature with any other version prefix, such as `v2,<base64>`, no longer
-matches; 1.15.0 compared the digest after any prefix. The Auth send-email
-hook answers 401 for it. Legacy bare digests and space-separated signatures
-for key rotation remain supported.
-
-`PgGatewayClient.rpc` from `./data` now calls `public.<name>(...)`, so a
-function outside `public` no longer resolves through `search_path`, and
-tests or proxies that match the SQL text see the qualified name.
-`PgQueryBuilder` refuses an update without a filter.
-`createPostgresDataGateway` clears `request.jwt.claims` for anonymous work,
-sets the `service_role` claim on the service lane, and always sends
-`role: "authenticated"` on the actor lane, ignoring a supplied `role` claim.
-
-`list` on `createSupabaseBlobStorage`, and `list` and `listDetailed` on
-`createVercelBlobStorage`, refuse a prefix that fails the key rules
-(`blob_prefix_invalid`); an empty prefix still lists everything.
-`createS3BlobStorage` refuses an empty content type or one with control
-characters on `upload` and signed uploads (`blob_content_type_invalid`).
-Other adapters and methods are unchanged.
-
-`createCustomerMagicLinkHandler` now applies the same checks as the admin
-handler. A `Content-Type` that is present and not JSON gets `BAD_REQUEST`,
-and an `Origin` other than the resolved magic-link origin or one of
-`redirectOrigins` gets `FORBIDDEN`. Requests without these headers pass as
-before.
-
-Migration: Add every storefront origin that posts to the customer
-magic-link route to `redirectOrigins`, and send `application/json`.
-
-`adaptRequest` in `./http` now parses a buffered body as JSON only for
-`application/json`, an `application/*+json` type or
-`application/csp-report`, or when the `Content-Type` is absent or empty and
-the body starts with `{` or `[`. Any other type leaves `req.body` as the
-trimmed text. 1.15.0 parsed any body that started with `{` or `[`.
-
-Migration: Send a JSON content type, or parse a string `req.body` in the
-handler. For example, `navigator.sendBeacon` with a string body sends
-`text/plain`.
-
-`createBffDispatcher` in `./bff` answers 400 `BAD_REQUEST` with `Invalid
-request URL` when the request URL contains a backslash or starts with `//`,
-and when a route parameter has malformed percent-encoding. 1.15.0 routed
-such URLs by their path and threw on malformed encoding.
-`rewriteBffRouterRequestUrl` throws `URIError` for the same URL shapes.
-Neither reads the `Host` header any more.
 
 Identity erasure through `createPostgresPrivacyUnitOfWork` in `./identity`
 now also revokes the subject's platform sessions, redacts their order notes
@@ -448,9 +274,12 @@ automatic retries.
 `createPostgresCommerceOmsPort` in `./commerce/server/postgres` now answers
 `listOrders`, `getOrderDetail` and `addNote` instead of throwing
 `CommerceOmsPersistenceError`. Detail and notes need
-`20261207140025_commerce_order_notes.sql`. `listOrders` refuses the
-`attention_priority_desc` sort. Remove any fallback that relied on the
-error.
+`20261207140025_commerce_order_notes.sql`. `listOrders` accepts the page,
+page size, search, status, mode, date range and withdrawn-order selectors
+with the created or updated sort. It throws a validation error for the
+`attention_priority_desc` sort and for the payment, fulfilment, inventory,
+accounting, provider, attention and next-action filters. Remove any fallback
+that relied on the error.
 
 The native checkout and acquisition persistence in
 `./commerce/server/native-checkout` refuse a new tax-exclusive order that
@@ -463,9 +292,6 @@ carries a purchase selection with `CommerceOrderDraftPersistenceError`
 `included_vat_quote_total_negative` instead of returning a negative net or
 tax total. Its quotes also carry the `subscription_price_fallback`
 component described for `@openlup/core`.
-
-The bundle catalogue stores in `./catalog` match `%`, `_` and `\` in the
-`listBundles` `query` literally instead of as wildcards.
 
 `editCutoff` in `./account-support` subtracts the edit window in absolute
 hours, as PostgreSQL does. In a process outside UTC the result can move by
@@ -516,15 +342,290 @@ their current payload by default. Hosts with immutable captures can supply
 A proven mismatch permanently stops dispatch for that source. The worker
 preserves any failed receipt and reports the need for reconciliation.
 
-Defense-in-depth hardening spans native SQL, managed SQL, authentication redirects, the data gateway, outbound egress and storage adapters:
+### Security hardening
+
+1.16.0 is the first release that applies the
+security-hardening exception of the stable compatibility policy
+to the 1.x compatibility contract. Each change below narrows documented
+behaviour of a stable subpath or of the shipped SQL to close a security
+weakness. Each entry states what 1.15.0 did, what 1.16.0
+does and the action your application takes, and names the setting that keeps
+the earlier behaviour where one exists.
+
+The hardening spans native SQL, managed SQL, authentication redirects, the data gateway, outbound egress and storage adapters:
 
 - Native SQL (`20261219090001_security_v5_native_remediation.sql`): adds `commerce_canonical_customer_email`, advisory-locked promotion redemptions accounting for active reservations, privacy export/erasure coverage for `customer_communication_preferences*`, and SHA-256 `grant_digest` lookup on `subscriber_review_access_grants`.
 - Managed SQL (`supabase/migrations/20261219090000_security_managed_closure_and_recovery.sql` and `supabase/migrations/20261219220000_revoke_default_browser_select.sql`): pins `pg_temp` in `SECURITY DEFINER` search paths, tightens role and function ACLs plus admin RLS policies, validates payment method chargeability on expired dunning recovery redeem, adds `identity_find_auth_user_by_email`, and revokes default `public` table `SELECT` grants from `anon` and `authenticated` for newly created tables.
 - Runtime: checks auth e-mail redirect origins and paths, refuses filterless query-builder updates, pins data gateway claims to their lane, requires 256-bit customer session tokens, adds `createHardenedFetch` SSRF/DNS-rebinding protection, and validates blob list prefixes and content types. Workspace dev dependencies update `vite` to `8.1.7` and `minimatch` to `11.0.18`.
 
-The managed migration also narrows browser access. `authenticated` loses `INSERT` and full `SELECT` on `public.customer_account_events`, and the customer insert policy is dropped; browser sessions keep `SELECT` on `id`, `client_id`, `event_type`, `entity_type`, `entity_id`, `occurred_at` and `created_at` only. `anon` loses `SELECT` and `INSERT` on `public.admin_users`. Admin policies on the legacy tester, waitlist, business inquiry and e-mail webhook attempt tables and one legacy event table now require `public.is_admin_user()`, an active membership with the `admin` role; 1.15.0 accepted any `admin_users` row, so inactive and non-admin members lose browser access to them. Only `service_role` may execute `public_record_signup_attempt`, both `submit_package_ratings_by_hash` overloads, `get_feedback_by_hash`, `catalog_publication_require_human_admin`, `commerce_canonical_customer_email` and `identity_find_auth_user_by_email`.
+Migration: Apply `20261219090001_security_v5_native_remediation.sql` in chronological native order (and `supabase/migrations/20261219090000_security_managed_closure_and_recovery.sql` followed by `supabase/migrations/20261219220000_revoke_default_browser_select.sql` on managed PostgreSQL) before deploying the `1.16.0` server runtime.
 
-Migration: Apply `20261219090001_security_v5_native_remediation.sql` in chronological native order (and `supabase/migrations/20261219090000_security_managed_closure_and_recovery.sql` followed by `supabase/migrations/20261219220000_revoke_default_browser_select.sql` on managed PostgreSQL) before deploying the `1.16.0` server runtime. Move any browser write or `payload` read of account events, and any browser call to the functions above, to a server path. Any newly added managed-rail table intended for direct browser reads must declare an explicit `GRANT SELECT` alongside RLS policies.
+#### Auth send-email hook redirect origin
+
+In 1.15.0 the Auth send-email hook in `./communications` accepted a
+`redirect_to` on another origin and did not check the path. It also set
+permissive CORS headers on its JSON responses and on `OPTIONS`.
+
+In 1.16.0 the hook checks `redirect_to` before it sends. Its configured
+origin is the first that is set of `APP_BASE_URL`, the composition's
+`legacyBaseUrl`, `CUSTOMER_AUTH_REDIRECT_ORIGIN` and `SITE_URL`, otherwise
+the host's default origin. The hook answers 500 with `Email origin policy
+failed: invalid_email_origin` and sends no mail when:
+
+- `redirect_to` has a different origin or carries user credentials;
+- the configured origin uses `http` on a host other than `localhost`,
+  `127.0.0.1` or `[::1]`;
+- the redirect path fails the magic-link return-path rules.
+
+A callback with one `returnTo` passes when the callback path and the decoded
+`returnTo` value each pass those rules and the target has no `returnTo` of
+its own. A hidden preview origin error still reports the origin resolver's
+own code, as in 1.15.0. The hook no longer sets CORS headers, including on
+`OPTIONS`. The auth service calls it server to server.
+
+Migration: Before upgrading, set the configured origin to the `https`
+origin of every `redirect_to` the application sends, including `www` and
+apex variants and preview hosts, and make the auth provider's site URL use
+the same origin. A deployment accepts one origin, so give each preview
+deployment its own setting. Add your own CORS headers on the host route only
+if a browser caller relied on them.
+
+#### Webhook signature versions
+
+In 1.15.0 `verifyStandardWebhookSignature` in `./communications` compared
+the digest after any version prefix.
+
+In 1.16.0 a signature matches only as `v1,<base64>` or as a legacy bare
+digest. Any other version prefix, such as `v2,<base64>`, no longer matches,
+and the Auth send-email hook answers 401 for it. Space-separated signatures
+for key rotation remain supported.
+
+Migration: Use `v1,<base64>` for HMAC-SHA256 signatures.
+
+#### One-time code verification
+
+In 1.15.0 `createCustomerVerifyOtpHandler` in `./identity` did not check the
+`Content-Type` or `Origin`, did not limit attempts, and did not compare the
+verified session e-mail with the request e-mail.
+
+In 1.16.0 the handler allows 10 verification attempts per client address and
+e-mail in a 15-minute window, then answers `RATE_LIMITED`. A successful
+verification releases the budget. Each process keeps its own count, so every
+instance of a multi-instance deployment allows its own 10 attempts. The count
+is best effort: a process tracks at most 50,000 address and e-mail pairs and
+drops the oldest when full. When `APP_BASE_URL`,
+`CUSTOMER_AUTH_REDIRECT_ORIGIN` or `SITE_URL` is set, a request whose
+`Origin` matches none of them gets `FORBIDDEN`. Without them the handler does
+not check `Origin`. A `Content-Type` that is present and not JSON gets 400,
+and the handler returns 401 when the verified session e-mail differs from the
+request e-mail.
+
+Migration: Behind a proxy or load balancer, pass `extractClientIp`, as for
+the magic-link handler. Otherwise every request counts against the proxy
+address, and one party's failed attempts can exhaust the budget for another
+customer's e-mail. Send `application/json` and the e-mail the code was
+issued for.
+
+#### Customer session token length
+
+In 1.15.0 a custom `generateToken` for `createPostgresCustomerSessionBinding`
+or `resolveCustomerSessionBinding` in `./identity` could return a token of
+any length.
+
+In 1.16.0 it must return a base64url token of at least 43 characters
+(32 bytes); a shorter token makes `requestChallenge` throw
+`customer_challenge_token_entropy_insufficient`.
+
+Migration: Lengthen short tokens in test fixtures and proofs that supply
+their own `generateToken`.
+
+#### Magic-link request checks
+
+In 1.15.0 `createCustomerMagicLinkHandler` and `createAdminMagicLinkHandler`
+in `./identity` checked neither the `Content-Type` nor the `Origin` of a
+request.
+
+In 1.16.0 both handlers answer `BAD_REQUEST` for a `Content-Type` that is
+present and not JSON, and `FORBIDDEN` for an `Origin` other than the
+resolved magic-link origin or one of `redirectOrigins`. Requests without
+these headers pass as before.
+
+Migration: Add every storefront origin that posts to a magic-link route to
+`redirectOrigins`, and send `application/json`. Listing an origin in
+`redirectOrigins` keeps accepting its requests.
+
+#### Direct admin sign-in configuration
+
+In 1.15.0, on `node-postgres`, `resolveAdminAuthBinding` in `./identity`
+continued with operator identity sign-in alone, when that was configured,
+if `PLATFORM_OPERATOR_TOKEN` or `PLATFORM_OPERATOR_ID` was set without a
+valid operator configuration.
+
+In 1.16.0 that combination resolves to `direct_admin_auth_config_invalid`.
+
+Migration: Complete the operator token configuration, or unset both
+variables to use operator identity sign-in alone.
+
+#### Admin user handler error text
+
+In 1.15.0 the admin user handlers in `./identity` returned internal error
+text.
+
+In 1.16.0 an invite that fails without a mapped code, or with
+`IDENTITY_ACTION_FAILED`, answers `Admin user invite failed`. A removal that
+fails with `UPSTREAM_UNAVAILABLE` answers `Admin user revoke failed`. Mapped
+refusals such as `SELF_REVOKE_FORBIDDEN` keep their message.
+
+Migration: Branch on the error code rather than the message text.
+
+#### Request body parsing
+
+In 1.15.0 `adaptRequest` in `./http` parsed any buffered body that started
+with `{` or `[` as JSON, whatever its `Content-Type`.
+
+In 1.16.0 it parses a buffered body as JSON only for `application/json`, an
+`application/*+json` type or `application/csp-report`, or when the
+`Content-Type` is absent or empty and the body starts with `{` or `[`. Any
+other type leaves `req.body` as the trimmed text.
+
+Migration: Send a JSON content type, or parse a string `req.body` in the
+handler. For example, `navigator.sendBeacon` with a string body sends
+`text/plain`.
+
+#### BFF request URLs
+
+In 1.15.0 `createBffDispatcher` in `./bff` routed a request URL that
+contains a backslash or starts with `//` by its path and threw on malformed
+percent-encoding in a route parameter. `rewriteBffRouterRequestUrl` accepted
+those URL shapes. Both read the `Host` header.
+
+In 1.16.0 the dispatcher answers 400 `BAD_REQUEST` with `Invalid request
+URL` for these URLs and for malformed route-parameter encoding.
+`rewriteBffRouterRequestUrl` throws `URIError` for the same URL shapes.
+Neither reads the `Host` header any more.
+
+Migration: Send normalised request paths. Handle the 400 answer where a
+client built such URLs.
+
+#### Data gateway queries and claims
+
+In 1.15.0 `PgGatewayClient.rpc` in `./data` resolved a function name through
+`search_path`, `PgQueryBuilder` compiled an update without a filter, and
+`createPostgresDataGateway` passed a supplied `role` claim on the actor lane
+and set no claims for anonymous or service work.
+
+In 1.16.0 `PgGatewayClient.rpc` calls `public.<name>(...)`, so a function
+outside `public` no longer resolves, and tests or proxies that match the SQL
+text see the qualified name. `PgQueryBuilder` refuses an update without a
+filter. `createPostgresDataGateway` clears `request.jwt.claims` for anonymous
+work, sets the `service_role` claim on the service lane, and always sends
+`role: "authenticated"` on the actor lane, ignoring a supplied `role` claim.
+
+Migration: Call RPC functions in `public`, add a filter to every update, and
+do not rely on a custom `role` claim on the actor lane. Update tests or
+proxies that match the SQL text.
+
+#### Blob prefixes and content types
+
+In 1.15.0 the blob adapters in `./blob` did not check list prefixes or
+upload content types.
+
+In 1.16.0 `list` on `createSupabaseBlobStorage`, and `list` and
+`listDetailed` on `createVercelBlobStorage`, refuse a prefix that fails the
+key rules (`blob_prefix_invalid`); an empty prefix still lists everything.
+`createS3BlobStorage` refuses an empty content type or one with control
+characters on `upload` and signed uploads (`blob_content_type_invalid`).
+Other adapters and methods are unchanged.
+
+Migration: Pass list prefixes that follow the key rules, and set a
+non-empty content type without control characters.
+
+#### Literal bundle search
+
+In 1.15.0 the bundle catalogue stores in `./catalog` treated `%`, `_` and
+`\` in the `listBundles` `query` as wildcards.
+
+In 1.16.0 they match these characters literally.
+
+Migration: Do not rely on wildcards in a bundle search query.
+
+#### Managed definer search paths and account-event keys
+
+In 1.15.0 the managed SQL left the `search_path` of each SECURITY DEFINER
+routine as it was and accepted repeated account-event idempotency keys.
+`20261219090000_security_managed_closure_and_recovery.sql` pins `pg_temp`
+in those search paths and adds a unique idempotency index on account
+events. It aborts for some routines, as listed below, and on duplicate keys.
+
+Migration: Before a managed installation upgrades to this release, run this read-only
+preflight as the migration role. It reports what
+`20261219090000_security_managed_closure_and_recovery.sql` will refuse or
+change. The first query lists SECURITY DEFINER routines in `public` and
+`private` whose `search_path` does not end in `pg_temp`:
+
+```sql
+WITH definer AS (
+  SELECT n.nspname AS schema_name, p.proname AS routine_name,
+    pg_catalog.pg_get_function_identity_arguments(p.oid) AS identity_args,
+    pg_catalog.pg_get_userbyid(p.proowner) AS owner_name,
+    (SELECT pg_catalog.substr(cfg, 13) FROM pg_catalog.unnest(p.proconfig) AS cfg
+      WHERE cfg LIKE 'search_path=%' LIMIT 1) AS search_path
+  FROM pg_catalog.pg_proc p
+  JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+  WHERE n.nspname IN ('public', 'private') AND p.prosecdef
+    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend dep
+      WHERE dep.classid = 'pg_catalog.pg_proc'::regclass AND dep.objid = p.oid AND dep.deptype = 'e')
+), parsed AS (
+  SELECT definer.*, ARRAY(
+    SELECT token.value
+    FROM pg_catalog.unnest(pg_catalog.string_to_array(definer.search_path, ',')) WITH ORDINALITY AS raw(value, ordinal)
+    CROSS JOIN LATERAL (SELECT pg_catalog.btrim(pg_catalog.btrim(raw.value), '''') AS value) AS token
+    WHERE token.value <> '' ORDER BY raw.ordinal
+  ) AS tokens
+  FROM definer
+)
+SELECT schema_name, routine_name, identity_args, owner_name, search_path,
+  pg_catalog.cardinality(tokens) = 0 AS no_search_path,
+  '""' = ANY (tokens) AS empty_token,
+  owner_name <> current_user
+    AND NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user)
+    AND NOT pg_catalog.pg_has_role(current_user, owner_name, 'MEMBER WITH ADMIN OPTION') AS owner_not_administered
+FROM parsed
+WHERE pg_catalog.cardinality(tokens) = 0
+  OR pg_catalog.lower(tokens[pg_catalog.cardinality(tokens)]) <> 'pg_temp'
+ORDER BY schema_name, routine_name, identity_args;
+```
+
+- `no_search_path`: the upgrade sets `pg_catalog, pg_temp`, which breaks
+  unqualified references to `public`. Set an explicit `search_path` that
+  ends in `pg_temp` first.
+- `empty_token`: the upgrade aborts. Replace the empty `''` entry with an
+  explicit `search_path` that ends in `pg_temp`.
+- `owner_not_administered`: the upgrade aborts. Transfer the routine to the
+  migration role, or grant that role ADMIN on the owner.
+
+Rows without a flag are rewritten safely. The second query lists account
+events that would abort the new idempotency index:
+
+```sql
+SELECT client_id, event_type, payload ->> 'idempotencyKey' AS idempotency_key, count(*) AS row_count
+FROM public.customer_account_events
+WHERE payload ->> 'idempotencyKey' IS NOT NULL
+GROUP BY client_id, event_type, payload ->> 'idempotencyKey'
+HAVING count(*) > 1
+ORDER BY client_id, event_type, idempotency_key;
+```
+
+Keep one row for each listed key and remove the others before upgrading.
+
+#### Managed browser access
+
+In 1.15.0 the browser roles held the grants and execute rights listed
+below, and admin policies on legacy tables accepted any `admin_users` row.
+
+In 1.16.0 `authenticated` loses `INSERT` and full `SELECT` on `public.customer_account_events`, and the customer insert policy is dropped; browser sessions keep `SELECT` on `id`, `client_id`, `event_type`, `entity_type`, `entity_id`, `occurred_at` and `created_at` only. `anon` loses `SELECT` and `INSERT` on `public.admin_users`. Admin policies on the legacy tester, waitlist, business inquiry and e-mail webhook attempt tables and one legacy event table now require `public.is_admin_user()`, an active membership with the `admin` role, so inactive and non-admin members lose browser access to them. Only `service_role` may execute `public_record_signup_attempt`, both `submit_package_ratings_by_hash` overloads, `get_feedback_by_hash`, `catalog_publication_require_human_admin`, `commerce_canonical_customer_email` and `identity_find_auth_user_by_email`. Tables that `postgres` creates in `public` no longer grant `SELECT` to `anon` and `authenticated` by default; existing tables keep their grants.
+
+Migration: Move any browser write or `payload` read of account events, and any browser call to the functions above, to a server path. Any newly added managed-rail table intended for direct browser reads must declare an explicit `GRANT SELECT` alongside RLS policies.
 
 ## [1.15.0]
 
