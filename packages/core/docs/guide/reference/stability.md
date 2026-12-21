@@ -51,15 +51,20 @@ change in any minor release; testing subpaths are test support only.
 
 ### Security hardening
 
-A minor or patch release may narrow documented behavior of a stable surface
-when that is needed to close a security weakness: refuse an input it accepted
-before, add a refusal or error code, tighten a default, reduce a database
-privilege, or stop emitting data. All of these conditions apply:
+A minor or patch release may narrow documented behavior of a stable subpath's
+public compatibility contract when that is needed to close a security weakness:
+refuse an input it accepted before, add a refusal or error code, tighten a
+default, reduce a database privilege, or stop emitting a field or sensitive
+content. Refusing an input at run time is hardening, not the narrowing of an
+export, value or type that requires a major release. All of these conditions
+apply:
 
 - The narrowing is the smallest one that closes the weakness.
-- It never removes or renames an export, changes a signature or type
-  incompatibly, or removes a database object; those still require a major
-  release.
+- A narrowing that ships SQL, such as a privilege reduction, requires at least
+  a minor release; a patch release narrows code behavior only.
+- It never removes or renames an export, a public HTTP route, a configuration
+  key or a domain event name, changes a signature or type incompatibly, or
+  removes a database object; those still require a major release.
 - The [upgrade page](../upgrade/README.md#per-release-notes) of that version
   lists it under its own heading as a behavior change: what the previous
   version did, what the new version does and the action your application
