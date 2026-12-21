@@ -6,7 +6,7 @@ import type {
 } from '@starter/shared/checkout-flow';
 import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
 import { Prop65Warnings } from './storefront-views';
-import { createBrowserCart, lineCadence, quoteLineLabel, purchaseLabel, selectionCadence, selectionMode } from '@starter/shared/cart-draft';
+import { createBrowserCart, lineCadence, quoteLineLabel, purchaseLabel, selectionCadence, selectionMode, supportsDiscountCode } from '@starter/shared/cart-draft';
 import { decideSelectionEntry, selectionEntryCopy, withoutSelectionEntry } from '@starter/shared/selection-entry';
 import { validateCheckoutCart, type CheckoutSelection } from '@starter/shared/offer';
 import { SelectionIssues } from './cart';
@@ -74,7 +74,7 @@ function readBuyer(form: HTMLFormElement): ReviewBuyer {
   };
   return { firstName: value('firstName'), lastName: value('lastName'), email: value('email'), phone: value('phone'),
     line1: value('line1'), line2: value('line2'), city: value('city'),
-    ...(form.elements.namedItem('subdivisionCode') ? { subdivisionCode: value('subdivisionCode') } : {}), postalCode: value('postalCode') };
+    ...(form.elements.namedItem('subdivisionCode') ? { subdivisionCode: value('subdivisionCode') } : {}), postalCode: value('postalCode'), promoCode: value('promoCode') };
 }
 
 function consentScopeKey(
@@ -143,7 +143,9 @@ function Review({ review, displayQuote, products, locale, cadenceDays }: {
   switch (review.kind) {
     case 'loading': shown = <>{displayQuote && <Summary quote={displayQuote} products={products} locale={locale} cadenceDays={cadenceDays} />}<p>{copy.loading}</p></>; break;
     case 'refresh_required': shown = <p>{copy.refresh}</p>; break;
-    case 'unavailable': shown = <p data-refusal-code={review.code}>{copy.unavailable}</p>; break;
+    case 'unavailable': shown = <p data-refusal-code={review.code}>{review.code === 'starter_promotion_codes_unsupported'
+          ? (isPolish(locale) ? 'Kod nie działa w tym koszyku. Zmień go lub usuń.' : 'This code does not apply to your cart. Change or remove it.')
+          : copy.unavailable}</p>; break;
     case 'estimate': shown = <>{review.quote && <Summary quote={review.quote} products={products} locale={locale} cadenceDays={cadenceDays} />}
       <p>Checkout requires the installed store host.</p></>; break;
     case 'ready': shown = review.quote && <Summary quote={review.quote} products={products} locale={locale} cadenceDays={cadenceDays} />; break;
@@ -375,6 +377,11 @@ function CheckoutForm({ config, products, locale, cart, sandboxPayments, layout 
               maxLength={input.maxLength} {...('pattern' in input ? { pattern: input.pattern } : {})}
               {...{ [attribute.field]: input.anchor }} required={!('optional' in input) || !input.optional} />
           </label>)}
+          {supportsDiscountCode(cart, config)
+            && !document.querySelector('[data-openlup-fixture-banner]') && <label hidden={steps && step !== 1}>
+              {pl ? 'Kod rabatowy (opcjonalnie)' : 'Discount code (optional)'}
+              <input name="promoCode" autoComplete="off" maxLength={64} />
+            </label>}
         </div>
         {steps && <div className="actions">
           {step > 0 && <button type="button" className="secondary" disabled={view.controlsBusy || hasPaymentStatus}

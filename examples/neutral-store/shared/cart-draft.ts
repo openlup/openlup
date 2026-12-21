@@ -75,6 +75,12 @@ export function createBrowserCart(config: StoreConfig, notice: (kind: 'storageUn
   };
 }
 
+export function supportsDiscountCode(cart: CheckoutSelection, config: StoreConfig) {
+  if (config.purchase.taxBasis === 'tax_exclusive' || !cart.lines.length) return false;
+  return cart.schemaVersion === 1 ? cart.mode === 'one_time'
+    : !cart.subscription && cart.lines.every(line => line.mode === 'one_time' && !line.bundle);
+}
+
 export function selectionMode(cart: CheckoutSelection) {
   return cart.schemaVersion === 2 ? (cart.subscription ? 'subscription' : 'one_time') : cart.mode;
 }

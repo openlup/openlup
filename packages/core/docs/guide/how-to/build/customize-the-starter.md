@@ -1091,11 +1091,24 @@ when composing your own environment.
 ## Separate catalogue drafts from offers
 
 The installer seeds live products, SKUs, price lists, prices and promotions.
-The starter has no runtime writer for those seed inputs, and checkout promotion
-codes refuse with `starter_promotion_codes_unsupported`. A human operator can
+The starter has no runtime writer for those seed inputs. A human operator can
 administer catalogue drafts and bundle composition, target prices and activation
 through native writers. Neither draft authoring nor bundle activation adds a
 product to the starter's configured storefront or checkout selection.
+
+The starter README includes a native percentage coupon definition. With the
+quote keyring installed, submit one code of 1–64 ASCII letters, digits,
+underscores or hyphens. Store the code in uppercase. The native starter
+accepts one whole-order percentage (1–99) on an eligible tax-inclusive
+one-time cart. Stacking, line targets, bundles, subscription purchases,
+per-customer caps and fixture checkout refuse with
+`starter_promotion_codes_unsupported`. Omit the field for regular pricing.
+
+The server checks eligibility again on submission and reserves capacity
+against the promotion ID. Cancellation releases an outstanding reservation.
+Payment redeems it. A refund leaves the redemption in place. Use a v2
+purchase selection for refund allocation from the actual discounted amounts.
+Handle v1 refunds manually. Never treat a displayed saving as a reservation.
 
 Replace the fictional `starter:item@1` registry and content validator in
 `owned/catalogue.ts` for your application. Draft payloads cannot install

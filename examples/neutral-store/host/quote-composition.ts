@@ -134,6 +134,21 @@ async function retainRenewalGroups(db: NativeCheckoutQuery, snapshot: QuoteSnaps
   });
 }
 
+// The native claim ledger caps the promotion ID. Admit a single code per
+// whole-order definition and refuse narrower targets before calculating totals.
+function orderCoupon(rows: PromotionRow[], code: string): PromotionRow {
+  const matches = rows.filter(row => row.trigger_type === 'coupon_code' && row.code?.trim().toUpperCase() === code);
+  const [row] = matches;
+  if (matches.length !== 1 || !row || row.code !== code || row.applies_to_kind !== 'order_total'
+    || row.applies_to_payload.cart_mode !== 'one_time' || Object.keys(row.applies_to_payload).length !== 1
+    || Object.keys(row.eligibility).length || row.stacking_rule !== 'exclusive'
+    || row.discount_type !== 'percentage' || !Number.isInteger(row.discount_value) || row.discount_value < 1 || row.discount_value > 99
+    || !('promotion_engine_version' in row) || row.promotion_engine_version !== 'promotion-engine.v1'
+    || row.redemption_limit_per_customer !== null || !Number.isSafeInteger(row.redemption_limit_global)
+    || (row.redemption_limit_global ?? 0) < 1) throw new Error('starter_promotion_codes_unsupported');
+  return row;
+}
+
 export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: AcquisitionPredecessors, keyring?: PromotionAcceptanceKeyring, exclusiveTax?: UsExclusiveQuoteBindings) {
   async function quote(payload: Record<string, unknown>, context: ActionContext & {
     bundleEdit?: { action: 'edit_checkout_bundle'; subscriptionId: string; expectedTemplateVersion: number; bundleLineKey: string; nextCycleAt: string | null };
@@ -142,7 +157,11 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     const config = context.config;
     const selected = parseCheckoutCart(config.id, payload.cart);
     if (!selected.ok) throw new Error(selected.issues[0]!.code);
-    if (!operationTypes['offer.validate'].input.shape.promoCodes.safeParse(payload.promoCodes, { jitless: true }).success) throw new Error('starter_promotion_codes_unsupported');
+    const codesInput = operationTypes['offer.validate'].input.shape.promoCodes.safeParse(payload.promoCodes, { jitless: true });
+    if (!codesInput.success) throw new Error('starter_promotion_codes_unsupported');
+    const code = codesInput.data?.[0]?.toUpperCase();
+    if (code && (selected.cart.mode !== 'one_time' || selected.selection?.lines.some(line => line.bundle) || config.purchase.taxBasis === 'tax_exclusive'))
+      throw new Error('starter_promotion_codes_unsupported');
     const contactEmail = context.actor.customerRef
       ? (await db.query('SELECT email FROM public.clients WHERE id=$1 AND principal_id=$2', [context.actor.customerRef,context.actor.principalRef])).rows[0]?.email
       : payload.email;
@@ -153,7 +172,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       lines: selected.selection?.lines.flatMap(line => line.bundle ? [] : [
         { sku: line.sku, quantity: line.quantity, modeAtLine: line.mode },
       ]) ?? selected.cart.lines,
-      ...(selected.selection ? { purchaseSelection: selected.selection } : {}), promoCodes: [], pricingPolicy,
+      ...(selected.selection ? { purchaseSelection: selected.selection } : {}), promoCodes: code ? [code] : [], pricingPolicy,
       ...(payload.acquisitionCapability === ACQUISITION_TERMS_CAPABILITY ? { acquisitionCapability: ACQUISITION_TERMS_CAPABILITY } : {}),
       checkout: Object.fromEntries(['configuration','country','termsRevision','firstName','lastName','phone','line1','line2','city','postalCode']
         .map(key => [key,payload[key] ?? null])
@@ -293,7 +312,11 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         locale,
       };
     }
-    const shipping = createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort: promotions });
+    // Evaluate the reviewed definition set once. The draft locks and rechecks the winner.
+    const rows = code ? await promotions.listActivePromotions() : undefined;
+    const coupon = code && rows ? orderCoupon(rows, code) : undefined;
+    const promoDataPort = rows ? { ...promotions, listActivePromotions: async () => rows } : promotions;
+    const shipping = createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort });
     const expansion = await expand('gross');
     const eligibility = { clientId: resolvedClientId };
     const taxProfile = { included: true as const, country: config.market.country, ...config.purchase.tax };
@@ -318,6 +341,10 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     const snapshot = await port.createServerAuthoritativeQuote(pricedRequest, {
       clientId: eligibility.clientId, pricingPolicy, ...(expansion ? { bundlePricing: expansion.bundlePricing } : {}),
     });
+    if (coupon && (snapshot.quote.discounts.length !== 1 || snapshot.quote.discounts[0]?.promotionId !== coupon.id
+      || snapshot.quote.discounts[0].code !== coupon.code || snapshot.quote.discounts[0].appliesTo !== 'order_total'
+      || snapshot.quote.discountTotalGross.amountMinor <= 0))
+      throw new Error('starter_promotion_codes_unsupported');
     const terms = snapshot.quote.context.acquisitionTerms;
     const mixed = selected.selection?.subscription && selected.selection.lines.some(line => line.mode === 'one_time');
     if (expansion && terms) throw new Error('purchase_mode_unavailable');
@@ -345,12 +372,13 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     }
     await retainRenewalGroups(db, snapshot, admitted.selection?.subscription);
     const accepted = acceptedRequest(request, snapshot);
-    const signer = selected.selection ? selectionReview : acceptance;
-    const token = terms || selected.selection ? signer.issuePromotionQuoteAcceptance({ request: accepted, quote: snapshot.quote,
+    if (coupon) accepted.checkout = { ...accepted.checkout, promotionDigest: digest(coupon) };
+    const signer = selected.selection || coupon ? selectionReview : acceptance;
+    const token = terms || selected.selection || coupon ? signer.issuePromotionQuoteAcceptance({ request: accepted, quote: snapshot.quote,
       ...(terms ? { acquisitionTerms: terms } : {}),
       ...(snapshot.quote.context.shippingTerms ? { shippingTerms: snapshot.quote.context.shippingTerms } : {}),
       keyring: requireKeyring(keyring) }) : null;
-    return { request: accepted, snapshot, token, terms, projection: projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor),
+    return { request: accepted, snapshot, token, terms, ...(coupon ? { expectedOneTimePromotion: coupon } : {}), projection: projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor),
       termsRevision: config.legal.revision, locale };
   }
   return { quote, verify(observed: Awaited<ReturnType<typeof quote>>, payload: Record<string, unknown>) {
@@ -376,8 +404,9 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       }
       return;
     }
-    if (!observed.terms && !v2) return;
-    const signer = v2 ? selectionReview : acceptance;
+    const review = v2 || observed.request.promoCodes.length > 0;
+    if (!observed.terms && !review) return;
+    const signer = review ? selectionReview : acceptance;
     const shippingTerms = (observed.snapshot.quote.context as { shippingTerms?: import('@openlup/platform/shipping').ShippingTerms } | undefined)?.shippingTerms;
     if (typeof payload.quoteAcceptance !== 'string' || !isRecord(payload.expectedTotal)
       || typeof payload.expectedTotal.amountMinor !== 'number' || typeof payload.expectedTotal.currency !== 'string'
@@ -435,6 +464,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       ? projectionWithoutTax
       : { ...projectionWithoutTax, ...(rawTaxMinor === undefined ? {} : { taxMinor: rawTaxMinor }) };
     const base = { ...projectionBase, quote: projected, quoteAcceptance: observed.token,
+      ...(observed.request.promoCodes.length ? { taxIncluded: true } : {}),
       ...(freshness ?? {}),
       expectedTotal: observed.snapshot.quote.totalGross };
     const { locale } = observed;

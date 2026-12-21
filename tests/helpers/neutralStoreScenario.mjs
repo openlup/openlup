@@ -15,6 +15,8 @@ export async function bindScenarioServer() {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const selection = process.argv[2] === '--fixture-v2-selection';
+  if (selection) process.argv.splice(2, 1);
   const proof = process.argv[2] === '--sandbox-retry-proof';
   if (proof) process.argv.splice(2, 1);
   const withReporting = process.argv.at(-1) === '--fixture-recovery-reader';
@@ -28,6 +30,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const { createApplication } = await import('../../examples/neutral-store/host/server.ts');
   const options = parseHostArguments(process.argv.slice(2));
   const config = structuredClone(selectConfiguration(options.configuration));
+  if (selection) config.offer.purchaseSelectionVersion = 2;
   if (proof) {
     config.renewal.enabled = true;
     config.renewal.sandbox.retry = 'ambiguous';
@@ -43,7 +46,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   }
   const bindings = await composeNativeBindings(options.databaseUrl, createOriginPolicy(config, options.port), config, keyring,
     undefined, { recoveryReporting });
-  server.on('request', createApplication(bindings, proof ? config : undefined).listeners('request')[0]);
+  server.on('request', createApplication(bindings, proof || selection ? config : undefined).listeners('request')[0]);
   server.requestTimeout = 25000;
   server.headersTimeout = 10000;
 

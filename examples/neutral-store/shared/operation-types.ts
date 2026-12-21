@@ -53,7 +53,7 @@ const subdivisionCode = text.refine(value => value === '' || /^[A-Z0-9-]{1,16}$/
 const trimmedText = id.refine(value => value === value.trim());
 const quoteOptions = {
   cart, email: text.optional(), acquisitionCapability: z.literal('subscription-acquisition.v1').optional(),
-  promoCodes: z.tuple([]).optional(), locale: text.optional(),
+  promoCodes: z.array(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u)).max(1).optional(), locale: text.optional(),
 };
 const hasPurchaseCapability = (input: { cart: z.input<typeof cart>; acquisitionCapability?: string | undefined }) =>
   input.cart.mode === 'one_time' || input.acquisitionCapability === 'subscription-acquisition.v1';
@@ -609,8 +609,10 @@ export function checkoutQuoteReview(quote: {
       ? !isPurchaseSelection(quote.purchaseSelection) || typeof acceptance !== 'string' || !acceptance.trim()
       // A scripted discount can have no token. Native checkout independently
       // requires a valid signature when it evaluates a discounted order.
-      : acceptance !== null && quote.taxIncluded === false && quote.mode === 'one_time' && typeof quote.discountMinor === 'number' && quote.discountMinor > 0
-        ? typeof acceptance !== 'string' || !/^us-order-v1\.[a-f0-9]{64}$/.test(acceptance)
+      : acceptance !== null && quote.mode === 'one_time' && typeof quote.discountMinor === 'number' && quote.discountMinor > 0
+        ? typeof acceptance !== 'string' || (quote.taxIncluded === true
+          ? !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/u.test(acceptance)
+          : quote.taxIncluded !== false || !/^us-order-v1\.[a-f0-9]{64}$/.test(acceptance))
         : acceptance !== null) return;
   return { acceptance: typeof acceptance === 'string' ? acceptance : null, validUntil,
     terms: policy?.data, total: { amountMinor: quote.totalMinor, currency: quote.currency },

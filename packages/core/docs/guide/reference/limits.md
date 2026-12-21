@@ -206,7 +206,7 @@ In the tables, “—” means the boundary has no dedicated refusal code.
 | Action | What happens | Refusal code |
 | --- | --- | --- |
 | Edit live products, SKUs, price lists, price entries or promotions directly in the operator UI | Direct writes are unavailable. Bundle and catalogue drafts have separate operator editors. On the marked demo, use the [catalogue activation workflow](../how-to/build/customize-the-starter.md#release-price-and-activate-a-demo-product) for authored products or the [price review workflow](../how-to/build/customize-the-starter.md#change-a-products-price) for eligible live base prices. | `starter_promotion_write_unavailable` for promotion writes |
-| Enter checkout promotion codes | Nonempty promotion-code input is rejected. | `starter_promotion_codes_unsupported` |
+| Enter checkout promotion codes | Only one configured percentage code on a tax-inclusive one-time cart without bundles. The fixture refuses codes. | `starter_promotion_codes_unsupported` |
 | Publish a catalogue draft | The editor can save and prepare a draft. With the publication connection enabled, use the [operator API to approve and publish a saved version 3 draft](../how-to/build/customize-the-starter.md#publish-a-saved-catalogue-draft). | `host_binding_required` if `operator.catalogPublication` is unbound |
 | Evaluate a promotion with line targeting | `line_with_variant` and `line_with_category` are stored. The Core promotion evaluator calculates each kind as `order_total`. | — |
 | Purchase an activated bundle | Opt in to v2 and [configure a card](../how-to/build/bundles.md#sell-a-virtual-bundle) for an eligible virtual bundle. | `purchase_mode_unavailable` |
