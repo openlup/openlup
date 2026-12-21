@@ -265,8 +265,8 @@ subject without a contact. Without the communication-preference functions
 from `20261219090001_security_v5_native_remediation.sql`, the export reports
 incomplete coverage with an `unresolved` obligation, and erasure refuses
 with `PRIVACY_OWNERSHIP_UNDECLARED`.
-While an erasure prepares, writes to the communication preference tables
-wait for it.
+Once an erasure prepares, writes to the communication preference tables
+wait until its transaction ends.
 `createIdentityPersonalDataContributor` now treats `external_ref`, and a
 `metadata` object that holds only `checkout`, as owned contact fields. It
 exports them and no longer reports them as unresolved, so an erasure that
@@ -324,15 +324,21 @@ Migration: Send obligations that the store no longer lists, or that
 `prepare` refuses, to customer recovery, reconciliation or operator review
 instead of charging them. Retry after `lock_not_available`.
 
-`schedulePostgresRetryOnDurableMethodUpdate` and
-`createPostgresPaymentWebhookMethodRefPort` in `./payments` start a recovery
-retry for a method webhook without a redeemed recovery link only when
-`subscription_retry_decision` routes the obligation to `retry`. After a
-customer-action, authentication or dead-mandate failure, or with a method
-that was refused or cannot be charged unattended, they now return
-`scheduled=false` with `recovery_not_ready`; 1.15.0 scheduled unless the
-failure was a hard decline. Redeeming the recovery link can still schedule
-the retry after such a webhook.
+`createPostgresPaymentMethodStore().schedule` in `./payments`, with its
+default `method_ref_webhook` entry, starts a recovery retry without a
+redeemed recovery link only when `subscription_retry_decision` routes the
+obligation to `retry`. After a customer-action, authentication or
+dead-mandate failure, or with a method that was refused or cannot be charged
+unattended, it now returns `scheduled=false` with `recovery_not_ready`.
+1.15.0 refused this entry only without a pending retry date, from the fourth
+attempt, after a `hard_do_not_retry` failure, or for a method updated before
+the case opened. `schedulePostgresRetryOnDurableMethodUpdate` uses this
+entry and then returns `not_scheduled` with the same reason, so
+`consumePostgresPaymentMethodDelivery` schedules no retry either.
+`createPostgresPaymentWebhookMethodRefPort` is unaffected by this change: it
+schedules with the `recovery_redeem` entry, which already needed a redeemed
+recovery link in 1.15.0, and returns only `replayed`. Redeeming the recovery
+link can still schedule the retry after such a webhook.
 
 Migration: Send the customer the recovery link after these failures instead
 of relying on a saved method alone. Apply
