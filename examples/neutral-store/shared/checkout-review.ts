@@ -184,6 +184,12 @@ export function createCheckoutReview(options: ReviewOptions) {
       return false;
     }
     const next = observe(quote, binding);
+    if (Array.isArray(review.promoCodes) && review.promoCodes.length && (!next?.acceptance || !quote.discountMinor)) {
+      estimate = false;
+      clear();
+      options.render({ kind: 'unavailable', code: 'starter_promotion_codes_unsupported' });
+      return false;
+    }
     if (!next) {
       const preview = quote.mode === 'one_time' && quote.expectedTotal === undefined
         && quote.quoteAcceptance === undefined && quote.acquisitionTerms === undefined;

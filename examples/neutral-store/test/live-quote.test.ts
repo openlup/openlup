@@ -403,7 +403,7 @@ test('R-11: tax_calculated_at_address omits $0.00 tax and allows checkout entry 
 
   const quotedNoAddr = createNativeQuoteService({} as never, {} as never);
   const baseObserved = {
-    request: {} as never,
+    request: { promoCodes: [] },
     terms: undefined,
     token: null,
     termsRevision: 'demo-1',

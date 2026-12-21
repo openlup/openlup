@@ -521,7 +521,33 @@ registry. The catalogue builder reads the same
 `StoreConfig` as the UI: deterministic product/SKU/list/price identifiers and
 parameterized catalogue upserts populate `catalog_products`, `catalog_skus`,
 `price_lists` and `price_entries`. Repeating installation updates the same rows.
-Live products, SKUs, price lists, price entries and promotions are seed data: one owned demo-seed step with the install connection, no runtime writer for them and no checkout promotion codes. Bundle drafts, compositions, target prices and activation, and catalogue drafts, are administered by a native human operator through their native writers.
+Live products, SKUs, price lists, price entries and promotions are seed data: one owned demo-seed step with the install connection, no runtime writer for them. The starter can apply one configured percentage coupon to a tax-inclusive one-time cart. Bundle drafts, compositions, target prices and activation, and catalogue drafts, are administered by a native human operator through their native writers.
+
+For a local coupon trial, use the installation owner to insert an active row
+in `commerce_promotion_definitions` with a unique promotion ID matching
+`definition.id`. Use a new ID, code and dates that cover the trial. Replace
+`<country>` with the selected profile’s `market.country` before inserting.
+No code is seeded. The following example permits one redemption.
+
+```json
+{
+  "id": "trial-percent", "name": "Trial", "code": "SAVE10", "status": "active",
+  "trigger_type": "coupon_code", "discount_type": "percentage", "discount_value": 10,
+  "applies_to_kind": "order_total", "applies_to_payload": { "cart_mode": "one_time" },
+  "stacking_rule": "exclusive", "eligibility": {}, "region_availability": ["<country>"],
+  "valid_from": "2026-01-01T00:00:00.000Z", "valid_to": "2027-01-01T00:00:00.000Z",
+  "promotion_engine_version": "promotion-engine.v1", "benefit_lane": "product",
+  "benefit_kind": "percentage", "benefit_value_bps": 1000, "benefit_value_minor": null,
+  "v2_mirror_of": null, "redemption_limit_global": 1, "redemption_limit_per_customer": null
+}
+```
+
+Submit `promoCodes: ["SAVE10"]` with the same cart to `offer.validate` and
+`checkout.create`. Use the returned `quoteAcceptance` and `expectedTotal`.
+A valid quote does not reserve the last use. The order transaction reserves it.
+Inspect the original order and its claim before retrying. Deactivate the row to
+stop new uses. Never delete existing claims or reuse a promotion ID for a new cap.
+
 
 The bootstrap must mark a newly created demonstration database with database
 comment `openlup-neutral-store-demo-v1`. The applier reads that marker from

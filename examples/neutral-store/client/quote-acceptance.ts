@@ -94,7 +94,9 @@ export function createReviewRenderer(context: PageContext, summary: HTMLElement,
           break;
         case 'unavailable':
           setPreviewOnly(false);
-          summary.replaceChildren(el('p', {}, copy.unavailable), ...(view.code === undefined ? [] : [el('code', {}, view.code)]));
+          summary.replaceChildren(el('p', {}, view.code === 'starter_promotion_codes_unsupported'
+          ? (isPolish(context.locale) ? 'Kod nie działa w tym koszyku. Zmień go lub usuń.' : 'This code does not apply to your cart. Change or remove it.')
+          : copy.unavailable), ...(view.code === undefined ? [] : [el('code', {}, view.code)]));
           break;
         case 'estimate':
           setPreviewOnly(true);

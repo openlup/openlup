@@ -6,6 +6,7 @@ import type { ActionInput, ActionResult, ManagedOperation, Operation } from '../
 import { createCheckoutFlow, recoveryLineage, type CheckoutFlow, type CheckoutFlowOptions, type PaymentAction, type ReviewInput } from '../shared/checkout-flow.ts';
 import { completionHandoffPath, createCredentialStore, handoffToCompletion, purchaseRecordKey } from '../shared/checkout-credentials.ts';
 import { receiptAccountPath } from '../shared/checkout-browser.ts';
+import { supportsDiscountCode } from '../shared/cart-draft.ts';
 import { routes } from '../shared/routes.ts';
 import { checkoutRecordKey } from '../shared/storefront-bindings.ts';
 import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
@@ -140,6 +141,45 @@ test('a one-time create sends the reviewed body under the stored key, written be
   assert.deepEqual(record, { v: 1, id: record.id, fingerprint: JSON.stringify(reviewedBody), sentAt: now, checkoutScope: 'scope-1' });
   assert.deepEqual(JSON.parse(tab.get(checkoutRecordKey(config.id))!), { ...record, ordered: true, orderRef: 'order-1' });
   assert.equal(flow.getSnapshot().checkout!.links.content.kind, 'link');
+});
+
+test('a checkout cannot place an undiscounted order when the host ignores its code', async t => {
+  const { flow, calls } = harness(t, { entry: { kind: 'checkout', mode: 'one_time' }, replies: {
+    'offer.validate': [{ ok: true, value: quote }],
+  } });
+  flow.begin();
+  await flow.updateReview({ cart, buyer: { ...buyer, promoCode: 'SAVE10' } });
+  await settle();
+  assert.equal(flow.getSnapshot().review.kind, 'unavailable');
+  await flow.placeOrder();
+  assert.equal(creates(calls).length, 0);
+});
+
+test('code input follows the one-time gross SKU boundary in both cart versions', () => {
+  const sku = { ...cart.lines[0]!, lineKey: 'item', mode: 'one_time' as const };
+  const selection = { schemaVersion: 2 as const, configuration: cart.configuration, lines: [sku] };
+  assert.equal(supportsDiscountCode(cart, config), true);
+  assert.equal(supportsDiscountCode(selection, config), true);
+  assert.equal(supportsDiscountCode({ ...selection, lines: [{ ...sku, mode: 'subscription' }] }, config), false);
+  assert.equal(supportsDiscountCode({ ...cart, mode: 'subscription' }, config), false);
+  const net = structuredClone(config);
+  Object.assign(net.purchase, { taxBasis: 'tax_exclusive' });
+  assert.equal(supportsDiscountCode(selection, net), false);
+});
+
+test('one code travels with the signed review and the accepted order', async t => {
+  const token = "review." + "a".repeat(43);
+  const { flow, calls } = harness(t, { entry: { kind: 'checkout', mode: 'one_time' }, replies: {
+    'offer.validate': [{ ok: true, value: { ...quote, taxIncluded: true, discountMinor: 10, totalMinor: 90, expectedTotal: { ...quote.expectedTotal, amountMinor: 90 }, quoteAcceptance: token } }],
+    'checkout.create': [{ ok: true, value: pending('order-1') }],
+  } });
+  flow.begin();
+  await reviewed(flow, { cart, buyer: { ...buyer, promoCode: ' SAVE10 ' } });
+  assert.deepEqual(JSON.parse(calls[0]!.body).promoCodes, ['SAVE10']);
+  await flow.placeOrder();
+  const body = JSON.parse(creates(calls)[0]!.body);
+  assert.deepEqual(body.promoCodes, ['SAVE10']);
+  assert.equal(body.quoteAcceptance, token);
 });
 
 test('an uncertain create replays its exact body and key, and a buyer repeat sends the same bytes again', async t => {

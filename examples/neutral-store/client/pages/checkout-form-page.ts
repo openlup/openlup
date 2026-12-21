@@ -1,3 +1,4 @@
+import { supportsDiscountCode } from '../../shared/cart-draft.ts';
 import { createReviewRenderer } from '../quote-acceptance.ts';
 import type { PageContext } from '../context.ts';
 import { validateCheckoutCart } from '../../shared/offer.ts';
@@ -93,6 +94,11 @@ export function checkoutPage(context: PageContext): HTMLElement {
           required: context.config.market.country === 'US' }]
       : []),
     { name: 'postalCode', anchor: checkoutFieldAnchors.postalCode, maxLength: context.config.purchase.inputLimits.postalCode, label: 'postalCode', value: context.config.market.country === 'US' ? '10001' : '00-001' },
+    ...(cart && supportsDiscountCode(cart, context.config)
+      && !document.querySelector('[data-openlup-fixture-banner]') ? [{
+      name: 'promoCode', label: { label: pl ? 'Kod rabatowy (opcjonalnie)' : 'Discount code (optional)' },
+      required: false, maxLength: 64, autocomplete: 'off',
+    }] : []),
     { name: 'termsAccepted', anchor: checkoutFieldAnchors.termsAccepted, label: isSubscription ? {
       label: pl ? 'Zgadzam się na automatyczne obciążenia według powyższych warunków.'
         : 'I authorize automatic renewal charges on the terms shown above.',
@@ -119,7 +125,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
     const value = (name: string) => controls.get(name)?.value ?? '';
     return { firstName: value('firstName'), lastName: value('lastName'), email: value('email'), phone: value('phone'),
       line1: value('line1'), line2: value('line2'), city: value('city'),
-      ...(controls.has('subdivisionCode') ? { subdivisionCode: value('subdivisionCode') } : {}), postalCode: value('postalCode') };
+      ...(controls.has('subdivisionCode') ? { subdivisionCode: value('subdivisionCode') } : {}), postalCode: value('postalCode'), promoCode: value('promoCode') };
   };
   const reviewInput = () => ({ cart: context.getCart(), buyer: buyer() });
   form.addEventListener('input', () => { void flow.updateReview(reviewInput(), { refresh: false }); });

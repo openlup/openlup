@@ -506,6 +506,7 @@ test(prefix + 'published one_time purchase, admin reprice with buyer reconfirmat
     // 1. Buyer A completes a one_time purchase of the published product at P1.
     const p1 = wanted.price;
     const quoteA = await openPublishedCheckout(buyerA, 'buyer-a-m1@example.test');
+    if (config.purchase.taxBasis !== 'tax_exclusive') await expect(buyerA.locator('input[name="promoCode"]')).toBeEditable();
     const t1 = quoteA.expectedTotal.amountMinor;
     await expectSummaryTotal(buyerA, t1);
     await buyerA.locator('input[name="termsAccepted"]').check();

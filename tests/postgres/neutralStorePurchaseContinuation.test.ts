@@ -27,6 +27,7 @@ import { applyDemoSeed, demonstrationMarker } from '../../examples/neutral-store
 import type { StoreConfig } from '../../examples/neutral-store/shared/config.ts';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
 import { actionRequestTimeoutMs, type ActionInput, type ActionResult, type Operation } from '../../examples/neutral-store/shared/api.ts';
+import { checkoutQuoteReview, readCheckoutQuote } from '../../examples/neutral-store/shared/operation-types.ts';
 import { isRecord } from '../../examples/neutral-store/shared/offer.ts';
 import { checkoutRecordKey, createCheckoutBindings } from '../../examples/neutral-store/shared/storefront-bindings.ts';
 import { packWorkspaceTarballs } from '../helpers/packWorkspaceTarball.js';
@@ -258,7 +259,7 @@ describe('purchase continuation over the neutral starter', () => {
     runtime.username = 'starter_runtime';
     runtime.password = '';
     runtime.protocol = 'postgresql:';
-    const child = spawn(process.execPath, ['--experimental-strip-types', scenarioHelper, '--configuration', config.id,
+    const child = spawn(process.execPath, ['--experimental-strip-types', scenarioHelper, '--fixture-v2-selection', '--configuration', config.id,
       '--database-url', runtime.toString(), '--quote-acceptance-key-file', keyFile],
     { cwd: state, env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' }, stdio: ['ignore', 'pipe', 'pipe'] });
     host = child;
@@ -270,6 +271,80 @@ describe('purchase continuation over the neutral starter', () => {
     if (state) await rm(state, { recursive: true, force: true });
     await closePostgres(container, [owner, migration].filter((pool): pool is Pool => pool !== undefined));
   }, postgresTeardownTimeoutMs);
+
+  it('reserves the final coupon once for a reviewed gross order and keeps the accepted allocation on replay', async () => {
+    const id = randomUUID();
+    const definition = { id, name: 'One order', status: 'active', trigger_type: 'coupon_code', code: 'SAVE10',
+      discount_type: 'percentage', discount_value: 10, applies_to_kind: 'order_total', applies_to_payload: { cart_mode: 'one_time' },
+      stacking_rule: 'exclusive', eligibility: {}, region_availability: [config.market.country],
+      valid_from: '2000-01-01T00:00:00.000Z', valid_to: null, promotion_engine_version: 'promotion-engine.v1',
+      benefit_lane: 'product', benefit_kind: 'percentage', benefit_value_bps: 1000, benefit_value_minor: null,
+      v2_mirror_of: null, redemption_limit_global: 1, redemption_limit_per_customer: null };
+    const update = (patch: object) => owner!.query('UPDATE public.commerce_promotion_definitions SET definition=$2 WHERE promotion_id=$1', [id, { ...definition, ...patch }]);
+    const baseline = (await reviewed(address('coupon'))).body;
+    const { expectedTotal: undiscounted, ...original } = baseline;
+    const simple = { ...original, promoCodes: [definition.code] };
+    const input = { ...simple, cart: { schemaVersion: 2, configuration: config.id,
+      lines: [{ lineKey: 'item', sku: config.offer.products[0]!.sku, mode: 'one_time', quantity: 1 }] } };
+    await owner!.query('INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,active) VALUES($1,$2,true)', [id, definition]);
+    try {
+      const legacy = readCheckoutQuote(valueOf(await action('offer.validate', simple)));
+      expect(legacy && checkoutQuoteReview(legacy)).toMatchObject({ acceptance: expect.any(String) });
+      expect(await action('offer.validate', { ...input, promoCodes: ['SAVE10','SAVE10'] })).toMatchObject({ ok: false });
+      expect(await action('offer.validate', { ...input, cart: { ...input.cart, lines: [{ lineKey: 'b', mode: 'one_time',
+        bundle: { code: 'PAIR' }, quantity: 1 }] } })).toMatchObject({ ok: false });
+      const offer = await action('offer.validate', input);
+      expect(offer, offer.ok ? '' : offer.code).toMatchObject({ ok: true });
+      const quote = valueOf(offer);
+      const saving = Math.floor(Number(quote.subtotalMinor) / 10);
+      expect(quote.discountMinor).toBe(saving);
+      expect(saving).toBeGreaterThan(0);
+      const accepted = { ...input, expectedTotal: quote.expectedTotal, quoteAcceptance: quote.quoteAcceptance };
+      expect(typeof quote.quoteAcceptance).toBe('string');
+      expect(await action('checkout.create', { ...accepted, quoteAcceptance: 'stale' })).toMatchObject({ ok: false });
+      const second = { ...input, email: address('other') };
+      const reviewBoth = () => Promise.all([input, second].map(async body => {
+        const review = valueOf(await action('offer.validate', body));
+        expect(review.expectedTotal).toEqual(quote.expectedTotal);
+        expect(typeof review.quoteAcceptance).toBe('string');
+        return review.quoteAcceptance;
+      }));
+      await update({ redemption_limit_global: 2 });
+      const changed = await reviewBoth();
+      expect(await action('checkout.create', accepted)).toMatchObject({ ok: false });
+      await update({ applies_to_payload: { cart_mode: 'one_time', sku: 'other' } });
+      expect(await action('offer.validate', input)).toMatchObject({ ok: false });
+      await update({ valid_to: '2001-01-01T00:00:00.000Z' });
+      expect(await action('checkout.create', accepted)).toMatchObject({ ok: false });
+      await update({});
+      const refreshed = await reviewBoth();
+      const other = valueOf(await action('offer.validate', second));
+      const bodies = [accepted, { ...second, expectedTotal: other.expectedTotal, quoteAcceptance: other.quoteAcceptance }];
+      const keys = [randomUUID(), randomUUID()];
+      const outcomes = await Promise.all(bodies.map((body, i) => action('checkout.create', body, keys[i])));
+      expect(outcomes.filter(item => item.ok)).toHaveLength(1);
+      const won = outcomes.findIndex(item => item.ok);
+      const { orderRef: orderId, token } = valueOf(outcomes[won]);
+      expect(await action('checkout.create', bodies[won]!, keys[won])).toMatchObject({ ok: true, replayed: true, value: { orderRef: orderId } });
+      expect(refreshed[won]).not.toBe(bodies[won]!.quoteAcceptance);
+      expect(await action('checkout.create', { ...bodies[won], quoteAcceptance: refreshed[won] }, keys[won]))
+        .toMatchObject({ ok: true, replayed: true, value: { orderRef: orderId } });
+      expect(await action('checkout.create', { ...bodies[won], quoteAcceptance: changed[won] }, keys[won]))
+        .toMatchObject({ ok: false, code: 'starter_checkout_changed' });
+      expect((await owner!.query(`SELECT c.order_id, c.status, c.amount_off_minor::integer AS saving, o.total_amount_minor::integer AS total,
+        (SELECT sum(promotion_discount_allocated_minor)::integer FROM public.commerce_order_items WHERE order_id=o.id) AS allocated
+        FROM public.commerce_promotion_claims c JOIN public.commerce_orders o ON o.id=c.order_id WHERE c.promotion_id=$1`, [id])).rows)
+        .toEqual([{ order_id: orderId, status: 'reserved', saving, allocated: saving, total: quote.totalMinor }]);
+      expect(await action('payment.simulate', { orderRef: orderId, token, outcome: 'captured' })).toMatchObject({ ok: true, value: { status: 'paid' } });
+      expect((await owner!.query(`SELECT c.status, i.amount_minor::integer AS charged,
+          (SELECT sum((p->>'amountMinor')::integer)::integer FROM jsonb_array_elements(
+            public.payment_order_refund_positions(c.order_id,'{"kind":"remaining"}')) p) AS refundable
+        FROM public.commerce_promotion_claims c JOIN public.commerce_settlement_intents i ON i.order_id=c.order_id
+        WHERE c.promotion_id=$1 AND i.status='settled'`, [id])).rows)
+        .toEqual([{ status: 'redeemed', charged: quote.totalMinor, refundable: quote.totalMinor }]);
+    } finally { await owner!.query('UPDATE public.commerce_promotion_definitions SET active=false WHERE promotion_id=$1', [id]); }
+    expect((await reviewed(baseline.email)).body.expectedTotal).toEqual(undiscounted);
+  }, 30000);
 
   it('isolates opt-in account drafts from payment continuation and fences simultaneous edits and expiry', async () => {
     const order = purchase();

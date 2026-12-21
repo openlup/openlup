@@ -124,6 +124,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   };
   const checkoutScope = digest(JSON.stringify([config.id, sessionId]));
   actions['offer.validate'] = async input => {
+    if (Array.isArray(input.promoCodes) && input.promoCodes.length) return refused('starter_promotion_codes_unsupported');
     if (quoteScriptState.quoteRefused) return refused('starter_quote_unavailable');
     const result = await quote(input.cart, input);
     return result.ok && options?.includeCheckoutScope !== false && input.checkoutScope === true
@@ -278,6 +279,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     actions['subscription.cancelFeedback'] = async () => success({ status: 'recorded' });
   }
   actions['checkout.create'] = async (input, { commandKey, checkoutScope: reviewedScope }) => {
+    if (Array.isArray(input.promoCodes) && input.promoCodes.length) return refused('starter_promotion_codes_unsupported');
     if (reviewedScope !== undefined && reviewedScope !== checkoutScope) return refused('starter_checkout_review_session_changed');
     const recorded = commands.get(commandKey);
     const exclusive = config.purchase.taxBasis === 'tax_exclusive';
