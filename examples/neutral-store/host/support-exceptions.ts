@@ -37,7 +37,7 @@ ${renewalReview()}, faults(kind,source,opened,order_id,client_id,subscription_id
   FROM public.commerce_order_holds h WHERE h.status='active'
   UNION ALL
   SELECT 'refund', o.id, coalesce(o.refunded_at,o.updated_at), o.id, NULL, NULL
-  FROM public.commerce_orders o WHERE public.payment_order_refund_balance(o.id)->>'status'='payment_review'
+  FROM public.payment_order_refund_review_orders() r JOIN public.commerce_orders o ON o.id=r.order_id
   UNION ALL
   SELECT 'document', d.id, min(failure.opened), d.order_id, NULL, NULL
   FROM public.accounting_documents d JOIN (

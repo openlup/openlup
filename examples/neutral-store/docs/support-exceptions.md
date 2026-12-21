@@ -33,5 +33,8 @@ deadline. The queue groups activation gaps per order and failures per document.
 Each document deadline runs from the earliest current failure. The queue
 uses the submission timestamp for a rejection (falling back to the document
 update), and the request or delivery row's update for a failed request or
-a failed or abandoned delivery. It stores no ticket history. The query checks owner functions over order
-history, so measure read time on the store's volume before adopting it.
+a failed or abandoned delivery. It stores no ticket history. Refund review
+reads `payment_order_refund_review_orders()`, which computes a refund balance
+only for orders with refund, dispute or held-group evidence. Activation gaps
+still check purchase-group links for each paid order, so measure read time on
+the store's volume before adopting the query.
