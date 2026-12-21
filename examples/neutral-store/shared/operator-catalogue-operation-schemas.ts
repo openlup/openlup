@@ -66,7 +66,7 @@ const draftGet = z.strictObject({ action: z.literal('get'), draftId: id, revisio
 const draftCommand = z.strictObject({ action: z.enum(['create', 'revise', 'abandon', 'resume']), draftId: id,
   expectedRevision: int32.max(2_147_483_646), locale, payload: z.custom<Record<string, unknown>>(value =>
     value !== null && typeof value === 'object' && !Array.isArray(value)).optional() });
-// The native draft parser checks the authoritative V1/V2/V3 grammar after the
+// The native draft parser checks the authoritative V1–V4 grammar after the
 // authorized placeholder lookup. The JSON payload here retains its original bytes.
 export const draftInput = z.union([
   z.strictObject({ action: z.undefined().optional(), locale }),
@@ -141,9 +141,21 @@ const payloadV3 = z.object({ schemaVersion: z.literal(3), product: productV2.ext
   skus: z.array(skuV2).max(10_000), publication: z.object({ kind: z.enum(['release', 'compensation']), operations: z.array(publicationOperation),
     evidence: z.object({ drafts: z.array(claim).optional(),
       media: z.array(z.object({ skuCode: text, mediaRef: text, assetRefs: z.array(text), revisionDigest: digest })).optional() }) }) });
+const lifecycle = z.enum(['draft', 'active', 'withdrawn', 'archived']);
+const taxClass = text.min(1).max(120).nullable().optional();
+const lifecycleOperation = z.discriminatedUnion('op', [
+  z.object({ op: z.literal('set_product_lifecycle'), productSlug: text, expectedState: lifecycle, state: lifecycle,
+    children: z.array(z.object({ skuCode: text, expectedState: lifecycle })) }),
+  z.object({ op: z.literal('restore_product'), productSlug: text, expectedState: z.literal('withdrawn') }),
+  z.object({ op: z.literal('set_sku_lifecycle'), skuCode: text, expectedState: lifecycle, state: lifecycle }),
+  z.object({ op: z.literal('restore_sku'), skuCode: text, expectedState: z.literal('withdrawn') }),
+]);
+const payloadV4 = payloadV3.extend({ schemaVersion: z.literal(4), product: payloadV3.shape.product.extend({ taxClass }),
+  skus: z.array(skuV2.extend({ taxClassOverride: taxClass })).max(10_000),
+  publication: payloadV3.shape.publication.extend({ operations: z.array(z.union([publicationOperation, lifecycleOperation])) }) });
 const payload = z.discriminatedUnion('schemaVersion', [
   z.object({ schemaVersion: z.literal(1), product, skus: z.array(sku).max(10_000) }),
-  z.object({ schemaVersion: z.literal(2), product: productV2, skus: z.array(skuV2).max(10_000) }), payloadV3,
+  z.object({ schemaVersion: z.literal(2), product: productV2, skus: z.array(skuV2).max(10_000) }), payloadV3, payloadV4,
 ]);
 const draftSummary = claim.extend({ productId: id, status: z.enum(['open', 'abandoned']), actorId: ref, createdAt: z.iso.datetime({ offset: true }) });
 const draftRecord = draftSummary.extend({ payload }).refine(record => record.productId === record.payload.product.id);
@@ -255,7 +267,6 @@ const stamp = text.regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/u);
 const publicationReceipt = z.object({ commandKey: receiptKey, fingerprint: digest, actorId: uuid, previousHead: head.nullable(),
   head, changes: z.array(observation).max(10_000) });
 const versionedReceipt = publicationReceipt.extend({ schemaVersion: z.literal(2), productId: uuid, publicationDigest: digest, committedAt: stamp });
-const lifecycle = z.enum(['draft', 'active', 'withdrawn', 'archived']);
 const storedReceipt = z.discriminatedUnion('schemaVersion', [versionedReceipt, versionedReceipt.extend({ schemaVersion: z.literal(3),
   changes: z.array(observation.extend({ state: lifecycle })).max(10_000) })]);
 const approved = z.object({ ...publicationCommand, schemaVersion: z.literal(2), action: z.literal('approve'), commandKey: safeText(200),
@@ -271,7 +282,7 @@ const history = z.object({ outcome: z.literal('page'), receipts: z.array(publica
 const receipt = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('absent') }), z.object({ outcome: z.literal('found'), receipt: storedReceipt }),
 ]);
-// Exact readback serves the native publication codec's V2 product and SKU projections.
+// Keep legacy and governed publication projections distinct.
 const localeTag = text.min(2).max(35).regex(/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/u);
 const title = text.min(1).max(500);
 const presentation = z.strictObject({
@@ -309,8 +320,16 @@ function utf8Before(left: string, right: string) {
   return mismatch < 0 ? a.length < b.length : mismatch < b.length && a[mismatch]! < b[mismatch]!;
 }
 
-const exact = z.object({ outcome: z.literal('page'), schemaVersion: z.literal(2), head, product: publicationProduct,
-  items: z.array(z.object({ reference: z.object({ skuId: uuid, revisionId: uuid, revision, digest }), facts: publicationSku })).max(pageItems), nextCursor });
+const skuReference = z.object({ skuId: uuid, revisionId: uuid, revision, digest });
+const page = z.object({ outcome: z.literal('page'), head, nextCursor });
+const governed = { schemaVersion: z.literal(3), lifecycleState: lifecycle };
+const exact = z.discriminatedUnion('schemaVersion', [
+  page.extend({ schemaVersion: z.literal(2), product: publicationProduct,
+    items: z.array(z.object({ reference: skuReference, facts: publicationSku })).max(pageItems) }),
+  page.extend({ schemaVersion: z.literal(3), product: publicationProduct.extend({ ...governed, definitionDigest: digest, taxClass }),
+    items: z.array(z.object({ reference: skuReference, facts: publicationSku.safeExtend({
+      ...governed, optionDigest: digest, taxClassOverride: taxClass }) })).max(pageItems) }),
+]);
 export const publicationResult = z.union([priceTarget, pricePreview, priceApply, approval, published, exact, current, history, receipt]);
 
 export function publicationWire(input: Record<string, unknown>, context?: ReceiptContext) {

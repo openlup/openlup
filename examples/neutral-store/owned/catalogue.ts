@@ -1,8 +1,14 @@
 import { createCatalogProductTypeRegistry, type CatalogPackInput, type CatalogProductTypeInput } from '@openlup/platform/catalog';
 
 /** Fictional authoring type, shared by both configurations; no publication authority. */
+const sizes = ['small', 'large'];
 const types: CatalogProductTypeInput[] = [{
-  key: 'starter:item', version: 1, dimensions: [],
+  key: 'starter:item', version: 1,
+  dimensions: [{ key: 'size', kind: 'choice', values: sizes }],
+  axes: [{ key: 'size', attributeKey: 'size' }],
+  attributes: [{ key: 'size', scope: 'variant', public: true, required: false,
+    cardinality: { min: 0, max: 1 }, filterable: false, facetable: false, displayOrder: 0, labels: {},
+    valueType: { kind: 'enum', values: sizes.map(id => ({ id })) } }],
   units: [{ code: 'starter:each', dimension: 'count', integral: true,
     factor: { canonicalUnit: 'openlup:piece', unscaled: '1', scale: 0 } }],
   netContentUnits: ['starter:each'],

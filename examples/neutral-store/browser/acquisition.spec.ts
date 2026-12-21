@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { pathToFileURL } from 'node:url';
+import { buildCatalogReleaseDraftV3, catalogInternalGtin, type CatalogDraftPayloadV4 } from '@openlup/platform/catalog';
 import { createPostgresCommerceOmsPort } from '@openlup/platform/commerce/server/postgres';
 import { createPostgresBillingInvoiceStore, runNativeInvoiceIssueJob } from '@openlup/platform/invoicing';
 import { createCapturedPostgresInvoiceProvider } from '@openlup/platform/invoicing/postgres';
@@ -36,6 +37,7 @@ import { checkoutScopeHeader } from '../shared/api.ts';
 import { purchaseRecordKey } from '../client/purchase.ts';
 import { sandboxRecoveryPolicy } from '../owned/acquisition-policy.ts';
 import { checkoutStateCopy } from '../shared/limits.ts';
+import { publicationWire } from '../shared/operator-catalogue-operation-schemas.ts';
 import { isOperationValue, type TypedOperation } from '../shared/operation-types.ts';
 
 test('a discounted first-subscription purchase settled through the sandbox', async ({ page }) => {
@@ -282,6 +284,99 @@ test('publishes and recovers an installed catalogue issue under human authority'
     expect(await call(recoveredPage, operation, { action: 'current', productId }))
       .toMatchObject({ ok: true, value: { outcome: 'found', head: { revision: 2 } } });
   } finally { await fresh.close(); }
+});
+
+test('publishes and reads two governed sizes under human authority', async ({ page }) => {
+  const drafts = 'operator.catalogDrafts', publication = 'operator.catalogPublication';
+  const actorId = await portalOperator(page, market.defaultLocale), draftId = randomUUID(), commandKey = randomUUID();
+  const example = await call(page, drafts, { action: 'example' });
+  expect(example).toMatchObject({ ok: true, value: { schemaVersion: 3, product: { type: { key: 'starter:item' } } } });
+  const type = example.value.product.type, title = 'Two sizes';
+  const { release } = buildCatalogReleaseDraftV3({ namespace: 'starter', type, slug: 'two-sizes', name: title, presentation: { title },
+    skus: ['small', 'large'].map((size, index) => ({
+      code: `STARTER-${size.toUpperCase()}`, title: size, primary: index === 0, attributes: { size },
+      options: { size: { kind: 'choice', value: size } },
+      netContent: { dimension: 'mass', unit: 'openlup:g', unscaled: index === 0 ? '100' : '200', scale: 0 },
+      identifiers: [{ scheme: 'gs1:gtin', issuer: 'starter:example', value: catalogInternalGtin(461 + index), packagingLevel: 'unit' }],
+      sell: { oneTime: true, subscription: false },
+    })),
+  });
+  const payload: CatalogDraftPayloadV4 = { ...release.payload, schemaVersion: 4 };
+  payload.product.taxClass = null;
+  payload.skus[1]!.taxClassOverride = null;
+  const productId = payload.product.id, create = { action: 'create', draftId, expectedRevision: 0, payload };
+  const duplicate = structuredClone(payload);
+  duplicate.skus[1]!.options = duplicate.skus[0]!.options;
+  duplicate.skus[1]!.attributes = { size: 'small' };
+  expect(await call(page, drafts, { ...create, payload: duplicate })).toMatchObject({ ok: false, code: 'catalog_draft_payload_invalid',
+    issues: [{ path: 'skus.1.options', code: 'duplicate_option_combination' }] });
+
+  const saved = await call(page, drafts, create, commandKey);
+  expect(saved).toMatchObject({ ok: true, value: { outcome: 'committed', record: { actorId, commandKey, draftId, productId, revision: 1, payload } } });
+  const { record } = saved.value;
+  expect(await call(page, drafts, create, commandKey)).toEqual({ ok: true, replayed: true, value: { outcome: 'replayed', record } });
+  expect(await call(page, drafts, { ...create, payload: duplicate }, commandKey)).toMatchObject({ ok: false, code: 'catalog_draft_command_key_reused' });
+  expect(await call(page, drafts, { ...create, action: 'revise', expectedRevision: 2 })).toMatchObject({ ok: false, code: 'catalog_revision_conflict' });
+  const listed = await call(page, drafts, {});
+  expect(listed).toMatchObject({ ok: true, value: { outcome: 'listed' } });
+  const { payload: stored, ...summary } = record;
+  expect(stored).toEqual(payload);
+  expect(listed.value.page.items).toContainEqual(summary);
+  expect(await call(page, drafts, { action: 'get', draftId, revision: 1 })).toEqual({ ok: true, value: { outcome: 'found', record } });
+
+  const digest = expect.stringMatching(/^[a-f0-9]{64}$/u);
+  const prepared = await call(page, drafts, { action: 'prepare', draftId, expectedRevision: 1, expectedHead: null });
+  expect(prepared).toMatchObject({ ok: true, value: { expectedHead: null, candidateDigest: digest, impact: { productId, priceOperationCount: 0 },
+    preparation: { postStateDigest: digest, structural: { outcome: 'staged' } } } });
+  const { candidateRef, candidateDigest, preparation } = prepared.value;
+  const candidate = { productId, candidateRef, candidateDigest };
+  expect(await call(page, publication, { action: 'approve', ...candidate, postStateDigest: preparation.postStateDigest }))
+    .toMatchObject({ ok: true, value: { outcome: 'committed', receipt: { actorId, candidateDigest, postStateDigest: preparation.postStateDigest } } });
+  const publish = { action: 'publish', ...candidate, expectedHead: null, changes: [] }, publishKey = randomUUID();
+  const published = await call(page, publication, publish, publishKey);
+  expect(published).toMatchObject({ ok: true, value: { outcome: 'committed', receipt: { schemaVersion: 3, actorId, productId,
+    commandKey: publishKey, publicationDigest: digest, previousHead: null, head: { revision: 1, documentDigest: payload.product.documentRevision!.digest } } } });
+  const { receipt } = published.value;
+  expect(await call(page, publication, publish, publishKey)).toEqual({ ok: true, replayed: true, value: { outcome: 'replayed', receipt } });
+  const exact = await call(page, publication, { action: 'exact', head: receipt.head, cursor: null });
+  const source = { draftId, revision: 1, commandKey, fingerprint: record.fingerprint };
+  const governed = { schemaVersion: 3, status: 'draft', lifecycleState: 'draft', source };
+  const ordered = [...payload.skus].sort((a, b) => a.id.localeCompare(b.id));
+  expect(exact).toMatchObject({ ok: true, value: { outcome: 'page', schemaVersion: 3, head: receipt.head, nextCursor: null,
+    product: { ...governed, id: productId, type, axes: ['size'], definitionDigest: digest, taxClass: null },
+    items: ordered.map(sku => ({ reference: { skuId: sku.id, revision: 1, digest }, facts: { ...governed, id: sku.id, productId,
+      code: sku.code, options: sku.options, attributes: sku.attributes, optionDigest: digest, sellableStandalone: false,
+      sellableInSubscription: false, memberships: [], ...(sku.taxClassOverride === null ? { taxClassOverride: null } : {}) } })),
+  } });
+  const [first, second] = exact.value.items;
+  expect(first.facts.optionDigest).not.toBe(second.facts.optionDigest);
+  const wire = publicationWire({ action: 'exact', head: receipt.head, cursor: null });
+  expect(wire.safeParse(exact.value).success).toBe(true);
+  for (const change of [{ optionDigest: 'broken' }, { lifecycleState: undefined }, { productId: randomUUID() }, { id: randomUUID() }]) {
+    expect(wire.safeParse({ ...exact.value, items: [{ ...first, facts: { ...first.facts, ...change } }] }).success).toBe(false);
+  }
+  expect(ordered[0]!.taxClassOverride === null ? second.facts : first.facts).not.toHaveProperty('taxClassOverride');
+  for (const sku of payload.skus) expect(await call(page, 'offer.validate', { cart: { schemaVersion: 1, configuration: material.id,
+    mode: 'one_time', cadenceDays: null, lines: [{ sku: sku.code, quantity: 1 }] } })).toEqual({ ok: false, code: 'unknown_sku' });
+
+  const abandon = { action: 'abandon', draftId, expectedRevision: 1 }, abandonKey = randomUUID();
+  expect(await call(page, drafts, abandon, abandonKey)).toMatchObject({ ok: true, value: { record: { revision: 2, status: 'abandoned' } } });
+  expect(await call(page, drafts, { action: 'resume', draftId, expectedRevision: 2 }))
+    .toMatchObject({ ok: true, value: { record: { revision: 3, status: 'open' } } });
+  expect(await call(page, drafts, abandon, abandonKey))
+    .toMatchObject({ ok: true, replayed: true, value: { record: { revision: 2, status: 'abandoned' } } });
+
+  // The installed seed has a live product but no publication predecessor.
+  const seeded = buildDemoSeed(configurations[material.id]!).skus[0]!, seedDraft = randomUUID();
+  const sourceDraft = example.value;
+  const successor = JSON.parse(JSON.stringify(sourceDraft).replaceAll(sourceDraft.product.id, seeded.product_id)
+    .replaceAll(sourceDraft.skus[0].id, randomUUID()).replaceAll('STARTER-EXAMPLE', 'STARTER-SEEDED'));
+  expect(await call(page, drafts, { ...create, draftId: seedDraft, payload: successor })).toMatchObject({ ok: true });
+  expect(await call(page, drafts, { action: 'prepare', draftId: seedDraft, expectedRevision: 1 }))
+    .toMatchObject({ ok: false, code: 'catalog_publication_lineage_unknown' });
+  expect(await call(page, 'offer.validate', { cart: { schemaVersion: 1, configuration: material.id,
+    mode: 'one_time', cadenceDays: null, lines: [{ sku: seeded.sku, quantity: 1 }] } }))
+    .toMatchObject({ ok: true, value: { subtotalMinor: configurations[material.id]!.offer.products[0]!.unitPrice.amountMinor } });
 });
 
 test('owned offer admission refuses forged fresh checkout requests without durable writes',async ({ page }) => {

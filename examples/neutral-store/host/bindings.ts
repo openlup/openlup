@@ -1,6 +1,7 @@
 import type { IncomingMessage } from 'node:http';
 import { commerceQuoteV2Schema } from '@openlup/platform/pricing';
-import { catalogDraftPageSchema, catalogDraftPayloadV3Schema, catalogDraftPublicationStoredRecordSchema } from '@openlup/platform/catalog';
+import { catalogDraftPageSchema, catalogDraftPayloadV3Schema, catalogDraftPublicationStoredRecordSchema,
+  catalogDraftPayloadV4Schema, catalogDraftSummarySchema } from '@openlup/platform/catalog';
 import { createHash } from 'node:crypto';
 import type { ZodType } from 'zod';
 import type { StoreConfig } from '../shared/config.ts';
@@ -272,6 +273,9 @@ export function prepareWireSuccess(operation: Operation, result: Success, schema
   }
 }
 
+const governedDraftRecord = catalogDraftSummarySchema.extend({ payload: catalogDraftPayloadV4Schema }).strict()
+  .refine(record => record.productId === record.payload.product.id);
+
 export function prepareActionSuccess(operation: ManagedOperation, result: Success, input: ActionInput, quoteCanScope = true,
   context?: Pick<ActionContext, 'commandKey' | 'actor'>) {
   const contract = managedOperations[operation];
@@ -281,6 +285,7 @@ export function prepareActionSuccess(operation: ManagedOperation, result: Succes
       const field = input.action === 'example' && !catalogDraftPayloadV3Schema.safeParse(value).success ? 'value'
         : value.outcome === 'listed' && !catalogDraftPageSchema.safeParse(value.page).success ? 'value.page'
         : value.record !== undefined && value.record !== null && !catalogDraftPublicationStoredRecordSchema.safeParse(value.record).success
+          && !governedDraftRecord.safeParse(value.record).success
           ? 'value.record' : undefined;
       if (field) return { cause: 'The serialized draft fails the platform’s catalogue draft contract.', field };
     }
