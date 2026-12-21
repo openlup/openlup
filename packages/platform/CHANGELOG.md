@@ -10,6 +10,16 @@ in the source repository.
 
 ## [Unreleased]
 
+- Add `recheckDeliverySelection` to `@openlup/platform/shipping` for stores
+  that verify a quoted service and pickup point before acceptance. Existing
+  checkout bindings are unchanged.
+
+Migration: Keep existing imports and stored destinations. To opt in, pass
+the server-held quote and current selection port before accepting a new
+order. Ask the buyer to reconfirm a changed service or pickup point.
+Recover an accepted order from its receipt on replay. No schema change
+is required.
+
 ## [1.16.0]
 
 - Publishable on the npm `latest` dist-tag as `1.16.0`, from tag

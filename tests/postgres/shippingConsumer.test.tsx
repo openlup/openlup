@@ -126,6 +126,17 @@ it("reads both installed modules from selected stores and roundtrips picker and 
   expect(native.readiness.reason).toBe("shipping_native_flat_rate_save_unsupported");
   const pointButton = await screen.findByRole("button", { name: new RegExp(point.name) }); fireEvent.click(pointButton);
   expect(select).toHaveBeenCalledWith(point);
+  // Re-read the selected service and point on the server at quote acceptance.
+  const quoted = { option: locker, pickupPoint: select.mock.calls[0]![0] };
+  const lookup = vi.fn(source.validatePickupPoint);
+  const confirm = () => shipping.recheckDeliverySelection({ ...source, validatePickupPoint: lookup }, quoted);
+  expect(await confirm()).toEqual({ ok: true, option: locker, pickupPoint: point });
+  expect(lookup).toHaveBeenCalledWith({ carrierKind: locker.carrierKind, pointId: point.id });
+  lookup.mockResolvedValueOnce(null);
+  expect(await confirm()).toEqual({ ok: false, reason: "point_unavailable" });
+  expect(await shipping.recheckDeliverySelection(createStaticDeliverySelectionPort({ dhlOnly: true }), quoted))
+    .toEqual({ ok: false, reason: "service_unavailable" });
+  expect(lookup).toHaveBeenCalledTimes(2);
   expect(view.container.querySelector("iframe,canvas")).toBeNull();
   client.clear();
 });
