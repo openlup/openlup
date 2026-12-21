@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { accessSync, appendFileSync, constants, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, appendFileSync, constants, globSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { env as processEnvironment } from 'node:process';
 import { pathToFileURL } from 'node:url';
@@ -211,18 +211,18 @@ const STATIC_TOOLING_INPUTS = {
   'scripts/ast-grep/check-filewide-ignore.test.ts': ['scripts/ast-grep/'], // Fixture source; actual rules under scripts/ast-grep/.
   'scripts/ast-grep/rule-tests/portable-no-industry-contracts.test.ts': ['scripts/ast-grep/'], // Fixture source and rules.
   'scripts/packages/distribution-cli-proof.test.ts': ['packages/', 'examples/neutral-store/', 'config/openlup-packages.json', 'config/ci-images.json'], // Starter upgrade/extraction proof, CLI and candidate packs.
-  'scripts/packages/distribution-cli-settings.test.ts': ['packages/', 'examples/neutral-store/', 'config/openlup-packages.json', 'config/ci-images.json'], // Starter settings discovery/upgrade/MCP proofs and packed platform binary.
+  'scripts/packages/distribution-cli-settings.test.ts': ['packages/', 'examples/neutral-store/', 'config/openlup-packages.json', 'config/ci-images.json', 'tests/helpers/packWorkspaceTarball.ts'], // Starter settings discovery/upgrade/MCP proofs and packed platform binary.
   'scripts/packages/eslint-import-map.test.ts': [...PACKAGE_MANIFESTS, ...PACKAGE_SRC_DIRS, 'src/', 'server/'], // Config reads workspace exports and domain directories.
   'scripts/packages/guide-tutorial.test.ts': ['packages/core/docs/guide/start/tutorial.md'], // Reads packages/core/docs/guide/start/tutorial.md plus temp fixtures.
-  'scripts/packages/outbox-consumer-proof.test.ts': ['packages/', 'server/runtime/outbox/', 'config/openlup-packages.json', 'config/ci-images.json'], // Actual config, image pins, packs, smoke scripts and reference wiring.
+  'scripts/packages/outbox-consumer-proof.test.ts': ['packages/', 'server/runtime/outbox/', 'config/openlup-packages.json', 'config/ci-images.json', 'tests/helpers/packWorkspaceTarball.ts'], // Actual config, image pins, packs, smoke scripts and reference wiring.
   'scripts/packages/package-manifest-policy.test.ts': ['packages/', 'config/openlup-packages.json'], // Actual config, core exports and root tsconfigs.
   'scripts/packages/package-release.test.ts': ['packages/core/scripts/'], // Release module mutations and synthetic Git fixtures.
   'scripts/packages/package-size-policy.test.ts': ['packages/', 'config/openlup-packages.json'], // Actual config, npm packs/browser entries and budgets.
   'scripts/packages/package-tarball-gate.test.ts': ['packages/'], // Tarball and attestation fixtures.
   'scripts/packages/packages-check.test.ts': ['packages/', 'config/openlup-packages.json'], // Actual manifest-only check plus cold fixture builds.
   'scripts/packages/pack-manifest-input.test.ts': [], // Pure synthetic pack/hash and isolation fixtures.
-  'scripts/packages/platform-cold-consumer.test.ts': ['packages/'], // Actual wrapper, synthetic consumers and compiler.
-  'scripts/packages/reference-delegation-consumer.test.ts': ['packages/'], // Packs core/platform tarballs and proves isolated delegation consumer.
+  'scripts/packages/platform-cold-consumer.test.ts': ['packages/', 'tests/helpers/packWorkspaceTarball.ts'], // Actual wrapper, synthetic consumers and compiler.
+  'scripts/packages/reference-delegation-consumer.test.ts': ['packages/', 'tests/helpers/packWorkspaceTarball.ts'], // Packs core/platform tarballs and proves isolated delegation consumer.
   'scripts/packages/release-bump.test.ts': ['packages/'], // Reads packages/core/docs/guide/upgrade/v1-3-0.md plus synthetic manifests/locks/changelogs.
   'scripts/packages/release-docs-pass.test.ts': ['packages/core/scripts/'], // Synthetic Git fixtures, fixed release tags and core documentation-contract/consumer-audit helpers.
   'scripts/packages/release-gate.test.ts': ['packages/core/scripts/release-npm-checks.ts'], // Gate mutations, Git and recorded API fixtures.
@@ -307,9 +307,6 @@ const WORKFLOW_PACKAGE_GATES_INPUTS = [
   'db/platform/migrations/',
   'server/',
   'docs/platform/communications-conformance.mjs',
-  // The lookup matrix runs against the shared pack, so a matrix change packs the candidate.
-  'scripts/agent-context/evaluate.mjs',
-  'scripts/agent-context/matrix-exit.mjs',
   'config/openlup-packages.json',
   'config/ci-images.json',
   'config/platform-migration-manifest.json',
@@ -318,6 +315,31 @@ const WORKFLOW_PACKAGE_GATES_INPUTS = [
   'config/documentation-guide-allowlist.json',
   'tests/helpers/postgresContainer.ts',
   'AGENTS.md',
+];
+// The lookup matrix runs against the shared cold pack; a matrix-only change
+// packs the candidate and runs lookup-matrix without rerunning install-packages.
+const WORKFLOW_LOOKUP_MATRIX_INPUTS = [
+  'scripts/agent-context/evaluate.mjs',
+  'scripts/agent-context/matrix-exit.mjs',
+];
+// S3 conformance (`server/adapters/s3/objectStorageConformance.test.ts`) runs
+// via `npm run test:hosted` -> `pretest` (`build-packages-incremental.mjs`)
+// against VersityGW using `@openlup/platform/{composition,kernel,portability}`
+// and `server/adapters/s3/transferObjectSource.ts`.
+export const WORKFLOW_BLOB_S3_INPUTS = [
+  'server/adapters/s3/',
+  'packages/platform/src/',
+  'packages/platform/package.json',
+  'packages/platform/tsconfig.build.json',
+  'packages/core/src/',
+  'packages/core/package.json',
+  'packages/core/tsconfig.build.json',
+  'packages/outbox/src/',
+  'packages/outbox/package.json',
+  'packages/outbox/tsconfig.build.json',
+  'scripts/test-hosted.mjs',
+  'tests/helpers/postgresContainer.ts',
+  'config/ci-images.json',
 ];
 const WORKFLOW_INSTALL_BROWSER_INPUTS = [
   PACKAGES_NON_DOC,
@@ -335,6 +357,7 @@ export const ALL_WORKFLOW_SCOPES_TRUE = Object.freeze({
   run_managed_services: true,
   run_reference_build: true,
   run_package_gates: true,
+  run_blob_s3: true,
   run_install_browser: true,
   run_install_pack: true,
 });
@@ -365,9 +388,10 @@ export function workflowScopeFromPaths(changedPaths, { hasDeletion = false } = {
   // Deleting or renaming any tracked file (reported as D under --no-renames) can
   // break repository-link existence checks in packages/core docs:check.
   const run_package_gates = hasDeletion || touched(WORKFLOW_PACKAGE_GATES_INPUTS);
+  const run_blob_s3 = touched(WORKFLOW_BLOB_S3_INPUTS);
   const run_install_browser = touched(WORKFLOW_INSTALL_BROWSER_INPUTS);
-  const run_install_pack = run_package_gates || run_install_browser;
-  return { run_pgtap, run_managed_services, run_reference_build, run_package_gates, run_install_browser, run_install_pack };
+  const run_install_pack = run_package_gates || run_install_browser || touched(WORKFLOW_LOOKUP_MATRIX_INPUTS);
+  return { run_pgtap, run_managed_services, run_reference_build, run_package_gates, run_blob_s3, run_install_browser, run_install_pack };
 }
 
 const isExecutableFile = candidate => {
@@ -479,7 +503,25 @@ export function scopeFromLocal({ base = 'origin/main', cwd = process.cwd(), git 
   }
 }
 
-export function writeTestScope({ output, eventName, eventPath, base, cwd } = {}) {
+// Package suites already executed in full (with V8 coverage) by install-packages
+// when run_package_gates == 'true'. Returning exact repository-relative paths
+// keeps vitest.config.ts's exact-path exclusion validation intact.
+export const PACKAGE_GATE_DEDUP_PATTERNS = [
+  'packages/outbox/test/**/*.{test,spec}.ts',
+  'packages/platform/test/**/*.{test,spec}.ts',
+];
+
+export function packageGateCoveredTests({ cwd = process.cwd() } = {}) {
+  const files = globSync(PACKAGE_GATE_DEDUP_PATTERNS, {
+    cwd,
+    exclude: ['**/node_modules/**'],
+  });
+  return [...new Set(files.map(file => file.replaceAll('\\', '/')))]
+    .filter(file => !file.startsWith('/') && !file.split('/').includes('..') && !/[*?{}]/u.test(file))
+    .sort();
+}
+
+export function writeTestScope({ output, eventName, eventPath, base, cwd, dedupPackageTests = false } = {}) {
   // Clear a previous selection first. An unreadable event must not reuse it.
   writeFileSync(output, '');
   let excluded = [];
@@ -488,8 +530,22 @@ export function writeTestScope({ output, eventName, eventPath, base, cwd } = {})
       ? scopeFromLocal({ base, cwd })
       : scopeFromEvent({ eventName, event: JSON.parse(readFileSync(eventPath, 'utf8')), cwd });
   } catch { /* No exclusions on any event-read/selection error. */ }
+  const toolingCount = excluded.length;
+  let dedupedCount = 0;
+  if (dedupPackageTests) {
+    try {
+      const covered = packageGateCoveredTests({ cwd });
+      dedupedCount = covered.length;
+      excluded = [...new Set([...excluded, ...covered])].sort();
+    } catch { /* Fail closed: run package tests in root shards if discovery fails. */ }
+  }
   writeFileSync(output, excluded.length ? `${excluded.join('\n')}\n` : '');
-  console.log(`Test scope: ${excluded.length} bounded tooling files excluded (${base ?? eventName ?? 'origin/main'}).`);
+  const scopeLabel = base ?? eventName ?? 'origin/main';
+  console.log(
+    dedupedCount
+      ? `Test scope: ${excluded.length} test files excluded (${scopeLabel}; ${toolingCount} bounded tooling, ${dedupedCount} package-gate tests deduplicated).`
+      : `Test scope: ${excluded.length} bounded tooling files excluded (${scopeLabel}).`,
+  );
   return excluded;
 }
 
@@ -505,6 +561,7 @@ export function writeWorkflowScope({ output, eventName, eventPath, cwd } = {}) {
     `run_managed_services=${scope.run_managed_services}`,
     `run_reference_build=${scope.run_reference_build}`,
     `run_package_gates=${scope.run_package_gates}`,
+    `run_blob_s3=${scope.run_blob_s3}`,
     `run_install_browser=${scope.run_install_browser}`,
     `run_install_pack=${scope.run_install_pack}`,
   ].join('\n');
@@ -529,7 +586,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       }
       throw new Error('Usage: node scripts/ci-test-scope.mjs [--base <ref> | --workflow-outputs]');
     }
-    writeTestScope({ output: processEnvironment.OPENLUP_VITEST_EXCLUDE_FILE, base: args[1],
-      eventName: processEnvironment.GITHUB_EVENT_NAME, eventPath: processEnvironment.GITHUB_EVENT_PATH });
+    const excludeOutput = processEnvironment.OPENLUP_VITEST_EXCLUDE_FILE?.trim();
+    if (!excludeOutput) {
+      console.error('Missing OPENLUP_VITEST_EXCLUDE_FILE; set it to a writable output path or pass --workflow-outputs.');
+      process.exit(2);
+    }
+    writeTestScope({
+      output: excludeOutput,
+      base: args[1],
+      eventName: processEnvironment.GITHUB_EVENT_NAME,
+      eventPath: processEnvironment.GITHUB_EVENT_PATH,
+      dedupPackageTests: processEnvironment.OPENLUP_CI_DEDUP_PACKAGE_TESTS === '1',
+    });
   }
 }

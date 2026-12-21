@@ -1,10 +1,12 @@
-import { existsSync, mkdtempSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  BUILD_FINGERPRINT_FILENAME,
   TSBUILDINFO_FILENAME,
   buildPackageIncremental,
+  buildPackagesIncremental,
   hasOrphanDistFiles,
 } from "./build-packages-incremental.mjs";
 
@@ -55,15 +57,92 @@ describe("build-packages-incremental", () => {
 
     const first = buildPackageIncremental(dir, { stdio: "pipe" });
     expect(first.resetReason).toBeNull();
+    expect(first.skipped).toBe(false);
     expect(existsSync(join(dir, "dist/index.js"))).toBe(true);
     expect(existsSync(join(dir, "dist/index.d.ts"))).toBe(true);
     expect(existsSync(join(dir, TSBUILDINFO_FILENAME))).toBe(true);
+    expect(existsSync(join(dir, BUILD_FINGERPRINT_FILENAME))).toBe(true);
     expect(hasOrphanDistFiles(dir)).toBe(false);
 
     const mtimeBefore = statSync(join(dir, "dist/index.js")).mtimeMs;
     const second = buildPackageIncremental(dir, { stdio: "pipe" });
     expect(second.resetReason).toBeNull();
+    expect(second.skipped).toBe(true);
     expect(statSync(join(dir, "dist/index.js")).mtimeMs).toBe(mtimeBefore);
+
+    // Source content edit invalidates the fingerprint and rebuilds even within the same millisecond.
+    writeFileSync(join(dir, "src/index.ts"), 'export const answer = 43;\nexport * from "./extra.js";\n');
+    const third = buildPackageIncremental(dir, { stdio: "pipe" });
+    expect(third.skipped).toBe(false);
+
+    // Explicit OPENLUP_PREFLIGHT_NO_CACHE=1 bypasses the fast-path skip.
+    const forced = buildPackageIncremental(dir, { stdio: "pipe", env: { OPENLUP_PREFLIGHT_NO_CACHE: "1" } });
+    expect(forced.skipped).toBe(false);
+  });
+
+  it("rebuilds when an upstream manifest/buildinfo changes, dist is empty/edited, or src edit overlaps dist deletion", () => {
+    const dir = createTempPackage();
+    const upstream = join(dir, "upstream.tsbuildinfo");
+    writeFileSync(upstream, '{"version":1}\n');
+
+    expect(buildPackageIncremental(dir, { stdio: "pipe", upstreamBuildInfos: [upstream] }).skipped).toBe(false);
+    expect(buildPackageIncremental(dir, { stdio: "pipe", upstreamBuildInfos: [upstream] }).skipped).toBe(true);
+
+    writeFileSync(upstream, '{"version":2}\n');
+    expect(buildPackageIncremental(dir, { stdio: "pipe", upstreamBuildInfos: [upstream] }).skipped).toBe(false);
+
+    // Deleting a dist output while simultaneously editing src/ must still reset .tsbuildinfo-build and re-emit both.
+    writeFileSync(join(dir, "src/index.ts"), 'export const answer = 99;\nexport * from "./extra.js";\n');
+    rmSync(join(dir, "dist/extra.js"));
+    const overlap = buildPackageIncremental(dir, { stdio: "pipe", upstreamBuildInfos: [upstream] });
+    expect(overlap.skipped).toBe(false);
+    expect(overlap.resetReason).toBe("stale-dist");
+    expect(existsSync(join(dir, "dist/extra.js"))).toBe(true);
+
+    // Same-size in-place corruption of dist/extra.js must be detected and restored.
+    const originalExtra = readFileSync(join(dir, "dist/extra.js"), "utf8");
+    writeFileSync(join(dir, "dist/extra.js"), originalExtra.replace('"ok"', '"NO"'));
+    const corrupted = buildPackageIncremental(dir, { stdio: "pipe", upstreamBuildInfos: [upstream] });
+    expect(corrupted.skipped).toBe(false);
+    expect(corrupted.resetReason).toBe("stale-dist");
+    expect(readFileSync(join(dir, "dist/extra.js"), "utf8")).toContain('"ok"');
+
+    // An empty dist/ directory must trigger stale-tsbuildinfo recovery just like a missing dist/ directory.
+    rmSync(join(dir, "dist"), { recursive: true, force: true });
+    mkdirSync(join(dir, "dist"));
+    const emptyRecovery = buildPackageIncremental(dir, { stdio: "pipe", upstreamBuildInfos: [upstream] });
+    expect(emptyRecovery.resetReason).toBe("stale-tsbuildinfo");
+    expect(existsSync(join(dir, "dist/index.js"))).toBe(true);
+    expect(existsSync(join(dir, "dist/extra.js"))).toBe(true);
+  });
+
+  it("rebuilds downstream packages when packages/core/package.json changes even if core .tsbuildinfo-build is identical", () => {
+    const ws = mkdtempSync(join(tmpdir(), "openlup-inc-ws-"));
+    tempDirs.push(ws);
+    for (const pkg of ["packages/core", "packages/outbox"]) {
+      const pDir = join(ws, pkg);
+      mkdirSync(join(pDir, "src"), { recursive: true });
+      writeFileSync(join(pDir, "tsconfig.build.json"), JSON.stringify({
+        compilerOptions: {
+          target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext",
+          strict: true, declaration: true, rootDir: "src", outDir: "dist",
+        },
+        include: ["src/**/*.ts"],
+      }, null, 2));
+      writeFileSync(join(pDir, "src/index.ts"), `export const pkg = ${JSON.stringify(pkg)};\n`);
+    }
+    writeFileSync(join(ws, "packages/core/package.json"), JSON.stringify({ name: "@openlup/core", type: "module", exports: { ".": "./dist/index.js" } }));
+    writeFileSync(join(ws, "packages/outbox/package.json"), JSON.stringify({ name: "@openlup/outbox", type: "module" }));
+
+    const first = buildPackagesIncremental({ rootDir: ws, packages: ["packages/core", "packages/outbox"], stdio: "pipe" });
+    expect(first.map((r) => r.skipped)).toEqual([false, false]);
+
+    const second = buildPackagesIncremental({ rootDir: ws, packages: ["packages/core", "packages/outbox"], stdio: "pipe" });
+    expect(second.map((r) => r.skipped)).toEqual([true, true]);
+
+    writeFileSync(join(ws, "packages/core/package.json"), JSON.stringify({ name: "@openlup/core", type: "module", exports: {} }));
+    const third = buildPackagesIncremental({ rootDir: ws, packages: ["packages/core", "packages/outbox"], stdio: "pipe" });
+    expect(third.map((r) => r.skipped)).toEqual([false, false]);
   });
 
   it("recovers from stale .tsbuildinfo-build when dist/ is deleted", () => {
@@ -105,5 +184,148 @@ describe("build-packages-incremental", () => {
     buildPackageIncremental(dir, { stdio: "pipe" });
     expect(existsSync(join(dir, "dist/data.json"))).toBe(true);
     expect(hasOrphanDistFiles(dir)).toBe(false);
+  });
+
+  it("seeds identical workspace packages from seedRootDir and falls back to tsc on any input or seed drift", () => {
+    const makeWorkspace = () => {
+      const ws = mkdtempSync(join(tmpdir(), "openlup-inc-seed-"));
+      tempDirs.push(ws);
+      for (const pkg of ["packages/core", "packages/outbox"]) {
+        const pDir = join(ws, pkg);
+        mkdirSync(join(pDir, "src"), { recursive: true });
+        writeFileSync(join(pDir, "tsconfig.build.json"), JSON.stringify({
+          compilerOptions: {
+            target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext",
+            strict: true, declaration: true, rootDir: "src", outDir: "dist",
+          },
+          include: ["src/**/*.ts"],
+        }, null, 2));
+        writeFileSync(join(pDir, "src/index.ts"), `export const pkg = ${JSON.stringify(pkg)};\n`);
+      }
+      writeFileSync(join(ws, "packages/core/package.json"), JSON.stringify({ name: "@openlup/core", type: "module", exports: { ".": "./dist/index.js" } }));
+      writeFileSync(join(ws, "packages/outbox/package.json"), JSON.stringify({ name: "@openlup/outbox", type: "module" }));
+      return ws;
+    };
+
+    const seedWs = makeWorkspace();
+    const initial = buildPackagesIncremental({ rootDir: seedWs, packages: ["packages/core", "packages/outbox"], stdio: "pipe" });
+    expect(initial.map((r) => ({ skipped: r.skipped, seeded: r.seeded }))).toEqual([
+      { skipped: false, seeded: false },
+      { skipped: false, seeded: false },
+    ]);
+
+    // Identical target workspace seeds both packages without spawning tsc.
+    const identicalWs = makeWorkspace();
+    const seeded = buildPackagesIncremental({
+      rootDir: identicalWs,
+      seedRootDir: seedWs,
+      packages: ["packages/core", "packages/outbox"],
+      stdio: "pipe",
+    });
+    expect(seeded.map((r) => ({ skipped: r.skipped, seeded: r.seeded }))).toEqual([
+      { skipped: true, seeded: true },
+      { skipped: true, seeded: true },
+    ]);
+    expect(readFileSync(join(identicalWs, "packages/outbox/dist/index.js"), "utf8")).toContain("packages/outbox");
+
+    // Modified outbox seeds unchanged core and compiles only outbox.
+    const modifiedOutboxWs = makeWorkspace();
+    writeFileSync(join(modifiedOutboxWs, "packages/outbox/src/index.ts"), 'export const pkg = "modified-outbox";\n');
+    const partial = buildPackagesIncremental({
+      rootDir: modifiedOutboxWs,
+      seedRootDir: seedWs,
+      packages: ["packages/core", "packages/outbox"],
+      stdio: "pipe",
+    });
+    expect(partial.map((r) => ({ skipped: r.skipped, seeded: r.seeded }))).toEqual([
+      { skipped: true, seeded: true },
+      { skipped: false, seeded: false },
+    ]);
+    expect(readFileSync(join(modifiedOutboxWs, "packages/outbox/dist/index.js"), "utf8")).toContain("modified-outbox");
+
+    // OPENLUP_PREFLIGHT_NO_CACHE=1 bypasses seeding.
+    const noCacheWs = makeWorkspace();
+    const forced = buildPackagesIncremental({
+      rootDir: noCacheWs,
+      seedRootDir: seedWs,
+      packages: ["packages/core"],
+      stdio: "pipe",
+      env: { OPENLUP_PREFLIGHT_NO_CACHE: "1" },
+    });
+    expect(forced.map((r) => ({ skipped: r.skipped, seeded: r.seeded }))).toEqual([
+      { skipped: false, seeded: false },
+    ]);
+
+    // Different lockfile contents with identical size AND mtime fail closed instead of seeding.
+    const lockSeedWs = makeWorkspace();
+    mkdirSync(join(lockSeedWs, "node_modules"), { recursive: true });
+    const seedLockPath = join(lockSeedWs, "node_modules/.package-lock.json");
+    writeFileSync(seedLockPath, '{"v":"1"}\n');
+    const fixedTime = new Date(1_700_000_000_000);
+    utimesSync(seedLockPath, fixedTime, fixedTime);
+    buildPackagesIncremental({ rootDir: lockSeedWs, packages: ["packages/core"], stdio: "pipe" });
+    const lockDriftWs = makeWorkspace();
+    mkdirSync(join(lockDriftWs, "node_modules"), { recursive: true });
+    const driftLockPath = join(lockDriftWs, "node_modules/.package-lock.json");
+    writeFileSync(driftLockPath, '{"v":"2"}\n');
+    utimesSync(driftLockPath, fixedTime, fixedTime);
+    const lockDrift = buildPackagesIncremental({
+      rootDir: lockDriftWs,
+      seedRootDir: lockSeedWs,
+      packages: ["packages/core"],
+      stdio: "pipe",
+    });
+    expect(lockDrift.map((r) => ({ skipped: r.skipped, seeded: r.seeded }))).toEqual([
+      { skipped: false, seeded: false },
+    ]);
+
+    // Symlinked (broken or valid) entries inside seed dist/ fail closed cleanly and fall back to tsc.
+    const symlinkSeedWs = makeWorkspace();
+    buildPackagesIncremental({ rootDir: symlinkSeedWs, packages: ["packages/core"], stdio: "pipe" });
+    const brokenSeedFile = join(symlinkSeedWs, "packages/core/dist/index.js");
+    rmSync(brokenSeedFile);
+    symlinkSync(join(symlinkSeedWs, "does-not-exist.js"), brokenSeedFile);
+    const fromBrokenSymlinkWs = makeWorkspace();
+    const fromBroken = buildPackagesIncremental({
+      rootDir: fromBrokenSymlinkWs,
+      seedRootDir: symlinkSeedWs,
+      packages: ["packages/core"],
+      stdio: "pipe",
+    });
+    expect(fromBroken.map((r) => ({ skipped: r.skipped, seeded: r.seeded }))).toEqual([
+      { skipped: false, seeded: false },
+    ]);
+    expect(lstatSync(join(fromBrokenSymlinkWs, "packages/core/dist/index.js")).isFile()).toBe(true);
+    expect(readFileSync(join(fromBrokenSymlinkWs, "packages/core/dist/index.js"), "utf8")).toContain("packages/core");
+
+    const externalTarget = join(symlinkSeedWs, "external.js");
+    writeFileSync(externalTarget, 'export const pkg = "packages/core";\n');
+    rmSync(brokenSeedFile);
+    symlinkSync(externalTarget, brokenSeedFile);
+    const fromValidSymlinkWs = makeWorkspace();
+    const fromValid = buildPackagesIncremental({
+      rootDir: fromValidSymlinkWs,
+      seedRootDir: symlinkSeedWs,
+      packages: ["packages/core"],
+      stdio: "pipe",
+    });
+    expect(fromValid.map((r) => ({ skipped: r.skipped, seeded: r.seeded }))).toEqual([
+      { skipped: false, seeded: false },
+    ]);
+    expect(lstatSync(join(fromValidSymlinkWs, "packages/core/dist/index.js")).isFile()).toBe(true);
+
+    // Corrupted seed dist/ fails closed and compiles target via tsc instead of copying tainted bytes.
+    writeFileSync(join(seedWs, "packages/core/dist/index.js"), 'export const pkg = "TAMPERED";\n');
+    const safeWs = makeWorkspace();
+    const recovered = buildPackagesIncremental({
+      rootDir: safeWs,
+      seedRootDir: seedWs,
+      packages: ["packages/core"],
+      stdio: "pipe",
+    });
+    expect(recovered.map((r) => ({ skipped: r.skipped, seeded: r.seeded }))).toEqual([
+      { skipped: false, seeded: false },
+    ]);
+    expect(readFileSync(join(safeWs, "packages/core/dist/index.js"), "utf8")).toContain("packages/core");
   });
 });

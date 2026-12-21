@@ -59,7 +59,7 @@ export async function runUpgrade(verb, values, { emit, emitRefusal, cliFinding, 
       schemaVersion: Number(ordinal),
     };
     readingInput = false;
-    // eslint-disable-next-line no-restricted-syntax -- tool entry, not a platform module: it loads the installed package's published entry by name, exactly as an adopter's process would; the module graph forbids this for modules, and the file lives in lifecycle only because src holds module directories only
+    // eslint-disable-next-line openlup/import-boundaries -- tool entry, not a platform module: it loads the installed package's published entry by name, exactly as an adopter's process would; the module graph forbids this for modules, and the file lives in lifecycle only because src holds module directories only
     const { planAppUpgrade, applyAppUpgrade, AppUpgradeConflictError } = await import("@openlup/platform/lifecycle");
     let result;
     try {

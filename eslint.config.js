@@ -3,18 +3,21 @@ import globals from "globals";
 import reactHooks from "eslint-plugin-react-hooks";
 import reactRefresh from "eslint-plugin-react-refresh";
 import tseslint from "typescript-eslint";
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { builtinModules } from "node:module";
+import { env as processEnvironment } from "node:process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { forbiddenManagedPlatformEntry, ownedClientExcludedDirectories, ownedClientImportViolations } from "./examples/neutral-store/test/owned-client-imports.ts";
 
 const tsconfigRootDir = path.dirname(fileURLToPath(import.meta.url));
 
-// Import boundaries. They use ESLint core rules only: `no-restricted-imports`
-// for static imports and re-exports, `no-restricted-syntax` for literal loads.
-// Both rules replace, not merge, their options when two config objects match a
-// file, so each file set below gets one complete list:
+// Import boundaries. Outside `packages/` (4 small config blocks), ESLint core
+// rules enforce static (`no-restricted-imports`) and literal dynamic loads
+// (`no-restricted-syntax`). Inside `packages/`, the `openlup/import-boundaries`
+// plugin rule below computes depth and platform module per file in O(1).
+// Each file set below gets one complete boundary definition:
 //   1. outside packages/: a package is reached only through its declared exports;
 //   2. domain code: additionally no provider SDK and no adapter, infra, runtime
 //      or route-composition code (tests may compose a domain with an adapter);
@@ -114,8 +117,12 @@ const packageIsolation = (pkg, depth) => ({
 });
 
 // `valueOnly` boundaries refuse only loads that bring in a value: their static
-// imports go to the type-aware rule in platformModuleRules, and `import("…")`
-// in a type position stays allowed.
+// imports go to the type-aware rule, and `import("…")` in a type position stays
+// allowed. Outside `packages/` (only 4 small config blocks), core ESLint rules
+// remain so existing `no-restricted-imports` / `no-restricted-syntax` disables
+// keep working unchanged. Inside `packages/`, the single `openlup/import-boundaries`
+// plugin rule below computes depth and platform module per file in O(1), avoiding
+// thousands of generated flat-config objects and esquery selectors.
 function boundaryRules(boundaries, valueOnly = []) {
   const toEntries = (list, typePosition) => list.flatMap(({ message, regexes }) =>
     regexes.map((regex) => ({ regex, message, typePosition })));
@@ -141,6 +148,13 @@ function boundaryRules(boundaries, valueOnly = []) {
     })],
   };
 }
+
+const staticImportOnlyRules = (boundaries) => ({
+  "no-restricted-imports": ["error", {
+    patterns: boundaries.flatMap(({ message, regexes }) =>
+      regexes.map((regex) => ({ regex, message, caseSensitive: true }))),
+  }],
+});
 
 const sourceFiles = (prefix = "") => [`${prefix}**/*.${SOURCE_EXTENSIONS}`];
 
@@ -282,75 +296,191 @@ function platformModuleBoundaries(module, depth, graph) {
   };
 }
 
-// Export the same rule factory used below so synthetic graphs exercise the real wiring.
-export function platformModuleRules(pkg, module, graph = PLATFORM_MODULE_GRAPH) {
+const AMBIENT_CONTRACT_IDENTIFIERS = new Set(["require", "module", "exports", "process", "globalThis", "global", "__dirname", "__filename", "Buffer"]);
+const SOURCE_FILE_RE = /\.(?:ts|tsx|js|mjs|cjs)$/u;
+const TS_FILE_RE = /\.(?:ts|tsx)$/u;
+const TEST_FILE_RE = /(?:\.test\.(?:ts|tsx|js|mjs|cjs)|\.testFixtures\.ts)$/u;
+const compileBoundary = ({ message, regexes }) => ({ message, regexes: regexes.map((source) => new RegExp(source)) });
+const boundaryPlanCache = new WeakMap();
+const getGraphCache = (graph) => {
+  let cache = boundaryPlanCache.get(graph);
+  if (!cache) boundaryPlanCache.set(graph, cache = { modules: Object.keys(graph).sort((a, b) => b.length - a.length), plans: new Map() });
+  return cache;
+};
+const cachedPlan = (plans, key, build) => {
+  let plan = plans.get(key);
+  if (!plan) plans.set(key, plan = build());
+  return plan;
+};
+
+function contractsBoundaryPlan(module, depth, graph) {
   const { contracts } = graph[module];
-  const nestedDepth = module.split("/").length - 1;
-  if (contracts !== undefined && contracts !== true) throw new Error(`${module}: contracts must be true or omitted`);
-  const ignores = testFiles(`${PLATFORM_SOURCE}/`);
-  const message = `packages/platform module "${module}" imports other modules only through their entry <module>/index.js.`;
-  const browserOnly = module === "storefront" || module === "storefront/testing" ? [storefrontNodeBuiltins] : [];
-  const contractsRules = (depth) => {
-    const segment = "[A-Za-z0-9_-][A-Za-z0-9_.-]*";
-    const relative = `(?:\\./(?:\\.\\./){0,${depth}}${depth > 0 ? `|(?:\\.\\./){1,${depth}}` : ""})${segment}(?:/${segment})*\\.js`;
-    const core = workspacePackages.find(({ name }) => name === "@openlup/core");
-    const allowed = [relative, ...core.subpaths.map((subpath) => `@openlup/core${subpath}`)];
-    const message = contracts === true
-      ? `packages/platform module "${module}" contracts import only their own contracts files and exact public core exports.`
-      : `packages/platform module "${module}" has no declared contracts entry.`;
-    const rules = boundaryRules([{ message, regexes: [contracts === true ? `^(?!(?:${allowed.join("|")})$)` : "^"] }, platformModuleEscapes(message)]);
-    // Reserve the loader-handle names in all identifier positions, including
-    // types, rather than trying to enumerate wrapped or indirect callees.
-    rules["no-restricted-syntax"].push(...[
-      "Identifier[name=/^(require|module|exports|process|globalThis|global|__dirname|__filename|Buffer)$/]",
-      "MetaProperty[meta.name='import'][property.name='meta']",
-    ].map((selector) => ({ selector, message: `${message} Contracts must not reference ambient loader identifiers or import.meta.` })));
-    // A computed load target cannot be checked against the contracts allowlist.
-    // Retain the member-call guard too: x["require"] has no require Identifier.
-    const literal = (field) => `:matches([${field}.type='Literal'][${field}.value=/^/], [${field}.type='TemplateLiteral'][${field}.expressions.length=0])`;
-    rules["no-restricted-syntax"].push(...[
-      `ImportExpression:not(${literal("source")})`,
-      `CallExpression:matches([callee.type='Identifier'][callee.name='require'], [callee.type='MemberExpression'][callee.property.name='require'][callee.computed=false], [callee.type='MemberExpression'][callee.property.value='require'][callee.computed=true]):not(${literal("arguments.0")})`,
-    ].map((selector) => ({ selector, message: `${message} Load targets must be string literals or templates without substitutions.` })));
-    return rules;
+  const segment = "[A-Za-z0-9_-][A-Za-z0-9_.-]*";
+  const relative = `(?:\\./(?:\\.\\./){0,${depth}}${depth > 0 ? `|(?:\\.\\./){1,${depth}}` : ""})${segment}(?:/${segment})*\\.js`;
+  const core = workspacePackages.find(({ name }) => name === "@openlup/core");
+  const allowed = [relative, ...core.subpaths.map((subpath) => `@openlup/core${subpath}`)];
+  const message = contracts === true
+    ? `packages/platform module "${module}" contracts import only their own contracts files and exact public core exports.`
+    : `packages/platform module "${module}" has no declared contracts entry.`;
+  return {
+    all: [compileBoundary({ message, regexes: [contracts === true ? `^(?!(?:${allowed.join("|")})$)` : "^"] }), compileBoundary(platformModuleEscapes(message))],
+    valueOnly: [],
+    contractsMessage: message,
   };
-  return [
-    // Beyond the deepest depth below, a file may not climb out of its directory at all; it still
-    // may not reach a module through the package's own name or a URL.
-    { files: sourceFiles(`${PLATFORM_SOURCE}/${module}/`), ignores,
-      rules: boundaryRules([packageIsolation(pkg, null), packageExports, platformModuleEscapes(message), ...browserOnly]) },
-    ...Array.from({ length: MAX_PACKAGE_DEPTH - 1 }, (_, depth) => {
-      const files = (extensions) => [`${PLATFORM_SOURCE}/${module}/${"*/".repeat(depth)}*.${extensions}`];
-      const base = [packageIsolation(pkg, depth + 2 + nestedDepth), packageExports, ...browserOnly];
-      const { graph: boundary, typeOnly } = platformModuleBoundaries(module, depth, graph);
-      return [
-        // No type imports in plain JavaScript: a types edge admits nothing there.
-        { files: files("{js,mjs,cjs}"), ignores, rules: boundaryRules([...base, boundary, typeOnly]) },
-        { files: files("{ts,tsx}"), ignores, rules: {
-          ...boundaryRules([...base, boundary], [typeOnly]),
-          "@typescript-eslint/no-restricted-imports": ["error", {
-            patterns: typeOnly.regexes.map((regex) => ({ regex, message: typeOnly.message, caseSensitive: true, allowTypeImports: true })),
-          }],
-        } },
-      ];
-    }).flat(),
-    // The browser entry reuses the existing pure shipping validator without
-    // importing shipping handlers or their Node HTTP declaration closure.
-    ...(module === "pricing" ? [{
-      files: [`${PLATFORM_SOURCE}/pricing/browser/index.ts`],
-      rules: boundaryRules([packageIsolation(pkg, 3), packageExports, {
+}
+
+function resolvePackageDynamicPlan(rel) {
+  const pkg = workspacePackages.find(({ directory }) => rel.startsWith(`packages/${directory}/`));
+  if (!pkg) return null;
+  const sub = rel.slice(`packages/${pkg.directory}/`.length);
+  const rawDepth = sub.split("/").length - 1;
+  const depth = rawDepth <= MAX_PACKAGE_DEPTH ? rawDepth : null;
+  const portable = PORTABLE_PACKAGE_DIRECTORIES.includes(pkg.directory) && sub.startsWith("src/") && !TEST_FILE_RE.test(rel);
+  return cachedPlan(getGraphCache(PLATFORM_MODULE_GRAPH).plans, `pkg:${pkg.directory}:${depth}:${portable ? 1 : 0}`, () => ({
+    all: [packageIsolation(pkg, depth), packageExports, ...(portable ? [providerIsolation] : [])].map(compileBoundary),
+    valueOnly: [],
+    contractsMessage: null,
+  }));
+}
+
+function resolvePlatformSourcePlan(rel, graph) {
+  const pkg = workspacePackages.find(({ name }) => name === "@openlup/platform");
+  if (!pkg || !rel.startsWith(`${PLATFORM_SOURCE}/`) || TEST_FILE_RE.test(rel)) return null;
+  const srcSub = rel.slice(`${PLATFORM_SOURCE}/`.length);
+  const { modules, plans } = getGraphCache(graph);
+  if (srcSub.startsWith("_internal/")) {
+    return cachedPlan(plans, "platform:_internal", () => ({
+      all: [
+        packageIsolation(pkg, 2), packageExports,
+        platformModuleEscapes("packages/platform _internal helpers may import only sibling _internal files, node built-ins, or optional peer pg."),
+        { message: "packages/platform _internal helpers must not import domain modules.", regexes: ["^(?:\\./)?\\.\\./"] },
+      ].map(compileBoundary),
+      valueOnly: [],
+      contractsMessage: null,
+    }));
+  }
+  if (srcSub === "pricing/browser/index.ts") {
+    return cachedPlan(plans, "platform:pricing/browser/index.ts", () => ({
+      all: [packageIsolation(pkg, 3), packageExports, {
         message: "packages/platform pricing browser entry imports only its existing quote/acquisition definitions, the browser-safe subscription price policy and the pure shipping terms owner.",
         regexes: ["^(?!(?:\\.\\./quotePrimitives\\.js|\\.\\./acquisitionTermsSchemas\\.js|\\.\\./subscriptionPricePolicy\\.js|\\.\\./\\.\\./shipping/thresholdPolicy\\.js)$)"],
-      }]),
-    }] : []),
-    // These complete allowlists replace the server rules, including type-only
-    // edges. Beyond the bounded depths, only local ./ paths and core remain.
-    { files: sourceFiles(`${PLATFORM_SOURCE}/${module}/contracts/`), ignores, rules: contractsRules(0) },
-    ...Array.from({ length: MAX_PACKAGE_DEPTH - 1 }, (_, depth) => ({
-      files: [`${PLATFORM_SOURCE}/${module}/contracts/${"*/".repeat(depth)}*.${SOURCE_EXTENSIONS}`],
-      ignores, rules: contractsRules(depth),
-    })),
-  ];
+      }].map(compileBoundary),
+      valueOnly: [],
+      contractsMessage: null,
+    }));
+  }
+  const module = modules.find((name) => srcSub.startsWith(`${name}/`));
+  if (!module) return resolvePackageDynamicPlan(rel);
+  const modSub = srcSub.slice(module.length + 1);
+  if (modSub.startsWith("contracts/")) {
+    const rawDepth = modSub.slice("contracts/".length).split("/").length - 1;
+    const depth = rawDepth <= MAX_PACKAGE_DEPTH - 2 ? rawDepth : 0;
+    return cachedPlan(plans, `contracts:${module}:${depth}`, () => contractsBoundaryPlan(module, depth, graph));
+  }
+  const rawDepth = modSub.split("/").length - 1;
+  const isTs = TS_FILE_RE.test(rel);
+  return cachedPlan(plans, `mod:${module}:${rawDepth <= MAX_PACKAGE_DEPTH - 2 ? rawDepth : "deep"}:${isTs ? "ts" : "js"}`, () => {
+    const browserOnly = module === "storefront" || module === "storefront/testing" ? [storefrontNodeBuiltins] : [];
+    if (rawDepth > MAX_PACKAGE_DEPTH - 2) {
+      const message = `packages/platform module "${module}" imports other modules only through their entry <module>/index.js.`;
+      return { all: [packageIsolation(pkg, null), packageExports, platformModuleEscapes(message), ...browserOnly].map(compileBoundary), valueOnly: [], contractsMessage: null };
+    }
+    const base = [packageIsolation(pkg, rawDepth + 2 + module.split("/").length - 1), packageExports, ...browserOnly];
+    const { graph: boundary, typeOnly } = platformModuleBoundaries(module, rawDepth, graph);
+    return isTs
+      ? { all: [...base, boundary].map(compileBoundary), valueOnly: [compileBoundary(typeOnly)], contractsMessage: null }
+      : { all: [...base, boundary, typeOnly].map(compileBoundary), valueOnly: [], contractsMessage: null };
+  });
+}
+
+const extractStaticString = (node) => (node?.type === "Literal" && typeof node.value === "string") ? node.value
+  : (node?.type === "TemplateLiteral" && node.expressions.length === 0 && node.quasis.length === 1) ? (node.quasis[0].value.cooked ?? null) : null;
+
+const digestFiles = (files) => files
+  .reduce((hash, file) => hash.update(file).update("\0").update(readFileSync(rootPath(file))).update("\0"), createHash("sha256"))
+  .digest("hex").slice(0, 16);
+const boundariesConfigDigest = digestFiles(["eslint.config.js", "package.json", ...workspacePackages.map(({ directory }) => `packages/${directory}/package.json`)]);
+const starterOwnershipDigest = digestFiles(["eslint.config.js", "examples/neutral-store/test/owned-client-imports.ts", "examples/neutral-store/shared/refusals.ts"]);
+for (const [module, { contracts }] of Object.entries(PLATFORM_MODULE_GRAPH)) {
+  if (contracts !== undefined && contracts !== true) throw new Error(`${module}: contracts must be true or omitted`);
+}
+
+const importBoundariesRule = {
+  meta: {
+    type: "problem",
+    schema: [{ type: "object", properties: { mode: { enum: ["platform-source", "package-dynamic"] }, graph: { type: "object" }, digest: { type: "string" } }, additionalProperties: false }],
+  },
+  create(context) {
+    const rel = path.relative(tsconfigRootDir, context.physicalFilename).split(path.sep).join("/");
+    if (!SOURCE_FILE_RE.test(rel)) return {};
+    const { mode = "platform-source", graph = PLATFORM_MODULE_GRAPH } = context.options[0] ?? {};
+    const plan = mode === "package-dynamic" ? resolvePackageDynamicPlan(rel) : resolvePlatformSourcePlan(rel, graph);
+    if (!plan) return {};
+    const checkSpecifier = (node, specifier, isTypeOnly) => {
+      for (const boundary of plan.all) if (boundary.regexes.some((re) => re.test(specifier))) context.report({ node, message: boundary.message });
+      if (!isTypeOnly) for (const boundary of plan.valueOnly) if (boundary.regexes.some((re) => re.test(specifier))) context.report({ node, message: boundary.message });
+    };
+    const nonLiteralMessage = plan.contractsMessage ? `${plan.contractsMessage} Load targets must be string literals or templates without substitutions.` : null;
+    const listeners = {
+      ImportExpression(node) {
+        const spec = extractStaticString(node.source);
+        if (spec !== null) checkSpecifier(node.source, spec, false);
+        else if (nonLiteralMessage) context.report({ node, message: nonLiteralMessage });
+      },
+      TSImportType(node) {
+        const arg = node.source ?? node.argument ?? node.parameter;
+        const lit = arg?.type === "TSLiteralType" ? arg.literal : arg;
+        if (lit?.type === "Literal" && typeof lit.value === "string") checkSpecifier(lit, lit.value, true);
+      },
+      CallExpression(node) {
+        const { callee } = node;
+        const isDirect = (callee.type === "Identifier" && callee.name === "require")
+          || (callee.type === "MemberExpression" && !callee.computed && callee.object.type === "Identifier" && callee.object.name === "module" && callee.property.type === "Identifier" && callee.property.name === "require");
+        const isMemberRequire = !isDirect && nonLiteralMessage && callee.type === "MemberExpression"
+          && ((!callee.computed && callee.property.type === "Identifier" && callee.property.name === "require")
+            || (callee.computed && callee.property.type === "Literal" && callee.property.value === "require"));
+        if (!isDirect && !isMemberRequire) return;
+        const spec = extractStaticString(node.arguments[0]);
+        if (isDirect && spec !== null) checkSpecifier(node.arguments[0], spec, false);
+        else if (nonLiteralMessage && spec === null) context.report({ node, message: nonLiteralMessage });
+      },
+    };
+    if (mode === "platform-source") {
+      listeners.ImportDeclaration = (node) => {
+        if (typeof node.source?.value === "string") checkSpecifier(node, node.source.value, node.importKind === "type" || (node.specifiers.length > 0 && node.specifiers.every((s) => s.type === "ImportSpecifier" && s.importKind === "type")));
+      };
+      listeners.ExportNamedDeclaration = (node) => {
+        if (typeof node.source?.value === "string") checkSpecifier(node, node.source.value, node.exportKind === "type" || (node.specifiers.length > 0 && node.specifiers.every((s) => s.exportKind === "type")));
+      };
+      listeners.ExportAllDeclaration = (node) => {
+        if (typeof node.source?.value === "string") checkSpecifier(node, node.source.value, node.exportKind === "type");
+      };
+      listeners.TSImportEqualsDeclaration = (node) => {
+        const expr = node.moduleReference?.type === "TSExternalModuleReference" ? node.moduleReference.expression : null;
+        if (expr?.type === "Literal" && typeof expr.value === "string") checkSpecifier(node, expr.value, node.importKind === "type");
+      };
+    }
+    if (plan.contractsMessage) {
+      const ambientMessage = `${plan.contractsMessage} Contracts must not reference ambient loader identifiers or import.meta.`;
+      listeners.Identifier = (node) => { if (AMBIENT_CONTRACT_IDENTIFIERS.has(node.name)) context.report({ node, message: ambientMessage }); };
+      listeners.MetaProperty = (node) => { if (node.meta.name === "import" && node.property.name === "meta") context.report({ node, message: ambientMessage }); };
+    }
+    return listeners;
+  },
+};
+
+const openlupBoundariesPlugin = { meta: { name: "openlup-boundaries", version: boundariesConfigDigest }, rules: { "import-boundaries": importBoundariesRule } };
+
+// Export the same rule factory used below so synthetic graphs exercise the real wiring.
+export function platformModuleRules(_pkg, module, graph = PLATFORM_MODULE_GRAPH) {
+  const { contracts } = graph[module];
+  if (contracts !== undefined && contracts !== true) throw new Error(`${module}: contracts must be true or omitted`);
+  return [{
+    files: sourceFiles(`${PLATFORM_SOURCE}/${module}/`),
+    ignores: testFiles(`${PLATFORM_SOURCE}/`),
+    plugins: { openlup: openlupBoundariesPlugin },
+    rules: { "no-restricted-imports": "off", "no-restricted-syntax": "off", "openlup/import-boundaries": ["error", { mode: "platform-source", graph, digest: boundariesConfigDigest }] },
+  }];
 }
 
 // The starter's client and shared source is bundled for the browser. A runtime
@@ -375,6 +505,7 @@ const starterBrowserEntries = {
 };
 
 const ownedClientImportRule = {
+  meta: { type: "problem", schema: [{ type: "object", properties: { digest: { type: "string" } }, additionalProperties: false }] },
   create(context) {
     const starterRoot = rootPath("examples/neutral-store");
     const file = path.relative(starterRoot, context.physicalFilename).split(path.sep).join("/");
@@ -413,6 +544,11 @@ export const TYPE_AWARE_RULES = {
   "@typescript-eslint/no-misused-promises": ["error", { checksVoidReturn: { attributes: false } }],
 };
 
+const ESLINT_MODE = processEnvironment.OPENLUP_ESLINT_MODE?.trim() || "all";
+if (!["all", "syntax", "type-aware"].includes(ESLINT_MODE)) {
+  throw new Error(`Unsupported OPENLUP_ESLINT_MODE=${JSON.stringify(ESLINT_MODE)} (expected all, syntax, or type-aware)`);
+}
+
 export default tseslint.config(
   {
     ignores: [
@@ -424,8 +560,10 @@ export default tseslint.config(
       "playwright-report",
       // Generated from the database schema.
       "src/integrations/supabase/types.ts",
+      ...(ESLINT_MODE === "type-aware" ? ["**/*.{js,mjs,cjs,jsx,tsx}", "**/*.test.ts", "**/*.testFixtures.ts"] : []),
     ],
   },
+  ...(ESLINT_MODE === "type-aware" ? [] : [
   {
     extends: [js.configs.recommended, ...tseslint.configs.recommended],
     files: ["**/*.{ts,tsx}"],
@@ -476,8 +614,8 @@ export default tseslint.config(
     files: ["examples/neutral-store/owned/client/**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}"],
     ignores: [...ownedClientExcludedDirectories, ".*"].map(directory => `examples/neutral-store/owned/client/**/${directory}/**`),
     languageOptions: { parser: tseslint.parser },
-    plugins: { "starter-ownership": { rules: { "client-imports": ownedClientImportRule } } },
-    rules: { "starter-ownership/client-imports": "error" },
+    plugins: { "starter-ownership": { meta: { name: "starter-ownership", version: starterOwnershipDigest }, rules: { "client-imports": ownedClientImportRule } } },
+    rules: { "starter-ownership/client-imports": ["error", { digest: starterOwnershipDigest }] },
   },
   {
     files: DOMAIN_ROOTS.flatMap((root) => sourceFiles(`${root}/`)),
@@ -492,31 +630,26 @@ export default tseslint.config(
       const isolation = packageIsolation(pkg, depth);
       const sourcePrefix = `packages/${pkg.directory}/src/`;
       return [
-        { files, rules: boundaryRules([isolation, packageExports]) },
+        { files, rules: staticImportOnlyRules([isolation, packageExports]) },
         ...(PORTABLE_PACKAGE_DIRECTORIES.includes(pkg.directory) ? [{
           // AND selectors preserve the same depth-specific package boundary.
           files: files.map((file) => [file, ...sourceFiles(sourcePrefix)]),
           ignores: testFiles(sourcePrefix),
-          rules: boundaryRules([isolation, packageExports, providerIsolation]),
+          rules: staticImportOnlyRules([isolation, packageExports, providerIsolation]),
         }] : []),
       ];
     })),
-  ...workspacePackages.filter(({ name }) => name === "@openlup/platform").flatMap((pkg) => [
-    ...Object.keys(PLATFORM_MODULE_GRAPH).flatMap((module) => platformModuleRules(pkg, module)),
-    {
-      files: sourceFiles(`${PLATFORM_SOURCE}/_internal/`),
-      ignores: testFiles(`${PLATFORM_SOURCE}/`),
-      rules: boundaryRules([
-        packageIsolation(pkg, 2),
-        packageExports,
-        platformModuleEscapes("packages/platform _internal helpers may import only sibling _internal files, node built-ins, or optional peer pg."),
-        {
-          message: "packages/platform _internal helpers must not import domain modules.",
-          regexes: ["^(?:\\./)?\\.\\./"],
-        },
-      ]),
-    },
-  ]),
+  {
+    files: sourceFiles("packages/"),
+    plugins: { openlup: openlupBoundariesPlugin },
+    rules: { "openlup/import-boundaries": ["error", { mode: "package-dynamic", digest: boundariesConfigDigest }] },
+  },
+  {
+    files: sourceFiles(`${PLATFORM_SOURCE}/`),
+    ignores: testFiles(`${PLATFORM_SOURCE}/`),
+    plugins: { openlup: openlupBoundariesPlugin },
+    rules: { "no-restricted-imports": "off", "no-restricted-syntax": "off", "openlup/import-boundaries": ["error", { mode: "platform-source", graph: PLATFORM_MODULE_GRAPH, digest: boundariesConfigDigest }] },
+  },
   {
     files: sourceFiles(`${PLATFORM_SOURCE}/storefront/`),
     ignores: testFiles(`${PLATFORM_SOURCE}/`),
@@ -524,7 +657,8 @@ export default tseslint.config(
       "no-restricted-globals": ["error", ...STOREFRONT_RESTRICTED_GLOBALS.map((name) => ({ name, message: STOREFRONT_MESSAGE }))],
     },
   },
-  ...[
+  ]),
+  ...(ESLINT_MODE === "syntax" ? [] : [
     { files: ["packages/outbox/src/**/*.ts"], project: "./packages/outbox/tsconfig.build.json" },
     { files: ["packages/platform/src/**/*.ts"], project: "./packages/platform/tsconfig.build.json" },
     { files: ["api/**/*.ts", "server/**/*.ts"], project: "./tsconfig.api.json" },
@@ -535,12 +669,17 @@ export default tseslint.config(
       "**/*.test.tsx",
       "**/*.testFixtures.ts",
     ],
+    ...(ESLINT_MODE === "type-aware" ? {
+      linterOptions: { reportUnusedDisableDirectives: "off" },
+      plugins: { "@typescript-eslint": tseslint.plugin, openlup: openlupBoundariesPlugin, "react-hooks": reactHooks, "react-refresh": reactRefresh },
+    } : {}),
     languageOptions: {
+      ...(ESLINT_MODE === "type-aware" ? { parser: tseslint.parser } : {}),
       parserOptions: {
         project,
         tsconfigRootDir,
       },
     },
     rules: TYPE_AWARE_RULES,
-  })),
+  }))),
 );

@@ -14,6 +14,15 @@ tables and functions and leave the result in that database.
 Set `OPENLUP_TUTORIAL_DATABASE_URL` in your terminal to your connection string
 before starting. Run the steps in order in that same terminal and directory.
 
+If you have Docker and want a throwaway local PostgreSQL instance for this
+tutorial, start one and export the connection string before running step 1:
+
+```sh
+docker run --rm -d --name openlup-tutorial-pg -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1:54329:5432 postgres:17-alpine
+export OPENLUP_TUTORIAL_DATABASE_URL="postgresql://postgres@127.0.0.1:54329/postgres"
+# Stop and remove it after the tutorial: docker rm -f openlup-tutorial-pg
+```
+
 ## Steps
 
 1. Initialize the application and install exact matching OpenLup packages,

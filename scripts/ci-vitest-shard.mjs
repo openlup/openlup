@@ -97,11 +97,27 @@ export const GIT_FIXTURE_SUITES = Object.freeze([
 const GIT_FIXTURE_SUITE_SET = new Set(GIT_FIXTURE_SUITES);
 
 /**
+ * Heavy PostgreSQL suites that each install packed workspace tarballs and boot
+ * many Docker containers in parallel. Co-locating two of them on the same shard
+ * launches both at t=0 under LPT sequencing and drives Docker/CPU contention,
+ * so `partitionShards` spreads them across distinct shards after placing
+ * `GIT_FIXTURE_SUITES`.
+ */
+export const PACKED_DOCKER_SUITES = Object.freeze([
+  "tests/postgres/neutralStarterE4.test.ts",
+  "tests/postgres/subscriptionPublicRenewal.test.ts",
+  "tests/postgres/subscriptionPublicRenewalUpgradeAdmission.test.ts",
+  "tests/postgres/subscriptionPublicRenewalUpgradeRecovery.test.ts",
+]);
+const PACKED_DOCKER_SUITE_SET = new Set(PACKED_DOCKER_SUITES);
+
+/**
  * Deterministically partitions `files` into `totalShards` bins using Longest
  * Processing Time first (LPT) bin-packing with code-unit lexicographical
  * tie-breaking. `GIT_FIXTURE_SUITES` members are placed first, each on the
  * shard with the fewest members (then the lowest estimate, then the lowest
- * index); every other file then follows the plain LPT rule.
+ * index); `PACKED_DOCKER_SUITES` members are then spread the same way; every
+ * other file then follows the plain LPT rule.
  */
 export function partitionShards(files, totalShards, manifest) {
   if (!Number.isInteger(totalShards) || totalShards < 1) {
@@ -120,6 +136,7 @@ export function partitionShards(files, totalShards, manifest) {
     files: [],
   }));
   const gitFixtureCounts = shards.map(() => 0);
+  const packedDockerCounts = shards.map(() => 0);
   const place = (item, target) => {
     target.estimatedDurationMs += item.weightMs;
     target.files.push(item.file);
@@ -137,7 +154,19 @@ export function partitionShards(files, totalShards, manifest) {
     place(item, shards[best]);
   }
 
-  for (const item of weighted.filter(({ file }) => !GIT_FIXTURE_SUITE_SET.has(file))) {
+  for (const item of weighted.filter(({ file }) => !GIT_FIXTURE_SUITE_SET.has(file) && PACKED_DOCKER_SUITE_SET.has(file))) {
+    let best = 0;
+    for (let index = 1; index < shards.length; index += 1) {
+      const fewer = packedDockerCounts[index] - packedDockerCounts[best];
+      if (fewer < 0 || (fewer === 0 && shards[index].estimatedDurationMs < shards[best].estimatedDurationMs)) {
+        best = index;
+      }
+    }
+    packedDockerCounts[best] += 1;
+    place(item, shards[best]);
+  }
+
+  for (const item of weighted.filter(({ file }) => !GIT_FIXTURE_SUITE_SET.has(file) && !PACKED_DOCKER_SUITE_SET.has(file))) {
     let target = shards[0];
     for (let index = 1; index < shards.length; index += 1) {
       if (shards[index].estimatedDurationMs < target.estimatedDurationMs) {

@@ -2,6 +2,7 @@ import { type FormEvent, createElement as h, useCallback, useEffect, useRef, use
 import type { OperationValue } from '../../shared/api.ts';
 import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions, StoreAdminActionDescriptor } from './admin-extensions.ts';
+import { SupportRequests } from './SupportRequests.ts';
 import { callAdminOp, isAbortedResult } from './api.ts';
 
 export function ReturnsView({ locale, onUnauthorized, canRefund }: { readonly canRefund: boolean; readonly locale: Locale; readonly onUnauthorized: () => void }) {
@@ -94,6 +95,84 @@ export function ReturnsView({ locale, onUnauthorized, canRefund }: { readonly ca
   );
 }
 
+function MessageHistory({ locale, onUnauthorized }: { locale: Locale; onUnauthorized: () => void }) {
+  type History = OperationValue<'operator.commsHistory'>;
+  const [history, setHistory] = useState<History | null>(null);
+  const [lookup, setLookup] = useState<Record<string, unknown> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const pl = (locale as string) === 'pl';
+  const eligibility = {
+    eligible: pl ? 'Można wysłać kopię' : 'Copy available',
+    readback: pl ? 'Sprawdź wynik u dostawcy przed dalszym działaniem' : 'Check provider status before taking further action',
+    closed: pl ? 'Wysyłka niedostępna' : 'Sending unavailable',
+    requested: pl ? 'Zlecono kopię' : 'Copy requested',
+    superseded: pl ? 'Wiadomość nieaktualna' : 'Message no longer current',
+  };
+  const labels: Record<string, string> = {
+    none: 'Brak potwierdzenia', captured: 'Zapis lokalny', deferred: 'Wysyłka odroczona', accepted: 'Przyjęto', sent: 'Wysłano',
+    delivered: 'Doręczono', delayed: 'Opóźnienie', bounced: 'Odbito', complained: 'Skarga',
+    refused: 'Odmowa', failed: 'Błąd', unknown: 'Wynik nieznany',
+  };
+  const time = (stamp: string) => new Date(stamp).toLocaleString(locale);
+  const proof = (attempt: History['items'][number]['evidence']) =>
+    [attempt.attemptedAt && time(attempt.attemptedAt), pl ? labels[attempt.state] : attempt.state,
+      attempt.observedAt && time(attempt.observedAt)].filter(Boolean).join(' · ');
+  async function load(query: Record<string, unknown>, copy?: Record<string, unknown>) {
+    setBusy(true);
+    setError(false);
+    setHistory(null);
+    setLookup(query);
+    try {
+      if (copy) {
+        const action = await callAdminOp('operator.commsCopy', copy);
+        if (!action.ok && action.code === 'operator_required') return onUnauthorized();
+        if (!action.ok) setError(true);
+      }
+      const result = await callAdminOp('operator.commsHistory', query);
+      if (result.ok) setHistory(result.value as History);
+      else if (result.code === 'operator_required') onUnauthorized();
+      else setError(true);
+    } catch { setError(true); }
+    finally { setBusy(false); }
+  }
+  return h('section', null,
+    h('h2', null, pl ? 'Historia wiadomości' : 'Message history'),
+    h('form', { onSubmit: (event: FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      void load({ ...Object.fromEntries(new FormData(event.currentTarget)), locale });
+    } },
+    h('label', null, pl ? 'Szukaj według' : 'Search by', h('select', { name: 'scope', disabled: busy },
+      h('option', { value: 'order' }, pl ? 'Zamówienie' : 'Order'),
+      h('option', { value: 'agreement' }, pl ? 'Subskrypcja' : 'Agreement'),
+      h('option', { value: 'delivery' }, pl ? 'Przesyłka' : 'Delivery'))),
+    h('label', null, 'UUID', h('input', { name: 'reference', required: true, disabled: busy })),
+    h('button', { type: 'submit', disabled: busy }, pl ? 'Pokaż historię' : 'Show history')),
+    error ? h('p', { role: 'alert' }, pl ? 'Nie udało się potwierdzić wyniku. Sprawdź historię.' : 'Result unconfirmed. Check history.') : null,
+    history?.items.length === 0 ? h('p', null, pl ? 'Brak wiadomości' : 'No messages') : null,
+    h('ol', null, history?.items.map(item => h('li', { key: item.messageId },
+      h('strong', null, item.preview),
+      h('p', null, time(item.createdAt), ' · ', item.messageId),
+      h('p', null, item.status, pl ? ' · próby przetwarzania ' : ' · processing attempts ', item.attempts,
+        pl ? ' · wynik wysyłki ' : ' · delivery evidence ', proof(item.evidence)),
+      item.suppression ? h('p', null, pl ? 'Wstrzymano · ' : 'Suppressed · ', item.suppression) : null,
+      item.copy ? h('p', null, item.copy.id, ' · ', item.copy.reason, ' · ', proof(item.copy.evidence)) : null,
+      h('p', null, eligibility[item.eligibility]),
+      item.eligibility === 'eligible' && lookup ? h('form', { onSubmit: (event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        const fields = new FormData(event.currentTarget);
+        void load(lookup, { locale, messageId: item.messageId, reason: fields.get('reason'), confirmed: fields.has('confirmed') });
+      } },
+      h('label', null, pl ? 'Powód' : 'Reason', h('select', { name: 'reason', required: true },
+        h('option', { value: '' }, pl ? 'Wybierz' : 'Choose'),
+        h('option', { value: 'customer_request' }, pl ? 'Prośba klienta' : 'Customer request'),
+        h('option', { value: 'missing_copy' }, pl ? 'Brak kopii' : 'Missing copy'))),
+      h('label', null, h('input', { type: 'checkbox', name: 'confirmed', required: true }),
+        pl ? 'Potwierdzam wysłanie jednej kopii do pierwotnego odbiorcy testowego' : 'I confirm one copy to the original test recipient'),
+      h('button', { type: 'submit', disabled: busy }, pl ? 'Wyślij ponownie' : 'Send again')) : null))),
+  );
+}
+
 export function CommunicationsView({ locale, onUnauthorized }: { readonly locale: Locale; readonly onUnauthorized: () => void }) {
   const [items, setItems] = useState<Array<{ outboxId: string; eventType: string; status: string; attempts: number }>>([]);
   const [msg, setMsg] = useState<string | null>(null);
@@ -117,10 +196,11 @@ export function CommunicationsView({ locale, onUnauthorized }: { readonly locale
   }, [locale, onUnauthorized]);
 
   return h('section', { className: 'panel', 'data-testid': 'admin-comms-view' },
+    h(MessageHistory, { locale, onUnauthorized }),
     h('h2', null, pl ? 'Kolejka zdarzeń' : 'Event outbox'),
     h('p', null, pl
-      ? 'Tylko do odczytu. Podgląd wiadomości i ponowna wysyłka są niedostępne. Sprawdź doręczenie u dostawcy.'
-      : 'Read only. You cannot preview or send messages here. Check delivery with the provider.'),
+      ? 'Tylko do odczytu. Stan zdarzenia nie potwierdza doręczenia.'
+      : 'Read only. Event processing does not confirm delivery.'),
     msg ? h('p', { role: 'alert' }, msg) : null,
     h('ul', null, items.map(i => h('li', { key: i.outboxId },
       `${i.eventType} · ${i.status} · ${pl ? 'próby' : 'attempts'}: ${i.attempts}`,
@@ -144,44 +224,42 @@ export function PrivacyDsarView({ locale, onUnauthorized, canApprove, canErase }
     };
   }, []);
 
-  const load = useCallback(async (signal?: AbortSignal) => {
-    const controller = signal ? null : new AbortController();
-    const effective = signal ?? controller!.signal;
-    if (controller) {
-      abortRef.current?.abort();
-      abortRef.current = controller;
+  const load = useCallback(async (message: string | null = null) => {
+    abortRef.current?.abort();
+    const controller = abortRef.current = new AbortController();
+    const res = await callAdminOp('operator.privacyListRequests', { locale }, { signal: controller.signal });
+    if (!mountedRef.current || isAbortedResult(res, controller.signal)) return;
+    if (!res.ok) {
+      setRequests([]);
+      if (res.code === 'operator_required') onUnauthorized();
+      else setMsg(res.code);
+      return;
     }
-    const res = await callAdminOp('operator.privacyListRequests', { locale }, { signal: effective });
-    if (!mountedRef.current || isAbortedResult(res, effective)) return;
-    if (!res.ok) { if (res.code === 'operator_required') onUnauthorized(); else setMsg(res.code); return; }
+    setMsg(message);
     setRequests((res.value as { requests: typeof requests }).requests);
   }, [locale, onUnauthorized]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
-  }, [load]);
+  useEffect(() => { void load(); }, [load]);
 
   async function actRequest(op: 'operator.privacyApproveExport' | 'operator.privacyExecuteErasure', requestId: string) {
     if (busy) return;
     setBusy(true);
     const res = await callAdminOp(op, { requestId, locale });
     if (!mountedRef.current) return;
-    setBusy(false);
     if (!res.ok && res.code === 'operator_required') return onUnauthorized();
-    setMsg(res.ok ? (res.value as { status: string }).status : res.code);
-    if (res.ok) await load();
+    await load(res.ok ? (res.value as { status: string }).status : res.code);
+    if (mountedRef.current) setBusy(false);
   }
 
   return h('section', { className: 'panel', 'data-testid': 'admin-privacy-view' },
     h('h2', null, (locale as string) === 'pl' ? 'Prywatność i RODO (DSAR)' : 'Privacy & DSAR'),
+    h(SupportRequests, { pl: (locale as string) === 'pl', onUnauthorized, busy, setBusy, refreshPrivacy: load }),
     !canApprove ? h('p', null, (locale as string) === 'pl' ? 'Nie skonfigurowano akceptacji eksportu.' : 'Export approval is not connected.') : null,
     !canErase ? h('p', null, (locale as string) === 'pl' ? 'Nie skonfigurowano usuwania danych.' : 'Erasure is not connected.') : null,
     msg ? h('p', { role: 'status' }, msg) : null,
     h('ul', null,
       requests.map(r => h('li', { key: r.requestId },
-        `${r.kind} · subject ${r.subjectId.slice(0, 8)} · ${r.status} `,
+        `${r.requestId} · ${r.kind} · subject ${r.subjectId.slice(0, 8)} · ${r.status} `,
         canApprove && r.kind === 'export' && r.status === 'pending'
           ? h('button', { type: 'button', disabled: busy, onClick: () => void actRequest('operator.privacyApproveExport', r.requestId) }, 'Approve export') : null,
         canErase && r.kind === 'erasure' && r.status === 'pending'

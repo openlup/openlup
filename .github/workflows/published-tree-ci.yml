@@ -1,9 +1,10 @@
 # The checks this tree runs on itself.
 #
 # Main pushes reuse expensive checks only after exact-commit merge-group proof;
-# merge groups reuse expensive checks only after exact-tree pull-request proof
-# with unchanged base parent and no CI/reuse file edits. Unavailable evidence
-# runs the ordinary commands. Event-bound cheap checks always run.
+# merge groups reuse all expensive checks on exact-tree pull-request proof with
+# unchanged base parent, or reuse only disjoint heavy lanes (install-proof,
+# managed-services, pgtap, blob-s3) when main advanced cleanly without touching
+# CI/reuse files or that lane's inputs. Unavailable evidence runs ordinary commands.
 # Six required mechanical checks preserve the protected-main contract. Root test shards
 # feed the required test aggregate; pgTAP creates a disposable local CLI stack
 # as a raw diagnostic. The optional native context runs after the fast mechanical
@@ -120,6 +121,10 @@ jobs:
       pull-requests: read
     outputs:
       reuse: ${{ steps.reused.outputs.reuse }}
+      reuse_install_proof: ${{ steps.reused.outputs.reuse_install_proof }}
+      reuse_managed_services: ${{ steps.reused.outputs.reuse_managed_services }}
+      reuse_pgtap: ${{ steps.reused.outputs.reuse_pgtap }}
+      reuse_blob_s3: ${{ steps.reused.outputs.reuse_blob_s3 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -147,6 +152,7 @@ jobs:
       run_managed_services: ${{ steps.scope.outputs.run_managed_services }}
       run_reference_build: ${{ steps.scope.outputs.run_reference_build }}
       run_package_gates: ${{ steps.scope.outputs.run_package_gates }}
+      run_blob_s3: ${{ steps.scope.outputs.run_blob_s3 }}
       run_install_browser: ${{ steps.scope.outputs.run_install_browser }}
       run_install_pack: ${{ steps.scope.outputs.run_install_pack }}
     steps:
@@ -202,41 +208,45 @@ jobs:
       # Verification caches are saved only on trusted main pushes; pull_request and
       # merge_group runs restore them read-only so unreviewed PR code cannot poison
       # .tsbuildinfo verdicts or waste cache quota on ephemeral queue refs.
-      - name: Restore incremental TypeScript build caches (read-only)
+      - name: Restore incremental TypeScript and ESLint syntax caches (read-only)
         if: needs.reuse-gate.outputs.reuse != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .context/scratch/tsc
+            .context/scratch/eslint
             packages/core/dist
             packages/core/.tsbuildinfo-build
             packages/outbox/dist
             packages/outbox/.tsbuildinfo-build
             packages/platform/dist
             packages/platform/.tsbuildinfo-build
-          key: typecheck-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json') }}-${{ github.sha }}
+          key: typecheck-v2-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json', 'eslint.config.js', 'package.json', 'packages/*/package.json', 'examples/neutral-store/test/owned-client-imports.ts', 'examples/neutral-store/shared/refusals.ts') }}-${{ github.sha }}
           restore-keys: |
-            typecheck-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json') }}-
-      - name: Restore and save incremental TypeScript build caches (main only)
+            typecheck-v2-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json', 'eslint.config.js', 'package.json', 'packages/*/package.json', 'examples/neutral-store/test/owned-client-imports.ts', 'examples/neutral-store/shared/refusals.ts') }}-
+      - name: Restore and save incremental TypeScript and ESLint syntax caches (main only)
         if: needs.reuse-gate.outputs.reuse != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .context/scratch/tsc
+            .context/scratch/eslint
             packages/core/dist
             packages/core/.tsbuildinfo-build
             packages/outbox/dist
             packages/outbox/.tsbuildinfo-build
             packages/platform/dist
             packages/platform/.tsbuildinfo-build
-          key: typecheck-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json') }}-${{ github.sha }}
+          key: typecheck-v2-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json', 'eslint.config.js', 'package.json', 'packages/*/package.json', 'examples/neutral-store/test/owned-client-imports.ts', 'examples/neutral-store/shared/refusals.ts') }}-${{ github.sha }}
           restore-keys: |
-            typecheck-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json') }}-
+            typecheck-v2-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json', 'eslint.config.js', 'package.json', 'packages/*/package.json', 'examples/neutral-store/test/owned-client-imports.ts', 'examples/neutral-store/shared/refusals.ts') }}-
       # NOT `npm run typecheck`. The release contract names every compiler project and carries the
       # signed preview-debt ratchet. The source-only measurement baseline is deliberately absent.
       # A new unresolved edge fails, and so does a signed edge that is gone.
       - name: Package and domain import boundaries
         if: needs.reuse-gate.outputs.reuse != 'true'
+        env:
+          OPENLUP_ESLINT_SYNTAX_CACHE: '1'
         run: npm run lint
       - run: npm run oss:published-tree -- --typecheck
         if: needs.reuse-gate.outputs.reuse != 'true'
@@ -260,31 +270,34 @@ jobs:
           node-version: 24.21.0
           cache: npm
       - run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false
-      - name: Restore and save incremental TypeScript build caches (main only)
+      - name: Restore and save incremental TypeScript and ESLint syntax caches (main only)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .context/scratch/tsc
+            .context/scratch/eslint
             packages/core/dist
             packages/core/.tsbuildinfo-build
             packages/outbox/dist
             packages/outbox/.tsbuildinfo-build
             packages/platform/dist
             packages/platform/.tsbuildinfo-build
-          key: typecheck-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json') }}-${{ github.sha }}
+          key: typecheck-v2-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json', 'eslint.config.js', 'package.json', 'packages/*/package.json', 'examples/neutral-store/test/owned-client-imports.ts', 'examples/neutral-store/shared/refusals.ts') }}-${{ github.sha }}
           restore-keys: |
-            typecheck-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json') }}-
-      - name: Refresh incremental package builds and typecheck cache on main
+            typecheck-v2-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig*.json', 'packages/*/tsconfig.build.json', 'eslint.config.js', 'package.json', 'packages/*/package.json', 'examples/neutral-store/test/owned-client-imports.ts', 'examples/neutral-store/shared/refusals.ts') }}-
+      - name: Refresh incremental package builds, ESLint syntax cache and typecheck cache on main
         env:
           OPENLUP_TYPECHECK_CI_CACHE: '1'
+          OPENLUP_ESLINT_SYNTAX_CACHE: '1'
         run: |
           node scripts/build-packages-incremental.mjs
+          OPENLUP_ESLINT_MODE=syntax node scripts/run-eslint.mjs --cache --cache-strategy content --cache-location .context/scratch/eslint/syntax.cache .
           npm run oss:published-tree -- --typecheck
 
   install-pack:
     name: install-pack
     needs: [reuse-gate, scope-gate]
-    if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
+    if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.reuse-gate.outputs.reuse_install_proof != 'true' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -341,6 +354,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          # Full tag/commit history so packages/platform full test:coverage (e.g. catalogueSchema.test.ts) can inspect pinned release tags.
+          fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.21.0
@@ -394,6 +409,7 @@ jobs:
         env:
           OPENLUP_PROOF_SERVICE_CONTAINER: ${{ steps.postgres.outputs.container }}
           OPENLUP_PROOF_SERVICE_PORT: ${{ steps.postgres.outputs.port }}
+          OPENLUP_SKIP_STARTER_CONSUMER: '1'
         run: node --experimental-strip-types scripts/packages/required-package-gates.ts --packages "$RUNNER_TEMP/package-gates" --expected-commit "$(git rev-parse HEAD)"
       - name: Guide tutorial against the packed candidate
         if: needs.install-pack.outputs.run_package_gates != 'false'
@@ -405,6 +421,40 @@ jobs:
         if: always() && steps.postgres.outcome != 'skipped'
         run: docker rm --force install-proof-postgres
 
+  install-starter:
+    name: install-starter
+    needs: [install-pack]
+    if: ${{ !cancelled() && needs.install-pack.result == 'success' && needs.install-pack.outputs.run_package_gates != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.21.0
+          cache: npm
+      - name: Assert Node and npm contract
+        run: |
+          test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
+          test "$(npm --version)" = "11.19.0"
+          test "$(node -p 'require("./package.json").engines.node')" = "24.x"
+          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.19.0"
+      - run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false
+      - name: Download verified candidate packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: install-packages
+          path: ${{ runner.temp }}/package-gates
+      - name: Build workspace package declarations for starter source tests
+        run: node scripts/build-packages-incremental.mjs
+      - name: Neutral starter cold-consumer and source-release proof
+        run: OPENLUP_PACK_MANIFEST="$RUNNER_TEMP/package-gates/packages-manifest.json" OPENLUP_PACK_COMMIT="$(git rev-parse HEAD)" node --experimental-strip-types scripts/packages/cold-consumer/harness.ts --starter-only
+
   install-browser:
     name: install-browser (${{ matrix.groups }})
     if: ${{ !cancelled() && needs.install-pack.result == 'success' && needs.install-pack.outputs.run_browser != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
@@ -415,13 +465,13 @@ jobs:
       contents: read
       actions: read
       packages: read
-    # Separate runners isolate the catalogue products (group 9) and the remainder (group 10), group 1
-    # (catalogue upgrade), group 2, the storefront proof (group 6) and each pending-attempt group (7-8).
+    # Separate runners isolate the catalogue products (group 9), remainder (group 10), group 1
+    # (catalogue upgrade), the storefront proof (group 6), and balanced group pairs (2,4; 3,5; 7,8).
     strategy:
       fail-fast: false
-      max-parallel: 10
+      max-parallel: 8
       matrix:
-        groups: ['0', '10', '1', '2', '3,5', '4', '6', '7', '8', '9']
+        groups: ['0', '10', '1', '2,4', '3,5', '6', '7,8', '9']
     steps:
       - name: Start browser shard budget
         run: printf 'OPENLUP_STARTER_BROWSER_JOB_STARTED_MS=%s\n' "$(date +%s%3N)" >> "$GITHUB_ENV"
@@ -551,34 +601,39 @@ jobs:
   install-proof:
     name: install-proof
     if: ${{ !cancelled() && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
-    needs: [reuse-gate, install-pack, install-packages, install-browser, install-fixture]
+    needs: [reuse-gate, install-pack, install-packages, install-starter, install-browser, install-fixture]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      # Reuse skips all child jobs. Patch scope can skip both browser proofs when run_browser is explicitly 'false'.
+      # Reuse skips all child jobs. Patch scope can skip starter when run_package_gates is 'false', and both browser proofs when run_browser is explicitly 'false'.
       - name: Require package proof, fixture proof and every browser shard to succeed
         env:
           REUSE_RESULT: ${{ needs.reuse-gate.result }}
           REUSE: ${{ needs.reuse-gate.outputs.reuse }}
+          REUSE_INSTALL_PROOF: ${{ needs.reuse-gate.outputs.reuse_install_proof }}
           PACK_RESULT: ${{ needs.install-pack.result }}
           PACKAGE_RESULT: ${{ needs.install-packages.result }}
+          STARTER_RESULT: ${{ needs.install-starter.result }}
           BROWSER_RESULT: ${{ needs.install-browser.result }}
           FIXTURE_RESULT: ${{ needs.install-fixture.result }}
+          RUN_PACKAGE_GATES: ${{ needs.install-pack.outputs.run_package_gates }}
           RUN_BROWSER: ${{ needs.install-pack.outputs.run_browser }}
         run: |
-          if test "$REUSE_RESULT" = "success" && test "$REUSE" = "true" &&
+          if test "$REUSE_RESULT" = "success" && (test "$REUSE" = "true" || test "$REUSE_INSTALL_PROOF" = "true") &&
             test "$PACK_RESULT" = "skipped" && test "$PACKAGE_RESULT" = "skipped" &&
+            test "$STARTER_RESULT" = "skipped" &&
             test "$BROWSER_RESULT" = "skipped" && test "$FIXTURE_RESULT" = "skipped"; then
             exit 0
           fi
           test "$PACK_RESULT" = "success" && test "$PACKAGE_RESULT" = "success" &&
+            [[ "$STARTER_RESULT" = "success" || ( "$RUN_PACKAGE_GATES" = "false" && "$STARTER_RESULT" = "skipped" ) ]] &&
             [[ "$BROWSER_RESULT" = "success" || ( "$RUN_BROWSER" = "false" && "$BROWSER_RESULT" = "skipped" ) ]] &&
             [[ "$FIXTURE_RESULT" = "success" || ( "$RUN_BROWSER" = "false" && "$FIXTURE_RESULT" = "skipped" ) ]]
 
   test-prep:
     name: test-prep
-    needs: [reuse-gate]
-    if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.reuse-gate.outputs.reuse != 'true' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
+    needs: [reuse-gate, scope-gate]
+    if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -600,6 +655,7 @@ jobs:
       - name: Select tooling fixtures from the event diff
         env:
           OPENLUP_VITEST_EXCLUDE_FILE: ${{ github.workspace }}/.context/scratch/ci-test-exclude.txt
+          OPENLUP_CI_DEDUP_PACKAGE_TESTS: ${{ needs.scope-gate.outputs.run_package_gates == 'true' && needs.reuse-gate.outputs.reuse_install_proof != 'true' && '1' || '0' }}
         run: mkdir -p .context/scratch && node scripts/ci-test-scope.mjs
       - name: Build workspace packages once for all test shards
         run: node scripts/build-packages-incremental.mjs
@@ -668,11 +724,20 @@ jobs:
         with:
           path: .context/scratch/cache/pgtap-debs
           key: pgtap-debs-${{ hashFiles('config/ci-postgres-packages.json') }}
+      # Read-only restore of main's content-addressed neutrality cache so preflight/landing integration suites skip cold scans.
+      - name: Restore neutrality scan cache (read-only)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/openlup-cache/neutrality-v1
+          key: neutrality-v1-${{ hashFiles('scripts/public-ci-neutrality.mjs', 'packages/ui/smoke/neutrality.ts', 'packages/core/scripts/neutrality-*.ts') }}-${{ github.sha }}
+          restore-keys: |
+            neutrality-v1-${{ hashFiles('scripts/public-ci-neutrality.mjs', 'packages/ui/smoke/neutrality.ts', 'packages/core/scripts/neutrality-*.ts') }}-
       # Every shard verifies the precomputed deterministic LPT shard plan against weights and excludes.
       - name: Complete published root test shard
         env:
           OPENLUP_VITEST_EXCLUDE_FILE: ${{ github.workspace }}/.context/scratch/ci-test-exclude.txt
           OPENLUP_PGTAP_DEB_CACHE: ${{ github.workspace }}/.context/scratch/cache/pgtap-debs
+          OPENLUP_NEUTRALITY_SEED_DIR: ${{ runner.temp }}/openlup-cache/neutrality-v1
         run: node scripts/ci-vitest-shard.mjs --shard ${{ matrix.shard }} --total 10 --plan .context/scratch/ci-vitest-shard-plan.json --skip-pretest
 
   test:
@@ -686,10 +751,11 @@ jobs:
         env:
           REUSE_RESULT: ${{ needs.reuse-gate.result }}
           REUSE: ${{ needs.reuse-gate.outputs.reuse }}
+          REUSE_PGTAP: ${{ needs.reuse-gate.outputs.reuse_pgtap }}
           RUN_PGTAP: ${{ needs.scope-gate.outputs.run_pgtap }}
           SHARD_RESULT: ${{ needs.test-full-shard.result }}
           PGTAP_RESULT: ${{ needs.pgtap.result }}
-        run: (test "$REUSE_RESULT" = "success" && test "$REUSE" = "true" && test "$SHARD_RESULT" = "skipped" && test "$PGTAP_RESULT" = "skipped") || (test "$SHARD_RESULT" = "success" && (test "$PGTAP_RESULT" = "success" || (test "$RUN_PGTAP" = "false" && test "$PGTAP_RESULT" = "skipped")))
+        run: (test "$REUSE_RESULT" = "success" && test "$REUSE" = "true" && test "$SHARD_RESULT" = "skipped" && test "$PGTAP_RESULT" = "skipped") || (test "$SHARD_RESULT" = "success" && (test "$PGTAP_RESULT" = "success" || ( (test "$RUN_PGTAP" = "false" || (test "$REUSE_RESULT" = "success" && test "$REUSE_PGTAP" = "true")) && test "$PGTAP_RESULT" = "skipped")))
 
   self-check:
     name: self-check
@@ -841,7 +907,7 @@ jobs:
   pgtap:
     name: pgtap
     needs: [reuse-gate, scope-gate]
-    if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.scope-gate.outputs.run_pgtap != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
+    if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.reuse-gate.outputs.reuse_pgtap != 'true' && needs.scope-gate.outputs.run_pgtap != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -881,7 +947,7 @@ jobs:
   managed-services:
     name: managed-services
     needs: [reuse-gate, scope-gate]
-    if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.scope-gate.outputs.run_managed_services != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
+    if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.reuse-gate.outputs.reuse_managed_services != 'true' && needs.scope-gate.outputs.run_managed_services != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -915,7 +981,7 @@ jobs:
   blob-s3:
     name: blob-s3
     needs: [reuse-gate, scope-gate]
-    if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.scope-gate.outputs.run_package_gates != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
+    if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.reuse-gate.outputs.reuse_blob_s3 != 'true' && needs.scope-gate.outputs.run_blob_s3 != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

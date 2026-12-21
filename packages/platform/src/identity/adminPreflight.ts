@@ -32,7 +32,9 @@ export function createAdminBffPreflight(options: IdentityResponseOptions & {
         sendBffError(res, authz.code, authz.message);
         return false;
       }
-      if (refusesMachineActorRequest(route, req.method, authz.isMachineActor, options.machineWriteRoutes)) {
+      // Direct (node-postgres) operator-token writes keep their exemption; routes that need a human refuse on their own.
+      if (resolved.binding.identity !== "node-postgres"
+        && refusesMachineActorRequest(route, req.method, authz.isMachineActor, options.machineWriteRoutes)) {
         sendMachineActorWriteRefused(res, options);
         return false;
       }

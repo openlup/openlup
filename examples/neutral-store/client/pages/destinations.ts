@@ -1,3 +1,4 @@
+import { requestPanel } from './support.ts';
 import type { PageContext } from '../context.ts';
 import type { CopyKey } from '../../owned/copy.ts';
 import { act, isOperationValue, uncertainAction } from '../api.ts';
@@ -97,6 +98,8 @@ export function unsubscribePage(context: PageContext): HTMLElement {
 export function supportPage(context: PageContext): HTMLElement {
   return el('div', {}, el('h1', {}, context.t('support')),
     el('p', {}, context.t('supportBody')),
+    el('p', {}, isPolish(context.locale) ? 'Sam kontakt nie rejestruje zgłoszenia.' : 'Contact details alone do not submit a request.'),
+    requestPanel(context),
     el('p', { 'data-support-contact': '' }, context.config.supportEmail ?? context.t('supportContactAbsent')),
     link(context.t('account'), routes.account[context.locale]));
 }

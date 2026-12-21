@@ -11,7 +11,7 @@ import { MARKET_DESCRIPTOR_CONSUMER_PROOF } from "./market-descriptor-consumer-p
 import { REFERENCE_DELEGATION_CONSUMER_PROOF } from "./reference-delegation-consumer-proof.ts";
 import { assertInstalledPackages, isolatedConsumerEnv, readCurrentPackManifest } from "./pack-manifest-input.ts";
 import { proveDistributionCliConsumer } from "./distribution-cli-proof.ts";
-import { OPTIONAL_PEERS, assertConsumerIsolation, assertExportInventoryWithAdapters, command, consumerNode, killProcessGroup, platformConsumerInstallArgs, root, spawnNeutralStarterConsumer } from "./cold-consumer/harness.ts";
+import { OPTIONAL_PEERS, assertConsumerIsolation, assertExportInventoryWithAdapters, command, consumerNode, killProcessGroup, platformConsumerInstallArgs, root, runNeutralStarterColdConsumer, spawnNeutralStarterConsumer } from "./cold-consumer/harness.ts";
 import { compileConsumerWithTax, compileGcsConsumer, compileMarketingAnalyticsConsumer, compileOperationsConsumer, compileReferenceDelegationTypes, compileS3LoaderConsumer } from "./cold-consumer/compiler.ts";
 import { ACCOUNT_SUPPORT_COMPOSITION_PROOFS, ACCOUNT_SUPPORT_READ_SCENARIOS, type AccountSupportReadScenarioResult, proveAccountSupportCompositionConsumer, proveAccountSupportConsumer, proveAccountSupportReadsConsumer, proveSavedAddressFormatsConsumer, proveSelfServiceConsumer } from "./cold-consumer/account-support.ts";
 import { catalogMigrationExpectations, proveCatalogCompositionConsumer, proveCatalogConformanceConsumer, proveCatalogPricingPromotionsConsumer } from "./cold-consumer/catalog.ts";
@@ -26,7 +26,7 @@ import { proveHeavyManagedConsumer } from "./cold-consumer/heavy-managed.ts";
 
 export { proveNeutralStarterConsumer, starterDependencyMatchesPlatform } from "./exact-set-qualification.mjs";
 export {
-  OPTIONAL_PEERS, assertConsumerIsolation, consumerNode, platformConsumerInstallArgs,
+  OPTIONAL_PEERS, assertConsumerIsolation, consumerNode, platformConsumerInstallArgs, runNeutralStarterColdConsumer,
   compileMarketingAnalyticsConsumer, compileOperationsConsumer,
   ACCOUNT_SUPPORT_COMPOSITION_PROOFS, ACCOUNT_SUPPORT_READ_SCENARIOS, type AccountSupportReadScenarioResult,
   proveAccountSupportCompositionConsumer, proveAccountSupportConsumer, proveAccountSupportReadsConsumer,
@@ -167,6 +167,7 @@ export function runPlatformColdConsumer(checkout = root, environment = processEn
   if (!manifest || !commit || !/^[a-f0-9]{40}$/u.test(commit)) throw new Error("Missing or malformed OPENLUP_PACK_MANIFEST / OPENLUP_PACK_COMMIT");
   const resolvedManifest = resolve(manifest);
   const packs = readCurrentPackManifest(checkout, resolvedManifest, commit); // Refuse before install or service startup.
+  const skipStarter = environment.OPENLUP_SKIP_STARTER_CONSUMER === "1";
   command(process.execPath, ["scripts/settings-catalogue.ts"], checkout, isolatedConsumerEnv());
   const projectionErrors = checkPlatformMigrationProjection(checkout);
   if (projectionErrors.length) throw new Error(projectionErrors.join("\n"));
@@ -177,13 +178,15 @@ export function runPlatformColdConsumer(checkout = root, environment = processEn
   });
   return (async () => {
     const consumer = mkdtempSync(join(tmpdir(), "openlup-platform-consumer-"));
-    const starterTmp = mkdtempSync(join(tmpdir(), "openlup-starter-tmp-"));
-    const starter = spawnNeutralStarterConsumer(checkout, resolvedManifest, commit, starterTmp);
-    let starterSettled = false;
-    const starterDone = starter.done.then(output => ({ ok: true as const, ...output }), error => ({ ok: false as const, error })).finally(() => { starterSettled = true; });
+    const starterTmp = skipStarter ? null : mkdtempSync(join(tmpdir(), "openlup-starter-tmp-"));
+    const starter = starterTmp ? spawnNeutralStarterConsumer(checkout, resolvedManifest, commit, starterTmp) : null;
+    let starterSettled = !starter;
+    const starterDone = starter
+      ? starter.done.then(output => ({ ok: true as const, ...output }), error => ({ ok: false as const, error })).finally(() => { starterSettled = true; })
+      : null;
     let shuttingDownBySignal = false;
     const stopStarter = async (signal: NodeJS.Signals) => {
-      if (!starterSettled) {
+      if (starter && starterDone && !starterSettled) {
         killProcessGroup(starter.child, signal);
         const killTimer = setTimeout(() => { killProcessGroup(starter.child, "SIGKILL"); }, 5_000);
         killTimer.unref();
@@ -192,7 +195,7 @@ export function runPlatformColdConsumer(checkout = root, environment = processEn
     };
     const removeTempRoots = () => {
       rmSync(consumer, { recursive: true, force: true, maxRetries: 3 });
-      rmSync(starterTmp, { recursive: true, force: true, maxRetries: 3 });
+      if (starterTmp) rmSync(starterTmp, { recursive: true, force: true, maxRetries: 3 });
     };
     const onSignal = (signal: NodeJS.Signals) => {
       if (shuttingDownBySignal) return;
@@ -301,18 +304,22 @@ export function runPlatformColdConsumer(checkout = root, environment = processEn
       assertInstalledPackages(consumer, ["@openlup/outbox"]);
       proveHeavyManagedConsumer(consumer);
       proveDockerPostgres(consumer, environment, PG_ISREADY_COMMAND, ROLE_FREE_TRANSACTION_LANE, WAREHOUSE_ADAPTER_ENTRY);
-      const starterOutcome = await starterDone;
-      if (shuttingDownBySignal) return;
-      if (starterOutcome.ok) {
-        if (starterOutcome.stdout) process.stdout.write(starterOutcome.stdout);
-        if (starterOutcome.stderr) process.stderr.write(starterOutcome.stderr);
-      } else {
-        const failure = starterOutcome.error as Error & { stdout?: string; stderr?: string };
-        if (failure.stdout) process.stdout.write(failure.stdout);
-        if (failure.stderr) process.stderr.write(failure.stderr);
-        throw failure;
+      if (starterDone) {
+        const starterOutcome = await starterDone;
+        if (shuttingDownBySignal) return;
+        if (starterOutcome.ok) {
+          if (starterOutcome.stdout) process.stdout.write(starterOutcome.stdout);
+          if (starterOutcome.stderr) process.stderr.write(starterOutcome.stderr);
+        } else {
+          const failure = starterOutcome.error as Error & { stdout?: string; stderr?: string };
+          if (failure.stdout) process.stdout.write(failure.stdout);
+          if (failure.stderr) process.stderr.write(failure.stderr);
+          throw failure;
+        }
       }
-      console.log("Platform cold consumer PASS; verified tarballs, isolated optional peers, no live provider");
+      console.log(skipStarter
+        ? "Platform cold consumer PASS; verified tarballs, isolated optional peers, no live provider (starter proof delegated)"
+        : "Platform cold consumer PASS; verified tarballs, isolated optional peers, no live provider");
     } finally {
       process.removeListener("SIGTERM", onSigterm);
       process.removeListener("SIGINT", onSigint);
@@ -324,4 +331,13 @@ export function runPlatformColdConsumer(checkout = root, environment = processEn
   })();
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) await runPlatformColdConsumer();
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  const cliArgs = process.argv.slice(2);
+  if (cliArgs.length === 1 && cliArgs[0] === "--starter-only") {
+    await runNeutralStarterColdConsumer();
+  } else if (cliArgs.length === 0) {
+    await runPlatformColdConsumer();
+  } else {
+    throw new Error("Use platform-cold-consumer.ts with no arguments or --starter-only");
+  }
+}

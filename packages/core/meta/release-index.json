@@ -70,7 +70,12 @@
         "db/platform/migrations/20261219231500_commerce_return_receipts.sql",
         "db/platform/migrations/20261219231800_order_refund_balance.sql",
         "db/platform/migrations/20261219231801_subscription_retry_decision.sql",
-        "db/platform/migrations/20261219231802_recovery_reconciliation_guard.sql"
+        "db/platform/migrations/20261219231802_recovery_reconciliation_guard.sql",
+        "db/platform/migrations/20261219231803_customer_support_receipts.sql",
+        "db/platform/migrations/20261219231804_retry_reconcile_reason.sql",
+        "db/platform/migrations/20261219231805_canonical_customer_email_parity.sql",
+        "db/platform/migrations/20261219231806_retry_reason_success_first.sql",
+        "db/platform/migrations/20261219231807_order_refund_review_orders.sql"
       ],
       "settingsDelta": {
         "added": [],
@@ -79,6 +84,17 @@
       },
       "starterEntriesCount": 0,
       "changes": [
+        {
+          "kind": "action_required",
+          "audience": "npm",
+          "summary": "A custom `generateToken` for `createPostgresCustomerSessionBinding` or `resolveCustomerSessionBinding` must return a base64url token of at least 43 characters (32 bytes); a shorter token makes..."
+        },
+        {
+          "kind": "action_required",
+          "audience": "npm",
+          "summary": "Native installations now canonicalize customer e-mail for promotion limits with the same rule as managed installations. Besides trimming, lowercasing and removing a `+tag`,...",
+          "migration": "Native installations apply `20261219231805_canonical_customer_email_parity.sql`; it needs no backfill. Customers who previously redeemed under another Gmail spelling may now reach a per-customer limit sooner. Before a managed..."
+        },
         {
           "kind": "feature",
           "audience": "npm",
@@ -133,9 +149,20 @@
           "migration": "Set `requireUpcomingCharge` to opt in. Existing hosts retain their current payload by default. Hosts with immutable captures can supply `isObsoleteCapture` to classify a proven pre-send mismatch during binding. A proven mismatch..."
         },
         {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "`public.payment_order_refund_review_orders()` returns the `order_id` of each order whose `payment_order_refund_balance` status is `payment_review`. It computes the balance only for orders with a...",
+          "migration": "Native installations apply `20261219231807_order_refund_review_orders.sql`. It only adds the function."
+        },
+        {
           "kind": "fix",
           "audience": "npm",
           "summary": "A sandbox retry can now bind a method to its current evidence. Return `methodEvidenceRef` from `readFrozenMandate` or include it in a direct `NativeRetryRequest`. The neutral starter supplies it..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "The Auth email hook again sends a customer magic link whose callback carries a `returnTo` path. It checks the callback path and the decoded `returnTo` value separately with the return-path rules...."
         },
         {
           "kind": "fix",
@@ -151,6 +178,11 @@
           "kind": "fix",
           "audience": "npm",
           "summary": "When the previous payment attempt needs reconciliation, a replacement payment method can no longer trigger a new recovery schedule. Both token redemption and a method webhook return..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "`subscription_retry_decision` now returns `reconcileReason` `payment_outcome_unconfirmed` instead of `attempt_history_gap` or `legacy_carrier` when the settlement intent has verified..."
         }
       ]
     },

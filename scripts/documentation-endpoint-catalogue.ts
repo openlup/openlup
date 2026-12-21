@@ -43,6 +43,7 @@ account.defaults | Read defaults for a checkout kind
 account.deliveryAlignmentConfirm | Confirm a delivered replacement shipment with matching evidence. The fixture refuses confirmation.
 account.deliveryPreference | Read or save delivery preferences
 account.invoice | List invoices for an order or download a document
+account.support | Request an address or privacy review or read your support receipts
 account.invoiceCorrection | Request a correction to an invoice
 account.orderDetail | Read detail for a customer order
 account.orders | List customer orders or read an owned order
@@ -74,6 +75,7 @@ checkout.tokenPay | Start payment using a checkout recovery token | Sandbox paym
 ingest.submit | Order import placeholder | Declared refusal
 offer.validate | Validate a cart and quote an offer | Preview estimate or composed quote handler
 operator.adminInvite | Invite a new operator account | Host operator invitation handler
+operator.support | Find and record the disposition of customer requests
 operator.adminList | List operator accounts and roles
 operator.adminRemove | Revoke an operator account and its sessions | Host operator removal handler
 operator.bundle | Read one product bundle
@@ -84,6 +86,8 @@ operator.cancelUnpaid | Cancel an unpaid order | Commerce operator record
 operator.catalogDrafts | Read, write or prepare catalogue drafts | Publication preparation can require the catalogue publication connection
 operator.catalogPublication | Read or operate catalogue publication and price setup | Catalogue publication connection
 operator.catalogStockList | Read catalogue stock and inventory projections
+operator.commsHistory | Inspect redacted customer message history
+operator.commsCopy | Request one confirmed copy of a delivered parcel notice
 operator.commsOutboxList | Inspect the shared event outbox
 operator.commsOutboxReplay | Refuse replay of shared events in the starter
 operator.commsPreview | Report that template preview is unavailable in the starter
@@ -104,6 +108,7 @@ operator.omsAddNote | Add an internal operator note to an order
 operator.omsExportCsv | Export filtered OMS orders as CSV
 operator.omsGetOrderDetail | Read detailed OMS order view and notes
 operator.omsGroupActivation | Retry pending subscription groups or reserve a paid group for refund | Commerce operator record
+operator.exceptionsList | Review support exceptions across orders and subscriptions
 operator.omsListOrders | List and filter OMS orders
 operator.order | Read details for an order
 operator.orders | List orders in the operator console

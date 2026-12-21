@@ -10,6 +10,7 @@ import {
   DEFAULT_QUARANTINE_PATH,
   DEFAULT_WEIGHTS_PATH,
   GIT_FIXTURE_SUITES,
+  PACKED_DOCKER_SUITES,
   SHARD_PLAN_SCHEMA_VERSION,
   buildQuarantineRetryArgs,
   buildShardCommand,
@@ -49,6 +50,22 @@ const weightOf = (manifest: Manifest) => (file: string) =>
 // shards, only the lightest members share one.
 function expectGitFixtureSpread(shards: { files: string[] }[], weightMs: (file: string) => number) {
   const members = new Set<string>(GIT_FIXTURE_SUITES);
+  const perShard = shards.map((shard) => shard.files.filter((file) => members.has(file))
+    .sort((left, right) => weightMs(right) - weightMs(left)));
+  const plan = perShard.map((files, index) => `${index + 1}: ${files.join(", ")}`).join("\n");
+  const count = perShard.flat().length;
+  const sharing = perShard.flatMap((files) => files.slice(1));
+  expect(sharing, plan).toHaveLength(Math.max(0, count - shards.length));
+  if (sharing.length > 0) {
+    const leads = perShard.filter((files) => files.length > 0).map((files) => weightMs(files[0]));
+    expect(Math.max(...sharing.map(weightMs)), plan).toBeLessThanOrEqual(Math.min(...leads));
+  }
+}
+
+// At most one PACKED_DOCKER_SUITES member per shard; with more members than
+// shards, only the lightest members share one.
+function expectPackedDockerSpread(shards: { files: string[] }[], weightMs: (file: string) => number) {
+  const members = new Set<string>(PACKED_DOCKER_SUITES);
   const perShard = shards.map((shard) => shard.files.filter((file) => members.has(file))
     .sort((left, right) => weightMs(right) - weightMs(left)));
   const plan = perShard.map((files, index) => `${index + 1}: ${files.join(", ")}`).join("\n");
@@ -102,15 +119,17 @@ describe("ci-vitest-shard", () => {
       "✓ |package| test/adapter.test.ts (1 test) 20ms",
       "✓ dom src/components/example.test.tsx (8 tests) 1168ms",
       "✓ node scripts/example.test.ts (2 tests) 50ms",
+      "✓ |node-forks| scripts/preflight.test.ts (10 tests) 900ms",
       "✓ scripts/legacy.test.ts (1 test) 10ms",
     ].join("\n");
-    const files = new Set(["src/components/example.test.tsx", "scripts/example.test.ts", "scripts/legacy.test.ts"]);
+    const files = new Set(["src/components/example.test.tsx", "scripts/example.test.ts", "scripts/preflight.test.ts", "scripts/legacy.test.ts"]);
     const manifest = { defaultDurationMs: 18, durationsMs: {} };
     const { measured, weights } = refreshShardWeights(log, manifest, files);
-    expect(measured).toBe(3);
+    expect(measured).toBe(4);
     expect(weights.durationsMs).toEqual({
       [digestKeyForPath("src/components/example.test.tsx")]: 1168,
       [digestKeyForPath("scripts/example.test.ts")]: 50,
+      [digestKeyForPath("scripts/preflight.test.ts")]: 900,
       [digestKeyForPath("scripts/legacy.test.ts")]: 10,
     });
   });
@@ -294,10 +313,32 @@ describe("ci-vitest-shard", () => {
     expect(ratio).toBeLessThanOrEqual(1.15);
 
     expectGitFixtureSpread(shards, weightOf(manifest));
+    expectPackedDockerSpread(shards, weightOf(manifest));
     // A scoped run drops files; the spread holds for any subset.
     const scoped = files.filter((file) => file !== "scripts/agent-review-derived-slots.test.ts");
-    expectGitFixtureSpread(partitionShards(scoped, totalShards, manifest), weightOf(manifest));
+    const scopedShards = partitionShards(scoped, totalShards, manifest);
+    expectGitFixtureSpread(scopedShards, weightOf(manifest));
+    expectPackedDockerSpread(scopedShards, weightOf(manifest));
   }, 30_000);
+
+  it("never co-locates PACKED_DOCKER_SUITES on the same shard even when LPT would stack two of them", () => {
+    const durationsMs: Record<string, number> = {
+      "scripts/agent-review-derived.test.ts": 500_000,
+      "scripts/agent-review-derived-carriers.test.ts": 495_000,
+      "scripts/preflight-integration.test.ts": 235_000,
+      "tests/postgres/neutralStarterE4.test.ts": 360_000,
+      "tests/postgres/subscriptionPublicRenewal.test.ts": 347_000,
+      "tests/postgres/subscriptionPublicRenewalUpgradeAdmission.test.ts": 236_000,
+      "tests/postgres/subscriptionPublicRenewalUpgradeRecovery.test.ts": 259_000,
+      "src/pad-a.test.ts": 100_000,
+      "src/pad-b.test.ts": 100_000,
+    };
+    const manifest = { defaultDurationMs: 18, durationsMs };
+    const shards = partitionShards(Object.keys(durationsMs), 4, manifest);
+    expectGitFixtureSpread(shards, weightOf(manifest));
+    expectPackedDockerSpread(shards, weightOf(manifest));
+    expect(partitionShards([...Object.keys(durationsMs)].reverse(), 4, manifest)).toEqual(shards);
+  });
 
   it("respects OPENLUP_VITEST_EXCLUDE_FILE when listing files", () => {
     const tempDir = mkdtempSync(join(tmpdir(), "ci-vitest-shard-"));
@@ -796,5 +837,8 @@ describe("Git-fixture suite census", () => {
     expect(GIT_FIXTURE_SUITES.filter((file) => file in EXEMPT)).toEqual([]);
     expect(GIT_FIXTURE_SUITES.filter((file) => !existsSync(file) || !files.includes(file)), "listed suite is not a tracked test file").toEqual([]);
     expect([...GIT_FIXTURE_SUITES].sort()).toEqual(GIT_FIXTURE_SUITES);
+    expect(PACKED_DOCKER_SUITES.filter((file) => !existsSync(file) || !files.includes(file)), "packed-Docker suite is not a tracked test file").toEqual([]);
+    expect([...PACKED_DOCKER_SUITES].sort()).toEqual(PACKED_DOCKER_SUITES);
+    expect(PACKED_DOCKER_SUITES.filter((file) => (GIT_FIXTURE_SUITES as readonly string[]).includes(file))).toEqual([]);
   });
 });

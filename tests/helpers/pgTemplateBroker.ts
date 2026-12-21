@@ -13,7 +13,7 @@ import {
 import { readSelectedCatalogProjection, selectedCatalogProjectionPayload } from "../../server/adapters/postgres/selectedCatalogProjection.js";
 import { closePostgres, dockerAvailable, runPostgresContainer, waitForPostgresTcpReady, type PostgresContainer } from "./postgresContainer.js";
 
-export type TemplateProfile = "legacy" | "qualified-v2" | "qualified-v2-separate" | "qualified-admin";
+export type TemplateProfile = "legacy" | "qualified-v2" | "qualified-v2-separate" | "qualified-admin" | "managed-compat";
 export type PgTemplateBrokerEndpoint = { url: string; token: string };
 export type PgTemplateLease = {
   id: string;
@@ -31,11 +31,14 @@ export type PgTemplateLease = {
   release(): Promise<void>;
 };
 
-const VALID_PROFILES = new Set<TemplateProfile>(["legacy", "qualified-v2", "qualified-v2-separate", "qualified-admin"]);
+const VALID_PROFILES = new Set<TemplateProfile>(["legacy", "qualified-v2", "qualified-v2-separate", "qualified-admin", "managed-compat"]);
+// Always executed on the cluster's superuser bootstrap pool; hashes pg_authid.rolpassword
+// so rogue ALTER ROLE ... PASSWORD mutations fail closed without exposing password verifiers.
 const ROLE_SNAPSHOT_SQL = `SELECT json_build_object(
   'roles', (SELECT coalesce(json_agg(r ORDER BY r.rolname), '[]'::json) FROM (
-    SELECT rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, rolreplication, rolbypassrls, rolconfig
-    FROM pg_catalog.pg_roles
+    SELECT r.rolname, r.rolsuper, r.rolinherit, r.rolcreaterole, r.rolcreatedb, r.rolcanlogin, r.rolreplication, r.rolbypassrls, r.rolconfig,
+      md5(coalesce((SELECT a.rolpassword FROM pg_catalog.pg_authid a WHERE a.oid = r.oid), '')) AS password_digest
+    FROM pg_catalog.pg_roles r
   ) r),
   'members', (SELECT coalesce(json_agg(m ORDER BY m.role_name, m.member_name, m.grantor_name), '[]'::json) FROM (
     SELECT r.rolname AS role_name, u.rolname AS member_name, g.rolname AS grantor_name,
@@ -106,6 +109,16 @@ type LeaseRecord = {
   dbName: string;
 };
 
+export type ManagedCompatBrokerSpec = {
+  name: string;
+  password: string;
+  tmpfsSizeMb?: number;
+};
+
+export type PgTemplateBrokerOptions = {
+  managedCompatStarter?: (spec: ManagedCompatBrokerSpec) => Promise<PostgresContainer>;
+};
+
 export type PgTemplateBroker = {
   url: string;
   token: string;
@@ -118,7 +131,7 @@ export type PgTemplateBroker = {
  * lazily provisions at most one sealed migrated cluster per requested profile
  * and serves ~90 ms `CREATE DATABASE ... TEMPLATE` clones across Vitest workers.
  */
-export async function startPgTemplateBroker(): Promise<PgTemplateBroker> {
+export async function startPgTemplateBroker(options?: PgTemplateBrokerOptions): Promise<PgTemplateBroker> {
   const token = randomBytes(32).toString("hex");
   const clusterPromises = new Map<TemplateProfile, Promise<ClusterState>>();
   const readyClusters = new Map<TemplateProfile, ClusterState>();
@@ -137,6 +150,75 @@ export async function startPgTemplateBroker(): Promise<PgTemplateBroker> {
     if (existing) return existing;
     const starting = (async (): Promise<ClusterState> => {
       if (!await dockerAvailable()) throw new Error("PostgreSQL template broker requires Docker PostgreSQL");
+      if (profile === "managed-compat") {
+        const startManagedCompat = options?.managedCompatStarter;
+        if (!startManagedCompat) {
+          throw new Error("PostgreSQL template broker requires managedCompatStarter for managed-compat profile");
+        }
+        const rolePassword = randomBytes(16).toString("hex");
+        const container = await startManagedCompat({
+          name: `pg-tpl-managed-compat-${process.pid}-${randomBytes(3).toString("hex")}`,
+          password: rolePassword,
+          tmpfsSizeMb: 768,
+        });
+        const pools: Pool[] = [];
+        try {
+          const bootstrapUrl = withLogin(container.connectionString, "template1", "supabase_admin", rolePassword);
+          const bootstrap = new Pool({ connectionString: bootstrapUrl });
+          bootstrap.on("error", () => {});
+          pools.push(bootstrap);
+          // Briefly pause connections on `postgres` (e.g., pg_cron launcher) while
+          // cloning it into the sealed template database, then restore ALLOW_CONNECTIONS
+          // so pg_cron launcher idles cleanly instead of crash-looping every second.
+          await bootstrap.query("ALTER DATABASE postgres ALLOW_CONNECTIONS = false");
+          try {
+            await bootstrap.query(
+              "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = 'postgres' AND pid <> pg_backend_pid()",
+            );
+            await bootstrap.query("CREATE DATABASE template_migrated TEMPLATE postgres OWNER postgres");
+          } finally {
+            await bootstrap.query("ALTER DATABASE postgres ALLOW_CONNECTIONS = true").catch(() => {});
+          }
+          await bootstrap.query("ALTER DATABASE template_migrated IS_TEMPLATE = true");
+          await bootstrap.query("ALTER DATABASE template_migrated ALLOW_CONNECTIONS = false");
+          // Pre-create the two idempotent NOLOGIN cluster roles provisioned by
+          // subscription-prereqs.sql (as supabase_admin) and channel_purchased_source.sql
+          // (as postgres, giving postgres ADMIN OPTION on the role) so concurrent
+          // managed-compat suites do not trigger false role-mutation drift on release.
+          await bootstrap.query(`DO $$ BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openlup_mcp_reader') THEN
+              CREATE ROLE openlup_mcp_reader NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+            END IF;
+          END $$;`);
+          await bootstrap.query(`SET ROLE postgres;
+          DO $$ BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openlup_channel_purchase_writer') THEN
+              CREATE ROLE openlup_channel_purchase_writer NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+            END IF;
+          END $$;
+          RESET ROLE;`);
+          const baselineRoleDigest = await readClusterRoleDigest(bootstrap);
+          const state: ClusterState = {
+            profile,
+            container,
+            bootstrap,
+            rolePassword,
+            migrationLogin: "supabase_admin",
+            runtimeLogin: "postgres",
+            restoreLogin: "supabase_admin",
+            inventory: "",
+            baselineRoleDigest,
+            ddlChain: Promise.resolve(),
+            sequence: 0,
+          };
+          readyClusters.set(profile, state);
+          return state;
+        } catch (error) {
+          clusterPromises.delete(profile);
+          await closePostgres(container, pools);
+          throw error;
+        }
+      }
       const container = await runPostgresContainer({
         name: `pg-tpl-${profile}-${process.pid}-${randomBytes(3).toString("hex")}`,
         password: "synthetic-conformance",
@@ -284,35 +366,43 @@ export async function startPgTemplateBroker(): Promise<PgTemplateBroker> {
         const dbName = await enqueueDdl(cluster, async () => {
           if (closed) throw new Error("pg_template_broker_closed");
           const created = `cl_${++cluster.sequence}${sanitizeLabel(label)}`;
-          const ownerClause = cluster.migrationLogin !== "postgres" ? ` OWNER ${cluster.migrationLogin}` : "";
+          const ownerClause = cluster.profile === "managed-compat"
+            ? " OWNER postgres"
+            : cluster.migrationLogin !== "postgres"
+              ? ` OWNER ${cluster.migrationLogin}`
+              : "";
           await cluster.bootstrap.query(`CREATE DATABASE "${created}" TEMPLATE template_migrated${ownerClause}`);
           return created;
         });
         // Rotate acquisition_private.installation_key outside ddlChain so concurrent
         // clones do not serialize on per-database key updates while CREATE DATABASE runs.
-        const cloneBootstrapUrl = withLogin(cluster.container.connectionString, dbName, "postgres");
-        const cloneBootstrap = new Pool({ connectionString: cloneBootstrapUrl });
-        cloneBootstrap.on("error", () => {});
-        try {
-          const hasKey = (await cloneBootstrap.query<{ exists: boolean }>(
-            "SELECT to_regclass('acquisition_private.installation_key') IS NOT NULL AS exists",
-          )).rows[0]?.exists;
-          if (hasKey) {
-            await cloneBootstrap.query(`UPDATE acquisition_private.installation_key
-              SET key_bytes = pg_catalog.decode(pg_catalog.replace(pg_catalog.gen_random_uuid()::text, '-', '') || pg_catalog.replace(pg_catalog.gen_random_uuid()::text, '-', ''), 'hex'),
-                  created_at = pg_catalog.clock_timestamp()
-              WHERE singleton`);
-          }
-          await cloneBootstrap.end();
-          if (closed) throw new Error("pg_template_broker_closed");
-        } catch (error) {
-          if (!cloneBootstrap.ended) await cloneBootstrap.end().catch(() => {});
-          await enqueueDdl(cluster, async () => {
-            if (!closed && !cluster.bootstrap.ended) {
-              await cluster.bootstrap.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`).catch(() => {});
+        const cloneBootstrapUrl = cluster.profile === "managed-compat"
+          ? withLogin(cluster.container.connectionString, dbName, "postgres", cluster.rolePassword)
+          : withLogin(cluster.container.connectionString, dbName, "postgres");
+        if (cluster.profile !== "managed-compat") {
+          const cloneBootstrap = new Pool({ connectionString: cloneBootstrapUrl });
+          cloneBootstrap.on("error", () => {});
+          try {
+            const hasKey = (await cloneBootstrap.query<{ exists: boolean }>(
+              "SELECT to_regclass('acquisition_private.installation_key') IS NOT NULL AS exists",
+            )).rows[0]?.exists;
+            if (hasKey) {
+              await cloneBootstrap.query(`UPDATE acquisition_private.installation_key
+                SET key_bytes = pg_catalog.decode(pg_catalog.replace(pg_catalog.gen_random_uuid()::text, '-', '') || pg_catalog.replace(pg_catalog.gen_random_uuid()::text, '-', ''), 'hex'),
+                    created_at = pg_catalog.clock_timestamp()
+                WHERE singleton`);
             }
-          });
-          throw error;
+            await cloneBootstrap.end();
+            if (closed) throw new Error("pg_template_broker_closed");
+          } catch (error) {
+            if (!cloneBootstrap.ended) await cloneBootstrap.end().catch(() => {});
+            await enqueueDdl(cluster, async () => {
+              if (!closed && !cluster.bootstrap.ended) {
+                await cluster.bootstrap.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`).catch(() => {});
+              }
+            });
+            throw error;
+          }
         }
         const id = randomBytes(12).toString("hex");
         leases.set(id, { id, profile, dbName });

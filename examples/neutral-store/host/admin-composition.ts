@@ -1,4 +1,7 @@
+import { mailHistory, sendCopy, type MailTools } from './mail-history.ts';
+import { readExceptions } from './support-exceptions.ts';
 import { readRecoveryPage, renewalReview, reviewFor, retryHours, type RecoveryReporting } from './renewal-review.ts';
+import { operatorSupport } from './support.ts';
 import type { OperatorInvitationStore } from '@openlup/platform/identity';
 import type { Pool } from 'pg';
 import { createPostgresStockAvailability } from '@openlup/platform/inventory';
@@ -46,6 +49,7 @@ export type StoreAdminActionDescriptor = Readonly<OperationValue<'operator.works
 
 export function composeAdminPortalActions(input: {
   pool: Pool;
+  mail?: MailTools;
   sessions: SessionStore;
   authorizeOperator: (context: ActionContext) => Promise<boolean>;
   resolveCatalogue?: ApplicationBindings['resolveCatalogue'];
@@ -167,6 +171,16 @@ export function composeAdminPortalActions(input: {
   };
 
   return {
+    'operator.exceptionsList': async (payload, context) => {
+      if (!(await requireOp(context))) return refused('operator_required');
+      const parsed = operatorSchemas.exceptionsInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      try {
+        return success(await readExceptions(pool, parsed.data));
+      } catch {
+        return refused('support_queue_unavailable');
+      }
+    },
     'operator.omsListOrders': async (payload, context) => {
       if (!(await requireOp(context))) return refused('operator_required');
       const parsed = operatorSchemas.omsListOrdersInput.safeParse(payload);
@@ -511,6 +525,7 @@ export function composeAdminPortalActions(input: {
       return success({ operationId: String(row.id), status: res.status, queued: res.queued });
     },
 
+    'operator.support': operatorSupport(pool, requireOp),
     'operator.adminList': async (payload, context) => {
       if (!(await requireOp(context))) return refused('operator_required');
       if (!operatorSchemas.adminListInput.safeParse(payload).success) return refused('starter_input_invalid');
@@ -694,6 +709,24 @@ export function composeAdminPortalActions(input: {
         : refused(res.code);
     },
 
+    'operator.commsHistory': async (payload, context) => {
+      if (!(await requireOp(context))) return refused('operator_required');
+      const parsed = operatorSchemas.commsHistoryInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      if (!input.mail || input.capabilities?.communications === false) return refused('starter_outbox_read_only');
+      return success(await mailHistory(pool, input.mail, context.config, parsed.data));
+    },
+
+    'operator.commsCopy': async (payload, context) => {
+      const actor = await requireOp(context);
+      if (!actor) return refused('operator_required');
+      const parsed = operatorSchemas.commsCopyInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      if (!input.mail || input.capabilities?.communications === false) return refused('starter_outbox_read_only');
+      const result = await sendCopy(pool, input.mail, context.config, parsed.data, actor, async () => await requireOp(context) === actor);
+      return result ? success(result) : refused('starter_outbox_read_only');
+    },
+
     'operator.commsPreview': async (payload, context) => {
       if (!(await requireOp(context))) return refused('operator_required');
       const parsed = operatorSchemas.commsPreviewInput.safeParse(payload);
@@ -706,7 +739,7 @@ export function composeAdminPortalActions(input: {
       const parsed = operatorSchemas.commsOutboxListInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
       const res = await pool.query(
-        `SELECT id, event_type, status, attempts, error, created_at
+        `SELECT id, event_type, status, attempts, created_at
            FROM public.outbox_events
           WHERE ($1::text IS NULL OR status = $1)
           ORDER BY created_at DESC LIMIT $2`,
@@ -718,7 +751,7 @@ export function composeAdminPortalActions(input: {
           eventType: String(r.event_type),
           status: String(r.status),
           attempts: Number(r.attempts ?? 0),
-          lastError: typeof r.error === 'string' ? r.error : null,
+          lastError: null,
           createdAt: toIso(r.created_at),
         })),
       });
@@ -735,18 +768,24 @@ export function composeAdminPortalActions(input: {
       if (!(await requireOp(context))) return refused('operator_required');
       if (!operatorSchemas.privacyListRequestsInput.safeParse(payload).success) return refused('starter_input_invalid');
       const res = await pool.query(
-        `SELECT erasure_id, COALESCE(client_id, principal_id) AS subject_id, completed_at
-           FROM public.identity_privacy_erasures
-          ORDER BY completed_at DESC LIMIT 50`,
+        `SELECT r.id AS erasure_id, r.client_id AS subject_id, r.kind, r.occurred_at AS requested_at, NULL::timestamptz AS completed_at
+           FROM public.customer_support_receipts() r
+          WHERE r.kind IN ('export','erasure')
+            AND NOT EXISTS (SELECT FROM public.customer_support_receipts() d WHERE d.entity_id=r.id AND d.client_id=r.client_id AND d.kind='declined')
+            AND NOT EXISTS (SELECT FROM public.identity_privacy_erasures e WHERE e.client_id=r.client_id AND e.completed_at>=r.occurred_at)
+          UNION ALL
+          (SELECT erasure_id, COALESCE(client_id, principal_id), 'erasure', completed_at, completed_at
+           FROM public.identity_privacy_erasures ORDER BY completed_at DESC LIMIT 50)
+          ORDER BY completed_at NULLS FIRST, requested_at DESC`,
       );
       return success({
         requests: res.rows.map(r => ({
           requestId: String(r.erasure_id),
-          kind: 'erasure' as const,
+          kind: r.kind,
           subjectId: String(r.subject_id),
-          status: 'completed',
-          requestedAt: toIso(r.completed_at),
-          completedAt: toIso(r.completed_at),
+          status: r.completed_at ? 'completed' : 'pending',
+          requestedAt: toIso(r.requested_at),
+          completedAt: r.completed_at ? toIso(r.completed_at) : null,
         })),
       });
     },

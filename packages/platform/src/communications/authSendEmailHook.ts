@@ -160,6 +160,28 @@ function selectFromEmail(
     || deps.fromEmail;
 }
 
+/**
+ * A callback's `returnTo` value legitimately carries encoded separators, so the
+ * callback path and the decoded `returnTo` value are checked separately with the
+ * same return-path rules; a hostile or repeated `returnTo` refuses the redirect.
+ */
+function normalizeAuthEmailRedirectPath(parsed: URL, origin: string): string | undefined {
+  const params = new URLSearchParams(parsed.search);
+  const returnTo = params.getAll("returnTo");
+  if (returnTo.length === 0) return normalizeMagicLinkReturnPath(`${parsed.pathname}${parsed.search}${parsed.hash}`, origin);
+  if (returnTo.length > 1) return undefined;
+  params.delete("returnTo");
+  const remaining = params.toString();
+  const callbackPath = normalizeMagicLinkReturnPath(`${parsed.pathname}${remaining ? `?${remaining}` : ""}${parsed.hash}`, origin);
+  const target = normalizeMagicLinkReturnPath(returnTo[0], origin);
+  if (!callbackPath || !target) return undefined;
+  // A target that carries its own returnTo would chain a second redirect hop.
+  if (new URL(target, origin).searchParams.has("returnTo")) return undefined;
+  const callback = new URL(callbackPath, origin);
+  callback.searchParams.set("returnTo", target);
+  return `${callback.pathname}${callback.search}${callback.hash}`;
+}
+
 function validateAuthEmailRedirectOrigin(
   deps: AuthSendEmailHookDeps,
   redirectTo: string,
@@ -194,7 +216,7 @@ function validateAuthEmailRedirectOrigin(
     try { parsed = new URL(redirectTo); } catch { return { ok: false, error: "invalid_email_origin" }; }
     const normalizedPath = parsed.username || parsed.password || parsed.origin !== configured.origin
       ? null
-      : normalizeMagicLinkReturnPath(`${parsed.pathname}${parsed.search}${parsed.hash}`, configured.origin);
+      : normalizeAuthEmailRedirectPath(parsed, configured.origin);
     if (!normalizedPath) return { ok: false, error: "invalid_email_origin" };
     normalizedRedirectTo = `${configured.origin}${normalizedPath}`;
   }

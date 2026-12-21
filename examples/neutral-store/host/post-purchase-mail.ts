@@ -20,7 +20,7 @@ const refunded = 'commerce.order.refund_processed';
 const received = 'commerce.return.received';
 const available = 'accounting.document.available';
 export const postPurchaseEvents = [refunded, received, available];
-const subjects = {
+export const subjects = {
   'commerce.shipment.dispatched': ['Parcel dispatched', 'Przesyłka nadana'],
   'commerce.shipment.delivered': ['Parcel delivered', 'Przesyłka doręczona'],
   'commerce.shipment.exception': ['Delivery problem', 'Problem z dostawą'],

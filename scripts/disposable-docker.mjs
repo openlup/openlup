@@ -32,7 +32,7 @@ export function clearDisposableRunActivity(run) {
 }
 
 const VITEST_SUBCOMMANDS = new Set(["run", "watch", "dev", "bench", "typecheck", "list", "related", "init"]);
-const VITEST_VALUE_FLAGS = new Set([
+export const VITEST_VALUE_FLAGS = new Set([
   "-c", "--config", "-t", "--testNamePattern", "--project", "--reporter", "--outputFile",
   "-r", "--root", "--dir", "--mode", "--environment", "--pool", "--maxWorkers", "--minWorkers",
   "--shard", "--bail", "--retry", "--testTimeout", "--hookTimeout", "--exclude", "--merge-reports",

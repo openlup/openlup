@@ -15,7 +15,7 @@
 // in as it; here the suites' owner session is that identity, so this helper
 // grants it LOGIN and changes nothing else.
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -24,6 +24,7 @@ import { Client } from "pg";
 import packagePins from "../../config/ci-postgres-packages.json" with { type: "json" };
 import { imageReference, readCiImage } from "../../scripts/ci-image-pull.mjs";
 import { ensurePackages, INITDB_ARGS, selectPackageFiles, SERVER_FLAGS, packageCacheDir } from "../../scripts/public-ci-pgtap.mjs";
+import { tryLeaseTemplateDatabase } from "./pgTemplateBroker.js";
 import { FAST_POSTGRES_SERVER_FLAGS, runPostgresContainer, waitForPostgresTcpReady, type PostgresContainer, type PostgresContainerDurability, type PostgresContainerSpec } from "./postgresContainer.js";
 
 const exec = promisify(execFile);
@@ -132,4 +133,39 @@ COMMIT;`);
       try { await started.remove(); } finally { rmSync(packages.directory, { recursive: true, force: true }); }
     },
   };
+}
+
+export type ManagedCompatLeaseSpec = Omit<ManagedCompatPostgresSpec, "password"> & { password?: string };
+
+/**
+ * Lease a fresh managed-compat database cloned from the run-scoped Vitest template
+ * broker when available (avoiding per-suite Docker boot, dpkg install, and supabase.sql
+ * bootstrap). When leasing from the broker, the returned `connectionString` carries
+ * the broker's own random synthetic password (any `spec.password` is used only if
+ * falling back to an isolated container), so callers must derive credentials from
+ * `container.connectionString`. Callers must not mutate cluster-wide roles
+ * (CREATE/ALTER/DROP ROLE); suites that mutate cluster roles or require
+ * `durability: "default"` use `runManagedCompatPostgres` directly.
+ */
+export async function leaseManagedCompatPostgres(spec: ManagedCompatLeaseSpec): Promise<PostgresContainer> {
+  if (spec.durability !== "default") {
+    const leased = await tryLeaseTemplateDatabase("managed-compat", spec.name);
+    if (leased) {
+      const parsed = new URL(leased.ownerUrl);
+      return {
+        port: Number(parsed.port || 5432),
+        connectionString: leased.ownerUrl,
+        connectionStringFor: (database: string) => {
+          const url = new URL(leased.ownerUrl);
+          url.pathname = `/${encodeURIComponent(database)}`;
+          return url.toString();
+        },
+        remove: () => leased.release(),
+      };
+    }
+  }
+  return runManagedCompatPostgres({
+    ...spec,
+    password: spec.password ?? randomBytes(16).toString("hex"),
+  });
 }

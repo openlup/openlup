@@ -2158,7 +2158,7 @@ it("preserves first claims and case-free arrivals for an existing directly grant
     } finally {
       await direct.end();
     }
-  });
+  }, { isolated: true });
 }, postgresSetupTimeoutMs);
 
 it("preserves arrival and claim authority for an existing directly granted fulfillment login", async () => {
@@ -2222,7 +2222,7 @@ it("preserves arrival and claim authority for an existing directly granted fulfi
     } finally {
       await direct.end();
     }
-  });
+  }, { isolated: true });
 }, postgresSetupTimeoutMs);
 
 

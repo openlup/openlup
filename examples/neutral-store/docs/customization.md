@@ -246,8 +246,8 @@ profile and each order respectively. Use the existing localized labels.
 
 Sign in on a local PostgreSQL store. Save a payment preference and read it
 again after signing back in. Newsletter controls support reading and withdrawal.
-Keep support and privacy on the configured contact route. The starter has no
-customer intake, ticket status or erasure action there.
+See [Buyer requests and staff access](support.md) for signed-in intake and review.
+Export and erasure require separate execution bindings.
 
 For a paid order, `account.orders` with `orderRef` and `includeItems: true`
 returns sold positions, return decisions and receipt times. Use each item's
@@ -782,12 +782,9 @@ and refuses whitespace, HTML and URL schemes with `starter_support_email_invalid
 nodes, without an email link or form, and links the localized account route.
 
 In the owned React client, open Support & Profile or Privacy while signed in.
-Both show the same plain text contact. Omit `supportEmail` to see the unavailable
-message. Neither panel submits a ticket, requests an export or deletes an account.
-For an existing copy, compare `owned/client/src/account.tsx` with
-`templates/owned-client/unit/src/account.tsx`. Replace the local success handlers
-and their form state with the contact fallback. Preserve any working store intake
-and custom tabs. To undo the contact change, remove the address and reload both tabs.
+Both show the same plain text contact and link to signed-in requests.
+Omitting `supportEmail` removes the contact. Opening the link submits nothing.
+[Check the request history and update an existing copy](support.md).
 
 ## Public origin
 

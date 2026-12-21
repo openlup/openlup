@@ -13,6 +13,7 @@ import { assertCompleteStarter, migrateStarterOwned, proveSettingsDiscovery, pro
   reconcileEditorCustomization, starterEditorPorts, starterSettingsHost, starterUpgradeSnapshot } from "./distribution-cli-proof.ts";
 
 import { proveNeutralStarterConsumer } from "./exact-set-qualification.mjs";
+import { packWorkspaceTarballSync } from "../../tests/helpers/packWorkspaceTarball.ts";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -921,11 +922,13 @@ beforeAll(() => {
   const platform = join(directory, "node_modules/@openlup/platform");
   mkdirSync(platform, { recursive: true });
   mkdirSync(join(directory, "node_modules/.bin"), { recursive: true });
-  // CI-scaled pack share: ~4.31 s.
-  const packed = JSON.parse(execFileSync("npm", ["pack", resolve("packages/platform"), "--ignore-scripts",
-    "--offline", "--json", "--pack-destination", directory], { encoding: "utf8", timeout: 17_250 }));
+  // CI-scaled pack share: ~4.31 s (run-scoped tarball cache hits avoid repacking across suites).
+  const packedTarball = packWorkspaceTarballSync(resolve("packages/platform"), directory, {
+    offline: true,
+    timeoutMs: 17_250,
+  });
   // CI-scaled extraction share: ~1.37 s.
-  execFileSync("tar", ["-xzf", join(directory, packed[0].filename), "-C", platform, "--strip-components=1"], { timeout: 5_500 });
+  execFileSync("tar", ["-xzf", packedTarball, "-C", platform, "--strip-components=1"], { timeout: 5_500 });
   for (const dependency of ["zod", "@openlup/core", "@openlup/outbox"]) {
     const target = join(directory, "node_modules", dependency);
     rmSync(target, { recursive: true, force: true });

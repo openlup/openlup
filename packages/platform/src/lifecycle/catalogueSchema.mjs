@@ -1,5 +1,5 @@
 export async function runCatalogueSchema(emit) {
-  // eslint-disable-next-line no-restricted-syntax -- the installed CLI reads its private report module
+  // eslint-disable-next-line openlup/import-boundaries -- the installed CLI reads its private report module
   const { describeCatalogueSchema } = await import("#catalog/schema");
   const report = describeCatalogueSchema();
   const table = ["Name          Describes",

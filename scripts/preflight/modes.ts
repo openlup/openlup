@@ -1,3 +1,5 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { env as processEnvironment } from "node:process";
 
 import { carrierLocale, carrierNpmCli, carrierPlan, readReportOwners } from "../agent-review-landing.mjs";
@@ -37,8 +39,10 @@ import {
   executeAsync,
   git,
   parseNameStatus,
+  preflightConcurrency,
   publicationBaseArgs,
   readForkChanges,
+  runBounded,
   runCheckWaves,
 } from "./exec.ts";
 import { checkMigrationManifestAndInventory, inventory, migrationManifestGuard } from "./inventory.ts";
@@ -118,7 +122,70 @@ export async function fastPreflight(now: Date, started: number, timings: CheckTi
     if (forkError) throw new Error(forkError);
     return fastChanges();
   };
-  // Wave 1: read-only checks run concurrently; buffered results emit in canonical order.
+  // Wave 1: read-only checks run with bounded concurrency; buffered results emit in canonical order.
+  const wave1Specs: ReadonlyArray<readonly [string, () => Promise<CheckResult | CheckResult[]> | CheckResult | CheckResult[]]> = [
+    ["merge-clean", async () => {
+      const stackBase = processEnvironment.OPENLUP_STACK_BASE;
+      if (stackBase !== undefined && STACK_BASE_SHA.test(stackBase)
+        && (await executeAsync("git", ["merge-base", "--is-ancestor", stackBase, "HEAD"])).code === 0
+        && (await executeAsync("git", ["merge-base", "--is-ancestor", stackBase, "origin/main"])).code === 1) {
+        return { check: "merge-clean", status: "SKIP", detail: "unlanded OPENLUP_STACK_BASE; merge-tree skipped" };
+      }
+      return command("merge-clean", "git", ["merge-tree", "--write-tree", "origin/main", "HEAD"]);
+    }],
+    ["neutrality", () => neutrality(requireFork())],
+    ["ui-neutrality", () => command("ui-neutrality", process.execPath, ["--experimental-strip-types", "packages/ui/smoke/neutrality.ts"])],
+    ["ast-grep", () => astGrep(offlineNpm)],
+    ["ast-grep-hygiene", () => astGrepHygiene(offlineNpm)],
+    ["eslint-changed", () => eslintChanged(requireChanges(), offlineNpm)],
+    ["client-secret-boundary", () => runTriggeredGuard(
+      "client-secret-boundary", requireChanges(), CLIENT_SECRET_BOUNDARY_TRIGGER,
+      ["--experimental-strip-types", "scripts/check-client-secret-boundary.ts"],
+      "no client-secret-boundary inputs changed", offlineNpm,
+    )],
+    ["site-routes", () => runTriggeredGuard(
+      "site-routes", requireChanges(), SITE_ROUTES_TRIGGER,
+      ["scripts/site-routes.mjs", "--public-reference"],
+      "no site route inputs changed", offlineNpm,
+    )],
+    ["publication", async () => {
+      const npmCli = carrierNpmCli(npmInvocation);
+      const result = await command("publication", process.execPath, [npmCli, "run", "oss:published-tree", "--", "--self-check",
+        ...publicationBaseArgs(requireFork),
+      ], offlineNpm);
+      const missing = result.notes?.find(line => /materialized output inventory mismatch .*; extra (?!none\))/u.test(line));
+      if (missing) result.detail = `${missing}. Add the reviewed classification in config/openlup-publication-catalog.json.`;
+      return result;
+    }],
+    ["migration projection", () => {
+      if (!clean) return { check: "migration projection", status: "SKIP", detail: "clean committed checkout required" };
+      const errors = checkMigrationManifestAndInventory(process.cwd());
+      return { check: "migration projection", status: errors.length ? "FAIL" : "PASS", detail: errors[0] ?? "fresh", notes: errors };
+    }],
+    ["fragments", () => fragments(requireChanges())],
+    ["settings-candidates", () => settingsCandidateGuard(requireFork(), requireChanges(), new Set(), "HEAD")],
+    ["test-lines", () => {
+      const added = changedTestLines(requireFork(), requireChanges(), new Set(), "HEAD");
+      return [...testLineChecks(added, now), testChangeCheck(removedTestLines(requireFork(), requireChanges(), new Set(), "HEAD"), added)];
+    }],
+    ["gitleaks", () => gitleaks(requireFork(), [])],
+    ["guide-check", () => requireChanges().some(({ path }) => GUIDE_TRIGGER.test(path))
+      ? command("guide-check", process.execPath, ["--experimental-strip-types", "packages/core/scripts/documentation-contract.ts", "--check-guide", "packages/core"], offlineNpm)
+      : { check: "guide-check", status: "SKIP", detail: "no guide or rule files changed" }],
+    ["package-manifest", () => requireChanges().some(({ path }) => PACKAGE_MANIFEST_TRIGGER.test(path))
+      ? command("package-manifest", "npm", ["run", "packages:check", "--", "--manifest-only"], offlineNpm)
+      : { check: "package-manifest", status: "SKIP", detail: "no package manifests or config/openlup-packages.json changed" }],
+    ["dco", () => {
+      const upstream = git(["rev-parse", "origin/main"], "stdout").trim();
+      const commits = readCommits(process.cwd(), upstream, head);
+      const { missing } = signOffVerdict(commits);
+      return {
+        check: "dco",
+        status: missing.length ? "FAIL" : "PASS",
+        detail: `missing Signed-off-by on ${missing.map(({ sha }) => sha.slice(0, 12)).join(", ")}`,
+      };
+    }],
+  ];
   const [
     mergeCleanEntry,
     neutralityEntry,
@@ -137,69 +204,7 @@ export async function fastPreflight(now: Date, started: number, timings: CheckTi
     guideCheckEntry,
     packageManifestEntry,
     dcoEntry,
-  ] = await Promise.all([
-    runTimedCheck("merge-clean", async () => {
-      const stackBase = processEnvironment.OPENLUP_STACK_BASE;
-      if (stackBase !== undefined && STACK_BASE_SHA.test(stackBase)
-        && (await executeAsync("git", ["merge-base", "--is-ancestor", stackBase, "HEAD"])).code === 0
-        && (await executeAsync("git", ["merge-base", "--is-ancestor", stackBase, "origin/main"])).code === 1) {
-        return { check: "merge-clean", status: "SKIP", detail: "unlanded OPENLUP_STACK_BASE; merge-tree skipped" };
-      }
-      return command("merge-clean", "git", ["merge-tree", "--write-tree", "origin/main", "HEAD"]);
-    }),
-    runTimedCheck("neutrality", () => neutrality(requireFork())),
-    runTimedCheck("ui-neutrality", () => command("ui-neutrality", process.execPath, ["--experimental-strip-types", "packages/ui/smoke/neutrality.ts"])),
-    runTimedCheck("ast-grep", () => astGrep(offlineNpm)),
-    runTimedCheck("ast-grep-hygiene", () => astGrepHygiene(offlineNpm)),
-    runTimedCheck("eslint-changed", () => eslintChanged(requireChanges(), offlineNpm)),
-    runTimedCheck("client-secret-boundary", () => runTriggeredGuard(
-      "client-secret-boundary", requireChanges(), CLIENT_SECRET_BOUNDARY_TRIGGER,
-      ["--experimental-strip-types", "scripts/check-client-secret-boundary.ts"],
-      "no client-secret-boundary inputs changed", offlineNpm,
-    )),
-    runTimedCheck("site-routes", () => runTriggeredGuard(
-      "site-routes", requireChanges(), SITE_ROUTES_TRIGGER,
-      ["scripts/site-routes.mjs", "--public-reference"],
-      "no site route inputs changed", offlineNpm,
-    )),
-    runTimedCheck("publication", async () => {
-      const npmCli = carrierNpmCli(npmInvocation);
-      const result = await command("publication", process.execPath, [npmCli, "run", "oss:published-tree", "--", "--self-check",
-        ...publicationBaseArgs(requireFork),
-      ], offlineNpm);
-      const missing = result.notes?.find(line => /materialized output inventory mismatch .*; extra (?!none\))/u.test(line));
-      if (missing) result.detail = `${missing}. Add the reviewed classification in config/openlup-publication-catalog.json.`;
-      return result;
-    }),
-    runTimedCheck("migration projection", () => {
-      if (!clean) return { check: "migration projection", status: "SKIP", detail: "clean committed checkout required" };
-      const errors = checkMigrationManifestAndInventory(process.cwd());
-      return { check: "migration projection", status: errors.length ? "FAIL" : "PASS", detail: errors[0] ?? "fresh", notes: errors };
-    }),
-    runTimedCheck("fragments", () => fragments(requireChanges())),
-    runTimedCheck("settings-candidates", () => settingsCandidateGuard(requireFork(), requireChanges(), new Set(), "HEAD")),
-    runTimedCheck("test-lines", () => {
-      const added = changedTestLines(requireFork(), requireChanges(), new Set(), "HEAD");
-      return [...testLineChecks(added, now), testChangeCheck(removedTestLines(requireFork(), requireChanges(), new Set(), "HEAD"), added)];
-    }),
-    runTimedCheck("gitleaks", () => gitleaks(requireFork(), [])),
-    runTimedCheck("guide-check", () => requireChanges().some(({ path }) => GUIDE_TRIGGER.test(path))
-      ? command("guide-check", process.execPath, ["--experimental-strip-types", "packages/core/scripts/documentation-contract.ts", "--check-guide", "packages/core"], offlineNpm)
-      : { check: "guide-check", status: "SKIP", detail: "no guide or rule files changed" }),
-    runTimedCheck("package-manifest", () => requireChanges().some(({ path }) => PACKAGE_MANIFEST_TRIGGER.test(path))
-      ? command("package-manifest", "npm", ["run", "packages:check", "--", "--manifest-only"], offlineNpm)
-      : { check: "package-manifest", status: "SKIP", detail: "no package manifests or config/openlup-packages.json changed" }),
-    runTimedCheck("dco", () => {
-      const upstream = git(["rev-parse", "origin/main"], "stdout").trim();
-      const commits = readCommits(process.cwd(), upstream, head);
-      const { missing } = signOffVerdict(commits);
-      return {
-        check: "dco",
-        status: missing.length ? "FAIL" : "PASS",
-        detail: `missing Signed-off-by on ${missing.map(({ sha }) => sha.slice(0, 12)).join(", ")}`,
-      };
-    }),
-  ]);
+  ] = await runBounded(wave1Specs, preflightConcurrency(), ([name, work]) => runTimedCheck(name, work));
   // Wave 2: carrier builds mutate packages/*/dist/, so run after Wave 1 finishes.
   const carriersEntry = await runTimedCheck("carriers", carrierChecks);
 
@@ -258,6 +263,52 @@ export async function areaPreflight(started: number, timings: CheckTiming[], too
   }]);
 }
 
+export const PREFLIGHT_AFFECTED_RECEIPT_PATH = ".context/scratch/preflight-affected-receipt.json";
+
+type CleanReceiptSnapshot = { head: string; tree: string; mergeBase: string };
+
+function captureCleanReceiptSnapshot(base: string): CleanReceiptSnapshot | null {
+  if (processEnvironment.OPENLUP_STACK_BASE !== undefined) return null;
+  try {
+    if (git(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"], "stdout") !== "") return null;
+    const head = git(["rev-parse", "HEAD"], "stdout").trim().toLowerCase();
+    const tree = git(["rev-parse", "HEAD^{tree}"], "stdout").trim().toLowerCase();
+    const mergeBase = base.trim().toLowerCase();
+    if (!STACK_BASE_SHA.test(head) || !STACK_BASE_SHA.test(tree) || !STACK_BASE_SHA.test(mergeBase)) return null;
+    return { head, tree, mergeBase };
+  } catch {
+    return null;
+  }
+}
+
+function writeCleanAffectedReceipt(initial: CleanReceiptSnapshot | null, base: string, now: Date): void {
+  if (!initial) return;
+  try {
+    const finalSnapshot = captureCleanReceiptSnapshot(base);
+    if (
+      !finalSnapshot
+      || finalSnapshot.head !== initial.head
+      || finalSnapshot.tree !== initial.tree
+      || finalSnapshot.mergeBase !== initial.mergeBase
+    ) {
+      return;
+    }
+    const target = resolve(PREFLIGHT_AFFECTED_RECEIPT_PATH);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, `${JSON.stringify({
+      schemaVersion: 1,
+      head: finalSnapshot.head,
+      tree: finalSnapshot.tree,
+      mergeBase: finalSnapshot.mergeBase,
+      affected: true,
+      clean: true,
+      at: now.toISOString(),
+    }, null, 2)}\n`);
+  } catch {
+    // Receipt persistence is a local optimization; never fail a passing preflight.
+  }
+}
+
 export async function defaultPreflight(
   now: Date,
   started: number,
@@ -273,10 +324,11 @@ export async function defaultPreflight(
     return 1;
   }
   const { base, untrackedPaths, changes } = fork;
+  const initialReceiptSnapshot = affected ? captureCleanReceiptSnapshot(base) : null;
   let selection: TestSelection | undefined;
   let built = false;
   let typecheckPassed = false;
-  return runCheckWaves(started, timings, toolchain, [
+  const exitCode = await runCheckWaves(started, timings, toolchain, [
     {
       parallel: true,
       checks: [
@@ -321,8 +373,11 @@ export async function defaultPreflight(
       ],
     },
     // Wave 2b: read-only non-Docker typechecks run concurrently once dist/ is built.
+    // Skip expensive typechecks when Wave 1 already failed, while keeping the
+    // dedicated `package build` skip message when only the build failed.
     {
       parallel: true,
+      skipOnPriorFailure: (priorFailed) => priorFailed.some((check) => check !== "package build" && check !== "test discovery"),
       checks: [
         ["typecheck", async () => {
           if (!built) return { check: "typecheck", status: "SKIP", detail: "package build (npm run prelint) failed" };
@@ -357,4 +412,6 @@ export async function defaultPreflight(
       ],
     },
   ]);
+  if (exitCode === 0 && affected) writeCleanAffectedReceipt(initialReceiptSnapshot, base, now);
+  return exitCode;
 }

@@ -7,19 +7,25 @@ import { env as processEnvironment } from "node:process";
 import path from "path";
 import { flatTestTimeoutMs, type DurationSections } from "./scripts/ci-vitest-duration-keys.ts";
 import { WeightedSequencer } from "./scripts/ci-vitest-sequencer.ts";
+import { GIT_FIXTURE_SUITES } from "./scripts/ci-vitest-shard.mjs";
 import { hasTargetedTestArgs } from "./scripts/disposable-docker.mjs";
 
 // The wrapper pins only its own child; a nested invocation gets a new identity.
 const disposableRunKey = Symbol.for("openlup.disposable.run");
 const disposableWrappedKey = Symbol.for("openlup.disposable.wrapped");
 const disposableTargetedKey = Symbol.for("openlup.disposable.targeted");
+const fastUnitKey = Symbol.for("openlup.vitest.fastUnit");
+process[fastUnitKey] ??= processEnvironment.OPENLUP_VITEST_FAST_UNIT === "1";
+delete processEnvironment.OPENLUP_VITEST_FAST_UNIT;
+const isFastUnitRun = Boolean(process[fastUnitKey]);
 process[disposableWrappedKey] ??= Boolean(processEnvironment.OPENLUP_DISPOSABLE_RUN_FROM_WRAPPER);
-process[disposableTargetedKey] ??= hasTargetedTestArgs(process.argv.slice(2));
+process[disposableTargetedKey] ??= isFastUnitRun || hasTargetedTestArgs(process.argv.slice(2));
 process[disposableRunKey] ??= processEnvironment.OPENLUP_DISPOSABLE_RUN_FROM_WRAPPER ?? randomUUID();
 processEnvironment.OPENLUP_DISPOSABLE_RUN = process[disposableRunKey];
 delete processEnvironment.OPENLUP_DISPOSABLE_RUN_FROM_WRAPPER;
 
 const isCoverageRun = process.argv.includes("--coverage");
+const hasBailFlag = process.argv.some((arg) => arg === "--bail" || arg.startsWith("--bail="));
 const isCoverageShard = process.env.VITEST_COVERAGE_SHARD === "1";
 const useSerialCoverage = isCoverageRun && process.env.VITEST_COVERAGE_SERIAL === "1";
 const isHostedCi = process.env.CI === "true";
@@ -69,6 +75,37 @@ function readExactExclusions(): string[] {
 }
 
 const exactExclusions = readExactExclusions();
+// Suites that manage Docker containers/volumes using `${process.pid}`-scoped names
+// require OS-process isolation (`pool: "forks"`) so sibling workers never collide,
+// and are excluded from the Docker-free `npm run test:unit` fast profile.
+const DOCKER_REQUIRING_ROOT_SUITES = [
+  "tests/postgres/**/*.{test,spec}.ts",
+  "server/adapters/s3/objectStorageConformance.test.ts",
+  "server/runtime/communications/marketingPostgresHost.test.ts",
+  "tests/platform/channels/channelConsumer.test.ts",
+  "tests/platform/inventory/inventoryConsumer.test.ts",
+  "scripts/packages/outbox-consumer-proof.test.ts",
+] as const;
+// Suites that call worker_threads-unsupported Node APIs (`process.chdir` or
+// `process.umask`), mutate process-wide `TZ` (Node.js worker_threads ignore
+// dynamic `TZ` environment tzset() updates), or rely on per-process
+// `${process.pid}` Docker container names stay on the `forks` pool while the
+// remaining ~2,380 root suites run on `threads`.
+const NODE_FORKS_COMPAT_FILES = [
+  ...DOCKER_REQUIRING_ROOT_SUITES,
+  "packages/platform/test/account-support/accountReadModels.test.ts",
+  "packages/platform/test/lifecycle/appUpgrade.test.ts",
+  "packages/platform/test/subscriptions/cancelOfferPolicy.test.ts",
+  "scripts/agent-review-derived-carriers.test.ts",
+  "scripts/preflight.test.ts",
+] as const;
+const FAST_UNIT_EXCLUDES = isFastUnitRun
+  ? [
+      ...DOCKER_REQUIRING_ROOT_SUITES,
+      "tests/postgres/**/*.{test,spec}.tsx",
+      ...GIT_FIXTURE_SUITES,
+    ]
+  : [];
 
 // Local runs default to 37.5% of cores, which is 6 of 16 on the measured host.
 // That keeps overlapping runs on one shared machine and Docker engine
@@ -85,7 +122,6 @@ const localWorkerCap =
   process.env.VITEST_MAX_WORKERS ?? (isHostedCi ? undefined : "37.5%");
 
 export default defineConfig({
-  plugins: [react()],
   build: {
     outDir: buildOutDir,
   },
@@ -116,7 +152,8 @@ export default defineConfig({
     // path on hosted runners.
     fileParallelism: useSerialCoverage ? false : undefined,
     maxWorkers: useSerialCoverage ? 1 : useCiCoverageWorkers ? 2 : localWorkerCap,
-    sequence: {
+    pool: "threads",
+    sequence: isFastUnitRun || hasBailFlag ? undefined : {
       sequencer: WeightedSequencer,
     },
     projects: [
@@ -146,6 +183,8 @@ export default defineConfig({
           ],
           exclude: [
             ...exactExclusions,
+            ...FAST_UNIT_EXCLUDES,
+            ...NODE_FORKS_COMPAT_FILES,
             "**/node_modules/**",
             "src/components/**",
             "src/hooks/**",
@@ -155,6 +194,17 @@ export default defineConfig({
       },
       {
         extends: true,
+        test: {
+          name: "node-forks",
+          environment: "node",
+          pool: "forks",
+          include: [...NODE_FORKS_COMPAT_FILES],
+          exclude: [...exactExclusions, ...FAST_UNIT_EXCLUDES],
+        },
+      },
+      {
+        extends: true,
+        plugins: [react()],
         test: {
           name: "dom",
           environment: "jsdom",
@@ -170,7 +220,7 @@ export default defineConfig({
           ],
           // Spelled out only so the exact exclusions above can be appended; the
           // rest is Vitest's own default, which this project used implicitly.
-          exclude: [...defaultExclude, ...exactExclusions],
+          exclude: [...defaultExclude, ...exactExclusions, ...FAST_UNIT_EXCLUDES],
         },
       },
     ],

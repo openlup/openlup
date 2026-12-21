@@ -7,6 +7,7 @@ import { generateExactSetReleaseBom, generateReleaseBom } from "./generate-relea
 import { readCiImage } from "../ci-image-pull.mjs";
 import { readToolchainPins } from "../local-toolchain.mjs";
 import { qualifyReleasedSet } from "./exact-set-qualification.mjs";
+import { packWorkspaceTarballsSync } from "../../tests/helpers/packWorkspaceTarball.ts";
 
 const roots: string[] = [];
 afterEach(() => { vi.unstubAllEnvs(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -187,10 +188,13 @@ describe("release-set BOM", () => {
     const inventory = JSON.parse(readFileSync(join(root, "config/openlup-packages.json"), "utf8")) as { packages: { name: string; directory: string; publish: boolean }[] };
     const packages = inventory.packages.filter(pkg => pkg.publish);
     expect(packages.length).toBeGreaterThan(0);
-    for (const pkg of packages) {
-      const output = execFileSync("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", packs], { cwd: join(root, pkg.directory), encoding: "utf8", timeout: 60_000, maxBuffer: 8 * 1024 * 1024 });
-      const [artifact] = JSON.parse(output) as { filename: string }[];
-      const path = join(packs, artifact!.filename);
+    const packedPaths = packWorkspaceTarballsSync(
+      packages.map(pkg => join(root, pkg.directory)),
+      packs,
+      { timeoutMs: 60_000 },
+    );
+    for (const [index, pkg] of packages.entries()) {
+      const path = packedPaths[index]!;
       reject(pkg.name, execFileSync("tar", ["-tzf", path], { timeout: 60_000, maxBuffer: 32 * 1024 * 1024 }));
       reject(pkg.name, execFileSync("tar", ["-xOf", path], { timeout: 60_000, maxBuffer: 32 * 1024 * 1024 }));
     }

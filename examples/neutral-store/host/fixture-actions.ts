@@ -829,6 +829,8 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   actions['operator.returnRecordReceipt'] = async () => refused('starter_return_receive_unavailable');
   actions['operator.returnIssueRefund'] = async payload => { fxReturnStatus = 'refund_recorded'; return success({ returnRequestId: String(payload.returnRef), status: 'refund_recorded', refundedAmountMinor: Number(payload.amountMinor ?? fxUnitMinor) }); };
 
+  actions['operator.commsHistory'] = async () => success({ items: [] });
+  actions['operator.commsCopy'] = async () => refused('starter_outbox_read_only');
   actions['operator.commsPreview'] = async () => refused('starter_template_preview_unavailable');
   actions['operator.commsOutboxList'] = async () => success({ items: [{ outboxId: fxOutbox1, eventType: 'order.paid', status: 'failed', attempts: 1, lastError: 'smtp_timeout', createdAt: fxIso(-1) }] });
   actions['operator.commsOutboxReplay'] = async () => refused('starter_outbox_read_only');

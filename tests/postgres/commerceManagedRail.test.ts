@@ -10,7 +10,7 @@ import { createSupabaseConfiguratorIntentPersistencePort } from "../../server/ad
 import type { CheckoutCommandV1 } from "../../src/domains/commerce/checkoutCommandContracts.js";
 import { assertManagedCommerceForward, readReviewedForwardRegistry, sqlStatements } from "../../scripts/reviewed-platform-forward.js";
 import { closePostgres, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, waitForPostgresTcpReady, type PostgresContainer } from "../helpers/postgresContainer.js";
-import { runManagedCompatPostgres } from "../helpers/managedCompatPostgres.js";
+import { leaseManagedCompatPostgres } from "../helpers/managedCompatPostgres.js";
 
 import { assertManagedAcquisition } from "./reviewedBatchCatalog.js";
 
@@ -24,7 +24,7 @@ let container: PostgresContainer | undefined;
 let pool: Pool;
 let db: PoolClient;
 beforeAll(async () => {
-  container = await runManagedCompatPostgres({ name: `commerce-managed-${process.pid}`, password: "synthetic-conformance" });
+  container = await leaseManagedCompatPostgres({ name: `commerce-managed-${process.pid}`, password: "synthetic-conformance" });
   expect(await waitForPostgresTcpReady(container.connectionString)).toBe(true);
   pool = new Pool({ connectionString: container.connectionString.replace("postgres://postgres:", "postgres://supabase_admin:"), max: 1,
     connectionTimeoutMillis: 5_000, query_timeout: 120_000 });

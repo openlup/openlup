@@ -35,14 +35,15 @@ let baselineExtractedPromise: Promise<string> | undefined;
 async function copyBaselineExtracted(target: string): Promise<void> {
   if (!baselineExtractedPromise) {
     baselineExtractedPromise = (async () => {
-      await mkdir(dirname(scratch), { recursive: true });
-      const dir = await mkdtemp(resolve(dirname(scratch), 'extract-baseline-'));
+      let dir: string | undefined;
       try {
+        await mkdir(dirname(scratch), { recursive: true });
+        dir = await mkdtemp(resolve(dirname(scratch), 'extract-baseline-'));
         await execFileAsync(process.execPath, ['extract.mjs', dir], { cwd: root });
         return dir;
       } catch (error) {
         baselineExtractedPromise = undefined;
-        await rm(dir, { recursive: true, force: true });
+        if (dir) await rm(dir, { recursive: true, force: true });
         throw error;
       }
     })();
@@ -600,13 +601,28 @@ async function withExtractedMarket<Children>(locale: 'pl' | 'en', check: (target
   } finally { await rm(target, { recursive: true, force: true }); }
 }
 
+describe('concurrent extracted market typecheck proofs', { concurrency: 2 }, () => {
 test('a Polish-only owned market typechecks the extracted starter', () => withExtractedMarket('pl', async target => {
   const client = resolve(target, 'owned/client/src');
   await mkdir(client, { recursive: true });
   await writeFile(resolve(client, 'main.tsx'), 'export const page = <main />;');
   // Reuse the source checkout's dependencies; extraction needs no new installation.
-  execFileSync('npm', ['run', 'typecheck'], { cwd: target, encoding: 'utf8', stdio: 'pipe' });
+  await execFileAsync('npm', ['run', 'typecheck'], { cwd: target, encoding: 'utf8' });
 }));
+
+test('scaffolded client source typechecks cleanly against generated client types', () => withExtractedMarket('pl', checkScaffoldedClient));
+
+test('an English-only market typechecks the managed and scaffolded checkout with only English copy required', () => withExtractedMarket('en', async target => {
+  await writeFile(resolve(target, 'owned/checkout-copy.ts'), `import type { Locale, Localized } from '../shared/locales.ts';
+const heading: Localized = { en: 'Checkout' };
+export function checkoutLabel(locale: Locale): ['en', string] {
+  return [locale, heading.en];
+}
+`);
+  await execFileAsync('npm', ['run', 'typecheck'], { cwd: target, encoding: 'utf8' });
+  await checkScaffoldedClient(target);
+}));
+});
 
 async function withScaffold(check: (target: string, run: (...args: string[]) => SpawnSyncReturns<string>) => Promise<void>) {
   const target = await realpath(await mkdtemp(resolve(tmpdir(), 'scaffold-')));
@@ -677,39 +693,32 @@ async function checkScaffoldedClient(target: string) {
   const local = JSON.parse(await readFile(cases, 'utf8'));
   local.profiles[Object.keys(local.profiles)[0]].cases[0].id = 'merchant-owned';
   await writeFile(cases, JSON.stringify(local));
-  const scaffold = spawnSync('./lifecycle', ['scaffold', 'client'], { cwd: target, encoding: 'utf8' });
-  assert.equal(scaffold.status, 0, scaffold.stderr);
+  await execFileAsync('./lifecycle', ['scaffold', 'client'], { cwd: target, encoding: 'utf8' });
   const tsc = resolve(dirname(fileURLToPath(import.meta.resolve('typescript/package.json'))), 'bin/tsc');
-  const declarations = spawnSync(process.execPath, [tsc, '-p', 'tsconfig.client-types.json'], { cwd: target, encoding: 'utf8' });
-  assert.equal(declarations.status, 0, declarations.stderr + declarations.stdout);
+  await execFileAsync(process.execPath, [tsc, '-p', 'tsconfig.client-types.json'], { cwd: target, encoding: 'utf8' });
   assert.deepEqual(await readFile(spec), managed);
   assert.equal(await readFile(cases, 'utf8'), JSON.stringify(local));
-  const typecheck = () => spawnSync(process.execPath, [tsc, '--noEmit', '-p', 'owned/client/tsconfig.json'], { cwd: target, encoding: 'utf8' });
+  const typecheck = async () => {
+    try {
+      const { stdout, stderr } = await execFileAsync(process.execPath, [tsc, '--noEmit', '-p', 'owned/client/tsconfig.json'], { cwd: target, encoding: 'utf8' });
+      return { status: 0, stdout, stderr };
+    } catch (error) {
+      const failed = error as { code?: number | string; status?: number; stdout?: string; stderr?: string };
+      return { status: typeof failed.code === 'number' ? failed.code : (failed.status ?? 1), stdout: failed.stdout ?? '', stderr: failed.stderr ?? '' };
+    }
+  };
   // Simulate a copied client that still narrows a saved selection to the legacy cart.
   const path = resolve(target, 'owned/client/src/cart.tsx');
   const current = await readFile(path, 'utf8');
   await writeFile(path, current.replace('type CheckoutSelection,', 'type Cart, type CheckoutSelection,')
     .replace('cart: CheckoutSelection;', 'cart: Cart;'));
-  const stale = typecheck();
+  const stale = await typecheck();
   assert.equal(stale.status, 2, stale.stderr + stale.stdout);
   assert.match(stale.stdout, /cart\.tsx.*TS2322:.*CheckoutSelection.*Cart/u);
   await writeFile(path, current);
-  const check = typecheck();
+  const check = await typecheck();
   assert.equal(check.status, 0, check.stderr + check.stdout);
 }
-
-test('scaffolded client source typechecks cleanly against generated client types', () => withExtractedMarket('pl', checkScaffoldedClient));
-
-test('an English-only market typechecks the managed and scaffolded checkout with only English copy required', () => withExtractedMarket('en', async target => {
-  await writeFile(resolve(target, 'owned/checkout-copy.ts'), `import type { Locale, Localized } from '../shared/locales.ts';
-const heading: Localized = { en: 'Checkout' };
-export function checkoutLabel(locale: Locale): ['en', string] {
-  return [locale, heading.en];
-}
-`);
-  await execFileAsync('npm', ['run', 'typecheck'], { cwd: target, encoding: 'utf8' });
-  await checkScaffoldedClient(target);
-}));
 
 test('scaffold creates a complete declaration when the proof file is absent', () => withScaffold(async (target, run) => {
   const path = resolve(target, 'owned/storefront-proof.json');
@@ -1392,7 +1401,11 @@ async function releasedFixture() {
     execFileSync(process.execPath, [resolve(root, 'extract.mjs'), resolve(directory, target), ...flags], { cwd: root, stdio: 'pipe' });
     return resolve(directory, target);
   };
-  return { directory, source, names, version, revision, application, ownership, manifest, lock, put, args, run };
+  const runAsync = async (target = 'app', flags = args) => {
+    await execFileAsync(process.execPath, [resolve(root, 'extract.mjs'), resolve(directory, target), ...flags], { cwd: root });
+    return resolve(directory, target);
+  };
+  return { directory, source, names, version, revision, application, ownership, manifest, lock, put, args, run, runAsync };
 }
 
 test('manifests without managed edit routes retain historical extraction bytes and identity', async () => {
@@ -1646,15 +1659,17 @@ const refusals: [string, (f: ReleaseFixture) => Promise<unknown> | void, string?
       await f.put('lock.json', f.lock);
     }, 'node_modules/alias'] as [string, (f: ReleaseFixture) => Promise<void>, string]),
 ];
-for (const [index, [code, mutate, detail, label]] of refusals.entries()) test(`released extraction refuses ${code} (${label ?? index + 1})`, async () => {
-  const f = await releasedFixture();
-  try {
-    await mutate(f);
-    assert.throws(() => f.run(), error => {
-      const message = String((error as { stderr?: Buffer }).stderr);
-      return message.includes(`starter_release_${code}`) && (!detail || message.includes(detail));
-    });
-  } finally { await rm(f.directory, { recursive: true, force: true }); }
+describe('concurrent released extraction refusals', { concurrency: 4 }, () => {
+  for (const [index, [code, mutate, detail, label]] of refusals.entries()) test(`released extraction refuses ${code} (${label ?? index + 1})`, async () => {
+    const f = await releasedFixture();
+    try {
+      await mutate(f);
+      await assert.rejects(() => f.runAsync(), error => {
+        const message = String((error as { stderr?: Buffer | string }).stderr);
+        return message.includes(`starter_release_${code}`) && (!detail || message.includes(detail));
+      });
+    } finally { await rm(f.directory, { recursive: true, force: true }); }
+  });
 });
 
 test('an alias cannot replace the canonical entry and is forbidden even alongside it', async () => {

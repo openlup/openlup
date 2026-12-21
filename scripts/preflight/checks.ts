@@ -1,5 +1,5 @@
 import { type SpawnOptions } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { env as processEnvironment } from "node:process";
@@ -489,7 +489,7 @@ export async function hostedTests(selection: TestSelection | undefined, built: b
     ["scripts/test-hosted.mjs", ...(built ? ["--skip-pretest"] : []), ...files],
     fullAffected ? undefined : { timeout: HOSTED_TESTS_LOCAL_TIMEOUT_MS },
   );
-  return hostedTestsVerdict(files, result, affectedMeta);
+  return hostedTestsVerdict(files, result, affectedMeta, true);
 }
 
 /** Skipped and todo cases in Vitest's `Tests` summary lines. */
@@ -497,27 +497,59 @@ export const skippedCases = (output: string): number =>
   [...output.matchAll(/^\s*Tests\s+(.*)$/gmu)].reduce((sum, [, summary]) =>
     sum + [...summary.matchAll(/(\d+) (?:skipped|todo)\b/gu)].reduce((count, [, value]) => count + Number(value), 0), 0);
 
+export const HOSTED_TESTS_LOG_PATH = ".context/scratch/preflight-hosted-tests.log";
+
+function persistHostedFailureLog(output: string): string | null {
+  if (!output.trim()) return null;
+  try {
+    const target = resolve(HOSTED_TESTS_LOG_PATH);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, output);
+    return HOSTED_TESTS_LOG_PATH;
+  } catch {
+    return null;
+  }
+}
+
+export function formatHostedFailureNotes(output: string, logPath: string | null): string[] {
+  const lines = output.split(/\r?\n/u).filter((line) => line.trim());
+  const failLines = lines.filter((line) => /^\s*(?:FAIL\b|×\s|❯\s|AssertionError:|Error:|TypeError:)/u.test(line));
+  const summary: string[] = [];
+  if (logPath) summary.push(`full hosted-tests output saved to ${logPath}`);
+  const seen = new Set<string>(summary);
+  for (const line of failLines.slice(0, 15)) {
+    if (!seen.has(line)) { seen.add(line); summary.push(line); }
+  }
+  for (const line of tail(output, 20)) {
+    if (!seen.has(line)) { seen.add(line); summary.push(line); }
+  }
+  return summary.slice(0, 35);
+}
+
 export function hostedTestsVerdict(
   files: readonly string[],
   result: Pick<Outcome, "code" | "output" | "seconds" | "timedOut">,
   meta?: AffectedSelectionMeta,
+  persistLog = false,
 ): CheckResult {
   if (result.timedOut) {
+    const logPath = persistLog ? persistHostedFailureLog(result.output) : null;
     return {
       check: "hosted tests",
       status: "FAIL",
       detail: `host/timeout anomaly: hosted tests exceeded the ${HOSTED_TESTS_LOCAL_TIMEOUT_MS / 60_000}-min local ceiling (${files.length} file(s)) — stop, inspect Docker/host load or isolate one file with \`npm run test:hosted -- <file>\`; do NOT retry the full batch or raise the timeout`,
-      notes: tail(result.output, 35),
+      notes: formatHostedFailureNotes(result.output, logPath),
     };
   }
   if (result.code !== 0) {
+    const logPath = persistLog ? persistHostedFailureLog(result.output) : null;
     const failedFiles = extractFailedVitestFiles(result.output);
     const detail = files.length <= 3
       ? `npm run test:hosted -- ${files.join(" ")} exited ${result.code ?? "on a signal"}`
       : failedFiles.length > 0
         ? `${failedFiles.length}/${files.length} file(s) failed (exit ${result.code ?? "on a signal"}); isolate with: npm run test:hosted -- ${failedFiles.slice(0, 5).join(" ")}${failedFiles.length > 5 ? ` (+${failedFiles.length - 5} more)` : ""}`
         : `${files.length} file(s) exited ${result.code ?? "on a signal"}; isolate failing file(s) from the log below with: npm run test:hosted -- <failing-file>`;
-    return { check: "hosted tests", status: "FAIL", detail, notes: tail(result.output, 35) };
+    return { check: "hosted tests", status: "FAIL", detail, notes: formatHostedFailureNotes(result.output, logPath) };
   }
   const skipped = skippedCases(result.output);
   if (meta?.narrowed) {

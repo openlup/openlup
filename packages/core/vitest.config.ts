@@ -3,11 +3,12 @@ import { defineConfig } from "vitest/config";
 import { defaultClientConditions, defaultServerConditions } from "vite";
 
 const rawWorkers = processEnvironment.VITEST_MAX_WORKERS?.trim();
+const isHostedCi = processEnvironment.CI === "true";
 const configuredWorkers = rawWorkers && /^[1-9]\d*$/u.test(rawWorkers)
   ? Number(rawWorkers)
   : rawWorkers && /^(?:100|[1-9]\d?)(?:\.\d+)?%$/u.test(rawWorkers)
     ? rawWorkers
-    : undefined;
+    : (isHostedCi ? undefined : "37.5%");
 
 export default defineConfig({
   resolve: {

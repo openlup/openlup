@@ -622,6 +622,11 @@ function runQuoteProof({ configuration, multiSize, ownerUrl, runtimeUrl }: Await
         await refused('checkout.create',{...accepted,cart:{...cart,lines:[{...cart.lines[0],quantity:4}]}},'starter_quote_refresh_required');
         await owner.query("UPDATE public.commerce_promotion_definitions SET definition=jsonb_set(definition,'{applies_to_payload,acquisitionTerms,delivery2DiscountBps}','1300') WHERE promotion_id=$1",[acquisition]);
         await refused('checkout.create',accepted,'starter_quote_refresh_required');
+        const revised=await quote(input);
+        assert.deepEqual(revised.expectedTotal,observed.expectedTotal);
+        assert.notEqual(revised.renewalNotice.renderedDisclosure,observed.renewalNotice.renderedDisclosure);
+        await refused('checkout.create',{...input,...revised.renewalNotice,quoteAcceptance:revised.quoteAcceptance,
+          expectedTotal:revised.expectedTotal,renderedDisclosure:observed.renewalNotice.renderedDisclosure},'subscription_disclosure_mismatch');
         await owner.query("UPDATE public.commerce_promotion_definitions SET definition=jsonb_set(definition,'{applies_to_payload,acquisitionTerms,delivery2DiscountBps}',$1::jsonb) WHERE promotion_id=$2",[JSON.stringify(config.quote.acquisition.delivery2DiscountBps),acquisition]);
         const minimum=config.quote.acquisition.minimumProductPayableMinor;
         config.quote.acquisition.minimumProductPayableMinor=minimum+1;
@@ -1246,15 +1251,28 @@ describe.sequential('installed quote proofs', () => {
           // (a) The exact-total check refuses before anything is written; the same key then creates the only order.
           const exact = 'kept-key-exact@example.test', exactKey = crypto.randomUUID();
           const stale = await review(exact);
+          const effects = async () => (await owner.query(
+            'SELECT (SELECT count(*)::int FROM public.commerce_orders) AS orders,'+
+            '(SELECT count(*)::int FROM public.commerce_order_draft_receipts) AS receipts,'+
+            '(SELECT count(*)::int FROM public.fulfillment_inventory_reservations) AS holds,'+
+            '(SELECT count(*)::int FROM public.commerce_settlement_intents) AS intents')).rows[0];
+          const initial = await effects();
+          const otherCurrency = {...stale,currency:stale.currency==='EUR'?'USD':'EUR'};
+          assert.deepEqual(await action('checkout.create',{...input(exact),expectedTotal:otherCurrency},exactKey),
+            {status:409,body:{ok:false,code:'starter_quote_price_changed'}});
+          assert.deepEqual(await effects(),initial);
           await reprice(137);
           assert.deepEqual(await action('checkout.create',{...input(exact),expectedTotal:stale},exactKey),
             {status:409,body:{ok:false,code:'starter_quote_price_changed'}});
           assert.deepEqual(await orders(exact),[]);
+          assert.deepEqual(await effects(),initial);
           const current = await review(exact);
           assert.notDeepEqual(current,stale);
           const {body:exactCreated} = await action('checkout.create',{...input(exact),expectedTotal:current},reconfirm(exactKey));
           assert.equal(exactCreated.ok,true,exactCreated.code);
           assert.deepEqual(await orders(exact),[exactCreated.value.orderRef]);
+          assert.deepEqual(exactCreated.value.total,current);
+          assert.deepEqual(await effects(),{orders:initial.orders+1,receipts:initial.receipts+1,holds:initial.holds+1,intents:initial.intents+1});
           await reprice(-137);
 
           // (b) The draft writer's price race refuses after admission and creates no order; the same key then creates the only order.
@@ -1287,6 +1305,14 @@ describe.sequential('installed quote proofs', () => {
           const total = await review(lost);
           const {body:first} = await action('checkout.create',{...input(lost),expectedTotal:total},lostKey);
           assert.equal(first.ok,true,first.code);
+          const committed = async () => (await owner.query(
+            'SELECT d.idempotency_key,r.id AS hold,i.id AS intent,i.amount_minor::int AS amount,i.currency_code AS currency,i.channel_key '+
+            'FROM public.commerce_order_draft_receipts d JOIN public.fulfillment_inventory_reservations r ON r.purchase_order_id=d.order_id '+
+            'JOIN public.commerce_settlement_intents i ON i.order_id=d.order_id WHERE d.order_id=$1',[first.value.orderRef])).rows;
+          const original = await committed();
+          assert.equal(original.length,1);
+          assert.deepEqual({amountMinor:original[0].amount,currency:original[0].currency},total);
+          const counts = await effects();
           // The price then changes and the page reviews again: the reconfirmation carries the refreshed total under the same key.
           await reprice(97);
           const refreshed = await review(lost);
@@ -1294,13 +1320,27 @@ describe.sequential('installed quote proofs', () => {
           const {body:reconfirmed} = await action('checkout.create',{...input(lost),expectedTotal:refreshed},reconfirm(lostKey));
           assert.deepEqual(reconfirmed,{ok:false,code:'starter_checkout_changed'});
           assert.deepEqual(await orders(lost),[first.value.orderRef]);
-          await reprice(-97);
+          // Keep the new public price live while the unchanged command recovers its original agreement.
           const {body:repeat} = await action('checkout.create',{...input(lost),expectedTotal:total},reconfirm(lostKey));
           assert.equal(repeat.ok,true,repeat.code);
+          assert.equal(repeat.replayed,true);
           assert.equal(repeat.value.orderRef,first.value.orderRef);
+          assert.deepEqual(repeat.value.total,total);
           const {body:changed} = await action('checkout.create',{...input(lost),city:'Changed',expectedTotal:total},reconfirm(lostKey));
           assert.deepEqual(changed,{ok:false,code:'starter_checkout_changed'});
           assert.deepEqual(await orders(lost),[first.value.orderRef],'a reconfirmation must not create a second order');
+          const other = 'kept-key-new@example.test';
+          const {body:foreign} = await action('checkout.create',{...input(other),expectedTotal:total},lostKey);
+          assert.deepEqual(foreign,{ok:false,code:'starter_checkout_changed'});
+          assert.deepEqual(await orders(other),[]);
+          assert.deepEqual(await committed(),original);
+          assert.deepEqual(await effects(),counts);
+          const {body:fresh} = await action('checkout.create',{...input(other),expectedTotal:refreshed});
+          assert.equal(fresh.ok,true,fresh.code);
+          assert.notEqual(fresh.value.orderRef,first.value.orderRef);
+          assert.deepEqual(fresh.value.total,refreshed);
+          assert.deepEqual(await orders(other),[fresh.value.orderRef]);
+          await reprice(-97);
         } finally {
           pg.Client.prototype.query = query;
           server.close();

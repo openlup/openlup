@@ -13,6 +13,7 @@ import type { CatalogDraftPayloadV3, CatalogPackInput, CatalogPublicationCommand
 import type { CatalogConformanceReport } from "@openlup/platform/catalog/testing";
 import { ownedStackCleanup } from "../../scripts/owned-stack-cleanup.mjs";
 import { runCommand } from "../../scripts/run-cancellable-process-group.ts";
+import { packWorkspaceTarballsSync } from "../helpers/packWorkspaceTarball.js";
 import { reservePort } from "../helpers/postgresContainer.js";
 import { hash, transaction } from "./catalogPublicationFixture.js";
 
@@ -158,11 +159,10 @@ function readRecipe(name: string) {
 }
 
 function materialize() {
-  const archives = packageNames.map(name => {
-    const packed = JSON.parse(executable("npm", ["pack", "--ignore-scripts", "--json",
-      "--pack-destination", scratch], resolve("packages", name))) as { filename: string }[];
-    return join(scratch, packed[0]!.filename);
-  });
+  const archives = packWorkspaceTarballsSync(
+    packageNames.map(name => resolve("packages", name)),
+    scratch,
+  );
   executable(process.execPath, [join(source, "extract.mjs"), app], resolve("."));
   expect(executable("./lifecycle", ["candidate", ...archives], app)).toContain("next: npm ci");
   executable("npm", ["ci"], app);

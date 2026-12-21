@@ -363,7 +363,7 @@ newsletter read/withdraw, and the reduced operator order control-plane view.
 Invoice history, owned captured PDF access, operator document summaries and
 shipment reads are also bound, alongside authenticated recovery, scheduled sandbox
 renewal and private transactional notices. The full account projection remains a
-named refusal. Order-address correction remains unavailable. For order notes,
+named refusal. Order-address requests require manual review. For order notes,
 email correction and access checks, see [operator access and stock](docs/customization.md#check-operator-access-and-stock).
 Guest purchase, account and operator order reads have committed source and
 real-HTTP proofs. Separate local real-browser evidence passes the unchanged
@@ -397,9 +397,8 @@ its binding, restart and reload the
 workspace. Check that the corresponding control explains why it is unavailable.
 The fixture simulates these integrations.
 
-The communications tab lists shared events for inspection. Event processing
-does not establish email delivery. Verify receipt with the provider for the
-same message. This view cannot preview or send a message again.
+In Communications, [inspect message history](docs/message-history.md) and
+request one copy of an eligible parcel notice. Shared events remain read-only.
 Older clients receive `starter_template_preview_unavailable` or
 `starter_outbox_read_only`. Refresh the tab to recheck event status. Never
 reset a business event to repeat an email.
@@ -411,9 +410,9 @@ never dispatch it twice. Commit the claim before reporting `queued: true`.
 The portal checks the preparation receipt and reports an unconfirmed retry
 if the claim is missing. Check the owner’s records before trying again.
 
-The native `operator.privacyListRequests` shows completed erasures only.
-To offer export approval or erasure in the workspace, also supply a list
-of pending requests for the corresponding action.
+See [Buyer requests and staff access](docs/support.md) for pending requests,
+the restricted history, invitation acceptance and removal. The privacy list
+includes open requests and completed erasures.
 
 With `publicOrigin` set, a probe using the ordinary loopback Host receives
 `starter_local_host_required`. Lifecycle's internal probe connects privately and
@@ -624,13 +623,14 @@ The documented no-flag `./lifecycle up` remains the one-command target.
 ## Operator support roster and catalogue authoring
 
 `host/operator-composition.ts` passes the activated human principal as
-`operatorRef`. Native support additionally checks
+`operatorRef`. The native customer support read additionally checks
 `platform_communication_operators(principal_id, active)`; the database owner
 owns that roster. Installation cannot seed it before the human principal exists.
 
-This roster is an additional native support precondition, not human membership
-or sign-in authority. The host checks active native human membership on every
-request **before** the support action. A roster row alone admits no request;
+The separate `operator.support` receipt queue in `host/admin-composition.ts`
+requires active admin access and does not consult the communication roster.
+The roster grants neither human membership nor sign-in authority. The host
+checks active native human membership on every request **before** the support action. A roster row alone admits no request;
 no session, customer sessions, inactive human members and supplied actor IDs
 cannot become operators. Do not seed this table during installation: the human
 principal does not yet exist. Native `customer_support_read_failed` intentionally
@@ -912,6 +912,11 @@ net-fixed renewal, review the original order, tax and payment manually. There
 is no automatic retry or operator retry button for it. If an attempt is pending
 or its outcome is uncertain, reconcile that exact attempt with the provider
 before taking any further action. Never initiate a second payment to test it.
+The list shows **Payment under review** while a prepared attempt awaits its
+outcome. It shows **Review required** with the decision's reconcile cause, such
+as `failure_evidence_inconsistent` or `attempt_history_gap`, when the recorded
+evidence about an earlier attempt is late, contradictory or incomplete. The
+buyer's recovery link then sends the buyer to support and starts no payment.
 
 The US test profile cannot reuse its tax calculation for a retry. The
 calculation expires after one hour. Even the shortest retry delay starts
@@ -1121,8 +1126,8 @@ profile replay returns current state. The demonstration phone policy accepts
 nine local digits under fictional calling code 999. These values in `owned/acquisition-policy.ts` make no
 real-market claim. Current invoice entries offer a correction request with
 reason, requested fields and optional note. The response acknowledges a stored
-account event; it does not issue a correction, refund or operator ticket.
-Repeated invoice request keys intentionally create separate events.
+account event visible to staff for review. The invoice and payment stay unchanged.
+Retrying the same request with the original key returns the same reference.
 
 Owned pending orders offer signed-in recovery. The native actor entry selects
 the exact order or initial declaration and supplies the account/fresh-checkout

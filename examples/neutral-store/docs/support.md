@@ -1,0 +1,68 @@
+# Buyer requests and staff access
+
+## Submit and check a request
+
+Sign in with a customer account. Open Support or Privacy, then **Submit and
+track requests**. The store email is contact information only. In the native
+starter, request an export or erasure for staff review. The fixture has no
+durable intake. If the panel says requests are unavailable, check your session
+and ask the store to check the installation before submitting.
+
+From an order, request contact about an address change before a shipment
+exists. The starter accepts pending payment and paid orders. Contact the store
+directly once shipment preparation starts. For a current invoice, describe
+the correction and list the field names. Keep private details out of the note.
+None of these submissions changes an order, a document or personal data.
+
+Keep the reference returned by the host. On a lost response retry the same
+button with unchanged input. After reloading, check the history before
+starting another request. API callers must retain the original Idempotency-Key.
+Reusing it with different input fails. The history shows up to 100 requests,
+pending first. Staff can look up an older reference directly.
+
+## Review a request
+
+Sign in as an admin. Open Privacy. The queue shows 100 requests at a time,
+pending first and then newest first. Select **Load more** for the next page.
+Search by reference to open one request. Check the original
+document or order in the authorized system. Use a verified contact channel
+for any missing details. Recheck shipment status before changing delivery.
+Record a handoff only after forwarding to the responsible team. Record a
+refusal only after the decision. Refresh the buyer view to see the outcome.
+Both decisions are final for that reference. A handoff still awaits completion.
+
+The queue contains references, dates and status. Original invoice text and
+staff identity stay in restricted account history. Restrict its retention
+and export to authorized personnel. The native privacy list includes pending
+requests, including forwarded requests, and the latest 50 completed erasures.
+Approve exports and execute erasures only through independently configured
+handlers that verify the subject, scope and outstanding obligations. The
+starter supplies no delivery, identity proof or completion sync for external
+privacy services. Reconcile those outcomes in the authoritative service.
+
+## Enable staff access
+
+In trusted server code pass the optional staff argument in the options to
+`composeNativeBindings`. Use the installed identity directory and invitation
+store, an approved redirect destination and the host invitation lifetime in
+seconds. Keep the directory and owner-authority pool on the server. Close
+them when the host stops. Without this binding the native controls are disabled.
+
+Invite a human admin from Staff. Verify the invitation through the trusted
+operator OTP flow. Pending invitations confer no access. Check that the new
+admin can find a reference, then remove that admin from a different admin
+session. Removal revokes sessions. Confirm the former admin can no longer
+open the queue. A support roster entry alone never grants admin access.
+
+## Upgrade
+
+Apply the starter upgrade and run the installation service again as the
+installer. The portable migration adds the restricted customer_support_receipts
+function. A missing function blocks receipt reads and submission. Never grant the runtime role raw
+event access. Keep the function when rolling back clients so retries retain history.
+
+For an existing owned client, compare owned/client/src/account.tsx with the
+managed template at templates/owned-client/unit/src/account.tsx. Copy the
+localized support link into both tabs, preserving custom navigation and
+working store integrations. Verify the link opens the request history without
+creating a receipt. A pristine new scaffold includes the link.

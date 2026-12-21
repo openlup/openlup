@@ -8,7 +8,7 @@ import {
 } from "@openlup/platform/commerce/server/postgres";
 import { OMS_CSV_EXPORT_MAX_ROWS } from "@openlup/platform/commerce/server";
 import { composeAdminPortalActions } from "../../examples/neutral-store/host/admin-composition.ts";
-import { customerDetailResult, omsGetOrderDetailResult } from "../../examples/neutral-store/shared/operator-operation-schemas.ts";
+import { exceptionsResult, customerDetailResult, omsGetOrderDetailResult } from "../../examples/neutral-store/shared/operator-operation-schemas.ts";
 import { createCapturedTransactionalDelivery, createPostgresTransactionalDeliveryStore, createTransactionalDelivery } from "@openlup/platform/communications";
 import { careTransaction } from "../../examples/neutral-store/host/account-renewal.ts";
 import { activateNativePurchaseGroups, createPostgresLifecycleMessages, createPostgresSubscriptionCommands } from "@openlup/platform/subscriptions";
@@ -524,4 +524,77 @@ it("keeps the filtered count, page summaries and CSV order through the exact exp
   expect((csv.value as { csv: string }).csv.trimEnd().split("\r\n").slice(1).map(row => row.split(",")[0])).toEqual(ids);
   await seed(1);
   expect(await act("operator.omsExportCsv", query)).toEqual({ ok: false, code: "oms_export_row_limit_exceeded" });
+});
+
+it("support exception queue reads live owner cases across pages and operators", async () => {
+  const { orderId } = await paidGroupOrder({ owner, runtime });
+  const uncertain = await order({});
+  await moneyFact(uncertain, "indeterminate");
+  const refund = await order({});
+  await owner.query("UPDATE public.commerce_orders SET status='refunded',refunded_at=now() WHERE id=$1", [refund]);
+  await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES('queue-port','3pl',true)");
+  await owner.query(`INSERT INTO public.fulfillment_shipments(order_id,port_key,provider_type,create_idempotency_key,status)
+    VALUES($1,'queue-port','3pl',$2,'exception')`, [orderId, randomUUID()]);
+  await owner.query("INSERT INTO public.commerce_order_holds(order_id,reason) VALUES($1,'manual_support')", [orderId]);
+  await owner.query(`WITH doc AS (INSERT INTO public.accounting_documents(order_id,document_ref,total_gross_minor,updated_at)
+    VALUES($1,$2,1000,'2026-08-03 09:00Z') RETURNING id), positions AS (
+      INSERT INTO public.accounting_document_positions(document_id,position_ordinal,description,quantity,unit_gross_minor,total_gross_minor)
+      SELECT id,1,'Unit',1,1000,1000 FROM doc), requests AS (
+      INSERT INTO public.accounting_document_requests(document_id,request_kind,status,updated_at)
+      SELECT id,'issue','failed','2026-08-04 10:00Z' FROM doc)
+    INSERT INTO public.accounting_document_deliveries(document_id,channel,recipient_reference,status,updated_at)
+    SELECT id,'email','recipient','failed','2026-08-04 09:00Z' FROM doc`, [orderId, randomUUID()]);
+  const net = await preparedRenewal();
+  await owner.query(`UPDATE public.subscription_renewal_operations SET cycle_snapshot='{"pricingSnapshot":{"pricingMode":"net_fixed"}}' WHERE id=$1`, [net]);
+  const op = await preparedRenewal();
+  const { rows: [stock] } = await owner.query(`INSERT INTO public.subscription_stock_wait_cases(subscription_id,client_id,
+    renewal_operation_id,scheduled_at,cycle_number,state,due_snapshot,cycle_snapshot,fingerprint,identity_key,deficits)
+    SELECT s.id,s.client_id,r.id,r.scheduled_at,1,'waiting','{}','{}',r.operation_fingerprint,r.identity_key,'[]'
+      FROM public.subscription_renewal_operations r JOIN public.subscriptions s ON s.id=r.subscription_id WHERE r.id=$1
+      RETURNING client_id,subscription_id`, [op]);
+
+  const operator = randomUUID(), act = adminActions(operator);
+  const read = async (input: Record<string, unknown>, reader = act) => {
+    const response = await reader("operator.exceptionsList", input);
+    if (!response.ok) throw new Error(response.code);
+    return exceptionsResult.parse(response.value);
+  };
+  const [first, concurrent] = await Promise.all([read({ limit: 2 }), read({ limit: 2 }, adminActions())]);
+  expect(concurrent).toEqual(first);
+  expect(first.next).toBeTruthy();
+  const items = [...first.items];
+  let page = first;
+  while (page.next && items.length < 100) {
+    page = await read({ limit: 2, after: page.next });
+    items.push(...page.items);
+  }
+  expect(items).toEqual((await read({ limit: 50 })).items);
+  expect(new Set(items.map(item => item.reference)).size).toBe(items.length);
+  expect(items).toContainEqual(expect.objectContaining({ reference: "net_review:" + net, team: "payments" }));
+  expect(items).toContainEqual(expect.objectContaining({ kind: "payment", orderId: uncertain }));
+  expect(items).toContainEqual(expect.objectContaining({ kind: "refund", orderId: refund }));
+  for (const [kind,id] of [["subscription",stock.subscription_id],["customer",stock.client_id]]) {
+    expect((await read({ scope: { kind,id } })).items).toMatchObject([{ kind: "stock", action: "inspect_customer", orderId: null }]);
+  }
+  const scope = { kind: "order", id: orderId };
+  const scoped = (await read({ scope })).items;
+  expect(scoped.map(row => row.kind).sort()).toEqual(["activation","delivery","document","hold"]);
+  expect(scoped.every(row => row.action === "inspect_order" && row.orderId === orderId)).toBe(true);
+  await owner.query("UPDATE public.commerce_order_holds SET status='released',released_at=now() WHERE order_id=$1", [orderId]);
+  expect((await read({ scope })).items).toEqual(scoped.filter(row => row.kind !== "hold"));
+  const documentDue = async () => (await read({ scope })).items.filter(row => row.kind === "document").map(row => row.dueAt);
+  expect(await documentDue()).toEqual(["2026-08-04T13:00:00.000Z"]);
+  await owner.query(`UPDATE public.accounting_document_deliveries SET status='pending'
+    WHERE document_id IN (SELECT id FROM public.accounting_documents WHERE order_id=$1)`, [orderId]);
+  expect(await documentDue()).toEqual(["2026-08-04T14:00:00.000Z"]);
+  await owner.query(`UPDATE public.accounting_documents SET submission_state='rejected',
+    submission_updated_at='2026-08-04 08:00Z',updated_at='2026-08-04 11:00Z' WHERE order_id=$1`, [orderId]);
+  expect(await documentDue()).toEqual(["2026-08-04T12:00:00.000Z"]);
+  expect(await adminActions(operator,false)("operator.exceptionsList", { after: first.next })).toMatchObject({ ok: false, code: "operator_required" });
+  expect(await act("operator.exceptionsList", { limit: 0 })).toMatchObject({ ok: false, code: "starter_input_invalid" });
+  const unavailablePool = new Pool();
+  await unavailablePool.end();
+  const offline = composeAdminPortalActions({ pool: unavailablePool, sessions: createSessions(false), authorizeOperator: async () => true });
+  expect(await offline["operator.exceptionsList"]!({}, { actor: { operatorRef: operator,customerRef: null },
+    config: configurations.supplements!,commandKey: randomUUID() })).toMatchObject({ ok: false, code: "support_queue_unavailable" });
 });

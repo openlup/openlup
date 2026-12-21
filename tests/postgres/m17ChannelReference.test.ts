@@ -8,7 +8,7 @@ import { channelBundleBindingSchema, channelPurchaseCaptureSchema } from "@openl
 import { canonicalChannelSource, channelSourceDigest, type ChannelHistoricalBundleReadPort } from "@openlup/platform/channels/server";
 import { channelPurchaseFixture } from "../helpers/channelPurchaseFixture.js";
 import { channelManagedIngestFixture } from "../helpers/channelManagedIngestFixture.js";
-import { runManagedCompatPostgres } from "../helpers/managedCompatPostgres.js";
+import { leaseManagedCompatPostgres } from "../helpers/managedCompatPostgres.js";
 import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, waitForPostgresTcpReady, type PostgresContainer } from "../helpers/postgresContainer.js";
 import { createM17ChannelReferenceBinding } from "../../server/runtime/public-reference/m17ChannelBinding.js";
 
@@ -63,7 +63,7 @@ describe("M17 unmounted managed reference on local compatibility PostgreSQL", ()
   let container: PostgresContainer | undefined, pool: Pool, db: PoolClient;
   beforeAll(async () => {
     if (!await dockerAvailable()) throw new Error("M17 reference proof requires Docker PostgreSQL");
-    container = await runManagedCompatPostgres({ name: `m17-reference-${process.pid}`, password: "synthetic-reference-proof" });
+    container = await leaseManagedCompatPostgres({ name: `m17-reference-${process.pid}`, password: "synthetic-reference-proof" });
     if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error("M17 reference PostgreSQL unavailable");
     pool = new Pool({ connectionString: container.connectionString.replace("postgres://postgres:", "postgres://supabase_admin:"), max: 2 });
     db = await pool.connect();

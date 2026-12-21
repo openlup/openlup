@@ -10,16 +10,47 @@ const scratch = mkdtempSync(join(tmpdir(), "vitest-worker-witness-"));
 const bin = join(scratch, "bin");
 mkdirSync(bin);
 const executable = join(bin, "vitest");
-writeFileSync(executable, `#!${process.execPath}\nimport {env} from 'node:process'; console.log(JSON.stringify({workers:env.VITEST_MAX_WORKERS,args:process.argv.slice(2)}));\n`);
+writeFileSync(executable, `#!${process.execPath}\nimport {env} from 'node:process'; console.log(JSON.stringify({workers:env.VITEST_MAX_WORKERS,fastUnit:env.OPENLUP_VITEST_FAST_UNIT,args:process.argv.slice(2)}));\n`);
 chmodSync(executable, 0o700);
 const docker = join(bin, "docker");
 writeFileSync(docker, `#!${process.execPath}\n`);
 chmodSync(docker, 0o700);
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
+const SCRUBBED_WITNESS_ENV = [
+  "CI",
+  "VITEST_MAX_WORKERS",
+  "OPENLUP_VITEST_MAX_WORKERS",
+  "OPENLUP_VITEST_COVERAGE_MAX_WORKERS",
+  "OPENLUP_HEAVY_ACTIVE",
+  "AI_RESOURCE_GATE_ACTIVE",
+  "AI_RESOURCE_GATE_CPU_TOKENS",
+  "AI_RESOURCE_GATE_LANE",
+  "AI_RESOURCE_GATE_RESOURCE",
+  "OPENLUP_VITEST_EXCLUDE_FILE",
+  "OPENLUP_VITEST_FAST_UNIT",
+  "OPENLUP_DISABLE_RESOURCE_GATE",
+  "OPENLUP_COVERAGE_WAIT",
+  "OPENLUP_COVERAGE_RESOURCE",
+  "OPENLUP_COVERAGE_PROOF_PATH",
+  "OPENLUP_COVERAGE_SINGLEFLIGHT_MARKER",
+  "OPENLUP_VERIFY_STAGE_WAIT_SECONDS_FILE",
+  "COVERAGE_STAGE_PROOF_BINDING_PATH",
+  "VITEST_COVERAGE_DIR",
+  "VITEST_COVERAGE_SHARD",
+  "VITEST_COVERAGE_SERIAL",
+  "VITEST_COVERAGE_SUMMARY_ONLY",
+];
+
 function witness(overrides: NodeJS.ProcessEnv, args = ["run", "example.test.ts"]) {
-  const env: NodeJS.ProcessEnv = { ...processEnvironment, PATH: `${bin}${delimiter}${processEnvironment.PATH}` };
-  for (const name of ["CI", "VITEST_MAX_WORKERS", "OPENLUP_VITEST_MAX_WORKERS", "OPENLUP_VITEST_COVERAGE_MAX_WORKERS", "OPENLUP_HEAVY_ACTIVE", "AI_RESOURCE_GATE_ACTIVE", "AI_RESOURCE_GATE_CPU_TOKENS", "AI_RESOURCE_GATE_LANE", "AI_RESOURCE_GATE_RESOURCE", "OPENLUP_VITEST_EXCLUDE_FILE"]) delete env[name];
+  const env: NodeJS.ProcessEnv = {
+    ...processEnvironment,
+    PATH: `${bin}${delimiter}${processEnvironment.PATH}`,
+    OPENLUP_DISABLE_RESOURCE_GATE: "1",
+  };
+  for (const name of SCRUBBED_WITNESS_ENV) {
+    if (name !== "OPENLUP_DISABLE_RESOURCE_GATE") delete env[name];
+  }
   const output = spawnSync(process.execPath, [resolve("scripts/run-vitest.mjs"), ...args], {
     cwd: scratch, env: { ...env, ...overrides }, encoding: "utf8", timeout: 5_000,
   });
@@ -55,6 +86,11 @@ it("bounds ungated local plain runs without polluting stderr or affecting CI", (
   const contended = Number(run({ AI_RESOURCE_GATE_LOCK_DIR: fakeLockDir }).workers);
   expect(contended).toBeGreaterThanOrEqual(1);
   expect(contended).toBeLessThanOrEqual(Math.min(cores, 2));
+
+  const pgLockDir = join(scratch, "supabase-db-locks");
+  mkdirSync(join(pgLockDir, "pg_job"), { recursive: true });
+  writeFileSync(join(pgLockDir, "pg_job", "owner.env"), `lane=supabase-db\npid=${process.pid}\n`);
+  expect(Number(run({ AI_RESOURCE_GATE_LOCK_DIR: pgLockDir }).workers)).toBeLessThanOrEqual(Math.min(cores, 2));
 });
 
 // Vitest's own rule for a configured percentage: round(cores * percent), at least one.
@@ -69,11 +105,34 @@ it("reports the effective explicit worker pin before any child fixture output", 
 });
 
 it("resolves env worker percentages to integer workers, as Vitest's parseInt would read 50% as 50", () => {
-  for (const [workers, effective] of [["50%", percentOfCores(50)], ["40%", percentOfCores(40)], ["37.5%", percentOfCores(37)], ["4", "4"]]) {
+  for (const [workers, effective] of [["50%", percentOfCores(50)], ["40%", percentOfCores(40)], ["37.5%", percentOfCores(37.5)], ["4", "4"]]) {
     expect(run({ VITEST_MAX_WORKERS: workers }).workers).toBe(effective);
   }
   // The wrapper's own coverage default is 50%, or 40% under contention.
   expect([percentOfCores(40), percentOfCores(50)]).toContain(run({}, ["run", "--coverage"]).workers);
+});
+
+it("routes local coverage runs through ai-resource-gate on PATH unless disabled", () => {
+  const gatedBin = join(scratch, "gated-bin");
+  mkdirSync(gatedBin, { recursive: true });
+  const gate = join(gatedBin, "ai-resource-gate");
+  writeFileSync(gate, `#!${process.execPath}\nconsole.log(JSON.stringify({gate:true,argv:process.argv.slice(2)}));\n`);
+  chmodSync(gate, 0o700);
+  const env: NodeJS.ProcessEnv = { ...processEnvironment, PATH: `${gatedBin}${delimiter}${bin}` };
+  for (const name of SCRUBBED_WITNESS_ENV) delete env[name];
+  const gated = spawnSync(process.execPath, [resolve("scripts/run-vitest.mjs"), "run", "--coverage", "example.test.ts"], {
+    cwd: scratch, env, encoding: "utf8", timeout: 5_000,
+  });
+  expect(gated.status).toBe(0);
+  expect(JSON.parse(gated.stdout.trim().split("\n").at(-1)!)).toEqual({
+    gate: true,
+    argv: ["run", "openlup:coverage", "--", "vitest", "run", "--coverage", "example.test.ts"],
+  });
+  const bypassed = spawnSync(process.execPath, [resolve("scripts/run-vitest.mjs"), "run", "--coverage", "example.test.ts"], {
+    cwd: scratch, env: { ...env, OPENLUP_DISABLE_RESOURCE_GATE: "1" }, encoding: "utf8", timeout: 5_000,
+  });
+  expect(bypassed.status).toBe(0);
+  expect(JSON.parse(bypassed.stdout.trim().split("\n").at(-1)!).args).toEqual(["run", "--coverage", "example.test.ts"]);
 });
 
 it("defaults local config workers to 37.5% and keeps explicit pins and CI scheduling", () => {
@@ -90,4 +149,31 @@ it("defaults local config workers to 37.5% and keeps explicit pins and CI schedu
   expect(configWorkers({})).toBe("37.5%");
   expect(configWorkers({ VITEST_MAX_WORKERS: "3" })).toBe("3");
   expect(configWorkers({ CI: "true" })).toBeNull();
+
+  const pluginsOut = spawnSync(process.execPath, ["--input-type=module", "-e",
+    "import { loadConfigFromFile } from 'vite'; const { config } = await loadConfigFromFile({ command: 'serve', mode: 'test' }, 'vitest.config.ts'); console.log(JSON.stringify(config.test.projects.map(p => ({ name: p.test.name, hasReact: (p.plugins ?? []).flat().some(pl => String(pl?.name ?? '').includes('react')), include: p.test.include ?? [] }))));"],
+  { cwd: resolve("."), env: { ...processEnvironment }, encoding: "utf8", timeout: 30_000 });
+  expect(pluginsOut.status, pluginsOut.stderr).toBe(0);
+  const projects = JSON.parse(pluginsOut.stdout.trim().split("\n").at(-1)!) as Array<{ name: string; hasReact: boolean; include: string[] }>;
+  expect(projects.map(({ name, hasReact }) => ({ name, hasReact }))).toEqual([
+    { name: "node", hasReact: false },
+    { name: "node-forks", hasReact: false },
+    { name: "dom", hasReact: true },
+  ]);
+  const nodeForks = projects.find((project) => project.name === "node-forks");
+  expect(nodeForks?.include).toContain("packages/platform/test/subscriptions/cancelOfferPolicy.test.ts");
+  expect(nodeForks?.include).toContain("packages/platform/test/account-support/accountReadModels.test.ts");
 }, 60_000);
+
+it("supports --unit fast-unit mode, clears inherited fast-unit env on normal runs, and refuses combining --unit with --config", () => {
+  const unitRun = run({ VITEST_MAX_WORKERS: "2" }, ["--unit", "run"]);
+  expect(unitRun).toEqual({ workers: "2", fastUnit: "1", args: ["run"] });
+  const clearedNormal = run({ VITEST_MAX_WORKERS: "2", OPENLUP_VITEST_FAST_UNIT: "1" }, ["run", "example.test.ts"]);
+  expect(clearedNormal).toEqual({ workers: "2", args: ["run", "example.test.ts"] });
+  const env: NodeJS.ProcessEnv = { ...processEnvironment, PATH: `${bin}${delimiter}${processEnvironment.PATH}` };
+  const refused = spawnSync(process.execPath, [resolve("scripts/run-vitest.mjs"), "--unit", "run", "--config", "other.ts"], {
+    cwd: scratch, env, encoding: "utf8", timeout: 5_000,
+  });
+  expect(refused.status).toBe(2);
+  expect(refused.stderr).toContain("run-vitest --unit is honoured only by the repository root vitest.config.ts");
+});

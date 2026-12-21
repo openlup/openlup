@@ -336,15 +336,24 @@ See [Test scope and diagnostics](testing.md#test-scope-and-diagnostics) for sele
 sharding, discovery and test-author guidance.
 
 The required `install-proof` context checks the cold pack, `install-packages`,
-`install-fixture` and all `install-browser` shards. On an ordinary run it
-requires success from each dependency. Both browser proofs may skip when
+`install-starter`, `install-fixture` and all `install-browser` shards. On an ordinary run it
+requires success from each dependency. `install-starter` may skip when
+`run_package_gates` is explicitly `false`, and both browser proofs may skip when
 `run_browser` is explicitly `false`. On main pushes and merge groups, `reuse-gate`
 runs `scripts/public-ci-reuse.mjs`; dependent heavy jobs share its decision so a
 reused producer never leaves a consumer without artifacts. On main pushes, expensive steps skip
-only with successful exact-commit merge-group evidence; on merge groups, they skip
+only with successful exact-commit merge-group evidence; on merge groups, all heavy jobs skip
 only when the PR's latest `pull_request` run succeeded on the exact same Git tree and
-unchanged `main` base parent (proven via the per-run `pr-tested-tree` artifact) and touched
-no CI or reuse control files. Event-bound cheap checks (`dco`, `self-check`, `gitleaks`,
+unchanged `main` base parent (proven via the attempt-1 `pr-tested-tree` artifact with
+`pr_base_sha === parent1_sha` and every tree-bound PR check completing on attempt 1) and touched
+no CI or reuse control files. When `main` advanced cleanly after that green `pull_request`
+run, `reuse-gate` reconstructs the PR tested tree via
+`git merge-tree --write-tree --no-messages`, verifies it equals `tested_tree_sha`, and
+evaluates the union of `parent1..base` and `tested_tree_sha..checkoutTree` (treating both `D`
+and `T` as deletions) with the fail-closed workflow scope oracle so independent heavy lanes
+whose inputs did not change and whose PR job completed on attempt 1 (`install-proof`,
+`managed-services`, `pgtap`, `blob-s3`) may be reused while `typecheck`, `self-check`, and all
+root `test-full-shard` runners still execute on the new merged tree. Event-bound cheap checks (`dco`, `self-check`, `gitleaks`,
 `native-review`) always run, and the six required context names and native-review dependencies stay fixed.
 
 `install-packages` runs the shared package gate after both reference-profile builds,
@@ -370,14 +379,17 @@ qualification also has `packages: read` for the pinned PostgreSQL mirror. See th
 for trust, evidence and support limits. The workflow adds no required PR check,
 does not hold publication open and does not delay the next dispatch.
 
-After `install-pack` produces the candidate package set, `install-browser` runs
-the starter's installed PostgreSQL browser journeys in ten shards, with up to nine in parallel, through
+After `install-pack` produces the candidate package set, `install-starter` runs
+the neutral starter's cold-consumer and source-release proofs in parallel with
+`install-packages` (which sets `OPENLUP_SKIP_STARTER_CONSUMER=1` so the starter proof
+runs once under `install-proof`), and `install-browser` runs
+the starter's installed PostgreSQL browser journeys in eight shards, with up to eight in parallel, through
 [`starter-browser-ci.mjs`](../../../scripts/starter-browser-ci.mjs). Pinned official artifact
 actions transfer only the verified manifest and public tarballs from the package
 job, retained for one day; private browser output is never uploaded. Each shard
 verifies all manifest hashes, the package inventory and the exact checkout commit
 before installing, then checks installed-package confinement. The zero-based
-`--groups` selections are `0`, `10`, `1`, `2`, `3,5`, `4`, `6`, `7`, `8` and `9`, covering every group once.
+`--groups` selections are `0`, `10`, `1`, `2,4`, `3,5`, `6`, `7,8` and `9`, covering every group once.
 The separate `install-fixture` job extracts the starter from the same verified
 candidate set and runs `proof:fixture` without PostgreSQL. It installs the
 Chromium headless shell and records install, browser download, type-check,
@@ -410,8 +422,9 @@ The script captures output privately, scans it for credentials, removes its
 hosts, containers, databases, roles and scratch files on success or failure, and
 prints the public image identity, counts, timings and bounded failure diagnostics. It uploads no artifacts.
 After each group's journeys, `Starter browser test duration:` lines list each test slowest first from the Playwright JSON report, capped at 60 with a total line.
-Current deadlines are 20 minutes each for package and fixture proof, 12 per
-browser shard and 2 for the aggregate. Set each job deadline to at least 1.3
+Current deadlines are 25 minutes for package proof, 20 minutes each for starter
+and fixture proof, 12 per standard browser shard (22 for group 6) and 2 for the
+aggregate. Set each job deadline to at least 1.3
 times its slowest observed hosted run.
 Playwright retries nothing. In hosted CI only, a group whose journeys fail
 reruns once, with fresh databases, hosts and state, in the same shard, after the
@@ -655,8 +668,11 @@ node --experimental-strip-types scripts/packages/required-package-gates.ts \
   --out "$GATE_PACKS" --expected-commit "$(git rev-parse HEAD)"
 # test: omit bounded tooling fixtures whose inputs are untouched, including dirty files.
 npm run test:scoped
-# Hosted test-prep runs once before the ten test-full-shard jobs:
-# node scripts/ci-test-scope.mjs (OPENLUP_VITEST_EXCLUDE_FILE -> .context/scratch/ci-test-exclude.txt)
+# Hosted test-prep runs once before the ten test-full-shard jobs (after reuse-gate and scope-gate):
+# node scripts/ci-test-scope.mjs (OPENLUP_VITEST_EXCLUDE_FILE -> .context/scratch/ci-test-exclude.txt;
+#   sets OPENLUP_CI_DEDUP_PACKAGE_TESTS=1 when scope-gate run_package_gates == 'true' and
+#   reuse-gate reuse_install_proof != 'true' so packages/outbox and packages/platform suites
+#   already run in full by install-packages on this tree are not duplicated in root shards)
 # node scripts/build-packages-incremental.mjs (shared as the test-prep artifact)
 # Hosted test-full-shard runs ten parallel independent installations with that artifact:
 # node scripts/ci-vitest-shard.mjs --shard N --total 10 --skip-pretest (N = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)

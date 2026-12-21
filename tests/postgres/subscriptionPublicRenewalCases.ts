@@ -169,8 +169,8 @@ export const renewalTemplateForward = /_subscription_renewal_current_template\.s
 export const dueClaimSignature = "subscription_claim_due_renewal(text,text,jsonb,text,integer,timestamptz)";
 
 export type UpgradeTarget = Parameters<Parameters<typeof withOccupiedRenewalPrefix>[0]>[0];
-export const withTemplateUpgrade = (work: (target: UpgradeTarget) => Promise<void>) =>
-  withOccupiedRenewalPrefix(work, file => renewalTemplateForward.test(file));
+export const withTemplateUpgrade = (work: (target: UpgradeTarget) => Promise<void>, options?: { isolated?: boolean }) =>
+  withOccupiedRenewalPrefix(work, file => renewalTemplateForward.test(file), options);
 export const upgradeTransaction = (db: Pool): typeof transaction => work => transaction(work, db);
 
 

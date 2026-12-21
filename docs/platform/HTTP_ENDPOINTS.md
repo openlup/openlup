@@ -118,7 +118,7 @@ The [reference host](../../server/runtime/public-reference/serve.ts) serves thes
 
 ## Starter actions
 
-The registry declares **115** managed actions.
+The registry declares **120** managed actions.
 
 Use POST for the starter paths below. The general admission class comes from the [action registry](../../examples/neutral-store/shared/operation-types.ts). The named handler can impose narrower conditions. With configured data, the starter's [PostgreSQL composition](../../examples/neutral-store/host/native-composition.ts) and [binding witness](../../examples/neutral-store/browser/native-intake-contract.ts) expose the runtime bindings. The [action contract tests](../../examples/neutral-store/test/bindings.test.ts) cover request and response behavior. The [fixture host tests](../../examples/neutral-store/test/fixture-host.test.ts) exercise local scenarios.
 
@@ -143,6 +143,7 @@ Use POST for the starter paths below. The general admission class comes from the
 | `/api/actions/account.deliveryPreference` | Read or save delivery preferences | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
 | `/api/actions/subscription.savedAddress` | Assign a saved delivery address to a subscription | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
 | `/api/actions/account.profile` | Update the customer profile | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/account.support` | Request an address or privacy review or read your support receipts | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
 | `/api/actions/account.invoiceCorrection` | Request a correction to an invoice | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
 | `/api/actions/checkout.recoveryStart` | Start recovery for an owned order or subscription | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/native-composition.ts) |
 | `/api/actions/operator.paymentLink` | Copy or queue a checkout payment link | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
@@ -195,6 +196,7 @@ Use POST for the starter paths below. The general admission class comes from the
 | `/api/actions/operator.reviewModerate` | Publish or hide an order review | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e-composition.ts) |
 | `/api/actions/operator.partners` | List partner applications | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e-composition.ts) |
 | `/api/actions/operator.partnerTransition` | Move a partner application to another state | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e-composition.ts) |
+| `/api/actions/operator.exceptionsList` | Review support exceptions across orders and subscriptions | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.omsListOrders` | List and filter OMS orders | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.omsGetOrderDetail` | Read detailed OMS order view and notes | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.omsGroupActivation` | Retry pending subscription groups or reserve a paid group for refund | operator | Commerce operator record | [source](../../examples/neutral-store/host/admin-composition.ts) |
@@ -209,6 +211,7 @@ Use POST for the starter paths below. The general admission class comes from the
 | `/api/actions/operator.subscriptionNextDate` | Update a subscription's next billing date | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.dunningList` | List overdue or dunning renewal cases | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.dunningRetry` | Schedule or trigger a dunning payment retry | operator | Host dunning retry rail · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
+| `/api/actions/operator.support` | Find and record the disposition of customer requests | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.adminList` | List operator accounts and roles | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.adminInvite` | Invite a new operator account | operator | Host operator invitation handler · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.adminRemove` | Revoke an operator account and its sessions | operator | Host operator removal handler · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
@@ -217,6 +220,8 @@ Use POST for the starter paths below. The general admission class comes from the
 | `/api/actions/operator.returnInspect` | Record return inspection details | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.returnRecordReceipt` | Record parcel receipt for a return request | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.returnIssueRefund` | Issue refund settlement for an inspected return | operator | Host return refund settlement rail · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
+| `/api/actions/operator.commsHistory` | Inspect redacted customer message history | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
+| `/api/actions/operator.commsCopy` | Request one confirmed copy of a delivered parcel notice | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.commsPreview` | Report that template preview is unavailable in the starter | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.commsOutboxList` | Inspect the shared event outbox | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.commsOutboxReplay` | Refuse replay of shared events in the starter | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |

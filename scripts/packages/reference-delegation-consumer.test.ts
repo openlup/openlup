@@ -6,23 +6,22 @@ import { afterEach, expect, it } from "vitest";
 import { isolatedConsumerEnv } from "./pack-manifest-input.ts";
 import { consumerNode, assertConsumerIsolation } from "./platform-cold-consumer.ts";
 import { REFERENCE_DELEGATION_CONSUMER_PROOF, REFERENCE_DELEGATION_TYPES } from "./reference-delegation-consumer-proof.ts";
+import { packWorkspaceTarballs } from "../../tests/helpers/packWorkspaceTarball.ts";
 
 const root = resolve(import.meta.dirname, "../..");
 let temporary: string | undefined;
 afterEach(() => { if (temporary) rmSync(temporary, { recursive: true, force: true }); temporary = undefined; });
 
-it("installs actual package tarballs and proves typed invoice behavior in isolation", () => {
+it("installs actual package tarballs and proves typed invoice behavior in isolation", async () => {
   const consumer = mkdtempSync(join(tmpdir(), "reference-market-consumer-"));
   temporary = consumer;
   const packs = join(consumer, "packs"); mkdirSync(packs);
-  const pack = (directory: string) => {
-    const [info] = JSON.parse(execFileSync("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", packs], {
-      cwd: directory, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 30_000,
-    }));
-    return join(packs, info.filename as string);
-  };
   const inputs = ["packages/core", "packages/platform", "node_modules/zod", "node_modules/@types/node", "node_modules/undici-types"];
-  const tarballs = inputs.map(path => pack(join(root, path)));
+  const tarballs = await packWorkspaceTarballs(
+    inputs.map(path => join(root, path)),
+    packs,
+    { env: isolatedConsumerEnv(), timeoutMs: 30_000 },
+  );
   writeFileSync(join(consumer, "package.json"), '{"private":true,"type":"module"}');
   execFileSync("npm", ["install", "--offline", "--ignore-scripts", "--omit=optional", "--legacy-peer-deps", "--no-audit", "--fund=false", ...tarballs], {
     cwd: consumer, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 30_000,

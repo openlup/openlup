@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   createPullRequest,
@@ -5,6 +8,7 @@ import {
   hasDcoTrailer,
   parsePrOpenArgs,
   promotePullRequestReady,
+  readValidPreflightReceipt,
 } from './pr-open.mjs';
 
 const SHA_LOCAL = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -303,5 +307,72 @@ describe('pr-open promotePullRequestReady', () => {
     expect(() => parsePrOpenArgs(['ready', '1350', '--reason', 'docs only'])).toThrow(/only valid with --skip-preflight/);
     expect(() => parsePrOpenArgs(['create', '--title', 't'])).toThrow(/requires --body/);
     expect(() => parsePrOpenArgs(['create', '--unknown'])).toThrow(/Unknown or invalid/);
+  });
+
+  it('reuses a valid clean preflight --affected receipt matching HEAD, tree, and merge-base, and rejects stale or mismatched receipts', () => {
+    const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-open-receipt-'));
+    const TREE = 'cccccccccccccccccccccccccccccccccccccccc';
+    const BASE = 'dddddddddddddddddddddddddddddddddddddddd';
+    try {
+      const receiptPath = path.join(tmpRepo, '.context', 'scratch', 'preflight-affected-receipt.json');
+      fs.mkdirSync(path.dirname(receiptPath), { recursive: true });
+      const writeReceipt = (data: Record<string, unknown>) => fs.writeFileSync(receiptPath, JSON.stringify(data));
+      writeReceipt({ schemaVersion: 1, head: SHA_LOCAL, tree: TREE, mergeBase: BASE, affected: true, clean: true, at: new Date().toISOString() });
+
+      let viewCount = 0;
+      const exec = makeStubExec(
+        baseHealthyHandlers([
+          { match: (c, a) => c === 'git' && a.includes('HEAD^{tree}'), result: { status: 0, stdout: `${TREE}\n`, stderr: '' } },
+          { match: (c, a) => c === 'git' && a.includes('merge-base'), result: { status: 0, stdout: `${BASE}\n`, stderr: '' } },
+          {
+            match: (c, a) => c === 'gh' && a[0] === 'pr' && a[1] === 'view',
+            result: () => {
+              viewCount += 1;
+              return {
+                status: 0,
+                stdout: JSON.stringify({
+                  number: 1350,
+                  url: 'https://github.com/openlup/openlup/pull/1350',
+                  headRefOid: SHA_LOCAL,
+                  isDraft: viewCount === 1,
+                  body: 'Details\n\nSigned-off-by: Contributor <contributor@example.invalid>',
+                  baseRefName: 'main',
+                }),
+                stderr: '',
+              };
+            },
+          },
+          { match: (c, a) => c === 'gh' && a[0] === 'pr' && a[1] === 'ready', result: { status: 0, stdout: '', stderr: '' } },
+        ]),
+      );
+
+      const promoted = promotePullRequestReady({ prNumber: 1350, repoDir: tmpRepo, exec });
+      expect(promoted.ok).toBe(true);
+      expect(promoted.preflightRan).toBe(false);
+      expect(promoted.preflightReceiptReused).toBe(true);
+      expect(exec.calls.some((c) => c.cmd === 'npm' && c.args[1] === 'preflight')).toBe(false);
+
+      // Stale receipt (> 24h) is refused
+      writeReceipt({ schemaVersion: 1, head: SHA_LOCAL, tree: TREE, mergeBase: BASE, affected: true, clean: true, at: new Date(Date.now() - 25 * 3600 * 1000).toISOString() });
+      expect(readValidPreflightReceipt(tmpRepo, SHA_LOCAL, exec)).toEqual({ valid: false, reason: 'stale' });
+
+      // Wrong HEAD is refused
+      writeReceipt({ schemaVersion: 1, head: SHA_OTHER, tree: TREE, mergeBase: BASE, affected: true, clean: true, at: new Date().toISOString() });
+      expect(readValidPreflightReceipt(tmpRepo, SHA_LOCAL, exec)).toEqual({ valid: false, reason: 'head_or_schema_mismatch' });
+
+      // Changed tree is refused
+      writeReceipt({ schemaVersion: 1, head: SHA_LOCAL, tree: SHA_OTHER, mergeBase: BASE, affected: true, clean: true, at: new Date().toISOString() });
+      expect(readValidPreflightReceipt(tmpRepo, SHA_LOCAL, exec)).toEqual({ valid: false, reason: 'tree_mismatch' });
+
+      // Changed origin/main merge-base is refused
+      writeReceipt({ schemaVersion: 1, head: SHA_LOCAL, tree: TREE, mergeBase: SHA_OTHER, affected: true, clean: true, at: new Date().toISOString() });
+      expect(readValidPreflightReceipt(tmpRepo, SHA_LOCAL, exec)).toEqual({ valid: false, reason: 'merge_base_changed' });
+
+      // Missing or malformed mergeBase fails closed
+      writeReceipt({ schemaVersion: 1, head: SHA_LOCAL, tree: TREE, affected: true, clean: true, at: new Date().toISOString() });
+      expect(readValidPreflightReceipt(tmpRepo, SHA_LOCAL, exec)).toEqual({ valid: false, reason: 'head_or_schema_mismatch' });
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
   });
 });

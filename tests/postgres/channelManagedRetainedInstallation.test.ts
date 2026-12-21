@@ -3,11 +3,11 @@ import { readFileSync } from "node:fs";
 import { Pool } from "pg";
 import { expect, it } from "vitest";
 import { captureManagedSourceGraph } from "../../server/adapters/postgres/connectedManagedRetained.js";
-import { runManagedCompatPostgres } from "../helpers/managedCompatPostgres.js";
+import { leaseManagedCompatPostgres } from "../helpers/managedCompatPostgres.js";
 import { closePostgres, postgresSetupTimeoutMs, waitForPostgresTcpReady } from "../helpers/postgresContainer.js";
 
 it("admits only exact dormant channel installation rows after the actual two managed forwards", async () => {
-  const container = await runManagedCompatPostgres({ name: `m17-8a-actual-forward-${process.pid}`, password: "synthetic-channel-proof" });
+  const container = await leaseManagedCompatPostgres({ name: `m17-8a-actual-forward-${process.pid}`, password: "synthetic-channel-proof" });
   const owner = new Pool({ connectionString: container.connectionString.replace("postgres://postgres:", "postgres://supabase_admin:"), max: 1 });
   try {
     expect(await waitForPostgresTcpReady(container.connectionString)).toBe(true);

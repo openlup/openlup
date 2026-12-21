@@ -184,16 +184,21 @@ export async function submitCareCommand(sub: Pick<PortalSubscription, 'action'>,
   if (requiresChargeTimingConfirmation(sub, action) && !confirmedTiming) return { ok: false, code: 'subscription_command_charge_timing_not_confirmed' };
   return send('subscription.command', { ...input, ...(requiresChargeTimingConfirmation(sub, action) ? { confirmedChargeTiming: true } : {}) });
 }
-export async function recoverSubscriptionPayment(action: 'read' | 'authorize', locale: Locale, config: StoreConfig): Promise<RecoveryState> {
+type RecoveryValue = OperationValue<'payment.recover'>;
+type RecoveryRenewal = NonNullable<RecoveryValue['renewal']>;
+export type RecoveryView = { state: RecoveryState; renewal?: RecoveryRenewal };
+// A review phase may have no authorized retry behind it. Send the buyer to support.
+const recoveryStateFor = (value: RecoveryValue): RecoveryState => value.renewal?.phase === 'review_required' ? 'support' : value.state;
+export async function recoverSubscriptionPayment(action: 'read' | 'authorize', locale: Locale, config: StoreConfig,
+  send: (op: 'payment.recover', input: ActionInput) => Promise<ActionResult> = actWithNewKey as (op: 'payment.recover', input: ActionInput) => Promise<ActionResult>): Promise<RecoveryState> {
   const token = currentRecoveryToken();
   if (!token) return 'unavailable';
-  const result = await actWithNewKey('payment.recover', { token, action, locale });
+  // Details carry the phase, so a reconcile obligation never reads as an authorized retry.
+  const result = await send('payment.recover', { token, action, locale, includeDetails: true });
   if (!result.ok) return result.code === 'customer_session_required' ? 'login_required' : 'unavailable';
-  const value = isRecord(result.value) ? result.value.state : null;
-  return typeof value === 'string' && Object.hasOwn((config.recovery ?? demoRecoveryConfiguration).states, value) ? (value as RecoveryState) : 'unavailable';
+  const value = isRecord(result.value) && typeof result.value.state === 'string' ? recoveryStateFor(result.value as RecoveryValue) : null;
+  return typeof value === 'string' && Object.hasOwn((config.recovery ?? demoRecoveryConfiguration).states, value) ? value : 'unavailable';
 }
-type RecoveryRenewal = NonNullable<OperationValue<'payment.recover'>['renewal']>;
-export type RecoveryView = { state: RecoveryState; renewal?: RecoveryRenewal };
 export async function readRecoveryView(action: 'read' | 'authorize', locale: Locale, reviewedOrder?: string, expectedAttempt?: number): Promise<RecoveryView> {
   const token = currentRecoveryToken();
   if (!token || (action === 'authorize' && !reviewedOrder)) return { state: 'unavailable' };
@@ -204,8 +209,9 @@ export async function readRecoveryView(action: 'read' | 'authorize', locale: Loc
     result = await actWithNewKey('payment.recover', { ...input, action: 'read' });
   }
   if (!result.ok) return { state: result.code === 'customer_session_required' ? 'login_required' : 'unavailable' };
-  const value = result.value as OperationValue<'payment.recover'>;
-  return value?.renewal && (!reviewedOrder || value.renewal.orderRef === reviewedOrder) ? { state: value.state, renewal: value.renewal } : { state: 'unavailable' };
+  const value = result.value as RecoveryValue;
+  if (!value?.renewal || (reviewedOrder && value.renewal.orderRef !== reviewedOrder)) return { state: 'unavailable' };
+  return { state: recoveryStateFor(value), renewal: value.renewal };
 }
 export function recoveryDetail(view: RecoveryView, locale: Locale): string {
   const r = view.renewal;
@@ -248,6 +254,9 @@ const errorPairs: Record<string, readonly [string, string]> = {
   default: ['We could not complete this request right now. Please try again.', 'Nie udało się teraz wykonać operacji. Spróbuj ponownie.'],
 };
 const eventPairs: Record<string, readonly [string, string]> = {
+  'customer.invoice_correction_requested': ['Invoice correction requested', 'Zgłoszono prośbę o korektę faktury'],
+  'customer.support_requested': ['Request received', 'Przyjęto zgłoszenie'],
+  'operator.support_reviewed': ['Request reviewed', 'Rozpatrzono zgłoszenie'],
   subscription_activated: ['Subscription activated', 'Subskrypcja aktywowana'], renewal_upcoming: ['Upcoming renewal scheduled', 'Zaplanowano kolejne odnowienie'],
   renewal_refused: ['Renewal payment declined', 'Odnowienie płatności odrzucone'], payment_repaired: ['Payment method repaired', 'Metoda płatności naprawiona'],
   delivery_late: ['Shipment delayed', 'Opóźnienie dostawy'], cycle_aligned: ['Next cycle adjusted forward', 'Kolejny cykl przesunięty do przodu'],

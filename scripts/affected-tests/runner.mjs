@@ -154,7 +154,7 @@ export function formatAffectedTestsText({
     lines.push(
       hosted
         ? `npm run test:hosted -- ${runners.rootVitest.join(" ")}${suffix}`
-        : `npx --no -- vitest run ${runners.rootVitest.join(" ")}${suffix}`,
+        : `npm test -- ${runners.rootVitest.join(" ")}${suffix}`,
     );
   }
   if (runners.coreVitest.length > 0) {
@@ -163,7 +163,7 @@ export function formatAffectedTestsText({
     for (const filePath of runners.coreVitest) {
       lines.push(`  - ${filePath}`);
     }
-    lines.push("npm --workspace @openlup/core run ci");
+    lines.push("npm --workspace @openlup/core run test:smoke");
   }
   if (runners.separate.length > 0) {
     lines.push("");

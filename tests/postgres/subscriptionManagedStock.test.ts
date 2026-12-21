@@ -5,7 +5,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { readReviewedForwardRegistry, sqlSha256 } from "../../scripts/reviewed-platform-forward.js";
 import { closePostgres, postgresSetupTimeoutMs, postgresTeardownTimeoutMs,
   waitForPostgresTcpReady, type PostgresContainer } from "../helpers/postgresContainer.js";
-import { runManagedCompatPostgres } from "../helpers/managedCompatPostgres.js";
+import { leaseManagedCompatPostgres } from "../helpers/managedCompatPostgres.js";
 
 // Working-tree behavioral proof, separate from the committed-byte CLI/catalog gates.
 // Exact reviewed pins still bind every M10 unit; nothing assumes it is the last migration.
@@ -27,7 +27,7 @@ let pool: Pool;
 let db: PoolClient;
 
 beforeAll(async () => {
-  container = await runManagedCompatPostgres({ name: `m10-p5m-${process.pid}`, password: "synthetic-conformance" });
+  container = await leaseManagedCompatPostgres({ name: `m10-p5m-${process.pid}`, password: "synthetic-conformance" });
   expect(await waitForPostgresTcpReady(container.connectionString)).toBe(true);
   pool = new Pool({ connectionString: container.connectionString.replace("postgres://postgres:", "postgres://supabase_admin:"), max: 2 });
   db = await pool.connect();

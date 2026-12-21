@@ -1858,6 +1858,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client/admin/ExceptionsView.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/admin/OperatorAuthGate.ts",
       "class": "public-output"
     },
@@ -1875,6 +1879,10 @@
     },
     {
       "path": "examples/neutral-store/client/admin/SecondaryOperationsViews.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/client/admin/SupportRequests.ts",
       "class": "public-output"
     },
     {
@@ -1994,6 +2002,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client/pages/support.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/purchase.ts",
       "class": "public-output"
     },
@@ -2042,11 +2054,23 @@
       "class": "platform-documentation"
     },
     {
+      "path": "examples/neutral-store/docs/message-history.md",
+      "class": "platform-documentation"
+    },
+    {
       "path": "examples/neutral-store/docs/ownership.md",
       "class": "platform-documentation"
     },
     {
       "path": "examples/neutral-store/docs/proof.md",
+      "class": "platform-documentation"
+    },
+    {
+      "path": "examples/neutral-store/docs/support-exceptions.md",
+      "class": "platform-documentation"
+    },
+    {
+      "path": "examples/neutral-store/docs/support.md",
       "class": "platform-documentation"
     },
     {
@@ -2194,6 +2218,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/mail-history.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/native-composition.ts",
       "class": "public-output"
     },
@@ -2306,6 +2334,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/staff.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/store-jobs.ts",
       "class": "public-output"
     },
@@ -2315,6 +2347,14 @@
     },
     {
       "path": "examples/neutral-store/host/subscription-editors.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/support-exceptions.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/support.ts",
       "class": "public-output"
     },
     {
@@ -2863,6 +2903,10 @@
     },
     {
       "path": "examples/neutral-store/shared/subscription-offer.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/shared/support.ts",
       "class": "public-output"
     },
     {
@@ -12211,6 +12255,10 @@
     },
     {
       "path": "packages/platform/test/identity/customerSessionIssuer.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/identity/customerVerifyOtpHandler.test.ts",
       "class": "public-output"
     },
     {
@@ -33110,6 +33158,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/managedSecurityUpgradePreflight.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/managedStorageTransfer.proof.ts",
       "class": "public-output"
     },
@@ -33214,6 +33266,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/neutralStoreSupport.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/neutralStoreUuid.test.ts",
       "class": "public-output"
     },
@@ -33311,6 +33367,10 @@
     },
     {
       "path": "tests/postgres/orderMoneyV2Storage.fixture.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/orderRefundReviewOrders.test.ts",
       "class": "public-output"
     },
     {
@@ -34184,6 +34244,16 @@
       ],
       "publicCiEntrypoint": ".github/workflows/published-tree-ci.yml",
       "seededFalsifier": "scripts/oss-published-tree-check.test.ts"
+    },
+    {
+      "name": "test:unit",
+      "command": "node scripts/run-vitest.mjs --unit run",
+      "publicDocs": [
+        "CONTRIBUTING.md",
+        "README.md"
+      ],
+      "publicCiEntrypoint": ".github/workflows/published-tree-ci.yml",
+      "seededFalsifier": "scripts/oss-published-tree-check.test.ts"
     }
   ],
   "packageExecutionSurfaces": [
@@ -34197,7 +34267,7 @@
     },
     {
       "path": "package.json",
-      "digest": "sha256-855804e824a468046afbee3e2f06ca3090cc55d2c23d71b2e969d86d8c92be5b"
+      "digest": "sha256-7f2d07e85893cb4c7ceef22c6339c39dfd38aaaa556a7a824c43810b1098a014"
     },
     {
       "path": "packages/core/package.json",
@@ -34209,7 +34279,7 @@
     },
     {
       "path": "packages/platform/package.json",
-      "digest": "sha256-7cb675cd34c1ae2fb745ede7b9533f1e0af865c6be84ec06b611bc4535e764eb"
+      "digest": "sha256-318e1c34f13115f2478971b5146f834e2fda726600431224544224517eefac0e"
     },
     {
       "path": "packages/ui/package.json",

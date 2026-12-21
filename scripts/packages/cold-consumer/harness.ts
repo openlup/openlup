@@ -1,9 +1,11 @@
 /** Shared installed-consumer harness, isolation guards, and process helpers. */
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
+import { env as processEnvironment } from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { assertInstalledPackages, isolatedConsumerEnv } from "../pack-manifest-input.ts";
+import { assertInstalledPackages, isolatedConsumerEnv, readCurrentPackManifest } from "../pack-manifest-input.ts";
 
 export const OPTIONAL_PEERS = ["pg", "@types/pg", "@aws-sdk/client-s3"] as const;
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -125,11 +127,11 @@ export function spawnNeutralStarterConsumer(
   const qualificationUrl = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), "..", "exact-set-qualification.mjs")).href;
   const packInputUrl = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), "..", "pack-manifest-input.ts")).href;
   const script = `
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
-import { proveNeutralStarterConsumer } from ${JSON.stringify(qualificationUrl)};
+import { proveNeutralStarterConsumer, starterDependencyMatchesPlatform } from ${JSON.stringify(qualificationUrl)};
 import { isolatedConsumerEnv, readCurrentPackManifest } from ${JSON.stringify(packInputUrl)};
 const [checkout, manifestPath, commit] = process.argv.slice(1);
 const packs = readCurrentPackManifest(checkout, manifestPath, commit);
@@ -140,21 +142,121 @@ const locked = (name) => {
   return name + "@" + version;
 };
 const artifacts = mkdtempSync(join(tmpdir(), "openlup-starter-packs-"));
-const packEnv = { ...isolatedConsumerEnv(), npm_config_cache: join(artifacts, ".npm-cache") };
+const basePackEnv = isolatedConsumerEnv();
+const verifyInstalledDir = (name) => {
+  const directory = join(checkout, "node_modules", name);
+  if (!lstatSync(directory).isDirectory() || lstatSync(directory).isSymbolicLink()) throw new Error("Consumer input " + name + " must be an ordinary installed directory");
+  const version = JSON.parse(readFileSync(join(directory, "package.json"), "utf8")).version;
+  if (name + "@" + version !== locked(name)) throw new Error("Consumer input " + name + " differs from the lockfile");
+  return directory;
+};
+const packOne = (directory, workerEnv, signal) => new Promise((resolvePack, rejectPack) => {
+  if (signal.aborted) { rejectPack(new Error("aborted")); return; }
+  const child = spawn("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", artifacts], {
+    cwd: directory, env: workerEnv, stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = "", stderr = "", timedOut = false, aborted = false, killTimer;
+  const terminate = () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    try { child.kill("SIGTERM"); } catch {}
+    if (!killTimer) {
+      killTimer = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} }, 250);
+      killTimer.unref();
+    }
+  };
+  const onAbort = () => { aborted = true; terminate(); };
+  signal.addEventListener("abort", onAbort, { once: true });
+  const timeoutTimer = setTimeout(() => { timedOut = true; terminate(); }, 120_000);
+  timeoutTimer.unref();
+  child.stdout?.setEncoding("utf8");
+  child.stderr?.setEncoding("utf8");
+  child.stdout?.on("data", (chunk) => { stdout += chunk; });
+  child.stderr?.on("data", (chunk) => { stderr += chunk; });
+  let settled = false;
+  const finish = (err) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timeoutTimer);
+    if (killTimer) clearTimeout(killTimer);
+    signal.removeEventListener("abort", onAbort);
+    if (err) rejectPack(err);
+    else resolvePack(stdout);
+  };
+  child.on("error", (err) => finish(err));
+  child.on("close", (code, exitSignal) => {
+    if (aborted) finish(new Error("aborted"));
+    else if (timedOut) finish(new Error("npm pack timed out in " + directory + (stderr ? ": " + stderr.trim() : "")));
+    else if (code === 0) finish(null);
+    else finish(new Error("npm pack failed in " + directory + " (code " + code + (exitSignal ? ", signal " + exitSignal : "") + ")" + (stderr ? ": " + stderr.trim() : "")));
+  });
+});
+let bodyFailed = false;
 try {
-  const packInstalled = (name) => {
+  // Pre-pack the locked starter dependency closure in parallel with per-worker npm caches
+  // so proveNeutralStarterConsumer stays synchronous while avoiding ~47 serial npm pack calls.
+  const starterMeta = JSON.parse(readFileSync(join(checkout, "examples/neutral-store/package.json"), "utf8"));
+  const platform = { os: process.platform, cpu: process.arch, libc: process.platform === "linux"
+    ? ((process.report.getReport()).header.glibcVersionRuntime ? "glibc" : "musl") : undefined };
+  const deps = new Set();
+  const collect = (name, optional = false) => {
+    if (deps.has(name) || name.startsWith("@openlup/")) return;
     const directory = join(checkout, "node_modules", name);
-    if (!lstatSync(directory).isDirectory() || lstatSync(directory).isSymbolicLink()) throw new Error("Consumer input " + name + " must be an ordinary installed directory");
-    const version = JSON.parse(readFileSync(join(directory, "package.json"), "utf8")).version;
-    if (name + "@" + version !== locked(name)) throw new Error("Consumer input " + name + " differs from the lockfile");
+    if (!lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) return;
+    const dependency = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
+    if (!starterDependencyMatchesPlatform(dependency, optional, platform)) return;
+    deps.add(name);
+    for (const child of Object.keys(dependency.dependencies ?? {})) collect(child);
+    for (const child of Object.keys(dependency.optionalDependencies ?? {})) {
+      if (lstatSync(join(checkout, "node_modules", child), { throwIfNoEntry: false })) collect(child, true);
+    }
+  };
+  for (const name of [...Object.keys(starterMeta.dependencies ?? {}), ...Object.keys(starterMeta.devDependencies ?? {}), "zod"]) collect(name);
+  const prepacked = new Map();
+  const queue = [...deps].sort();
+  const workers = Math.max(1, Math.min(4, availableParallelism(), queue.length));
+  const controller = new AbortController();
+  let firstError;
+  const recordError = (error) => {
+    if (firstError === undefined) firstError = error;
+    controller.abort();
+  };
+  await Promise.allSettled(Array.from({ length: workers }, async (_, index) => {
+    const workerEnv = { ...basePackEnv, npm_config_cache: join(artifacts, ".npm-cache-" + index) };
+    for (let name = queue.shift(); name; name = queue.shift()) {
+      if (controller.signal.aborted) return;
+      try {
+        const directory = verifyInstalledDir(name);
+        const stdout = await packOne(directory, workerEnv, controller.signal);
+        const [info] = JSON.parse(stdout);
+        prepacked.set(name, join(artifacts, info.filename));
+      } catch (error) {
+        if (!controller.signal.aborted) recordError(error);
+        else if (firstError === undefined) firstError = error;
+        return;
+      }
+    }
+  }));
+  if (firstError !== undefined) throw firstError;
+  const fallbackEnv = { ...basePackEnv, npm_config_cache: join(artifacts, ".npm-cache-sync") };
+  const packInstalled = (name) => {
+    const cached = prepacked.get(name);
+    if (cached) return cached;
+    const directory = verifyInstalledDir(name);
     const [info] = JSON.parse(execFileSync("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", artifacts], {
-      cwd: directory, env: packEnv, encoding: "utf8", timeout: 120_000, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
+      cwd: directory, env: fallbackEnv, encoding: "utf8", timeout: 120_000, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
     }));
     return join(artifacts, info.filename);
   };
   proveNeutralStarterConsumer(checkout, packs, packInstalled);
+} catch (error) {
+  bodyFailed = true;
+  throw error;
 } finally {
-  rmSync(artifacts, { recursive: true, force: true });
+  if (bodyFailed) {
+    try { rmSync(artifacts, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch {}
+  } else {
+    rmSync(artifacts, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
 }
 `;
   const child = spawn(
@@ -188,4 +290,69 @@ try {
     });
   });
   return { child, done };
+}
+
+export function runNeutralStarterColdConsumer(checkout = root, environment = processEnvironment): Promise<void> {
+  const manifest = environment.OPENLUP_PACK_MANIFEST, commit = environment.OPENLUP_PACK_COMMIT;
+  if (!manifest || !commit || !/^[a-f0-9]{40}$/u.test(commit)) throw new Error("Missing or malformed OPENLUP_PACK_MANIFEST / OPENLUP_PACK_COMMIT");
+  const resolvedManifest = resolve(manifest);
+  readCurrentPackManifest(checkout, resolvedManifest, commit); // Refuse before temp setup or starter execution.
+  return (async () => {
+    const starterTmp = mkdtempSync(join(tmpdir(), "openlup-starter-tmp-"));
+    const starter = spawnNeutralStarterConsumer(checkout, resolvedManifest, commit, starterTmp);
+    let starterSettled = false;
+    const starterDone = starter.done.then(output => ({ ok: true as const, ...output }), error => ({ ok: false as const, error })).finally(() => { starterSettled = true; });
+    let shuttingDownBySignal = false;
+    const stopStarter = async (signal: NodeJS.Signals) => {
+      if (!starterSettled) {
+        killProcessGroup(starter.child, signal);
+        const killTimer = setTimeout(() => { killProcessGroup(starter.child, "SIGKILL"); }, 5_000);
+        killTimer.unref();
+        try { await starterDone; } finally { clearTimeout(killTimer); }
+      }
+    };
+    const removeTempRoots = () => {
+      rmSync(starterTmp, { recursive: true, force: true, maxRetries: 3 });
+    };
+    const onSignal = (signal: NodeJS.Signals) => {
+      if (shuttingDownBySignal) return;
+      shuttingDownBySignal = true;
+      process.removeListener("SIGTERM", onSigterm);
+      process.removeListener("SIGINT", onSigint);
+      void stopStarter(signal).finally(() => { removeTempRoots(); process.exit(signal === "SIGINT" ? 130 : 143); });
+    };
+    const onSigterm = () => onSignal("SIGTERM");
+    const onSigint = () => onSignal("SIGINT");
+    process.once("SIGTERM", onSigterm);
+    process.once("SIGINT", onSigint);
+    try {
+      const starterOutcome = await starterDone;
+      if (shuttingDownBySignal) return;
+      if (starterOutcome.ok) {
+        if (starterOutcome.stdout) process.stdout.write(starterOutcome.stdout);
+        if (starterOutcome.stderr) process.stderr.write(starterOutcome.stderr);
+      } else {
+        const failure = starterOutcome.error as Error & { stdout?: string; stderr?: string };
+        if (failure.stdout) process.stdout.write(failure.stdout);
+        if (failure.stderr) process.stderr.write(failure.stderr);
+        throw failure;
+      }
+    } finally {
+      process.removeListener("SIGTERM", onSigterm);
+      process.removeListener("SIGINT", onSigint);
+      if (!shuttingDownBySignal) {
+        await stopStarter("SIGTERM");
+        removeTempRoots();
+      }
+    }
+  })();
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  const cliArgs = process.argv.slice(2);
+  if (cliArgs.length === 1 && cliArgs[0] === "--starter-only") {
+    await runNeutralStarterColdConsumer();
+  } else {
+    throw new Error("Use cold-consumer/harness.ts with --starter-only");
+  }
 }

@@ -491,6 +491,25 @@ export const returnIssueRefundResult = z.strictObject({
   refundedAmountMinor: minor.nullable(),
 });
 
+export const commsHistoryInput = z.strictObject({
+  scope: z.enum(['order', 'agreement', 'delivery']), reference: guid, locale,
+});
+const evidence = z.enum(['none', 'captured', 'deferred', 'accepted', 'sent', 'delayed', 'delivered', 'bounced', 'complained', 'failed', 'refused', 'unknown']);
+const auditReason = z.enum(['customer_request', 'missing_copy']);
+const attempt = z.strictObject({ state: evidence, attemptedAt: date.nullable(), observedAt: date.nullable() });
+export const commsHistoryResult = z.strictObject({
+  items: z.array(z.strictObject({
+    messageId: guid, createdAt: date, kind: bounded(100), attempts: minor, status: bounded(40),
+    preview: bounded(200), suppression: bounded(80).nullable(), evidence: attempt,
+    eligibility: z.enum(['eligible', 'readback', 'closed', 'requested', 'superseded']),
+    copy: z.strictObject({ parent: guid, id: text.regex(/^copy:[a-f0-9-]{36}$/u), reason: auditReason, evidence: attempt }).nullable(),
+  })),
+});
+export const commsCopyInput = z.strictObject({
+  messageId: guid, reason: auditReason, confirmed: z.literal(true), locale,
+});
+export const commsCopyResult = z.strictObject({ messageId: guid, state: evidence });
+
 export const commsPreviewInput = z.strictObject({ templateKey: bounded(120), locale });
 export const commsPreviewResult = z.strictObject({
   templateKey: bounded(120),
@@ -571,4 +590,21 @@ export const systemDiagnosticsResult = z.strictObject({
     customerCorrectEmail: z.boolean(),
     notificationOperator: z.boolean(),
   }),
+});
+
+const exceptionCursor = z.strictObject({ dueAt: date, reference: bounded(70) });
+export const exceptionsInput = z.strictObject({
+  scope: z.strictObject({ kind: z.enum(['order', 'customer', 'subscription']), id: guid }).optional(),
+  after: exceptionCursor.optional(),
+  limit: count.max(50).optional(),
+});
+export const exceptionsResult = z.strictObject({
+  items: z.array(exceptionCursor.extend({
+    kind: z.enum(['payment', 'net_review', 'activation', 'delivery', 'stock', 'hold', 'refund', 'document']),
+    orderId: guid.nullable(), customerId: guid.nullable(), subscriptionId: guid.nullable(),
+    team: z.enum(['payments', 'subscriptions', 'fulfillment', 'accounting']),
+    priority: z.enum(['P1', 'P2']),
+    action: z.enum(['inspect_order', 'inspect_customer']),
+  })).max(50),
+  next: exceptionCursor.nullable(),
 });

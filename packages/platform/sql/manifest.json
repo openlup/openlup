@@ -1154,9 +1154,29 @@
       {
         "file": "db/platform/migrations/20261219231802_recovery_reconciliation_guard.sql",
         "sha256": "3e374a27a5385bc3dcbbb79f210ebb9ce4dd645014d77f50445e916b3ba3f735"
+      },
+      {
+        "file": "db/platform/migrations/20261219231803_customer_support_receipts.sql",
+        "sha256": "4577a97b6fd5b291b21a7ac09e8f93a22b3734886eeee60782466d3ed21c7b18"
+      },
+      {
+        "file": "db/platform/migrations/20261219231804_retry_reconcile_reason.sql",
+        "sha256": "b0fa3ca50f90de729986a8069374482ce160a19d45789a28576dad8cb27122a5"
+      },
+      {
+        "file": "db/platform/migrations/20261219231805_canonical_customer_email_parity.sql",
+        "sha256": "359cfe06a9de14cd674f8b8db99958dc7fd313063653138429712c7394fb0e68"
+      },
+      {
+        "file": "db/platform/migrations/20261219231806_retry_reason_success_first.sql",
+        "sha256": "3887a44ec04f7768e90b23732b51ddeadbc4fc41de06ce3caded9da20609cba0"
+      },
+      {
+        "file": "db/platform/migrations/20261219231807_order_refund_review_orders.sql",
+        "sha256": "3218ac1e055c681f0b8452873e3fecf757ee394c01bb1baa894ea8390ff7121c"
       }
     ],
-    "objectInventorySha256": "68cf83599688a726f538bd7960b4d4f1f08b4324774a2b96b973235352968d04",
+    "objectInventorySha256": "1363f819af41fee698c8edb238ea2d8af8fc636095151bdbad3a14e733b4656d",
     "qualified": {
       "baseline": {
         "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2334,14 +2354,34 @@
         {
           "file": "db/platform/migrations/20261219231802_recovery_reconciliation_guard.sql",
           "sha256": "3e374a27a5385bc3dcbbb79f210ebb9ce4dd645014d77f50445e916b3ba3f735"
+        },
+        {
+          "file": "db/platform/migrations/20261219231803_customer_support_receipts.sql",
+          "sha256": "4577a97b6fd5b291b21a7ac09e8f93a22b3734886eeee60782466d3ed21c7b18"
+        },
+        {
+          "file": "db/platform/migrations/20261219231804_retry_reconcile_reason.sql",
+          "sha256": "b0fa3ca50f90de729986a8069374482ce160a19d45789a28576dad8cb27122a5"
+        },
+        {
+          "file": "db/platform/migrations/20261219231805_canonical_customer_email_parity.sql",
+          "sha256": "359cfe06a9de14cd674f8b8db99958dc7fd313063653138429712c7394fb0e68"
+        },
+        {
+          "file": "db/platform/migrations/20261219231806_retry_reason_success_first.sql",
+          "sha256": "3887a44ec04f7768e90b23732b51ddeadbc4fc41de06ce3caded9da20609cba0"
+        },
+        {
+          "file": "db/platform/migrations/20261219231807_order_refund_review_orders.sql",
+          "sha256": "3218ac1e055c681f0b8452873e3fecf757ee394c01bb1baa894ea8390ff7121c"
         }
       ],
       "objectInventorySha256": {
         "bootstrapMigrator": {
-          "withRestore": "df8e3a55ccfe05101e071d48a628fefb41e5f6bd30669ceac7c335cb38d77d2b"
+          "withRestore": "1d94fc7f8e3058867e5f7a2a28b301af70d92b018ad9cfae499883316aabe8e2"
         },
         "separateMigrator": {
-          "withRestore": "3ae6d347cf97e45d6af338c924e7e68da10161af85a81b617e8e4e68d00e6f2b"
+          "withRestore": "4898846ae5a244a5b1f7808c6e9991e4e580151424568b2999686227e0a05b60"
         }
       }
     },
@@ -3514,11 +3554,31 @@
         {
           "file": "db/platform/migrations/20261219231802_recovery_reconciliation_guard.sql",
           "sha256": "3e374a27a5385bc3dcbbb79f210ebb9ce4dd645014d77f50445e916b3ba3f735"
+        },
+        {
+          "file": "db/platform/migrations/20261219231803_customer_support_receipts.sql",
+          "sha256": "4577a97b6fd5b291b21a7ac09e8f93a22b3734886eeee60782466d3ed21c7b18"
+        },
+        {
+          "file": "db/platform/migrations/20261219231804_retry_reconcile_reason.sql",
+          "sha256": "b0fa3ca50f90de729986a8069374482ce160a19d45789a28576dad8cb27122a5"
+        },
+        {
+          "file": "db/platform/migrations/20261219231805_canonical_customer_email_parity.sql",
+          "sha256": "359cfe06a9de14cd674f8b8db99958dc7fd313063653138429712c7394fb0e68"
+        },
+        {
+          "file": "db/platform/migrations/20261219231806_retry_reason_success_first.sql",
+          "sha256": "3887a44ec04f7768e90b23732b51ddeadbc4fc41de06ce3caded9da20609cba0"
+        },
+        {
+          "file": "db/platform/migrations/20261219231807_order_refund_review_orders.sql",
+          "sha256": "3218ac1e055c681f0b8452873e3fecf757ee394c01bb1baa894ea8390ff7121c"
         }
       ],
       "objectInventorySha256": {
-        "installerManaged": "c36dcc7ccdd2bb426a4f4d064ab6f6838f2abeb25cc92aa9c3b3e274f0556bd5",
-        "operatorProvisioned": "d28f611f2660eb8407dc573e7791129596ec2e5d9e25c7024d851f64429b1998"
+        "installerManaged": "f4738c6b19e9f555053951f3321078708a2122f2d82c1cf0e2a0b5ab77c2b914",
+        "operatorProvisioned": "ed302135e71b65857207b07afa0195d5e3848eb9a7bfb79ad9f42b22a485bb6d"
       }
     }
   },
@@ -4962,6 +5022,31 @@
       "file": "20261219231802_recovery_reconciliation_guard.sql",
       "source": "db/platform/migrations/20261219231802_recovery_reconciliation_guard.sql",
       "sha256": "3e374a27a5385bc3dcbbb79f210ebb9ce4dd645014d77f50445e916b3ba3f735"
+    },
+    {
+      "file": "20261219231803_customer_support_receipts.sql",
+      "source": "db/platform/migrations/20261219231803_customer_support_receipts.sql",
+      "sha256": "4577a97b6fd5b291b21a7ac09e8f93a22b3734886eeee60782466d3ed21c7b18"
+    },
+    {
+      "file": "20261219231804_retry_reconcile_reason.sql",
+      "source": "db/platform/migrations/20261219231804_retry_reconcile_reason.sql",
+      "sha256": "b0fa3ca50f90de729986a8069374482ce160a19d45789a28576dad8cb27122a5"
+    },
+    {
+      "file": "20261219231805_canonical_customer_email_parity.sql",
+      "source": "db/platform/migrations/20261219231805_canonical_customer_email_parity.sql",
+      "sha256": "359cfe06a9de14cd674f8b8db99958dc7fd313063653138429712c7394fb0e68"
+    },
+    {
+      "file": "20261219231806_retry_reason_success_first.sql",
+      "source": "db/platform/migrations/20261219231806_retry_reason_success_first.sql",
+      "sha256": "3887a44ec04f7768e90b23732b51ddeadbc4fc41de06ce3caded9da20609cba0"
+    },
+    {
+      "file": "20261219231807_order_refund_review_orders.sql",
+      "source": "db/platform/migrations/20261219231807_order_refund_review_orders.sql",
+      "sha256": "3218ac1e055c681f0b8452873e3fecf757ee394c01bb1baa894ea8390ff7121c"
     },
     {
       "file": "q2_00000000000000_platform_baseline.sql",

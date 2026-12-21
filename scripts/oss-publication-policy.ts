@@ -81,6 +81,7 @@ export const PUBLIC_PACKAGE_COMMANDS: PublicPackageCommand[] = [
   publicCommand("test:affected", "node scripts/affected-tests.mjs --run"),
   publicCommand("test:hosted", "node scripts/test-hosted.mjs"),
   publicCommand("test:scoped", "scope_file=$(mktemp) && trap 'rm -f \"$scope_file\"' EXIT && export OPENLUP_VITEST_EXCLUDE_FILE=\"$scope_file\" && node scripts/ci-test-scope.mjs && npm test"),
+  publicCommand("test:unit", "node scripts/run-vitest.mjs --unit run"),
 ];
 export const PUBLIC_PACKAGE_EXECUTION_SURFACES: PublicPackageExecutionSurface[] = [
   { path: "examples/neutral-store/package.json", digest: "sha256-470a56209613f0de2bb69c92065204cc17630215cb7b77b271279ee24726f34e" },
@@ -88,7 +89,7 @@ export const PUBLIC_PACKAGE_EXECUTION_SURFACES: PublicPackageExecutionSurface[] 
   { path: "package.json", digest: packageExecutionDigest({ scripts: Object.fromEntries(PUBLIC_PACKAGE_COMMANDS.map(({ name, command }) => [name, command])) }) },
   { path: "packages/core/package.json", digest: "sha256-4f6bcde0848f6c84669b06720154b12e47a3f73d75a1cfd7f54fd7802bc745ca" },
   { path: "packages/outbox/package.json", digest: "sha256-a41d2e9592ebc05ec32262abc2d14081fd2503ca690a6149925f003494f96230" },
-  { path: "packages/platform/package.json", digest: "sha256-7cb675cd34c1ae2fb745ede7b9533f1e0af865c6be84ec06b611bc4535e764eb" },
+  { path: "packages/platform/package.json", digest: "sha256-318e1c34f13115f2478971b5146f834e2fda726600431224544224517eefac0e" },
   { path: "packages/ui/package.json", digest: "sha256-e57b14ab2c433bd03ae8e71aebf8c3b4eedafcc3177bf373230d45f84bccdb0b" },
 ];
 

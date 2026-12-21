@@ -10,7 +10,7 @@ export function adminTarget(kind: 'order' | 'customer') {
 }
 
 export function clearAdminTarget() {
-  if (adminTarget('customer') || adminTarget('order')) history.replaceState(null, '', location.pathname);
+  if (new URLSearchParams(location.search).has('exceptions') || adminTarget('customer') || adminTarget('order')) history.replaceState(null, '', location.pathname);
 }
 
 export async function callAdminOp<K extends TypedOperation>(
