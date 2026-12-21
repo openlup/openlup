@@ -4,6 +4,7 @@ import { customerInput, customerSearchInput } from '../shared/operator-operation
 import { z } from 'zod';
 import { clearTimeout, setTimeout } from 'node:timers';
 import type { Pool } from 'pg';
+import { createPostgresStockAvailability } from '@openlup/platform/inventory';
 import { createPostgresCustomerSupportJourneyPort } from '@openlup/platform/account-support/postgres';
 import { createPostgresBundleCatalogStore, createPostgresBundleAdminWriteStore,
   createPostgresCatalogDraftStoreV4, createCatalogDraftHandlerV4, createCatalogCandidateServiceWithPublication, CatalogCandidateError, BundleRpcError,
@@ -14,7 +15,7 @@ import { createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore,
   deriveSubscriptionUnitPrice } from '@openlup/platform/pricing';
 import { installationFinding } from '../shared/refusals.ts';
 import { isRecord } from '../shared/offer.ts';
-import { buildProduct, readProductForm } from './catalogue-form.ts';
+import { activationDraft, buildProduct, readProductForm } from './catalogue-form.ts';
 import { verifyStarterMedia } from './catalogue-media.ts';
 import type { ActionBinding, ActionContext, ApplicationBindings } from './bindings.ts';
 import { missingPackBuild, starterCatalogue, starterCatalogueType } from './editor-catalogue.ts';
@@ -227,7 +228,56 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
       if (!capability) return refused('operator_required');
       const parsed = catalogueSchemas.publishInput.safeParse(payload);
       if (!parsed.success) return invalidPublicationQuery();
-      const { locale: _requestLocale, ...request } = parsed.data;
+      const { locale: _requestLocale, ...raw } = parsed.data;
+      const preparePublish = async (candidate: Extract<typeof raw, { action: 'publish' }>) => {
+        const { price, ...request } = candidate;
+        const active = request.changes.filter(change => change.state === 'active');
+        // A previous publication owns its result even if the price or stock changed since.
+        const reader = await publication.authorize(context);
+        if (!reader) return refused('operator_required');
+        const receipt = await publication.receipt({ productId: request.productId, commandKey: context.commandKey }, reader);
+        if ('reason' in receipt) return publicationRefused(receipt);
+        if (receipt.outcome === 'found') return request;
+        if (!request.expectedHead) return price ? refused('head_conflict') : request;
+        // Native changes are assertions, not a complete list of effects. Check the
+        // saved candidate before letting a missing assertion skip activation checks.
+        const ref = /^v1:([^@]+)@(\d+)\//u.exec(request.candidateRef);
+        if (!ref || !uuid(ref[1])) return refused('starter_input_invalid');
+        const saved = await drafts.get({ draftId: ref[1], revision: Number(ref[2]) }, context);
+        if ('reason' in saved) return publicationRefused(saved);
+        const draft = saved.record?.payload;
+        if (!draft) return refused('draft_not_found');
+        if (draft.schemaVersion !== 4) return price ? refused('starter_input_invalid') : request;
+        const activated = draft.publication.operations.flatMap(op =>
+          op.op === 'set_sku_lifecycle' && op.state === 'active' ? [op.skuCode] : []);
+        if (!activated.length && !active.length) return price ? refused('starter_input_invalid') : request;
+        if (activated.length !== 1 || active.length !== 1 || !price || context.config.purchase.taxBasis === 'tax_exclusive')
+          return refused('starter_catalogue_review_required');
+        const exact = await publication.readbackV3(request.expectedHead, null);
+        if ('reason' in exact) return publicationRefused(exact);
+        const { variantId, expectedRevision } = active[0]!;
+        const sku = exact.items.find(item => item.reference.skuId === variantId);
+        if (exact.product.id !== request.productId || sku?.reference.revision !== expectedRevision || sku.facts.code !== activated[0] || !sku.facts.logisticsRef)
+          return refused('starter_catalogue_mapping_required');
+        const code = sku.facts.code;
+        const sourceKey = `starter-demo:${context.config.id}`;
+        const availability = await createPostgresStockAvailability(input.executor, { sourceKey, now: () => new Date().toISOString() }).readInstalled([code]);
+        const row = availability.get(code);
+        if (!row || row.source === 'missing' || row.stale || (row.availableForNewPurchases ?? 0) <= 0)
+          return refused('operator_stock_unavailable');
+        const current = await cataloguePrice({ action: 'price-preview', priceListId: price.priceListId, variantId },
+          context, human.userId, publicationLane, input.asOperator);
+        if (!current.ok) return current;
+        const preview = catalogueSchemas.publicationResult.safeParse(current.value).data;
+        if (!preview || !('priceSetup' in preview) || !preview.listEffective || preview.priceSetup.hasPending
+          || preview.priceSetup.currentCount !== 1 || preview.priceSetup.current?.entryId !== price.entryId
+          || preview.priceSetup.current.unitPriceMinor !== price.unitPriceMinor
+          || preview.priceSetup.subscription.kind !== 'derived' || preview.priceSetup.subscription.revisionId !== price.policyRevisionId)
+          return refused('expected_state_mismatch');
+        return request;
+      };
+      const request = raw.action === 'approve' ? raw : await preparePublish(raw);
+      if ('ok' in request) return request;
       const result = await commands.execute({ ...request, commandKey: context.commandKey } satisfies CatalogPublicationCommand, capability);
       if ('reason' in result) return publicationRefused(result, request.action === 'publish'
         && result.reason === 'publication_price_readiness' && result.subject === 'promotion_watchdog_not_ready' && input.watchdogEvidence
@@ -329,20 +379,23 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
   };
   actions['operator.catalogDrafts'] = async (payload, context) => {
     if (!context.actor.operatorRef) return refused('operator_required');
-    const fields = payload.action === 'form' ? ['action', 'draftId'] : payload.action === 'build' ? ['action', 'type', 'fields']
+    const fields = payload.action === 'activation' ? ['action', 'draftId', 'expectedRevision']
+      : payload.action === 'form' ? ['action', 'draftId'] : payload.action === 'build' ? ['action', 'type', 'fields']
       : payload.action === undefined ? [] : payload.action === 'example' ? ['action'] : payload.action === 'get'
       ? ['action', 'draftId', 'revision'] : ['action', 'draftId', 'expectedRevision', payload.action === 'prepare' ? 'expectedHead' : 'payload'];
     if (!only(payload, fields)) return refused('starter_input_invalid');
     const parsed = catalogueSchemas.draftInput.safeParse(payload);
     if (!parsed.success) return refused(payload.action === 'prepare' ? 'starter_input_invalid' : 'catalog_draft_input_invalid');
     const request = parsed.data;
-    if (request.action === 'form' || request.action === 'build') {
+    if (request.action === 'form' || request.action === 'build' || request.action === 'activation') {
       if (!installed) return refused('starter_catalogue_rules_required');
       if (context.config.purchase.taxBasis === 'tax_exclusive') return refused('starter_catalogue_advanced_draft');
       if (request.action === 'build') return buildProduct(installed, request.type, request.fields, input.executor);
       if (!request.draftId) return readProductForm(installed);
       const saved = await drafts.get({ draftId: request.draftId }, context);
       if ('reason' in saved) return publicationRefused(saved);
+      if (request.action === 'activation') return saved.record?.revision === request.expectedRevision
+        ? activationDraft(installed, saved.record) : refused('catalog_revision_conflict');
       return saved.record ? readProductForm(installed, saved.record) : refused('draft_not_found');
     }
     if (request.action === 'example') {

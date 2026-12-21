@@ -1998,6 +1998,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client/pages/product-sale.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/pages/sized-editor.ts",
       "class": "public-output"
     },

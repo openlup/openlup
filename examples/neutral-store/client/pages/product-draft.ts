@@ -1,3 +1,4 @@
+import { productSale } from './product-sale.ts';
 import { market } from '../../owned/market.config.ts';
 import { isPolish } from '../../shared/locales.ts';
 import { productFields, type ProductForm } from '../../shared/operator-catalogue-operation-schemas.ts';
@@ -121,8 +122,9 @@ export function productDraft(context: PageContext) {
     });
     persist.classList.add('form-grid');
     if (values) editor.append(el('p', {}, values.slug));
-    editor.append(persist);
+    if (saved?.stage !== 'activate') editor.append(persist);
     if (!saved) return;
+    editor.append(productSale(context, saved, refresh));
     editor.append(actionForm(context, { operation, submit: { label: t('Preview saved revision', 'Podgląd zapisanej wersji') },
       input: () => ({ ...pin, action: 'prepare' }) }),
     actionForm(context, { operation, submit: 'catalogDraftAbandon', input: () => ({ ...pin, action: 'abandon' }),

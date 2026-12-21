@@ -1498,6 +1498,15 @@ For `starter_catalogue_media_invalid`, choose an existing file under
 `starter_catalogue_advanced_draft`, read the full draft in **Bundle
 administration** to preserve fields outside this form.
 
+For one tax-inclusive SKU, reopen the saved draft and choose **Check
+publication**. Verify the revision and approve **Release without sale**.
+Preview and confirm the initial gross price in minor units. Ask the warehouse
+to sync the same SKU. Check the available quantity and last observation,
+then choose **Save activation draft**. Check publication again, review
+the activation and approve that revision before choosing **Activate sale**.
+The panel checks a fresh one-time quote. Reopen the same draft after a lost
+response and repeat only the missing step.
+
 ### Publish a saved catalogue draft
 
 If you change an input, follow [Change a product rule](#change-a-product-rule)
