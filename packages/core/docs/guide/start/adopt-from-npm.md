@@ -162,10 +162,12 @@ A later template update may replace the block between
 
 Keep all `@openlup/*` updates together, including security-driven pin changes.
 The [versioning policy](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/.github/VERSIONING_AND_EOL.md#package-releases)
-permits breaking minor updates in the current channel; do not filter the update group
-to patch releases alone. The supplied template groups all ordinary updates with
-no update-type filter. For another dependency-update service, use an equivalent
-package rule:
+releases the set together with exact internal pins, and a minor release can add
+contracts and required database migrations or carry an action under the
+[security-hardening exception](../reference/stability.md#security-hardening);
+do not filter the update group to patch releases alone. The supplied template
+groups all ordinary updates with no update-type filter. For another
+dependency-update service, use an equivalent package rule:
 
 ```json
 {
