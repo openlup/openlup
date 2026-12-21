@@ -1,3 +1,4 @@
+import { compareCommerceConversions } from "../../src/marketing/server/index.js";
 import { expect, it } from "vitest";
 import {
   createPostgresCommerceReconciliationReadPort, createPostgresCommerceSettlementReadPort, type RefundCoverage,
@@ -254,4 +255,44 @@ it("does not allocate the same operation as both a delta and a snapshot incremen
   expect((await port.read([first.orderId])).rows).toMatchObject([
     { refundedMinor: "4840", allocationStatus: "conflict", refundAllocations: [] },
   ]);
+});
+
+it("compares consented buyer and server observations once against each settled order", async () => {
+  const batch = await reconcile([fact(first, mixed), fact({ ...capture(2, "3500", "400"), currency: "EUR" }),
+    fact(capture(3, "3500", "320"))], proof => proof);
+  const purchase = { eventId: "paid", eventName: "purchase", orderId: first.orderId, eventTimeIso: recordedAt,
+    currency: "USD", valueMinor: 4840, consent: { marketingAnalytics: true }, actionSource: "website" } as const;
+  const refunds = operations.map(op => ({ ...purchase, eventName: "refund" as const, eventId: op.operationId,
+    valueMinor: Number(op.amountMinor) }));
+  const result = compareCommerceConversions(batch, {
+    buyer: [purchase, ...refunds, { ...purchase, consent: { marketingAnalytics: false }, valueMinor: 1 }],
+    server: [purchase, purchase, ...refunds, { ...purchase, eventId: "second", orderId: batch.rows[1]!.orderId,
+      valueMinor: 4400 }, { ...purchase, eventId: "other", orderId: "unknown" }],
+  });
+  expect(result.orders).toEqual([
+    { orderId: first.orderId, purchase: { buyer: "matched", server: "matched", combined: "matched" },
+      refund: { buyer: "matched", server: "matched", combined: "matched" } },
+    { orderId: batch.rows[1]!.orderId, purchase: { buyer: "unobserved", server: "mismatch", combined: "mismatch" },
+      refund: { buyer: "unobserved", server: "unobserved", combined: "unobserved" } },
+    { orderId: batch.rows[2]!.orderId, purchase: { buyer: "unobserved", server: "unobserved", combined: "unobserved" },
+      refund: { buyer: "unobserved", server: "unobserved", combined: "unobserved" } },
+  ]);
+  expect(result.unmatched).toEqual(["other"]);
+  expect(batch.totals).toMatchObject([{ currency: "EUR", capturedLessRefundsMinor: "4400" },
+    { currency: "USD", capturedLessRefundsMinor: "4320" }]);
+});
+
+it("keeps conflicting identities, missing evidence and non-money signals out of matches", async () => {
+  const batch = await reconcile([fact(first), { ...fact(capture(2, "3500", "400")), review: true }]);
+  const event = { eventId: "paid", eventName: "purchase", orderId: first.orderId, eventTimeIso: recordedAt,
+    currency: "USD", valueMinor: 4840, consent: { marketingAnalytics: true }, actionSource: "website" } as const;
+  const result = compareCommerceConversions(batch, {
+    buyer: [event, { ...event, eventId: "refund", eventName: "refund" }],
+    server: [{ ...event, valueMinor: 1 }, { ...event, eventId: "other", orderId: batch.rows[1]!.orderId },
+      ...["click", "message", "retry_authorized"].map(customEventName =>
+        ({ ...event, eventName: "custom" as const, eventId: customEventName, customEventName }))],
+  });
+  expect(result.orders[0]).toMatchObject({ purchase: { combined: "mismatch" }, refund: { combined: "unknown" } });
+  expect(result.unmatched).toEqual(["other"]);
+  expect(batch.totals[0]).toMatchObject({ capturedMinor: "4840", capturedLessRefundsMinor: null });
 });

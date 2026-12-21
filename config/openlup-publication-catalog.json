@@ -8926,6 +8926,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/marketing/server/commerceConversions.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/marketing/server/conversionNormalization.ts",
       "class": "public-output"
     },
