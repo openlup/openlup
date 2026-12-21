@@ -147,7 +147,8 @@ test('fixture HTTP intake retains unavailable bindings and operator admission', 
   };
   expect((await request.get(origin + '/api/fixtures/state/browse.default', { maxRedirects: 0 })).status()).toBe(303);
   const status = await post('application.status');
-  expect(status.value.bindings).toHaveLength(120);
+  expect(status.value.bindings).toHaveLength(121);
+  expect(await post('operator.returnDecideStock')).toEqual({ ok: false, code: 'operator_required' });
   for (const [operation, input] of [['partners.submit', {
     company: 'Fictional Studio', country: 'ZZ', firstName: 'Alex', lastName: 'Example', email: 'partner@example.test',
   }], ['acquisition.submit', { email: 'tester@example.test', consent: true,
