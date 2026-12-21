@@ -377,8 +377,12 @@ the service when availability differs.
 ```ts
 import { recheckDeliverySelection } from "@openlup/platform/shipping"
 
-const check = await recheckDeliverySelection(current.port, quote.delivery)
-if (!check.ok) return { accepted: false, reason: check.reason }
+declare const current: Parameters<typeof recheckDeliverySelection>[0]
+declare const quote: { delivery: Parameters<typeof recheckDeliverySelection>[1] }
+
+const check = await recheckDeliverySelection(current, quote.delivery)
+if (!check.ok) throw new Error(check.reason)
+// Continue with check.option and check.pickupPoint after the remaining quote checks.
 ```
 
 A missing, ambiguous or changed service returns `service_unavailable` before

@@ -94,8 +94,8 @@ describe("createPostgresLifecycleMessages dispatch policy and error visibility",
         health_state: i % 2 === 0 ? "method_missing" : "mandate_not_chargeable_unattended",
         renewal_at: "2026-11-10T10:00:00.000000Z",
       }));
-      const querySpy = vi.fn(async (text: string): Promise<{ rows: Record<string, unknown>[] }> => {
-        if (text.includes("dunning_lifecycle_scan_at_risk_service")) return { rows: candidates };
+      const querySpy = vi.fn(async (text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> => {
+        if (text.includes("dunning_lifecycle_scan_at_risk_page_service")) return { rows: values?.[3] === null ? candidates : [] };
         if (text.includes("pg_try_advisory_lock")) return { rows: [{ locked: true }] };
         if (text.includes("SELECT DISTINCT n.payload->>'renewalDay'")) return { rows: [] };
         if (text.includes("dunning_lifecycle_recipient")) return { rows: [{ recipient: { email: "customer@example.test", firstName: "Alex", country: null } }] };
@@ -133,6 +133,43 @@ describe("createPostgresLifecycleMessages dispatch policy and error visibility",
     expect(largeDisabled.controlCalls).toBe(1);
     expect(smallDisabled.result.skipped).toBe(3);
     expect(largeDisabled.result.skipped).toBe(10);
+  });
+
+  it("stops runAtRiskNotices at limit attempts when pages hold more sendable rows than the remaining budget", async () => {
+    const policy = {
+      renewalMinSeconds: 3600, renewalMaxSeconds: 86400, ordinaryFreshnessSeconds: 3600, starterFreshnessSeconds: 3600,
+      pauseWindowSeconds: 86400, atRiskMinDays: 1, atRiskMaxDays: 7, atRiskMaxDaysPerCause: 3, operatorLeaseSeconds: 60,
+      operatorMaxAttempts: 3, operatorHorizonSeconds: 3600, operatorTransientBackoffSeconds: 60,
+    };
+    const row = (i: number) => ({
+      subscription_id: `50000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+      client_id: `60000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+      health_state: "method_missing", renewal_at: "2026-11-10T10:00:00.000000Z",
+    });
+    // Pages are full, so the runner keeps reading; one skipped row on the first
+    // page moves the cap mid-page onto the second, with more rows still offered.
+    const pages = [[{ ...row(1), health_state: "healthy" }, row(2), row(3)],
+      [row(4), row(5), row(6)], [row(7), row(8), row(9)]];
+    let page = 0;
+    const query = vi.fn(async (text: string): Promise<{ rows: Record<string, unknown>[] }> => {
+      if (text.includes("dunning_lifecycle_scan_at_risk_page_service")) return { rows: pages[page++] ?? [] };
+      if (text.includes("pg_try_advisory_lock")) return { rows: [{ locked: true }] };
+      if (text.includes("SELECT DISTINCT n.payload->>'renewalDay'")) return { rows: [] };
+      if (text.includes("dunning_lifecycle_recipient")) return { rows: [{ recipient: { email: "customer@example.test", firstName: null, country: null } }] };
+      if (text.includes("FROM public.subscription_events")) return { rows: [{ id: "evt-legacy" }] };
+      if (text.includes("communications_notification_control_enabled")) return { rows: [{ enabled: true }] };
+      return { rows: [] };
+    });
+    const send = vi.fn(async () => ({ state: "accepted" as const, deliveryReference: "ref-1" }));
+    const result = { sent: 0, replayed: 0, requeued: 0, failed: 0, skipped: 0, busy: 0, stale: 0 };
+    await runAtRiskNotices({
+      withSession: work => work({ query }),
+      delivery: { readReceipt: vi.fn(async () => null), send },
+      bind: vi.fn(async () => ({ recipientReference: "cli", templateReference: "subscription-renewal-at-risk" })),
+    }, { query }, 3, policy, result);
+    expect(result).toMatchObject({ sent: 3, skipped: 1, failed: 0, requeued: 0 });
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(page).toBe(2);
   });
 
   it("caches recipient, notification control, and consent lookups within a single run without merging SQL queries", async () => {

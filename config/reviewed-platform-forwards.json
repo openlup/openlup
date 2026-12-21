@@ -11912,6 +11912,19 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "at-risk-scan-page",
+        "path": "db/platform/migrations/20261219231808_at_risk_scan_page.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.dunning_lifecycle_scan_at_risk_page_service(integer,integer,integer,timestamptz,uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -18209,6 +18222,17 @@
           "signature": "public.payment_order_refund_review_orders()",
           "beforeSha256": null,
           "afterSha256": "b40ad9ec2f12337cc53a220a689a1dded88ba97187364aca2747c221cf2a9e0c"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231808_at_risk_scan_page.sql",
+      "sha256": "2dba260725660bce524da42e85f3a21d4992a5934e372e0732f2735a5e1c63d6",
+      "functions": [
+        {
+          "signature": "public.dunning_lifecycle_scan_at_risk_page_service(integer,integer,integer,timestamptz,uuid)",
+          "beforeSha256": null,
+          "afterSha256": "f22e4587cb369683dac24c4463cb57646e37eb46a4c864380cb47cd48abfdf83"
         }
       ]
     }
