@@ -39,7 +39,8 @@ Release-evidence retention is owned by [distribution evidence](../docs/platform/
   - an adoption rehearsal with that commit's packed packages has passed.
 - Minor numbers have no upper limit: 1.9.0 is followed by 1.10.0. Only a
   planned major release changes the major number.
-- Patch releases contain fixes only.
+- Patch releases contain fixes only, subject to the
+  [security-hardening exception](../packages/core/docs/guide/reference/stability.md#security-hardening).
 
 ## Exceptional cessation
 
