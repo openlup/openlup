@@ -530,7 +530,7 @@ conflicting commands refuse; native receipts retain replay identity.
 | Request a return without an owned eligible order and valid quantities/reason | Customer admission and native return validation apply. Approval/rejection records refund intent only. | `customer_session_required`, `starter_input_invalid` or `starter_return_refused` |
 | Open an operator returns list or detail | Authorized operators use `operator.returnsList` and `operator.returnInspect`. The legacy action is absent. | `starter_operation_unknown` with HTTP 404 for `operator.returns` |
 | Receive returned goods | After approval a Commerce operator confirms all listed items and their condition once. Partial or conflicting receipts refuse. Customer and fixture actions cannot confirm receipt. | `starter_return_refused`, `operator_required` or `starter_return_receive_unavailable` |
-| Restock a return | The visible action refuses; a return decision does not restock. | `starter_return_restock_unavailable` |
+| Restock a return | The legacy action refuses. With a configured stock owner, operators use `operator.returnDecideStock` for one received item. Only intact items qualify for restocking. Reconcile an unknown decision with the warehouse before retrying. | `starter_return_restock_unavailable`, `return_stock_owner_required`, `return_stock_ineligible`, `return_stock_conflict` or `return_stock_unknown` |
 | Issue a refund for an approved return | **Returns** shows **Issue refund** only when the host supplies `issueReturnRefund`. The default native host leaves it unbound. The fixture simulates a refund. | `return_refund_settlement_rail_required` when calling `operator.returnIssueRefund` without the binding |
 
 A customer requests configured reason codes and positive item quantities from

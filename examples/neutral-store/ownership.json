@@ -111,6 +111,7 @@
     "host/renewal-job.ts",
     "host/renewal-review.ts",
     "host/renewal-sandbox.ts",
+    "host/return-stock.ts",
     "host/scheduled-renewal.ts",
     "shared/renewal-config.ts",
     "test/renewal.test.ts",

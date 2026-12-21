@@ -424,6 +424,7 @@ export const workspaceMetadataResult = z.strictObject({
     communications: z.boolean(),
     privacyDsar: z.boolean(),
     dunningRetry: z.boolean(),
+    returnDecideStock: z.boolean(),
     returnIssueRefund: z.boolean(),
     privacyApproveExport: z.boolean(),
     privacyExecuteErasure: z.boolean(),
@@ -479,6 +480,9 @@ export const returnRecordReceiptResult = z.strictObject({
   status: z.literal('approved'),
   receivedAt: date,
 });
+const disposition = z.enum(['quarantine', 'write_off', 'restock']);
+export const returnDecideStockInput = z.strictObject({ returnRef: guid, orderItemId: guid, disposition, locale });
+export const returnDecideStockResult = z.strictObject({ returnRequestId: uuid, orderItemId: uuid, quantity: count, disposition });
 export const returnIssueRefundInput = z.strictObject({
   returnRef: guid,
   amountMinor: minor.optional(),

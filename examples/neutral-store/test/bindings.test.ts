@@ -686,7 +686,7 @@ test('managed dispatch retains the original ordered names and admission', async 
   'operator.subscriptionPause', 'operator.subscriptionResume', 'operator.subscriptionCancel', 'operator.subscriptionNextDate',
   'operator.dunningList', 'operator.dunningRetry',
   'operator.support', 'operator.adminList', 'operator.adminInvite', 'operator.adminRemove', 'operator.workspaceMetadata',
-  'operator.returnsList', 'operator.returnInspect', 'operator.returnRecordReceipt', 'operator.returnIssueRefund',
+  'operator.returnsList', 'operator.returnInspect', 'operator.returnRecordReceipt', 'operator.returnDecideStock', 'operator.returnIssueRefund',
   'operator.commsHistory', 'operator.commsCopy', 'operator.commsPreview', 'operator.commsOutboxList', 'operator.commsOutboxReplay',
   'operator.privacyListRequests', 'operator.privacyApproveExport', 'operator.privacyExecuteErasure',
   'operator.settingsRead', 'operator.catalogStockList', 'operator.systemDiagnostics',
@@ -1121,6 +1121,7 @@ test('all declared managed wire contracts are enforced', async t => {
     'operator.returnsList': {},
     'operator.returnInspect': { returnRef: reference },
     'operator.returnRecordReceipt': { returnRef: reference, receivedCondition: 'opened', lines: [{ orderItemId: reference, quantity: 1 }] },
+    'operator.returnDecideStock': { returnRef: reference, orderItemId: reference, disposition: 'quarantine' },
     'operator.returnIssueRefund': { returnRef: reference, reason: 'refund' },
     'operator.commsHistory': { scope: 'order', reference },
     'operator.commsCopy': { messageId: reference, reason: 'customer_request', confirmed: true },
@@ -1136,7 +1137,7 @@ test('all declared managed wire contracts are enforced', async t => {
   };
   const atBinding = operations.filter(name => managedOperations[name].request === null);
   const limits = Object.keys(operationLimits);
-  assert.equal(operations.length, 120);
+  assert.equal(operations.length, 121);
   assert.deepEqual([...Object.keys(samples), ...limits, ...atBinding].sort(), [...operations].sort());
   t.mock.method(console, 'error', () => {});
   for (const operation of operations) {
@@ -1332,6 +1333,24 @@ test('physical return receipt requires the current operator and unambiguous cont
     assert.equal(operatorSchemas.returnRecordReceiptInput.safeParse(invalid).success, false);
 });
 
+test('damaged returns cannot be restocked or have their original quantities overridden', async t => {
+  const pool = new pg.Pool();
+  t.mock.method(pool, 'query', async () => ({ rows: [{ id: reference, order_id: reference, item_id: reference,
+    quantity: 2 }] }));
+  const actions = composeAdminPortalActions({ pool, sessions: createSessions(false), authorizeOperator: async () => true,
+    decideReturnStock: { readCondition: async () => 'damaged', async decide(command) {
+      assert.equal(command.disposition, 'quarantine');
+      assert.equal(command.quantity, 2);
+      return { ok: true, replayed: false };
+    } } });
+  const operator = { ...context, actor: { customerRef: null, operatorRef: reference } };
+  const input = { returnRef: reference, orderItemId: reference, disposition: 'quarantine' };
+  const decide = actions['operator.returnDecideStock']!;
+  assert.deepEqual(await decide({ ...input, disposition: 'restock' }, operator), { ok: false, code: 'return_stock_ineligible' });
+  assert.deepEqual(await decide({ ...input, quantity: 1 }, operator), { ok: false, code: 'starter_input_invalid' });
+  assert.equal((await decide(input, operator)).ok, true);
+});
+
 test('scripted operator previews label simulated access and never invent missing stock', async () => {
   const owned = structuredClone(config), [missing, zero] = owned.offer.products;
   delete owned.purchase.stock.quantities[missing!.sku];
@@ -1390,16 +1409,17 @@ test('admin commands refuse missing integrations before any lookup, mutation or 
   assert.equal(revoke.mock.callCount(), 0);
 });
 
-test('disconnecting one admin command leaves the other five bound and never bypasses membership', async t => {
+test('disconnecting one admin command leaves the others bound and never bypasses membership', async t => {
   const pool = new pg.Pool(), sessions = createSessions(false);
   const query = t.mock.method(pool, 'query', async () => ({ rows: [{ email: contact, role: 'admin' }] }));
   const denied = async (): Promise<never> => assert.fail('unexpected integration call');
-  const ports = { retryDunning: denied, issueReturnRefund: denied, approvePrivacyExport: denied,
+  const ports = { retryDunning: denied, decideReturnStock: { readCondition: denied, decide: denied }, issueReturnRefund: denied, approvePrivacyExport: denied,
     executePrivacyErasure: denied, inviteOperator: denied, removeOperator: denied };
   const operator = { ...context, actor: { customerRef: null, operatorRef: reference } };
   const customer = { ...context, actor: { customerRef: reference, operatorRef: null } };
   const commands = [
     ['retryDunning', 'dunningRetry', { operationId: reference }, 'dunning_retry_rail_required'],
+    ['decideReturnStock', 'returnDecideStock', { returnRef: reference, orderItemId: reference, disposition: 'quarantine' }, 'return_stock_owner_required'],
     ['issueReturnRefund', 'returnIssueRefund', { returnRef: reference, reason: 'Damaged' }, 'return_refund_settlement_rail_required'],
     ['approvePrivacyExport', 'privacyApproveExport', { requestId: reference }, 'privacy_dsar_export_approval_unavailable'],
     ['executePrivacyErasure', 'privacyExecuteErasure', { requestId: reference }, 'privacy_dsar_erasure_execution_unavailable'],
@@ -1448,7 +1468,7 @@ test('admin metadata follows each binding and staff removal invalidates sessions
   assert.ok(metadata.ok);
   const caps = operatorSchemas.workspaceMetadataResult.parse(metadata.value).capabilities;
   assert.deepEqual(caps, { returns: true, communications: true, privacyDsar: true, settings: true, diagnostics: true,
-    adminInvite: false, adminRemove: true, dunningRetry: false, returnIssueRefund: false, privacyApproveExport: true, privacyExecuteErasure: false });
+    adminInvite: false, adminRemove: true, dunningRetry: false, returnDecideStock: false, returnIssueRefund: false, privacyApproveExport: true, privacyExecuteErasure: false });
   const remove = (principalId: string) => actions['operator.adminRemove']!({ principalId, reason: 'Left' }, operator);
   assert.deepEqual(await remove(reference), { ok: false, code: 'operator_self_revoke_refused' });
   assert.equal((await remove(target)).ok, true);
