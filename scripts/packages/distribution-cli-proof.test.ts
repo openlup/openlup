@@ -1311,6 +1311,50 @@ it("preserves the actual 1.3.0 catalogue and customized JSON through apply, then
   proveStarterCatalogueWrappers(app, target, to.files["package.json"]);
 });
 
+it.each([true, false])("opts into starter catalogue sizes after 1.16.0, pristine=%s", pristine => {
+  const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
+  const path = "owned/catalogue.ts", managed = ["host/operator-composition.ts", "browser/acquisition.spec.ts"];
+  const released = (file: string) => execFileSync("git", ["show", `openlup-core-v1.16.0:examples/neutral-store/${file}`], { encoding: "utf8" });
+  const current = (file: string) => readFileSync(resolve("examples/neutral-store", file), "utf8");
+  const previous = released(path), next = current(path);
+  const local = pristine ? previous : previous.replace("title_required", "adopter_title_required");
+  for (const save of [write, candidate]) {
+    save("ownership.json", { managed, owned: [path, "owned/store.config.ts", "owned/fragments.ts", "package.json"], generated: [] });
+    save("package.json", { type: "module", dependencies: {} });
+    save("owned/store.config.ts", "#3d6657");
+    save("owned/fragments.ts", "offer-intro");
+  }
+  for (const file of managed) {
+    write(file, released(file));
+    candidate(file, current(file));
+  }
+  write(path, local);
+  candidate(path, next);
+  mkdirSync(join(target, "node_modules/.bin"));
+  symlinkSync(resolve("packages/platform/src/lifecycle/openlup.mjs"), join(target, "node_modules/.bin/openlup"));
+  const evidence = { phases: [] as { name: string; result: string }[] };
+  const finish = proveDistributionCliConsumer(target, { from: app, to: target, fromVersion: "1.16.0", toVersion: "999999.0.0", evidence, pristine });
+  finish?.();
+  for (const name of ["resume", "replay", "installed-application-and-owned-bytes"])
+    expect(evidence.phases).toContainEqual({ name, result: "PASS" });
+  expect(readFileSync(join(app, path), "utf8")).toBe(pristine ? next : local);
+  symlinkSync(realpathSync(resolve("node_modules/@openlup/platform")), join(app, "node_modules/@openlup/platform"), "dir");
+  const definition = execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import { catalogDraftRegistry } from './owned/catalogue.ts';
+    console.log(JSON.stringify(catalogDraftRegistry.resolve({ key: 'starter:item', version: 1 })));
+  `], { cwd: app, encoding: "utf8" });
+  expect(JSON.parse(definition)).toMatchObject(pristine ? {
+    dimensions: [{ key: "size", kind: "choice", values: ["small", "large"] }],
+    axes: [{ key: "size", attributeKey: "size" }],
+  } : { dimensions: [] });
+  if (!pristine) {
+    write("released-catalogue.ts", previous);
+    const merged = execFileSync("git", ["merge-file", "-p", join(app, path), join(app, "released-catalogue.ts"),
+      join(target, path)], { encoding: "utf8" });
+    expect(merged).toBe(next.replace("title_required", "adopter_title_required"));
+  }
+});
+
 it("migrates the pristine catalogue after the 1.2.0 starter release", () => {
   const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
   const path = "owned/catalogue.ts", pack = "owned/catalogue.json";

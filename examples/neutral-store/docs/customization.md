@@ -937,6 +937,22 @@ exact declared type version.
 The native draft writer owns the command. The host supplies the command key
 and session actor outside the JSON payload.
 
+For two sizes, use draft version 4 with the installed type from the example.
+Select the `size` axis once and give each SKU a distinct `small` or `large`
+choice with the same variant attribute. A single SKU can omit the axis.
+Keep the draft ID, revision and command key. Reopen that revision after an
+interruption. Ask a catalogue operator to approve the exact prepared candidate.
+Use the publication receipt's head to read the recorded product and SKU facts.
+Earlier receipts continue to use their original schema.
+
+If the type or rules are missing, have the installer restore the matching
+build before retrying. If access is refused, ask the store administrator
+for catalogue permissions. For `catalog_publication_lineage_unknown`, stop.
+A seeded product has no publication to revise. Use a new product identity
+or ask the catalogue owner to establish its history. Publishing a draft with
+no activation leaves it off sale. The warehouse must supply stock for its
+mapped SKU and the pricing owner must supply an effective price.
+
 After each change, run `npm run typecheck` from the extracted application root.
 Check packs and fixtures with `npm run --silent catalogue:check:source` and
 rules with `node --test owned/catalogue-rules.test.cjs`.

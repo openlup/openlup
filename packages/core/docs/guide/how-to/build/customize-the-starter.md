@@ -1485,7 +1485,7 @@ origin with the matching `Origin`, `X-Starter-Request: 1`,
 UUID for each new request unless retrying a command.
 
 1. Send `{action: "get", draftId}` to `operator.catalogDrafts` to read the saved
-   version 3 draft and its revision. Send `{action: "prepare", draftId, expectedRevision}`
+   version 3 or 4 draft and its revision. Send `{action: "prepare", draftId, expectedRevision}`
    to `operator.catalogDrafts` using the saved revision. Review the returned
    `issues` and `preparation`. The response includes the `expectedHead` resolved
    from the saved product. Prepare reports a missing or ineffective price list
@@ -1513,7 +1513,9 @@ UUID for each new request unless retrying a command.
    committed command returns the same receipt with `replayed: true`.
 5. Use `{action: "current", productId}` to read the current head. Send
    `{action: "exact", head, cursor: null}` with the receipt's head to get the
-   schema-version 2 product and SKU facts as issued. Continue with `nextCursor` and the same head
+   product and SKU facts as issued. The example uses schema version 2.
+   A governed version 4 draft issues schema version 3 facts with lifecycle
+   states and option digests. Continue with `nextCursor` and the same head
    until the cursor is null. Read newest-first receipt summaries with
    `{action: "history", productId, cursor: null}` and its continuation cursor.
 

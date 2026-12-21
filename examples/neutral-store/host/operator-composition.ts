@@ -6,7 +6,7 @@ import { clearTimeout, setTimeout } from 'node:timers';
 import type { Pool } from 'pg';
 import { createPostgresCustomerSupportJourneyPort } from '@openlup/platform/account-support/postgres';
 import { createPostgresBundleCatalogStore, createPostgresBundleAdminWriteStore,
-  createPostgresCatalogDraftStoreV3, createCatalogDraftHandlerV3, createCatalogCandidateServiceWithPublication, CatalogCandidateError, BundleRpcError,
+  createPostgresCatalogDraftStoreV4, createCatalogDraftHandlerV4, createCatalogCandidateServiceWithPublication, CatalogCandidateError, BundleRpcError,
   buildCatalogReleaseDraftV3, evaluateBundleComposition, createPostgresCatalogPublicationCommands, createPostgresCatalogPublicationReads, nativeCatalogPublication,
   type CatalogHeadRef, type CatalogPublicationCommand, type CatalogPublicationFailure, type CatalogDraftPayloadV3, type CatalogProductTypeRef } from '@openlup/platform/catalog';
 import type { PgQueryExecutor, PostgresRoleFreeTransactionLane } from '@openlup/platform/data';
@@ -189,8 +189,8 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
     message: `rules version ${version} is not installed; run ./lifecycle up` });
   const catalog = createPostgresBundleCatalogStore(input.executor);
   const writer = createPostgresBundleAdminWriteStore({ connectionString: input.connectionString });
-  const drafts = createCatalogDraftHandlerV3<ActionContext>({
-    store: createPostgresCatalogDraftStoreV3(input.executor),
+  const drafts = createCatalogDraftHandlerV4<ActionContext>({
+    store: createPostgresCatalogDraftStoreV4(input.executor),
     registry: catalogue.registry,
     authorizeOperator: async context => context.actor.operatorRef ? { actorId: context.actor.operatorRef } : null,
   });
@@ -237,7 +237,11 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
     if (!parsed.success) return refused('starter_input_invalid');
     const request = parsed.data;
     if (request.action === 'exact') {
-      const result = await publication.readbackV2(request.head as unknown as CatalogHeadRef, request.cursor ?? null);
+      const head = request.head as unknown as CatalogHeadRef;
+      const cursor = request.cursor ?? null;
+      const legacy = await publication.readbackV2(head, cursor);
+      const result = 'reason' in legacy && legacy.reason === 'catalog_publication_use_readback_v3'
+        ? await publication.readbackV3(head, cursor) : legacy;
       return 'reason' in result ? publicationRefused(result) : success(result);
     }
     if (request.action === 'receipt') {
@@ -392,10 +396,17 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
       const pin = original?.payload.product.type ?? (saved && 'record' in saved ? saved.record?.payload.product.type : undefined);
       authored = { ...authored, product: { ...authored.product, type: { ...authored.product.type, version: pin?.version ?? current.version } } };
     }
+    let schemaVersion = isRecord(authored) && [2, 3, 4].includes(Number(authored.schemaVersion)) ? authored.schemaVersion : 1;
+    if (request.action === 'abandon' || request.action === 'resume') {
+      // These commands have no payload. Pin the version to the same revision even on replay.
+      const prior = await drafts.get({ draftId: request.draftId, revision: request.expectedRevision }, context);
+      if ('reason' in prior) return refused(`catalog_${prior.reason}`);
+      schemaVersion = prior.record?.payload.schemaVersion === 4 ? 4 : 1;
+    }
     const result = request.action === undefined ? await drafts.list({ limit: 30 }, context)
       : request.action === 'get' ? await drafts.get({ draftId: request.draftId,
         ...(request.revision === undefined ? {} : { revision: request.revision }) }, context)
-        : await drafts.execute({ schemaVersion: isRecord(authored) && [2, 3].includes(Number(authored.schemaVersion)) ? authored.schemaVersion : 1,
+        : await drafts.execute({ schemaVersion,
           action: request.action, draftId: request.draftId,
           expectedRevision: request.expectedRevision, ...(authored === undefined ? {} : { payload: authored }),
           commandKey: context.commandKey }, context);
@@ -406,6 +417,11 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
       const detail = issues.map(issue => issue.code === 'type_not_installed' && type && Number.isSafeInteger(type.version)
         ? { ...issue, ...rulesVersionIssue(Number(type.version)) } : issue);
       return { ...refused(`catalog_${result.reason}`), ...(detail.length ? { issues: detail } : {}) };
+    }
+    // The governed store hydrates revisions. Listing still exposes summaries only.
+    if (result.outcome === 'listed') {
+      const items = result.page.items.map(({ payload: _payload, ...summary }) => summary);
+      return success({ outcome: 'listed', page: { ...result.page, items } });
     }
     return { ...success(result), ...(result.outcome === 'replayed' ? { replayed: true } : {}) };
   };
