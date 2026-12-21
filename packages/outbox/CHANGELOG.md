@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [1.16.0]
+
+- Publishable on the npm `latest` dist-tag as `1.16.0`, from tag
+  `openlup-outbox-v1.16.0`.
+
 ## [1.15.0]
 
 - Publishable on the npm `latest` dist-tag as `1.15.0`, from tag
@@ -22,11 +27,3 @@ Migration: Apply `sql/0003_outbox_claim_aggregate_batch.sql` before calling `cre
 - Fix `@openlup/outbox` `runImmediateAggregateDrain` to invoke `store.admitAndClaimAggregateBatch` as a bound method preserving `this`, and update `runOutboxDrainLoop` to count terminal `status === "discarded"` outcomes as progress so subsequent aggregate events keep draining across underfull batches.
 
 Migration: None required.
-
-## [1.13.0]
-
-- Publishable on the npm `latest` dist-tag as `1.13.0`, from tag
-  `openlup-outbox-v1.13.0`.
-- Ships the same runtime exports and SQL schema as `1.12.0`.
-
-Migration: None required; install or upgrade alongside `@openlup/core@1.13.0` and `@openlup/platform@1.13.0`.

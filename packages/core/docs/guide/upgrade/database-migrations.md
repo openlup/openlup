@@ -724,9 +724,11 @@ together before enabling newly introduced event flows.
 
 Within 1.x, schema changes are additive: expand and backfill while preserving
 contracts used by running and rollback applications. Contraction, including
-removing or renaming an old shape, requires a major release. An incompatible
-change must establish its expand, compatible deployment, backfill and contract
-sequence before use. Catalogue acceptance proves identities and
+removing or renaming an old shape, requires a major release. A privilege
+reduction that closes a security weakness follows the
+[security-hardening exception](../reference/stability.md#security-hardening).
+An incompatible change must establish its expand, compatible deployment,
+backfill and contract sequence before use. Catalogue acceptance proves identities and
 the selected object inventory, not old/new application compatibility, data
 backfill completion or a safe rollback. Reverting application files does not
 undo committed SQL or durable effects.

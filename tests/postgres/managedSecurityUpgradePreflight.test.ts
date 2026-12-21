@@ -4,7 +4,7 @@
  * 20261219090000_security_managed_closure_and_recovery.sql, then shows that each
  * flagged condition is the one that aborts (or silently changes) that upgrade.
  */
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { Pool, type PoolClient } from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { runManagedCompatPostgres } from "../helpers/managedCompatPostgres.js";
@@ -144,7 +144,8 @@ it("confirms every flagged condition against the real upgrade and clears after t
 
 it("publishes the executed preflight text in the release notes", () => {
   const carriers = [
-    ...readdirSync("packages/platform/changes").map(name => `packages/platform/changes/${name}`),
+    // A release bump consumes the fragments; the upgrade page then carries the text.
+    ...(existsSync("packages/platform/changes") ? readdirSync("packages/platform/changes") : []).map(name => `packages/platform/changes/${name}`),
     ...readdirSync("packages/core/docs/guide/upgrade").map(name => `packages/core/docs/guide/upgrade/${name}`),
   ].map(path => readFileSync(path, "utf8"));
   for (const query of [DEFINER_PREFLIGHT_SQL, EVENT_PREFLIGHT_SQL])
