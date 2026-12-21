@@ -133,6 +133,24 @@ installation step installs it; start only reads and refuses
 policy migration and deliberately install a changed policy before restarting.
 New-purchase requests must use the installed horizon and cannot waive protection.
 
+### Investigate renewal shortages
+
+In the operator portal open Settings or read `operator.catalogStockList` with
+`{"page":1}` as an active operator. The native response shows the installed
+`waiting.protectionDays` and 25 waiting cycles per page. For each SKU compare
+the last warehouse observation, hard reservations and remaining renewal demand
+within that horizon. Use `availableQuantity` for new purchases. Other channels
+can also consume availability. Missing and stale observations need a fresh
+warehouse sync before a shortage can be confirmed.
+
+Use the SKU link to compare each cycle's last checked deficit with current stock.
+Inspect the customer subscription for independent blocks. After replenishment,
+let the configured stock-wait worker recheck the original cycle and refresh from
+page one. Leaving the queue alone does not establish payment or delivery.
+Never recreate the reservation, charge or reminder from this report.
+For `operator_stock_unavailable`, check runtime access to inventory, policy and
+stock-wait reads, then repeat the same request. The fixture omits waiting data.
+
 ## Catalogue tasks
 
 Run commands from the application root. Resolve guide anchors from

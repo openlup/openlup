@@ -1260,6 +1260,12 @@ Use the running store to verify the resolver, provider, active catalogue and
 scheduled jobs. A selection marked `requires_quote` still needs a fresh quote
 and buyer acceptance. The native retry schedule skips net-fixed obligations.
 
+Use `renewalStock.operation` to investigate a shortage. In the native operator
+portal, open Settings and compare the latest warehouse sync with the last
+check of the waiting cycle. A stale feed needs a new observation. A missing
+waiting list means that the host has no report. Only an empty first page
+with zero total cases confirms there are no waiting cycles.
+
 Read `customerAccount.routes` for each locale. Check the client declaration
 in `owned/storefront-proof.json`. If the report returns
 `starter_client_declaration_invalid`, follow its repair instructions for

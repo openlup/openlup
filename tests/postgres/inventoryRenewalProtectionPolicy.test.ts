@@ -1,3 +1,4 @@
+import { AT, call, renewal } from "./subscriptionNativeFixture.js";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 // eslint-disable-next-line no-restricted-imports -- exercise the binary-private adapter with the recording PostgreSQL binder
@@ -295,13 +296,37 @@ it("operator availability follows installed checkout priority, sync time and act
     const result = await read("operator.catalogStockList");
     // 100 observed minus five held/committed and 34 protected for upcoming renewals.
     if (!result.ok) throw new Error(result.code);
-    const { items } = catalogStockListResult.parse(result.value);
+    const { items, waiting } = catalogStockListResult.parse(result.value);
+    expect(waiting).toMatchObject({ protectionDays: 14, totalCount: 0, cases: [] });
+    expect(items[0]!.allocation).toEqual({ observed: 100, held: 5, renewalDemand: 34 });
+    expect(items[3]!.allocation?.observed).toBe(88);
+    await installRenewalStockProtectionPolicy(db, { revision: "operator", renewalProtectionDays: 7 });
+    expect(await read("operator.catalogStockList")).toMatchObject({ value: {
+      waiting: { protectionDays: 7 }, items: expect.arrayContaining([expect.objectContaining({
+        sku, availableQuantity: 88, allocation: { observed: 100, held: 5, renewalDemand: 7 },
+      })]),
+    } });
     expect(items).toMatchObject([
       { sku, source, availableQuantity: 61, stale: false, updatedAt: new Date(asOf).toISOString() },
       { sku: noStockSku, source: null, availableQuantity: null, updatedAt: null, ageSeconds: null },
       { sku: zero, source, availableQuantity: 0, stale: false },
       { sku: stale, source, availableQuantity: 0, stale: true, ageSeconds: expect.any(Number) },
     ]);
+    const f = await renewal(db, 0);
+    const admitted = await call(db, "subscription_stock_wait_admit", [{
+      operationId: f.operation, claimToken: f.token, snapshot: f.snapshot, operationFingerprint: f.fingerprint,
+      identityKey: f.identity, worker: "fixture",
+    }, {}, AT]);
+    expect(admitted.waiting).toBe(true);
+    const wait = await read("operator.catalogStockList");
+    if (!wait.ok) throw new Error(wait.code);
+    const parsed = catalogStockListResult.parse(wait.value);
+    expect(parsed.waiting).toMatchObject({ totalCount: 1, cases: [{
+      subscriptionId: f.subscription, clientId: f.client, id: admitted.caseId, reviewBlock: false,
+      deficits: [{ sku: f.snapshot.lines[0]!.sku, required: 2, reserved: 0, missing: 2 }],
+    }] });
+    expect(parsed.items.at(-1)).toMatchObject({ sku: f.snapshot.lines[0]!.sku, source: null, availableQuantity: null });
+    expect(await read("operator.catalogStockList")).toMatchObject({ value: { waiting: parsed.waiting } });
     expect(items[3]!.ageSeconds).toBeGreaterThanOrEqual(7199);
     await db.query("SELECT public.platform_revoke_human_membership($1,$2,'offboarding')", [owner, principalId]);
     for (const op of ["operator.catalogStockList", "operator.systemDiagnostics"] as const)

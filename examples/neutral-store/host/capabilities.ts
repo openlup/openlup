@@ -66,6 +66,8 @@ export function profileCapabilities(config: StoreConfig, versions: Versions, tim
       recheck: 'Repeat this command on the installation, then reload the signed-in account on each route.',
     },
     packages: { versions, stockWaitTimeline: timeline ? 'observed' : 'missing' },
+    renewalStock: { operation: 'operator.catalogStockList', access: 'operator', runtime: 'unknown',
+      recheck: 'Open Settings as an operator. Check waiting.protectionDays, the last SKU sync and the waiting cycle before acting.' },
     declaredOffer, taxBasis, acquisition: config.quote.acquisition.enabled,
     selection: {
       version: config.offer.purchaseSelectionVersion ?? 1,

@@ -273,39 +273,65 @@ export function SettingsAndStockView({ locale, onUnauthorized }: { readonly loca
   const [settings, setSettings] = useState<{ configurationId: string; marketCountry: string; currency: string; defaultCadenceDays: number } | null>(null);
   const pl = (locale as string) === 'pl';
   const unknown = pl ? 'brak danych' : 'unknown';
-  const [stock, setStock] = useState<OperationValue<'operator.catalogStockList'>['items']>([]);
+  const [report, setReport] = useState<OperationValue<'operator.catalogStockList'> | null>(null);
+  const [page, setPage] = useState(1);
+  const stock = report?.items ?? [];
+  const waiting = report?.waiting;
   const [failure, setFailure] = useState<string | null>(null);
   const [revision, refresh] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
     setFailure(null);
-    setStock([]);
+    setReport(null);
     setSettings(null);
     void Promise.all([
       callAdminOp('operator.settingsRead', { locale }, { signal: controller.signal }),
-      callAdminOp('operator.catalogStockList', { locale }, { signal: controller.signal }),
+      callAdminOp('operator.catalogStockList', { locale, page }, { signal: controller.signal }),
     ]).then(([sRes, stRes]) => {
       if (controller.signal.aborted) return;
       if ((!sRes.ok && sRes.code === 'operator_required') || (!stRes.ok && stRes.code === 'operator_required')) return onUnauthorized();
       if (sRes.ok) setSettings(sRes.value as typeof settings);
-      if (stRes.ok) setStock((stRes.value as OperationValue<'operator.catalogStockList'>).items);
+      if (stRes.ok) setReport(stRes.value as OperationValue<'operator.catalogStockList'>);
       if (!stRes.ok) setFailure(stRes.code);
       else if (!sRes.ok) setFailure(sRes.code);
     });
     return () => controller.abort();
-  }, [locale, onUnauthorized, revision]);
+  }, [locale, onUnauthorized, revision, page]);
 
   return h('section', { className: 'panel', 'data-testid': 'admin-settings-view' },
     h('h2', null, pl ? 'Ustawienia i stany magazynowe' : 'Settings & Catalog Stock'),
     settings ? h('p', null, `Config: ${settings.configurationId} · Market: ${settings.marketCountry} (${settings.currency}) · Default cadence: ${settings.defaultCadenceDays}d`) : null,
     failure ? h('p', { role: 'alert' }, failure, pl ? ' · Sprawdź dostęp do katalogu i magazynu.' : ' · Check catalogue and inventory access.') : null,
-    h('ul', null, stock.map(s => h('li', { key: s.sku },
-      `${s.sku}: ${s.availableQuantity ?? unknown} · ${pl ? 'Źródło' : 'Source'}: ${s.source ?? unknown} · ${pl ? 'Synchronizacja' : 'Last sync'}: ${s.updatedAt ?? unknown}`,
+    waiting ? h('p', null, pl ? 'Ochrona odnowień (dni) · ' : 'Renewal protection (days) · ', waiting.protectionDays)
+      : report && h('p', null, pl ? 'Brak danych o oczekujących odnowieniach.' : 'Waiting renewal data unavailable.'),
+    h('ul', null, stock.map(s => h('li', { key: s.sku, id: 'stock-' + s.sku },
+      h('strong', null, s.sku),
+      s.allocation && h('p', null,
+        pl ? 'Stan do sprzedaży według magazynu · ' : 'Reported for sale by warehouse · ', s.allocation.observed ?? unknown,
+        pl ? ' · Rezerwacje · ' : ' · Reserved · ', s.allocation.held,
+        pl ? ' · Odnowienia bez pokrycia w rezerwacjach · ' : ' · Renewal demand after reservations · ', s.allocation.renewalDemand),
+      pl ? ' · Dostępne dla nowych zakupów · ' : ' · Available for new purchases · ',
+      `${s.availableQuantity ?? unknown} · ${pl ? 'Źródło' : 'Source'}: ${s.source ?? unknown} · ${pl ? 'Synchronizacja' : 'Last sync'}: ${s.updatedAt ?? unknown}`,
       s.stale ? h('strong', null, ` · ${pl ? 'Nieaktualne' : 'Stale'} (${s.ageSeconds == null ? unknown : s.ageSeconds + ' s'})`) : null))),
     stock.some(s => s.stale || s.availableQuantity == null) ? h('p', null,
       pl ? 'Sprawdź synchronizację danego SKU i odśwież widok.' : 'Check the stock sync for the affected SKU and refresh.') : null,
-    h('button', { type: 'button', onClick: () => refresh(i => i + 1) }, pl ? 'Odśwież' : 'Refresh'),
+    waiting && h('section', null,
+      h('h3', null, pl ? 'Odnowienia oczekujące na towar · ' : 'Renewals waiting for stock · ', waiting.totalCount),
+      waiting.cases.map(row => h('article', { key: row.id },
+        h('p', null, h('a', { href: '?exceptions=subscription&caseId=' + row.subscriptionId },
+          pl ? 'Subskrypcja ' : 'Subscription ', row.subscriptionId), pl ? ' · Cykl ' : ' · Cycle ', row.cycleNumber,
+          pl ? ' · Ostatnia kontrola ' : ' · Last checked ', row.lastCheckedAt),
+        row.deficits.map((line, index) => h('p', { key: index },
+          h('a', { href: '#stock-' + encodeURIComponent(line.sku) }, line.sku, pl ? ' · Sprawdź stan' : ' · Check stock'),
+          pl ? ' · Potrzeba ' : ' · Required ', line.required, pl ? ' · Zarezerwowano ' : ' · Reserved ', line.reserved,
+          pl ? ' · Brakuje ' : ' · Missing ', line.missing)),
+        h('a', { href: '?customer=' + row.clientId }, row.reviewBlock
+          ? (pl ? 'Sprawdź blokadę subskrypcji' : 'Review subscription block')
+          : (pl ? 'Sprawdź subskrypcję klienta' : 'Inspect customer subscription')))),
+      page > 1 && h('button', { type: 'button', onClick: () => setPage(page - 1) }, pl ? 'Wstecz' : 'Previous'),
+      page * waiting.pageSize < waiting.totalCount && h('button', { type: 'button', onClick: () => setPage(page + 1) }, pl ? 'Dalej' : 'Next')),
+    h('button', { type: 'button', onClick: () => { setPage(1); refresh(i => i + 1); } }, pl ? 'Odśwież' : 'Refresh'),
   );
 }
 
