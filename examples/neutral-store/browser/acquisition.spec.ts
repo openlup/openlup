@@ -22,6 +22,7 @@ import { createPostgresRenewalReservationPort } from '@openlup/platform/inventor
 import { createDirectOperatorInvitationStore, createDirectOperatorIdentityDirectory, createPostgresAccountLinkStore, createPostgresOperatorIdentityStore } from '@openlup/platform/identity';
 import { createPostgresNotificationRecipientsPort } from '@openlup/platform/communications';
 import { configurations } from '../owned/store.config.ts';
+import { catalogDraftRegistry } from '../owned/catalogue.ts';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
 import type { Locale } from '../shared/config.ts';
 import { createPrivateCapture } from '../host/private-capture.ts';
@@ -305,6 +306,14 @@ test('publishes and reads two governed sizes under human authority', async ({ pa
   payload.product.taxClass = null;
   payload.skus[1]!.taxClassOverride = null;
   const productId = payload.product.id, create = { action: 'create', draftId, expectedRevision: 0, payload };
+  // Managed tests also run after upgrades that retain the store's original declaration.
+  const declaration = catalogDraftRegistry.resolve({ key: 'starter:item', version: 1 });
+  expect(declaration).toBeDefined();
+  if (!declaration!.dimensions.some(dimension => dimension.key === 'size')) {
+    expect(await call(page, drafts, create)).toMatchObject({ ok: false, code: 'catalog_draft_payload_invalid',
+      issues: expect.arrayContaining([expect.objectContaining({ path: 'product.dimensions.size', code: 'dimension_not_installed' })]) });
+    return;
+  }
   const duplicate = structuredClone(payload);
   duplicate.skus[1]!.options = duplicate.skus[0]!.options;
   duplicate.skus[1]!.attributes = { size: 'small' };

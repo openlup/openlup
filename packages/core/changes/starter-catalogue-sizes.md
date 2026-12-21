@@ -12,9 +12,10 @@ For a customized copy, merge the optional size dimension, axis and matching
 variant attribute into `starter:item`. Keep your units, validators and packs.
 You can keep the previous declaration if you do not need sizes.
 
-Run `npm run catalogue:check:source`, then `./lifecycle up` with the original
-database and catalogue build volume. The installer versions the declaration
-with its rules. If startup reports `starter_catalogue_pack_invalid`, correct
-the indicated declaration. For `starter_catalogue_build_invalid`, restore
+Run the installed starter’s `catalogue:check:source` script. Then run
+`./lifecycle up` with the original database and catalogue build volume.
+The installer versions the declaration with its rules. If startup reports
+`starter_catalogue_pack_invalid`, correct the indicated declaration.
+For `starter_catalogue_build_invalid`, restore
 the matching retained definition and rules. Reopen an older draft and prepare
 a new one before publishing. No installed policy change is required.
