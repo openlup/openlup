@@ -990,6 +990,7 @@ const dispatchEvidenceFor = (request: FulfillmentDispatchRequest): DispatchEvide
 });
 type DispatchDb = Pick<JourneyInstallation, "owner" | "runtime">;
 type DispatchSightings = {
+  loseResponse?: boolean;
   prepared: FulfillmentDispatchRequest[]; sent: FulfillmentDispatchRequest[]; sql: string[];
   query?: (sql: string, values: unknown[] | undefined, tx: PoolClient) => Promise<{ rows: Record<string, unknown>[] }>;
 };
@@ -1017,16 +1018,17 @@ function nativeDispatch(db: DispatchDb, portKey: string, seen = sightings(), pro
       async dispatch(request, evidence) {
         seen.sent.push(request);
         expect((await dispatchRows(db.owner, request.fulfillmentRef))[0].status).toBe("submitting");
+        if (seen.loseResponse) throw new Error("warehouse_response_lost");
         return { kind: "accepted", evidence, externalRef: "external:" + request.fulfillmentRef, ...ackKeys(request.fulfillmentRef) };
       },
     },
   }, version: "fixture", requiredSchema: { version: "fixture", migration: "fixture", objects: [] } });
 }
 
-async function dispatchParcel(db: DispatchDb, kind: "explicit" | "checkout" | "legacy" = "explicit",
+async function dispatchParcel(db: DispatchDb, kind: "explicit" | "inherited" | "checkout" | "legacy" = "explicit",
   portKey = randomUUID(), service?: Destination["service"]) {
   const marked = kind !== "legacy";
-  const { f, target, selected } = kind === "explicit" ? await boundRenewal(db, "explicit", service)
+  const { f, target, selected } = kind === "explicit" || kind === "inherited" ? await boundRenewal(db, kind, service)
     : { f: await subject(db, false), target: undefined, selected: undefined };
   if (!marked) {
     await db.owner.query("DELETE FROM public.commerce_destination_v2_order_bindings WHERE order_id=$1", [f.origin]);
@@ -1049,6 +1051,30 @@ const dispatchEffects = (db: Db, ship: string) => data(db, `SELECT
   (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.commerce_fulfillment_provider_command_transitions t
     JOIN public.commerce_fulfillment_provider_commands c ON c.id=t.command_id WHERE c.shipment_id=$1) AS transitions`,
 [ship]);
+
+it("keeps the checkout destination on a paid renewal and fences a lost warehouse response across restarts", async () => {
+  const { f, ship, order, portKey } = await dispatchParcel(store, "inherited");
+  const { providerRef, carrierRef, serviceRef } = f.ny.service;
+  const reservations = () => data(store.owner, `SELECT r.reservation_id FROM public.fulfillment_parcel_lines l
+    JOIN public.fulfillment_parcel_line_reservations r ON r.line_id=l.id WHERE l.shipment_id=$1`, [ship]);
+  expect(await reservations()).toEqual([{ reservation_id: f.reservation }]);
+  expect(await dispatchRows(store.owner, ship)).toEqual([]);
+  const seen = sightings();
+  seen.loseResponse = true;
+  expect(await nativeDispatch(store, portKey, seen).services.runDispatch())
+    .toMatchObject({ ok: false, providerCalls: 1, reason: "io_failure" });
+  expect(seen.sent).toMatchObject([{ fulfillmentRef: ship, orderRef: order,
+    selection: { providerRef, carrierRef, serviceRef, deliveryKind: "courier", pickupPoint: null },
+    recipient: { line1: "Sample Lane", city: "Albany", subdivision: "NY", postalCode: "12207", country: "US" } }]);
+  const pending = await dispatchRows(store.owner, ship);
+  expect(pending).toMatchObject([{ status: "uncertain", acceptance: null, external_ref: null }]);
+  expect(await nativeDispatch(store, portKey, seen).services.runDispatch()).toMatchObject({ providerCalls: 0 });
+  expect(seen.sent).toHaveLength(1);
+  expect(await dispatchRows(store.owner, ship)).toEqual(pending);
+  expect(await reservations()).toEqual([{ reservation_id: f.reservation }]);
+  expect(await data(store.owner, "SELECT id FROM public.fulfillment_shipment_operations WHERE idempotency_key=$1",
+    [ackKeys(ship).labelKey])).toEqual([]);
+});
 
 it("dispatches a verified paid renewal parcel once and recovers only identical persisted acceptance after scrub", async () => {
   const { owner, runtime } = store, { f, ship, order, key, portKey } = await dispatchParcel(store);

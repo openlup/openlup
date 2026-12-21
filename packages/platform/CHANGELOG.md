@@ -10,11 +10,25 @@ in the source repository.
 
 ## [Unreleased]
 
+- Add `recheckDeliverySelection` to `@openlup/platform/shipping` for stores
+  that verify a quoted service and pickup point before acceptance. Existing
+  checkout bindings are unchanged.
+
+Migration: Keep existing imports and stored destinations. To opt in, pass
+the server-held quote and current selection port before accepting a new
+order. Ask the buyer to reconfirm a changed service or pickup point.
+Recover an accepted order from its receipt on replay. No schema change
+is required.
+
 - With `reconcileChanges`, opt into `reconcileDeliverySchedule` on
   `createPostgresLifecycleMessages` to report the current later cycle after
   parcel arrival. The existing reschedule template receives
   `payload.afterDelivery`. The first run includes eligible future dates from
   existing aligned cases. Omitting the flag preserves the previous scan.
+
+Migration: The starter care worker opts in when upgraded. Review existing
+aligned cases with a future renewal and the reschedule notice controls
+before running it. Other hosts can omit the option to preserve their scan.
 
 ## [1.16.0]
 
