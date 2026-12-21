@@ -1569,7 +1569,7 @@ Verify the principal and check Commerce access for notes and holds separately
 from notification access. Ask the database owner to provision missing entries
 below. Reload and verify the same principal before reopening the order.
 Staff invitations and payment actions require their own host integrations.
-See **Check operator access and stock** in the starter’s `docs/customization.md`.
+See **Check operator access and stock** in the starter’s customization guide.
 
 From the extracted demonstration application, open the database owner connection;
 never provision rosters through the runtime login:
