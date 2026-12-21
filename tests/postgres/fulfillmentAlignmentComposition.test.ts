@@ -10,6 +10,8 @@ beforeAll(() => h.start(), postgresSetupTimeoutMs);
 afterAll(() => h.stop(), postgresTeardownTimeoutMs);
 
 it('repairs a protected case earlier without shifting or stacking the cycle through the admitted tracking writer', async () => {
+  const unrelated = await fixture(h.pool);
+  const untouched = await schedule(h.pool, unrelated.subscription);
   const f = await fixture(h.pool), actor = randomUUID(), sibling = await replacement(h.pool, f);
   await h.pool.query('INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)', [actor, `${actor}@example.invalid`]);
   await openCase(h.pool, f);
@@ -39,6 +41,7 @@ it('repairs a protected case earlier without shifting or stacking the cycle thro
   expect((await schedule(h.pool, f.subscription)).next_cycle_at).toEqual(expected);
   await track(earlier);
   expect((await schedule(h.pool, f.subscription)).next_cycle_at).toEqual(expected);
+  expect(await schedule(h.pool, unrelated.subscription)).toEqual(untouched);
   // Settled chronology can update the audit time, never the aligned target.
   await h.pool.query('UPDATE public.fulfillment_shipments SET delivered_at=$2 WHERE id=$1', [sibling, new Date(clock + 86400000)]);
   expect((await schedule(h.pool, f.subscription)).next_cycle_at).toEqual(expected);

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { subscriptionLifecycleTemplate } from "./lifecycleMessages.js";
 import { SNAPSHOT_SQL, subscriptionRecord, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
-import { maxNoticeBatch, currentChange, noticeSuppressed, requiresNoticeReconciliation, stockNotices, completeSystemNotice, decisionProbe, paymentNoticeCurrent, reconcileSystemNotices, runAtRiskNotices, runOperatorNotices, systemNoticeIdentity } from "./postgresNoticeExtensions.js";
+import { deliverySchedules, maxNoticeBatch, currentChange, noticeSuppressed, requiresNoticeReconciliation, stockNotices, completeSystemNotice, decisionProbe, paymentNoticeCurrent, reconcileSystemNotices, runAtRiskNotices, runOperatorNotices, systemNoticeIdentity } from "./postgresNoticeExtensions.js";
 
 type Recipient = { email: string; firstName: string | null; country: string | null };
 async function upcomingCharge(db: SubscriptionQueryExecutor, subscriptionId: string, renewalAt: string, clientId: string) {
@@ -66,6 +66,8 @@ export interface NativeLifecycleMessagesOptions {
   requireUpcomingCharge?: boolean;
   /** Native care worker owns stock outbox messages, reactivations and current-state reconciliation. */
   reconcileChanges?: boolean;
+  /** With reconcileChanges, report the current later schedule after all active parcels arrive. */
+  reconcileDeliverySchedule?: boolean;
   /** Stop dispatch only for a proven stale capture or changed frozen recipient. Preserve prior attempts for reconciliation. */
   isObsoleteCapture?(error: unknown): boolean;
   /** With reconcileChanges, check separate durable transport evidence before suppression or refusal
@@ -180,6 +182,9 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
           UNION ALL SELECT e.id,'event',e.aggregate_id,s.client_id,e.event_type,e.payload,true
           FROM public.outbox_events e JOIN public.subscriptions s ON s.id=e.aggregate_id
           WHERE e.aggregate_type='subscription_notice' AND e.event_type='subscription.pause_reminder_due'
+          ${options.reconcileChanges && options.reconcileDeliverySchedule ? `
+          UNION ALL SELECT id,'event',subscription_id,client_id,'subscription.delivery_rescheduled','{}'::jsonb,false
+          FROM (${deliverySchedules}) schedule` : ""}
           UNION ALL SELECT r.id,'reminder',r.subscription_id,s.client_id,
           CASE r.reminder_kind WHEN 'pause_ending' THEN 'subscription.pause_reminder_due' ELSE 'subscription.renewal_upcoming' END,
           jsonb_build_object('reminderDay',r.reminder_day)||CASE WHEN r.renewal_at IS NOT NULL

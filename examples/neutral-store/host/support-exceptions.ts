@@ -27,7 +27,10 @@ ${renewalReview()}, faults(kind,source,opened,order_id,client_id,subscription_id
       AND NOT EXISTS (SELECT FROM public.subscription_purchase_group_links(o.id,NULL))))
   UNION ALL
   SELECT 'delivery', f.id, f.updated_at, f.order_id, NULL, NULL
-  FROM public.fulfillment_shipments f WHERE f.status='exception'
+  FROM public.fulfillment_shipments f JOIN public.commerce_orders parent ON parent.id=f.order_id
+  WHERE parent.status NOT IN ('cancelled','refunded')
+    AND (f.status IN ('exception','cancelled') OR (f.replaces_shipment_id IS NOT NULL
+      AND (f.status<>'delivered' OR f.delivered_at IS NULL)))
     AND NOT EXISTS (SELECT FROM public.fulfillment_shipments successor WHERE successor.replaces_shipment_id=f.id)
   UNION ALL
   SELECT 'stock', w.id, w.opened_at, w.order_id, w.client_id, w.subscription_id

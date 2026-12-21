@@ -255,6 +255,25 @@ customer and operator edits use the same event. The accepted parcel decision
 determines whether the current shipment changed. A pause ending is a forecast.
 Only a committed resume changes the subscription state. Neither proves payment.
 
+### Check a parcel and its renewal
+
+After tracking intake or reconciliation, scope `operator.exceptionsList` to
+the order. A delivery entry points to the current failed or cancelled parcel
+or an outstanding replacement. Open the order to inspect the chain. For a
+cancelled or refunded order the queue stops requesting shipment follow-up.
+A parcel cancellation alone does not cancel the agreement. Dispatch and
+exception mail report an unavailable estimate because this starter has no
+carrier forecast. Delivery mail uses the recorded arrival in the market zone.
+
+The care worker enables `reconcileDeliverySchedule` alongside `reconcileChanges`.
+It rechecks the committed next cycle after every current parcel has arrived.
+Check subscription mail history for the change receipt. If it is absent,
+compare the date observed at case opening with the aligned date. A missing
+baseline, unchanged date, outstanding review or superseded schedule cannot
+produce a new forecast. Check the subscription and
+`subscription-delivery-rescheduled` mail controls before retrying. Never
+confirm a replacement to clear a queue entry before actual arrival.
+
 To change reminder timing, run
 `npm run settings -- list --goal 'at-risk notices' --json` and
 `npm run settings -- show renewal.subscriptionCare.notices --json`.

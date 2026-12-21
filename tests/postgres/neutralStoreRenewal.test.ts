@@ -742,9 +742,9 @@ it('captures one effective package, stock and parcel notice per source across bo
   const capture = createPrivateCapture(dir);
   const config = structuredClone(configurations.supplements!);
   config.renewal.notices.locale = 'en';
-  const run = async (afterBind?: (kind: string) => Promise<void>) => {
+  const run = async (afterBind?: (kind: string) => Promise<void>, reconcileDeliverySchedule = true) => {
     const host = createLifecycleNoticeHost({ config, publicOrigin: 'http://localhost:4319', withTransaction: transaction, capture, receipts });
-    const worker = api.createPostgresLifecycleMessages({ ...host, reconcileChanges: true,
+    const worker = api.createPostgresLifecycleMessages({ ...host, reconcileChanges: true, reconcileDeliverySchedule,
       async bind(notice, recipient) {
         const bound = await host.bind(notice, recipient);
         if (notice.subscriptionId === f.subscriptionId) await afterBind?.(notice.kind);
@@ -831,6 +831,49 @@ it('captures one effective package, stock and parcel notice per source across bo
     }
     expect((await runtime.query('SELECT status FROM public.outbox_events WHERE aggregate_id=$1', [wait.id])).rows)
       .toEqual([{ status: 'processed' }, { status: 'processed' }]);
+
+    const aligned = (await admin.query(`INSERT INTO public.subscription_delivery_alignment_cases
+      (subscription_id,predecessor_cycle_id,predecessor_order_id,shipment_id,captured_mode,state,evidence_kind,
+       observed_next_cycle_at,aligned_next_cycle_at,aligned_at)
+      SELECT s.id,o.subscription_cycle_id,o.id,$2,'auto_align','aligned','overdue_renewal',
+        s.next_cycle_at,s.next_cycle_at,now()
+      FROM public.subscriptions s JOIN public.commerce_orders o ON o.id=$3 WHERE s.id=$1 RETURNING id`,
+    [f.subscriptionId,shipment,order.id])).rows[0];
+    const alignedKey = 'subscription-notice:event:' + aligned.id;
+    await admin.query("UPDATE public.fulfillment_shipments SET status='delivered',delivered_at=now() WHERE id=$1", [shipment]);
+    await run();
+    expect(await capture.read(alignedKey)).toBeNull();
+    await admin.query("UPDATE public.subscription_delivery_alignment_cases SET observed_next_cycle_at=aligned_next_cycle_at-interval '1 day' WHERE id=$1", [aligned.id]);
+    await run(undefined, false);
+    expect(await capture.read(alignedKey)).toBeNull();
+    const successor = randomUUID();
+    await admin.query(`INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,create_idempotency_key,status,
+      sequence_no,replaces_shipment_id,replacement_reason)
+      SELECT $2,order_id,port_key,provider_type,$3,'handed_over',1,id,'lost' FROM public.fulfillment_shipments WHERE id=$1`,
+    [shipment,successor,randomUUID()]);
+    await run();
+    expect(await capture.read(alignedKey)).toBeNull();
+    await admin.query("UPDATE public.fulfillment_shipments SET status='delivered',delivered_at=now() WHERE id=$1", [successor]);
+    await run();
+    await verify(alignedKey, 'Schedule after delivery');
+    await verify(alignedKey, 'Next cycle');
+
+    // A later replacement can align a new target. A concurrent edit after rendering
+    // must retire that notice without sending the stale date, even on replay.
+    const advance = () => admin.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at+interval '1 day' WHERE id=$1", [f.subscriptionId]);
+    await advance();
+    const displaced = (await admin.query(`INSERT INTO public.subscription_delivery_alignment_cases
+      (subscription_id,predecessor_cycle_id,predecessor_order_id,shipment_id,captured_mode,state,evidence_kind,
+       observed_next_cycle_at,aligned_next_cycle_at,aligned_at)
+      SELECT subscription_id,predecessor_cycle_id,predecessor_order_id,$2,captured_mode,state,evidence_kind,
+        aligned_next_cycle_at,aligned_next_cycle_at+interval '1 day',now()
+      FROM public.subscription_delivery_alignment_cases WHERE id=$1 RETURNING id`, [aligned.id, successor])).rows[0];
+    await run(async kind => { if (kind === 'subscription.delivery_rescheduled') await advance(); });
+    await run();
+    expect(await capture.read('subscription-notice:event:' + displaced.id)).toBeNull();
+    expect((await runtime.query(`SELECT payload->>'reason' AS reason FROM public.outbox_events
+      WHERE aggregate_id=$1 AND event_type='subscription.notice.suppressed' AND payload->>'sourceId'=$2`,
+    [f.subscriptionId, displaced.id])).rows).toEqual([{ reason: 'change_superseded' }]);
   } finally { await receipts.close(); await rm(dir, { recursive: true, force: true }); }
 }, 30000);
 

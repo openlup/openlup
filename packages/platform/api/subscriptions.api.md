@@ -1635,6 +1635,8 @@ export interface NativeLifecycleMessagesOptions {
     requireUpcomingCharge?: boolean;
     /** Native care worker owns stock outbox messages, reactivations and current-state reconciliation. */
     reconcileChanges?: boolean;
+    /** With reconcileChanges, report the current later schedule after all active parcels arrive. */
+    reconcileDeliverySchedule?: boolean;
     /** Stop dispatch only for a proven stale capture or changed frozen recipient. Preserve prior attempts for reconciliation. */
     isObsoleteCapture?(error: unknown): boolean;
     /** With reconcileChanges, check separate durable transport evidence before suppression or refusal

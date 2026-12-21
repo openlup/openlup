@@ -10,6 +10,12 @@ in the source repository.
 
 ## [Unreleased]
 
+- With `reconcileChanges`, opt into `reconcileDeliverySchedule` on
+  `createPostgresLifecycleMessages` to report the current later cycle after
+  parcel arrival. The existing reschedule template receives
+  `payload.afterDelivery`. The first run includes eligible future dates from
+  existing aligned cases. Omitting the flag preserves the previous scan.
+
 ## [1.16.0]
 
 - Publishable on the npm `latest` dist-tag as `1.16.0`, from tag

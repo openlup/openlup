@@ -336,6 +336,16 @@ effects and transactional receipts. The starter selects `reconcileChanges`
 for activation, package and address edits, schedule changes, cancellation,
 reactivation and stock-wait notices. Leave the native stock outbox to that
 single worker. Resume and end-of-pause messages do not establish payment.
+The starter also enables `reconcileDeliverySchedule`. For a custom
+`createPostgresLifecycleMessages` worker, opt in with both flags.
+The worker uses the existing `subscription.delivery_rescheduled` template
+with `payload.afterDelivery` and `payload.nextCycleAt`. It selects a later
+committed date relative to the case's observed schedule and rechecks the
+current agreement and final parcels after rendering. Multiple parcels for
+one aligned order and agreement share one receipt. The first run can pick
+up existing eligible cases with a future date. Leave the option unset to
+omit this scan. See [arrival and subscriptions](fulfillment.md#arrival-and-subscriptions).
+
 The account reads winback status, refusal and receipt reference;
 that read grants no consent writer. The starter leaves the native default
 retention gate in place. Arbitrary future-term edits refuse with
