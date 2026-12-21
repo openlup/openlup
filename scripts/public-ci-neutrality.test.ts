@@ -1408,3 +1408,52 @@ describe("content-addressed neutrality blob cache", () => {
     expect(JSON.parse(readFileSync(join(cacheDir, cacheFile!), "utf8")).version).toBe(1);
   });
 });
+
+describe("starter release snapshot payment adapter word allowance", () => {
+  it("counts exact approved starterWords lines wrapped inside a release snapshot and refuses unapproved occurrences", () => {
+    const adapter = String.fromCharCode(115, 116, 114, 105, 112, 101);
+    const titleAdapter = String.fromCharCode(83) + adapter.slice(1);
+    const snapshotPath = "examples/neutral-store/release-inputs/openlup-core-v1.16.0/snapshot.json";
+    const approvedExclusive = `import { ${adapter}PaymentCapabilities } from '@openlup/platform/payments/${adapter}';\n`;
+    const approvedTax = `import { make${titleAdapter}TaxRequestDigest } from '@openlup/platform/tax/${adapter}';\n`;
+
+    const validSnapshot = JSON.stringify({
+      version: 1,
+      files: {
+        "host/us-exclusive-tax.ts": approvedExclusive,
+        "host/tax-transactions.ts": approvedTax,
+        "host/other.ts": `// unrelated ${adapter} mention\n`,
+      },
+    });
+    expect(allowedPaymentAdapterWords(snapshotPath, validSnapshot)).toBe(2);
+
+    const extraUnapprovedSnapshot = JSON.stringify({
+      version: 1,
+      files: {
+        "host/us-exclusive-tax.ts": `${approvedExclusive}// extra ${adapter} mention\n`,
+        "host/tax-transactions.ts": approvedTax,
+      },
+    });
+    expect(allowedPaymentAdapterWords(snapshotPath, extraUnapprovedSnapshot)).toBe(2);
+    expect(allowedPaymentAdapterWords(snapshotPath, "{not json")).toBe(0);
+    expect(allowedPaymentAdapterWords(snapshotPath, JSON.stringify({ version: 1 }))).toBe(0);
+
+    // Unicode escape smuggling inside snapshot.json (values, keys, or nested package.json) must not mint allowances.
+    const rest = adapter.slice(1);
+    const cap = String.fromCharCode(80, 97, 121, 109, 101, 110, 116, 67, 97, 112, 97, 98, 105, 108, 105, 116, 105, 101, 115);
+    const escapedImport = `import { \\u0073${rest}${cap} } from '@openlup/platform/payments/\\u0073${rest}';\\n`;
+    const smuggledValue = `{"version":"1.16.0","files":{"host/us-exclusive-tax.ts":"${escapedImport}","host/evil.ts":"// ${adapter}\\n"}}`;
+    expect(allowedPaymentAdapterWords(snapshotPath, smuggledValue)).toBe(0);
+    const smuggledKey = `{"version":"1.16.0","files":{"host/us-exclusive-tax\\u002ets":"${approvedExclusive.replace("\n", "\\n")}"}}`;
+    expect(allowedPaymentAdapterWords(snapshotPath, smuggledKey)).toBe(0);
+    const duplicateKey = `{"version":"1.16.0","files":{"host/us-exclusive-tax.ts":"","host/us-exclusive-tax\\u002ets":""}}`;
+    expect(() => allowedPaymentAdapterWords(snapshotPath, duplicateKey)).toThrow(/duplicate JSON key/);
+    const pkgEscapedRaw = JSON.stringify({
+      version: "1.16.0",
+      files: {
+        "package.json": `{\n  "providerQualification": { "dependencies": { "\\u0073${rest}": "22.5.0" } },\n  "x": "      \\"${adapter}\\": \\"22.5.0\\""\n}`,
+      },
+    });
+    expect(allowedPaymentAdapterWords(snapshotPath, pkgEscapedRaw)).toBe(0);
+  });
+});
