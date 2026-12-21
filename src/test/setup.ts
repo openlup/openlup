@@ -48,9 +48,8 @@ if (repositoryRelative) {
 vi.stubEnv("VITE_SUPABASE_PUBLISHABLE_KEY", undefined);
 
 // Non-app node tests (`scripts/`, `mcp/`, `packages/outbox/`, `packages/platform/`)
-// do not need the app's commerceRequestCache module graph, Supabase URL/anon stubs,
-// or Web Storage mocks. Keep 100% identical setup for `src/`, `server/`, `api/`,
-// `tests/`, and any test opting into jsdom.
+// do not need Supabase URL/anon stubs or Web Storage mocks. Keep 100% identical
+// setup for `src/`, `server/`, `api/`, `tests/`, and any test opting into jsdom.
 const NEEDS_APP_SETUP =
   HAS_DOM
   || !repositoryRelative
@@ -59,19 +58,11 @@ const NEEDS_APP_SETUP =
   || repositoryRelative.startsWith("api/")
   || repositoryRelative.startsWith("tests/");
 
-// Only client (`src/`) and DOM tests touch `@/checkout/machine/commerceRequestCache`.
-// Skip importing it for `server/`, `api/`, and `tests/` node suites.
-const NEEDS_COMMERCE_REQUEST_CACHE =
-  HAS_DOM || !repositoryRelative || repositoryRelative.startsWith("src/");
+const CLEAR_ALL_REQUEST_CACHES_HOOK = Symbol.for("openlup.clearAllRequestCaches");
 
 let cleanupDom: (() => void) | undefined;
-let clearAllRequestCaches: (() => void) | undefined;
 
 if (NEEDS_APP_SETUP) {
-  if (NEEDS_COMMERCE_REQUEST_CACHE) {
-    ({ clearAllRequestCaches } = await import("@/checkout/machine/commerceRequestCache"));
-  }
-
   vi.stubEnv("VITE_SUPABASE_URL", "https://example.supabase.co");
   vi.stubEnv("VITE_SUPABASE_ANON_KEY", "test-anon-key");
 
@@ -164,9 +155,11 @@ beforeEach(() => {
   if (NEEDS_APP_SETUP) {
     localStorage.clear();
     sessionStorage.clear();
-    // Session-scoped commerce caches are module singletons — reset between tests so
-    // a quote/recommendation cached in one case doesn't satisfy another's fetch.
-    clearAllRequestCaches?.();
+    // Session-scoped commerce caches are module singletons — reset between tests
+    // whenever a suite has actually imported commerceRequestCache, without eagerly
+    // loading that module graph for suites that never touch checkout.
+    const clearCaches = (globalThis as Record<PropertyKey, unknown>)[CLEAR_ALL_REQUEST_CACHES_HOOK];
+    if (typeof clearCaches === "function") (clearCaches as () => void)();
   }
 });
 

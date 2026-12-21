@@ -48,7 +48,7 @@ const durationManifest: DurationSections = durationManifestFile
 // repository-relative test path per line; every listed file is dropped from the
 // run.
 //
-// Apply exclusions inside both projects: root CLI --exclude does not propagate
+// Apply exclusions inside every project: root CLI --exclude does not propagate
 // to these projects. ci-test-scope.mjs supplies conservative exact-path selections;
 // see CONTRIBUTING.md#extend-tooling-selection-conservatively.
 // Refuse glob-only metacharacters (* ? { }); escape literal filename characters
@@ -98,6 +98,55 @@ const NODE_FORKS_COMPAT_FILES = [
   "packages/platform/test/subscriptions/cancelOfferPolicy.test.ts",
   "scripts/agent-review-derived-carriers.test.ts",
   "scripts/preflight.test.ts",
+] as const;
+// Pure domain and library unit suites share worker threads with `isolate: false`
+// in `unit-pure` to avoid repeating module-graph import/setup overhead per file.
+// Any file under these roots that mocks modules, stubs/mutates globals or env,
+// opts into a DOM pragma, spawns child processes, or relies on module-singleton
+// store state stays in `node-isolated` (`pool: "threads"`, `isolate: true`).
+// scripts/run-vitest.test.ts enforces both disjoint coverage and pure-file safety.
+const UNIT_PURE_ROOT_GLOBS = [
+  "src/domains/**/*.{test,spec}.ts",
+  "server/domains/**/*.{test,spec}.ts",
+  "src/lib/**/*.{test,spec}.ts",
+] as const;
+const UNIT_PURE_ISOLATE_FILES = [
+  "src/domains/**/*Client.test.ts",
+  "server/domains/adminBffServiceRoleGateways.test.ts",
+  "server/domains/commerce/adminPromotionCodesHandler.test.ts",
+  "server/domains/commerce/commerceCheckoutCommandExecution.test.ts",
+  "server/domains/commerce/commerceCheckoutHandler.diagnostics.test.ts",
+  "server/domains/commerce/commerceCheckoutTiming.test.ts",
+  "server/domains/commerce/commerceDiagnostics.test.ts",
+  "server/domains/commerce/commercePricingPolicy.test.ts",
+  "server/domains/commerce/commerceReturnsHandlers.test.ts",
+  "server/domains/commerce/outboxShipmentDeliveredEmailHandler.test.ts",
+  "server/domains/commerce/quoteCurrencyReference.test.ts",
+  "server/domains/partners/publicB2BInquiryHandler.test.ts",
+  "server/domains/subscription/renewalPreflightLadderFreeze.test.ts",
+  "server/domains/subscription/runSubscriptionRenewalBatch.test.ts",
+  "src/domains/commerce/emails/shipmentDelivered.test.ts",
+  "src/domains/commerce/emails/shipmentDispatched.test.ts",
+  "src/domains/commerce/orderReviewContracts.test.ts",
+  "src/domains/commerce/visitorId.test.ts",
+  "src/domains/fulfillment/visibleQueryFreshness.test.ts",
+  "src/domains/shipping/inpostGeowidgetLoader.test.ts",
+  "src/domains/subscription/emails/subscriptionEmailPublicParity.test.ts",
+  "src/domains/subscription/emails/subscriptionStarterDetail.test.ts",
+  "src/lib/adminBffTrustBoundaryGuardrails.test.ts",
+  "src/lib/analytics/gtm.test.ts",
+  "src/lib/analytics/vercel.test.ts",
+  "src/lib/auth/socialProviders.test.ts",
+  "src/lib/browserStorage.test.ts",
+  "src/lib/chunkReload.test.ts",
+  "src/lib/commerceVisitorId.test.ts",
+  "src/lib/customerRecoverySession.test.ts",
+  "src/lib/diagnostics/customerJourneyCheckoutProducer.test.ts",
+  "src/lib/diagnostics/customerJourneyReporter.test.ts",
+  "src/lib/formStore.test.ts",
+  "src/lib/publicRoutes.test.ts",
+  "src/lib/telemetry/checkoutClientEvent.test.ts",
+  "src/lib/validation/zod.test.ts",
 ] as const;
 const FAST_UNIT_EXCLUDES = isFastUnitRun
   ? [
@@ -160,6 +209,22 @@ export default defineConfig({
       {
         extends: true,
         test: {
+          name: "unit-pure",
+          environment: "node",
+          isolate: false,
+          include: [...UNIT_PURE_ROOT_GLOBS],
+          exclude: [
+            ...exactExclusions,
+            ...FAST_UNIT_EXCLUDES,
+            ...NODE_FORKS_COMPAT_FILES,
+            ...UNIT_PURE_ISOLATE_FILES,
+            "**/node_modules/**",
+          ],
+        },
+      },
+      {
+        extends: true,
+        test: {
           name: "node",
           environment: "node",
           include: [
@@ -185,10 +250,25 @@ export default defineConfig({
             ...exactExclusions,
             ...FAST_UNIT_EXCLUDES,
             ...NODE_FORKS_COMPAT_FILES,
+            ...UNIT_PURE_ROOT_GLOBS,
             "**/node_modules/**",
             "src/components/**",
             "src/hooks/**",
             "src/test/**",
+          ],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "node-isolated",
+          environment: "node",
+          include: [...UNIT_PURE_ISOLATE_FILES],
+          exclude: [
+            ...exactExclusions,
+            ...FAST_UNIT_EXCLUDES,
+            ...NODE_FORKS_COMPAT_FILES,
+            "**/node_modules/**",
           ],
         },
       },
