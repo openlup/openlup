@@ -4,6 +4,24 @@ Synchronize owned profile data and consent with a remote marketing system while
 keeping local permission authoritative. Treat provider acceptance, local
 recording and observed remote state as separate facts.
 
+## Native newsletter dispatch
+
+Record a local grant for the exact recipient and purpose before queuing a
+`subscribe` or `update`. The native PostgreSQL store checks it again after
+claim, immediately before the provider call. A remote list cannot authorize
+a send. Missing or superseded permission records
+`skipped / marketing_permission_stale_or_missing`. Queue fresh work after
+a new grant. Custom stores can provide `canDispatchMarketing` for this check.
+
+Bind signed opt-out and account preferences to the same local permission
+store. An opt-out or complaint suppresses positive work. Later preference
+edits preserve suppression. Unsubscribe and suppress work still drains.
+Evaluate transactional notices separately under their service purpose.
+
+On erasure, revoke or remove the local grant and retain the host's erasure
+tombstone for profile sync. A last-minute check cannot recall a request
+already submitted to a provider. Reconcile remote state separately.
+
 ## Operations and scope
 
 `MarketingSyncProvider` groups `profile.sync`, `consent.read`, `erasure.request`

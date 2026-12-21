@@ -223,8 +223,9 @@ it.each(profiles)("atomic actor account choices and refusals on %s", async profi
       const provider = { providerKind: "synthetic", capabilities: { subscribe: true, unsubscribe: true, suppress: true, unsuppress: false, doubleOptIn: false, emailChange: false, listMembership: false, webhookIdempotency: false, retryAfter: false },
         sync: async (event: { purpose: string; eventType: string; id: string }) => { sent.push({ purpose: event.purpose, eventType: event.eventType, eventId: event.id }); return { status: "sent" as const }; } };
       for (let i = 0; i < 20; i++) { const result = await runCommunicationSyncDispatch({ store, provider, registry }); expect(result.failures).toBe(0); if (result.checked === 0) break; }
-      expect(sent.filter(event => event.purpose === purposes[1] && event.eventType === "subscribe")).toHaveLength(1);
-      expect(sent.findIndex(event => event.eventId === concurrent[0].workId)).toBeLessThan(sent.findIndex(event => event.eventId === withdrawn.workId));
+      expect(sent).toContainEqual({ purpose: purposes[0], eventType: "subscribe", eventId: granted.workId });
+      expect(sent.some(event => event.eventId === concurrent[0].workId)).toBe(false);
+      expect(sent).toContainEqual({ purpose: purposes[1], eventType: "unsubscribe", eventId: withdrawn.workId });
       expect((await owner.query("SELECT count(*)::int AS n FROM public.outbox_events WHERE status <> 'processed'")).rows[0].n).toBe(0);
       expect(new Set(sent.map(event => event.eventId)).size).toBe(sent.length);
       expect((await runCommunicationSyncDispatch({ store, provider, registry })).checked).toBe(0);

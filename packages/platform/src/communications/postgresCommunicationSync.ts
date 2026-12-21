@@ -70,15 +70,22 @@ export function createPostgresCommunicationSyncStore(env: PostgresDataGatewayEnv
       if (!["tester_program","marketing_launch_offer","marketing_newsletter"].includes(purpose) || !["denied","suppressed"].includes(input.state)) throw new Error("native_preference_invalid");
       return lane.run(async db=>{
         await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[JSON.stringify([fingerprint,purpose])]);
-        const old=(await db.query("SELECT state,updated_at FROM public.communication_recipient_consents WHERE recipient_fingerprint=$1 AND purpose=$2 FOR UPDATE",[fingerprint,purpose])).rows[0];
-        const row=old?.state===input.state?old:(await db.query(`INSERT INTO public.communication_recipient_consents (recipient_fingerprint,purpose,state)
-          VALUES ($1,$2,$3) ON CONFLICT (recipient_fingerprint,purpose) DO UPDATE SET state=excluded.state,updated_at=clock_timestamp() RETURNING state,updated_at`,[fingerprint,purpose,input.state])).rows[0]!;
+        // Decide under the row lock, including a complaint racing the first preference.
+        const changed = (await db.query(`INSERT INTO public.communication_recipient_consents AS c
+          (recipient_fingerprint,purpose,state) VALUES ($1,$2,$3)
+          ON CONFLICT (recipient_fingerprint,purpose) DO UPDATE SET state=excluded.state,updated_at=clock_timestamp()
+          WHERE c.state <> 'suppressed' AND c.state <> excluded.state RETURNING state,updated_at`,
+          [fingerprint,purpose,input.state])).rows[0];
+        const row = changed ?? (await db.query(
+          "SELECT state,updated_at FROM public.communication_recipient_consents WHERE recipient_fingerprint=$1 AND purpose=$2",
+          [fingerprint,purpose])).rows[0]!;
+        const state = row.state === "suppressed" ? "suppressed" : input.state;
         let workId:string|null=null;
         if(purpose!=="tester_program"){
-          const sourceKey=nativeFingerprint(JSON.stringify([fingerprint,purpose,input.state,nativeStamp(row.updated_at)]));
-          workId=(await registerNativeSyncWorkInTransaction(db,options,{sourceKey,contactId:fingerprint,normalizedEmail:email,eventType:input.state==="suppressed"?"suppress":"unsubscribe",purpose:purpose as NewsletterMarketingPurpose})).id;
+          const sourceKey=nativeFingerprint(JSON.stringify([fingerprint,purpose,state,nativeStamp(row.updated_at)]));
+          workId=(await registerNativeSyncWorkInTransaction(db,options,{sourceKey,contactId:fingerprint,normalizedEmail:email,eventType:state==="suppressed"?"suppress":"unsubscribe",purpose:purpose as NewsletterMarketingPurpose})).id;
         }
-        return {updated:true as const,email,purpose:purpose as "tester_program"|NewsletterMarketingPurpose,state:input.state,workId,alreadySuppressed:old?.state===input.state};
+        return {updated:true as const,email,purpose:purpose as "tester_program"|NewsletterMarketingPurpose,state,workId,alreadySuppressed:!changed};
       });
     },
     claimBatch(input) {
@@ -106,6 +113,32 @@ export function createPostgresCommunicationSyncStore(env: PostgresDataGatewayEnv
             originProviderKind: state.origin_provider_kind as string | null,originProviderEventId: state.origin_provider_event_id as string | null,remoteProfileId: state.remote_profile_id as string | null,remoteListId: state.remote_list_id as string | null });
         }
         return events;
+      });
+    },
+    canDispatchMarketing(event) {
+      // Account grants use clock_timestamp() in the same transaction that
+      // enqueues work with now(). Use their outbox order, not the two clocks.
+      return lane.run(async db => {
+        const result = await db.query(`SELECT 1 FROM public.outbox_events e
+          JOIN public.communication_native_sync_state s ON s.work_id=e.id
+          JOIN public.communication_recipient_consents c ON c.recipient_fingerprint=$6 AND c.purpose=s.purpose
+          WHERE e.id=$1 AND s.binding=$2 AND s.provider_kind=$3 AND e.event_type=$4
+            AND e.status='processing' AND e.metadata->>'claimToken'=$5
+            AND s.normalized_email=$7 AND s.purpose=$8 AND s.event_kind=$9
+            AND c.state='granted'
+            AND (c.updated_at <= e.created_at OR (
+              e.idempotency_key = 'account-consent:' || (e.payload->>'permissionEventId')
+              AND e.payload->>'source'='customer_communication_preferences'
+              AND NOT EXISTS (
+                SELECT 1 FROM public.outbox_events newer
+                JOIN public.communication_native_sync_state n ON n.work_id=newer.id
+                WHERE newer.aggregate_type=e.aggregate_type AND newer.aggregate_id=e.aggregate_id
+                  AND n.purpose=s.purpose AND (newer.created_at,newer.id) > (e.created_at,e.id)
+              )
+            ))`,
+          [event.id,binding,provider,eventType,event.claimToken,nativeFingerprint(event.normalizedEmail),
+            event.normalizedEmail,event.purpose,event.eventType]);
+        return result.rows.length === 1;
       });
     },
     markSent(input) {
