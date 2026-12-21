@@ -5,6 +5,7 @@ import { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createPostgresLifecycleMessages, type NativeLifecycleMessagesOptions, type NativeLifecycleNotice } from "@openlup/platform/subscriptions";
 import { createPostgresOperatorAuthority } from "@openlup/platform/account-support";
+import { createPostgresProviderPaymentControlPort } from "@openlup/platform/payments";
 import { createPostgresTransactionalDeliveryStore, createTransactionalDelivery } from "@openlup/platform/communications";
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
 import { qualifiedPostgresStartupOptions, type QualifiedPostgresInstallation } from "../../server/adapters/postgres/qualifiedInstall.js";
@@ -16,7 +17,7 @@ import { composeAdminPortalActions } from "../../examples/neutral-store/host/adm
 import { createSessions } from "../../examples/neutral-store/host/sessions.ts";
 import { configurations } from "../../examples/neutral-store/owned/store.config.ts";
 import { dunningListResult } from "../../examples/neutral-store/shared/operator-operation-schemas.ts";
-import { call, claimFixtureRenewal, failure as decline, positive, prepareOriginal, request, sandboxRenewal, seedRenewal } from "./subscriptionNativeFixture.js";
+import { AT, call, claimFixtureRenewal, failure as decline, positive, prepareOriginal, renewal, request, sandboxRenewal, seedRenewal } from "./subscriptionNativeFixture.js";
 import { nativeNoticeOrder } from "./m19NoticeFixture.js";
 
 type Delivery = NativeLifecycleMessagesOptions["delivery"];
@@ -262,30 +263,100 @@ it.each([true, false])("backs off a delivery independently and suppresses custom
   });
 });
 
-// Only a reconcile cause that confirms the failure lets the operator failure notice through.
+// A rung recorded through the sandbox lane, optionally carried by the historical webhook reason.
+async function sandboxRung(reason = "declined") {
+  const f = await sandboxRenewal(admin), original = await prepareOriginal(admin, f);
+  const failed = await call(runtime, "subscription_retry_apply_failure", [f.operation, randomUUID(),
+    { ...decline(0, new Date().toISOString(), "soft_retryable"), reason }]);
+  const opened = await call(runtime, "subscription_retry_open_case", [f.operation, "failed", "/repair"]);
+  const o = await call(runtime, "subscription_retry_read", [f.operation]);
+  return { f: { ...f, original }, failed, caseId: String(opened.caseId), notificationId: String(opened.notificationId),
+    obligation: String(o.id), intent: String(original.settlementIntentId) };
+}
+// A rung recorded through the provider control port, so the decision replays a real failed attempt.
+async function providerRung(failureClass: "soft_retryable" | "hard_do_not_retry") {
+  const f = await renewal(admin, 10, 1, randomUUID(), true), at = AT;
+  await call(admin, "fulfillment_reserve_subscription_renewal", [f.operation, f.token, 900, at]);
+  const original = await call(admin, "commerce_prepare_subscription_renewal", [f.operation, f.token, at]);
+  const intent = String(original.settlementIntentId);
+  const cycle = (await admin.query("SELECT subscription_cycle_id FROM public.commerce_orders WHERE id=$1", [original.orderId])).rows[0].subscription_cycle_id;
+  const control = createPostgresProviderPaymentControlPort(admin, { dunningTemplateSlug: "failed", recoveryUrlPath: "/repair", recoveryTemplateSlug: "recovered" });
+  await control.createIntent({ idempotencyKey: `provider:${intent}`, targetKind: "subscription_cycle", orderId: original.orderId,
+    subscriptionId: f.subscription, subscriptionCycleId: cycle, amountMinor: 200, currency: "XXX", metadata: {}, channelKey: "fixture", at });
+  const prepared = await control.prepareProviderAttempt({ idempotencyKey: `prepare:${intent}`, paymentIntentId: intent, provider: "card_rail",
+    providerIdempotencyKey: `provider:${intent}`, providerRequestFingerprint: "f".repeat(64), providerFlow: "off_session_payment", paymentMethodRef: "method-primary", requestPayload: {} });
+  const external = `provider-attempt:${prepared.paymentAttemptId}`;
+  await control.finalizeProviderAttempt({ idempotencyKey: `finalize:${intent}`, paymentIntentId: intent, paymentAttemptId: prepared.paymentAttemptId,
+    providerIdempotencyKey: `provider:${intent}`, providerRequestFingerprint: "f".repeat(64), providerAttemptId: external,
+    providerSessionId: null, attemptStatus: "processing", nextActionKind: null, requestPayload: {}, responsePayload: {} });
+  await call(admin, "commerce_acknowledge_subscription_renewal_attempt", [f.operation, f.fingerprint, external, at]);
+  await control.applyPaymentResult({ idempotencyKey: `result:${intent}`, paymentIntentId: intent, paymentEventId: null,
+    resultStatus: "failed", occurredAt: at, failureReason: "declined", failureClass });
+  const opened = await call(runtime, "subscription_retry_open_case", [f.operation, "failed", "/repair"]);
+  const o = await call(runtime, "subscription_retry_read", [f.operation]);
+  return { caseId: String(opened.caseId), notificationId: String(opened.notificationId), obligation: String(o.id), intent,
+    attempt: String(prepared.paymentAttemptId) };
+}
+type Rung = { caseId: string; notificationId: string; obligation: string; intent: string };
+const historyGap = async (rung: Rung) => {
+  await admin.query("UPDATE public.subscription_retry_receipts SET attempt_sequence=7 WHERE obligation_id=$1 AND kind='failure'", [rung.obligation]);
+  return rung;
+};
+// A verified success webhook for the intent that matched no attempt row.
+const verifiedSuccess = async (rung: Rung) => {
+  await admin.query(`INSERT INTO public.payment_provider_attempt_evidence(provider,provider_event_id,event_type,settlement_intent_id,signature_verified,received_via)
+    VALUES('card_rail',$2,'payment.succeeded',$1,true,'webhook')`, [rung.intent, `evt_${randomUUID()}`]);
+  return rung;
+};
+
+// Only a reconcile cause that confirms the failure, with no success evidence, lets the operator failure notice through.
 it.each([
-  ["attempt_history_gap", "UPDATE public.subscription_retry_receipts SET attempt_sequence=7 WHERE obligation_id=$1 AND kind='failure'", "sent"],
-  ["payment_outcome_unconfirmed", "UPDATE public.subscription_retry_receipts SET input=input||jsonb_build_object('paymentAttemptId',gen_random_uuid()) WHERE obligation_id=$1 AND kind='failure'", "skipped"],
-] as const)("keeps the customer failure notice closed for reconcile %s and gates the operator notice by its cause", async (reason, corrupt, operatorStatus) => {
+  ["prepared", "a prepared next rung", async () => {
+    const rung = await sandboxRung();
+    await call(runtime, "subscription_retry_prepare", [rung.f.operation, `operator-dunning:${randomUUID()}`, request(rung.f), rung.failed.next_retry_at]);
+    return rung;
+  }, "skipped"],
+  ["attempt_history_gap", "a gap in the failure history", async () => historyGap(await sandboxRung()), "sent"],
+  ["payment_outcome_unconfirmed", "a failure naming an unknown attempt", async () => {
+    const rung = await sandboxRung();
+    await admin.query("UPDATE public.subscription_retry_receipts SET input=input||jsonb_build_object('paymentAttemptId',gen_random_uuid()) WHERE obligation_id=$1 AND kind='failure'", [rung.obligation]);
+    return rung;
+  }, "skipped"],
+  ["failure_evidence_inconsistent", "an attempt whose class contradicts the receipt", async () => {
+    const rung = await providerRung("soft_retryable");
+    await admin.query("UPDATE public.payment_provider_attempts SET failure_class='indeterminate' WHERE id=$1", [rung.attempt]);
+    return rung;
+  }, "skipped"],
+  ["legacy_carrier", "a webhook failure recorded without its attempt", async () => sandboxRung("provider_webhook_failed"), "sent"],
+  // The cause admits the operator failure notice, but this exhausted rung has no retry date for it.
+  ["refused_method_unknown", "a definite refusal whose attempt names no method", async () => {
+    const rung = await providerRung("hard_do_not_retry");
+    await admin.query("UPDATE public.payment_provider_attempts SET request_payload=request_payload-'paymentMethodRef' WHERE id=$1", [rung.attempt]);
+    return rung;
+  }, "skipped"],
+  ["payment_outcome_unconfirmed", "a history gap with verified success evidence", async () => verifiedSuccess(await historyGap(await sandboxRung())), "skipped"],
+  ["payment_outcome_unconfirmed", "a legacy carrier with verified success evidence", async () => verifiedSuccess(await sandboxRung("provider_webhook_failed")), "skipped"],
+] as const)("keeps the customer failure notice closed for reconcile %s from %s and gates the operator notice by its cause", async (reason, _title, arrange, operatorStatus) => {
   const recipient = randomUUID();
   await admin.query("INSERT INTO public.notification_recipients(id,email,notification_type) VALUES($1,$2,'commerce_payment_critical')", [recipient, `${recipient}@example.invalid`]);
   try {
-    const f = await sandboxRenewal(admin);
-    await prepareOriginal(admin, f);
-    await call(runtime, "subscription_retry_apply_failure", [f.operation, randomUUID(), decline(0, new Date().toISOString(), "soft_retryable")]);
-    const opened = await call(runtime, "subscription_retry_open_case", [f.operation, "failed", "/repair"]);
-    const o = await call(runtime, "subscription_retry_read", [f.operation]);
-    await admin.query(corrupt, [o.id]);
-    expect(await call(admin, "subscription_retry_decision", [o.id, new Date().toISOString()])).toEqual({ route: "reconcile", reconcileReason: reason });
-    const operators = (await admin.query("SELECT id FROM public.subscription_dunning_notifications WHERE case_id=$1 AND recipient_kind='operator' AND operator_recipient_ref=$2", [opened.caseId, recipient])).rows;
+    const rung = await arrange();
+    expect(await call(admin, "subscription_retry_decision", [rung.obligation, new Date().toISOString()])).toEqual({ route: "reconcile", reconcileReason: reason });
+    const rows = (await admin.query(`SELECT id::text,recipient_kind,notification_kind FROM public.subscription_dunning_notifications
+      WHERE case_id=$1 AND (recipient_kind='customer' OR operator_recipient_ref=$2)`, [rung.caseId, recipient])).rows;
+    const operators = rows.filter(row => row.recipient_kind === "operator" && row.notification_kind === "payment_failed");
     expect(operators).toHaveLength(1);
+    expect(rows.map(row => row.id)).toContain(rung.notificationId);
     const customers: string[] = [], operatorBound: string[] = [];
     await binding("UTC", accepted, {
       async bind(value) { customers.push(value.id); return { recipientReference: value.clientId, templateReference: value.templateSlug }; },
       async bindOperator(value) { operatorBound.push(value.notificationId); return { recipientReference: `operator:${recipient}`, templateReference: value.templateSlug }; },
     }).run();
-    expect(customers).not.toContain(opened.notificationId);
-    expect(await notice(opened.notificationId)).toMatchObject({ status: "skipped" });
+    for (const row of rows.filter(item => item !== operators[0])) {
+      expect(customers).not.toContain(row.id);
+      expect(operatorBound).not.toContain(row.id);
+      expect(await notice(row.id)).toMatchObject({ status: "skipped" });
+    }
     expect(operatorBound.includes(operators[0].id)).toBe(operatorStatus === "sent");
     expect(await notice(operators[0].id)).toMatchObject({ status: operatorStatus });
   } finally {

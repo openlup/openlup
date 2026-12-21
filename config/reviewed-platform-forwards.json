@@ -11887,8 +11887,22 @@
         "dataStatements": []
       },
       {
+        "row": "retry-reason-success-first",
+        "path": "db/platform/migrations/20261219231806_retry_reason_success_first.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
+            "beforeSha256": "ae3037f8aff9eec0788325b85b7183c1bae219128b947cf3d42094dc2a3a6745",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
         "row": "order-refund-review-orders",
-        "path": "db/platform/migrations/20261219231806_order_refund_review_orders.sql",
+        "path": "db/platform/migrations/20261219231807_order_refund_review_orders.sql",
         "replacedFunctions": [],
         "createdFunctions": [
           {
@@ -18177,7 +18191,18 @@
       ]
     },
     {
-      "path": "db/platform/migrations/20261219231806_order_refund_review_orders.sql",
+      "path": "db/platform/migrations/20261219231806_retry_reason_success_first.sql",
+      "sha256": "3887a44ec04f7768e90b23732b51ddeadbc4fc41de06ce3caded9da20609cba0",
+      "functions": [
+        {
+          "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
+          "beforeSha256": "ae3037f8aff9eec0788325b85b7183c1bae219128b947cf3d42094dc2a3a6745",
+          "afterSha256": "010e1f8c7b426e4cb34d7984ce733ac88d18532f11bdbb4f5f0bcafb2a397af5"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231807_order_refund_review_orders.sql",
       "sha256": "3218ac1e055c681f0b8452873e3fecf757ee394c01bb1baa894ea8390ff7121c",
       "functions": [
         {

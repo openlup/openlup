@@ -2,13 +2,17 @@
   "current": {
     "profiles": {
       "legacy": {
-        "count": 292,
-        "exactTailCount": 182,
-        "objectInventorySha256": "d21a70c69f70dbc9c106dc982c493b253e260123fe72c7381445f7a7bfe16bd6",
+        "count": 293,
+        "exactTailCount": 183,
+        "objectInventorySha256": "1363f819af41fee698c8edb238ea2d8af8fc636095151bdbad3a14e733b4656d",
         "tail": [
           {
-            "file": "db/platform/migrations/20261219231806_order_refund_review_orders.sql",
+            "file": "db/platform/migrations/20261219231807_order_refund_review_orders.sql",
             "sha256": "3218ac1e055c681f0b8452873e3fecf757ee394c01bb1baa894ea8390ff7121c"
+          },
+          {
+            "file": "db/platform/migrations/20261219231806_retry_reason_success_first.sql",
+            "sha256": "3887a44ec04f7768e90b23732b51ddeadbc4fc41de06ce3caded9da20609cba0"
           },
           {
             "file": "db/platform/migrations/20261219231805_canonical_customer_email_parity.sql",
@@ -1177,13 +1181,17 @@
         ]
       },
       "bootstrap": {
-        "count": 298,
-        "exactTailCount": 183,
-        "objectInventorySha256": "a2ef285e90e1ad7222530de8ab1444ae324543e421d52daf32cd66e047f11bb9",
+        "count": 299,
+        "exactTailCount": 184,
+        "objectInventorySha256": "1d94fc7f8e3058867e5f7a2a28b301af70d92b018ad9cfae499883316aabe8e2",
         "tail": [
           {
-            "file": "db/platform/migrations/20261219231806_order_refund_review_orders.sql",
+            "file": "db/platform/migrations/20261219231807_order_refund_review_orders.sql",
             "sha256": "3218ac1e055c681f0b8452873e3fecf757ee394c01bb1baa894ea8390ff7121c"
+          },
+          {
+            "file": "db/platform/migrations/20261219231806_retry_reason_success_first.sql",
+            "sha256": "3887a44ec04f7768e90b23732b51ddeadbc4fc41de06ce3caded9da20609cba0"
           },
           {
             "file": "db/platform/migrations/20261219231805_canonical_customer_email_parity.sql",
@@ -2376,13 +2384,17 @@
         ]
       },
       "separate": {
-        "count": 298,
-        "exactTailCount": 183,
-        "objectInventorySha256": "cdc02404c79dd0c1bdc800e44d612404592eb4c916fec79e49bea05550405643",
+        "count": 299,
+        "exactTailCount": 184,
+        "objectInventorySha256": "4898846ae5a244a5b1f7808c6e9991e4e580151424568b2999686227e0a05b60",
         "tail": [
           {
-            "file": "db/platform/migrations/20261219231806_order_refund_review_orders.sql",
+            "file": "db/platform/migrations/20261219231807_order_refund_review_orders.sql",
             "sha256": "3218ac1e055c681f0b8452873e3fecf757ee394c01bb1baa894ea8390ff7121c"
+          },
+          {
+            "file": "db/platform/migrations/20261219231806_retry_reason_success_first.sql",
+            "sha256": "3887a44ec04f7768e90b23732b51ddeadbc4fc41de06ce3caded9da20609cba0"
           },
           {
             "file": "db/platform/migrations/20261219231805_canonical_customer_email_parity.sql",
@@ -3575,13 +3587,17 @@
         ]
       },
       "admin-managed": {
-        "count": 296,
-        "exactTailCount": 182,
-        "objectInventorySha256": "032f898d0dc75cb3742fa6b2648c9bc2c27b9b1c9fc1837b56f88066b7d698b0",
+        "count": 297,
+        "exactTailCount": 183,
+        "objectInventorySha256": "f4738c6b19e9f555053951f3321078708a2122f2d82c1cf0e2a0b5ab77c2b914",
         "tail": [
           {
-            "file": "db/platform/migrations/20261219231806_order_refund_review_orders.sql",
+            "file": "db/platform/migrations/20261219231807_order_refund_review_orders.sql",
             "sha256": "3218ac1e055c681f0b8452873e3fecf757ee394c01bb1baa894ea8390ff7121c"
+          },
+          {
+            "file": "db/platform/migrations/20261219231806_retry_reason_success_first.sql",
+            "sha256": "3887a44ec04f7768e90b23732b51ddeadbc4fc41de06ce3caded9da20609cba0"
           },
           {
             "file": "db/platform/migrations/20261219231805_canonical_customer_email_parity.sql",
@@ -4766,13 +4782,17 @@
         ]
       },
       "admin-operator": {
-        "count": 296,
-        "exactTailCount": 182,
-        "objectInventorySha256": "313869bc53a03b17353aa2bfa01ad170116266925a65937a8238ddebef8cadb8",
+        "count": 297,
+        "exactTailCount": 183,
+        "objectInventorySha256": "ed302135e71b65857207b07afa0195d5e3848eb9a7bfb79ad9f42b22a485bb6d",
         "tail": [
           {
-            "file": "db/platform/migrations/20261219231806_order_refund_review_orders.sql",
+            "file": "db/platform/migrations/20261219231807_order_refund_review_orders.sql",
             "sha256": "3218ac1e055c681f0b8452873e3fecf757ee394c01bb1baa894ea8390ff7121c"
+          },
+          {
+            "file": "db/platform/migrations/20261219231806_retry_reason_success_first.sql",
+            "sha256": "3887a44ec04f7768e90b23732b51ddeadbc4fc41de06ce3caded9da20609cba0"
           },
           {
             "file": "db/platform/migrations/20261219231805_canonical_customer_email_parity.sql",
