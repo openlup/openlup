@@ -31,6 +31,16 @@ Record a handoff only after forwarding to the responsible team. Record a
 refusal only after the decision. Refresh the buyer view to see the outcome.
 Both decisions are final for that reference. A handoff still awaits completion.
 
+For invoice corrections, choose **Review invoice and payment**. Read the
+prefilled order and its invoice. Match the request's document ID against
+`operator.invoice` → `documents[].documentRef`. Check the captured buyer,
+issue status, delivery records and any correction referencing that original.
+If the link is missing or a provider result is unknown, reconcile manually
+before retrying. Record the support decision before a correction is issued.
+A partial refund requires separate document review. Never use a full
+reversal to correct a partial amount. Confirm payment and document outcomes
+independently. The buyer can verify an available document from the order.
+
 The queue contains references, dates and status. Original invoice text and
 staff identity stay in restricted account history. Restrict its retention
 and export to authorized personnel. The native privacy list includes pending

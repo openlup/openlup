@@ -28,6 +28,10 @@ type Cursor = { decided: boolean; requestedAt: string; requestId: string };
 async function receipts(db: PoolClient, customer: string | null, id?: string, page?: { after?: Cursor | undefined }) {
   const after = page?.after;
   const rows = (await db.query(`SELECT * FROM (SELECT r.id AS "requestId", r.kind, r.entity_id AS "entityId",
+    CASE WHEN $1::uuid IS NULL AND r.kind='invoice' THEN (
+      SELECT o.id FROM public.accounting_documents a JOIN public.commerce_orders o ON o.id=a.order_id
+      WHERE a.id=r.entity_id AND o.client_id=r.client_id AND a.correction_of_document_id IS NULL
+    ) END AS "invoiceOrderRef",
     r.occurred_at, coalesce(d.kind,'pending') AS status, d.id IS NOT NULL AS decided,
     to_char(r.occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS position,
     CASE WHEN d.id IS NULL THEN 'customer' ELSE 'operator' END AS actor
@@ -46,6 +50,7 @@ async function receipts(db: PoolClient, customer: string | null, id?: string, pa
     ? { decided: last.decided, requestedAt: last.position, requestId: last.requestId } : null;
   return { ok: true as const, value: supportResult.parse({ next, requests: shown.map(row => ({
     requestId: row.requestId, kind: row.kind, entityId: row.entityId, requestedAt: row.occurred_at.toISOString(),
+    ...(row.invoiceOrderRef ? { invoiceOrderRef: row.invoiceOrderRef } : {}),
     status: row.status, actor: row.actor })) }) };
 }
 

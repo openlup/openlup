@@ -82,7 +82,22 @@ it('replays a lost reply after review, refuses cross-account access and keeps re
   const all = await queue({ action: 'list' }, operator);
   expect(all.ok && supportResult.parse(all.value).requests).toHaveLength(4);
   expect(JSON.stringify(all)).not.toContain('private-note');
-  expect(await submit({ action: 'list' }, customer)).toEqual(all);
+  const history = await submit({ action: 'list' }, customer);
+  if (!history.ok) throw new Error(history.code);
+  const requests = supportResult.parse(history.value).requests;
+  expect(requests.some(row => row.invoiceOrderRef)).toBe(false);
+  expect(all).toEqual({ ok: true, value: { next: null, requests: requests.map(row =>
+    row.kind === 'invoice' ? { ...row, invoiceOrderRef: orderRef } : row) } });
+  const review = { action: 'forwarded', requestId: requests.find(row => row.kind === 'invoice')!.requestId };
+  const handoff = await queue(review, operator);
+  expect(handoff).toMatchObject({ ok: true, value: { requests: [
+    { status: 'forwarded', actor: 'operator', entityId: invoiceId, invoiceOrderRef: orderRef }] } });
+  expect(await queue(review, operator)).toEqual(handoff);
+  expect(await invoice(correction, context)).toEqual(a);
+  expect((await db.owner.query(`SELECT id,status FROM public.accounting_documents WHERE order_id=$1`, [orderRef])).rows)
+    .toEqual([{ id: invoiceId, status: 'draft' }]);
+  expect((await db.runtime.query('SELECT public.payment_order_refunds($1) AS refunds', [orderRef])).rows)
+    .toEqual([{ refunds: null }]);
 });
 
 it('grants only after trusted acceptance and loses access on revocation', async () => {
