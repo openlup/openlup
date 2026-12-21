@@ -6,6 +6,12 @@ recording and observed remote state as separate facts.
 
 ## Native newsletter dispatch
 
+Apply `20261219231809_account_sync_grant.sql` before upgrading native workers.
+Until the database has this function, positive work fails and consumes retry
+attempts. For account subscriptions the worker matches the queued work ID
+and both consent timestamps against the recorded grant. A later profile
+update leaves that grant valid.
+
 Record a local grant for the exact recipient and purpose before queuing a
 `subscribe` or `update`. The native PostgreSQL store checks it again after
 claim, immediately before the provider call. A remote list cannot authorize

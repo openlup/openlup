@@ -116,8 +116,8 @@ export function createPostgresCommunicationSyncStore(env: PostgresDataGatewayEnv
       });
     },
     canDispatchMarketing(event) {
-      // Account grants use clock_timestamp() in the same transaction that
-      // enqueues work with now(). Use their outbox order, not the two clocks.
+      // Account grants use clock_timestamp() after the outbox transaction
+      // timestamp. Match the precise grant recorded for this work instead.
       return lane.run(async db => {
         const result = await db.query(`SELECT 1 FROM public.outbox_events e
           JOIN public.communication_native_sync_state s ON s.work_id=e.id
@@ -126,16 +126,11 @@ export function createPostgresCommunicationSyncStore(env: PostgresDataGatewayEnv
             AND e.status='processing' AND e.metadata->>'claimToken'=$5
             AND s.normalized_email=$7 AND s.purpose=$8 AND s.event_kind=$9
             AND c.state='granted'
-            AND (c.updated_at <= e.created_at OR (
-              e.idempotency_key = 'account-consent:' || (e.payload->>'permissionEventId')
+            AND CASE WHEN e.idempotency_key = 'account-consent:' || (e.payload->>'permissionEventId')
               AND e.payload->>'source'='customer_communication_preferences'
-              AND NOT EXISTS (
-                SELECT 1 FROM public.outbox_events newer
-                JOIN public.communication_native_sync_state n ON n.work_id=newer.id
-                WHERE newer.aggregate_type=e.aggregate_type AND newer.aggregate_id=e.aggregate_id
-                  AND n.purpose=s.purpose AND (newer.created_at,newer.id) > (e.created_at,e.id)
-              )
-            ))`,
+              THEN s.contact_id=$6 AND public.customer_account_sync_grant_current_service(e.id)
+              ELSE c.updated_at <= e.created_at
+            END`,
           [event.id,binding,provider,eventType,event.claimToken,nativeFingerprint(event.normalizedEmail),
             event.normalizedEmail,event.purpose,event.eventType]);
         return result.rows.length === 1;
