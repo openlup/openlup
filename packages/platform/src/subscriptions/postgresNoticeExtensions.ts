@@ -27,137 +27,149 @@ export const maxNoticeBatch = 100;
 /** Outcome history is separate from deliverable aliases and policy refusals. */
 export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, db: SubscriptionQueryExecutor,
   limit: number, policy: Policy, result: Counters): Promise<void> {
-  const candidates = (await db.query(`SELECT *,to_char(next_cycle_at AT TIME ZONE 'UTC',
-    'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS renewal_at FROM public.dunning_lifecycle_scan_at_risk_service($1,$2,$3)`,
-  [policy.atRiskMinDays, policy.atRiskMaxDays, limit])).rows;
   const templateSlug = "subscription-renewal-at-risk";
   let enabled: boolean | undefined;
-  for (const row of candidates) {
-    const cause = row.health_state === "method_missing" ? "missing" : row.health_state === "mandate_not_chargeable_unattended" ? "mandate" : null;
-    if (!cause) { result.skipped++; continue; }
-    const renewalAt = String(row.renewal_at), day = renewalAt.slice(0, 10);
-    const lock = `subscription-notice:at-risk:${row.subscription_id}:${cause}`;
-    if ((await db.query("SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked", [lock])).rows[0]?.locked !== true) {
-      result.busy++; continue;
-    }
-    let bindingKey: string | undefined;
-    try {
-      // A transport may have committed acceptance before the native write was lost.
-      // Check unresolved keys across days before admitting another day for this cause.
-      if (options.reconcileChanges && options.reconcileAtRiskReceipt) {
-        const pending = (await db.query(`SELECT id,true AS outbox FROM public.outbox_events
-          WHERE aggregate_type='subscription_notice' AND aggregate_id=$1::uuid AND status='pending'
-            AND event_type='subscription.notice.at_risk' AND split_part(idempotency_key,':',3)=$2
-          UNION ALL SELECT id,false FROM public.subscription_events e
-          WHERE subscription_id=$1::uuid AND event_type='subscription.notice.at_risk' AND payload->>'cause'=$2
-            AND NOT EXISTS (SELECT 1 FROM public.transactional_delivery_receipts r
-              WHERE r.idempotency_key='subscription-notice:event:'||e.id::text AND r.state='accepted')
-          LIMIT $3`, [row.subscription_id, cause, maxNoticeBatch + 1])).rows;
-        if (pending.length > maxNoticeBatch) throw new Error("subscription_notice_reconciliation_required");
-        for (const source of pending) {
-          const id = String(source.id);
-          const restored = await options.reconcileAtRiskReceipt({ id, subscriptionId: String(row.subscription_id),
-            clientId: String(row.client_id), messageKey: `subscription-notice:event:${id}`, templateSlug });
-          if (restored && source.outbox) await completeSystemNotice(db, id);
+  // Page by key so already-warned, recipient-less or other skipped rows do not
+  // use up the attempts; stop once this run made limit attempts.
+  const progress = () => result.sent + result.failed + result.requeued;
+  const start = progress();
+  let after: { renewalAt: string; subscriptionId: string } | null = null;
+  pages: for (;;) {
+    const candidates: Record<string, unknown>[] = (await db.query(`SELECT *,to_char(next_cycle_at AT TIME ZONE 'UTC',
+      'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS renewal_at
+      FROM public.dunning_lifecycle_scan_at_risk_page_service($1,$2,$3,$4::timestamptz,$5::uuid)`,
+    [policy.atRiskMinDays, policy.atRiskMaxDays, limit, after?.renewalAt ?? null, after?.subscriptionId ?? null])).rows;
+    for (const row of candidates) {
+      if (progress() - start >= limit) break pages;
+      const cause = row.health_state === "method_missing" ? "missing" : row.health_state === "mandate_not_chargeable_unattended" ? "mandate" : null;
+      if (!cause) { result.skipped++; continue; }
+      const renewalAt = String(row.renewal_at), day = renewalAt.slice(0, 10);
+      const lock = `subscription-notice:at-risk:${row.subscription_id}:${cause}`;
+      if ((await db.query("SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked", [lock])).rows[0]?.locked !== true) {
+        result.busy++; continue;
+      }
+      let bindingKey: string | undefined;
+      try {
+        // A transport may have committed acceptance before the native write was lost.
+        // Check unresolved keys across days before admitting another day for this cause.
+        if (options.reconcileChanges && options.reconcileAtRiskReceipt) {
+          const pending = (await db.query(`SELECT id,true AS outbox FROM public.outbox_events
+            WHERE aggregate_type='subscription_notice' AND aggregate_id=$1::uuid AND status='pending'
+              AND event_type='subscription.notice.at_risk' AND split_part(idempotency_key,':',3)=$2
+            UNION ALL SELECT id,false FROM public.subscription_events e
+            WHERE subscription_id=$1::uuid AND event_type='subscription.notice.at_risk' AND payload->>'cause'=$2
+              AND NOT EXISTS (SELECT 1 FROM public.transactional_delivery_receipts r
+                WHERE r.idempotency_key='subscription-notice:event:'||e.id::text AND r.state='accepted')
+            LIMIT $3`, [row.subscription_id, cause, maxNoticeBatch + 1])).rows;
+          if (pending.length > maxNoticeBatch) throw new Error("subscription_notice_reconciliation_required");
+          for (const source of pending) {
+            const id = String(source.id);
+            const restored = await options.reconcileAtRiskReceipt({ id, subscriptionId: String(row.subscription_id),
+              clientId: String(row.client_id), messageKey: `subscription-notice:event:${id}`, templateSlug });
+            if (restored && source.outbox) await completeSystemNotice(db, id);
+          }
         }
-      }
-      const history = (await db.query(`WITH notices AS (${systemNoticeEvents}) SELECT DISTINCT n.payload->>'renewalDay' AS day
-        FROM notices n LEFT JOIN public.transactional_delivery_receipts r
-          ON r.idempotency_key='subscription-notice:event:'||n.id::text
-        WHERE n.subscription_id=$1::uuid AND n.event_type='subscription.notice.at_risk'
-          AND n.payload->>'cause'=$2 AND (r.state='accepted' OR EXISTS(
-            SELECT 1 FROM notices o WHERE o.subscription_id=n.subscription_id
-              AND o.event_type='subscription.notice.at_risk_outcome' AND o.payload->>'outcome'='disabled'
-              AND o.payload->>'cause'=n.payload->>'cause'
-              AND o.payload->>'renewalDay'=n.payload->>'renewalDay'))`, [row.subscription_id, cause])).rows.map(value => String(value.day));
-      if (history.length >= policy.atRiskMaxDaysPerCause || history.some(value => value >= day)) { result.skipped++; continue; }
-      // Recipient absence is not an attempt and consumes no recorded day.
-      const recipient = (await db.query("SELECT public.dunning_lifecycle_recipient($1::uuid) AS recipient", [row.client_id])).rows[0]?.recipient as
-        { email: string; firstName: string | null; country: string | null } | null;
-      if (!recipient) { result.skipped++; continue; }
-      const identity = `at-risk:${cause}:${day}`;
-      const payload = { cause, renewalDay: day, renewalAt };
-      const stored = await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.at_risk", identity, payload);
-      const key = `subscription-notice:event:${stored.id}`;
-      const prior = options.reconcileChanges ? await options.delivery.readReceipt(key) : undefined;
-      const replay = async () => {
+        const history = (await db.query(`WITH notices AS (${systemNoticeEvents}) SELECT DISTINCT n.payload->>'renewalDay' AS day
+          FROM notices n LEFT JOIN public.transactional_delivery_receipts r
+            ON r.idempotency_key='subscription-notice:event:'||n.id::text
+          WHERE n.subscription_id=$1::uuid AND n.event_type='subscription.notice.at_risk'
+            AND n.payload->>'cause'=$2 AND (r.state='accepted' OR EXISTS(
+              SELECT 1 FROM notices o WHERE o.subscription_id=n.subscription_id
+                AND o.event_type='subscription.notice.at_risk_outcome' AND o.payload->>'outcome'='disabled'
+                AND o.payload->>'cause'=n.payload->>'cause'
+                AND o.payload->>'renewalDay'=n.payload->>'renewalDay'))`, [row.subscription_id, cause])).rows.map(value => String(value.day));
+        if (history.length >= policy.atRiskMaxDaysPerCause || history.some(value => value >= day)) { result.skipped++; continue; }
+        // Recipient absence is not an attempt and consumes no recorded day.
+        const recipient = (await db.query("SELECT public.dunning_lifecycle_recipient($1::uuid) AS recipient", [row.client_id])).rows[0]?.recipient as
+          { email: string; firstName: string | null; country: string | null } | null;
+        if (!recipient) { result.skipped++; continue; }
+        const identity = `at-risk:${cause}:${day}`;
+        const payload = { cause, renewalDay: day, renewalAt };
+        const stored = await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.at_risk", identity, payload);
+        const key = `subscription-notice:event:${stored.id}`;
+        const prior = options.reconcileChanges ? await options.delivery.readReceipt(key) : undefined;
+        const replay = async () => {
+          if (stored.outbox) await completeSystemNotice(db, stored.id);
+          result.replayed++;
+        };
+        if (prior?.state === "accepted") {
+          if (!prior.deliveryReference) throw new Error("subscription_notice_receipt_invalid");
+          await replay(); continue;
+        }
+        if (options.reconcileChanges && await noticeSuppressed(db, String(row.subscription_id), "event", stored.id)) {
+          if (stored.outbox) await completeSystemNotice(db, stored.id);
+          result.skipped++; continue;
+        }
+        const suppress = async (reason: string) => {
+          const reconcile = await requiresNoticeReconciliation(options, key, prior, reason);
+          await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.suppressed",
+            `notice-suppressed:event:${stored.id}`, { reason, source: "event", sourceId: stored.id }, true);
+          if (stored.outbox) await completeSystemNotice(db, stored.id);
+          if (reconcile) throw new Error("subscription_notice_reconciliation_required");
+          result.skipped++;
+        };
+        if (options.reconcileChanges || enabled === undefined) {
+          enabled = (await db.query("SELECT public.communications_notification_control_enabled($1::text[]) AS enabled", [[templateSlug]])).rows[0]?.enabled === true;
+        }
+        const recordDisabled = async () => {
+          const reconcile = await requiresNoticeReconciliation(options, key, prior);
+          await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.at_risk_outcome",
+            `at-risk-outcome:${cause}:${day}`, { ...payload, noticeId: stored.id, outcome: "disabled" }, true);
+          if (stored.outbox) await completeSystemNotice(db, stored.id);
+          if (reconcile) throw new Error("subscription_notice_reconciliation_required");
+          result.skipped++;
+        };
+        if (!enabled) { await recordDisabled(); continue; }
+        // This state-scanned operational notice has the reference path's template
+        // control, not a marketing/transactional consent substitution.
+        const notice: NativeLifecycleNotice = { id: String(stored.id), source: "event", messageKey: key,
+          subscriptionId: String(row.subscription_id), clientId: String(row.client_id), kind: "subscription.renewal_at_risk",
+          templateSlug, payload, recoveryUrlPath: null };
+        if (options.reconcileChanges) { notice.reconciled = true; bindingKey = key; }
+        else {
+          const previous = await options.delivery.readReceipt(key);
+          if (previous?.state === "accepted" && previous.deliveryReference) { await replay(); continue; }
+        }
+        let command;
+        try { command = await options.bind(notice, recipient); }
+        catch (error) {
+          if (!options.reconcileChanges || !options.isObsoleteCapture?.(error)) throw error;
+          await suppress("notice_capture_obsolete"); continue;
+        }
+        if (options.reconcileChanges) {
+          // Recheck this subscription, irrespective of how the scan page changed during binding.
+          const current = (await db.query(`SELECT public.communications_notification_control_enabled($1::text[]) AS enabled,
+              public.dunning_lifecycle_recipient(s.client_id)=$2::jsonb AS same_recipient,
+              s.next_cycle_at=$6::timestamptz AS same_instant
+            FROM public.subscriptions s
+            JOIN LATERAL jsonb_to_record(CASE WHEN public.subscription_method_uses_recorded_refs(s.id)
+              THEN public.subscription_method_health_read(s.id) ELSE
+                (SELECT to_jsonb(m) FROM public.subscription_method_states m WHERE m.subscription_id=s.id)
+              END) method(health_state text,narrow_activation_gap boolean) ON true
+            WHERE s.id=$3::uuid AND s.client_id=$4::uuid AND s.status='active'
+              AND method.health_state=$5 AND NOT method.narrow_activation_gap
+              AND (s.next_cycle_at AT TIME ZONE 'UTC')::date=($6::timestamptz AT TIME ZONE 'UTC')::date
+              AND s.next_cycle_at BETWEEN now()+make_interval(hours=>24*$7::integer) AND now()+make_interval(hours=>24*$8::integer)
+              AND NOT EXISTS (SELECT 1 FROM public.subscription_dunning_cases d WHERE d.subscription_id=s.id AND d.status='open')`,
+          [[templateSlug], JSON.stringify(recipient), row.subscription_id, row.client_id, row.health_state, renewalAt,
+            policy.atRiskMinDays, policy.atRiskMaxDays])).rows[0];
+          if (!current) { await suppress("method_risk_resolved"); continue; }
+          if (current.enabled !== true) { await recordDisabled(); continue; }
+          if (current.same_recipient !== true || current.same_instant !== true) { result.requeued++; continue; }
+        }
+        const receipt = await options.delivery.send({ ...command, idempotencyKey: key });
+        if (receipt.state !== "accepted" || !receipt.deliveryReference) { result.failed++; continue; }
         if (stored.outbox) await completeSystemNotice(db, stored.id);
-        result.replayed++;
-      };
-      if (prior?.state === "accepted") {
-        if (!prior.deliveryReference) throw new Error("subscription_notice_receipt_invalid");
-        await replay(); continue;
+        result.sent++;
+      } catch { result.failed++; }
+      finally {
+        try { if (bindingKey) options.discardBinding?.(bindingKey); }
+        finally { await db.query("SELECT pg_advisory_unlock(hashtextextended($1,0))", [lock]); }
       }
-      if (options.reconcileChanges && await noticeSuppressed(db, String(row.subscription_id), "event", stored.id)) {
-        if (stored.outbox) await completeSystemNotice(db, stored.id);
-        result.skipped++; continue;
-      }
-      const suppress = async (reason: string) => {
-        const reconcile = await requiresNoticeReconciliation(options, key, prior, reason);
-        await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.suppressed",
-          `notice-suppressed:event:${stored.id}`, { reason, source: "event", sourceId: stored.id }, true);
-        if (stored.outbox) await completeSystemNotice(db, stored.id);
-        if (reconcile) throw new Error("subscription_notice_reconciliation_required");
-        result.skipped++;
-      };
-      if (options.reconcileChanges || enabled === undefined) {
-        enabled = (await db.query("SELECT public.communications_notification_control_enabled($1::text[]) AS enabled", [[templateSlug]])).rows[0]?.enabled === true;
-      }
-      const recordDisabled = async () => {
-        const reconcile = await requiresNoticeReconciliation(options, key, prior);
-        await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.at_risk_outcome",
-          `at-risk-outcome:${cause}:${day}`, { ...payload, noticeId: stored.id, outcome: "disabled" }, true);
-        if (stored.outbox) await completeSystemNotice(db, stored.id);
-        if (reconcile) throw new Error("subscription_notice_reconciliation_required");
-        result.skipped++;
-      };
-      if (!enabled) { await recordDisabled(); continue; }
-      // This state-scanned operational notice has the reference path's template
-      // control, not a marketing/transactional consent substitution.
-      const notice: NativeLifecycleNotice = { id: String(stored.id), source: "event", messageKey: key,
-        subscriptionId: String(row.subscription_id), clientId: String(row.client_id), kind: "subscription.renewal_at_risk",
-        templateSlug, payload, recoveryUrlPath: null };
-      if (options.reconcileChanges) { notice.reconciled = true; bindingKey = key; }
-      else {
-        const previous = await options.delivery.readReceipt(key);
-        if (previous?.state === "accepted" && previous.deliveryReference) { await replay(); continue; }
-      }
-      let command;
-      try { command = await options.bind(notice, recipient); }
-      catch (error) {
-        if (!options.reconcileChanges || !options.isObsoleteCapture?.(error)) throw error;
-        await suppress("notice_capture_obsolete"); continue;
-      }
-      if (options.reconcileChanges) {
-        // Recheck this subscription, irrespective of how the scan page changed during binding.
-        const current = (await db.query(`SELECT public.communications_notification_control_enabled($1::text[]) AS enabled,
-            public.dunning_lifecycle_recipient(s.client_id)=$2::jsonb AS same_recipient,
-            s.next_cycle_at=$6::timestamptz AS same_instant
-          FROM public.subscriptions s
-          JOIN LATERAL jsonb_to_record(CASE WHEN public.subscription_method_uses_recorded_refs(s.id)
-            THEN public.subscription_method_health_read(s.id) ELSE
-              (SELECT to_jsonb(m) FROM public.subscription_method_states m WHERE m.subscription_id=s.id)
-            END) method(health_state text,narrow_activation_gap boolean) ON true
-          WHERE s.id=$3::uuid AND s.client_id=$4::uuid AND s.status='active'
-            AND method.health_state=$5 AND NOT method.narrow_activation_gap
-            AND (s.next_cycle_at AT TIME ZONE 'UTC')::date=($6::timestamptz AT TIME ZONE 'UTC')::date
-            AND s.next_cycle_at BETWEEN now()+make_interval(hours=>24*$7::integer) AND now()+make_interval(hours=>24*$8::integer)
-            AND NOT EXISTS (SELECT 1 FROM public.subscription_dunning_cases d WHERE d.subscription_id=s.id AND d.status='open')`,
-        [[templateSlug], JSON.stringify(recipient), row.subscription_id, row.client_id, row.health_state, renewalAt,
-          policy.atRiskMinDays, policy.atRiskMaxDays])).rows[0];
-        if (!current) { await suppress("method_risk_resolved"); continue; }
-        if (current.enabled !== true) { await recordDisabled(); continue; }
-        if (current.same_recipient !== true || current.same_instant !== true) { result.requeued++; continue; }
-      }
-      const receipt = await options.delivery.send({ ...command, idempotencyKey: key });
-      if (receipt.state !== "accepted" || !receipt.deliveryReference) { result.failed++; continue; }
-      if (stored.outbox) await completeSystemNotice(db, stored.id);
-      result.sent++;
-    } catch { result.failed++; }
-    finally {
-      try { if (bindingKey) options.discardBinding?.(bindingKey); }
-      finally { await db.query("SELECT pg_advisory_unlock(hashtextextended($1,0))", [lock]); }
     }
+    const last = candidates.at(-1);
+    if (!last || candidates.length < limit) break;
+    after = { renewalAt: String(last.renewal_at), subscriptionId: String(last.subscription_id) };
   }
 }
 

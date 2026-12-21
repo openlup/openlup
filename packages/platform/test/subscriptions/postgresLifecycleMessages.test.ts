@@ -94,8 +94,8 @@ describe("createPostgresLifecycleMessages dispatch policy and error visibility",
         health_state: i % 2 === 0 ? "method_missing" : "mandate_not_chargeable_unattended",
         renewal_at: "2026-11-10T10:00:00.000000Z",
       }));
-      const querySpy = vi.fn(async (text: string): Promise<{ rows: Record<string, unknown>[] }> => {
-        if (text.includes("dunning_lifecycle_scan_at_risk_service")) return { rows: candidates };
+      const querySpy = vi.fn(async (text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> => {
+        if (text.includes("dunning_lifecycle_scan_at_risk_page_service")) return { rows: values?.[3] === null ? candidates : [] };
         if (text.includes("pg_try_advisory_lock")) return { rows: [{ locked: true }] };
         if (text.includes("SELECT DISTINCT n.payload->>'renewalDay'")) return { rows: [] };
         if (text.includes("dunning_lifecycle_recipient")) return { rows: [{ recipient: { email: "customer@example.test", firstName: "Alex", country: null } }] };
