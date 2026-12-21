@@ -718,9 +718,11 @@ describe("HTTP endpoint catalogue", () => {
 
   it("uses the host prefix for every managed and store-owned action", () => {
     const root = catalogueFixture();
+    const original = renderHttpEndpointCatalogue(root);
     replace(root, starterHost, "'/api/actions/'", "'/api/commands/'");
     const catalogue = renderHttpEndpointCatalogue(root);
-    expect(catalogue.match(/^\| `\/api\/commands\/[\w.]+` \|/gmu)).toHaveLength(120);
+    expect(catalogue).toEqual(original.replaceAll("/api/actions/", "/api/commands/"));
+    expect(catalogue).toContain("`/api/commands/operator.returnDecideStock`");
     expect(catalogue).toContain("`POST /api/commands/<operation>`");
     expect(catalogue).not.toMatch(/^\| `(?:POST )?\/api\/actions\//mu);
   });
