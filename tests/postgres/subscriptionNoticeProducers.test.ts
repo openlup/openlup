@@ -447,6 +447,41 @@ for (const generation of ["legacy", "qualified-v2"] as const) describe(`notice p
     expect((await runtime.query("SELECT * FROM public.dunning_lifecycle_scan_at_risk_service(2,5,100)")).rows).toHaveLength(0);
   }, 30000);
 
+  it("pages at-risk candidates by key after removing open cases", async () => {
+    const hidden = [await caseFor(), await caseFor(), await caseFor()];
+    for (const sample of hidden) {
+      await admin.query("UPDATE public.subscription_method_states SET health_state='method_missing' WHERE subscription_id=$1", [sample.id]);
+      await admin.query("UPDATE public.subscriptions SET next_cycle_at=now()+interval '3 days' WHERE id=$1", [sample.id]);
+    }
+    const later = await subscription("method_missing", "active", 4);
+    const page = `SELECT *,to_char(next_cycle_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS renewal_at
+      FROM public.dunning_lifecycle_scan_at_risk_page_service(2,5,$1,$2::timestamptz,$3::uuid)`;
+    // The existing scan limits before it removes open cases; the page filters first.
+    expect((await runtime.query("SELECT * FROM public.dunning_lifecycle_scan_at_risk_service(2,5,2)")).rows).toHaveLength(0);
+    expect((await runtime.query(page, [2, null, null])).rows.map(row => row.subscription_id)).toEqual([later.id]);
+    // Equal renewal instants are ordered by id, and the text cursor resumes after the exact row.
+    const tied = [await subscription("method_missing", "active", 4), await subscription("mandate_not_chargeable_unattended", "active", 4)];
+    await admin.query("UPDATE public.subscriptions SET next_cycle_at=(SELECT next_cycle_at+interval '1 hour' FROM public.subscriptions WHERE id=$2) WHERE id=ANY($1::uuid[])",
+      [tied.map(row => row.id), later.id]);
+    const seen: string[] = [];
+    let after: [string | null, string | null] = [null, null];
+    for (;;) {
+      const rows = (await runtime.query(page, [1, ...after])).rows;
+      expect(rows.length).toBeLessThanOrEqual(1);
+      if (!rows.length) break;
+      seen.push(rows[0].subscription_id); after = [rows[0].renewal_at, rows[0].subscription_id];
+    }
+    expect(seen).toEqual([later.id, ...tied.map(row => row.id).sort()]);
+    const grants = (await admin.query(`SELECT r.rolname,has_function_privilege(r.oid,$1::regprocedure,'EXECUTE') AS execute
+      FROM pg_roles r WHERE r.rolname IN ('anon','authenticated','service_role') ORDER BY r.rolname`,
+    ["public.dunning_lifecycle_scan_at_risk_page_service(integer,integer,integer,timestamptz,uuid)"])).rows;
+    for (const grant of grants) expect(grant.execute, grant.rolname).toBe(grant.rolname === "service_role");
+    expect((await admin.query(`SELECT p.prosecdef,p.provolatile,p.proconfig,p.proacl IS NOT NULL
+        AND NOT EXISTS (SELECT FROM aclexplode(p.proacl) a WHERE a.grantee=0) AS closed
+      FROM pg_proc p WHERE p.oid=$1::regprocedure`, ["public.dunning_lifecycle_scan_at_risk_page_service(integer,integer,integer,timestamptz,uuid)"])).rows)
+      .toEqual([{ prosecdef: true, provolatile: "s", proconfig: ["search_path=pg_catalog, pg_temp"], closed: true }]);
+  }, 30000);
+
   it.each(["malformed", "2030-01-01T00:00:00+25:00"])("isolates malformed legacy end %s and retains matching pause evidence", async malformedEnd => {
     const matching = await subscription("healthy", "paused"), malformed = await subscription("healthy", "paused");
     const ledger = await subscription("healthy", "paused"), event = await subscription("healthy", "paused");
@@ -816,7 +851,8 @@ for (const generation of ["legacy", "qualified-v2"] as const) describe(`notice p
   async function resume(s: { id: string; client: string }) {
     await runtime.query("SELECT public.subscription_apply_lifecycle_action($1,$2,$3,'resume','{}'::jsonb,now())", [s.client, `resume:${randomUUID()}`, s.id]);
   }
-  async function dispatchCaptured(s: { id: string; client: string }, bound: { id: string; kind: string; key: string }[], returnedFailure = false) {
+  async function dispatchCaptured(s: { id: string; client: string }, bound: { id: string; kind: string; key: string }[], returnedFailure = false,
+    limit = 100, selected: readonly string[] = [s.id]) {
     const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
     const engine = createTransactionalDelivery({ store: receipts, delivery: { async deliver(command) {
       if (returnedFailure) throw new Error("fixture_transport_unavailable");
@@ -829,7 +865,7 @@ for (const generation of ["legacy", "qualified-v2"] as const) describe(`notice p
           try { await db.query("SET TimeZone='Etc/GMT+5'"); return await work(db); } finally { db.release(); }
         },
         bind: async notice => {
-          if (notice.subscriptionId !== s.id) throw new Error("fixture_unselected_notice");
+          if (!selected.includes(notice.subscriptionId)) throw new Error("fixture_unselected_notice");
           bound.push({ id: notice.id, kind: notice.kind, key: notice.messageKey });
           return { recipientReference: `client:${s.client}`, templateReference: notice.templateSlug };
         },
@@ -842,7 +878,7 @@ for (const generation of ["legacy", "qualified-v2"] as const) describe(`notice p
           }
         }, readReceipt: receipts.readReceipt },
       });
-      await worker.run(100);
+      await worker.run(limit);
     } finally { await receipts.close(); }
   }
   async function acceptedCustomer(s: { id: string }, event: Record<string, unknown>) {
@@ -877,6 +913,42 @@ for (const generation of ["legacy", "qualified-v2"] as const) describe(`notice p
     await dispatchCaptured(s, bound);
     expect(bound.filter(notice => notice.kind === "subscription.renewal_at_risk")).toHaveLength(2);
   }, 30000);
+  it("warns a later at-risk subscription when an earlier one was already warned for its renewal day", async () => {
+    const first = await subscription("method_missing", "active", 3);
+    await admin.query("INSERT INTO public.communication_delivery_controls(control_key,enabled) VALUES('subscription-renewal-at-risk',true) ON CONFLICT(control_key) DO UPDATE SET enabled=true");
+    const bound: { id: string; kind: string; key: string }[] = [];
+    await dispatchCaptured(first, bound);
+    const second = await subscription("method_missing", "active", 4);
+    // One attempt per run: the earlier, already warned row must not take it.
+    await dispatchCaptured(first, bound, false, 1, [first.id, second.id]);
+    const accepted = async (id: string) => Number((await admin.query(`SELECT count(*) FROM (${noticeHistory}) n
+      JOIN public.transactional_delivery_receipts r ON r.idempotency_key='subscription-notice:event:'||n.id::text
+      WHERE n.subscription_id=$1 AND n.event_type='subscription.notice.at_risk' AND r.state='accepted'`, [id])).rows[0].count);
+    expect([await accepted(first.id), await accepted(second.id)]).toEqual([1, 1]);
+  }, 30000);
+  it("stops at the run limit mid-page on a later page after skipping an already warned row", async () => {
+    const first = await subscription("method_missing", "active", 3);
+    await admin.query("INSERT INTO public.communication_delivery_controls(control_key,enabled) VALUES('subscription-renewal-at-risk',true) ON CONFLICT(control_key) DO UPDATE SET enabled=true");
+    const bound: { id: string; kind: string; key: string }[] = [];
+    await dispatchCaptured(first, bound);
+    const later = [await subscription("method_missing", "active", 4), await subscription("method_missing", "active", 4),
+      await subscription("method_missing", "active", 4)];
+    await admin.query("UPDATE public.subscriptions SET next_cycle_at=now()+make_interval(days=>4,hours=>o.n::integer) FROM unnest($1::uuid[]) WITH ORDINALITY o(id,n) WHERE subscriptions.id=o.id",
+      [later.map(row => row.id)]);
+    // Pages of two: the warned row and the first later one, then the second and
+    // third later ones; the cap of two attempts falls before the third.
+    await dispatchCaptured(first, bound, false, 2, [first.id, ...later.map(row => row.id)]);
+    const accepted = async (id: string) => Number((await admin.query(`SELECT count(*) FROM (${noticeHistory}) n
+      JOIN public.transactional_delivery_receipts r ON r.idempotency_key='subscription-notice:event:'||n.id::text
+      WHERE n.subscription_id=$1 AND n.event_type='subscription.notice.at_risk' AND r.state='accepted'`, [id])).rows[0].count);
+    expect([await accepted(first.id), ...await Promise.all(later.map(row => accepted(row.id)))]).toEqual([1, 1, 1, 0]);
+  }, 30000);
+  it("clamps the at-risk page limit to between 1 and 100 rows", async () => {
+    for (let i = 0; i < 101; i++) await subscription("method_missing", "active", 4);
+    const rows = async (limit: number | null) => (await runtime.query(
+      "SELECT * FROM public.dunning_lifecycle_scan_at_risk_page_service(2,5,$1,NULL,NULL)", [limit])).rows.length;
+    expect([await rows(0), await rows(null), await rows(1000)]).toEqual([1, 1, 100]);
+  }, 60000);
   it("isolates retained disabled at-risk outcome keys and includes their day in the permanent cap", async () => {
     const s = await subscription("method_missing", "active", 3);
     const day = (await admin.query("SELECT to_char(next_cycle_at AT TIME ZONE 'UTC','YYYY-MM-DD') AS day FROM public.subscriptions WHERE id=$1", [s.id])).rows[0].day;
@@ -1216,6 +1288,8 @@ it.concurrent.for(["legacy", "qualified-v2", "qualified-admin"] as const)("uses 
       for (const sample of samples) expect.soft(found.includes(sample.id), `renewal at ${sample.hours} elapsed hours`)
         .toBe(sample.hours >= 48 && sample.hours <= 120);
       expect(found).toEqual(samples.filter(sample => sample.hours >= 48 && sample.hours <= 120).map(sample => sample.id));
+      expect((await db.query("SELECT subscription_id FROM public.dunning_lifecycle_scan_at_risk_page_service(2,5,100,NULL,NULL)")).rows
+        .map(row => row.subscription_id)).toEqual(found);
     } finally {
       try { await db.query("ROLLBACK"); }
       finally { db.release(); }
