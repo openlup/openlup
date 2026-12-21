@@ -485,15 +485,16 @@ Live products, SKUs, price lists, price entries and promotions are seed data: on
 
 For a local coupon trial, use the installation owner to insert an active row
 in `commerce_promotion_definitions` with a unique promotion ID matching
-`definition.id`. Use a new ID and code, a supported country and an explicit
-expiry. No code is seeded. The following example permits one redemption.
+`definition.id`. Use a new ID, code and dates that cover the trial. Replace
+`<country>` with the selected profile’s `market.country` before inserting.
+No code is seeded. The following example permits one redemption.
 
 ```json
 {
   "id": "trial-percent", "name": "Trial", "code": "SAVE10", "status": "active",
   "trigger_type": "coupon_code", "discount_type": "percentage", "discount_value": 10,
   "applies_to_kind": "order_total", "applies_to_payload": { "cart_mode": "one_time" },
-  "stacking_rule": "exclusive", "eligibility": {}, "region_availability": ["PL"],
+  "stacking_rule": "exclusive", "eligibility": {}, "region_availability": ["<country>"],
   "valid_from": "2026-01-01T00:00:00.000Z", "valid_to": "2027-01-01T00:00:00.000Z",
   "promotion_engine_version": "promotion-engine.v1", "benefit_lane": "product",
   "benefit_kind": "percentage", "benefit_value_bps": 1000, "benefit_value_minor": null,
