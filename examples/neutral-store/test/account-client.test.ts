@@ -7,7 +7,7 @@ import { routes } from '../shared/routes.ts';
 import {
   cardReplacement, savedMethodUsage, type CardChange, addressRemedy, careEffect, chargeTimingDate, createCareWriteTracker, evaluateStarterSubscriptionAction, friendlyAccountError, needsUSAddressRegion,
   normalizeOptionalFields, requiresChargeTimingConfirmation, resolveOrderRecoveryRoute, resolvePostAuthDestination, safeAccountReturn,
-  orderFacts, refundFacts, renewalFacts, shouldInvalidateSaveOffer, startOrderRecovery, submitCareCommand, timelineEventLabel,
+  orderFacts, recoverSubscriptionPayment, refundFacts, renewalFacts, shouldInvalidateSaveOffer, startOrderRecovery, submitCareCommand, timelineEventLabel,
 } from '../shared/account-client.ts';
 import type { PortalSubscription } from '../shared/renewal-config.ts';
 
@@ -200,6 +200,28 @@ test('availability, empty optional null mapping, order recovery fallback and buy
   const out = await startOrderRecovery('ord-1', config.id, routes.completion[locale], () => {},
     async () => ({ ok: true, value: { recoverable: false, fallback: 'fresh_checkout' } }));
   assert.deepEqual(out, { handedOff: false, fallbackRoute: 'builder' });
+});
+
+test('a recovery link answered with a review phase sends the buyer to support, never to an authorized retry', async () => {
+  const config = Object.values(configurations)[0]!;
+  const locale = config.market.defaultLocale;
+  const token = 'a'.repeat(43), sent: unknown[] = [];
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: { getItem: () => token } });
+  try {
+    const renewal = { orderRef: 'ord-1', subscriptionRef: 'sub-1', failedAttempts: 1, automaticRetryLimit: 4, nextRetryAt: null,
+      total: { amountMinor: 200, currency: 'USD' } };
+    const recover = (phase?: string) => recoverSubscriptionPayment('authorize', locale, config, async (op, input) => {
+      sent.push({ op, input });
+      return { ok: true, value: { state: 'authorized_retry', renewal: { ...renewal, ...(phase ? { phase } : {}) } } };
+    });
+    assert.equal(await recover('review_required'), 'support');
+    assert.equal(await recover('processing'), 'authorized_retry');
+    assert.deepEqual(sent[0], { op: 'payment.recover', input: { token, action: 'authorize', locale, includeDetails: true } });
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'sessionStorage', original);
+    else Reflect.deleteProperty(globalThis, 'sessionStorage');
+  }
 });
 
 test('canRestoreAccountCart blocks groups carts when independentRenewals off, acquisition on, or any group cadence missing (UI-P2-16)', async () => {

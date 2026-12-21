@@ -184,16 +184,21 @@ export async function submitCareCommand(sub: Pick<PortalSubscription, 'action'>,
   if (requiresChargeTimingConfirmation(sub, action) && !confirmedTiming) return { ok: false, code: 'subscription_command_charge_timing_not_confirmed' };
   return send('subscription.command', { ...input, ...(requiresChargeTimingConfirmation(sub, action) ? { confirmedChargeTiming: true } : {}) });
 }
-export async function recoverSubscriptionPayment(action: 'read' | 'authorize', locale: Locale, config: StoreConfig): Promise<RecoveryState> {
+type RecoveryValue = OperationValue<'payment.recover'>;
+type RecoveryRenewal = NonNullable<RecoveryValue['renewal']>;
+export type RecoveryView = { state: RecoveryState; renewal?: RecoveryRenewal };
+// A review phase may have no authorized retry behind it. Send the buyer to support.
+const recoveryStateFor = (value: RecoveryValue): RecoveryState => value.renewal?.phase === 'review_required' ? 'support' : value.state;
+export async function recoverSubscriptionPayment(action: 'read' | 'authorize', locale: Locale, config: StoreConfig,
+  send: (op: 'payment.recover', input: ActionInput) => Promise<ActionResult> = actWithNewKey as (op: 'payment.recover', input: ActionInput) => Promise<ActionResult>): Promise<RecoveryState> {
   const token = currentRecoveryToken();
   if (!token) return 'unavailable';
-  const result = await actWithNewKey('payment.recover', { token, action, locale });
+  // Details carry the phase, so a reconcile obligation never reads as an authorized retry.
+  const result = await send('payment.recover', { token, action, locale, includeDetails: true });
   if (!result.ok) return result.code === 'customer_session_required' ? 'login_required' : 'unavailable';
-  const value = isRecord(result.value) ? result.value.state : null;
-  return typeof value === 'string' && Object.hasOwn((config.recovery ?? demoRecoveryConfiguration).states, value) ? (value as RecoveryState) : 'unavailable';
+  const value = isRecord(result.value) && typeof result.value.state === 'string' ? recoveryStateFor(result.value as RecoveryValue) : null;
+  return typeof value === 'string' && Object.hasOwn((config.recovery ?? demoRecoveryConfiguration).states, value) ? value : 'unavailable';
 }
-type RecoveryRenewal = NonNullable<OperationValue<'payment.recover'>['renewal']>;
-export type RecoveryView = { state: RecoveryState; renewal?: RecoveryRenewal };
 export async function readRecoveryView(action: 'read' | 'authorize', locale: Locale, reviewedOrder?: string, expectedAttempt?: number): Promise<RecoveryView> {
   const token = currentRecoveryToken();
   if (!token || (action === 'authorize' && !reviewedOrder)) return { state: 'unavailable' };
@@ -204,10 +209,9 @@ export async function readRecoveryView(action: 'read' | 'authorize', locale: Loc
     result = await actWithNewKey('payment.recover', { ...input, action: 'read' });
   }
   if (!result.ok) return { state: result.code === 'customer_session_required' ? 'login_required' : 'unavailable' };
-  const value = result.value as OperationValue<'payment.recover'>;
+  const value = result.value as RecoveryValue;
   if (!value?.renewal || (reviewedOrder && value.renewal.orderRef !== reviewedOrder)) return { state: 'unavailable' };
-  // A review phase may have no authorized retry behind it. Send the buyer to support.
-  return { state: value.renewal.phase === 'review_required' ? 'support' : value.state, renewal: value.renewal };
+  return { state: recoveryStateFor(value), renewal: value.renewal };
 }
 export function recoveryDetail(view: RecoveryView, locale: Locale): string {
   const r = view.renewal;
