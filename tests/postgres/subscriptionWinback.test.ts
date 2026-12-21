@@ -11,6 +11,7 @@ import { closePostgres, runPostgresContainer, waitForPostgresTcpReady, postgresS
 
 const file = "db/platform/migrations/20261106140000_subscriber_winback_policy.sql";
 const exclusionsFile = "db/platform/migrations/20261202180003_subscriber_winback_exclusions.sql";
+const deliveryFile = "db/platform/migrations/20261219231809_retention_delivery_window.sql";
 const searchPathFile = "db/platform/migrations/20261125310000_function_search_path_pg_temp.sql";
 const securityV5Suffix = "_security_v5_native_remediation.sql";
 const sql = readFileSync(file, "utf8"), hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
@@ -75,7 +76,7 @@ describe.each(profiles)("native winback: %s", profile => {
     try {
       await db.query("SELECT pg_advisory_lock(hashtextextended($1,0))", [lock]);
       // The later forwards re-pin these functions, so they stay out of this out-of-order replay.
-      const units = [plan.baseline,...plan.forward].filter(u => ![file, searchPathFile, exclusionsFile].includes(u.file) && !u.file.endsWith(securityV5Suffix));
+      const units = [plan.baseline,...plan.forward].filter(u => ![file, searchPathFile, exclusionsFile, deliveryFile].includes(u.file) && !u.file.endsWith(securityV5Suffix));
       for (const [position,unit] of units.entries()) {
         const bytes = readFileSync(unit.file); expect(hash(bytes)).toBe(unit.sha256);
         await db.query("BEGIN");
@@ -121,6 +122,9 @@ describe.each(profiles)("native winback: %s", profile => {
       predecessorDefinitions = (await db.query("SELECT pg_get_functiondef(target) AS definition FROM unnest($1::regprocedure[]) AS target",
         [replaced])).rows.map(row => row.definition);
       await db.query(readFileSync(exclusionsFile, "utf8"));
+      const prior = await catalog(db);
+      await db.query(readFileSync(deliveryFile, "utf8"));
+      expect((await catalog(db)).map(row => row.attributes)).toEqual(prior.map(row => row.attributes));
     } finally { await db.query("SELECT pg_advisory_unlock(hashtextextended($1,0))",[lock]); db.release(); }
     runtimeUrl = !qualified ? container.connectionString : login(r);
   }, postgresSetupTimeoutMs);
@@ -175,6 +179,66 @@ describe.each(profiles)("native winback: %s", profile => {
       await owner.query("INSERT INTO public.communication_delivery_controls(control_key,enabled) VALUES('subscriber-retention',true) ON CONFLICT(control_key) DO UPDATE SET enabled=true");
       now = (await owner.query("SELECT now() AS at")).rows[0]!.at;
       selected = [];
+    });
+    it("waits for all tracked replacements, then rechecks delivery and purchases at claim", async () => {
+      const {client, email, id} = await seed();
+      await consent(email);
+      const db = await owner.connect();
+      const order = randomUUID();
+      const parcel = async (sequence: number, replaces: string | null, days: number | null) => {
+        const shipment = randomUUID();
+        await db.query(`INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,status,
+          create_idempotency_key,sequence_no,replaces_shipment_id,replacement_reason,delivered_at)
+          VALUES($1,$2,'test','3pl',$3,$1::uuid::text,$4,$5,$6,$7)`,
+        [shipment,order,days === null ? "created" : "delivered",sequence,replaces,replaces ? "lost" : null,
+          days === null ? null : new Date(now.getTime()-days*86400000)]);
+        return shipment;
+      };
+      const track = (shipment: string) => db.query(`INSERT INTO public.fulfillment_shipment_operations
+        (shipment_id,order_id,operation_type,idempotency_key,payload)
+        VALUES($1,$2,'evidence_recorded',$1::uuid::text,'{"refRole":"tracking"}')`,[shipment,order]);
+      const schedule = async (kind: string) => (await db.query(
+        "SELECT public.subscriber_retention_plan_due($1,100,$2) AS result",[kind,now])).rows[0].result;
+      const claim = async (kind: string) => (await db.query(`SELECT public.subscriber_retention_claim_intent(
+        idempotency_key,fingerprint,$2) AS result FROM public.subscriber_retention_intents WHERE kind=$1`,[kind,now])).rows[0].result;
+      try {
+        await db.query("BEGIN");
+        await db.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES('test','3pl',true)");
+        await db.query(`INSERT INTO public.commerce_orders(id,client_id,status,currency_code,total_amount_minor,created_at)
+          VALUES($1,$2,'paid','XTS',200,now()-interval '45 days')`,[order,client]);
+        const original = await parcel(0,null,10);
+        await track(original);
+        const first = await parcel(1,original,34);
+        await track(first);
+        const last = await parcel(2,original,null);
+        expect(await schedule("review_request")).toMatchObject({scanned:0});
+        expect(await schedule("reorder_reminder")).toMatchObject({scanned:0});
+        await db.query("UPDATE public.fulfillment_shipments SET status='delivered',delivered_at=$2::timestamptz-interval '3 days' WHERE id=$1",[last,now]);
+        expect(await schedule("review_request")).toMatchObject({scanned:0});
+        await track(last);
+        expect(await schedule("review_request")).toMatchObject({scanned:1,planned:1});
+        expect(await schedule("review_request")).toMatchObject({scanned:0});
+        expect(await schedule("reorder_reminder")).toMatchObject({scanned:0});
+        await db.query("SAVEPOINT before_replacement");
+        await parcel(3,last,null);
+        expect(await claim("review_request")).toBeNull();
+        expect((await db.query("SELECT refusal FROM public.subscriber_retention_intents")).rows).toEqual([{refusal:"source_ineligible"}]);
+        await db.query("ROLLBACK TO before_replacement");
+        await db.query("UPDATE public.fulfillment_shipments SET delivered_at=$2::timestamptz-interval '31 days' WHERE id=$1",[last,now]);
+        expect(await schedule("reorder_reminder")).toMatchObject({scanned:1,planned:1});
+        await db.query("SAVEPOINT eligible");
+        await db.query("UPDATE public.subscriptions SET status='active',ended_at=NULL WHERE id=$1",[id]);
+        expect(await claim("reorder_reminder")).toBeNull();
+        await db.query("ROLLBACK TO eligible");
+        await db.query("INSERT INTO public.commerce_orders(client_id,status,currency_code,total_amount_minor) VALUES($1,'paid','XTS',300)",[client]);
+        expect(await claim("reorder_reminder")).toBeNull();
+        await db.query("ROLLBACK TO eligible");
+        expect(await claim("reorder_reminder")).toMatchObject({status:"dispatching"});
+        expect(await claim("reorder_reminder")).toBeNull();
+      } finally {
+        await db.query("ROLLBACK");
+        db.release();
+      }
     });
     it("selects only positive customer cancellation evidence in the configured [14,120) window", async () => {
       await policy({...defaults,requireRetentionConsent:false});
