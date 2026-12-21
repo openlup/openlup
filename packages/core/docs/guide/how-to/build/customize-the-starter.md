@@ -1482,10 +1482,16 @@ category. A registered tax class override needs the full editor.
 
 Select **Save product draft**. Keep the draft ID and revision. Saving reserves
 the SKU code without adding warehouse stock or listing the product.
-**Preview saved revision** checks that exact revision. If the reply is lost
-or you see `catalog_revision_conflict`, choose **Open product draft** with
-the same ID and compare the latest values before saving again. **Abandon
-draft** closes the draft and keeps its SKU reservation.
+**Preview saved revision** checks that exact revision. Use `openlup:g` for
+net mass in whole grams. You can save a count in `starter:each`, but the
+preview requires net mass even if you enter gross weight.
+If an upgrade retains a type without size choices, the form reports
+`starter_catalogue_declaration_required`. Use the full editor until you
+install a catalogue type with size choices.
+
+If the reply is lost or you see `catalog_revision_conflict`, choose **Open
+product draft** with the same ID and compare the latest values before saving
+again. **Abandon draft** closes the draft and keeps its SKU reservation.
 
 For `starter_catalogue_media_invalid`, choose an existing file under
 `/media/`. For `duplicate_sku_code`, use an unused SKU. For

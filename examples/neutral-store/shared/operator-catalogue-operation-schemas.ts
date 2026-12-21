@@ -92,11 +92,14 @@ const attributes = z.record(text, z.union([scalar, z.array(scalar)]));
 const documentRevision = z.object({ id: guid, productId: guid, revisionNo: z.int().positive(), schemaId: text.trim().min(1).max(240),
   documentRef: text.trim().min(1).max(240), sourceRef: text.trim().min(1).max(240), digest });
 const type = z.object({ key: namespacedKey, version: revision });
-const localizedName = z.record(text, bounded(500));
+// The simple editor uses single-line controls. Keep multiline values in the full editor.
+const singleLine = (max: number) => bounded(max).regex(/^[^\r\n]+$/u);
+const localizedName = z.record(text, singleLine(500));
 export const productFields = z.strictObject({
-  slug: bounded(64), sku: code, issuer: ref, gtin: bounded(128), size: bounded(120),
-  unit: namespacedKey, net: bounded(40), grams: bounded(40), logisticsRef: ref,
-  taxClass: z.null(), mediaRef: ref, name: localizedName, variant: localizedName,
+  slug: bounded(64).regex(/^[a-z0-9][a-z0-9_-]*$/u), sku: code, issuer: singleLine(240),
+  gtin: bounded(128).refine(isValidGtin), size: bounded(120),
+  unit: namespacedKey, net: quantity.shape.unscaled, grams: quantity.shape.unscaled, logisticsRef: singleLine(240),
+  taxClass: z.null(), mediaRef: singleLine(240), name: localizedName, variant: localizedName,
 });
 const formInput = z.strictObject({ action: z.literal('form'), draftId: id.optional(), locale });
 const buildInput = z.strictObject({ action: z.literal('build'), type, fields: productFields, locale });

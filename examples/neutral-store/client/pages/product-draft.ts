@@ -1,6 +1,6 @@
 import { market } from '../../owned/market.config.ts';
 import { isPolish } from '../../shared/locales.ts';
-import type { ProductForm } from '../../shared/operator-catalogue-operation-schemas.ts';
+import { productFields, type ProductForm } from '../../shared/operator-catalogue-operation-schemas.ts';
 import type { ActionResult } from '../../shared/api.ts';
 import { actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier } from '../api.ts';
 import type { PageContext } from '../context.ts';
@@ -23,11 +23,14 @@ export function productDraft(context: PageContext) {
     starter_catalogue_rules_required: t('Ask the installer to verify the catalogue rules.',
       'Poproś administratora o sprawdzenie reguł katalogu.'),
     duplicate_sku_code: t('Enter an unused SKU.', 'Podaj nieużywany kod SKU.'),
+    draft_not_found: t('Check the draft ID.', 'Sprawdź identyfikator szkicu.'),
+    starter_catalogue_read_unavailable: t('Retry the SKU check.', 'Ponów sprawdzanie kodu SKU.'),
+    starter_catalogue_media_unavailable: t('Retry the image check.', 'Ponów sprawdzanie obrazu.'),
     release_draft_invalid: t('Check the indicated field and the GTIN check digit.',
       'Sprawdź wskazane pole i cyfrę kontrolną GTIN.'),
   };
   function problem(answer: Extract<ActionResult, { ok: false }>) {
-    result.replaceChildren(refusal(context, answer.code, fixes[answer.code] ?? help),
+    result.replaceChildren(refusal(context, answer.code, fixes[answer.code] ?? answer.fix),
       ...(answer.issues ? [renderValue(answer.issues)] : []));
   }
   async function open(id?: string) {
@@ -76,22 +79,44 @@ export function productDraft(context: PageContext) {
           text: t('Use store default', 'Domyślna kategoria sklepu') + ' (' + context.config.purchase.tax.category + ')' }] },
       input('logisticsRef', t('Warehouse reference', 'Identyfikator magazynowy'), values?.logisticsRef),
     ];
+    const whole = t('Enter a positive whole number without leading zeros.', 'Podaj dodatnią liczbę całkowitą bez zer na początku.');
+    const hints: Record<string, string> = {
+      sku: t('Use letters A–Z, digits or . _ : - without spaces.', 'Użyj liter A–Z, cyfr lub . _ : - bez spacji.'),
+      slug: t('Start with a lowercase letter or digit. Only a–z, digits, _ and - are allowed.',
+        'Zacznij od małej litery lub cyfry. Dozwolone są litery a–z, cyfry, _ i -.'),
+      gtin: t('Check the digits and GTIN checksum.', 'Sprawdź cyfry i sumę kontrolną GTIN.'),
+      net: whole, grams: whole,
+    };
     const pin = { draftId, expectedRevision };
+    let refused = false;
     const refresh = () => queueMicrotask(() => { void open(draftId); });
     const persist = actionForm(context, { operation, fields, submit: { label: t('Save product draft', 'Zapisz szkic produktu') },
       async prepare(data) {
         result.replaceChildren();
         const localized = (key: string) => Object.fromEntries(market.locales.map(locale => [locale, data[key + '-' + locale]]));
-        const build = await actWithNewKey(operation, { action: 'build', type, fields: {
+        refused = false;
+        const parsed = productFields.safeParse({
           slug: values?.slug ?? data.slug, sku: data.sku, size: data.size, issuer: data.issuer, gtin: data.gtin,
           net: data.net, unit: data.unit, grams: data.grams, name: localized('name'), variant: localized('variant'),
           mediaRef: data.mediaRef, taxClass: data.taxClass === 'default' ? null : data.taxClass, logisticsRef: data.logisticsRef,
-        } });
+        });
+        if (!parsed.success) {
+          const key = parsed.error.issues[0]!.path.join('-');
+          const label = fields.find(row => row.name === key)?.label;
+          result.replaceChildren(el('p', {}, typeof label === 'object' ? label.label : key, ' · ',
+            hints[key] ?? t('Enter a value.', 'Wpisz wartość.')));
+          return null;
+        }
+        const build = await actWithNewKey(operation, { action: 'build', type, fields: parsed.data });
         if (!build.ok) { problem(build); return null; }
         return { ...pin, action: saved ? 'revise' : 'create', payload: build.value };
       },
       onSuccess: refresh,
-      onFailure: () => result.replaceChildren(el('p', {}, help)),
+      onRefusal: () => { refused = true; },
+      onFailure: code => {
+        const hint = !refused || code === 'catalog_revision_conflict' ? help : fixes[code];
+        result.replaceChildren(...(hint ? [el('p', {}, hint)] : []));
+      },
       display: () => t('Draft saved', 'Szkic zapisany'),
     });
     persist.classList.add('form-grid');

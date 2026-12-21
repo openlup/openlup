@@ -24,8 +24,8 @@ function release(definition: CatalogProductTypeDefinition, fields: ProductFields
     || [name, variant].some(copy => Object.keys(copy).length !== market.locales.length || market.locales.some(key => !copy[key]))) return;
   const title = name[market.defaultLocale]!;
   const { release } = buildCatalogReleaseDraftV3({ namespace: 'starter', type: form.type, slug, name: title,
-    presentation: { title, shortName: name, mediaRef },
-    skus: [{ code, title: variant[market.defaultLocale]!, facts: { shortName: variant },
+    presentation: { title, shortName: name, mediaRef }, document: { variantName: variant },
+    skus: [{ code, title: variant[market.defaultLocale]!,
       options: { size: { kind: 'choice', value: size } }, attributes: { size },
       netContent: { dimension: unit.dimension, unit: unit.code, unscaled: fields.net, scale: 0 },
       grossMass: { dimension: 'mass', unit: 'openlup:g', unscaled: grams, scale: 0 },
@@ -48,9 +48,9 @@ export function readProductForm(definition: CatalogProductTypeDefinition, record
     const advanced = refused('starter_catalogue_advanced_draft');
     if (payload.schemaVersion !== 4) return advanced;
     const { product, skus, publication } = payload, sku = skus[0], identifier = sku?.identifiers?.[0];
-    const { presentation, publicationSkus } = product.sharedContent;
+    const { presentation, document } = product.sharedContent;
     const fields = productFields.safeParse({ slug: product.slug, sku: sku?.code, gtin: identifier?.value, issuer: identifier?.issuer,
-      name: presentation.shortName, variant: publicationSkus[0]?.facts.shortName, mediaRef: presentation.mediaRef,
+      name: presentation.shortName, variant: document?.variantName, mediaRef: presentation.mediaRef,
       taxClass: product.taxClass, logisticsRef: sku?.logisticsRef, size: sku?.options.size?.value,
       net: sku?.netContent?.unscaled, unit: sku?.netContent?.unit, grams: sku?.grossMass?.unscaled }).data;
     const digest = publication.evidence.media?.[0]?.revisionDigest;

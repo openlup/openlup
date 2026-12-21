@@ -938,6 +938,11 @@ SKU code. It does not publish, set a price or add stock.
 Keep the draft ID. Choose **Open product draft** to see its current revision
 after an interruption or `catalog_revision_conflict`. Compare the saved values
 before editing again. **Preview saved revision** checks that revision only.
+Use `openlup:g` for net mass in whole grams. You can save a count in
+`starter:each`, but the preview requires net mass even if you enter gross weight.
+If an upgrade retains a type without size choices, the form reports
+`starter_catalogue_declaration_required`. Use the full editor until you
+install a catalogue type with size choices.
 **Abandon draft** closes it and retains the SKU reservation. For
 `starter_catalogue_advanced_draft`, read the full payload in the editor under
 **Bundle administration**. Keep the extra fields when revising it.

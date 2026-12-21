@@ -22,6 +22,7 @@ import { createPostgresRenewalReservationPort } from '@openlup/platform/inventor
 import { createDirectOperatorInvitationStore, createDirectOperatorIdentityDirectory, createPostgresAccountLinkStore, createPostgresOperatorIdentityStore } from '@openlup/platform/identity';
 import { createPostgresNotificationRecipientsPort } from '@openlup/platform/communications';
 import { configurations } from '../owned/store.config.ts';
+import { catalogDraftRegistry } from '../owned/catalogue.ts';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
 import type { Locale } from '../shared/config.ts';
 import { createPrivateCapture } from '../host/private-capture.ts';
@@ -177,6 +178,14 @@ test('edits a first product draft without exposing it for sale', async ({ page, 
   const panel = page.locator('#product-draft');
   const save = (target: Locator) => target.getByRole('button', { name: /Save product draft|Zapisz szkic produktu/u }).click();
   await panel.getByRole('button', { name: /New product|Nowy produkt/u }).click();
+  // A managed upgrade can retain the original store-owned type without a size axis.
+  const declaration = catalogDraftRegistry.resolve({ key: 'starter:item', version: 1 });
+  if (!declaration) throw new Error('starter_catalogue_declaration_missing');
+  if (!declaration.dimensions.some(dimension => dimension.key === 'size')) {
+    await expect(panel).toContainText('starter_catalogue_declaration_required');
+    await expect(panel.locator('[name=sku]')).toHaveCount(0);
+    return;
+  }
   await expect(panel.locator('[name=sku]')).toHaveValue('');
   await accessible(panel);
   const draftId = await panel.locator('[name=openDraft]').inputValue();
@@ -194,6 +203,11 @@ test('edits a first product draft without exposing it for sale', async ({ page, 
   await panel.locator('[name=taxClass]').selectOption('default');
   await save(panel);
   await expect(panel).toContainText('duplicate_sku_code');
+  await panel.locator('[name=sku]').fill('SKU 1');
+  await save(panel);
+  await expect(panel).toContainText(/SKU.*without spaces|SKU.*bez spacji/u);
+  await expect(panel).not.toContainText(/Open the draft by ID|Przed ponowną próbą otwórz szkic/u);
+  expect(await read()).toMatchObject({ ok: true, value: { record: null } });
   await panel.locator('[name=sku]').fill(sku);
   await panel.locator('[name=mediaRef]').fill('/media/missing-file.svg');
   await save(panel);
@@ -233,11 +247,16 @@ test('edits a first product draft without exposing it for sale', async ({ page, 
     await save(panel);
     await expect(panel).toContainText('catalog_revision_conflict');
     const corrected = (await read()).value.record;
-    expect(corrected).toMatchObject({ revision: 2, payload: { skus: [{ grossMass: { unscaled: '150' } }] } });
+    expect(corrected).toMatchObject({ revision: 2, payload: { skus: [{
+      grossMass: { unscaled: '150' }, netContent: { unscaled: '100', unit: 'openlup:g' },
+      identifiers: [{ value: gtin, issuer: 'starter:example' }],
+    }] } });
     await reopened.getByRole('button', { name: /Preview saved revision|Podgląd zapisanej wersji/u }).click();
-    await expect(reopened).toContainText('candidateDigest');
+    await expect(reopened).toContainText('staged');
     const prepare = { action: 'prepare', draftId, expectedRevision: 2 };
-    const { candidateRef, candidateDigest, expectedHead } = (await call(page, operation, prepare)).value;
+    const prepared = await call(page, operation, prepare);
+    expect(prepared).toMatchObject({ ok: true, value: { preparation: { structural: { outcome: 'staged', issues: [] } } } });
+    const { candidateRef, candidateDigest, expectedHead } = prepared.value;
     const publish = { action: 'publish', productId: first.productId, candidateRef, candidateDigest, expectedHead, changes: [] };
     await portalOperator(page, locale, 'distributor');
     expect(await call(page, operation, prepare)).toMatchObject({ ok: false, code: 'operator_required' });

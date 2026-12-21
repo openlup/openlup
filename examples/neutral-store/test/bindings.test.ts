@@ -1199,7 +1199,10 @@ test('all declared managed wire contracts are enforced', async t => {
 
 test('first product form binds the installed type and refuses a lossy advanced edit', async () => {
   const operation = 'operator.catalogDrafts', definition = starterCatalogue().current!;
+  const noSize = { ok: false, code: 'starter_catalogue_declaration_required' };
+  assert.deepEqual(readProductForm({ ...definition, dimensions: [], attributes: [], axes: [] }), noSize);
   const blank = readProductForm(definition);
+  if (!definition.dimensions.some(dimension => dimension.key === 'size')) return assert.deepEqual(blank, noSize);
   assert.ok(blank.ok);
   const { type } = blank.value;
   const name = Object.fromEntries(config.market.locales.map(locale => [locale, 'Sample ' + locale]));
@@ -1214,11 +1217,22 @@ test('first product form binds the installed type and refuses a lossy advanced e
   assert.equal(prepareActionSuccess(operation, built, { ...input, fields: { ...fields, sku: 'SAMPLE-TWO' } }).ok, false);
   const record = { draftId: reference, revision: 1, status: 'open' as const, productId: built.value.product.id, payload: built.value,
     commandKey: context.commandKey, fingerprint: 'f'.repeat(64), actorId: reference, createdAt: '2025-01-01T00:00:00Z' };
+  assert.deepEqual(built.value.product.sharedContent.document?.variantName, fields.variant);
+  assert.deepEqual(built.value.product.sharedContent.publicationSkus[0]!.facts, {});
   const loaded = readProductForm(definition, record);
   assert.ok(loaded.ok);
   assert.deepEqual(loaded.value.saved?.fields, fields);
   assert.equal(prepareActionSuccess(operation, loaded, { action: 'form', draftId: reference }).ok, true);
   assert.equal(prepareActionSuccess(operation, loaded, { action: 'form' }).ok, false);
+  for (const separator of ['\r', '\n']) {
+    const advanced = structuredClone(record);
+    const presentation = advanced.payload.product.sharedContent.presentation;
+    presentation.shortName = { ...name, [config.market.locales.at(-1)!]: 'A' + separator + 'B' };
+    const operation = advanced.payload.publication.operations.find(row => row.op === 'set_product_presentation');
+    assert.ok(operation);
+    operation.presentation = presentation;
+    assert.deepEqual(readProductForm(definition, advanced), { ok: false, code: 'starter_catalogue_advanced_draft' });
+  }
   record.payload.product.taxClass = 'override';
   assert.deepEqual(readProductForm(definition, record), { ok: false, code: 'starter_catalogue_advanced_draft' });
   record.payload.product.taxClass = null;
