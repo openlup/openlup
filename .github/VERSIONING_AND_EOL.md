@@ -533,8 +533,9 @@ The `@openlup/*` packages are released as one coherent set:
   of a set points at that commit.
 - Every package is republished in each set, changed or not.
 - A patch set only restores documented behaviour, with no API or schema change,
-  or makes a code-only narrowing allowed by the
-  [security-hardening exception](../packages/core/docs/guide/reference/stability.md#security-hardening).
+  or makes a narrowing that the
+  [security-hardening exception](../packages/core/docs/guide/reference/stability.md#security-hardening)
+  allows in a patch.
   Compatible API, behaviour or additive schema changes require at least a minor
   set, as does a new package or any shipped SQL. Breaking changes follow the
   [stable API policy](../packages/core/docs/guide/reference/stability.md#public-api)

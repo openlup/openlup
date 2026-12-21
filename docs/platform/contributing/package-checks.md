@@ -355,7 +355,7 @@ files, `#`/`##` headings and conflict markers refuse. No new universal fragment
 gate is imposed; reviewers still check whether notes describe the change.
 A narrowing under the
 [security-hardening exception](../../../packages/core/docs/guide/reference/stability.md#security-hardening)
-gets its own fragment with `kind: action_required` front matter, its own `###`
+gets its own fragment with `kind: action_required` frontmatter, its own `###`
 heading and a `Migration:` block stating the previous behaviour, the new
 behaviour and the adopter action; review of that change checks the
 exception's conditions against the pull request's task record.

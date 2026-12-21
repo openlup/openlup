@@ -51,17 +51,20 @@ change in any minor release; testing subpaths are test support only.
 
 ### Security hardening
 
-A minor or patch release may narrow documented behavior of a stable subpath's
-public compatibility contract when that is needed to close a security weakness:
-refuse an input it accepted before, add a refusal or error code, tighten a
-default, reduce a database privilege, or stop emitting a field or sensitive
-content. Refusing an input at run time is hardening, not the narrowing of an
-export, value or type that requires a major release. All of these conditions
-apply:
+A minor or patch release may narrow documented behavior under the 1.x
+[public compatibility contract](#public-api) when that is needed to close a
+security weakness: refuse an input it accepted before, add a refusal or error
+code, tighten a default, reduce a database privilege, or redact or omit
+sensitive content of an optional field. A field that a public type declares
+required stays present. Refusing an input at run time, with the declared type
+unchanged, is hardening, not the narrowing of an export, value or type that
+requires a major release. All of these conditions apply:
 
 - The narrowing is the smallest one that closes the weakness.
-- A narrowing that ships SQL, such as a privilege reduction, requires at least
-  a minor release; a patch release narrows code behavior only.
+- A patch release may make the narrowing only when it ships no SQL and leaves
+  every public API snapshot unchanged. A narrowing that ships SQL, such as a
+  privilege reduction, or adds a value to an exported type, such as a new error
+  code in a public union, requires at least a minor release.
 - It never removes or renames an export, a public HTTP route, a configuration
   key or a domain event name, changes a signature or type incompatibly, or
   removes a database object; those still require a major release.
