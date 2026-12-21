@@ -869,14 +869,25 @@ arrival and all outstanding parcels again before it settles an open case.
 
 ## Check operator access and stock
 
-Use a native PostgreSQL session for access checks. The scripted fixture
-simulates notes, email correction and all six optional actions. It has no
-notification roster. `application.status` lists mounted handlers. Check
-`operator.workspaceMetadata` for the individual retry, refund, export,
-erasure, invitation and removal capabilities. The default native composition
-leaves these six integrations disconnected. After connecting one, sign in
-again and verify the corresponding control and its refusal on an ineligible
-record. Each command rechecks access.
+Before a shift, sign in as each administrator in a separate browser profile.
+Open **Diagnostics** and check **Shift access** in PostgreSQL mode. Verify
+distinct principal IDs. The scripted fixture simulates actions and has no
+notification roster. For missing invitations or removal, ask the identity
+administrator to use their trusted workflow or have the integrator
+[connect Staff](support.md#enable-staff-access). Renewal retries and return
+settlement need separate bindings. Sandbox renewal retries can be connected
+when renewals are enabled. A connection alone never establishes eligibility
+for a specific case.
+
+For an automated check, read `operator.workspaceMetadata` and pass its
+`operator.principalId` as `expectedPrincipalId` to `operator.systemDiagnostics`.
+On `operator_required`, verify the session and restart both reads. Check
+`access.omsAddNote` for the Commerce prerequisite shared by notes and holds,
+and `access.notificationOperator` separately. Workspace capabilities also
+report export and erasure bindings. After any change, reload Diagnostics
+and reopen the order. Read `operator.omsGetOrderDetail` with its `orderId`
+to verify notes in `order.operations` and active holds in `order.holds`
+before retrying an interrupted action.
 
 1. Keep the installer free of operator accounts and grants. From a trusted
    host, use `createPostgresOperatorIdentityStore({ connectionString })` with

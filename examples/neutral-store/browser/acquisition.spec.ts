@@ -1307,7 +1307,11 @@ async function pageClock(page: Page) {
   const idle = async () => { await expect.poll(() => open).toBe(0); await page.waitForTimeout(150); await expect.poll(() => open).toBe(0); };
   return { idle, advance: async (ms: number) => { await idle(); await page.clock.runFor(ms); } };
 }
-async function portalOperator(page: Page, locale: Locale, role: 'admin' | 'distributor' = 'admin') {
+async function provisionCommerce(principal: string) {
+  // The database owner provisions these durable rows. No host or installer writer exists.
+  await owner.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'Demonstration administrator') ON CONFLICT DO NOTHING", [principal]);
+}
+async function portalOperator(page: Page, locale: Locale, role: 'admin' | 'distributor' = 'admin', provision = true) {
   let root = (await owner.query(`SELECT p.principal_id,p.email FROM public.platform_human_principals p
     JOIN public.platform_human_memberships m USING(principal_id) WHERE m.role='admin' AND m.membership_state='active' LIMIT 1`)).rows[0];
   if (!root) {
@@ -1326,9 +1330,10 @@ async function portalOperator(page: Page, locale: Locale, role: 'admin' | 'distr
     const result = await invitations.issue({ actorPrincipalId: root.principal_id, targetPrincipalId: principal, email, role, ttlSeconds: 600 });
     expect(result.code).toBe('INVITATION_CREATED');
   } finally { await invitations.close(); await directory.close(); }
-  // The database owner provisions these durable rows. No host or installer writer exists.
-  await owner.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'Demonstration administrator') ON CONFLICT DO NOTHING", [principal]);
-  await owner.query('INSERT INTO public.platform_communication_operators(principal_id,active) VALUES($1,true) ON CONFLICT(principal_id) DO UPDATE SET active=true', [principal]);
+  if (provision) {
+    await provisionCommerce(principal);
+    await owner.query('INSERT INTO public.platform_communication_operators(principal_id,active) VALUES($1,true) ON CONFLICT(principal_id) DO UPDATE SET active=true', [principal]);
+  }
   await signIn(page, email, locale, undefined, true); await page.goto(routes.admin[locale]);
   return principal;
 }
@@ -1529,6 +1534,109 @@ for (const locale of market.locales) {
     expect((await call(page, 'account.profile', { firstName: 'Recorded' }, key)).value.profile.firstName).toBe('Current');
     await page.reload(); await expect(section.locator('[name=firstName]')).toHaveValue('Current');
     await expect(section.locator('[name=phone]')).toHaveValue('');
+  });
+
+  test(`${locale}: portal shift access follows the active administrator and keeps one internal handover`, async ({ page, browser }) => {
+    const { orderRef, email } = await purchase(page);
+    const pl = isPolish(locale);
+    const note = 'Private courier investigation';
+    const escalation = 'Await warehouse confirmation';
+    const writer = await browser.newPage({ baseURL: material.baseURL });
+    const reader = await browser.newPage({ baseURL: material.baseURL });
+    const restricted = await browser.newPage({ baseURL: material.baseURL });
+    const target = routes.admin[locale] + '?order=' + orderRef;
+    try {
+      const first = await portalOperator(writer, locale, 'admin', false);
+      const drawer = writer.getByTestId('oms-order-drawer');
+      const form = drawer.getByTestId('oms-note-form');
+      await writer.goto(target);
+      await expect(form.getByRole('textbox')).toBeDisabled();
+      await expect(form.getByRole('button')).toBeDisabled();
+      await expect(drawer).toContainText(pl ? 'Diagnostyka' : 'Diagnostics');
+      const commands = [
+        ['operator.omsAddNote', { orderId: orderRef, note, visibility: 'internal', locale }],
+        ['operator.hold', { orderRef, reason: 'manual_support', note: escalation, locale }],
+      ] as const;
+      const denied = async (operator: Page) => {
+        for (const [operation, input] of commands)
+          expect((await call(operator, operation, input)).code).toBe('operator_required');
+      };
+      await denied(writer);
+      const access = writer.getByTestId('admin-diagnostics-view');
+      async function checkAccess() {
+        await writer.goto(routes.admin[locale]);
+        await writer.getByTestId('admin-tab-diagnostics').click();
+        await expect(access).toContainText(first);
+        await expect(access).toContainText(pl ? 'Zaproszenia · nie' : 'Invitations · no');
+        await expect(access).toContainText(pl ? 'Rozliczanie zwrotów · nie' : 'Refund settlement · no');
+        await expect(access).toContainText(pl ? 'Operator powiadomień: nie' : 'Notification operator: no');
+      }
+      await checkAccess();
+      await expect(access).toContainText(pl ? 'Blokady zamówień · nie' : 'Order holds · no');
+      await expect(access).toContainText(pl ? 'administratora bazy danych' : 'database owner');
+      const meta = (await call(writer, 'operator.workspaceMetadata', {})).value;
+      const retry = meta.capabilities.dunningRetry;
+      await expect(access).toContainText(pl ? 'Ponawianie płatności za odnowienie · ' + (retry ? 'tak' : 'nie')
+        : 'Renewal retry · ' + (retry ? 'yes' : 'no'));
+      expect(meta.operator).toMatchObject({ principalId: first, role: 'admin' });
+      const principal = await owner.query(`SELECT principal_id FROM public.platform_human_principals p
+        JOIN public.platform_human_memberships m USING(principal_id)
+        WHERE p.email=$1 AND m.role='admin' AND m.membership_state='active'
+          AND NOT EXISTS (SELECT 1 FROM public.platform_control_operators o WHERE o.principal_id=p.principal_id)`, [meta.operator.email]);
+      expect(principal.rows).toEqual([{ principal_id: first }]);
+      await provisionCommerce(first);
+      await checkAccess();
+      await expect(access).toContainText(pl ? 'Blokady zamówień · tak' : 'Order holds · yes');
+      await expect(access).toContainText(pl ? 'Notatki do zamówień: tak' : 'Order notes: yes');
+      await writer.goto(target);
+      const noteRequest = writer.waitForRequest(r => r.url().endsWith('/operator.omsAddNote'));
+      await form.getByRole('textbox').fill(note);
+      await form.getByRole('button').click();
+      await expect(drawer.getByTestId('oms-timeline')).toContainText(note);
+      await drawer.getByRole('button', { name: copy[locale].hold, exact: true }).click();
+      const decision = drawer.getByTestId('oms-decision');
+      await decision.getByRole('combobox').selectOption('manual_support');
+      await decision.getByRole('textbox').fill(escalation);
+      await decision.getByRole('checkbox').check();
+      const holdRequest = writer.waitForRequest(r => r.url().endsWith('/operator.hold'));
+      await decision.locator('button[type=submit]').click();
+      await expect(drawer.getByTestId('oms-timeline')).toContainText('hold_created');
+
+      const second = await portalOperator(reader, locale);
+      expect(second).not.toBe(first);
+      expect((await call(reader, 'operator.systemDiagnostics', { expectedPrincipalId: second })).value.access)
+        .toMatchObject({ mode: 'postgres', omsAddNote: true, notificationOperator: true });
+      expect((await call(reader, 'operator.systemDiagnostics', { expectedPrincipalId: 'invalid' })).code).toBe('starter_input_invalid');
+      expect((await call(reader, 'operator.systemDiagnostics', { expectedPrincipalId: first })).code).toBe('operator_required');
+      await portalOperator(restricted, locale, 'distributor');
+      await denied(restricted);
+      const invitations = createDirectOperatorInvitationStore({ connectionString: material.ownerUrl });
+      try { await invitations.remove({ actorPrincipalId: second, targetPrincipalId: first }); }
+      finally { await invitations.close(); }
+      await denied(writer);
+      for (const request of await Promise.all([noteRequest, holdRequest])) {
+        const key = request.headers()['idempotency-key']!;
+        expect(key).toBeTruthy();
+        expect((await call(writer, request.url().split('/').at(-1)!, request.postDataJSON(), key)).code).toBe('operator_required');
+      }
+      await writer.close();
+      await reader.goto(target);
+      const timeline = reader.getByTestId('oms-timeline');
+      await expect(timeline).toContainText(note);
+      await expect(timeline).toContainText('hold_created');
+      const { order } = (await call(reader, 'operator.omsGetOrderDetail', { orderId: orderRef })).value;
+      expect(order.holds).toMatchObject([{ reason: 'manual_support', note: escalation, status: 'active' }]);
+      expect(order.operations.filter((op: { type: string }) => op.type === 'support_note'))
+        .toMatchObject([{ actorUserId: first, payload: { note, visibility: 'internal' } }]);
+      expect(order.operations).toContainEqual(expect.objectContaining({ type: 'hold_created', actorUserId: first, holdId: order.holds[0].id }));
+      await signIn(page, email, locale);
+      const buyer = await call(page, 'account.orders', { orderRef });
+      expect(buyer.value.order.orderId).toBe(orderRef);
+      expect(JSON.stringify(buyer.value)).not.toContain(note);
+      expect(JSON.stringify(buyer.value)).not.toContain(escalation);
+      await expect(page.locator(`[data-order="${orderRef}"]`)).toBeVisible();
+      await expect(page.locator('main')).not.toContainText(note);
+    } finally { await Promise.all([writer.close(), reader.close(), restricted.close()]); }
   });
 
   test(`${locale}: portal request survives lost acknowledgement and staff handoff`, async ({ page, browser }) => {

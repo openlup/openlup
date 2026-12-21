@@ -2615,6 +2615,12 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await page.getByTestId('admin-invite-form').getByRole('button', { name: 'Invite operator' }).click();
   await expect(page.getByTestId('admin-staff-view')).toContainText('ops2@example.test');
 
+  await page.getByTestId('admin-tab-diagnostics').click();
+  const access = page.getByTestId('admin-diagnostics-view');
+  await expect(access).toContainText('Invitations · yes / Access removal · yes');
+  await expect(access).toContainText('Renewal retry · yes / Refund settlement · yes');
+  await expect(access).toContainText('Verify access in the PostgreSQL store.');
+
   await page.route('**/api/actions/operator.workspaceMetadata', async route => {
     const response = await route.fetch();
     const data = await response.json();
@@ -2673,9 +2679,23 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
     if (tab === 'diagnostics') {
       await expect(view.getByRole('alert')).toContainText('Could not load diagnostics');
       await expect(view).not.toContainText('Failed renewals');
+      await expect(view).not.toContainText('Shift access');
       await view.getByRole('button', { name: 'Try again' }).click();
       await expect(view).toContainText('Failed renewals');
       await expect(view).toContainText('Scripted fixture · Order notes: yes · Email correction: yes');
+      await expect(view).toContainText('Invitations · no / Access removal · no');
+      await expect(view).toContainText('Renewal retry · no / Refund settlement · no');
+      // Workspace metadata came from a different administrator than the current session.
+      await stubFirst(page, '**/api/actions/operator.workspaceMetadata', async route => {
+        const response = await route.fetch();
+        const json = await response.json();
+        json.value.operator.principalId = randomUUID();
+        await route.fulfill({ response, json });
+      });
+      await page.reload();
+      await page.getByTestId('admin-tab-diagnostics').click();
+      await expect(authGate).toBeVisible();
+      await expect(view).toHaveCount(0);
     }
     if (tab === 'privacy') {
       await expect(view).toContainText('Export approval is not connected');
