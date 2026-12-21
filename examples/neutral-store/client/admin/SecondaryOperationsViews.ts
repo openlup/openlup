@@ -52,7 +52,15 @@ export function ReturnsView({ locale, onUnauthorized, canRefund }: { readonly ca
     if (!mountedRef.current) return;
     setBusy(false);
     if (!res.ok && res.code === 'operator_required') return onUnauthorized();
-    setMsg(res.ok ? (res.value as { status: string }).status : res.code);
+    const status = res.ok ? (res.value as { status: string }).status : res.code;
+    const refundLabels: Record<string, string> = {
+      return_refund_review_required: pl ? 'Sprawdź zwrot ręcznie.' : 'Review this refund manually.',
+      pending: pl ? 'Zwrot oczekuje na potwierdzenie.' : 'Refund awaiting confirmation.',
+      unknown: pl ? 'Sprawdź wynik u dostawcy płatności.' : 'Check the outcome with the payment provider.',
+      refused: pl ? 'Odmowa zwrotu. Sprawdź płatność.' : 'Refund refused. Review the payment.',
+      settled: pl ? 'Zwrot potwierdzony. Sprawdź korektę podatku.' : 'Refund confirmed. Check the tax correction.',
+    };
+    setMsg(op === 'operator.returnIssueRefund' ? refundLabels[status] ?? status : status);
     if (res.ok) await load(queue.page);
   }
 
@@ -82,8 +90,8 @@ export function ReturnsView({ locale, onUnauthorized, canRefund }: { readonly ca
               h('option', { value: 'opened' }, pl ? 'Otwarty' : 'Opened'),
               h('option', { value: 'damaged' }, pl ? 'Uszkodzony' : 'Damaged'))),
           h('button', { type: 'submit', disabled: busy }, pl ? 'Potwierdź odbiór wszystkich pozycji' : 'Confirm receipt of all listed items')) : null,
-        canRefund && r.status === 'approved'
-          ? h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnIssueRefund', r) }, 'Issue refund') : null,
+        canRefund && r.status === 'approved' && r.receivedAt
+          ? h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnIssueRefund', r) }, pl ? 'Zleć zwrot salda zamówienia' : 'Request remaining order refund') : null,
       )),
     ),
     queue.page > 1 || queue.totalCount > queue.pageSize ? h('nav', { className: 'section-nav', 'aria-label': pl ? 'Strony zwrotów' : 'Return pages' },

@@ -9,6 +9,7 @@ import { createPostgresOrderRefunds, createPostgresPaymentWebhookControlPort, cr
   type OrderRefundCommand } from "@openlup/platform/payments";
 import type { PaymentRefundCreateRequest } from "@openlup/platform/payments/contracts";
 import { taxReverseRequestV1Schema, type TaxReverseRequestV1 } from "@openlup/platform/tax/contracts";
+import { composeReturnRefunds } from "../../examples/neutral-store/host/return-refund.ts";
 import { paidOrderState } from "../../examples/neutral-store/host/acquisition-predecessors.ts";
 import { reconcileStripeOrderRefund } from "../../examples/neutral-store/host/tax-transactions.ts";
 import { orderRefunds } from "../../examples/neutral-store/shared/account-operation-schemas.ts";
@@ -85,13 +86,14 @@ export function harness(env: Pick<LifecycleInstallation, "runtime">, orderId: st
   const calls: PaymentRefundCreateRequest[] = [];
   const capabilities = { providerKind: "synthetic-provider", supportedCurrencies: ["XXX", "XTS", "USD"],
     refundCreate: "supported", refundObservation: "supported" } as const;
-  const port = createPostgresOrderRefunds({ db: env.runtime, adapter: {
-    capabilities, async createRefund(input) {
+  const adapter = {
+    capabilities, accountScope: { mode: "test" as const, accountRef: "fixture" }, async createRefund(input: PaymentRefundCreateRequest) {
       calls.push(input);
       if (loseResponse && calls.length === 1) throw new Error("response_lost");
-      return { kind: "accepted", status: "succeeded", providerRefundRef: `evt:${orderId}:${priorCalls + calls.length}`, money: input.money };
+      return { kind: "accepted", status: "succeeded", providerRefundRef: `evt:${orderId}:${priorCalls + calls.length}`, money: input.money } as const;
     },
-  } });
+  };
+  const port = createPostgresOrderRefunds({ db: env.runtime, adapter });
   const external = createPostgresOrderRefunds({ db: env.runtime,
     adapter: { capabilities: { ...capabilities, refundCreate: "unsupported" } } });
   const command = (...ordinals: number[]): OrderRefundCommand => ({ orderId, idempotencyKey: randomUUID(),
@@ -99,7 +101,7 @@ export function harness(env: Pick<LifecycleInstallation, "runtime">, orderId: st
       : { kind: "remaining" } });
   const evidence = (input: OrderRefundCommand, index: number) => ({ ...input,
     providerEventId: `evt:${orderId}:${index}`, providerRefundRef: `evt:${orderId}:${index}` });
-  return { calls, port, external, command, evidence };
+  return { adapter, calls, port, external, command, evidence };
 }
 
 async function refundBalance(env: LifecycleInstallation, orderId: string) {
@@ -163,6 +165,55 @@ function orderProjection(sku: string) {
 
 export function installOrderRefundTests(getEnv: () => UsMixedInstallation, capture: Payment,
   discountedOrder: () => Promise<{ orderId: string; clientId: string }>) {
+  it.each([true, false])("requires a complete receipt and matched capture before requesting the remaining order refund once (complete=%s)", async complete => {
+    const env = getEnv();
+    const { orderId, clientId } = await discountedOrder();
+    const payment = await capture(orderId, new Date().toISOString(), 228);
+    const { adapter, calls, port } = harness(env, orderId);
+    const rail = { adapter, mode: "test", provider: adapter.capabilities.providerKind } as const;
+    const scope = { installation: "fixture", mode: "test", account: "fixture", provider: rail.provider } as const;
+    const reporting = { pool: env.owner, scope };
+    const { issueReturnRefund: issue } = composeReturnRefunds(env.runtime, rail, reporting);
+    if (!issue) throw new Error("expected a configured return refund");
+    expect(composeReturnRefunds(env.runtime, rail)).toEqual({});
+    expect(composeReturnRefunds(env.runtime, { ...rail, mode: "live" }, reporting)).toEqual({});
+    expect(composeReturnRefunds(env.runtime, { ...rail, adapter: { ...adapter,
+      capabilities: { ...adapter.capabilities, refundCreate: "unsupported" } } }, reporting)).toEqual({});
+    const returnRef = randomUUID(), actor = randomUUID();
+    await env.owner.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'Operator')", [actor]);
+    await env.owner.query(`INSERT INTO public.commerce_return_requests(id,order_id,requested_by,reason_code,status,refund_mode)
+      VALUES ($1,$2,$3,'other','requested','full')`, [returnRef,orderId,clientId]);
+    await env.owner.query(`INSERT INTO public.commerce_return_lines(return_request_id,order_item_id,quantity,restock_disposition,sku)
+      SELECT $1,id,quantity,'quarantine','ignored' FROM public.commerce_order_items WHERE order_id=$2 ORDER BY line_ordinal LIMIT $3`,
+    [returnRef,orderId,complete ? null : 1]);
+    await env.owner.query("UPDATE public.commerce_return_requests SET status='approved' WHERE id=$1", [returnRef]);
+    expect(await issue({ returnRef })).toMatchObject({ ok: false });
+    await env.runtime.query(`SELECT public.commerce_return_receive($1,$2,'intact',
+      (SELECT jsonb_object_agg(line->>'orderItemId',line->'quantity')
+       FROM jsonb_array_elements(public.commerce_return_contents($1)->'lines') line),$3)`,
+    [returnRef,actor,randomUUID()]);
+    if (!complete) {
+      expect(await issue({ returnRef })).toEqual({ ok: false, code: "return_refund_review_required" });
+      expect(calls).toHaveLength(0);
+      return;
+    }
+    expect(await issue({ returnRef, amountMinor: 228 })).toMatchObject({ ok: false });
+    const mismatch = composeReturnRefunds(env.runtime, { ...rail, adapter: { ...adapter,
+      accountScope: { mode: "test", accountRef: "other" } } }, { pool: env.owner, scope: { ...scope, account: "other" } });
+    expect(await mismatch.issueReturnRefund?.({ returnRef })).toMatchObject({ ok: false });
+    expect(calls).toHaveLength(0);
+    for (const id of [returnRef, returnRef.toUpperCase()]) {
+      expect(await issue({ returnRef: id })).toEqual({ ok: true, status: "pending", refundedAmountMinor: null });
+    }
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.money.amountMinor).toBe(228);
+    await payment.refund("refunded", 228, "1");
+    await port.reconcile({ orderId, idempotencyKey: "return:" + returnRef, providerEventId: "evt:" + orderId + ":1",
+      providerRefundRef: "evt:" + orderId + ":1" });
+    expect(await issue({ returnRef })).toEqual({ ok: true, status: "settled", refundedAmountMinor: 228 });
+    expect(calls).toHaveLength(1);
+  });
+
   it("allocates only consecutive signed charge increments, including the final shipping balance", async () => {
     const env = getEnv();
     const { orderId, total, posted, external, refund, link } = await scopedRefundFixture(env);

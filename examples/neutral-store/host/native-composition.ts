@@ -64,6 +64,7 @@ import type { CreateQuoteResponse } from '@openlup/platform/pricing';
 import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, operatorPurchaseFacts, repairPaidActivation } from './acquisition-predecessors.ts';
 import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type VerifiedActor } from './bindings.ts';
 import { referenceCardProvider, createUsTaxLifecycleBridge, matchesMixedPaymentScope, type UsTaxLifecycleBridge, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
+import { composeReturnRefunds } from './return-refund.ts';
 import { composeWebhookWithTaxLifecycle, createTaxTransactionWebhookProcessor, readOrderRefundDetail } from './tax-transactions.ts';
 import type { IncomingMessage } from 'node:http';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
@@ -337,6 +338,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     readinessJobs?: boolean;
     savedCartPool?: pg.Pool;
     staff?: TrustedStaff;
+    returnRefunds?: import('./renewal-review.ts').RecoveryReporting;
     recoveryReporting?: import('./renewal-review.ts').RecoveryReporting;
     requesterKey?: (request: IncomingMessage) => string | undefined;
     taxAdapter?: TaxCalculationPortV1;
@@ -772,6 +774,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     mail: { delivery, capture: privateCapture ?? createPrivateCapture() },
     ...(sandboxWrites && config.renewal.enabled ? { sandboxRetriesOnly: true, retryDunning: composeSandboxDunningRetry(pool, config) } : {}),
     ...(options?.staff ? staffBindings(options.staff) : {}),
+    ...composeReturnRefunds(pool, activePaymentRail, options?.returnRefunds),
     ...(options?.recoveryReporting ? { recoveryReporting: options.recoveryReporting } : {}),
     pool,
     resolveCatalogue: storefront.resolveCatalogue,
