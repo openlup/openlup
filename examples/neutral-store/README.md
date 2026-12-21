@@ -459,6 +459,33 @@ For a marked demonstration store, follow [Release, price and activate a demo pro
 `catalogue:check:source` is offline. `catalogue:apply` signs in a human operator and can write drafts, prices and publications.
 After Activation, `catalogue:apply` verifies live prices. Use `npm run catalogue:apply -- --reprice` to review and change them.
 
+### Verify a SKU and a configurable bundle before launch
+
+1. [Check the store profile](#check-a-store-profile-before-proposing-a-change).
+   Compare `declaredOffer`, `taxBasis` and `selection` with the intended market.
+   `bundles.configured` counts declared cards. `bundles.cards` shows their codes,
+   pricing rules and modes after both clients' shared filters. A missing card
+   can mean that selection v2 or bundle sales are off. Introductory offers
+   hide recurring boxes. These values cannot establish a live price or stock.
+2. Stage the physical SKUs and prices. In Settings, check each component's
+   current stock after reservations and renewal protection. Check the price
+   list, validity, currency, mode and tax basis. Review the
+   [Publish readiness checks](../../packages/core/docs/guide/how-to/build/customize-the-starter.md#make-the-store-ready-to-publish)
+   for the selected installation. Require fresh approval when the prepared
+   candidate or publication head changes.
+3. Follow the [configurable box recipe](../../packages/core/docs/guide/how-to/build/bundles.md#sell-a-virtual-bundle).
+   Preview activation with `dry_run` on the bundle write port. Have a human
+   review the exact composition and target before committing. A draft cannot
+   authorize checkout. Activating a box alone adds no storefront card.
+4. Before rolling out, quote one SKU and a complete selection in each test
+   client. Check the selected units, initial total and renewal amount. Requote
+   after a price or composition change. An unavailable combination must stop
+   before payment. Keep the accepted order reference for comparison.
+5. To stop new sales, deactivate the bundle and withdraw its card. Verify that
+   a new order refuses the previous quote. Preserve the original prices, paid
+   allocation and renewal terms for servicing. Keep the component supply
+   available for existing obligations.
+
 ### Read the private demonstration mailbox
 
 In capture mode, use a private terminal in the same Compose project to find the newest

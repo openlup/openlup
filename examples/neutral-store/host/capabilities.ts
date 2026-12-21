@@ -6,6 +6,7 @@ import type { StoreConfig } from '../shared/config.ts';
 
 type Versions = { core: string; platform: string; outbox: string };
 const offer = await import('../shared/offer.ts').catch(() => undefined);
+const cart = await import('../shared/cart-draft.ts').catch(() => undefined);
 
 function version(name: keyof Versions) {
   const path = findPackageJSON('@openlup/' + name, import.meta.url);
@@ -19,7 +20,7 @@ function version(name: keyof Versions) {
 export function profileCapabilities(config: StoreConfig, versions: Versions, timeline: boolean) {
   if (!/^\d+\.\d+\.\d+$/.test(versions.platform) ||
     versions.core !== versions.platform || versions.outbox !== versions.platform) throw new Error('starter_package_mismatch');
-  if (!offer) throw new Error('starter_offer_unavailable');
+  if (!offer || !cart) throw new Error('starter_offer_unavailable');
   const { taxBasis = 'tax_inclusive' } = config.purchase;
   if ((taxBasis !== 'tax_inclusive' && taxBasis !== 'tax_exclusive') ||
     (config.offer.purchaseSelectionVersion !== undefined && config.offer.purchaseSelectionVersion !== 2) ||
@@ -69,6 +70,15 @@ export function profileCapabilities(config: StoreConfig, versions: Versions, tim
     renewalStock: { operation: 'operator.catalogStockList', access: 'operator', runtime: 'unknown',
       recheck: 'Open Settings as an operator. Check waiting.protectionDays, the last SKU sync and the waiting cycle before acting.' },
     declaredOffer, taxBasis, acquisition: config.quote.acquisition.enabled,
+    bundles: {
+      configured: config.offer.bundleOffers?.length ?? 0,
+      cards: cart.bundleCards(config).map(card => ({
+        code: card.code, modes: card.permittedPurchaseModes,
+        pricing: 'groups' in card.contents ? card.contents.pricing : 'fixed',
+      })),
+      runtime: 'unknown',
+      recheck: 'Check offer.bundleOffers and offer.bundleSales in owned/store.config.ts. Verify component stock in Settings and request a fresh quote for each mode.',
+    },
     selection: {
       version: config.offer.purchaseSelectionVersion ?? 1,
       mixed: offer.selectionRestriction(config, true, false) ?? 'requires_quote',
