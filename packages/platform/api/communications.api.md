@@ -280,6 +280,8 @@ export interface CommunicationSyncStore<Purpose extends string = NewsletterMarke
         visibilitySeconds: number;
         maxAttempts: number;
     }): Promise<NewsletterSyncEvent<Purpose>[]>;
+    /** Recheck local eligibility after claim, immediately before subscribe or update. */
+    canDispatchMarketing?(event: NewsletterSyncEvent<Purpose>): Promise<boolean>;
     markSent(input: {
         eventId: string;
         claimToken: string;

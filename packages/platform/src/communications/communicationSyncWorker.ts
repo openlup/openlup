@@ -16,6 +16,8 @@ export interface CommunicationSyncStore<Purpose extends string = NewsletterMarke
     visibilitySeconds: number;
     maxAttempts: number;
   }): Promise<NewsletterSyncEvent<Purpose>[]>;
+  /** Recheck local eligibility after claim, immediately before subscribe or update. */
+  canDispatchMarketing?(event: NewsletterSyncEvent<Purpose>): Promise<boolean>;
   markSent(input: {
     eventId: string;
     claimToken: string;
@@ -129,7 +131,10 @@ export async function runCommunicationSyncDispatch<Purpose extends string = News
         continue;
       }
 
-      const outcome = await input.provider.sync(event);
+      const positive = event.eventType === "subscribe" || event.eventType === "update";
+      const outcome = positive && input.store.canDispatchMarketing && !(await input.store.canDispatchMarketing(event))
+        ? { status: "skipped" as const, reason: "marketing_permission_stale_or_missing" }
+        : await input.provider.sync(event);
       if (outcome.status === "sent" || outcome.status === "skipped") {
         const applied = await input.store.markSent({
           eventId: event.id,

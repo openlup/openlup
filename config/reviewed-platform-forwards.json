@@ -11925,6 +11925,19 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "account-sync-grant",
+        "path": "db/platform/migrations/20261219231809_account_sync_grant.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.customer_account_sync_grant_current_service(uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -18233,6 +18246,17 @@
           "signature": "public.dunning_lifecycle_scan_at_risk_page_service(integer,integer,integer,timestamptz,uuid)",
           "beforeSha256": null,
           "afterSha256": "f22e4587cb369683dac24c4463cb57646e37eb46a4c864380cb47cd48abfdf83"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231809_account_sync_grant.sql",
+      "sha256": "2cf2aff8111787308fb06c5e554c33f8c0518b9ef909b77c43306272cce51de3",
+      "functions": [
+        {
+          "signature": "public.customer_account_sync_grant_current_service(uuid)",
+          "beforeSha256": null,
+          "afterSha256": "cc96cd744f78e345022a761b0108f273a70a1b2182a3a8d0c83e7ea3ea2a882f"
         }
       ]
     }

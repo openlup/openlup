@@ -2249,6 +2249,12 @@ Frozen historical record archived in [Data and migrations evidence](history/data
 
 ### Complete account consent choices
 
+Apply forward `20261219231809` before updating the native sync worker.
+The service-only predicate `customer_account_sync_grant_current_service(uuid)`
+checks the work against the original grant and current recipient, purpose and
+consent timestamps. A new grant cannot revive work for an erased grant.
+The worker needs no direct access to account audit rows.
+
 Owner-only read of locally recorded withdrawals without work:
 
 ```sql

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Pool } from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { CommunicationConflictError, createPostgresDeliveryReconciliationPort, createPostgresCommunicationSyncStore, createPostgresNotificationRecipientsPort, createPostgresConsentEvaluator, nativeSyncEventType } from "@openlup/platform/communications";
+import { CommunicationConflictError, createPostgresDeliveryReconciliationPort, createPostgresCommunicationSyncStore, createPostgresNotificationRecipientsPort, createPostgresConsentEvaluator, runCommunicationSyncDispatch, nativeSyncEventType } from "@openlup/platform/communications";
 import { createPostgresOutboxStore } from "@openlup/outbox/postgres";
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
 import { createCommunicationsLifecycleBinding } from "../../server/runtime/communications/communicationsLifecycleBinding.js";
@@ -177,14 +177,54 @@ it("atomically rolls back acknowledgements and enforces bounded retries",async()
  expect(await store.markFailed({eventId:second.id,claimToken:second.claimToken,providerKind:"synthetic",error:"synthetic timeout",retry:true,backoffSeconds:5})).toBe(true);
  expect((await fresh.query("SELECT status,attempts FROM public.outbox_events WHERE id=$1",[registered.id])).rows[0]).toEqual({status:"discarded",attempts:2});
 });
+async function grantNewsletter(address:string) {
+ await fresh.query("INSERT INTO public.communication_recipient_consents(recipient_fingerprint,purpose,state) VALUES($1,'marketing_newsletter','granted')",[hash(address)]);
+}
+
+it("rechecks native marketing after claim without blocking opt-out or service notices",async()=>{
+ const store=sync("permission"), feedback=delivery("permission"), effects:string[]=[];
+ const withdrawn="withdrawn@example.invalid", erased="erased@example.invalid", complained="complained@example.invalid";
+ const renewed="renewed@example.invalid", other="other-purpose@example.invalid";
+ for(const address of [withdrawn,erased,complained,renewed,other]) await grantNewsletter(address);
+ for(const address of [withdrawn,erased,complained,renewed,other,"unknown@example.invalid"]){
+  await store.registerWork({...work(hash(address)),normalizedEmail:address,remoteListId:"remote",
+   purpose:address===other?"marketing_launch_offer":"marketing_newsletter",eventType:address===erased?"update":"subscribe"});
+ }
+ const selected={...provider,capabilities:{...provider.capabilities,listMembership:true},
+  sync:async(event:{eventType:string})=>{effects.push(event.eventType);return {status:"sent" as const};}};
+ const result=await runCommunicationSyncDispatch({provider:selected,store:{...store,async claimBatch(input){
+  const events=await store.claimBatch(input);
+  await store.registerPreference({email:withdrawn,purpose:"marketing_newsletter",state:"denied"});
+  await fresh.query("DELETE FROM public.communication_recipient_consents WHERE recipient_fingerprint IN ($1,$2)",[hash(erased),hash(renewed)]);
+  await grantNewsletter(renewed);
+  const {id}=await feedback.registerNetworkTarget({...target("permission"),recipientEmail:complained});
+  const complaint={sendId:id,messageId:"network:permission",observationKey:"complaint",kind:"complained" as const,occurredAt:now,recipientEmail:complained,source:"callback" as const};
+  await feedback.applyObservation(complaint);
+  await feedback.applyObservation(complaint);
+  await feedback.applyObservation({...complaint,kind:"delivered",observationKey:"delayed",occurredAt:at});
+  return events;
+ }}});
+ expect(result).toMatchObject({checked:6,skippedEvents:6,updated:6,sent:0,failures:0});
+ expect(effects).toEqual([]);
+ expect(await runCommunicationSyncDispatch({store,provider:selected})).toMatchObject({sent:1});
+ expect(effects).toEqual(["unsubscribe"]);
+ const preference={email:complained,purpose:"marketing_newsletter" as const};
+ const suppressed=await store.registerPreference({...preference,state:"suppressed"});
+ expect(await store.registerPreference({...preference,state:"denied"})).toMatchObject({state:"suppressed",workId:suppressed.workId});
+ expect(await runCommunicationSyncDispatch({store,provider:selected})).toMatchObject({sent:1});
+ expect(effects).toEqual(["unsubscribe","suppress"]);
+ expect((await consent().evaluate({email:withdrawn,purpose:"transactional"})).allowed).toBe(true);
+});
+
 it("runs the actual reference engines to durable readback without a second executor or subscription effects",async()=>{
  const effects:string[]=[],binding=createCommunicationsLifecycleBinding({PLATFORM_BUNDLE:"node-postgres",DATABASE_URL:containers[0].connectionString},{binding:"reference",operatorId:A,provider:{...provider,sync:async event=>{effects.push(`membership:${event.id}`);if(event.contactId==="timeout")throw new Error("synthetic membership timeout");return {status:"sent"};}}});
  const state=await snapshot(fresh);
  const send=await binding.registerNetworkTarget(target("reference"));
- const registered=await binding.registerSyncWork(work("reference"));
+ const normalizedEmail="reference@example.invalid";await grantNewsletter(normalizedEmail);
+ const registered=await binding.registerSyncWork({...work("reference"),normalizedEmail});
  expect((await binding.dispatchSync()).sent).toBe(1);expect((await binding.dispatchSync()).checked).toBe(0);
  expect(effects).toEqual([`membership:${registered.id}`]);
- const timedOut=await binding.registerSyncWork(work("timeout"));
+ const timedOut=await binding.registerSyncWork({...work("timeout"),normalizedEmail});
  expect(await binding.dispatchSync({maxAttempts:2,backoffSeconds:5})).toMatchObject({sent:0,failures:1});
  expect((await fresh.query("SELECT status FROM public.outbox_events WHERE id=$1",[timedOut.id])).rows[0].status).toBe("failed");
  expect((await binding.readDeliveryEvidence(send.id))?.observedState).toBeNull();
@@ -336,7 +376,8 @@ it("C-compose admits a real callback to scoped PG evidence and exposes unknown/r
  const candidate={artifact:"synthetic",configuration:"compose-http",environment:"disposable",database:"synthetic",schema:"70"};let current=candidate,clockCalls=0,membershipCalls=0;
  const env={PLATFORM_BUNDLE:"node-postgres",DATABASE_URL:containers[0].connectionString,COMMUNICATIONS_BINDING:"compose-http",APP_RELEASE_SHA:"synthetic",COMMUNICATIONS_SCHEMA_IDENTITY:"70",OPENLUP_REFERENCE_PROFILE:"communications",CRON_SECRET:"synthetic",COMMUNICATION_SYNC_DISPATCH_ENABLED:"true",COMMUNICATIONS_MEMBERSHIP_PROVIDER:"synthetic"};
  const readback=createNativeEvidenceHandler({env,authorize:async req=>req.headers.authorization==="Bearer synthetic"?A:null});
- await sync("compose-http").registerWork(work("compose-clock"));
+ const normalizedEmail="compose-clock@example.invalid";await grantNewsletter(normalizedEmail);
+ await sync("compose-http").registerWork({...work("compose-clock"),normalizedEmail});
  const selectedProvider={...provider,sync:async()=>{membershipCalls++;return {status:"sent" as const};}};
  const runtime=createReferenceCommunications({bundle:"node-postgres",migrationIdentity:"70",ports:{observations:port,membership:selectedProvider},routes:[{id:"/api/synthetic-observation",handle:webhook as never},{id:"/api/bff/admin/communications/native-evidence",handle:readback as never}],schedules:[{id:"synthetic-host-clock",cadenceSeconds:60,run:async()=>{clockCalls++;return runCommunicationSyncDispatchCron({method:"POST",headers:{authorization:"Bearer synthetic"}} as never,env,undefined,{provider:selectedProvider});}}]});
  const admission=await admitReferenceCommunications({runtime,candidate,currentIdentity:()=>current,observed:{inventoryComplete:true,loadedPackages:[{name:"@openlup/core",version:"0.16.0",kind:"kernel"},{name:"@openlup/platform",version:"0.16.0",kind:"rail"}]},schemaProbe:{observe:async requirement=>({database:"synthetic",version:"70",objects:await Promise.all(requirement.objects.map(async object=>({object,present:object.kind==="table"?Boolean((await fresh.query("SELECT to_regclass($1) AS object",[object.name])).rows[0].object):object.kind==="column"?Boolean((await fresh.query("SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=$1 AND column_name=$2",[object.name.split(".")[1],object.name.split(".")[2]])).rows.length):false})))} )}});
