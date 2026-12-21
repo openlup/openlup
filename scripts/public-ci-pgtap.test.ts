@@ -240,6 +240,7 @@ describe("parallel pgTAP sharding", () => {
     expect(requiresSerialDatabase("CREATE ROLE probe_role NOLOGIN;")).toBe(true);
     expect(requiresSerialDatabase("ALTER SYSTEM SET work_mem = '16MB';")).toBe(true);
     expect(requiresSerialDatabase("SELECT dblink_connect('c', 'dbname=postgres');")).toBe(true);
+    expect(requiresSerialDatabase("SELECT dblink_connect('c', \"dbname='postgres'\");")).toBe(true);
     expect(requiresSerialDatabase("-- comment mentioning cron.job and CREATE ROLE\nSELECT 'pg_cron', 'subscription.renewal.cron.v0';")).toBe(false);
     expect(PGTAP_SERIAL_TESTS).toContain("unschedule_retired_dhl_tracking_cron_test.sql");
     expect(PGTAP_SERIAL_TESTS).toContain("unschedule_retired_legacy_email_crons_test.sql");
@@ -371,7 +372,41 @@ else if (args.includes("pg_prove")) {
         "PGDATABASE=pgtap_shard_2",
         "PGDATABASE=postgres",
       ]);
+      // Serial postgres tests must execute strictly after all parallel shards complete.
+      expect(proveCalls.at(-1)!.args).toContain("PGDATABASE=postgres");
       expect(calls.at(-1)!.args[0]).toBe("rm");
+
+      // Sabotage (wrong-dblink-password) must run captureRows BEFORE password rotation,
+      // never revert password via template replay, and pass the rotated password to all pg_prove calls.
+      writeFileSync(log, "");
+      const sabotageRun = spawnSync(process.execPath, [join(directory, "scripts/public-ci-pgtap.mjs"), "--sabotage", "wrong-dblink-password"], {
+        cwd: directory,
+        encoding: "utf8",
+        timeout: 25_000,
+        env: {
+          PATH: join(directory, "bin"),
+          OPENLUP_PGTAP_DEB_CACHE: join(directory, "debs"),
+          OPENLUP_PGTAP_JOBS: "2",
+          PGTAP_STAND_IN_LOG: log,
+          PGTAP_STAND_IN_INVENTORY: JSON.stringify(inventory),
+        },
+      });
+      expect(sabotageRun.status, sabotageRun.stderr).toBe(0);
+      const sabCalls = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { args: string[]; input: string });
+      const lastCaptureIdx = sabCalls.findLastIndex((c) => c.args.includes("-Atq"));
+      const passwordAlterCalls = sabCalls.map((c, idx) => ({ idx, input: c.input })).filter(({ input }) => input.includes("ALTER ROLE postgres PASSWORD"));
+      // Password set once during initial postgres replay ('postgres') and once AFTER captureRows (rotated random password).
+      expect(passwordAlterCalls).toHaveLength(2);
+      expect(passwordAlterCalls[0]!.idx).toBeLessThan(lastCaptureIdx);
+      expect(passwordAlterCalls[1]!.idx).toBeGreaterThan(lastCaptureIdx);
+      expect(passwordAlterCalls[1]!.input).not.toContain("PASSWORD 'postgres'");
+      const sabProveCalls = sabCalls.filter((c) => c.args.includes("pg_prove"));
+      expect(sabProveCalls).toHaveLength(3);
+      for (const call of sabProveCalls) {
+        const pwdArg = call.args.find((a) => a.startsWith("PGPASSWORD="));
+        expect(pwdArg).toBeDefined();
+        expect(pwdArg).not.toBe("PGPASSWORD=postgres");
+      }
 
       // Failure on any shard must return non-zero and still remove the container.
       writeFileSync(log, "");
