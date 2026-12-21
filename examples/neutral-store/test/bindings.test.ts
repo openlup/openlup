@@ -18,6 +18,8 @@ import { once } from 'node:events';
 import { request as httpRequest } from 'node:http';
 import { createHash } from 'node:crypto';
 import { composeNativeBindings, resolveOwnedPaymentComposition } from '../host/native-composition.ts';
+import { buildProduct, readProductForm } from '../host/catalogue-form.ts';
+import { starterCatalogue } from '../host/editor-catalogue.ts';
 import { composeCatalogueStorefront } from '../host/catalogue-storefront.ts';
 import { composeAdminPortalActions } from '../host/admin-composition.ts';
 import { createSessions } from '../host/sessions.ts';
@@ -1193,6 +1195,37 @@ test('all declared managed wire contracts are enforced', async t => {
       assert.equal(calls, operation === 'application.status' ? 0 : 1);
     });
   }
+});
+
+test('first product form binds the installed type and refuses a lossy advanced edit', async () => {
+  const operation = 'operator.catalogDrafts', definition = starterCatalogue().current!;
+  const blank = readProductForm(definition);
+  assert.ok(blank.ok);
+  const { type } = blank.value;
+  const name = Object.fromEntries(config.market.locales.map(locale => [locale, 'Sample ' + locale]));
+  const fields = { slug: 'single-item', sku: 'SAMPLE-ONE', name, variant: name, unit: 'starter:each', net: '1', grams: '100',
+    size: 'large', taxClass: null, logisticsRef: 'warehouse:sample', mediaRef: '/media/dawn.svg',
+    gtin: '5901234123457', issuer: 'starter:example' };
+  const input = { action: 'build', type, fields };
+  const built = await buildProduct(definition, type, fields, { query: async () => ({ rows: [] }) });
+  assert.ok(built.ok);
+  assert.equal(prepareActionSuccess(operation, built, input).ok, true);
+  assert.equal(prepareActionSuccess(operation, built, { ...input, type: { ...type, version: type.version + 1 } }).ok, false);
+  assert.equal(prepareActionSuccess(operation, built, { ...input, fields: { ...fields, sku: 'SAMPLE-TWO' } }).ok, false);
+  const record = { draftId: reference, revision: 1, status: 'open' as const, productId: built.value.product.id, payload: built.value,
+    commandKey: context.commandKey, fingerprint: 'f'.repeat(64), actorId: reference, createdAt: '2025-01-01T00:00:00Z' };
+  const loaded = readProductForm(definition, record);
+  assert.ok(loaded.ok);
+  assert.deepEqual(loaded.value.saved?.fields, fields);
+  assert.equal(prepareActionSuccess(operation, loaded, { action: 'form', draftId: reference }).ok, true);
+  assert.equal(prepareActionSuccess(operation, loaded, { action: 'form' }).ok, false);
+  record.payload.product.taxClass = 'override';
+  assert.deepEqual(readProductForm(definition, record), { ok: false, code: 'starter_catalogue_advanced_draft' });
+  record.payload.product.taxClass = null;
+  record.payload.product.sharedContent.presentation.extra = 'retain me';
+  const original = structuredClone(record);
+  assert.deepEqual(readProductForm(definition, record), { ok: false, code: 'starter_catalogue_advanced_draft' });
+  assert.deepEqual(record, original);
 });
 
 test('operator and intake replies preserve wire values and reject malformed branch values', async t => {

@@ -66,13 +66,6 @@ const draftGet = z.strictObject({ action: z.literal('get'), draftId: id, revisio
 const draftCommand = z.strictObject({ action: z.enum(['create', 'revise', 'abandon', 'resume']), draftId: id,
   expectedRevision: int32.max(2_147_483_646), locale, payload: z.custom<Record<string, unknown>>(value =>
     value !== null && typeof value === 'object' && !Array.isArray(value)).optional() });
-// The native draft parser checks the authoritative V1–V4 grammar after the
-// authorized placeholder lookup. The JSON payload here retains its original bytes.
-export const draftInput = z.union([
-  z.strictObject({ action: z.undefined().optional(), locale }),
-  z.strictObject({ action: z.literal('example'), locale }), draftGet, prepareInput, draftCommand,
-]);
-
 const commercialMode = z.enum(['one_time', 'subscription']);
 const safeText = (limit: number) => text.min(1).refine(value =>
   new TextEncoder().encode(value).length <= limit && !/\0|[\uD800-\uDFFF]/u.test(value));
@@ -99,6 +92,25 @@ const attributes = z.record(text, z.union([scalar, z.array(scalar)]));
 const documentRevision = z.object({ id: guid, productId: guid, revisionNo: z.int().positive(), schemaId: text.trim().min(1).max(240),
   documentRef: text.trim().min(1).max(240), sourceRef: text.trim().min(1).max(240), digest });
 const type = z.object({ key: namespacedKey, version: revision });
+const localizedName = z.record(text, bounded(500));
+export const productFields = z.strictObject({
+  slug: bounded(64), sku: code, issuer: ref, gtin: bounded(128), size: bounded(120),
+  unit: namespacedKey, net: bounded(40), grams: bounded(40), logisticsRef: ref,
+  taxClass: z.null(), mediaRef: ref, name: localizedName, variant: localizedName,
+});
+const formInput = z.strictObject({ action: z.literal('form'), draftId: id.optional(), locale });
+const buildInput = z.strictObject({ action: z.literal('build'), type, fields: productFields, locale });
+const formResult = z.strictObject({ type, units: z.array(namespacedKey).nonempty(), sizes: z.array(text.min(1)).nonempty(),
+  saved: z.strictObject({ draftId: id, revision, status: z.enum(['open', 'abandoned']), fields: productFields }).nullable() });
+export type ProductForm = z.output<typeof formResult>;
+export type ProductFields = z.output<typeof productFields>;
+// The native draft parser checks the authoritative V1–V4 grammar after the
+// authorized placeholder lookup. The JSON payload here retains its original bytes.
+export const draftInput = z.union([
+  z.strictObject({ action: z.undefined().optional(), locale }),
+  z.strictObject({ action: z.literal('example'), locale }), draftGet, prepareInput, draftCommand, formInput, buildInput,
+]);
+
 const product = z.object({ id, type, slug: code.optional(), primarySkuId: id.optional(), dimensions: z.array(dimensions).max(16),
   documentRevision: documentRevision.optional(), sharedContent: json.optional() });
 const identifier = z.object({ scheme: namespacedKey, issuer: ref, value: text.min(1).max(128), packagingLevel: z.enum(['unit', 'case']),
@@ -180,7 +192,7 @@ const draftRead = z.object({ outcome: z.literal('found'), record: draftRecord.nu
 const draftWritten = z.object({ outcome: z.enum(['committed', 'replayed']), record: draftRecord,
   readiness: z.object({ publication: z.object({ status: z.enum(['incomplete', 'not_assessed']), issues: z.array(draftIssue) }),
     commercial: z.object({ status: z.literal('inactive'), issues: z.array(draftIssue) }) }).optional() });
-export const draftResult = z.union([draftList, draftRead, draftWritten, draftPreparation, payloadV3]);
+export const draftResult = z.union([draftList, draftRead, draftWritten, draftPreparation, payloadV3, formResult, payloadV4]);
 export interface ReceiptContext {
   commandKey: string;
   operatorRef: string | null;
@@ -197,6 +209,14 @@ export const draftWire = (input: Record<string, unknown>, context?: ReceiptConte
       const request = draftGet.safeParse(input);
       return request.success ? draftRead.refine(({ record }) => record === null || (record.draftId === request.data.draftId
         && (request.data.revision === undefined || record.revision === request.data.revision)), { path: ['record'] }) : z.never();
+    }
+    case 'form': return formResult.refine(({ saved }) => saved?.draftId === input.draftId);
+    case 'build': {
+      const request = buildInput.safeParse(input);
+      if (!request.success) return z.never();
+      const { fields, type } = request.data;
+      return payloadV4.refine(({ product, skus }) => product.type.key === type.key && product.type.version === type.version
+        && product.slug === fields.slug && skus.length === 1 && skus[0]?.code === fields.sku && product.primarySkuId === skus[0].id);
     }
     case 'example': return payloadV3;
     case 'prepare': {

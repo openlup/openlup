@@ -30,7 +30,7 @@ import { test, expect, type BrowserContext, type Page, type Locator } from '@pla
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { createPageHandle } from '@openlup/platform/storefront/testing';
 import { copy } from '../owned/copy.ts';
-import { isPolish, routes } from '../shared/routes.ts';
+import { isPolish, productPath, routes } from '../shared/routes.ts';
 import { readClientUnit } from '../client-unit.mjs';
 import { clientBuildHeader } from '../host/client-builds.ts';
 import { checkoutScopeHeader } from '../shared/api.ts';
@@ -168,6 +168,85 @@ test('starter renewal CLI separates disabled, busy and idle before settling one 
     await runCli(false);
     expect(await readStates()).toEqual(['succeeded']);
   } finally { await rm(application, { recursive: true, force: true }); }
+});
+
+test('edits a first product draft without exposing it for sale', async ({ page, browser }) => {
+  const operation = 'operator.catalogDrafts', locale = market.defaultLocale, config = configurations[material.id]!;
+  const slug = 'merchant-' + randomUUID(), sku = slug.toUpperCase(), gtin = '5901234123457';
+  await portalOperator(page, locale);
+  const panel = page.locator('#product-draft');
+  const save = (target: Locator) => target.getByRole('button', { name: /Save product draft|Zapisz szkic produktu/u }).click();
+  await panel.getByRole('button', { name: /New product|Nowy produkt/u }).click();
+  await expect(panel.locator('[name=sku]')).toHaveValue('');
+  await accessible(panel);
+  const draftId = await panel.locator('[name=openDraft]').inputValue();
+  const read = () => call(page, operation, { action: 'get', draftId });
+  for (const [name, value] of Object.entries({ slug, sku: config.offer.products[0]!.sku, issuer: 'starter:example',
+    gtin, grams: '130', net: '100', mediaRef: '/media/dawn.svg', logisticsRef: 'warehouse:example' }))
+    await panel.locator('[name=' + name + ']').fill(value);
+  for (const language of market.locales) {
+    await panel.locator('[name=name-' + language + ']').fill('Product ' + language);
+    await panel.locator('[name=variant-' + language + ']').fill('Variant ' + language);
+  }
+  await panel.locator('[name=size]').selectOption('small');
+  await panel.locator('[name=unit]').selectOption('openlup:g');
+  await expect(panel.locator('[name=taxClass]')).toContainText(config.purchase.tax.category);
+  await panel.locator('[name=taxClass]').selectOption('default');
+  await save(panel);
+  await expect(panel).toContainText('duplicate_sku_code');
+  await panel.locator('[name=sku]').fill(sku);
+  await panel.locator('[name=mediaRef]').fill('/media/missing-file.svg');
+  await save(panel);
+  await expect(panel).toContainText('starter_catalogue_media_invalid');
+  expect(await read()).toMatchObject({ ok: true, value: { record: null } });
+  await panel.locator('[name=mediaRef]').fill('/media/dawn.svg');
+  await save(panel);
+  await expect(panel).toContainText(/Revision 1|Wersja 1/u);
+  const first = (await read()).value.record;
+  expect(first).toMatchObject({ revision: 1, status: 'open', payload: { schemaVersion: 4, product: { slug, taxClass: null },
+    skus: [{ code: sku, attributes: { size: 'small' }, grossMass: { unscaled: '130' }, logisticsRef: 'warehouse:example' }],
+    publication: { evidence: { media: [{ mediaRef: '/media/dawn.svg', revisionDigest: expect.stringMatching(/^[a-f0-9]{64}$/u) }] } } } });
+  const fresh = await browser.newContext({ baseURL: material.baseURL, viewport: { width: 390, height: 844 } });
+  try {
+    const other = await fresh.newPage(), alternate = market.locales.at(-1)!;
+    await other.goto(productPath(slug, alternate) + '?sku=' + sku);
+    await expect(other.locator('main h1')).toHaveText(copy[alternate].notFound);
+    expect((await call(other, 'storefront.catalogue', {})).value.products.map((item: { sku: string }) => item.sku)).not.toContain(sku);
+    const cart = { schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null, lines: [{ sku, quantity: 1 }] };
+    expect(await call(other, 'offer.validate', { cart })).toMatchObject({ ok: false, code: 'unknown_sku' });
+    expect(await call(other, 'checkout.create', { cart, locale, configuration: config.id, country: config.market.country,
+      termsAccepted: true, termsRevision: config.legal.revision, firstName: 'Example', lastName: 'Buyer', phone: '000000000',
+      email: 'draft@example.test', line1: '1 Example Lane', city: 'Example City', postalCode: '00000',
+      expectedTotal: { amountMinor: 3900, currency: config.market.currency } })).toMatchObject({ ok: false, code: 'unknown_sku' });
+    await portalOperator(other, alternate);
+    const reopened = other.locator('#product-draft');
+    await reopened.locator('[name=openDraft]').fill(draftId);
+    await reopened.getByRole('button', { name: /Open product draft|Otwórz szkic produktu/u }).click();
+    for (const language of market.locales) {
+      await expect(reopened.locator('[name=name-' + language + ']')).toHaveValue('Product ' + language);
+      await expect(reopened.locator('[name=variant-' + language + ']')).toHaveValue('Variant ' + language);
+    }
+    await reopened.locator('[name=grams]').fill('150');
+    await save(reopened);
+    await expect(reopened).toContainText(/Revision 2|Wersja 2/u);
+    await panel.locator('[name=grams]').fill('125');
+    await save(panel);
+    await expect(panel).toContainText('catalog_revision_conflict');
+    const corrected = (await read()).value.record;
+    expect(corrected).toMatchObject({ revision: 2, payload: { skus: [{ grossMass: { unscaled: '150' } }] } });
+    await reopened.getByRole('button', { name: /Preview saved revision|Podgląd zapisanej wersji/u }).click();
+    await expect(reopened).toContainText('candidateDigest');
+    const prepare = { action: 'prepare', draftId, expectedRevision: 2 };
+    const { candidateRef, candidateDigest, expectedHead } = (await call(page, operation, prepare)).value;
+    const publish = { action: 'publish', productId: first.productId, candidateRef, candidateDigest, expectedHead, changes: [] };
+    await portalOperator(page, locale, 'distributor');
+    expect(await call(page, operation, prepare)).toMatchObject({ ok: false, code: 'operator_required' });
+    expect(await call(page, 'operator.catalogPublication', publish)).toMatchObject({ ok: false, code: 'operator_required' });
+    await reopened.getByRole('button', { name: copy[alternate].catalogDraftAbandon, exact: true }).click();
+    await expect(reopened).toContainText(/Draft abandoned|Szkic porzucony/u);
+    expect((await call(other, operation, { action: 'get', draftId })).value.record)
+      .toMatchObject({ status: 'abandoned', revision: 3, payload: corrected.payload });
+  } finally { await fresh.close(); }
 });
 
 test('publishes and recovers an installed catalogue issue under human authority', async ({ page, browser }) => {

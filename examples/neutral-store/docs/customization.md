@@ -925,6 +925,23 @@ marker and preserved only across restarts of the same container.
 
 ## Catalogue authoring and storefront
 
+Sign in as an administrator and choose **Catalogue drafts → New product**.
+Enter the product slug once. Choose a size and a whole unit from the installed
+type, then add the SKU, unit GTIN and issuer, names in each configured language,
+net quantity, gross weight in grams, tax category and warehouse reference.
+Choose **Use store default** to use the displayed tax-inclusive category.
+This leaves the native tax class override unset. For tax-exclusive pricing
+or registered class overrides, use the full editor.
+Use a local image such as `/media/dawn.svg`. **Save product draft** reserves the
+SKU code. It does not publish, set a price or add stock.
+
+Keep the draft ID. Choose **Open product draft** to see its current revision
+after an interruption or `catalog_revision_conflict`. Compare the saved values
+before editing again. **Preview saved revision** checks that revision only.
+**Abandon draft** closes it and retains the SKU reservation. For
+`starter_catalogue_advanced_draft`, read the full payload in the editor under
+**Bundle administration**. Keep the extra fields when revising it.
+
 `owned/catalogue.ts` supplies the draft type. If `owned/catalogue-rules.cjs`
 is present, `./lifecycle up` installs its rules and the operator form uses
 them. Use **Load draft example**, save it, and select **Prepare saved draft**.
