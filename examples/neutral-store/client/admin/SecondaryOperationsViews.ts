@@ -418,6 +418,7 @@ export function DiagnosticsAndActionsView({
 
   const runAction = async (descriptor: StoreAdminActionDescriptor) => {
     if (busy) return;
+    if (descriptor.operation === 'operator.systemDiagnostics') return loadDiag();
     setBusy(true);
     const res = await callAdminOp(descriptor.operation as never, { locale } as never);
     if (!mountedRef.current) return;

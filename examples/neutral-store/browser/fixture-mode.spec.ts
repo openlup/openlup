@@ -2615,11 +2615,35 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await page.getByTestId('admin-invite-form').getByRole('button', { name: 'Invite operator' }).click();
   await expect(page.getByTestId('admin-staff-view')).toContainText('ops2@example.test');
 
+  const checkedPrincipals: string[] = [];
+  page.on('request', request => {
+    if (request.url().endsWith('/api/actions/operator.systemDiagnostics')) checkedPrincipals.push(request.postDataJSON().expectedPrincipalId);
+  });
   await page.getByTestId('admin-tab-diagnostics').click();
   const access = page.getByTestId('admin-diagnostics-view');
   await expect(access).toContainText('Invitations · yes / Access removal · yes');
   await expect(access).toContainText('Renewal retry · yes / Refund settlement · yes');
   await expect(access).toContainText('Verify access in the PostgreSQL store.');
+  const principal = checkedPrincipals[0]!;
+  await expect(access).toContainText(principal);
+
+  let finishSnapshot!: () => void;
+  const snapshotReply = new Promise<void>(resolve => { finishSnapshot = resolve; });
+  await stubFirst(page, '**/api/actions/operator.systemDiagnostics', async route => {
+    await snapshotReply;
+    await route.fulfill({ status: 503, json: { ok: false, code: 'operator_diagnostics_unavailable' } });
+  });
+  await access.getByRole('button', { name: 'Run store health snapshot' }).click();
+  try {
+    await expect(access).not.toContainText('Shift access');
+  } finally {
+    finishSnapshot();
+  }
+  await expect(access.getByRole('alert')).toContainText('Could not load diagnostics');
+  await expect(access).not.toContainText('Connected actions');
+  await access.getByRole('button', { name: 'Try again' }).click();
+  await expect(access).toContainText('Invitations · yes / Access removal · yes');
+  expect(checkedPrincipals).toEqual([principal, principal, principal]);
 
   await page.route('**/api/actions/operator.workspaceMetadata', async route => {
     const response = await route.fetch();
