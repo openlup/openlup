@@ -49,6 +49,30 @@ export, value or type requires a major release. Symbols tagged `@experimental`
 inside a stable subpath are outside that promise. Experimental subpaths may
 change in any minor release; testing subpaths are test support only.
 
+### Security hardening
+
+A minor or patch release may narrow documented behavior of a stable surface
+when that is needed to close a security weakness: refuse an input it accepted
+before, add a refusal or error code, tighten a default, reduce a database
+privilege, or stop emitting data. All of these conditions apply:
+
+- The narrowing is the smallest one that closes the weakness.
+- It never removes or renames an export, changes a signature or type
+  incompatibly, or removes a database object; those still require a major
+  release.
+- The [upgrade page](../upgrade/README.md#per-release-notes) of that version
+  lists it under its own heading as a behavior change: what the previous
+  version did, what the new version does and the action your application
+  takes. The package changelog has a matching entry.
+- Where a safe configuration can keep the earlier behavior, the release
+  provides and documents it.
+- Public notes give no exploit detail; the
+  [security policy](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/SECURITY.md)
+  owns vulnerability reporting.
+
+The exception does not cover behavior changes made for other reasons. An
+undocumented narrowing is a defect, fixed by documenting or reverting it.
+
 ## Version numbers
 
 A release identifier alone promises neither compatibility nor a support window.
@@ -63,6 +87,9 @@ whole public contract:
   bridge has been provided.
 - **Minor:** adds contracts or deprecates existing ones without breaking them.
 - **Patch:** fixes defects without intentionally changing the public contract.
+
+[Security hardening](#security-hardening) is the only exception to the minor
+and patch rules.
 
 See the [release cadence](https://github.com/openlup/openlup/blob/openlup-core-v1.15.0/.github/VERSIONING_AND_EOL.md#release-cadence).
 A deprecation must keep the old behavior working, name its replacement and

@@ -5,4 +5,6 @@ Never open a public issue, pull request, or discussion for a vulnerability repor
 
 Package security guidance links back to this root policy; packages do not create separate reporting routes.
 
+A security fix that narrows documented behaviour on a stable surface follows the [security-hardening exception](packages/core/docs/guide/reference/stability.md#security-hardening).
+
 Security maintenance eligibility follows the [security response policy](.github/SECURITY_RESPONSE_POSTURE.md#supported-versions) and the [support window](.github/VERSIONING_AND_EOL.md#support-window).
