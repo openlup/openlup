@@ -847,16 +847,29 @@ it('captures one effective package, stock and parcel notice per source across bo
     await run(undefined, false);
     expect(await capture.read(alignedKey)).toBeNull();
     const successor = randomUUID();
+    const split = randomUUID();
     await admin.query(`INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,create_idempotency_key,status,
       sequence_no,replaces_shipment_id,replacement_reason)
-      SELECT $2,order_id,port_key,provider_type,$3,'handed_over',1,id,'lost' FROM public.fulfillment_shipments WHERE id=$1`,
-    [shipment,successor,randomUUID()]);
+      SELECT parcel.id,f.order_id,f.port_key,f.provider_type,parcel.id::text,'handed_over',parcel.seq,f.id,'lost'
+      FROM public.fulfillment_shipments f CROSS JOIN (VALUES ($2::uuid,1),($3::uuid,2)) parcel(id,seq)
+      WHERE f.id=$1`, [shipment,successor,split]);
+    const peer = (await admin.query(`INSERT INTO public.subscription_delivery_alignment_cases
+      (subscription_id,predecessor_cycle_id,predecessor_order_id,shipment_id,captured_mode,state,evidence_kind,
+       observed_next_cycle_at,aligned_next_cycle_at,aligned_at)
+      SELECT subscription_id,predecessor_cycle_id,predecessor_order_id,$2,captured_mode,state,evidence_kind,
+        observed_next_cycle_at,aligned_next_cycle_at,aligned_at + interval '1 millisecond'
+      FROM public.subscription_delivery_alignment_cases WHERE id=$1 RETURNING id`, [aligned.id, split])).rows[0];
+    const peerKey = 'subscription-notice:event:' + peer.id;
     await run();
     expect(await capture.read(alignedKey)).toBeNull();
     await admin.query("UPDATE public.fulfillment_shipments SET status='delivered',delivered_at=now() WHERE id=$1", [successor]);
     await run();
+    expect(await capture.read(alignedKey)).toBeNull();
+    await admin.query("UPDATE public.fulfillment_shipments SET status='delivered',delivered_at=now() WHERE id=$1", [split]);
+    await run();
     await verify(alignedKey, 'Schedule after delivery');
     await verify(alignedKey, 'Next cycle');
+    expect(await capture.read(peerKey)).toBeNull();
 
     // A later replacement can align a new target. A concurrent edit after rendering
     // must retire that notice without sending the stale date, even on replay.
