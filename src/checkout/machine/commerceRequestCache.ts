@@ -16,6 +16,8 @@ export interface RequestCache<T> {
   clear(): void;
 }
 
+const CLEAR_ALL_REQUEST_CACHES_HOOK = Symbol.for("openlup.clearAllRequestCaches");
+
 // Every cache registers here so tests can reset all session caches between cases
 // (module-level state otherwise leaks a prior test's quote into the next).
 const registry = new Set<RequestCache<unknown>>();
@@ -23,6 +25,16 @@ const registry = new Set<RequestCache<unknown>>();
 export function clearAllRequestCaches(): void {
   for (const cache of registry) cache.clear();
 }
+
+// Register lazily into a shared Set so test setup can reset every module-scoped
+// registry (even across vi.resetModules() re-imports) without eagerly importing
+// this module for suites that never touch checkout.
+const globalStore = globalThis as Record<PropertyKey, unknown>;
+const clearers = globalStore[CLEAR_ALL_REQUEST_CACHES_HOOK] instanceof Set
+  ? (globalStore[CLEAR_ALL_REQUEST_CACHES_HOOK] as Set<() => void>)
+  : new Set<() => void>();
+clearers.add(clearAllRequestCaches);
+globalStore[CLEAR_ALL_REQUEST_CACHES_HOOK] = clearers;
 
 export function createRequestCache<T>(maxEntries = 50): RequestCache<T> {
   const entries = new Map<string, T>();
