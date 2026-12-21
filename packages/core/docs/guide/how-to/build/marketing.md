@@ -255,7 +255,18 @@ The browser projection's `value` alone excludes tax and shipping.
 ```ts
 import { compareCommerceConversions } from "@openlup/platform/marketing/server";
 
-const { orders, unmatched } = compareCommerceConversions(batch, { buyer, server });
+import type { createPostgresCommerceReconciliationReadPort } from "@openlup/platform/commerce/server/postgres";
+import type { ConversionEventPayload } from "@openlup/platform/marketing";
+
+export async function compareOrder(
+  ledger: ReturnType<typeof createPostgresCommerceReconciliationReadPort>,
+  orderId: string,
+  buyer: readonly ConversionEventPayload[],
+  server: readonly ConversionEventPayload[],
+) {
+  const batch = await ledger.read([orderId]);
+  return compareCommerceConversions(batch, { buyer, server });
+}
 ```
 
 Check each eligible order's purchase and refund by channel and combined.
