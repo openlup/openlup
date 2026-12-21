@@ -293,14 +293,35 @@ export function allowedPaymentAdapterWords(path, contents, category = "ui-13") {
       ],
       "examples/neutral-store/package.json": [`      "${name}": "22.5.0"`],
     };
-    if (Object.hasOwn(starterWords, path)) {
-      if (path === "examples/neutral-store/package.json") {
-        try {
-          if (parseStrictJson(contents, path)?.providerQualification?.dependencies?.[name] !== "22.5.0") return 0;
-        } catch { return 0; }
+    const countStarterWords = (targetPath, targetContents, jsonLabel = targetPath) => {
+      if (!Object.hasOwn(starterWords, targetPath)) return 0;
+      if (targetPath === "examples/neutral-store/package.json") {
+        const parsedPkg = parseAdapterRegistration(jsonLabel, targetContents);
+        if (parsedPkg?.providerQualification?.dependencies?.[name] !== "22.5.0") return 0;
       }
-      const lines = contents.split("\n");
-      return starterWords[path].filter(line => lines.includes(line)).length;
+      const lines = targetContents.split("\n");
+      return starterWords[targetPath].filter(line => lines.includes(line)).length;
+    };
+    if (Object.hasOwn(starterWords, path)) return countStarterWords(path, contents);
+    if (/^examples\/neutral-store\/release-inputs\/openlup-core-v\d+\.\d+\.\d+\/snapshot\.json$/.test(path)) {
+      let parsed;
+      try {
+        parseStrictJson(contents, path);
+        // Neutralize Unicode escapes in keys and values so odd-backslash \uXXXX sequences
+        // cannot mint an allowance for raw-text scanner misses elsewhere.
+        parsed = JSON.parse(contents.replace(/(\\+)u([0-9a-fA-F]{4})/g, (match, slashes, hex) =>
+          slashes.length % 2 === 1 ? `${slashes}\\u${hex}` : match));
+      } catch (error) {
+        if (error instanceof DuplicateJsonKeyError) throw error;
+        return 0;
+      }
+      if (!record(parsed) || !record(parsed.files)) return 0;
+      let total = 0;
+      for (const [relativePath, fileContents] of Object.entries(parsed.files)) {
+        if (typeof fileContents !== "string") continue;
+        total += countStarterWords(`examples/neutral-store/${relativePath}`, fileContents, `${path}#${relativePath}`);
+      }
+      return total;
     }
   }
   // Native regression witnesses use these published imports with neutral fixture data.
