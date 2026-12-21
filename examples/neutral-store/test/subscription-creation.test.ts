@@ -439,7 +439,7 @@ test('upcoming reminder uses local cutoff across daylight saving and separates a
   assert.ok(text.includes(fmt.format(new Date('2027-03-13T16:00:00Z'))));
   const staged = { ...charge, regularAmountMinor: 15678 };
   const { renewalFacts } = await import('../shared/account-client.ts');
-  for (const language of ['en', 'pl'] as const) {
+  for (const language of configuredLocales) {
     const reminder = describeUpcoming({ ...payload, upcomingCharge: staged }, language, config);
     const card = renewalFacts({ status: 'active', editCutoffAt: null, nextCharge: {
       ...staged, chargeAt: payload.renewalAt, source: 'retained_terms',
