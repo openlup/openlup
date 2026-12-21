@@ -1,3 +1,4 @@
+import { operations } from '../shared/api.ts';
 import { routes } from '../shared/routes.ts';
 import { expect, test, type Browser, type Page, type Request, type Route } from '@playwright/test';
 import { execFileSync, spawn } from 'node:child_process';
@@ -147,7 +148,7 @@ test('fixture HTTP intake retains unavailable bindings and operator admission', 
   };
   expect((await request.get(origin + '/api/fixtures/state/browse.default', { maxRedirects: 0 })).status()).toBe(303);
   const status = await post('application.status');
-  expect(status.value.bindings).toHaveLength(121);
+  expect(status.value.bindings.map((item: { operation: string }) => item.operation)).toEqual(operations);
   expect(await post('operator.returnDecideStock')).toEqual({ ok: false, code: 'operator_required' });
   for (const [operation, input] of [['partners.submit', {
     company: 'Fictional Studio', country: 'ZZ', firstName: 'Alex', lastName: 'Example', email: 'partner@example.test',
