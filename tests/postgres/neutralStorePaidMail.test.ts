@@ -1107,6 +1107,13 @@ it('routes post-purchase mail by parcel and paid component and requires independ
       expect(await dispatch(refund)).toMatchObject({ detail: { skipped: 'refund_unconfirmed' } });
       expect(host().registry.has('commerce.order.refunded')).toBe(false);
       const { external, command } = harness({ runtime }, orderId);
+      // A partial return against an issued invoice can open a review, never a full reversal.
+      const invoiceId = randomUUID();
+      await owner.query(`WITH doc AS (INSERT INTO public.accounting_documents
+        (id,order_id,document_ref,status,total_gross_minor,issued_at,provider_reference)
+        VALUES($1,$2,'paid-pair','issued',7799,now(),'issued-pair') RETURNING id)
+        INSERT INTO public.accounting_document_positions(document_id,position_ordinal,description,quantity,unit_gross_minor,total_gross_minor)
+        SELECT id,1,'Pair',1,7799,7799 FROM doc`, [invoiceId, orderId]);
       await payment.refund('partially_refunded', item.amount, 'first');
       expect(await dispatch(refund)).toMatchObject({ detail: { skipped: 'refund_unconfirmed' } });
       await external.recordExternal({ ...command(1), providerEventId: 'evt:' + orderId + ':first' });
@@ -1121,6 +1128,19 @@ it('routes post-purchase mail by parcel and paid component and requires independ
       const refunded = await sendOnce(refund, returnRequestId);
       expect(refunded).toMatch(/refund/i);
       expect(refunded).toContain('XTS');
+      const { composePortalCapabilities } = await import('../../examples/neutral-store/host/e4-composition.ts');
+      const { operatorSupport } = await import('../../examples/neutral-store/host/support.ts');
+      const ask = composePortalCapabilities(runtime, async () => false)['account.invoiceCorrection']!;
+      const correction = await ask({ invoiceId, reason: 'Partial return' }, { config: store, commandKey: randomUUID(),
+        actor: { principalRef: principal, customerRef: clientId, operatorRef: null } });
+      if (!correction.ok) throw new Error(correction.code);
+      const review = operatorSupport(runtime, async () => actor);
+      const decision = { action: 'forwarded', requestId: (correction.value as { eventId: string }).eventId };
+      const staff = { config: store, commandKey: randomUUID(), actor: { operatorRef: actor, customerRef: null } };
+      expect(await review(decision, staff)).toMatchObject({ ok: true, value: { requests: [
+        { entityId: invoiceId, invoiceOrderRef: orderId, status: 'forwarded' }] } });
+      expect((await runtime.query('SELECT id,status FROM public.accounting_documents WHERE order_id=$1', [orderId])).rows)
+        .toEqual([{ id: invoiceId, status: 'issued' }]);
       // A second compatible approval makes the one settlement ambiguous for both requests.
       await refuseRefund(await request('approved'));
       await refuseRefund(returnRequestId);

@@ -47,6 +47,10 @@ export function SupportRequests({ pl, onUnauthorized, busy, setBusy, refreshPriv
       pl ? 'Szukaj lub odśwież' : 'Find or refresh'),
     error ? h('p', { role: 'alert' }, pl ? 'Nie potwierdzono. Sprawdź numer i odśwież.' : 'Unconfirmed. Check the reference and refresh.') : null,
     h('ul', null, rows.map(row => h('li', { key: row.requestId }, describeRequest(row, pl),
+      row.kind === 'invoice' && (row.invoiceOrderRef
+        ? h('a', { href: '?orderTools=' + row.invoiceOrderRef + '#orders' },
+          pl ? 'Sprawdź fakturę i płatność' : 'Review invoice and payment')
+        : h('span', null, pl ? ' Sprawdź dokument ręcznie.' : ' Check the document manually.')),
       row.status === 'pending' && h('button', { type: 'button', disabled: busy,
         onClick: () => void run('forwarded', row.requestId) }, pl ? 'Zapisz przekazanie' : 'Record handoff'),
       row.status === 'pending' && h('button', { type: 'button', disabled: busy,

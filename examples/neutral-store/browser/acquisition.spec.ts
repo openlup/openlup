@@ -1606,7 +1606,7 @@ for (const locale of market.locales) {
     await expect(submit).toHaveCount(0);
   });
 
-  test(`${locale}: portal invoice correction records a request without changing the document`, async ({ page, context }) => {
+  test(`${locale}: portal invoice correction records a request without changing the document`, async ({ page, context, browser }) => {
     const f = await pendingCheckout(page, locale);
     expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'captured' })).ok).toBe(true);
     const invoiceId = await issuedInvoice(f.orderRef); await signIn(page, f.email, locale); await page.goto(routes.invoices[locale]);
@@ -1632,6 +1632,20 @@ for (const locale of market.locales) {
     const key = randomUUID(), input = { invoiceId, reason: 'Correct the fictional recipient', requestedFields: ['name'] };
     const first = await call(page, 'account.invoiceCorrection', input, key), second = await call(page, 'account.invoiceCorrection', input, key);
     expect(first.ok && second.ok).toBe(true); expect(first.value.eventId).toBe(second.value.eventId);
+    const operator = await browser.newPage({ baseURL: material.baseURL });
+    try {
+      await portalOperator(operator, locale);
+      await operator.getByTestId('admin-tab-privacy').click();
+      const request = operator.locator('[data-support-queue] li').filter({ hasText: first.value.eventId });
+      await expect(request).toContainText(invoiceId);
+      const review = request.getByRole('link', { name: isPolish(locale) ? 'Sprawdź fakturę i płatność' : 'Review invoice and payment' });
+      await expect(review).toHaveAttribute('href', '?orderTools=' + f.orderRef + '#orders');
+      await review.click();
+      const lookup = operator.locator('#orders form').filter({ has: operator.getByRole('button', { name: copy[locale].invoiceRequest, exact: true }) });
+      await expect(lookup.locator('[name=orderRef]')).toHaveValue(f.orderRef);
+      await lookup.getByRole('button').click();
+      await expect(lookup.locator('.action-result')).toContainText(invoiceId);
+    } finally { await operator.close(); }
     expect((await call(page, 'account.read', {})).value.accountEvents.filter((row: { eventType: string }) => row.eventType === 'customer.invoice_correction_requested')).toHaveLength(2);
     expect((await runtime.query('SELECT to_jsonb(d) AS value FROM public.accounting_documents d WHERE id=$1', [invoiceId])).rows[0].value).toEqual(before);
     await owner.query("UPDATE public.accounting_documents SET status='corrected', corrected_at=now() WHERE id=$1", [invoiceId]);

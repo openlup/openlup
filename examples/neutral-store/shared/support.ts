@@ -15,7 +15,7 @@ export const operatorSupportInput = z.discriminatedUnion('action', [
 export const supportResult = z.strictObject({ requests: z.array(z.strictObject({
   requestId: z.uuid(), kind: z.enum(['invoice', 'address', 'export', 'erasure']),
   entityId: z.uuid().nullable(), requestedAt: z.iso.datetime(), status: z.enum(['pending', 'forwarded', 'declined']),
-  actor: z.enum(['customer', 'operator']),
+  actor: z.enum(['customer', 'operator']), invoiceOrderRef: z.uuid().optional(),
 })), next: supportCursor.nullable() });
 export type SupportCursor = z.infer<typeof supportCursor>;
 export type SupportRequest = z.infer<typeof supportResult>['requests'][number];
