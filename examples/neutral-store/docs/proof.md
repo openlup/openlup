@@ -185,11 +185,41 @@ npm run proof:fixture -- --scenario duplicate_submit --width 1280
 
 ## Database-backed purchase acceptance recipe
 
-`./lifecycle browser` runs the full database-backed Playwright suite (all 11 browser groups)
-by creating fresh PostgreSQL installations and restricted hosts for both configurations,
-verifying purchase, subscription activation, renewal and recovery, and removing its hosts and
-containers afterwards. Expect several minutes for the full suite. To run a single affected spec
-with that same database setup, pass the spec path directly:
+With Docker running and Chromium installed, run this from the installed
+starter root **before scaffolding the client**. It uses fresh local
+PostgreSQL databases and the shipped `supplements` configuration.
+
+```sh
+./lifecycle browser browser/journey.spec.ts browser/storefront-runner.spec.ts \
+  --project=supplements \
+  --grep 'completes sandbox purchase through the installed engine$|storefront proof reload_pending_attempt at 1280$'
+```
+
+Expect two passes. The first test submits a sandbox order and checks for
+`paid`. The second reloads the page while payment is pending and checks that
+the order reaches `paid` without a second payment attempt. To repeat only
+the interruption, use its scenario ID. The longer titles above are Playwright
+filters.
+
+```sh
+npm run proof:postgres -- --checkout --scenario reload_pending_attempt
+```
+
+If you already ran `./lifecycle scaffold client`, check the owned checkout
+and account handoff separately. Without both the scaffold and the flag below,
+Playwright skips these cases. Look for four passes and no skips.
+
+```sh
+OPENLUP_TEST_SCAFFOLD_BROWSER=1 ./lifecycle browser browser/acquisition.spec.ts \
+  --project=supplements --grep 'scaffold'
+```
+
+With the managed client, `./lifecycle browser` runs all 11 database-backed
+Playwright groups. It creates fresh PostgreSQL installations and restricted
+hosts for both configurations, verifies purchase, subscription activation,
+renewal and recovery, then removes its hosts and containers. Expect several
+minutes for the full suite. To run a single affected spec with that same
+database setup, pass the spec path directly:
 
 ```sh
 ./lifecycle browser browser/acquisition.spec.ts
