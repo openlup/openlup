@@ -521,6 +521,7 @@ const declarations = [
   ['operator.returnsList', checked('operator', { input: operatorSchemas.returnsListInput, result: operatorSchemas.returnsListResult })],
   ['operator.returnInspect', checked('operator', { input: operatorSchemas.returnInspectInput, result: operatorSchemas.returnInspectResult })],
   ['operator.returnRecordReceipt', checked('operator', { input: operatorSchemas.returnRecordReceiptInput, result: operatorSchemas.returnRecordReceiptResult })],
+  ['operator.returnDecideStock', checked('operator', { input: operatorSchemas.returnDecideStockInput, result: operatorSchemas.returnDecideStockResult })],
   ['operator.returnIssueRefund', checked('operator', { input: operatorSchemas.returnIssueRefundInput, result: operatorSchemas.returnIssueRefundResult })],
   ['operator.commsHistory', checked('operator', { input: operatorSchemas.commsHistoryInput, result: operatorSchemas.commsHistoryResult })],
   ['operator.commsCopy', checked('operator', { input: operatorSchemas.commsCopyInput, result: operatorSchemas.commsCopyResult })],

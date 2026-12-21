@@ -114,7 +114,7 @@ export function AdminShell({
     tab === 'dunning' ? h(DunningView, { locale, onUnauthorized, canRetry: meta.capabilities.dunningRetry }) : null,
     tab === 'staff' ? h(StaffAccessView, { locale, onUnauthorized, canInvite: meta.capabilities.adminInvite,
       canRemove: meta.capabilities.adminRemove, principalId: meta.operator.principalId }) : null,
-    tab === 'returns' ? h(ReturnsView, { locale, onUnauthorized, canRefund: meta.capabilities.returnIssueRefund }) : null,
+    tab === 'returns' ? h(ReturnsView, { locale, onUnauthorized, canDecideStock: meta.capabilities.returnDecideStock, canRefund: meta.capabilities.returnIssueRefund }) : null,
     tab === 'communications' ? h(CommunicationsView, { locale, onUnauthorized }) : null,
     tab === 'privacy' ? h(PrivacyDsarView, { locale, onUnauthorized, canApprove: meta.capabilities.privacyApproveExport,
       canErase: meta.capabilities.privacyExecuteErasure }) : null,

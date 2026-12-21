@@ -339,6 +339,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     savedCartPool?: pg.Pool;
     staff?: TrustedStaff;
     returnRefunds?: import('./renewal-review.ts').RecoveryReporting;
+    decideReturnStock?: import('./return-stock.ts').ReturnStockBinding;
     recoveryReporting?: import('./renewal-review.ts').RecoveryReporting;
     requesterKey?: (request: IncomingMessage) => string | undefined;
     taxAdapter?: TaxCalculationPortV1;
@@ -775,6 +776,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     ...(sandboxWrites && config.renewal.enabled ? { sandboxRetriesOnly: true, retryDunning: composeSandboxDunningRetry(pool, config) } : {}),
     ...(options?.staff ? staffBindings(options.staff) : {}),
     ...composeReturnRefunds(pool, activePaymentRail, options?.returnRefunds),
+    ...(options?.decideReturnStock ? { decideReturnStock: options.decideReturnStock } : {}),
     ...(options?.recoveryReporting ? { recoveryReporting: options.recoveryReporting } : {}),
     pool,
     resolveCatalogue: storefront.resolveCatalogue,

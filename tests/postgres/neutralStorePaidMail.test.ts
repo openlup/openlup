@@ -1099,8 +1099,45 @@ it('routes post-purchase mail by parcel and paid component and requires independ
       expect(await dispatch(received)).toMatchObject({ detail: { skipped: 'return_unconfirmed' } });
       const actor = randomUUID();
       await owner.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'mail')", [actor]);
-      await runtime.query("SELECT public.commerce_return_receive($1,$2,'intact',$3,$4)",
-        [returnRequestId, actor, { [item.id]: 1 }, randomUUID()]);
+      const { decideStock } = await import('../../examples/neutral-store/host/return-stock.ts');
+      const receiveKey = randomUUID();
+      const receive = (id = item.id, quantity = 1) => runtime.query("SELECT public.commerce_return_receive($1,$2,'intact',$3,$4) AS receipt",
+        [returnRequestId, actor, { [id]: quantity }, receiveKey]);
+      const other = (await owner.query('SELECT id FROM public.commerce_order_items WHERE order_id=$1 AND id<>$2', [orderId, item.id])).rows[0];
+      const stock = await owner.connect();
+      try {
+        // This external stock owner records the movement itself under a unique item key.
+        await stock.query('CREATE TEMP TABLE stock_movements (key text PRIMARY KEY, disposition text, quantity integer)');
+        let calls = 0;
+        const decide = (orderItemId: string, disposition: 'restock' | 'write_off' = 'restock') => decideStock(runtime, {
+          readCondition: async id => (await stock.query('SELECT received_condition FROM public.commerce_return_receipts WHERE return_request_id=$1', [id]))
+            .rows[0]?.received_condition ?? null,
+          async decide(command) {
+            calls++;
+            expect(command).toEqual({ returnRequestId, orderId, actorUserId: actor, orderItemId: item.id, quantity: 1,
+              receivedCondition: 'intact', disposition, idempotencyKey: 'return-stock:' + returnRequestId + ':' + item.id });
+            const inserted = await stock.query('INSERT INTO stock_movements VALUES($1,$2,$3) ON CONFLICT DO NOTHING',
+              [command.idempotencyKey, command.disposition, command.quantity]);
+            const prior = (await stock.query('SELECT disposition FROM stock_movements WHERE key=$1', [command.idempotencyKey])).rows[0];
+            if (prior.disposition !== command.disposition) return { ok: false, code: 'return_stock_conflict' };
+            return { ok: true, replayed: inserted.rowCount === 0 };
+          },
+        }, actor, { returnRef: returnRequestId, orderItemId, disposition });
+        await expect(receive(item.id, 2)).rejects.toThrow('contents');
+        await expect(receive(other.id)).rejects.toThrow('contents');
+        expect(await decide(item.id)).toMatchObject({ ok: false });
+        expect((await receive()).rows[0].receipt.replayed).toBe(false);
+        expect((await receive()).rows[0].receipt.replayed).toBe(true);
+        expect(await decide(other.id)).toMatchObject({ ok: false });
+        expect(calls).toBe(0);
+        expect(await decide(item.id)).toMatchObject({ ok: true, replayed: false });
+        expect(await decide(item.id.toUpperCase())).toMatchObject({ ok: true, replayed: true });
+        expect(await decide(item.id, 'write_off')).toEqual({ ok: false, code: 'return_stock_conflict' });
+        expect((await stock.query('SELECT disposition, quantity FROM stock_movements')).rows).toEqual([{ disposition: 'restock', quantity: 1 }]);
+        expect((await stock.query(`SELECT 1 FROM public.tax_transactions WHERE order_id=$1 AND status='reversed'
+          UNION ALL SELECT 1 FROM public.payment_refund_evidence e JOIN public.commerce_settlement_intents i
+          ON i.id=e.payment_intent_id WHERE i.order_id=$1`, [orderId])).rows).toEqual([]);
+      } finally { stock.release(true); }
       expect(await sendOnce(received, returnRequestId)).not.toMatch(/refund/i);
       const refund = event('commerce.order.refund_processed', { returnRequestId, refundEvidenceVersion: 'provider-refund.v2',
         refundCents: item.amount, currency: 'XTS' });

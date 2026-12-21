@@ -397,6 +397,19 @@ its binding, restart and reload the
 workspace. Check that the corresponding control explains why it is unavailable.
 The fixture simulates these integrations.
 
+In Returns, receiving all approved items records a physical receipt. Handle a
+short shipment separately. Connect `decideReturnStock` in `composeNativeBindings`
+to offer a stock decision for each received item. Without it, use the warehouse
+directly. Supply `readCondition` from an authorized receipt reader. Look up
+`received_condition` by `return_request_id` in `commerce_return_receipts` and
+return null if unknown. Keep that access separate from the runtime connection.
+The [stock owner](host/return-stock.ts) in `decide` must resolve the original order
+item to an eligible stock unit and commit the supplied key, decision and effect
+together. Replay the same decision and refuse a conflicting one even after restart.
+Only intact goods can return to sale. Check the original key at the warehouse
+after a lost response. Removing the binding stops new decisions. Receipts and
+stock decisions leave refunds and tax unchanged.
+
 In Communications, [inspect message history](docs/message-history.md) and
 request one copy of an eligible parcel notice. Shared events remain read-only.
 Older clients receive `starter_template_preview_unavailable` or

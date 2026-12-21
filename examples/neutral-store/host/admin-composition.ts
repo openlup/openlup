@@ -1,3 +1,4 @@
+import { decideStock, type ReturnStockBinding } from './return-stock.ts';
 import { mailHistory, sendCopy, type MailTools } from './mail-history.ts';
 import { readExceptions } from './support-exceptions.ts';
 import { readRecoveryPage, renewalReview, reviewFor, retryHours, type RecoveryReporting } from './renewal-review.ts';
@@ -61,6 +62,7 @@ export function composeAdminPortalActions(input: {
   recoveryReporting?: RecoveryReporting;
   // Only enqueue after subscription_retry_prepare grants execute for this key.
   retryDunning?: (input: { operationId: string; prepareKey: string; expectedAttempt?: number; reason?: string }) => Promise<{ ok: true; status: string; queued: boolean } | { ok: false; code: string }>;
+  decideReturnStock?: ReturnStockBinding;
   issueReturnRefund?: (input: { returnRef: string; reason: string; amountMinor?: number }) => Promise<{ ok: true; status: string; refundedAmountMinor: number | null } | { ok: false; code: string }>;
   approvePrivacyExport?: (input: { requestId: string; reason?: string; operatorPrincipalId: string }) => Promise<{ ok: true; status: string; completedAt: string } | { ok: false; code: string }>;
   executePrivacyErasure?: (input: { requestId: string; reason?: string; operatorPrincipalId: string }) => Promise<{ ok: true; status: string; completedAt: string } | { ok: false; code: string }>;
@@ -592,6 +594,7 @@ export function composeAdminPortalActions(input: {
         operator: { principalId: actorId, email: principal.email, role: principal.role },
         capabilities: {
           dunningRetry: Boolean(input.retryDunning),
+          returnDecideStock: Boolean(input.decideReturnStock),
           returnIssueRefund: Boolean(input.issueReturnRefund),
           privacyApproveExport: Boolean(input.approvePrivacyExport),
           privacyExecuteErasure: Boolean(input.executePrivacyErasure),
@@ -687,6 +690,15 @@ export function composeAdminPortalActions(input: {
           || ('code' in error && error.code === '23505'))) return refused('starter_return_refused');
         throw error;
       }
+    },
+
+    'operator.returnDecideStock': async (payload, context) => {
+      const actor = await requireOp(context);
+      if (!actor) return refused('operator_required');
+      const parsed = operatorSchemas.returnDecideStockInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      if (!input.decideReturnStock) return refused('return_stock_owner_required');
+      return decideStock(pool, input.decideReturnStock, actor, parsed.data);
     },
 
     'operator.returnIssueRefund': async (payload, context) => {
