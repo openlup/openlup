@@ -537,7 +537,13 @@ address, locale, origin and payment channel without storing the link.
 A replacement uses the same customer's original checkout contact and language.
 The worker checks the live token and settlement channel against the order
 named in the link. Use the same public origin for the host and worker.
-If the origin, channel or address changes, inspect the pending notice before
+Each order message kind declares in `orderMailAccess` whether it carries a
+link or token. After a buyer corrects the address, a message without one goes
+to the new address in the original checkout language. These are the one-time
+receipt, cancellation, shipment, return, refund and document notices.
+Checkout recovery, checkout expiry, payment failure and the renewal receipt
+carry a link and stay held. Every kind stays held for an erased customer.
+If the origin, channel or address changes, inspect the held notice before
 retrying. Test delivery holds links for older contacts missing the original
 origin or channel. Restore the original binding from the private volume if
 available. Otherwise start a fresh checkout.

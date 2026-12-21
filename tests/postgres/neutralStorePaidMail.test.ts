@@ -801,6 +801,8 @@ it.each(['expired', 'paid'])('uses the Polish guest contact for a real %s replac
         expires_at=now()-interval '5 minutes' WHERE purchase_order_id=$1`, [id]);
     };
     const run = (mailbox = capture) => runCheckoutRecovery({ executor: runtime, config: store, publicOrigin, capture: mailbox, delivery });
+    const changeAddress = (order: string, email: string) => owner.query(`UPDATE public.clients SET email=$2
+      WHERE id=(SELECT client_id FROM public.commerce_orders WHERE id=$1)`, [order, email]);
     try {
       const input = {
         locale: 'pl', email: address, configuration: store.id, country: store.market.country,
@@ -834,6 +836,14 @@ it.each(['expired', 'paid'])('uses the Polish guest contact for a real %s replac
             : fields.channelKey ? 'starter_checkout_mail_identity_changed' : 'starter_checkout_mail_channel_unavailable';
           expect(held.rows).toEqual([{ attempts: index + 1, error }]);
         }
+        // The expiry notice carries the recovery link, so it never follows a corrected address.
+        await changeAddress(orderRef!, randomUUID() + '@example.test');
+        await run();
+        expect(inbox.sent.length).toBe(1);
+        const held = await owner.query(`UPDATE public.outbox_events SET available_at=now()
+          WHERE aggregate_id=$1 AND event_type='commerce.checkout.expired' AND status='failed' RETURNING attempts,error`, [orderRef]);
+        expect(held.rows).toEqual([{ attempts: contacts.length + 1, error: 'starter_checkout_mail_identity_changed' }]);
+        await changeAddress(orderRef!, address);
       }
       await run();
       expect(inbox.sent.at(-1)?.subject).toBe(copy.pl.checkoutExpiredSubject);
@@ -861,20 +871,15 @@ it.each(['expired', 'paid'])('uses the Polish guest contact for a real %s replac
       expect(inbox.sent[count]?.text).toContain(latestOrderRef!);
       if (outcome === 'paid') {
         const shipment = await dispatchShipment(latestOrderRef!);
-        const mail = createPaidMailHost({ executor: runtime, config: store, capture, delivery });
-        const changeAddress = (email: string) => owner.query(`UPDATE public.clients SET email=$2
-          WHERE id=(SELECT client_id FROM public.commerce_orders WHERE id=$1)`, [latestOrderRef, email]);
-        await changeAddress(randomUUID() + '@example.test');
-        await mail.run();
-        expect(inbox.sent).toHaveLength(count + 1);
-        const held = await owner.query(`UPDATE public.outbox_events SET available_at=now()
-          WHERE aggregate_id=$1 AND event_type='commerce.shipment.dispatched' AND status='failed' RETURNING error`, [latestOrderRef]);
-        expect(held.rows).toEqual([{ error: 'starter_checkout_mail_identity_changed' }]);
-
-        await changeAddress(address);
-        await mail.run();
+        // A linkless notice follows the corrected address in the original checkout language.
+        // Test mode admits one mailbox, so this delivery admits only the corrected address.
+        const corrected = randomUUID() + '@example.test';
+        const correctedDelivery = createStoreEmailDelivery({ ...email,
+          env: { ...email.env, OPENLUP_EMAIL_TEST_RECIPIENT: corrected }, receipts });
+        await changeAddress(latestOrderRef!, corrected);
+        await createPaidMailHost({ executor: runtime, config: store, capture, delivery: correctedDelivery }).run();
         expect(inbox.sent).toHaveLength(count + 2);
-        expect(inbox.sent.at(-1)).toMatchObject({ to: address, subject: 'Przesyłka nadana' });
+        expect(inbox.sent.at(-1)).toMatchObject({ to: corrected, subject: 'Przesyłka nadana' });
         expect(inbox.sent.at(-1)?.text).toContain(latestOrderRef!);
         expect(inbox.sent.at(-1)?.text).toContain(shipment);
       }
@@ -900,6 +905,44 @@ it('dispatches the installed paid-to-cancelled trigger while leaving unpaid canc
     expect((await owner.query('SELECT status FROM public.outbox_events WHERE id=$1', [events[0].id])).rows[0].status).toBe('processed');
     await expectCaptured(capture, f.orderId, events[0].id);
   });
+}, 10_000);
+
+it('sends a cancellation to a corrected address without a link and holds it for an erased customer', async () => {
+  const { runCheckoutRecovery } = await import('../../examples/neutral-store/host/paid-mail.ts');
+  const cancel = async (erased: boolean) => {
+    const f = await fixture('paid'), corrected = randomUUID() + '@example.test';
+    await local(async directory => {
+      const capture = createPrivateCapture(directory);
+      await capture.writeOnce('checkout-recovery:' + f.orderId,
+        { kind: 'checkout-recovery', orderRef: f.orderId, email: f.email, locale: 'pl' });
+      await createPaidMailHost({ executor: runtime, config: config(), capture }).run();
+      await owner.query('UPDATE public.clients SET email=$2 WHERE id=$1', [f.clientId, corrected]);
+      if (erased) {
+        const actor = randomUUID();
+        await owner.query('INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)', [actor, `${actor}@example.invalid`]);
+        await owner.query(`INSERT INTO public.identity_privacy_erasures
+          (erasure_id,idempotency_key,client_id,actor_principal_id,contract_version,contributor_versions,dispositions,retained_obligations,completed_at)
+          VALUES (gen_random_uuid(),gen_random_uuid(),$1,$2,'identity.erasure.v1',
+            '{"tax-calculations":"commerce.tax-calculations.v1"}','{}','[]',clock_timestamp())`, [f.clientId, actor]);
+      }
+      await owner.query("UPDATE public.commerce_orders SET status='cancelled',cancelled_at=now() WHERE id=$1", [f.orderId]);
+      const [event] = (await owner.query(`SELECT id FROM public.outbox_events
+        WHERE event_type='commerce.order.cancelled' AND aggregate_id=$1`, [f.orderId])).rows;
+      await runCheckoutRecovery({ executor: runtime, config: config(), publicOrigin: 'http://127.0.0.1:4319', capture });
+      const status = (await owner.query('SELECT status,error FROM public.outbox_events WHERE id=$1', [event.id])).rows[0];
+      if (erased) {
+        expect(await capture.read('checkout-mail:' + event.id)).toBeNull();
+        expect(status).toEqual({ status: 'failed', error: 'starter_checkout_mail_identity_changed' });
+      } else {
+        expect(await capture.read('checkout-mail:' + event.id)).toMatchObject({
+          kind: 'order_cancelled', recipient: corrected, locale: 'pl', body: expect.stringContaining(f.orderId), recoveryUrl: null,
+        });
+        expect(status).toEqual({ status: 'processed', error: null });
+      }
+    });
+  };
+  await cancel(false);
+  await cancel(true);
 }, 10_000);
 
 it('rechecks the initial decline link and paid state, and dispatches native checkout expiry', async () => {

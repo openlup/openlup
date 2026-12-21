@@ -107,6 +107,10 @@ const amount = (value: unknown): number => {
   return result;
 };
 const refuse = async (): Promise<never> => { throw new Error('starter_paid_mail_method_not_selected'); };
+// A renewal receipt carries the account management link; a one-time receipt carries none.
+const isRenewalOrder = (metadata: Record<string, unknown>) =>
+  metadata.source === 'subscription.renewal' || metadata.cycleSnapshot != null;
+const receiptKind = (metadata: Record<string, unknown>) => isRenewalOrder(metadata) ? 'renewal_receipt' : 'order_paid';
 
 /** The receipt port handles only paid events. Each post-purchase notice has its own binding. */
 export function createPaidMailHost(input: { executor: SqlExecutor; config: StoreConfig; capture?: PrivateCapture; publicOrigin?: string; delivery?: StoreEmailDelivery }) {
@@ -141,7 +145,8 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
         ? (record(cycleSnapshot.orderSnapshot).lines as unknown[]) : [];
       const snapshots = Array.isArray(draft.lines) ? draft.lines : [];
       const accepted = purchaseReceipt(draft).purchaseLines;
-      const original = await checkoutContact(capture, String(order.contact_id), String(order.email));
+      const original = await checkoutContact(capture, String(order.contact_id), String(order.email),
+        receiptKind(metadata), executor);
       const locale = configuredLocale(original?.locale ?? resolveLocale(text(order.country)), config.market);
       selectLocale(locale);
       const lines = rows.map(row => {
@@ -191,10 +196,11 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
           FROM public.commerce_orders o ${contactOrder} JOIN public.clients c ON c.id=o.client_id
           WHERE o.id=$1::uuid AND c.email=$2 AND o.paid_at IS NOT NULL`, [orderUuid, send.to])).rows[0];
         if (!order?.client_id) throw new Error('starter_paid_mail_identity_unavailable');
-        const original = await checkoutContact(capture, String(order.contact_id), send.to);
+        const metadata = record(order.metadata);
+        const isRenewal = isRenewalOrder(metadata);
+        const original = await checkoutContact(capture, String(order.contact_id), send.to, receiptKind(metadata), executor);
         const locale = configuredLocale(original?.locale ?? send.locale ?? notices.locale, config.market), copy = notices.copy[locale].paid;
         const shippingLabel = formatCurrencyMinor(amount(order.shipping_minor), { currency: String(order.currency_code), locale });
-        const metadata = record(order.metadata);
         const draft = record(metadata.orderDraftSnapshot);
         const cycleSnapshot = record(metadata.cycleSnapshot);
         const draftLines = Array.isArray(draft.lines)
@@ -209,7 +215,6 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
           const product = sku ? config.offer.products.find(item => item.sku === sku) : undefined;
           return resolveProp65Warning(product, locale);
         }).filter((value): value is string => value !== null))];
-        const isRenewal = metadata.source === 'subscription.renewal' || metadata.cycleSnapshot != null;
         const renewalOrder = isRenewal
           ? (await executor.query(`SELECT o.currency_code,o.renewal_operation_id,
             c.subscription_id,s.cadence_days,
@@ -388,7 +393,7 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
           WHERE t.order_id=o.id AND t.client_id=o.client_id AND t.token_hash=$3 AND t.revoked_at IS NULL
           AND t.expires_at>clock_timestamp()))`, [id, send.to, send.recoveryToken ? hashCheckoutRecoveryToken(send.recoveryToken) : null])).rows[0];
     if (!order) throw new Error('starter_checkout_mail_identity_changed');
-    const original = await checkoutContact(capture, order.contact_id, send.to);
+    const original = await checkoutContact(capture, order.contact_id, send.to, kind, executor);
     const language = configuredLocale(original?.locale ?? send.locale ?? locale(null), config.market), selected = copy[language];
     const labels = config.renewal.notices.copy[language];
     if (send.recoveryToken && input.delivery?.mode === 'test') {

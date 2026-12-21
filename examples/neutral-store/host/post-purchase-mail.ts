@@ -10,7 +10,7 @@ import { formatCurrencyMinor } from '@openlup/platform/market-packs';
 import type { Locale, StoreConfig } from '../shared/config.ts';
 import { isPolish, resolveLocale } from '../shared/locales.ts';
 import type { StoreEmailDelivery } from './email-delivery.ts';
-import { checkoutContact, contactOrder, signedBody } from './order-mail.ts';
+import { checkoutContact, contactOrder, signedBody, type OrderMailKind } from './order-mail.ts';
 import type { PrivateCapture } from './private-capture.ts';
 import { isUuid } from './recurring-fence.ts';
 
@@ -29,7 +29,7 @@ export const subjects = {
   [received]: ['Returned items received', 'Zwrócone produkty dotarły do nas'],
   [refunded]: ['Refund confirmed', 'Zwrot płatności potwierdzony'],
   [available]: ['Document available in your account', 'Dokument dostępny na koncie'],
-} as const;
+} as const satisfies { [K in OrderMailKind]?: readonly [string, string] };
 const skip = (skipped: string): OutboxHandlerOutcome => ({ kind: 'processed', detail: { skipped } });
 const invalid: OutboxHandlerOutcome = { kind: 'discard', reason: 'invalid_post_purchase_event' };
 
@@ -93,7 +93,7 @@ export function postPurchaseHandlers(input: Dependencies): OutboxHandler[] {
         return skip('channel_owns_buyer_comms');
 
       const recipient = { email: order.email, firstName: null };
-      const original = await checkoutContact(capture, String(order.contact_id), recipient.email);
+      const original = await checkoutContact(capture, String(order.contact_id), recipient.email, eventType, executor);
       const locale = resolveLocale(original?.locale ?? input.runtime.resolveLocale(
         typeof order.country === 'string' ? order.country : null), config.market);
       const pl = isPolish(locale), subject = subjects[eventType][pl ? 1 : 0];
