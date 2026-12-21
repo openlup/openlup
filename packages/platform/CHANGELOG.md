@@ -19,6 +19,29 @@ Add persistent platform sessions, salted HMAC-SHA256 6-digit OTP and OIDC PKCE h
 
 Migration: Apply native migrations `20261207140023_catalog_price_setup_v1_target_readiness.sql`, `20261207140024_platform_sessions_and_otp.sql`, `20261207140025_commerce_order_notes.sql`, `20261219231500_commerce_return_receipts.sql`, and `20261219231800_order_refund_balance.sql` in chronological order before deploying matching catalogue readiness, portal, return-receipt, or refund-balance handlers. Existing unpaginated customer order readers keep their defaults.
 
+`20261207140023_catalog_price_setup_v1_target_readiness.sql` refuses a v1
+base-price write through `catalog_price_setup_apply` with
+`catalog_price_setup_readiness_would_fail` (detail
+`["catalog_1490_legacy_1340_invalid"]`) when the write would leave a
+previously ready SKU unready. 1.15.0 committed such a write when the
+catalogue already reported that reason for another SKU. Keep the SKU's gross
+one-time and subscription prices valid, or use the v2 price setup.
+
+`20261219231500_commerce_return_receipts.sql` adds a trigger on
+`commerce_return_lines`. It refuses to insert, change or delete a line of a
+return request whose status is no longer `requested`
+(`commerce_return_lines_decided`) and to move a line to another request
+(`commerce_return_lines_request_changed`). In 1.15.0 a role with direct write
+rights on the table, such as `service_role`, could change the lines of a
+decided request. Create a new request instead of editing a decided one.
+
+`20261207140024_platform_sessions_and_otp.sql` grants `service_role`
+`EXECUTE` on `subscription_delivery_alignment_confirm_replacement`, which no
+1.15.0 native migration granted. That function records that a replacement
+parcel was delivered and moves the next cycle later. Call it only after the
+replacement reached the customer, and revoke the grant if no service-role
+code needs it.
+
 The managed admin invite and client auth-link gateways in `./identity` look
 up an auth user by e-mail with `identity_find_auth_user_by_email`, and page
 through the user list as before when that function is missing.
@@ -26,13 +49,14 @@ through the user list as before when that function is missing.
 `createAdminBffPreflight` again exempts direct (`node-postgres`)
 operator-token writes from the machine-write fence, as in 1.15.0.
 
-Native installations now canonicalize customer e-mail for promotion limits
-with the same rule as managed installations. Besides trimming, lowercasing and
-removing a `+tag`, `public.commerce_canonical_customer_email` removes dots
-from the local part of `gmail.com` and `googlemail.com` addresses, folds
-`googlemail.com` into `gmail.com`, and returns NULL for blank input. Dotted
-and undotted forms of one Gmail mailbox now count as one customer for
-per-customer redemption limits and paid-order counts.
+Native and managed installations now use one canonical customer e-mail for
+promotion limits. Both rails add `public.commerce_canonical_customer_email`
+in 1.16.0; 1.15.0 SQL on either rail counted per-customer use by client row
+only. Besides trimming, lowercasing and removing a `+tag`, the function
+removes dots from the local part of `gmail.com` and `googlemail.com`
+addresses, folds `googlemail.com` into `gmail.com`, and returns NULL for
+blank input. The counts that use it are described under "Promotion limits by
+customer e-mail" in Security hardening below.
 `createPostgresQuoteCustomerEligibility` now asks the database for that key,
 so its `plus_normalized` match kind also covers Gmail dot folding; the wire
 value is unchanged. Its exact match now ignores case and surrounding spaces
@@ -40,9 +64,9 @@ in the stored e-mail, so such a client reports `matchKind: "exact"` instead
 of `plus_normalized`.
 
 Migration: Native installations apply
-`20261219231805_canonical_customer_email_parity.sql`; it needs no backfill.
-Customers who previously redeemed under another Gmail spelling may now reach
-a per-customer limit sooner.
+`20261219090001_security_v5_native_remediation.sql` and
+`20261219231805_canonical_customer_email_parity.sql`; neither needs a
+backfill.
 
 Version 2 checkout goals accept a box, renewal groups and an optional
 expected purchase total. Check for a bundle before reading a line SKU.
@@ -64,6 +88,8 @@ in the checkout guide. Existing single schedules keep their current method.
 Set `offer.independentRenewals` to `false` to stop new grouped purchases.
 Keep the migration and original account for servicing existing payments.
 Revoking a shared card stops charges on every linked subscription.
+`subscription_method_health_read` adds `groupMethod: true` when the method
+is the card linked to a purchase group; allow the field in strict parsers.
 
 The US test-card checkout can combine a virtual subscription box and a
 one-time extra on one schedule. The catalogue accepts explicit net targets.
@@ -109,6 +135,15 @@ the same rows and order.
 
 Migration: Native installations apply
 `20261219231807_order_refund_review_orders.sql`. It only adds the function.
+
+`public.customer_support_receipts()` lists customer support requests,
+invoice correction requests and operator reviews from
+`customer_account_events` with digests of their keys and details instead of
+the payload. Only `service_role` may execute it. The starter reads support
+request receipts through it.
+
+Migration: Native installations apply
+`20261219231803_customer_support_receipts.sql`. It only adds the function.
 
 When PostgreSQL skips a locked or superseded prepared retry, the native retry
 driver keeps the original diagnostic and withholds the escalation callback.
@@ -230,6 +265,8 @@ subject without a contact. Without the communication-preference functions
 from `20261219090001_security_v5_native_remediation.sql`, the export reports
 incomplete coverage with an `unresolved` obligation, and erasure refuses
 with `PRIVACY_OWNERSHIP_UNDECLARED`.
+While an erasure prepares, writes to the communication preference tables
+wait for it.
 `createIdentityPersonalDataContributor` now treats `external_ref`, and a
 `metadata` object that holds only `checkout`, as owned contact fields. It
 exports them and no longer reports them as unresolved, so an erasure that
@@ -270,6 +307,36 @@ result entry.
 
 Migration: Apply the migration before upgrading workers, and expect fewer
 automatic retries.
+
+`createPostgresRetryStore` in `./subscriptions` applies the same decision
+once `20261219231801_subscription_retry_decision.sql` is applied.
+`candidates` returns only obligations that `subscription_retry_decision`
+routes to `retry` or `authorized`, so obligations that need customer action,
+reconciliation or operator review, including net-priced renewals, are no
+longer listed. `prepare` refuses every other route with
+`subscription_retry_recovery_not_authorized`; 1.15.0 refused only from the
+fourth attempt, or after a hard decline, without a recovery authorization.
+For a subscription without recorded payment method references, `prepare`
+can also fail with PostgreSQL `lock_not_available` while another transaction
+updates the subscription's method state.
+
+Migration: Send obligations that the store no longer lists, or that
+`prepare` refuses, to customer recovery, reconciliation or operator review
+instead of charging them. Retry after `lock_not_available`.
+
+`schedulePostgresRetryOnDurableMethodUpdate` and
+`createPostgresPaymentWebhookMethodRefPort` in `./payments` start a recovery
+retry for a method webhook without a redeemed recovery link only when
+`subscription_retry_decision` routes the obligation to `retry`. After a
+customer-action, authentication or dead-mandate failure, or with a method
+that was refused or cannot be charged unattended, they now return
+`scheduled=false` with `recovery_not_ready`; 1.15.0 scheduled unless the
+failure was a hard decline. Redeeming the recovery link can still schedule
+the retry after such a webhook.
+
+Migration: Send the customer the recovery link after these failures instead
+of relying on a saved method alone. Apply
+`20261219231804_retry_reconcile_reason.sql`.
 
 `createPostgresCommerceOmsPort` in `./commerce/server/postgres` now answers
 `listOrders`, `getOrderDetail` and `addNote` instead of throwing
@@ -377,6 +444,12 @@ failed: invalid_email_origin` and sends no mail when:
   `127.0.0.1` or `[::1]`;
 - the redirect path fails the magic-link return-path rules.
 
+An empty `redirect_to`, when the request has no `site_url` and the
+composition no `defaultRedirectTo`, falls back to the default origin
+(`EMAIL_DEFAULT_ORIGIN` or the composition's `defaultOrigin`), and the hook
+refuses it in the same way when that origin differs from its configured
+origin.
+
 A callback with one `returnTo` passes when the callback path and the decoded
 `returnTo` value each pass those rules and the target has no `returnTo` of
 its own. A hidden preview origin error still reports the origin resolver's
@@ -473,8 +546,9 @@ text.
 
 In 1.16.0 an invite that fails without a mapped code, or with
 `IDENTITY_ACTION_FAILED`, answers `Admin user invite failed`. A removal that
-fails with `UPSTREAM_UNAVAILABLE` answers `Admin user revoke failed`. Mapped
-refusals such as `SELF_REVOKE_FORBIDDEN` keep their message.
+fails without a mapped code, or with `UPSTREAM_UNAVAILABLE`, answers
+`Admin user revoke failed`. Mapped refusals such as `SELF_REVOKE_FORBIDDEN`
+keep their message.
 
 Migration: Branch on the error code rather than the message text.
 
@@ -549,6 +623,100 @@ In 1.16.0 they match these characters literally.
 
 Migration: Do not rely on wildcards in a bundle search query.
 
+#### One-time code after an e-mail change
+
+In 1.15.0 `public.customer_identity_challenge_redeem` redeemed an unexpired
+customer challenge without comparing it with the client's current e-mail.
+A code issued before the customer's e-mail changed still signed in, and a
+client without an e-mail made the store in `./identity` throw.
+
+In 1.16.0, with `20261219090001_security_v5_native_remediation.sql`, the
+function returns NULL and leaves the challenge unused when the client's
+current e-mail is missing or no longer matches the e-mail the code was
+issued for. `createPostgresCustomerChallengeStore` then returns `null`,
+`verifyChallenge` returns `null`, and `createCustomerVerifyOtpHandler`
+answers 401 `UNAUTHORIZED`.
+
+Migration: Ask customers to request a new code after changing their e-mail
+address. Treat a `null` result from `redeem` or `verifyChallenge` as an
+invalid or expired code.
+
+#### Promotion limits by customer e-mail
+
+In 1.15.0 the promotion SQL counted per-customer redemptions and
+reservations by client row only, on managed and native installations. On
+native installations the paid-order counts behind first-order and
+paid-history conditions also used that one client row, a quote's global
+count included only redeemed claims, and an order draft counted expired
+reservations that were not yet swept.
+
+In 1.16.0 these counts span every client row whose
+`commerce_canonical_customer_email` equals the customer's, so `+tag`
+variants, dotted and undotted Gmail spellings and `googlemail.com` addresses
+count as one customer. A client row without an e-mail still counts alone.
+
+- Managed: `private.commerce_promotion_code_claim_checked`,
+  `commerce_promotion_codes_quote_candidates` and
+  `commerce_promotion_codes_quote_candidates_v2` count reserved and redeemed
+  claims across those rows. A claim takes a lock per code and customer.
+- Native: `commerce_promotion_paid_order_counts`, the per-customer count of
+  `commerce_promotion_redemption_counts` and
+  `commerce_create_promoted_order_draft_with_outbox` count across those rows,
+  which reaches `./promotions` and `./commerce/server/native-checkout`. An
+  order draft takes a lock per promotion and customer e-mail. A quote's
+  global count also includes unexpired reservations, and a draft no longer
+  counts expired reservations.
+
+The refusal codes are unchanged.
+
+Migration: Expect a customer with several client rows for one mailbox to
+reach a per-customer limit, or to fail a first-order condition, sooner, and
+expect a quote to report a global limit while reservations are held. No
+setting restores counting by client row.
+
+#### Managed payment recovery methods
+
+In 1.15.0 `subscription_resume_after_expired_dunning` stored the supplied
+payment method reference and kind, then checked only that the subscription
+had some chargeable stored method.
+`subscription_record_payment_recovery_before_expired_resume` stored the
+supplied reference and kind without checking a stored method row.
+
+In 1.16.0 `subscription_resume_after_expired_dunning` refuses with
+`subscription_resume_after_expired_method_not_chargeable` unless the supplied
+reference is an active stored method of that subscription and client that
+permits unattended charges and has not expired. It stores the stored
+method's kind and ignores the supplied kind.
+`subscription_record_payment_recovery_before_expired_resume` refuses with
+the same code when a stored method with that reference belongs to another
+client or subscription, is inactive or expired, or does not permit
+unattended charges. When a stored method exists, its kind replaces the
+supplied kind in the subscription and in the recorded event. Without a
+stored method row, it continues as before.
+
+Migration: Record the replacement method before you resume an expired
+subscription with it, and pass the provider reference of that method.
+
+#### Managed feedback and signup-attempt functions
+
+In 1.15.0 `submit_feedback_by_hash` updated a feedback row again after it was
+submitted, stored `p_photo_urls` and stored `p_open_feedback` at any length.
+An out-of-range rating failed on the table's check constraint.
+`public_record_signup_attempt` counted both quotas before deciding and
+returned the e-mail count on an IP refusal.
+
+In 1.16.0 `submit_feedback_by_hash` refuses a second submission with
+`feedback_already_submitted` and a rating outside 1 to 5 with
+`feedback_invalid_rating` (SQLSTATE `22023`). It ignores `p_photo_urls`
+and keeps the first 4,000 characters of `p_open_feedback`.
+`public_record_signup_attempt` serializes attempts per endpoint and hashed
+address and e-mail. On an IP quota it returns `ip_quota` with
+`attempts_by_email` 0 and does not count e-mail attempts.
+
+Migration: Submit feedback once, store photos through another path, and
+limit free text to 4,000 characters. Do not read `attempts_by_email` after an
+`ip_quota` refusal.
+
 #### Managed definer search paths and account-event keys
 
 In 1.15.0 the managed SQL left the `search_path` of each SECURITY DEFINER
@@ -618,14 +786,19 @@ ORDER BY client_id, event_type, idempotency_key;
 
 Keep one row for each listed key and remove the others before upgrading.
 
+The migration sets `lock_timeout` to 2 seconds and aborts when it waits
+longer for a lock; run it again when fewer sessions hold locks.
+
 #### Managed browser access
 
-In 1.15.0 the browser roles held the grants and execute rights listed
-below, and admin policies on legacy tables accepted any `admin_users` row.
+In 1.15.0 the browser roles held the table grants listed below and could
+execute `public_record_signup_attempt`, both `submit_package_ratings_by_hash`
+overloads, `get_feedback_by_hash` and `catalog_publication_require_human_admin`.
+Admin policies on legacy tables accepted any `admin_users` row.
 
-In 1.16.0 `authenticated` loses `INSERT` and full `SELECT` on `public.customer_account_events`, and the customer insert policy is dropped; browser sessions keep `SELECT` on `id`, `client_id`, `event_type`, `entity_type`, `entity_id`, `occurred_at` and `created_at` only. `anon` loses `SELECT` and `INSERT` on `public.admin_users`. Admin policies on the legacy tester, waitlist, business inquiry and e-mail webhook attempt tables and one legacy event table now require `public.is_admin_user()`, an active membership with the `admin` role, so inactive and non-admin members lose browser access to them. Only `service_role` may execute `public_record_signup_attempt`, both `submit_package_ratings_by_hash` overloads, `get_feedback_by_hash`, `catalog_publication_require_human_admin`, `commerce_canonical_customer_email` and `identity_find_auth_user_by_email`. Tables that `postgres` creates in `public` no longer grant `SELECT` to `anon` and `authenticated` by default; existing tables keep their grants.
+In 1.16.0 `authenticated` loses `INSERT` and full `SELECT` on `public.customer_account_events`, and the customer insert policy is dropped; browser sessions keep `SELECT` on `id`, `client_id`, `event_type`, `entity_type`, `entity_id`, `occurred_at` and `created_at` only. `anon` loses `SELECT` and `INSERT` on `public.admin_users`. Admin policies on the legacy tester, waitlist, business inquiry and e-mail webhook attempt tables and one legacy event table now require `public.is_admin_user()`, an active membership with the `admin` role, so inactive and non-admin members lose browser access to them. Only `service_role` may execute those five functions, and only `service_role` may execute `commerce_canonical_customer_email` and `identity_find_auth_user_by_email`, which are new in 1.16.0. Where the `openlup_mcp_reader` role exists, it loses `EXECUTE` on these functions except `commerce_canonical_customer_email`, and on `submit_feedback_by_hash`. It also loses table-wide `SELECT` on `public.feedback` and `public.commerce_order_feedback` and keeps `SELECT` on named columns only: every `feedback` column except `hash`, and every `commerce_order_feedback` column except `token` and `effect_token`. Tables that `postgres` creates in `public` no longer grant `SELECT` to `anon` and `authenticated` by default; existing tables keep their grants.
 
-Migration: Move any browser write or `payload` read of account events, and any browser call to the functions above, to a server path. Any newly added managed-rail table intended for direct browser reads must declare an explicit `GRANT SELECT` alongside RLS policies.
+Migration: Move any browser write or `payload` read of account events, and any browser call to the functions above, to a server path. A reader query on the two feedback tables must select named columns instead of `*`. Any newly added managed-rail table intended for direct browser reads must declare an explicit `GRANT SELECT` alongside RLS policies.
 
 ## [1.15.0]
 
