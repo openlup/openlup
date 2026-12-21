@@ -10,13 +10,6 @@ in the source repository.
 
 ## [Unreleased]
 
-- Recheck native PostgreSQL newsletter permission before provider subscribe
-  and update calls. Preserve suppression across subsequent preference edits.
-
-Migration: Record an explicit local grant before queuing positive membership
-work. Custom stores can implement `CommunicationSyncStore.canDispatchMarketing`
-to recheck eligibility after claim. Existing custom stores keep their policy.
-
 - Add `recheckDeliverySelection` to `@openlup/platform/shipping` for stores
   that verify a quoted service and pickup point before acceptance. Existing
   checkout bindings are unchanged.
