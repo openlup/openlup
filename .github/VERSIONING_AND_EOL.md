@@ -39,7 +39,8 @@ Release-evidence retention is owned by [distribution evidence](../docs/platform/
   - an adoption rehearsal with that commit's packed packages has passed.
 - Minor numbers have no upper limit: 1.9.0 is followed by 1.10.0. Only a
   planned major release changes the major number.
-- Patch releases contain fixes only.
+- Patch releases contain fixes only, subject to the
+  [security-hardening exception](../packages/core/docs/guide/reference/stability.md#security-hardening).
 
 ## Exceptional cessation
 
@@ -532,7 +533,10 @@ The `@openlup/*` packages are released as one coherent set:
 - Each package has its own tag `openlup-<package>-v<set version>`, and every tag
   of a set points at that commit.
 - Every package is republished in each set, changed or not.
-- A patch set only restores documented behaviour, with no API or schema change.
+- A patch set only restores documented behaviour, with no API or schema change,
+  or makes a narrowing that the
+  [security-hardening exception](../packages/core/docs/guide/reference/stability.md#security-hardening)
+  allows in a patch.
   Compatible API, behaviour or additive schema changes require at least a minor
   set, as does a new package or any shipped SQL. Breaking changes follow the
   [stable API policy](../packages/core/docs/guide/reference/stability.md#public-api)
