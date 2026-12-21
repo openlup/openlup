@@ -13,5 +13,5 @@ The starter's `recoverSubscriptionPayment` now requests recovery details and
 returns `support` for a `review_required` phase, so a reconcile obligation
 never shows the authorized-retry text.
 
-Apply `20261219231805_retry_reason_success_first.sql` before relying on the
+Apply `20261219231806_retry_reason_success_first.sql` before relying on the
 changed reason.
