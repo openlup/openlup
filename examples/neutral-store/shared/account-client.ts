@@ -395,6 +395,10 @@ export function renewalFacts(sub: Pick<PortalSubscription, 'status' | 'editCutof
   rows.push(charge ? [frozen ? t('Pending payment', 'Oczekująca płatność')
     : t('Estimate before any additional tax', 'Szacunkowo przed dodatkowym podatkiem'), price(charge, locale)].join(' — ')
     : t('Next amount unknown', 'Kwota jeszcze nieznana'));
+  if (!frozen && charge?.regularAmountMinor !== undefined) rows.push([
+    t('Regular estimate before additional tax', 'Szacunkowa regularna kwota przed dodatkowym podatkiem'),
+    price({ currency: charge.currency, amountMinor: charge.regularAmountMinor }, locale),
+  ].join(' — '));
   if (sub.review) return [...rows, ...renewalGuidance(sub.review, locale)];
   if (!frozen && sub.editCutoffAt) rows.push(t('Edit deadline', 'Termin zmian') + ' ' + new Date(sub.editCutoffAt).toLocaleString(locale, { timeZoneName: 'short' }));
   rows.push(frozen ? t('Check payment status before changing delivery.', 'Sprawdź płatność przed zmianą dostawy.')

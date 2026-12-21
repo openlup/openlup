@@ -10,6 +10,14 @@ in the source repository.
 
 ## [Unreleased]
 
+- Add `readStarterRenewalEstimate` to `@openlup/platform/subscriptions`.
+  The account and upcoming reminder can show the next charge and the regular
+  estimate for the third cycle using retained starter terms.
+
+Migration: Pass the verified principal, client, subscription and scheduled
+instant to the new read. Keep frozen payments authoritative. Existing
+templates may ignore the optional `upcomingCharge.regularAmountMinor` field.
+
 - Add `recheckDeliverySelection` to `@openlup/platform/shipping` for stores
   that verify a quoted service and pickup point before acceptance. Existing
   checkout bindings are unchanged.

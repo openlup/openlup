@@ -198,7 +198,7 @@ const renewalSubscription = subscriptionWindow.extend({
     z.object({ kind: z.enum(['group', 'unavailable']), unusable: z.boolean().optional(), methodId: uuid.optional() })]).optional(),
   careRevision: checkoutScope.optional(), cadenceDays: count.optional(),
   shippingSavedAddressId: id.nullable(), blocker: text.nullable(), pause: record.nullable(), winback: record.nullable(),
-  chargeAt: date.nullable(), nextCharge: money.extend({ source: text, cadenceDays: count.optional(),
+  chargeAt: date.nullable(), nextCharge: money.extend({ source: text, regularAmountMinor: minor.optional(), cadenceDays: count.optional(),
     items: z.array(z.object({ sku: id, quantity: count })).optional(), chargeAt: date.nullable() }).nullable(),
   promisedArrival: z.object({ available: z.literal(false) }), action: record.nullable(), payment: record.nullable(),
   deliveryAlignment: record.nullable(), effectiveAddress: record.nullable(), saveOfferGeneration: text.nullable(),

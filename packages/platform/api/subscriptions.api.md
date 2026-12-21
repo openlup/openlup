@@ -904,7 +904,7 @@ export declare const MANAGED_SUBSCRIPTION_STOCK_CAPABILITIES: Readonly<{
 export { runRenewalBatchRows, type RunRenewalBatchOptions } from "./automaticRenewalExecution.js";
 export type { SubscriptionLifecycleFact } from "./contracts/messages.js";
 export { subscriptionLifecycleTemplate, createSubscriptionLifecycleMessages } from "./lifecycleMessages.js";
-export { createPostgresLifecycleMessages, type NativeLifecycleMessagesOptions, type NativeLifecycleNotice } from "./postgresLifecycleMessages.js";
+export { createPostgresLifecycleMessages, readStarterRenewalEstimate, type NativeLifecycleMessagesOptions, type NativeLifecycleNotice } from "./postgresLifecycleMessages.js";
 export { createSubscriptionCommandExamples } from "./commandExamples.js";
 export { createSubscriptionServices } from "./services.js";
 export { createPostgresSubscriptionWinback } from "./postgresWinback.js";
@@ -1606,6 +1606,22 @@ export declare function withNativeDeliveryAlignmentRenewalAdmission(store: Renew
 
 ```ts
 import { type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
+/** Read the estimated starter charges for a verified customer and current schedule. Frozen payments take precedence. */
+export declare function readStarterRenewalEstimate(db: SubscriptionQueryExecutor, input: {
+    principalId: string;
+    clientId: string;
+    subscriptionId: string;
+    renewalAt: string;
+}): Promise<{
+    regularAmountMinor?: number | undefined;
+    amountMinor: number;
+    currency: string;
+    cadenceDays: number;
+    items: {
+        sku: string;
+        quantity: number;
+    }[];
+} | null>;
 export interface NativeLifecycleNotice {
     id: string;
     messageKey: string;
