@@ -25,6 +25,31 @@ created. A successful payment is not delivery evidence; the
 delivery-alignment boundary, described under "Subscription delivery alignment"
 below, owns arrival and persisted schedule alignment.
 
+## Schedule retention messages
+
+Choose one sender for reviews, one for reorder reminders and one for winback.
+Before enabling an external automation, stop scheduling its native job and
+reconcile pending intents and delivery receipts. The native review job also
+runs the follow-up. The `subscriber-retention` delivery control pauses all
+native kinds together. It cannot stop an external sender.
+
+After applying `20261219231810_retention_delivery_window.sql`, the native
+planner waits for every current parcel to have a delivery timestamp, delivered
+status and tracking evidence. It ignores superseded parcels. Count from the
+last arrival, even when an order ships in parts.
+
+- Request a review on days 3 through 30. The follow-up requires an accepted
+  request and an arrival 14 to 60 days ago. A non-rejected return or active
+  support or fulfillment hold blocks it.
+- Remind a one-time buyer after 30 days and through day 60. A later paid
+  purchase or an active or paused subscription blocks the reminder.
+
+An incomplete delivery creates no intent. If a replacement opens after
+planning, the claim rechecks these rules before sending. Inspect the intent's
+`refusal` for `source_ineligible`, `consent_missing` or `control_disabled`.
+A refusal is terminal for that key. Keep the original key on retries and
+reconcile a pending claim with its delivery receipt before resending.
+
 ## Exclude cancellation reasons from winback
 
 After applying the native winback exclusion migration, set

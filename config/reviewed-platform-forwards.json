@@ -11938,6 +11938,25 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "retention-delivery-window",
+        "path": "db/platform/migrations/20261219231810_retention_delivery_window.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.subscriber_retention_plan_due(text,integer,timestamptz)",
+            "beforeSha256": "5f20f9bf2375d6a21d6b0dcc673d4554a440c5165f4c23ca0c9d0b128d6e3d0c",
+            "searchPath": "public, pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscriber_retention_eligibility_refusal(text,text,timestamptz)",
+            "beforeSha256": "cafb0aecb307dc823ad52515cd79a7046c871b00300ddbe9aa83c77408dbf0fc",
+            "searchPath": "public, pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -18257,6 +18276,22 @@
           "signature": "public.customer_account_sync_grant_current_service(uuid)",
           "beforeSha256": null,
           "afterSha256": "cc96cd744f78e345022a761b0108f273a70a1b2182a3a8d0c83e7ea3ea2a882f"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231810_retention_delivery_window.sql",
+      "sha256": "d1cf043635d35c2e80a7c64e3cdae9325f93789fef399c63f6a9df4556ead54b",
+      "functions": [
+        {
+          "signature": "public.subscriber_retention_plan_due(text,integer,timestamptz)",
+          "beforeSha256": "5f20f9bf2375d6a21d6b0dcc673d4554a440c5165f4c23ca0c9d0b128d6e3d0c",
+          "afterSha256": "e54c73d878b0ccd661a6e139b68f5f507150b21392581d7ecb00beeceda79ed6"
+        },
+        {
+          "signature": "public.subscriber_retention_eligibility_refusal(text,text,timestamptz)",
+          "beforeSha256": "cafb0aecb307dc823ad52515cd79a7046c871b00300ddbe9aa83c77408dbf0fc",
+          "afterSha256": "e4b9b35cf65bf59a11b60415d872803153204c5fbd3bb00b7ecce413cf648667"
         }
       ]
     }
