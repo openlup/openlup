@@ -329,6 +329,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       now: () => atTime, hasPromotionCodePort: false, lineContext: () => ({}),
       quoteContext: input => () => ({ ...(offerContext ?? checkoutOfferContext(input.mode)),
         mode: input.mode, cadenceDays: input.cadenceDays ?? null, promoCodes: input.promoCodes, starterRequest: requestIdentity,
+        ...(coupon ? { promotionDigest: digest(coupon) } : {}),
         ...(bundleSelection && expansion ? {
           bundleSelection, bundleAllocations: expansion.bundleAllocations,
           purchaseSelection: { ...bundleSelection, lines: expansion.lines },
@@ -372,7 +373,6 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     }
     await retainRenewalGroups(db, snapshot, admitted.selection?.subscription);
     const accepted = acceptedRequest(request, snapshot);
-    if (coupon) accepted.checkout = { ...accepted.checkout, promotionDigest: digest(coupon) };
     const signer = selected.selection || coupon ? selectionReview : acceptance;
     const token = terms || selected.selection || coupon ? signer.issuePromotionQuoteAcceptance({ request: accepted, quote: snapshot.quote,
       ...(terms ? { acquisitionTerms: terms } : {}),
@@ -450,6 +450,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       if (inclusive.quote.context) {
         const nextContext = { ...inclusive.quote.context } as Record<string, unknown>;
         delete nextContext.starterRenewalTerms;
+        delete nextContext.promotionDigest;
         delete nextContext.bundleAllocations;
         delete nextContext.taxPostingSnapshot;
         inclusive.quote.context = nextContext as unknown as typeof inclusive.quote.context;
@@ -486,10 +487,12 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
 
 /** The request an acceptance signs: the quote request plus the retained renewal and price-policy facts. */
 function acceptedRequest(request: Request, snapshot: QuoteSnapshot): Request {
+  const promotionDigest = (snapshot.quote.context as { promotionDigest?: string } | undefined)?.promotionDigest;
   const retained = (snapshot.quote.context as { starterRenewalTerms?: RenewalRetainedTerms } | undefined)?.starterRenewalTerms;
   const allocations = (snapshot.quote.context as Partial<BundleContext> | undefined)?.bundleAllocations;
   const groups = (snapshot.quote.context as { renewalGroups?: RenewalGroupPrice[] } | undefined)?.renewalGroups;
-  return { ...request, ...(groups ? { renewalGroups: groups } : {}), ...(allocations ? { bundleEvidence: allocations } : {}), ...(retained ? { renewalPolicy: { minimumPayableMinor: retained.minimumPayableMinor,
+  return { ...request, ...(promotionDigest ? { checkout: { ...request.checkout, promotionDigest } } : {}),
+    ...(groups ? { renewalGroups: groups } : {}), ...(allocations ? { bundleEvidence: allocations } : {}), ...(retained ? { renewalPolicy: { minimumPayableMinor: retained.minimumPayableMinor,
     normalCadenceDays: retained.normalCadenceDays, starterIntervalDays: retained.starterPack!.starterIntervalDays,
     graduationCadenceDays: retained.starterPack!.graduation.cadenceDays, delivery2: retained.starterPack!.delivery2 } } : {}), pricePolicyBasis: snapshot.quote.lines.map(line => {
     const facts = line.catalogFacts;

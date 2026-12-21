@@ -302,14 +302,22 @@ describe('purchase continuation over the neutral starter', () => {
       const accepted = { ...input, expectedTotal: quote.expectedTotal, quoteAcceptance: quote.quoteAcceptance };
       expect(typeof quote.quoteAcceptance).toBe('string');
       expect(await action('checkout.create', { ...accepted, quoteAcceptance: 'stale' })).toMatchObject({ ok: false });
+      const second = { ...input, email: address('other') };
+      const reviewBoth = () => Promise.all([input, second].map(async body => {
+        const review = valueOf(await action('offer.validate', body));
+        expect(review.expectedTotal).toEqual(quote.expectedTotal);
+        expect(typeof review.quoteAcceptance).toBe('string');
+        return review.quoteAcceptance;
+      }));
       await update({ redemption_limit_global: 2 });
+      const changed = await reviewBoth();
       expect(await action('checkout.create', accepted)).toMatchObject({ ok: false });
       await update({ applies_to_payload: { cart_mode: 'one_time', sku: 'other' } });
       expect(await action('offer.validate', input)).toMatchObject({ ok: false });
       await update({ valid_to: '2001-01-01T00:00:00.000Z' });
       expect(await action('checkout.create', accepted)).toMatchObject({ ok: false });
       await update({});
-      const second = { ...input, email: address('other') };
+      const refreshed = await reviewBoth();
       const other = valueOf(await action('offer.validate', second));
       const bodies = [accepted, { ...second, expectedTotal: other.expectedTotal, quoteAcceptance: other.quoteAcceptance }];
       const keys = [randomUUID(), randomUUID()];
@@ -318,6 +326,11 @@ describe('purchase continuation over the neutral starter', () => {
       const won = outcomes.findIndex(item => item.ok);
       const { orderRef: orderId, token } = valueOf(outcomes[won]);
       expect(await action('checkout.create', bodies[won]!, keys[won])).toMatchObject({ ok: true, replayed: true, value: { orderRef: orderId } });
+      expect(refreshed[won]).not.toBe(bodies[won]!.quoteAcceptance);
+      expect(await action('checkout.create', { ...bodies[won], quoteAcceptance: refreshed[won] }, keys[won]))
+        .toMatchObject({ ok: true, replayed: true, value: { orderRef: orderId } });
+      expect(await action('checkout.create', { ...bodies[won], quoteAcceptance: changed[won] }, keys[won]))
+        .toMatchObject({ ok: false, code: 'starter_checkout_changed' });
       expect((await owner!.query(`SELECT c.order_id, c.status, c.amount_off_minor::integer AS saving, o.total_amount_minor::integer AS total,
         (SELECT sum(promotion_discount_allocated_minor)::integer FROM public.commerce_order_items WHERE order_id=o.id) AS allocated
         FROM public.commerce_promotion_claims c JOIN public.commerce_orders o ON o.id=c.order_id WHERE c.promotion_id=$1`, [id])).rows)
