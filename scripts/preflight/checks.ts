@@ -1,7 +1,7 @@
 import { type SpawnOptions } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
 import { env as processEnvironment } from "node:process";
 
 import { findAffectedTests } from "../affected-tests.mjs";
@@ -81,6 +81,14 @@ export async function eslintChanged(changes: readonly Change[], options?: SpawnO
     : { check: "eslint changed", status: "FAIL", detail: `eslint failed on ${files.length} changed file(s)`, notes: tail(result.output) };
 }
 
+function envWithLocalBin(baseEnv: NodeJS.ProcessEnv = processEnvironment, rootDir = process.cwd()): NodeJS.ProcessEnv {
+  const localBin = join(resolve(rootDir), "node_modules", ".bin");
+  const currentPath = baseEnv.PATH ?? "";
+  const entries = currentPath ? currentPath.split(delimiter) : [];
+  if (entries.includes(localBin)) return baseEnv;
+  return { ...baseEnv, PATH: currentPath ? `${localBin}${delimiter}${currentPath}` : localBin };
+}
+
 /**
  * Fast Docker-free, Git-fixture-free inner-loop unit test check.
  * Uses the static depth-1 affected-test graph (~150 ms) instead of `vitest related`
@@ -91,7 +99,7 @@ export async function eslintChanged(changes: readonly Change[], options?: SpawnO
 export async function relatedTests(changes: readonly Change[], built: boolean): Promise<CheckResult> {
   if (!built) return { check: "related tests", status: "SKIP", detail: "package build failed" };
   const changedPaths = changes
-    .filter(({ path, deleted }) => !deleted && !isPostgresTestFile(path))
+    .filter(({ path }) => !isPostgresTestFile(path))
     .map(({ path }) => path);
   if (changedPaths.length === 0) return { check: "related tests", status: "SKIP", detail: "no changed non-postgres files" };
   const graph = (findAffectedTests as unknown as (options: {
@@ -114,8 +122,12 @@ export async function relatedTests(changes: readonly Change[], built: boolean): 
   const result = await executeAsync(
     process.execPath,
     ["scripts/run-vitest.mjs", "--unit", "run", "--passWithNoTests", ...candidates],
+    { env: envWithLocalBin() },
   );
   if (result.code === 0) {
+    if (/\bNo test files found\b/u.test(result.output)) {
+      return { check: "related tests", status: "SKIP", detail: `all ${candidates.length} matched file(s) excluded by fast-unit profile (${result.seconds} s)` };
+    }
     return { check: "related tests", status: "PASS", detail: `${candidates.length} related unit test file(s) passed (${result.seconds} s)` };
   }
   const failedFiles = extractFailedVitestFiles(result.output);

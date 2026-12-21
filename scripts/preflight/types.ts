@@ -47,7 +47,7 @@ export function formatFailureDigest(results: readonly CheckResult[], maxLines = 
   const lines = [`preflight: failure digest (${failed.length} failed check${failed.length === 1 ? "" : "s"}):`];
   for (const result of failed) {
     const firstSignal = (result.notes ?? []).find((note) =>
-      /^\s*(?:FAIL\b|×\s|❯\s|AssertionError:|Error:|TypeError:|error TS\d+)/u.test(note),
+      /^\s*(?:FAIL\b|×\s|❯\s|AssertionError:|Error:|TypeError:)|(?:^|\s)error TS\d+:/u.test(note),
     );
     const suffix = firstSignal ? ` | ${firstSignal.trim().slice(0, 140)}` : "";
     lines.push(`  - ${result.check}: ${result.detail}${suffix}`);

@@ -197,7 +197,8 @@ export function computePackageBuildStatDigest(packageDir, {
       return false;
     }
     if (!st.isFile()) return false;
-    if (st.mtimeMs > maxFileMtimeMs) maxFileMtimeMs = st.mtimeMs;
+    const latestTimestampMs = Math.max(st.mtimeMs, st.ctimeMs);
+    if (latestTimestampMs > maxFileMtimeMs) maxFileMtimeMs = latestTimestampMs;
     hash.update(`${tag}:${st.size}:${st.mtimeMs}:${st.ctimeMs}\0`);
     return true;
   };
@@ -310,9 +311,11 @@ function trySeedPackageBuild(absDir, seedPackageDir, {
   const distDir = join(absDir, "dist");
   const tsbuildinfoPath = join(absDir, TSBUILDINFO_FILENAME);
   const fingerprintPath = join(absDir, BUILD_FINGERPRINT_FILENAME);
+  const statPath = join(absDir, BUILD_STAT_FILENAME);
   if (existsSync(distDir) || existsSync(tsbuildinfoPath) || existsSync(fingerprintPath)) {
     return false;
   }
+  rmSync(statPath, { force: true });
   const seedDistDir = join(absSeed, "dist");
   const seedTsbuildinfo = join(absSeed, TSBUILDINFO_FILENAME);
   const seedFingerprintPath = join(absSeed, BUILD_FINGERPRINT_FILENAME);
@@ -391,7 +394,7 @@ export function buildPackageIncremental(packageDir, options = {}) {
   const tscBin = options.tscBin ?? require.resolve("typescript/bin/tsc");
   const upstreamBuildInfos = options.upstreamBuildInfos ?? [];
   const noCache = options.force === true || (options.env ?? processEnvironment).OPENLUP_PREFLIGHT_NO_CACHE === "1";
-  const nowMs = typeof options.nowMs === "number" ? options.nowMs : Date.now();
+  const nowMs = typeof options.nowMs === "number" && Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
 
   let resetReason = null;
   const distFiles = existsSync(distDir) ? listFilesRecursive(distDir) : [];
