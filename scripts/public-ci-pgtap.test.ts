@@ -7,7 +7,23 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import pins from "../config/ci-postgres-packages.json" with { type: "json" };
 import ciImages from "../config/ci-images.json" with { type: "json" };
-import { ensurePackages, INITDB_ARGS, parseArguments, pgProveArgs, replaySql, selectPackageFiles, SERVER_FLAGS } from "./public-ci-pgtap.mjs";
+import {
+  adapterSqlForTemplateDb,
+  cloneShardDatabasesSql,
+  discoverPgtapTestFiles,
+  ensurePackages,
+  INITDB_ARGS,
+  parseArguments,
+  partitionPgtapTests,
+  PGTAP_SERIAL_TESTS,
+  pgProveArgs,
+  pgProveFilesArgs,
+  replaySql,
+  requiresSerialDatabase,
+  resolvePgtapJobs,
+  selectPackageFiles,
+  SERVER_FLAGS,
+} from "./public-ci-pgtap.mjs";
 
 const directories: string[] = [];
 afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }); });
@@ -202,5 +218,181 @@ else if (stage === "rm" && scenario === "cleanup") fail(1, "stand-in cleanup fai
       removedRunDirectories(directory);
       expect(existsSync(join(directory, ".context/scratch/pgtap"))).toBe(true);
     });
+  });
+});
+
+describe("parallel pgTAP sharding", () => {
+  it("resolves worker counts for CI, local machines, explicit overrides, and refuses invalid values", () => {
+    expect(resolvePgtapJobs({ CI: "true" }, 8)).toBe(2);
+    expect(resolvePgtapJobs({}, 16)).toBe(4);
+    expect(resolvePgtapJobs({}, 4)).toBe(2);
+    expect(resolvePgtapJobs({}, 2)).toBe(2);
+    expect(resolvePgtapJobs({ OPENLUP_PGTAP_JOBS: "1" }, 16)).toBe(1);
+    expect(resolvePgtapJobs({ OPENLUP_PGTAP_JOBS: "4", CI: "true" }, 2)).toBe(4);
+    for (const bad of ["0", "9", "-1", "abc", "2.5"]) {
+      expect(() => resolvePgtapJobs({ OPENLUP_PGTAP_JOBS: bad }, 8)).toThrow(/OPENLUP_PGTAP_JOBS/u);
+    }
+  });
+
+  it("routes explicit serial tests and cluster-global SQL patterns to serial postgres without false positives on string literals", () => {
+    expect(requiresSerialDatabase("SELECT cron.schedule('x', '* * * * *', $$select 1$$);")).toBe(true);
+    expect(requiresSerialDatabase("SELECT count(*) FROM cron.job;")).toBe(true);
+    expect(requiresSerialDatabase("CREATE ROLE probe_role NOLOGIN;")).toBe(true);
+    expect(requiresSerialDatabase("ALTER SYSTEM SET work_mem = '16MB';")).toBe(true);
+    expect(requiresSerialDatabase("SELECT dblink_connect('c', 'dbname=postgres');")).toBe(true);
+    expect(requiresSerialDatabase("-- comment mentioning cron.job and CREATE ROLE\nSELECT 'pg_cron', 'subscription.renewal.cron.v0';")).toBe(false);
+    expect(PGTAP_SERIAL_TESTS).toContain("unschedule_retired_dhl_tracking_cron_test.sql");
+    expect(PGTAP_SERIAL_TESTS).toContain("unschedule_retired_legacy_email_crons_test.sql");
+    expect(PGTAP_SERIAL_TESTS).toContain("magic_link_limiter_execute_boundary_test.sql");
+  });
+
+  it("partitions every real repository pgTAP test file with exact completeness and zero duplicates", () => {
+    const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+    const testsDir = join(ROOT, "supabase/tests");
+    const files = discoverPgtapTestFiles(testsDir);
+    expect(files.length).toBeGreaterThanOrEqual(230);
+    const contentByFile = new Map(files.map((file) => [file, readFileSync(join(testsDir, file), "utf8")]));
+    const sizeByFile = new Map(files.map((file) => [file, Buffer.byteLength(contentByFile.get(file)!)]));
+
+    const serialPlan = partitionPgtapTests(files, 1, { contentByFile, sizeByFile });
+    expect(serialPlan.mode).toBe("serial");
+    expect(serialPlan.serial).toEqual(files);
+    expect(serialPlan.shards).toEqual([]);
+
+    const plan = partitionPgtapTests(files, 4, { contentByFile, sizeByFile });
+    expect(plan.mode).toBe("parallel");
+    expect(plan.total).toBe(files.length);
+    expect(plan.shards).toHaveLength(4);
+    expect(plan.serial).toEqual([...PGTAP_SERIAL_TESTS].sort());
+    const combined = [...plan.serial, ...plan.shards.flatMap((shard) => shard.files)].sort();
+    expect(combined).toEqual(files);
+    expect(new Set(combined).size).toBe(files.length);
+
+    expect(() => partitionPgtapTests(["a.sql", "a.sql"], 2)).toThrow(/Duplicate pgTAP/u);
+    expect(pgProveFilesArgs(["/work/tests/a.sql", "/work/tests/b.sql"])).toEqual(["pg_prove", "--verbose", "/work/tests/a.sql", "/work/tests/b.sql"]);
+  });
+
+  it("generates validated template-clone SQL and strips pg_cron cleanly for template replay", () => {
+    expect(cloneShardDatabasesSql([{ database: "pgtap_shard_1" }, { database: "pgtap_shard_2" }])).toBe(
+      "CREATE DATABASE pgtap_shard_1 WITH TEMPLATE pgtap_template OWNER postgres STRATEGY FILE_COPY;\n"
+      + "CREATE DATABASE pgtap_shard_2 WITH TEMPLATE pgtap_template OWNER postgres STRATEGY FILE_COPY;",
+    );
+    expect(() => cloneShardDatabasesSql([{ database: "bad; DROP TABLE x" }])).toThrow(/Invalid pgTAP shard database/u);
+
+    const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+    const realAdapter = readFileSync(join(ROOT, "tests/postgres/managed-compat/supabase.sql"), "utf8");
+    const rewritten = adapterSqlForTemplateDb(realAdapter);
+    expect(rewritten).toContain("ALTER DATABASE pgtap_template OWNER TO postgres;");
+    expect(rewritten).not.toContain("CREATE EXTENSION IF NOT EXISTS pg_cron");
+    expect(() => adapterSqlForTemplateDb("CREATE EXTENSION IF NOT EXISTS pg_cron;")).toThrow(/failed to strip pg_cron/u);
+  });
+
+  it("clones template shards, runs shards and primary lane in parallel, propagates failures, and cleans up container", () => {
+    const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+    const scratch = join(ROOT, ".context/scratch");
+    mkdirSync(scratch, { recursive: true });
+    const directory = mkdtempSync(join(scratch, "pgtap-parallel-lifecycle-"));
+    try {
+      writeFileSync(join(directory, "package.json"), '{"type":"commonjs"}\n');
+      for (const folder of ["scripts/public-reference", "config", "supabase/migrations", "supabase/tests", "tests/postgres/managed-compat", "bin", "debs"]) {
+        mkdirSync(join(directory, folder), { recursive: true });
+      }
+      for (const file of ["public-ci-pgtap.mjs", "ci-image-pull.mjs", "ci-image-mirror.mjs", "disposable-docker.mjs", "pgtap-parity.mjs"]) {
+        writeFileSync(join(directory, "scripts", file), readFileSync(join(ROOT, "scripts", file)));
+      }
+      writeFileSync(join(directory, "config/ci-images.json"), readFileSync(join(ROOT, "config/ci-images.json")));
+      const packages = structuredClone(pins);
+      for (const pin of packages.packages) {
+        for (const file of Object.values(pin.files) as Array<{ path: string; sha256: string }>) {
+          const bytes = `synthetic ${file.path}`;
+          file.sha256 = sha(bytes);
+          writeFileSync(join(directory, "debs", file.path.split("/").at(-1)!), bytes);
+        }
+      }
+      writeFileSync(join(directory, "config/ci-postgres-packages.json"), JSON.stringify(packages));
+      writeFileSync(join(directory, "tests/postgres/managed-compat/supabase.sql"), "ALTER DATABASE postgres OWNER TO postgres;\n");
+      writeFileSync(join(directory, "scripts/public-reference/subscription-prereqs.sql"), "SELECT 'prerequisites';\n");
+      const baseline = "00000000000000_platform_schema_baseline.sql";
+      const baselineBytes = "SELECT 'baseline';\n";
+      writeFileSync(join(directory, "supabase/migrations", baseline), baselineBytes);
+      writeFileSync(join(directory, "supabase/tests/a_test.sql"), "BEGIN; SELECT 1; ROLLBACK;\n");
+      writeFileSync(join(directory, "supabase/tests/b_test.sql"), "BEGIN; SELECT 2; ROLLBACK;\n");
+      writeFileSync(join(directory, "supabase/tests/c_test.sql"), "BEGIN; SELECT 3; ROLLBACK;\n");
+      writeFileSync(join(directory, "supabase/tests/unschedule_retired_dhl_tracking_cron_test.sql"), "BEGIN; SELECT count(*) FROM cron.job; ROLLBACK;\n");
+
+      const standIn = `#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+const command = path.basename(process.argv[1]);
+const args = process.argv.slice(2);
+const env = Reflect.get(process, "env");
+const input = args.includes("-i") ? fs.readFileSync(0, "utf8") : "";
+fs.appendFileSync(env.PGTAP_STAND_IN_LOG, JSON.stringify({ command, args, input }) + "\\n");
+if (command === "git") process.stdout.write(JSON.parse(env.PGTAP_STAND_IN_INVENTORY));
+else if (args[0] === "info") process.stdout.write("x86_64\\n");
+else if (args[0] === "image") process.stdout.write(JSON.stringify([args[2]]));
+else if (args[0] === "run") process.stdout.write("container-id\\n");
+else if (args.includes("-Atq")) process.stdout.write("section\\titem\\u001e");
+else if (args.includes("pg_prove")) {
+  const db = args.find((a) => a.startsWith("PGDATABASE=")) || "";
+  process.stdout.write(db + " ok\\n");
+  if (env.PGTAP_FAIL_DB && db === "PGDATABASE=" + env.PGTAP_FAIL_DB) process.exit(1);
+}
+`;
+      for (const cmd of ["git", "docker"]) {
+        writeFileSync(join(directory, "bin", cmd), standIn);
+        chmodSync(join(directory, "bin", cmd), 0o755);
+      }
+      const inventory = `100644 blob ${createHash("sha1").update(`blob ${Buffer.byteLength(baselineBytes)}\0`).update(baselineBytes).digest("hex")}\tsupabase/migrations/${baseline}\0`;
+      const log = join(directory, "calls.jsonl");
+      writeFileSync(log, "");
+
+      const passRun = spawnSync(process.execPath, [join(directory, "scripts/public-ci-pgtap.mjs")], {
+        cwd: directory,
+        encoding: "utf8",
+        timeout: 25_000,
+        env: {
+          PATH: join(directory, "bin"),
+          OPENLUP_PGTAP_DEB_CACHE: join(directory, "debs"),
+          OPENLUP_PGTAP_JOBS: "2",
+          PGTAP_STAND_IN_LOG: log,
+          PGTAP_STAND_IN_INVENTORY: JSON.stringify(inventory),
+        },
+      });
+      expect(passRun.status, passRun.stderr).toBe(0);
+      const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { command: string; args: string[]; input: string });
+      expect(calls.some((c) => c.input.includes("CREATE DATABASE pgtap_template;"))).toBe(true);
+      expect(calls.some((c) => c.input.includes("CREATE DATABASE pgtap_shard_1 WITH TEMPLATE pgtap_template OWNER postgres STRATEGY FILE_COPY;"))).toBe(true);
+      expect(calls.some((c) => c.input.includes("CREATE DATABASE pgtap_shard_2 WITH TEMPLATE pgtap_template OWNER postgres STRATEGY FILE_COPY;"))).toBe(true);
+      const proveCalls = calls.filter((c) => c.args.includes("pg_prove"));
+      expect(proveCalls).toHaveLength(3);
+      expect(proveCalls.map((c) => c.args.find((a) => a.startsWith("PGDATABASE="))).sort()).toEqual([
+        "PGDATABASE=pgtap_shard_1",
+        "PGDATABASE=pgtap_shard_2",
+        "PGDATABASE=postgres",
+      ]);
+      expect(calls.at(-1)!.args[0]).toBe("rm");
+
+      // Failure on any shard must return non-zero and still remove the container.
+      writeFileSync(log, "");
+      const failRun = spawnSync(process.execPath, [join(directory, "scripts/public-ci-pgtap.mjs")], {
+        cwd: directory,
+        encoding: "utf8",
+        timeout: 25_000,
+        env: {
+          PATH: join(directory, "bin"),
+          OPENLUP_PGTAP_DEB_CACHE: join(directory, "debs"),
+          OPENLUP_PGTAP_JOBS: "2",
+          PGTAP_FAIL_DB: "pgtap_shard_2",
+          PGTAP_STAND_IN_LOG: log,
+          PGTAP_STAND_IN_INVENTORY: JSON.stringify(inventory),
+        },
+      });
+      expect(failRun.status).toBe(1);
+      const failCalls = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { args: string[] });
+      expect(failCalls.at(-1)!.args[0]).toBe("rm");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });
