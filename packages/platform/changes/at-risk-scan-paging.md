@@ -14,5 +14,6 @@ continues past skipped rows until the run made `limit` attempts. Only
 `service_role` may execute the new function. The existing
 `dunning_lifecycle_scan_at_risk_service(integer,integer,integer)` is unchanged.
 
-Migration: Native installations apply `20261219231808_at_risk_scan_page.sql`.
-It only adds the function.
+Migration: Apply `20261219231808_at_risk_scan_page.sql` before deploying the
+updated package; the updated lifecycle runner calls the new function. The
+forward only adds the function.

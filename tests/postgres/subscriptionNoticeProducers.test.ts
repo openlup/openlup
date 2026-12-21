@@ -926,6 +926,29 @@ for (const generation of ["legacy", "qualified-v2"] as const) describe(`notice p
       WHERE n.subscription_id=$1 AND n.event_type='subscription.notice.at_risk' AND r.state='accepted'`, [id])).rows[0].count);
     expect([await accepted(first.id), await accepted(second.id)]).toEqual([1, 1]);
   }, 30000);
+  it("stops at the run limit mid-page on a later page after skipping an already warned row", async () => {
+    const first = await subscription("method_missing", "active", 3);
+    await admin.query("INSERT INTO public.communication_delivery_controls(control_key,enabled) VALUES('subscription-renewal-at-risk',true) ON CONFLICT(control_key) DO UPDATE SET enabled=true");
+    const bound: { id: string; kind: string; key: string }[] = [];
+    await dispatchCaptured(first, bound);
+    const later = [await subscription("method_missing", "active", 4), await subscription("method_missing", "active", 4),
+      await subscription("method_missing", "active", 4)];
+    await admin.query("UPDATE public.subscriptions SET next_cycle_at=now()+make_interval(days=>4,hours=>o.n::integer) FROM unnest($1::uuid[]) WITH ORDINALITY o(id,n) WHERE subscriptions.id=o.id",
+      [later.map(row => row.id)]);
+    // Pages of two: the warned row and the first later one, then the second and
+    // third later ones; the cap of two attempts falls before the third.
+    await dispatchCaptured(first, bound, false, 2, [first.id, ...later.map(row => row.id)]);
+    const accepted = async (id: string) => Number((await admin.query(`SELECT count(*) FROM (${noticeHistory}) n
+      JOIN public.transactional_delivery_receipts r ON r.idempotency_key='subscription-notice:event:'||n.id::text
+      WHERE n.subscription_id=$1 AND n.event_type='subscription.notice.at_risk' AND r.state='accepted'`, [id])).rows[0].count);
+    expect([await accepted(first.id), ...await Promise.all(later.map(row => accepted(row.id)))]).toEqual([1, 1, 1, 0]);
+  }, 30000);
+  it("clamps the at-risk page limit to between 1 and 100 rows", async () => {
+    for (let i = 0; i < 101; i++) await subscription("method_missing", "active", 4);
+    const rows = async (limit: number | null) => (await runtime.query(
+      "SELECT * FROM public.dunning_lifecycle_scan_at_risk_page_service(2,5,$1,NULL,NULL)", [limit])).rows.length;
+    expect([await rows(0), await rows(null), await rows(1000)]).toEqual([1, 1, 100]);
+  }, 60000);
   it("isolates retained disabled at-risk outcome keys and includes their day in the permanent cap", async () => {
     const s = await subscription("method_missing", "active", 3);
     const day = (await admin.query("SELECT to_char(next_cycle_at AT TIME ZONE 'UTC','YYYY-MM-DD') AS day FROM public.subscriptions WHERE id=$1", [s.id])).rows[0].day;

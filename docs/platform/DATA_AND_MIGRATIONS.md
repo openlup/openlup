@@ -312,12 +312,14 @@ Operator controls need no seeded rows: absence enables a notice, and the existin
 setter upserts explicit choices. Configured controls or notification recipients
 remain outside the current connected-store transfer profile and refuse capture;
 this existing limitation is not changed by the notice suffix.
-The installed at-risk implementation retains its owner-only EXECUTE ACL. Runtime
-reads use the service-only `dunning_lifecycle_scan_at_risk_service(integer,integer,integer)`
-STABLE definer, pinned to `pg_catalog, pg_temp`, which delegates to that implementation.
-The lifecycle runner pages instead through the service-only
-`dunning_lifecycle_scan_at_risk_page_service(integer,integer,integer,timestamptz,uuid)`,
-which removes open dunning cases before its `(next_cycle_at, id)` keyset limit.
+The installed at-risk implementation retains its owner-only EXECUTE ACL. The
+service-only `dunning_lifecycle_scan_at_risk_service(integer,integer,integer)`
+STABLE definer, pinned to `pg_catalog, pg_temp`, delegates to that implementation
+and is kept unchanged for direct callers. The platform lifecycle runner reads
+instead the service-only
+`dunning_lifecycle_scan_at_risk_page_service(integer,integer,integer,timestamptz,uuid)`
+from forward `20261219231808`; it removes open dunning cases before its
+`(next_cycle_at, id)` keyset limit.
 No existing function ACL or table privilege is widened by this entry.
 
 The package-editor forward adds an opaque nullable object constraint on
