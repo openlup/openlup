@@ -2,29 +2,37 @@
 
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { relative, resolve, sep } from "node:path";
+import path from "node:path";
 import { env as processEnvironment } from "node:process";
+import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 
-const REPOSITORY_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
+const REPOSITORY_ROOT = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 
 export const PUBLIC_REFERENCE_TARGETS = [
   { label: "client", target: "public-reference" },
   { label: "ssr", target: "public-reference-ssr" },
 ];
 
-function isOverlappingDir(a, b) {
+const SIGNAL_EXIT_CODES = {
+  SIGINT: 130,
+  SIGTERM: 143,
+};
+
+function isOverlappingDir(a, b, pathApi = path) {
   if (a === b) return true;
-  const relAB = relative(a, b);
-  if (relAB === "" || (!relAB.startsWith(`..${sep}`) && relAB !== "..")) return true;
-  const relBA = relative(b, a);
-  return relBA === "" || (!relBA.startsWith(`..${sep}`) && relBA !== "..");
+  const relAB = pathApi.relative(a, b);
+  if (relAB === "" || (!pathApi.isAbsolute(relAB) && !relAB.startsWith(`..${pathApi.sep}`) && relAB !== "..")) {
+    return true;
+  }
+  const relBA = pathApi.relative(b, a);
+  return relBA === "" || (!pathApi.isAbsolute(relBA) && !relBA.startsWith(`..${pathApi.sep}`) && relBA !== "..");
 }
 
-export function assertDisjointOutDirs(rootDir, env) {
-  const clientDir = resolve(rootDir, env.OPENLUP_BUILD_OUT_DIR || "dist");
-  const ssrDir = resolve(rootDir, env.OPENLUP_SSR_OUT_DIR || "dist-public-reference-ssr");
-  if (isOverlappingDir(clientDir, ssrDir)) {
+export function assertDisjointOutDirs(rootDir, env, pathApi = path) {
+  const clientDir = pathApi.resolve(rootDir, env.OPENLUP_BUILD_OUT_DIR ?? "dist");
+  const ssrDir = pathApi.resolve(rootDir, env.OPENLUP_SSR_OUT_DIR ?? "dist-public-reference-ssr");
+  if (isOverlappingDir(clientDir, ssrDir, pathApi)) {
     throw new Error(
       `Public reference client (${clientDir}) and SSR (${ssrDir}) output directories must be disjoint for parallel builds.`,
     );
@@ -33,7 +41,7 @@ export function assertDisjointOutDirs(rootDir, env) {
 }
 
 export function resolveViteBin(rootDir) {
-  const viteBin = resolve(rootDir, "node_modules", "vite", "bin", "vite.js");
+  const viteBin = path.resolve(rootDir, "node_modules", "vite", "bin", "vite.js");
   if (!existsSync(viteBin)) {
     throw new Error(`Missing Vite CLI at ${viteBin}. Run npm ci before building.`);
   }
@@ -62,9 +70,9 @@ export async function runPublicReferenceBundles({
   let aborted = false;
   let firstFailureCode = null;
 
-  const terminateOthers = (exceptChild, signal = "SIGTERM") => {
+  const terminateRunning = (exceptChild, signal = "SIGTERM", { forceForward = false } = {}) => {
     for (const child of running) {
-      if (child !== exceptChild && !child.killed) {
+      if (child !== exceptChild && (forceForward || !child.killed)) {
         try {
           child.kill(signal);
         } catch {
@@ -76,7 +84,8 @@ export async function runPublicReferenceBundles({
 
   const onParentSignal = (signal) => {
     aborted = true;
-    terminateOthers(null, signal);
+    firstFailureCode ??= SIGNAL_EXIT_CODES[signal] ?? 1;
+    terminateRunning(null, signal, { forceForward: true });
   };
 
   const signals = ["SIGINT", "SIGTERM"];
@@ -88,43 +97,54 @@ export async function runPublicReferenceBundles({
     const runs = PUBLIC_REFERENCE_TARGETS.map(({ label, target }) => {
       return new Promise((resolveRun) => {
         const childEnv = { ...env, OPENLUP_BUILD_TARGET: target };
-        const child = spawnImpl(nodePath, [viteBin, "build", "--configLoader", "native"], {
-          cwd: rootDir,
-          env: childEnv,
-          stdio: ["ignore", "pipe", "pipe"],
-        });
-        running.add(child);
-
+        const outDecoder = new StringDecoder("utf8");
+        const errDecoder = new StringDecoder("utf8");
         let out = "";
         let err = "";
-        child.stdout?.on("data", (chunk) => {
-          out += chunk.toString();
-        });
-        child.stderr?.on("data", (chunk) => {
-          err += chunk.toString();
-        });
-
+        let child = null;
         let settled = false;
+
         const finish = (code, signal, error) => {
           if (settled) return;
           settled = true;
-          running.delete(child);
-          const exitCode = error ? 1 : (code ?? (signal ? 1 : 0));
+          if (child) running.delete(child);
+          out += outDecoder.end();
+          err += errDecoder.end();
+          const exitCode = error ? 1 : (code ?? (signal ? (SIGNAL_EXIT_CODES[signal] ?? 1) : 0));
           if (exitCode !== 0 && !aborted) {
             aborted = true;
-            firstFailureCode = exitCode;
-            terminateOthers(child, "SIGTERM");
+            firstFailureCode ??= exitCode;
+            terminateRunning(child, "SIGTERM");
           }
+          const errorMessage = error instanceof Error ? error.message : error ? String(error) : "";
           resolveRun({
             label,
             target,
             exitCode,
             signal: signal ?? null,
             stdout: out,
-            stderr: error ? `${err}${err && !err.endsWith("\n") ? "\n" : ""}${error.message}\n` : err,
+            stderr: errorMessage ? `${err}${err && !err.endsWith("\n") ? "\n" : ""}${errorMessage}\n` : err,
           });
         };
 
+        try {
+          child = spawnImpl(nodePath, [viteBin, "build", "--configLoader", "native"], {
+            cwd: rootDir,
+            env: childEnv,
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+        } catch (error) {
+          finish(1, null, error);
+          return;
+        }
+
+        running.add(child);
+        child.stdout?.on("data", (chunk) => {
+          out += typeof chunk === "string" ? chunk : outDecoder.write(chunk);
+        });
+        child.stderr?.on("data", (chunk) => {
+          err += typeof chunk === "string" ? chunk : errDecoder.write(chunk);
+        });
         child.on("error", (error) => finish(1, null, error));
         child.on("close", (code, signal) => finish(code, signal, null));
       });
@@ -148,7 +168,7 @@ export async function runPublicReferenceBundles({
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   runPublicReferenceBundles().then(
     ({ exitCode }) => {
       process.exitCode = exitCode;
