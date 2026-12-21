@@ -282,8 +282,15 @@ export function migrateStarterOwned(app: string, target: string, from: ReturnTyp
     const candidate = readFileSync(join(target, starterAgentGuide), "utf8");
     if (previous !== candidate) stage(starterAgentGuide, candidate, previous);
   }
-  // The factor migration starts after 1.2.0. Synthetic starters can omit the catalogue.
   const catalogue = "owned/catalogue.ts";
+  // The size axis is optional. Only the pristine proof opts into the new declaration.
+  if (pristine && from.version === "1.16.0" && to.version !== from.version
+    && existsSync(join(app, catalogue)) && existsSync(join(target, catalogue))) {
+    const previous = readFileSync(join(app, catalogue), "utf8");
+    const next = readFileSync(join(target, catalogue), "utf8");
+    if (previous !== next) stage(catalogue, next, previous);
+  }
+  // The factor migration starts after 1.2.0. Synthetic starters can omit the catalogue.
   if (["1.1.0", "1.2.0"].includes(from.version) && !["1.0.0", "1.1.0", "1.2.0"].includes(to.version)
     && existsSync(join(target, catalogue))) {
     writeFileSync(join(app, catalogue), readFileSync(join(target, catalogue)));

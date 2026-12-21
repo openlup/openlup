@@ -1311,6 +1311,34 @@ it("preserves the actual 1.3.0 catalogue and customized JSON through apply, then
   proveStarterCatalogueWrappers(app, target, to.files["package.json"]);
 });
 
+it.each([true, false])("opts into starter catalogue sizes after 1.16.0, pristine=%s", pristine => {
+  const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
+  const path = "owned/catalogue.ts";
+  const previous = execFileSync("git", ["show", `openlup-core-v1.16.0:examples/neutral-store/${path}`], { encoding: "utf8" });
+  const next = readFileSync(resolve("examples/neutral-store", path), "utf8");
+  const local = pristine ? previous : previous.replace("title_required", "adopter_title_required");
+  write(path, local);
+  candidate(path, next);
+  const from = starterUpgradeSnapshot(app, "1.16.0"), to = starterUpgradeSnapshot(target, "999999.0.0");
+  const replace = () => migrateStarterOwned(app, target, from, to, pristine, (file, content, before) => {
+    expect(file).toBe(path);
+    expect(before).toBe(previous);
+    write(file, content);
+  });
+  replace();
+  replace();
+  expect(readFileSync(join(app, path), "utf8")).toBe(pristine ? next : local);
+  expect(from.files[path]).toBeUndefined();
+  expect(to.files[path]).toBeUndefined();
+  if (!pristine) {
+    write("released-catalogue.ts", previous);
+    const merged = execFileSync("git", ["merge-file", "-p", join(app, path), join(app, "released-catalogue.ts"),
+      join(target, path)], { encoding: "utf8" });
+    expect(merged).toBe(next.replace("title_required", "adopter_title_required"));
+  }
+  expect(next).toContain("attributeKey: 'size'");
+});
+
 it("migrates the pristine catalogue after the 1.2.0 starter release", () => {
   const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
   const path = "owned/catalogue.ts", pack = "owned/catalogue.json";
