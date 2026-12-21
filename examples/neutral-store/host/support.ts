@@ -20,18 +20,33 @@ async function transaction(pool: Pool, work: (db: PoolClient) => Promise<ActionR
   } finally { db.release(); }
 }
 
-async function receipts(db: PoolClient, customer: string | null, id?: string) {
-  const rows = (await db.query(`SELECT r.id AS "requestId", r.kind, r.entity_id AS "entityId",
-    r.occurred_at, coalesce(d.kind,'pending') AS status,
+const pageSize = 100;
+type Cursor = { decided: boolean; requestedAt: string; requestId: string };
+
+// Keyset order: pending first, then newest first, with the id breaking timestamp ties.
+// Only a paged (operator) list returns a cursor; customer replies keep next null.
+async function receipts(db: PoolClient, customer: string | null, id?: string, page?: { after?: Cursor | undefined }) {
+  const after = page?.after;
+  const rows = (await db.query(`SELECT * FROM (SELECT r.id AS "requestId", r.kind, r.entity_id AS "entityId",
+    r.occurred_at, coalesce(d.kind,'pending') AS status, d.id IS NOT NULL AS decided,
+    to_char(r.occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS position,
     CASE WHEN d.id IS NULL THEN 'customer' ELSE 'operator' END AS actor
     FROM public.customer_support_receipts() r LEFT JOIN public.customer_support_receipts() d
       ON d.client_id=r.client_id AND d.entity_id=r.id AND d.kind IN ('forwarded','declined')
     WHERE r.kind IN ('invoice','address','export','erasure')
-      AND ($1::uuid IS NULL OR r.client_id=$1) AND ($2::uuid IS NULL OR r.id=$2)
-    ORDER BY d.id IS NULL DESC, r.occurred_at DESC, r.id LIMIT 100`, [customer, id ?? null])).rows;
+      AND ($1::uuid IS NULL OR r.client_id=$1) AND ($2::uuid IS NULL OR r.id=$2)) q
+    WHERE $3::boolean IS NULL OR q.decided > $3
+      OR (q.decided = $3 AND (q.occurred_at < $4::timestamptz
+        OR (q.occurred_at = $4::timestamptz AND q."requestId" < $5::uuid)))
+    ORDER BY q.decided, q.occurred_at DESC, q."requestId" DESC LIMIT ${pageSize + 1}`,
+  [customer, id ?? null, after?.decided ?? null, after?.requestedAt ?? null, after?.requestId ?? null])).rows;
   if (id && !rows.length) return refused('starter_support_not_found');
-  return { ok: true as const, value: supportResult.parse({ requests: rows.map(({ occurred_at, ...row }) =>
-    ({ ...row, requestedAt: occurred_at.toISOString() })) }) };
+  const shown = rows.slice(0, pageSize), last = shown.at(-1);
+  const next = page && rows.length > pageSize && last
+    ? { decided: last.decided, requestedAt: last.position, requestId: last.requestId } : null;
+  return { ok: true as const, value: supportResult.parse({ next, requests: shown.map(row => ({
+    requestId: row.requestId, kind: row.kind, entityId: row.entityId, requestedAt: row.occurred_at.toISOString(),
+    status: row.status, actor: row.actor })) }) };
 }
 
 // Replay against the durable receipt even after review or a later dispatch.
@@ -84,9 +99,10 @@ export function operatorSupport(pool: Pool, authorize: (context: ActionContext) 
     if (!actor) return refused('operator_required');
     const parsed = operatorSupportInput.safeParse(payload);
     if (!parsed.success) return refused('starter_input_invalid');
-    const { action, requestId } = parsed.data;
+    const input = parsed.data;
+    if (input.action === 'list') return transaction(pool, db => receipts(db, null, input.requestId, { after: input.after }));
+    const { action, requestId } = input;
     return transaction(pool, async db => {
-      if (action === 'list') return receipts(db, null, requestId);
       await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['starter.review:' + requestId.toLowerCase()]);
       const row = (await db.query(`SELECT r.client_id, c.principal_id, d.kind AS outcome
         FROM public.customer_support_receipts() r JOIN public.clients c ON c.id=r.client_id

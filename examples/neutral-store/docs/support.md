@@ -22,7 +22,9 @@ pending first. Staff can look up an older reference directly.
 
 ## Review a request
 
-Sign in as an admin. Open Privacy and search by reference. Check the original
+Sign in as an admin. Open Privacy. The queue shows 100 requests at a time,
+pending first and then newest first. Select **Load more** for the next page.
+Search by reference to open one request. Check the original
 document or order in the authorized system. Use a verified contact channel
 for any missing details. Recheck shipment status before changing delivery.
 Record a handoff only after forwarding to the responsible team. Record a
