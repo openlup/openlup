@@ -11873,8 +11873,22 @@
         "dataStatements": []
       },
       {
+        "row": "canonical-customer-email-parity",
+        "path": "db/platform/migrations/20261219231805_canonical_customer_email_parity.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.commerce_canonical_customer_email(text)",
+            "beforeSha256": "63fb2454190f57c542cc6a64210377e43f069b381896749021fc3aa1b30941a1",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
         "row": "retry-reason-success-first",
-        "path": "db/platform/migrations/20261219231805_retry_reason_success_first.sql",
+        "path": "db/platform/migrations/20261219231806_retry_reason_success_first.sql",
         "replacedFunctions": [
           {
             "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
@@ -18153,7 +18167,18 @@
       ]
     },
     {
-      "path": "db/platform/migrations/20261219231805_retry_reason_success_first.sql",
+      "path": "db/platform/migrations/20261219231805_canonical_customer_email_parity.sql",
+      "sha256": "359cfe06a9de14cd674f8b8db99958dc7fd313063653138429712c7394fb0e68",
+      "functions": [
+        {
+          "signature": "public.commerce_canonical_customer_email(text)",
+          "beforeSha256": "63fb2454190f57c542cc6a64210377e43f069b381896749021fc3aa1b30941a1",
+          "afterSha256": "7706e5f89e3bbf9978dfbb793565880ebb9c7e90cbc60176b4620dedbe90ee9e"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231806_retry_reason_success_first.sql",
       "sha256": "3887a44ec04f7768e90b23732b51ddeadbc4fc41de06ce3caded9da20609cba0",
       "functions": [
         {
