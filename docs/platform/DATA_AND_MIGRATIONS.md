@@ -2753,6 +2753,16 @@ Inspect the original payment and reconcile missing or conflicting evidence
 through the payment owner before trying a new price. Never change account
 qualification to work around an unresolved payment.
 
+A sandbox renewal can pass with the original gross agreement and a
+`native.purchase-renewal.v2` snapshot. The guard checks the activation,
+registered authorization, frozen lines and shipping, paid cycle, settlement
+and subscription receipt against one operation. Both the sandbox observation
+and the terminal success must name its acknowledged attempt. A sibling with
+the same amount cannot supply that evidence. Edited templates, acquisition
+discounts, retries and net renewals remain outside this proof. See the
+[renewal guard](../../db/platform/migrations/20261219231820_renewal_price_guard.sql)
+and its [sibling test](../../tests/postgres/neutralStoreRenewal.test.ts).
+
 An unsupported stored policy pair still raises
 `catalog_price_setup_native_order_policy_pair_unverified` first. An
 incomplete order with a claim raises
@@ -2763,7 +2773,7 @@ recheck. Other incomplete V2 orders raise
 `catalog_price_setup_native_order_guard_unverified`. Remaining incomplete
 orders raise `catalog_price_setup_native_order_admission_unverified`. Recheck
 after unresolved orders age past the inclusive 24-hour window. Unqualified provider
-captures, renewals, recovery replacements, unbound drafts, subscriptions without
+captures, unverified renewals, recovery replacements, unbound drafts, subscriptions without
 either form of proof, legacy-pair subscriptions and refunded orders keep
 their hard refusals during that window.
 

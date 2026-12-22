@@ -1214,9 +1214,13 @@
       {
         "file": "db/platform/migrations/20261219231819_provider_price_guard.sql",
         "sha256": "57d3f8b82d9984ba081ff4cecc71ebef6937270d8cd4c4532955efa8257c6ceb"
+      },
+      {
+        "file": "db/platform/migrations/20261219231820_renewal_price_guard.sql",
+        "sha256": "3408f1c20389d56d0ee7ec366a83e071288b6cdd0d795cc331b24e4a8b3e21a3"
       }
     ],
-    "objectInventorySha256": "fa475d75a279f33883c702adee7abe3e06c9798c4ce8afc9591084cda228371f",
+    "objectInventorySha256": "aca8d72f018c2c75856e4a53ce5f25f2a895f0a222327781f5a7870e9afe509d",
     "qualified": {
       "baseline": {
         "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2454,14 +2458,18 @@
         {
           "file": "db/platform/migrations/20261219231819_provider_price_guard.sql",
           "sha256": "57d3f8b82d9984ba081ff4cecc71ebef6937270d8cd4c4532955efa8257c6ceb"
+        },
+        {
+          "file": "db/platform/migrations/20261219231820_renewal_price_guard.sql",
+          "sha256": "3408f1c20389d56d0ee7ec366a83e071288b6cdd0d795cc331b24e4a8b3e21a3"
         }
       ],
       "objectInventorySha256": {
         "bootstrapMigrator": {
-          "withRestore": "7a99a00e74c34392667109fbd6642646ab31345c046077ef64e7657f88368133"
+          "withRestore": "3c67b65390b0a91ff4ab2014111c91d1d195d356b0f947a5b002837d1c1d57bf"
         },
         "separateMigrator": {
-          "withRestore": "9650529b635c9efb2bb945f0e70ab830f53250a29a433ede9c410d61e4af1017"
+          "withRestore": "f08d8e99b9dc6bf019d857cc1643683efbf798685d753492102ff940e362d7ed"
         }
       }
     },
@@ -3694,11 +3702,15 @@
         {
           "file": "db/platform/migrations/20261219231819_provider_price_guard.sql",
           "sha256": "57d3f8b82d9984ba081ff4cecc71ebef6937270d8cd4c4532955efa8257c6ceb"
+        },
+        {
+          "file": "db/platform/migrations/20261219231820_renewal_price_guard.sql",
+          "sha256": "3408f1c20389d56d0ee7ec366a83e071288b6cdd0d795cc331b24e4a8b3e21a3"
         }
       ],
       "objectInventorySha256": {
-        "installerManaged": "c1fa25b1618b4a516f067d74028498f8561d3abf284b8ee9d31d684c9e980454",
-        "operatorProvisioned": "acb3cb272b90feceee999b8e4ced44bbaae1aee51777c9757c63465b5633ff83"
+        "installerManaged": "f5b51a6cc50d58d62d33cf612eb7acc712eff3e07bb007d5bbf30a6a23342b71",
+        "operatorProvisioned": "a9165f052e97f954ea592be787774881bacf03ea0c542e79449217d973f19af0"
       }
     }
   },
@@ -5217,6 +5229,11 @@
       "file": "20261219231819_provider_price_guard.sql",
       "source": "db/platform/migrations/20261219231819_provider_price_guard.sql",
       "sha256": "57d3f8b82d9984ba081ff4cecc71ebef6937270d8cd4c4532955efa8257c6ceb"
+    },
+    {
+      "file": "20261219231820_renewal_price_guard.sql",
+      "source": "db/platform/migrations/20261219231820_renewal_price_guard.sql",
+      "sha256": "3408f1c20389d56d0ee7ec366a83e071288b6cdd0d795cc331b24e4a8b3e21a3"
     },
     {
       "file": "q2_00000000000000_platform_baseline.sql",
