@@ -12,8 +12,6 @@ import { demoConfigurations, demoStorefrontProof } from './fixtures/demo-store.t
 const root = fileURLToPath(new URL('../', import.meta.url));
 const changes = fileURLToPath(new URL('./fixtures/changed-store/', import.meta.url));
 const run = promisify(execFile);
-// These files still read the first owned configuration.
-const awaitingDemoStore = new Set(['test/acquisition-quote.test.ts', 'test/checkout-flow.test.ts', 'test/quote-acceptance.test.ts']);
 
 test('the demo store fixture matches the shipped configuration and proof file', async () => {
   assert.deepEqual(demoConfigurations, configurations);
@@ -36,8 +34,7 @@ test('a store with its own brand, US prices and products passes its suite withou
   }
 
   await run('npm', ['run', 'typecheck'], options);
-  const files = globSync('**/*.test.{ts,mjs,cjs}', { cwd: target, exclude: ['node_modules/**', '.context/**'] })
-    .filter(path => !awaitingDemoStore.has(path));
+  const files = globSync('**/*.test.{ts,mjs,cjs}', { cwd: target, exclude: ['node_modules/**', '.context/**'] });
   const suite = await run(process.execPath, ['--experimental-strip-types', '--test', '--test-reporter=tap', ...files], { ...options, env: {} })
     .catch((error: { stdout?: string; stderr?: string }) => error);
   const failures = suite.stdout?.match(/^ *not ok .+/gmu) ?? [];
