@@ -414,48 +414,46 @@ export default {
 }
 
 /**
- * Load the server entry in plain Node, as the starter host does. Vitest maps `.js` imports to `.ts`, so its
- * suites pass even when Node cannot resolve them. The result is advisory: a bundled application can still use the recipe.
+ * Load the server entry in plain Node from the application directory, as the starter host does. Vitest maps `.js`
+ * imports to `.ts`, so its suites pass even when Node cannot resolve them. The result is advisory: a bundled
+ * application can still use the recipe. A failure returns what Node printed, without interpretation.
  */
-export async function runRecipeNativeLoad(recipeDir, manifest, { timeoutMs = NATIVE_LOAD_TIMEOUT_MS } = {}) {
+export async function runRecipeNativeLoad(recipeDir, manifest, { applicationRoot, timeoutMs = NATIVE_LOAD_TIMEOUT_MS }) {
   const serverEntry = manifest.files?.serverEntry ?? "server/index.ts";
   const entryUrl = pathToFileURL(join(recipeDir, ...serverEntry.split("/"))).href;
-  // The child reports the outcome on its own channel, because a recipe can exit early or write to stderr while it loads.
-  const program = `import { writeSync } from "node:fs";
-const finish = (outcome) => { writeSync(3, JSON.stringify(outcome)); process.exit(0); };
-const fail = (error) => finish({ reason: error instanceof Error ? error.name + ": " + error.message.slice(0, 2000) : String(error).slice(0, 2000) });
-process.once("uncaughtException", fail);
-try { await import(${JSON.stringify(entryUrl)}); } catch (error) { fail(error); }
-finish({ loaded: true });`;
+  // Only this line, reached after the import, marks success. An exit code cannot, because a recipe can exit early.
+  const program = `await import(${JSON.stringify(entryUrl)}); (await import("node:fs")).writeSync(3, "loaded"); process.exit(0);`;
   const env = { ...process.env };
   delete env.NODE_OPTIONS; // A loader from the caller's shell would hide what the host sees.
-  const outcome = await new Promise((resolveOutcome) => {
+  const stderr = { chunks: [], total: 0, truncated: false };
+  let loaded = false;
+  const ending = await new Promise((resolveEnding) => {
     const child = spawn(process.execPath, ["--experimental-strip-types", "--input-type=module", "--eval", program], {
-      cwd: recipeDir,
+      cwd: applicationRoot,
       env,
-      stdio: ["ignore", "ignore", "ignore", "pipe"],
+      stdio: ["ignore", "ignore", "pipe", "pipe"],
     });
-    let report = "";
-    child.stdio[3].setEncoding("utf8").on("data", (chunk) => (report += chunk));
+    child.stderr.on("data", (chunk) => appendCappedBuffer(stderr, chunk, MAX_VITEST_STDERR_BYTES));
+    child.stdio[3].on("data", () => (loaded = true));
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
-      resolveOutcome({ reason: `Loading did not finish within ${timeoutMs / 1000} seconds.` });
+      resolveEnding(`Loading did not finish within ${timeoutMs / 1000} seconds.`);
     }, timeoutMs);
     child.on("error", (error) => {
       clearTimeout(timer);
-      resolveOutcome({ reason: error.message });
+      resolveEnding(`Node did not start: ${error.message}`);
     });
-    child.on("close", (code) => {
+    child.on("close", (code, signal) => {
       clearTimeout(timer);
-      if (report) resolveOutcome(JSON.parse(report));
-      else resolveOutcome({ reason: `Node exited with code ${code} before the import finished. The recipe ends the process or awaits something that never settles.` });
+      resolveEnding(`Node stopped with ${signal ?? `exit code ${code}`} before the import finished.`);
     });
   });
-  if (outcome.loaded) return { state: "loads", serverEntry };
+  if (loaded) return { state: "loads", serverEntry };
   return {
     state: "failed",
     serverEntry,
-    reason: outcome.reason.replace(/\s+/gu, " ").trim(),
-    fix: "The starter host cannot load this recipe. Relative imports must name the file on disk with its `.ts` extension, and imported packages must be installed. Fix the error above, then rerun verification.",
+    reason: ending,
+    output: finalizeCappedText(stderr),
+    fix: "The starter host loads this entry in the same way. If the output names a missing relative file, check that the import uses the `.ts` name on disk. If it names a package, install it in the application.",
   };
 }

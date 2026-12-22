@@ -759,49 +759,54 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     const nativeLoad = async () => {
       const verified = await runCli(["recipe", "verify", dest, "--json"]);
       expect(verified.exitCode).toBe(0);
-      return (JSON.parse(verified.stdout) as { stages: { nativeLoad: { state: string; reason?: string } } }).stages.nativeLoad;
+      return (JSON.parse(verified.stdout) as { stages: { nativeLoad: { state: string; output?: string } } }).stages.nativeLoad;
     };
-    expect(await nativeLoad()).toMatchObject({ state: "failed", reason: expect.stringContaining("@openlup/platform"),
-      fix: expect.stringContaining("imported packages must be installed") });
+    expect(await nativeLoad()).toMatchObject({ state: "failed", output: expect.stringContaining("@openlup/platform") });
     await fs.symlink(join(REPO_ROOT, "node_modules"), join(appDir, "node_modules"));
     expect(await nativeLoad()).toMatchObject({ state: "loads" });
     const index = join(dest, "server/index.ts");
     await fs.writeFile(index, (await fs.readFile(index, "utf8")).replace("./adapter.ts", "./adapter.js"), "utf8");
-    expect(await nativeLoad()).toMatchObject({ state: "failed", reason: expect.stringContaining("adapter.js"), fix: expect.stringContaining("`.ts` extension") });
+    expect(await nativeLoad()).toMatchObject({ state: "failed", output: expect.stringContaining("adapter.js"), fix: expect.stringContaining("`.ts` name on disk") });
     const human = await runCli(["recipe", "verify", dest]);
     expect(human.stdout).toContain("Native Node load: WARN");
-    expect(human.stdout).toContain("Relative imports must name the file on disk with its `.ts` extension");
+    expect(human.stdout).toMatch(/Cannot find module .*adapter\.js[\s\S]*`\.ts` name on disk/u);
   });
 
-  it("reports why a server entry does not load, without trusting its exit code or the caller's loader", async () => {
-    const recipeDir = await makeTempDir("openlup-recipe-native-load-");
-    await fs.mkdir(join(recipeDir, "server"));
+  it("passes on what Node printed for a server entry that does not load, and trusts neither its exit code nor the caller's loader", async () => {
+    const applicationRoot = await makeTempDir("openlup-recipe-native-load-");
+    const recipeDir = join(applicationRoot, "owned/adapters/shipping/acme");
+    await fs.mkdir(join(recipeDir, "server"), { recursive: true });
     const load = async (source: string, options = {}) => {
       await fs.writeFile(join(recipeDir, "server/index.ts"), source, "utf8");
-      return runRecipeNativeLoad(recipeDir, {}, options);
+      return runRecipeNativeLoad(recipeDir, {}, { applicationRoot, ...options });
     };
     expect(await load("export const ready = true; setInterval(() => {}, 1000);\n")).toMatchObject({ state: "loads" });
-    expect(await load('import "./missing.js";\n')).toMatchObject({ state: "failed", reason: expect.stringContaining("missing.js") });
-    expect(await load('throw new Error("\\nThe shipping profile\\nis invalid");\n')).toMatchObject({ state: "failed", reason: "Error: The shipping profile is invalid" });
-    for (const code of [0, 13, 86]) {
+    // The host starts in the application directory, so the check does too.
+    await fs.writeFile(join(applicationRoot, "store.json"), "{}", "utf8");
+    expect(await load('import { readFileSync } from "node:fs"; readFileSync("store.json");\n')).toMatchObject({ state: "loads" });
+    for (const [source, output] of [
+      ['import "./missing.js";', "missing.js"],
+      ['throw new Error("\\nMissing file: folder  name");', "Error: \nMissing file: folder  name"],
+      ['console.warn("starting adapter"); throw "initialization failure";', "initialization failure"],
+      ["await new Promise(() => {});", "unsettled top-level await"],
+    ]) {
+      expect(await load(`${source}\n`)).toMatchObject({ state: "failed", output: expect.stringContaining(output!) });
+    }
+    for (const code of [0, 13]) {
       expect(await load(`process.exit(${code});\n`)).toMatchObject({
-        state: "failed",
-        reason: `Node exited with code ${code} before the import finished. The recipe ends the process or awaits something that never settles.`,
+        state: "failed", output: "", reason: `Node stopped with exit code ${code} before the import finished.`,
       });
     }
-    expect(await load('console.warn("starting adapter"); throw "initialization failure";\n')).toMatchObject({ state: "failed", reason: "initialization failure" });
-    expect(await load("await new Promise(() => {});\n")).toMatchObject({ state: "failed", reason: expect.stringContaining("never settles") });
     expect(await load("setInterval(() => {}, 1000); await new Promise(() => {});\n", { timeoutMs: 1500 })).toMatchObject({
-      state: "failed",
-      reason: "Loading did not finish within 1.5 seconds.",
+      state: "failed", reason: "Loading did not finish within 1.5 seconds.",
     });
-    const hook = join(recipeDir, "hook.mjs");
+    const hook = join(applicationRoot, "hook.mjs");
     await fs.writeFile(hook, `import { registerHooks } from "node:module";
 registerHooks({ resolve: (specifier, context, next) => next(specifier.replace(/adapter\\.js$/u, "adapter.ts"), context) });\n`, "utf8");
     await fs.writeFile(join(recipeDir, "server/adapter.ts"), "export {};\n", "utf8");
     vi.stubEnv("NODE_OPTIONS", `--import=${pathToFileURL(hook).href}`);
     try {
-      expect(await load('import "./adapter.js";\n')).toMatchObject({ state: "failed" });
+      expect(await load('import "./adapter.js";\n')).toMatchObject({ state: "failed", output: expect.stringContaining("adapter.js") });
     } finally {
       vi.unstubAllEnvs();
     }

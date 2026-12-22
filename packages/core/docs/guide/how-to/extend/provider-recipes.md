@@ -37,7 +37,7 @@ npx --no -- openlup recipe scaffold --domain payments --provider acme-pay --veri
 
 Before writing to disk, remote `add` checks `compatibility-matrix.json` against your installed `@openlup/platform` version (refusing unverified entries unless `--allow-unverified` is set) and verifies SHA-256 `fileDigests` for `recipe.json` and every declared file. It refuses non-empty targets without `--force`, refuses symlinks, and records provenance in `owned/adapters/.openlup-provenance.json` (use `<container>/<domain>/<provider>` with `--dest`).
 
-`openlup recipe verify` checks five offline stages. It also loads the server entry in plain Node and warns when only a bundler could load the recipe:
+`openlup recipe verify` checks five offline stages. It also loads the server entry in plain Node and warns when Node cannot load it. The warning shows what Node printed and does not fail verification:
 1. **Manifest & disk parity:** `recipe.json` matches `RECIPE_SCHEMA_V1` and `files.allFiles`.
 2. **Static isolation:** No ambient env reads, global `fetch()`, disallowed SDKs, or browser-to-server imports.
 3. **Isolated typecheck:** Isolated `tsc --noEmit` on recipe files (`--skip-typecheck` escape hatch only).
