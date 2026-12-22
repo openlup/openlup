@@ -921,11 +921,12 @@ output on the operator panel, on the limits page, and on every page when
 `demoDiagnostics` is `true` in the owned configuration.
 
 To add a success message to a form, add text to `buyerCopy` and name it in the
-form's `success` option. When the page can replace the form before its answer
-comes, pass a live region outside it as `receipt`. When the
-form's own success redraws the content around it, pass that function as
-`redraws`: the form calls it when a request starts, and calls what it returns
-with the answer. To show another field, add its label.
+form's `success` option. When the form's own success redraws the content around
+it, pass a live region outside that content as `receipt`. A form runs one request
+at a time and turns its controls off until the answer is on the page. To make
+several forms and buttons wait for each other, put them in one `lockGroup()` and
+run each button's request through `oneAtATime`. Links keep working.
+To show another field, add its label.
 `buyerStatuses` holds the text of each order, payment, subscription, invoice,
 return, parcel and review status. A status without text shows as unknown, except a parcel status,
 which keeps the host's word. `dateText` formats ISO dates. It keeps the text of a

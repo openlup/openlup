@@ -4,8 +4,8 @@ import type { PageContext } from '../context.ts';
 import { validateCheckoutCart } from '../../shared/offer.ts';
 import { isPolish, routes } from '../../shared/routes.ts';
 import { append, el, link, button } from '../dom.ts';
-import { buyerAnswer, buyerCopy, showsDiagnostics, statusText } from '../buyer-view.ts';
-import { field, issuesView, nativeActions, refusal, type FieldSpec } from '../forms.ts';
+import { showsDiagnostics, statusText } from '../buyer-view.ts';
+import { field, issuesView, nativeActions, refusal, successView, type FieldSpec } from '../forms.ts';
 import { offerIssues, selectionForPage } from './storefront.ts';
 import { continuationMessage, type CheckoutContinuationText } from '../purchase.ts';
 import { continuePaymentTarget, receiptAccountPath } from '../../shared/checkout-browser.ts';
@@ -195,8 +195,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
       case 'answer': return [lines(shown.lines, false), ...issues];
       case 'storage_refused':
         return [el('div', { class: 'refusal' }, el('strong', {}, context.t('refusal')), el('code', {}, shown.code), el('p', {}, text(shown.text)))];
-      case 'result': return [el('section', {}, showsDiagnostics(context) ? el('h4', {}, context.t('response'))
-        : el('p', {}, buyerCopy.done[context.locale]), buyerAnswer(context, shown.details)), ...issues];
+      case 'result': return [successView(context, {}, shown.details), ...issues];
     }
   }
 

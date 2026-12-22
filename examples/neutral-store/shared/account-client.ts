@@ -66,7 +66,7 @@ export const renewalDateTarget = (day: string) => new Date(`${day}T12:00:00`).to
 export function careTarget(row: PortalSubscription) {
   return { subscriptionRef: row.subscriptionId, ...(row.careRevision && { careRevision: row.careRevision }) };
 }
-function frozenRenewal(charge: PortalSubscription['nextCharge']) {
+export function frozenRenewal(charge: PortalSubscription['nextCharge']) {
   return charge?.source === 'frozen_obligation' || charge?.source === 'frozen_claim';
 }
 export function addressBlocker(row: PortalSubscription, now = Date.now()) {

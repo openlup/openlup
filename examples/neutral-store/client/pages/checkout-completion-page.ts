@@ -3,8 +3,8 @@ import { authenticatedRepairPage } from '../recovery-page.ts';
 import type { PageContext } from '../context.ts';
 import { routes } from '../../shared/routes.ts';
 import { append, button, el, link } from '../dom.ts';
-import { buyerAnswer, buyerCopy, orderView, showsDiagnostics } from '../buyer-view.ts';
-import { field, issuesView, refusal, type ActionAnchor } from '../forms.ts';
+import { orderView } from '../buyer-view.ts';
+import { field, issuesView, refusal, successView, type ActionAnchor } from '../forms.ts';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import type { CopyKey } from '../../owned/copy.ts';
 import {
@@ -57,8 +57,7 @@ function actionView(context: PageContext, options: {
       output.replaceChildren(...(state.output.kind === 'none' ? []
         : state.output.kind === 'loading' ? [el('p', {}, context.t('loading'))]
           : state.output.kind === 'refusal' ? [refusal(context, state.output.code, state.output.explanation), ...issues]
-            : state.output.kind === 'result' ? [el('section', {}, showsDiagnostics(context) ? el('h4', {}, context.t('response'))
-              : el('p', {}, buyerCopy.done[context.locale]), buyerAnswer(context, state.output.details))]
+            : state.output.kind === 'result' ? [successView(context, {}, state.output.details)]
               : []));
     },
   };

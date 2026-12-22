@@ -1,6 +1,7 @@
 import { formatAmount, toDisplayAmount } from '@openlup/platform/storefront';
 import type { PageContext } from './context.ts';
 import type { Localized } from '../shared/locales.ts';
+import type { CopyKey } from '../owned/copy.ts';
 import { accountPreferencePolicy } from '../owned/renewal.config.ts';
 import type { OrderStatus } from '@openlup/platform/commerce/contracts';
 import type { ReturnStatus } from '@openlup/platform/fulfillment/contracts';
@@ -33,6 +34,7 @@ export const buyerCopy = Object.freeze({
   noRequests: { en: 'You have no requests here yet.', pl: 'Nie masz tu jeszcze zgłoszeń.' },
   paymentFailed: { en: 'The last renewal payment did not go through.', pl: 'Ostatnia płatność za odnowienie nie powiodła się.' },
   paymentReady: { en: 'Your payment method is ready for the next renewal.', pl: 'Metoda płatności jest gotowa do następnego odnowienia.' },
+  paymentPending: { en: 'A renewal has started and its payment is pending.', pl: 'Odnowienie trwa, a jego płatność czeka na realizację.' },
   noRenewal: { en: 'No renewal payment is scheduled for this subscription.', pl: 'Ta subskrypcja nie ma zaplanowanej płatności za odnowienie.' },
   nextRetry: { en: 'Next payment attempt', pl: 'Następna próba płatności' },
   pausedUntil: { en: 'Paused until', pl: 'Wstrzymana do' },
@@ -44,70 +46,49 @@ export const buyerCopy = Object.freeze({
 export type BuyerText = keyof typeof buyerCopy;
 type InvoiceDocument = Extract<OperationValue<'account.invoice'>, { kind: 'found' }>['documents'][number];
 
-const orderLabels = {
-  orderRef: { en: 'Order reference', pl: 'Numer zamówienia' },
-  createdAt: { en: 'Ordered', pl: 'Data zamówienia' },
-  status: { en: 'Status', pl: 'Status' },
-  payment: { en: 'Payment', pl: 'Płatność' },
-  mode: { en: 'Purchase type', pl: 'Rodzaj zakupu' },
+/** Labels of an order and an invoice document that the shared copy does not have. */
+const documentLabels = {
+  ordered: { en: 'Ordered', pl: 'Data zamówienia' },
   tax: { en: 'Tax', pl: 'Podatek' },
   total: { en: 'Total', pl: 'Razem' },
-} satisfies Record<string, Localized>;
-
-const invoiceLabels = {
   role: { en: 'Document type', pl: 'Rodzaj dokumentu' },
+  correction: { en: 'Correction', pl: 'Korekta' },
+  replacement: { en: 'Replacement', pl: 'Dokument zastępczy' },
   number: { en: 'Document number', pl: 'Numer dokumentu' },
   issuedAt: { en: 'Issued on', pl: 'Data wystawienia' },
   createdAt: { en: 'Created on', pl: 'Data utworzenia' },
 } satisfies Record<string, Localized>;
-const invoiceRoles: Readonly<Record<string, Localized>> = {
-  correction: { en: 'Correction', pl: 'Korekta' },
-  replacement: { en: 'Replacement', pl: 'Dokument zastępczy' },
-};
 
-/** The fields of a saved record. */
+/** The fields of a saved record. A field that a form asks for has the form's label. */
 const labels = {
-  returnRequestId: { en: 'Return reference', pl: 'Numer zwrotu' },
-  caseRef: { en: 'Case reference', pl: 'Numer sprawy' },
+  returnRequestId: 'returnRef', caseRef: 'caseRef',
   fullName: { en: 'Name', pl: 'Imię i nazwisko' },
   recipientName: { en: 'Recipient', pl: 'Odbiorca' },
   name: { en: 'Name', pl: 'Nazwa' },
   companyName: { en: 'Company', pl: 'Firma' },
   taxId: { en: 'Tax ID', pl: 'Numer podatkowy' },
-  email: { en: 'Email', pl: 'E-mail' },
-  phone: { en: 'Phone', pl: 'Telefon' },
-  contactPhone: { en: 'Phone', pl: 'Telefon' },
-  kind: { en: 'Used for', pl: 'Przeznaczenie' },
+  email: 'email', phone: 'phone', contactPhone: 'phone', kind: 'addressKind',
   address: { en: 'Address', pl: 'Adres' },
-  line1: { en: 'Address', pl: 'Adres' },
-  line2: { en: 'Address, continued', pl: 'Adres, ciąg dalszy' },
-  postalCode: { en: 'Postal code', pl: 'Kod pocztowy' },
-  city: { en: 'City', pl: 'Miasto' },
-  country: { en: 'Country', pl: 'Kraj' },
-  deliveryNotes: { en: 'Delivery notes', pl: 'Uwagi do dostawy' },
-  courierInstructions: { en: 'Courier instructions', pl: 'Wskazówki dla kuriera' },
+  line1: 'address', line2: 'address2', postalCode: 'postalCode', city: 'city', country: 'country',
+  deliveryNotes: 'deliveryNotes', courierInstructions: 'courierInstructions',
   isDefault: { en: 'Default', pl: 'Domyślny' },
-  scope: { en: 'Applies to', pl: 'Dotyczy' },
+  scope: 'preferenceScope',
   methodKind: { en: 'Payment method', pl: 'Metoda płatności' },
   deliveryKind: { en: 'Delivery', pl: 'Dostawa' },
   providerKind: { en: 'Provider', pl: 'Dostawca' },
-  carrierKind: { en: 'Carrier type', pl: 'Rodzaj przewoźnika' },
-  carrierCode: { en: 'Carrier code', pl: 'Kod przewoźnika' },
-  serviceCode: { en: 'Service code', pl: 'Kod usługi' },
+  carrierKind: 'preferenceCarrierKind', carrierCode: 'preferenceCarrierCode', serviceCode: 'preferenceService',
   pickupPoint: { en: 'Pickup point', pl: 'Punkt odbioru' },
   rating: { en: 'Rating', pl: 'Ocena' },
-  comment: { en: 'Comment', pl: 'Komentarz' },
-  moderation: { en: 'Status', pl: 'Status' },
+  comment: 'comment', moderation: 'status',
   hasDefaultShippingAddress: { en: 'Default delivery address', pl: 'Domyślny adres dostawy' },
   hasDefaultBillingAddress: { en: 'Default billing address', pl: 'Domyślny adres rozliczeniowy' },
   hasDefaultOrdererProfile: { en: 'Default billing profile', pl: 'Domyślny profil rozliczeniowy' },
-  hasDeliveryNotes: { en: 'Delivery notes', pl: 'Uwagi do dostawy' },
-  hasCourierInstructions: { en: 'Courier instructions', pl: 'Wskazówki dla kuriera' },
+  hasDeliveryNotes: 'deliveryNotes', hasCourierInstructions: 'courierInstructions',
   createdAt: { en: 'Added', pl: 'Dodano' },
   updatedAt: { en: 'Last changed', pl: 'Ostatnia zmiana' },
   lastUsedAt: { en: 'Last used', pl: 'Ostatnie użycie' },
   lastSelectedAt: { en: 'Last chosen', pl: 'Ostatni wybór' },
-} satisfies Record<string, Localized>;
+} satisfies Record<string, Localized | CopyKey>;
 
 /** The statuses the platform contracts allow, by what they describe. The types refuse a missing one. */
 export const buyerStatuses = {
@@ -209,17 +190,16 @@ function fieldText(context: PageContext, key: string, value: unknown): string | 
   if (key.endsWith('At')) return dateText(context, value);
   if (key === 'moderation') return statusText(context, 'review', value);
   const { methods, providers } = accountPreferencePolicy;
-  const choices = ({
+  const choices: Record<string, Record<string, CopyKey>> = {
     kind: { shipping: 'addressShipping', billing: 'addressBilling', both: 'addressBoth' },
     scope: { one_time: 'preferenceOneTime', subscription: 'subscription', any: 'preferenceAny' },
     methodKind: { [methods.card]: 'preferenceCard', [methods.instant]: 'preferenceInstant', [methods.transfer]: 'preferenceTransfer' },
     deliveryKind: { courier: 'preferenceCourier', 'parcel-locker': 'preferenceLocker' },
     providerKind: { [providers.warehouse]: 'preferenceWarehouse', [providers.carrier]: 'preferenceCarrier',
       [providers.manual]: 'preferenceManual', [providers.simulator]: 'preferenceSimulator' },
-  } as const satisfies Record<string, Record<string, Parameters<PageContext['t']>[0]>>);
-  if (!Object.hasOwn(choices, key)) return value;
-  const known: Record<string, Parameters<PageContext['t']>[0]> = choices[key as keyof typeof choices];
-  return Object.hasOwn(known, value) ? context.t(known[value]!) : undefined;
+  };
+  const known = choices[key];
+  return !known ? value : Object.hasOwn(known, value) ? context.t(known[value]!) : undefined;
 }
 
 function fields(rows: ReadonlyArray<readonly [string, string | undefined]>): HTMLElement | null {
@@ -231,7 +211,7 @@ function fields(rows: ReadonlyArray<readonly [string, string | undefined]>): HTM
 export function recordView(context: PageContext, value: unknown): HTMLElement | null {
   if (showsDiagnostics(context)) return renderValue(value);
   if (!isRecord(value)) return null;
-  return fields(Object.entries(labels).map(([key, label]) => [label[context.locale], fieldText(context, key, value[key])]));
+  return fields(Object.entries(labels).map(([key, label]) => [typeof label === 'string' ? context.t(label) : label[context.locale], fieldText(context, key, value[key])]));
 }
 
 // The checkout pages import this module, so it formats here and reaches no page or helper that sends actions.
@@ -246,13 +226,13 @@ export function orderView(context: PageContext, value: unknown): HTMLElement | n
   const { createdAt } = isRecord(value.order) ? value.order : value;
   const mode = order.mode === 'one_time' ? 'one_time' : order.mode?.startsWith('subscription') ? 'subscription' : undefined;
   return fields([
-    [orderLabels.orderRef[context.locale], order.orderRef],
-    [orderLabels.createdAt[context.locale], typeof createdAt === 'string' ? dateText(context, createdAt) : undefined],
-    [orderLabels.status[context.locale], statusText(context, 'order', order.status)],
-    [orderLabels.payment[context.locale], statusText(context, 'payment', value.state ?? value.attemptState)],
-    [orderLabels.mode[context.locale], mode && purchaseLabel(mode, context.locale, order.cadenceDays)],
-    [orderLabels.tax[context.locale], order.tax && price(context, order.tax)],
-    [orderLabels.total[context.locale], order.total && price(context, order.total)],
+    [context.t('orderRef'), order.orderRef],
+    [documentLabels.ordered[context.locale], typeof createdAt === 'string' ? dateText(context, createdAt) : undefined],
+    [context.t('status'), statusText(context, 'order', order.status)],
+    [context.t('payment'), statusText(context, 'payment', value.state ?? value.attemptState)],
+    [context.t('purchaseMode'), mode && purchaseLabel(mode, context.locale, order.cadenceDays)],
+    [documentLabels.tax[context.locale], order.tax && price(context, order.tax)],
+    [documentLabels.total[context.locale], order.total && price(context, order.total)],
   ]);
 }
 
@@ -260,10 +240,10 @@ export function orderView(context: PageContext, value: unknown): HTMLElement | n
 export function invoiceView(context: PageContext, document: InvoiceDocument): HTMLElement | null {
   const { role, invoiceRef, providerDocumentNumber: number, issuedAt, createdAt, totalGrossMinor, currency } = document;
   return fields([
-    [invoiceLabels.role[context.locale], invoiceRoles[role]?.[context.locale]],
-    [invoiceLabels.number[context.locale], number && number !== invoiceRef ? number : undefined],
-    [invoiceLabels[issuedAt ? 'issuedAt' : 'createdAt'][context.locale], dateText(context, issuedAt ?? createdAt)],
-    [orderLabels.total[context.locale], totalGrossMinor === null ? undefined : price(context, { amountMinor: totalGrossMinor, currency })],
+    [documentLabels.role[context.locale], role === 'correction' || role === 'replacement' ? documentLabels[role][context.locale] : undefined],
+    [documentLabels.number[context.locale], number && number !== invoiceRef ? number : undefined],
+    [documentLabels[issuedAt ? 'issuedAt' : 'createdAt'][context.locale], dateText(context, issuedAt ?? createdAt)],
+    [documentLabels.total[context.locale], totalGrossMinor === null ? undefined : price(context, { amountMinor: totalGrossMinor, currency })],
   ]);
 }
 

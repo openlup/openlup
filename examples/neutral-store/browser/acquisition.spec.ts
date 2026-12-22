@@ -2378,14 +2378,15 @@ for (const locale of market.locales) {
     await expect(section.locator('.action-result')).toContainText('starter_input_invalid');
     await expect(section.locator('[name=firstName]')).toHaveValue('x');
     await expect(section.locator('.action-result')).toBeFocused();
-    const phone = section.locator('[name=phone]');
+    const outside = page.getByRole('link', { name: copy[locale].account, exact: true }).first();
     await stubFirst(page, '**/api/actions/account.profile', async route => {
-      await phone.focus();
+      await expect(section.locator('[name=phone]')).toBeDisabled();
+      await outside.focus();
       await route.continue();
     });
     await save.press('Enter');
     await expect(section.locator('.action-result')).toContainText('starter_input_invalid');
-    await expect(phone).toBeFocused();
+    await expect(outside).toBeFocused();
     expect((await call(page, 'account.profile', { email: 'different@example.test' })).code).toBe('starter_input_invalid');
     const key = randomUUID(); expect((await call(page, 'account.profile', { firstName: 'Recorded' }, key)).ok).toBe(true);
     expect((await call(page, 'account.profile', { firstName: 'Current', phone: null })).ok).toBe(true);
