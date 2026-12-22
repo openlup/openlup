@@ -545,8 +545,11 @@ The host needs the publication binding and the current database migrations.
    the sample as a new customer. The change covers all eligible purchases.
    Check the price per unit, order total and any later payments. Confirm
    only after checking the version and dates.
-4. Refresh the shop and review a new quote. If the reply was lost, retry
-   the same confirmation. A changed price or promotion needs a new preview.
+4. If the reply to **Apply** is lost, select **Retry confirmation** on the
+   same operator page before reloading or navigating away. Only that page
+   holds the review key needed to recover the receipt.
+5. Once you see **Saved revision**, refresh the shop and review a new quote.
+   A changed price or promotion needs a new preview.
    Use **Withdraw now** to end future use. Previous payments, claims and
    renewal terms stay attached to their original orders.
 

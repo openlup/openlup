@@ -39,6 +39,7 @@ DECLARE
   actor uuid := public.catalog_price_setup_require_human_admin();
   target text := p_input->>'promotionId';
   enabled boolean := p_input->>'action'='schedule';
+  utc_pattern CONSTANT text := '^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9][.][0-9]{3}Z$';
   coupon jsonb := p_input->'coupon';
   prior public.commerce_promotion_definitions%ROWTYPE;
   saved public.commerce_promotion_schedule_receipts%ROWTYPE;
@@ -71,9 +72,11 @@ BEGIN
     RAISE EXCEPTION 'promotion_schedule_invalid';
   END IF;
   IF enabled THEN
-    IF (p_input->>'validFrom' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'
-      AND p_input->>'validTo' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'
-      AND (p_input->>'validFrom')::timestamptz < (p_input->>'validTo')::timestamptz
+    -- Check the stored strings before PostgreSQL can normalize 24:00 or a leap second.
+    IF (p_input->>'validFrom' ~ utc_pattern AND p_input->>'validTo' ~ utc_pattern) IS NOT TRUE THEN
+      RAISE EXCEPTION 'promotion_schedule_invalid_window';
+    END IF;
+    IF ((p_input->>'validFrom')::timestamptz < (p_input->>'validTo')::timestamptz
       AND (p_input->>'validTo')::timestamptz > clock_timestamp()) IS NOT TRUE THEN
       RAISE EXCEPTION 'promotion_schedule_invalid_window';
     END IF;
@@ -173,8 +176,6 @@ DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') TH
   EXECUTE 'REVOKE ALL ON FUNCTION public.commerce_promotion_schedule(jsonb,text,text) FROM service_role';
 END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
-  EXECUTE 'GRANT EXECUTE ON FUNCTION public.commerce_promotion_schedule_managed(text,integer,jsonb,boolean) TO service_role';
-END IF; END; $$;
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
-  EXECUTE 'GRANT EXECUTE ON FUNCTION public.commerce_promotion_schedule_introduction_region(text) TO service_role';
+  EXECUTE 'GRANT EXECUTE ON FUNCTION public.commerce_promotion_schedule_managed(text,integer,jsonb,boolean),
+    public.commerce_promotion_schedule_introduction_region(text) TO service_role';
 END IF; END; $$;

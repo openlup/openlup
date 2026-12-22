@@ -279,6 +279,12 @@ it("reviews a bounded promotion schedule and fences stale approvals, foreign or 
     await db.query("SET ROLE authenticated");
     await identify(actor);
     await expect(db.query("SELECT * FROM public.commerce_promotion_schedule_receipts")).rejects.toMatchObject({ code: "42501" });
+    for (const endpoint of ["validFrom", "validTo"] as const) {
+      for (const clock of ["24:00:00", "12:60:00", "23:59:60"]) {
+        await expect(writer.preview({ ...input, [endpoint]: `2098-01-01T${clock}.000Z` }, price))
+          .rejects.toThrow("promotion_schedule_invalid_window");
+      }
+    }
     const first = await writer.preview(input, price);
     expect(first).toMatchObject({ revision: 2, active: true, definition: { applies_to_payload: { acquisitionTerms: { revision: "window-v2" } } } });
     expect(await managed()).toBeNull();

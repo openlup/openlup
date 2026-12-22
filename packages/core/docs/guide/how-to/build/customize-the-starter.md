@@ -1106,13 +1106,20 @@ when composing your own environment.
 ## Separate catalogue drafts from offers
 
 The installer seeds live products, SKUs, price lists, prices and promotions.
-The starter has no runtime writer for those seed inputs. A human operator can
-administer catalogue drafts and bundle composition, target prices and activation
-through native writers. Neither draft authoring nor bundle activation adds a
-product to the starter's configured storefront or checkout selection.
+An operator can administer catalogue drafts and bundle composition, target
+prices and activation through native writers. Neither draft authoring nor
+bundle activation adds a product to the starter's configured storefront or
+checkout selection.
 
-The starter README includes a native percentage coupon definition. With the
-quote keyring installed, submit one code of 1–64 ASCII letters, digits,
+In standalone tax-inclusive starters with **Promotions**, an administrator
+can schedule or withdraw the installed introduction or a separate one-time
+order code. See **Schedule a promotion from the operator panel** in the
+starter’s customization guide. If the **Apply** reply is lost, use
+**Retry confirmation** before leaving or reloading that page. Wait for
+**Saved revision** before refreshing the shop. The legacy coupon example
+in the starter README is an unmanaged fixture outside the panel’s control.
+
+With the quote keyring installed, submit one code of 1–64 ASCII letters, digits,
 underscores or hyphens. Store the code in uppercase. The native starter
 accepts one whole-order percentage (1–99) on an eligible tax-inclusive
 one-time cart. Stacking, line targets, bundles, subscription purchases,
