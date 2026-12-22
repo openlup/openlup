@@ -10,6 +10,10 @@ import { planAppUpgrade, applyAppUpgrade } from '@openlup/platform/lifecycle';
 
 const skeletonModule = await import(new URL('../skeleton-extract.mjs', import.meta.url).href) as {
   skeletonOwnedFiles: readonly string[];
+  prepareSkeleton(source: string): Promise<{
+    extractSkeleton?: (options: { target: string; provenance: { kind: string }; application: unknown }) => Promise<void>;
+    portRefusal?: string;
+  }>;
   projectToSkeletonSnapshot(snapshot: { version: string; files: Record<string, string>; regions?: Record<string, string> }): {
     version: string;
     files: Record<string, string>;
@@ -48,6 +52,151 @@ async function installSkeletonTestModules(target: string): Promise<void> {
   await writeFile(join(target, 'package.json'), JSON.stringify(pkg, null, 2) + '\n');
   await writeFile(join(target, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: lockPackages }, null, 2) + '\n');
 }
+
+test('installed skeleton refuses a valid parent forward import before writing and keeps a clean sibling usable', async t => {
+  const { mkdir, writeFile } = await import('node:fs/promises');
+  const scratch = await mkdtemp(join(tmpdir(), 'openlup-skeleton-order-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const parent = join(scratch, 'parent');
+  const target = join(scratch, 'sibling');
+  execFileSync(process.execPath, ['extract.mjs', parent], { cwd: starterRoot });
+  await symlink(repoNodeModules, join(parent, 'node_modules'), 'dir');
+  const invoke = () => spawnSync(process.execPath, ['lifecycle.mjs', 'scaffold', 'skeleton', target],
+    { cwd: parent, encoding: 'utf8' });
+  const path = join(parent, 'owned/renewal.config.ts');
+  const original = await readFile(path, 'utf8');
+  const custom = "import { quoteConfigurations } from './quote.config.ts';\n" + original +
+    '\nexport const localQuote = quoteConfigurations.supplements;\n';
+  await writeFile(path, custom);
+  assert.ok((await import(path)).localQuote);
+  const refused = invoke();
+  assert.equal(refused.status, 2, refused.stderr);
+  assert.match(refused.stderr, /^starter_skeleton_port_required\nObserved: .*owned\/renewal\.config\.ts.*\nCause: .+\nFix: .*clean sibling.*\nRecheck: .+/u);
+  assert.equal(refused.stdout, '');
+  assert.equal(existsSync(target), false);
+  assert.equal(await readFile(path, 'utf8'), custom);
+  await mkdir(target);
+  assert.equal(invoke().status, 2);
+  assert.deepEqual(await readdir(target), []);
+  await writeFile(path, original);
+
+  const store = join(parent, 'owned/store.config.ts');
+  const config = await readFile(store, 'utf8');
+  const captured = config + '\nexport const Math = globalThis.Math;\n';
+  await writeFile(store, captured);
+  assert.equal((await import(store)).selectConfiguration().id, 'supplements');
+  const collision = invoke();
+  assert.equal(collision.status, 2, collision.stderr);
+  assert.match(collision.stderr, /^starter_skeleton_port_required\nObserved: .*owned\/subscription-editing\.ts.*\nCause: .*Math.*owned\/store\.config\.ts.*\nFix: .*clean sibling.*\nRecheck: .+/u);
+  assert.equal(collision.stdout, '');
+  assert.deepEqual(await readdir(target), []);
+  assert.equal(await readFile(store, 'utf8'), captured);
+  await rm(target, { recursive: true });
+  assert.equal(invoke().status, 2);
+  assert.equal(existsSync(target), false);
+  await writeFile(store, config);
+  const result = invoke();
+  assert.equal(result.status, 0, result.stderr);
+  await symlink(repoNodeModules, join(target, 'node_modules'), 'dir');
+  assert.ok((await import(join(target, 'owned/store.config.ts'))).selectConfiguration().id);
+});
+
+test('skeleton projects each bundle once and refuses unsupported transfers before writing', async t => {
+  const { mkdir, writeFile } = await import('node:fs/promises');
+  const { prepareSkeleton } = skeletonModule;
+  const scratch = await mkdtemp(join(tmpdir(), 'openlup-skeleton-transfer-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const parent = join(scratch, 'parent');
+  const target = join(scratch, 'sibling');
+  execFileSync(process.execPath, ['extract.mjs', parent], { cwd: starterRoot });
+  const owned = (path: string) => join(parent, 'owned', path);
+  const read = (path: string) => readFile(owned(path), 'utf8');
+  const mount = await read('host-mount.ts');
+  const config = await read('store.config.ts');
+  const quote = await read('quote.config.ts');
+  const contracts = await read('operation-types.ts');
+  const refuse = async (path: string) => {
+    const { extractSkeleton, portRefusal } = await prepareSkeleton(parent);
+    assert.equal(extractSkeleton, undefined);
+    assert.ok(portRefusal?.startsWith('starter_skeleton_port_required\n') && portRefusal.includes('owned/' + path), portRefusal);
+    assert.equal(existsSync(target), false);
+  };
+  for (const name of ['extra.ts', '.helper.ts', 'client', 'data.json']) {
+    if (name === 'client') await mkdir(owned(name));
+    else await writeFile(owned(name), '{}');
+    await refuse(name);
+    await rm(owned(name), { recursive: true });
+  }
+  await writeFile(owned('operation-types.ts'), 'export const schema = {};');
+  await refuse('operation-types.ts');
+  await writeFile(owned('operation-types.ts'), contracts);
+  for (const code of [
+    "import { x as y } from './.helper.ts';", "import data from './data.json' with { type: 'json' };",
+    "export { default as data } from './data.json';", "export * from './fragments.ts';", "import '#merchant';",
+    "import { copy } from '@store/copy';", "import { x } from '../host/merchant.ts';",
+    "const load = () => import('../client/pages/checkout.ts');", "const load = (path: string) => import(path);",
+    "type Operation = import('./merchant.ts').Operation;", "const data = require('./data.json');",
+  ]) {
+    await writeFile(owned('host-mount.ts'), code + '\n' + mount);
+    await refuse('host-mount.ts');
+  }
+  await writeFile(owned('host-mount.ts'), mount);
+  const first = "import { quoteConfigurations } from './quote.config.ts';";
+  const second = "import { demoRenewalConfig } from './renewal.config.ts';";
+  for (const changed of [
+    config.replace(first, first.replace('quoteConfigurations', 'quoteConfigurations as quotes')),
+    config.replace(first + '\n' + second, second + '\n' + first),
+    "import { extra } from './quote.config.ts';\n" + config,
+  ]) {
+    await writeFile(owned('store.config.ts'), changed);
+    await writeFile(owned('quote.config.ts'), quote + '\nexport const extra = 1;');
+    await refuse('store.config.ts');
+  }
+  await writeFile(owned('store.config.ts'), config);
+  await writeFile(owned('quote.config.ts'), quote.replace('export const', 'const'));
+  await refuse('store.config.ts');
+  await writeFile(owned('quote.config.ts'), "export { quoteConfigurations } from '../shared/quote-config.ts';");
+  await refuse('quote.config.ts');
+  await writeFile(owned('quote.config.ts'), quote + '\nconst inputs = 42;');
+  await refuse('store.config.ts');
+  for (const code of [
+    'export const Math = globalThis.Math;',
+    'export function Math() { return 1; }',
+  ]) {
+    await writeFile(owned('quote.config.ts'), quote + '\n' + code);
+    await refuse('subscription-editing.ts');
+  }
+  for (const code of [
+    'export const alias = choices;',
+    'export const short = { choices };',
+    'export const key = { [choices.name]: true };',
+    'export function fallback() { let key; ({ key = choices } = {}); return key; }',
+  ]) {
+    await writeFile(owned('quote.config.ts'), quote + '\n' + code);
+    await refuse('quote.config.ts');
+  }
+  await writeFile(owned('quote.config.ts'), quote);
+  const editor = await read('editor-copy.ts');
+  await writeFile(owned('editor-copy.ts'), editor + '\nexport const alias = editorEn;');
+  await refuse('editor-copy.ts');
+  await writeFile(owned('editor-copy.ts'), editor.replace('const en =', 'const custom ='));
+  await refuse('editor-copy.ts');
+  await writeFile(owned('editor-copy.ts'), editor);
+  const copy = await read('copy.ts');
+  await writeFile(owned('copy.ts'), copy + '\nexport const alias = editorEn;');
+  await refuse('copy.ts');
+  await writeFile(owned('copy.ts'), copy.replace('Sandbox payment choice', 'Select a method'));
+  await writeFile(owned('quote.config.ts'), quote + '\nexport const label = (choices: string) => ({ choices, Math: globalThis.Math });');
+  const literal = "\nexport const note = `\nimport { x } from './.helper.ts';\n`;\n";
+  await writeFile(owned('host-mount.ts'), mount + literal);
+  const prepared = await prepareSkeleton(parent);
+  assert.ok(prepared.extractSkeleton, prepared.portRefusal);
+  await writeFile(owned('host-mount.ts'), "import '../other.ts';\n" + mount);
+  await prepared.extractSkeleton({ target, provenance: { kind: 'local-candidate' },
+    application: JSON.parse(await readFile(join(parent, 'package.json'), 'utf8')) });
+  assert.ok((await readFile(join(target, 'owned/host-mount.ts'), 'utf8')).endsWith(literal));
+  assert.match(await readFile(join(target, 'owned/copy.ts'), 'utf8'), /Select a method/u);
+});
 
 test('extract.mjs --skeleton creates a thin skeleton with 8 owned files, _managed/ runtime, and retired vanilla-TS shopper pages', async t => {
   const scratch = await mkdtemp(join(tmpdir(), 'openlup-skeleton-extract-'));
