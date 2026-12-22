@@ -110,7 +110,7 @@ describe("the ready test sender", () => {
     expect(missing.problems).toMatchObject(Object.keys(wrong).map(setting => ({ setting, observed: "missing" })));
     expect(missing.message).toMatch(/Cause: .+\nFix: .+\nRecheck: /su);
     for (const address of ["tester@example..test", "tester@-example.test", "tester@.test", "a..b@example.test", ".a@example.test",
-      `${"a".repeat(65)}@example.test`, `a@${"b".repeat(64)}.test`]) {
+      `${"a".repeat(65)}@example.test`, `a@${"b".repeat(64)}.test`, "\u212A@example.test"]) {
       expect(refusal({ OPENLUP_EMAIL_FROM: address, OPENLUP_EMAIL_TEST_RECIPIENT: address }).problems).toMatchObject([
         { setting: "OPENLUP_EMAIL_FROM", observed: "malformed" }, { setting: "OPENLUP_EMAIL_TEST_RECIPIENT", observed: "malformed" }]);
     }

@@ -20,7 +20,7 @@ export function createResendTransport(input: {
 }
 
 const mailbox = (value: string) => value.length <= 254
-  && /^(?=[^@]{1,64}@)[a-z0-9_%+-]+(?:\.[a-z0-9_%+-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/iu.test(value);
+  && /^(?=[^@]{1,64}@)[A-Za-z0-9_%+-]+(?:\.[A-Za-z0-9_%+-]+)*@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$/u.test(value);
 const mailboxCause = "Test mode sends real email, so it needs one plain address here.";
 
 /**
