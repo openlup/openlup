@@ -245,16 +245,18 @@ export function createVerifiedPaymentIngress({
       const ingested = await ports.paymentControlPort.ingestPaymentEvent(event);
       if (ingested.occurredAt) event = { ...event, occurredAt: ingested.occurredAt };
       const resultStatus = mapResultStatus(event, refundEvidencePolicy);
-      stage = "result_apply";
+      // Until the ingest receipt is read, a failure still belongs to the ingest step.
       if (resultStatus && ingested.paymentIntentId && ports.paymentControlPort.applyPaymentResult) {
-        const applied = await ports.paymentControlPort.applyPaymentResult({
+        const command: Parameters<typeof ports.paymentControlPort.applyPaymentResult>[0] = {
           idempotencyKey: `provider-webhook:${provider}:${event.providerEventId}:apply`,
           paymentIntentId: ingested.paymentIntentId,
           paymentEventId: ingested.paymentEventId,
           resultStatus,
           occurredAt: event.occurredAt,
           failureReason: event.eventType === "payment.failed" ? "provider_webhook_failed" : null,
-        });
+        };
+        stage = "result_apply";
+        const applied = await ports.paymentControlPort.applyPaymentResult(command);
         if (applied.kind === CAPTURE_REVIEW_RESULT_KIND || applied.kind === PROTECTED_FAILURE_RESULT_KIND) {
           stage = "acknowledge";
           sendSuccess(res, {

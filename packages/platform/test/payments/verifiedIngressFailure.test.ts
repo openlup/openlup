@@ -199,6 +199,26 @@ describe("a verified webhook that ends in the generic 503", () => {
     expect(f.recorded.mock.calls[0]?.[0].details.stage).toBe("setup_close");
   });
 
+  it.each([
+    [{ message: "TypeError: fetch failed", code: "" }, "database_unavailable"],
+    [new Error("starter_renewal_attachment_pending"), "starter_renewal_attachment_pending"],
+  ])("names a managed gateway outage and a start that is still pending", async (error, reason) => {
+    const f = applyFails(error);
+    await f.receive();
+    expect(f.recorded.mock.calls[0]![0].details.reason).toBe(reason);
+  });
+
+  it.each([["paymentIntentId", {}], ["paymentEventId", {}], ["replayed", { paymentIntentId: null }]] as const)(
+    "names the ingest step when its receipt cannot be read: %s", async (field, receipt) => {
+      const applyPaymentResult = vi.fn(async () => ({ replayed: false }));
+      const base = { paymentEventId: LOCAL_EVENT, paymentIntentId: "intent-1", paymentAttemptId: "attempt-1", replayed: false, occurredAt: AT, ...receipt };
+      const f = fixture({ control: { applyPaymentResult, ingestPaymentEvent: async () => Object.defineProperty(base, field, {
+        get() { throw new Error("payment_event_receipt_unavailable"); } }) } });
+      expect(await f.receive()).toMatchObject(FAILED);
+      expect(f.recorded.mock.calls.map(([event]) => event.details.stage)).toEqual(["event_ingest"]);
+      expect(applyPaymentResult).not.toHaveBeenCalled();
+    });
+
   it("lets a database code decide before a driver message", async () => {
     const f = applyFails(Object.assign(new Error("timeout expired"), { code: "55P03" }));
     await f.receive();

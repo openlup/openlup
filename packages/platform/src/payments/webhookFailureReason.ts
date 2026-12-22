@@ -224,7 +224,9 @@ const CONNECTION_MESSAGES = new Set(["Connection terminated", "Connection termin
   "Connection terminated due to connection timeout", "timeout exceeded when trying to connect", "timeout expired",
   "Client has encountered a connection error and is not queryable", "Client was closed and is not queryable",
   "The server does not support SSL connections", "There was an error establishing an SSL connection",
-  "Cannot use a pool after calling end on the pool"]);
+  "Cannot use a pool after calling end on the pool",
+  // The managed gateway client reports an unreachable gateway like this, with an empty code.
+  "TypeError: fetch failed"]);
 const CONNECTION_CODES = new Set(["ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "EPIPE", "ETIMEDOUT"]);
 
 function databaseReason(code: unknown): string {
@@ -252,7 +254,7 @@ function ownReason(error: unknown): string {
   if (typeof message === "string" && REASONS.has(message)) return message;
   const sqlState = read(error, "code");
   // A message names a connection failure only when the driver supplied no code.
-  if (sqlState == null && typeof message === "string" && CONNECTION_MESSAGES.has(message)) return "database_unavailable";
+  if ((sqlState == null || sqlState === "") && typeof message === "string" && CONNECTION_MESSAGES.has(message)) return "database_unavailable";
   const database = databaseReason(sqlState);
   const code = typeof message === "string" ? message.split(": ", 1)[0]! : "";
   return database === "unclassified" && REASONS.has(code) ? code : database;
