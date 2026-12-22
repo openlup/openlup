@@ -109,6 +109,7 @@ BEGIN
       WHERE debt.renewal_operation_id=witness.id AND debt.order_id=p_order_id AND debt.subscription_id=witness.subscription_id
         AND debt.cycle_id=witness.cycle_id AND debt.state='recovered' AND debt.next_retry_at IS NULL
         AND debt.cycle_snapshot=frozen AND debt.identity_key=witness.identity_key
+        AND debt.logical_cycle_number=witness.cycle_number::bigint+1
         AND debt.operation_fingerprint=witness.operation_fingerprint AND debt.scheduled_at=witness.scheduled_at
         AND debt.attempt_sequence=1 AND debt.retry_attempt=1
         AND obs.outcome='refused' AND declined.outcome=obs.outcome AND declined.occurred_at=witness.terminal_at
@@ -134,7 +135,14 @@ BEGIN
         AND paid.input @> jsonb_build_object('prepareKey',prep.receipt_key,'externalRef',a.id,'amountMinor',i.amount_minor,
           'currency',i.currency_code,'attemptRef',a.id,'sourceKind','accepted_event','sourceReference',e.id,
           'observedStatus','captured','payloadFingerprint',e.event_fingerprint,'evidenceKey',v.source_event_id)
-        AND paid.result @> jsonb_build_object('id',debt.id,'state','recovered','order_id',p_order_id,'cycle_id',witness.cycle_id)
+        -- Recovery replays a serialized obligation. Bind its immutable identity
+        -- without comparing mutable fields or session-formatted timestamps.
+        AND paid.result @> jsonb_build_object('id',debt.id,'state','recovered','order_id',debt.order_id,'cycle_id',debt.cycle_id,
+          'renewal_operation_id',debt.renewal_operation_id,'subscription_id',debt.subscription_id,
+          'settlement_intent_id',debt.settlement_intent_id,'identity_key',debt.identity_key,
+          'logical_cycle_number',debt.logical_cycle_number,'operation_fingerprint',debt.operation_fingerprint,
+          'retry_attempt',debt.retry_attempt,'attempt_sequence',debt.attempt_sequence)
+        AND paid.result->'cycle_snapshot'=frozen
         AND v.state='settled' AND v.outcome='captured' AND v.review_required_at IS NULL AND v.settled_at=witness.paid_at
         AND v.amount_minor=i.amount_minor AND v.currency_code=i.currency_code AND v.occurred_at=e.occurred_at
         AND v.event_fingerprint=encode(sha256(convert_to(jsonb_build_object('operationId',witness.id,'input',paid.input)::text,'UTF8')),'hex')

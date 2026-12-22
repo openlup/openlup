@@ -122,6 +122,18 @@ it.each(['succeeded', 'declined'] as const)('verifies retained sandbox renewals 
         SELECT r.result FROM public.subscription_retry_receipts r JOIN public.subscription_retry_obligations d ON r.obligation_id=d.id
         WHERE r.kind='recovery' AND d.renewal_operation_id=$2) WHERE kind='recovery'
         AND obligation_id=(SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1)`],
+      ['only recovery settlement swapped', `UPDATE public.subscription_retry_receipts SET result=jsonb_set(result,
+        '{settlement_intent_id}',(SELECT to_jsonb(settlement_intent_id) FROM public.subscription_retry_obligations
+          WHERE renewal_operation_id=$2)) WHERE kind='recovery'
+        AND obligation_id=(SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1)`],
+      ['extra recovery snapshot key', `UPDATE public.subscription_retry_receipts SET result=jsonb_set(result,
+        '{cycle_snapshot,extra}','true'::jsonb) WHERE kind='recovery'
+        AND obligation_id=(SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1)`],
+      ['debt and recovery disagree with frozen cycle', `WITH changed AS (
+        UPDATE public.subscription_retry_obligations SET logical_cycle_number=logical_cycle_number+1
+        WHERE renewal_operation_id=$1 RETURNING id,logical_cycle_number)
+        UPDATE public.subscription_retry_receipts SET result=jsonb_set(result,'{logical_cycle_number}',to_jsonb(changed.logical_cycle_number))
+        FROM changed WHERE kind='recovery' AND obligation_id=changed.id`],
       ['missing applied capture', `DELETE FROM public.payment_truth_events
         WHERE settlement_intent_id=(SELECT settlement_intent_id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1)`],
     );
