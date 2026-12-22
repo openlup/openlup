@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { resolveThresholdShipping } from '@openlup/platform/shipping';
+import { readPriceImpact } from './price-impact.ts';
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import * as catalogueSchemas from '../shared/operator-catalogue-operation-schemas.ts';
 import { customerInput, customerSearchInput } from '../shared/operator-operation-schemas.ts';
@@ -12,7 +15,7 @@ import { BundleCatalogReadError, createPostgresBundleCatalogStore, createPostgre
   type CatalogHeadRef, type CatalogPublicationCommand, type CatalogPublicationFailure, type CatalogDraftPayloadV3, type CatalogProductTypeRef } from '@openlup/platform/catalog';
 import { reviewedBox } from './box-command.ts';
 import type { PgGatewayClient, PgQueryExecutor, PostgresRoleFreeTransactionLane } from '@openlup/platform/data';
-import { createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore,
+import { assertSubscriptionPricePolicyDigest, createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore,
   deriveSubscriptionUnitPrice } from '@openlup/platform/pricing';
 import { installationFinding } from '../shared/refusals.ts';
 import { isRecord } from '../shared/offer.ts';
@@ -73,19 +76,25 @@ const only = (payload: Record<string, unknown>, keys: string[]) =>
 type PublicationLane = PostgresRoleFreeTransactionLane<PgQueryExecutor>;
 type OperatorTransaction = <T>(actorId: string, work: (db: PgQueryExecutor) => Promise<T>) => Promise<T>;
 
-async function effectivePriceTarget(db: PgQueryExecutor, marketCurrency: string) {
+async function effectivePriceTarget(db: PgQueryExecutor, marketCurrency: string, lane: 'publication' | 'runtime' = 'publication') {
+  // The runtime reads settlement settings directly. Only the publication lane can call the setup helpers.
+  const settlement = lane === 'publication'
+    ? 'region_code=public.catalog_price_setup_region_code() AND currency=public.catalog_price_setup_settlement_currency()'
+    : `region_code=(SELECT value_text FROM public.commerce_settings WHERE key='settlement_region')
+      AND currency=(SELECT value_text FROM public.commerce_settings WHERE key='settlement_currency')`;
   const { rows: [target, overlapping] } = await db.query(`WITH list AS (
       SELECT id, region_code, currency, amount_basis FROM public.price_lists
-      WHERE region_code=public.catalog_price_setup_region_code() AND currency=public.catalog_price_setup_settlement_currency()
+      WHERE ${settlement}
         AND status='active' AND valid_from<=statement_timestamp() AND (valid_to IS NULL OR valid_to>statement_timestamp())
       LIMIT 2
-    ) SELECT l.id AS "priceListId", l.currency, l.amount_basis AS basis, p.policies, p.valid FROM list l
+    ) SELECT l.id AS "priceListId", l.currency, l.amount_basis AS basis, p.policies FROM list l
     CROSS JOIN LATERAL (
-      SELECT jsonb_agg(jsonb_build_object('revisionId', p.id, 'discountBps', p.discount_bps,
-        'roundingQuantumMinor', p.rounding_quantum_minor, 'roundingRule', p.rounding_rule))
-        AS policies, bool_and(p.digest=public.catalog_price_setup_policy_digest(
-          p.id,p.revision_no,p.price_list_id,p.region_code,p.currency,p.channel,p.effective_from,
-          CASE WHEN p.closed_from_open THEN NULL ELSE p.effective_to END,p.discount_bps,p.rounding_quantum_minor,p.rounding_rule)) AS valid
+      SELECT jsonb_agg(jsonb_build_object('id',p.id,'revisionNo',p.revision_no,'priceListId',p.price_list_id,
+        'regionCode',p.region_code,'currency',p.currency,'channel',p.channel,'digest',p.digest,
+        'discountBps',p.discount_bps,'roundingQuantumMinor',p.rounding_quantum_minor,'roundingRule',p.rounding_rule,
+        'effectiveFrom',to_char(p.effective_from AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+        'effectiveTo',to_char(p.effective_to AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+        'closedFromOpen',p.closed_from_open)) AS policies
       FROM public.subscription_price_policy_revisions p
       WHERE (p.price_list_id,p.region_code,p.currency)=(l.id,l.region_code,l.currency) AND p.channel='D2C'
         AND p.effective_from<=statement_timestamp() AND (p.effective_to IS NULL OR p.effective_to>statement_timestamp())
@@ -95,9 +104,11 @@ async function effectivePriceTarget(db: PgQueryExecutor, marketCurrency: string)
   if (!priceListId || typeof target?.currency !== 'string') return refused('price_list_not_active');
   if (target.currency !== marketCurrency) return refused('starter_catalogue_currency_mismatch');
   if (target.basis === 'tax_exclusive') return refused('catalog_price_setup_basis_mismatch');
-  const policies = z.array(catalogueSchemas.pricePolicy).length(1).safeParse(target.policies).data;
-  if (!policies || target.valid !== true) return refused('starter_catalogue_d2c_policy_required');
-  return { ok: true as const, priceListId, currency: target.currency, policy: policies[0]! };
+  const revision = Array.isArray(target.policies) && target.policies.length === 1
+    ? await assertSubscriptionPricePolicyDigest(target.policies[0]).catch(() => undefined) : undefined;
+  if (!revision) return refused('starter_catalogue_d2c_policy_required');
+  const policy = catalogueSchemas.pricePolicy.parse({ ...revision, revisionId: revision.id });
+  return { ok: true as const, priceListId, currency: target.currency, policy };
 }
 
 type PublishInput = Extract<z.output<typeof catalogueSchemas.publishInput>, { action: 'publish' }>;
@@ -126,12 +137,68 @@ async function activationRefusal(stock: PgQueryExecutor, db: PgQueryExecutor, co
     return refused('expected_state_mismatch');
 }
 
+type Policy = z.output<typeof catalogueSchemas.pricePolicy>;
+
+function comparePrice(base: number, policy: Policy, { config }: ActionContext) {
+  const recurring = deriveSubscriptionUnitPrice(base, policy);
+  // Shipping is constant above the threshold, even if the two-unit subtotal exceeds int32.
+  const shipping = (quantity: number) => resolveThresholdShipping({
+    version: 'shipping-threshold.v1', currency: config.market.currency,
+    flatMinor: config.offer.shippingMinor, freeThresholdMinor: config.offer.freeShippingFromMinor,
+  }, Math.min(config.offer.freeShippingFromMinor, recurring * quantity)).grossMinor;
+  return { base, recurring, shipping28: shipping(1), shipping56: shipping(2) };
+}
+
+function priceReviewKey(actor: string, variant: string, list: string, entry: string, policy: Policy,
+  before: number, after: number, population: string, context: ActionContext) {
+  return createHash('sha256').update(JSON.stringify([actor, variant, list, entry, context.config.market.currency, policy,
+    comparePrice(before, policy, context), comparePrice(after, policy, context), population])).digest('hex');
+}
+
+class PriceReviewRefusal extends Error {}
+
+// Replay the native receipt before consulting mutable policy or agreement facts. A new
+// write only commits if its exact predecessor and the reviewed population still match.
+async function applyReviewedPrice(input: z.output<typeof catalogueSchemas.priceApplyInput>, context: ActionContext,
+  actorId: string, asOperator: OperatorTransaction) {
+  const { variantId, priceListId, expected, unitPriceMinor } = input;
+  if (!expected?.entryId) return refused('expected_state_mismatch');
+  const stale = new PriceReviewRefusal('expected_state_mismatch');
+  const { currency } = context.config.market;
+  try {
+    return await asOperator(actorId, async db => {
+      const handler = createCatalogPriceSetupHandler({ store: createPostgresCatalogPriceSetupStore(db),
+        authorizeOperator: async () => ({ actorId }) });
+      const result = await handler.apply({ variantId, priceListId, schemaVersion: 1, commandKey: context.commandKey,
+        mode: 'one_time', minQty: 1, amountKind: 'gross', unitPriceMinor, expected }, context);
+      // A malformed native receipt can mean SQL already wrote. Refuse only after rollback.
+      if ('reason' in result) throw new PriceReviewRefusal(result.reason);
+      if (result.outcome === 'replayed') return { ...success({ currency, ...result }), replayed: true };
+      const preview = await handler.preview({ variantId, priceListId }, context);
+      if ('reason' in preview || !preview.inGate || preview.current?.entryId !== result.receipt.current.entryId) throw stale;
+      await db.query('RESET ROLE');
+      const target = await effectivePriceTarget(db, currency, 'runtime');
+      if (!target.ok) throw new PriceReviewRefusal(target.code);
+      if (target.priceListId !== priceListId || target.policy.revisionId !== input.policyRevisionId
+        || !deriveSubscriptionUnitPrice(unitPriceMinor, target.policy)) throw stale;
+      const population = await readPriceImpact(db, variantId, currency);
+      if (context.commandKey !== priceReviewKey(actorId, variantId, priceListId, expected.entryId, target.policy,
+        expected.unitPriceMinor, unitPriceMinor, population.digest, context)) throw stale;
+      return success({ currency, ...result });
+    });
+  } catch (error) {
+    if (error instanceof PriceReviewRefusal) return refused(error.message);
+    throw error;
+  }
+}
+
 async function cataloguePrice(payload: Record<string, unknown>, context: ActionContext, actorId: string,
   lane: PublicationLane, asOperator?: OperatorTransaction): Promise<Awaited<ReturnType<ActionBinding>>> {
   const parsed = catalogueSchemas.priceAction.safeParse(payload);
   if (!parsed.success) return refused('starter_input_invalid');
   if (!asOperator) return refused('host_binding_required');
   const input = parsed.data;
+  if (input.action === 'price-apply' && input.reviewed) return applyReviewedPrice(input, context, actorId, asOperator);
   const target = await lane.run(async db => {
     await db.query('SET TRANSACTION READ ONLY');
     return effectivePriceTarget(db, context.config.market.currency);
@@ -168,7 +235,26 @@ async function cataloguePrice(payload: Record<string, unknown>, context: ActionC
           AND (valid_to IS NULL OR valid_to > $3::timestamptz)) AS "hasPending" FROM lists`, [query.variantId, query.priceListId, previewAt]);
       if (!state) return refused('price_setup_dependency_unavailable');
       if (state.listAmbiguous) return refused('active_price_list_ambiguous');
-      return success({ listEffective: state.listEffective, currency, priceSetup: { ...priceSetup, hasPending: state.hasPending } });
+      const response = { listEffective: state.listEffective, currency, priceSetup: { ...priceSetup, hasPending: state.hasPending } };
+      if (!input.impact) return success(response);
+      const { digest, ...population } = await readPriceImpact(db, query.variantId, currency);
+      const { rows: [scheduled] } = state.hasPending ? await db.query(`SELECT valid_from AS "validFrom",
+        unit_price_minor AS "unitPriceMinor" FROM public.price_entries
+        WHERE variant_id=$1 AND price_list_id=$2 AND mode='one_time' AND min_qty=1 AND active AND valid_from>$3
+        AND (valid_to IS NULL OR valid_to>$3) ORDER BY valid_from,id LIMIT 1`,
+      [query.variantId, query.priceListId, previewAt]) : { rows: [] };
+      const { current, proposed, subscription } = priceSetup;
+      const before = current && comparePrice(current.unitPriceMinor, policy, context);
+      const after = proposed ? comparePrice(proposed.unitPriceMinor, policy, context) : null;
+      const eligible = state.listEffective && !state.hasPending && priceSetup.inGate && priceSetup.currentCount === 1
+        && subscription.kind === 'derived' && subscription.revisionId === policy.revisionId
+        && proposed?.readiness.reasons.every(reason => priceSetup.readiness.reasons.includes(reason));
+      const reviewKey = eligible && current && after && after.recurring > 0 && current.unitPriceMinor !== after.base
+        ? priceReviewKey(actorId, query.variantId, priceListId, current.entryId, policy,
+          current.unitPriceMinor, after.base, digest, context) : null;
+      return success({ ...response, impact: { ...population, observedAt: new Date(String(previewAt)).toISOString(),
+        scheduled: scheduled ? { validFrom: z.date().parse(scheduled.validFrom).toISOString(), unitPriceMinor: scheduled.unitPriceMinor } : null,
+        before, after, reviewKey } });
     }
     if (typeof input.expected?.entryId === 'string' && priceSetup.inGate !== true)
       return refused('starter_catalogue_reprice_requires_active');
