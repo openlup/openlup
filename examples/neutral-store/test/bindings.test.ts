@@ -681,7 +681,7 @@ test('managed dispatch retains the original ordered names and admission', async 
   'operator.returnApprove', 'operator.returnReject',
   'operator.bundles', 'operator.bundle', 'operator.bundleCommand', 'operator.catalogDrafts', 'operator.catalogPublication',
   'operator.reviews', 'operator.reviewModerate', 'operator.partners', 'operator.partnerTransition',
-  'operator.exceptionsList', 'operator.exceptionsAssign', 'operator.omsListOrders', 'operator.omsGetOrderDetail', 'operator.omsGroupActivation', 'operator.omsAddNote', 'operator.omsExportCsv',
+  'operator.exceptionsAssign', 'operator.exceptionsList', 'operator.omsListOrders', 'operator.omsGetOrderDetail', 'operator.omsGroupActivation', 'operator.omsAddNote', 'operator.omsExportCsv',
   'operator.customersList', 'operator.customerDetail', 'operator.customerCorrectEmail',
   'operator.subscriptionPause', 'operator.subscriptionResume', 'operator.subscriptionCancel', 'operator.subscriptionNextDate',
   'operator.dunningList', 'operator.dunningRetry',
