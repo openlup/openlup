@@ -45,7 +45,7 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
     const config = "export const selectConfiguration = (id = 'coffee') => ({ id });";
     const configFile = join(app, 'owned/store.config.ts');
     writeFileSync(configFile, config);
-    writeFileSync(join(app, 'shared/config.ts'), "export const assertConfig = () => {}; export const isConfigurationId = id => typeof id === 'string'; export const parseStarterPort = () => 4319;");
+    writeFileSync(join(app, 'shared/config.ts'), "export const assertConfig = () => {}; export const assertConfigurationId = () => {}; export const parseStarterPort = () => 4319;");
     writeFileSync(join(app, 'installation/install.ts'), `
       import { refusal } from './refusals.ts';
       import { starterDiagnostic } from '../shared/refusals.ts';
@@ -242,8 +242,14 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
     }
     const presentation = 'renewal.subscriptionCare.retention.offerPresentation';
     for (const [overrides, expectedId, code, path, fix] of [
-      ['id: 42', '', 'starter_configuration_invalid', '/configuration'],
-      ['id: 123', '', 'starter_configuration_invalid', '/configuration'],
+      ['legal: { ...config.legal, demoOnly: false }', defaultConfigurationId, 'starter_configuration_invalid', 'legal.demoOnly',
+        'Set legal.demoOnly to true. This starter runs only as a demonstration.'],
+      ["market: { ...config.market, currency: 'usd' }", defaultConfigurationId, 'starter_market_invalid', 'market.currency',
+        'Set market.currency to a three-letter uppercase currency code, such as USD.'],
+      ['id: 42', '', 'starter_configuration_invalid', 'id', 'Set id to 1 to 80 characters: groups of lowercase letters and digits, separated by single hyphens.'],
+      ['id: 123', '', 'starter_configuration_invalid', 'id', 'Set id to 1 to 80 characters: groups of lowercase letters and digits, separated by single hyphens.'],
+      // The report carries the ID, so an invalid one is reported before any other field.
+      ["id: 'bad--id', market: { ...config.market, country: 'usa' }", '', 'starter_configuration_invalid', 'id', 'Set id to 1 to 80 characters: groups of lowercase letters and digits, separated by single hyphens.'],
       ['recovery: {}', defaultConfigurationId, 'starter_recovery_configuration_invalid', '/configuration'],
       [`renewal: { ...config.renewal, subscriptionCare: {
         ...config.renewal.subscriptionCare, retention: { ...config.renewal.subscriptionCare.retention, offerPresentation: 'always' },
@@ -364,6 +370,14 @@ test('physical findings precede Docker, bootstrap, runtime connection and key pr
       assert.ifError(host.error);
       assert.deepEqual([host.status, host.stdout, host.stderr], [0, '', '']);
       assert.equal(readFileSync(join(app, 'io'), 'utf8'), '', 'host');
+    }
+    writeFileSync(owner, original + '\nselectConfiguration().legal.demoOnly = false;\n');
+    const located = 'starter_configuration_invalid\nPath: legal.demoOnly\nFix: Set legal.demoOnly to true. This starter runs only as a demonstration.';
+    for (const [command, status] of [[['lifecycle.mjs', 'install'], 2], [['lifecycle.mjs', 'serve-demo'], 2],
+      [['--experimental-strip-types', 'host/server.ts'], 1]] as const) {
+      const run = spawnSync(process.execPath, command, { cwd: app, env, encoding: 'utf8', timeout: 10_000 });
+      assert.equal(run.status, status, run.stderr);
+      assert.ok(run.stderr.includes(located), run.stderr);
     }
   } finally { rmSync(app, { recursive: true, force: true }); }
 });

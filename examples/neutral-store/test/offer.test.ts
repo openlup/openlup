@@ -7,6 +7,7 @@ import { offerCapabilities } from '../host/offer-capabilities.ts';
 import { fixtureQuote } from '../host/fixture-quote.ts';
 import { configurations } from '../owned/store.config.ts';
 import { assertConfig, parseHostArguments, type StoreConfig } from '../shared/config.ts';
+import { readStarterDiagnostic } from '../shared/refusals.ts';
 import { evaluateOffer, validateCart, type Cart } from '../shared/offer.ts';
 import { createBrowserCart } from '../client/cart.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
@@ -449,4 +450,72 @@ test('local V2 quotes preserve extras and intervals without promising a payment 
     readiness: async () => assert.fail('disabled job must skip readiness'),
     run: async () => assert.fail('disabled job must skip renewals and retries') });
   assert.deepEqual(await services.run(), { kind: 'refused', code: 'disabled' });
+});
+
+test('a refused configuration names the rejected field and keeps its code', () => {
+  const changed = (...edits: [path: string, value: unknown][]) => {
+    const config = structuredClone(configurations.supplements!);
+    for (const [path, value] of edits) {
+      const keys = path.split('.'), last = keys.pop()!;
+      const target = keys.reduce((node, key) => Reflect.get(node, key) as object, config as object);
+      Reflect.set(target, last, value);
+    }
+    return config;
+  };
+  const { products } = configurations.supplements!.offer;
+  const cases: [code: string, path: string, ...edits: [path: string, value: unknown][]][] = [
+    ['starter_configuration_invalid', 'policyAuthority', ['policyAuthority', 'file']],
+    ['starter_configuration_invalid', 'id', ['id', 'Bad Id']],
+    ['starter_configuration_invalid', 'id', ['id', 'bad--id']],
+    ['starter_configuration_invalid', 'legal.revision', ['legal.revision', ' r1'], ['brand.name', undefined]],
+    ['starter_subscription_creation_invalid', 'subscriptionCreation.editWindowHours', ['subscriptionCreation.editWindowHours', 0]],
+    ['inventory_renewal_protection_policy_invalid', 'inventory.renewalProtection', ['inventory.renewalProtection.renewalProtectionDays', 0]],
+    ['starter_configuration_invalid', 'legal.revision', ['legal.revision', ' r1']],
+    ['starter_configuration_invalid', 'features.risk', ['features.risk', true]],
+    ['starter_configuration_invalid', 'offer.bundleSales', ['offer.bundleSales', 'yes']],
+    ['starter_market_invalid', 'market.country', ['market.country', 'usa']],
+    ['starter_market_invalid', 'market.timezone', ['market.timezone', 'Mars/Base']],
+    ['starter_theme_invalid', 'theme.accent', ['theme.accent', 'red']],
+    ['starter_offer_invalid', 'offer.shippingMinor', ['offer.shippingMinor', 2147483648]],
+    // The first broken rule names the field when two fields are broken.
+    ['starter_offer_invalid', 'offer.shippingMinor', ['offer.shippingMinor', -1], ['offer.minUnits', 0]],
+    ['starter_purchase_configuration_invalid', 'purchase.inputLimits.phone', ['purchase.inputLimits.phone', 65], ['purchase.inputLimits.text', 0]],
+    ['starter_offer_invalid', 'offer.cadenceDays', ['offer.cadenceDays', []]],
+    ['starter_offer_invalid', 'offer.cadenceDays', ['offer.cadenceDays', [0, 1]], ['offer.defaultCadenceDays', 1]],
+    ['starter_offer_invalid', 'offer.defaultCadenceDays', ['offer.defaultCadenceDays', 3]],
+    ['starter_units_above_representation', 'offer.maxUnits', ['offer.maxUnits', 101]],
+    // The unit limit still wins over a later offer refusal.
+    ['starter_units_above_representation', 'offer.maxUnits', ['offer.maxUnits', 101], ['offer.shippingMinor', 2147483648]],
+    ['starter_purchase_configuration_invalid', 'purchase.tax.vatRateBps', ['purchase.tax.vatRateBps', 10001]],
+    ['starter_purchase_configuration_invalid', 'purchase.inputLimits.text', ['purchase.inputLimits.text', 201]],
+    ['starter_purchase_configuration_invalid', 'purchase.stock.staleAfter', ['purchase.stock.staleAfter', configurations.supplements!.purchase.stock.collectedAt]],
+    ['starter_purchase_configuration_invalid', 'purchase.stock.quantities', ['purchase.stock.quantities.OTHER', 1]],
+    ['starter_catalog_empty', 'offer.products', ['offer.products', []]],
+    ['starter_product_invalid', 'offer.products[1].media', ['offer.products.1.media', 'x.svg']],
+    ['starter_market_invalid', 'market.country', ['market.country', ['US']]],
+    ['starter_offer_invalid', 'offer.minUnits', ['offer.minUnits', 101]],
+    ['starter_offer_invalid', 'offer.cadenceDays', ['offer.cadenceDays', Array(1)], ['offer.defaultCadenceDays', undefined]],
+    ['starter_purchase_configuration_invalid', 'purchase.inputLimits.text', ['purchase.inputLimits.text', 201], ['purchase.sandbox', undefined]],
+    ['starter_product_invalid', 'offer.bundleOffers[0].contents', ['offer.bundleOffers', [{ code: 'box', permittedPurchaseModes: ['one_time'], contents: [{ sku: 'MISSING', quantity: 1 }] }]]],
+  ];
+  for (const [code, path, ...edits] of cases) {
+    assert.throws(() => assertConfig(changed(...edits)), error => {
+      const diagnostic = readStarterDiagnostic(error);
+      assert.deepEqual([diagnostic?.code, diagnostic?.guidance?.path], [code, path]);
+      assert.ok(diagnostic?.guidance?.fix.startsWith(`Set ${path} to `));
+      return true;
+    }, path);
+  }
+  assert.throws(() => assertConfig(changed(['offer.products', [...products, products[0]]])), error =>
+    readStarterDiagnostic(error)?.guidance?.path === `offer.products[${products.length}].sku`);
+  // A discount or a rounding step can move a valid base price out of range. The fix names both inputs.
+  for (const edit of [['offer.subscriptionDiscountBps', 10000], ['offer.subscriptionRoundingQuantumMinor', 2147483648]] as [string, unknown][]) {
+    assert.throws(() => assertConfig(changed(edit)), error => {
+      const { code, guidance } = readStarterDiagnostic(error)!;
+      return code === 'starter_product_invalid' && guidance?.path === 'offer' && guidance.fix.includes(`${edit[0]}`);
+    });
+  }
+  // Naming the field must not change what is accepted.
+  assert.doesNotThrow(() => assertConfig(changed(['offer.subscriptionRoundingQuantumMinor', 2147483648],
+    ['offer.products', products.map(product => ({ ...product, permittedPurchaseModes: ['one_time'] }))])));
 });
