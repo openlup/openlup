@@ -81,6 +81,7 @@ import { accountPolicyForMarket, portalResponder, composePortalCapabilities, com
 import { composeExistingCapabilities } from './e-composition.ts';
 import { composeSubscriptionEditors, readEditorSubscriptions } from './subscription-editors.ts';
 import { composeCatalogueStorefront } from './catalogue-storefront.ts';
+import { resolveBundleCards } from './bundle-cards.ts';
 import { catalogueWatchdogPrincipalId, startCatalogueReadinessJobs } from './catalogue-readiness-jobs.ts';
 import { operatorOrderInput } from '../shared/operator-operation-schemas.ts';
 
@@ -1271,6 +1272,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     offlineMixedQuotes: exclusiveTax?.offline === true,
     scopedMixedQuotes: !!exclusiveTax && !!taxProcessor && activePaymentRail?.mode === 'test' && channelKey === referenceCardProvider,
     resolveCatalogue: storefront.resolveCatalogue,
+    resolveBundleCards: config => resolveBundleCards(pool, config),
     async readAvailability(config, sku) {
       const stock = await createPostgresStockAvailability(pool, { sourceKey: `starter-demo:${config.id}`,
         now: () => new Date().toISOString() }).readInstalled([sku]);

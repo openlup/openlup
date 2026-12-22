@@ -23,7 +23,7 @@ import { createNativeQuoteService, quoteDocumentVerifier, quoteFailure } from '.
 import { quoteRefusalCopy, isQuoteRefusalCode } from '../owned/quote-copy.ts';
 import { createAcquisitionRenewalBinding, type AcquisitionPredecessors } from '../host/acquisition-predecessors.ts';
 import { checkQuoteResponseParity } from '../shared/selection-entry.ts';
-import { isRecord, validateCart } from '../shared/offer.ts';
+import { emptyCart, isRecord, validateCart } from '../shared/offer.ts';
 import { assertConfig } from '../shared/config.ts';
 import { routes } from '../shared/routes.ts';
 import { range } from '../shared/policy.ts';
@@ -580,7 +580,7 @@ function freshQuoteFixture(
   const query = async (sql: string, values: unknown[] = []) => {
     if (sql.includes('SELECT email')) return { rows: [{ email: payload.email }] };
     if (/pg_advisory|commerce_order_draft_receipts/u.test(sql)) return { rows: [] };
-    if (sql.includes('JOIN public.catalog_bundle_components')) return onQuery(sql, values);
+    if (sql.includes('AS derived,') || sql.includes('s.sellable_standalone AS once') || sql.includes('JOIN public.catalog_bundle_components')) return onQuery(sql, values);
     if (sql.includes('FROM public.catalog_skus AS sku')) {
       catalogueReads++;
       return { rows: [{
@@ -1065,7 +1065,7 @@ test('published identity precedes digest and damage can be restored from retaine
 });
 
 test('package editor reconstructs copies, immutable choices and loose repeats without changing order history', async () => {
-  const { packageFromTemplate } = await import('../host/bundle-editor.ts');
+  const { packageFromTemplate, sameBundleVersion } = await import('../host/bundle-editor.ts');
   const { expandCheckoutBundles } = await import('@openlup/platform/catalog');
   const mode = 'subscription' as const;
   const lines = [
@@ -1086,6 +1086,11 @@ test('package editor reconstructs copies, immutable choices and loose repeats wi
   const unchanged = structuredClone(retained);
   const pkg = packageFromTemplate(retained, ['pick'], 'XTS', ['pick', 'locked']);
   assert.deepEqual(pkg.bundles.map(item => item.editable), [true, false, false]);
+  const prior = pkg.bundleRefs.get('pair')!;
+  assert.ok(sameBundleVersion(prior, offers[0]!));
+  for (const change of [{ revision: '2' }, { priceId: 'new-price' }, { bundleId: 'replaced' }]) {
+    assert.equal(sameBundleVersion(prior, { ...offers[0]!, ...change }), false);
+  }
   assert.deepEqual(pkg.cart.lines, [lines[3], ...lines.slice(0, 3)]);
   assert.equal(pkg.subtotal, 4 * 7799 + 3900);
   assert.deepEqual(retained, unchanged);
@@ -1235,4 +1240,116 @@ test('guest one_time quotes resolve canonical eligibility and promotion limit ex
     );
     assert.deepEqual(result, { ok: false, code: 'starter_quote_refresh_required' });
   }
+});
+
+test('native version cards admit one active code, preserve each eligible mode and replay without a live card', async t => {
+  const { resolveBundleCards } = await import('../host/bundle-cards.ts');
+  const { bundleCards, bundleSlots, addBundle } = await import('../shared/cart-draft.ts');
+  const owned = structuredClone(config), sku = cart.lines[0]!.sku;
+  const fixed = { code: 'PAIR', title: { en: 'Pair', pl: 'Para' }, permittedPurchaseModes: ['one_time'] as const,
+    contents: [{ sku, quantity: 2 }] };
+  const family = { ...fixed, code: 'PICK', nativeVersions: ['PICK-A', 'PICK-B'], permittedPurchaseModes: ['one_time', 'subscription'] as const,
+    contents: { pricing: 'fixed' as const, groups: [{ quantity: 2, skus: [owned.offer.products[1]!.sku] }] } };
+  owned.offer.purchaseSelectionVersion = 2;
+  owned.offer.shippingMinor = 0;
+  owned.quote.acquisition.enabled = owned.features.acquisition = false;
+  owned.offer.bundleOffers = [fixed, family];
+  assertConfig(owned);
+  for (const nativeVersions of [[], ['PICK-A', 'PICK-A'], ['PAIR'], ['bad code']]) {
+    assert.throws(() => assertConfig({ ...owned, offer: { ...owned.offer, bundleOffers: [fixed, { ...family, nativeVersions }] } }));
+  }
+  assert.throws(() => assertConfig({ ...owned, offer: { ...owned.offer, bundleOffers: [{ ...fixed, nativeVersions: ['B'] }] } }));
+  const original = JSON.stringify(owned);
+  assert.deepEqual(bundleCards(owned), [fixed]);
+  const other = owned.offer.products[1]!.sku;
+  const capped = { ...fixed, contents: { pricing: 'fixed' as const, groups: [{ quantity: 2, skus: [sku, other] }],
+    limits: { [sku]: 1, [other]: 1 } } };
+  const cappedConfig = { ...owned, offer: { ...owned.offer, bundleOffers: [capped] } };
+  assert.deepEqual(bundleSlots(capped), [[sku, other], [other, sku]]);
+  assert.equal(addBundle(cappedConfig, emptyCart(cappedConfig), capped, 'one_time', [sku, sku]), undefined);
+  const bundleId = '00000000-0000-4000-8000-000000000006';
+  const physical = owned.offer.products[0]!.physical.primaryUnitIdentifier!;
+  let fallback = false, active = ['PICK-B'], recurring = true, reads = 0, currentCode = 'PICK-B';
+  const { db, reprice, actor: customer } = freshQuoteFixture((sql, values) => {
+    if (sql.includes('AS derived,')) return { rows: [{ id: 'list', region_code: owned.market.country,
+      effective: true, amount_basis: 'tax_inclusive', derived: false }] };
+    if (sql.includes('s.sellable_standalone AS once')) return { rows: [{ sku, ready: true, once: true, recurring: true,
+      identifiers: [{ issuer: physical.issuer, kind: 'gtin', normalizedValue: physical.value, packKind: 'unit', packQuantity: 1, isPrimary: true }],
+      entries: [{ mode: 'one_time', amount: 3900 }, { mode: fallback ? 'any' : 'subscription', amount: 3900 }] }] };
+    if (sql.includes('to_regprocedure')) return { rows: [{ installed: true }] };
+    if (sql.includes('FROM public.catalog_bundles') && !sql.includes('catalog_bundle_prices')) {
+      reads++;
+      assert.deepEqual(values, [family.nativeVersions]);
+      return { rows: active.map(code => ({ code, id: bundleId, revision: '1' })) };
+    }
+    if (sql.includes('FROM public.catalog_bundles')) return { rows: !recurring && values[3] === 'subscription' ? [] : [{
+      code: currentCode, id: bundleId, title: 'Choose', mode: values[3], region_code: owned.market.country,
+      currency: owned.market.currency, target_price_minor: 7799, fulfillment_mode: 'virtual', revision: '1',
+      composition_constraint: { kind: 'choice', version: 1, data: { editable: true, pricing: 'fixed', groups: [{ quantity: 2, skus: [sku] }] } },
+      price_list_id: '00000000-0000-4000-8000-000000000004', price_id: '00000000-0000-4000-8000-000000000007',
+    }] };
+    if (sql.includes('JOIN public.catalog_bundle_components')) return { rows: [{
+      bundle_id: bundleId, sku, quantity: 2, is_addon: false, sku_status: 'active', product_status: 'active',
+      net_weight_g: 10, sellable_standalone: true, sellable_in_subscription: true, document_ready: true,
+      reference_price_count: 1, reference_unit_price_minor: 3900, identifiers: [{ issuer: physical.issuer,
+        kind: 'gtin', normalizedValue: physical.value, packKind: 'unit', packQuantity: 1, isPrimary: true }],
+    }] };
+    if (sql.includes('inventory_new_purchase_stock_read')) return { rows: [{ response: [{ sku, stale: false,
+      activeHolds: 0, safetyStock: 0, available: 2, renewalDemand: 0, source: 'provider', excludedOrderHolds: 0,
+      availableForNewPurchases: 2 }] }] };
+    assert.fail('unexpected checkout query');
+  });
+  assert.equal(await resolveBundleCards(db, config), config);
+  assert.equal(reads, 0);
+  reprice(3900);
+  const projected = await resolveBundleCards(db, owned);
+  assertConfig(projected);
+  assert.deepEqual(bundleCards(projected).map(card => card.code), ['PAIR', 'PICK-B']);
+  assert.deepEqual(bundleCards(projected)[1]?.permittedPurchaseModes, family.permittedPurchaseModes);
+  fallback = true;
+  assert.deepEqual(bundleCards(await resolveBundleCards(db, owned))[1]?.permittedPurchaseModes, ['one_time']);
+  fallback = false;
+  const keyring = { current: 'fixture-only-acceptance-key-00000000000000' };
+  const quotes = createNativeQuoteService(db, unavailable, keyring);
+  const actions = composePurchaseCapabilities(db, {} as never, async () => ({ allowed: false }), {} as never,
+    { predecessors: unavailable, keyring, sandboxWrites: true });
+  const bindings = { ...pendingBindings(), actions, sandboxPayments: true, resolveBundleCards: (source: typeof config) => resolveBundleCards(db, source) };
+  const server = createApplication(bindings, owned, 0).listen(0, '127.0.0.1');
+  t.after(() => { server.close(); });
+  await once(server, 'listening');
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/config`;
+  const listed = async () => bundleCards((await (await fetch(url)).json()).config).map(card => card.code);
+  assert.deepEqual(await listed(), ['PAIR', 'PICK-B']);
+  const actor = { ...context, actor: customer, config: owned };
+  const selection = (code: string, selected = sku) => ({ cart: { schemaVersion: 2, configuration: owned.id,
+    lines: [{ lineKey: 'box', mode: 'one_time', bundle: { code, choices: [{ sku: selected, quantity: 2 }] }, quantity: 1 }] } });
+  const input = selection('PICK-B');
+  await assert.rejects(quotes.quote(selection('PICK-A'), actor), /purchase_mode_unavailable/);
+  await assert.rejects(quotes.quote(selection('PICK'), actor), /purchase_mode_unavailable/);
+  await assert.rejects(quotes.quote(selection('PICK-B', family.contents.groups[0]!.skus[0]), actor), /cart_invalid/);
+  recurring = false;
+  assert.deepEqual(bundleCards(await resolveBundleCards(db, owned))[1]?.permittedPurchaseModes, ['one_time']);
+  const acceptedInput = { ...payload, ...input };
+  const first = await quotes.quote(acceptedInput, actor);
+  assert.deepEqual(first.projection.lines.map(line => line.unitMinor), [3900, 3899]);
+  assert.ok((await dispatchAction(bindings, 'offer.validate', input, actor)).ok);
+  const create = () => dispatchAction(bindings, 'checkout.create', { ...payload, ...input, quoteAcceptance: first.token,
+    expectedTotal: { currency: owned.market.currency, amountMinor: 7799 } }, actor);
+  // Matching the acceptance reaches the rate limit. Switching to a clone refuses before that gate.
+  assert.deepEqual(await create(), { ok: false, code: 'starter_attempt_limited' });
+  currentCode = 'PICK-A';
+  active = [currentCode];
+  assert.deepEqual(await listed(), ['PAIR', 'PICK-A']);
+  assert.deepEqual(await create(), { ok: false, code: 'purchase_mode_unavailable' });
+  currentCode = 'PICK-B';
+  for (active of [[], ['PICK-A'], ['PICK-A','PICK-B']]) {
+    assert.deepEqual(bundleCards(await resolveBundleCards(db, owned)), [fixed]);
+    await assert.rejects(quotes.quote(input, actor), /purchase_mode_unavailable/);
+  }
+  const before = reads;
+  assert.deepEqual((await quotes.quote(acceptedInput, actor, first.snapshot)).projection, first.projection);
+  assert.equal(reads, before);
+  active = ['PICK-B'];
+  assert.deepEqual(await listed(), ['PAIR', 'PICK-B']);
+  assert.equal(JSON.stringify(owned), original);
 });

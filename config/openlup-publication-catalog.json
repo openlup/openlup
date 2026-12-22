@@ -1962,6 +1962,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client/pages/box-editor.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/pages/checkout-completion-page.ts",
       "class": "public-output"
     },
@@ -2115,6 +2119,18 @@
     },
     {
       "path": "examples/neutral-store/host/bindings.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/box-command.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/box-preview.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/bundle-cards.ts",
       "class": "public-output"
     },
     {
@@ -3038,6 +3054,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/templates/selectable-box.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/account-client.test.ts",
       "class": "public-output"
     },
@@ -3055,6 +3075,10 @@
     },
     {
       "path": "examples/neutral-store/test/bindings.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/box-editor.test.ts",
       "class": "public-output"
     },
     {

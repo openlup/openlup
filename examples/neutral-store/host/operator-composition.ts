@@ -5,10 +5,12 @@ import { z } from 'zod';
 import { clearTimeout, setTimeout } from 'node:timers';
 import type { Pool } from 'pg';
 import { createPostgresCustomerSupportJourneyPort } from '@openlup/platform/account-support/postgres';
-import { createPostgresBundleCatalogStore, createPostgresBundleAdminWriteStore,
+import { BundleCatalogReadError, createPostgresBundleCatalogStore, createPostgresBundleAdminWriteStore,
   createPostgresCatalogDraftStoreV4, createCatalogDraftHandlerV4, createCatalogCandidateServiceWithPublication, CatalogCandidateError, BundleRpcError,
   buildCatalogReleaseDraftV3, evaluateBundleComposition, createPostgresCatalogPublicationCommands, createPostgresCatalogPublicationReads, nativeCatalogPublication,
   type CatalogHeadRef, type CatalogPublicationCommand, type CatalogPublicationFailure, type CatalogDraftPayloadV3, type CatalogProductTypeRef } from '@openlup/platform/catalog';
+import { reviewedBox } from './box-command.ts';
+import { createPostgresRoleFreeTransactionLane, type PgGatewayClient } from '@openlup/platform/data';
 import type { PgQueryExecutor, PostgresRoleFreeTransactionLane } from '@openlup/platform/data';
 import { createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore,
   deriveSubscriptionUnitPrice } from '@openlup/platform/pricing';
@@ -189,6 +191,7 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
   const rulesVersionIssue = (version: number) => ({ path: 'product.type', code: 'type_not_installed',
     message: `rules version ${version} is not installed; run ./lifecycle up` });
   const catalog = createPostgresBundleCatalogStore(input.executor);
+  const boxLane = createPostgresRoleFreeTransactionLane<PgGatewayClient>({ connectionString: input.connectionString });
   const writer = createPostgresBundleAdminWriteStore({ connectionString: input.connectionString });
   const drafts = createCatalogDraftHandlerV4<ActionContext>({
     store: createPostgresCatalogDraftStoreV4(input.executor),
@@ -279,7 +282,9 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
   actions['operator.bundles'] = async (payload, context) => {
     if (!context.actor.operatorRef) return refused('operator_required');
     if (!catalogueSchemas.bundlesInput.safeParse(payload).success) return refused('starter_input_invalid');
-    return success(await catalog.listBundles({ status: 'all', limit: 30, offset: 0 }));
+    const versions = context.config.offer.bundleOffers?.flatMap(card => card.nativeVersions ?? []);
+    const page = await catalog.listBundles({ status: 'all', limit: 30, offset: 0 });
+    return success(versions?.length ? { ...page, allowedVersions: versions } : page);
   };
   actions['operator.bundle'] = async (payload, context) => {
     if (!context.actor.operatorRef) return refused('operator_required');
@@ -296,6 +301,10 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
     const request = parsed.data;
     const command = { code: request.bundleCode, mode: 'commit' as const, idempotencyKey: context.commandKey };
     try {
+      const family = context.config.offer.bundleOffers?.find(card => card.nativeVersions?.includes(request.bundleCode)
+        || (request.action === 'clone' && card.nativeVersions?.includes(request.newCode)));
+      if (family) return await boxLane.run(db => reviewedBox(db, context, request, family));
+      if (request.mode || request.action === 'set_choice') return refused('bundle_not_connected');
       let value;
       switch (request.action) {
         case 'create':
@@ -322,6 +331,7 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
       }
       return { ...success(value), ...(value.idempotent ? { replayed: true } : {}) };
     } catch (error) {
+      if (error instanceof BundleCatalogReadError) return refused('bundle_not_ready');
       if (error instanceof BundleRpcError) return refused(error.sqlstate === '42501' ? 'bundle_forbidden'
         : error.sqlstate === 'P0002' ? 'bundle_not_found' : error.sqlstate === 'P0001' ? 'bundle_rule_conflict' : 'bundle_write_failed');
       throw error;
@@ -436,5 +446,5 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
     }
     return { ...success(result), ...(result.outcome === 'replayed' ? { replayed: true } : {}) };
   };
-  return { actions, close: () => writer.close() };
+  return { actions, close: async () => { await Promise.all([writer.close(), boxLane.close()]); } };
 }

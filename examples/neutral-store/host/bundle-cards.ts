@@ -1,0 +1,48 @@
+import { listCheckoutBundles, type CheckoutBundleOffer } from '@openlup/platform/catalog';
+import type { PgQueryExecutor } from '@openlup/platform/data';
+import { boxComponents } from './box-preview.ts';
+import type { BundleCard, StoreConfig } from '../shared/config.ts';
+
+/** Select the version independently of eligibility. Losing a price must never expose an older box. */
+export async function resolveBundleCards(db: PgQueryExecutor, config: StoreConfig, atTime = new Date().toISOString(),
+  subscriptionOffers?: CheckoutBundleOffer[]): Promise<StoreConfig> {
+  const { offer, market } = config;
+  const cards = offer.bundleOffers ?? [];
+  const codes = cards.flatMap(card => card.nativeVersions ?? []);
+  if (!codes.length) return config;
+  const project = (bundleOffers: readonly BundleCard[]) => ({ ...config, offer: { ...offer, bundleOffers } });
+  try {
+    const { rows } = await db.query(`SELECT code, id, (extract(epoch from updated_at)*1000000)::bigint::text AS revision
+      FROM public.catalog_bundles WHERE status='active' AND code=ANY($1::text[])`, [codes]);
+    const modes = new Set(cards.flatMap(card => card.nativeVersions ? card.permittedPurchaseModes : []));
+    const offers = subscriptionOffers ?? (await Promise.all([...modes].map(mode =>
+      listCheckoutBundles(db, { mode, currency: market.currency, regionCode: market.country, atTime }).catch(() => [])))).flat();
+    const options = offers.filter(item => codes.includes(item.code)).flatMap(item => item.components);
+    if (!options.length) return project(cards.filter(card => !card.nativeVersions));
+    const { components } = await boxComponents(db, config, options, atTime, false);
+    const prices = new Map(components.map(item => [item.sku, item]));
+    return project(cards.flatMap((card): BundleCard[] => {
+      const versions = card.nativeVersions;
+      if (!versions) return [card];
+      const active = rows.filter(row => typeof row.code === 'string' && versions.includes(row.code));
+      if (active.length !== 1) return [];
+      const live = active[0]!;
+      const candidates = offers.filter(item => item.code === live.code && item.bundleId === live.id
+        && item.revision === live.revision && item.choice && card.permittedPurchaseModes.includes(item.mode)
+        && item.components.every(part => {
+          const price = prices.get(part.sku);
+          return part.unitPriceMinor === (item.mode === 'one_time' ? price?.oneTimeMinor : price?.subscriptionMinor)
+            && offer.products.some(product => product.sku === part.sku && product.permittedPurchaseModes.includes(item.mode));
+        }));
+      const current = candidates[0];
+      if (!current?.choice || current.choice.groups.reduce((sum, group) => sum + group.quantity, 0) > offer.maxUnits) return [];
+      const { groups, pricing } = current.choice;
+      return [{ code: current.code, title: card.title,
+        permittedPurchaseModes: card.permittedPurchaseModes.filter(mode => candidates.some(item => item.mode === mode)),
+        contents: { groups, pricing, limits: Object.fromEntries(current.components.map(part => [part.sku, part.quantity])) } }];
+    }));
+  } catch {
+    // An unavailable family cannot supply fallback contents. Independent static cards still work.
+    return project(cards.filter(card => !card.nativeVersions));
+  }
+}

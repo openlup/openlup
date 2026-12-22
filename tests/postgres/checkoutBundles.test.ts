@@ -213,6 +213,27 @@ async function installServicingMinimum(units: number) {
     ON CONFLICT(key) DO UPDATE SET value_text=excluded.value_text`, [String(units)]);
 }
 
+it("retains a paid unedited choice and both allocations through withdrawal and two renewals", async () => {
+  const f = await bundleFixture(env);
+  const a = await f.component(), b = await f.component();
+  const code = await f.offer({ [a]: 2, [b]: 2 }, 7799, "subscription",
+    { groups: [{ quantity: 2, skus: [a, b] }], editable: true, pricing: "fixed" });
+  const purchase = await f.purchase([{ lineKey: "pair", mode: "subscription", quantity: 1,
+    bundle: { code, choices: [{ sku: a, quantity: 2 }] } }]);
+  const { orderId, subscriptionId } = await activate(f, purchase);
+  const paid = async () => (await env.owner.query(`SELECT o.status, o.metadata->'orderDraftSnapshot' AS draft,
+    array_agg(i.unit_amount_minor::int ORDER BY i.line_ordinal) AS prices
+    FROM public.commerce_orders o JOIN public.commerce_order_items i ON i.order_id=o.id
+    WHERE o.id=$1 GROUP BY o.id`, [orderId])).rows[0];
+  const original = await paid();
+  expect(original).toEqual({ status: "paid", draft: purchase.draft, prices: [3900, 3899] });
+  await env.runtime.query("SELECT public.admin_archive_bundle($1,$2)", [randomUUID(), code]);
+  await expect(purchase.submit(randomUUID())).rejects.toThrow("commerce_order_draft_catalog_price_changed");
+  expect(await purchase.submit()).toMatchObject({ orderId, replayed: true });
+  await renewTwice(subscriptionId, 7799, a, 1);
+  expect(await paid()).toEqual(original);
+});
+
 it("edits a recurring choice before freeze and renews two split sets twice without the one-time extra", async () => {
   const f = await bundleFixture(env);
   const a = await f.component(), b = await f.component();

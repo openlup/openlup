@@ -1,3 +1,4 @@
+import { boxEditor } from './box-editor.ts';
 import { productDraft } from './product-draft.ts';
 import { actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier } from '../api.ts';
 import type { PageContext } from '../context.ts';
@@ -175,7 +176,7 @@ function bundleActions(context: PageContext): HTMLElement {
   });
   return el('section', { id: 'catalogue', class: 'panel' }, el('h2', {}, context.t('bundles')),
     bundleOfferStatus(context),
-    readPanel(context, 'bundles', 'operator.bundles'),
+    readPanel(context, 'bundles', 'operator.bundles'), boxEditor(context),
     actionForm(context, {
       operation: 'operator.bundle', submit: 'read', fields: [{ name: 'bundleCode', label: 'bundleCode' }],
     }),

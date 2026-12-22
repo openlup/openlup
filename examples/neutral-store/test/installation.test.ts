@@ -23,6 +23,7 @@ import { editorProducts, readStarterCatalogueRules, stagePackBuild, starterCatal
 import { acquisitionAddresses } from '../owned/acquisition-addresses.ts';
 import { applyDemoSeed, demonstrationMarker, installDemonstration, provisionDemonstrationPublicationPassword,
   type DemonstrationInstallation } from '../installation/install.ts';
+import { selectableBoxProfile } from '../templates/selectable-box.ts';
 import { installationReport } from '../installation/refusals.ts';
 
 const buildPacks = catalogueConformance.packs as { pack: CatalogPackInput; drafts: unknown[] }[];
@@ -129,6 +130,7 @@ let installSequence = 0;
 function installation(identity = { login: 'demo_install', role: 'demo_install', marker: demonstrationMarker }) {
   const calls: Array<{ text: string; values: unknown[] | undefined }> = [];
   let closed = 0;
+  let explicitList: { id: unknown; amount_basis: string } | undefined;
   const prices = new Map<string, Record<string, unknown>>();
   const stockCalls: unknown[] = [];
   const digests = new Map<string, unknown>();
@@ -148,6 +150,15 @@ function installation(identity = { login: 'demo_install', role: 'demo_install', 
       }
       if (text.startsWith('SELECT 1 FROM public.catalog_definition_installs')) return { rows: [] };
       if (text.startsWith('SELECT public.fulfillment_record_stock_current')) return { rows: [{ response: { status: 'recorded' } }] };
+      if (text.startsWith('INSERT INTO public.price_lists') && text.includes('RETURNING id')) {
+        if (explicitList) return { rows: [] };
+        explicitList = { id: values?.[0], amount_basis: 'tax_inclusive' };
+        return { rows: [explicitList] };
+      }
+      if (text.startsWith('SELECT id, amount_basis FROM public.price_lists')) return { rows: explicitList ? [explicitList] : [] };
+      if (text.startsWith('SELECT 1 FROM public.subscription_price_policy_revisions')) {
+        return { rows: policies.has(String(values?.[0])) ? [{ present: true }] : [] };
+      }
       if (text.startsWith('INSERT INTO public.subscription_price_policy_revisions') && values) { digests.set(String(values[0]), values[11]); policies.set(String(values[2]), { id: values[0],digest: values[11] }); }
       if (text.startsWith('SELECT id,digest')) return { rows: policies.has(String(values?.[0])) ? [policies.get(String(values?.[0]))!] : [] };
       if (text.startsWith('SELECT p.primary_sku_id')) return { rows: [{ primary_sku_id: null,current_document_revision_id: null,net_weight_g: 0 }] };
@@ -692,6 +703,60 @@ test('install uses the native stock writer for every exact editor SKU and seeds 
   assert.equal(fixture.calls.some(call => /INSERT INTO public\.(subscription_lines|subscription_renewal_terms|subscription_renewal_term_lines|subscription_method_states|clients)\b/.test(call.text)),false);
   const settings = fixture.calls.filter(call => call.text.startsWith('INSERT INTO public.commerce_settings'));
   assert.equal(settings.find(call => call.values?.[0] === 'subscription_minimum_base_units')?.values?.[1],String(config.subscriptionEditing.minimumBaseUnits));
+});
+
+test('a versioned choice card installs explicit gross prices once, leaving merchant versions and withdrawals alone', async () => {
+  const standard = selectConfiguration('supplements');
+  const before = structuredClone(standard);
+  const config = selectableBoxProfile(standard);
+  assert.deepEqual(standard, before);
+  const seed = buildDemoSeed(config);
+  const fixture = installation();
+  await applyDemoSeed(config, fixture.binding);
+  const prices = fixture.calls.filter(call => call.text.startsWith('INSERT INTO public.price_entries')).map(call => call.values!);
+  for (const [sku, once, recurring] of [['ASTER-DAWN-60', 3900, 3700], ['ASTER-NOON-60', 4500, 4270], ['ASTER-DUSK-30', 2900, 2750]]) {
+    const id = seed.skus.find(row => row.sku === sku)!.id;
+    const entries = prices.filter(row => row[2] === id);
+    assert.deepEqual(entries.map(row => row.slice(3, 8)), [
+      ['one_time', 1, once, 'gross', true], ['subscription', 1, recurring, 'gross', true],
+    ]);
+    assert.ok(entries.every(row => row[1] === seed.priceLists[0]!.id));
+    assert.ok(!seed.prices.some(row => row.id === entries[1]![0]), 'subscription ID cannot match a legacy seed row');
+  }
+  assert.equal(fixture.promotions.has('demo-acquisition:supplements'), false);
+  const initial = fixture.calls.length;
+  await applyDemoSeed(config, fixture.binding);
+  assert.equal(fixture.calls.slice(initial).some(call => call.text.includes('public.price_entries')), false);
+  assert.equal(fixture.calls.some(call => /(?:INSERT INTO|UPDATE) public\.subscription_price_policy_revisions|public\.(?:catalog_bundle|admin_)/.test(call.text)), false);
+  assert.equal(fixture.calls.at(-1)!.text, 'COMMIT');
+});
+
+test('a choice card without native versions still installs the standard policy even with acquisition off and v2', async () => {
+  const config = selectableBoxProfile(selectConfiguration('supplements'));
+  delete config.offer.bundleOffers![0]!.nativeVersions;
+  const fixture = installation();
+  await applyDemoSeed(config, fixture.binding);
+  const prices = fixture.calls.filter(call => call.text.startsWith('INSERT INTO public.price_entries'));
+  assert.ok(prices.length && prices.every(call => call.values?.[3] === 'one_time'));
+  assert.equal(fixture.calls.filter(call => call.text.startsWith('INSERT INTO public.subscription_price_policy_revisions')).length, 1);
+});
+
+test('a versioned choice card refuses a list with policy history or ambiguous effective lists', async () => {
+  const config = selectableBoxProfile(selectConfiguration('supplements'));
+  for (const [conflict, message] of [
+    ['SELECT 1 FROM public.subscription_price_policy_revisions', 'starter_policy_seed_conflict'],
+    ['SELECT id, amount_basis FROM public.price_lists', 'starter_price_seed_conflict'],
+  ] as const) {
+    const fixture = installation();
+    const query = fixture.binding.connection.query;
+    fixture.binding.connection.query = async (text, values) => {
+      const result = await query(text, values);
+      if (text.startsWith(conflict)) result.rows.push({ id: 'other' });
+      return result;
+    };
+    await assert.rejects(applyDemoSeed(config, fixture.binding), { message });
+    assert.equal(fixture.calls.at(-1)!.text, 'ROLLBACK');
+  }
 });
 
 test('a subscription-only seed SKU gets an undiscounted base and keeps its purchase modes', async () => {
