@@ -8,4 +8,5 @@ that failed and a fixed reason code, for example
 `tax_transaction_commit_failed:tax_reference_conflict`. Without an
 `operationalEvents` recorder the event is written to the server error log. It
 never contains error text, an event or payment identifier, or customer data.
-Responses and provider retries stay unchanged.
+`createPostgresProviderPaymentRail` accepts an optional `operationalEvents`
+recorder. Responses and provider retries stay unchanged.

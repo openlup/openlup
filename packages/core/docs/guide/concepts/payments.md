@@ -105,8 +105,9 @@ an authenticated readback before applying a new settlement.
 An unexpected failure while OpenLup processes a verified webhook returns 503 so
 that the provider retries it. Each such delivery also records one
 `provider_payment_webhook_failed` event. An ingress composed with its own
-`operationalEvents` recorder receives the event there. Every other host,
-including the PostgreSQL rail and the starter, writes it to the server error log.
+`operationalEvents` recorder receives the event there, and so does a PostgreSQL
+rail composed with one. Every other host, including the starter, writes it to
+the server error log.
 
 | Field | Meaning |
 | --- | --- |
@@ -120,7 +121,8 @@ wraps a database error, attach the original as `cause` so that it can be named.
 `stage` to find the step, then repeat the delivery in a development environment
 with logging in your own code for that step. The event never carries the error
 text, an event or payment identifier, a configured name or customer data. If you
-run several providers, give each ingress its own recorder to tell them apart.
+run several providers, give each ingress or PostgreSQL rail its own
+`operationalEvents` recorder to tell them apart.
 After you fix the cause,
 have the provider deliver the event again and check that the delivery returns 200.
 
