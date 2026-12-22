@@ -217,10 +217,11 @@ const whole = (value: unknown, min: number, max = Number.MAX_SAFE_INTEGER) =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
 
 /** Name the first rejected field of a refused group. The rules only locate a refusal, they never decide one. */
-function refuseField(code: string, rules: () => readonly FieldRule[]): Error {
+function refuseField(code: string, rules: () => Iterable<FieldRule>): Error {
   try {
-    const rejected = rules().find(([valid]) => !valid);
-    if (rejected) return starterDiagnostic(code, undefined, { path: rejected[1], fix: `Set ${rejected[1]} to ${rejected[2]}.` });
+    for (const [valid, path, expected] of rules()) {
+      if (!valid) return starterDiagnostic(code, undefined, { path, fix: `Set ${path} to ${expected}.` });
+    }
   } catch { /* A malformed section can hide the field. The code alone still applies. */ }
   return starterDiagnostic(code);
 }
@@ -273,8 +274,8 @@ export function assertConfig(config: StoreConfig): void {
     || typeof config.market.currency !== 'string' || !/^[A-Z]{3}$/.test(config.market.currency)
     || typeof config.market.timezone !== 'string' || !isValidMarketTimeZone(config.market.timezone)) {
     throw refuseField('starter_market_invalid', () => [
-      [/^[A-Z]{2}$/.test(config.market.country), 'market.country', 'a two-letter uppercase country code, such as US'],
-      [/^[A-Z]{3}$/.test(config.market.currency), 'market.currency', 'a three-letter uppercase currency code, such as USD'],
+      [typeof config.market.country === 'string' && /^[A-Z]{2}$/.test(config.market.country), 'market.country', 'a two-letter uppercase country code, such as US'],
+      [typeof config.market.currency === 'string' && /^[A-Z]{3}$/.test(config.market.currency), 'market.currency', 'a three-letter uppercase currency code, such as USD'],
       [false, 'market.timezone', 'an IANA time zone, such as America/New_York'],
     ]);
   }
@@ -296,14 +297,14 @@ export function assertConfig(config: StoreConfig): void {
     if (!/^#[0-9a-f]{6}$/i.test(token)) throw refuseField('starter_theme_invalid', () => [[false, `theme.${name}`, 'a six-digit hex colour, such as #1a2b3c']]);
   }
   const offerRefusal = () => refuseField('starter_offer_invalid', () => [
-    [whole(offer.minUnits, 1), 'offer.minUnits', 'a whole number from 1'],
+    [whole(offer.minUnits, 1, MAX_STARTER_OFFER_UNITS), 'offer.minUnits', `a whole number from 1 to ${MAX_STARTER_OFFER_UNITS}`],
     [whole(offer.maxUnits, offer.minUnits), 'offer.maxUnits', 'a whole number that is not below offer.minUnits'],
     [whole(offer.shippingMinor, 0, MAX_INT32), 'offer.shippingMinor', 'a whole amount in minor units from 0 to 2147483647'],
     [whole(offer.freeShippingFromMinor, 0, MAX_INT32), 'offer.freeShippingFromMinor', 'a whole amount in minor units from 0 to 2147483647'],
     [whole(offer.subscriptionDiscountBps, 0, 10000), 'offer.subscriptionDiscountBps', 'a whole number from 0 to 10000'],
     [whole(offer.subscriptionRoundingQuantumMinor, 1), 'offer.subscriptionRoundingQuantumMinor', 'a whole number of minor units from 1'],
     [offer.savedCartDays === undefined || whole(offer.savedCartDays, 0, 365), 'offer.savedCartDays', 'a whole number from 0 to 365, or omit it'],
-    [offer.cadenceDays.length > 0 && offer.cadenceDays.every(day => whole(day, 1, MAX_CADENCE_DAYS)),
+    [offer.cadenceDays.length > 0 && [...offer.cadenceDays].every(day => whole(day, 1, MAX_CADENCE_DAYS)),
       'offer.cadenceDays', `at least one whole number of days from 1 to ${MAX_CADENCE_DAYS}`],
     [false, 'offer.defaultCadenceDays', 'one of the values in offer.cadenceDays'],
   ]);
@@ -326,31 +327,31 @@ export function assertConfig(config: StoreConfig): void {
     throw offerRefusal();
   }
   const purchase = config.purchase;
-  const purchaseRefusal = () => refuseField('starter_purchase_configuration_invalid', () => {
-    if (!purchase) return [[false, 'purchase', 'the purchase section of the selected configuration']];
+  const purchaseRefusal = () => refuseField('starter_purchase_configuration_invalid', function* (): Generator<FieldRule> {
+    // Each rule runs only after the earlier ones pass, so a malformed later section cannot hide the rejected field.
+    if (!purchase) return yield [false, 'purchase', 'the purchase section of the selected configuration'];
     const { attemptLimits: limits, inputLimits: inputs, tax, stock, sandbox, contact } = purchase, slug = /^[a-z0-9-]+$/;
-    const collectedAt = Date.parse(stock.collectedAt);
-    return [
-      [purchase.deliveryAlignment === undefined || purchase.deliveryAlignment === 'auto_align', 'purchase.deliveryAlignment', 'auto_align, or omit it'],
-      [whole(purchase.responseFloorMs, 0), 'purchase.responseFloorMs', 'a whole number of milliseconds from 0'],
-      [Boolean(contact.acquisitionSource.trim()) && contact.acquisitionSource.length <= 100, 'purchase.contact.acquisitionSource', '1 to 100 characters'],
-      [['lead', 'customer', 'inactive'].includes(contact.lifecycleStage), 'purchase.contact.lifecycleStage', 'lead, customer or inactive'],
-      ...Object.entries(limits).map(([key, value]): FieldRule => [whole(value, 1), `purchase.attemptLimits.${key}`, 'a whole number from 1']),
-      [limits.retentionMs >= limits.windowMs, 'purchase.attemptLimits.retentionMs', 'at least purchase.attemptLimits.windowMs'],
-      ...Object.entries(inputs).map(([key, value]): FieldRule => [whole(value, 1, { text: 200, postalCode: 32, email: 160, name: 80, phone: 64 }[key]),
-        `purchase.inputLimits.${key}`, 'a whole number within the supported limit: text 200, postalCode 32, email 160, name 80, phone 64']),
-      [whole(purchase.reservationMinutes, 1), 'purchase.reservationMinutes', 'a whole number from 1'],
-      [whole(tax.vatRateBps, 0, 10000), 'purchase.tax.vatRateBps', 'a whole number from 0 to 10000'],
-      [/^[a-z][a-z0-9_]*$/.test(tax.category), 'purchase.tax.category', 'lowercase letters, digits and underscores, starting with a letter'],
-      [Boolean(tax.legalBasis.trim()) && tax.legalBasis.trim().length <= 200, 'purchase.tax.legalBasis', '1 to 200 characters'],
-      [Boolean(stock.providerRef.trim()), 'purchase.stock.providerRef', 'a nonempty reference'],
-      [Boolean(stock.syncRunId.trim()), 'purchase.stock.syncRunId', 'a nonempty reference'],
-      [slug.test(sandbox.dunningTemplateSlug), 'purchase.sandbox.dunningTemplateSlug', 'lowercase letters, digits and hyphens'],
-      [slug.test(sandbox.recoveryTemplateSlug), 'purchase.sandbox.recoveryTemplateSlug', 'lowercase letters, digits and hyphens'],
-      [/^\/[a-zA-Z0-9/_-]+$/.test(sandbox.recoveryUrlPath), 'purchase.sandbox.recoveryUrlPath', 'an absolute path, such as /recovery'],
-      [Number.isFinite(collectedAt), 'purchase.stock.collectedAt', 'an ISO date and time'],
-      [false, 'purchase.stock.staleAfter', 'an ISO date and time after purchase.stock.collectedAt'],
-    ];
+    yield [purchase.deliveryAlignment === undefined || purchase.deliveryAlignment === 'auto_align', 'purchase.deliveryAlignment', 'auto_align, or omit it'];
+    yield [whole(purchase.responseFloorMs, 0), 'purchase.responseFloorMs', 'a whole number of milliseconds from 0'];
+    yield [Boolean(contact.acquisitionSource.trim()) && contact.acquisitionSource.length <= 100, 'purchase.contact.acquisitionSource', '1 to 100 characters'];
+    yield [['lead', 'customer', 'inactive'].includes(contact.lifecycleStage), 'purchase.contact.lifecycleStage', 'lead, customer or inactive'];
+    for (const [key, value] of Object.entries(limits)) yield [whole(value, 1), `purchase.attemptLimits.${key}`, 'a whole number from 1'];
+    yield [limits.retentionMs >= limits.windowMs, 'purchase.attemptLimits.retentionMs', 'at least purchase.attemptLimits.windowMs'];
+    for (const [key, value] of Object.entries(inputs)) {
+      yield [whole(value, 1, { text: 200, postalCode: 32, email: 160, name: 80, phone: 64 }[key]), `purchase.inputLimits.${key}`,
+        'a whole number within the supported limit: text 200, postalCode 32, email 160, name 80, phone 64'];
+    }
+    yield [whole(purchase.reservationMinutes, 1), 'purchase.reservationMinutes', 'a whole number from 1'];
+    yield [whole(tax.vatRateBps, 0, 10000), 'purchase.tax.vatRateBps', 'a whole number from 0 to 10000'];
+    yield [/^[a-z][a-z0-9_]*$/.test(tax.category), 'purchase.tax.category', 'lowercase letters, digits and underscores, starting with a letter'];
+    yield [Boolean(tax.legalBasis.trim()) && tax.legalBasis.trim().length <= 200, 'purchase.tax.legalBasis', '1 to 200 characters'];
+    yield [Boolean(stock.providerRef.trim()), 'purchase.stock.providerRef', 'a nonempty reference'];
+    yield [Boolean(stock.syncRunId.trim()), 'purchase.stock.syncRunId', 'a nonempty reference'];
+    yield [slug.test(sandbox.dunningTemplateSlug), 'purchase.sandbox.dunningTemplateSlug', 'lowercase letters, digits and hyphens'];
+    yield [slug.test(sandbox.recoveryTemplateSlug), 'purchase.sandbox.recoveryTemplateSlug', 'lowercase letters, digits and hyphens'];
+    yield [/^\/[a-zA-Z0-9/_-]+$/.test(sandbox.recoveryUrlPath), 'purchase.sandbox.recoveryUrlPath', 'an absolute path, such as /recovery'];
+    yield [Number.isFinite(Date.parse(stock.collectedAt)), 'purchase.stock.collectedAt', 'an ISO date and time'];
+    yield [false, 'purchase.stock.staleAfter', 'an ISO date and time after purchase.stock.collectedAt'];
   });
   if (!purchase
     || (purchase.deliveryAlignment !== undefined && purchase.deliveryAlignment !== 'auto_align')
@@ -417,8 +418,8 @@ export function assertConfig(config: StoreConfig): void {
     for (const mode of product.permittedPurchaseModes) {
       const amount = estimateOffer(config, mode, [{ sku: product.sku, quantity: 1 }]).lines[0]!.unitMinor;
       if (amount < 1 || amount > 2147483647) {
-        throw refuseField('starter_product_invalid', () => [[false, `${at}.unitPrice.amountMinor`,
-          `an amount that stays from 1 to 2147483647 for ${mode} after offer.subscriptionDiscountBps and offer.subscriptionRoundingQuantumMinor`]]);
+        throw refuseField('starter_product_invalid', () => [[false, 'offer.subscriptionDiscountBps',
+          `a discount that leaves ${product.sku} a price from 1 to 2147483647, together with offer.subscriptionRoundingQuantumMinor`]]);
       }
     }
     seen.add(product.sku);

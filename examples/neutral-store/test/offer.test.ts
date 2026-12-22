@@ -484,7 +484,11 @@ test('a refused configuration names the rejected field and keeps its code', () =
     ['starter_purchase_configuration_invalid', 'purchase.stock.quantities', ['purchase.stock.quantities.OTHER', 1]],
     ['starter_catalog_empty', 'offer.products', ['offer.products', []]],
     ['starter_product_invalid', 'offer.products[1].media', ['offer.products.1.media', 'x.svg']],
-    ['starter_product_invalid', 'offer.products[0].unitPrice.amountMinor', ['offer.subscriptionDiscountBps', 10000]],
+    ['starter_product_invalid', 'offer.subscriptionDiscountBps', ['offer.subscriptionDiscountBps', 10000]],
+    ['starter_market_invalid', 'market.country', ['market.country', ['US']]],
+    ['starter_offer_invalid', 'offer.minUnits', ['offer.minUnits', 101]],
+    ['starter_offer_invalid', 'offer.cadenceDays', ['offer.cadenceDays', Array(1)], ['offer.defaultCadenceDays', undefined]],
+    ['starter_purchase_configuration_invalid', 'purchase.inputLimits.text', ['purchase.inputLimits.text', 201], ['purchase.sandbox', undefined]],
     ['starter_product_invalid', 'offer.bundleOffers[0].contents', ['offer.bundleOffers', [{ code: 'box', permittedPurchaseModes: ['one_time'], contents: [{ sku: 'MISSING', quantity: 1 }] }]]],
   ];
   for (const [code, path, ...edits] of cases) {

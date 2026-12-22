@@ -540,8 +540,7 @@ if (command === 'refusals') {
     stage = '/configuration';
     const owner = await import('./owned/store.config.ts');
     const config = ownedConfiguration(owner, selected);
-    if (json && !isConfigurationId(config.id)) throw starterDiagnostic('starter_configuration_invalid');
-    configuration = config.id;
+    if (isConfigurationId(config.id)) configuration = config.id;
     assertConfig(config);
     stage = '/arguments';
     if (await stat(resolve(root, 'owned/storefront-proof.json')).then(() => true, () => false)) {
@@ -671,8 +670,7 @@ if (command === 'refusals') {
     const config = ownedConfiguration(owner, selected);
     if (json) {
       const { assertConfig, isConfigurationId } = await import('./shared/config.ts');
-      if (!isConfigurationId(config.id)) throw starterDiagnostic('starter_configuration_invalid');
-      configuration = config.id;
+      if (isConfigurationId(config.id)) configuration = config.id;
       assertConfig(config);
     }
     stage = '/installation';

@@ -247,8 +247,8 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
         'Set legal.demoOnly to true. This starter runs only as a demonstration.'],
       ["market: { ...config.market, currency: 'usd' }", defaultConfigurationId, 'starter_market_invalid', 'market.currency',
         'Set market.currency to a three-letter uppercase currency code, such as USD.'],
-      ['id: 42', '', 'starter_configuration_invalid', '/configuration'],
-      ['id: 123', '', 'starter_configuration_invalid', '/configuration'],
+      ['id: 42', '', 'starter_configuration_invalid', 'id', 'Set id to a configuration ID of lowercase letters, digits and hyphens.'],
+      ['id: 123', '', 'starter_configuration_invalid', 'id', 'Set id to a configuration ID of lowercase letters, digits and hyphens.'],
       ['recovery: {}', defaultConfigurationId, 'starter_recovery_configuration_invalid', '/configuration'],
       [`renewal: { ...config.renewal, subscriptionCare: {
         ...config.renewal.subscriptionCare, retention: { ...config.renewal.subscriptionCare.retention, offerPresentation: 'always' },
