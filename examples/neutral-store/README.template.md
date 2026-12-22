@@ -59,7 +59,7 @@ The report shows the first 100 rows per list. If `truncated` is true, inspect
 the remaining records with the operator. Never charge, refund or restock
 from this report alone.
 
-For eligible sandbox or offline card test orders, run
+For a paid order whose subscription did not start, run
 `./lifecycle repair-activation` inside the
 application container with the original order ID and configuration. See
 “Repair a paid sandbox subscription” in

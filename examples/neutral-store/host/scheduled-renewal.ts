@@ -34,7 +34,8 @@ import {
 } from './native-composition.ts';
 import { composePortablePaymentRail } from './portable-rail-composition.ts';
 import { referenceCardProvider, createUsRenewalDynamicTaxPort, createUsTaxLifecycleBridge, matchesMixedPaymentScope, mixedPaymentScope, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
-import { createTaxTransactionWebhookProcessor, postUnpostedTax } from './tax-transactions.ts';
+import { createTaxPosting } from './tax-transactions.ts';
+import { recoverPaidActivations } from './paid-activation-recovery.ts';
 import { renewalPolicy } from '../owned/renewal-policy.ts';
 
 /** Structural contract satisfied by composePortablePaymentRail and direct provider bindings. */
@@ -89,6 +90,15 @@ async function scheduledEmail(receipts: ReturnType<typeof createPostgresTransact
   return createStoreEmailDelivery({ env, receipts, ...(createTransport ? { createTransport } : {}) });
 }
 
+/** The payment adapter that this store mounts. Undefined when the store has none. */
+export async function loadConfiguredPaymentAdapter(override?: ScheduledRenewalOptions['paymentAdapter']) {
+  const { loadStoreMount } = await import('./store-operations.ts');
+  const paymentAdapter = override
+    ?? (await loadStoreMount()).providerBindings?.paymentAdapter as ScheduledRenewalOptions['paymentAdapter'];
+  return resolveOwnedPaymentComposition(await loadOwnedPaymentRailModule(),
+    paymentAdapter ? { paymentAdapter } : {}).configuredPaymentAdapter;
+}
+
 /** One invocation from the existing lifecycle command; construction starts no scheduler. */
 export async function runScheduledRenewal(
   connectionString: string,
@@ -123,13 +133,15 @@ export async function runScheduledRenewal(
       : undefined;
     const effectiveTaxLifecycle = options.taxLifecycle
       ?? (ownedTaxAdapter ? createUsTaxLifecycleBridge({ config, adapter: ownedTaxAdapter }) : undefined);
-    // One-time sales need this pass too, so it runs before the renewal switch.
-    const taxPosting = effectiveTaxLifecycle && taxExclusive
-      ? await postUnpostedTax(pool, createTaxTransactionWebhookProcessor({
-        db: pool, taxLifecycle: effectiveTaxLifecycle, includeSubscriptions: true }))
+    const loadPayments = () => loadConfiguredPaymentAdapter(options.paymentAdapter);
+    // Paid purchases that never started, and paid sales that are not posted, need no renewal switch.
+    const recovery = await recoverPaidActivations(pool, config, loadPayments);
+    const activationRecovery = recovery.activated || recovery.pending.length ? recovery : undefined;
+    const postTax = async () => effectiveTaxLifecycle && taxExclusive
+      ? createTaxPosting({ pool, taxLifecycle: effectiveTaxLifecycle, includeSubscriptions: true }).postUnposted()
       : undefined;
     if (!config.renewal.enabled) return {
-      kind: 'refused' as const, code: 'disabled', paidMail, taxPosting,
+      kind: 'refused' as const, code: 'disabled', paidMail, activationRecovery, taxPosting: await postTax(),
       ...(options.diagnostics ? { diagnostics: { state: 'disabled' as const } } : {}),
     };
     const withSession = async <T>(work: (db: pg.PoolClient) => Promise<T>): Promise<T> => {
@@ -156,20 +168,13 @@ export async function runScheduledRenewal(
         providerMethods.set(id, method);
       }
     }
-    const slot = (await loadStoreMount()).providerBindings;
-    const { configuredPaymentAdapter } = resolveOwnedPaymentComposition(await loadOwnedPaymentRailModule(), {
-      ...(options.paymentAdapter
-        ? { paymentAdapter: options.paymentAdapter }
-        : slot?.paymentAdapter
-          ? { paymentAdapter: slot.paymentAdapter as NonNullable<typeof options.paymentAdapter> }
-          : {}),
-    });
+    const configuredPaymentAdapter = await loadPayments();
     let providerRail: ScheduledRenewalProviderRail | undefined = options.stripeRail
       ?? options.composeProviderRail?.({ executor: pool, withTransaction, codec, now });
     let offlineMixedCard = false;
     let stripeAdapter: PaymentAdapter | undefined;
     if (!providerRail && configuredPaymentAdapter) {
-      const mode = options.paymentRailMode ?? slot?.paymentRailMode ?? config.purchase.taxExclusive?.mode ?? 'test';
+      const mode = options.paymentRailMode ?? (await loadStoreMount()).providerBindings?.paymentRailMode ?? config.purchase.taxExclusive?.mode ?? 'test';
       const composed = composePortablePaymentRail({
         enabled: true,
         executor: pool,
@@ -369,16 +374,19 @@ export async function runScheduledRenewal(
         },
       },
     });
-    const result = await binding.services.run();
-    if (!options.diagnostics) return { ...result, paidMail, taxPosting };
-    if (result === null) return { paidMail, taxPosting, diagnostics: { state: 'busy' as const } };
-    if ('kind' in result) return { ...result, paidMail, taxPosting, diagnostics: { state: 'refused' as const } };
+    // This run can settle renewals by readback, so sales post after it, also when it fails.
+    let taxPosting: Awaited<ReturnType<typeof postTax>>, result: Awaited<ReturnType<typeof binding.services.run>>;
+    try { result = await binding.services.run(); }
+    finally { taxPosting = await postTax(); }
+    if (!options.diagnostics) return { ...result, paidMail, activationRecovery, taxPosting };
+    if (result === null) return { paidMail, activationRecovery, taxPosting, diagnostics: { state: 'busy' as const } };
+    if ('kind' in result) return { ...result, paidMail, activationRecovery, taxPosting, diagnostics: { state: 'refused' as const } };
     const counts = summarizeRenewalRun(result);
     const state = counts.errors > 0 ? 'row_failure' : counts.checked === 0 ? 'idle' : 'completed';
     const retries = result.retries.map(retry => retry.reason
       ? { ...retry, nextStep: retryNextStep[retry.reason] }
       : retry);
-    return { ...result, retries, paidMail, taxPosting, diagnostics: { state, ...counts } };
+    return { ...result, retries, paidMail, activationRecovery, taxPosting, diagnostics: { state, ...counts } };
   } finally {
     await Promise.all([receipts.close(), pool.end()]);
   }

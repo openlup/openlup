@@ -188,7 +188,8 @@ function mapStripeEventType(
   throw new Error(`Unsupported Stripe webhook event: ${stripeEventType}`);
 }
 
-function extractReusableMethod(
+/** A readback of the same payment must yield the same facts as its signed event. */
+export function extractReusableMethod(
   canonicalEventType: NormalizedProviderPaymentWebhook["eventType"],
   object: Record<string, unknown>,
 ): NormalizedProviderPaymentWebhook["reusableMethod"] {

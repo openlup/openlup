@@ -2306,6 +2306,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/paid-activation-recovery.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/paid-mail-artifact.ts",
       "class": "public-output"
     },

@@ -424,6 +424,19 @@ The command uses the original capture, accepted quote and consent. It can
 complete an accepted purchase after you disable new v2 purchases. It never
 requests another payment.
 
+A provider purchase can lack its saved card, for example when an earlier
+release stopped after the payment. The command then reads that card from the
+original payment. The payment adapter must support readback and return
+`reusableMethod` when the request sets `includeReusableMethod`. Each run of
+`./lifecycle renewal` makes the same repair for every provider purchase that
+offers `repair-activation`. It reports `activationRecovery` with the number
+`activated` and each `pending` order with a reason.
+
+The first renewal stays one cadence after the payment while the full change
+window still remains before it. After a later repair, the first renewal is one
+full cadence after the repair, so the buyer is never charged early. For a
+short cadence, half of the cadence is enough notice.
+
 The US mixed checkout also supports repair for offline and provider test cards.
 Repair requires the active card saved by a verified capture on the original
 attempt. If the capture arrived without a reusable card, wait for the signed

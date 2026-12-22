@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import type { Pool, PoolClient } from 'pg';
 import type { PgQueryExecutor } from '@openlup/platform/data';
 import {
   CAPTURE_REVIEW_RESULT_KIND,
@@ -456,19 +457,17 @@ export function createTaxTransactionWebhookProcessor(deps: {
       const expiresAtMs = Date.parse(postingSnapshot.expiresAt);
       const expiresSec = Math.floor(expiresAtMs / 1000);
       const minPostedSec = Math.max(taxDateSec, Math.ceil(calculatedAtMs / 1000));
+      const occurredMs = Date.parse(input.occurredAt);
+      if (!Number.isFinite(occurredMs)) throw new Error('tax_transaction_capture_time_invalid');
+      // Only recorded facts decide these times. A provider can refuse a repeat whose times changed.
+      const postedSec = Math.max(minPostedSec, Math.min(Math.floor(occurredMs / 1000), expiresSec - 1));
       let currentNow = now();
-      if (Math.floor(currentNow.getTime() / 1000) < minPostedSec) {
-        const waitMs = minPostedSec * 1000 - currentNow.getTime() + 10;
-        if (waitMs > 0 && waitMs <= 1500) {
-          await new Promise(resolve => setTimeout(resolve, waitMs));
-          currentNow = now();
-        }
+      const waitMs = postedSec * 1000 - currentNow.getTime() + 10;
+      if (waitMs > 10) {
+        if (waitMs > 1500) throw new Error('tax_transaction_posting_not_due');
+        await new Promise(resolve => setTimeout(resolve, waitMs));
+        currentNow = now();
       }
-      const nowSec = Math.floor(currentNow.getTime() / 1000);
-      const parsedOccurred = Date.parse(input.occurredAt);
-      const occurredMs = Number.isFinite(parsedOccurred) ? parsedOccurred : currentNow.getTime();
-      const occurredSec = Math.floor(occurredMs / 1000);
-      const postedSec = Math.max(minPostedSec, Math.min(nowSec, Math.max(minPostedSec, occurredSec), expiresSec - 1));
       const postedMs = postedSec * 1000;
       const postedAt = new Date(postedMs).toISOString();
       const capturedMs = Math.max(calculatedAtMs, Math.min(occurredMs, postedMs, expiresAtMs - 1000));
@@ -609,58 +608,131 @@ function refundOperationId(event: NormalizedProviderPaymentWebhook): string {
   return event.providerEventId;
 }
 
-/** Paid orders whose sale is not posted yet: one order, or all of them. A fully refunded order needs no posting. */
+type UnpostedSale = { id: string; status: string; source_event_id: string | null; occurred_at: Date | null };
+type RefundInput = Parameters<TaxTransactionWebhookProcessor['onPaymentRefunded']>[0];
+
+/** Paid orders whose sale is not posted yet: one order, or all of them. A refunded order
+ * needs no posting, unless an earlier send could have reached the tax provider. */
 async function unpostedSales(db: PgQueryExecutor, orderId: string | null) {
   const { rows } = await db.query(
-    `SELECT o.id, truth.source_event_id, truth.occurred_at
+    `SELECT o.id, o.status, truth.source_event_id, truth.occurred_at
      FROM public.commerce_orders o
      LEFT JOIN LATERAL (SELECT t.source_event_id, t.occurred_at FROM public.commerce_settlement_intents i
        JOIN public.payment_truth_events t ON t.settlement_intent_id=i.id
        WHERE i.order_id=o.id AND i.status='settled' AND t.state='settled' AND t.outcome='captured'
        ORDER BY t.created_at, t.id LIMIT 1) truth ON true
-     WHERE o.tax_calculation_id IS NOT NULL AND o.status IN ('paid','fulfillment_pending','fulfilled')
+     WHERE o.tax_calculation_id IS NOT NULL
+       AND (o.status IN ('paid','fulfillment_pending','fulfilled') OR (o.status='refunded' AND o.metadata ? 'taxSaleSentAt'))
        AND ($1::uuid IS NULL OR o.id=$1::uuid)
        AND coalesce(public.tax_transaction_read(o.id)->>'status','pending')='pending'
      ORDER BY o.paid_at, o.id`,
     [orderId],
   );
-  return rows as { id: string; source_event_id: string | null; occurred_at: Date | null }[];
+  return rows as unknown as UnpostedSale[];
 }
 
-// Every caller takes the capture from the payment owner, so a webhook, a redelivery and the worker send the same request.
-async function postSale(taxProcessor: TaxTransactionWebhookProcessor, sale: Awaited<ReturnType<typeof unpostedSales>>[number]) {
-  if (!sale.source_event_id || !sale.occurred_at) throw new Error('payment_truth_event_not_found');
-  return taxProcessor.onPaymentSucceeded({
-    orderId: sale.id, captureEvidenceRef: `capture:${sale.source_event_id}`, occurredAt: sale.occurred_at.toISOString(),
-  });
+const refusedCommit = 'tax_transaction_commit_failed:';
+// The adapter states that it did not take the sale. A reference conflict proves the opposite.
+const notTaken = new Set(['tax_invalid_input', 'tax_scope_mismatch', 'tax_class_missing', 'tax_rule_missing', 'tax_coverage_undeclared',
+  'tax_coverage_inconsistent', 'tax_breakdown_incomplete', 'tax_amount_out_of_range', 'tax_calculation_unusable', 'tax_calculation_expired',
+  'tax_calculation_closed', 'tax_close_not_eligible', 'tax_operation_unsupported', 'tax_reversal_unsubstantiated'].map(code => refusedCommit + code));
+const notSent = new Set(['payment_truth_event_not_found', 'tax_transaction_accepted_quote_missing',
+  'tax_transaction_capture_time_invalid', 'tax_transaction_posting_not_due']);
+const uncertain = new Set(['tax_posting_in_progress', 'tax_refund_awaiting_provider_event', ...['tax_reference_conflict',
+  'tax_coverage_evidence_unavailable', 'tax_fiscal_validity_unavailable', 'tax_adapter_unavailable'].map(code => refusedCommit + code)]);
+
+/** Adapter exceptions can carry provider text, so only a known code leaves this module. */
+function postingReason(error: unknown): string {
+  const code = error instanceof Error ? error.message : '';
+  return notTaken.has(code) || notSent.has(code) || uncertain.has(code) ? code : 'tax_posting_failed';
 }
 
-/** Post the sale of one settled payment. A refusal rejects, so that the provider delivers the event again. */
-export async function postPaidOrderTax(db: PgQueryExecutor, taxProcessor: TaxTransactionWebhookProcessor, paymentIntentId: string) {
-  const { rows } = await db.query('SELECT order_id FROM public.commerce_settlement_intents WHERE id = $1::uuid', [paymentIntentId]);
-  if (typeof rows[0]?.order_id !== 'string') return;
-  for (const sale of await unpostedSales(db, rows[0].order_id)) await postSale(taxProcessor, sale);
-}
-
-/** One worker pass. It covers a refused posting, a payment settled by readback and an event that is never delivered again. */
-export async function postUnpostedTax(db: PgQueryExecutor, taxProcessor: TaxTransactionWebhookProcessor) {
-  let posted = 0;
-  const unposted: { orderRef: string; reason: string }[] = [];
-  for (const sale of await unpostedSales(db, null)) {
-    try {
-      if ((await postSale(taxProcessor, sale)).action === 'committed') posted += 1;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      unposted.push({ orderRef: sale.id, reason: /^[a-z_]+(?::[a-z_]+)?$/u.test(message) ? message : 'tax_posting_failed' });
+/** Post sales and reversals for one order at a time, across the webhook, redeliveries and every worker. */
+export function createTaxPosting({ pool, taxLifecycle, includeSubscriptions }: {
+  pool: Pool; taxLifecycle: UsTaxLifecycleBridge; includeSubscriptions: boolean;
+}) {
+  // The holder runs its statements on the locked connection, so it never waits for a second one.
+  async function withOrder<T>(orderId: string, waitMs: number, work: (db: PoolClient, processor: TaxTransactionWebhookProcessor) => Promise<T>) {
+    const key = ['starter-tax-sale:' + orderId], deadline = Date.now() + waitMs;
+    for (;;) {
+      const db = await pool.connect();
+      let broken: Error | undefined;
+      try {
+        if ((await db.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS held', key)).rows[0]?.held === true) {
+          try { return await work(db, createTaxTransactionWebhookProcessor({ db, taxLifecycle, includeSubscriptions })); }
+          finally {
+            await db.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', key).catch((error: Error) => { broken = error; });
+          }
+        }
+      } finally { db.release(broken); }
+      if (Date.now() >= deadline) throw new Error('tax_posting_in_progress');
+      await new Promise(resolve => setTimeout(resolve, 100));
     }
   }
-  return { posted, unposted };
+
+  // Record the send first. A lost reply must stay distinguishable from a sale that was never sent.
+  async function send(db: PoolClient, processor: TaxTransactionWebhookProcessor, sale: UnpostedSale) {
+    if (!sale.source_event_id || !sale.occurred_at) throw new Error('payment_truth_event_not_found');
+    const first = (await db.query(`UPDATE public.commerce_orders SET metadata=metadata||jsonb_build_object('taxSaleSentAt',now())
+      WHERE id=$1::uuid AND NOT metadata ? 'taxSaleSentAt' RETURNING id`, [sale.id])).rows.length === 1;
+    try {
+      return await processor.onPaymentSucceeded({
+        orderId: sale.id, captureEvidenceRef: `capture:${sale.source_event_id}`, occurredAt: sale.occurred_at.toISOString(),
+      });
+    } catch (error) {
+      const code = postingReason(error);
+      if (first && (notTaken.has(code) || notSent.has(code))) {
+        await db.query("UPDATE public.commerce_orders SET metadata=metadata-'taxSaleSentAt' WHERE id=$1::uuid", [sale.id]);
+      }
+      throw error;
+    }
+  }
+
+  return {
+    /** Try to post the sale of one settled payment now. The paid order is the durable duty, and the worker retries it. */
+    async postPaidOrder(paymentIntentId: string): Promise<void> {
+      const { rows } = await pool.query('SELECT order_id FROM public.commerce_settlement_intents WHERE id=$1::uuid', [paymentIntentId]);
+      const orderId: unknown = rows[0]?.order_id;
+      if (typeof orderId !== 'string' || !(await unpostedSales(pool, orderId)).length) return;
+      await withOrder(orderId, 0, async (db, processor) => {
+        for (const sale of await unpostedSales(db, orderId)) if (sale.status !== 'refunded') await send(db, processor, sale);
+      });
+    },
+
+    /** One worker pass. It covers a refused posting, a payment settled by readback and an event that is never delivered again. */
+    async postUnposted() {
+      let posted = 0;
+      const unposted: { orderRef: string; reason: string }[] = [];
+      for (const { id } of await unpostedSales(pool, null)) {
+        try {
+          posted += await withOrder(id, 0, async (db, processor) => {
+            // Another process can have posted or refunded the order since the list was read.
+            const [sale] = await unpostedSales(db, id);
+            if (!sale) return 0;
+            // Only the refund event carries the reversal that must follow this sale.
+            if (sale.status === 'refunded') throw new Error('tax_refund_awaiting_provider_event');
+            return (await send(db, processor, sale)).action === 'committed' ? 1 : 0;
+          });
+        } catch (error) { unposted.push({ orderRef: id, reason: postingReason(error) }); }
+      }
+      return { posted, unposted };
+    },
+
+    /** A refund before any send leaves nothing to report. After an unknown send, replay the sale and then reverse it. */
+    async refund(input: RefundInput) {
+      if (input.refundKind !== 'full') return { action: 'skipped_partial_refund' };
+      return withOrder(input.orderId, 10_000, async (db, processor) => {
+        for (const sale of await unpostedSales(db, input.orderId)) if (sale.status === 'refunded') await send(db, processor, sale);
+        return processor.onPaymentRefunded(input);
+      });
+    },
+  };
 }
 
 /** Wrap a payment rail's webhook control port so verified full refunds drive the tax reversal. Sales post after activation. */
 export function composeWebhookWithTaxLifecycle(
   db: PgQueryExecutor,
-  taxProcessor: TaxTransactionWebhookProcessor,
+  taxPosting: Pick<ReturnType<typeof createTaxPosting>, 'refund'>,
   inner?: (event: NormalizedProviderPaymentWebhook, control: PaymentWebhookControlPort) => PaymentWebhookControlPort,
 ): (event: NormalizedProviderPaymentWebhook, control: PaymentWebhookControlPort) => PaymentWebhookControlPort {
   return (event, control) => {
@@ -682,7 +754,7 @@ export function composeWebhookWithTaxLifecycle(
         if (!orderId) return applied;
 
         const opId = refundOperationId(event);
-        await taxProcessor.onPaymentRefunded({
+        await taxPosting.refund({
           orderId,
           refundKind: applyInput.resultStatus === 'refunded' ? 'full' : 'partial',
           operationId: opId,

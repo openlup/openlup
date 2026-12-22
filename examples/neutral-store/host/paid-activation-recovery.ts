@@ -1,0 +1,88 @@
+import { createPostgresPaymentWebhookMethodRefPort } from '@openlup/platform/payments';
+import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
+import type { Pool } from 'pg';
+import type { StoreConfig } from '../shared/config.ts';
+import { isRecord } from '../shared/offer.ts';
+import { paidActivationGaps, repairPaidActivation } from './acquisition-predecessors.ts';
+
+type LoadAdapter = () => Promise<PaymentAdapter | undefined>;
+type Pending = 'payment_evidence_missing' | 'provider_readback_unavailable' | 'provider_method_missing'
+  | 'activation_refused' | 'renewal_attachment_pending' | 'activation_failed';
+
+/** The first signed success of the settled attempt. Its event key is the one that a redelivery uses. */
+async function signedCapture(db: Pool, orderRef: string) {
+  const { rows } = await db.query<{ id: string; client_id: string; channel_key: string; amount: number; currency: string; history: unknown }>(
+    `SELECT i.id, o.client_id, i.channel_key, i.amount_minor::float8 AS amount, i.currency_code AS currency,
+        public.commerce_checkout_payment_guidance_snapshot(o.id,i.id,NULL) AS history
+      FROM public.commerce_orders o JOIN public.commerce_settlement_intents i ON i.order_id=o.id
+      WHERE o.id=$1::uuid AND i.status='settled' AND i.channel_key<>'sandbox'`, [orderRef]);
+  const intent = rows[0];
+  if (rows.length !== 1 || !intent || !isRecord(intent.history) || !Array.isArray(intent.history.attempts)) return null;
+  for (const attempt of intent.history.attempts.filter(isRecord)) {
+    if (typeof attempt.providerPaymentId !== 'string' || !Array.isArray(attempt.evidence)) continue;
+    const signed = attempt.evidence.flatMap(item => isRecord(item) && isRecord(item.openlupEvidence)
+      && item.openlupEvidence.outcome === 'succeeded' ? [item] : []).at(-1);
+    const facts = signed?.openlupEvidence;
+    if (signed && isRecord(facts) && typeof facts.providerEventId === 'string' && typeof facts.providerOccurredAt === 'string') {
+      return { intent, attemptRef: String(attempt.id), paymentRef: attempt.providerPaymentId, payload: signed,
+        eventId: facts.providerEventId, occurredAt: facts.providerOccurredAt };
+    }
+  }
+  return null;
+}
+
+/**
+ * Finish one paid purchase whose activation was interrupted. The original payment, quote and consent decide everything.
+ * An interruption before the card was saved leaves no card reference in the store, so read it from that same payment.
+ * This reads the provider. It never creates, confirms or repeats a payment.
+ */
+export async function recoverPaidActivation(db: Pool, config: StoreConfig, orderRef: string, loadAdapter: LoadAdapter) {
+  const saved = await repairPaidActivation(db, config, orderRef);
+  if (saved) return { result: saved };
+  const capture = await signedCapture(db, orderRef);
+  if (!capture) return { reason: 'payment_evidence_missing' as Pending };
+  const { intent, eventId, occurredAt } = capture;
+  const adapter = await loadAdapter().catch(() => undefined);
+  if (!adapter || adapter.capabilities.providerKind !== intent.channel_key || adapter.capabilities.readback !== 'supported') {
+    return { reason: 'provider_readback_unavailable' as Pending };
+  }
+  const expectedMoney = { amountMinor: Number(intent.amount), currency: intent.currency };
+  const observed = await adapter.readbackPort.readPayment({
+    identity: { provider: intent.channel_key, providerPaymentRef: capture.paymentRef, intentRef: intent.id, attemptRef: capture.attemptRef },
+    expectedMoney, purpose: 'recovery', includeReusableMethod: true,
+  }).catch(() => undefined);
+  if (observed?.kind !== 'succeeded' || observed.identity.providerPaymentRef !== capture.paymentRef
+    || observed.observedMoney.amountMinor !== expectedMoney.amountMinor
+    || observed.observedMoney.currency.toUpperCase() !== expectedMoney.currency.toUpperCase()) {
+    return { reason: 'provider_readback_unavailable' as Pending };
+  }
+  if (!observed.reusableMethod) return { reason: 'provider_method_missing' as Pending };
+  // The order owns the method, as on the webhook. The original event key makes a later redelivery a replay.
+  await createPostgresPaymentWebhookMethodRefPort(db).upsertFromWebhook({
+    provider: intent.channel_key, providerEventId: eventId, eventType: 'payment.succeeded', providerPaymentId: capture.paymentRef,
+    paymentIntentId: intent.id, paymentAttemptId: capture.attemptRef, ...expectedMoney, occurredAt, rawPayload: capture.payload,
+    reusableMethod: { ...observed.reusableMethod, clientId: intent.client_id, subscriptionId: null },
+  });
+  const result = await repairPaidActivation(db, config, orderRef,
+    { eventId, occurredAt, methodRef: observed.reusableMethod.providerMethodRef });
+  return result ? { result } : { reason: 'activation_refused' as Pending };
+}
+
+/** One worker pass over every paid provider purchase that never started. A failure on one order stops no other. */
+export async function recoverPaidActivations(db: Pool, config: StoreConfig, loadAdapter: LoadAdapter) {
+  let activated = 0, cursor: string | null = null;
+  const pending: { orderRef: string; reason: Pending }[] = [];
+  do {
+    const page: Awaited<ReturnType<typeof paidActivationGaps>> = await paidActivationGaps(db, config, cursor ?? undefined);
+    for (const { orderRef, nextAction, sandbox } of page.gaps) {
+      if (sandbox || nextAction !== 'repair-activation') continue;
+      try {
+        const { result, reason } = await recoverPaidActivation(db, config, orderRef, loadAdapter);
+        if (result?.renewalAttachment === 'complete') activated += 1;
+        else pending.push({ orderRef, reason: reason ?? 'renewal_attachment_pending' });
+      } catch { pending.push({ orderRef, reason: 'activation_failed' }); }
+    }
+    cursor = page.nextCursor;
+  } while (cursor);
+  return { activated, pending };
+}

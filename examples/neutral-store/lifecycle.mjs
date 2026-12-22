@@ -846,8 +846,9 @@ if (command === 'refusals') {
             const { listPaidActivationGaps } = await import('./host/acquisition-predecessors.ts');
             process.stdout.write(JSON.stringify(await listPaidActivationGaps(pool, config, cursor)) + '\n');
           } else if (repair) {
-            const { repairPaidActivation } = await import('./host/acquisition-predecessors.ts');
-            const result = await repairPaidActivation(pool, config, orderRef);
+            const { recoverPaidActivation } = await import('./host/paid-activation-recovery.ts');
+            const { loadConfiguredPaymentAdapter } = await import('./host/scheduled-renewal.ts');
+            const { result } = await recoverPaidActivation(pool, config, orderRef, loadConfiguredPaymentAdapter);
             if (!result) throw starterDiagnostic('starter_activation_repair_refused');
             process.stdout.write(JSON.stringify(result) + '\n');
             if (result.renewalAttachment !== 'complete') process.exitCode = 1;

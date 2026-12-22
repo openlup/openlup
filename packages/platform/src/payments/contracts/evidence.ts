@@ -119,7 +119,9 @@ export type PaymentReadbackEnvelope = {
   | { kind: "succeeded" | "failed" | "pending"; observedMoney: PaymentMoney; providerOccurredAt: string | null;
       capturedAmountBasis?: VerifiedPaymentEvidence["capturedAmountBasis"];
       providerAccountRef?: string;
-      refusal?: PaymentRefusalEnvelope; handoff?: PaymentMethodHandoff }
+      refusal?: PaymentRefusalEnvelope; handoff?: PaymentMethodHandoff;
+      /** Facts of the method that this succeeded payment saved. Present only when requested. They confer no ownership. */
+      reusableMethod?: VerifiedReusableMethod }
   | { kind: "unknown"; reason: "timeout" | "truncated" | "indeterminate"; diagnostic?: PaymentReadbackDiagnostic }
   | { kind: "absent"; evidence: Extract<PaymentAbsenceEnvelope, { kind: "absent" }>["evidence"] }
   | { kind: "unsupported" }
@@ -133,6 +135,8 @@ export interface PaymentReadbackPort {
     purpose: ProviderReadPurpose;
     /** Opt in to allowlisted diagnostics on an inconclusive recovery read. */
     includeDiagnostic?: true;
+    /** Opt in to the saved method of a succeeded payment. Return the facts its signed event would carry. */
+    includeReusableMethod?: true;
   }): Promise<PaymentReadbackEnvelope>;
   /** Present only when capabilities declare close supported; returns the post-close readback. */
   close?(input: {

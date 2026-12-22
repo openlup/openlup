@@ -10,7 +10,7 @@ import { brandTransientSecret } from "../transientSecret.js";
 import { createStripeSandboxPaymentExecutionAdapter, type StripeIntentLike, type StripeSandboxClient } from "./stripeSandboxPaymentExecutionAdapter.js";
 import { createStripePaymentReconciliationProvider, readStripeIntentStatus, type StripePaymentIntentReader } from "./stripePaymentReconciliationProvider.js";
 import { noIssuerWasAsked } from "./stripeIntentConfirmationEvidence.js";
-import { normalizeStripeWebhookEvent } from "./stripeWebhookNormalizer.js";
+import { extractReusableMethod, normalizeStripeWebhookEvent } from "./stripeWebhookNormalizer.js";
 import { parseStripeSignatureHeader, verifyStripeSignature } from "./webhookSignature.js";
 import { declineCodeHints } from "./declineFailureHints.js";
 import type { PaymentExecutionResult } from "./donorContracts.js";
@@ -177,7 +177,10 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
       const handoff: PaymentMethodHandoff | undefined = activeClientAction && clientSecret
         ? { kind: "client-confirmed" as const, payload: brandTransientSecret(clientSecret) }
         : undefined;
-      return readback(base, status, ownAccountRef, handoff, input.includeDiagnostic);
+      const result = readback(base, status, ownAccountRef, handoff, input.includeDiagnostic);
+      const method = input.includeReusableMethod && result.kind === "succeeded"
+        ? extractReusableMethod("payment.succeeded", { ...intent }) : null;
+      return method && result.kind === "succeeded" ? { ...result, reusableMethod: registrationFacts(method) } : result;
     } catch { return { ...base, kind: "unknown", reason: "indeterminate" }; }
   };
   return {

@@ -262,23 +262,30 @@ type GapRow = {
   nextAction: 'repair-activation' | 'escalate';
   groups: { cadenceDays: number; status: 'pending' | 'refund_required' }[] | null;
   position: string;
+  sandbox: boolean;
 };
 
 // Local runtime operators only. Mirror paidOrderState, including a partially
 // attached renewal after activation. Never return customer or payment details.
 export async function listPaidActivationGaps(db: Pool, config: StoreConfig, cursor?: string) {
+  const page = await paidActivationGaps(db, config, cursor);
+  return { ...page, gaps: page.gaps.map(({ sandbox: _sandbox, ...gap }) => gap) };
+}
+
+export async function paidActivationGaps(db: Pool, config: StoreConfig, cursor?: string) {
   // A position never grants authority. Reapply the namespace on every live page.
   const prefix = 'v1:' + config.id + ':';
   const position = cursor?.startsWith(prefix) && cursor.length <= 256
     ? /^(-?[0-9]{1,14}(?:[.][0-9]{1,6})?|-?Infinity):([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/u.exec(cursor.slice(prefix.length))
     : null;
   if (cursor !== undefined && !position) throw starterDiagnostic('starter_activation_repair_refused');
-  const { rows } = await db.query<GapRow>(`SELECT o.id AS "orderRef",
+  const { rows } = await db.query<GapRow>(`SELECT o.id AS "orderRef", i.channel_key='sandbox' AS sandbox,
       coalesce(extract(epoch FROM i.settled_at),'Infinity'::numeric)::text AS position, pending.groups,
       CASE WHEN i.settled_at IS NOT NULL THEN greatest(0, floor(extract(epoch FROM statement_timestamp()-i.settled_at)))::int END AS "ageSeconds",
       CASE WHEN a.state='provisional' THEN 'activation'
            WHEN t.subscription_id IS NULL THEN 'renewal_attachment' ELSE 'purchase_group' END AS operation,
-      CASE WHEN pending.groups IS NULL AND (i.channel_key='sandbox' OR (i.channel_key='card_gateway'
+      CASE WHEN (pending.groups IS NULL OR (a.state='provisional' AND i.channel_key<>'sandbox')) AND (i.channel_key='sandbox'
+        OR NOT coalesce(o.metadata#>'{quoteSnapshot,quote,context}' ? 'purchaseSelection',false) OR (i.channel_key='card_gateway'
         AND o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='offline_card')
         OR (i.channel_key=o.metadata#>>'{quoteSnapshot,quote,context,paymentScope,channelKey}'
           AND i.channel_key=o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'
@@ -298,8 +305,8 @@ export async function listPaidActivationGaps(db: Pool, config: StoreConfig, curs
     ORDER BY coalesce(extract(epoch FROM i.settled_at),'Infinity'::numeric),o.id LIMIT 101`,
   [`starter-demo:${config.id}`, position?.[1] ?? null, position?.[2] ?? null, mixedPaymentScope(config) ?? null]);
   const last = rows.length > 100 ? rows[99] : undefined;
-  const gaps = rows.slice(0, 100).map(({ orderRef, ageSeconds, operation, nextAction, groups }) =>
-    ({ orderRef, ageSeconds, operation, nextAction, ...(groups ? { groups } : {}) }));
+  const gaps = rows.slice(0, 100).map(({ orderRef, ageSeconds, operation, nextAction, groups, sandbox }) =>
+    ({ orderRef, ageSeconds, operation, nextAction, sandbox, ...(groups ? { groups } : {}) }));
   return { gaps, truncated: !!last, nextCursor: last ? prefix + last.position + ':' + last.orderRef : null };
 }
 
@@ -324,6 +331,16 @@ export async function groupPaymentReconciled(db: SubscriptionQueryExecutor, orde
   return rows[0]?.reconciled === true;
 }
 
+/** The first renewal is due one cadence after payment. An activation can finish days later. Keep the paid date
+ * while the buyer still has the whole change window before it. Otherwise give one full cadence from now, so the
+ * buyer is never charged early or without that window. Half a cadence bounds the window for short cadences.
+ * The untouched paid date is the condition, so a retry or a later renewal never moves the date again. */
+async function deferLateFirstRenewal(db: SubscriptionQueryExecutor, scope: string, ref: string) {
+  await db.query(`UPDATE public.subscriptions s SET next_cycle_at=now()+make_interval(days=>s.cadence_days), updated_at=now()
+    WHERE ${scope} AND s.status='active' AND s.next_cycle_at IN (s.started_at+make_interval(days=>s.cadence_days),s.started_at+make_interval(hours=>s.cadence_days*24))
+      AND s.next_cycle_at<now()+least(make_interval(hours=>s.edit_window_hours),make_interval(hours=>s.cadence_days*12))`, [ref]);
+}
+
 // Keep the native registration and resume commits independent. Serialize each
 // with provider results and allocations, including on a redelivered capture.
 export function groupActivationExecutor(pool: Pool, orderId: string, intentId: string): SubscriptionQueryExecutor {
@@ -336,27 +353,51 @@ export function groupActivationExecutor(pool: Pool, orderId: string, intentId: s
       return runner.withTransaction(async db => {
         await db.query('SELECT public.payment_provider_lock_aggregate($1)', [intentId]);
         if (!await groupPaymentReconciled(db, orderId, intentId)) throw new Error('refund_reconciliation_required');
-        return db.query(sql, values);
+        const result = await db.query(sql, values);
+        // Renewal terms commit here too. No charge can see the old date of a late start.
+        await deferLateFirstRenewal(db, `s.created_at=now() AND s.id IN (SELECT g.subscription_id
+          FROM public.subscription_purchase_group_links($1::uuid,NULL) g)`, orderId);
+        return result;
       });
     },
   };
 }
 
+type RecoveredCapture = { eventId: string; occurredAt: string; methodRef: string };
+
+/** Facts of a purchase without a selection. The webhook and the repair must register identical facts.
+ * Distinct verified events can report the same successful payment. The new checkout records consent once,
+ * independently of provider delivery time. Older purchases keep their original event-bound registration. */
+export async function singlePurchaseMethodFacts(db: Pool, input: { provider: string; methodRef: string | undefined; clientId: string;
+  intentId: string; eventId: string; occurredAt: string; context: Record<string, unknown> }) {
+  const method = input.methodRef ? await createPostgresPaymentMethodStore(db).read(input.provider, input.methodRef) : null;
+  if (!method?.active || method.status !== 'active' || method.client_id !== input.clientId) return null;
+  const { termsDisclosure, renewalScheduleRevision } = input.context;
+  const acceptedAt = isRecord(termsDisclosure) ? termsDisclosure.acceptedAt : undefined;
+  const consent = typeof renewalScheduleRevision === 'string' && typeof acceptedAt === 'string' && Number.isFinite(Date.parse(acceptedAt));
+  return {
+    authorizationRef: consent ? `payment-intent:${input.intentId}` : `provider-event:${input.eventId}`,
+    unattendedChargeAuthorizedAt: consent ? acceptedAt : input.occurredAt,
+    payerAccountRef: method.provider_customer_ref, methodRef: method.provider_method_ref, methodEvidenceRef: method.id,
+  };
+}
+
 /** Operator retry for one initial order. Resolve both the accepted receipt and
  * the captured method on the server. No quote, payment or dispatch is started. */
-export async function repairPaidActivation(db: Pool, config: StoreConfig, orderRef: string) {
-  const activate = await preparePaidActivation(db, config, orderRef);
+export async function repairPaidActivation(db: Pool, config: StoreConfig, orderRef: string, recovered?: RecoveredCapture) {
+  const activate = await preparePaidActivation(db, config, orderRef, recovered);
   return activate ? activate() : null;
 }
 
 // Inspect the original purchase without registering it on a detail read.
-export async function preparePaidActivation(db: Pool, config: StoreConfig, orderRef: string) {
+export async function preparePaidActivation(db: Pool, config: StoreConfig, orderRef: string, recovered?: RecoveredCapture) {
   if (!await isInitialCheckoutOrder(db, orderRef)) return null;
   const stockSourceKey = `starter-demo:${config.id}`;
   const { rows } = await db.query(`SELECT DISTINCT o.id, o.client_id, o.currency_code, i.id AS intent, i.channel_key,
       coalesce(i.external_ref,i.id::text) AS reference, e.source_evidence->>'attemptRef' AS attempt,
       public.catalog_admission_replay_order_draft(r.idempotency_key,o.client_id,'starter-checkout',
-        coalesce(o.metadata#>>'{catalogAdmissionSubmit,submitDigest}',r.request_fingerprint))#>'{orderDraft,quoteSnapshot}' AS quote
+        coalesce(o.metadata#>>'{catalogAdmissionSubmit,submitDigest}',r.request_fingerprint))#>'{orderDraft,quoteSnapshot}' AS quote,
+      o.metadata->'quoteSnapshot' AS stored, coalesce(o.metadata#>'{quoteSnapshot,quote,context}' ? 'purchaseSelection',false) AS selected
     FROM public.commerce_orders o
     JOIN public.subscription_activations a ON a.order_id=o.id AND a.client_id=o.client_id
     JOIN public.commerce_order_draft_receipts r ON r.order_id=o.id
@@ -364,18 +405,25 @@ export async function preparePaidActivation(db: Pool, config: StoreConfig, order
     JOIN public.payment_truth_events e ON e.settlement_intent_id=i.id
     WHERE o.id=$1 AND o.status IN ('paid','fulfillment_pending','fulfilled') AND a.state IN ('provisional','active')
       AND i.status='settled' AND e.state='settled' AND e.outcome='captured'
-      AND (i.channel_key='sandbox' OR (i.channel_key='card_gateway'
-        AND o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='offline_card')
+      AND (i.channel_key='sandbox' OR NOT coalesce(o.metadata#>'{quoteSnapshot,quote,context}' ? 'purchaseSelection',false)
+        OR (i.channel_key='card_gateway' AND o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='offline_card')
         OR (i.channel_key=o.metadata#>>'{quoteSnapshot,quote,context,paymentScope,channelKey}'
           AND i.channel_key=o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'))
       AND ${starterOrder('$2')}`, [orderRef, stockSourceKey]);
   const order = rows[0];
-  if (rows.length !== 1 || !order?.quote || !isAcceptedSubscriptionPurchase(order.quote)) return null;
+  if (rows.length !== 1 || !order) return null;
+  if (!order.selected && order.channel_key !== 'sandbox') order.quote = order.stored;
+  if (!order.quote || !isAcceptedSubscriptionPurchase(order.quote)) return null;
   const accepted = {
     orderId: order.id, clientId: order.client_id, currency: order.currency_code, acceptedQuote: order.quote,
     capturedReference: order.reference, settlementChannelKey: order.channel_key,
     editWindowHours: config.subscriptionCreation.editWindowHours, stockSourceKey, templateId: `starter:${config.id}`,
   };
+  if (!order.selected && order.channel_key !== 'sandbox') {
+    const methodFacts = recovered && await singlePurchaseMethodFacts(db, { ...recovered, provider: order.channel_key,
+      clientId: order.client_id, intentId: order.intent, context: order.quote.quote.context });
+    return methodFacts ? () => createInitialPurchaseActivation(db).activateWithResult({ ...accepted, methodFacts }) : null;
+  }
   if (order.channel_key === referenceCardProvider || order.channel_key === 'card_gateway') {
     // Operator repair uses only the accepted scope and durable payment evidence.
     // It neither constructs a provider client nor asks for a replacement card.
@@ -604,6 +652,9 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
     // Replaying the same order retries the immutable record, including after an acknowledgement loss.
     const beforeRenewalCompletion = async (id: string | null) => {
       subscriptionId = id;
+      // Without renewal terms the worker cannot charge this subscription yet.
+      if (id) await deferLateFirstRenewal(db, `s.id=$1::uuid
+        AND NOT EXISTS (SELECT 1 FROM public.subscription_renewal_terms t WHERE t.subscription_id=s.id)`, id);
       const context = quote.context as Record<string, unknown> | undefined;
       const disclosure = readStoredTermsDisclosure(context?.termsDisclosure);
       const issue = disclosureIssue(disclosure, explicitPricingMode ?? 'gross_fixed',

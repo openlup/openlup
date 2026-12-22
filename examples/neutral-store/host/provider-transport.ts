@@ -407,6 +407,9 @@ export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
         payment_method: typeof intent.payment_method === 'string' ? intent.payment_method : intent.payment_method?.id ?? null,
         latest_charge: typeof intent.latest_charge === 'string' ? intent.latest_charge : intent.latest_charge?.id ?? null,
         next_action: intent.next_action ? { type: intent.next_action.type ?? null } : null,
+        // A paid checkout names its saved card here, so an interrupted activation can be finished from the payment itself.
+        ...(intent.status === 'succeeded' && intent.setup_future_usage
+          ? { setup_future_usage: intent.setup_future_usage, metadata: { clientId: intent.metadata?.clientId ?? null } } : {}),
         ...(intent.last_payment_error ? { last_payment_error: { code: declineCode(intent.last_payment_error.code) ?? null } } : {}),
       };
     },

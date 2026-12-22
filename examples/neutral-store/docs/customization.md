@@ -365,7 +365,8 @@ deliveries include $5 shipping and cost $55 before destination tax. Check
 two payments of $58.99 with the unchanged fixture destination. A change to
 the selection or destination requires fresh review. For a missed activation
 use the original order with `activation-gaps` and `repair-activation`.
-A missing verified card requires operator investigation. Never submit the
+The repair reads a missing card from the original payment when the adapter
+supports that readback. Otherwise investigate. Never submit the
 order a second time with a new key.
 
 This exercise does not enable live payments, multiple schedules, promotions
@@ -468,11 +469,18 @@ Never enable `offlineMixedCard` for an external account.
 
 Tax posting never decides whether a paid subscription starts or renews. The
 webhook records the payment, starts or renews the subscription, and posts the
-sale last. If tax refuses, the webhook returns 503 and the provider delivers
-the event again. Each run of `lifecycle.mjs renewal` also posts every paid sale
-that is still unposted, even with renewals turned off. Its `taxPosting` result
-gives the number `posted` and lists `unposted` orders with a reason. An order
-stays on that list until its sale posts or the order is refunded in full.
+sale last. If tax refuses, the webhook still returns 200. The paid order keeps
+the pending sale, so the provider has nothing left to repeat. Each run of
+`lifecycle.mjs renewal` posts every paid sale that is still unposted, even with
+renewals turned off. Schedule that command in every store with a tax adapter.
+Its `taxPosting` result gives the number `posted` and lists `unposted` orders
+with a fixed reason. An order stays on that list until its sale posts.
+
+A full refund of a sale that was never sent leaves nothing to post. If an
+earlier reply was lost, the refund repeats that sale and then reverses it. If
+tax refuses at that moment, the refund webhook returns 503 so that the provider
+delivers the refund again. Until then the order is listed with the reason
+`tax_refund_awaiting_provider_event`.
 
 For an unattended renewal, the test transport passes recognized issuer
 advice and decline codes to the payment adapter only on a confirmed SDK

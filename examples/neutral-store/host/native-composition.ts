@@ -62,11 +62,11 @@ import type { EmailTransport } from '@openlup/platform/communications';
 import type { InvoiceProviderPort } from '@openlup/platform/invoicing/contracts';
 import type { CreateExclusiveQuoteResponse } from '@openlup/platform/commerce/server/native-checkout';
 import type { CreateQuoteResponse } from '@openlup/platform/pricing';
-import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, operatorPurchaseFacts, repairPaidActivation, singleActivationPending } from './acquisition-predecessors.ts';
+import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, operatorPurchaseFacts, repairPaidActivation, singleActivationPending, singlePurchaseMethodFacts } from './acquisition-predecessors.ts';
 import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type VerifiedActor } from './bindings.ts';
 import { referenceCardProvider, createUsTaxLifecycleBridge, matchesMixedPaymentScope, type UsTaxLifecycleBridge, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { composeReturnRefunds } from './return-refund.ts';
-import { composeWebhookWithTaxLifecycle, createTaxTransactionWebhookProcessor, postPaidOrderTax, readOrderRefundDetail } from './tax-transactions.ts';
+import { composeWebhookWithTaxLifecycle, createTaxPosting, readOrderRefundDetail } from './tax-transactions.ts';
 import type { IncomingMessage } from 'node:http';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import type { OriginPolicy } from './origin-policy.ts';
@@ -532,12 +532,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         : {}),
     }
     : undefined;
-  const taxProcessor = effectiveTaxLifecycle
-    ? createTaxTransactionWebhookProcessor({
-      db: pool,
-      taxLifecycle: effectiveTaxLifecycle,
-      includeSubscriptions: config.purchase.taxBasis === 'tax_exclusive',
-    })
+  const taxPosting = effectiveTaxLifecycle
+    ? createTaxPosting({ pool, taxLifecycle: effectiveTaxLifecycle, includeSubscriptions: config.purchase.taxBasis === 'tax_exclusive' })
     : undefined;
   const webhookActivation = createInitialPurchaseActivation(pool);
   const paymentMethodStore = createPostgresPaymentMethodStore(pool);
@@ -557,8 +553,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         ): PaymentWebhookControlPort => {
           const renewalInner = (ev: NormalizedProviderPaymentWebhook, ctrl: PaymentWebhookControlPort): PaymentWebhookControlPort =>
             renewalRef.current ? renewalRef.current.composeWebhook(ev, ctrl) : ctrl;
-          return taxProcessor
-            ? composeWebhookWithTaxLifecycle(pool, taxProcessor, renewalInner)(event, control)
+          return taxPosting
+            ? composeWebhookWithTaxLifecycle(pool, taxPosting, renewalInner)(event, control)
             : renewalInner(event, control);
         };
         type AfterProcessed = NonNullable<Parameters<typeof createPostgresProviderPaymentRail>[0]['afterProcessed']>;
@@ -653,15 +649,9 @@ export async function composeNativeBindings(connectionString: string, origin: Or
               if (result?.renewalAttachment !== 'complete') throw new Error('starter_renewal_attachment_pending');
               return;
             }
-            const storedMethod = methodRef ? await paymentMethodStore.read(event.provider, methodRef) : null;
-            if (!storedMethod || !storedMethod.active || storedMethod.status !== 'active'
-              || storedMethod.client_id !== order.client_id) return;
-            // Distinct verified events can report the same successful payment. The new
-            // checkout records consent once, independently of provider delivery time.
-            // Legacy purchases keep their original event-bound registration on replay.
-            const acceptedAt = isRecord(context.termsDisclosure) ? context.termsDisclosure.acceptedAt : undefined;
-            const checkoutConsent = typeof context.renewalScheduleRevision === 'string'
-              && typeof acceptedAt === 'string' && Number.isFinite(Date.parse(acceptedAt));
+            const methodFacts = await singlePurchaseMethodFacts(pool, { provider: event.provider, methodRef, clientId: order.client_id,
+              intentId: paymentIntentId, eventId: event.providerEventId, occurredAt: event.occurredAt, context });
+            if (!methodFacts) return;
             const activation = await webhookActivation.activateWithResult({
               editWindowHours: config.subscriptionCreation.editWindowHours,
               orderId: order.id,
@@ -670,13 +660,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
               currency: order.currency_code,
               capturedReference: order.external_ref ?? paymentIntentId,
               settlementChannelKey: event.provider,
-              methodFacts: {
-                authorizationRef: checkoutConsent ? `payment-intent:${paymentIntentId}` : `provider-event:${event.providerEventId}`,
-                unattendedChargeAuthorizedAt: checkoutConsent ? acceptedAt : event.occurredAt,
-                payerAccountRef: storedMethod.provider_customer_ref,
-                methodRef: storedMethod.provider_method_ref,
-                methodEvidenceRef: storedMethod.id,
-              },
+              methodFacts,
               stockSourceKey: `starter-demo:${config.id}`,
               templateId: `starter:${config.id}`,
             });
@@ -684,20 +668,15 @@ export async function composeNativeBindings(connectionString: string, origin: Or
             if (activation?.renewalAttachment === 'pending') throw new Error('starter_renewal_attachment_pending');
           },
         };
-        // The buyer has paid. A tax refusal must never decide whether the subscription starts.
+        // The buyer has paid. Tax decides neither whether the subscription starts nor what the provider hears:
+        // the paid order keeps the sale, and the worker posts it once tax accepts.
         const afterProcessed: AfterProcessed = async input => {
-          const postTax = async () => {
-            if (taxProcessor && input.resultStatus === 'succeeded' && input.paymentIntentId && uuid(input.paymentIntentId)) {
-              await postPaidOrderTax(pool, taxProcessor, input.paymentIntentId);
-            }
-          };
           try { await railConfig.afterProcessed(input); }
-          catch (error) {
-            // Report the activation failure. The worker reports a sale that is still unposted.
-            await postTax().catch(() => undefined);
-            throw error;
+          finally {
+            if (taxPosting && input.resultStatus === 'succeeded' && input.paymentIntentId && uuid(input.paymentIntentId)) {
+              await taxPosting.postPaidOrder(input.paymentIntentId).catch(() => undefined);
+            }
           }
-          await postTax();
         };
         const createRail = (executor: PaymentProviderExecutor) => {
           const ownedComposed = ownedRailModule?.createOwnedPaymentRail?.({
@@ -1296,7 +1275,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     ...(Object.keys(ownedSeams).length > 0 ? { ownedSeams } : {}),
     sandboxPayments: sandboxWrites,
     offlineMixedQuotes: exclusiveTax?.offline === true,
-    scopedMixedQuotes: !!exclusiveTax && !!taxProcessor && activePaymentRail?.mode === 'test' && channelKey === referenceCardProvider,
+    scopedMixedQuotes: !!exclusiveTax && !!taxPosting && activePaymentRail?.mode === 'test' && channelKey === referenceCardProvider,
     resolveCatalogue: storefront.resolveCatalogue,
     resolveSaleCatalogue: storefront.resolveSaleCatalogue,
     resolveBundleCards: (config, products) => resolveBundleCards(pool, config, undefined, undefined, undefined, products),

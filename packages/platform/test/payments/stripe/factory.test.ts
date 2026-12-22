@@ -517,6 +517,22 @@ describe("opt-in payment factory", () => {
     expect(result.identity).toBe(input.identity); expect(result.expectedMoney).toBe(input.expectedMoney);
     expect(await adapter.readbackPort.readPayment({ ...input, purpose: "recovery" })).toMatchObject({ kind: "failed", purpose: "recovery" });
   });
+  it("returns the saved method of a succeeded payment only when asked, with the facts of its signed event", async () => {
+    const paid = { id: "pi_fixture", status: "succeeded", amount: request.money.amountMinor, amount_received: request.money.amountMinor,
+      currency: request.money.currency.toLowerCase(), customer: "cus_fixture", payment_method: "pm_fixture", payment_method_types: ["card"],
+      setup_future_usage: "off_session", metadata: { clientId: "client-a", paymentIntentId: "intent-a" }, client_secret: "transient_fixture" };
+    const input = { identity: { provider: "stripe", providerPaymentRef: paid.id, intentRef: "intent-a", attemptRef: "attempt-a" },
+      expectedMoney: request.money, purpose: "recovery" as const };
+    const read = (intent: object, extra: object = {}) => subject(intent as typeof paid).adapter.readbackPort.readPayment({ ...input, ...extra });
+    expect(await read(paid)).not.toHaveProperty("reusableMethod");
+    const observed = await read(paid, { includeReusableMethod: true });
+    expect(observed).toMatchObject({ kind: "succeeded",
+      reusableMethod: { providerCustomerRef: "cus_fixture", providerMethodRef: "pm_fixture", methodKind: "card", status: "active" } });
+    expect(JSON.stringify(observed)).not.toMatch(/client-a|transient_fixture/u);
+    for (const intent of [{ ...paid, setup_future_usage: null }, { ...paid, payment_method: null }, { ...paid, status: "processing" }]) {
+      expect(await read(intent, { includeReusableMethod: true })).not.toHaveProperty("reusableMethod");
+    }
+  });
   it("keeps a provider success with zero collected money out of capture readback", async () => {
     const intent = { id: "pi_fixture", status: "succeeded", amount: request.money.amountMinor, amount_received: 0,
       currency: request.money.currency.toLowerCase(), client_secret: "transient_fixture" };

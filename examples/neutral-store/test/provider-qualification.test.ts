@@ -643,6 +643,19 @@ test('card retrieval preserves the presence of a decline but only exposes an all
   }
 });
 
+test('a retrieved payment names its saved card only after it was paid', async () => {
+  let status = 'succeeded';
+  const client = createCardPaymentIntentClient({ scope: { accountRef: 'acct_test_card', mode: 'test' }, card: {
+    retrieve: async () => ({ id: 'pi_test_1', status, amount: 100, amount_received: 100, currency: 'usd', customer: 'cus_1',
+      payment_method: 'pm_1', setup_future_usage: 'off_session', metadata: { clientId: 'client-1', note: 'private' } }),
+  } } as unknown as Parameters<typeof createCardPaymentIntentClient>[0]);
+  const paid = await client.retrievePaymentIntent('pi_test_1');
+  assert.deepEqual([paid.setup_future_usage, paid.metadata], ['off_session', { clientId: 'client-1' }]);
+  status = 'requires_payment_method';
+  const open = await client.retrievePaymentIntent('pi_test_1');
+  assert.equal('setup_future_usage' in open || 'metadata' in open, false);
+});
+
 test('createCardPaymentIntentClient pins card-only payment_method_types and automatic capture_method', async () => {
   const calls: Array<{ params: Record<string, unknown>; options: { idempotencyKey: string } }> = [];
   const fakeProvider = {

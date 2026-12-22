@@ -298,6 +298,7 @@
     "browser/recovery.proof.ts",
     "browser/renewal.proof.ts",
     "host/acquisition-predecessors.ts",
+    "host/paid-activation-recovery.ts",
     "host/quote-composition.ts",
     "host/shipping-change.ts",
     "host/quote-view.ts",
