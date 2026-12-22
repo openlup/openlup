@@ -1403,6 +1403,15 @@ describe.sequential('installed quote proofs', () => {
     });
   });
 
+  it('serializes delivery alignment at draft commit through the installed host', async () => {
+    const { runPurchaseProof } = await import('./neutralStorePurchaseProof.js');
+    const database = clonedQuoteCaseFixture('supplements', false);
+    try {
+      const { ownerUrl, runtimeUrl } = await database.setup();
+      runPurchaseProof({ consumer, ownerUrl, runtimeUrl, scenarioHelper, alignment: true });
+    } finally { await database.teardown(); }
+  });
+
   it.each([
     { scenario: 'mixed recovery around settlement and activation', promotion: undefined },
     { scenario: 'Dawn + Noon, 56 then 28 days', promotion: { units: 1, days: 56, today: 6384, second: 7392, regular: 7970 } },

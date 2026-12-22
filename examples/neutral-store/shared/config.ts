@@ -178,6 +178,8 @@ export interface StoreConfig {
   };
   quote: QuoteConfiguration;
   purchase: {
+    /** Require automatic delivery alignment for new recurring purchases. */
+    deliveryAlignment?: 'auto_align';
     recoveryMessage: { subject: Localized; body: Localized; expiryLabel: Localized; orderLabel: Localized };
     inputLimits: { text: number; postalCode: number; email: number; name: number; phone: number };
     contact: { acquisitionSource: string; lifecycleStage: 'lead' | 'customer' | 'inactive' };
@@ -286,6 +288,7 @@ export function assertConfig(config: StoreConfig): void {
   }
   const purchase = config.purchase;
   if (!purchase
+    || (purchase.deliveryAlignment !== undefined && purchase.deliveryAlignment !== 'auto_align')
     || !Number.isSafeInteger(purchase.responseFloorMs) || purchase.responseFloorMs < 0
     || !purchase.contact.acquisitionSource.trim() || purchase.contact.acquisitionSource.length > 100
     || !['lead', 'customer', 'inactive'].includes(purchase.contact.lifecycleStage)

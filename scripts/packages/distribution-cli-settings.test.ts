@@ -261,7 +261,7 @@ it("refuses an extracted starter without the settings script", () => {
   expect(() => proveSettingsDiscovery(directory)).toThrow("extracted starter settings script missing");
 });
 
-it("checks offer.savedCartDays only when owned/settings-host.ts registers it", () => {
+it.each(["offer.savedCartDays", "purchase.deliveryAlignment"])("checks %s only when owned/settings-host.ts registers it", key => {
   const baselineKeys = [
     "offer.freeShippingFromMinor", "offer.subscriptionDiscountBps", "purchase.reservationMinutes",
     "subscriptionCreation.editWindowHours", "subscriptionOffers.deliveryCycles", "subscriptions.lifecycleNoticeRetryBudget",
@@ -284,11 +284,11 @@ it("checks offer.savedCartDays only when owned/settings-host.ts registers it", (
   upgraded.write(starterSettingsHost, "export const entries = { 'offer.freeShippingFromMinor': {} };\n");
   expect(() => proveSettingsDiscovery(upgraded.directory, makeExecute(baselineRows))).not.toThrow();
 
-  upgraded.write(starterSettingsHost, "export const entries = { 'offer.savedCartDays': {}, 'offer.freeShippingFromMinor': {} };\n");
-  expect(() => proveSettingsDiscovery(upgraded.directory, makeExecute(baselineRows))).toThrow(/offer\.savedCartDays/u);
+  upgraded.write(starterSettingsHost, `export const entries = { '${key}': {}, 'offer.freeShippingFromMinor': {} };\n`);
+  expect(() => proveSettingsDiscovery(upgraded.directory, makeExecute(baselineRows))).toThrow(key);
   expect(() => proveSettingsDiscovery(upgraded.directory, makeExecute([
     ...baselineRows,
-    { key: "offer.savedCartDays", validation: { state: "valid" } },
+    { key, validation: { state: "valid" } },
   ]))).not.toThrow();
 });
 
@@ -861,7 +861,7 @@ const newStarterCheckKeys = [
   "checkout.initialPaymentWindow", "checkout.recoveryLinkPolicy", "checkout.waveWindows",
   "legal.returnsDays", "market", "market.localePolicy", "offer.bundleSales", "offer.independentRenewals", "offer.maxUnits", "offer.minUnits", "offer.purchaseSelectionVersion", "offer.savedCartDays", "offer.shippingMinor",
   "offer.subscriptionRoundingQuantumMinor", "orderControls.holdReasons", "pricing.minimumProductPayableMinor",
-  "purchase.attemptLimits", "purchase.contact", "purchase.tax.vatRateBps",
+  "purchase.attemptLimits", "purchase.contact", "purchase.deliveryAlignment", "purchase.tax.vatRateBps",
   "quote.acquisition.graduationCadenceDays", "renewal.enabled", "renewal.notices.localePolicy", "renewal.recovery",
   "renewal.retryBackoffHours", "renewal.subscriptionCare.actions", "renewal.subscriptionCare.notices",
   "renewal.subscriptionCare.pausePresets", "renewal.subscriptionCare.recovered.windowSeconds",
