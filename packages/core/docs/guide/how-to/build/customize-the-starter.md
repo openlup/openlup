@@ -214,7 +214,7 @@ where possible. A normal shutdown clears the lock. If shutdown was unclean and t
 
 ```sh
 : "${VOLUME:?Set VOLUME to the reported data volume name}"
-: "${DATABASE_IMAGE:?Set DATABASE_IMAGE to the project's PostgreSQL image}"
+: "${DATABASE_IMAGE:?Set DATABASE_IMAGE to the PostgreSQL image for this project}"
 docker volume inspect "$VOLUME" >/dev/null || exit 1
 OWNERS=$(docker ps --quiet --filter "volume=$VOLUME") || exit 1
 if [ -n "$OWNERS" ]; then
