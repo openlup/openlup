@@ -24,6 +24,7 @@ import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
 import { stripePaymentCapabilities } from '@openlup/platform/payments/stripe';
 
 export const referenceCardProvider = stripePaymentCapabilities.providerKind;
+export const offlineCardProvider = 'card_gateway';
 export { stripePaymentCapabilities };
 
 export function mixedPaymentScope(config: StoreConfig) {
@@ -33,6 +34,13 @@ export function mixedPaymentScope(config: StoreConfig) {
     || !cfg.installationRef?.trim() || !cfg.paymentAccountRef?.trim()) return undefined;
   return { installationRef: cfg.installationRef, channelKey: cfg.channelKey, methodKey: 'card', providerKey: cfg.providerKey,
     accountRef: cfg.paymentAccountRef, mode: cfg.mode, currency: config.market.currency } as const;
+}
+
+/** Local checkout declarations only. Both card paths still require a matching test adapter. */
+export function declaredMixedChannel(config: StoreConfig) {
+  const cfg = config.purchase.taxExclusive;
+  if (cfg?.mode === 'test' && cfg.channelKey === offlineCardProvider && cfg.providerKey === cfg.channelKey) return cfg.channelKey;
+  return mixedPaymentScope(config)?.channelKey;
 }
 
 export function matchesMixedConfiguration(context: Record<string, unknown>, config: StoreConfig): boolean {

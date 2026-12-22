@@ -45,8 +45,8 @@ export const nativeLimits: readonly NativeLimit[] = [
   {
     id: 'N1', actions: ['promotion', 'promotionAdmin'], code: 'starter_promotion_write_unavailable',
     explanation: {
-      en: 'Checkout promotion codes and promotion editing are unavailable. Catalogue publication and pricing use a separate operator workflow.',
-      pl: 'Kody promocyjne przy zakupie i edycja promocji są niedostępne. Publikacja katalogu i ustalanie cen mają osobną procedurę operatora.',
+      en: 'Eligible one-time orders accept one discount code. Scheduling a promotion requires a separate operator preview and is unavailable for V2 or tax-exclusive profiles.',
+      pl: 'W kwalifikującym się zamówieniu jednorazowym można użyć jednego kodu rabatowego. Planowanie promocji wymaga podglądu w panelu operatora i jest niedostępne dla profili V2 lub z cenami netto.',
     },
   },
   {

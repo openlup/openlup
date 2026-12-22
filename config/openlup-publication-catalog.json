@@ -2286,6 +2286,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/offer-capabilities.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/operator-composition.ts",
       "class": "public-output"
     },

@@ -1,4 +1,5 @@
 import { createPostgresStockAvailability } from '@openlup/platform/inventory';
+import { supportsDiscountCode } from '../shared/cart-draft.ts';
 import { operationTypes } from '../shared/operation-types.ts';
 import { resolveThresholdShipping } from '@openlup/platform/shipping';
 import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
@@ -163,7 +164,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     const codesInput = operationTypes['offer.validate'].input.shape.promoCodes.safeParse(payload.promoCodes, { jitless: true });
     if (!codesInput.success) throw new Error('starter_promotion_codes_unsupported');
     const code = codesInput.data?.[0]?.toUpperCase();
-    if (code && (selected.cart.mode !== 'one_time' || selected.selection?.lines.some(line => line.bundle) || config.purchase.taxBasis === 'tax_exclusive'))
+    if (code && !supportsDiscountCode(selected.selection ?? selected.cart, config))
       throw new Error('starter_promotion_codes_unsupported');
     const contactEmail = context.actor.customerRef
       ? (await db.query('SELECT email FROM public.clients WHERE id=$1 AND principal_id=$2', [context.actor.customerRef,context.actor.principalRef])).rows[0]?.email
