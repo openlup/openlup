@@ -1,12 +1,16 @@
 import { set, range } from '../shared/subscription-offer.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
+import { createSubscriptionServices, NATIVE_SUBSCRIPTION_CAPABILITIES } from '@openlup/platform/subscriptions';
+import { offerCapabilities } from '../host/offer-capabilities.ts';
+import { fixtureQuote } from '../host/fixture-quote.ts';
 import { configurations } from '../owned/store.config.ts';
 import { assertConfig, parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import { evaluateOffer, validateCart, type Cart } from '../shared/offer.ts';
 import { createBrowserCart } from '../client/cart.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
-import { createBrowserCart as createOwnedBrowserCart } from '../shared/cart-draft.ts';
+import { createBrowserCart as createOwnedBrowserCart, withPlan } from '../shared/cart-draft.ts';
 
 function cart(config: StoreConfig): Cart {
   return { schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null,
@@ -391,4 +395,58 @@ test('a v2 selection has stable keys, distinct purchase modes and exactly one pl
     { currency: 'USD' }, { mode: 'one_time' }, { subscriptions: [subscription] },
     { configuration: 'different' }, { schemaVersion: 1 },
   ]) assert.equal(parse(patch).ok, false, JSON.stringify(patch));
+});
+
+test('local V2 quotes preserve extras and intervals without promising a payment or renewal', async () => {
+  const config = offerFixture(Object.values(configurations)[0]!);
+  const [a, b] = config.offer.products;
+  const short = { lineKey: 'short', sku: a!.sku, mode: 'subscription', quantity: 2 } as const;
+  const long = { ...short, lineKey: 'long', sku: b!.sku };
+  const extra = { ...long, lineKey: 'extra', mode: 'one_time' } as const;
+  config.offer.purchaseSelectionVersion = 2;
+  config.offer.independentRenewals = true;
+  config.quote.acquisition.enabled = false;
+  config.renewal.enabled = false;
+  const mixed = withPlan(config, [short, extra], 28);
+  const groups = withPlan(config, [short, long], 28, { key: 'long', days: 56 });
+  const predict = (cart: typeof mixed) => offerCapabilities(config, { cart, payment: 'sandbox',
+    acquisitionCapability: ACQUISITION_TERMS_CAPABILITY });
+  const now = Date.parse(config.quote.acquisition.effectiveFrom);
+  async function price(selection: typeof mixed) {
+    const { display, quote, purchase } = predict(selection);
+    assert.equal(display.eligibility, 'eligible');
+    assert.equal(quote.eligibility, 'eligible');
+    assert.equal(purchase.eligibility, 'eligible');
+    assert.equal(purchase.runtime, 'unknown');
+    const priced = await fixtureQuote(config, structuredClone(selection), now);
+    assert.ok(priced.ok);
+    assert.deepEqual(priced.value.purchaseSelection, selection);
+    return priced.value;
+  }
+  const initial = await price(mixed);
+  const schedule = initial.renewalSchedule!;
+  assert.equal(schedule.nextTotalMinor - schedule.nextShippingMinor, initial.lines[0]!.lineMinor);
+  const separate = await price(groups);
+  assert.deepEqual(separate.renewalSchedule?.groups?.map(({ cadenceDays, lineKeys }) => ({ cadenceDays, lineKeys })),
+    groups.subscription!.groups);
+  config.offer.independentRenewals = false;
+  assert.equal(predict(groups).quote.reason, 'independent_disabled');
+  assert.deepEqual(await fixtureQuote(config, groups, now), { ok: false, code: 'purchase_mode_unavailable' });
+  config.offer.independentRenewals = true;
+  config.quote.acquisition.enabled = true;
+  for (const selection of [mixed, groups]) {
+    const blocked = predict(selection);
+    assert.equal(blocked.quote.reason, 'acquisition_enabled');
+    assert.equal(blocked.purchase.eligibility, 'blocked');
+    assert.deepEqual(await fixtureQuote(config, selection, now), { ok: false, code: 'purchase_mode_unavailable' });
+  }
+  const single = withPlan(config, [short], 28);
+  const offered = predict(single);
+  assert.ok((await price(single)).discountMinor > 0);
+  assert.equal(offered.renewal.reason, 'renewal_disabled');
+  assert.equal(offered.recovery.reason, 'renewal_disabled');
+  const services = createSubscriptionServices({ enabled: config.renewal.enabled, capabilities: NATIVE_SUBSCRIPTION_CAPABILITIES,
+    readiness: async () => assert.fail('disabled job must skip readiness'),
+    run: async () => assert.fail('disabled job must skip renewals and retries') });
+  assert.deepEqual(await services.run(), { kind: 'refused', code: 'disabled' });
 });
