@@ -683,7 +683,7 @@ test('managed dispatch retains the original ordered names and admission', async 
   'operator.returnApprove', 'operator.returnReject',
   'operator.bundles', 'operator.bundle', 'operator.bundleCommand', 'operator.catalogDrafts', 'operator.catalogPublication',
   'operator.reviews', 'operator.reviewModerate', 'operator.partners', 'operator.partnerTransition',
-  'operator.exceptionsList', 'operator.omsListOrders', 'operator.omsGetOrderDetail', 'operator.omsGroupActivation', 'operator.omsAddNote', 'operator.omsExportCsv',
+  'operator.exceptionsAssign', 'operator.exceptionsList', 'operator.omsListOrders', 'operator.omsGetOrderDetail', 'operator.omsGroupActivation', 'operator.omsAddNote', 'operator.omsExportCsv',
   'operator.customersList', 'operator.customerDetail', 'operator.customerCorrectEmail',
   'operator.subscriptionPause', 'operator.subscriptionResume', 'operator.subscriptionCancel', 'operator.subscriptionNextDate',
   'operator.dunningList', 'operator.dunningRetry',
@@ -1100,6 +1100,7 @@ test('all declared managed wire contracts are enforced', async t => {
     'unsubscribe.apply': { token: 'example' },
     'account.paymentMethodSetup': {},
     'operator.exceptionsList': {},
+    'operator.exceptionsAssign': { reference: 'hold:' + reference, occurrenceId: reference, expectedRevision: 1, action: 'claim' },
     'operator.omsListOrders': {},
     'operator.omsGetOrderDetail': { orderId: reference },
     'operator.omsGroupActivation': { orderId: reference, action: 'repair' },
@@ -1139,7 +1140,7 @@ test('all declared managed wire contracts are enforced', async t => {
   };
   const atBinding = operations.filter(name => managedOperations[name].request === null);
   const limits = Object.keys(operationLimits);
-  assert.equal(operations.length, 121);
+  assert.equal(operations.length, 122);
   assert.deepEqual([...Object.keys(samples), ...limits, ...atBinding].sort(), [...operations].sort());
   t.mock.method(console, 'error', () => {});
   for (const operation of operations) {

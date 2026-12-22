@@ -1,10 +1,23 @@
-import { createElement as h, useEffect, useState } from 'react';
-import { isOperationValue, type OperationValue } from '../api.ts';
+import { createElement as h, useEffect, useState, type FormEvent } from 'react';
+import { isOperationValue, type OperationInput, type OperationValue } from '../api.ts';
 import type { Locale } from '../../shared/locales.ts';
 import { callAdminOp, isAbortedResult } from './api.ts';
 
 type Page = OperationValue<'operator.exceptionsList'>;
+type Command = OperationInput<'operator.exceptionsAssign'>;
 const labels = {
+  pending: ['Refresh after the next scheduled check.', 'Odśwież po następnym sprawdzeniu dyżuru.'],
+  continuity: ['Ask the supervisor to verify the case history.', 'Poproś przełożonego o sprawdzenie historii sprawy.'],
+  unavailable: ['Ask the database owner to check the roster and storage.', 'Poproś administratora bazy o sprawdzenie dyżuru i dostępu do danych.'],
+  open: ['Opened', 'Otwarto'],
+  claim: ['Claim', 'Przejmij'],
+  transfer: ['Transfer', 'Przekaż'],
+  accept: ['Accept', 'Przyjmij'],
+  extend: ['Extend deadline', 'Przedłuż termin'],
+  escalate: ['Escalation', 'Eskalacja'],
+  revoked: ['Access revoked', 'Cofnięto dostęp'],
+  unattended: ['Unclaimed', 'Nie przejęto sprawy'],
+  overdue: ['Overdue', 'Po terminie'],
   payment: ['Payment uncertain', 'Niepewna płatność'],
   net_review: ['Review renewal tax and payment manually', 'Sprawdź ręcznie podatek i płatność odnowienia'],
   activation: ['Incomplete activation', 'Niepełna aktywacja'],
@@ -24,11 +37,65 @@ export function exceptionLink(kind: 'order' | 'customer' | 'subscription', id: s
     pl ? 'Sprawdź wyjątki' : 'Review exceptions');
 }
 
+function assignmentControls(row: Page['items'][number], staff: Page['staff'], pl: boolean, send: (command: Command) => void) {
+  const { assignment } = row;
+  const lang = pl ? 1 : 0;
+  if (!assignment && !staff) return h('p', null, pl ? 'Sprawdź właściciela w zewnętrznym zgłoszeniu według numeru sprawy.'
+    : 'Check ownership in the external ticket using the case reference.');
+  if (!staff || !assignment || assignment.status === 'unknown') {
+    const reason = assignment?.status === 'unknown' ? assignment.reason : 'unavailable';
+    return h('p', { role: 'alert' }, pl ? 'Nieznany właściciel. ' : 'Ownership unknown. ', labels[reason][lang]);
+  }
+  const { actorId, supervisorId, members } = staff;
+  const name = (id: string) => members.find(person => person.principalId === id)?.email ?? id;
+  const target = { reference: row.reference, occurrenceId: assignment.occurrenceId, expectedRevision: assignment.revision };
+  const button = (action: 'claim' | 'accept') => h('button', { type: 'button', onClick: () => send({ ...target, action }) }, labels[action][lang]);
+  const successors = members.filter(person => person.principalId !== actorId && person.principalId !== assignment.proposedId);
+  return h('div', null,
+    h('p', null, pl ? 'Odpowiada ' : 'Responsible operator ', name(assignment.ownerId),
+      !assignment.claimed && (pl ? ' · dyżurny do czasu przejęcia' : ' · duty lead until claimed'),
+      assignment.escalated && (pl ? ' · po eskalacji' : ' · escalated')),
+    h('p', null, pl ? 'Termin UTC ' : 'Due UTC ', h('time', { dateTime: assignment.dueAt }, assignment.dueAt),
+      assignment.ageUnknown && (pl ? ' · nieznany czas przed wykryciem' : ' · age before detection unknown')),
+    !assignment.claimed && button('claim'),
+    assignment.proposedId && h('p', null, pl ? 'Właściciel odpowiada do chwili przyjęcia przez ' : 'Owner remains responsible until accepted by ',
+      name(assignment.proposedId), ' ', actorId === assignment.proposedId && button('accept')),
+    assignment.claimed && actorId === assignment.ownerId && successors.length > 0 && h('form', {
+      onSubmit(event: FormEvent<HTMLFormElement>) {
+        event.preventDefault();
+        send({ ...target, action: 'transfer', recipientId: String(new FormData(event.currentTarget).get('recipientId')) });
+      },
+    }, h('label', null, pl ? 'Następca ' : 'Next operator ', h('select', { name: 'recipientId', required: true, defaultValue: '' },
+      h('option', { value: '', disabled: true }, pl ? 'Wybierz osobę' : 'Choose a person'),
+      ...successors.map(person => h('option', { key: person.principalId, value: person.principalId }, person.email)))),
+    h('button', { type: 'submit' }, labels.transfer[lang])),
+    actorId === supervisorId && h('form', {
+      onSubmit(event: FormEvent<HTMLFormElement>) {
+        event.preventDefault();
+        const fields = new FormData(event.currentTarget);
+        send({ ...target, action: 'extend', dueAt: new Date(fields.get('dueAt') + 'Z').toISOString(), reason: String(fields.get('reason')).trim() });
+      },
+    }, h('label', null, pl ? 'Późniejszy termin UTC ' : 'Later deadline UTC ', h('input', {
+      type: 'datetime-local', name: 'dueAt', required: true, max: '9999-12-31T23:59',
+      min: new Date(Date.parse(assignment.dueAt) + 60_000).toISOString().slice(0, 16),
+    })),
+    h('label', null, pl ? 'Powód ' : 'Reason ', h('input', { name: 'reason', pattern: '.*\\S.*', maxLength: 200, required: true })),
+    h('button', { type: 'submit' }, labels.extend[lang])),
+    h('details', null,
+      h('summary', null, pl ? 'Historia i pierwszy termin UTC' : 'History and original deadline UTC'),
+      h('time', { dateTime: assignment.originalDueAt }, assignment.originalDueAt),
+      h('ol', null, ...assignment.history.map(entry => h('li', { key: entry.revision },
+        '#', entry.revision, ' · ', entry.at, ' · ', labels[entry.action][lang], ' · ', entry.actorId ? name(entry.actorId) : 'System',
+        ' → ', name(entry.proposedId ?? entry.ownerId),
+        entry.reason && ' · ', entry.action === 'escalate' && (entry.reason === 'revoked' || entry.reason === 'unattended' || entry.reason === 'overdue')
+          ? labels[entry.reason][lang] : entry.reason)))));
+}
+
 export function ExceptionsView({ locale, onUnauthorized }: { locale: Locale; onUnauthorized: () => void }) {
   const pl = (locale as string) === 'pl';
   const lang = pl ? 1 : 0;
   const [request, setRequest] = useState<{ after: Page['next'] }>({ after: null });
-  const [page, setPage] = useState<Page | 'loading' | 'error'>('loading');
+  const [page, setPage] = useState<Page | 'loading' | 'error' | 'unconfirmed'>('loading');
   const params = new URLSearchParams(location.search);
   const kind = params.get('exceptions') || null, id = params.get('caseId');
   useEffect(() => {
@@ -46,19 +113,33 @@ export function ExceptionsView({ locale, onUnauthorized }: { locale: Locale; onU
     setPage('loading');
     setRequest({ after });
   }
+  async function assign(command: Command) {
+    setPage('loading');
+    const result = await callAdminOp('operator.exceptionsAssign', command);
+    if (!result.ok && result.code === 'operator_required') return onUnauthorized();
+    if (result.ok && isOperationValue('operator.exceptionsAssign', result.value)) load(request.after);
+    else setPage('unconfirmed');
+  }
   return h('section', { className: 'panel' },
     h('h2', null, pl ? 'Wyjątki do sprawdzenia' : 'Support exceptions'),
     kind && h('p', null, id, ' · ', h('a', { href: '?exceptions' }, pl ? 'Wszystkie wyjątki' : 'All exceptions')),
     h('button', { type: 'button', disabled: page === 'loading', onClick: () => load(null) }, pl ? 'Odśwież od początku' : 'Refresh from start'),
     page === 'loading' ? h('p', { role: 'status' }, pl ? 'Ładowanie…' : 'Loading…')
-      : page === 'error' ? h('p', { role: 'alert' }, pl ? 'Kolejka jest niedostępna.' : 'Exception queue unavailable.')
+      : page === 'unconfirmed' ? h('p', { role: 'alert' }, pl
+        ? 'Nie potwierdzono zmiany. Odśwież i sprawdź właściciela oraz historię przed kolejną próbą.'
+        : 'Change unconfirmed. Refresh and check ownership and history before trying again.')
+      : page === 'error' ? h('p', { role: 'alert' }, pl ? 'Kolejka jest niedostępna. Nieznany właściciel. Odśwież po przywróceniu dostępu.'
+        : 'Exception queue unavailable. Ownership unknown. Refresh after access is restored.')
       : h('div', null,
+        page.staff && h('p', null, pl ? 'Przełożony na dyżurze ' : 'Supervisor on duty ',
+          page.staff.members.find(person => person.principalId === page.staff?.supervisorId)?.email ?? page.staff.supervisorId),
         !page.items.length && h('p', null, pl ? 'Brak wyjątków na tej stronie.' : 'No exceptions on this page.'),
         ...page.items.map(row => h('article', { key: row.reference },
           h('h3', null, row.priority, ' · ', labels[row.kind][lang]),
-          h('p', null, labels[row.team][lang], pl ? ' · Termin ' : ' · Due ',
-            h('time', { dateTime: row.dueAt }, new Date(row.dueAt).toLocaleString(locale))),
+          h('p', null, labels[row.team][lang], !row.assignment && !page.staff && h('span', null,
+            pl ? ' · Termin ' : ' · Due ', h('time', { dateTime: row.dueAt }, new Date(row.dueAt).toLocaleString(locale)))),
           h('p', null, h('code', null, row.reference)),
+          assignmentControls(row, page.staff, pl, assign),
           row.subscriptionId && h('p', null, labels.subscriptions[lang], ' · ', row.subscriptionId),
           row.action === 'inspect_order'
             ? h('a', { href: '?order=' + row.orderId }, pl ? 'Zobacz zamówienie' : 'Inspect order')

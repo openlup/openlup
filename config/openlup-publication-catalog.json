@@ -2366,6 +2366,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/support-assignments.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/support-exceptions.ts",
       "class": "public-output"
     },

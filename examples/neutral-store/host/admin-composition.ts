@@ -1,5 +1,6 @@
 import { decideStock, type ReturnStockBinding } from './return-stock.ts';
 import { mailHistory, sendCopy, type MailTools } from './mail-history.ts';
+import { assignException } from './support-assignments.ts';
 import { readExceptions } from './support-exceptions.ts';
 import { readRecoveryPage, renewalReview, reviewFor, retryHours, type RecoveryReporting } from './renewal-review.ts';
 import { operatorSupport } from './support.ts';
@@ -173,12 +174,26 @@ export function composeAdminPortalActions(input: {
   };
 
   return {
+    'operator.exceptionsAssign': async (payload, context) => {
+      const actorId = await requireOp(context);
+      if (!actorId) return refused('operator_required');
+      const parsed = operatorSchemas.exceptionAssignInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      try {
+        const value = await assignException(pool, context.config.id, actorId, context.commandKey, parsed.data);
+        return 'error' in value ? refused('support_assignment_' + value.error) : success(value);
+      } catch {
+        return refused('support_assignment_unavailable');
+      }
+    },
     'operator.exceptionsList': async (payload, context) => {
-      if (!(await requireOp(context))) return refused('operator_required');
+      const actorId = await requireOp(context);
+      if (!actorId) return refused('operator_required');
       const parsed = operatorSchemas.exceptionsInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
       try {
-        return success(await readExceptions(pool, parsed.data));
+        const page = await readExceptions(pool, parsed.data, context.config.id, actorId);
+        return page ? success(page) : refused('operator_required');
       } catch {
         return refused('support_queue_unavailable');
       }
