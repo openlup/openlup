@@ -122,7 +122,13 @@ or ask the buyer for a supported alternative. Refresh before deciding.
   to the recovery operator. Recheck eligibility there. This view cannot retry it.
 - If the current parcel has been handed over, is in transit or has arrived,
   check tracking even when a manual handoff has no dispatch reference.
-- If neither handoff nor a dispatch reference is recorded, check the local
+- If a carrier command is queued or in progress, wait for the worker and
+  refresh. A confirmed dispatch leads to tracking.
+- If the carrier accepted a command but confirmation is missing, the outcome
+  is uncertain or only an external dispatch record exists, use the current
+  parcel ID to reconcile the original submission with the carrier. Do this
+  even if the drawer shows no dispatch ID.
+- If the current parcel has no handoff or dispatch evidence, check the local
   paid event and warehouse work. Do not send another parcel.
 - Reconcile an unknown handoff against the original dispatch reference. Read
   both tracking references for a replacement. A label proves neither handoff
