@@ -1,6 +1,6 @@
 // Offline Stages 1-3 Vitest runner and isolated TypeScript typecheck runner for `openlup recipe verify`.
 import { spawn } from "node:child_process";
-import { promises as fs, statSync } from "node:fs";
+import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -423,7 +423,7 @@ export async function runRecipeNativeLoad(recipeDir, manifest, { timeoutMs = NAT
   // The child reports the outcome on its own channel, because a recipe can exit early or write to stderr while it loads.
   const program = `import { writeSync } from "node:fs";
 const finish = (outcome) => { writeSync(3, JSON.stringify(outcome)); process.exit(0); };
-const fail = (error) => finish({ reason: error instanceof Error ? error.name + ": " + error.message : String(error) });
+const fail = (error) => finish({ reason: error instanceof Error ? error.name + ": " + error.message.slice(0, 2000) : String(error).slice(0, 2000) });
 process.once("uncaughtException", fail);
 try { await import(${JSON.stringify(entryUrl)}); } catch (error) { fail(error); }
 finish({ loaded: true });`;
@@ -448,14 +448,14 @@ finish({ loaded: true });`;
     child.on("close", (code) => {
       clearTimeout(timer);
       if (report) resolveOutcome(JSON.parse(report));
-      else if (code === 13) resolveOutcome({ reason: "A top-level await in the recipe never settles." });
-      else resolveOutcome({ reason: `The recipe ended the process with code ${code} before the import finished.` });
+      else resolveOutcome({ reason: `Node exited with code ${code} before the import finished. The recipe ends the process or awaits something that never settles.` });
     });
   });
   if (outcome.loaded) return { state: "loads", serverEntry };
   const reason = outcome.reason.split("\n").find((line) => line.trim()) ?? "The recipe threw an empty value.";
   const missing = /Cannot find module '(.+)\.js' imported from/u.exec(reason)?.[1];
-  if (missing && statSync(`${missing}.ts`, { throwIfNoEntry: false })?.isFile()) {
+  const hasTypeScriptFile = missing && await fs.stat(`${missing}.ts`).then((found) => found.isFile(), () => false);
+  if (hasTypeScriptFile) {
     return {
       state: "bundler-only",
       serverEntry,

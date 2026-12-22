@@ -784,10 +784,13 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     expect(await load('import "./missing.js";\n')).toMatchObject({ state: "failed", reason: expect.stringContaining("missing.js") });
     await fs.mkdir(join(recipeDir, "server/folder.ts"));
     expect(await load('import "./folder.js";\n')).toMatchObject({ state: "failed" });
+    expect(await load(`import "./${"x".repeat(256)}.js";\n`)).toMatchObject({ state: "failed" });
     for (const code of [0, 13, 86]) {
-      expect(await load(`process.exit(${code});\n`)).toMatchObject({ state: "failed" });
+      expect(await load(`process.exit(${code});\n`)).toMatchObject({
+        state: "failed",
+        reason: `Node exited with code ${code} before the import finished. The recipe ends the process or awaits something that never settles.`,
+      });
     }
-    expect(await load("process.exit(0);\n")).toMatchObject({ reason: expect.stringContaining("before the import finished") });
     expect(await load('console.warn("starting adapter"); throw "initialization failure";\n')).toMatchObject({ state: "failed", reason: "initialization failure" });
     expect(await load("await new Promise(() => {});\n")).toMatchObject({ state: "failed", reason: expect.stringContaining("never settles") });
     expect(await load("setInterval(() => {}, 1000); await new Promise(() => {});\n", { timeoutMs: 1500 })).toMatchObject({
