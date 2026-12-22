@@ -174,7 +174,7 @@ npm ci
 ./lifecycle up
 ```
 
-Use Node 24, npm 11.19.0, Git, curl, tar and Docker with Compose. Run from a
+Use Node 24, npm 11.19.0, Git, curl, tar and Docker with Compose and Buildx. Run from a
 parent with no `my-store` application; a nonempty target refuses. The lifecycle
 installs the packaged PostgreSQL history and fictional catalogue, then serves
 `http://127.0.0.1:4319`. It changes only this local demonstration's database.
@@ -344,6 +344,11 @@ An unset or empty value uses 4319, even if Compose has a
 different value in `.env`. Use a separate application directory,
 `COMPOSE_PROJECT_NAME`, and port for each concurrent demo.
 A configured `publicOrigin` still governs request authority.
+
+Run `./lifecycle up` and `./lifecycle down` from the same directory with the
+same Compose files. Both commands check stopped containers and retained
+volumes. For file selection and recovery, see
+[Run the local demonstration](../../packages/core/docs/guide/how-to/build/customize-the-starter.md#run-the-local-demonstration).
 
 ## Host origin and local sessions
 

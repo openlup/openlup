@@ -102,7 +102,7 @@ workflow; they do not replace these released inputs.
 
 ## Run the local demonstration
 
-For a database-backed demonstration, install Docker with Compose and run from
+For a database-backed demonstration, install Docker with Compose and Buildx and run from
 the prepared application directory:
 
 ```sh
@@ -157,6 +157,36 @@ This host does not compose the database-backed actions. Pass `--configuration`
 and `--port` to select your configuration and listener; the [host CLI](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/examples/neutral-store/host/server.ts)
 owns their defaults. Stop with Ctrl-C before reusing the port. Use the
 [edit loop](#edit-and-refresh) while changing the presentation.
+
+### Keep local stores separate
+
+Keep the project name, port, Compose files and private state with the original
+directory. Use a single local Docker host and user. Lifecycle commands share
+locks under `/tmp` on that host. Avoid concurrent manual Docker operations.
+After an interruption, wait for any active lifecycle commands to finish and
+retry from the same directory. Leave the lock directories in place.
+
+The managed starter uses `compose.yaml` and at most one local Compose override,
+such as `compose.override.yaml`. To select files explicitly on a POSIX host,
+export `COMPOSE_FILE=compose.yaml:demo.yaml` in the same shell for both
+`./lifecycle up` and `./lifecycle down`. Put the base file first and use regular
+local files. Move file selectors out of `.env` and unset `COMPOSE_ENV_FILES`.
+Keep the three named storage mounts and their workspace labels. You can rename
+the volumes for a new project or disable the host port. Keep the loopback
+mapping unchanged if publishing the port.
+
+Both commands check existing containers, including stopped ones, and retained
+volumes before starting or stopping services. On refusal, check
+`docker compose ls --all`, return to the original directory and restore the
+matching project record and private state from your backup. Never relabel
+volumes or copy a project record between stores to bypass a refusal. Give a
+second store its own directory, project, volume names and free port.
+
+When upgrading an older store, keep the original containers attached to their
+volumes and preserve `.context`. Run the upgraded lifecycle from the same
+directory. Its `down` records matching older volumes for the next startup.
+If only unlabelled volumes remain, stop and recover the original application
+and its data from a matched backup before retrying.
 
 ## Database login
 

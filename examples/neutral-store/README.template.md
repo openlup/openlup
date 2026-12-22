@@ -15,7 +15,7 @@ npm ci
 ./lifecycle up
 ```
 
-Use Node 24, npm 11.19.0 and Docker with Compose. The lifecycle installs the
+Use Node 24, npm 11.19.0 and Docker with Compose and Buildx. The lifecycle installs the
 packaged PostgreSQL history and fictional catalogue, then serves
 `http://127.0.0.1:4319`. `./lifecycle down` stops the project while preserving data.
 The runtime credential file must stay in owner-only configuration. The starter
@@ -25,6 +25,14 @@ See “Run a bounded background pass” in the installed starter guide for the
 project-qualified maintenance commands. Sign-in and order mail default to private capture.
 See [email delivery and preview](docs/ownership.md#email-delivery-and-preview)
 for provider test settings, replay rules and the producer inventory.
+
+Keep the original directory, project and Compose files together when
+restarting. Both `up` and `down` check stopped containers and retained
+storage. On refusal, check `docker compose ls --all` and retry from the
+original store. For an independent demo choose a fresh directory, a unique
+`COMPOSE_PROJECT_NAME`, separate volumes and a free `OPENLUP_STARTER_PORT`.
+See “Run the local demonstration” in the installed starter guide for
+supported overrides and upgrades from older stores.
 
 With runtime database access, run
 `./lifecycle activation-gaps --configuration supplements` for the selected profile.
