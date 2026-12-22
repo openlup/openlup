@@ -5,7 +5,7 @@ export * from "./contracts.js";
 export { schemaObjectKey, buildSchemaObjectProbe, createSchemaProbe, buildGroupedPostgresSchemaProbe, decodeGroupedPostgresSchemaRows, type PostgresSchemaCatalogEntry } from "./schemaProbe.js";
 /** @beta Evaluates supplied facts; never performs migration or effect work. */
 export async function checkReadiness(input: ReadinessInput): Promise<ReadinessReport> {
-  const { issues, loaded } = validateDeclarations(input);
+  const { issues, loaded, invalidSelections } = validateDeclarations(input);
   let unknown = issues.some((i) => ["input", "candidate", "inventory", "loaded-package", "schemaProbe", "probeTimeoutMs"].includes(i.subject));
   const add = (code: ReadinessIssue["code"], pkg: string, subject: string, fix: string, observation?: string, module?: string) => {
     issues.push({ code, package: pkg, subject, fix, ...(observation ? { observation } : {}), ...(module ? { module } : {}) });
@@ -15,22 +15,25 @@ export async function checkReadiness(input: ReadinessInput): Promise<ReadinessRe
     loadedPackages: loaded, issues: issues.sort((a,b) => [a.code,a.package,a.subject,a.observation ?? ""].join("|").localeCompare([b.code,b.package,b.subject,b.observation ?? ""].join("|"))) });
   if (!input || !Array.isArray(input.loadedPackages) || !Array.isArray(input.contributions)) return report();
   const contributions: readonly Contribution[] = input.contributions.filter((c: Contribution) => manifestShape.safeParse(c?.manifest).success && Array.isArray(c.handlers) && c.handlers.every((h) => h && typeof h.eventType === "string" && Number.isFinite(h.timeoutMs) && h.timeoutMs > 0) && Array.isArray(c.schedules) && c.schedules.every((s) => s && typeof s.id === "string" && typeof s.run === "function") && Array.isArray(c.routes) && c.routes.every((r) => r && typeof r.id === "string" && typeof r.handle === "function"));
+  const observed = [...loaded, ...invalidSelections];
   const packages = new Map<string, number>();
-  for (const p of loaded) packages.set(p.name, (packages.get(p.name) ?? 0) + 1);
+  for (const p of observed) packages.set(p.name, (packages.get(p.name) ?? 0) + 1);
   // A partial inventory can establish a conflict, but cannot prove a package absent.
   const complete = input.inventoryComplete === true;
-  const core = loaded.find((p) => p.name === "@openlup/core");
+  const core = observed.find((p) => p.name === "@openlup/core");
   if (core ? packages.get("@openlup/core") !== 1 || core.kind !== "kernel" : complete) add("OPENLUP_E_SET_MISMATCH", "@openlup/core", "kernel", "Observe exactly one core kernel.");
   const set = core?.version;
   const invalidCount = (count: number) => count > 1 || (complete && count === 0);
-  if (!complete && !core && new Set(loaded.map(p => p.version)).size > 1) {
+  if (!complete && !core && new Set(observed.map(p => p.version)).size > 1) {
     add("OPENLUP_E_SET_MISMATCH", "@openlup/core", "version", "The observed versions differ. Observe core and align the complete package set with its version.");
   }
-  const install = `Align the complete set: npm install ${[...new Set(loaded.map((p) => p.name))].sort().map((name) => `${name}@${set ?? "<set-version>"}`).join(" ")}`;
+  const install = `Align the complete set: npm install ${[...new Set(observed.map((p) => p.name))].sort().map((name) => `${name}@${set ?? "<set-version>"}`).join(" ")}`;
   for (const [name,count] of packages) if (count > 1) add("OPENLUP_E_SET_MISMATCH", name, "inventory",
     "Observe each loaded package exactly once.", !complete && name === "@openlup/core" ? "duplicate_package" : undefined);
-  for (const p of loaded) {
+  for (const p of observed) {
     if (((complete || core) && p.version !== set) || (p.kind === "kernel" && p.name !== "@openlup/core")) add("OPENLUP_E_SET_MISMATCH", p.name, "version", install);
+  }
+  for (const p of loaded) {
     if (p.modules !== undefined) {
       for (const id of (Array.isArray(p.modules) ? p.modules : [])) {
         if (invalidCount(contributions.filter((c) => c.manifest.name === p.name && c.manifest.module?.id === id).length)) add("OPENLUP_E_SET_MISMATCH", p.name, "contribution", "Compose exactly one contribution for each selected module.", undefined, id);
@@ -40,12 +43,26 @@ export async function checkReadiness(input: ReadinessInput): Promise<ReadinessRe
   // Selection is observed per artifact. Refused mixed/unselected contributions
   // do not introduce adapter, environment or schema obligations.
   const unobservedOwners = new Set<string>();
+  const unobservedManifests = new Map<string, Contribution["manifest"]>();
   const selected = contributions.filter((c) => {
     const m = c.manifest, p = loaded.find((p) => p.name === m.name);
-    if (!complete && !p) {
+    const rejected = invalidSelections.find(row => row.name === m.name);
+    if (rejected || (!complete && !p)) {
       const owner = m.module ? `${m.name}/${m.module.id}` : m.name;
       if (unobservedOwners.has(owner)) add("OPENLUP_E_SET_MISMATCH", m.name, "contribution", "Compose each contribution once.", undefined, m.module?.id);
       unobservedOwners.add(owner);
+      if (rejected) {
+        if (rejected.version !== m.version || rejected.kind !== m.kind) add("OPENLUP_E_SET_MISMATCH", m.name, "manifest", "Match the contribution to its observed installed package.", undefined, m.module?.id);
+        if (!m.module) add("OPENLUP_E_SET_MISMATCH", m.name, "module-selection", "Match module contributions to the observed artifact selection.");
+        return false;
+      }
+      // Even without a package row, contributions must describe one artifact.
+      const first = unobservedManifests.get(m.name);
+      if (!first) unobservedManifests.set(m.name, m);
+      else {
+        if (first.version !== m.version || first.kind !== m.kind) add("OPENLUP_E_SET_MISMATCH", m.name, "manifest", "Use one artifact version and kind across its contributions.", undefined, m.module?.id);
+        if (Boolean(first.module) !== Boolean(m.module)) add("OPENLUP_E_SET_MISMATCH", m.name, "module-selection", "Use either whole-package or module contributions for one artifact.");
+      }
       if (m.module) return false;
     }
     if (m.module ? !Array.isArray(p?.modules) || !p.modules.includes(m.module.id) : p?.modules !== undefined) {

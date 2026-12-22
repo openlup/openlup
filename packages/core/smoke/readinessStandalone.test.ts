@@ -249,6 +249,66 @@ describe("partial package observations", () => {
     expect(report.issues.map(issue => issue.subject)).toEqual(expect.arrayContaining(["inventory", subject]));
   });
 
+  it("retains duplicate Core and version evidence independently of invalid module IDs", async () => {
+    const facts = moduleInput();
+    const [core] = facts.loadedPackages;
+    const duplicate = { ...core, version: "0.11.0", modules: ["identity", "identity"] };
+    const report = await evaluateReadiness({ ...facts, inventoryComplete: false, loadedPackages: [core, duplicate] });
+    expect(report.state).toBe("unknown");
+    expect(report.loadedPackages).toEqual([core]);
+    expect(report.issues.map(issue => issue.subject)).toEqual(["inventory", "inventory", "kernel", "loaded-package", "version"]);
+    expect(report.issues[1].observation).toBe("duplicate_package");
+  });
+
+  it.each([true, false])("refuses legacy composition with a malformed module selection before probing, complete=%s", async inventoryComplete => {
+    const facts = moduleInput();
+    facts.loadedPackages[1].modules = ["identity", "identity"];
+    const [legacy] = facts.contributions;
+    delete legacy.manifest.module;
+    let probes = 0;
+    const schemaProbe = { observe() { probes++; throw new Error("unexpected probe"); } };
+    const report = await evaluateReadiness({ ...facts, inventoryComplete, contributions: [legacy], schemaProbe });
+    expect(probes).toBe(0);
+    expect(report.state).toBe("unknown");
+    expect(report.issues.map(issue => issue.subject)).toEqual([...(inventoryComplete ? [] : ["inventory"]), "loaded-package", "module-selection"]);
+  });
+
+  it("compares the observed artifact without composing or exposing malformed selections", async () => {
+    const facts = moduleInput();
+    facts.loadedPackages[1].modules = ["identity", "private fixture value"];
+    facts.contributions[1].manifest.kind = "implementation";
+    let probes = 0;
+    const schemaProbe = { observe() { probes++; throw new Error("unexpected probe"); } };
+    const report = await evaluateReadiness({ ...facts, inventoryComplete: false, schemaProbe });
+    expect(report.issues.map(issue => issue.subject)).toEqual(["inventory", "loaded-package", "manifest"]);
+    expect(JSON.stringify(report)).not.toContain("private fixture value");
+    expect(probes).toBe(0);
+  });
+
+  it.each(["version", "kind", "mode"])("compares %s across contributions to one unobserved artifact", async conflict => {
+    const facts = moduleInput();
+    const [foundation, identity] = facts.contributions;
+    if (conflict === "version") foundation.manifest.version = "0.11.0";
+    if (conflict === "kind") foundation.manifest.kind = "implementation";
+    if (conflict === "mode") {
+      delete identity.manifest.module;
+      identity.manifest.requiredPorts = [];
+      identity.manifest.routes = identity.routes = [];
+      identity.manifest.schedules = identity.schedules = [];
+    }
+    let probes = 0;
+    const schemaProbe = { observe() { probes++; throw new Error("unexpected probe"); } };
+    for (const loadedPackages of [[], facts.loadedPackages.slice(0, 1)]) {
+      for (const contributions of [[foundation, identity], [identity, foundation]]) {
+        const report = await evaluateReadiness({ ...facts, inventoryComplete: false, loadedPackages, contributions, schemaProbe });
+        expect(report.state).toBe("unknown");
+        expect(report.issues.map(issue => issue.subject)).toEqual(["inventory", conflict === "mode" ? "module-selection" : "manifest"]);
+        expect(report.issues[1]).toMatchObject({ package: "@openlup/platform", code: "OPENLUP_E_SET_MISMATCH" });
+        expect(probes).toBe(0);
+      }
+    }
+  });
+
   it("detects differing observed versions even without a core version", async () => {
     const facts = moduleInput();
     facts.inventoryComplete = false;

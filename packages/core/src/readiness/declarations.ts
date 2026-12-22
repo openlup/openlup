@@ -21,17 +21,19 @@ export const manifestShape = z.object({ name: name.regex(/^@openlup\/[a-z0-9-]+$
 /** Validate declarations without invoking a handler, schedule, route or probe. */
 export function validateDeclarations(input: ReadinessInput) {
   const loaded: LoadedPackage[] = [];
+  const invalidSelections: Omit<LoadedPackage, "modules">[] = [];
   const issues: ReadinessIssue[] = [];
   const issue = (subject: string, fix: string, code: ReadinessIssue["code"] = "OPENLUP_E_SET_MISMATCH") => issues.push({ code, package: "@openlup/core", subject, fix });
-  if (!input || typeof input !== "object") { issue("input", "Supply complete candidate observations."); return { issues, loaded }; }
+  if (!input || typeof input !== "object") { issue("input", "Supply complete candidate observations."); return { issues, loaded, invalidSelections }; }
   if (!input.candidate || ![input.candidate.artifact, input.candidate.configuration, input.candidate.environment, input.candidate.database, input.candidate.schema].every((v) => typeof v === "string" && /^[a-zA-Z0-9_.:/-]{1,240}$/.test(v))) issue("candidate", "Supply sanitized immutable artifact, configuration, environment and database identities.");
   if (input.inventoryComplete !== true) issue("inventory", "Observe the complete installed package inventory, including core.");
   if (!Array.isArray(input.loadedPackages) || !Array.isArray(input.contributions)) {
     issues.push({ code: "OPENLUP_E_SET_MISMATCH", package: "@openlup/core", subject: "inventory",
       fix: "Supply loaded packages and contributions as arrays.", ...(input.inventoryComplete !== true ? { observation: "invalid_inventory_shape" } : {}) });
-    return { issues, loaded };
+    return { issues, loaded, invalidSelections };
   }
-  const packageShape = z.object({ name, version, kind, modules: modules.optional() });
+  const identity = z.object({ name, version, kind });
+  const packageShape = identity.extend({ modules: modules.optional() });
   const strictPackage = packageShape.strict();
   for (const pkg of input.loadedPackages) {
     if (strictPackage.safeParse(pkg).success) loaded.push(pkg);
@@ -40,6 +42,11 @@ export function validateDeclarations(input: ReadinessInput) {
       // Retain a conflicting observation without echoing unexpected fields.
       const fields = packageShape.safeParse(pkg);
       if (fields.success) loaded.push(fields.data);
+      else {
+        // A malformed selection still establishes artifact identity and rules out legacy composition.
+        const artifact = identity.safeParse(pkg);
+        if (artifact.success) invalidSelections.push(artifact.data);
+      }
     }
   }
   for (const c of input.contributions as readonly Contribution[]) {
@@ -57,5 +64,5 @@ export function validateDeclarations(input: ReadinessInput) {
   if (!input.bindings || [input.bindings.ports, input.bindings.routes, input.bindings.triggers, input.bindings.env].some((v) => !v || typeof v !== "object" || Array.isArray(v))) issue("bindings", "Supply actual host bindings.", "OPENLUP_E_PORT_MISSING");
   if (!input.schemaProbe || typeof input.schemaProbe.observe !== "function") issue("schemaProbe", "Bind a schema observation port.", "OPENLUP_E_SCHEMA_BEHIND");
   if (input.probeTimeoutMs !== undefined && (!Number.isFinite(input.probeTimeoutMs) || input.probeTimeoutMs < 1 || input.probeTimeoutMs > 30000)) issue("probeTimeoutMs", "Use a bounded probe timeout from 1 to 30000 ms.", "OPENLUP_E_SCHEMA_BEHIND");
-  return { issues, loaded };
+  return { issues, loaded, invalidSelections };
 }
