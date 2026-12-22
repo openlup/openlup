@@ -242,16 +242,20 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       const current = await nativePromotions.listActivePromotions();
       const rows = preview ? current.filter(row => row.id !== preview.id) : current;
       if (preview?.status === 'active') rows.push(preview);
-      const managed = rows.find(row => {
-        const terms = row.applies_to_payload?.acquisitionTerms;
-        return isRecord(terms) && typeof terms.revision === 'string' && terms.revision.startsWith('window-v');
-      });
-      if (managed && managed !== preview) {
-        const result = await db.query(`SELECT public.commerce_promotion_schedule_managed(
-          d.promotion_id,d.revision,d.definition,d.active) AS managed FROM public.commerce_promotion_definitions d
-          WHERE d.promotion_id=$1 AND d.definition=$2::jsonb AND d.active`, [managed.id, JSON.stringify(managed)]);
-        if (result.rows[0]?.managed !== true) throw new AcquisitionTermsError('acquisition_terms_invalid');
-        financialPolicy.isManagedWindow = row => row === managed;
+      if (!preview && selected.cart.mode === 'subscription') {
+        const at = Date.parse(atTime);
+        const outside = rows.find(row => row.applies_to_payload?.acquisitionTerms
+          && row.region_availability.includes(config.market.country)
+          && (Date.parse(row.valid_from) > at || (row.valid_to !== null && Date.parse(row.valid_to) <= at)));
+        if (outside) {
+          const definition = canonicalCatalogDraftJson(outside);
+          const result = await db.query(`SELECT public.commerce_promotion_schedule_managed(
+            d.promotion_id,d.revision,d.definition,d.active) AS managed FROM public.commerce_promotion_definitions d
+            WHERE d.promotion_id=$1 AND d.definition=$2::jsonb AND d.active`, [outside.id, definition]);
+          // Promotion reads clone the rows before each evaluation.
+          if (result.rows[0]?.managed === true)
+            financialPolicy.isManagedWindow = row => canonicalCatalogDraftJson(row) === definition;
+        }
       }
       return rows;
     } };

@@ -18429,7 +18429,7 @@
     },
     {
       "path": "db/platform/migrations/20261219231812_promotion_schedule.sql",
-      "sha256": "10b4d5078689280bb125212e3b950d3eb6af83d8e646247f991e00527ff3d125",
+      "sha256": "5e4810a70260f4e7eecc3fca04b1d9e987111bbf9f366776863d0ea25f0dc822",
       "functions": [
         {
           "signature": "public.commerce_promotion_schedule_managed(text,integer,jsonb,boolean)",
@@ -18439,7 +18439,7 @@
         {
           "signature": "public.commerce_promotion_schedule(jsonb,text,text)",
           "beforeSha256": null,
-          "afterSha256": "7512e6ff0bbd182e26908cfa8ccb05f9a1a022bbf9b71253426ddc82eebbf223"
+          "afterSha256": "ab1d098c06f522d1d73069155adfbd7086dfe7025e89fbf4bfd646e3ee4bcc0c"
         }
       ]
     },

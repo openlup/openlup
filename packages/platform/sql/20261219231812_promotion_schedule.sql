@@ -119,7 +119,10 @@ BEGIN
       AND prior.definition#>>'{region_availability,0}' ~ '^[A-Z]{2}$'
       AND prior.definition->>'benefit_value_bps' ~ '^[1-9][0-9]{0,3}$'
       AND (prior.definition->>'discount_value')::numeric*100=(prior.definition->>'benefit_value_bps')::integer
-      AND ((prior.active AND prior.definition->>'status'='active')
+      -- Only the original active seed can lack a receipt. Once scheduled,
+      -- even an active row must still match its latest approved definition.
+      AND ((prior.active AND prior.definition->>'status'='active'
+          AND NOT EXISTS (SELECT 1 FROM public.commerce_promotion_schedule_receipts r WHERE r.promotion_id=target))
         OR public.commerce_promotion_schedule_managed(target,prior.revision,prior.definition,prior.active))) IS NOT TRUE
       OR EXISTS (SELECT 1 FROM public.commerce_promotion_definitions d WHERE d.promotion_id<>target
         AND (d.definition->'eligibility' @> '{"first_subscription_purchase":true}'::jsonb

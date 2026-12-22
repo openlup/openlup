@@ -5,6 +5,13 @@ import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import ts from "typescript";
 import type { CreateQuoteRequest } from "@openlup/platform/pricing";
+import { createPostgresDataGateway, type PgQueryExecutor } from "@openlup/platform/data";
+import { installedAcquisitionPredecessors } from "../../examples/neutral-store/host/acquisition-predecessors.ts";
+import { composeOperatorCapabilities } from "../../examples/neutral-store/host/operator-composition.ts";
+import { createNativeQuoteService } from "../../examples/neutral-store/host/quote-composition.ts";
+import { applyDemoSeed, demonstrationMarker } from "../../examples/neutral-store/installation/install.ts";
+import { configurations } from "../../examples/neutral-store/owned/store.config.ts";
+import { uncertainAction } from "../../examples/neutral-store/shared/transport.ts";
 import { acquisitionFixture, configured, policy } from "./acquisitionAdmissionFixture.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
 
@@ -79,6 +86,78 @@ it("admits ordinary pricing only outside the exact approved window and retains t
     db.release();
   }
 });
+
+it("quotes cloned starter windows and recovers a lost operator COMMIT acknowledgement", async () => {
+  const app = await acquisitionFixture(undefined, "starter_runtime");
+  const config = structuredClone(configurations.coffee!);
+  config.quote.acquisition.revision = "window-vintage";
+  const actor = randomUUID(), connectionString = app.runtimeUrl;
+  const gateway = createPostgresDataGateway({ connectionString }, { pool: app.runtime });
+  let loseReply = false;
+  const host = composeOperatorCapabilities({ executor: app.runtime, connectionString,
+    publication: { async run() { throw new Error("unexpected publication"); }, async close() {} },
+    async asOperator(sub, work) {
+      const result = await gateway.asActor({ role: "authenticated", sub }, db => work(db as PgQueryExecutor));
+      if (loseReply) { loseReply = false; throw new Error("COMMIT reply lost"); }
+      return result;
+    } });
+  const seed = async () => {
+    const connection = await app.owner.connect();
+    try {
+      await applyDemoSeed(config, { connection, installRole: "postgres", runtimeRole: "starter_runtime",
+        catalogueBuildDirectory: app.consumer, close: async () => {} });
+    } finally { connection.release(); }
+  };
+  try {
+    // The bare draft fixture SKU has no trade item or document for starter quotes.
+    await app.owner.query("DELETE FROM public.price_entries WHERE price_list_id=$1", [app.list]);
+    await app.owner.query("DELETE FROM public.catalog_skus WHERE id=$1", [app.product]);
+    await app.owner.query(`COMMENT ON DATABASE "${app.database}" IS '${demonstrationMarker}'`);
+    await seed();
+    await app.owner.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)", [actor, actor + "@example.invalid"]);
+    await app.owner.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+      VALUES($1,'admin','active','legacy',statement_timestamp())`, [actor]);
+    const now = Date.now(), at = (offset: number) => new Date(now + offset).toISOString();
+    const line = { sku: config.offer.products[0]!.sku, quantity: 3 };
+    const quotes = createNativeQuoteService(app.runtime, installedAcquisitionPredecessors(), { current: "fixture-only-acceptance-key-00000000000000" });
+    const quote = (offset: number, mode = "subscription") => quotes.quote({
+      cart: { schemaVersion: 1, configuration: config.id, mode, lines: [line],
+        cadenceDays: mode === "subscription" ? config.offer.defaultCadenceDays : null },
+      acquisitionCapability: "subscription-acquisition.v1", email: "new@example.invalid",
+    }, { config, actor: { customerRef: null, operatorRef: null }, commandKey: randomUUID() }, undefined, at(offset));
+    expect((await quote(0)).terms?.revision).toBe("window-vintage");
+    expect((await quote(0, "one_time")).terms).toBeUndefined();
+
+    const action = host.actions["operator.catalogPublication"]!;
+    const context = { config, actor: { operatorRef: actor, customerRef: null, sessionToken: "fixture" }, commandKey: randomUUID() };
+    const input = { ...line, benefit: "intro", change: "schedule", validFrom: at(60_000), validTo: at(90_000) };
+    const preview = await action({ ...input, action: "benefit-preview" }, context);
+    expect(preview).toMatchObject({ ok: true, value: { revision: 2, applied: false } });
+    if (!preview.ok) throw new Error(preview.code);
+    const { reviewKey } = preview.value as { reviewKey: string };
+    const confirm = () => action({ ...input, action: "benefit-apply", reviewKey }, { ...context, commandKey: reviewKey });
+    const stale = "a".repeat(64);
+    expect(await action({ ...input, action: "benefit-apply", reviewKey: stale }, { ...context, commandKey: stale }))
+      .toEqual({ ok: false, code: "starter_quote_refresh_required" });
+    loseReply = true;
+    expect(uncertainAction(await confirm())).toBe(true);
+    expect(await confirm()).toMatchObject({ ok: true, replayed: true, value: { reviewKey, revision: 2, applied: true } });
+    expect((await quote(59_999)).terms).toBeUndefined();
+    expect((await quote(60_000)).terms?.revision).toBe("window-v2");
+    expect((await quote(89_999)).terms?.revision).toBe("window-v2");
+    expect((await quote(90_000)).terms).toBeUndefined();
+    await seed();
+    for (const field of ["initialDiscountBps", "delivery2DiscountBps"] as const) {
+      config.quote.acquisition[field] += 100;
+      await expect(seed()).rejects.toThrow("starter_promotion_seed_conflict");
+      config.quote.acquisition[field] -= 100;
+    }
+    await app.owner.query(`UPDATE public.commerce_promotion_definitions SET definition=jsonb_set(
+      definition,'{applies_to_payload,acquisitionTerms,delivery2DiscountBps}','600') WHERE promotion_id=$1`,
+    ["demo-acquisition:" + config.id]);
+    await expect(quote(90_000)).rejects.toThrow("acquisition_terms_not_effective");
+  } finally { await host.close?.(); await app.close(); }
+}, postgresSetupTimeoutMs);
 
 it("locks the reviewed one-time definition before reserving a claim, but replays the original receipt", async () => {
   const id = "fixed-" + randomUUID(), clientId = await f.client();

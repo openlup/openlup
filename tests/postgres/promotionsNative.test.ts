@@ -290,6 +290,15 @@ it("reviews a bounded promotion schedule and fences stale approvals, foreign or 
     await expect(writer.apply(withdrawal, price, competing.reviewKey)).rejects.toThrow("promotion_schedule_stale");
     await expect(writer.replay(withdrawal, first.reviewKey)).rejects.toThrow("promotion_schedule_conflict");
     const stop = await writer.preview(withdrawal, price);
+    const reschedule = await writer.preview(input, price);
+    await pool.query(`UPDATE public.commerce_promotion_definitions SET definition=jsonb_set(
+      definition,'{applies_to_payload,acquisitionTerms,delivery2DiscountBps}','600') WHERE promotion_id=$1`, [promotionId]);
+    expect(await managed()).toBe(false);
+    for (const [command, review] of [[input, reschedule], [withdrawal, stop]] as const) {
+      await expect(writer.preview(command, price)).rejects.toThrow("promotion_schedule_unsupported");
+      await expect(writer.apply(command, price, review.reviewKey)).rejects.toThrow("promotion_schedule_unsupported");
+    }
+    await pool.query("UPDATE public.commerce_promotion_definitions SET definition=$2 WHERE promotion_id=$1", [promotionId, first.definition]);
     expect(await writer.apply(withdrawal, price, stop.reviewKey)).toMatchObject({ active: false, revision: 3, definition: { status: "paused" } });
     expect(await managed()).toBe(true);
     expect(await writer.replay(input, first.reviewKey)).toEqual(first);

@@ -4,7 +4,7 @@
       "legacy": {
         "count": 299,
         "exactTailCount": 189,
-        "objectInventorySha256": "3928bef5111ad70db4091c3111ac38e96574a51afb3b9c4749e71306fa8fcce1",
+        "objectInventorySha256": "22b900705b86a86b695615fa76be48f3bd3a9982a7baaa27330ec97b31e139d6",
         "tail": [
           {
             "file": "db/platform/migrations/20261219231813_acquisition_window.sql",
@@ -12,7 +12,7 @@
           },
           {
             "file": "db/platform/migrations/20261219231812_promotion_schedule.sql",
-            "sha256": "10b4d5078689280bb125212e3b950d3eb6af83d8e646247f991e00527ff3d125"
+            "sha256": "5e4810a70260f4e7eecc3fca04b1d9e987111bbf9f366776863d0ea25f0dc822"
           },
           {
             "file": "db/platform/migrations/20261219231811_support_assignments.sql",
@@ -1207,7 +1207,7 @@
       "bootstrap": {
         "count": 305,
         "exactTailCount": 190,
-        "objectInventorySha256": "b62a5badac7e1bbbc5767b60f56b8269ff02c85d35cf7e4b5c26d950ec23f7de",
+        "objectInventorySha256": "4a0b14677dfb22aa7334bcb3a102c0afae82ea022d8096559444146574d189e1",
         "tail": [
           {
             "file": "db/platform/migrations/20261219231813_acquisition_window.sql",
@@ -1215,7 +1215,7 @@
           },
           {
             "file": "db/platform/migrations/20261219231812_promotion_schedule.sql",
-            "sha256": "10b4d5078689280bb125212e3b950d3eb6af83d8e646247f991e00527ff3d125"
+            "sha256": "5e4810a70260f4e7eecc3fca04b1d9e987111bbf9f366776863d0ea25f0dc822"
           },
           {
             "file": "db/platform/migrations/20261219231811_support_assignments.sql",
@@ -2434,7 +2434,7 @@
       "separate": {
         "count": 305,
         "exactTailCount": 190,
-        "objectInventorySha256": "aaf6e985592bbbd611a1f32e1ec9c8cf91c17dbca0f1b0a48fca47707ac796ac",
+        "objectInventorySha256": "b970dfd04379b7df402ae259efcfe1d4c1cd3e2567e9f586c6b177e845b1dee9",
         "tail": [
           {
             "file": "db/platform/migrations/20261219231813_acquisition_window.sql",
@@ -2442,7 +2442,7 @@
           },
           {
             "file": "db/platform/migrations/20261219231812_promotion_schedule.sql",
-            "sha256": "10b4d5078689280bb125212e3b950d3eb6af83d8e646247f991e00527ff3d125"
+            "sha256": "5e4810a70260f4e7eecc3fca04b1d9e987111bbf9f366776863d0ea25f0dc822"
           },
           {
             "file": "db/platform/migrations/20261219231811_support_assignments.sql",
@@ -3661,7 +3661,7 @@
       "admin-managed": {
         "count": 303,
         "exactTailCount": 189,
-        "objectInventorySha256": "1561c73aaa8fcc487c93881419a4501a1518a883c6a7238b608bac447251e086",
+        "objectInventorySha256": "104ceecb291d00df297d0d18be2bad17816acf73f3e63efe79d77c36e7e1aba2",
         "tail": [
           {
             "file": "db/platform/migrations/20261219231813_acquisition_window.sql",
@@ -3669,7 +3669,7 @@
           },
           {
             "file": "db/platform/migrations/20261219231812_promotion_schedule.sql",
-            "sha256": "10b4d5078689280bb125212e3b950d3eb6af83d8e646247f991e00527ff3d125"
+            "sha256": "5e4810a70260f4e7eecc3fca04b1d9e987111bbf9f366776863d0ea25f0dc822"
           },
           {
             "file": "db/platform/migrations/20261219231811_support_assignments.sql",
@@ -4880,7 +4880,7 @@
       "admin-operator": {
         "count": 303,
         "exactTailCount": 189,
-        "objectInventorySha256": "fe1553845a2a2a0dd9de64702a9fa5ada68f30b9b7d157991608fb956f0a667e",
+        "objectInventorySha256": "81d27547eee828d16c6693b439f290368ffeb9570e2e99b9600f724a859254ab",
         "tail": [
           {
             "file": "db/platform/migrations/20261219231813_acquisition_window.sql",
@@ -4888,7 +4888,7 @@
           },
           {
             "file": "db/platform/migrations/20261219231812_promotion_schedule.sql",
-            "sha256": "10b4d5078689280bb125212e3b950d3eb6af83d8e646247f991e00527ff3d125"
+            "sha256": "5e4810a70260f4e7eecc3fca04b1d9e987111bbf9f366776863d0ea25f0dc822"
           },
           {
             "file": "db/platform/migrations/20261219231811_support_assignments.sql",

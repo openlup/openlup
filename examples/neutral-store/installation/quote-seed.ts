@@ -90,7 +90,10 @@ export async function seedQuoteAuthority(config: StoreConfig, seed: ReturnType<t
       && canonicalCatalogDraftJson(rows[0]!.definition) !== canonicalCatalogDraftJson(expected)) {
       const approved = await connection.query(`SELECT public.commerce_promotion_schedule_managed(
         d.promotion_id,d.revision,d.definition,d.active) AS managed
-        FROM public.commerce_promotion_definitions d WHERE d.promotion_id=$1`, [expected.id]);
+        FROM public.commerce_promotion_definitions d WHERE d.promotion_id=$1
+          AND (d.definition - ARRAY['status','valid_from','valid_to'] #- '{applies_to_payload,acquisitionTerms,revision}')
+            = ($2::jsonb - ARRAY['status','valid_from','valid_to'] #- '{applies_to_payload,acquisitionTerms,revision}')`,
+      [expected.id,expected]);
       if (approved.rows[0]?.managed === true) continue;
     }
     if (rows.length !== 1 || rows[0]!.active !== active
