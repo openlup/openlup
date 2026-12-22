@@ -31,7 +31,7 @@ import { createPostgresSandboxPaymentSimulator, type PostgresProviderPaymentRail
 import { recordPendingTaxTransaction } from './tax-transactions.ts';
 import { ACQUISITION_TERMS_CAPABILITY, type CreateQuoteResponse } from '@openlup/platform/pricing';
 import { unsupportedSelection, type ApplicationBindings, type ActionContext } from './bindings.ts';
-import { bindCatalogueOffers, checkoutOfferContext, parseCheckoutCart, isRecord, matchesExpectedTotal, type ExpectedTotal } from '../shared/offer.ts';
+import { bindCatalogueOffers, checkoutOfferContext, parseCheckoutCart, selectionPaymentRestriction, isRecord, matchesExpectedTotal, type ExpectedTotal } from '../shared/offer.ts';
 import { catalogAdmissionRefusal, generateCheckoutRecoveryToken } from '@openlup/platform/commerce/server';
 import { readCheckoutGuidance } from './checkout-recovery.ts';
 import type { PurchaseRecovery } from './checkout-recovery.ts';
@@ -415,7 +415,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       } else {
         if (requireAlignment && !await automaticAlignmentEnabled(draftSession)) return refused('purchase_mode_unavailable');
         if (offer.selection) {
-          if (context.config.offer.purchaseSelectionVersion !== 2) return refused('purchase_mode_unavailable');
+          if (selectionPaymentRestriction(context.config, quoteOptions.sandboxWrites)) return refused('purchase_mode_unavailable');
           if (context.config.purchase.taxBasis === 'tax_exclusive') {
             const tax = context.config.purchase.taxExclusive;
             if (!quoteOptions.keyring || !quoteOptions.exclusiveTax || tax?.mode !== 'test'
@@ -428,7 +428,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
                 "SELECT to_regprocedure('public.commerce_checkout_us_mixed_v1(jsonb,uuid)') IS NOT NULL AS installed");
               if (!schema?.installed) return refused('purchase_mode_unavailable');
             }
-          } else if (!quoteOptions.sandboxWrites) return refused('purchase_mode_unavailable');
+          }
         }
         const unsupported = unsupportedSelection(payload);
         if (unsupported) return unsupported;

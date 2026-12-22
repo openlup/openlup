@@ -185,6 +185,7 @@
     "host/demonstration-marker.ts",
     "host/catalogue-readiness-jobs.ts",
     "host/capabilities.ts",
+    "host/offer-capabilities.ts",
     "host/catalogue-storefront.ts",
     "host/e-composition.ts",
     "host/fixture-actions.ts",

@@ -352,6 +352,20 @@ export function bundleContents(card: BundleCard, choice: BundleChoice): readonly
   return items;
 }
 
+export function benefitRestriction(config: StoreConfig, benefit: 'intro' | 'coupon') {
+  if (config.purchase.taxBasis === 'tax_exclusive') return 'exclusive_tax';
+  if (config.offer.purchaseSelectionVersion === 2) return 'v2_scheduling_unavailable';
+  if (benefit === 'intro' && !config.quote.acquisition.enabled) return 'acquisition_disabled';
+  return null;
+}
+
+/** Fresh V2 purchases only. A retained receipt keeps its original payment channel. */
+export function selectionPaymentRestriction(config: StoreConfig, sandboxWrites: boolean | undefined) {
+  if (config.offer.purchaseSelectionVersion !== 2) return 'v2_disabled';
+  if (config.purchase.taxBasis !== 'tax_exclusive' && !sandboxWrites) return 'v2_sandbox_only';
+  return null;
+}
+
 // Passing this profile gate still requires validation of the actual lines and a fresh quote.
 export function selectionRestriction(config: StoreConfig, mixed: boolean, independent: boolean) {
   if (config.offer.purchaseSelectionVersion !== 2) return 'v2_disabled';
