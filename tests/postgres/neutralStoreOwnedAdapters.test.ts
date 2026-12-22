@@ -1834,8 +1834,12 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
       const { composeAdminPortalActions } = await installed('host/admin-composition.ts');
       const { omsGetOrderDetailResult } = await installed('shared/operator-operation-schemas.ts');
       const admin = composeAdminPortalActions({ pool: runtime, authorizeOperator: async () => true });
-      const inspect = async () => omsGetOrderDetailResult.parse((await admin['operator.omsGetOrderDetail'](
-        { orderId: orderRef, locale: 'en' }, { config, actor: { operatorRef: randomUUID() } })).value).order;
+      const inspect = async () => {
+        const { value } = await admin['operator.omsGetOrderDetail'](
+          { orderId: orderRef, locale: 'en' }, { config, actor: { operatorRef: randomUUID() } });
+        omsGetOrderDetailResult.parse(value);
+        return value.order; // The host serializes the original object before schema validation.
+      };
       return { detail, inspect };
     }
 
@@ -2069,6 +2073,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
               const buyer = await host.actions['account.orderDetail']({ orderRef: orderId, locale: 'en' },
                 { config, actor: { ...actor, principalRef, customerRef: client.id }, commandKey: randomUUID() });
               expect(buyer).toMatchObject({ ok: true, value: { order: { groups } } });
+              expect(JSON.stringify(buyer.value.order.groups)).toBe(JSON.stringify(groups));
               for (const panel of [buyer, result]) expect(panel.value.order).not.toHaveProperty('activationPending');
               return omsGetOrderDetailResult.parse(result.value).order;
             };
@@ -2581,6 +2586,9 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
       expect(rich.purchaseLines?.length).toBeGreaterThan(0);
       expect(rich.bundleComponents?.length).toBeGreaterThan(0);
       expect(rich.refunds).toHaveLength(2);
+      const purchaseKeys = ['purchaseLines', 'bundleComponents', 'refunds', 'refundBalance'];
+      expect(Object.keys(rich).filter(key => purchaseKeys.includes(key))).toEqual(purchaseKeys);
+      expect(rich).not.toHaveProperty('activationPending');
       expect(summary.value.purchaseLines).toEqual(rich.purchaseLines);
       expect(summary.value.refunds).toEqual(rich.refunds);
       expect(summary.value).not.toHaveProperty('refundBalance');

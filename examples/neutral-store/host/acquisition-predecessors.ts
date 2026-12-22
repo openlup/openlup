@@ -244,7 +244,15 @@ export async function operatorPurchaseFacts(
   db: NativeCheckoutQuery, order: { orderId: string; status: string }, projection: 'order' | 'oms' = 'oms', storeId?: string,
 ) {
   if (!['paid', 'fulfillment_pending', 'fulfilled', 'refunded'].includes(order.status)) return {};
-  return paidOrderState(db, order.orderId, projection, storeId);
+  const { purchaseLines, bundleComponents, refunds, refundBalance, activationPending } =
+    await paidOrderState(db, order.orderId, projection, storeId);
+  return {
+    ...(purchaseLines ? { purchaseLines } : {}),
+    ...(bundleComponents ? { bundleComponents } : {}),
+    ...(refunds ? { refunds } : {}),
+    ...(refundBalance ? { refundBalance } : {}),
+    ...(activationPending ? { activationPending } : {}),
+  };
 }
 
 type GapRow = {

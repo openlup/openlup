@@ -984,7 +984,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       store.readStatusEvidence([orderRef]),
       store.readPaidActivationGaps([orderRef]),
       pool.query(`SELECT ${singleActivationPending('$4')} AS pending,
-        ARRAY(SELECT jsonb_build_object('cadenceDays',g.cadence_days,'status',g.status)
+        ARRAY(SELECT json_build_object('cadenceDays',g.cadence_days,'status',g.status)
           FROM public.subscription_purchase_group_links(o.id,NULL) g ORDER BY g.cadence_days) AS groups
         FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id
         WHERE o.id=$1 AND c.id=$2 AND c.principal_id=$3`,
