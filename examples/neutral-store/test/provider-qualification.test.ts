@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
+import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
 import { launch, preflight, qualifyCard, runChild } from '../host/provider-qualification.ts';
 import { CardRejection, createCardPaymentIntentClient, credentialRefusal, integrityRefusal, openTestProvider, ProviderUnavailable, sdkVersion, TaxProviderRejection, transportStringBytes, type VerifiedTestProvider } from '../host/provider-transport.ts';
 
@@ -16,6 +17,7 @@ const pin = Object.entries(manifest.providerQualification?.dependencies ?? manif
   .find(([, version]) => version === sdkVersion);
 assert.ok(pin, 'The installed SDK is the exact opt-in pin.');
 const sdk = (await import(pin[0])).default;
+const { createStripePaymentAdapter } = await import(`@openlup/platform/payments/${pin[0]}`);
 const account = 'acct_OwnerSample01';
 const keyName = 'PROVIDER_TEST_KEY';
 const sentinel = ['sk', 'test', 'SyntheticDoNotLogFixture'].join('_');
@@ -541,6 +543,82 @@ PROVIDER_TEST_KEY='${sentinel}' exec "$runner" --import "${pathToFileURL(child).
       await rm(fixture, { recursive: true, force: true });
     }
   });
+
+async function renewalRefusal(error: object | null, status = 402) {
+  const writes: string[] = [], evidence: object[] = [];
+  const provider = await open(async (...request) => {
+    if (request[3] === 'GET') return health(...request);
+    writes.push(request[2]);
+    if (!error) throw new Error(sentinel);
+    return reply({ error: { type: 'card_error', code: 'card_declined', message: sentinel,
+      payment_intent: { id: 'pi_private', status: 'requires_payment_method' }, charge: 'ch_private', ...error } }, status);
+  }, { record: row => evidence.push(row) });
+  const adapter: PaymentAdapter = createStripePaymentAdapter({ client: createCardPaymentIntentClient(provider),
+    mode: 'test', supportedCurrencies: ['USD'], webhookSigningSecrets: [] });
+  const execute = () => adapter.attemptPort.execute({
+    purpose: 'renewal-unattended', mode: 'test', money: { amountMinor: 5899, currency: 'USD' },
+    attemptRef: 'attempt', intentRef: 'intent', fingerprint: 'fingerprint', providerIdempotencyKey: 'mutation-key',
+    customerRef: 'cus_fixture', storedMethod: { reference: 'pm_fixture', mandate: {} },
+  });
+  return { execute, writes, evidence, provider };
+}
+
+test('the card refusal carries only the decoded fields across the transport boundary', async () => {
+  const allowed = { code: 'card_declined', decline_code: 'insufficient_funds', advice_code: 'try_again_later' };
+  const { provider } = await renewalRefusal(allowed);
+  await assert.rejects(provider.card.confirm('pi_fixture', {}, { idempotencyKey: 'confirm' }), error => {
+    assert.ok(error instanceof CardRejection);
+    assert.deepEqual({ ...error }, allowed);
+    assert.equal(error.message, 'Check the original test intent in the bound account.');
+    assert.equal(error.cause, undefined);
+    return true;
+  });
+});
+
+test('a synchronous renewal refusal forwards only recognized issuer codes and advice takes precedence', async () => {
+  for (const [error, refusal] of [
+    [{ decline_code: 'insufficient_funds' }, { code: 'soft_retryable', hints: ['transient'] }],
+    [{ decline_code: 'insufficient_funds', advice_code: 'do_not_try_again' },
+      { code: 'hard_do_not_retry', hints: ['transient'], adviceCode: 'do_not_try_again' }],
+    [{ decline_code: 'expired_card', advice_code: sentinel }, { code: 'hard_do_not_retry', hints: ['credentialDead'] }],
+    [{ decline_code: sentinel, advice_code: 'confirm_card_data' },
+      { code: 'fix_and_retry_customer_action', hints: [], adviceCode: 'confirm_card_data' }],
+    [{ code: 'authentication_required', decline_code: 'authentication_required' },
+      { code: 'sca_required', hints: ['authenticationRequired'] }],
+    [{ decline_code: sentinel, advice_code: sentinel }, { code: 'indeterminate', hints: [] }],
+  ] as const) {
+    const { execute, writes, evidence } = await renewalRefusal(error);
+    const result = await execute();
+    assert.deepEqual(result.outcome, { kind: 'decline', refusal });
+    assert.deepEqual(result.dispatch, { kind: 'unknown' });
+    assert.deepEqual(writes, ['/v1/payment_intents']);
+    assert.deepEqual(evidence, []);
+    assert.doesNotMatch(JSON.stringify(result), /SyntheticDoNotLogFixture|pi_private|ch_private/u);
+  }
+});
+
+test('unverified refusals keep the original renewal attempt unknown', async () => {
+  const hints = { decline_code: 'insufficient_funds', advice_code: 'try_again_later' };
+  for (const [error, status] of [
+    [{ ...hints, type: 'api_error' }, 402], [{ ...hints, type: 'invalid_request_error' }, 400],
+    [{ ...hints, code: sentinel }, 402], [hints, 400], [hints, 503], [null, 0],
+  ] as const) {
+    const { execute, writes, evidence } = await renewalRefusal(error, status);
+    await assert.rejects(execute, ProviderUnavailable);
+    await assert.rejects(execute, new Error(integrityRefusal));
+    assert.deepEqual(writes, ['/v1/payment_intents']);
+    assert.equal(evidence.length, 1);
+    assert.match(JSON.stringify(evidence), /"effect":"unknown"/u);
+    assert.doesNotMatch(JSON.stringify(evidence), /SyntheticDoNotLogFixture|mutation-key|pi_private|ch_private/u);
+  }
+  const state = await renewalRefusal({ ...hints, type: 'invalid_request_error', code: 'payment_intent_unexpected_state' }, 400);
+  await assert.rejects(state.execute, error => {
+    assert.ok(error instanceof CardRejection);
+    assert.equal(error.type, undefined);
+    assert.deepEqual({ ...error }, { code: 'payment_intent_unexpected_state' });
+    return true;
+  });
+});
 
 test('card retrieval preserves the presence of a decline but only exposes an allowlisted code', async () => {
   const intent = { id: 'pi_test', status: 'requires_payment_method', amount: 4719, amount_received: 0,
