@@ -7,6 +7,30 @@ type Impact = NonNullable<Preview['impact']>;
 type Amounts = NonNullable<Impact['before']>;
 type Translate = (en: string, pl: string) => string;
 
+// Match the native pricing refusals exactly. The guard checks the store's history across SKUs.
+export function orderPriceRemedy(t: Translate, code: string) {
+  switch (code) {
+    case 'native_order_guard_unverified':
+      return t('Ask the order team to compare recent orders with the original quotes and checkout receipts.',
+        'Poproś zespół obsługi zamówień o porównanie ostatnich zamówień z pierwotnymi wycenami i potwierdzeniami zakupu.');
+    case 'native_order_admission_unverified':
+      return t('Ask the order team to check the original checkout records for proof that orders were accepted.',
+        'Poproś zespół obsługi zamówień o sprawdzenie potwierdzeń przyjęcia zamówień z chwili zakupu.');
+    case 'native_order_claim_guard_unverified':
+      return t('Ask the order team and the promotions team to verify how discounts were reserved and redeemed.',
+        'Poproś zespoły obsługi zamówień i promocji o sprawdzenie rezerwacji i wykorzystania rabatów.');
+    case 'native_order_policy_pair_unverified':
+      return t('Ask the order team to check the offer policy and promotion engine versions saved with each quote.',
+        'Poproś zespół obsługi zamówień o sprawdzenie wersji zasad oferty i mechanizmu promocji zapisanych w wycenach.');
+    case 'native_order_domain_unverified':
+      return t('Ask the order team to compare order amounts and currencies with the original quotes.',
+        'Poproś zespół obsługi zamówień o porównanie kwot i walut zamówień z pierwotnymi wycenami.');
+    case 'native_order_unverified':
+      return t('Ask the order team to check the order history against the original checkout records.',
+        'Poproś zespół obsługi zamówień o porównanie historii zamówień z pierwotnymi potwierdzeniami zakupu.');
+  }
+}
+
 function comparison(t: Translate, before: Amounts, after: Amounts) {
   const delta = (a: number, b: number) => (b > a ? '+' : '') + (b - a);
   const change = (a: number, b: number) => el('dd', {}, a, ' → ', b, ' (', delta(a, b), ')');
@@ -65,6 +89,15 @@ export async function reviewPrice(code: string, variantId: string, t: Translate,
   }
   const stale = t('Review the current price, policy and agreements again before confirming.',
     'Przed zatwierdzeniem ponownie sprawdź bieżącą cenę, zasady i umowy.');
+  const recheck = t('Change recorded. Check the current entry again.', 'Zapisano zmianę. Sprawdź ponownie bieżący wpis.');
+  function blocked(reason: string, recorded = false) {
+    const remedy = orderPriceRemedy(t, reason);
+    if (!remedy) return restart(recorded ? recheck : reason + ' · ' + stale);
+    const outcome = recorded ? t('Change recorded. Price check blocked.', 'Zapisano zmianę. Weryfikacja ceny jest zablokowana.')
+      : t('Price change blocked.', 'Zmiana ceny jest zablokowana.');
+    restart([outcome, t('The store could not verify order history.', 'Nie udało się zweryfikować historii zamówień.'),
+      remedy, t('After verification, choose Review again.', 'Po weryfikacji wybierz Sprawdź ponownie.'), reason].join(' · '));
+  }
   panel.replaceChildren(heading);
   const target = await actWithNewKey(publication, { action: 'price-target' });
   if (!target.ok) return restart(target.code);
@@ -75,7 +108,7 @@ export async function reviewPrice(code: string, variantId: string, t: Translate,
   async function preview(unitPriceMinor?: number, previousId?: string) {
     const result = await actWithNewKey(publication, { action: 'price-preview', ...query, impact: true,
       ...(unitPriceMinor === undefined ? {} : { unitPriceMinor }) });
-    if (!result.ok) return restart(result.code + ' · ' + stale);
+    if (!result.ok) return blocked(result.code);
     if (!('priceSetup' in result.value) || !result.value.impact || result.value.currency !== currency
       || !result.value.listEffective) return restart(stale);
     const { priceSetup, impact } = result.value;
@@ -129,7 +162,7 @@ export async function reviewPrice(code: string, variantId: string, t: Translate,
     const confirm = async () => {
       const applied = await act(publication, { action: 'price-apply', ...query, unitPriceMinor, expected,
         policyRevisionId: policy.revisionId, reviewed: true }, reviewKey);
-      if (!applied.ok && !uncertainAction(applied)) return restart(applied.code + ' · ' + stale);
+      if (!applied.ok && !uncertainAction(applied)) return blocked(applied.code);
       if (!applied.ok || !applied.value || !('currency' in applied.value) || !('receipt' in applied.value)
         || applied.value.currency !== currency || applied.value.receipt?.commandKey !== reviewKey
         || applied.value.receipt.previous?.entryId !== expected.entryId || applied.value.receipt.current?.unitPriceMinor !== unitPriceMinor) {
@@ -141,11 +174,12 @@ export async function reviewPrice(code: string, variantId: string, t: Translate,
       }
       const { receipt } = applied.value;
       const check = await actWithNewKey(publication, { action: 'price-preview', ...query });
-      const readback = check.ok && 'priceSetup' in check.value && check.value.currency === currency
+      if (!check.ok) return blocked(check.code, true);
+      const readback = 'priceSetup' in check.value && check.value.currency === currency
         && check.value.listEffective ? check.value.priceSetup : null;
       if (readback?.currentCount !== 1 || readback.current?.entryId !== receipt.current.entryId
         || readback.current.unitPriceMinor !== unitPriceMinor || readback.current.validFrom !== receipt.current.validFrom)
-        return restart(t('Change recorded. Check the current entry again.', 'Zapisano zmianę. Sprawdź ponownie bieżący wpis.'));
+        return restart(recheck);
       details.replaceChildren(el('p', {}, currency, ' · ', unitPriceMinor, ' · ', readback.current.validFrom, ' · ', readback.current.entryId));
       restart(t('Price updated', 'Cena zmieniona'));
     };

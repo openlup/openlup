@@ -6,7 +6,7 @@ import { act, actWithNewKey, createBrowserIdentifier } from '../api.ts';
 import type { PageContext } from '../context.ts';
 import { routes } from '../../shared/routes.ts';
 import { button, el, link } from '../dom.ts';
-import { reviewPrice } from './product-price.ts';
+import { orderPriceRemedy, reviewPrice } from './product-price.ts';
 import type { OperationValue } from '../../shared/operation-types.ts';
 
 const publication = 'operator.catalogPublication', drafts = 'operator.catalogDrafts';
@@ -24,7 +24,20 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
   const stale = t('Reopen the saved draft to check its current state.', 'Otwórz ponownie szkic i sprawdź jego stan.');
   const lastActive = t('Keep one size active. Activate or restore another size first, or use the full editor to withdraw the entire product.',
     'Jeden rozmiar musi pozostać aktywny. Najpierw aktywuj lub przywróć inny rozmiar albo wycofaj cały produkt w pełnym edytorze.');
-  function stop(code: string) {
+  function stop(code: string, { subject = code, priceRecorded = false } = {}) {
+    const orderRemedy = orderPriceRemedy(t, subject);
+    if (orderRemedy) {
+      status.textContent = [
+        priceRecorded && t('Initial price recorded.', 'Zapisano pierwszą cenę.'),
+        t('Price check blocked. The store could not verify order history. Publishing a draft alone does not put a size up for sale.',
+          'Nie można sprawdzić ceny, bo nie udało się zweryfikować historii zamówień. Samo opublikowanie szkicu nie włącza sprzedaży rozmiaru.'),
+        orderRemedy,
+        t('After verification, reopen the saved draft and choose Check publication.',
+          'Po weryfikacji otwórz ponownie zapisany szkic i wybierz Sprawdź publikację.'),
+        code, subject !== code && subject,
+      ].filter(Boolean).join(' · ');
+      return steps.replaceChildren();
+    }
     const remedy = code === 'operator_stock_unavailable'
       ? t('Request a fresh stock sync for this SKU.', 'Odśwież stan magazynowy tego SKU.')
       : code === 'catalog_lifecycle_last_active_child' ? lastActive
@@ -116,15 +129,17 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
           ...(change?.price ? { price: change.price } : {}) }, publishKey);
         if (!issued.ok) {
           const check = await actWithNewKey(publication, { action: 'receipt', productId, commandKey: publishKey });
-          if (!check.ok || !('receipt' in check.value) || !('head' in check.value.receipt))
-            return stop(issued.code);
+          if (!check.ok || !('receipt' in check.value) || !('head' in check.value.receipt)) {
+            const subject = issued.path === 'pricing.readiness' ? issued.subject : undefined;
+            return stop(issued.code, { subject: subject ?? issued.code });
+          }
         }
         await inspect();
       });
     });
   }
 
-  async function inspect() {
+  async function inspect(priceRecorded = false) {
     steps.replaceChildren();
     correct.remove();
     const current = await actWithNewKey(publication, { action: 'current', productId });
@@ -205,7 +220,7 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
     const { priceListId, policy, currency } = priceTarget.value;
     const query = { priceListId, variantId };
     const preview = await actWithNewKey(publication, { action: 'price-preview', ...query });
-    if (!preview.ok) return stop(preview.code);
+    if (!preview.ok) return stop(preview.code, { priceRecorded });
     if (live && !pending && 'priceSetup' in preview.value && preview.value.priceSetup.hasPending) {
       status.textContent = t('A price change is scheduled. Select Change price for details.',
         'Zaplanowano zmianę ceny. Wybierz Zmień cenę, aby sprawdzić szczegóły.');
@@ -228,7 +243,8 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
         next(t('Confirm initial price', 'Zatwierdź pierwszą cenę'), async () => {
           const price = await actWithNewKey(publication, { action: 'price-apply', ...query, unitPriceMinor, policyRevisionId: policy.revisionId });
           if (!price.ok) return stop(price.code);
-          await inspect();
+          await inspect('receipt' in price.value && 'current' in price.value.receipt
+            && price.value.receipt.current.unitPriceMinor === unitPriceMinor);
         });
       });
       return;

@@ -32166,6 +32166,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/platform/neutralStoreProductPrice.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/platform/neutralStoreProofFile.test.ts",
       "class": "public-output"
     },
