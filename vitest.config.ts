@@ -129,9 +129,31 @@ type UnitPureExcludeManifest = {
   patterns?: string[];
 };
 
-const unitPureExcludeManifest = JSON.parse(
-  readFileSync(path.resolve(repositoryRoot, "config/vitest-unit-pure-exclude.json"), "utf8"),
-) as UnitPureExcludeManifest;
+const unitPureExcludeManifest = (() => {
+  const raw = JSON.parse(
+    readFileSync(path.resolve(repositoryRoot, "config/vitest-unit-pure-exclude.json"), "utf8"),
+  ) as unknown;
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("config/vitest-unit-pure-exclude.json must be a JSON object");
+  }
+  const { schemaVersion, files, patterns } = raw as Record<string, unknown>;
+  if (schemaVersion !== 1) {
+    throw new Error(`config/vitest-unit-pure-exclude.json schemaVersion must be 1, got ${String(schemaVersion)}`);
+  }
+  if (!Array.isArray(files) || !files.every((entry): entry is string => typeof entry === "string")) {
+    throw new Error("config/vitest-unit-pure-exclude.json files must be an array of strings");
+  }
+  if (patterns !== undefined && (!Array.isArray(patterns) || !patterns.every((entry): entry is string => typeof entry === "string"))) {
+    throw new Error("config/vitest-unit-pure-exclude.json patterns must be an array of strings when present");
+  }
+  const normalizedFiles = files.map((entry) => {
+    if (entry.startsWith("sha256:") && !isDigestKey(entry)) {
+      throw new Error(`config/vitest-unit-pure-exclude.json contains malformed digest key: ${entry}`);
+    }
+    return isDigestKey(entry) ? entry : entry.split("\\").join("/");
+  });
+  return { schemaVersion: 1, files: normalizedFiles, patterns } satisfies UnitPureExcludeManifest;
+})();
 function resolveUnitPureExcludeFiles(entries: readonly string[], rootGlobs: readonly string[]): string[] {
   if (!entries.some(isDigestKey)) return [...entries];
   const byDigest = new Map<string, string[]>();

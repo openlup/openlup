@@ -197,6 +197,11 @@ it("keeps unit-pure strictly disjoint from other projects and free of isolation-
   };
   expect(manifestRaw.schemaVersion).toBe(1);
   expect(Array.isArray(manifestRaw.files)).toBe(true);
+  expect(manifestRaw.files.every((entry) => typeof entry === "string"), "config/vitest-unit-pure-exclude.json files must contain only strings").toBe(true);
+  expect(
+    manifestRaw.patterns === undefined || (Array.isArray(manifestRaw.patterns) && manifestRaw.patterns.every((entry) => typeof entry === "string")),
+    "config/vitest-unit-pure-exclude.json patterns must be undefined or an array of strings",
+  ).toBe(true);
   const manifestFiles = manifestRaw.files;
   const manifestPatterns = manifestRaw.patterns ?? [];
   expect([...manifestFiles].sort(compareCodeUnits), "config/vitest-unit-pure-exclude.json files must be ASCII-sorted").toEqual(manifestFiles);
@@ -258,11 +263,15 @@ it("keeps unit-pure strictly disjoint from other projects and free of isolation-
   const shadowedByForks = resolvedManifestFiles.filter((file) => forksSet.has(file));
   expect(shadowedByForks, "config/vitest-unit-pure-exclude.json files must not duplicate NODE_FORKS_COMPAT_FILES").toEqual([]);
 
+  const patternMatchedFiles = new Set(manifestPatterns.flatMap((pattern) => globSync(pattern).map((file) => file.split("\\").join("/"))));
+  const overlappingWithPatterns = resolvedManifestFiles.filter((file) => patternMatchedFiles.has(file));
+  expect(overlappingWithPatterns, "config/vitest-unit-pure-exclude.json files must not duplicate entries matched by patterns").toEqual([]);
+
   const isolatedIncludeSet = new Set(isolatedInclude);
   const pureFileSet = new Set(projectLists["unit-pure"]);
-  for (const resolvedFile of resolvedDigestFiles) {
-    expect(isolatedIncludeSet.has(resolvedFile), `digest-resolved file ${resolvedFile} must be in node-isolated include`).toBe(true);
-    expect(pureFileSet.has(resolvedFile), `digest-resolved file ${resolvedFile} must be excluded from unit-pure`).toBe(false);
+  for (const resolvedFile of resolvedManifestFiles) {
+    expect(isolatedIncludeSet.has(resolvedFile), `manifest file ${resolvedFile} must be in node-isolated include`).toBe(true);
+    expect(pureFileSet.has(resolvedFile), `manifest file ${resolvedFile} must be excluded from unit-pure`).toBe(false);
   }
 
   const pureFiles = projectLists["unit-pure"];
