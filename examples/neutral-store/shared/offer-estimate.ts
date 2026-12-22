@@ -11,8 +11,9 @@ export function estimateOffer(
   products: readonly StarterCatalogueItem[] = config.offer.products,
 ) {
   const lines = selected.map(({ sku, quantity }) => {
-    const baseUnitMinor = products.find(product => product.sku === sku)!.unitPrice.amountMinor;
-    const unitMinor = mode === 'one_time' ? baseUnitMinor : deriveSubscriptionUnitPrice(baseUnitMinor, {
+    const product = products.find(product => product.sku === sku)!;
+    const baseUnitMinor = product.unitPrice.amountMinor;
+    const unitMinor = mode === 'one_time' ? baseUnitMinor : product.recurring?.unitPrice.amountMinor ?? deriveSubscriptionUnitPrice(baseUnitMinor, {
       discountBps: config.offer.subscriptionDiscountBps, roundingQuantumMinor: config.offer.subscriptionRoundingQuantumMinor, roundingRule: 'FLOOR_TO_QUANTUM' });
     return { sku, quantity, baseUnitMinor, unitMinor, lineMinor: unitMinor * quantity };
   });

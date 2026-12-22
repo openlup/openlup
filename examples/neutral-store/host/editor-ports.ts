@@ -8,7 +8,9 @@ import { createPostgresStockAvailability } from '@openlup/platform/inventory';
 import type { CompositionRulesPort } from '@openlup/core/bundle';
 import type { SizedCatalogFact, SizedHostPorts, SubscriptionQueryExecutor, PackageEditConstraintMapper } from '@openlup/platform/subscriptions';
 import type { StoreConfig } from '../shared/config.ts';
-import { isRecord, starterQuoteCatalogMaxItems } from '../shared/offer.ts';
+import { bindRecurringVariants, isRecord, starterQuoteCatalogMaxItems } from '../shared/offer.ts';
+import type { EditorCandidate } from '../shared/subscription-edit.ts';
+import { readRecurringVariants } from './catalogue-storefront.ts';
 import { documentDigest, editorProducts, demoIdentifier, verifyProductDocument, verifySizedProductDocument } from './editor-catalogue.ts';
 
 export function editorQuotePorts(db: SubscriptionQueryExecutor, config: StoreConfig) {
@@ -106,14 +108,31 @@ export function sizedHostPorts(config: StoreConfig, now: () => string, connectio
   };
 }
 
+/** Only the installed editor catalogue has deterministic seed IDs. Published variants are classic bases. */
+export async function editorOffer(db: SubscriptionQueryExecutor, config: StoreConfig, mode: 'classic' | 'sized', skus: readonly string[]) {
+  const seeds = editorProducts(config), seedSkus = new Set(seeds.map(item => item.sku));
+  const published = mode === 'classic' && skus.some(sku => !seedSkus.has(sku))
+    ? (await readRecurringVariants(db, config)).filter(item => !seedSkus.has(item.sku)) : [];
+  const products = new Map<string, Pick<EditorCandidate,'variantId' | 'isAddon' | 'name' | 'minQuantity' | 'groupId'>>();
+  for (const { sku, name, groupKey, isAddon, permittedPurchaseModes } of seeds) {
+    if (permittedPurchaseModes.includes('subscription'))
+      products.set(sku, { variantId: demoIdentifier(config,'sku',sku), name, groupId: groupKey, isAddon });
+  }
+  for (const { sku, variantId, name, minQuantity, productSlug } of published) {
+    products.set(sku, { variantId, name, minQuantity, groupId: productSlug, isAddon: false });
+  }
+  return { products, plan: bindRecurringVariants(config, published).subscriptionOffers[mode] };
+}
+
 /** Effect-free admission of the full resulting set; completed receipts bypass it in the package. */
 export function starterTermsAdmission(db: SubscriptionQueryExecutor, config: StoreConfig, mode: 'classic' | 'sized'): SubscriptionTermsAdmission {
   return async terms => {
-    const plan = config.subscriptionOffers[mode], products = editorProducts(config);
+    const { plan, products } = await editorOffer(db, config, mode, terms.base.map(line => line.sku));
     if (![terms.nominalPlanDays,terms.cadenceDays].every(days => admitsTerms(plan,days,terms.base,terms.addons))
-      || [...terms.base,...terms.addons].some(line => line.variantId !== demoIdentifier(config,'sku',line.sku)
-        || !products.some(product => product.sku === line.sku && product.isAddon === terms.addons.includes(line)
-          && product.permittedPurchaseModes.includes('subscription')))) {
+      || [...terms.base,...terms.addons].some(line => {
+        const product = products.get(line.sku);
+        return !product || product.variantId !== line.variantId || product.isAddon !== terms.addons.includes(line);
+      })) {
       throw new Error('subscription_reprice_terms_not_admitted');
     }
     const installed = (await db.query("SELECT value_text FROM public.commerce_settings WHERE key='subscription_minimum_base_units'")).rows[0]?.value_text;

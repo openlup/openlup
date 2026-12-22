@@ -112,6 +112,11 @@ export function createReviewRenderer(context: PageContext, summary: HTMLElement,
           const next = schedule?.nextTotalMinor ?? quote.secondTotalMinor;
           const pl = isPolish(context.locale);
           const taxNote = quote.taxIncluded === false ? (pl ? ' + podatek' : ' + tax') : '';
+          if (quote.oneTimeSubtotalMinor !== undefined) {
+            pricing.append(el('p', { 'data-one-time-subtotal': '' }, pl
+              ? `Przy zakupie jednorazowym te produkty kosztują ${context.money(quote.oneTimeSubtotalMinor)} przed rabatami i doliczeniem dostawy.`
+              : `A one-time purchase of these items costs ${context.money(quote.oneTimeSubtotalMinor)} before shipping and promotions.`));
+          }
           if (!schedule?.groups && typeof next === 'number' && Number.isSafeInteger(next)) {
             summary.append(el('p', {}, `${copy.second}: ${context.money(next)}${taxNote}`));
           }

@@ -1041,7 +1041,7 @@ Choose **Save new size** and repeat [the sale steps](#sell-the-saved-sku)
 for the new SKU, including its own price, stock check and activation.
 In the storefront, follow the new variant link, check the SKU and price,
 then choose **Add to cart** and complete a one-time demo purchase. Keep the
-order ID. The form grants no subscription eligibility.
+order ID. Activation alone permits only one-time sales.
 
 If the second size fails review or publication, reopen the draft and
 choose **Check publication → Correct new size**. Keep the reserved SKU.
@@ -1070,6 +1070,31 @@ or preparing a change, check publication again, compare both SKUs and choose
 - To sell it again, choose **Prepare restoration**, check publication and
   verify the current price and fresh positive stock. Choose **Review activation**
   before approval, then **Restore this size** and recheck the one-time quote.
+
+### Offer a size by subscription
+
+Use an active, individually sellable SKU in the tax-inclusive starter. Check
+its recurring price and stock, and connect a payment method that supports
+unattended renewals. A one-time sale alone does not enable subscriptions.
+
+1. Choose **Check publication → Review subscription** beside the exact SKU.
+   Check publication again. Compare the SKU, quantities and delivery intervals
+   with the installed classic offer. Choose **Approve saved revision**, then
+   **Allow new subscriptions**.
+2. In the storefront builder, select subscription, an offered interval and an
+   allowed quantity. Check the first payment, later amounts, renewal dates
+   and change deadline before accepting. A changed offer needs a fresh quote.
+3. After a successful test purchase, open the agreement in the account and
+   preview a quantity change. Verify the selected size and its next price.
+4. To stop new subscriptions, choose **Review removal** beside that SKU.
+   Check publication, approve and choose **Stop new subscriptions**. Check
+   that a fresh one-time purchase is still available. Existing agreements
+   retain their terms. Use the account editor for a separately agreed change.
+
+The published `starter-classic-v1` membership uses the installed classic
+rules without rebuilding for each new SKU. Keep explicit per-SKU rules in
+the store configuration for custom constraints. This form does not configure
+sized boxes or change their contents.
 
 ## Acquisition location choices
 

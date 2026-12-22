@@ -106,13 +106,13 @@ const activationDraft = z.strictObject({ action: z.literal('activation'), draftI
 const successor = activationDraft.extend({ action: z.literal('successor'), change: z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('add'), fields: productFields }),
   z.strictObject({ kind: z.literal('edit'), sku: code, logisticsRef: productFields.shape.logisticsRef }),
-  z.strictObject({ kind: z.enum(['withdraw', 'restore', 'compensate']), sku: code }),
+  z.strictObject({ kind: z.enum(['withdraw', 'restore', 'compensate', 'subscribe', 'remove_recurring']), sku: code }),
 ]) });
 export type ProductChange = z.output<typeof successor>['change'];
 const buildInput = z.strictObject({ action: z.literal('build'), type, fields: productFields, locale });
 const formResult = z.strictObject({ type, units: z.array(namespacedKey).nonempty(), sizes: z.array(text.min(1)).nonempty(),
   saved: z.strictObject({ draftId: id, revision, status: z.enum(['open', 'abandoned']), fields: productFields,
-    productId: uuid, variantId: uuid, stage: z.enum(['release', 'activate', 'add', 'edit', 'withdraw', 'restore', 'compensate']),
+    productId: uuid, variantId: uuid, stage: z.enum(['release', 'activate', 'add', 'edit', 'withdraw', 'restore', 'compensate', 'subscribe', 'remove_recurring']),
     sourceRevision: revision.nullable(), skus: z.array(z.strictObject({ fields: productFields, variantId: uuid })).min(1).max(2) }).nullable() });
 export type ProductForm = z.output<typeof formResult>;
 export type ProductFields = z.output<typeof productFields>;

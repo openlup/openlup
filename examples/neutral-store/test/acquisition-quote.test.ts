@@ -26,6 +26,7 @@ import { checkQuoteResponseParity } from '../shared/selection-entry.ts';
 import { isRecord, validateCart } from '../shared/offer.ts';
 import { assertConfig } from '../shared/config.ts';
 import { routes } from '../shared/routes.ts';
+import { managedOperations } from '../shared/operation-types.ts';
 import { range } from '../shared/policy.ts';
 
 const original = Object.values(configurations)[0]!;
@@ -618,8 +619,7 @@ function freshQuoteFixture(
     reprice(amount: number) { price = amount; }, enableSignedTerms() { signed = true; } };
 }
 
-test('editor quote retains the digest of a policy originally signed with an open end', async () => {
-  const { db, listId, setPolicies } = freshQuoteFixture();
+async function tenPercentPolicy(listId: string) {
   const id = '00000000-0000-4000-8000-000000000006';
   const effectiveFrom = '2000-01-01T00:00:00.000Z';
   const effectiveTo = '2099-01-01T00:00:00.000Z';
@@ -628,9 +628,53 @@ test('editor quote retains the digest of a policy originally signed with an open
     channel: 'D2C', discountBps: 1000, roundingQuantumMinor: 10, roundingRule: 'FLOOR_TO_QUANTUM',
     effectiveFrom, effectiveTo: null,
   });
-  const policy = { id, revision_no: 1, price_list_id: listId, region_code: config.market.country, currency: config.market.currency,
+  return { id, revision_no: 1, price_list_id: listId, region_code: config.market.country, currency: config.market.currency,
     channel: 'D2C', discount_bps: 1000, rounding_quantum_minor: 10, rounding_rule: 'FLOOR_TO_QUANTUM',
     effective_from: effectiveFrom, effective_to: effectiveTo, digest, closed_from_open: true };
+}
+
+test('published renewal review keeps the quoted edit deadline and distinguishes one-time merchandise from payable totals', async () => {
+  const { db, actor, enableSignedTerms, listId, setPolicies } = freshQuoteFixture();
+  setPolicies([await tenPercentPolicy(listId)]);
+  enableSignedTerms();
+  const quotes = createNativeQuoteService(db, unavailable, { current: 'fixture-only-acceptance-key-00000000000000' });
+  const selected = { ...cart, lines: [{ sku: cart.lines[0]!.sku, quantity: 6 }] };
+  const recurringRevisions = { [selected.lines[0]!.sku]: 'a'.repeat(64) };
+  const review = (editWindowHours: number) => ({ ...context, actor, recurringRevisions,
+    config: { ...config, subscriptionCreation: { ...config.subscriptionCreation, editWindowHours } } });
+  for (const locale of config.market.locales) {
+    const input = { cart: selected, locale, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY };
+    const native = await quotes.quote(input, review(48));
+    const value = quotes.public(native);
+    const wire = managedOperations['offer.validate'].wire.parse(value);
+    assert.equal(wire.oneTimeSubtotalMinor, 6000);
+    assert.equal(wire.renewalSchedule?.editWindowHours, 48);
+    assert.equal(value.totalMinor, 4560 + value.shippingMinor);
+    assert.equal(value.secondTotalMinor, 5280 + value.renewalSchedule!.nextShippingMinor);
+    assert.equal(value.renewalSchedule?.regularTotalMinor, 5400 + value.renewalSchedule!.regularShippingMinor);
+    assert.ok(value.renewalNotice);
+    const notice = value.renewalNotice.renderedDisclosure;
+    assert.ok(notice.includes(locale === 'pl' ? '48 godz.' : '48 hours'));
+    assert.ok(notice.includes(locale === 'pl' ? 'Po aktywacji' : 'After activation'));
+    assert.ok(notice.includes(locale === 'pl' ? `${cart.cadenceDays} dniach od płatności` : `${cart.cadenceDays} days after payment`));
+    assert.doesNotMatch(JSON.stringify(value.quote), /recurringBindings|recurringReview/);
+    const accepted = { quoteAcceptance: native.token, expectedTotal: value.expectedTotal };
+    const replay = await quotes.quote(input, review(24), native.snapshot);
+    quotes.verify(replay, accepted);
+    assert.deepEqual(quotes.public(replay).renewalNotice, value.renewalNotice);
+    const changed = await quotes.quote(input, review(24));
+    assert.notEqual(quotes.public(changed).renewalNotice?.disclosureVersion, value.renewalNotice.disclosureVersion);
+    assert.throws(() => quotes.verify(changed, accepted), /starter_quote_refresh_required/);
+  }
+  const once = quotes.public(await quotes.quote({ cart: { ...selected, mode: 'one_time', cadenceDays: null } }, review(48)));
+  assert.equal(once.oneTimeSubtotalMinor, undefined);
+  assert.equal(once.renewalNotice, undefined);
+  assert.equal(once.expectedTotal.amountMinor, 6000 + once.shippingMinor);
+});
+
+test('editor quote retains the digest of a policy originally signed with an open end', async () => {
+  const { db, listId, setPolicies } = freshQuoteFixture();
+  const policy = await tenPercentPolicy(listId);
   const editorQuote = () => editorQuotePorts(db, config).quotePort.createQuote({
     mode: 'subscription', cadenceDays: cart.cadenceDays, promoCodes: [], lines: cart.lines,
   });

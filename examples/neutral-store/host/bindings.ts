@@ -9,7 +9,7 @@ import { managedOperations, operations } from '../shared/operation-types.ts';
 import { actionAdmissionDocs } from './origin-policy.ts';
 import type { ActionInput, ActionResult, ManagedOperation, Operation } from '../shared/api.ts';
 import { operationLimits } from '../shared/limits.ts';
-import { evaluateOffer, isRecord, parseCheckoutCart, unsupportedCartField, validateCheckoutCart } from '../shared/offer.ts';
+import { bindCatalogueOffers, evaluateOffer, isRecord, parseCheckoutCart, unsupportedCartField, validateCheckoutCart } from '../shared/offer.ts';
 import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
 import type { PersonalDataContributorRegistry } from '@openlup/platform/identity';
 import type { PgQueryExecutor } from '@openlup/platform/data';
@@ -46,6 +46,7 @@ export interface ActionContext {
   requestCookie?: string;
   actor: VerifiedActor;
   config: StoreConfig;
+  recurringRevisions?: Record<string, string> | undefined;
   quoteProducts?: readonly StarterCatalogueItem[];
   resolveCheckoutCatalogue?: ApplicationBindings['resolveCatalogue'];
   setCookie?: (cookie: string) => void;
@@ -366,7 +367,8 @@ export async function dispatchAction(
     if (resolve) {
       const result = await resolve(context.config);
       if (!result.ok) return result;
-      context = { ...context, quoteProducts: result.value.products };
+      context = { ...context, config: bindCatalogueOffers(context.config, result.value.products),
+        recurringRevisions: result.recurringRevisions, quoteProducts: result.value.products };
       if (operation === 'offer.validate') input = { ...input, cart: preCheck.selection ?? preCheck.cart };
     }
     if (preCheck.cart.mode === 'subscription' && context.config.purchase.taxBasis === 'tax_exclusive') {

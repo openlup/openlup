@@ -96,6 +96,7 @@ const offerRequest = z.object({ ...offerInput.shape, cart: requestCart, promoCod
   checkoutScope: z.unknown().optional(), acquisitionCapability: z.unknown().optional() });
 
 const quoteEstimate = z.object({
+  oneTimeSubtotalMinor: minor.optional(),
   purchaseSelection: selectionV2.optional(),
   lines: z.array(selectionLine.extend({ lineKey: id.optional(), mode: mode.optional(),
     bundleLineKey: id.optional(), bundleRevision: id.optional(), bundleIndex: count.optional(), baseUnitMinor: minor, unitMinor: minor, lineMinor: minor })).min(1),
@@ -104,6 +105,7 @@ const quoteEstimate = z.object({
   mode, cadenceDays: cadence, acquisitionTerms: acquisitionTermsSchema.optional(), secondTotalMinor: minor.optional(),
   renewalNotice: z.strictObject({ disclosureVersion: id.max(128), renderedDisclosure: id.max(65536) }).optional(),
   renewalSchedule: z.strictObject({
+    editWindowHours: count.max(720).optional(),
     version: z.literal(1), revision: z.string().regex(/^[a-f0-9]{64}$/u),
     changesAfterSecond: z.boolean(), nextTotalMinor: minor, nextShippingMinor: minor, regularTotalMinor: minor,
     regularShippingMinor: minor, regularCadenceDays: count,

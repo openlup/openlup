@@ -1,10 +1,10 @@
 import { starterDiagnostic } from './refusals.ts';
 import { MAX_CADENCE_DAYS } from '@openlup/core/subscription';
-import { contains, choices, maximum, type Numbers } from './policy.ts';
+import { contains, choices, maximum, range, type Numbers } from './policy.ts';
 export { set, range, contains, choices, maximum, type Numbers } from './policy.ts';
 
 // Mirror checkoutCommandSchemas.ts's private transport bounds for startup validation.
-const MAX_CHECKOUT_LINE_QUANTITY = 99;
+export const MAX_CHECKOUT_LINE_QUANTITY = 99;
 const MAX_CHECKOUT_LINES = 50;
 
 export interface SubscriptionOffer {
@@ -19,6 +19,13 @@ export interface SubscriptionOffer {
   maximumAddonLines: number;
   bySku: Readonly<Record<string, readonly { days: Numbers; quantities: Numbers }[]>>;
 }
+/** An explicit second membership opts a published base SKU into the installed classic rules. */
+export const recurringTemplateVersion = 'starter-classic-v1';
+export function recurringTemplateRule(plan: SubscriptionOffer, minQuantity: number) {
+  if (!Number.isInteger(minQuantity) || minQuantity < 1 || minQuantity > Math.min(plan.maximumUnits, MAX_CHECKOUT_LINE_QUANTITY)) return;
+  return { days: plan.days, quantities: range(minQuantity, MAX_CHECKOUT_LINE_QUANTITY, 1) };
+}
+
 export type SubscriptionOffers = { classic: SubscriptionOffer; sized: SubscriptionOffer };
 export function quantityChoices(offer: SubscriptionOffer, sku: string, days: number): number[] {
   if (!contains(offer.days,days)) return [];

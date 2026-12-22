@@ -30,7 +30,7 @@ import { createPostgresSandboxPaymentSimulator, type PostgresProviderPaymentRail
 import { recordPendingTaxTransaction } from './tax-transactions.ts';
 import { ACQUISITION_TERMS_CAPABILITY, type CreateQuoteResponse } from '@openlup/platform/pricing';
 import { unsupportedSelection, type ApplicationBindings, type ActionContext } from './bindings.ts';
-import { checkoutOfferContext, parseCheckoutCart, isRecord, matchesExpectedTotal, type ExpectedTotal } from '../shared/offer.ts';
+import { bindCatalogueOffers, checkoutOfferContext, parseCheckoutCart, isRecord, matchesExpectedTotal, type ExpectedTotal } from '../shared/offer.ts';
 import { catalogAdmissionRefusal, generateCheckoutRecoveryToken } from '@openlup/platform/commerce/server';
 import { readCheckoutGuidance } from './checkout-recovery.ts';
 import type { PurchaseRecovery } from './checkout-recovery.ts';
@@ -459,7 +459,8 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
             return value;
           } });
           if (!result.ok) return result;
-          context = { ...context, quoteProducts: result.value.products };
+          context = { ...context, config: bindCatalogueOffers(context.config, result.value.products),
+            recurringRevisions: result.recurringRevisions, quoteProducts: result.value.products };
         }
       }
       // The intent is opened after destination, stock hold and provisional activation.

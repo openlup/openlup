@@ -146,6 +146,74 @@ test('published subscriptions use checkout cadence, line minimum and plan and st
   }
 });
 
+test('the classic template matches one issued revision before projection and keeps its digest server-side', async () => {
+  const { composeCatalogueStorefront } = await import('../host/catalogue-storefront.ts');
+  const { storefrontCatalogueResult } = await import('../shared/account-operation-schemas.ts');
+  const { evaluateOffer } = await import('../shared/offer.ts');
+  const product = raw.products[0]!, { productId } = product;
+  const subscription = { ...row.price.oneTime!, amountMinor: 2333 };
+  const siblingId = '00000000-0000-4000-8000-000000000004';
+  const page: Page = { ...raw, products: [{ ...product, skus: [
+    { ...row, price: { ...row.price, subscription } },
+    { ...row, skuCode: 'ARTICLE-TWO', skuId: siblingId, skuRevision: { ...row.skuRevision, skuId: siblingId },
+      price: { ...row.price, subscription } },
+  ] }] };
+  const member = { skuId: row.skuId, skuCode: row.skuCode, productId, productSlug: product.slug, netWeightG: 100,
+    sellableStandalone: true, sellableInSubscription: true, presentation, logisticsRef: null,
+    head: { publicationId: productId, revision: 1, documentDigest: digest },
+    document: { id: productId, productId, revisionNo: 1, schemaId: 'test:doc', documentRef: 'test:doc', sourceRef: 'test:source', digest },
+    skuRevision: { ...row.skuRevision } };
+  let published = true;
+  const catalogue = composeCatalogueStorefront({ run: work => work({ async query(sql, values) {
+    if (sql.includes('catalog_offer_memberships_page')) {
+      assert.deepEqual(values, ['starter-classic-v1', null, 100, 'subscription']);
+      const result = published ? { kind: 'page', value: { protocol: 'governed', headDigest: digest, items: [member], nextCursor: null } }
+        : { kind: 'refusal', reason: 'unknown_offer' };
+      return { rows: [{ result }] };
+    }
+    if (sql.includes('min_order_qty')) return { rows: [{ id: row.skuId, sku: row.skuCode, min_order_qty: 2 }] };
+    return { rows: [{ count: 2 }] };
+  } }) }, async () => page);
+  const read = async () => {
+    const result = await catalogue.resolveCatalogue(config);
+    assert.equal(result.ok, true);
+    return result;
+  };
+  const result = await read(), products = result.value.products;
+  const [first, second] = products.slice(-2);
+  assert.deepEqual(result.recurringRevisions, { [row.skuCode]: digest });
+  assert.deepEqual(first?.recurring, { cadenceDays: [28, 56], minQuantity: 2, maxQuantity: 12,
+    unitPrice: { amountMinor: 2333, currency: config.market.currency } });
+  assert.deepEqual(first?.permittedPurchaseModes, ['one_time', 'subscription']);
+  assert.deepEqual(second?.permittedPurchaseModes, ['one_time']);
+  const action = await catalogue.action({}, { config, commandKey: 'fixture', actor: { customerRef: null, operatorRef: null } });
+  assert.deepEqual(action, { ok: true, value: result.value });
+  assert.deepEqual(storefrontCatalogueResult.parse(result.value), result.value);
+  const cart = { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: 28,
+    lines: [{ sku: row.skuCode, quantity: 2 }] };
+  const estimate = evaluateOffer(config, cart, products);
+  assert.equal(estimate.ok && estimate.quote.lines[0]?.unitMinor, 2333);
+  assert.equal(evaluateOffer(config, { ...cart, cadenceDays: 29 }, products).ok, false);
+  assert.equal(evaluateOffer(config, { ...cart, lines: [{ sku: row.skuCode, quantity: 1 }] }, products).ok, false);
+  assert.equal(Object.hasOwn(config.subscriptionOffers.classic.bySku, row.skuCode), false);
+  const oneTimeOnly = async () => {
+    const current = await read();
+    assert.equal(current.recurringRevisions, undefined);
+    assert.deepEqual(current.value.products.at(-2)?.permittedPurchaseModes, ['one_time']);
+    assert.equal(validateCart(config, cart, 'checkout', current.value.products).ok, false);
+  };
+  published = false;
+  await oneTimeOnly();
+  published = true;
+  member.skuRevision.revision++;
+  await oneTimeOnly();
+  member.skuRevision.revision--;
+  subscription.amountBasis = 'tax_exclusive';
+  await oneTimeOnly();
+  page.products[0]!.skus[0]!.price.subscription = null;
+  await oneTimeOnly();
+});
+
 const internalCases = {
   bad_check_digit: '5901234123458', rcn8_zero: '01234565', rcn8_two: '21234569', gtin8_demo: '95212340', gtin8_reserved: '97712343',
   rcn13_02: '0212345678909', rcn13_04: '0412345678903', rcn13_20: '2012345678903', rcn13_29: '2912345678906',

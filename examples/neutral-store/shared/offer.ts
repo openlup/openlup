@@ -1,4 +1,4 @@
-import { admitsLine, choices, contains } from './subscription-offer.ts';
+import { admitsLine, choices, contains, MAX_CHECKOUT_LINE_QUANTITY, recurringTemplateRule } from './subscription-offer.ts';
 import { isPolish } from './locales.ts';
 import type { BundleCard, Locale, PurchaseMode, StoreConfig } from './config.ts';
 import type { StarterCatalogueItem } from './catalogue-products.ts';
@@ -96,7 +96,7 @@ function readBundle(raw: unknown): BundleChoice | undefined {
   for (const item of raw.choices) {
     if (!isRecord(item) || !only(item, ['sku', 'quantity']) || typeof item.sku !== 'string'
       || !/^[A-Za-z0-9._:-]{1,160}$/.test(item.sku) || choices.some(choice => choice.sku === item.sku)
-      || typeof item.quantity !== 'number' || !Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > 99) return;
+      || typeof item.quantity !== 'number' || !Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > MAX_CHECKOUT_LINE_QUANTITY) return;
     choices.push({ sku: item.sku, quantity: item.quantity });
   }
   return { code: raw.code, choices };
@@ -119,7 +119,7 @@ function readSelection(configuration: string, value: unknown, stored: boolean): 
     if (!isRecord(raw) || !only(raw, ['lineKey', 'sku', 'bundle', 'quantity', 'mode'])) return invalid();
     const { lineKey, sku, quantity, mode } = raw;
     if (typeof lineKey !== 'string' || !keyPattern.test(lineKey) || keys.has(lineKey)
-      || typeof quantity !== 'number' || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 99
+      || typeof quantity !== 'number' || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > MAX_CHECKOUT_LINE_QUANTITY
       || (mode !== 'one_time' && mode !== 'subscription')) return invalid();
     keys.add(lineKey);
     if (Object.hasOwn(raw, 'bundle')) {
@@ -167,10 +167,32 @@ const classic = (config: StoreConfig) => config.subscriptionOffers[checkoutSubsc
 const checkoutDays = (plan: ReturnType<typeof classic>) => plan.checkoutDays ?? plan.days;
 const subscriptionCap = (config: StoreConfig) => Math.min(config.offer.maxUnits, classic(config).maximumUnits);
 
+export function recurringCheckoutChoices(config: StoreConfig, minQuantity = 1) {
+  const plan = classic(config);
+  return { cadenceDays: choices(checkoutDays(plan)), minQuantity,
+    maxQuantity: Math.min(MAX_CHECKOUT_LINE_QUANTITY, subscriptionCap(config)) };
+}
+
+/** Bind only this read's verified template variants. Owned rules and sized offers stay unchanged. */
+export function bindRecurringVariants(config: StoreConfig, variants: readonly { sku: string; minQuantity: number }[]): StoreConfig {
+  if (!variants.length || config.purchase.taxBasis === 'tax_exclusive') return config;
+  const plan = classic(config);
+  const additions = Object.fromEntries(variants.flatMap(({ sku, minQuantity }) => {
+    const rule = recurringTemplateRule(plan, minQuantity);
+    return rule ? [[sku, [rule]] as const] : [];
+  }));
+  return { ...config, subscriptionOffers: { ...config.subscriptionOffers,
+    classic: { ...plan, bySku: { ...additions, ...plan.bySku } } } };
+}
+
+export function bindCatalogueOffers(config: StoreConfig, products: readonly StarterCatalogueItem[]) {
+  return bindRecurringVariants(config, products.flatMap(({ sku, recurring }) => recurring ? [{ sku, minQuantity: recurring.minQuantity }] : []));
+}
+
 export function canCheckoutSubscriptionSku(config: StoreConfig, sku: string, minimum: number): boolean {
-  const plan = classic(config), limit = Math.min(99, subscriptionCap(config));
+  const plan = classic(config), { maxQuantity: limit, cadenceDays } = recurringCheckoutChoices(config);
   if (!Object.hasOwn(plan.bySku, sku) || minimum > limit) return false;
-  for (const day of choices(checkoutDays(plan))) {
+  for (const day of cadenceDays) {
     for (let quantity = minimum; quantity <= limit; quantity++) {
       if (admitsLine(plan, sku, day, quantity)) return true;
     }
@@ -183,6 +205,7 @@ export function checkoutOfferContext(mode: PurchaseMode) {
 }
 
 export interface RenewalSchedule {
+  readonly editWindowHours?: number | undefined;
   readonly groups?: RenewalGroupPrice[];
   readonly version: 1;
   readonly revision: string;
@@ -196,6 +219,8 @@ export interface RenewalSchedule {
 }
 
 export interface OfferEstimate {
+  /** Gross one-time merchandise only, before shipping and promotions. */
+  oneTimeSubtotalMinor?: number | undefined;
   purchaseSelection?: PurchaseSelection;
   renewalSchedule?: RenewalSchedule | undefined;
   lines: Array<CartLine & { lineKey?: string; mode?: PurchaseMode; bundleLineKey?: string | undefined; bundleRevision?: string | undefined; bundleIndex?: number | undefined; baseUnitMinor: number; unitMinor: number; lineMinor: number }>;
@@ -273,7 +298,7 @@ export function parseCart(configuration: string, input: unknown):
     const sku = raw.sku;
     if (seen.has(sku)) issues.push({ code: 'duplicate_sku', sku, path: `cart.lines.${index}.sku` });
     seen.add(sku);
-    if (!Number.isSafeInteger(raw.quantity) || raw.quantity < 1 || raw.quantity > 99) {
+    if (!Number.isSafeInteger(raw.quantity) || raw.quantity < 1 || raw.quantity > MAX_CHECKOUT_LINE_QUANTITY) {
       issues.push({ code: 'quantity_invalid', sku });
       continue;
     }
@@ -293,7 +318,7 @@ export function validateCart(config: StoreConfig, input: unknown, phase: 'checko
   if (!parsed.ok) return parsed;
   const path = unsupportedCartField(input);
   if (path) return { ok: false, issues: [{ code: 'cart_invalid', path: path.join('.') }] };
-  const { cart } = parsed, issues: OfferIssue[] = [], plan = classic(config);
+  const { cart } = parsed, issues: OfferIssue[] = [], plan = classic(bindCatalogueOffers(config, products));
   if (cart.mode === 'subscription' && cart.lines.length > plan.maximumBaseLines) return fail('cart_invalid');
   if (cart.mode === 'subscription' && !contains(phase === 'checkout' ? checkoutDays(plan) : plan.days,cart.cadenceDays!)) return fail('cadence_unavailable');
   for (const line of cart.lines) {

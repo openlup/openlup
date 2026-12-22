@@ -421,7 +421,7 @@ export const editorApplyResult = z.object({ status: z.enum(['applied', 'replayed
     action: z.literal('edit_checkout_bundle'), templateVersion: count }));
 
 const localized = z.object(Object.fromEntries(configuredLocales.map(key => [key, text]))).catchall(text);
-const candidate = z.object({ variantId: guid, sku: id, groupId: id, name: localized, isAddon: z.boolean(),
+const candidate = z.object({ variantId: guid, minQuantity: count.max(99).optional(), sku: id, groupId: id, name: localized, isAddon: z.boolean(),
   sellable: z.boolean(), selectable: z.boolean(), physicalSize: z.number().nonnegative(), demandPerUnit: minor, sellableNow: minor.nullable() });
 const sizedQuoteLine = z.object({ sku: id, productSlug: id, quantity: count, unitPriceGross: money, lineSubtotalGross: money,
   pricingComponents: z.array(z.unknown()).optional(), tax: z.object({ included: z.literal(true), country: id, category: id,
@@ -462,6 +462,7 @@ const product = z.object({ sku: id, slug: id, title: text, name: localized, desc
   permittedPurchaseModes: z.array(z.enum(['one_time', 'subscription'])),
   physical: z.object({ netContent: quantity,
     primaryUnitIdentifier: z.object({ scheme: id, issuer: id, value: id, internal: z.boolean().optional() }).nullable() }),
+  recurring: z.strictObject({ unitPrice: money, cadenceDays: z.array(count).min(1), minQuantity: count.max(99), maxQuantity: count.max(99) }).optional(),
   variantTitle: text.optional(), minQuantity: count.max(2_147_483_647).optional(),
   attributes: z.record(text, z.union([attribute, z.array(attribute)])).optional(),
 });
