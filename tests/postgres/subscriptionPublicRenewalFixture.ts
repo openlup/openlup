@@ -489,6 +489,11 @@ export async function purchase(captured = true, declared = true, paidAt = at, ta
   let clientId: string;
   try { clientId = (await accounts.createAccount({ email: `${randomUUID()}@example.invalid`, principalId: randomUUID(), acquisitionSource: "fixture", lifecycleStage: "customer" })).id; }
   finally { await accounts.close(); }
+  return purchaseForClient(clientId, captured, declared, paidAt, target, cadenceDays);
+}
+
+export async function purchaseForClient(clientId: string, captured = true, declared = true, paidAt = at,
+  target = { connectionString: runtimeUrl, db: runtime }, cadenceDays = 28) {
   const key = randomUUID(), money = (amountMinor: number) => ({ amountMinor, currency: "XXX" });
   const made = await checkout.createPostgresNativeCheckoutPersistence(target.db).createOrderDraft({ idempotencyKey: key,
     quoteSnapshot: { contractVersion: "commerce.v0", quote: { currency: "XXX", taxIncluded: true,
