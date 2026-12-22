@@ -99,6 +99,13 @@ describe("the ready test sender", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it.each(["o'connor@example.test", "first.last+tag@mail.example.test"])("accepts the plain mailbox %s", async address => {
+    const request = accepted();
+    await createTestEmailSender({ settings: { ...settings, OPENLUP_EMAIL_FROM: address, OPENLUP_EMAIL_TEST_RECIPIENT: address }, fetch: request })
+      .sendTest({ ...message, to: address }, { ...decision, recipient: address, intendedRecipient: address });
+    expect(JSON.parse(String(request.mock.calls[0]![1]!.body))).toMatchObject({ to: [address] });
+  });
+
   it("reports every wrong setting together and no value", () => {
     const wrong = { OPENLUP_EMAIL_FROM: "Store <store@example.test>", OPENLUP_EMAIL_TEST_RECIPIENT: `${approved},b@example.test`, OPENLUP_EMAIL_API_KEY: "other provider key" };
     const malformed = refusal(wrong);
