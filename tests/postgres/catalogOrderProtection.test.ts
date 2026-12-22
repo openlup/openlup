@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { createPostgresSandboxPaymentSimulator } from "@openlup/platform/payments";
+import { createPostgresProviderPaymentControlPort, createPostgresPaymentWebhookControlPort, createPostgresSandboxPaymentSimulator } from "@openlup/platform/payments";
 import { createPostgresDestinationPort } from "@openlup/platform/commerce/server/destinations";
 import { createPostgresFulfillmentStockSyncPort } from "@openlup/platform/fulfillment";
 import { applyDemoSeed, demonstrationMarker } from "../../examples/neutral-store/installation/install.ts";
@@ -252,9 +252,70 @@ it("checks first price and reprice across buyers before and after a provider sal
     if (stage === "full") await payment.refund("refunded",700,"final");
     expect(await val(f.owner,"SELECT status AS value FROM public.commerce_orders WHERE id=$1",[order.id]))
       .toBe(stage === "full" ? "refunded" : "paid");
+    expect(await val(f.owner,"SELECT payment_status AS value FROM public.payment_provider_states WHERE id=$1",[payment.intentId]))
+      .toBe(stage === "full" ? "refunded" : stage === "partial" ? "partially_refunded" : "succeeded");
     await refuses(readiness(read), guardRefusal);
     await probePriceWrites(true);
   }
+});
+
+async function qualifiedPurchase(order: Awaited<ReturnType<typeof purchaseDraft>>) {
+  const provider = "synthetic-provider", account = "fixture-account", currency = "XXX";
+  const { id, clientId, quote } = order, amountMinor = quote.totalGross.amountMinor;
+  const control = createPostgresProviderPaymentControlPort(f.runtime, settings);
+  const { id: intent } = await control.createIntent({ idempotencyKey: "intent:" + id, targetKind: "one_time_order",
+    orderId: id, amountMinor, currency, metadata: {}, channelKey: provider, at: order.at });
+  const request = { idempotencyKey: "prepare:" + id, paymentIntentId: intent, provider,
+    providerIdempotencyKey: "provider:" + id, providerRequestFingerprint: digest(id), providerFlow: "one_time_payment" as const,
+    requestPayload: { clientId, orderRef: id, purpose: "initial", orderMode: "one_time", mode: "test", amountMinor, currency } };
+  const { paymentAttemptId: attempt } = await control.prepareProviderAttempt(request);
+  const remote = "payment:" + attempt;
+  await control.finalizeProviderAttempt({ ...request, idempotencyKey: "finalize:" + id, paymentAttemptId: attempt,
+    providerAttemptId: remote, providerSessionId: null, attemptStatus: "processing", nextActionKind: null, responsePayload: {} });
+  const webhook = createPostgresPaymentWebhookControlPort(f.runtime, settings);
+  const at = new Date(Math.ceil(Date.parse(order.at) / 1000) * 1000).toISOString();
+  const event = { provider, providerEventId: "capture:" + id, providerPaymentId: remote,
+    paymentIntentId: intent, paymentAttemptId: attempt, eventType: "payment.succeeded" as const,
+    amountMinor, currency, occurredAt: at, capturedAmountBasis: "provider_capture_v1" as const,
+    rawPayload: { captureTimeBasis: "signed_event_v1", livemode: false, providerAccountRef: account,
+      openlupEvidence: { providerOccurredAt: at }, openlupReceipt: { receivedAt: at } } };
+  const { paymentEventId } = await webhook.ingestPaymentEvent(event);
+  const result = { idempotencyKey: "apply:" + id, paymentIntentId: intent, paymentEventId,
+    resultStatus: "succeeded" as const, occurredAt: at, failureReason: null };
+  await webhook.applyPaymentResult!(result);
+  expect((await webhook.ingestPaymentEvent(event)).paymentEventId).toBe(paymentEventId);
+  await webhook.applyPaymentResult!(result);
+  return { provider, account, intent, attempt, paymentEventId, webhook, event };
+}
+
+it("requires a qualified one-time provider payment and a consistent result before new prices", async () => {
+  const order = await purchaseDraft(f);
+  const { provider, account, intent, attempt, paymentEventId, event, webhook } = await qualifiedPurchase(order);
+  await refuses(readiness(read), guardRefusal);
+  await f.owner.query(`INSERT INTO public.payment_capture_time_test_qualification VALUES(true,now(),$1,'signed_webhook',$2)`, [provider,account]);
+  try {
+    expect(await val(f.owner, "SELECT kind AS value FROM public.payment_read_capture_time($1,NULL)", [order.id])).toBe("authoritative");
+    await assertReadyOrder();
+    await probePriceWrites(false);
+    for (const [sql, value] of [
+      ["UPDATE public.payment_capture_time_test_qualification SET provider_account_ref='other' WHERE provider_ref=$1", provider],
+      ["UPDATE public.payment_provider_attempts SET request_payload=request_payload||jsonb_build_object('clientId',gen_random_uuid()) WHERE id=$1", attempt],
+      ["UPDATE public.payment_provider_attempts SET request_payload=jsonb_set(request_payload,'{mode}',to_jsonb('live'::text)) WHERE id=$1", attempt],
+      ["UPDATE public.payment_provider_attempts SET amount_minor=amount_minor+1 WHERE id=$1", attempt],
+      ["UPDATE public.payment_truth_events SET event_fingerprint=repeat('0',64) WHERE settlement_intent_id=$1", intent],
+      [`INSERT INTO public.payment_provider_reconciliation_runs(provider,payment_attempt_id,local_status,provider_status,idempotency_key)
+        VALUES('synthetic-provider',$1,'succeeded','failed','conflict')`, attempt],
+      ["UPDATE public.payment_provider_states SET provider_payment_id='copied' WHERE id=$1", intent],
+      ["DELETE FROM public.payment_provider_receipts WHERE scope='commerce.payment_result.apply' AND idempotency_key=$1", "apply:" + order.id],
+      ["UPDATE public.payment_provider_attempt_evidence SET signature_verified=false WHERE id=$1", paymentEventId],
+    ] as const) await edit(async db => {
+      expect((await db.query(sql,[value])).rowCount).toBe(1);
+      await refuses(readiness(db), guardRefusal);
+    });
+    await webhook.ingestPaymentEvent({ ...event, providerEventId: "second:" + order.id, amountMinor: event.amountMinor+1 });
+    await refuses(readiness(read), guardRefusal);
+    await probePriceWrites(true);
+  } finally { await f.owner.query("DELETE FROM public.payment_capture_time_test_qualification WHERE singleton"); }
 });
 
 it.each([

@@ -2692,7 +2692,7 @@ alone proves neither the original checkout nor the remaining exposure.
 
 Price Setup and Publish can evaluate readiness with recent one-time orders and
 verified initial V2 subscription orders. Each needs a bound native
-draft and direct sandbox capture. The check includes undiscounted one-time
+draft. Direct sandbox captures and the narrow provider path below can qualify. The check includes undiscounted one-time
 orders with free shipping. It evaluates shipping after non-shipping discounts.
 The governed server runtime is trusted by design because it already holds write
 authority over orders and evidence, and readiness checks the durable facts it
@@ -2741,6 +2741,18 @@ must have no acquisition reference. Each order stands on its own evidence,
 even when the buyer already has a subscription. No current customer count or
 editable renewal price is used to infer acceptance.
 
+For a simple gross one-time payment the guard can also use the installation
+owner's qualified test account and a signed provider event. It requires the
+payment clock reader's authoritative result, the local order and buyer on the
+prepared attempt, the same provider handle and money, a single settled truth
+and the matching applied result receipt. The existing frozen quote, item and
+promotion checks run first. This path excludes scoped selections, subscriptions,
+live payments, a second attempt, competing events, contradictory reconciliation
+and outstanding refund evidence. Replaying the same event and result is safe.
+Inspect the original payment and reconcile missing or conflicting evidence
+through the payment owner before trying a new price. Never change account
+qualification to work around an unresolved payment.
+
 An unsupported stored policy pair still raises
 `catalog_price_setup_native_order_policy_pair_unverified` first. An
 incomplete order with a claim raises
@@ -2750,7 +2762,7 @@ unambiguous acquisition schedule whose source definition is unchanged, then
 recheck. Other incomplete V2 orders raise
 `catalog_price_setup_native_order_guard_unverified`. Remaining incomplete
 orders raise `catalog_price_setup_native_order_admission_unverified`. Recheck
-after unresolved orders age past the inclusive 24-hour window. Provider
+after unresolved orders age past the inclusive 24-hour window. Unqualified provider
 captures, renewals, recovery replacements, unbound drafts, subscriptions without
 either form of proof, legacy-pair subscriptions and refunded orders keep
 their hard refusals during that window.
