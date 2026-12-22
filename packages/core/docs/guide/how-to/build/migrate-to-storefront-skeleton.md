@@ -82,8 +82,10 @@ node _managed/client-unit.mjs build:fixture
    For custom files, use a clean parent and transfer your edits by hand.
    This includes an existing owned client, extra files, custom operation
    contracts, changed imports or re-exports, dynamic dependencies and names
-   that would collide in a combined file. Check for local names that also
-   appear in the other modules listed below.
+   that would collide in a combined file. Check the reported reference and
+   the declarations in the other modules listed below. For example, a local
+   `Math` in the store configuration would change what `Math.max` calls in
+   subscription editing. Rename the local binding and its uses when porting.
 3. Port your customizations from the previous `owned/*` files into the 8 consolidated `owned/*` files:
    - `owned/store.config.ts`: store, renewal, quote, acquisition addresses, and subscription editing configuration.
    - `owned/catalogue.ts`: catalogue definitions and conformance rules.

@@ -79,6 +79,22 @@ test('installed skeleton refuses a valid parent forward import before writing an
   assert.equal(invoke().status, 2);
   assert.deepEqual(await readdir(target), []);
   await writeFile(path, original);
+
+  const store = join(parent, 'owned/store.config.ts');
+  const config = await readFile(store, 'utf8');
+  const captured = config + '\nexport const Math = globalThis.Math;\n';
+  await writeFile(store, captured);
+  assert.equal((await import(store)).selectConfiguration().id, 'supplements');
+  const collision = invoke();
+  assert.equal(collision.status, 2, collision.stderr);
+  assert.match(collision.stderr, /^starter_skeleton_port_required\nObserved: .*owned\/subscription-editing\.ts.*\nCause: .*Math.*owned\/store\.config\.ts.*\nFix: .*clean sibling.*\nRecheck: .+/u);
+  assert.equal(collision.stdout, '');
+  assert.deepEqual(await readdir(target), []);
+  assert.equal(await readFile(store, 'utf8'), captured);
+  await rm(target, { recursive: true });
+  assert.equal(invoke().status, 2);
+  assert.equal(existsSync(target), false);
+  await writeFile(store, config);
   const result = invoke();
   assert.equal(result.status, 0, result.stderr);
   await symlink(repoNodeModules, join(target, 'node_modules'), 'dir');
@@ -143,7 +159,34 @@ test('skeleton projects each bundle once and refuses unsupported transfers befor
   await refuse('quote.config.ts');
   await writeFile(owned('quote.config.ts'), quote + '\nconst inputs = 42;');
   await refuse('store.config.ts');
+  for (const code of [
+    'export const Math = globalThis.Math;',
+    'export function Math() { return 1; }',
+  ]) {
+    await writeFile(owned('quote.config.ts'), quote + '\n' + code);
+    await refuse('subscription-editing.ts');
+  }
+  for (const code of [
+    'export const alias = choices;',
+    'export const short = { choices };',
+    'export const key = { [choices.name]: true };',
+    'export function fallback() { let key; ({ key = choices } = {}); return key; }',
+  ]) {
+    await writeFile(owned('quote.config.ts'), quote + '\n' + code);
+    await refuse('quote.config.ts');
+  }
   await writeFile(owned('quote.config.ts'), quote);
+  const editor = await read('editor-copy.ts');
+  await writeFile(owned('editor-copy.ts'), editor + '\nexport const alias = editorEn;');
+  await refuse('editor-copy.ts');
+  await writeFile(owned('editor-copy.ts'), editor.replace('const en =', 'const custom ='));
+  await refuse('editor-copy.ts');
+  await writeFile(owned('editor-copy.ts'), editor);
+  const copy = await read('copy.ts');
+  await writeFile(owned('copy.ts'), copy + '\nexport const alias = editorEn;');
+  await refuse('copy.ts');
+  await writeFile(owned('copy.ts'), copy.replace('Sandbox payment choice', 'Select a method'));
+  await writeFile(owned('quote.config.ts'), quote + '\nexport const label = (choices: string) => ({ choices, Math: globalThis.Math });');
   const literal = "\nexport const note = `\nimport { x } from './.helper.ts';\n`;\n";
   await writeFile(owned('host-mount.ts'), mount + literal);
   const prepared = await prepareSkeleton(parent);
@@ -152,6 +195,7 @@ test('skeleton projects each bundle once and refuses unsupported transfers befor
   await prepared.extractSkeleton({ target, provenance: { kind: 'local-candidate' },
     application: JSON.parse(await readFile(join(parent, 'package.json'), 'utf8')) });
   assert.ok((await readFile(join(target, 'owned/host-mount.ts'), 'utf8')).endsWith(literal));
+  assert.match(await readFile(join(target, 'owned/copy.ts'), 'utf8'), /Select a method/u);
 });
 
 test('extract.mjs --skeleton creates a thin skeleton with 8 owned files, _managed/ runtime, and retired vanilla-TS shopper pages', async t => {

@@ -279,7 +279,7 @@ function parseModule(ts, path, text) {
 }
 
 function checkDeclarations(ts, source) {
-  const names = new Set();
+  const names = new Map();
   const values = new Set();
   for (const statement of source.statements) {
     if (ts.isExportDeclaration(statement)) continue;
@@ -291,12 +291,39 @@ function checkDeclarations(ts, source) {
       if (!name || !ts.isIdentifier(name) || names.has(name.text) ||
           statement.modifiers?.some(modifier => [ts.SyntaxKind.DefaultKeyword, ts.SyntaxKind.DeclareKeyword].includes(modifier.kind)))
         portRequired(source.fileName, 'The bundle needs distinct top-level names and direct declarations.');
-      names.add(name.text);
+      names.set(name.text, declaration);
       if (exported && ((ts.isVariableDeclaration(declaration) && declaration.initializer) ||
           (ts.isFunctionDeclaration(declaration) && declaration.body))) values.add(name.text);
     }
   }
-  return values;
+  return { values, names };
+}
+
+// Bind the projected file in isolation. Each body may reference top-level
+// names only through its original declarations and checked imports.
+function checkReferences(ts, projected, modules, origins) {
+  const { names } = checkDeclarations(ts, projected);
+  const options = { noLib: true, noResolve: true, types: [] };
+  const host = ts.createCompilerHost(options);
+  host.getSourceFile = path => path === projected.fileName ? projected : undefined;
+  const checker = ts.createProgram([projected.fileName], options, host).getTypeChecker();
+  const statements = projected.statements.filter(node => !ts.isImportDeclaration(node));
+  if (statements.length !== origins.length)
+    portRequired(projected.fileName, 'Consolidation would change the statement boundaries.');
+  statements.forEach((statement, index) => {
+    const path = origins[index];
+    const local = modules.get(path).names;
+    function visit(node) {
+      if (ts.isIdentifier(node) && names.has(node.text) && !local.has(node.text)) {
+        const symbol = ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node
+          ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node);
+        if (symbol?.declarations?.includes(names.get(node.text)))
+          portRequired(path, `The reference to ${node.text} would bind to another module's declaration in ${projected.fileName}.`);
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(statement);
+  });
 }
 
 function splitImportsAndBody(ts, source, bundle, modules, managed) {
@@ -333,9 +360,14 @@ function splitImportsAndBody(ts, source, bundle, modules, managed) {
   if (edge !== edges.length) portRequired(path, 'The template requires a missing dependency.');
   if (path === 'owned/editor-copy.ts') {
     // Keep the two localized dictionaries distinct from the main copy module.
+    const local = modules.get(path).names;
     function rename(node) {
+      if (ts.isIdentifier(node) && ['editorEn', 'editorPl'].includes(node.text))
+        portRequired(path, 'The editor dictionary names are reserved by the skeleton.');
       if (ts.isIdentifier(node) && ['en', 'pl'].includes(node.text)) {
         const renamed = node.text === 'en' ? 'editorEn' : 'editorPl';
+        if (!local.has(node.text)) portRequired(path, 'The editor dictionary needs a local declaration.');
+        local.set(renamed, local.get(node.text));
         const shorthand = ts.isShorthandPropertyAssignment(node.parent);
         if (!shorthand && !(ts.isVariableDeclaration(node.parent) && node.parent.name === node))
           portRequired(path, 'The editor dictionaries have a custom reference.');
@@ -403,7 +435,7 @@ async function projectOwned(source, ownership) {
   for (const [bundle, paths] of Object.entries(ownedBundles)) {
     for (const path of Object.keys(paths)) {
       const ast = parseModule(ts, path, await read(path));
-      modules.set(path, { bundle, index: modules.size, ast, values: checkDeclarations(ts, ast) });
+      modules.set(path, { bundle, index: modules.size, ast, ...checkDeclarations(ts, ast) });
     }
   }
   const managed = new Set(ownership.managed.filter(isSkeletonManagedSourcePath));
@@ -411,14 +443,17 @@ async function projectOwned(source, ownership) {
   for (const [bundle, paths] of Object.entries(ownedBundles)) {
     const allImports = [];
     const bodies = [];
+    const origins = [];
     for (const path of Object.keys(paths)) {
-      const { imports, body } = splitImportsAndBody(ts, modules.get(path).ast, bundle, modules, managed);
+      const { ast } = modules.get(path);
+      const { imports, body } = splitImportsAndBody(ts, ast, bundle, modules, managed);
+      for (const node of ast.statements) if (!ts.isImportDeclaration(node)) origins.push(path);
       allImports.push(...imports);
       if (body) bodies.push(`// --- ${path} ---\n${body}`);
     }
     const header = mergeImports(allImports);
     const text = `${header ? `${header}\n\n` : ''}${bodies.join('\n\n')}\n`;
-    checkDeclarations(ts, parseModule(ts, bundle, text));
+    checkReferences(ts, parseModule(ts, bundle, text), modules, origins);
     bundles.set(bundle, text);
   }
   return bundles;
