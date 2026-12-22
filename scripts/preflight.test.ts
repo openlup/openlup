@@ -2062,6 +2062,7 @@ describe("shift-left preflight guards and --affected discovery", () => {
 
         const cleanEnv: NodeJS.ProcessEnv = { ...processEnvironment };
         delete cleanEnv.CI;
+        delete cleanEnv.GITHUB_ACTIONS;
         delete cleanEnv.OPENLUP_PREFLIGHT_NO_CACHE;
         delete cleanEnv.OPENLUP_STACK_BASE;
 

@@ -109,8 +109,9 @@ it("resolves env worker percentages to integer workers, as Vitest's parseInt wou
   for (const [workers, effective] of [["50%", percentOfCores(50)], ["40%", percentOfCores(40)], ["37.5%", percentOfCores(37.5)], ["4", "4"]]) {
     expect(run({ VITEST_MAX_WORKERS: workers }).workers).toBe(effective);
   }
-  // The wrapper's own coverage default is 50%, or 40% under contention.
-  expect([percentOfCores(40), percentOfCores(50)]).toContain(run({}, ["run", "--coverage"]).workers);
+  // The wrapper's own coverage default on >16 GiB hosts is 50%, or 40% under contention.
+  const highMem = String(32 * 1024 ** 3);
+  expect([percentOfCores(40), percentOfCores(50)]).toContain(run({ OPENLUP_VITEST_TOTAL_MEM_BYTES: highMem }, ["run", "--coverage"]).workers);
 });
 
 it("routes local coverage runs through ai-resource-gate on PATH unless disabled", () => {
@@ -139,7 +140,7 @@ it("routes local coverage runs through ai-resource-gate on PATH unless disabled"
 it("defaults local config workers to 37.5% and keeps explicit pins and CI scheduling", () => {
   const configWorkers = (overrides: NodeJS.ProcessEnv) => {
     const env: NodeJS.ProcessEnv = { ...processEnvironment };
-    for (const name of ["CI", "VITEST_MAX_WORKERS"]) delete env[name];
+    for (const name of ["CI", "VITEST_MAX_WORKERS", "OPENLUP_VITEST_TOTAL_MEM_BYTES"]) delete env[name];
     // Vite's own loader bundles the config, as Vitest does (it relies on __dirname).
     const output = spawnSync(process.execPath, ["--input-type=module", "-e",
       "import { loadConfigFromFile } from 'vite'; const { config } = await loadConfigFromFile({ command: 'serve', mode: 'test' }, 'vitest.config.ts'); console.log(JSON.stringify({ workers: config.test.maxWorkers ?? null }));"],
@@ -147,7 +148,8 @@ it("defaults local config workers to 37.5% and keeps explicit pins and CI schedu
     expect(output.status, output.stderr).toBe(0);
     return JSON.parse(output.stdout.trim().split("\n").at(-1)!).workers;
   };
-  expect(configWorkers({})).toBe("37.5%");
+  expect(configWorkers({ OPENLUP_VITEST_TOTAL_MEM_BYTES: String(32 * 1024 ** 3) })).toBe("37.5%");
+  expect(configWorkers({ OPENLUP_VITEST_TOTAL_MEM_BYTES: String(16 * 1024 ** 3) })).toBe("2");
   expect(configWorkers({ VITEST_MAX_WORKERS: "3" })).toBe("3");
   expect(configWorkers({ CI: "true" })).toBeNull();
 
