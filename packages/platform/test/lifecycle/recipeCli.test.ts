@@ -786,11 +786,14 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     const applicationRoot = await makeTempDir("openlup-recipe-native-load-");
     const recipeDir = join(applicationRoot, "owned/adapters/shipping/acme");
     await fs.mkdir(join(recipeDir, "server"), { recursive: true });
-    const load = async (source: string, options = {}) => {
+    const load = async (source: string, { serverEntry, ...options }: { serverEntry?: string; timeoutMs?: number } = {}) => {
       await fs.writeFile(join(recipeDir, "server/index.ts"), source, "utf8");
-      return runRecipeNativeLoad(recipeDir, {}, { applicationRoot, ...options });
+      return runRecipeNativeLoad(recipeDir, { files: { serverEntry } }, { applicationRoot, ...options });
     };
     expect(await load("export const ready = true; setInterval(() => {}, 1000);\n")).toMatchObject({ state: "loads" });
+    // The manifest names the entry, so a broken default entry does not matter.
+    await fs.writeFile(join(recipeDir, "server/declared.ts"), "export {};\n", "utf8");
+    expect(await load('import "./missing.js";\n', { serverEntry: "server/declared.ts" })).toMatchObject({ state: "loads", serverEntry: "server/declared.ts" });
     for (const [source, output] of [
       ['import "./missing.js";', "missing.js"],
       ['throw new Error("\\nMissing file: folder  name");', "Error: \nMissing file: folder  name"],
