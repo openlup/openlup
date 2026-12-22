@@ -1,0 +1,19 @@
+---
+kind: fix
+audience: npm
+---
+The starter's buyer pages no longer show developer output. After an action, a
+buyer sees a short localized message instead of "Observed response" and raw
+fields. Orders, invoices, saved addresses, billing profiles and preferences show
+labels, formatted money and localized dates. The named limit panels and their
+inert buttons stay on the limits page. An order's invoice history now offers the
+download, so a buyer no longer types a document reference. Refusal messages and
+the sandbox payment notice are unchanged.
+
+Migration: Existing stores need no change to `owned/` files. A store that relied
+on the raw output, for example in a demo or a browser test, can set
+`demoDiagnostics: true` in `owned/store.config.ts` and restart the host. Remove
+it before real customers use the store. Browser tests that keep the default must
+read the buyer text or the `data-*` attributes instead of field names. A pending
+payment carries its attempt in `data-payment-attempt`, and a saved subscription
+address carries its identifier in `data-saved-address-pointer`.

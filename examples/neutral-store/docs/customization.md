@@ -912,6 +912,17 @@ Both show the same plain text contact and link to signed-in requests.
 Omitting `supportEmail` removes the contact. Opening the link submits nothing.
 [Check the request history and update an existing copy](support.md).
 
+## Buyer text and demo diagnostics
+
+`client/buyer-view.ts` owns the buyer's success messages, field labels and
+statuses in every configured language, so an older `owned/copy.ts` still works.
+It shows only the fields it has a label for. `showsDiagnostics` returns the raw
+output on the operator panel, on the limits page, and on every page when
+`demoDiagnostics` is `true` in the owned configuration.
+
+To add a success message to a form, add text to `buyerCopy` and name it in the
+form's `success` option. To show another field, add its label.
+
 ## Public origin
 
 `assertPublicOrigin` in `shared/config.ts` owns the optional `publicOrigin` and

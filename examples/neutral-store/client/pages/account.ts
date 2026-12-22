@@ -10,6 +10,7 @@ import type { ActionInput, SubscriptionCancelFeedbackInput } from '../../shared/
 import type { SubscriptionSaveOfferPresentation } from '@openlup/platform/subscriptions/contracts';
 import { isPolish, routes } from '../../shared/routes.ts';
 import { el, link, append, button, renderValue } from '../dom.ts';
+import { buyerCopy, showsDiagnostics, statusText } from '../buyer-view.ts';
 import { actionForm, field, nativeActions, readPanel, refusal, type FieldSpec, type FormSend } from '../forms.ts';
 import { subscriptionEditorEntries } from '../editors/entries.ts';
 import { date } from '../editors/view.ts';
@@ -28,9 +29,9 @@ export { accountReturn, addressForm, addressOutcomeMessage, authPage, callbackPa
 export function accountPage(context: PageContext): HTMLElement {
   const initialAccount = readAccountData();
   const limits = nativeActions(context, ['N5', 'N6', 'N8', 'N9']);
-  void initialAccount.then(result => {
+  if (limits) void initialAccount.then(result => {
     if (result.ok && result.value.renewal?.subscriptions.some(row => row.cardBinding?.kind === 'individual')) {
-      limits.replaceWith(nativeActions(context, ['N5', 'N8', 'N9']));
+      limits.replaceWith(nativeActions(context, ['N5', 'N8', 'N9'])!);
     }
   });
   const page = el('div', {}, el('h1', {}, context.t('account')),
@@ -38,7 +39,7 @@ export function accountPage(context: PageContext): HTMLElement {
     el('div', { class: 'actions' }, link(context.t('signIn'), routes.auth[context.locale] + '?' + new URLSearchParams({ returnTo: accountReturn(context) }), 'button-link'),
       link(context.t('invoices'), routes.invoices[context.locale], 'button-link secondary'),
       link(context.t('support'), routes.support[context.locale], 'button-link secondary')),
-    readPanel(context, 'account', 'account.read'),
+    ...(limits ? [readPanel(context, 'account', 'account.read')] : []),
     orderPortal(context), profileEditor(context, initialAccount),
     accountPreferences(context), billingProfiles(context),
     subscriptionPortal(context, initialAccount),
@@ -71,6 +72,12 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
   const section = el('section', { class: 'panel', id: 'subscriptions' }, el('h2', {}, context.t('subscriptions')),
     el('p', {}, context.t('subscriptionInvariant')));
   const target = context.query.get('sub');
+  const raw = showsDiagnostics(context);
+  /** Why an action is blocked, or nothing for a reason without its own text: the general text would invite a retry. */
+  const reasonText = (code?: string) => {
+    const text = friendlyAccountError(code, context.locale);
+    return text === friendlyAccountError(undefined, context.locale) ? '' : text;
+  };
   const cards = new Map<string, ReturnType<typeof makeCard>>();
   const notice = el('div', { role: 'status' });
   let readSequence = 0;
@@ -145,7 +152,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
   function patchCard(card: ReturnType<typeof makeCard>) {
     const { row, evidence, actions } = card;
     evidence.hidden = actions.hidden = !card.present;
-    evidence.replaceChildren(el('p', { 'data-care-state': row.status }, `${context.t('careStatus')}: ${row.status}`));
+    evidence.replaceChildren(el('p', { 'data-care-state': row.status }, `${context.t('careStatus')}: ${raw ? row.status : statusText(context, row.status) ?? '—'}`));
     if (row.status === 'active' && row.nextCycleAt) {
       append(evidence, el('p', {}, `${context.t('careNext')}: ${date(context, row.nextCycleAt)}`));
       const help = shipmentRequestPanel(context, row, suggestion => void reviewDate(card, suggestion));
@@ -164,16 +171,19 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       }
       if (change.cancel) append(evidence, button(change.cancel.label, change.cancel.run));
     }
-    if (row.pause) append(evidence, renderValue(row.pause));
-    if (row.action || context.query.get('sekcja') === 'payments' && target === row.subscriptionId) {
+    if (row.pause) append(evidence, raw ? renderValue(row.pause) : el('p', {}, row.pause.pauseEndsAt
+      ? `${buyerCopy.pausedUntil[context.locale]} ${date(context, row.pause.pauseEndsAt)}` : buyerCopy.pausedOpen[context.locale]));
+    const blocked = reasonText(row.action?.blockedReason);
+    if (!raw && blocked) append(evidence, el('p', {}, blocked));
+    if (raw && (row.action || context.query.get('sekcja') === 'payments' && target === row.subscriptionId)) {
       append(evidence, el('section', { 'aria-label': context.t('carePayment') }, el('h4', {}, context.t('carePayment')), renderValue(row.action), renderValue(row.payment)));
     }
-    if (row.winback) append(evidence, el('section', { 'data-winback': row.winback.status }, el('h4', {}, context.t('careWinback')),
+    if (raw && row.winback) append(evidence, el('section', { 'data-winback': row.winback.status }, el('h4', {}, context.t('careWinback')),
       renderValue(row.winback), el('p', {}, context.t('careConsent'))));
     const choices = Object.hasOwn(care.actions, row.status) ? care.actions[row.status as keyof typeof care.actions] : [];
     actions.replaceChildren(...choices.filter(action => action !== 'cancel').map(action => {
       const reason = careAvailability(row, action, care), control = button(context.t(labels[action]), () => openAction(card, action));
-      if (reason) { control.disabled = true; control.title = `${context.t('careUnavailable')} ${reason}`; }
+      if (reason) { control.disabled = true; control.title = `${context.t('careUnavailable')} ${raw ? reason : reasonText(reason)}`.replace(/:\s*$/u, '.'); }
       return control;
     }));
     if (cancellable(card)) {
@@ -380,7 +390,8 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
 function savedSelection(context: PageContext, subscription: PortalSubscription & { shippingSavedAddressId?: string }, send: FormSend): HTMLElement {
   const { subscriptionId: subscriptionRef, shippingSavedAddressId: initial } = subscription;
   const output = el('div', { 'aria-live': 'polite' });
-  const pointer = el('p', { 'data-saved-address-pointer': '' }, initial ?? context.t('savedAddressNone'));
+  const pointer = el('p', { 'data-saved-address-pointer': initial ?? '' }, initial
+    ? showsDiagnostics(context) ? initial : buyerCopy.savedAddress[context.locale] : context.t('savedAddressNone'));
   let generation = 0;
   const section = el('section', { 'data-saved-selection': subscriptionRef }, el('h4', {}, context.t('savedAddressSelect')), pointer);
   const load = button(context.t('savedAddressLoad'), async () => {

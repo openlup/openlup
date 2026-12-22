@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { acquisitionAddresses } from '../owned/acquisition-addresses.ts';
 import { copy } from '../owned/copy.ts';
+import { buyerCopy } from '../client/buyer-view.ts';
 import { routes } from '../shared/routes.ts';
 
 /** Run against an explicitly selected, fresh disposable PostgreSQL installation. */
@@ -81,7 +82,7 @@ test('native acquisition, replay, quotas, durable read and unresolved support au
   expect(Object.keys(receipt.value)).toEqual(['caseRef']);
   expect(JSON.stringify(receipt)).not.toContain(contact);
   const caseRef: string = receipt.value.caseRef;
-  await expect(form.locator('.action-result')).toContainText(caseRef);
+  await expect(form.locator('.action-result')).toHaveText(buyerCopy.formSent[market.defaultLocale]);
   const replay = page.waitForResponse(response => response.url().endsWith('/api/actions/acquisition.submit'));
   await form.getByRole('button', { name: copy[market.defaultLocale].apply, exact: true }).click();
   expect(await (await replay).json()).toEqual({ ok: true, value: { caseRef }, replayed: true });

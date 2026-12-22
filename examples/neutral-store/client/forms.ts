@@ -4,6 +4,7 @@ import type { CopyKey } from '../owned/copy.ts';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { act, actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction } from './api.ts';
 import { append, button, el, renderValue } from './dom.ts';
+import { buyerAnswer, buyerCopy, showsDiagnostics, type BuyerText } from './buyer-view.ts';
 import { bundleCards } from '../shared/cart-draft.ts';
 import { limitFor, nativeLimits, operationLimits, otherLimits } from '../shared/limits.ts';
 import { sandboxOutcomeAttribute } from '../shared/storefront-bindings.ts';
@@ -47,6 +48,8 @@ interface ActionFormBase {
   onFailure?: (code: string) => void;
   display?: (value: unknown) => unknown;
   resultMessage?: (value: unknown) => CopyKey | undefined;
+  /** The buyer's success message when `resultMessage` gives none. */
+  success?: BuyerText;
   /** A `storefrontAnchor.action` value, rendered as `data-openlup-action` on the submit button. */
   submitAnchor?: ActionAnchor;
   /** A sandbox simulate button's outcome, rendered as `data-starter-sandbox-outcome` on the submit button. */
@@ -213,11 +216,9 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
         if (custom === null) { output.replaceChildren(); return; }
         const limit = options.operation === undefined ? undefined : operationLimits[options.operation];
         output.replaceChildren(custom ?? (result.ok
-          ? el('section', {}, el('h4', {}, context.t('response')),
-            options.resultMessage?.(result.value) ? el('p', {}, context.t(options.resultMessage(result.value)!)) : null,
-            renderValue(options.display ? options.display(result.value) : result.value))
+          ? successView(context, options, result.value)
           : refusal(context, result.code, limit?.code === result.code ? limit.explanation[context.locale] : undefined)));
-        if (!result.ok && result.issues?.length) append(output, renderValue(result.issues));
+        if (!result.ok) append(output, issuesView(context, result.issues));
         if (result.ok) {
           for (const { spec, control } of controls) if (spec.type === 'password') control.value = '';
           options.onSuccess?.(result.value);
@@ -240,17 +241,31 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
   return form;
 }
 
+function successView(context: PageContext, options: ActionFormOptions, value: unknown): HTMLElement {
+  const message = options.resultMessage?.(value);
+  const shown = buyerAnswer(context, options.display ? options.display(value) : value);
+  return showsDiagnostics(context)
+    ? el('section', {}, el('h4', {}, context.t('response')), message ? el('p', {}, context.t(message)) : null, shown)
+    : el('section', {}, el('p', {}, message ? context.t(message) : buyerCopy[options.success ?? 'done'][context.locale]), shown);
+}
+
+/** The refusal above already tells a buyer what happened; the field paths and codes are for a developer. */
+export function issuesView(context: PageContext, issues: Extract<ActionResult, { ok: false }>['issues']): HTMLElement | null {
+  return issues?.length && showsDiagnostics(context) ? renderValue(issues) : null;
+}
+
 export function readPanel(context: PageContext, title: CopyKey, operation: Operation, input: ActionInput = {},
   onSuccess?: (value: unknown) => void): HTMLElement {
   const section = el('section', { class: 'panel' }, el('h2', {}, context.t(title)));
   const output = el('div', { role: 'status', 'aria-live': 'polite' });
-  const reload = button(context.t('readStatus'), async () => {
+  const nothing = () => el('p', {}, buyerCopy.nothingSaved[context.locale]);
+  const reload = button(showsDiagnostics(context) ? context.t('readStatus') : buyerCopy.show[context.locale], async () => {
     reload.disabled = true;
     output.replaceChildren(el('p', {}, context.t('loading')));
     try {
       const result = await actWithNewKey(operation, input);
       if (result.ok) onSuccess?.(result.value);
-      output.replaceChildren(result.ok ? renderValue(result.value) : refusal(context, result.code, operationLimits[operation]?.code === result.code ? operationLimits[operation]!.explanation[context.locale] : undefined));
+      output.replaceChildren(result.ok ? buyerAnswer(context, result.value) ?? nothing() : refusal(context, result.code, operationLimits[operation]?.code === result.code ? operationLimits[operation]!.explanation[context.locale] : undefined));
     } catch {
       output.replaceChildren(refusal(context, 'starter_transport_unavailable'));
     } finally {
@@ -282,7 +297,9 @@ export function bundleOfferStatus(context: PageContext) {
   return el('p', {}, context.t('catalogAuthoringBody'), ' ', context.t('bundlePurchaseLater'), ': ', String(bundleCards(context.config).length));
 }
 
-export function nativeActions(context: PageContext, ids: readonly string[]): HTMLElement {
+/** Named limits with their inert buttons. A buyer page shows them only with demo diagnostics. */
+export function nativeActions(context: PageContext, ids: readonly string[]): HTMLElement | null {
+  if (!showsDiagnostics(context)) return null;
   const container = el('section', { class: 'panel' }, el('h2', {}, context.t('limits')));
   for (const id of ids) {
     const limit = nativeLimits.find(item => item.id === id);
@@ -293,6 +310,7 @@ export function nativeActions(context: PageContext, ids: readonly string[]): HTM
   return container;
 }
 
-export function otherRefusal(context: PageContext, key: keyof typeof otherLimits): HTMLElement {
+export function otherRefusal(context: PageContext, key: keyof typeof otherLimits): HTMLElement | null {
+  if (!showsDiagnostics(context)) return null;
   return refusedAction(context, key, otherLimits[key]);
 }

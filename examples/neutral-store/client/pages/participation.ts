@@ -8,7 +8,7 @@ export function acquisitionPage(context: PageContext): HTMLElement {
     el('p', {}, context.t('acquisitionBody')),
     el('p', {}, context.t('demoContact')),
     actionForm(context, {
-      operation: 'acquisition.submit', submit: 'apply',
+      operation: 'acquisition.submit', submit: 'apply', success: 'formSent',
       fields: [
         { name: 'addressChoiceId', label: 'acquisitionAddress', type: 'select',
           options: acquisitionAddresses.map(choice => ({ value: choice.id, text: choice.label[context.locale] })) },
@@ -22,7 +22,7 @@ export function researchPage(context: PageContext): HTMLElement {
   return el('div', {}, el('h1', {}, context.t('research')),
     el('p', {}, context.t('researchBody')),
     actionForm(context, {
-      operation: 'research.submit', submit: 'submit',
+      operation: 'research.submit', submit: 'submit', success: 'formSent',
       fields: [
         { name: 'caseReference', label: 'caseRef' },
         { name: 'surveyType', label: 'surveyType', type: 'select', options: [
@@ -41,7 +41,7 @@ export function partnersPage(context: PageContext): HTMLElement {
     el('p', {}, context.t('partnersBody')),
     el('p', {}, context.t('demoContact')),
     actionForm(context, {
-      operation: 'partners.submit', submit: 'sendInquiry',
+      operation: 'partners.submit', submit: 'sendInquiry', success: 'formSent',
       fields: [
         { name: 'company', label: 'company', value: context.t('demoCompany') },
         { name: 'firstName', label: 'firstName', value: context.t('demoFirstName') },

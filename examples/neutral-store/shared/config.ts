@@ -129,6 +129,8 @@ export interface StoreConfig {
   allowInsecurePublicOrigin?: boolean;
   /** Public support contact, rendered as plain text only. */
   supportEmail?: string;
+  /** Show raw answers and named limits on buyer pages, for a developer of a demo store. Off unless `true`. */
+  demoDiagnostics?: boolean;
   brand: {
     name: string;
     strapline: Localized;
@@ -241,6 +243,7 @@ export function assertConfig(config: StoreConfig): void {
     || config.subscriptionCreation.editWindowHours < 1 || config.subscriptionCreation.editWindowHours > 720) {
     throw starterDiagnostic('starter_subscription_creation_invalid');
   }
+  if (config.demoDiagnostics !== undefined && typeof config.demoDiagnostics !== 'boolean') throw starterDiagnostic('starter_configuration_invalid');
   if (config.policyAuthority !== undefined && config.policyAuthority !== 'repo' && config.policyAuthority !== 'database') {
     throw starterDiagnostic('starter_configuration_invalid');
   }

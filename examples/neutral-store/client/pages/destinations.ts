@@ -6,6 +6,7 @@ import { returnInput } from '../../shared/account-operation-schemas.ts';
 import { isPolish, messageDestinations, routes } from '../../shared/routes.ts';
 import { nativeLimits, otherLimits, releaseLimits } from '../../shared/limits.ts';
 import { append, el, link } from '../dom.ts';
+import { showsDiagnostics } from '../buyer-view.ts';
 import { actionForm, bundleOfferStatus, otherRefusal, readPanel, refusedAction, type FieldSpec } from '../forms.ts';
 
 export function returnsPage(context: PageContext): HTMLElement {
@@ -14,7 +15,7 @@ export function returnsPage(context: PageContext): HTMLElement {
     el('p', {}, context.t('returnIntentBody')),
     el('p', {}, `${context.t('returnDays')}: ${context.config.legal.returnsDays}`),
     returnForm(context),
-    el('section', { class: 'panel' },
+    showsDiagnostics(context) && el('section', { class: 'panel' },
       otherRefusal(context, 'restockReturn')),
     link(context.t('terms'), routes.terms[context.locale]));
 }
@@ -23,7 +24,7 @@ export function returnForm(context: PageContext, position?: { orderRef: string; 
   const references: FieldSpec[] = position ? [] : [
     { name: 'orderRef', label: 'orderRef' }, { name: 'orderItemId', label: 'orderItemRef' },
   ];
-  const form = actionForm(context, { submit: 'requestReturn',
+  const form = actionForm(context, { submit: 'requestReturn', success: 'returnSent',
     fields: [...references, { name: 'reasonCode', label: 'reasonCode', type: 'select', options: context.config.returns.reasons.map(choice =>
       ({ value: choice.code, text: choice.label[context.locale] })) },
     { name: 'quantity', label: 'quantity', type: 'number', min: 1, ...(position ? { max: position.quantity, value: '1' } : {}) },
@@ -73,7 +74,7 @@ export function reviewPage(context: PageContext): HTMLElement {
     el('p', {}, context.t('reviewBody')),
     readPanel(context, 'review', 'review.read', { grant }),
     actionForm(context, {
-      operation: 'review.submit', submit: 'submitReview',
+      operation: 'review.submit', submit: 'submitReview', success: 'reviewSent',
       fields: [
         { name: 'grant', label: 'reviewGrant', value: grant, maxLength: 1024 },
         { name: 'rating', label: 'rating', type: 'number', min: 1, max: 5, value: '5' },
@@ -90,7 +91,7 @@ export function unsubscribePage(context: PageContext): HTMLElement {
   return el('div', {}, el('h1', {}, context.t('unsubscribe')),
     el('p', {}, context.t('unsubscribeBody')),
     actionForm(context, {
-      operation: 'unsubscribe.apply', submit: 'unsubscribeAction',
+      operation: 'unsubscribe.apply', submit: 'unsubscribeAction', success: 'unsubscribed',
       input: () => ({ token: context.query.get('token') ?? '' }),
     }));
 }

@@ -2,8 +2,9 @@ import { purchaseSummary, receiptAccountPath } from '../../shared/checkout-brows
 import { authenticatedRepairPage } from '../recovery-page.ts';
 import type { PageContext } from '../context.ts';
 import { routes } from '../../shared/routes.ts';
-import { append, button, el, link, renderValue } from '../dom.ts';
-import { field, refusal, type ActionAnchor } from '../forms.ts';
+import { append, button, el, link } from '../dom.ts';
+import { buyerAnswer, buyerCopy, orderView, showsDiagnostics } from '../buyer-view.ts';
+import { field, issuesView, refusal, type ActionAnchor } from '../forms.ts';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import type { CopyKey } from '../../owned/copy.ts';
 import {
@@ -52,11 +53,12 @@ function actionView(context: PageContext, options: {
       if (state.busy) form.setAttribute('aria-busy', 'true'); else form.removeAttribute('aria-busy');
       if (state.output === shown) return;
       shown = state.output;
-      const issues = 'issues' in state.output && state.output.issues?.length ? [renderValue(state.output.issues)] : [];
+      const issues = [issuesView(context, 'issues' in state.output ? state.output.issues : undefined)].filter(node => node !== null);
       output.replaceChildren(...(state.output.kind === 'none' ? []
         : state.output.kind === 'loading' ? [el('p', {}, context.t('loading'))]
           : state.output.kind === 'refusal' ? [refusal(context, state.output.code, state.output.explanation), ...issues]
-            : state.output.kind === 'result' ? [el('section', {}, el('h4', {}, context.t('response')), renderValue(state.output.details))]
+            : state.output.kind === 'result' ? [el('section', {}, showsDiagnostics(context) ? el('h4', {}, context.t('response'))
+              : el('p', {}, buyerCopy.done[context.locale]), buyerAnswer(context, state.output.details))]
               : []));
     },
   };
@@ -118,7 +120,12 @@ export function completionPage(context: PageContext): HTMLElement {
   let cardId: number | null = null;
   const dropCard = () => { card?.dispose(); card = null; cardId = null; };
 
+  const order = (details: unknown) => [orderView(context, details)].filter(node => node !== null);
+
   function rebuild(payment: PaymentSnapshot): void {
+    // The attempt is not buyer text. The attribute names it for a reader that must tell two attempts apart.
+    const attempt = payment.kind === 'attempt' ? payment.attempt.attemptRef : null;
+    if (attempt) state.setAttribute('data-payment-attempt', attempt); else state.removeAttribute('data-payment-attempt');
     controls = [];
     const actionNodes = (actions: readonly PaymentAction[]) => actions.flatMap(action => {
       const made = actionControls(context, flow, action);
@@ -145,25 +152,25 @@ export function completionPage(context: PageContext): HTMLElement {
           cardId = payment.card.id;
           return;
         }
-        state.replaceChildren(renderValue({ orderRef: payment.order.orderRef }), el('code', {}, payment.code));
+        state.replaceChildren(...order({ orderRef: payment.order.orderRef }), ...(showsDiagnostics(context) ? [el('code', {}, payment.code)] : []));
         return;
       case storefrontAnchor.state.paid: case storefrontAnchor.state.paid_pending_activation: {
         const summary = purchaseSummary(payment.details, context.locale);
         const receiptPath = receiptAccountPath(payment.details, routes.account[context.locale]);
         state.replaceChildren(...(payment.copy ? [el('p', {}, context.t('recoveryPaid'))] : []),
-          renderValue(summary.details), ...summary.lines.map(line => el('p', {}, line.text)),
+          ...order(summary.details), ...summary.lines.map(line => el('p', {}, line.text)),
           ...(receiptPath !== routes.account[context.locale] ? [link(context.t('account'), receiptPath)] : []));
         return;
       }
       case 'closed':
-        state.replaceChildren(el('p', {}, context.t(payment.copy)), renderValue(payment.details),
+        state.replaceChildren(el('p', {}, context.t(payment.copy)), ...order(payment.details),
           ...(payment.next === 'builder' ? [link(context.t('builder'), routes.builder[context.locale])]
             : payment.next === 'cart' ? [el('a', { href: routes.cart[context.locale], [storefrontAnchor.attribute.action]: storefrontAnchor.action.start_over },
               context.t('cart'))] : []));
         return;
       case 'refused':
         state.replaceChildren(el('p', {}, context.t(payment.copy)),
-          ...(payment.details !== undefined ? [renderValue(payment.details)] : []),
+          ...(payment.details !== undefined ? order(payment.details) : []),
           ...(payment.code !== undefined ? [el('code', {}, payment.code)] : []),
           ...(payment.next === 'sign_in' ? [link(context.t('signIn'), routes.auth[context.locale])]
             : payment.next === 'builder' ? [link(context.t('builder'), routes.builder[context.locale])] : []));
@@ -176,13 +183,13 @@ export function completionPage(context: PageContext): HTMLElement {
           ...actionNodes(payment.actions));
           return;
         }
-        if (payment.view === 'recreate') { state.replaceChildren(renderValue(payment.details), ...actionNodes(payment.actions)); return; }
-        state.replaceChildren(el('p', {}, context.t('sandboxOnly')), renderValue(payment.details),
+        if (payment.view === 'recreate') { state.replaceChildren(...order(payment.details), ...actionNodes(payment.actions)); return; }
+        state.replaceChildren(el('p', {}, context.t('sandboxOnly')), ...order(payment.details),
           ...(payment.guidance ? [guidance()] : []), el('h2', {}, context.t('payment')), ...actionNodes(payment.actions));
         return;
       case 'attempt':
-        if (payment.view === 'recreated') { state.replaceChildren(renderValue(payment.details), ...actionNodes(payment.actions)); return; }
-        state.replaceChildren(el('p', {}, context.t('sandboxOnly')), renderValue(payment.details),
+        if (payment.view === 'recreated') { state.replaceChildren(...order(payment.details), ...actionNodes(payment.actions)); return; }
+        state.replaceChildren(el('p', {}, context.t('sandboxOnly')), ...order(payment.details),
           ...(payment.attempt.guidance ? [guidance()] : []), ...actionNodes(payment.actions));
         return;
     }

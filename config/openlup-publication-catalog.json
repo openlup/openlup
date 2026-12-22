@@ -1914,6 +1914,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client/buyer-view.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/cart.ts",
       "class": "public-output"
     },
@@ -3139,6 +3143,10 @@
     },
     {
       "path": "examples/neutral-store/test/browser-groups.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/buyer-pages.test.ts",
       "class": "public-output"
     },
     {
