@@ -123,10 +123,11 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
         else witnessedCustomerCooldown = true;
       }
       if (operator) {
+        // The shared operator also has a five-per-hour limit. Isolate consumed codes only.
         await owner.query(`UPDATE public.operator_identity_challenges
-          SET created_at = created_at - interval '2 minutes',
-              expires_at = expires_at - interval '2 minutes',
-              used_at = used_at - interval '2 minutes'
+          SET created_at = created_at - interval '61 minutes',
+              expires_at = expires_at - interval '61 minutes',
+              used_at = used_at - interval '61 minutes'
           WHERE principal_id IN (SELECT principal_id FROM public.platform_human_principals WHERE email=$1)
             AND used_at IS NOT NULL`, [email]);
       } else {
