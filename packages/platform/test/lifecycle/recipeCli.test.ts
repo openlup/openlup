@@ -800,7 +800,9 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
       expect(await load(`${source}\n`)).toMatchObject({ state: "failed", output: expect.stringContaining(output!) });
     }
     const long = await load('process.stderr.write("\\n\\n  start" + "x".repeat(20_000) + "tail"); process.exit(1);\n');
-    expect(long).toMatchObject({ state: "failed", output: expect.stringMatching(/^startx+\n\.\.\. \[truncated\]$/u) });
+    // The cap counts the four leading bytes that trimming removes.
+    expect(long).toMatchObject({ state: "failed", output: `start${"x".repeat(16_384 - 4 - 5)}\n... [truncated]` });
+    expect(await load('process.stderr.write("\\n  short text  \\n"); process.exit(1);\n')).toMatchObject({ state: "failed", output: "short text" });
     for (const code of [0, 13]) {
       expect(await load(`process.exit(${code});\n`)).toMatchObject({
         state: "failed", output: "", reason: `Node stopped with exit code ${code} before the import finished.`,

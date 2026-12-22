@@ -293,10 +293,16 @@ test('starter test discovery leaves the owned client and recipe suites to their 
     await writeFile(resolve(target, 'test/managed.test.mjs'), "import { test } from 'node:test'; test('managed witness', () => {});");
     const env = { ...processEnv };
     delete env.NODE_TEST_CONTEXT;
-    const discover = () => spawnSync(process.execPath, ['client-unit.mjs', 'test'], { cwd: target, encoding: 'utf8', env });
+    const discover = (...args: string[]) => spawnSync(process.execPath, ['client-unit.mjs', 'test', ...args], { cwd: target, encoding: 'utf8', env });
     const run = discover();
     assert.equal(run.status, 0, run.stderr + run.stdout);
     assert.match(run.stdout, /managed witness/u);
+    await writeFile(resolve(target, 'setup.mjs'), '');
+    for (const option of [['--test-coverage-include', 'server/**'], ['--import', './setup.mjs'], ['-r', './setup.mjs'], ['--test-timeout', '60000']]) {
+      const optioned = discover(...option);
+      assert.equal(optioned.status, 0, option.join(' ') + optioned.stderr + optioned.stdout);
+      assert.match(optioned.stdout, /managed witness/u);
+    }
     await rm(resolve(target, 'test'), { recursive: true });
     const empty = discover();
     assert.equal(empty.status, 0, empty.stderr + empty.stdout);

@@ -308,9 +308,13 @@ function main([task, ...args]) {
   const root = applicationRoot;
   if (task === 'test') {
     // Match Node's default discovery without the client unit and recipe suites, which have their own runners.
+    // Every Node option that can take its value as a separate word, so the value is not read as a test file.
     const valueFlags = ['test-concurrency', 'test-name-pattern', 'test-skip-pattern', 'test-shard', 'test-timeout',
-      'test-reporter', 'test-reporter-destination', 'test-global-setup', 'test-random-seed'];
-    const options = Object.fromEntries(valueFlags.map(flag => [flag, { type: 'string', multiple: true }]));
+      'test-reporter', 'test-reporter-destination', 'test-global-setup', 'test-random-seed', 'test-rerun-failures',
+      'test-isolation', 'experimental-test-isolation', 'experimental-test-tag-filter', 'test-coverage-include', 'test-coverage-exclude',
+      'test-coverage-branches', 'test-coverage-functions', 'test-coverage-lines', 'import', 'require', 'conditions',
+      'env-file', 'env-file-if-exists', 'watch-path', 'watch-kill-signal'];
+    const options = Object.fromEntries(valueFlags.map(flag => [flag, { type: 'string', multiple: true, ...(flag === 'require' ? { short: 'r' } : flag === 'conditions' ? { short: 'C' } : {}) }]));
     const { positionals } = parseArgs({ args, options, allowPositionals: true, strict: false });
     const files = positionals.length ? [] : globSync('**/{test,test/**/*,test-*,*[._-]test}.{js,mjs,cjs,ts,mts,cts}',
       { cwd: root, exclude: ['**/node_modules', 'owned/client', 'owned/adapters/*/*/tests', '.context'] });
