@@ -308,22 +308,16 @@ function main([task, ...args]) {
   const root = applicationRoot;
   if (task === 'test') {
     // Match Node's default discovery without the client unit and recipe suites, which have their own runners.
-    const extension = /\.[cm]?[jt]s$/;
-    // Only a script name selects tests, because Node has many options whose value is a separate word.
-    // These options can take a script name as their value.
-    const scriptFlags = { import: {}, require: { short: 'r' }, loader: {}, 'experimental-loader': {}, 'test-global-setup': {}, 'test-reporter': {},
-      'test-reporter-destination': {}, 'test-rerun-failures': {}, 'test-name-pattern': {}, 'test-skip-pattern': {},
-      'test-coverage-include': {}, 'test-coverage-exclude': {}, 'watch-path': {} };
-    const options = Object.fromEntries(Object.entries(scriptFlags).map(([flag, short]) => [flag, { type: 'string', multiple: true, ...short }]));
-    const selected = parseArgs({ args, options, allowPositionals: true, strict: false }).positionals
-      .some(value => extension.test(value) || globSync(value, { cwd: root }).some(file => extension.test(file)));
-    const files = selected ? [] : globSync('**/{test,test/**/*,test-*,*[._-]test}.{js,mjs,cjs,ts,mts,cts}',
+    const valueFlags = ['test-concurrency', 'test-name-pattern', 'test-skip-pattern', 'test-shard', 'test-timeout',
+      'test-reporter', 'test-reporter-destination', 'test-global-setup', 'test-random-seed'];
+    const options = Object.fromEntries(valueFlags.map(flag => [flag, { type: 'string', multiple: true }]));
+    const { positionals } = parseArgs({ args, options, allowPositionals: true, strict: false });
+    const files = positionals.length ? [] : globSync('**/{test,test/**/*,test-*,*[._-]test}.{js,mjs,cjs,ts,mts,cts}',
       { cwd: root, exclude: ['**/node_modules', 'owned/client', 'owned/adapters/*/*/tests', '.context'] });
-    if (!selected && !files.length) {
-      // Without files Node would discover tests itself, including the excluded suites. An empty program still checks the options.
-      const status = args.length ? run(root, process.execPath, [...args, '--eval', '']) : 0;
-      if (status === 0) process.stdout.write('No application tests found.\n');
-      return status;
+    // Without files Node would discover tests itself, including the excluded suites.
+    if (!args.length && !files.length) {
+      process.stdout.write('No application tests found.\n');
+      return 0;
     }
     return run(root, process.execPath, ['--experimental-strip-types', '--test', ...args, ...files.sort()]);
   }
