@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createInMemoryEmailTransport } from '@openlup/platform/communications';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { pendingBindings } from '../host/bindings.ts';
 import { readHostPolicy } from '../host/content-policy.ts';
 import { buildContentSecurityPolicy, createApplication } from '../host/server.ts';
@@ -341,5 +342,38 @@ test('a provider on a seam this host never calls stops startup and names the sea
       for (const part of [`providerBindings.${option} `, `${file}.`, effect]) assert.ok(diagnostic?.guidance?.fix.includes(part), part);
       return true;
     });
+  }
+});
+
+test('an unused provider is found from the mount alone and from the owned file alone', async t => {
+  const scratch = fileURLToPath(new URL('../.context', import.meta.url));
+  await mkdir(scratch, { recursive: true });
+  const directory = await mkdtemp(join(scratch, 'unused-seams-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  for (const path of ['host', 'shared', 'owned', 'installation']) {
+    await cp(fileURLToPath(new URL(`../${path}`, import.meta.url)), join(directory, path), { recursive: true });
+  }
+  const seams = [
+    ['starter_fulfillment_provider_unused', 'owned/fulfillment-adapter.ts', 'createOwnedFulfillmentRegistry', { fulfillmentAdapters: [{}] }],
+    ['starter_email_provider_unused', 'owned/email-transport.ts', 'createOwnedEmailTransport', { emailTransport: createInMemoryEmailTransport() }],
+    ['starter_invoice_provider_unused', 'owned/invoice-provider.ts', 'createOwnedInvoiceProvider', { invoiceProvider: {} }],
+  ] as const;
+  const compose = async (options?: object) => {
+    const program = `const { composeNativeBindings } = await import('./host/native-composition.ts');
+      const { selectConfiguration } = await import('./owned/store.config.ts');
+      const { createInMemoryEmailTransport } = await import('@openlup/platform/communications');
+      const options = ${JSON.stringify(options ?? {})}; if (options.emailTransport) options.emailTransport = createInMemoryEmailTransport();
+      await composeNativeBindings('postgresql://starter_runtime@127.0.0.1:1/unused', undefined, selectConfiguration(), undefined, undefined, options)
+        .then(() => console.log('composed'), error => console.log(error.message));`;
+    const run = spawnSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '--eval', program], { cwd: directory, encoding: 'utf8' });
+    return run.stdout + run.stderr;
+  };
+  for (const [code, file, factory, options] of seams) {
+    const original = await readFile(join(directory, file), 'utf8');
+    await rm(join(directory, file));
+    assert.match(await compose(options), new RegExp(code, 'u'), `${file} absent`);
+    await writeFile(join(directory, file), `export const ${factory} = () => ({ mode: 'provider' });`);
+    assert.match(await compose(), new RegExp(code, 'u'), `${file} selects a provider`);
+    await writeFile(join(directory, file), original);
   }
 });
