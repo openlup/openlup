@@ -92,6 +92,8 @@ describe('conservative tooling scope', () => {
         'agent-review-derived-inventory',
         'agent-review-derived-reslot-overlap',
         'distribution-cli-proof',
+        'distribution-cli-proof-unit',
+        'distribution-cli-proof-upgrades',
         'distribution-cli-settings',
         'outbox-consumer-proof',
         'package-manifest-policy',

@@ -101,6 +101,7 @@ export const GIT_FIXTURE_SUITES = Object.freeze([
   "scripts/agent-review-derived-reslot-overlap.test.ts",
   "scripts/agent-review-derived-slots.test.ts",
   "scripts/agent-review-derived.test.ts",
+  "scripts/packages/distribution-cli-proof-upgrades.test.ts",
   "scripts/packages/distribution-cli-proof.test.ts",
   "scripts/preflight-integration-cold-api.test.ts",
   "scripts/preflight-integration-settings-cold.test.ts",
