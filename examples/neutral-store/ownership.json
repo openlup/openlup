@@ -167,6 +167,7 @@
     "test/e4-oms.test.ts",
     "browser/e4.spec.ts",
     "host/bindings.ts",
+    "host/return-inspection.ts",
     "host/catalogue-media.ts",
     "host/demonstration-marker.ts",
     "host/catalogue-readiness-jobs.ts",

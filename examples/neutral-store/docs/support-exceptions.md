@@ -110,3 +110,23 @@ reads `payment_order_refund_review_orders()`, which computes a refund balance
 only for orders with refund, dispute or held-group evidence. Activation gaps
 still check purchase-group links for each paid order, so measure read time on
 the store's volume before adopting the query.
+
+### Match a received return to the order
+
+Open the return reference in Returns. Check the original paid position and
+quantity, including the box and line key when present. Record condition on
+receipt. Read stock disposition and movement from the warehouse binding.
+Without a matching read the movement stays unknown. Receiving an item does
+not authorize a payment or end the subscription.
+
+For a partial approval enter the amount in the order currency's minor units.
+Use the Finance reference, owner and deadline on the received case. Compare
+the approved lines, quantities and amount with payment evidence. Keep an
+unmatched or uncertain transfer open. The built-in payment action is limited
+to an eligible whole-order return on a supported rail outside renewal.
+A manual order status is never a payment receipt.
+
+Check tax reversal, correction document, delivery and notice separately in
+the order tools. A settled balance does not prove document delivery. Compare
+the buyer's order settlement after refresh. That balance covers the whole
+order, including refunds for other items.

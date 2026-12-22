@@ -1,3 +1,4 @@
+import { inspectPositions, inspectReturn } from './return-inspection.ts';
 import { decideStock, type ReturnStockBinding } from './return-stock.ts';
 import { mailHistory, sendCopy, type MailTools } from './mail-history.ts';
 import { assignException } from './support-assignments.ts';
@@ -664,16 +665,28 @@ export function composeAdminPortalActions(input: {
     },
 
     'operator.returnInspect': async (payload, context) => {
-      if (!(await requireOp(context))) return refused('operator_required');
+      const actorId = await requireOp(context);
+      if (!actorId) return refused('operator_required');
       const parsed = operatorSchemas.returnInspectInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      const row = (await pool.query(
-        `SELECT id, order_id, status, reason_code, customer_note, admin_note, refund_amount_minor, requested_at, updated_at, public.commerce_return_contents(id) AS contents
-           FROM public.commerce_return_requests WHERE id = $1::uuid`,
-        [parsed.data.returnRef],
-      )).rows[0];
-      if (!row) return refused('starter_return_not_found');
+      const inspection = await inspectReturn(pool, parsed.data.returnRef, Boolean(input.issueReturnRefund));
+      if (!inspection) return refused('starter_return_not_found');
+      const { row, approved, decision } = inspection;
+      let finance = null;
+      if (decision === 'review' || decision === 'request_remaining') {
+        const reference = 'refund:' + row.id;
+        const page = await readExceptions(pool, { scope: { kind: 'order', id: row.order_id }, limit: 1 },
+          context.config.id, actorId, reference).catch(() => null);
+        const item = page?.items.find(i => i.reference === reference);
+        finance = { reference, dueAt: item?.dueAt ?? null,
+          ownerId: item?.assignment?.status === 'assigned' ? item.assignment.ownerId : null };
+      }
       return success({
+        review: {
+          mode: approved ? row.refund_mode : null, approvedBy: approved ? row.decided_by : null,
+          positions: await inspectPositions(input.decideReturnStock, row.id, row.contents, row.positions),
+          decision, finance, refunds: row.refunds ?? [], balance: row.balance ?? null,
+        },
         ...row.contents,
         returnRequestId: String(row.id),
         orderId: String(row.order_id),
@@ -684,7 +697,7 @@ export function composeAdminPortalActions(input: {
         refundAmountMinor: typeof row.refund_amount_minor === 'number' || typeof row.refund_amount_minor === 'string'
           ? Number(row.refund_amount_minor)
           : null,
-        currency: context.config.market.currency,
+        currency: row.currency_code,
         requestedAt: toIso(row.requested_at),
         updatedAt: toIso(row.updated_at),
       });
@@ -724,16 +737,13 @@ export function composeAdminPortalActions(input: {
       const parsed = operatorSchemas.returnIssueRefundInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
       if (!input.issueReturnRefund) return refused('return_refund_settlement_rail_required');
-      const row = (await pool.query(
-        `SELECT id, refund_amount_minor FROM public.commerce_return_requests WHERE id = $1::uuid AND status = 'approved'`,
-        [parsed.data.returnRef],
-      )).rows[0];
-      if (!row) return refused('starter_return_refused');
-      const res = await input.issueReturnRefund({
-        returnRef: String(row.id),
-        reason: parsed.data.reason,
-        ...(parsed.data.amountMinor !== undefined ? { amountMinor: parsed.data.amountMinor } : {}),
-      });
+      const inspection = await inspectReturn(pool, parsed.data.returnRef, true);
+      if (!inspection?.approved) return refused('starter_return_refused');
+      if (parsed.data.amountMinor !== undefined) return refused('return_refund_review_required');
+      if (inspection.replay) return success(inspection.replay, true);
+      if (inspection.decision !== 'request_remaining') return refused('return_refund_review_required');
+      const { row } = inspection;
+      const res = await input.issueReturnRefund({ returnRef: String(row.id), reason: parsed.data.reason });
       return res.ok
         ? success({ returnRequestId: String(row.id), status: res.status, refundedAmountMinor: res.refundedAmountMinor })
         : refused(res.code);
