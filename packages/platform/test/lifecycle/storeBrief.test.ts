@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { checkStoreBrief, storeBriefJsonSchema } from "../../src/lifecycle/index.js";
 
+const storeSchema = z.fromJSONSchema(storeBriefJsonSchema as z.core.JSONSchema.JSONSchema);
 const recheck = "run the check again";
 const folders: string[] = [];
 afterEach(async () => { await Promise.all(folders.splice(0).map(folder => rm(folder, { recursive: true, force: true }))); });
@@ -17,6 +18,11 @@ function png(width: number, height: number) {
   return bytes;
 }
 const jpeg = Buffer.concat([Buffer.from("ffd8ffe000104a46494600010100000100010000ffc0001108012c019003", "hex"), Buffer.alloc(20)]);
+// A Huffman table (C4) whose first bytes would read as 0 by 0 pixels stands before the frame header.
+const jpegWithTable = Buffer.concat([jpeg.subarray(0, 20), Buffer.from("ffc4000900000000000000", "hex"), jpeg.subarray(20)]);
+const webpOf = (kind: string, ...body: number[]) => Buffer.concat([Buffer.from(`RIFF\x20\0\0\0WEBP${kind}\x0a\0\0\0`, "latin1"), Buffer.from(body), Buffer.alloc(16)]);
+const vp8 = (width: number) => webpOf("VP8 ", 0, 0, 0, 0x9d, 1, 0x2a, width & 255, width >> 8, 0x2c, 1);
+const vp8l = (width: number) => webpOf("VP8L", 0x2f, (width - 1) & 255, ((width - 1) >> 8) | 0xc0, 0x4a, 0);
 const webp = Buffer.concat([Buffer.from("RIFF\x20\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0", "latin1"), Buffer.from([0x8f, 1, 0, 0x2b, 1, 0]), Buffer.alloc(8)]);
 function avif(...sizes: [number, number][]) {
   const boxes = sizes.map(([width, height]) => {
@@ -102,8 +108,31 @@ describe("checkStoreBrief accepts", () => {
     expect(report.brief?.shipping).toEqual({ flatMinor: 500 });
   });
 
-  it.each([["JPEG", jpeg], ["WebP", webp], ["AVIF", avif([160, 90], [1600, 900])]])("reads a %s image whatever its name", async (_, bytes) => {
+  it.each([["JPEG", jpeg], ["JPEG with a table first", jpegWithTable], ["WebP", webp], ["lossy WebP", vp8(400)], ["lossless WebP", vp8l(400)], ["AVIF", avif([160, 90], [1600, 900])]])("reads a %s image whatever its name", async (_, bytes) => {
     expect((await check(brief(), { "images/hero.png": bytes })).findings).toEqual([]);
+  });
+});
+
+describe("checkStoreBrief at the limits", () => {
+  it("accepts values at the store's own limits", async () => {
+    const input = brief();
+    input.brand.supportEmail = `${"a".repeat(241)}@shop.example`;
+    input.brand.colors = { ink: "#14231B", paper: "#FFFFFF", accent: "#767676", accentInk: "#FFFFFF", border: "#D9ddd3" };
+    Object.assign(input.products[0], { slug: "a".repeat(80), sku: "A".repeat(80), stock: 0, netWeightG: 1, price: "21474836.47" });
+    Object.assign(input.products[1], { stock: 2_147_483_647, netWeightG: 2_147_483_647 });
+    const report = await check(input);
+    expect(report.findings).toEqual([]);
+    expect(storeSchema.safeParse(input).success).toBe(true);
+  });
+
+  it.each(["UTC", "America/New_York", "America/Toronto", "Etc/GMT", "America/Kentucky/Louisville"])("accepts the time zone %s", async timezone => {
+    expect((await check({ ...brief(), market: { ...brief().market, timezone } })).findings).toEqual([]);
+  });
+
+  it("treats a CSV row of empty cells as blank and still counts it", async () => {
+    const commas = ",".repeat(header.split(",").length - 1);
+    expect((await withCsv(`${header}\n${line()}\n${commas}\n`)).status).toBe("valid");
+    expect(spots(await withCsv(`${header}\n${commas}\n${line({ name: "" })}`))).toEqual([["brief_field_required", "products.csv", 3, "name", "/products/0/name"]]);
   });
 });
 
@@ -124,11 +153,26 @@ const inlineCases: Case[] = [
   ["two addresses", input => { input.brand.supportEmail = "a@b.example,c@d.example"; }, ["brief_email_invalid", "/brand/supportEmail"]],
   ["a short color", input => { input.brand.colors.border = "#ddd"; }, ["brief_color_invalid", "/brand/colors/border"]],
   ["low contrast", input => { input.brand.colors.accentInk = "#2f7b55"; }, ["brief_contrast_low", "/brand/colors/accentInk"]],
+  ["contrast just below the limit", input => { input.brand.colors.paper = "#ffffff"; input.brand.colors.accent = "#777777"; input.brand.colors.accentInk = "#000000"; }, ["brief_contrast_low", "/brand/colors/accent"]],
   ["pale links", input => { input.brand.colors.accent = "#c0d8c8"; input.brand.colors.accentInk = "#000000"; }, ["brief_contrast_low", "/brand/colors/accent"]],
   ["another country", input => { input.market.country = "CA"; }, ["brief_unsupported", "/market/country"]],
   ["another currency", input => { input.market.currency = "EUR"; }, ["brief_unsupported", "/market/currency"]],
   ["a country name", input => { input.market.country = "Canada"; }, ["brief_value_invalid", "/market/country"]],
   ["an unknown time zone", input => { input.market.timezone = "EST5"; }, ["brief_time_zone_invalid", "/market/timezone"]],
+  ...["US/EASTERN", "AMERICA/Toronto", "america/new_york"].map((timezone): Case =>
+    [`the time zone spelling ${timezone}`, input => { input.market.timezone = timezone; }, ["brief_time_zone_invalid", "/market/timezone"]]),
+  ["a long address", input => { input.brand.supportEmail = `${"a".repeat(242)}@shop.example`; }, ["brief_email_invalid", "/brand/supportEmail"]],
+  ["a long SKU", input => { input.products[0].sku = "A".repeat(81); }, ["brief_sku_invalid", "/products/0/sku"]],
+  ["a lower-case SKU", input => { input.products[0].sku = "mag-60"; }, ["brief_sku_invalid", "/products/0/sku"]],
+  ["a long slug", input => { input.products[0].slug = "a".repeat(81); }, ["brief_slug_invalid", "/products/0/slug"]],
+  ["a slug with a capital", input => { input.products[0].slug = "Magnesium"; }, ["brief_slug_invalid", "/products/0/slug"]],
+  ["too much stock", input => { input.products[0].stock = 2_147_483_648; }, ["brief_number_invalid", "/products/0/stock"]],
+  ["a weight of zero", input => { input.products[0].netWeightG = 0; }, ["brief_number_invalid", "/products/0/netWeightG"]],
+  ["too much weight", input => { input.products[0].netWeightG = 2_147_483_648; }, ["brief_number_invalid", "/products/0/netWeightG"]],
+  ["an interval as text, without a second finding for the default", input => { input.plans = { cadencesDays: ["30"], defaultCadenceDays: 30, discountPercent: "10" }; }, ["brief_plan_invalid", "/plans/cadencesDays/0"]],
+  ["a wildcard origin", input => { input.target = { kind: "server", publicOrigin: "https://*.shop.example" }; }, ["brief_origin_invalid", "/target/publicOrigin"]],
+  ...["./images/hero.png", "images//hero.png", "/images/hero.png", "images/hero.png/"].map((image): Case =>
+    [`the path ${image}`, input => { input.brand.hero.image = image; }, ["brief_path_invalid", "/brand/hero/image"]]),
   ["no products", input => { input.products = []; }, ["brief_products_invalid", "/products"]],
   ["too many products", input => { input.products = Array.from({ length: 501 }, (_, index) => product(index)); }, ["brief_products_invalid", "/products"]],
   ["a price as a number", input => { input.products[1].price = 29; }, ["brief_price_invalid", "/products/1/price"]],
@@ -206,6 +250,33 @@ describe("checkStoreBrief refuses", () => {
     expect(fixes).toEqual(["Rename it to supportEmail at /brand/supportEmial.", 'Write "29.5" at /products/0/price.']);
   });
 
+  it("gives an example, not a correction, for an amount it cannot read", async () => {
+    const input = brief();
+    input.products[0].price = "1,299.00"; input.products[1].price = "34,00"; input.plans.discountPercent = "15%";
+    expect((await check(input)).findings.map(finding => finding.fix)).toEqual([
+      'Write an amount such as "29.00" at /products/0/price.', 'Write "34.00" at /products/1/price.', 'Write a percentage such as "10" at /plans/discountPercent.']);
+    expect((await withCsv(`${header}\n${line({ price: "free" })}`)).findings[0]?.fix).toBe("Write an amount such as 29.00 in row 2, column price.");
+  });
+
+  it.each([0, 501])("counts a product list of %i in the file that holds it", async count => {
+    const rows = Array.from({ length: count }, (_, index) => product(index));
+    const csv = [header, ...rows.map((_, index) => line({ slug: `p-${index}`, sku: `P-${index}` }))].join("\n");
+    for (const [file, report] of [
+      ["brief.json", await check({ ...brief(), products: rows })],
+      ["products.csv", await withCsv(csv)],
+      ["products.json", await check({ ...brief(), products: { file: "products.json" } }, { "products.json": JSON.stringify(rows) })],
+    ] as const) {
+      expect(spots(report)).toEqual([["brief_products_invalid", file, null, null, "/products"]]);
+      expect(report.findings[0]?.observed).toBe(`A list of length ${count} is not an accepted product list.`);
+    }
+  });
+
+  it("gives a fix that is right for a file name that is too long", async () => {
+    const input = brief();
+    input.brand.hero.image = `${"long ".repeat(60)}name.png`;
+    expect((await check(input)).findings).toMatchObject([{ code: "brief_file_unreadable", fix: "Use a shorter file name, or check the file's permissions at /brand/hero/image." }]);
+  });
+
   it("reports every problem together and counts those above 100", async () => {
     const rows = Array.from({ length: 120 }, (_, index) => line({ slug: `p-${index}`, sku: `P-${index}`, price: "free" }));
     const report = await check({ ...brief(), market: { ...brief().market, country: "CA" }, products: { file: "products.csv" } }, { "products.csv": [header, ...rows].join("\n") });
@@ -272,10 +343,43 @@ describe("checkStoreBrief refuses", () => {
     expect(JSON.stringify(await check(input))).not.toContain("sk_live");
     expect(JSON.stringify(await check('{"format": sk_live_abc}'))).not.toContain("sk_live");
   });
+
+  it.each(["sk_live_abc", "4f9a8b7c6d5e4f3a2b1c", "0b5e3f0a-1c2d-4e3f-8a9b-0c1d2e3f4a5b", "wJalrXUtnFEMI/K7MDENG/bPxRfiCY"])("hides %s wherever a brief can hold it", async key => {
+    const last = key.split("/").at(-1)!;
+    const seen = async (expected: unknown[], ...input: Parameters<typeof check>) => {
+      const report = await check(...input);
+      expect(spots(report)).toEqual(expected);
+      expect(JSON.stringify(report)).not.toContain(last);
+    };
+    const hidden = "[looks like a key, not shown]";
+    const image = (name: string) => ({ ...brief(), brand: { ...brief().brand, hero: { ...brief().brand.hero, image: name } } });
+    await seen([["brief_file_missing", "brief.json", null, null, "/brand/hero/image"]], image(key));
+    await seen([["brief_image_invalid", "brief.json", null, null, "/brand/hero/image"]], image(key), { [key]: "text" });
+    await seen([["brief_field_unknown", "brief.json", null, null, "/brand"]], { ...brief(), brand: { ...brief().brand, [key]: 1 } });
+    await seen([["brief_field_unknown", "brief.json", null, null, ""]], { ...brief(), [key]: 1 });
+    await seen([["brief_text_invalid", "brief.json", null, null, "/brand/name"]], { ...brief(), brand: { ...brief().brand, name: `${"word ".repeat(11)}\n${key} <b>` } });
+    await seen([["brief_csv_invalid", "products.csv", 1, hidden, "/products"]], { ...brief(), products: { file: "products.csv" } }, { "products.csv": `${header},${key}\n${line()},x` });
+    if (last === key) {
+      await seen([["brief_price_invalid", hidden, 2, "price", "/products/0/price"]], { ...brief(), products: { file: `${key}.csv` } }, { [`${key}.csv`]: `${header}\n${line({ price: "free" })}` });
+    }
+  });
+
+  it.each(["images/magnesium-bottle-front.jpg", "images/daily-magnesium-60-capsules.png", "images/products/2026/magnesium_glycinate_60_capsules.jpg",
+    "images/IMG_20260101_120000.jpg", "images/products/VitaminB12Bottle.jpg", "images/re-usable-bottle.jpg"])("still names the ordinary file %s", async image => {
+    const input = brief();
+    input.brand.hero.image = image;
+    expect((await check(input)).findings[0]?.observed).toBe(`${image} does not exist.`);
+  });
+
+  it("does not cost the other checks of an object when it hides a field name", async () => {
+    const input = brief();
+    input.plans.sk_live_abc = 1; input.plans.defaultCadenceDays = 45;
+    expect(spots(await check(input)).map(([code, , , , pointer]) => [code, pointer])).toEqual([["brief_field_unknown", "/plans"], ["brief_plan_invalid", "/plans/defaultCadenceDays"]]);
+  });
 });
 
 describe("storeBriefJsonSchema", () => {
-  const schema = z.fromJSONSchema(storeBriefJsonSchema as z.core.JSONSchema.JSONSchema);
+  const schema = storeSchema;
   it("accepts the input form and refuses unknown fields and wrong types", () => {
     expect(schema.safeParse(brief()).success).toBe(true);
     expect(schema.safeParse({ ...brief(), products: { file: "products.csv" } }).success).toBe(true);

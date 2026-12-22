@@ -57,13 +57,13 @@ export function hundredths(value: string): number {
   const [whole, fraction = ""] = value.split(".");
   return Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
 }
-function amount(subject: string, code: string, minimum: number, maximum: number, limits: string, example: string) {
+function amount(subject: string, code: string, minimum: number, maximum: number, limits: string, example: string, noun = "an amount") {
   const accepted = (value: string) => MONEY.test(value) && hundredths(value) >= minimum && hundredths(value) <= maximum;
   return field(z.string().regex(MONEY).refine(accepted), code, subject,
     `${limits} It is text with a dot and at most two decimal places.`,
     (value, quote) => {
       const tidy = String(value).trim().replace(/^\$\s*|\s*USD$/gu, "").replace(/^([0-9]+),([0-9]{1,2})$/u, "$1.$2");
-      return `Write ${quote}${accepted(tidy) ? tidy : example}${quote}`;
+      return accepted(tidy) ? `Write ${quote}${tidy}${quote}` : `Write ${noun} such as ${quote}${example}${quote}`;
     });
 }
 
@@ -86,7 +86,7 @@ const path = field(
   "Files are local and stay inside the folder of the brief. Links, absolute paths, backslashes and .. are refused.",
   "Copy the file into the brief's folder and write its relative path, for example images/hero.jpg");
 
-const color = pattern(/^#[0-9a-f]{6}$/iu, "brief_color_invalid", "a color", "A color is # and six hexadecimal digits.", "Write a color such as #1f6b45");
+const color = pattern(/^#[0-9A-Fa-f]{6}$/u, "brief_color_invalid", "a color", "A color is # and six hexadecimal digits.", "Write a color such as #1f6b45");
 
 const providerName = field(
   // At most three digits and no key prefix: a secret pasted here must not pass as a name.
@@ -97,6 +97,7 @@ const providerName = field(
 
 function isTimeZone(value: string): boolean {
   if (!/^(?:UTC|[A-Z][A-Za-z0-9_+-]*(?:\/[A-Z][A-Za-z0-9_+-]*)+)$/u.test(value)) return false;
+  if (value !== "UTC" && value.split("/").some(segment => /^[A-Z]{4,}$/u.test(segment))) return false;
   try {
     const { timeZone } = new Intl.DateTimeFormat("en-US", { timeZone: value }).resolvedOptions();
     return timeZone === value || timeZone.toLowerCase() !== value.toLowerCase();
@@ -104,7 +105,7 @@ function isTimeZone(value: string): boolean {
 }
 
 function isHttpsOrigin(value: string): boolean {
-  try { return value.length <= 256 && new URL(value).protocol === "https:" && new URL(value).origin === value && !new URL(value).hostname.endsWith("."); }
+  try { return value.length <= 256 && !value.includes("*") && new URL(value).protocol === "https:" && new URL(value).origin === value && !new URL(value).hostname.endsWith("."); }
   catch { return false; }
 }
 
@@ -160,7 +161,7 @@ export const briefSchema = z.strictObject({
     cadencesDays: field(z.array(cadence()).min(1).refine(days => new Set(days).size === days.length), "brief_plan_invalid", "a list of delivery intervals",
       "Plans need at least one interval in days, each listed once.", "List each interval once, for example [30, 60]"),
     defaultCadenceDays: cadence(),
-    discountPercent: amount("a discount", "brief_plan_invalid", 0, 9_999, "A discount is a percentage from 0 to 99.99.", "10"),
+    discountPercent: amount("a discount", "brief_plan_invalid", 0, 9_999, "A discount is a percentage from 0 to 99.99.", "10", "a percentage"),
   }).transform(({ discountPercent, ...rest }) => ({ ...rest, discountBps: hundredths(discountPercent) })).optional(),
   shipping: z.strictObject({
     flat: amount("a shipping price", "brief_price_invalid", 0, MAX_MINOR, "A shipping price is zero or more.", "5.00"),

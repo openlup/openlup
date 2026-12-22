@@ -23,7 +23,7 @@ export async function readInput(folder: string, name: string, followLinks = fals
     const reason = (error as NodeJS.ErrnoException).code;
     return reason === "ENOENT" || reason === "ENOTDIR"
       ? problem("brief_file_missing", `${name} does not exist.`, "The named file must exist next to the brief.", "Add the file or correct its name")
-      : problem("brief_file_unreadable", `${name} cannot be read (${reason ?? "unknown error"}).`, "The operating system refused to read the file.", "Check the file's permissions");
+      : problem("brief_file_unreadable", `${name} cannot be read (${reason ?? "unknown error"}).`, "The operating system refused to read the file.", "Use a shorter file name, or check the file's permissions");
   }
 }
 

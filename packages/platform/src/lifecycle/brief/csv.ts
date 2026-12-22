@@ -1,7 +1,7 @@
 export type CsvRecord = { row: number; cells: string[] };
 export type CsvProblem = { row: number; observed: string; fix: string };
 
-/** Reads RFC 4180 records. Rows count from 1 and include blank ones, as a spreadsheet shows them. */
+/** Reads RFC 4180 records. Rows count from 1 and include blank ones, as a spreadsheet shows them. A row of empty cells is blank. */
 export function parseCsv(text: string): { records: CsvRecord[] } | { problem: CsvProblem } {
   const records: CsvRecord[] = [];
   let cells: string[] = [];
@@ -32,7 +32,7 @@ export function parseCsv(text: string): { records: CsvRecord[] } | { problem: Cs
       if (at < text.length) continue;
       cells.push("");
     }
-    if (cells.length > 1 || cells[0] !== "") records.push({ row, cells });
+    if (cells.some(cell => cell !== "")) records.push({ row, cells });
     at += text.startsWith("\r\n", at) ? 2 : 1;
     cells = [];
     row += 1;

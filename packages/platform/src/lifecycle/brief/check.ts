@@ -17,13 +17,23 @@ const isObject = (value: unknown): value is Json => typeof value === "object" &&
 const pointerOf = (path: Path) => path.map(part => `/${String(part).replaceAll("~", "~0").replaceAll("/", "~1")}`).join("");
 const valueAt = (root: unknown, path: Path) => path.reduce<unknown>((value, key) => (value as Json | undefined)?.[key as string], root);
 
-/** Shows a refused value, but never one that could be a secret. */
+/** Tells whether a word looks like a key: a known prefix, a UUID, or a long run of mixed characters. */
+function looksLikeKey(word: string): boolean {
+  if (/(?:^|[^a-z])(?:(?:sk|pk|rk|whsec)[_-]|re_)|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/iu.test(word)) return true;
+  // Slashes and underscores also join the ordinary words of a file name, so such a run needs more evidence.
+  const isFileName = /\.[a-z]{3,4}"?$/iu.test(word);
+  return (word.match(/[A-Za-z0-9+/_=]{20,}/gu) ?? []).some(run => run.split(/[/_]/u).some(part => part.length >= 20 && /[0-9]/u.test(part))
+    || (!isFileName && /[a-z]/u.test(run) && /[A-Z]/u.test(run) && /[A-Za-z][0-9]+[A-Za-z]/u.test(run)));
+}
+const hideKeys = (text: string) => text.replace(/\S+/gu, word => looksLikeKey(word) ? "[looks like a key, not shown]" : word);
+
+/** Shows a refused value. Keys are hidden before the cut, because part of a key no longer looks like one. */
 function show(value: unknown): string {
-  if (Array.isArray(value)) return "This list";
+  if (Array.isArray(value)) return `A list of length ${value.length}`;
   if (isObject(value)) return "This object";
   if (typeof value !== "string") return String(value);
-  if (/(?:^|[^a-z])(?:sk|pk|rk|re|whsec)[_-]/iu.test(value) || /(?=[^\s]*[0-9])[A-Za-z0-9+/_=]{20,}/u.test(value)) return "A value that looks like a key (not shown)";
-  return JSON.stringify(value.length > 60 ? `${value.slice(0, 60)}…` : value);
+  const safe = hideKeys(value);
+  return JSON.stringify(safe.length > 60 ? `${safe.slice(0, 60)}…` : safe);
 }
 
 function distance(left: string, right: string): number {
@@ -69,17 +79,18 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
   const findings: StoreBriefFinding[] = [];
   const failed = new Set<string>();
 
+  /** The only way to report a problem, so that no finding can show a key. */
   function add(path: Path, problem: FileProblem, place?: Place) {
-    const pointer = pointerOf(path);
-    failed.add(pointer);
+    failed.add(pointerOf(path));
+    const pointer = pointerOf(looksLikeKey(String(path.at(-1))) ? path.slice(0, -1) : path);
     const row = csvRows && path[0] === "products" ? csvRows[path[1] as number] : undefined;
     const at = place ?? (row === undefined ? undefined
       : { row, column: productColumns.find(column => column.key === path[2])?.name ?? null });
     const where = at ? ` in row ${at.row}${at.column === null ? "" : `, column ${at.column}`}` : pointer && ` at ${pointer}`;
     findings.push({
       code: problem.code, severity: "error",
-      location: { file: at || path[0] === "products" && path.length > 1 ? productsFile : briefFile, row: at?.row ?? null, column: at?.column ?? null, pointer },
-      observed: problem.observed, cause: problem.cause, fix: `${problem.fix}${where}.`, recheck,
+      location: { file: hideKeys(path[0] === "products" ? productsFile : briefFile), row: at?.row ?? null, column: at?.column == null ? null : hideKeys(at.column), pointer },
+      observed: hideKeys(problem.observed), cause: problem.cause, fix: `${hideKeys(problem.fix + where)}.`, recheck,
     });
   }
 
@@ -89,8 +100,7 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
       const { rule, keys } = describeField(schema, issue.path);
       if (issue.code === "unrecognized_keys") {
         for (const key of issue.keys) {
-          const name = show(key);
-          add([...path, key], { code: "brief_field_unknown", observed: `${name} is not a known field.`, cause: "Unknown fields are refused, so a typing error cannot be ignored.", fix: suggest(key, keys) });
+          add([...path, key], { code: "brief_field_unknown", observed: `${show(key)} is not a known field.`, cause: "Unknown fields are refused, so a typing error cannot be ignored.", fix: suggest(key, keys) });
         }
         continue;
       }
@@ -212,7 +222,7 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
     const plans = get<Json>("plans");
     const days = get<number[]>("plans", "cadencesDays");
     const usual = get<number>("plans", "defaultCadenceDays");
-    if (days && usual !== undefined && !days.includes(usual)) {
+    if (days?.every((_, index) => get("plans", "cadencesDays", index) !== undefined) && usual !== undefined && !days.includes(usual)) {
       add(["plans", "defaultCadenceDays"], { code: "brief_plan_invalid", observed: `${usual} is not in cadencesDays.`, cause: "The default interval is one of the offered intervals.", fix: `Write one of ${days.join(", ")}` });
     }
     const kind = get<string>("target", "kind");

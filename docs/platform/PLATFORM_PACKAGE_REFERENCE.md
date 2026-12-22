@@ -4659,9 +4659,11 @@ console.log(JSON.stringify(report));
   inline and amounts in minor units. A `refused` report lists up to 100 findings
   and counts the rest. Each finding has a `code`, the file, a JSON pointer, the
   row and column for CSV, and the observed value, cause, fix and recheck. CSV
-  rows count the header as row 1.
+  rows count the header as row 1. Rows of empty cells are skipped but counted.
 - **Secrets.** A brief holds provider names, never keys. A value that looks like
-  a key is not repeated in the report.
+  a key, such as a long token or a UUID, is not repeated in the report. This also
+  holds for a file, field or column name. For such a field name, the pointer gives
+  the object that holds the field.
 
 ### Storefront test-support entry
 
