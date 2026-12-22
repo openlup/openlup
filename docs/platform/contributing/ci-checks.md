@@ -349,7 +349,7 @@ See [Test scope and diagnostics](testing.md#test-scope-and-diagnostics) for sele
 sharding, discovery and test-author guidance.
 
 The required `install-proof` context checks the cold pack, `install-packages`,
-`install-starter`, `install-fixture` and all `install-browser` shards. On an ordinary run it
+`install-starter`, both `install-fixture` parts and all `install-browser` shards. On an ordinary run it
 requires success from each dependency. `install-starter` may skip when
 `run_package_gates` is explicitly `false`, and both browser proofs may skip when
 `run_browser` is explicitly `false`. On main pushes and merge groups, `reuse-gate`
@@ -403,11 +403,16 @@ job, retained for one day; private browser output is never uploaded. Each shard
 verifies all manifest hashes, the package inventory and the exact checkout commit
 before installing, then checks installed-package confinement. The zero-based
 `--groups` selections are `0`, `10`, `1`, `2,4`, `3,5`, `6`, `7,8` and `9`, covering every group once.
-The separate `install-fixture` job extracts the starter from the same verified
-candidate set and runs `proof:fixture` without PostgreSQL. It installs the
-Chromium headless shell and records install, browser download, type-check,
-build, host start, browser and verdict times in the contributor CI log. Its
-proof command has a fifteen-minute timeout within the 20-minute job limit.
+The separate `install-fixture` matrix extracts the starter from the same verified
+candidate set and runs without PostgreSQL across two parallel parts selected with
+`--fixture-part` (`managed` and `owned`; omitting `--fixture-part` runs `all`
+locally). `managed` runs the incomplete-lock refusal, application-client proof,
+ordinary `proof:fixture` readiness, named fixture states and owned exclusive
+review. `owned` runs the scaffold live preview and fixture proof plus the owned
+fixture checkout and retained-verdict proof. Each part installs the Chromium
+headless shell and records install, browser download, type-check, build, host
+start, browser and verdict times in the contributor CI log. Its proof command
+has a fifteen-minute timeout within the 20-minute job limit.
 Each shard acquires an isolated disposable
 PostgreSQL 16 per configuration through the shared test helper and `test-postgres`
 inventory pin. The package job's PostgreSQL 17 service retains its package proofs. The runner

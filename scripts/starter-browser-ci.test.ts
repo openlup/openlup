@@ -12,7 +12,7 @@ import { EventEmitter, once } from 'node:events';
 import { createHash } from 'node:crypto';
 import type { JSONReport, JSONReportSuite } from '@playwright/test/reporter';
 import pg from 'pg';
-import { assertCanaryImage, assertCommerceExpectations, assertDatabaseAccountCatalogueContracts, assertDatabaseQuoteParity, acquireStarterPostgres, browserArguments, browserReportName, classifyTestFailure, failedTestSummaries, formatFailedTests, reportFailedTests, formatTestDurations, reportTestDurations, testDurationSummaries, starterBrowserFailure, browserContainerArguments, canaryPurchasePattern, capturePrivateValues, catalogueUpgradeGroupIndex, parseArguments, resolveBrowserImage, runStarterImageCanary, runBrowserGroups, runCatalogueUpgrade, scanPrivateOutput, withCleanup, withConnectionCleanup, writeBrowserFixtures, watchStarterHost } from './starter-browser-ci.mjs';
+import { assertCanaryImage, assertCommerceExpectations, assertDatabaseAccountCatalogueContracts, assertDatabaseQuoteParity, acquireStarterPostgres, browserArguments, browserReportName, classifyTestFailure, failedTestSummaries, formatFailedTests, reportFailedTests, formatTestDurations, reportTestDurations, testDurationSummaries, starterBrowserFailure, browserContainerArguments, canaryPurchasePattern, capturePrivateValues, catalogueUpgradeGroupIndex, FIXTURE_PART_PHASES, FIXTURE_PARTS, parseArguments, resolveBrowserImage, runStarterImageCanary, runBrowserGroups, runCatalogueUpgrade, scanPrivateOutput, withCleanup, withConnectionCleanup, writeBrowserFixtures, watchStarterHost } from './starter-browser-ci.mjs';
 import { assertScaffoldVerdictBinding, assertMixedPurchaseEvidence, browserDatabaseArgs, mixedPurchaseSelection, ownedExclusiveReviewTests, prepareMixedPurchase, proveRetainedFixtureHistory, proveScaffoldFixture, readInstalledFixtureCatalogue, runFixtureStateWitness, runRequiredBrowserWitness, scaffoldBrowserTitles } from './starter-browser-ci.mjs';
 import { imageReference, readCiImage } from './ci-image-pull.mjs';
 import { decideBrowserGroupRetry, defaultRetryBudgetMs, runBrowserGroups as runBrowserGroupsWithRetry, starterBrowserRetryBudgetMs, withCleanup as withGroupCleanup } from './starter-browser-ci.mjs';
@@ -676,9 +676,43 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
     expect(parseArguments([...args.slice(2), ...args.slice(0, 2)])).toEqual(parseArguments(args));
   });
   it('selects fixture proof without accepting database selection or an image override', () => {
-    expect(parseArguments([...args, '--tier', 'fixture']).tier).toBe('fixture');
+    expect(parseArguments([...args, '--tier', 'fixture'])).toMatchObject({ tier: 'fixture', fixturePart: 'all' });
+    for (const part of ['all', ...FIXTURE_PARTS]) {
+      expect(parseArguments([...args, '--tier', 'fixture', '--fixture-part', part])).toMatchObject({ tier: 'fixture', fixturePart: part });
+    }
     for (const option of [['--groups', '2'], ['--local-image', 'image']])
       expect(() => parseArguments([...args, '--tier', 'fixture', ...option])).toThrow('starter_browser_arguments_invalid');
+    for (const invalid of [
+      [...args, '--fixture-part', 'managed'],
+      [...args, '--groups', '0', '--fixture-part', 'managed'],
+      [...args, '--tier', 'fixture', '--fixture-part'],
+      [...args, '--tier', 'fixture', '--fixture-part', ''],
+      [...args, '--tier', 'fixture', '--fixture-part', 'unknown'],
+      [...args, '--tier', 'fixture', '--fixture-part', 'managed,owned'],
+      [...args, '--tier', 'fixture', '--fixture-part', 'MANAGED'],
+      [...args, '--tier', 'fixture', '--fixture-part', 'managed', '--fixture-part', 'owned'],
+    ]) {
+      expect(() => parseArguments(invalid)).toThrow('starter_browser_arguments_invalid');
+    }
+  });
+  it('partitions fixture phases across FIXTURE_PARTS without dropping or duplicating any proof', () => {
+    expect(FIXTURE_PARTS).toEqual(['managed', 'owned']);
+    const expectedAll = [
+      'incomplete_lock',
+      'application_client',
+      'fixture_proof',
+      'fixture_states',
+      'owned_exclusive_review',
+      'scaffold_fixture_proof',
+      'owned_fixture_checkout',
+    ];
+    const combined = FIXTURE_PARTS.flatMap(part => FIXTURE_PART_PHASES[part]);
+    expect(new Set(combined).size).toBe(combined.length);
+    expect([...combined].sort()).toEqual([...expectedAll].sort());
+    const source = readFileSync('scripts/starter-browser-ci.mjs', 'utf8');
+    for (const phase of expectedAll) {
+      expect(source).toContain(`fixturePhases.has('${phase}')`);
+    }
   });
   it('skips the database catalogue upgrade after fixture proof', async () => {
     const prove = vi.fn();
@@ -972,8 +1006,13 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
     const database = install.indexOf(' --groups "$BROWSER_GROUPS"');
     expect(database).toBeGreaterThan(registryLogin);
     expect(install).not.toContain(' --tier fixture');
-    expect(fixture).toContain(' --tier fixture');
-    expect(fixture).not.toMatch(/docker login|--groups|matrix\./u);
+    expect(fixture).toContain(' --tier fixture --fixture-part "$FIXTURE_PART"');
+    expect(fixture).not.toMatch(/docker login|--groups/u);
+    expect(fixture).toContain('name: install-fixture (${{ matrix.part }})');
+    expect(fixture).toContain('fail-fast: false');
+    expect(fixture).toContain('FIXTURE_PART: ${{ matrix.part }}');
+    const fixtureParts = fixture.match(/part: \[(.*)\]/u)![1]!.split(', ').map(part => part.trim());
+    expect(fixtureParts).toEqual([...FIXTURE_PARTS]);
     const shards = install.match(/groups: \[(.*)\]/u)![1]!.replaceAll("'", '').split(', ');
     const groups = shards.flatMap(shard => parseArguments([...args, '--groups', shard]).groups!);
     expect(groups.filter(index => index === catalogueUpgradeGroupIndex)).toHaveLength(1);

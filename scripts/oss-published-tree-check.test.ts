@@ -894,7 +894,10 @@ describe("complete public CI", () => {
     expect(outsideRipgrep).toContain('test "$(command -v rg)" = "$RUNNER_TEMP/ripgrep/rg"');
     expect(browser).toContain('--manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --groups "$BROWSER_GROUPS"');
     expect(browser).not.toContain("--tier fixture");
-    expect(workflowCommands(fixture).at(-1)).toBe('node --experimental-strip-types scripts/starter-browser-ci.mjs --manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --tier fixture');
+    expect(fixture).toContain("name: install-fixture (${{ matrix.part }})\n");
+    expect(fixture).toContain("    strategy:\n      fail-fast: false\n      matrix:\n        part: [managed, owned]\n");
+    expect(fixture).toContain("          FIXTURE_PART: ${{ matrix.part }}\n");
+    expect(workflowCommands(fixture).at(-1)).toBe('node --experimental-strip-types scripts/starter-browser-ci.mjs --manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --tier fixture --fixture-part "$FIXTURE_PART"');
   });
   it("runs package proof, root shards and database diagnostics independently", () => {
     expect(workflowJob("test-prep")).toContain("    needs: [reuse-gate, scope-gate]\n");
