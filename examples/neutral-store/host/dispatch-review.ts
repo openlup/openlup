@@ -10,7 +10,8 @@ export async function inspectDispatch(db: { query: Pool['query'] }, order: {
 }) {
   await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
   const { rows } = await db.query(`SELECT o.status, clock_timestamp() AS now, s.id, s.status AS shipment_status,
-    s.port_key, s.provider_type, ARRAY(SELECT h.id FROM public.commerce_order_holds h
+    s.handed_over_at IS NOT NULL AS handed_over, s.port_key, s.provider_type,
+    ARRAY(SELECT h.id FROM public.commerce_order_holds h
       WHERE h.order_id=o.id AND h.status='active') AS holds
     FROM public.commerce_orders o LEFT JOIN public.fulfillment_shipments s ON s.order_id=o.id
       AND NOT EXISTS (SELECT FROM public.fulfillment_shipments n WHERE n.replaces_shipment_id=s.id)
@@ -28,10 +29,10 @@ export async function inspectDispatch(db: { query: Pool['query'] }, order: {
   const facts = await port.readRecoveryInputs({ ...criteria, orderIds: [order.orderId], limit: 1 });
   if (facts.orders.length !== 1 || (current.id && !facts.fulfillmentOrders.some(row => row.id === current.id)))
     return { route: 'refresh' };
-  // Manual handoff records the parcel status without creating a dispatch reference.
+  // A tracking exception can follow either a label or a manual handoff. Only the latter records handed_over_at.
   const ref = facts.dispatchRefs?.find(row => row.fulfillment_order_id === current.id);
   const tracking = ref?.id ? { route: 'track', dispatchRefId: ref.id } : { route: 'track' };
-  if (['handed_over', 'in_transit', 'delivered'].includes(current.shipment_status)) return tracking;
+  if (current.handed_over || ['handed_over', 'in_transit', 'delivered'].includes(current.shipment_status)) return tracking;
   const candidate = collectPaidFulfillmentRecoveryCandidates({ ...facts, ...criteria, providerRef }).candidates
     .find(row => row.fulfillmentOrderId === current.id);
   if (!candidate) return ref ? tracking : { route: 'inspect' };

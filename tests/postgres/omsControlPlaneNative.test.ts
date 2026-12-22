@@ -795,12 +795,12 @@ it("separates local fulfillment work from an unknown dispatch and preserves the 
     .toEqual([{ status: "discarded" }]);
 });
 
-it("tracks a manual handoff without treating the label alone as dispatch", async () => {
+async function labelledManualShipment() {
   const act = adminActions(), orderId = await order({}, "paid"), actorUserId = randomUUID();
   await moneyFact(orderId, "settled");
   const fulfillmentOrderId = randomUUID(), providerTrackingId = randomUUID();
   await owner.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)", [actorUserId, actorUserId + "@example.invalid"]);
-  await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type) VALUES('manual-port','3pl')");
+  await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type) VALUES('manual-port','3pl') ON CONFLICT (port_key) DO NOTHING");
   await owner.query(`INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,create_idempotency_key)
     VALUES($1,$2,'manual-port','3pl',$3)`, [fulfillmentOrderId, orderId, randomUUID()]);
   const commands = createPostgresFulfillmentShipmentCommandPort(runtime);
@@ -812,6 +812,25 @@ it("tracks a manual handoff without treating the label alone as dispatch", async
   await commands.recordCommerceFulfillmentLabel({ idempotencyKey: randomUUID(), fulfillmentOrderId, actorUserId,
     providerKind: "carrier-a", providerTrackingId, labelUrl: "https://labels.example.invalid/unit",
     deliveryEstimateDays: 3, rawProviderPayload: {}, metadata: {} });
+  return { commands, read, fulfillmentOrderId, actorUserId, providerTrackingId };
+}
+
+it.each([
+  { handoff: false, route: "inspect" },
+  { handoff: true, route: "track" },
+])("routes a tracking exception to $route when manual handoff is $handoff", async ({ handoff, route }) => {
+  const { commands, read, fulfillmentOrderId, actorUserId, providerTrackingId } = await labelledManualShipment();
+  if (handoff) await commands.handOffCommerceFulfillmentOrder({ idempotencyKey: randomUUID(), fulfillmentOrderId, actorUserId });
+  await commands.recordCommerceFulfillmentTrackingEvent({ idempotencyKey: randomUUID(), fulfillmentOrderId, actorUserId,
+    status: "exception", providerTrackingId });
+  const detail = await read();
+  expect(detail.fulfillment).toMatchObject({ fulfillmentOrderId, status: "exception",
+    trackingReferences: [{ trackingNumber: providerTrackingId }] });
+  expect(detail.dispatch).toEqual({ route });
+});
+
+it("tracks a manual handoff without treating the label alone as dispatch", async () => {
+  const { commands, read, fulfillmentOrderId, actorUserId, providerTrackingId } = await labelledManualShipment();
   const labelled = await read();
   expect(labelled.dispatch).toEqual({ route: "inspect" });
   await commands.handOffCommerceFulfillmentOrder({ idempotencyKey: randomUUID(), fulfillmentOrderId, actorUserId });
