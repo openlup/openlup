@@ -452,6 +452,7 @@
     "test/application-client.proof.mjs",
     "test/changed-store.test.ts",
     "test/extract.test.ts",
+    "test/fixtures/changed-store.ts",
     "test/fixtures/changed-store/market.config.ts.txt",
     "test/fixtures/changed-store/quote.config.ts.txt",
     "test/fixtures/changed-store/store.config.ts.txt",
