@@ -1,0 +1,289 @@
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import { checkStoreBrief, storeBriefJsonSchema } from "../../src/lifecycle/index.js";
+
+const recheck = "run the check again";
+const folders: string[] = [];
+afterEach(async () => { await Promise.all(folders.splice(0).map(folder => rm(folder, { recursive: true, force: true }))); });
+
+function png(width: number, height: number) {
+  const bytes = Buffer.alloc(40);
+  Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").copy(bytes);
+  bytes.writeUInt32BE(width, 16);
+  bytes.writeUInt32BE(height, 20);
+  return bytes;
+}
+const jpeg = Buffer.concat([Buffer.from("ffd8ffe000104a46494600010100000100010000ffc0001108012c019003", "hex"), Buffer.alloc(20)]);
+const webp = Buffer.concat([Buffer.from("RIFF\x20\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0", "latin1"), Buffer.from([0x8f, 1, 0, 0x2b, 1, 0]), Buffer.alloc(8)]);
+function avif(...sizes: [number, number][]) {
+  const boxes = sizes.map(([width, height]) => {
+    const box = Buffer.alloc(20);
+    box.writeUInt32BE(20, 0); box.write("ispe", 4, "latin1"); box.writeUInt32BE(width, 12); box.writeUInt32BE(height, 16);
+    return box;
+  });
+  const head = Buffer.alloc(12);
+  head.writeUInt32BE(12 + 20 * sizes.length, 0); head.write("meta", 4, "latin1");
+  return Buffer.concat([Buffer.from("\0\0\0\x14ftypavif\0\0\0\0mif1", "latin1"), head, ...boxes]);
+}
+
+const product = (index = 1): Record<string, unknown> => ({
+  slug: `product-${index}`, sku: `P-${index}`, name: "Magnesium", description: "Magnesium glycinate", details: "Take two with food",
+  contents: "60 capsules", price: "29.00", subscribable: true, stock: 120, netWeightG: 90,
+});
+const brief = (): any => ({ // eslint-disable-line @typescript-eslint/no-explicit-any -- cases break single fields of plain JSON
+  format: "openlup.brief/v1",
+  store: { id: "northleaf", mode: "test_store" },
+  brand: {
+    name: "Northleaf", strapline: "Daily supplements, delivered", description: "Simple daily supplements.", supportEmail: "help@northleaf.example",
+    colors: { ink: "#14231b", paper: "#fbfaf6", accent: "#1f6b45", accentInk: "#ffffff", border: "#d9ddd3" },
+    hero: { image: "images/hero.png", alt: "Three bottles", title: "Feel steady", body: "Pick a routine." },
+  },
+  market: { country: "US", currency: "USD", locale: "en", timezone: "America/New_York" },
+  products: [product(1), product(2)],
+  plans: { cadencesDays: [30, 60], defaultCadenceDays: 30, discountPercent: "10" },
+  shipping: { flat: "5.00", freeFrom: "50" },
+  tax: { mode: "not_calculated_test_only" },
+  providers: { payments: "simulator", email: "capture", tax: "none", shipping: "manual" },
+  target: { kind: "local" },
+});
+const header = "slug,sku,name,description,details,contents,price,subscribable,stock,net_weight_g,gtin,image,image_alt,warning";
+const line = (values: Partial<Record<string, string>> = {}) => header.split(",").map(name => values[name]
+  ?? ({ slug: "magnesium", sku: "MAG-60", name: "Magnesium", description: "Text", details: "Text", contents: "60", price: "29.00", subscribable: "true", stock: "120", net_weight_g: "90" } as Record<string, string>)[name] ?? "").join(",");
+
+async function check(input: unknown, files: Record<string, string | Buffer> = {}, prepare?: (folder: string) => Promise<unknown>) {
+  const folder = await mkdtemp(join(tmpdir(), "store-brief-"));
+  folders.push(folder);
+  const all = { "images/hero.png": png(1200, 600), "brief.json": typeof input === "string" || Buffer.isBuffer(input) ? input : JSON.stringify(input), ...files };
+  for (const [name, content] of Object.entries(all)) {
+    await mkdir(dirname(join(folder, name)), { recursive: true });
+    await writeFile(join(folder, name), content);
+  }
+  await prepare?.(folder);
+  return checkStoreBrief({ briefPath: join(folder, "brief.json"), recheck });
+}
+const withCsv = (text: string | Buffer, files = {}) => check({ ...brief(), products: { file: "products.csv" } }, { "products.csv": text, ...files });
+const spots = (report: Awaited<ReturnType<typeof check>>) => report.findings.map(({ code, location }) =>
+  [code, location.file, location.row, location.column, location.pointer]);
+
+describe("checkStoreBrief accepts", () => {
+  it("returns the same normal form for inline, JSON and CSV products", async () => {
+    const rows = [
+      { ...product(1), gtin: "4006381333931", image: "images/hero.png", imageAlt: "Bottle, front", warning: "Contains \"soy\"" },
+      { ...product(2), subscribable: false },
+    ];
+    const csv = `\ufeff${header}\r\n${line({ slug: "product-1", sku: "P-1", description: "Magnesium glycinate", details: "Take two with food", contents: "60 capsules",
+      gtin: "4006381333931", image: "images/hero.png", image_alt: '"Bottle, front"', warning: '"Contains ""soy"""' })}\r\n${line({
+      slug: "product-2", sku: "P-2", description: "Magnesium glycinate", details: "Take two with food", contents: "60 capsules", subscribable: "FALSE" })}\r\n`;
+    const inline = await check({ ...brief(), products: rows });
+    const json = await check({ ...brief(), products: { file: "data/products.json" } }, { "data/products.json": JSON.stringify(rows) });
+    expect(inline.findings).toEqual([]);
+    expect(json).toEqual(inline);
+    expect(await withCsv(csv)).toEqual(inline);
+    expect(inline.brief).toMatchObject({
+      products: [{ sku: "P-1", priceMinor: 2900, warning: 'Contains "soy"' }, { sku: "P-2", subscribable: false }],
+      plans: { cadencesDays: [30, 60], defaultCadenceDays: 30, discountBps: 1000 },
+      shipping: { flatMinor: 500, freeFromMinor: 5000 },
+    });
+    expect(inline.brief?.products[0]).not.toHaveProperty("price");
+    expect(inline.brief?.products[1]).not.toHaveProperty("gtin");
+  });
+
+  it("fills in the store mode and allows a brief without plans, images or free shipping", async () => {
+    const input = brief();
+    delete input.store.mode; delete input.plans; delete input.brand.hero.image; delete input.shipping.freeFrom;
+    input.products = [{ ...product(), subscribable: false }];
+    input.target = { kind: "server", publicOrigin: "https://shop.example" };
+    const report = await check(input);
+    expect(report.findings).toEqual([]);
+    expect(report.brief?.store.mode).toBe("test_store");
+    expect(report.brief?.shipping).toEqual({ flatMinor: 500 });
+  });
+
+  it.each([["JPEG", jpeg], ["WebP", webp], ["AVIF", avif([160, 90], [1600, 900])]])("reads a %s image whatever its name", async (_, bytes) => {
+    expect((await check(brief(), { "images/hero.png": bytes })).findings).toEqual([]);
+  });
+});
+
+type Case = [name: string, change: (input: any) => void, ...expected: [code: string, pointer: string][]]; // eslint-disable-line @typescript-eslint/no-explicit-any -- as above
+const inlineCases: Case[] = [
+  ["another format", input => { input.format = "openlup.brief/v2"; input.store = 1; }, ["brief_format_unsupported", "/format"]],
+  ["no format", input => { delete input.format; }, ["brief_field_required", "/format"]],
+  ["an unknown field", input => { input.brand.supportEmial = "x"; }, ["brief_field_unknown", "/brand/supportEmial"]],
+  ["an unknown field with a slash", input => { input["a/b~c"] = 1; }, ["brief_field_unknown", "/a~1b~0c"]],
+  ["a missing section", input => { delete input.shipping; }, ["brief_field_required", "/shipping"]],
+  ["a section of the wrong type", input => { input.brand = "Northleaf"; }, ["brief_type_invalid", "/brand"]],
+  ["a store id with a capital", input => { input.store.id = "Northleaf"; }, ["brief_store_id_invalid", "/store/id"]],
+  ["a store id that the starter refuses", input => { input.store.id = "north--leaf"; }, ["brief_store_id_invalid", "/store/id"]],
+  ["live mode", input => { input.store.mode = "live"; }, ["brief_unsupported", "/store/mode"]],
+  ["an unknown mode", input => { input.store.mode = "prod"; }, ["brief_value_invalid", "/store/mode"]],
+  ["HTML in text", input => { input.brand.name = "<b>North</b>"; }, ["brief_text_invalid", "/brand/name"]],
+  ["blank text", input => { input.brand.hero.alt = " "; }, ["brief_text_invalid", "/brand/hero/alt"]],
+  ["two addresses", input => { input.brand.supportEmail = "a@b.example,c@d.example"; }, ["brief_email_invalid", "/brand/supportEmail"]],
+  ["a short color", input => { input.brand.colors.border = "#ddd"; }, ["brief_color_invalid", "/brand/colors/border"]],
+  ["low contrast", input => { input.brand.colors.accentInk = "#2f7b55"; }, ["brief_contrast_low", "/brand/colors/accentInk"]],
+  ["pale links", input => { input.brand.colors.accent = "#c0d8c8"; input.brand.colors.accentInk = "#000000"; }, ["brief_contrast_low", "/brand/colors/accent"]],
+  ["another country", input => { input.market.country = "PL"; }, ["brief_unsupported", "/market/country"]],
+  ["another currency", input => { input.market.currency = "EUR"; }, ["brief_unsupported", "/market/currency"]],
+  ["a country name", input => { input.market.country = "Poland"; }, ["brief_value_invalid", "/market/country"]],
+  ["an unknown time zone", input => { input.market.timezone = "EST5"; }, ["brief_time_zone_invalid", "/market/timezone"]],
+  ["no products", input => { input.products = []; }, ["brief_products_invalid", "/products"]],
+  ["too many products", input => { input.products = Array.from({ length: 501 }, (_, index) => product(index)); }, ["brief_products_invalid", "/products"]],
+  ["a price as a number", input => { input.products[1].price = 29; }, ["brief_price_invalid", "/products/1/price"]],
+  ["a free product", input => { input.products[1].price = "0.00"; }, ["brief_price_invalid", "/products/1/price"]],
+  ["a price above the store's limit", input => { input.products[1].price = "21474836.48"; }, ["brief_price_invalid", "/products/1/price"]],
+  ["a price that the discount removes", input => { input.products[1].price = "0.01"; }, ["brief_price_invalid", "/products/1/price"]],
+  ["a negative stock", input => { input.products[0].stock = -1; }, ["brief_number_invalid", "/products/0/stock"]],
+  ["no weight", input => { delete input.products[0].netWeightG; }, ["brief_field_required", "/products/0/netWeightG"]],
+  ["a repeated SKU and slug", input => { input.products[1] = product(1); }, ["brief_duplicate", "/products/1/slug"], ["brief_duplicate", "/products/1/sku"]],
+  ["a wrong check digit", input => { input.products[0].gtin = "4006381333932"; }, ["brief_gtin_invalid", "/products/0/gtin"]],
+  ["an internal GTIN", input => { input.products[0].gtin = "0400000000008"; }, ["brief_gtin_internal", "/products/0/gtin"]],
+  ["one GTIN in two lengths", input => { input.products[0].gtin = "4006381333931"; input.products[1].gtin = "04006381333931"; }, ["brief_duplicate", "/products/1/gtin"]],
+  ["an image without alternative text", input => { input.products[0].image = "images/hero.png"; }, ["brief_field_required", "/products/0/imageAlt"]],
+  ["a repeated interval", input => { input.plans.cadencesDays = [30, 30]; }, ["brief_plan_invalid", "/plans/cadencesDays"]],
+  ["an interval that is too long", input => { input.plans.cadencesDays = [30, 3661]; }, ["brief_plan_invalid", "/plans/cadencesDays/1"]],
+  ["a default outside the intervals", input => { input.plans.defaultCadenceDays = 45; }, ["brief_plan_invalid", "/plans/defaultCadenceDays"]],
+  ["a full discount", input => { input.plans.discountPercent = "100"; }, ["brief_plan_invalid", "/plans/discountPercent"]],
+  ["plans without a subscription", input => { for (const row of input.products) row.subscribable = false; }, ["brief_plan_invalid", "/plans"]],
+  ["a subscription without plans", input => { delete input.plans; input.products.pop(); }, ["brief_plan_invalid", "/products/0/subscribable"]],
+  ["calculated tax", input => { input.tax.mode = "calculated"; }, ["brief_unsupported", "/tax/mode"]],
+  ["a server without an origin", input => { input.target.kind = "server"; }, ["brief_field_required", "/target/publicOrigin"]],
+  ["an HTTP origin", input => { input.target = { kind: "server", publicOrigin: "http://shop.example" }; }, ["brief_origin_invalid", "/target/publicOrigin"]],
+  ["a local store with an origin", input => { input.target.publicOrigin = "https://shop.example"; }, ["brief_origin_invalid", "/target/publicOrigin"]],
+  ["an image link", input => { input.brand.hero.image = "https://cdn.example/a.png"; }, ["brief_path_invalid", "/brand/hero/image"]],
+  ["an image outside the folder", input => { input.brand.hero.image = "../a.png"; }, ["brief_path_invalid", "/brand/hero/image"]],
+  ["a missing image", input => { input.brand.hero.image = "images/none.png"; }, ["brief_file_missing", "/brand/hero/image"]],
+];
+
+describe("checkStoreBrief refuses", () => {
+  it.each(inlineCases)("%s", async (_, change, ...expected) => {
+    const input = brief();
+    change(input);
+    const report = await check(input);
+    expect(report).toMatchObject({ formatVersion: 1, status: "refused", brief: null, omittedFindings: 0 });
+    expect(spots(report)).toEqual(expected.map(([code, pointer]) => [code, "brief.json", null, null, pointer]));
+    for (const finding of report.findings) {
+      expect(finding).toMatchObject({ severity: "error", recheck });
+      for (const text of [finding.observed, finding.cause, finding.fix]) expect(text).toMatch(/^[^\s].*\.$/su);
+      expect(finding.fix).toContain(finding.location.pointer);
+    }
+  });
+
+  const csvCases: [name: string, csv: string | Buffer, ...expected: [code: string, row: number, column: string | null, pointer: string][]][] = [
+    ["a decimal comma", `${header}\n${line({ slug: "a", sku: "A" })}\n${line({ price: '"34,00"' })}`, ["brief_price_invalid", 3, "price", "/products/1/price"]],
+    ["an empty cell, counting blank rows", `${header}\n\n${line({ name: "" })}`, ["brief_field_required", 3, "name", "/products/0/name"]],
+    ["a cell after a line break in quotes", `${header}\n${line({ slug: "a", sku: "A", details: '"one\ntwo"' })}\n${line({ net_weight_g: "1.5" })}`, ["brief_number_invalid", 3, "net_weight_g", "/products/1/netWeightG"]],
+    ["yes for true", `${header}\n${line({ subscribable: "yes" })}`, ["brief_value_invalid", 2, "subscribable", "/products/0/subscribable"]],
+    ["a repeated SKU", `${header}\n${line()}\n${line({ slug: "b" })}`, ["brief_duplicate", 3, "sku", "/products/1/sku"]],
+    ["a wrong and a missing column", `${header.replace("price", "prices")}\n${line()}`, ["brief_csv_invalid", 1, "prices", "/products"], ["brief_csv_invalid", 1, "price", "/products"]],
+    ["a repeated column", `${header},sku\n${line()},X`, ["brief_csv_invalid", 1, "sku", "/products"]],
+    ["semicolons", `${header.replaceAll(",", ";")}\n${line()}`, ["brief_csv_invalid", 1, null, "/products"], ["brief_csv_invalid", 2, null, "/products"]],
+    ["an unquoted comma", `${header}\n${line({ price: "34,00" })}`, ["brief_csv_invalid", 2, null, "/products"]],
+    ["an open quote", `${header}\n${line({ name: '"Magnesium' })}`, ["brief_csv_invalid", 2, null, "/products"]],
+    ["a quote inside a value", `${header}\n${line({ name: '5" box' })}`, ["brief_csv_invalid", 2, null, "/products"]],
+    ["an empty file", "", ["brief_csv_invalid", 1, null, "/products"]],
+  ];
+  it.each(csvCases)("CSV: %s", async (_, csv, ...expected) => {
+    expect(spots(await withCsv(csv))).toEqual(expected.map(([code, row, column, pointer]) => [code, "products.csv", row, column, pointer]));
+  });
+
+  it("explains a wrong cell the way a person can act on", async () => {
+    const report = await withCsv(`${header}\n${line({ slug: "a", sku: "A" })}\n${line({ price: '"34,00"' })}`);
+    expect(report.findings).toEqual([{
+      code: "brief_price_invalid", severity: "error",
+      location: { file: "products.csv", row: 3, column: "price", pointer: "/products/1/price" },
+      observed: '"34,00" is not a price.', cause: "A price is above zero. It is text with a dot and at most two decimal places.",
+      fix: "Write 34.00 in row 3, column price.", recheck,
+    }]);
+  });
+
+  it("names the closest field and the JSON form of a number", async () => {
+    const input = brief();
+    input.brand.supportEmial = "x"; input.products[0].price = 29.5;
+    const fixes = (await check(input)).findings.map(finding => finding.fix);
+    expect(fixes).toEqual(["Rename it to supportEmail at /brand/supportEmial.", 'Write "29.5" at /products/0/price.']);
+  });
+
+  it("reports every problem together and counts those above 100", async () => {
+    const rows = Array.from({ length: 120 }, (_, index) => line({ slug: `p-${index}`, sku: `P-${index}`, price: "free" }));
+    const report = await check({ ...brief(), market: { ...brief().market, country: "PL" }, products: { file: "products.csv" } }, { "products.csv": [header, ...rows].join("\n") });
+    expect(report.findings).toHaveLength(100);
+    expect(report.omittedFindings).toBe(21);
+    expect(report.findings[0]?.code).toBe("brief_unsupported");
+  });
+
+  it("checks the rest of the brief when the product file is unusable", async () => {
+    const report = await check({ ...brief(), store: { id: "X" }, products: { file: "products.csv" } });
+    expect(spots(report)).toEqual([["brief_file_missing", "brief.json", null, null, "/products/file"], ["brief_store_id_invalid", "brief.json", null, null, "/store/id"]]);
+  });
+
+  it("locates a product of a JSON file in that file", async () => {
+    const report = await check({ ...brief(), products: { file: "products.json" } }, { "products.json": JSON.stringify([product(1), { ...product(2), price: "x" }]) });
+    expect(spots(report)).toEqual([["brief_price_invalid", "products.json", null, null, "/products/1/price"]]);
+  });
+
+  it.each([
+    ["another file type", { file: "products.xlsx" }, "brief_unsupported", "/products/file"],
+    ["an unknown key", { file: "products.csv", sheet: 1 }, "brief_field_unknown", "/products/sheet"],
+    ["a path outside", { file: "../products.csv" }, "brief_path_invalid", "/products/file"],
+  ])("a product file with %s", async (_, products, code, pointer) => {
+    expect(spots(await check({ ...brief(), products }))).toEqual([[code, "brief.json", null, null, pointer]]);
+  });
+
+  it("refuses files that are not plain content inside the folder", async () => {
+    const image = (content: string | Buffer) => check(brief(), { "images/hero.png": content }).then(report => report.findings.map(finding => finding.code));
+    expect(await image("<svg xmlns='http://www.w3.org/2000/svg'><script/></svg>")).toEqual(["brief_image_invalid"]);
+    expect(await image(png(6001, 10))).toEqual(["brief_image_invalid"]);
+    expect(await image(avif([160, 90], [7000, 900]))).toEqual(["brief_image_invalid"]);
+    expect(await image(Buffer.alloc(5_000_001))).toEqual(["brief_file_refused"]);
+    const linked = await check({ ...brief(), brand: { ...brief().brand, hero: { ...brief().brand.hero, image: "linked/hero.png" } } }, {}, folder => symlink(join(folder, "images"), join(folder, "linked")));
+    expect(spots(linked)).toEqual([["brief_file_refused", "brief.json", null, null, "/brand/hero/image"]]);
+  });
+
+  it.each([
+    ["a trailing comma", '{\n  "format": 1,\n}', "brief_json_invalid", "brief.json is not valid JSON at line 3, character 1."],
+    ["text without quotes", '{ "format": x }', "brief_json_invalid", 'brief.json is not valid JSON: "x" is not expected where it stands.'],
+    ["cut JSON", '{ "format": ', "brief_json_invalid", "brief.json is not valid JSON: it ends too early."],
+    ["a list", "[]", "brief_type_invalid", "The brief is not a JSON object."],
+    ["another encoding", Buffer.from([0x7b, 0xff]), "brief_encoding_invalid", "brief.json is not UTF-8 text."],
+  ])("%s", async (_, content, code, observed) => {
+    const report = await check(content);
+    expect(spots(report)).toEqual([[code, "brief.json", null, null, ""]]);
+    expect(report.findings[0]?.observed).toContain(observed);
+  });
+
+  it("reports a missing brief", async () => {
+    expect((await checkStoreBrief({ briefPath: join(tmpdir(), "no-such-folder", "brief.json"), recheck })).findings[0]?.code).toBe("brief_file_missing");
+  });
+
+  it("never repeats a value that may be a key", async () => {
+    const keys = ["sk_live_abc", "sk-ant-api03", "re_1234", "whsec_x", "4f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c", "ab12cd34"];
+    for (const key of keys) {
+      const input = brief();
+      input.providers.payments = key;
+      const report = await check(input);
+      expect(spots(report)).toEqual([["brief_provider_invalid", "brief.json", null, null, "/providers/payments"]]);
+      expect(JSON.stringify(report)).not.toContain(key);
+    }
+    const input = brief();
+    input.brand.colors.ink = "sk_live_abc"; input.products[0].sku = "sk_live_def";
+    expect(JSON.stringify(await check(input))).not.toContain("sk_live");
+    expect(JSON.stringify(await check('{"format": sk_live_abc}'))).not.toContain("sk_live");
+  });
+});
+
+describe("storeBriefJsonSchema", () => {
+  const schema = z.fromJSONSchema(storeBriefJsonSchema as z.core.JSONSchema.JSONSchema);
+  it("accepts the input form and refuses unknown fields and wrong types", () => {
+    expect(schema.safeParse(brief()).success).toBe(true);
+    expect(schema.safeParse({ ...brief(), products: { file: "products.csv" } }).success).toBe(true);
+    expect(schema.safeParse({ ...brief(), extra: 1 }).success).toBe(false);
+    expect(schema.safeParse({ ...brief(), products: [{ ...product(), price: 29 }] }).success).toBe(false);
+  });
+  it("is frozen and describes the fields", () => {
+    expect(Object.isFrozen(storeBriefJsonSchema)).toBe(true);
+    expect(JSON.stringify(storeBriefJsonSchema)).toContain("A SKU is 1 to 80 capital letters");
+  });
+});

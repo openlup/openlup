@@ -4627,6 +4627,42 @@ evidence from `@openlup/platform/lifecycle`, without importing test support:
 Nothing here runs a scenario or reads a file. The declarations are in the
 [API report](https://github.com/openlup/openlup/blob/main/packages/platform/api/lifecycle.api.md).
 
+### Store brief
+
+Status: current contract (experimental).
+
+A store brief describes a new store in one JSON file: brand, market, products,
+plans, shipping and provider names. A person, an agent or a tool writes the same
+file. `checkStoreBrief` from `@openlup/platform/lifecycle` checks it offline and
+writes nothing. No command creates a store from a brief yet.
+
+```ts
+import { checkStoreBrief } from "@openlup/platform/lifecycle";
+
+const report = await checkStoreBrief({ briefPath: "brief.json", recheck: "npm run check:brief" });
+console.log(JSON.stringify(report));
+```
+
+- **Fields.** `storeBriefJsonSchema` is the draft-07 schema with a description of
+  each field. Unknown fields are refused. Version `openlup.brief/v1` accepts the
+  US market in USD and English, and tax that is not calculated.
+- **Products.** `products` is a list, or `{ "file": "products.csv" }` or
+  `{ "file": "products.json" }`. A CSV file has the same fields in snake case,
+  for example `net_weight_g`. It uses commas, UTF-8 and RFC 4180 quotes. A store
+  has at most 500 products.
+- **GTIN.** Leave `gtin` out when a product has none. A supplied number must be
+  valid. A number in an internal range is refused, because it is not a GS1 GTIN.
+- **Files.** Product files and images stay inside the folder of the brief. An
+  image is JPEG, PNG, WebP or AVIF by content, at most 5 MB and 6000 pixels on a
+  side.
+- **Result.** A `valid` report holds the brief in normal form, with products
+  inline and amounts in minor units. A `refused` report lists up to 100 findings
+  and counts the rest. Each finding has a `code`, the file, a JSON pointer, the
+  row and column for CSV, and the observed value, cause, fix and recheck. CSV
+  rows count the header as row 1.
+- **Secrets.** A brief holds provider names, never keys. A value that looks like
+  a key is not repeated in the report.
+
 ### Storefront test-support entry
 
 Status: current contract (testing).
