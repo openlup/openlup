@@ -2684,6 +2684,18 @@ The governed server runtime is trusted by design because it already holds write
 authority over orders and evidence, and readiness checks the durable facts it
 produces to catch ungoverned or legacy writes, partial writes and later drift.
 
+For a tax-inclusive one-time V2 selection the starter verifies the signed
+quote and total before freezing the order. The quote context carries
+`selectionAcceptanceDigest`, the SHA-256 of the UTF-8 string
+`selection-acceptance.v1:<acceptanceTokenDigest>:<submitDigest>` with the two
+original lowercase hexadecimal values substituted. It links the reviewed
+submission to the draft, receipt and creation event. It does not replace
+signature verification at checkout. The price guard checks the frozen
+selection against its lines, including bundle components, without reading
+current prices. Terminal outbox compaction preserves the event identity.
+A one-time order without a V2 selection still requires a null acceptance
+digest. Earlier unbound V2 orders stay unverified through the same window.
+
 For subscription acquisition, the quote must carry the acquisition capability
 and standalone V2 terms. The submit has a non-null 64-hex
 `acceptanceTokenDigest`. The current terms at draft creation and the redeemed

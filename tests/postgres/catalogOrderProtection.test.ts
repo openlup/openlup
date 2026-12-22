@@ -6,6 +6,9 @@ import { createPostgresSandboxPaymentSimulator } from "@openlup/platform/payment
 import { createPostgresDestinationPort } from "@openlup/platform/commerce/server/destinations";
 import { createPostgresFulfillmentStockSyncPort } from "@openlup/platform/fulfillment";
 import { applyDemoSeed, demonstrationMarker } from "../../examples/neutral-store/installation/install.ts";
+import { demoIdentifier } from "../../examples/neutral-store/owned/demo-seed.ts";
+import { addBundle, addProduct, editableCart } from "../../examples/neutral-store/shared/cart-draft.ts";
+import { emptyCart } from "../../examples/neutral-store/shared/offer.ts";
 import { configurations } from "../../examples/neutral-store/owned/store.config.ts";
 import { createNativeRenewalCodec, createPostgresPurchaseRenewalWriter, createPostgresRenewalStore, createPostgresSubscriptionCommandStore } from "@openlup/platform/subscriptions";
 import { createPostgresCommercePriceAuthorityReadPort } from "@openlup/platform/commerce/server/postgres";
@@ -177,17 +180,17 @@ async function startPurchase(store: typeof f, options: PurchaseOptions = {}) {
   }
   return { id, intentId, clientId, input, submit, result, activate };
 }
-async function edit(work: (db: PoolClient) => Promise<void>) {
-  const db = await f.owner.connect();
+async function edit(work: (db: PoolClient) => Promise<void>, owner = f.owner) {
+  const db = await owner.connect();
   try {
     await db.query("BEGIN");
     await work(db);
   } finally { await db.query("ROLLBACK"); db.release(); }
 }
-async function assertReadyOrder(db: Pool | PoolClient = read) {
+async function assertReadyOrder(db: Pool | PoolClient = read, count = 1) {
   const result = await readiness(db);
   expect(result).toMatchObject({ contractVersion: "commerce-offer-policy-v2-readiness.v1", evidence: {
-    automaticV2MoneyCheckedCount: 1, automaticV2MoneyMismatchCount: 0,
+    automaticV2MoneyCheckedCount: count, automaticV2MoneyMismatchCount: 0,
   } });
   return result;
 }
@@ -830,7 +833,7 @@ it("upgrades the existing evidence through the real runner", async () => {
   } finally { await old.close(); }
 }, postgresSetupTimeoutMs);
 
-it("passes readiness for a starter purchase strictly above the free-shipping threshold", async () => {
+it("protects paid starter v1 and v2 one-time orders above the free-shipping threshold, including a bundle and loose unit of the same SKU", async () => {
   const starter = await acquisitionFixture(undefined,"starter_runtime");
   try {
     const config = structuredClone(Object.values(configurations)[0]!);
@@ -843,6 +846,18 @@ it("passes readiness for a starter purchase strictly above the free-shipping thr
       }), close:async () => {} });
     await configure(starter.owner,config.market.currency);
     const reader = await starter.publication();
+    const product = config.offer.products[0]!;
+    const card = { code: "PAIR", title: { en: "Dawn pair", pl: "Para Świt" },
+      permittedPurchaseModes: ["one_time"], contents: [{ sku: product.sku, quantity: 2 }] } as const;
+    config.offer.purchaseSelectionVersion = 2;
+    config.offer.bundleOffers = [card];
+    const bundleId = randomUUID();
+    await starter.owner.query("INSERT INTO public.catalog_bundles(id,code,title,status) VALUES($1,$2,$3,'active')",
+      [bundleId,card.code,card.title.en]);
+    await starter.owner.query("INSERT INTO public.catalog_bundle_components(bundle_id,catalog_sku_id,quantity) VALUES($1,$2,2)",
+      [bundleId,demoIdentifier(config,"sku",product.sku)]);
+    await starter.owner.query(`INSERT INTO public.catalog_bundle_prices(bundle_id,price_list_id,mode,target_price_minor,valid_from)
+      VALUES($1,$2,'any',7799,statement_timestamp()-interval '1 day')`,[bundleId,demoIdentifier(config,"price-list",config.market.currency)]);
     const host = new URL("../../examples/neutral-store/host/", import.meta.url);
     const driver = `
       import {createHash,randomUUID} from "node:crypto";
@@ -850,7 +865,7 @@ it("passes readiness for a starter purchase strictly above the free-shipping thr
       import {createPostgresAccountLinkStore} from "@openlup/platform/identity";
       import {composeNativeBindings} from ${JSON.stringify(new URL("native-composition.ts",host).href)};
       import {createOriginPolicy} from ${JSON.stringify(new URL("origin-policy.ts",host).href)};
-      const {url,config} = JSON.parse(readFileSync(0,"utf8"));
+      const {url,config,cart} = JSON.parse(readFileSync(0,"utf8"));
       const accounts = createPostgresAccountLinkStore({connectionString:url});
       const bindings = await composeNativeBindings(url,createOriginPolicy(config,3210),config,
         {current:"example-acquisition-test-material-000000000000000"});
@@ -860,32 +875,90 @@ it("passes readiness for a starter purchase strictly above the free-shipping thr
           acquisitionSource:"example",lifecycleStage:"customer"});
         const actor = {customerRef:client.id,principalRef,operatorRef:null,
           requesterKey:createHash("sha256").update(principalRef).digest("hex"),requestOrigin:"http://127.0.0.1:3210"};
-        const call = async (action,payload) => {
-          const result = await bindings.actions[action](payload,{config,actor,commandKey:randomUUID()});
+        const call = async (action,payload,commandKey=randomUUID()) => {
+          const result = await bindings.actions[action](payload,{config,actor,commandKey});
           if (!result.ok) throw new Error(action+" refused: "+result.code);
           return result.value;
         };
         const submit = {acquisitionCapability:"subscription-acquisition.v1",locale:"en",configuration:config.id,country:config.market.country,
           termsRevision:config.legal.revision,termsAccepted:true,firstName:"Example",lastName:"Buyer",phone:"000000000",
-          line1:"1 Example Lane",city:"Example",postalCode:"00000",
-          cart:{schemaVersion:1,configuration:config.id,mode:"one_time",cadenceDays:null,
-            lines:[{sku:config.offer.products[0].sku,quantity:1}]}};
-        const reviewed = await call("offer.validate",submit);
-        const {orderRef} = await call("checkout.create",{...submit,expectedTotal:reviewed.expectedTotal});
+          line1:"1 Example Lane",city:"Example",postalCode:"00000",cart};
+        const {expectedTotal,quoteAcceptance} = await call("offer.validate",submit);
+        const commandKey = randomUUID(), request = {...submit,expectedTotal,...(quoteAcceptance && {quoteAcceptance})};
+        const {orderRef} = await call("checkout.create",request,commandKey);
         await call("payment.simulate",{orderRef,outcome:"captured"});
-        process.stdout.write(orderRef);
+        const replay = await call("checkout.create",request,commandKey);
+        if (replay.orderRef !== orderRef) throw new Error("checkout replay changed the order");
+        const acceptanceDigest = quoteAcceptance ? createHash("sha256").update(JSON.stringify(quoteAcceptance)).digest("hex") : null;
+        process.stdout.write(JSON.stringify({id:orderRef,acceptanceDigest}));
       } finally { await bindings.close(); await accounts.close(); }
     `;
-    const id = execFileSync(process.execPath,["--experimental-strip-types","--input-type=module","-e",driver],{
-      cwd:starter.consumer,input:JSON.stringify({url:starter.runtimeUrl,config}),encoding:"utf8",timeout:20_000,
-    }).trim();
-    expect(id).toMatch(/^[0-9a-f-]{36}$/u);
-    const quote = await val(starter.owner,"SELECT metadata#>'{quoteSnapshot,quote}' AS value FROM public.commerce_orders WHERE id=$1",[id]);
-    expect(quote.subtotalGross.amountMinor).toBeGreaterThan(config.offer.freeShippingFromMinor);
-    expect(quote.discounts).toEqual([]);
-    expect(quote.shippingGross.amountMinor).toBe(0);
-    expect(await val(starter.owner,"SELECT count(*)::integer AS value FROM public.commerce_order_adjustments WHERE order_id=$1",[id])).toBe(0);
-    await assertReadyOrder(reader);
+    const single = addProduct(config,emptyCart(config),product,1);
+    const bundle = addBundle(config,emptyCart(config),card,"one_time",[])!;
+    const carts = [single,editableCart(config,single),addProduct(config,bundle,product,1)];
+    for (const [index,cart] of carts.entries()) {
+      const { id, acceptanceDigest } = JSON.parse(execFileSync(process.execPath,["--experimental-strip-types","--input-type=module","-e",driver],{
+        cwd:starter.consumer,input:JSON.stringify({url:starter.runtimeUrl,config,cart}),encoding:"utf8",timeout:20_000,
+      }));
+      expect(id).toMatch(/^[0-9a-f-]{36}$/u);
+      const { rows: [order] } = await starter.owner.query(`SELECT status,metadata#>'{quoteSnapshot,quote}' AS quote,
+        metadata#>'{catalogAdmissionSubmit,acceptanceTokenDigest}' AS digest, metadata#>>'{catalogAdmissionSubmit,submitDigest}' AS submit FROM public.commerce_orders WHERE id=$1`,[id]);
+      expect(order).toMatchObject({ status: "paid", digest: acceptanceDigest });
+      const { quote } = order;
+      expect(quote.subtotalGross.amountMinor).toBeGreaterThan(config.offer.freeShippingFromMinor);
+      expect(quote.discounts).toEqual([]);
+      expect(quote.shippingGross.amountMinor).toBe(0);
+      expect(await val(starter.owner,"SELECT count(*)::integer AS value FROM public.commerce_order_adjustments WHERE order_id=$1",[id])).toBe(0);
+      if (index === 0) {
+        expect(acceptanceDigest).toBeNull();
+        expect(quote.context.purchaseSelection).toBeUndefined();
+      } else {
+        expect(acceptanceDigest).toMatch(/^[0-9a-f]{64}$/u);
+        expect(quote.context.purchaseSelection.schemaVersion).toBe(2);
+        if (cart.lines.length > 1) {
+          expect(quote.context.bundleSelection).toEqual(cart);
+          expect(quote.context.bundleAllocations).toHaveLength(2);
+        } else expect(quote.context.purchaseSelection).toEqual(cart);
+      }
+      const units = await val(starter.owner,`SELECT jsonb_agg(i.unit_amount_minor ORDER BY i.unit_amount_minor) AS value
+        FROM public.commerce_order_items i JOIN public.catalog_skus s ON s.id=i.sku_id
+        WHERE i.order_id=$1 AND s.sku=$2 AND i.quantity=1`,[id,product.sku]);
+      expect(units).toEqual(index === 2 ? [3899,3900,3900] : [3900]);
+      const before = await starter.effects();
+      const result = await assertReadyOrder(reader,index+1);
+      expect(result.evidence.priceMismatchCount).toBe(0);
+      expect(await starter.effects()).toEqual(before);
+      if (cart.schemaVersion !== 2) continue;
+      expect(quote.context.selectionAcceptanceDigest).toBe(digest(`selection-acceptance.v1:${acceptanceDigest}:${order.submit}`));
+      for (const invalid of ["null", '"malformed"', "1".repeat(64), JSON.stringify(digest("different acceptance"))]) {
+        await edit(async db => {
+          await db.query("SET LOCAL session_replication_role='replica'");
+          await db.query(`UPDATE public.commerce_orders SET metadata=jsonb_set(metadata,
+            '{catalogAdmissionSubmit,acceptanceTokenDigest}',$2::jsonb) WHERE id=$1`,[id,invalid]);
+          await evaluateEdited(db,guardRefusal);
+        },starter.owner);
+      }
+      await edit(async db => {
+        await db.query("UPDATE public.outbox_events SET payload='{}' WHERE aggregate_id=$1 AND event_type='commerce.order_draft.created'",[id]);
+        await evaluateEdited(db,guardRefusal);
+      },starter.owner);
+      // A terminal event may legitimately lack its payload. The receipt and selection checks still apply.
+      await starter.owner.query("UPDATE public.outbox_events SET status='processed',processed_at=now() WHERE aggregate_id=$1 AND event_type='commerce.order_draft.created'",[id]);
+      await starter.owner.query("SELECT public.commerce_outbox_compact_terminal(500,now()+interval '31 days')");
+      expect(await val(starter.owner,"SELECT payload AS value FROM public.outbox_events WHERE aggregate_id=$1 AND event_type='commerce.order_draft.created'",[id])).toEqual({});
+      await assertReadyOrder(reader,index+1);
+      // Rebuild both snapshots and the receipt as they were before the acceptance binding existed.
+      await edit(async db => {
+        const previous = { ...quote.context };
+        delete previous.selectionAcceptanceDigest;
+        await replaceSnapshot(db,id,["context"],previous);
+        await evaluateEdited(db,guardRefusal);
+      },starter.owner);
+      await edit(async db => {
+        await replaceSnapshot(db,id,["context","purchaseSelection","lines","0","quantity"],2);
+        await evaluateEdited(db,guardRefusal);
+      },starter.owner);
+    }
   } finally { await starter.close(); }
 }, postgresSetupTimeoutMs);
 

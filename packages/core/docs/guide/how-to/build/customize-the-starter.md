@@ -1528,7 +1528,13 @@ details out of the report. Ask them to compare the original records privately.
 
 - For `native_order_guard_unverified`, compare recent orders with the saved
   quotes, draft receipts and payment records. Check that the corresponding
-  order creation events are present.
+  order creation events are present. For a V2 one-time purchase, have the
+  order team check that the original quote and draft both carry the same
+  `selectionAcceptanceDigest`. Upgrade the checkout host and apply the
+  platform migrations together. An earlier order may lack this evidence.
+  Leave it intact and recheck after the order is more than 24 hours old.
+  If a new purchase still blocks pricing, escalate with the check time and
+  reason code. Keep tokens and internal digests private.
 - For `native_order_admission_unverified`, verify the original checkout
   submission and its matching receipt. Missing history and unsupported
   purchase paths can both prevent verification.
