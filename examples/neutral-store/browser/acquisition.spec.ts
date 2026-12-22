@@ -1141,8 +1141,7 @@ for (const locale of market.locales) {
     const replay = await call(page, 'subscription.command', request.postDataJSON(), request.headers()['idempotency-key']!);
     expect(replay.replayed).toBe(true);
   });
-  // Run both agreements on the shipment host. The care host already admits 36 checkouts.
-  test(`${locale}: shipment operations reschedule submits the chosen date`, async ({ page, browser }) => {
+  test(`${locale}: reschedule submits the chosen date`, async ({ page, browser }) => {
     const f = await purchase(page), sibling = await purchase(page, f.email);
     await signIn(page, f.email, locale);
     const before = await state(f), siblingBefore = await state(sibling);
