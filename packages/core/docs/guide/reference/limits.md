@@ -448,6 +448,12 @@ callback after recording the stop. Reconcile the earlier attempt separately.
 A missing receipt cannot rule out delivery. Outbox compaction preserves the
 suppression key but may discard the reason.
 
+For a customer dunning notice, a positive `isObsoleteCapture` result during
+binding marks that notice as skipped with `notice_payment_ineligible`.
+The worker checks for an accepted receipt first. The starter uses this
+rule to preserve a newer operator link and to withhold repair links when
+the renewal requires manual handling.
+
 Skip, slide, pause, resume, cancellation/save offers, order-now and reactivation
 use trusted host timing. Browser data cannot establish charge eligibility.
 Pause and cancel remain available with an open payment case, subject to the

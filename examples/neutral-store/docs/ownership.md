@@ -519,7 +519,8 @@ Edit localized paid subjects and labels in `owned/renewal-copy.ts`.
 | Purchase recovery links | `host/checkout-recovery.ts` | Private capture or one test recipient |
 | Recovery waves, initial declines, checkout expiry and confirmed order cancellation | `host/paid-mail.ts` via `checkout-recovery` | Private capture or one test recipient |
 | Subscription changes, reminders, method warnings, stock delays and operator escalation | `host/lifecycle-notices.ts` via `care` | Private capture by default or one test recipient |
-| Dunning, recovery links for unpaid renewals and winback | `host/lifecycle-notices.ts` and `host/operator-recovery.ts` | Private capture and native receipts |
+| Dunning, operator-issued recovery links and recovery confirmations | `host/lifecycle-notices.ts` via `care` | Private capture by default or one test recipient |
+| Winback | `host/lifecycle-notices.ts` via `care` | Private capture only |
 | Parcels, returns, confirmed refunds and available documents | `host/post-purchase-mail.ts` via `renewal` | Private capture or one test recipient |
 
 The post-purchase handlers check the sales channel's buyer communication owner.
@@ -528,24 +529,37 @@ Keep the private mailbox and delivery receipts when switching modes. Redelivery
 of an accepted or captured event does not send another copy.
 
 The starter consumes shipment dispatch and delivery, return decisions and
-`commerce.order.refund_processed`. An internal hold, manual refund mark or
-return approval cannot confirm a payment. The starter does not produce the
-following controlled events automatically. For local simulations, include
-`orderUuid` in the payload. For `commerce.return.*` events, set the outbox
-`aggregate_type` to `commerce_return` and `aggregate_id` to `returnRequestId`.
-For the other notices below, use `commerce_order` and `orderUuid`.
-Supply the matching facts for each notice.
+the database's full `commerce.order.refund_processed` event. An internal hold,
+manual refund mark or return approval cannot confirm a payment. For local
+parcel simulations use the `commerce_order` aggregate and include `orderUuid`,
+`shipmentUuid` and `trackingNumber`. A tracked delivery or exception needs a
+matching tracking operation on that shipment. For a customer-visible exception,
+set `customerNotification` to `shipment_exception`.
 
-- For each parcel, include `shipmentUuid` and `trackingNumber`. A tracked delivery
-  or exception needs a matching tracking operation on that shipment. For a
-  customer-visible exception, set `customerNotification` to `shipment_exception`.
-- For `commerce.return.received`, include the `returnRequestId` of a physical receipt.
-- For a partial `commerce.order.refund_processed`, include `returnRequestId`,
-  `refundEvidenceVersion` set to `provider-refund.v2`, `refundCents` and `currency`.
-  The settled amount and paid quantities must match exactly one approved partial
-  refund request. Ambiguous matches produce no notice.
-- For `accounting.document.available`, include a `documentRef` the account can
-  download. The notice omits the file and download ticket.
+`operator.returnRecordReceipt` records a new physical receipt and queues
+`commerce.return.received` in one transaction. Repeating the operation,
+even with a new command key, leaves earlier receipts alone.
+
+For partial refunds and documents, connect these server functions from
+`host/post-purchase-mail.ts` in your deployment's adapter. The starter has
+no automatic producer for either source.
+
+- After recording a partial settlement, call `enqueuePartialRefund(db, returnRequestId)`.
+  The settled amount, currency and paid quantities must identify exactly one
+  approved partial return and settlement pair. The function queues
+  `commerce.order.refund_processed` for that return.
+- After confirming a captured document, call
+  `enqueueAvailableDocument(db, config, orderId, documentRef)` with its document
+  UUID. The account must have download access through the configured sandbox
+  provider. The `accounting.document.available` notice omits the file and ticket.
+
+Pass the same transaction client used to record the confirmed result. If
+the source committed separately, keep a durable retry for that specific
+readback. Both functions return the original outbox ID on matching retries
+and throw on missing evidence or conflicting data. Roll back on error, resolve
+any conflict and retry the readback with the same IDs. Do not retry a transfer
+or issue a document to recover mail. Keep these calls out of account reads
+and historical scans. The worker checks the source again before sending.
 
 The host reads the email mode at startup. The `renewal`, `care` and
 `checkout-recovery` commands read it on each invocation. Keep them aligned.
@@ -612,6 +626,24 @@ not prove inbox delivery. A failed receipt with `email_delivery_unknown`
 means the provider may have accepted the send. Check provider evidence
 before acting. Never delete or rekey the receipt to retry. Replays cannot
 send again, and reusing a provider key for changed content conflicts.
+
+### Verify an unpaid renewal
+
+Keep the same public origin, database, private mailbox and test mail settings
+on the host and the `care` worker. An operator can queue a recovery link.
+Only the worker sends it. The private copy preserves the original language,
+link and expiry. It does not prove that the test mailbox received anything.
+The worker skips an older automatic reminder for the same case so it cannot
+revoke the operator’s link. Renewals that require manual review, including
+net-priced renewals, receive no repair link from the worker.
+
+After claiming a test send the worker rechecks the recipient, policy,
+renewal and repair link. A payment or a revoked link stops the reminder.
+A recovery confirmation requires settled evidence and contains no repair
+link. If the provider accepted a message before the worker stopped, the
+next receipt read can restore its acknowledgement from matching evidence.
+Keep a withdrawn notice closed. Never issue another link just to repair a
+missing acknowledgement.
 
 ### Follow delivery after acceptance
 

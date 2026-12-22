@@ -425,6 +425,10 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
             let command;
             try { command = await options.bind(notice, recipient); }
             catch (error) {
+              if (source === "dunning") {
+                if (!options.isObsoleteCapture?.(error)) throw error;
+                await skipPayment(); continue;
+              }
               if ((!reconciled && !upcoming) || !options.isObsoleteCapture?.(error)) throw error;
               await suppress(reconciled ? "notice_capture_obsolete" : "renewal_capture_obsolete"); continue;
             }

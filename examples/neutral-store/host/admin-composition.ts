@@ -1,3 +1,4 @@
+import { enqueueReturnReceipt } from './post-purchase-mail.ts';
 import { inspectDispatch } from './dispatch-review.ts';
 import { inspectPositions, inspectReturn } from './return-inspection.ts';
 import { decideStock, type ReturnStockBinding } from './return-stock.ts';
@@ -717,11 +718,14 @@ export function composeAdminPortalActions(input: {
       const { returnRef, receivedCondition, lines } = parsed.data;
       const quantities = Object.fromEntries(lines.map(line => [line.orderItemId.toLowerCase(), line.quantity]));
       try {
-        const { rows: [{ receipt }] } = await pool.query(
-          'SELECT public.commerce_return_receive($1,$2,$3,$4,$5) AS receipt',
-          [returnRef, actor.commerceOperatorId, receivedCondition, quantities, context.commandKey]);
-        const { replayed, ...result } = receipt;
-        return success(result, replayed);
+        return await withTx(async db => {
+          const { rows: [{ receipt }] } = await db.query(
+            'SELECT public.commerce_return_receive($1,$2,$3,$4,$5) AS receipt',
+            [returnRef, actor.commerceOperatorId, receivedCondition, quantities, context.commandKey]);
+          const { replayed, ...result } = receipt;
+          if (!replayed) await enqueueReturnReceipt(db, returnRef);
+          return success(result, replayed);
+        });
       } catch (error) {
         if (error instanceof Error && (error.message.startsWith('commerce_return_receive_')
           || ('code' in error && error.code === '23505'))) return refused('starter_return_refused');
