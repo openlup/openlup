@@ -6,8 +6,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runRecipeCommand } from "../../src/lifecycle/recipeCli.mjs";
+import { runRecipeNativeLoad } from "../../src/lifecycle/recipe-cli/vitestRunner.mjs";
 
 const execFileAsync = promisify(execFile);
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -772,6 +773,30 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     expect(human.stdout).toContain("End its relative imports in `.ts`");
   });
 
+  it("reports why a server entry does not load, without trusting its exit code or the caller's loader", async () => {
+    const recipeDir = await makeTempDir("openlup-recipe-native-load-");
+    await fs.mkdir(join(recipeDir, "server"));
+    const load = async (source: string) => {
+      await fs.writeFile(join(recipeDir, "server/index.ts"), source, "utf8");
+      return runRecipeNativeLoad(recipeDir, {});
+    };
+    expect(await load("export const ready = true; setInterval(() => {}, 1000);\n")).toMatchObject({ state: "loads" });
+    expect(await load('import "./missing.js";\n')).toMatchObject({ state: "failed", reason: expect.stringContaining("missing.js") });
+    expect(await load("process.exit(0);\n")).toMatchObject({ state: "failed", reason: expect.stringContaining("before the import finished") });
+    expect(await load('throw "initialization failure";\n')).toMatchObject({ state: "failed", reason: "initialization failure" });
+    expect(await load("await new Promise(() => {});\n")).toMatchObject({ state: "failed", reason: expect.stringContaining("unsettled top-level await") });
+    const hook = join(recipeDir, "hook.mjs");
+    await fs.writeFile(hook, `import { registerHooks } from "node:module";
+registerHooks({ resolve: (specifier, context, next) => next(specifier.replace(/adapter\\.js$/u, "adapter.ts"), context) });\n`, "utf8");
+    await fs.writeFile(join(recipeDir, "server/adapter.ts"), "export {};\n", "utf8");
+    vi.stubEnv("NODE_OPTIONS", `--import=${pathToFileURL(hook).href}`);
+    try {
+      expect(await load('import "./adapter.js";\n')).toMatchObject({ state: "bundler-only" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("refuses add --verify before writing when Vitest is missing", async () => {
     const appDir = await makeTempDir("openlup-recipe-cli-no-vitest-");
     await fs.writeFile(join(appDir, "package.json"), '{"type":"module"}\n', "utf8");
@@ -781,6 +806,13 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     expect(refused.exitCode).toBe(74);
     expect(refused.stdout + refused.stderr).toContain("OPENLUP_E_RECIPE_VITEST_MISSING");
     expect(refused.stdout + refused.stderr).toContain("npm install --save-dev vitest");
+    await expect(fs.access(join(appDir, "owned"))).rejects.toThrow();
+
+    // The destination decides, even when the calling directory has Vitest.
+    const dest = join(appDir, "owned/adapters/payments/fixture-pay");
+    const elsewhere = await runCli(["recipe", "add", "payments/fixture-pay", "--catalog", CATALOG_DIR, "--dest", dest, "--verify", "--json"], { cwd: REPO_ROOT });
+    expect(elsewhere.exitCode).toBe(74);
+    expect(elsewhere.stdout + elsewhere.stderr).toContain("OPENLUP_E_RECIPE_VITEST_MISSING");
     await expect(fs.access(join(appDir, "owned"))).rejects.toThrow();
   });
 

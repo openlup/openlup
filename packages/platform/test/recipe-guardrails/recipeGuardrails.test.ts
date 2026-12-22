@@ -291,6 +291,7 @@ describe("@openlup/platform/recipe-guardrails", () => {
         return (JSON.parse(run.stdout) as { ruleId: string }[]).map((finding) => finding.ruleId);
       };
       expect(scan('export const load = () => fetch("https://api.acme.example");\n')).toContain("recipes-no-ambient-fetch");
+      expect(scan("export const { fetch: ambient } = globalThis;\n")).toContain("recipes-no-ambient-fetch");
       expect(scan(`export const key = ${["proc", "ess"].join("")}.env.KEY;\n`)).toContain("recipes-no-environment-reads");
       expect(scan('export const load = (fetchImpl: typeof globalThis.fetch) => fetchImpl("https://api.acme.example");\n')).toEqual([]);
     } finally {

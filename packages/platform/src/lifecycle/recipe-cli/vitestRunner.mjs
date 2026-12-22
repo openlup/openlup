@@ -1,10 +1,10 @@
 // Offline Stages 1-3 Vitest runner and isolated TypeScript typecheck runner for `openlup recipe verify`.
 import { spawn } from "node:child_process";
-import { promises as fs } from "node:fs";
+import { existsSync, promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { MAX_VITEST_STDERR_BYTES, NATIVE_LOAD_TIMEOUT_MS, TSC_TIMEOUT_MS, VITEST_TIMEOUT_MS } from "./constants.mjs";
+import { MAX_VITEST_STDERR_BYTES, NATIVE_LOADED_EXIT_CODE, NATIVE_LOAD_TIMEOUT_MS, TSC_TIMEOUT_MS, VITEST_TIMEOUT_MS } from "./constants.mjs";
 import { isContained, statOrNull } from "./fsUtils.mjs";
 
 export const VITEST_MISSING_MESSAGE = "Local vitest binary (node_modules/vitest/vitest.mjs) was not found in the workspace.";
@@ -421,14 +421,22 @@ export async function runRecipeNativeLoad(recipeDir, manifest) {
   const serverEntry = manifest.files?.serverEntry ?? "server/index.ts";
   const entryUrl = pathToFileURL(join(recipeDir, ...serverEntry.split("/"))).href;
   const outputState = { chunks: [], total: 0, truncated: false };
+  // A recipe that ends the process itself exits with another code, so only a completed import counts.
+  const program = `await import(${JSON.stringify(entryUrl)}); process.exit(${NATIVE_LOADED_EXIT_CODE});`;
+  const env = { ...process.env };
+  delete env.NODE_OPTIONS; // A loader from the caller's shell would hide what the host sees.
+  let timedOut = false;
   const exitCode = await new Promise((resolveCode) => {
-    const child = spawn(
-      process.execPath,
-      ["--experimental-strip-types", "--input-type=module", "--eval", `await import(${JSON.stringify(entryUrl)})`],
-      { cwd: recipeDir, stdio: ["ignore", "ignore", "pipe"] },
-    );
+    const child = spawn(process.execPath, ["--experimental-strip-types", "--input-type=module", "--eval", program], {
+      cwd: recipeDir,
+      env,
+      stdio: ["ignore", "ignore", "pipe"],
+    });
     child.stderr?.on("data", (chunk) => appendCappedBuffer(outputState, chunk, MAX_VITEST_STDERR_BYTES));
-    const timer = setTimeout(() => child.kill("SIGKILL"), NATIVE_LOAD_TIMEOUT_MS);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, NATIVE_LOAD_TIMEOUT_MS);
     child.on("error", () => {
       clearTimeout(timer);
       resolveCode(74);
@@ -438,9 +446,12 @@ export async function runRecipeNativeLoad(recipeDir, manifest) {
       resolveCode(code ?? 1);
     });
   });
-  if (exitCode === 0) return { state: "loads", serverEntry };
-  const reason = /^\w*Error.*$/mu.exec(finalizeCappedText(outputState))?.[0] ?? `Node exited with code ${exitCode}.`;
-  if (/Cannot find module '[^']+\.js'/u.test(reason)) {
+  if (exitCode === NATIVE_LOADED_EXIT_CODE) return { state: "loads", serverEntry };
+  const reason = timedOut
+    ? `Loading did not finish within ${NATIVE_LOAD_TIMEOUT_MS / 1000} seconds.`
+    : (nativeLoadReason(finalizeCappedText(outputState)) ?? `Node exited with code ${exitCode} before the import finished.`);
+  const missing = /Cannot find module '(.+)\.js' imported from/u.exec(reason)?.[1];
+  if (missing && existsSync(`${missing}.ts`)) {
     return {
       state: "bundler-only",
       serverEntry,
@@ -452,6 +463,12 @@ export async function runRecipeNativeLoad(recipeDir, manifest) {
     state: "failed",
     serverEntry,
     reason,
-    fix: "Install the packages this recipe imports in the application, or fix the error above, then rerun verification.",
+    fix: "Install the packages and restore the files this recipe imports, or fix the error above, then rerun verification.",
   };
+}
+
+/** The error line, or the first line that is not a Node source frame, for thrown strings and Node warnings. */
+function nativeLoadReason(stderr) {
+  const lines = stderr.split("\n").map((line) => line.trimEnd());
+  return lines.find((line) => /^\w*Error\b/u.test(line)) ?? lines.find((line) => line && !/^(?:\s|node:|file:|\(|Node\.js v)/u.test(line));
 }

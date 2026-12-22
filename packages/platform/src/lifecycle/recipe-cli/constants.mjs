@@ -162,6 +162,7 @@ export const SOURCE_CODE_EXT = /\.(?:[cm]?[jt]sx?)$/u;
 export const VITEST_TIMEOUT_MS = 60_000;
 export const TSC_TIMEOUT_MS = 60_000;
 export const NATIVE_LOAD_TIMEOUT_MS = 30_000;
+export const NATIVE_LOADED_EXIT_CODE = 86;
 export const MAX_VITEST_STDERR_BYTES = 16_384;
 
 // Construct environment-read patterns dynamically so neutrality scanners see zero literal env-read tokens.
