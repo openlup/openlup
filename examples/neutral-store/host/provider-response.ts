@@ -21,6 +21,16 @@ const array = <T>(read: Read<T>): Read<T[] | undefined> => value => Array.isArra
 const status = literal('requires_payment_method', 'requires_confirmation', 'requires_action', 'processing',
   'requires_capture', 'canceled', 'succeeded');
 export const declineCode = literal('authentication_required', 'card_declined', 'payment_intent_unexpected_state');
+// Only fine codes with a neutral mapping in the payment adapter can cross the execution boundary.
+export const issuerDecline = literal(
+  'approve_with_id', 'authentication_required', 'card_not_supported', 'card_velocity_exceeded', 'currency_not_supported',
+  'expired_card', 'fraudulent', 'highest_risk_level', 'incorrect_address', 'incorrect_cvc', 'incorrect_number',
+  'incorrect_zip', 'insufficient_funds', 'invalid_account', 'invalid_amount', 'invalid_cvc', 'invalid_expiry_month',
+  'invalid_expiry_year', 'invalid_number', 'issuer_not_available', 'lost_card', 'merchant_blacklist',
+  'new_account_information_available', 'pickup_card', 'pin_try_exceeded', 'processing_error', 'reenter_transaction',
+  'restricted_card', 'revocation_of_all_authorizations', 'revocation_of_authorization', 'stolen_card',
+  'stop_payment_order', 'transaction_not_allowed', 'try_again_later', 'withdrawal_count_limit_exceeded',
+);
 const currency = literal('usd');
 const qualification = (value: unknown) => field(value, 'qualification', text);
 
@@ -41,7 +51,7 @@ export const readProviderError = (value: unknown) => ({
   code: field(value, 'code', literal('resource_missing', 'tax_calculation_expired', 'reference_already_exists', 'customer_tax_location_invalid',
     'authentication_required', 'card_declined', 'payment_intent_unexpected_state')),
   parameter: field(value, 'param', literal('tax_date', 'posted_at')),
-  rawKind: field(value, 'rawType', literal('idempotency_error')),
+  rawKind: field(value, 'rawType', literal('idempotency_error', 'card_error')),
 });
 
 export const readCustomer = (value: unknown) => ({

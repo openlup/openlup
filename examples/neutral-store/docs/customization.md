@@ -440,6 +440,15 @@ webhook verification and USD support. Use the same account in the worker.
 Keep the quote acceptance keyring and tax lifecycle available for recovery.
 Never enable `offlineMixedCard` for an external account.
 
+For an unattended renewal, the test transport passes recognized issuer
+advice and decline codes to the payment adapter only on a confirmed SDK
+card refusal. Advice takes precedence. For example, `do_not_try_again`
+blocks a retry even with `insufficient_funds`. The transport discards
+provider messages and identifiers from the refusal. A network failure
+or generic SDK error leaves the payment unknown. Reconcile the original
+attempt before any further charge. Reading back an intent still exposes
+only the coarse error code from its last payment error.
+
 The platform test `tests/postgres/neutralStoreOwnedAdapters.test.ts` exercises
 the installed starter with scripted transport. Select `mixed test card` in
 that suite to reproduce the checkout.

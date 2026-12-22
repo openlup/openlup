@@ -1206,7 +1206,7 @@ it('retains the verified channel and one consent through a promotional purchase,
     name: `starter-owned-promo-${process.pid}`, database: 'neutral_store', password: 'synthetic-conformance',
   });
   promoStore = await installCatalogue(promoContainer, promo);
-  const { installer: owner, runtimeUrl: endpoint } = promoStore;
+  const { installer: owner, runtimeUrl: endpoint, runtimeConnection } = promoStore;
   const keyring = join(scratch, 'quote-keyring.private.json');
   writeFileSync(keyring, JSON.stringify({ current: randomUUID() }), { mode: 0o600 });
   const origin = await startOwnedApp(promo.id, endpoint, keyring);
@@ -1237,7 +1237,8 @@ it('retains the verified channel and one consent through a promotional purchase,
   const captured = { id: 'evt_promo', type: 'payment.succeeded', createdAt: new Date().toISOString(),
     providerPaymentRef: attempt.provider_attempt_id, intentRef: attempt.id, amountMinor: 6384, currency: 'XTS',
     customerRef: 'cus_promo', paymentMethodRef: 'pm_promo', setupFutureUsage: 'off_session' };
-  const deliver = async (host: string, event = captured) => {
+  type Capture = Omit<typeof captured, 'setupFutureUsage' | 'paymentMethodRef' | 'customerRef'>;
+  const deliver = async (host: string, event: Capture = captured) => {
     const webhook = signGatewayWebhook(event);
     const response = await fetch(`${host}/api/webhooks/${providerKind}`, { method: 'POST',
       headers: { Host: new URL(host).host, 'Content-Type': 'application/json', 'x-card-gateway-signature': webhook.signature },
@@ -1293,13 +1294,14 @@ it('retains the verified channel and one consent through a promotional purchase,
     const { gaps } = await listPaidActivationGaps(runtime, promo);
     expect(gaps.map((gap: { operation: string }) => gap.operation)).toEqual(pending ? ['renewal_attachment'] : []);
   };
+  let restart: string;
   try {
     expect(await host.actions['account.orderDetail'](detail, { ...customer, actor: { ...customer.actor, principalRef: randomUUID() } }))
       .toMatchObject({ ok: false, code: 'starter_order_not_found' });
     expect(await admin['operator.omsGetOrderDetail']({ orderId }, customer)).toMatchObject({ ok: false, code: 'operator_required' });
     expect(await admin['operator.exceptionsList'](queue, customer)).toMatchObject({ ok: false, code: 'operator_required' });
     await observe(true);
-    const restart = await startOwnedApp(promo.id, endpoint, keyring);
+    restart = await startOwnedApp(promo.id, endpoint, keyring);
     expect(await deliver(restart)).toBe(200);
     expect(await deliver(restart, { ...captured, id: 'evt_promo_redelivered', createdAt: new Date().toISOString() })).toBe(200);
     await observe(false);
@@ -1313,7 +1315,49 @@ it('retains the verified channel and one consent through a promotional purchase,
     WHERE s.order_id=$1`, [orderId]);
   expect(attached.rows).toEqual([{ settlement_channel_key: providerKind, disclosure_version: notice.disclosureVersion,
     rendered_disclosure: notice.renderedDisclosure, cadence_days: 56 }]);
-  expect(readAdapterLog().slice(before).filter(row => row.op === 'execute').map(row => row.amount)).toEqual([6384]);
+  const calls = () => readAdapterLog().slice(before).filter(row => row.op === 'execute');
+  expect(calls().map(row => row.amount)).toEqual([6384]);
+  expect(calls()[0]).toMatchObject({ flow: 'initial', id: attempt.provider_attempt_id, currency: 'XTS', mode: 'test' });
+
+  // Each due pass uses the installed worker and the same adapter as the purchase.
+  const { runScheduledRenewal } = await installed('host/scheduled-renewal.ts');
+  const { createPrivateCapture } = await installed('host/private-capture.ts');
+  const capture = createPrivateCapture(join(scratch, 'promo-mail'));
+  const config = { ...promo, renewal: { ...promo.renewal, enabled: true } };
+  const run = (time: number) => runScheduledRenewal(runtimeConnection, config, {
+    capture, diagnostics: true, now: () => new Date(time).toISOString(),
+  });
+  const { rows: [subscription] } = await owner.query('SELECT subscription_id FROM public.subscription_activations WHERE order_id=$1', [orderId]);
+  const subscriptionId = subscription.subscription_id;
+  for (const [index, amount] of [7392, 7970, 7970].entries()) {
+    const due = (await owner.query('SELECT next_cycle_at FROM public.subscriptions WHERE id=$1', [subscriptionId])).rows[0].next_cycle_at.getTime() + 1;
+    const pass = await run(due);
+    expect(pass.renewals).toMatchObject([{ subscriptionId, status: 'awaiting_provider' }]);
+    const operationId = pass.renewals[0].operationId;
+    const { rows: [charge] } = await owner.query(`SELECT op.lease_expires_at, i.id AS intent, p.provider_attempt_id AS remote
+      FROM public.subscription_renewal_operations op JOIN public.commerce_settlement_intents i ON i.renewal_operation_id=op.id
+      JOIN public.payment_provider_attempts p ON p.settlement_intent_id=i.id WHERE op.id=$1`, [operationId]);
+    expect(calls()[index + 1]).toMatchObject({ flow: 'off_session', amount, currency: 'XTS', id: charge.remote, mode: 'test' });
+    // Withhold the first signed result until a later worker reclaims the original attempt.
+    const at = index === 0 ? charge.lease_expires_at.getTime() + 1 : due;
+    if (index === 0) {
+      expect((await run(at)).renewals).toMatchObject([{ operationId, status: 'awaiting_provider' }]);
+      expect(calls()).toHaveLength(2);
+    }
+    const event = { id: 'evt_promo_renewal_' + index, type: 'payment.succeeded', createdAt: new Date(at).toISOString(),
+      providerPaymentRef: charge.remote, intentRef: charge.intent, amountMinor: amount, currency: 'XTS' };
+    expect(await deliver(restart, event)).toBe(200);
+    expect(await deliver(restart, event)).toBe(200);
+    expect((await run(at)).diagnostics.state).toBe('idle');
+    expect(calls()).toHaveLength(index + 2);
+    expect((await owner.query(`SELECT o.status, o.total_amount_minor::int AS amount, op.state, op.external_attempt_ref AS remote,
+        (SELECT count(*)::int FROM public.commerce_settlement_transitions WHERE intent_id=$2 AND outcome='succeeded') AS settlements
+      FROM public.subscription_renewal_operations op JOIN public.commerce_orders o ON o.renewal_operation_id=op.id
+      WHERE op.id=$1`, [operationId, charge.intent])).rows)
+      .toEqual([{ status: 'paid', amount, state: 'succeeded', remote: charge.remote, settlements: 1 }]);
+  }
+  expect(new Set(calls().map(row => row.id)).size).toBe(4);
+  expect((await owner.query('SELECT count(*)::int AS n FROM public.commerce_orders')).rows).toEqual([{ n: 4 }]);
 }, 120_000);
 
 it('resumes one offline US mixed purchase and repairs it only with its captured card', async () => {

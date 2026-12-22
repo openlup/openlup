@@ -2,9 +2,10 @@ import { createHash, randomBytes } from 'node:crypto';
 import { request } from 'node:https';
 import { isDeepStrictEqual } from 'node:util';
 import type ProviderSdk from 'stripe';
+import { isPaymentRetryAdviceCode } from '@openlup/core/payment';
 import { createStripeTaxAdapter, makeStripeTaxRequestDigest, type StripeTaxAdapterOptions } from '@openlup/platform/tax/stripe';
 
-import { field, literal, readAccount, readBalance, readHttpResponse, readProviderError, declineCode } from './provider-response.ts';
+import { field, literal, readAccount, readBalance, readHttpResponse, readProviderError, declineCode, issuerDecline } from './provider-response.ts';
 
 export { makeStripeTaxRequestDigest as makeReportingDigest };
 export const sdkVersion = '22.5.0';
@@ -26,12 +27,20 @@ export class ProviderUnavailable extends Error {
 
 export class CardRejection extends Error {
   readonly code: ReturnType<typeof declineCode>;
+  declare readonly decline_code?: string;
+  declare readonly advice_code?: string;
   get type() {
     return this.code === 'card_declined' || this.code === 'authentication_required' ? 'StripeCardError' : undefined;
   }
-  constructor(code: ReturnType<typeof declineCode>) {
+  constructor(code: ReturnType<typeof declineCode>, source?: unknown) {
     super('Check the original test intent in the bound account.');
     this.code = code;
+    if (this.type) {
+      const decline = field(source, 'decline_code', issuerDecline);
+      const advice = field(source, 'advice_code', value => typeof value === 'string' && isPaymentRetryAdviceCode(value) ? value : undefined);
+      if (decline) this.decline_code = decline;
+      if (advice) this.advice_code = advice;
+    }
   }
 }
 
@@ -263,8 +272,16 @@ export async function openTestProvider(
     } catch (error) {
       if (error instanceof Sdk.errors.StripeError) {
         const rejected = readProviderError(error);
-        if (rejected.httpCode === 400 || rejected.httpCode === 402 || rejected.httpCode === 404 || rejected.rawKind === 'idempotency_error') {
-          if (kind === 'card') throw new CardRejection(declineCode(rejected.code));
+        if (kind === 'card') {
+          // The pinned SDK constructs a card error for every 402, even a contradictory error body.
+          if (error instanceof Sdk.errors.StripeCardError && rejected.httpCode === 402 && rejected.rawKind === 'card_error'
+            && (rejected.code === 'card_declined' || rejected.code === 'authentication_required')) {
+            throw new CardRejection(rejected.code, error);
+          }
+          if (rejected.code === 'payment_intent_unexpected_state' && rejected.httpCode === 400) {
+            throw new CardRejection(rejected.code);
+          }
+        } else if (rejected.httpCode === 400 || rejected.httpCode === 402 || rejected.httpCode === 404 || rejected.rawKind === 'idempotency_error') {
           const refusal = taxRejection(operation, rejected);
           if (evidence !== undefined && refusal.code === 'tax_reference_conflict') record({ ...evidence, effect: 'unknown' });
           throw refusal;

@@ -266,6 +266,25 @@ its selected configurations. A single scenario, an external target and
 the preview gallery do not provide this evidence. Prices alone do not prove
 order creation or settlement.
 
+## Check three renewals after a promotional purchase
+
+In the matching OpenLup source checkout, select the case beginning
+`retains the verified channel` in
+`tests/postgres/neutralStoreOwnedAdapters.test.ts`. It uses the installed
+starter with a scripted card provider and local PostgreSQL.
+
+The buyer pays 6384 XTS minor units. The worker collects 7392, then 7970
+twice. The first renewal waits for a delayed signed result across two
+worker invocations after the original lease expires. Replaying a result
+leaves one settlement for the cycle. An immediate worker repeat creates
+no new order or charge.
+
+For an external test, use a supported currency and an approved test account.
+Match each order, cycle, payment reference, amount and currency against the
+provider’s records. Verify the signed callback and a single capture per paid
+cycle. If a reply is missing, keep the original attempt open for reconciliation.
+An empty search alone cannot justify a second charge.
+
 ## Storefront proof
 
 `npm run proof:postgres` proves the storefront through the declared pages. It
