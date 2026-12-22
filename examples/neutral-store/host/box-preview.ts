@@ -39,7 +39,7 @@ export function sharedTarget(rows: BoxTarget[], id: unknown, card: BundleCard) {
 // entries before requiring gross, as the strict checkout authority does.
 export async function boxComponents(db: PgQueryExecutor, config: StoreConfig, options: Option[], atTime: string, readStock = true) {
   const skus = options.map(item => item.sku);
-  const { rows: lists } = await db.query(`SELECT id, region_code, amount_basis,
+  const { rows: lists } = await db.query(`SELECT id, region_code, amount_basis, created_at::text AS created,
     EXISTS (SELECT 1 FROM public.subscription_price_policy_revisions r WHERE r.price_list_id=l.id
       AND r.region_code=l.region_code AND r.currency=l.currency AND r.channel='D2C') AS derived,
     valid_from <= $2 AND (valid_to IS NULL OR valid_to > $2) AS effective
@@ -47,7 +47,8 @@ export async function boxComponents(db: PgQueryExecutor, config: StoreConfig, op
   [config.market.currency, atTime]);
   const matching = lists.filter(row => row.region_code === config.market.country && row.effective);
   // admin_set_bundle_target_price writes the newest active list in this currency.
-  const list = matching.length === 1 && matching[0] === lists[0] && matching[0]?.amount_basis === 'tax_inclusive'
+  const uniqueNewest = !lists[1] || lists[0]?.created !== lists[1].created;
+  const list = uniqueNewest && matching.length === 1 && matching[0] === lists[0] && matching[0]?.amount_basis === 'tax_inclusive'
     ? matching[0].id : null;
   const { rows } = await asPostgresSqlExecutor(db).query<Candidate>(`
     SELECT s.sku, s.sellable_standalone AS once, s.sellable_in_subscription AS recurring,

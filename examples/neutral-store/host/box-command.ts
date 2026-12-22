@@ -100,8 +100,11 @@ export async function reviewedBox(db: PgGatewayClient, context: ActionContext, r
   if (request.action === 'create' ? member : !member) return refused('bundle_rule_conflict');
   if ((request.action === 'set_choice' || request.action === 'set_target_price')
     && (member?.status !== 'draft' || member.published)) return refused('bundle_clone_required');
-  if (request.action === 'activate' && (member?.status !== 'draft' || family.some(row => row.status === 'active')))
-    return refused('bundle_withdraw_first');
+  if (request.action === 'activate') {
+    if (member?.status === 'archived') return refused('bundle_restore_first');
+    if (member?.status === 'active') return refused('bundle_already_active');
+    if (family.some(row => row.status === 'active')) return refused('bundle_withdraw_first');
+  }
   const atTime = new Date().toISOString();
   // Structural detail includes raw prices even when no sale can be resolved.
   // Withdrawal, archival and cloning must remain possible in that state.
@@ -121,6 +124,7 @@ export async function reviewedBox(db: PgGatewayClient, context: ActionContext, r
   const digest = createHmac('sha256', sessionToken)
     .update(JSON.stringify([actor, config.id, card, intent, family, detail, facts, targets])).digest('hex');
   if (key && review !== digest) return refused('bundle_review_stale');
+  if (request.action === 'set_target_price' && !facts.list) return refused('bundle_price_list_required');
   if (request.action === 'set_target_price' && targets.some(row => row.mode !== 'any' && card.permittedPurchaseModes.includes(row.mode)))
     return refused('bundle_not_ready');
   if (request.action === 'activate' && (!quantity || !targetPriceMinor || !target
@@ -128,6 +132,14 @@ export async function reviewedBox(db: PgGatewayClient, context: ActionContext, r
   const value = await apply(transactionalWriter(db, fingerprint), actor, request, currency, key);
   if (!key) return { ok: true as const, value: { ...value, review: digest, quantity, targetPriceMinor, components: facts.components } };
   if (value.idempotent) throw new BundleRpcError('P0001', 'bundle_command_conflict');
+  if (request.action === 'set_target_price') {
+    // The RPC selects by currency and omits the list from its receipt. Check this transaction's
+    // new row, since an older target on the reviewed list may already have the same amount.
+    const { rows } = await db.query(`SELECT price_list_id FROM public.catalog_bundle_prices
+      WHERE bundle_id=$1 AND active AND mode='any' AND amount_kind='gross' AND target_price_minor=$2
+        AND xmin=pg_current_xact_id()::xid`, [member?.id, request.amountMinor]);
+    if (rows.length !== 1 || rows[0]?.price_list_id !== facts.list) throw new BundleCatalogReadError('bundle_not_ready');
+  }
   if (request.action === 'activate') {
     const resolved = await resolveBundleCards(db, config, atTime, undefined, target);
     const live = resolved.offer.bundleOffers?.find(item => item.code === code);

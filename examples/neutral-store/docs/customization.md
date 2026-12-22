@@ -383,8 +383,10 @@ Preview and confirm each step.
    The example allows four version codes. Extend the owned list to add more.
 
 The card needs exactly one active version. If it disappears, check the
-active versions, allowed SKUs and prices before retrying. Use one gross
-`any` target with no overrides for either mode. Each SKU needs one gross
+active versions, allowed SKUs and prices before retrying. The market needs
+one effective price list with tax included. It must be the newest active
+list for that currency across all regions, with no tie in creation time.
+Use one gross `any` target with no overrides for either mode. Each SKU needs one gross
 entry per mode. You can still withdraw a version with conflicting prices. Refresh a stale
 selection and review the new quote. Existing orders and subscriber contents
 keep their original version. A subscriber must accept a fresh quote for an

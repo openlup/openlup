@@ -76,6 +76,28 @@ it("binds reviewed attempts and withdraws a conflicting choice box before activa
   const key = randomUUID(), first = await review(price);
   expect(await run(first, key)).toMatchObject({ ok: true, value: { idempotent: false } });
   expect(await run(first, key)).toMatchObject({ ok: true, replayed: true });
+  // Keep the old, identical target in place. Merely finding 7799 on the reviewed list cannot prove this write.
+  const again = await review(price), other = randomUUID(), attempt = randomUUID();
+  await owner.query(`INSERT INTO public.price_lists(id,name,region_code,currency,status,created_at)
+    VALUES($1,'Other region','YY',$2,'draft',clock_timestamp())`, [other, f.currency]);
+  await owner.query(`INSERT INTO public.price_entries(price_list_id,variant_id,unit_price_minor)
+    VALUES($1,$2,3900)`, [other, id]);
+  await expect(transaction(runtime, db => reviewedBox(new PgGatewayClient({
+    async query(sql, values) {
+      if (sql.includes("admin_set_bundle_target_price"))
+        await owner.query("UPDATE public.price_lists SET status='active' WHERE id=$1", [other]);
+      return db.query(sql, values);
+    },
+  }), { config, actor, commandKey: attempt }, again, card))).rejects.toThrow("bundle_not_ready");
+  expect((await owner.query("SELECT id FROM public.catalog_bundle_prices WHERE price_list_id=$1", [other])).rows).toEqual([]);
+  expect((await owner.query("SELECT 1 FROM public.catalog_bundle_write_events WHERE idempotency_key=$1",
+    [`starter-box:${attempt}`])).rows).toEqual([]);
+  expect(await run({ ...price, mode: "dry_run" })).toEqual({ ok: false, code: "bundle_price_list_required" });
+  expect(await run(again, attempt)).toEqual({ ok: false, code: "bundle_review_stale" });
+  await owner.query(`UPDATE public.price_lists SET created_at=(SELECT created_at FROM public.price_lists
+    WHERE currency=$2 AND region_code='ZZ') WHERE id=$1`, [other, f.currency]);
+  expect(await run({ ...price, mode: "dry_run" })).toEqual({ ok: false, code: "bundle_price_list_required" });
+  await owner.query("UPDATE public.price_lists SET status='archived' WHERE id=$1", [other]);
   // Legacy writes use the raw HTTP key. Each path must apply and replay its own action in either order.
   const fixed = await f.offer({ [sku]: 2 }, 7799);
   const legacy = createBundleAdminWriteStore(new PgGatewayClient(runtime));
@@ -148,7 +170,12 @@ it("binds reviewed attempts and withdraws a conflicting choice box before activa
   expect(await run(stale)).toEqual({ ok: false, code: "bundle_review_stale" });
   await apply(withdraw);
   await apply({ action: "archive", bundleCode });
+  expect(await run(activate)).toEqual({ ok: false, code: "bundle_restore_first" });
   await apply({ ...activate, bundleCode: newCode });
+  expect(await run(activate)).toEqual({ ok: false, code: "bundle_restore_first" });
+  expect(await run({ ...activate, bundleCode: newCode })).toEqual({ ok: false, code: "bundle_already_active" });
+  await apply({ action: "restore", bundleCode });
+  expect(await run(activate)).toEqual({ ok: false, code: "bundle_withdraw_first" });
   expect(await visible()).toMatchObject([{ code: newCode, permittedPurchaseModes: ["one_time", "subscription"] }]);
   expect(await run(first, key)).toMatchObject({ ok: true, replayed: true });
 });

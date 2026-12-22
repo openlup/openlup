@@ -65,6 +65,10 @@ export function boxEditor(context: PageContext) {
     bundle_review_stale: t('The box, stock or prices changed. Preview again.', 'Zestaw, zapasy lub ceny uległy zmianie. Odśwież podgląd.'),
     bundle_clone_required: t('Copy this version before editing.', 'Przed edycją skopiuj tę wersję.'),
     bundle_not_ready: t('Check the target price, stock and both component prices.', 'Sprawdź cenę zestawu, zapasy i obie ceny składników.'),
+    bundle_price_list_required: t('Check that the only effective gross price list for this market is the newest active list in this currency.',
+      'Sprawdź, czy jedyny obowiązujący cennik brutto dla tego rynku jest najnowszym aktywnym cennikiem w tej walucie.'),
+    bundle_restore_first: t('Restore this version as a draft first.', 'Najpierw przywróć tę wersję jako szkic.'),
+    bundle_already_active: t('This version is already active.', 'Ta wersja jest już aktywna.'),
     bundle_withdraw_first: t('Withdraw the active version first.', 'Najpierw wycofaj aktywną wersję.'),
     starter_input_invalid: t('Use distinct SKUs and enough units to fill the box.', 'Użyj różnych SKU i limitów wystarczających do zapełnienia zestawu.'),
   };
