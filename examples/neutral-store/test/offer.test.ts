@@ -525,7 +525,7 @@ test('a refused configuration names the rejected field and keeps its code', () =
     ['purchase.contact.acquisitionSource', ' ', 'must be at most 100 characters that are not all blank.', 'site'],
     ['purchase.tax.legalBasis', '\t', 'must be 1 to 200 characters, not counting whitespace at either end.', 'basis'],
     ['legal.revision', '\tr1', 'must be 1 to 64 characters without whitespace at either end.', 'r1'],
-    ['purchase.sandbox.recoveryUrlPath', '/', 'must be a slash followed by one or more letters, digits, hyphens, underscores and slashes, such as /recovery.', '/recovery'],
+    ['purchase.sandbox.recoveryUrlPath', '/', 'must be a slash followed by one or more letters a-z or A-Z, digits, hyphens, underscores and slashes, such as /recovery.', '/recovery'],
     ['purchase.stock.staleAfter', 'soon', 'must be a date that Node.js can read, with or without a time, such as 2030-01-31T12:00:00.000Z.', purchase.stock.staleAfter],
     ['purchase.stock.staleAfter', purchase.stock.collectedAt, 'must be later than purchase.stock.collectedAt.', purchase.stock.staleAfter],
     ['market.timezone', 'CET', 'must be UTC or an IANA time zone name with a slash that Node.js knows, such as America/New_York. Each part must start with a capital letter, a part of four or more capital letters only is refused, and so is a letter case that Node.js corrects.', 'UTC'],

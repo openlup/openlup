@@ -227,7 +227,7 @@ function requireFields(code: string, rules: Iterable<FieldRule>): void {
 /** Both JSON commands check the ID before the rest of the configuration, because their report carries it. */
 export function assertConfigurationId(id: unknown): asserts id is string {
   requireFields('starter_configuration_invalid', [[isConfigurationId(id), 'id',
-    '1 to 80 characters: groups of lowercase letters and digits, separated by single hyphens']]);
+    '1 to 80 characters: groups of lowercase letters a-z and digits, separated by single hyphens']]);
 }
 
 function* protectionRules(protection: StoreConfig['inventory']['renewalProtection']): Generator<FieldRule> {
@@ -293,7 +293,7 @@ function* purchaseRules(purchase: StoreConfig['purchase']): Generator<FieldRule>
   }
   yield [isWhole(purchase.reservationMinutes) && purchase.reservationMinutes >= 1, 'purchase.reservationMinutes', 'a whole number from 1'];
   yield [isWhole(tax.vatRateBps) && tax.vatRateBps >= 0 && tax.vatRateBps <= 10000, 'purchase.tax.vatRateBps', 'a whole number from 0 to 10000'];
-  yield [/^[a-z][a-z0-9_]*$/.test(tax.category), 'purchase.tax.category', 'lowercase letters, digits and underscores, starting with a letter'];
+  yield [/^[a-z][a-z0-9_]*$/.test(tax.category), 'purchase.tax.category', 'lowercase letters a-z, digits and underscores, starting with a letter'];
   yield [Boolean(stock.providerRef.trim()), 'purchase.stock.providerRef', 'a reference that is not blank'];
   yield [Boolean(stock.syncRunId.trim()), 'purchase.stock.syncRunId', 'a reference that is not blank'];
   yield [Boolean(tax.legalBasis.trim()) && tax.legalBasis.trim().length <= 200, 'purchase.tax.legalBasis', '1 to 200 characters, not counting whitespace at either end'];
@@ -301,9 +301,9 @@ function* purchaseRules(purchase: StoreConfig['purchase']): Generator<FieldRule>
     yield [isWhole(value) && value >= 1, `purchase.inputLimits.${key}`, Object.hasOwn(inputMaximums, key)
       ? `a whole number from 1 to ${inputMaximums[key as keyof typeof inputMaximums]}` : 'a whole number from 1'];
   }
-  yield [slug.test(sandbox.dunningTemplateSlug), 'purchase.sandbox.dunningTemplateSlug', 'one or more lowercase letters, digits and hyphens'];
-  yield [slug.test(sandbox.recoveryTemplateSlug), 'purchase.sandbox.recoveryTemplateSlug', 'one or more lowercase letters, digits and hyphens'];
-  yield [/^\/[a-zA-Z0-9/_-]+$/.test(sandbox.recoveryUrlPath), 'purchase.sandbox.recoveryUrlPath', 'a slash followed by one or more letters, digits, hyphens, underscores and slashes, such as /recovery'];
+  yield [slug.test(sandbox.dunningTemplateSlug), 'purchase.sandbox.dunningTemplateSlug', 'one or more lowercase letters a-z, digits and hyphens'];
+  yield [slug.test(sandbox.recoveryTemplateSlug), 'purchase.sandbox.recoveryTemplateSlug', 'one or more lowercase letters a-z, digits and hyphens'];
+  yield [/^\/[a-zA-Z0-9/_-]+$/.test(sandbox.recoveryUrlPath), 'purchase.sandbox.recoveryUrlPath', 'a slash followed by one or more letters a-z or A-Z, digits, hyphens, underscores and slashes, such as /recovery'];
   yield [Number.isFinite(Date.parse(stock.collectedAt)), 'purchase.stock.collectedAt', 'a date that Node.js can read, with or without a time, such as 2030-01-31T12:00:00.000Z'];
   yield [Number.isFinite(Date.parse(stock.staleAfter)), 'purchase.stock.staleAfter', 'a date that Node.js can read, with or without a time, such as 2030-01-31T12:00:00.000Z'];
   yield [Date.parse(stock.staleAfter) > Date.parse(stock.collectedAt), 'purchase.stock.staleAfter', 'later than purchase.stock.collectedAt'];
@@ -316,8 +316,8 @@ function* productRules(config: StoreConfig, at: string, product: StoreConfig['of
   const { sku, slug, unitPrice, permittedPurchaseModes: modes } = product;
   yield [!seen.has(sku), `${at}.sku`, 'a SKU that no earlier product uses'];
   yield [!slugs.has(slug), `${at}.slug`, 'a slug that no earlier product uses'];
-  yield [/^[A-Z0-9-]{1,80}$/.test(sku), `${at}.sku`, '1 to 80 uppercase letters, digits and hyphens'];
-  yield [/^[a-z0-9-]{1,80}$/.test(slug), `${at}.slug`, '1 to 80 lowercase letters, digits and hyphens'];
+  yield [/^[A-Z0-9-]{1,80}$/.test(sku), `${at}.sku`, '1 to 80 uppercase letters A-Z, digits and hyphens'];
+  yield [/^[a-z0-9-]{1,80}$/.test(slug), `${at}.slug`, '1 to 80 lowercase letters a-z, digits and hyphens'];
   yield [isWhole(unitPrice.amountMinor) && unitPrice.amountMinor >= 1 && unitPrice.amountMinor <= MAX_INT32, `${at}.unitPrice.amountMinor`, minor(1)];
   yield [unitPrice.currency === config.market.currency, `${at}.unitPrice.currency`, `${config.market.currency}, the value of market.currency`];
   yield [modes.length > 0 && !modes.some(mode => mode !== 'one_time' && mode !== 'subscription'), `${at}.permittedPurchaseModes`, purchaseModes];
@@ -332,7 +332,7 @@ function* bundleRules(config: StoreConfig, at: string, card: NonNullable<StoreCo
   // The array methods skip an empty slot, which was always accepted.
   const skus = groups.flatMap((group, index) => group.skus.map((sku, place) =>
     ({ sku, path: `${contents}[${index}].${grouped ? `skus[${place}]` : 'sku'}` })));
-  yield [/^[A-Za-z0-9._:-]{1,128}$/.test(card.code), `${at}.code`, '1 to 128 letters, digits, dots, underscores, colons and hyphens'];
+  yield [/^[A-Za-z0-9._:-]{1,128}$/.test(card.code), `${at}.code`, '1 to 128 letters a-z or A-Z, digits, dots, underscores, colons and hyphens'];
   yield [!cards.has(card.code), `${at}.code`, 'a code that no earlier offer or version uses'];
   yield [groups.length > 0, contents, 'a list with at least one entry'];
   yield* groups.flatMap((group, index): FieldRule[] => [
@@ -360,7 +360,7 @@ function* bundleRules(config: StoreConfig, at: string, card: NonNullable<StoreCo
   yield [!config.features.acquisition, 'features.acquisition', `false${withVersions}`];
   yield [!config.quote.acquisition.enabled, 'quote.acquisition.enabled', `false${withVersions}`];
   yield* versions.flatMap((code, index): FieldRule[] => [
-    [typeof code === 'string' && /^[A-Za-z0-9._:-]{1,120}$/.test(code), `${at}.nativeVersions[${index}]`, '1 to 120 letters, digits, dots, underscores, colons and hyphens'],
+    [typeof code === 'string' && /^[A-Za-z0-9._:-]{1,120}$/.test(code), `${at}.nativeVersions[${index}]`, '1 to 120 letters a-z or A-Z, digits, dots, underscores, colons and hyphens'],
     [!cards.has(code), `${at}.nativeVersions[${index}]`, 'a code that no earlier offer or version uses'],
     [versions.indexOf(code) === index, `${at}.nativeVersions[${index}]`, 'a version code that this list has not named yet'],
   ]);
