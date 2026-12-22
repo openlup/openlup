@@ -8,14 +8,14 @@ export function SupportRequests({ pl, onUnauthorized, busy, setBusy, refreshPriv
 }) {
   const [rows, setRows] = useState<SupportRequest[]>([]);
   const [next, setNext] = useState<SupportCursor | null>(null);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const current = useRef<AbortController | null>(null);
   const search = useRef<HTMLInputElement>(null);
   async function run(action: 'list' | 'declined' | 'forwarded', requestId?: string, initial = false, after?: SupportCursor) {
     current.current?.abort();
     const controller = current.current = new AbortController();
     setBusy(true);
-    setError(false);
+    setError(null);
     const response = await callAdminOp('operator.support', after ? { action, after } : { action, requestId }, { signal: controller.signal });
     if (controller.signal.aborted) return;
     // A lost decision reply can still mean the outstanding list changed.
@@ -25,7 +25,16 @@ export function SupportRequests({ pl, onUnauthorized, busy, setBusy, refreshPriv
     if (!response.ok && response.code === 'operator_required') return onUnauthorized();
     const parsed = response.ok && supportResult.safeParse(response.value);
     // A failed next page keeps the rows already shown and the cursor for a retry.
-    if (!parsed || !parsed.success) { if (!after) { setRows([]); setNext(null); } setError(true); return; }
+    if (!parsed || !parsed.success) {
+      if (!response.ok && response.code === 'starter_shipment_review_unavailable') {
+        setError(pl ? 'Przesyłka jest niedostępna. Sprawdź termin przed zapisaniem odmowy.' :
+          'Shipment unavailable. Check the renewal date before recording a refusal.');
+        return;
+      }
+      if (!after) { setRows([]); setNext(null); }
+      setError(pl ? 'Nie potwierdzono. Sprawdź numer i odśwież.' : 'Unconfirmed. Check the reference and refresh.');
+      return;
+    }
     const page = parsed.data.requests;
     // A row decided between page loads can come back on the next page; keep the first copy.
     setRows(after ? previous => {
@@ -45,8 +54,11 @@ export function SupportRequests({ pl, onUnauthorized, busy, setBusy, refreshPriv
     h('label', null, pl ? 'Numer zgłoszenia' : 'Request reference', h('input', { ref: search })),
     h('button', { type: 'button', disabled: busy, onClick: () => void run('list', search.current?.value.trim() || undefined) },
       pl ? 'Szukaj lub odśwież' : 'Find or refresh'),
-    error ? h('p', { role: 'alert' }, pl ? 'Nie potwierdzono. Sprawdź numer i odśwież.' : 'Unconfirmed. Check the reference and refresh.') : null,
+    error ? h('p', { role: 'alert' }, error) : null,
     h('ul', null, rows.map(row => h('li', { key: row.requestId }, describeRequest(row, pl),
+      row.kind === 'shipment' && row.status === 'pending' && h('p', null,
+        pl ? 'Sprawdź subskrypcję i termin. Przekaż sprawę do obsługi jednej przesyłki. Zmianę musi potwierdzić klient.' :
+          'Check the subscription and renewal date. Forward only for this shipment. The buyer must confirm any change.'),
       row.kind === 'invoice' && (row.invoiceOrderRef
         ? h('a', { href: '?orderTools=' + row.invoiceOrderRef + '#orders' },
           pl ? 'Sprawdź fakturę i płatność' : 'Review invoice and payment')

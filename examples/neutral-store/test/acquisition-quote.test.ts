@@ -874,6 +874,24 @@ test('full-result admission covers exact/frozen unchanged base and add-ons, iden
     return { rows: [{ value_text: minimum }] };
   } } as unknown as Pool;
   const terms = { subscriptionId: 'fixture',nominalPlanDays: 28,cadenceDays: 28,base: [line(sku,6)],addons: [line(extra,2)] };
+  let available = 1, stale = false;
+  const stockDb = { query: async (sql: string) => {
+    if (sql.includes('FROM public.subscription_lines')) return { rows: [
+      { variant_id: terms.base[0]!.variantId, units: 6 }, { variant_id: terms.addons[0]!.variantId, units: 2 },
+    ] };
+    if (sql.includes('inventory_new_purchase_stock_read')) return { rows: [{ response: [{ sku, source: 'provider', stale,
+      availableForNewPurchases: available, activeHolds: 0, safetyStock: 0, available, renewalDemand: 0, excludedOrderHolds: 0 }] }] };
+    return db.query(sql);
+  } } as unknown as Pool;
+  const { editorQuotePorts } = await import('../host/editor-ports.ts');
+  const review = editorQuotePorts(stockDb, configured).admitSubscriptionTerms;
+  const increased = { ...terms, base: [line(sku, 7)] };
+  await review(increased);
+  stale = true;
+  await assert.rejects(async () => review(increased), /subscription_edit_inventory_unavailable/);
+  stale = false; available = 0;
+  await assert.rejects(async () => review(increased), /subscription_edit_inventory_unavailable/);
+  await review(terms);
   for (const mode of ['classic','sized'] as const) {
     const admit = starterTermsAdmission(db,configured,mode);
     await admit(terms);

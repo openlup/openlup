@@ -17,7 +17,7 @@ export function classicEditorPage(context: PageContext): HTMLElement {
   context.onDispose(() => { active = false; });
   let subscription: EditorSubscription, baseline: ClassicDraft, draft: ClassicDraft;
   let catalog: EditorCandidate[] = [], catalogLoading = true, catalogFailed = false;
-  let preview: PackageEditPreview['packageEdit'] | null = null, previewing = false, applying = false;
+  let preview: (NonNullable<PackageEditPreview['packageEdit']> & { cutoff: string | null }) | null = null, previewing = false, applying = false;
   let error = '', lineError: { id: string; message: string } | null = null;
   const id = context.query.get('subscription') ?? '';
   const label = (variantId: string) => catalog.find(product => product.variantId === variantId)?.name[context.locale]
@@ -35,7 +35,7 @@ export function classicEditorPage(context: PageContext): HTMLElement {
         link(text(context,'close'),routes.account[context.locale])); replaceEditor(root,page); return;
     }
     if (preview) {
-      page.append(currentPackage(context, subscription),
+      page.append(currentPackage(context, subscription, preview.cutoff),
         quoteRows(context,preview.currentRecurringPrice,preview.newRecurringPrice,preview.delta,preview.shipping),
         el('h2',{},text(context,'proposedPackage')),
         el('ul',{},...draft.base.map(line => el('li',{},`${line.qty} × ${label(line.variantId)}`)),
@@ -120,8 +120,9 @@ export function classicEditorPage(context: PageContext): HTMLElement {
       if (!result.preview.canApply) { error = notice(context,result.preview.blockedReason ?? 'unavailable'); return; }
       if (!result.packageEdit?.quoteHash || result.quoteHash !== result.packageEdit.quoteHash
         || !result.packageEdit.effectiveCycleAt || !Number.isFinite(Date.parse(result.packageEdit.effectiveCycleAt))) throw new Error('preview_unavailable');
-      preview = result.packageEdit;
-    } catch (caught) { error = caught instanceof Error && caught.message === 'subscription_reprice_below_minimum_order_units'
+      preview = { ...result.packageEdit, cutoff: result.preview.editCutoffAt };
+    } catch (caught) { error = caught instanceof Error && caught.message === 'subscription_edit_inventory_unavailable'
+      ? notice(context,caught.message) : caught instanceof Error && caught.message === 'subscription_reprice_below_minimum_order_units'
       ? text(context,'belowMinimum') : text(context,'pricingFailed'); }
     finally { previewing = false; render(); }
   }
@@ -138,7 +139,7 @@ export function classicEditorPage(context: PageContext): HTMLElement {
         subscription = { ...subscription,canEditUpcomingPackage: false,editBlockedReason: code };
         return;
       }
-      error = /window_closed|payment_blocked|cycle_locked/u.test(code) ? notice(context,code) : text(context,'saveFailed');
+      error = /window_closed|payment_blocked|cycle_locked|inventory_unavailable/u.test(code) ? notice(context,code) : text(context,'saveFailed');
       if (/stale_template/u.test(code)) {
         try { const refreshed = (await editorAccount()).find(item => item.subscriptionId === id); if (refreshed) { subscription = refreshed; baseline = classicDraft(subscription); } } catch { /* Keep the failed draft visible. */ }
       }

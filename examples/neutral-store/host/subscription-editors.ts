@@ -184,7 +184,7 @@ export function composeSubscriptionEditors(pool: Pool, keyring?: PromotionAccept
     } catch (error) {
       if (error instanceof GovernedSubscriptionPolicyError) return refused(error.code, 403);
       if (error instanceof Error && error.message === 'subscription_command_forbidden') return refused(error.message,403);
-      if (error instanceof Error && error.message === 'starter_subscription_resize_unconfigured') return refused(error.message);
+      if (error instanceof Error && ['starter_subscription_resize_unconfigured','subscription_edit_inventory_unavailable'].includes(error.message)) return refused(error.message);
       if (request.action === 'edit_checkout_bundle') {
         const code = error instanceof Error ? error.message : '';
         if (code === 'minimum_units' || code === 'subscription_edit_below_minimum_order_units') {

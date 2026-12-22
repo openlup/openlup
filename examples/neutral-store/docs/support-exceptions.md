@@ -110,3 +110,26 @@ reads `payment_order_refund_review_orders()`, which computes a refund balance
 only for orders with refund, dispute or held-group evidence. Activation gaps
 still check purchase-group links for each paid order, so measure read time on
 the store's volume before adopting the query.
+
+### Help with one future shipment
+
+Open an active subscription in the buyer account and expand **Get help with
+one shipment**. Choose the topic and keep the request ID. The request names
+one agreement and its scheduled date. It contains no new address or payment
+details. For an already paid order, start an address request from that order.
+
+In the staff support queue, find the request ID and verify the agreement
+and scheduled date. Decline the request or record a handoff while the
+shipment is still eligible. A handoff makes no change to products, dates,
+money or addresses. If the cycle has moved, review the new shipment with
+the buyer. Never use an agreement-wide edit to promise a one-off exception.
+
+The buyer separately confirms supported changes in the account. A package
+review shows the original and proposed amounts, difference, effective
+cycle and edit deadline. The editor checks the cycle and deadline again at
+confirmation. A quote made before this update can require a fresh review.
+A completed command keeps its original receipt. Additional classic units
+require current availability. An unchanged or reduced quantity does not
+consume extra availability. Use the existing order and agreement history
+to verify the result after refresh. A forwarded request alone is not proof
+of a change.

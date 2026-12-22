@@ -384,7 +384,8 @@ it("prunes at most 500 old unaccepted previews and retains accepted pricing hist
 
 it("refuses full classic terms atomically and preserves a completed receipt under smaller request bounds", async () => {
   const f = await fixture(); let allowed = false; const seen: unknown[] = [];
-  const opts: PackageEditorOptions = { now: () => at,
+  let clock = at;
+  const opts: PackageEditorOptions = { now: () => clock,
     limits: { maximumPlanDays: 365, maximumBaseLines: 6, maximumAddonLines: 12, maximumQuantity: 99 },
     admitSubscriptionTerms(terms) { seen.push(terms); if (!allowed) throw new Error("subscription_reprice_terms_not_admitted"); },
     quoteCatalogReadPort: { listQuoteCatalogItems: async () => [f.sku, f.addon].map(variantId => ({ variantId, skuCode: variantId, sellability: { subscription: true } })) },
@@ -405,11 +406,22 @@ it("refuses full classic terms atomically and preserves a completed receipt unde
   await refuses(() => editor.apply(actor, "refused-classic-terms", input), "subscription_reprice_terms_not_admitted");
   expect(seen[0]).toEqual({ subscriptionId: f.subscription, nominalPlanDays: 180, cadenceDays: 180,
     base: [{ variantId: f.sku, sku: f.sku, qty: 6 }], addons: [{ variantId: f.addon, sku: f.addon, qty: 3 }] });
+  const cutoff = "2026-11-05T12:01:00.000Z";
+  await owner.query("UPDATE public.subscriptions SET next_cycle_at=$2::timestamptz+make_interval(hours=>edit_window_hours) WHERE id=$1", [f.subscription, cutoff]);
   allowed = true; const preview = await editor.preview(actor, input), accepted = { ...input, acceptedQuoteHash: preview.quoteHash };
   allowed = false; await refuses(() => editor.apply(actor, "withdrawn-classic-terms", accepted), "subscription_reprice_terms_not_admitted");
-  allowed = true; const result = await editor.apply(actor, "completed-classic-terms", accepted);
+  allowed = true;
+  expect(preview.preview.editCutoffAt).toBe(cutoff);
+  await owner.query('UPDATE public.subscriptions SET edit_window_hours=edit_window_hours-1 WHERE id=$1', [f.subscription]);
+  await refuses(() => editor.apply(actor, "changed-cutoff-terms", accepted), "subscription_reprice_quote_not_accepted");
+  await owner.query('UPDATE public.subscriptions SET edit_window_hours=edit_window_hours+1 WHERE id=$1', [f.subscription]);
+  clock = cutoff;
+  await refuses(() => editor.apply(actor, "closed-classic-terms", accepted), "subscription_edit_window_closed");
+  clock = "2026-11-05T12:00:59.999Z";
+  const result = await editor.apply(actor, "completed-classic-terms", accepted);
+  clock = cutoff;
   expect((await owner.query("SELECT cadence_days,next_cycle_at FROM public.subscriptions WHERE id=$1", [f.subscription])).rows[0])
-    .toEqual({ cadence_days: 180, next_cycle_at: new Date(next) });
+    .toEqual({ cadence_days: 180, next_cycle_at: new Date(preview.preview.nextCycleAt!) });
   allowed = false; Object.assign(opts.limits, { maximumPlanDays: 1, maximumBaseLines: 1, maximumAddonLines: 1, maximumQuantity: 1 });
   const shrunk = createPostgresPackageEditor(opts), count = seen.length, before = await effects();
   expect(await shrunk.apply(actor, "completed-classic-terms", accepted)).toEqual({ ...result, status: "replayed", originalStatus: "applied" });

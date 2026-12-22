@@ -1138,8 +1138,34 @@ for (const locale of market.locales) {
     const replay = await call(page, 'subscription.command', request.postDataJSON(), request.headers()['idempotency-key']!);
     expect(replay.replayed).toBe(true);
   });
-  test(`${locale}: reschedule submits the chosen date`, async ({ page }) => {
+  test(`${locale}: reschedule submits the chosen date`, async ({ page, browser }) => {
     const f = await purchase(page); await signIn(page, f.email, locale);
+    const before = await state(f);
+    const help = cardFor(page, f).locator('[data-shipment-requests]');
+    await help.locator('summary').click();
+    const ask = help.getByRole('button', { name: isPolish(locale) ? 'Poproś o pomoc · Termin' : 'Request help · Date' });
+    await expect(ask).toBeEnabled();
+    const response = page.waitForResponse('**/api/actions/account.support');
+    await ask.click();
+    const reference = (await (await response).json()).value.requests[0].requestId;
+    await expect(help).toContainText(reference);
+    const staff = await browser.newPage({ baseURL: material.baseURL });
+    const status = isPolish(locale) ? 'Obsługa przekazała' : 'Staff forwarded';
+    try {
+      await portalOperator(staff, locale);
+      await staff.getByTestId('admin-tab-privacy').click();
+      const queue = staff.locator('[data-support-queue]');
+      await queue.locator('input').fill(reference);
+      await queue.getByRole('button', { name: isPolish(locale) ? 'Szukaj lub odśwież' : 'Find or refresh' }).click();
+      const request = queue.locator('li').filter({ hasText: reference });
+      await expect(request).toContainText(f.subscriptionId);
+      await request.getByRole('button', { name: isPolish(locale) ? 'Zapisz przekazanie' : 'Record handoff' }).click();
+      await expect(request).toContainText(status);
+    } finally { await staff.close(); }
+    expect(await state(f)).toEqual(before);
+    await page.reload();
+    await help.locator('summary').click();
+    await expect(help).toContainText(status);
     const dialog = await open(page, f, locale, copy[locale].reschedule);
     const target = new Date(Date.now() + 40 * 86400000).toISOString().slice(0, 10);
     await dialog.getByLabel(copy[locale].careNext).fill(target);

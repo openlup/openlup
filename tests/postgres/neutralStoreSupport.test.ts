@@ -286,3 +286,52 @@ it('upgrades an open support case without adopting it and safely reapplies', asy
     expect((await store.owner.query('SELECT count(*)::int AS n FROM public.support_assignment_revisions')).rows).toEqual([{ n: 0 }]);
   } finally { await store.close(); }
 }, postgresSetupTimeoutMs);
+
+it('tracks one owned renewal through handoff and refusal without changing an agreement', async () => {
+  const { submit, queue } = supportActions();
+  const buyer = await seedCustomer(), other = await seedCustomer();
+  const subscriptionId = randomUUID(), sibling = randomUUID();
+  const { rows: [row] } = await db.owner.query(`INSERT INTO public.subscriptions(id,client_id,status,cadence_days,next_cycle_at)
+    SELECT id,$1,'active',28,now()+interval '10 days' FROM unnest($2::uuid[]) AS id
+    RETURNING to_jsonb(next_cycle_at) AS due`, [buyer.actor.customerRef, [subscriptionId, sibling]]);
+  const shipment = { subscriptionId, nextCycleAt: row.due };
+  const request = { action: 'shipment', ...shipment, topic: 'quantity' };
+  const list = { action: 'list', shipment };
+  const unavailable = { ok: false, code: 'starter_shipment_review_unavailable' };
+  const agreements = async () => (await db.owner.query('SELECT * FROM public.subscriptions WHERE client_id=$1 ORDER BY id',
+    [buyer.actor.customerRef])).rows;
+  const before = await agreements();
+  expect(await submit(request, other)).toEqual(unavailable);
+  const [first, retry] = await Promise.all([submit(request, buyer), submit(request, buyer)]);
+  expect(retry).toEqual(first);
+  const { requestId } = page(first).requests[0]!;
+  expect(page(first).requests).toEqual([{ requestId, kind: 'shipment', entityId: subscriptionId, topic: 'quantity',
+    nextCycleAt: row.due, requestedAt: expect.any(String), status: 'pending', actor: 'customer' }]);
+  expect(page(await submit(list, other)).requests).toEqual([]);
+  expect(page(await submit({ ...list, shipment: { ...shipment, subscriptionId: sibling } }, buyer)).requests).toEqual([]);
+  for (const change of [{ topic: 'address' }, { subscriptionId: sibling }, { nextCycleAt: '2021-01-01T00:00:00Z' }]) {
+    expect(await submit({ ...request, ...change }, buyer)).toMatchObject({ code: 'starter_support_conflict' });
+  }
+  expect(await queue({ action: 'list', requestId }, operator)).toEqual(first);
+  const forward = { action: 'forwarded', requestId };
+  expect(await queue({ ...forward, subscriptionId }, operator)).toMatchObject({ code: 'starter_input_invalid' });
+  expect(await queue(forward, buyer)).toMatchObject({ code: 'operator_required' });
+  const result = await queue(forward, operator);
+  expect(page(result).requests).toMatchObject([{ requestId, status: 'forwarded', actor: 'operator' }]);
+  expect(await submit(list, buyer)).toEqual(result);
+  expect(await agreements()).toEqual(before);
+
+  const fresh = () => ({ ...buyer, commandKey: randomUUID() });
+  const pending = page(await submit({ ...request, topic: 'date' }, fresh())).requests[0]!;
+  await db.owner.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at+interval '1 microsecond' WHERE id=$1", [subscriptionId]);
+  expect(await submit(request, fresh())).toEqual(unavailable);
+  expect(await submit(request, buyer)).toEqual(result);
+  expect(await queue(forward, operator)).toEqual(result);
+  expect(await queue({ ...forward, requestId: pending.requestId }, operator)).toEqual(unavailable);
+  expect(await queue({ action: 'declined', requestId: pending.requestId }, operator)).toMatchObject({ ok: true });
+  expect(page(await submit(list, buyer)).requests).toMatchObject([
+    { requestId: pending.requestId, status: 'declined' }, { requestId, status: 'forwarded' },
+  ]);
+  await db.owner.query("UPDATE public.subscriptions SET status='paused' WHERE id=$1", [sibling]);
+  expect(await submit({ ...request, subscriptionId: sibling }, fresh())).toEqual(unavailable);
+});

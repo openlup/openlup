@@ -1,30 +1,63 @@
 import { watchAccountSession } from '../../shared/account-client.ts';
-import { describeRequest } from '../../shared/support.ts';
-import { isPolish } from '../../shared/routes.ts';
+import { describeRequest, shipmentTopic, shipmentTopics, type SupportRequest } from '../../shared/support.ts';
+import { isPolish, routes } from '../../shared/routes.ts';
 import type { PageContext } from '../context.ts';
-import { act, actWithNewKey, createBrowserIdentifier, isOperationValue } from '../api.ts';
-import { append, button, el } from '../dom.ts';
+import { act, actWithNewKey, createBrowserIdentifier, isOperationValue, type OperationInput } from '../api.ts';
+import { append, button, el, link } from '../dom.ts';
+
+export function shipmentRequestPanel(context: PageContext, row: { subscriptionId: string; nextCycleAt: string | null }) {
+  const { subscriptionId, nextCycleAt } = row;
+  if (!nextCycleAt) return null;
+  const pl = isPolish(context.locale);
+  const panel = el('details', { 'data-shipment-requests': subscriptionId },
+    el('summary', {}, pl ? 'Pomoc przy jednej przesyłce' : 'Get help with one shipment'));
+  // An account can display many agreements. Load only the shipment the buyer opens.
+  panel.addEventListener('toggle', () => {
+    if (panel.open && panel.childElementCount === 1)
+      append(panel, supportPanel(context, undefined, { subscriptionId, nextCycleAt }));
+  });
+  return panel;
+}
 
 export function requestPanel(context: PageContext, orderRef?: string) {
+  const panel = supportPanel(context, orderRef);
+  context.onDispose(watchAccountSession(() => panel.isConnected));
+  return panel;
+}
+
+function supportPanel(context: PageContext, orderRef?: string, shipment?: { subscriptionId: string; nextCycleAt: string }) {
   const pl = isPolish(context.locale);
   const output = el('div', { role: 'status' });
   const actions = el('fieldset');
   const panel = el('section', { class: 'panel', 'data-support-requests': '' },
     el('h2', {}, pl ? 'Twoje zgłoszenia' : 'Your requests'),
-    el('p', {}, orderRef
+    el('p', {}, shipment
+      ? (pl ? 'Wybierz temat dotyczący tylko przesyłki przy odnowieniu ' : 'Choose a topic for just the shipment at renewal ')
+        + shipment.nextCycleAt + (pl ? '. Zgłoszenie nie zmienia zamówień ani ustawień subskrypcji.' :
+          '. A request leaves existing orders and subscription defaults unchanged.')
+      : orderRef
       ? (pl ? 'Poproś o kontakt przed wysyłką. Adres pozostaje bez zmian.' : 'Ask for contact before dispatch. The address stays unchanged.')
       : (pl ? 'To prośby o rozpatrzenie. Sklep musi potwierdzić tożsamość przed realizacją.' :
         'These are requests for review. The store must verify your identity before acting.')),
     output, actions);
-  function add(action: 'export' | 'erasure' | 'address', label: string) {
+  function description(row: SupportRequest) {
+    return el('p', {}, describeRequest(row, pl),
+      row.kind === 'shipment' && row.status === 'forwarded' && link(
+        pl ? ' Sprawdź aktualne warunki subskrypcji' : ' Review current subscription terms',
+        routes.account[context.locale] + '?sub=' + row.entityId));
+  }
+  function add(input: Exclude<OperationInput<'account.support'>, { action: 'list' }>, label: string) {
     const key = createBrowserIdentifier();
     const submit = button(label, async () => {
       if (!key) return;
       actions.disabled = true;
-      const result = await act('account.support', orderRef ? { action, orderRef } : { action }, key);
+      const result = await act('account.support', input, key);
       if (result.ok && isOperationValue('account.support', result.value) && result.value.requests[0]) {
-        output.textContent = describeRequest(result.value.requests[0], pl);
+        output.replaceChildren(description(result.value.requests[0]));
         submit.disabled = true;
+      } else if (!result.ok && result.code === 'starter_shipment_review_unavailable') {
+        output.textContent = pl ? 'Ta przesyłka jest niedostępna. Odśwież subskrypcję.' :
+          'This shipment is unavailable. Refresh the subscription.';
       } else {
         output.textContent = !result.ok && result.code === 'starter_address_review_unavailable'
           ? (pl ? 'Nie można zgłosić zmiany. Skontaktuj się ze sklepem.' : 'Address review unavailable. Contact the store.')
@@ -37,23 +70,28 @@ export function requestPanel(context: PageContext, orderRef?: string) {
   }
   async function load() {
     actions.replaceChildren();
-    const result = await actWithNewKey('account.support', { action: 'list' });
+    const result = await actWithNewKey('account.support', { action: 'list', shipment });
     if (!result.ok || !isOperationValue('account.support', result.value)) {
       output.textContent = pl ? 'Zgłoszenia są niedostępne. Sprawdź logowanie.' : 'Requests unavailable. Check your sign-in.';
       return;
     }
     const rows = result.value.requests.filter(r => !orderRef || r.entityId === orderRef.toLowerCase());
-    output.replaceChildren(...rows.map(r => el('p', {}, describeRequest(r, pl))));
+    output.replaceChildren(...rows.map(description));
     const open = (kind: string) => rows.some(r => r.kind === kind && r.status !== 'declined');
-    if (orderRef) {
-      if (!open('address')) add('address', pl ? 'Zgłoś zmianę adresu' : 'Request address correction');
+    if (shipment) {
+      const topics = shipmentTopics(pl);
+      for (const topic of shipmentTopic.options) {
+        if (!rows.some(r => r.kind === 'shipment' && r.topic === topic && r.status !== 'declined'))
+          add({ action: 'shipment', ...shipment, topic }, (pl ? 'Poproś o pomoc · ' : 'Request help · ') + topics[topic]);
+      }
+    } else if (orderRef) {
+      if (!open('address')) add({ action: 'address', orderRef }, pl ? 'Zgłoś zmianę adresu' : 'Request address correction');
     } else {
-      if (!open('export')) add('export', pl ? 'Poproś o eksport danych' : 'Request data export');
-      if (!open('erasure')) add('erasure', pl ? 'Poproś o usunięcie danych' : 'Request erasure');
+      if (!open('export')) add({ action: 'export' }, pl ? 'Poproś o eksport danych' : 'Request data export');
+      if (!open('erasure')) add({ action: 'erasure' }, pl ? 'Poproś o usunięcie danych' : 'Request erasure');
     }
     append(actions, button(pl ? 'Odśwież zgłoszenia' : 'Refresh requests', load));
   }
-  context.onDispose(watchAccountSession(() => panel.isConnected));
   void load();
   return panel;
 }

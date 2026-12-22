@@ -1,3 +1,4 @@
+import { shipmentRequestPanel } from './support.ts';
 import { act, actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction } from '../api.ts';
 import { careAvailability, type CareAction, type PortalSubscription } from '../../shared/renewal-config.ts';
 import type { PageContext } from '../context.ts';
@@ -145,6 +146,8 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     evidence.replaceChildren(el('p', { 'data-care-state': row.status }, `${context.t('careStatus')}: ${row.status}`));
     if (row.status === 'active' && row.nextCycleAt) {
       append(evidence, el('p', {}, `${context.t('careNext')}: ${date(context, row.nextCycleAt)}`));
+      const help = shipmentRequestPanel(context, row);
+      if (help) append(evidence, help);
     }
     for (const text of renewalFacts(row, context.locale)) append(evidence, el('p', {}, text));
     const change = cardReplacement(row, context.locale, card.change, next => { card.change = next; patchCard(card); }, () => void refresh());

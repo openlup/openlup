@@ -58,6 +58,9 @@ export function createPostgresPackageEditor(options: PackageEditorOptions) {
     assertPostgresEditResultIdentity(result, prior.status, action, id.toLowerCase());
     return resultSchema.parse({ ...result, status: "replayed", originalStatus: prior.status });
   }
+  function editDeadline(next: string | null, hours: unknown) {
+    return next ? new Date(Date.parse(next) - Number(hours) * 3_600_000).toISOString() : null;
+  }
   async function quoteFor(db: SubscriptionQueryExecutor, request: ReturnType<typeof parse>, row: Record<string, unknown>) {
     const group = await readGroupEditPricing(db, request.subscriptionId, row);
     const deps = { ...options, readPort: createPostgresPackageEditReadPort(db) };
@@ -80,7 +83,7 @@ export function createPostgresPackageEditor(options: PackageEditorOptions) {
       return options.withTransaction(async db => {
         const row = await owned(db, actor, request.subscriptionId), next = stamp(row.next_cycle_at);
         const now = options.now(), expires = new Date(Date.parse(now) + quoteTtlMinutes * 60_000).toISOString();
-        const cutoff = next ? new Date(Date.parse(next) - Number(row.edit_window_hours) * 3_600_000).toISOString() : null;
+        const cutoff = editDeadline(next, row.edit_window_hours);
         // The shared blocker wins before ordinary edit eligibility; cycle lock precedes method/cutoff.
         const reason: PackageEditBlockedReason | null = row.payment_blocked ? "payment_blocked" : row.status !== "active" ? "not_active"
           : row.cycle_locked ? "cycle_locked" : !row.method_healthy ? "missing_payment_method"
@@ -126,12 +129,16 @@ export function createPostgresPackageEditor(options: PackageEditorOptions) {
         assertRequestLimits(request);
         const { quote } = await quoteFor(db, request, row);
         if (quote && request.acceptedQuoteHash !== quote.quoteHash) throw new Error("subscription_reprice_quote_not_accepted");
+        // Preview and confirmation close at the same instant, even if pricing
+        // crosses the deadline. Completed commands have already replayed.
+        const now = options.now(), cutoff = editDeadline(stamp(row.next_cycle_at), row.edit_window_hours);
+        if (cutoff && Date.parse(cutoff) <= Date.parse(now)) throw new Error("subscription_edit_window_closed");
         const enriched = { ...raw, request: raw, ...(quote ? evidence(request, quote) : {}) };
         const value = subscriptionRecord((await (action === "update_package_template"
           ? db.query("SELECT public.subscription_package_edit_apply($1::uuid,$2::uuid,$3::text,$4::uuid,$5::jsonb,$6::timestamptz) AS response",
-            [actor.actorId, actor.clientId, idempotencyKey, subscriptionId, enriched, options.now()])
+            [actor.actorId, actor.clientId, idempotencyKey, subscriptionId, enriched, now])
           : db.query("SELECT public.subscription_line_edit_apply($1::uuid,$2::uuid,$3::text,$4::uuid,$5::text,$6::jsonb,$7::timestamptz) AS response",
-            [actor.actorId, actor.clientId, idempotencyKey, subscriptionId, action, enriched, options.now()]))).rows[0]?.response);
+            [actor.actorId, actor.clientId, idempotencyKey, subscriptionId, action, enriched, now]))).rows[0]?.response);
         if (value.status === "refused") throw new Error(String(value.reason));
         return resultSchema.parse(value);
       });
