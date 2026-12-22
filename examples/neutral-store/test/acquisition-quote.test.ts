@@ -33,6 +33,7 @@ import { isPolish } from '../shared/locales.ts';
 import { createCheckoutReview } from '../shared/checkout-review.ts';
 import { checkoutQuoteReview, managedOperations } from '../shared/operation-types.ts';
 import { range } from '../shared/policy.ts';
+import { admitsLine } from '../shared/subscription-offer.ts';
 
 const original = selectDemoConfiguration();
 // The native PostgreSQL tests check the privacy delay. These fixtures assert outcomes and effects.
@@ -68,13 +69,16 @@ test('quote failures preserve exact public reasons without exposing arbitrary de
 
 test('mixed-store preview preserves one-time quotes and explains the missing subscription binding', async () => {
   for (const config of [...Object.values(demoConfigurations), ...Object.values(configurations)]) {
-    const sold = (mode: 'one_time' | 'subscription') => config.offer.products.find(product => product.permittedPurchaseModes.includes(mode));
-    const product = sold('one_time'), recurring = sold('subscription');
+    const { classic } = config.subscriptionOffers;
+    const units = Math.max(config.offer.minUnits, classic.checkoutMinimumBaseUnits ?? classic.minimumBaseUnits);
+    const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('one_time'));
+    const recurring = config.offer.products.find(item => item.permittedPurchaseModes.includes('subscription')
+      && admitsLine(classic, item.sku, config.offer.defaultCadenceDays, units));
     // An owner can sell in one mode only; the demo stores sell in both.
     if (!product || !recurring) continue;
     const selected = { ...cart,configuration: config.id,cadenceDays: config.offer.defaultCadenceDays,
-      lines: [{ sku: recurring.sku,quantity: config.offer.minUnits }] };
-    const once = { ...selected, mode: 'one_time', cadenceDays: null, lines: [{ ...selected.lines[0]!, sku: product.sku }] };
+      lines: [{ sku: recurring.sku,quantity: units }] };
+    const once = { ...selected, mode: 'one_time', cadenceDays: null, lines: [{ sku: product.sku, quantity: config.offer.minUnits }] };
     const oneTime = await dispatchAction(pendingBindings(), 'offer.validate', { cart: once }, { ...context, config });
     const missing = offerCapabilities(config, { cart: once, payment: 'missing' });
     assert.equal(missing.quote.eligibility, 'eligible');

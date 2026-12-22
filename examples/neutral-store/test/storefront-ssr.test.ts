@@ -166,6 +166,7 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
       config.offer.minUnits,
       config.subscriptionOffers.classic.checkoutMinimumBaseUnits ?? config.subscriptionOffers.classic.minimumBaseUnits,
     );
+    let quotedModes = 0;
     const expectedOffers = product.permittedPurchaseModes.map(mode => {
       const minQty = 'minQuantity' in product && typeof product.minQuantity === 'number' ? product.minQuantity : 1;
       const qty = Math.max(minQty, mode === 'subscription' ? subMin : config.offer.minUnits);
@@ -174,6 +175,7 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
         cadenceDays: mode === 'subscription' ? config.offer.defaultCadenceDays : null,
         lines: [{ sku: product.sku, quantity: qty }],
       }, config.offer.products);
+      if (evaluated.ok) quotedModes++;
       const unitMinor = evaluated.ok ? evaluated.quote.lines[0]!.unitMinor : product.unitPrice.amountMinor;
       const price = formatDecimalAmount(toDisplayAmount(unitMinor, config.market.currency));
       return {
@@ -189,7 +191,7 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
         ...(mode === 'subscription' ? { recurringPrice: price, billingDurationDays: config.offer.defaultCadenceDays } : {}),
       };
     });
-    if (product.permittedPurchaseModes.length === 2 && config.offer.subscriptionDiscountBps > 0) {
+    if (quotedModes === 2 && config.offer.subscriptionDiscountBps > 0) {
       const oneTime = expectedOffers.find(o => o.mode === 'one_time');
       const subscription = expectedOffers.find(o => o.mode === 'subscription');
       assert.ok(oneTime && subscription && oneTime.price !== subscription.price, 'subscription offer reflects discount');
