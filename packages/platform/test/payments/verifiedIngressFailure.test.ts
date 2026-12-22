@@ -197,6 +197,12 @@ describe("a verified webhook that ends in the generic 503", () => {
     expect(f.recorded.mock.calls[0]?.[0].details.stage).toBe("setup_close");
   });
 
+  it("lets a database code decide before a driver message", async () => {
+    const f = applyFails(Object.assign(new Error("timeout expired"), { code: "55P03" }));
+    await f.receive();
+    expect(f.recorded.mock.calls[0][0].details.reason).toBe("database_contention");
+  });
+
   it.each(["Connection terminated unexpectedly", "The server does not support SSL connections", "timeout exceeded when trying to connect"])("recognizes the driver's uncoded failure: %s", async message => {
     const f = applyFails(new Error(message));
     expect(await f.receive()).toEqual(FAILED);

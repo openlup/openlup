@@ -249,11 +249,11 @@ function read(error: unknown, key: "message" | "code" | "cause"): unknown {
 /** A raised `code: detail` without a known database cause is reported by its listed code alone. */
 function ownReason(error: unknown): string {
   const message = read(error, "message");
-  if (typeof message === "string") {
-    if (REASONS.has(message)) return message;
-    if (CONNECTION_MESSAGES.has(message)) return "database_unavailable";
-  }
-  const database = databaseReason(read(error, "code"));
+  if (typeof message === "string" && REASONS.has(message)) return message;
+  const sqlState = read(error, "code");
+  // A message names a connection failure only when the driver supplied no code.
+  if (sqlState == null && typeof message === "string" && CONNECTION_MESSAGES.has(message)) return "database_unavailable";
+  const database = databaseReason(sqlState);
   const code = typeof message === "string" ? message.split(": ", 1)[0]! : "";
   return database === "unclassified" && REASONS.has(code) ? code : database;
 }
