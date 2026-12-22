@@ -902,7 +902,7 @@ it("protects paid starter v1 and v2 one-time orders above the free-shipping thre
       }));
       expect(id).toMatch(/^[0-9a-f-]{36}$/u);
       const { rows: [order] } = await starter.owner.query(`SELECT status,metadata#>'{quoteSnapshot,quote}' AS quote,
-        metadata#>'{catalogAdmissionSubmit,acceptanceTokenDigest}' AS digest, metadata#>>'{catalogAdmissionSubmit,submitDigest}' AS submit FROM public.commerce_orders WHERE id=$1`,[id]);
+        metadata#>'{catalogAdmissionSubmit,acceptanceTokenDigest}' AS digest FROM public.commerce_orders WHERE id=$1`,[id]);
       expect(order).toMatchObject({ status: "paid", digest: acceptanceDigest });
       const { quote } = order;
       expect(quote.subtotalGross.amountMinor).toBeGreaterThan(config.offer.freeShippingFromMinor);
@@ -929,12 +929,16 @@ it("protects paid starter v1 and v2 one-time orders above the free-shipping thre
       expect(result.evidence.priceMismatchCount).toBe(0);
       expect(await starter.effects()).toEqual(before);
       if (cart.schemaVersion !== 2) continue;
-      expect(quote.context.selectionAcceptanceDigest).toBe(digest(`selection-acceptance.v1:${acceptanceDigest}:${order.submit}`));
-      for (const invalid of ["null", '"malformed"', "1".repeat(64), JSON.stringify(digest("different acceptance"))]) {
+      expect(quote.context.selectionAcceptanceDigest).toMatch(/^[a-f0-9]{64}$/u);
+      for (const [field,invalid] of [
+        ["lane",'"other-checkout"'], ["submitDigest",JSON.stringify(digest("different submit"))],
+        ["acceptanceTokenDigest","null"], ["acceptanceTokenDigest",'"malformed"'],
+        ["acceptanceTokenDigest","1".repeat(64)], ["acceptanceTokenDigest",JSON.stringify(digest("different acceptance"))],
+      ] as const) {
         await edit(async db => {
           await db.query("SET LOCAL session_replication_role='replica'");
           await db.query(`UPDATE public.commerce_orders SET metadata=jsonb_set(metadata,
-            '{catalogAdmissionSubmit,acceptanceTokenDigest}',$2::jsonb) WHERE id=$1`,[id,invalid]);
+            ARRAY['catalogAdmissionSubmit',$2],$3::jsonb) WHERE id=$1`,[id,field,invalid]);
           await evaluateEdited(db,guardRefusal);
         },starter.owner);
       }
@@ -947,6 +951,25 @@ it("protects paid starter v1 and v2 one-time orders above the free-shipping thre
       await starter.owner.query("SELECT public.commerce_outbox_compact_terminal(500,now()+interval '31 days')");
       expect(await val(starter.owner,"SELECT payload AS value FROM public.outbox_events WHERE aggregate_id=$1 AND event_type='commerce.order_draft.created'",[id])).toEqual({});
       await assertReadyOrder(reader,index+1);
+      for (const invalid of ['""', 'false', '"not a date"']) {
+        await edit(async db => {
+          await db.query(`UPDATE public.outbox_events SET metadata=jsonb_set(metadata,'{retentionCompactedAt}',$2::jsonb)
+            WHERE aggregate_id=$1 AND event_type='commerce.order_draft.created'`,[id,invalid]);
+          await evaluateEdited(db,guardRefusal);
+        },starter.owner);
+      }
+      if (quote.context.bundleSelection) {
+        for (const [path,value] of [
+          [["bundleAllocations","0","bundleCode"],"DIFFERENT"],
+          [["bundleAllocations","0","bundleIndex"],99],
+          [["bundleSelection","lines","0","bundle","code"],"DIFFERENT"],
+        ] as const) {
+          await edit(async db => {
+            await replaceSnapshot(db,id,["context",...path],value);
+            await evaluateEdited(db,guardRefusal);
+          },starter.owner);
+        }
+      }
       // Rebuild both snapshots and the receipt as they were before the acceptance binding existed.
       await edit(async db => {
         const previous = { ...quote.context };

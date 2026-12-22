@@ -593,8 +593,9 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     // the same context in the quote, draft, receipt and creation event.
     if (!priorOrder && expectedTotal && offer.selection && offer.cart.mode === 'one_time'
       && isInclusiveQuoteSnapshot(quoteSnapshot) && quoteSnapshot.quote.context && submit.acceptanceTokenDigest) {
-      const selectionAcceptanceDigest = createHash('sha256')
-        .update(`selection-acceptance.v1:${submit.acceptanceTokenDigest}:${submit.submitDigest}`).digest('hex');
+      const selectionFacts = Object.fromEntries(Object.entries(quoteSnapshot.quote.context)
+        .filter(([key]) => ['purchaseSelection', 'bundleSelection', 'bundleAllocations'].includes(key)));
+      const selectionAcceptanceDigest = checkoutDigest(['selection-acceptance.v1', submit, selectionFacts]);
       const reviewed = { ...quoteSnapshot.quote.context, selectionAcceptanceDigest };
       quoteSnapshot.quote.context = reviewed;
     }

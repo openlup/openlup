@@ -18503,12 +18503,12 @@
     },
     {
       "path": "db/platform/migrations/20261219231817_one_time_selection_guard.sql",
-      "sha256": "500398e7c2f623dee91da6e9821066e5ef3c3df6d0143193f6188a33534f49a3",
+      "sha256": "74d4bd39ca0e1f1374b58354948766527524e4e6fbc5f40a4f0d79bdfaabec72",
       "functions": [
         {
           "signature": "public.catalog_price_setup_order_protection_verified(uuid,jsonb,jsonb,jsonb)",
           "beforeSha256": "052f26d5fb397049ab48f68fbabe639494824c5144be80a95d8ef5ceab95ef62",
-          "afterSha256": "0777b9e4bec64ebc43768797d96f8e2c69443e35c9742d1be22479594d91353b"
+          "afterSha256": "a663b628ddf5b6b2b074fafa7ffe6b908e4c56677b339a2c131216af4adaf6e1"
         }
       ]
     }

@@ -2686,13 +2686,18 @@ produces to catch ungoverned or legacy writes, partial writes and later drift.
 
 For a tax-inclusive one-time V2 selection the starter verifies the signed
 quote and total before freezing the order. The quote context carries
-`selectionAcceptanceDigest`, the SHA-256 of the UTF-8 string
-`selection-acceptance.v1:<acceptanceTokenDigest>:<submitDigest>` with the two
-original lowercase hexadecimal values substituted. It links the reviewed
-submission to the draft, receipt and creation event. It does not replace
-signature verification at checkout. The price guard checks the frozen
-selection against its lines, including bundle components, without reading
-current prices. Terminal outbox compaction preserves the event identity.
+`selectionAcceptanceDigest`, the lowercase hexadecimal SHA-256 of the UTF-8
+output of `canonicalCatalogDraftJson(["selection-acceptance.v1", submit, selectionFacts])`.
+`submit` includes the full checkout scope and both digests. It excludes only
+`legacyReviewEvidence`, which the writer appends at commit. `selectionFacts`
+contains the keys present in the quote context among `purchaseSelection`,
+`bundleSelection` and `bundleAllocations`. An explicit null differs from an
+absent key.
+
+The price guard recomputes the digest and checks the frozen selection against
+the draft, receipt, creation event and order lines without reading current
+prices. An empty event payload requires a processed or discarded event with
+matching terminal compaction metadata and a finite ISO timestamp.
 A one-time order without a V2 selection still requires a null acceptance
 digest. Earlier unbound V2 orders stay unverified through the same window.
 

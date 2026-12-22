@@ -13,6 +13,8 @@ DECLARE
   draft jsonb;
   context jsonb;
   submit jsonb;
+  review jsonb;
+  canonical_review text;
   shipping_terms jsonb;
   money jsonb;
   mode text;
@@ -74,12 +76,18 @@ BEGIN
         OR draft->'taxIncluded' IS DISTINCT FROM 'true'::jsonb
         OR jsonb_typeof(submit->'acceptanceTokenDigest') IS DISTINCT FROM 'string'
         OR jsonb_typeof(submit->'submitDigest') IS DISTINCT FROM 'string'
-        OR context->'selectionAcceptanceDigest' IS DISTINCT FROM to_jsonb(encode(sha256(convert_to(
-          'selection-acceptance.v1:' || (submit->>'acceptanceTokenDigest') || ':' || (submit->>'submitDigest'), 'UTF8')), 'hex'))
       THEN RETURN false; END IF;
       BEGIN
+        -- Match the host's original submit and preserve absent versus null selection fields.
+        SELECT jsonb_build_array('selection-acceptance.v1', submit - 'legacyReviewEvidence', jsonb_object_agg(key,value))
+        INTO review FROM jsonb_each(context) WHERE key IN ('purchaseSelection','bundleSelection','bundleAllocations');
+        canonical_review := public.catalog_publication_canonical(review,0);
+        IF canonical_review::jsonb IS DISTINCT FROM review
+          OR context->'selectionAcceptanceDigest' IS DISTINCT FROM
+            to_jsonb(encode(sha256(convert_to(canonical_review,'UTF8')), 'hex'))
+        THEN RETURN false; END IF;
         IF public.commerce_checkout_purchase_selection_v2(snapshot,draft) IS NULL THEN RETURN false; END IF;
-      EXCEPTION WHEN data_exception THEN RETURN false;
+      EXCEPTION WHEN data_exception OR check_violation THEN RETURN false;
       END;
     ELSIF submit->'acceptanceTokenDigest' IS DISTINCT FROM 'null'::jsonb THEN RETURN false;
     END IF;
@@ -94,7 +102,8 @@ BEGIN
       OR (e.payload = '{}'::jsonb AND e.status IN ('processed','discarded')
         AND e.metadata->>'retentionCompactedBy' = 'commerce_outbox_compact_terminal'
         AND e.metadata->>'retentionCompactedStatus' = e.status::text
-        AND e.metadata->>'retentionCompactedAt' IS NOT NULL)) IS TRUE)
+        AND e.metadata->>'retentionCompactedAt' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})$'
+        AND isfinite(public.commerce_checkout_recovery_try_timestamptz(e.metadata->>'retentionCompactedAt')))) IS TRUE)
     FROM public.outbox_events e
     WHERE e.aggregate_type = 'commerce_order' AND e.aggregate_id = o.id AND e.event_type = 'commerce.order_draft.created')
   THEN RETURN false; END IF;
