@@ -1528,7 +1528,8 @@ under **Bundle administration** for additional variants or other draft fields.
    and price, choose **Add to cart** and complete a one-time demo purchase.
    Keep the order ID and the link with `?sku=` to check withdrawal.
 
-If the second size fails review or publication, reopen the draft and
+You can correct the second size only before **Release without sale** succeeds.
+If review or release fails, reopen the draft and
 choose **Check publication → Correct new size**. Keep the reserved SKU.
 For a duplicate GTIN, verify the barcode and issuer against the packaging.
 Enter the corrected values, choose **Save new size** and review the new

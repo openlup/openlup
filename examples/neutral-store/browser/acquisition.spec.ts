@@ -490,6 +490,8 @@ test('releases, prices and activates a saved SKU from the operator panel', async
       if (revision === 4) await panel.locator('[name=grams]').fill('271');
     }
     await gtin.fill(added.gtin);
+    const savedSize = second.waitForResponse(response => response.url().endsWith('/api/actions/operator.catalogDrafts')
+      && response.request().postDataJSON().action === 'revise');
     await saveSize.click();
     await saved(6);
     const staleCorrection = await draft('successor', { expectedRevision: 6, change: { kind: 'add',
@@ -500,6 +502,14 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     await issue(release);
     const publication = await issuedSize;
     const publishedSize = (await publication.json()).value.receipt;
+    // A new host without publication credentials can still recover the original draft receipt.
+    await withRuntimeHost(async baseURL => {
+      await careRefused(second, operation, { action: 'current', productId }, 409, 'host_binding_required', baseURL);
+      const original = await savedSize, revise = original.request();
+      const retry = await post(second, 'operator.catalogDrafts', revise.postDataJSON(), revise.headers()['idempotency-key']!, baseURL);
+      expect(await retry.json()).toMatchObject({ ok: true, replayed: true,
+        value: { outcome: 'replayed', record: (await original.json()).value.record } });
+    });
     expect(await draft('revise', { expectedRevision: 6, payload: staleCorrection.value }))
       .toMatchObject({ ok: false, code: 'catalog_revision_conflict' });
     expect(await draft('get')).toMatchObject({ value: { record: { revision: 6 } } });
@@ -1181,14 +1191,6 @@ async function ageCancellation(f: Purchase) {
 }
 
 async function withOwnedCarePolicy(run: (baseURL: string) => Promise<void>) {
-  const probe = createServer().listen(0, '127.0.0.1');
-  await once(probe, 'listening');
-  const address = probe.address();
-  await new Promise<void>(done => probe.close(() => done()));
-  if (!address || typeof address === 'string') throw Error('starter_care_browser_port_required');
-  const port = address.port, baseURL = `http://127.0.0.1:${port}`;
-  const database = new URL(material.runtimeUrl), password = decodeURIComponent(database.password);
-  database.password = '';
   // Run the shipped host with adopter-owned settings and an isolated child environment.
   const settings = `
     import { configurations } from ${JSON.stringify(pathToFileURL(resolve('owned/store.config.ts')).href)};
@@ -1200,7 +1202,20 @@ async function withOwnedCarePolicy(run: (baseURL: string) => Promise<void>) {
     Object.assign(care.terms, { pauseDays: 21, pauseMonths: 3 });
     Object.assign(care.retention, { pausePreset: 'indefinite', offerPresentation: ${JSON.stringify(material.id === 'coffee' ? 'off' : 'ask_permission_first')} });
   `;
-  const host = spawn(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(settings)}`,
+  await withRuntimeHost(run, settings);
+}
+
+async function withRuntimeHost(run: (baseURL: string) => Promise<void>, settings?: string) {
+  const probe = createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const address = probe.address();
+  await new Promise<void>(done => probe.close(() => done()));
+  if (!address || typeof address === 'string') throw Error('starter_care_browser_port_required');
+  const port = address.port, baseURL = `http://127.0.0.1:${port}`;
+  const database = new URL(material.runtimeUrl), password = decodeURIComponent(database.password);
+  database.password = '';
+  const preload = settings ? ['--import', `data:text/javascript,${encodeURIComponent(settings)}`] : [];
+  const host = spawn(process.execPath, [...preload,
     resolve('host/server.ts'), '--configuration', material.id, '--port', String(port), '--database-url', database.href], {
     cwd: material.state, env: { PGPASSWORD: password }, stdio: 'ignore',
   });
