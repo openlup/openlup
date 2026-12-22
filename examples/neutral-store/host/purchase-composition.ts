@@ -589,6 +589,16 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     const quote = observed.projection;
     const shipping = address(payload, context.config.market.country);
     const submit = originalSubmit(payload, context, contact.clientId, key, email);
+    // Bind the verified review to this submission before the native writer freezes
+    // the same context in the quote, draft, receipt and creation event.
+    if (!priorOrder && expectedTotal && offer.selection && offer.cart.mode === 'one_time'
+      && isInclusiveQuoteSnapshot(quoteSnapshot) && quoteSnapshot.quote.context && submit.acceptanceTokenDigest) {
+      const selectionFacts = Object.fromEntries(Object.entries(quoteSnapshot.quote.context)
+        .filter(([key]) => ['purchaseSelection', 'bundleSelection', 'bundleAllocations'].includes(key)));
+      const selectionAcceptanceDigest = checkoutDigest(['selection-acceptance.v1', submit, selectionFacts]);
+      const reviewed = { ...quoteSnapshot.quote.context, selectionAcceptanceDigest };
+      quoteSnapshot.quote.context = reviewed;
+    }
     // Keep the original purchase writer and attach private submit evidence
     // before its COMMIT on the session holding the request key.
     const drafts = predecessors.checkout({ async connect() {
