@@ -780,6 +780,12 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     const human = await runCli(["recipe", "verify", dest]);
     expect(human.stdout).toContain("Native Node load: WARN");
     expect(human.stdout).toMatch(/Cannot find module .*adapter\.js[\s\S]*`\.ts` name on disk/u);
+    // Verification loads the entry that the manifest names, not the default one, which is still broken here.
+    const manifestPath = join(dest, "recipe.json");
+    const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8")) as { files: Record<string, unknown> };
+    manifest.files.serverEntry = "server/client-contract.ts";
+    await fs.writeFile(manifestPath, JSON.stringify(manifest), "utf8");
+    expect(await nativeLoad(appDir, ...skip)).toMatchObject({ state: "loads", serverEntry: "server/client-contract.ts" });
   });
 
   it("passes on what Node printed for a server entry that does not load, and trusts neither its exit code nor the caller's loader", async () => {
