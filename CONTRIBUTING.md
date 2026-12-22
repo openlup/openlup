@@ -64,6 +64,13 @@ the approved base or stack dependency; an active branch needs no rebase, reset o
 main merge solely to read current instructions. If a required tool is absent on
 that code base, report the incompatibility rather than simulate its check.
 
+For planned work, compare the approved step with its current owner and the
+landed predecessor at start, resume and handoff. Check the actual file even
+when untracked (for example, compare it with `git show origin/main:<path>`).
+Check later decisions and the merged result before repeating work. Report
+only material drift. Keep the approved scope separate from newer proposals,
+preserve local edits and pause only work that depends on unresolved drift.
+
 Project memory and handoff notes link to canonical instructions instead of
 maintaining competing rule copies; preserve useful lessons and existing evidence.
 Keep backups outside automatically loaded memory. Verify what the actual agent

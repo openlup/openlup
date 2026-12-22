@@ -1,7 +1,8 @@
 # Intent: prove the managed SQL contract on plain PostgreSQL
 
-Status: owner go-ahead on 2026-10-30 for stacked draft implementation; merges
-wait for the owner. The
+Status: historical. The [later decision for this stack](neutral-postgres-pgtap.md#recorded-decisions)
+superseded the initial merge hold on 2026-10-30. It grants no new authority.
+The
 [execution plan](neutral-postgres-pgtap.md) holds the inventory, stages, parity
 proof, risks and budget.
 Audience: the maintainer deciding the CI database lane, and agents implementing it.

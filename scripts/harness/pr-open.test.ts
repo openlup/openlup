@@ -303,6 +303,14 @@ describe('pr-open promotePullRequestReady', () => {
   });
 
   it('requires --reason when --skip-preflight is passed', () => {
+    expect(parsePrOpenArgs(['ready', '1350', '--require-receipt'])).toMatchObject({ requireReceipt: true });
+    expect(() => parsePrOpenArgs(['ready', '1350', '--skip-preflight', '--reason', 'pass', '--require-receipt'])).toThrow('cannot combine');
+    const reason = '--affected exited 0 on the same HEAD';
+    expect(parsePrOpenArgs(['ready', '1350', '--repo-dir', './repo', '--skip-preflight', '--reason', reason]))
+      .toMatchObject({ repoDir: './repo', skipPreflight: true, reason, requireReceipt: false });
+    for (const flag of ['--reason', '--repo-dir']) {
+      expect(() => parsePrOpenArgs(['ready', '1350', '--skip-preflight', flag, '--require-receipt'])).toThrow(`Missing value for flag ${flag}`);
+    }
     expect(() => parsePrOpenArgs(['ready', '1350', '--skip-preflight'])).toThrow(/requires --reason/);
     expect(() => parsePrOpenArgs(['ready', '1350', '--reason', 'docs only'])).toThrow(/only valid with --skip-preflight/);
     expect(() => parsePrOpenArgs(['create', '--title', 't'])).toThrow(/requires --body/);
@@ -320,6 +328,7 @@ describe('pr-open promotePullRequestReady', () => {
       writeReceipt({ schemaVersion: 1, head: SHA_LOCAL, tree: TREE, mergeBase: BASE, affected: true, clean: true, at: new Date().toISOString() });
 
       let viewCount = 0;
+      let targetBase: string | undefined = 'main';
       const exec = makeStubExec(
         baseHealthyHandlers([
           { match: (c, a) => c === 'git' && a.includes('HEAD^{tree}'), result: { status: 0, stdout: `${TREE}\n`, stderr: '' } },
@@ -336,7 +345,7 @@ describe('pr-open promotePullRequestReady', () => {
                   headRefOid: SHA_LOCAL,
                   isDraft: viewCount === 1,
                   body: 'Details\n\nSigned-off-by: Contributor <contributor@example.invalid>',
-                  baseRefName: 'main',
+                  baseRefName: targetBase,
                 }),
                 stderr: '',
               };
@@ -352,9 +361,30 @@ describe('pr-open promotePullRequestReady', () => {
       expect(promoted.preflightReceiptReused).toBe(true);
       expect(exec.calls.some((c) => c.cmd === 'npm' && c.args[1] === 'preflight')).toBe(false);
 
+      const strict = { prNumber: 1350, repoDir: tmpRepo, exec, requireReceipt: true, env: {} };
+      viewCount = 0;
+      const strictStart = exec.calls.length;
+      expect(promotePullRequestReady(strict)).toMatchObject({ ok: true, preflightReceiptReused: true, preflightRan: false, isDraft: false });
+      expect(exec.calls.slice(strictStart).filter(c => c.cmd === 'gh' && c.args[0] === 'pr').map(c => c.args[1]))
+        .toEqual(['view', 'ready', 'view']);
+      const calls = exec.calls.length;
+      expect(promotePullRequestReady({ ...strict, skipPreflight: true, reason: 'pass' })).toMatchObject({ ok: false });
+      expect(promotePullRequestReady({ ...strict, env: { OPENLUP_STACK_BASE: BASE } })).toMatchObject({
+        ok: false, code: 'PREFLIGHT_RECEIPT_REQUIRED', error: expect.stringContaining('stack'),
+      });
+      for (targetBase of ['feature', '', undefined]) {
+        expect(promotePullRequestReady(strict)).toMatchObject({ ok: false, code: 'PREFLIGHT_RECEIPT_REQUIRED' });
+      }
+      targetBase = 'main';
+      fs.unlinkSync(receiptPath);
+      expect(promotePullRequestReady(strict)).toMatchObject({ ok: false, error: expect.stringContaining('missing') });
+
       // Stale receipt (> 24h) is refused
       writeReceipt({ schemaVersion: 1, head: SHA_LOCAL, tree: TREE, mergeBase: BASE, affected: true, clean: true, at: new Date(Date.now() - 25 * 3600 * 1000).toISOString() });
       expect(readValidPreflightReceipt(tmpRepo, SHA_LOCAL, exec)).toEqual({ valid: false, reason: 'stale' });
+
+      expect(promotePullRequestReady(strict)).toMatchObject({ ok: false, error: expect.stringContaining('stale') });
+      expect(exec.calls.slice(calls).some(c => c.cmd === 'npm' || c.args.includes('ready'))).toBe(false);
 
       // Wrong HEAD is refused
       writeReceipt({ schemaVersion: 1, head: SHA_OTHER, tree: TREE, mergeBase: BASE, affected: true, clean: true, at: new Date().toISOString() });

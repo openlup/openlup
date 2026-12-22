@@ -34,6 +34,48 @@ async function fixture(prefix = 'native-review-v2-') {
 }
 
 describe('six real Git witnesses', () => {
+  it('requires an object with explicit risk before importing criteria and keeps the previous session intact', async () => {
+    const f = await fixture();
+    const initial = await f.review();
+    const source = join(f.scratch, 'task.md');
+    const request = join(f.scratch, 'intent.json');
+    await writeFile(source, '<!-- review-criteria -->\nNew goal\n<!-- /review-criteria -->');
+    for (const invalid of [[], 'routine', null, {}]) {
+      await writeFile(request, JSON.stringify({ intent: invalid }));
+      await expect(f.cli('prepare', '--new', '--criteria-from', source, request)).rejects.toThrow('intent.risk');
+      expect(JSON.parse(await readFile(f.statePath, 'utf8'))).toEqual(initial);
+    }
+  });
+
+  it('prepares from just one public criteria block and preserves review across evidence updates', async () => {
+    const f = await fixture();
+    const source = join(f.scratch, 'task.md');
+    const request = join(f.scratch, 'intent.json');
+    const prepare = (...flags: string[]) => f.cli('prepare', ...flags, '--criteria-from', source, request);
+    const block = (text: string) => `<!-- review-criteria -->\r\n${text}\r\n<!-- /review-criteria -->`;
+    const initial = await f.review();
+    await writeFile(source, block(intent.criteria));
+    await expect(prepare()).rejects.toThrow('omit intent.criteria');
+    await writeFile(request, JSON.stringify({ intent: { risk: intent.risk } }));
+    for (const text of ['', '  ', block(' '), block('A') + '\n' + block('B'), block(block('nested')), block('A').split('\r')[0]]) {
+      await writeFile(source, text);
+      await expect(prepare()).rejects.toThrow('review-criteria');
+    }
+    await writeFile(source, block('X'.repeat(4097)));
+    await expect(prepare()).rejects.toThrow('4,096');
+    await writeFile(source, `outside\n${block(intent.criteria)}\nresult changed`);
+    await expect(prepare('--criteria-from', source)).rejects.toThrow('once');
+    await prepare();
+    expect(JSON.parse(await readFile(f.statePath, 'utf8'))).toEqual(initial);
+    await writeFile(source, block('Changed goal'));
+    await expect(prepare()).rejects.toThrow('prepare --new');
+    expect(JSON.parse(await readFile(f.statePath, 'utf8'))).toEqual(initial);
+    await prepare('--new');
+    const next = JSON.parse(await readFile(f.statePath, 'utf8'));
+    expect(next.history.at(-1).intent).toEqual({ risk: intent.risk, criteria: 'Changed goal' });
+    await expect(f.cli('verify')).rejects.toThrow('PASS');
+  });
+
   it('keeps broker lane keywords independent of worktree names and keys scoped to each worktree', async () => {
     const f = await fixture('coverage-pgtap-build-e2e-'); const session = await f.review();
     const broker = join(f.scratch, 'ai-resource-gate'); await writeFile(broker, 'stub'); await chmod(broker, 0o700);
