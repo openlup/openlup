@@ -2492,6 +2492,8 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   const openOrder2 = page.getByTestId('oms-open-order-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2');
   await openOrder2.click();
   await expect(drawer).toContainText('OL-1002');
+  await expect(evidence).toContainText('No shipment recorded for this order.');
+  await expect(evidence.locator('a[href^="?shipment="]')).toHaveCount(0);
   await expect(drawer.getByTestId('oms-note-form').locator('input[type="text"]')).toHaveValue('');
   await expect(drawer.locator('[role="status"]')).toHaveCount(0);
   expect(await drawer.evaluate(node => node.contains(document.activeElement))).toBe(true);
@@ -2609,6 +2611,23 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await expect(dunning.getByRole('listitem')).toContainText('Payment pending');
   await expect(dunning.getByRole('button', { name: 'Retry renewal' })).toHaveCount(0);
 
+  // The attempt count can stay unchanged when support must switch from retry to manual review.
+  const originalOrder = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  await stubFirst(page, '**/api/actions/operator.dunningList', async route => {
+    expect(route.request().postDataJSON().includePayment).toBe(true);
+    const response = await route.fetch();
+    const data = await response.json();
+    Object.assign(data.value.items[0], { state: 'review_required', issue: 'tax', netFixed: true, retryEligible: false,
+      originalPayment: { orderId: originalOrder, amountMinor: 2345, currency: 'USD' } });
+    await route.fulfill({ response, json: data });
+  });
+  await dunning.getByRole('button', { name: 'Refresh renewals' }).click();
+  await expect(dunning).toContainText('Manually review the order');
+  await expect(dunning).toContainText('23.45');
+  await expect(dunning.getByRole('link', { name: 'Inspect payment on the order' })).toHaveAttribute('href', '?order=' + originalOrder);
+  await expect(dunning).not.toContainText('Payment pending');
+  await expect(retryRenewal).toHaveCount(0);
+
   await page.getByTestId('admin-tab-staff').click();
   await expect(page.getByTestId('admin-staff-view')).toContainText('admin@example.test');
   await page.getByTestId('admin-invite-form').locator('input[type="email"]').fill('ops2@example.test');
@@ -2644,6 +2663,41 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await access.getByRole('button', { name: 'Try again' }).click();
   await expect(access).toContainText('Invitations · yes / Access removal · yes');
   expect(checkedPrincipals).toEqual([principal, principal, principal]);
+
+  const returns = page.getByTestId('admin-returns-view');
+  const returnId = 'ffffffff-ffff-4fff-8fff-fffffffffff1';
+  await page.goto(origin + '/admin?returns=1');
+  const row = returns.locator('[data-return-id="' + returnId + '"]');
+  await row.getByRole('link', { name: returnId }).click();
+  await expect(page).toHaveURL(origin + '/admin?return=' + returnId + '#returns');
+  await expect(row).toBeInViewport();
+  await stubFirst(page, '**/api/actions/operator.returnInspect', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.value.returnRequestId = randomUUID();
+    await route.fulfill({ response, json });
+  });
+  const refreshReturn = returns.getByRole('button', { name: 'Refresh' });
+  await refreshReturn.click();
+  await expect(returns.getByRole('alert')).toContainText('starter_response_invalid');
+  const manualIds = page.locator('#returns [name=returnRef]');
+  await expect(manualIds).toHaveCount(2);
+  await expect(manualIds.first()).toHaveValue('');
+  await expect(manualIds.last()).toHaveValue('');
+  await expect(returns.locator('[data-return-id]')).toHaveCount(0);
+  await refreshReturn.click();
+  await row.getByRole('link', { name: /Check refund/ }).click();
+  await expect(drawer).toContainText('OL-1001');
+  await page.goto(origin + '/admin?return=' + returnId + '&return=' + randomUUID() + '#returns');
+  await expect(returns.getByRole('alert')).toContainText('starter_input_invalid');
+  await expect(returns.locator('[data-return-id]')).toHaveCount(0);
+  await expect(manualIds.first()).toHaveValue('');
+  await expect(manualIds.last()).toHaveValue('');
+  await page.goto(origin + '/admin?return=bad#returns');
+  await expect(returns.getByRole('alert')).toContainText('starter_input_invalid');
+  await expect(returns.locator('[data-return-id]')).toHaveCount(0);
+  await page.getByTestId('admin-tab-orders').click();
+  await expect(page).toHaveURL(origin + '/admin');
 
   await page.route('**/api/actions/operator.workspaceMetadata', async route => {
     const response = await route.fetch();

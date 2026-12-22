@@ -11,8 +11,19 @@ import { demoIdentifier, type buildDemoSeed } from '../owned/demo-seed.ts';
 
 export const documentDigest = (value: unknown) => createHash('sha256').update(canonicalCatalogDraftJson(value)).digest('hex');
 
-/** Install-only composition on the caller's existing transaction; rotates subscription price policy only when revisionNo and effectiveFrom strictly advance. */
-export async function seedQuoteAuthority(config: StoreConfig, seed: ReturnType<typeof buildDemoSeed>, connection: DemonstrationInstallation['connection']) {
+export function usesExplicitBundlePrices(config: StoreConfig) {
+  return config.offer.bundleOffers?.some(card => card.nativeVersions !== undefined) ?? false;
+}
+
+async function seedSubscriptionPolicy(config: StoreConfig, seed: ReturnType<typeof buildDemoSeed>, connection: DemonstrationInstallation['connection']) {
+  if (usesExplicitBundlePrices(config)) {
+    // Even expired history prevents the native reader from using explicit subscription prices.
+    const { rows } = await connection.query(
+      'SELECT 1 FROM public.subscription_price_policy_revisions WHERE price_list_id=$1 LIMIT 1',
+      [seed.priceLists[0]!.id]);
+    if (rows.length) throw starterDiagnostic('starter_policy_seed_conflict');
+    return;
+  }
   const policy = { id: demoIdentifier(config, 'subscription-policy', String(config.quote.policy.revisionNo)),
     revisionNo: config.quote.policy.revisionNo, priceListId: seed.priceLists[0]!.id,
     regionCode: config.market.country, currency: config.market.currency, channel: config.quote.policy.channel,
@@ -46,6 +57,11 @@ export async function seedQuoteAuthority(config: StoreConfig, seed: ReturnType<t
     policy.discountBps,policy.roundingQuantumMinor,policy.roundingRule,digest]);
   const saved = (await connection.query('SELECT digest FROM public.subscription_price_policy_revisions WHERE id=$1 FOR SHARE', [policy.id])).rows;
   if (saved.length !== 1 || saved[0]!.digest !== digest) throw starterDiagnostic('starter_policy_seed_conflict');
+}
+
+/** Install-only composition on the caller's existing transaction; rotates subscription price policy only when revisionNo and effectiveFrom strictly advance. */
+export async function seedQuoteAuthority(config: StoreConfig, seed: ReturnType<typeof buildDemoSeed>, connection: DemonstrationInstallation['connection']) {
+  await seedSubscriptionPolicy(config, seed, connection);
   for (const row of seed.documents) {
     const document = row.document;
     await connection.query(`INSERT INTO public.catalog_product_document_revisions

@@ -25,6 +25,7 @@ export function composeReturnRefunds(pool: Pool, rail?: RefundRail, reporting?: 
   const review = { ok: false, code: 'return_refund_review_required' } as const;
 
   return {
+    supportsReturnRefundReplay: true as const,
     async issueReturnRefund({ returnRef, amountMinor }: { returnRef: string; amountMinor?: number }) {
       if (amountMinor !== undefined) return review;
       const row = (await pool.query(`SELECT r.id, o.id AS order_id
@@ -42,7 +43,7 @@ export function composeReturnRefunds(pool: Pool, rail?: RefundRail, reporting?: 
         const receipt = await refunds.request({ orderId: row.order_id, idempotencyKey: 'return:' + row.id,
           target: { kind: 'remaining' } });
         if (receipt.status === 'unsupported') return review;
-        return { ok: true as const, status: receipt.status,
+        return { ok: true as const, status: receipt.status, replayed: receipt.replayed,
           refundedAmountMinor: receipt.status === 'settled' ? receipt.amountMinor : null };
       } catch (error) {
         if (error instanceof Error && error.message.startsWith('payment_refund_')) return review;

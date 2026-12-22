@@ -24,6 +24,7 @@ import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { resolveLocale, type Locale } from '../shared/locales.ts';
 import { routes } from '../shared/routes.ts';
 import { projectStarterQuoteView } from './quote-view.ts';
+import { matchesAdmittedBox, resolveBundleCards } from './bundle-cards.ts';
 import { assertNoAcquisitionCampaign, type AcquisitionPredecessors } from './acquisition-predecessors.ts';
 import { ExclusiveQuoteRefusal, executeUsExclusiveQuote, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 
@@ -203,7 +204,9 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         delivery2DiscountBps: config.quote.acquisition.enabled ? config.quote.acquisition.delivery2DiscountBps : 0,
       });
     }
-    const admitted = validateCheckoutCart(config, payload.cart, context.quoteProducts, context.bundleEdit ? 'bundle_only' : 'checkout');
+    // A replay above only depends on the accepted snapshot. Resolve fresh selections on this checkout connection.
+    const current = selected.selection?.lines.some(line => line.bundle) ? await resolveBundleCards(db, config, atTime) : config;
+    const admitted = validateCheckoutCart(current, payload.cart, context.quoteProducts, context.bundleEdit ? 'bundle_only' : 'checkout');
     if (!admitted.ok) throw new Error(admitted.issues[0]!.code);
     if (admitted.selection && config.purchase.taxBasis !== 'tax_exclusive') {
       // Existing installations may still have the v1 writer, which prices the entire cart in one mode.
@@ -221,14 +224,15 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       // A stale fixed card must not promise a different composition than the catalogue will ship.
       for (const line of bundleSelection.lines) {
         if (!line.bundle) continue;
-        const card = config.offer.bundleOffers?.find(item => item.code === line.bundle.code);
+        const card = current.offer.bundleOffers?.find(item => item.code === line.bundle.code);
         const contents = card && bundleContents(card, line.bundle);
         const amounts = new Map<string, number>();
         for (const part of expansion.bundleAllocations.filter(item => item.bundleLineKey === line.lineKey && item.bundleIndex === 1)) {
           const physical = expansion.lines.find(row => row.lineKey === part.lineKey)!;
           amounts.set(physical.sku, (amounts.get(physical.sku) ?? 0) + physical.quantity);
         }
-        if (!contents || amounts.size !== contents.length || contents.some(item => amounts.get(item.sku) !== item.quantity)) {
+        if (!contents || amounts.size !== contents.length || contents.some(item => amounts.get(item.sku) !== item.quantity)
+          || !matchesAdmittedBox(card, line, expansion)) {
           throw new Error('starter_quote_refresh_required');
         }
       }

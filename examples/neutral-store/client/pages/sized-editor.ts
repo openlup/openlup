@@ -80,7 +80,7 @@ export function sizedEditorPage(context: PageContext): HTMLElement {
     else if (!draft || !baseline || !saved) page.append(el('p',{ role: 'alert' },text(context,'needUnavailable')));
     else if (preview) {
       const response = preview.response;
-      page.append(currentPackage(context, subscription), el('h2', {}, text(context, 'proposedPackage')),
+      page.append(currentPackage(context, subscription, response.preview.editCutoffAt), el('h2', {}, text(context, 'proposedPackage')),
         quoteRows(context,response.currentTotal!,response.newTotal!,response.delta!,response.packageEdit?.shipping),
         el('ul',{},...draft.lines.map(line => el('li',{},`${line.qty} × ${line.name[context.locale]} · ${line.physicalSize} g`))),
         ...saved.lines.filter(line => line.isAddon).map(line => el('p', {}, `${line.qty} × ${line.sku}`)),

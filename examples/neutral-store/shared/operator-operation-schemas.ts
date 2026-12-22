@@ -205,6 +205,7 @@ export const groupActivation = z.strictObject({
 });
 export const omsGetOrderDetailResult = adminCommerceOrderDetailResponseSchema.extend({
   order: adminCommerceOrderDetailResponseSchema.shape.order.extend({
+    activationPending: z.literal(true).optional(),
     activation: groupActivation.optional(),
     purchaseLines: purchaseLines.optional(),
     bundleComponents: z.array(z.strictObject({ lineKey: text, bundleLineKey: text, bundleCode: text, bundleIndex: count })).optional(),
@@ -338,6 +339,7 @@ export const recoveryPage = z.strictObject({
 });
 export const dunningListInput = z.strictObject({
   includeRecovery: z.boolean().optional(),
+  includePayment: z.boolean().optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
   locale,
@@ -353,6 +355,7 @@ export const dunningListResult = z.strictObject({
     attemptCount: minor.nullable(),
     automaticRetryLimit: count.optional(),
     retryEligible: z.boolean(),
+    originalPayment: z.strictObject({ orderId: uuid, amountMinor: minor, currency: bounded(3) }).optional(),
     updatedAt: date,
   })),
   totalCount: minor,
@@ -457,7 +460,20 @@ export const returnsListResult = z.strictObject({
   pageSize: count,
 });
 export const returnInspectInput = z.strictObject({ returnRef: guid, locale });
+const disposition = z.enum(['quarantine', 'write_off', 'restock']);
 export const returnInspectResult = returnContents.extend({
+  review: z.strictObject({
+    mode: z.enum(['full', 'partial', 'none']).nullable(),
+    approvedBy: guid.nullable(),
+    positions: z.array(z.strictObject({
+      orderItemId: guid, sourceOrdinal: count, paidQuantity: count, lineKey: nullableText, box: nullableText,
+      stock: z.strictObject({ disposition, movement: z.enum(['confirmed', 'pending', 'unknown']) }).nullable(),
+    })),
+    refunds: orderRefunds,
+    balance: refundBalance.nullable(),
+    decision: z.enum(['none', 'awaiting_receipt', 'request_remaining', 'review', 'settled']),
+    finance: z.strictObject({ reference: bounded(70), ownerId: guid.nullable(), dueAt: date.nullable() }).nullable(),
+  }).optional(),
   returnRequestId: uuid,
   orderId: uuid,
   status: text,
@@ -480,7 +496,6 @@ export const returnRecordReceiptResult = z.strictObject({
   status: z.literal('approved'),
   receivedAt: date,
 });
-const disposition = z.enum(['quarantine', 'write_off', 'restock']);
 export const returnDecideStockInput = z.strictObject({ returnRef: guid, orderItemId: guid, disposition, locale });
 export const returnDecideStockResult = z.strictObject({ returnRequestId: uuid, orderItemId: uuid, quantity: count, disposition });
 export const returnIssueRefundInput = z.strictObject({
@@ -570,7 +585,8 @@ export const settingsReadResult = z.strictObject({
   returnReasons: z.array(z.strictObject({ code: text })),
   defaultCadenceDays: count,
 });
-export const catalogStockListInput = z.strictObject({ locale, page: count.max(1_000_000).optional() });
+export const catalogStockListInput = z.strictObject({ locale, page: count.max(1_000_000).optional(),
+  includeSku: text.min(1).max(160).regex(/^[A-Za-z0-9._:-]+$/u).optional() });
 export const catalogStockListResult = z.strictObject({
   waiting: z.strictObject({
     ...page, protectionDays: count,
@@ -630,6 +646,7 @@ const exceptionCursor = z.strictObject({ dueAt: date, reference: bounded(70) });
 export const exceptionsInput = z.strictObject({
   scope: z.strictObject({ kind: z.enum(['order', 'customer', 'subscription']), id: guid }).optional(),
   after: exceptionCursor.optional(),
+  dueThrough: date.optional(),
   limit: count.max(50).optional(),
 });
 export const exceptionsResult = z.strictObject({
@@ -638,6 +655,7 @@ export const exceptionsResult = z.strictObject({
     members: z.array(z.strictObject({ principalId: guid, email: text })).max(200),
   }).optional(),
   items: z.array(exceptionCursor.extend({
+    evidenceAt: date,
     kind: z.enum(['payment', 'net_review', 'activation', 'delivery', 'stock', 'hold', 'refund', 'document']),
     orderId: guid.nullable(), customerId: guid.nullable(), subscriptionId: guid.nullable(),
     team: z.enum(['payments', 'subscriptions', 'fulfillment', 'accounting']),

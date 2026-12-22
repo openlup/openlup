@@ -1,8 +1,10 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import type { SubscriptionCommand } from '@openlup/platform/subscriptions/contracts';
 import type { RenewalPolicy } from '../../examples/neutral-store/owned/renewal-policy.ts';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
+import { demoIdentifier } from '../../examples/neutral-store/host/editor-catalogue.ts';
+import { editorQuotePorts } from '../../examples/neutral-store/host/editor-ports.ts';
 import { createRenewalJob } from '../../examples/neutral-store/host/renewal-job.ts';
 import { composeRenewalSandbox } from '../../examples/neutral-store/host/renewal-sandbox.ts';
 import { active, admin, api, executor, facts, inventory, now, retire, runtime, stock, transaction } from './subscriptionPublicRenewalFixture.js';
@@ -250,4 +252,70 @@ it('runs the hook after native work under both leases and records a hook error a
   expect(runs[0]).toMatchObject({ status: 'failed', metadata: { reason: 'renewal_run_unavailable', countsAvailable: false } });
   expect(await status(s.subscriptionId)).toBe('active');
   expect(await scheduled(() => now).services.run()).toEqual({ retries: [], renewals: [] });
+});
+
+it('serializes classic increases on separate agreements competing for the last protected unit', async () => {
+  const config = configurations.supplements!, sku = config.offer.products[0]!.sku;
+  const variantId = demoIdentifier(config, 'sku', sku), sourceKey = `starter-demo:${config.id}`;
+  await admin.query(`INSERT INTO public.commerce_settings(key,value_text) VALUES('subscription_minimum_base_units','6')
+    ON CONFLICT (key) DO UPDATE SET value_text=excluded.value_text`);
+  await admin.query("INSERT INTO public.catalog_products(id,slug,name) VALUES($1,'starter-refill','Refill')", [variantId]);
+  await admin.query(`INSERT INTO public.catalog_skus(id,product_id,sku,title,sellable_in_subscription)
+    VALUES($1,$1,$2,'Refill',true)`, [variantId, sku]);
+  await admin.query(`INSERT INTO public.fulfillment_stock_current(source_key,sku,total_quantity,for_sale_quantity,
+    reserved_unavailable_quantity,inventory_class,last_synced_at,stale_after,sync_run_id,idempotency_key,operation_fingerprint)
+    VALUES($1,$2,13,13,0,'sellable',now(),now()+interval '1 day','starter','starter','starter')`, [sourceKey, sku]);
+  const clock = () => new Date().toISOString();
+  const money = (amountMinor: number) => ({ amountMinor, currency: 'XXX' });
+  const prepare = async () => {
+    const actor = { actorId: randomUUID(), clientId: randomUUID() }, subscriptionId = randomUUID();
+    await admin.query("INSERT INTO public.clients(id,email,lifecycle_stage) VALUES($1,$2,'customer')",
+      [actor.clientId, `${actor.clientId}@example.invalid`]);
+    await admin.query(`INSERT INTO public.subscriptions(id,client_id,cadence_days,next_cycle_at,currency_code,price_list_id)
+      SELECT $1,$2,28,now()+interval '7 days','XXX',id FROM public.price_lists WHERE name='Sandbox prices'`, [subscriptionId, actor.clientId]);
+    await admin.query(`INSERT INTO public.subscription_renewal_terms(subscription_id,currency_code,stock_source_key,
+      settlement_channel_key,unattended_charge_authorized_at,authorization_ref)
+      VALUES($1,'XXX',$2,'sandbox',now(),'sandbox-authorization')`, [subscriptionId, sourceKey]);
+    await admin.query("INSERT INTO public.subscription_method_states(subscription_id,health_state) VALUES($1,'healthy')", [subscriptionId]);
+    await admin.query(`INSERT INTO public.subscription_lines(subscription_id,variant_id,quantity,sort_order,is_addon,unit_price_minor,currency_code)
+      VALUES($1,$2,6,0,false,100,'XXX')`, [subscriptionId, variantId]);
+    await admin.query(`INSERT INTO public.subscription_renewal_term_lines(subscription_id,line_ordinal,sku,quantity,unit_amount_minor)
+      VALUES($1,1,$2,6,100)`, [subscriptionId, sku]);
+    const editor = (db: Parameters<typeof editorQuotePorts>[0]) => api.createPostgresPackageEditor({
+      ...editorQuotePorts(db, config), withTransaction: work => work(db), now: clock,
+      limits: { maximumPlanDays: 56, maximumBaseLines: 6, maximumAddonLines: 12, maximumQuantity: 99 },
+      quoteCatalogReadPort: { listQuoteCatalogItems: async () => [{ variantId, skuCode: sku, sellability: { subscription: true } }] },
+      compositionRulesPort: { validateComposition: async () => ({ ok: true }), resizeComposition: async () => null },
+      quotePort: { async createServerAuthoritativeQuote(input) {
+        const quantity = input.lines[0]!.quantity, total = money(100 * quantity);
+        return { quote: { totalGross: total, subtotalGross: total, discountTotalGross: money(0),
+          lines: [{ sku, quantity, unitPriceGross: money(100), lineSubtotalGross: total }] } };
+      } },
+    });
+    const request = { subscriptionId, planDays: 28, base: [{ variantId, qty: 7 }], addons: [] };
+    const preview = await transaction(db => editor(db).preview(actor, request));
+    expect(preview.preview.canApply).toBe(true);
+    return (db: Parameters<typeof editorQuotePorts>[0]) => editor(db).apply(actor, subscriptionId, { ...request, acceptedQuoteHash: preview.quoteHash });
+  };
+  const first = await prepare(), second = await prepare();
+  const winner = await runtime.connect();
+  let pending: Promise<unknown> | undefined;
+  try {
+    await winner.query('BEGIN');
+    expect(await first(winner)).toMatchObject({ status: 'applied' });
+    let waiter = 0;
+    pending = transaction(async db => {
+      waiter = Number((await db.query('SELECT pg_backend_pid() AS pid')).rows[0].pid);
+      return second(db);
+    }).catch(error => error);
+    await vi.waitFor(async () => {
+      expect(waiter).toBeGreaterThan(0);
+      expect((await winner.query('SELECT pg_backend_pid()=ANY(pg_blocking_pids($1)) AS blocked', [waiter])).rows[0].blocked).toBe(true);
+    });
+    await winner.query('COMMIT');
+    expect(await pending).toMatchObject({ message: 'subscription_edit_inventory_unavailable' });
+    expect(await transaction(first)).toMatchObject({ status: 'replayed' });
+    expect((await runtime.query('SELECT quantity FROM public.subscription_renewal_term_lines WHERE sku=$1 ORDER BY quantity', [sku])).rows)
+      .toEqual([{ quantity: 6 }, { quantity: 7 }]);
+  } finally { await winner.query('ROLLBACK'); winner.release(); await pending; }
 });

@@ -38,6 +38,7 @@ export class CareRefusal extends Error {}
  * and payload conflicts even when a successful change made the old view stale. */
 export async function checkCareRevision(db: Executor, review: {
   actorId: string; clientId: string; subscriptionId: string; revision: string; key: string;
+  matchesSuggestion?: (() => Promise<boolean>) | undefined;
   checkCutoff: boolean; clock?: () => string; saved?: { id: string; updatedAt: string | undefined; requiresRegion: boolean };
 }) {
   const { actorId, clientId, subscriptionId, key, saved } = review;
@@ -62,6 +63,7 @@ export async function checkCareRevision(db: Executor, review: {
       throw new CareRefusal('subscription_edit_window_closed');
     }
   }
+  if (review.matchesSuggestion && !await review.matchesSuggestion()) throw new CareRefusal('starter_subscription_stale');
   if (saved) {
     // A book entry carries no subdivision. The full address form collects it.
     if (saved.requiresRegion) throw new CareRefusal('starter_address_region_required');

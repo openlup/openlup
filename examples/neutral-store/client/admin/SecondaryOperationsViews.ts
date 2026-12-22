@@ -1,13 +1,20 @@
 import { type FormEvent, createElement as h, useCallback, useEffect, useRef, useState } from 'react';
-import type { OperationValue } from '../../shared/api.ts';
+import { isOperationValue, type OperationValue } from '../api.ts';
 import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions, StoreAdminActionDescriptor } from './admin-extensions.ts';
+import { refundFacts } from '../../shared/account-client.ts';
+import { exceptionLink } from './ExceptionsView.ts';
 import { SupportRequests } from './SupportRequests.ts';
-import { callAdminOp, isAbortedResult } from './api.ts';
+import { adminTarget, callAdminOp, isAbortedResult } from './api.ts';
 
 export function ReturnsView({ locale, onUnauthorized, canDecideStock, canRefund }: { readonly canDecideStock: boolean; readonly canRefund: boolean; readonly locale: Locale; readonly onUnauthorized: () => void }) {
-  type Queue = OperationValue<'operator.returnsList'>;
-  type Request = Queue['returns'][number];
+  type List = OperationValue<'operator.returnsList'>;
+  type Request = List['returns'][number] & Partial<OperationValue<'operator.returnInspect'>>;
+  type Queue = Omit<List, 'returns'> & { returns: Request[] };
+  const target = adminTarget('return');
+  const exact = new URLSearchParams(location.search).has('return');
+  const panel = useRef<HTMLElement>(null);
+  const [failure, setFailure] = useState<string | null>(null);
   const [queue, setQueue] = useState<Queue>({ returns: [], page: 1, pageSize: 25, totalCount: 0 });
   const pl = (locale as string) === 'pl';
   const [msg, setMsg] = useState<string | null>(null);
@@ -27,15 +34,32 @@ export function ReturnsView({ locale, onUnauthorized, canDecideStock, canRefund 
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+    setQueue({ returns: [], page, pageSize: 25, totalCount: 0 });
+    if (exact && !target) return setFailure('starter_input_invalid');
+    setFailure(null);
     setBusy(true);
-    const res = await callAdminOp('operator.returnsList', { page, pageSize: 25, locale }, { signal: controller.signal });
+    const options = { signal: controller.signal };
+    const res = target
+      ? await callAdminOp('operator.returnInspect', { returnRef: target, locale }, options)
+      : await callAdminOp('operator.returnsList', { page, pageSize: 25, locale }, options);
     if (!mountedRef.current || controller.signal.aborted) return;
     setBusy(false);
-    if (!res.ok) { if (res.code === 'operator_required') onUnauthorized(); else setMsg(res.code); return; }
-    setQueue(res.value as Queue);
-  }, [locale, onUnauthorized]);
+    if (!res.ok) return res.code === 'operator_required' ? onUnauthorized() : setFailure(res.code);
+    if (target) {
+      if (!isOperationValue('operator.returnInspect', res.value) || res.value.returnRequestId !== target) {
+        return setFailure('starter_response_invalid');
+      }
+      setQueue({ returns: [res.value], page: 1, pageSize: 1, totalCount: 1 });
+    } else if (isOperationValue('operator.returnsList', res.value) && res.value.page === page) {
+      setQueue(res.value);
+    } else setFailure('starter_response_invalid');
+  }, [exact, target, locale, onUnauthorized]);
 
-  useEffect(() => { void load(1); }, [load]);
+  useEffect(() => {
+    // The legacy #returns anchor points to the manual decision forms below this workspace.
+    if (exact) panel.current?.scrollIntoView();
+    void load(1);
+  }, [exact, load]);
 
   async function decideStock(event: FormEvent<HTMLFormElement>, returnRef: string, orderItemId: string) {
     event.preventDefault();
@@ -50,16 +74,18 @@ export function ReturnsView({ locale, onUnauthorized, canDecideStock, canRefund 
       : res.code === 'return_stock_ineligible' ? (pl ? 'Stan towaru nie pozwala na tę decyzję.' : 'The item is ineligible for this decision.')
       : res.code === 'return_stock_unknown' ? (pl ? 'Sprawdź wynik w magazynie przed ponowieniem.' : 'Check the warehouse outcome before retrying.')
       : res.code);
+    await load(queue.page);
   }
 
   async function transition(op: 'operator.returnApprove' | 'operator.returnReject' | 'operator.returnRecordReceipt' | 'operator.returnIssueRefund',
-    row: Request, condition?: string) {
+    row: Request, condition?: string, partialMinor?: number) {
     if (busy) return;
     setBusy(true);
     const target = { returnRef: row.returnRequestId, locale };
     const res = await callAdminOp(op, {
       ...target,
-      ...(op === 'operator.returnApprove' && { refundMode: 'full' }),
+      ...(op === 'operator.returnApprove' && (partialMinor === undefined
+        ? { refundMode: 'full' } : { refundMode: 'partial', refundAmountCents: partialMinor })),
       ...(op === 'operator.returnRecordReceipt' && { receivedCondition: condition,
         lines: row.lines.map(({ orderItemId, quantity }) => ({ orderItemId, quantity })) }),
       ...(op === 'operator.returnIssueRefund' && { reason: 'Approved return refund' }),
@@ -76,17 +102,63 @@ export function ReturnsView({ locale, onUnauthorized, canDecideStock, canRefund 
       settled: pl ? 'Zwrot potwierdzony. Sprawdź korektę podatku.' : 'Refund confirmed. Check the tax correction.',
     };
     setMsg(op === 'operator.returnIssueRefund' ? refundLabels[status] ?? status : status);
-    if (res.ok) await load(queue.page);
+    await load(queue.page);
   }
 
-  return h('section', { className: 'panel', 'data-testid': 'admin-returns-view' },
-    h('h2', null, (locale as string) === 'pl' ? 'Zwroty (RMA)' : 'Returns (RMA)'),
+  function reviewReturn(row: Request) {
+    const review = row.review;
+    if (!review) return null;
+    const { balance, finance, decision, mode } = review;
+    const unknown = pl ? 'brak potwierdzenia' : 'unknown';
+    const decisions = {
+      review: pl ? 'Finanse muszą sprawdzić przelew i potwierdzić jego wynik. Nie ponawiaj wypłaty.'
+        : 'Finance must verify the transfer and its outcome. Do not retry a payout.',
+      settled: pl ? 'Zwrot rozliczony' : 'Refund reconciled',
+      awaiting_receipt: pl ? 'Oczekiwanie na towar' : 'Awaiting goods',
+      none: pl ? 'Brak zgody na wypłatę' : 'No payout approved',
+      request_remaining: pl ? 'Przed wypłatą system sprawdzi płatność.' : 'Payment will be checked before payout.',
+    };
+    return h('div', { 'data-refund-decision': decision },
+      mode && h('p', null, pl ? 'Decyzja' : 'Approval', ' · ', mode, ' · ', review.approvedBy ?? unknown, ' · ',
+        row.refundAmountMinor == null ? unknown : row.refundAmountMinor + ' ' + row.currency + (pl ? ' w jednostkach mniejszych' : ' minor units')),
+      h('p', null, decisions[decision]),
+      finance && h('p', null, pl ? 'Finanse' : 'Finance', ' · ', finance.reference, ' · ',
+        pl ? 'Opiekun ' : 'Owner ', finance.ownerId ?? unknown, ' · ', pl ? 'Termin ' : 'Due ', finance.dueAt ?? unknown,
+        ' · ', exceptionLink('order', row.orderId, pl)),
+      h('strong', null, pl ? 'Rozliczenie zamówienia' : 'Order settlement'),
+      refundFacts({ refunds: review.refunds, ...(balance && { refundBalance: balance }) }, locale)
+        .map((text, index) => h('p', { key: index }, text)),
+      !balance && h('p', null, pl ? 'Saldo do zwrotu niepotwierdzone' : 'Refundable balance unknown'),
+      h('a', { href: '?orderTools=' + row.orderId + '#orders' }, pl ? 'Sprawdź korektę i doręczenie dokumentu' : 'Check correction and document delivery'));
+  }
+
+  function paidPosition(row: Request, item: string) {
+    const position = row.review?.positions.find(p => p.orderItemId === item);
+    if (!position) return null;
+    const unknown = pl ? 'brak potwierdzenia' : 'unknown';
+    return h('p', { 'data-paid-position': position.sourceOrdinal },
+      pl ? 'Pozycja ' : 'Position ', position.sourceOrdinal, ' · ', position.lineKey ?? unknown,
+      position.box && ' · ' + position.box, pl ? ' · Zakupiono ' : ' · Purchased ', position.paidQuantity,
+      row.receivedAt && [pl ? ' · Decyzja magazynu ' : ' · Disposition ', position.stock?.disposition ?? unknown,
+        pl ? ' · Ruch magazynowy ' : ' · Stock movement ', position.stock?.movement ?? unknown]);
+  }
+
+  return h('section', { ref: panel, className: 'panel', 'data-testid': 'admin-returns-view' },
+    h('h2', null, pl ? 'Zwroty (RMA)' : 'Returns (RMA)'),
+    exact && h('a', { href: '?returns=1' }, pl ? 'Wszystkie zwroty' : 'All returns'),
+    h('button', { type: 'button', disabled: busy, onClick: () => { setMsg(null); void load(queue.page); } },
+      pl ? 'Odśwież' : 'Refresh'),
+    failure && h('p', { role: 'alert' }, pl ? 'Nie udało się sprawdzić zwrotu. ' : 'Could not verify return. ', failure),
     !canRefund ? h('p', null, (locale as string) === 'pl' ? 'Nie skonfigurowano zwrotów pieniędzy.' : 'Refund settlement is not connected.') : null,
     msg ? h('p', { role: 'status' }, msg) : null,
     h('ul', null,
       queue.returns.map(r => h('li', { key: r.returnRequestId, 'data-return-id': r.returnRequestId },
-        `${r.returnRequestId} · ${r.orderId} · ${r.status} · ${r.reasonCode}`,
+        exact ? r.returnRequestId : h('a', { href: '?return=' + r.returnRequestId + '#returns' }, r.returnRequestId),
+        ` · ${r.status} · ${r.reasonCode}`,
+        h('p', null, h('a', { href: '?order=' + r.orderId }, pl ? 'Sprawdź refundację i wysyłkę · ' : 'Check refund and shipment · ', r.orderId)),
+        reviewReturn(r),
         r.lines.map(line => h('div', { key: line.orderItemId },
+          paidPosition(r, line.orderItemId),
           h('p', null, `${line.sku ?? ''} × ${line.quantity} · ${line.orderItemId}`),
           canDecideStock && r.receivedAt ? h('form', {
             onSubmit: (event: FormEvent<HTMLFormElement>) => void decideStock(event, r.returnRequestId, line.orderItemId),
@@ -97,10 +169,21 @@ export function ReturnsView({ locale, onUnauthorized, canDecideStock, canRefund 
               h('option', { value: 'write_off' }, pl ? 'Odpisz ze stanu' : 'Write off'),
               h('option', { value: 'restock' }, pl ? 'Przywróć tylko nienaruszony towar' : 'Restock intact goods only'))),
           h('button', { type: 'submit', disabled: busy }, pl ? 'Zapisz decyzję' : 'Record decision')) : null)),
-        r.receivedAt && !canDecideStock ? h('p', null, pl ? 'Obsłuż towar w magazynie.' : 'Handle stock in the warehouse.') : null,
+        r.receivedAt && h('p', null, canDecideStock
+          ? (pl ? 'Sprawdź wynik decyzji w magazynie.' : 'Verify the stock decision in the warehouse.')
+          : (pl ? 'Obsłuż towar w magazynie.' : 'Handle stock in the warehouse.')),
         r.status === 'requested' ? h('div', null,
           h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnApprove', r) },
             pl ? 'Zatwierdź z pełną refundacją' : 'Approve for full refund'),
+          r.review && r.currency && h('form', {
+            onSubmit(event: FormEvent<HTMLFormElement>) {
+              event.preventDefault();
+              const amount = Number(new FormData(event.currentTarget).get('partialMinor'));
+              if (Number.isSafeInteger(amount) && amount > 0) void transition('operator.returnApprove', r, undefined, amount);
+            },
+          }, h('label', null, pl ? 'Kwota w jednostkach mniejszych ' : 'Amount in minor units ', r.currency,
+            h('input', { type: 'number', name: 'partialMinor', min: 1, step: 1, required: true })),
+          h('button', { type: 'submit', disabled: busy }, pl ? 'Zatwierdź częściowy zwrot' : 'Approve partial refund')),
           h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnReject', r) },
             pl ? 'Odrzuć' : 'Reject')) : null,
         r.receivedAt ? h('p', { 'data-received-at': r.receivedAt }, pl ? 'Przyjęto ' : 'Received ', r.receivedAt)
@@ -116,7 +199,7 @@ export function ReturnsView({ locale, onUnauthorized, canDecideStock, canRefund 
               h('option', { value: 'opened' }, pl ? 'Otwarty' : 'Opened'),
               h('option', { value: 'damaged' }, pl ? 'Uszkodzony' : 'Damaged'))),
           h('button', { type: 'submit', disabled: busy }, pl ? 'Potwierdź odbiór wszystkich pozycji' : 'Confirm receipt of all listed items')) : null,
-        canRefund && r.status === 'approved' && r.receivedAt
+        canRefund && r.status === 'approved' && r.receivedAt && r.review?.decision === 'request_remaining'
           ? h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnIssueRefund', r) }, pl ? 'Zleć zwrot salda zamówienia' : 'Request remaining order refund') : null,
       )),
     ),

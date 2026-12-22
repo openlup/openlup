@@ -31,6 +31,7 @@ import {
 import type { ActionResult } from '../shared/api.ts';
 import { admitCareCommand, assertSubscriptionCare, nativePauseChoices, type SubscriptionCareConfig } from '../shared/renewal-config.ts';
 import { isRecord } from '../shared/offer.ts';
+import { matchesShipmentSuggestion } from './support.ts';
 import { careTransaction, checkCareRevision, CareRefusal, readAccountRenewal } from './account-renewal.ts';
 import { composeOperatorRecovery } from './operator-recovery.ts';
 import { composeAuthenticatedRecovery, composeSandboxDunningRetry } from './authenticated-recovery.ts';
@@ -61,7 +62,7 @@ import type { EmailTransport } from '@openlup/platform/communications';
 import type { InvoiceProviderPort } from '@openlup/platform/invoicing/contracts';
 import type { CreateExclusiveQuoteResponse } from '@openlup/platform/commerce/server/native-checkout';
 import type { CreateQuoteResponse } from '@openlup/platform/pricing';
-import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, operatorPurchaseFacts, repairPaidActivation } from './acquisition-predecessors.ts';
+import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, operatorPurchaseFacts, repairPaidActivation, singleActivationPending } from './acquisition-predecessors.ts';
 import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type VerifiedActor } from './bindings.ts';
 import { referenceCardProvider, createUsTaxLifecycleBridge, matchesMixedPaymentScope, type UsTaxLifecycleBridge, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { composeReturnRefunds } from './return-refund.ts';
@@ -81,6 +82,7 @@ import { accountPolicyForMarket, portalResponder, composePortalCapabilities, com
 import { composeExistingCapabilities } from './e-composition.ts';
 import { composeSubscriptionEditors, readEditorSubscriptions } from './subscription-editors.ts';
 import { composeCatalogueStorefront } from './catalogue-storefront.ts';
+import { resolveBundleCards } from './bundle-cards.ts';
 import { catalogueWatchdogPrincipalId, startCatalogueReadinessJobs } from './catalogue-readiness-jobs.ts';
 import { operatorOrderInput } from '../shared/operator-operation-schemas.ts';
 
@@ -479,8 +481,10 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   } });
   const asCustomer = <T>(principalId: string, work: (db: PgGatewayClient) => Promise<T>) =>
     gateway.asActor({ role: 'authenticated', sub: principalId }, db => work(db as PgGatewayClient));
-  const watchdogEvidence = publication && createPostgresRoleFreeTransactionLane<PgQueryExecutor>({ connectionString }, { pool });
-  const capabilities = composeExistingCapabilities({ executor: pool, customerSupportPool: pool, connectionString, publication, watchdogEvidence, asOperator: asCustomer });
+  const runtimeLane = publication && createPostgresRoleFreeTransactionLane<PgQueryExecutor>({ connectionString }, { pool });
+  const boxCommands = createPostgresRoleFreeTransactionLane<PgGatewayClient>({ connectionString }, { pool });
+  const capabilities = composeExistingCapabilities({ executor: pool, customerSupportPool: pool, connectionString,
+    publication, runtimeLane, boxCommands, asOperator: asCustomer });
   const contacts = createPostgresContactClientRegistrar({ connectionString });
   const checkoutRecoveryTokenLane = createPostgresRoleFreeTransactionLane({ connectionString });
   const storefront = composeCatalogueStorefront(createPostgresRoleFreeTransactionLane<PgQueryExecutor>({ connectionString }, { pool }));
@@ -983,11 +987,12 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       store.readTracking([orderRef]),
       store.readStatusEvidence([orderRef]),
       store.readPaidActivationGaps([orderRef]),
-      pool.query(`SELECT g.cadence_days AS "cadenceDays",g.status
+      pool.query(`SELECT ${singleActivationPending('$4')} AS pending,
+        ARRAY(SELECT json_build_object('cadenceDays',g.cadence_days,'status',g.status)
+          FROM public.subscription_purchase_group_links(o.id,NULL) g ORDER BY g.cadence_days) AS groups
         FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id
-        CROSS JOIN LATERAL public.subscription_purchase_group_links(o.id,NULL) g
-        WHERE o.id=$1 AND c.id=$2 AND c.principal_id=$3 ORDER BY g.cadence_days`,
-      [orderRef, context.actor.customerRef, context.actor.principalRef]),
+        WHERE o.id=$1 AND c.id=$2 AND c.principal_id=$3`,
+      [orderRef, context.actor.customerRef, context.actor.principalRef, context.config.id]),
       readOrderRefundDetail(pool, orderRef),
     ]);
     const currency = String(order.currency);
@@ -1017,7 +1022,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         fulfillmentStatus: fulfillment?.status ?? null,
         ...(Array.isArray(order.purchase_lines) ? { purchaseLines: order.purchase_lines } : {}),
         ...refundDetail,
-        groups: groups.rows, parcels, fulfillment,
+        ...(groups.rows[0]?.pending ? { activationPending: true } : {}),
+        groups: groups.rows[0]?.groups ?? [], parcels, fulfillment,
         shippingDiscount: { amountMinor: order.shipping_discount_cents, currency },
         total: { amountMinor: Number(order.total_cents ?? 0), currency },
         ...(typeof order.subtotal_cents === 'number' ? { subtotal: { amountMinor: order.subtotal_cents, currency } } : {}),
@@ -1271,6 +1277,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     offlineMixedQuotes: exclusiveTax?.offline === true,
     scopedMixedQuotes: !!exclusiveTax && !!taxProcessor && activePaymentRail?.mode === 'test' && channelKey === referenceCardProvider,
     resolveCatalogue: storefront.resolveCatalogue,
+    resolveBundleCards: config => resolveBundleCards(pool, config),
     async readAvailability(config, sku) {
       const stock = await createPostgresStockAvailability(pool, { sourceKey: `starter-demo:${config.id}`,
         now: () => new Date().toISOString() }).readInstalled([sku]);
@@ -1409,6 +1416,8 @@ export function composeSubscriptionCare(pool: pg.Pool, now = () => new Date().to
       return action === 'set_pause_resume_date' ? invalidCareInput() : refuse('starter_input_invalid');
     }
     const input = parsed.data;
+    const suggestion = input.action === 'slide' && input.shipmentRequestId
+      ? { request: input.shipmentRequestId, target: input.newNextCycleAt } : null;
     const port = createPostgresSubscriptionCommands({
       lifecycleTerms: context.config.renewal.subscriptionCare.terms,
       retentionReasonCodes: context.config.renewal.subscriptionCare.retentionReasons,
@@ -1416,6 +1425,7 @@ export function composeSubscriptionCare(pool: pg.Pool, now = () => new Date().to
       withTransaction: work => careTransaction(pool, direct ? undefined : 'BEGIN')(async db => {
         if ('careRevision' in input && input.careRevision) {
           await checkCareRevision(db, { ...actor, subscriptionId, revision: input.careRevision, key: context.commandKey,
+            matchesSuggestion: suggestion ? () => matchesShipmentSuggestion(db, actor.clientId, subscriptionId, suggestion.request, suggestion.target) : undefined,
             checkCutoff: ['skip', 'slide', 'order_now'].includes(input.action), clock: now });
         }
         return work(db);
@@ -1428,7 +1438,8 @@ export function composeSubscriptionCare(pool: pg.Pool, now = () => new Date().to
       const command = mode === 'set' ? { ...base, action, mode, pausePreset: input.pausePreset } : { ...base, action, mode };
       return apply(command);
     }
-    const reason = input.reason ?? null;
+    // Keep the request identity in the native command fingerprint on retry.
+    const reason = suggestion ? 'shipment:' + suggestion.request : input.reason ?? null;
     type ScheduleCommand = Extract<SubscriptionCommand, { action: 'skip' | 'slide' }>;
     const attribution = {
       ...(input.survey !== undefined && { survey: input.survey as NonNullable<ScheduleCommand['survey']> }),

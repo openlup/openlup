@@ -50,7 +50,9 @@ function OrderEvidence({ detail, locale }: { detail: OmsOrderDetailPayload; loca
       h('h4', null, pl ? 'Przesyłki od najnowszej' : 'Parcels, newest first'),
       h('ul', null, parcel(fulfillment.fulfillmentOrderId, fulfillment.status, fulfillment.trackingReferences),
         replacementChain?.supersededParcels.map(row => parcel(row.fulfillmentOrderId, row.status, row.trackingReferences))),
-      fulfillment.trackingTimeline.map((event, index) => h('p', { key: index }, event.occurredAt, ' · ', event.label))) : null,
+      fulfillment.trackingTimeline.map((event, index) => h('p', { key: index }, event.occurredAt, ' · ', event.label)))
+      : h('p', null, pl ? 'Brak przesyłki w tym zamówieniu. Status u przewoźnika jest nieznany.'
+        : 'No shipment recorded for this order. Carrier status is unknown.'),
     exceptionLink('order', detail.orderId, pl),
     h('a', { href: '?orderTools=' + detail.orderId + '#orders' }, pl ? 'Faktura i odzyskiwanie płatności' : 'Invoice and payment recovery'),
   );
@@ -242,6 +244,9 @@ export function OrderDetailDrawer({
         `${detail.shippingAddress.recipientName ?? ''}, ${detail.shippingAddress.line1 ?? ''}, ${detail.shippingAddress.postalCode ?? ''} ${detail.shippingAddress.city ?? ''}`,
       )
       : null,
+    detail.activationPending ? h('p', { role: 'status' }, detail.orderId, ' · ', pl
+      ? 'Opłacono. Nie pobieraj płatności ponownie. Sprawdź aktywację i warunki odnowienia przez ./lifecycle activation-gaps. Naprawa przez repair-activation wymaga osobnej zgody.'
+      : 'Already paid. Do not collect again. Check activation and renewal terms with ./lifecycle activation-gaps. A repair-activation action requires separate authorization.') : null,
     h(OrderEvidence, { detail, locale }),
     activation ? h('section', { 'data-testid': 'group-activation' },
       h('h4', null, pl ? 'Aktywacja subskrypcji' : 'Subscription activation'),

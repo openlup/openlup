@@ -250,11 +250,27 @@ async function withInstallationCleanup<T>(work: () => Promise<T>, cleanup: () =>
   return result;
 }
 
-async function obsoleteDemoPrices(connection: InstallConnection, seed: ReturnType<typeof buildDemoSeed>) {
+async function installExplicitPriceList(connection: InstallConnection, list: ReturnType<typeof buildDemoSeed>['priceLists'][number]) {
+  const created = await connection.query(`INSERT INTO public.price_lists
+    (id, name, region_code, currency, status, valid_from, amount_basis) VALUES ($1,$2,$3,$4,$5,$6,'tax_inclusive')
+    ON CONFLICT (id) DO NOTHING RETURNING id`,
+  [list.id, list.name, list.region_code, list.currency, list.status, list.valid_from]);
+  const { rows } = await connection.query(`SELECT id, amount_basis FROM public.price_lists
+    WHERE region_code=$1 AND currency=$2 AND status='active'
+      AND valid_from<=statement_timestamp() AND (valid_to IS NULL OR valid_to>statement_timestamp())
+    FOR UPDATE`, [list.region_code, list.currency]);
+  if (rows.length !== 1 || rows[0]!.id !== list.id || rows[0]!.amount_basis !== 'tax_inclusive') {
+    throw starterDiagnostic('starter_price_seed_conflict');
+  }
+  return created.rows.length === 1;
+}
+
+async function obsoleteDemoPrices(connection: InstallConnection, seed: ReturnType<typeof buildDemoSeed>, explicit: boolean) {
   const list = seed.priceLists[0]!;
   for (const id of seed.skus.map(sku => sku.id).sort()) {
     await connection.query('SELECT public.catalog_price_setup_lock_context($1,$2)', [list.id, id]);
   }
+  if (explicit) return [];
   const predecessors = new Map(seed.prices.filter(row => row.mode === 'subscription').map(row => [row.id, row]));
   const { rows } = await connection.query(`SELECT id,price_list_id,variant_id,mode,min_qty,unit_price_minor,amount_kind,active,
       valid_from=$3::timestamptz AS seed_start, valid_to IS NULL AS open,
@@ -313,7 +329,7 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
     throw installationFailure(error);
   }
   const { artifact, fixtures, packs } = admitted;
-  const [{ demoIdentifier, editorProducts, stagePackBuild, stageStarterCatalogueBuild, starterCataloguePack, starterCatalogueType }, { buildDemoSeed }, { seedQuoteAuthority }] =
+  const [{ demoIdentifier, editorProducts, stagePackBuild, stageStarterCatalogueBuild, starterCataloguePack, starterCatalogueType }, { buildDemoSeed }, { seedQuoteAuthority, usesExplicitBundlePrices }] =
     await Promise.all([import('../host/editor-catalogue.ts'), import('../owned/demo-seed.ts'), import('./quote-seed.ts')])
       .catch(error => { throw installationFailure(error); });
   const { installRole, runtimeRole } = installation;
@@ -426,7 +442,9 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
         throw error;
       }
     }
-    for (const row of seed.priceLists) await connection.query(`INSERT INTO public.price_lists
+    const explicit = usesExplicitBundlePrices(config);
+    const seedPrices = !explicit || await installExplicitPriceList(connection, settlement);
+    if (!explicit) for (const row of seed.priceLists) await connection.query(`INSERT INTO public.price_lists
       (id, name, region_code, currency, status, valid_from) VALUES ($1,$2,$3,$4,$5,$6)
       ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, region_code=EXCLUDED.region_code,
         currency=EXCLUDED.currency, status=EXCLUDED.status, valid_from=EXCLUDED.valid_from`,
@@ -436,7 +454,7 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
         await connection.query("UPDATE public.price_lists SET amount_basis='tax_exclusive' WHERE id=$1", [row.id]);
       }
     }
-    const obsolete = await obsoleteDemoPrices(connection, seed);
+    const obsolete = await obsoleteDemoPrices(connection, seed, explicit);
     const baseAmountKind = config.purchase.taxBasis === 'tax_exclusive' ? 'net' : 'gross';
     const bases = seed.prices
       .filter(row => row.mode === 'one_time')
@@ -450,7 +468,14 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
         variant_id: sku.id, mode: 'one_time', min_qty: 1, unit_price_minor: amount,
         amount_kind: baseAmountKind, active: true, valid_from: settlement.valid_from });
     }
-    for (const row of bases) {
+    if (explicit) {
+      // Distinct IDs keep these entries out of the default installer's legacy retirement set.
+      for (const row of seed.prices) if (row.mode === 'subscription') {
+        bases.push({ ...row, id: demoIdentifier(config, 'explicit-price', row.id) });
+      }
+    }
+    // A repeat installation must not reinstate withdrawn prices or change a merchant's active version.
+    if (seedPrices) for (const row of bases) {
       await connection.query(`INSERT INTO public.price_entries
         (id, price_list_id, variant_id, mode, min_qty, unit_price_minor, amount_kind, active, valid_from)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (id) DO NOTHING`,

@@ -349,6 +349,49 @@ This exercise does not enable live payments, multiple schedules, promotions
 or boxes. Refund evidence produces position corrections for the host.
 External refund dispatch and tax reversal still require separate qualification.
 
+## Sell a choice of six with one gross price
+
+Start a separate supplements demo with a fresh database. Before first install,
+copy `templates/selectable-box.ts` to `owned/selectable-box.ts`. Update
+`owned/store.config.ts` as follows.
+
+```ts
+import { selectableBoxProfile } from './selectable-box.ts';
+
+// After building the configurations and before selecting the store
+configurations.supplements = selectableBoxProfile(configurations.supplements!);
+```
+
+This sets selection v2, disables acquisition and installs explicit gross
+component prices. Keep this profile separate from derived recurring pricing.
+
+In the operator panel, open **Bundle administration** and click **Read current state**.
+The list shows the allowed version codes and opens the selectable box editor.
+Preview and confirm each step.
+
+1. Create draft `SIX-V1`. Replace choices and limits with six slots, Dawn
+   and Noon, each with a maximum of six. Set the gross price to `7799`
+   minor units for both purchase modes.
+2. Check stock and both prices per SKU. The target cannot replace a missing
+   component price. Activate and reload the shop. Check that the card lets
+   you choose six units and the quote identifies `SIX-V1`.
+3. Copy to `SIX-V2`, replace Noon with Dusk and set a new price. A copy
+   needs its own price. Preview the changes while the old version sells.
+   Withdraw V1, then activate V2. Sales pause between these actions.
+4. To reverse the change, withdraw V2 and activate V1 again. Restore an
+   archived version as a draft first. Keep published compositions intact.
+   The example allows four version codes. Extend the owned list to add more.
+
+The card needs exactly one active version. If it disappears, check the
+active versions, allowed SKUs and prices before retrying. The market needs
+one effective price list with tax included. It must be the newest active
+list for that currency across all regions, with no tie in creation time.
+Use one gross `any` target with no overrides for either mode. Each SKU needs one gross
+entry per mode. You can still withdraw a version with conflicting prices. Refresh a stale
+selection and review the new quote. Existing orders and subscriber contents
+keep their original version. A subscriber must accept a fresh quote for an
+eligible edit.
+
 ## Add a recurring box and a one-time extra
 
 Apply `20261207140028_checkout_net_box.sql` before updating the host and
@@ -1026,6 +1069,43 @@ and repeat the server quote. With the publication binding enabled, run
 `npm run catalogue:apply` to publish the catalogue. After Activation, this
 command only verifies live prices. To review and change a live base price,
 run `npm run catalogue:apply -- --reprice`.
+
+### Sell the saved SKU
+
+1. Reopen the product draft and choose **Check publication**. Check the
+   saved revision, size and warehouse reference. A human administrator must
+   choose **Approve saved revision**, then **Release without sale**. Saving
+   or releasing alone leaves the SKU unavailable.
+2. Enter the initial gross price in minor currency units. Choose **Preview
+   initial price**, check the amount, currency and price list, then
+   **Confirm initial price**. If an entry already exists, read it back.
+   Never overwrite a different entry to resume setup.
+3. Check the warehouse source, last sync time and available quantity for this
+   SKU. Have the warehouse operator sync the exact code if stock is missing,
+   stale or zero. The form cannot create inventory.
+4. Choose **Save activation draft**, then **Check publication** and
+   **Review activation**. Check the price and the previous publication.
+   The administrator approves the saved revision again before choosing
+   **Activate sale**. Verify the one-time quote and open the product in
+   the storefront. Checkout checks availability again at purchase.
+
+After an interruption, reopen the same draft ID and choose **Check
+publication**. The panel checks the publication head, issued SKU, price
+and current stock. A missing receipt in a different administrator's session
+does not prove a publish failed. For `head_conflict` or
+`publication_draft_advanced`, compare the latest revision and obtain a fresh
+decision. For `expected_state_mismatch`, have the price owner verify the
+current entry and policy first.
+
+The host recognizes this activation from the saved product form. Before
+committing it checks the exact released SKU, the reviewed gross price and
+policy, and fresh stock available for new purchases. These checks do not
+reserve stock. Advanced drafts use their own publication workflow.
+
+When retrying a lost reply through the API, use the same administrator,
+publication key and request body. The price is a condition for issuing the
+activation. Changing only the price on a retry of an issued command returns
+the original receipt and leaves the price unchanged.
 
 ## Acquisition location choices
 

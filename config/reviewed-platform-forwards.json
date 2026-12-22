@@ -12024,8 +12024,21 @@
         ]
       },
       {
+        "row": "customer-shipment-requests",
+        "path": "db/platform/migrations/20261219231814_customer_shipment_requests.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.customer_shipment_requests()",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
         "row": "promotion-schedule",
-        "path": "db/platform/migrations/20261219231812_promotion_schedule.sql",
+        "path": "db/platform/migrations/20261219231815_promotion_schedule.sql",
         "replacedFunctions": [],
         "createdFunctions": [
           {
@@ -12042,7 +12055,7 @@
       },
       {
         "row": "acquisition-window",
-        "path": "db/platform/migrations/20261219231813_acquisition_window.sql",
+        "path": "db/platform/migrations/20261219231816_acquisition_window.sql",
         "replacedFunctions": [
           {
             "signature": "public.catalog_price_setup_acquisition_terms(timestamptz)",
@@ -18428,7 +18441,18 @@
       ]
     },
     {
-      "path": "db/platform/migrations/20261219231812_promotion_schedule.sql",
+      "path": "db/platform/migrations/20261219231814_customer_shipment_requests.sql",
+      "sha256": "80e96825530755a8aa4f181f1a7cbc46ffbe26e969b779c7af7aeb4166bf70c5",
+      "functions": [
+        {
+          "signature": "public.customer_shipment_requests()",
+          "beforeSha256": null,
+          "afterSha256": "7cf47ebc64cb189561a5775870e490f373d87891749db519c2ca1acefac63d8e"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231815_promotion_schedule.sql",
       "sha256": "12f88f00f8e3d7008d065302398b0d66ff1ac153b64dd8192c00515e6a99f744",
       "functions": [
         {
@@ -18444,7 +18468,7 @@
       ]
     },
     {
-      "path": "db/platform/migrations/20261219231813_acquisition_window.sql",
+      "path": "db/platform/migrations/20261219231816_acquisition_window.sql",
       "sha256": "fffaf471b6d9f4c44d598930ae8fa0cd15b128af0e5ce13e40e08056ce299f4c",
       "functions": [
         {
