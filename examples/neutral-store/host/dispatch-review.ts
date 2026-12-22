@@ -28,10 +28,13 @@ export async function inspectDispatch(db: { query: Pool['query'] }, order: {
   const facts = await port.readRecoveryInputs({ ...criteria, orderIds: [order.orderId], limit: 1 });
   if (facts.orders.length !== 1 || (current.id && !facts.fulfillmentOrders.some(row => row.id === current.id)))
     return { route: 'refresh' };
+  // Manual handoff records the parcel status without creating a dispatch reference.
+  const ref = facts.dispatchRefs?.find(row => row.fulfillment_order_id === current.id);
+  const tracking = ref?.id ? { route: 'track', dispatchRefId: ref.id } : { route: 'track' };
+  if (['handed_over', 'in_transit', 'delivered'].includes(current.shipment_status)) return tracking;
   const candidate = collectPaidFulfillmentRecoveryCandidates({ ...facts, ...criteria, providerRef }).candidates
     .find(row => row.fulfillmentOrderId === current.id);
-  if (!candidate) return { route: current.id && facts.dispatchRefs?.some(ref => ref.fulfillment_order_id === current.id)
-    ? 'track' : 'inspect' };
+  if (!candidate) return ref ? tracking : { route: 'inspect' };
   const { recoveryPosture, dispatchRefId, outboxEventId } = candidate;
   const route = recoveryPosture === 'wait_for_existing_automation' ? 'wait'
     : candidate.recommendedAction === 'inspect_missing_dispatch_ref' ? 'inspect'

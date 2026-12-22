@@ -120,8 +120,10 @@ or ask the buyer for a supported alternative. Refresh before deciding.
 - If the original paid event is queued or running, let that worker finish.
 - For a discarded event with a local retry recommendation, give the event ID
   to the recovery operator. Recheck eligibility there. This view cannot retry it.
-- If there is no dispatch reference, check the local paid event and warehouse
-  work before contacting the carrier. Do not send another parcel.
+- If the current parcel has been handed over, is in transit or has arrived,
+  check tracking even when a manual handoff has no dispatch reference.
+- If neither handoff nor a dispatch reference is recorded, check the local
+  paid event and warehouse work. Do not send another parcel.
 - Reconcile an unknown handoff against the original dispatch reference. Read
   both tracking references for a replacement. A label proves neither handoff
   nor arrival. Retrieve an existing label through the optional store reader.

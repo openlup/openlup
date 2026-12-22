@@ -57,7 +57,7 @@ function OrderEvidence({ detail, locale }: { detail: OmsOrderDetailPayload; loca
     detail.returns?.map(r => h('p', { key: r.returnRequestId },
       h('a', { href: '?return=' + r.returnRequestId + '#returns' }, (pl ? 'Zwrot ' : 'Return ') + r.returnRequestId),
       ' · ', r.status, ' · ', r.requestedAt)),
-    detail.holds.filter(hold => hold.status === 'active').map(hold => h('p', { key: hold.id },
+    dispatch && detail.holds.filter(hold => hold.status === 'active').map(hold => h('p', { key: hold.id },
       pl ? 'Aktywna blokada' : 'Active hold', ' · ', hold.reason, ' · ', hold.id)),
     dispatch && h('p', { 'data-testid': 'dispatch-review' }, guidance[dispatch.route],
       dispatch.outboxEventId && ' · ' + (pl ? 'Zdarzenie ' : 'Event ') + dispatch.outboxEventId,

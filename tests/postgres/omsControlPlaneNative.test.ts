@@ -11,6 +11,7 @@ import {
   createPostgresCommerceOmsControlPlane,
   createPostgresCommerceOmsPort,
 } from "@openlup/platform/commerce/server/postgres";
+import { createPostgresFulfillmentShipmentCommandPort } from "@openlup/platform/fulfillment/native";
 import { OMS_CSV_EXPORT_MAX_ROWS } from "@openlup/platform/commerce/server";
 import { composeAdminPortalActions } from "../../examples/neutral-store/host/admin-composition.ts";
 import { exceptionsResult, customerDetailResult, omsGetOrderDetailResult } from "../../examples/neutral-store/shared/operator-operation-schemas.ts";
@@ -779,9 +780,64 @@ it("separates local fulfillment work from an unknown dispatch and preserves the 
     VALUES($1,$2,$3,$4,'shadow','uncertain','{}')`, [dispatchRefId,randomUUID(),shipment,orderId]);
   expect(await read()).toEqual({ route: "reconcile", dispatchRefId, outboxEventId });
   expect(await read(nextShift)).toEqual({ route: "reconcile", dispatchRefId, outboxEventId });
+  await owner.query("UPDATE public.fulfillment_dispatch_refs SET status='created',external_ref='accepted' WHERE id=$1", [dispatchRefId]);
+  expect(await read()).toEqual({ route: "track", dispatchRefId });
+  await owner.query("UPDATE public.fulfillment_shipments SET status='in_transit' WHERE id=$1", [shipment]);
+  expect(await read()).toEqual({ route: "track", dispatchRefId });
+  const replacement = randomUUID();
+  await owner.query(`INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,create_idempotency_key,
+    sequence_no,replaces_shipment_id,replacement_reason) VALUES($1,$2,'review-port','3pl',$3,1,$4,'lost')`,
+    [replacement,orderId,randomUUID(),shipment]);
+  expect(await read()).toEqual({ route: "inspect", outboxEventId });
+  await owner.query("UPDATE public.fulfillment_shipments SET status='in_transit' WHERE id=$1", [replacement]);
+  expect(await read(nextShift)).toEqual({ route: "track" });
   expect((await owner.query("SELECT status FROM public.outbox_events WHERE id=$1", [outboxEventId])).rows)
     .toEqual([{ status: "discarded" }]);
 });
+
+it("tracks a manual handoff without treating the label alone as dispatch", async () => {
+  const act = adminActions(), orderId = await order({}, "paid"), actorUserId = randomUUID();
+  await moneyFact(orderId, "settled");
+  const fulfillmentOrderId = randomUUID(), providerTrackingId = randomUUID();
+  await owner.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)", [actorUserId, actorUserId + "@example.invalid"]);
+  await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type) VALUES('manual-port','3pl')");
+  await owner.query(`INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,create_idempotency_key)
+    VALUES($1,$2,'manual-port','3pl',$3)`, [fulfillmentOrderId, orderId, randomUUID()]);
+  const commands = createPostgresFulfillmentShipmentCommandPort(runtime);
+  const read = async () => {
+    const result = await act("operator.omsGetOrderDetail", { orderId, includeDispatch: true });
+    if (!result.ok) throw new Error(result.code);
+    return omsGetOrderDetailResult.parse(result.value).order;
+  };
+  await commands.recordCommerceFulfillmentLabel({ idempotencyKey: randomUUID(), fulfillmentOrderId, actorUserId,
+    providerKind: "carrier-a", providerTrackingId, labelUrl: "https://labels.example.invalid/unit",
+    deliveryEstimateDays: 3, rawProviderPayload: {}, metadata: {} });
+  const labelled = await read();
+  expect(labelled.dispatch).toEqual({ route: "inspect" });
+  await commands.handOffCommerceFulfillmentOrder({ idempotencyKey: randomUUID(), fulfillmentOrderId, actorUserId });
+  expect(await inspectOldDetail(labelled)).toEqual({ route: "refresh" });
+  const handedOver = await read();
+  expect(handedOver.fulfillment).toMatchObject({ fulfillmentOrderId, status: "handed_over",
+    trackingReferences: [{ trackingNumber: providerTrackingId }] });
+  expect(handedOver.dispatch).toEqual({ route: "track" });
+  for (const status of ["in_transit", "delivered"] as const) {
+    await commands.recordCommerceFulfillmentTrackingEvent({ idempotencyKey: randomUUID(), fulfillmentOrderId, actorUserId, status, providerTrackingId });
+    const detail = await read();
+    expect(detail.fulfillment.status).toBe(status);
+    expect(detail.dispatch).toEqual({ route: "track" });
+  }
+});
+
+async function inspectOldDetail(detail: Parameters<typeof review.inspectDispatch>[1]) {
+  const db = await runtime.connect();
+  try {
+    await db.query("BEGIN");
+    return await review.inspectDispatch(db, detail);
+  } finally {
+    await db.query("ROLLBACK");
+    db.release();
+  }
+}
 
 it("refreshes dispatch guidance when a hold changes or the secondary read fails", async () => {
   const act = adminActions(), orderId = await order({}, "paid"), outboxEventId = randomUUID();
@@ -800,27 +856,26 @@ it("refreshes dispatch guidance when a hold changes or the secondary read fails"
   const first = await hold(), detail = await read();
   expect(detail.dispatch).toEqual({ route: "wait", outboxEventId });
   expect(detail.actionEligibility.releaseHold.allowed).toBe(false);
-  const html = renderToStaticMarkup(createElement(OrderDetailDrawer, { detail, locale: "en", extensions: {},
+  const render = (order: typeof detail) => renderToStaticMarkup(createElement(OrderDetailDrawer, { detail: order, locale: "en", extensions: {},
     orderControls: configurations.supplements!.orderControls, onClose() {}, onMutated: async () => false }));
+  const html = render(detail);
   expect(html).toContain("Active hold · manual_support · " + first);
   expect(html).toContain("Wait for existing processing.");
   expect(html).toContain(outboxEventId);
+  const withoutDispatch = { ...detail, dispatch: undefined };
+  for (const input of [{ orderId }, { orderId, includeDispatch: false }]) {
+    const result = await act("operator.omsGetOrderDetail", input);
+    if (!result.ok) throw new Error(result.code);
+    const plain = omsGetOrderDetailResult.parse(result.value).order;
+    expect(JSON.stringify(plain)).toBe(JSON.stringify(withoutDispatch));
+    expect(render(plain)).not.toMatch(/Active hold ·|dispatch-review/);
+  }
 
   await owner.query("UPDATE public.outbox_events SET status='discarded' WHERE id=$1", [outboxEventId]);
-  const inspectOldDetail = async () => {
-    const db = await runtime.connect();
-    try {
-      await db.query("BEGIN");
-      return await review.inspectDispatch(db, detail);
-    } finally {
-      await db.query("ROLLBACK");
-      db.release();
-    }
-  };
   await release(first);
-  expect(await inspectOldDetail()).toEqual({ route: "refresh" });
+  expect(await inspectOldDetail(detail)).toEqual({ route: "refresh" });
   const second = await hold();
-  expect(await inspectOldDetail()).toEqual({ route: "refresh" });
+  expect(await inspectOldDetail(detail)).toEqual({ route: "refresh" });
   expect((await read()).dispatch).toEqual({ route: "hold", outboxEventId });
   await release(second);
   const failed = vi.spyOn(review, "inspectDispatch").mockRejectedValueOnce(new Error("snapshot unavailable"));
