@@ -396,7 +396,12 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       };
     }).createOwnedInvoiceProvider?.(options?.invoiceProvider ? { provider: options.invoiceProvider } : {})
     : undefined;
-  refuseUnusedProviderSeams({ fulfillment: ownedFulfillmentComposition, email: ownedEmailComposition, invoicing: ownedInvoiceComposition });
+  // A mount counts even when the optional owned file that would compose it is absent.
+  refuseUnusedProviderSeams({
+    fulfillment: Boolean(options?.fulfillmentAdapters?.length) || ownedFulfillmentComposition?.mode === 'provider',
+    email: options?.emailTransport !== undefined || ownedEmailComposition?.mode === 'provider',
+    invoicing: options?.invoiceProvider !== undefined || ownedInvoiceComposition?.mode === 'provider',
+  });
   const pool = new pg.Pool({ connectionString, max: 4 });
   const publication = publicationPassword === undefined ? undefined : (() => {
     const url = new URL(connectionString);

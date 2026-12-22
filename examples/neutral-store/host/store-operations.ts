@@ -85,10 +85,10 @@ function invalidMount(explanation: string, fix: string, subject?: string, cause?
 
 /** This host has no consumer for these seams. Accepting an adapter would look like a working integration. */
 export function refuseUnusedProviderSeams(
-  seams: Partial<Record<keyof typeof unusedSeamCodes, { readonly mode: 'sandbox' | 'provider' } | undefined>>,
+  mounted: Readonly<Record<keyof typeof unusedSeamCodes, boolean>>,
 ) {
   for (const seam of ['fulfillment', 'email', 'invoicing'] as const) {
-    if (seams[seam]?.mode !== 'provider') continue;
+    if (!mounted[seam]) continue;
     const code = unusedSeamCodes[seam];
     throw starterDiagnostic(code, undefined, { path: storeMountPath, fix: unusedSeamGuidance[code].fix });
   }
