@@ -11,14 +11,9 @@ export async function inspectDispatch(db: { query: Pool['query'] }, order: {
   await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
   const { rows } = await db.query(`SELECT o.status, clock_timestamp() AS now, s.id, s.status AS shipment_status,
     s.handed_over_at IS NOT NULL AS handed_over, s.port_key, s.provider_type,
-    EXISTS (SELECT FROM public.shipment_external_refs WHERE shipment_id=s.id AND ref_role='dispatch') AS external_dispatch,
-    EXISTS (SELECT FROM public.fulfillment_dispatch_refs d
-      JOIN public.fulfillment_ports p ON p.port_key=s.port_key
-      JOIN public.fulfillment_dispatch_contexts ctx ON ctx.shipment_id=d.shipment_id
-      WHERE d.shipment_id=s.id AND d.order_id=o.id AND d.status='draft' AND d.mode<>'shadow'
-        AND s.status IN ('created','label_pending') AND p.routable
-        AND ctx.contact_revision=d.evidence->'contactRevision'
-        AND NOT ctx.withheld AND ctx.provider_ref=d.evidence->>'providerRef') AS draft_ready,
+    (EXISTS (SELECT FROM public.shipment_external_refs WHERE shipment_id=s.id AND ref_role='dispatch')
+      OR EXISTS (SELECT FROM public.fulfillment_shipment_operations WHERE shipment_id=s.id
+        AND operation_type='provider_attempt_recorded' AND payload->>'status'='succeeded')) AS external_dispatch,
     ARRAY(SELECT CASE WHEN c.status='submitting' AND (s.status='cancelled' OR (c.claim_expires_at > now()) IS NOT TRUE)
         THEN 'uncertain' ELSE c.status END
       FROM public.commerce_fulfillment_provider_commands c WHERE c.shipment_id=s.id
@@ -59,13 +54,13 @@ export async function inspectDispatch(db: { query: Pool['query'] }, order: {
     || (ref?.status === 'submitting' && current.shipment_status === 'cancelled')
     || (ref?.status === 'draft' && (ref.provider_order_id != null || commands.includes('submitting') || commands.includes('confirmed'))))
     return { route: 'reconcile', ...references };
+  // Only the dispatch worker can verify eligibility at begin. A draft alone proves no submission.
+  if (ref?.status === 'draft') return { route: 'inspect', ...references };
   if (!ref && commands.includes('confirmed')) return tracking;
   if (!ref && commands.some(status => ['queued', 'claimed', 'submitting', 'retry_wait'].includes(status)))
     return { route: 'wait', ...references };
   if (!candidate) return ref ? tracking : { route: 'inspect' };
   const { recoveryPosture, outboxEventId } = candidate;
-  // A draft still needs permission to begin. An existing submission may already have reached the carrier.
-  if (ref?.status === 'draft' && (!current.draft_ready || activeIds.size)) return { route: 'inspect', ...references };
   const route = recoveryPosture === 'wait_for_existing_automation' ? 'wait'
     : candidate.recommendedAction === 'inspect_missing_dispatch_ref' ? 'inspect'
     : current.id ? 'reconcile' : activeIds.size ? 'hold'

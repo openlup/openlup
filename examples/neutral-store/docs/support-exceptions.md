@@ -122,9 +122,12 @@ or ask the buyer for a supported alternative. Refresh before deciding.
   to the recovery operator. Recheck eligibility there. This view cannot retry it.
 - If the current parcel has been handed over, is in transit or has arrived,
   check tracking even when a manual handoff has no dispatch reference.
-- Wait and refresh while the worker can still process the parcel. Inspect
-  local work if a cancellation, an expired claim or an exhausted retry budget
-  prevents submission. Check active holds before a draft can proceed.
+- Inspect a dispatch draft with the warehouse. Check holds, destination
+  availability and competing commands. A draft cannot confirm that a worker
+  can start. If an operator recorded success or a competing command may have
+  created a shipment, reconcile with the carrier before taking action.
+- Wait and refresh during active processing. Inspect local work if cancellation,
+  an expired claim or an exhausted retry budget prevents submission.
 - Before handoff, a confirmed command alone leads to tracking. If an external
   dispatch record also exists but the drawer has no direct dispatch ID,
   reconcile with the carrier using the current parcel ID, even when the
