@@ -18,7 +18,7 @@ class ProviderSettingsError extends Error {
   }
 }
 
-/** Reads the named settings and throws once with every problem. A setting with `optional` may be absent. */
+/** Reads the named settings and throws once with every problem. A setting with `optional` may be absent, but not empty. */
 export function readProviderSettings<Name extends string>(
   settings: Readonly<Record<string, string | undefined>>,
   rules: Readonly<Record<Name, { valid(value: string): boolean; cause: string; fix: string; optional?: boolean }>>,
@@ -27,8 +27,8 @@ export function readProviderSettings<Name extends string>(
   const values = {} as Record<Name, string>;
   for (const setting of Object.keys(rules) as Name[]) {
     const { valid, cause, fix, optional } = rules[setting];
+    if (settings[setting] === undefined && optional) continue;
     const value = settings[setting] ?? "";
-    if (value === "" && optional) continue;
     if (value === "" || !valid(value)) problems.push({ setting, observed: value === "" ? "missing" : "malformed", cause, fix });
     values[setting] = value;
   }

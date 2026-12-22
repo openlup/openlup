@@ -6,7 +6,7 @@ import { createTestEmailSender } from "@openlup/platform/communications/resend";
 
 const approved = "tester@example.test";
 const key = ["re", "synthetic", "key"].join("_");
-const settings = { OPENLUP_EMAIL_MODE: "test", OPENLUP_EMAIL_FROM: "store@example.test", OPENLUP_EMAIL_TEST_RECIPIENT: approved, OPENLUP_EMAIL_API_KEY: key };
+const settings = { OPENLUP_EMAIL_MODE: "test", OPENLUP_EMAIL_FROM: "store@example.test", OPENLUP_EMAIL_TEST_RECIPIENT: approved, OPENLUP_EMAIL_API_KEY: ["re", "configured", "elsewhere"].join("_") };
 const message = { from: "store@example.test", to: approved, subject: "Order received", html: "<p>Thanks</p>", text: "Thanks", idempotencyKey: "store-email:1" };
 const decision: EmailEgressContext = { mode: "sandbox_direct", environmentTag: "non_production", intendedRecipient: approved,
   recipient: approved, credential: key, reason: "store_test_recipient" };
@@ -47,6 +47,28 @@ describe("the ready test sender", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it("sends what it checked when the caller changes both objects before the request", async () => {
+    const request = accepted();
+    const own = { ...message, attachments: [{ filename: "a.txt", content: "b25l" }] }, choice = { ...decision };
+    const pending = createTestEmailSender({ settings, fetch: request }).sendTest(own, choice);
+    Object.assign(own, { to: "buyer@example.test", subject: "Changed" });
+    Object.assign(own.attachments[0]!, { content: "dHdv" });
+    Object.assign(choice, { mode: "production", environmentTag: "production", recipient: "buyer@example.test", intendedRecipient: "buyer@example.test" });
+    expect((await pending).outcome).toMatchObject({ ok: true, egressMode: "sandbox_direct" });
+    expect(JSON.parse(String(request.mock.calls[0]![1]!.body))).toMatchObject({ to: [approved], subject: message.subject,
+      attachments: [{ filename: "a.txt", content: "b25l" }], tags: [{ value: "non_production" }] });
+  });
+
+  it.each([key, "re_ab", "house.credential"])("never returns the key that a provider repeats: %#", async credential => {
+    const send = (request: typeof fetch) => createTestEmailSender({ settings, fetch: request }).sendTest(message, { ...decision, credential });
+    for (const body of [{ code: credential, message: `Bad key ${credential}` }, { error: { type: `x:${credential}`, message: credential } }]) {
+      const result = await send(async () => Response.json(body, { status: 401 }));
+      expect(result.outcome).toMatchObject({ ok: false, httpStatus: 401 });
+      expect(JSON.stringify(result)).not.toContain(credential);
+    }
+    expect(JSON.stringify(await send(async () => { throw new Error(`refused ${credential}`); }))).not.toContain(credential);
+  });
+
   it.each([undefined, "capture", "disabled"])("needs no credential and sends nothing in %s mode", async mode => {
     const request = accepted();
     const sender = createTestEmailSender({ settings: { OPENLUP_EMAIL_MODE: mode }, fetch: request });
@@ -66,6 +88,11 @@ describe("the ready test sender", () => {
     const missing = refusal({ OPENLUP_EMAIL_FROM: undefined, OPENLUP_EMAIL_TEST_RECIPIENT: "", OPENLUP_EMAIL_API_KEY: undefined });
     expect(missing.problems).toMatchObject(Object.keys(wrong).map(setting => ({ setting, observed: "missing" })));
     expect(missing.message).toMatch(/Cause: .+\nFix: .+\nRecheck: /su);
+    for (const address of ["tester@example..test", "tester@-example.test", "tester@.test", "a..b@example.test", ".a@example.test"]) {
+      expect(refusal({ OPENLUP_EMAIL_FROM: address, OPENLUP_EMAIL_TEST_RECIPIENT: address }).problems).toMatchObject([
+        { setting: "OPENLUP_EMAIL_FROM", observed: "malformed" }, { setting: "OPENLUP_EMAIL_TEST_RECIPIENT", observed: "malformed" }]);
+    }
+    expect(refusal({ OPENLUP_EMAIL_MODE: "" }).problems).toMatchObject([{ setting: "OPENLUP_EMAIL_MODE", observed: "missing" }]);
     expect(refusal({ OPENLUP_EMAIL_MODE: "tset" }).problems).toMatchObject([{ setting: "OPENLUP_EMAIL_MODE", observed: "malformed" }]);
   });
 

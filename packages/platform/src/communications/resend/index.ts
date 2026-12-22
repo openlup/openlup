@@ -19,7 +19,7 @@ export function createResendTransport(input: {
   });
 }
 
-const mailbox = (value: string) => /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/iu.test(value);
+const mailbox = (value: string) => /^[a-z0-9_%+-]+(?:\.[a-z0-9_%+-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/iu.test(value);
 const mailboxCause = "Test mode sends real email, so it needs one plain address here.";
 
 /**
@@ -40,15 +40,25 @@ export function createTestEmailSender(input: { settings: Readonly<Record<string,
     OPENLUP_EMAIL_API_KEY: { valid: value => /^re_[A-Za-z0-9_]+$/u.test(value.trim()),
       cause: "Test mode needs an API key of this email provider.", fix: "Set the key from your provider account through your secret store." },
   }).OPENLUP_EMAIL_TEST_RECIPIENT;
+  // Keep the approved address and the request function only, never the settings with their key.
+  const { fetch: request } = input;
+  return testSender(approved, request);
+}
+
+function testSender(approved: string | null, request: typeof fetch | undefined): ReturnType<typeof createTestEmailSender> {
   return {
     providerKind: "resend",
-    async sendTest(message, decision) {
+    async sendTest(callerMessage, callerDecision) {
+      // The caller still owns both objects. Check and send one copy, so that no later change can reach the request.
+      const message = { ...callerMessage, ...(callerMessage.attachments
+        ? { attachments: callerMessage.attachments.map(attachment => ({ ...attachment })) } : {}) };
+      const decision = { ...callerDecision };
       const permitted = approved !== null && decision.mode === "sandbox_direct" && decision.environmentTag === "non_production"
         && [message.to, decision.recipient, decision.intendedRecipient].every(recipient => recipient === approved);
       return createResendTransport({
         policy: () => permitted ? decision : { mode: "blocked", reason: "test_recipient_refused" },
         environmentTagName: "openlup_environment",
-        ...(input.fetch ? { fetch: input.fetch } : {}),
+        ...(request ? { fetch: request } : {}),
       }).send(message);
     },
   };
@@ -68,20 +78,21 @@ function truncate(value: string, max: number): string {
   return value.length > max ? `${value.slice(0, max - 1)}...` : value;
 }
 
-function redactSensitiveText(value: string): string {
-  return value
+function redactSensitiveText(value: string, credential: string): string {
+  const key = credential.trim();
+  return (key ? value.replaceAll(key, "[redacted]") : value)
     .replace(BEARER_TOKEN_PATTERN, "Bearer [redacted]")
     .replace(RESEND_KEY_PATTERN, "[redacted]")
     .replace(WEBHOOK_SECRET_PATTERN, "[redacted]")
     .replace(EMAIL_ADDRESS_PATTERN, "[email]");
 }
 
-function sanitizeProviderText(value: string): string {
-  return truncate(redactSensitiveText(value).replace(/\s+/g, " ").trim(), PROVIDER_ERROR_MAX);
+function sanitizeProviderText(value: string, credential: string): string {
+  return truncate(redactSensitiveText(value, credential).replace(/\s+/g, " ").trim(), PROVIDER_ERROR_MAX);
 }
 
-function sanitizeProviderCode(value: string): string {
-  return truncate(value.replace(/[^A-Za-z0-9._:-]/g, "_"), PROVIDER_ERROR_CODE_MAX);
+function sanitizeProviderCode(value: string, credential: string): string {
+  return truncate(redactSensitiveText(value, credential).replace(/[^A-Za-z0-9._:-]/g, "_"), PROVIDER_ERROR_CODE_MAX);
 }
 
 interface RequestAbortScope {
@@ -192,18 +203,18 @@ async function readBoundedJsonBody(
   return parseJsonRecord(text);
 }
 
-function providerErrorFromBody(body: Record<string, unknown>, httpStatus: number): string {
+function providerErrorFromBody(body: Record<string, unknown>, httpStatus: number, credential: string): string {
   const errField = body.error;
-  if (typeof errField === "string") return sanitizeProviderText(errField);
+  if (typeof errField === "string") return sanitizeProviderText(errField, credential);
   if (errField && typeof errField === "object") {
     const message = (errField as Record<string, unknown>).message;
-    if (typeof message === "string") return sanitizeProviderText(message);
+    if (typeof message === "string") return sanitizeProviderText(message, credential);
   }
-  if (typeof body.message === "string") return sanitizeProviderText(body.message);
+  if (typeof body.message === "string") return sanitizeProviderText(body.message, credential);
   return `Resend HTTP ${httpStatus}`;
 }
 
-function providerErrorCodeFromBody(body: Record<string, unknown>): string | null {
+function providerErrorCodeFromBody(body: Record<string, unknown>, credential: string): string | null {
   const errField = body.error;
   const errorRecord = errField && typeof errField === "object"
     ? (errField as Record<string, unknown>)
@@ -217,12 +228,12 @@ function providerErrorCodeFromBody(body: Record<string, unknown>): string | null
     body.type,
   ];
   const value = candidates.find((candidate) => typeof candidate === "string" && candidate.trim() !== "");
-  return typeof value === "string" ? sanitizeProviderCode(value) : null;
+  return typeof value === "string" ? sanitizeProviderCode(value, credential) : null;
 }
 
-function providerErrorResponse(body: Record<string, unknown>, httpStatus: number): Record<string, unknown> {
-  const providerErrorMessage = providerErrorFromBody(body, httpStatus);
-  const providerErrorCode = providerErrorCodeFromBody(body);
+function providerErrorResponse(body: Record<string, unknown>, httpStatus: number, credential: string): Record<string, unknown> {
+  const providerErrorMessage = providerErrorFromBody(body, httpStatus, credential);
+  const providerErrorCode = providerErrorCodeFromBody(body, credential);
   return {
     http_status: httpStatus,
     provider_error_message: providerErrorMessage,
@@ -276,13 +287,13 @@ async function postResendEmail(
           egressMode: context.mode,
           egressReason: context.reason,
         },
-        providerResponse: providerErrorResponse({}, res.status),
+        providerResponse: providerErrorResponse({}, res.status, context.credential),
       };
     }
     const body = await readBoundedJsonBody(res, MAX_RESEND_RESPONSE_BYTES, scope.abortPromise);
     if (!res.ok) {
-      const providerErrorMessage = providerErrorFromBody(body, res.status);
-      const providerErrorCode = providerErrorCodeFromBody(body);
+      const providerErrorMessage = providerErrorFromBody(body, res.status, context.credential);
+      const providerErrorCode = providerErrorCodeFromBody(body, context.credential);
       return {
         outcome: {
           ok: false,
@@ -294,7 +305,7 @@ async function postResendEmail(
           egressMode: context.mode,
           egressReason: context.reason,
         },
-        providerResponse: providerErrorResponse(body, res.status),
+        providerResponse: providerErrorResponse(body, res.status, context.credential),
       };
     }
     const id = typeof body.id === "string" ? body.id : null;
@@ -321,7 +332,7 @@ async function postResendEmail(
         ok: false,
         resendId: null,
         httpStatus: 0,
-        providerError: sanitizeProviderText(msg),
+        providerError: sanitizeProviderText(msg, context.credential),
         aborted,
         egressMode: context.mode,
         egressReason: context.reason,
@@ -385,7 +396,7 @@ async function getResendEmail(input: {
         httpStatus: res.status,
         lastEvent: null,
         recipientEmail: null,
-        providerError: providerErrorFromBody(parsed, res.status),
+        providerError: providerErrorFromBody(parsed, res.status, input.apiKey),
       };
     }
     const lastEvent = typeof parsed.last_event === "string" ? parsed.last_event : null;
@@ -402,7 +413,7 @@ async function getResendEmail(input: {
       httpStatus: 0,
       lastEvent: null,
       recipientEmail: null,
-      providerError: error instanceof Error ? sanitizeProviderText(error.message) : "fetch_failed",
+      providerError: error instanceof Error ? sanitizeProviderText(error.message, input.apiKey) : "fetch_failed",
     };
   } finally {
     scope.cleanup();
