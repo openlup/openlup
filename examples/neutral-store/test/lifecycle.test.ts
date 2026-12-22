@@ -380,8 +380,10 @@ test('physical findings precede Docker, bootstrap, runtime connection and key pr
     }
     // An owned file may check itself while it loads. The refusal keeps its field.
     writeFileSync(owner, "import { assertConfig } from '../shared/config.ts';\n" + original + '\nselectConfiguration().legal.demoOnly = false; assertConfig(selectConfiguration());\n');
-    const loaded = spawnSync(process.execPath, ['lifecycle.mjs', 'install'], { cwd: app, env, encoding: 'utf8', timeout: 10_000 });
-    assert.match(loaded.stderr, /^starter_configuration_invalid\nPath: legal\.demoOnly\nFix: /u);
+    for (const command of ['install', 'serve-demo']) {
+      const run = spawnSync(process.execPath, ['lifecycle.mjs', command], { cwd: app, env, encoding: 'utf8', timeout: 10_000 });
+      assert.match(run.stderr, /^starter_configuration_invalid\nPath: legal\.demoOnly\nFix: /u);
+    }
     writeFileSync(owner, original + '\nselectConfiguration().legal.demoOnly = false;\n');
     const located = 'starter_configuration_invalid\nPath: legal.demoOnly\nFix: legal.demoOnly must be true. This starter runs only as a demonstration.';
     for (const [command, status] of [[['lifecycle.mjs', 'install'], 2], [['lifecycle.mjs', 'serve-demo'], 2],

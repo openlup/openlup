@@ -239,7 +239,7 @@ function* protectionRules(protection: StoreConfig['inventory']['renewalProtectio
 function* marketRules({ country, currency, timezone }: StoreConfig['market']): Generator<FieldRule> {
   yield [typeof country === 'string' && /^[A-Z]{2}$/.test(country), 'market.country', 'a two-letter uppercase country code, such as US'];
   yield [typeof currency === 'string' && /^[A-Z]{3}$/.test(currency), 'market.currency', 'a three-letter uppercase currency code, such as USD'];
-  yield [typeof timezone === 'string' && isValidMarketTimeZone(timezone), 'market.timezone', 'UTC or a time zone with a region and a city in the IANA spelling, such as America/New_York'];
+  yield [typeof timezone === 'string' && isValidMarketTimeZone(timezone), 'market.timezone', 'UTC or an IANA time zone name with a slash that Node.js knows, in its exact spelling, such as America/New_York'];
 }
 
 function* demonstrationRules({ legal, brand, features }: StoreConfig): Generator<FieldRule> {
@@ -327,19 +327,25 @@ function* bundleRules(config: StoreConfig, at: string, card: NonNullable<StoreCo
   const { offer } = config, grouped = 'groups' in card.contents, contents = grouped ? `${at}.contents.groups` : `${at}.contents`;
   const groups = 'groups' in card.contents ? card.contents.groups
     : card.contents.map(({ sku, quantity }) => ({ quantity, skus: [sku] }));
-  const skus = groups.flatMap(group => group.skus);
+  // Object.entries skips an empty slot, which was always accepted.
+  const skus = Object.entries(groups).flatMap(([index, group]) => Object.entries(group.skus).map(([place, sku]) =>
+    ({ sku, path: `${contents}[${index}].${grouped ? `skus[${place}]` : 'sku'}` })));
   yield [/^[A-Za-z0-9._:-]{1,128}$/.test(card.code), `${at}.code`, '1 to 128 letters, digits, dots, underscores, colons and hyphens'];
   yield [!cards.has(card.code), `${at}.code`, 'a code that no earlier offer or version uses'];
   yield [groups.length > 0, contents, 'a list with at least one entry'];
-  for (const [index, group] of groups.entries()) {
+  for (const [index, group] of Object.entries(groups)) {
     yield [group.skus.length > 0, `${contents}[${index}].skus`, 'a list with at least one SKU'];
     yield [isWhole(group.quantity) && group.quantity >= 1, `${contents}[${index}].quantity`, 'a whole number from 1'];
   }
   yield [!(groups.reduce((sum, group) => sum + group.quantity, 0) > offer.maxUnits), contents, `entries with a total quantity up to ${offer.maxUnits}, the value of offer.maxUnits`];
   yield [card.permittedPurchaseModes.length > 0 && !card.permittedPurchaseModes.some(mode => !['one_time', 'subscription'].includes(mode)),
     `${at}.permittedPurchaseModes`, purchaseModes];
-  yield [skus.length === new Set(skus).size, contents, 'entries that name each SKU once'];
-  yield [!skus.some(sku => !seen.has(sku)), contents, 'entries with SKUs from offer.products only'];
+  const named = new Set<string>();
+  for (const { sku, path } of skus) {
+    yield [!named.has(sku), path, 'a SKU that no earlier entry of this bundle names'];
+    yield [seen.has(sku), path, `a SKU from offer.products. ${JSON.stringify(sku)} is not one of them`];
+    named.add(sku);
+  }
   yield [card.fixtureTargetMinor === undefined || (isWhole(card.fixtureTargetMinor) && card.fixtureTargetMinor >= 1), `${at}.fixtureTargetMinor`,
     'a whole amount in minor units from 1, or omitted'];
   const versions = card.nativeVersions;
