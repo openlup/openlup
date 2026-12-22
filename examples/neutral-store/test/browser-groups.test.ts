@@ -109,6 +109,19 @@ async function acquisitionTitles(): Promise<string[]> {
     .map(title => `supplements browser/acquisition.spec.ts database subscription care ${title}`);
 }
 
+test('shift access runs with payment retry so the portal cancellations fit the checkout quota', async () => {
+  const titles = await acquisitionTitles();
+  for (const locale of ['en', 'pl']) {
+    const portal = titles.filter(title => title.includes(` ${locale}: portal `));
+    const shift = portal.filter(title => title.includes('portal shift access '));
+    const cancellations = portal.filter(title => title.includes(' cancellation '));
+    assert.equal(shift.length, 1);
+    assert.equal(cancellations.length, 2);
+    assert.deepEqual(groupsOf(shift[0]!), [5]);
+    for (const title of cancellations) assert.deepEqual(groupsOf(title), [1], title);
+  }
+});
+
 test('the pending-attempt journeys run in groups of their own, so subscription care keeps its time and checkout quota', async () => {
   const titles = await acquisitionTitles();
   const pending = titles.filter(title => / (?:en|pl): (?:pending attempt |pending recreated attempt |payment status before a first attempt )/u.test(title));

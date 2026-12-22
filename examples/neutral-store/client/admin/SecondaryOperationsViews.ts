@@ -371,16 +371,17 @@ export function SettingsAndStockView({ locale, onUnauthorized }: { readonly loca
 
 export function DiagnosticsAndActionsView({
   locale,
-  storeAdminActions,
+  workspace,
   extensions,
   onUnauthorized,
 }: {
   readonly locale: Locale;
-  readonly storeAdminActions: readonly StoreAdminActionDescriptor[];
+  readonly workspace: OperationValue<'operator.workspaceMetadata'>;
   readonly extensions: AdminWorkspaceExtensions;
   readonly onUnauthorized: () => void;
 }) {
   const pl = (locale as string) === 'pl';
+  const { operator, capabilities, storeAdminActions } = workspace;
   const [diagFailed, setDiagFailed] = useState(false);
   const [diag, setDiag] = useState<OperationValue<'operator.systemDiagnostics'> | null>(null);
   const permission = (allowed: boolean) => allowed ? (pl ? 'tak' : 'yes') : (pl ? 'nie' : 'no');
@@ -397,30 +398,27 @@ export function DiagnosticsAndActionsView({
     };
   }, []);
 
-  const loadDiag = useCallback(async (signal?: AbortSignal) => {
-    const controller = signal ? null : new AbortController();
-    const effective = signal ?? controller!.signal;
-    if (controller) {
-      abortRef.current?.abort();
-      abortRef.current = controller;
-    }
+  const loadDiag = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setDiagFailed(false);
     setDiag(null);
-    const res = await callAdminOp('operator.systemDiagnostics', { locale }, { signal: effective });
-    if (!mountedRef.current || isAbortedResult(res, effective)) return;
+    const res = await callAdminOp('operator.systemDiagnostics', { locale, expectedPrincipalId: operator.principalId },
+      { signal: controller.signal });
+    if (!mountedRef.current || isAbortedResult(res, controller.signal)) return;
     if (!res.ok && res.code === 'operator_required') return onUnauthorized();
     if (!res.ok) return setDiagFailed(true);
     setDiag(res.value as typeof diag);
-  }, [locale, onUnauthorized]);
+  }, [locale, operator.principalId, onUnauthorized]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void loadDiag(controller.signal);
-    return () => controller.abort();
+    void loadDiag();
   }, [loadDiag]);
 
   const runAction = async (descriptor: StoreAdminActionDescriptor) => {
     if (busy) return;
+    if (descriptor.operation === 'operator.systemDiagnostics') return loadDiag();
     setBusy(true);
     const res = await callAdminOp(descriptor.operation as never, { locale } as never);
     if (!mountedRef.current) return;
@@ -442,11 +440,40 @@ export function DiagnosticsAndActionsView({
     diag
       ? h('p', null, `Outbox pending: ${diag.pendingOutboxCount} · Failed renewals: ${diag.failedRenewalCount} · Active holds: ${diag.activeHoldsCount} · Operators: ${diag.activeOperatorsCount}`)
       : null,
-    diag?.access ? h('p', null,
-      diag.access.mode === 'fixture' ? (pl ? 'Symulacja' : 'Scripted fixture') : 'PostgreSQL',
-      ` · ${pl ? 'Notatki do zamówień' : 'Order notes'}: ${permission(diag.access.omsAddNote)}`,
-      ` · ${pl ? 'Korekta e-maila' : 'Email correction'}: ${permission(diag.access.customerCorrectEmail)}`,
-      ` · ${pl ? 'Operator powiadomień' : 'Notification operator'}: ${permission(diag.access.notificationOperator)}`) : null,
+    diag?.access ? h('section', null,
+      h('h3', null, pl ? 'Dostęp na zmianie' : 'Shift access'),
+      h('p', null, pl ? 'Aktywne konto · ' : 'Active account · ', operator.email && operator.email + ' · ', operator.role, ' · ', operator.principalId, ' · ', diag.checkedAt),
+      h('p', null,
+        diag.access.mode === 'fixture' ? (pl ? 'Symulacja' : 'Scripted fixture') : 'PostgreSQL',
+        ` · ${pl ? 'Notatki do zamówień' : 'Order notes'}: ${permission(diag.access.omsAddNote)}`,
+        ` · ${pl ? 'Korekta e-maila' : 'Email correction'}: ${permission(diag.access.customerCorrectEmail)}`,
+        ` · ${pl ? 'Operator powiadomień' : 'Notification operator'}: ${permission(diag.access.notificationOperator)}`),
+      h('p', null, pl ? 'Blokady zamówień' : 'Order holds', ' · ', permission(diag.access.omsAddNote)),
+      diag.access.mode === 'fixture' ? h('p', null, pl ? 'Sprawdź dostęp w sklepie z PostgreSQL.' : 'Verify access in the PostgreSQL store.')
+        : h('ul', null,
+          !diag.access.omsAddNote ? h('li', null, pl
+            ? 'Poproś administratora bazy danych o dodanie tego identyfikatora do rejestru Commerce dla notatek i blokad.'
+            : 'Ask the database owner to add this ID to the Commerce roster for notes and holds.') : null,
+          !diag.access.notificationOperator ? h('li', null, pl
+            ? 'Poproś administratora bazy danych o aktywację tego identyfikatora w rejestrze powiadomień dla obsługi klienta.'
+            : 'Ask the database owner to activate this ID on the communications roster for notifications and support reads.') : null),
+      !capabilities.communications ? h('p', null, pl
+        ? 'Poproś integratora sklepu o włączenie panelu Komunikacja.'
+        : 'Ask the store integrator to enable the Communications tab.') : null,
+      h('h4', null, pl ? 'Połączone funkcje' : 'Connected actions'),
+      h('p', null, pl ? 'Zaproszenia' : 'Invitations', ' · ', permission(capabilities.adminInvite),
+        pl ? ' / Odbieranie dostępu' : ' / Access removal', ' · ', permission(capabilities.adminRemove)),
+      !capabilities.adminInvite || !capabilities.adminRemove ? h('p', null, pl
+        ? 'Poproś administratora tożsamości o zaproszenie pracownika lub odebranie dostępu. Integrator sklepu może podłączyć panel Personel.'
+        : 'Ask the identity administrator to invite staff or revoke access. The store integrator can connect Staff.') : null,
+      h('p', null, pl ? 'Ponawianie płatności za odnowienie' : 'Renewal retry', ' · ', permission(capabilities.dunningRetry),
+        pl ? ' / Rozliczanie zwrotów' : ' / Refund settlement', ' · ', permission(capabilities.returnIssueRefund)),
+      !capabilities.dunningRetry || !capabilities.returnIssueRefund ? h('p', null, pl
+        ? 'Poproś integratora sklepu o podłączenie brakujących funkcji płatności.'
+        : 'Ask the store integrator to connect missing payment actions.') : null,
+      h('p', null, pl
+        ? 'Po zmianach odśwież stronę i otwórz Diagnostykę. Dostępność akcji sprawdź w konkretnej sprawie.'
+        : 'After changes, reload and reopen Diagnostics. Check each case for eligible actions.')) : null,
     extensions.storeActionsRenderer
       ? extensions.storeActionsRenderer({ actions: storeAdminActions, locale, runAction })
       : h('div', { className: 'actions' },

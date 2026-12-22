@@ -25,7 +25,9 @@ const patterns = [
   'recovery extension |(?:en|pl): follows |starter renewal CLI separates |captured subscription\\.renewal_upcoming ',
   'operator operations |returns portal |shipment operations ',
   'payment guidance |account preferences |embedded browser |billing profiles |checkout-expected-total\\.spec\\.ts|selection entry ',
-  'payment retry ',
+  // Portal already uses all 36 checkout attempts per project in 180 seconds.
+  // The two shift purchases bring payment retry to 32 across both locales.
+  'payment retry |portal shift access ',
   // The storefront runner's titles; the group installs only the proof file's configuration.
   storefrontPattern,
   // The pending-attempt journeys advance the status re-read's gaps on the page clock where they can, so two groups

@@ -590,7 +590,7 @@ export const catalogStockListResult = z.strictObject({
     updatedAt: date.nullable(),
   })),
 });
-export const systemDiagnosticsInput = z.strictObject({ locale });
+export const systemDiagnosticsInput = z.strictObject({ locale, expectedPrincipalId: uuid.optional() });
 export const systemDiagnosticsResult = z.strictObject({
   checkedAt: date,
   pendingOutboxCount: minor,

@@ -121,7 +121,7 @@ export function AdminShell({
     tab === 'settings' ? h(SettingsAndStockView, { locale, onUnauthorized }) : null,
     tab === 'diagnostics' ? h(DiagnosticsAndActionsView, {
       locale,
-      storeAdminActions: meta.storeAdminActions,
+      workspace: meta,
       extensions,
       onUnauthorized,
     }) : null,

@@ -405,6 +405,10 @@ export async function dispatchAction(
     const invalid = validateActionInput(operation, originalInput);
     if (invalid) return invalid;
   }
+  // Another tab may have switched the session since the workspace read.
+  if (operation === 'operator.systemDiagnostics' && typeof input.expectedPrincipalId === 'string'
+    && input.expectedPrincipalId.toLowerCase() !== context.actor.operatorRef?.toLowerCase())
+    return { ok: false, code: 'operator_required' };
   if (!action && operation === 'offer.validate') {
     const result = evaluateOffer(context.config, input.cart);
     return result.ok ? { ok: true, value: result.quote } : { ok: false, code: result.issues[0]!.code };
