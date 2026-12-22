@@ -1012,7 +1012,7 @@ async function notice(f: Purchase, kind: string) {
   if (!row) throw new Error('starter_care_browser_message_missing');
   return row;
 }
-async function failedRenewal(f: Purchase) {
+async function runCareRenewal(f: Purchase, scenario: 'declined' | 'succeeded') {
   const now = f.nextCycleAt;
   const withTransaction = async <T>(work: (db: pg.PoolClient) => Promise<T>) => {
     const db = await runtime.connect(); try { await db.query('BEGIN'); const result = await work(db); await db.query('COMMIT'); return result; }
@@ -1025,10 +1025,13 @@ async function failedRenewal(f: Purchase) {
   const lifecycle = subscriptions.createPostgresRetryLifecycleBinding({ executor: runtime, withTransaction,
     settlement: db => subscriptions.createPostgresRenewalSettlementPort(db, codec, withTransaction), correlate: wire => codec.decode(wire).cycle,
     failureTemplate: 'failed', recoveryPath: '/account/payment/recover', retryCadence: { backoffHours: configurations[material.id]!.renewal.retryBackoffHours } });
-  const rail = subscriptions.createPostgresSandboxRenewalRail(runtime, { scenario: 'declined', now: () => now });
-  const result = await subscriptions.runOneAutomaticSubscriptionRenewal({ store, settlement: lifecycle.settlement,
+  const rail = subscriptions.createPostgresSandboxRenewalRail(runtime, { scenario, now: () => now });
+  return subscriptions.runOneAutomaticSubscriptionRenewal({ store, settlement: lifecycle.settlement,
     failureHandoff: lifecycle.failureHandoff, inventory: createPostgresRenewalReservationPort(runtime), paymentRails: { resolve: () => rail },
     workerId: 'starter-care-browser', policy: subscriptions.createSandboxRenewalPolicy(String(method!.methodRef)) }, due, now);
+}
+async function failedRenewal(f: Purchase) {
+  const result = await runCareRenewal(f, 'declined');
   expect(result.status).toBe('refused');
   const row = await subscriptions.createPostgresRetryStore(runtime).read(result.operationId);
   if (!row?.caseId) throw new Error('starter_care_browser_case_required');
@@ -1138,13 +1141,77 @@ for (const locale of market.locales) {
     const replay = await call(page, 'subscription.command', request.postDataJSON(), request.headers()['idempotency-key']!);
     expect(replay.replayed).toBe(true);
   });
-  test(`${locale}: reschedule submits the chosen date`, async ({ page }) => {
-    const f = await purchase(page); await signIn(page, f.email, locale);
-    const dialog = await open(page, f, locale, copy[locale].reschedule);
-    const target = new Date(Date.now() + 40 * 86400000).toISOString().slice(0, 10);
-    await dialog.getByLabel(copy[locale].careNext).fill(target);
-    await confirm(dialog, copy[locale].reschedule);
-    expect((await state(f)).next_cycle_at.toISOString().slice(0, 10)).toBe(target);
+  test(`${locale}: reschedule submits the chosen date`, async ({ page, browser }) => {
+    const f = await purchase(page), sibling = await purchase(page, f.email);
+    await signIn(page, f.email, locale);
+    const before = await state(f), siblingBefore = await state(sibling);
+    const paid = async () => (await owner.query('SELECT * FROM public.commerce_orders WHERE id=$1', [f.orderRef])).rows[0];
+    const originalOrder = await paid();
+    const help = cardFor(page, f).locator('[data-shipment-requests]');
+    await help.locator('summary').click();
+    const ask = help.getByRole('button', { name: isPolish(locale) ? 'Poproś o pomoc · Termin' : 'Request help · Date' });
+    await expect(ask).toBeEnabled();
+    const response = page.waitForResponse('**/api/actions/account.support');
+    await ask.click();
+    const reference = (await (await response).json()).value.requests[0].requestId;
+    await expect(help).toContainText(reference);
+    const staff = await browser.newPage({ baseURL: material.baseURL });
+    const status = isPolish(locale) ? 'Obsługa przekazała' : 'Staff forwarded';
+    try {
+      await portalOperator(staff, locale);
+      await staff.getByTestId('admin-tab-privacy').click();
+      const queue = staff.locator('[data-support-queue]');
+      await queue.getByRole('textbox', { name: isPolish(locale) ? 'Numer zgłoszenia' : 'Request reference', exact: true }).fill(reference);
+      await queue.getByRole('button', { name: isPolish(locale) ? 'Szukaj lub odśwież' : 'Find or refresh' }).click();
+      const request = queue.locator('li').filter({ hasText: reference });
+      await expect(request).toContainText(f.subscriptionId);
+      const target = new Date(Date.now() + 40 * 86400000).toISOString().slice(0, 10);
+      await request.locator('input[type=date]').fill(target);
+      const decision = staff.waitForResponse('**/api/actions/operator.support');
+      await request.getByRole('button', { name: isPolish(locale) ? 'Zapisz przekazanie' : 'Record handoff' }).click();
+      const { suggestedAt } = (await (await decision).json()).value.requests[0];
+      expect(suggestedAt).toContain(target);
+      await expect(request).toContainText(status);
+      await expect(request).toContainText(suggestedAt);
+      expect(await state(f)).toEqual(before);
+      await page.reload();
+      await help.locator('summary').click();
+      await expect(help).toContainText(status);
+      await help.getByRole('button', { name: isPolish(locale) ? 'Sprawdź proponowany termin' : 'Review suggested date' }).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog).toContainText(reference);
+      await expect(dialog).toContainText(suggestedAt);
+      const read = async (subscription: Purchase) => (await call(page, 'account.read', {})).value.renewal.subscriptions
+        .find((row: { subscriptionId: string }) => row.subscriptionId === subscription.subscriptionId);
+      const apply = async (subscription: Purchase, newNextCycleAt: string) => call(page, 'subscription.command', {
+        action: 'slide', subscriptionRef: subscription.subscriptionId, shipmentRequestId: reference,
+        careRevision: (await read(subscription)).careRevision, newNextCycleAt,
+      });
+      expect((await apply(sibling, suggestedAt)).code).toBe('starter_subscription_stale');
+      expect((await apply(f, new Date(Date.parse(suggestedAt) + 86400000).toISOString())).code).toBe('starter_subscription_stale');
+      expect(await state(f)).toEqual(before);
+      const command = page.waitForRequest('**/api/actions/subscription.command');
+      await confirm(dialog, copy[locale].reschedule);
+      const submitted = await command;
+      expect(submitted.postDataJSON()).toMatchObject({ shipmentRequestId: reference, newNextCycleAt: suggestedAt });
+      expect((await call(page, 'subscription.command', submitted.postDataJSON(), submitted.headers()['idempotency-key']!)).replayed).toBe(true);
+      expect((await apply(f, suggestedAt)).code).toBe('starter_subscription_stale');
+      expect(new Date((await read(f)).nextCycleAt).toISOString()).toBe(suggestedAt);
+      const detail = await call(staff, 'operator.customerDetail', { customerId: f.clientId, locale });
+      expect(detail.value.subscriptions).toContainEqual(expect.objectContaining({ subscriptionId: f.subscriptionId, nextCycleAt: suggestedAt }));
+      await runCare(locale);
+      const message = await notice(f, 'subscription.delivery_rescheduled');
+      const timeZone = configurations[material.id]!.market.timezone;
+      expect(message.body).toContain(new Intl.DateTimeFormat(locale, { timeZone, dateStyle: 'long', timeStyle: 'short' }).format(new Date(suggestedAt)));
+      const renewal = await runCareRenewal({ ...f, nextCycleAt: suggestedAt }, 'succeeded');
+      expect(renewal.status).toBe('succeeded');
+      expect((await owner.query(`SELECT c.scheduled_at FROM public.subscription_cycles c
+        JOIN public.commerce_orders o ON o.subscription_cycle_id=c.id
+        WHERE c.subscription_id=$1 AND o.renewal_operation_id=$2 AND c.status='paid'`,
+      [f.subscriptionId, renewal.operationId])).rows).toEqual([{ scheduled_at: new Date(suggestedAt) }]);
+      expect(await paid()).toEqual(originalOrder);
+      expect(await state(sibling)).toEqual(siblingBefore);
+    } finally { await staff.close(); }
   });
   test(`${locale}: ask_first_offer_only_after_yes and cancel_never_requires_offer_or_reason`, async ({ page }) => {
     const f = await purchase(page), foreign = recoveryPurchase ??= await purchase(page);
@@ -2154,7 +2221,7 @@ for (const locale of market.locales) {
       await portalOperator(operator, locale);
       await operator.getByTestId('admin-tab-privacy').click();
       const queue = operator.locator('[data-support-queue]');
-      await queue.locator('input').fill(reference);
+      await queue.getByRole('textbox', { name: isPolish(locale) ? 'Numer zgłoszenia' : 'Request reference', exact: true }).fill(reference);
       await queue.getByRole('button', { name: isPolish(locale) ? 'Szukaj lub odśwież' : 'Find or refresh' }).click();
       const row = queue.locator('li').filter({ hasText: reference });
       await row.getByRole('button', { name: isPolish(locale) ? 'Zapisz przekazanie' : 'Record handoff' }).click();
@@ -2177,7 +2244,7 @@ for (const locale of market.locales) {
       const queue = view.locator('[data-support-queue]');
       const outstanding = view.locator(':scope > ul > li').filter({ hasText: reference });
       await expect(outstanding).toContainText('pending');
-      await queue.locator('input').fill(reference);
+      await queue.getByRole('textbox', { name: isPolish(locale) ? 'Numer zgłoszenia' : 'Request reference', exact: true }).fill(reference);
       const refresh = queue.getByRole('button', { name: isPolish(locale) ? 'Szukaj lub odśwież' : 'Find or refresh' });
       await refresh.click();
       const row = queue.locator('li').filter({ hasText: reference });
