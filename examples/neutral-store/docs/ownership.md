@@ -634,7 +634,12 @@ on the host and the `care` worker. An operator can queue a recovery link.
 Only the worker sends it. The private copy preserves the original language,
 link and expiry. It does not prove that the test mailbox received anything.
 The worker skips an older automatic reminder for the same case so it cannot
-revoke the operator’s link. Renewals that require manual review, including
+revoke the operator’s link. If a worker stops before saving the reminder,
+let the lease expire and run `care` again. A later operator link for the same
+case and buyer lets the worker skip the old reminder even if the link has
+already been sent. Without that evidence the worker refuses to reconstruct
+the missing message. Reconcile any earlier delivery before intervening.
+Renewals that require manual review, including
 net-priced renewals, receive no repair link from the worker.
 
 After claiming a test send the worker rechecks the recipient, policy,

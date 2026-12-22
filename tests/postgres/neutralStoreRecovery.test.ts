@@ -836,6 +836,51 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
       obligations: expect.arrayContaining([expect.objectContaining({ operationId, state: 'outstanding' })]) } } });
   }
 
+  it('retires a reclaimed reminder only after a newer operator link supersedes it', async () => {
+    await owner.query("UPDATE public.subscription_dunning_notifications SET status='skipped' WHERE status='queued'");
+    const f = await declined(true);
+    const operator = await administrator();
+    await signIn(operatorEmail, true);
+    await owner.query("INSERT INTO public.platform_communication_operators(principal_id,active) VALUES($1,true) ON CONFLICT(principal_id) DO UPDATE SET active=true", [operator]);
+    const [claimed] = (await runtime.query('SELECT id,case_id,recipient_ref FROM public.subscription_dunning_claim_batch(1,60,6)')).rows;
+    expect(claimed.case_id).toBe(f.row.caseId);
+    const expire = () => owner.query("UPDATE public.subscription_dunning_notifications SET lease_expires_at=now()-interval '1 second' WHERE id=$1 AND status='sending'", [claimed.id]);
+    const key = 'subscription-notice:dunning:' + claimed.id;
+    const capture = createPrivateCapture(resolve(state, '.context/captured-messages'));
+    const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+    const run = () => subscriptions.createPostgresLifecycleMessages({
+      ...createLifecycleNoticeHost({ config, publicOrigin: base, withTransaction: transaction, capture, receipts }),
+      reconcileChanges: true,
+      async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
+    }).run(1);
+    try {
+      // The first worker stopped before binding. Missing capture alone is not permission to skip or reissue.
+      await expire();
+      expect((await run()).failed).toBe(1);
+      expect(await capture.read(key)).toBeNull();
+      expect((await call('operator.recovery', { customerRef: claimed.recipient_ref, caseRef: claimed.case_id,
+        locale: 'en' }, operatorEmail, randomUUID())).ok).toBe(true);
+      const [link] = (await runtime.query("SELECT id FROM public.subscription_dunning_notifications WHERE case_id=$1 AND notification_kind='payment_recovery'", [claimed.case_id])).rows;
+      const linkKey = 'subscription-notice:dunning:' + link.id;
+      const original = JSON.stringify(await capture.read(linkKey));
+      const before = await digest();
+      // The operator link can already be sent when the abandoned claim expires.
+      expect((await run()).sent).toBe(1);
+      const accepted = await receipts.readReceipt(linkKey);
+      expect(accepted?.state).toBe('accepted');
+      await expire();
+      expect((await run()).skipped).toBe(1);
+      expect((await runtime.query('SELECT status,error,claim_token FROM public.subscription_dunning_notifications WHERE id=$1', [claimed.id])).rows)
+        .toEqual([{ status: 'skipped', error: 'notice_payment_ineligible', claim_token: null }]);
+      expect((await run()).sent).toBe(0);
+      expect(await capture.read(key)).toBeNull();
+      expect(await receipts.readReceipt(key)).toBeNull();
+      expect(JSON.stringify(await capture.read(linkKey)) === original).toBe(true);
+      expect(await receipts.readReceipt(linkKey)).toEqual(accepted);
+      expect(await digest()).toBe(before);
+    } finally { await receipts.close(); }
+  });
+
   it('captures a human-operator link once and refuses missing or changed capture on replay', async () => {
     // Isolate this pair from any pending dunning rows left by earlier cases.
     await owner.query("UPDATE public.subscription_dunning_notifications SET status='skipped' WHERE status='queued'");
