@@ -5,6 +5,7 @@ import { bundleCards, supportsDiscountCode } from '../shared/cart-draft.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { benefitRestriction, parseCheckoutCart, selectionPaymentRestriction, selectionRestriction, validateCheckoutCart } from '../shared/offer.ts';
 import { operationTypes } from '../shared/operation-types.ts';
+import { declaredMixedChannel, referenceCardProvider } from './us-exclusive-tax.ts';
 
 const proposal = z.strictObject({
   cart: z.unknown(), promoCodes: z.unknown().optional(), acquisitionCapability: z.string().optional(),
@@ -51,10 +52,17 @@ function cartDecisions(config: StoreConfig, input: z.infer<typeof proposal> | un
     return { display, quote: decision('blocked', reason, next, checkQuote, binding),
       purchase: decision('blocked', reason, next, checkPurchase, binding) };
   }
+  const net = config.purchase.taxBasis === 'tax_exclusive';
+  const paymentUnknown = !input.payment || input.payment === 'missing';
+  const requirePayment = (verify: string) => decision(input.payment ? 'blocked' : 'unknown', 'payment_channel_required',
+    'Identify the intended payment channel and verify its host binding.', verify, 'paymentChannel');
+  if (selected && !net && !paymentUnknown) {
+    const restriction = selectionPaymentRestriction(config, input.payment === 'sandbox');
+    if (restriction) return cannotQuote(restriction, 'Use the sandbox for this selection or evaluate a separate V1 cart.', 'providerSelection');
+  }
   const codes = operationTypes['offer.validate'].input.shape.promoCodes.safeParse(input.promoCodes, { jitless: true });
   if (!codes.success || (codes.data?.length && !supportsDiscountCode(selected ?? admitted.cart, config)))
     return cannotQuote('starter_promotion_codes_unsupported', 'Check one code on a gross one-time cart without bundles.');
-  const net = config.purchase.taxBasis === 'tax_exclusive';
   if (admitted.cart.mode === 'subscription') {
     if (input.acquisitionCapability !== ACQUISITION_TERMS_CAPABILITY)
       return cannotQuote('acquisition_terms_capability_required', 'Use a client that reviews subscription-acquisition.v1 terms.', 'acquisitionCapability');
@@ -70,17 +78,25 @@ function cartDecisions(config: StoreConfig, input: z.infer<typeof proposal> | un
   }
   if (net && !config.purchase.taxExclusive)
     return cannotQuote('host_binding_required', 'Review the US tax configuration and quote adapter.', 'purchase.taxExclusive');
-  const quote = decision('eligible', 'requires_quote', 'Request a fresh server quote before displaying final prices.', checkQuote);
-  const paymentRestriction = selected && selectionPaymentRestriction(config, input.payment === 'sandbox');
+  const netSelection = net && selected;
+  const channel = netSelection ? declaredMixedChannel(config) : undefined;
+  if (selected && !net && paymentUnknown)
+    return { display, quote: requirePayment(checkQuote), purchase: requirePayment(checkPurchase) };
+  if (netSelection && (selected.subscription?.groups || config.purchase.taxExclusive?.channelKey === referenceCardProvider)) {
+    if (channel !== referenceCardProvider)
+      return cannotQuote('exclusive_tax', 'Check the reference card test channel, provider and account scope.', 'purchase.taxExclusive');
+    if (input.payment === 'sandbox' || input.payment === 'missing')
+      return cannotQuote('payment_channel_required', 'Verify the reference card test provider for this selection.', 'paymentChannel');
+  }
+  // An offline mixed quote can still be available without a matching checkout channel.
+  const quote = netSelection && !channel
+    ? decision('unknown', 'host_binding_required', 'Check offline mixed quote support with the host.', checkQuote, 'offlineMixedQuotes')
+    : decision('eligible', 'requires_quote', 'Request a fresh server quote before displaying final prices.', checkQuote);
   let purchase;
-  if (!input.payment || input.payment === 'missing') {
-    purchase = decision(input.payment ? 'blocked' : 'unknown', 'payment_channel_required',
-      'Identify the intended payment channel and verify its host binding.', checkPurchase, 'paymentChannel');
-  } else if (paymentRestriction) {
-    purchase = decision('blocked', paymentRestriction, 'Keep provider checkout closed for this selection. Evaluate a separate V1 cart.',
-      checkPurchase, 'providerSelection');
-  } else if (selected && net && input.payment === 'sandbox') {
+  if (netSelection && (!channel || input.payment === 'sandbox')) {
     purchase = decision('blocked', 'exclusive_tax', 'Check the configured test payment and tax channels together.', checkPurchase, 'purchase.taxExclusive.channelKey');
+  } else if (paymentUnknown) {
+    purchase = requirePayment(checkPurchase);
   } else {
     purchase = decision('eligible', 'requires_acceptance', 'Verify the channel, accepted quote and any recurring consent before checkout.', checkPurchase);
   }

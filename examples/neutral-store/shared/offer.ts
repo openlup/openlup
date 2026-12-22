@@ -359,7 +359,7 @@ export function benefitRestriction(config: StoreConfig, benefit: 'intro' | 'coup
   return null;
 }
 
-/** Fresh V2 purchases only. A retained receipt keeps its original payment channel. */
+/** Fresh native V2 quotes and purchases. A retained receipt keeps its original payment channel. */
 export function selectionPaymentRestriction(config: StoreConfig, sandboxWrites: boolean | undefined) {
   if (config.offer.purchaseSelectionVersion !== 2) return 'v2_disabled';
   if (config.purchase.taxBasis !== 'tax_exclusive' && !sandboxWrites) return 'v2_sandbox_only';

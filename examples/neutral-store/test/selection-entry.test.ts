@@ -189,6 +189,44 @@ test('group intervals belong to recurring lines only and collapse back to the si
   assert.equal(validateCheckoutCart(config, cart).ok, false);
 });
 
+test('US V2 capabilities separate offline mixed quotes from checkout and scoped independent renewals', async () => {
+  const { offerCapabilities } = await import('../host/offer-capabilities.ts');
+  const config = withCadences([28, 56], 28);
+  Object.assign(config.market, { country: 'US', currency: 'USD' });
+  const tax = { mode: 'test', channelKey: 'sandbox', providerKey: 'sandbox', installationRef: 'demo', paymentAccountRef: 'test' };
+  Object.assign(config.purchase, { taxBasis: 'tax_exclusive', taxExclusive: tax });
+  config.offer.purchaseSelectionVersion = 2;
+  config.offer.independentRenewals = true;
+  config.quote.acquisition.enabled = false;
+  const short = { lineKey: 'short', sku: config.offer.products[0]!.sku, mode: 'subscription', quantity: 2 } as const;
+  const long = { ...short, lineKey: 'long', sku: config.offer.products[1]!.sku };
+  const mixed = withPlan(config, [short, { ...long, mode: 'one_time' }], 28);
+  const independent = withPlan(config, [short, long], 28, { key: 'long', days: 56 });
+  const check = (cart: typeof mixed, payment = 'provider') =>
+    offerCapabilities(config, { cart, payment, acquisitionCapability: 'subscription-acquisition.v1' });
+  assert.equal(check(mixed).display.eligibility, 'eligible');
+  assert.equal(check(mixed).quote.eligibility, 'unknown');
+  assert.equal(check(mixed).purchase.eligibility, 'blocked');
+  tax.channelKey = 'card_gateway';
+  assert.equal(check(mixed).purchase.eligibility, 'blocked');
+  tax.providerKey = tax.channelKey;
+  assert.equal(check(mixed).quote.eligibility, 'eligible');
+  assert.equal(check(mixed).purchase.eligibility, 'eligible');
+  assert.equal(check(mixed, 'sandbox').purchase.eligibility, 'blocked');
+  assert.equal(check(independent).quote.eligibility, 'blocked');
+  assert.equal(check(independent).purchase.eligibility, 'blocked');
+  tax.channelKey = tax.providerKey = referenceCardProvider;
+  for (const cart of [mixed, independent]) {
+    assert.equal(check(cart).quote.eligibility, 'eligible');
+    assert.equal(check(cart).purchase.eligibility, 'eligible');
+    assert.equal(check(cart).purchase.runtime, 'unknown');
+    assert.equal(check(cart, 'sandbox').quote.eligibility, 'blocked');
+  }
+  tax.paymentAccountRef = ' ';
+  assert.equal(check(mixed).quote.eligibility, 'blocked');
+  assert.equal(check(independent).quote.eligibility, 'blocked');
+});
+
 test('US test checkout admits independent recurring products and whole boxes without a sample', () => {
   const config = withCadences([28, 56], 28);
   Object.assign(config.market, { country: 'US', currency: 'USD' });

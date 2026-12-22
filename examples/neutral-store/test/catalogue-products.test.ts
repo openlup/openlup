@@ -443,15 +443,22 @@ test('offer capabilities keep cart, code, scheduling and payment decisions separ
     assert.ok(Object.hasOwn(decision, 'missingBinding') && decision.next && decision.verify);
   }
   assert.equal(operations.display.eligibility, 'eligible');
-  assert.equal(operations.quote.eligibility, 'eligible');
+  assert.equal(operations.quote.eligibility, 'blocked');
+  assert.equal(operations.quote.reason, 'v2_sandbox_only');
   assert.equal(operations.purchase.reason, 'v2_sandbox_only');
   assert.equal(operations.operatorEdit.reason, 'v2_scheduling_unavailable');
   assert.equal(operations.renewal.eligibility, 'not_applicable');
   assert.equal(operations.recovery.eligibility, 'not_applicable');
   assert.equal(JSON.stringify(operations).includes(proposal.promoCodes[0]!), false);
-  assert.equal(offerCapabilities(current, { ...proposal, payment: 'sandbox' }).purchase.eligibility, 'eligible');
-  assert.equal(offerCapabilities(current, { cart }).purchase.eligibility, 'unknown');
-  assert.equal(offerCapabilities(current, { cart, payment: 'missing' }).purchase.missingBinding, 'paymentChannel');
+  const sandbox = offerCapabilities(current, { ...proposal, payment: 'sandbox' });
+  assert.equal(sandbox.quote.eligibility, 'eligible');
+  assert.equal(sandbox.purchase.eligibility, 'eligible');
+  for (const operation of ['quote', 'purchase'] as const) {
+    assert.equal(offerCapabilities(current, { cart })[operation].eligibility, 'unknown');
+    assert.equal(offerCapabilities(current, { cart, payment: 'missing' })[operation].missingBinding, 'paymentChannel');
+    const v1 = { schemaVersion: 1, configuration: current.id, mode: 'one_time', lines: [{ sku: line.sku, quantity: 2 }] };
+    assert.equal(offerCapabilities(current, { ...proposal, cart: v1 })[operation].eligibility, 'eligible');
+  }
   const unpublished = { ...cart, lines: [{ ...line, sku: 'ONLY-IN-DATABASE' }] };
   assert.equal(offerCapabilities(current, { cart: unpublished }).quote.eligibility, 'unknown');
   current.offer.bundleOffers = [{ code: 'BOX', nativeVersions: ['BOX-A'], title: { en: 'Box', pl: 'Pudełko' },
