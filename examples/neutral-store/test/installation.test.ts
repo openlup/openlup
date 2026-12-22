@@ -16,7 +16,7 @@ import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import { demoAcquisitionPromotion } from '../shared/quote-config.ts';
 import { configurations, selectConfiguration } from '../owned/store.config.ts';
 import { selectDemoConfiguration } from './fixtures/demo-store.ts';
-import { readStarterDiagnostic, starterDiagnosticCode } from '../shared/refusals.ts';
+import { readStarterDiagnostic, starterDiagnosticCode, unusedSeamGuidance } from '../shared/refusals.ts';
 import { assertConfig } from '../shared/config.ts';
 import { catalogueConformance } from '../owned/catalogue.ts';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
@@ -956,6 +956,16 @@ test('lifecycle up, serve-demo, checkout-recovery and CLI delegation preserve na
       assert.equal(serve.code, 2);
       assert.equal(serve.stderr.trim(), code);
     }
+
+    // The host prints the whole guidance of an unused provider seam, not only its code.
+    const stubs = await Promise.all(['shared/config.ts', 'host/server.ts'].map(async path => [path, await readFile(resolve(directory, path), 'utf8')] as const));
+    await cp(resolve(root, 'shared/config.ts'), resolve(directory, 'shared/config.ts'));
+    await writeFile(resolve(directory, 'host/server.ts'), `import { refuseUnusedProviderSeams } from './store-operations.ts';
+      refuseUnusedProviderSeams({ fulfillment: false, email: true, invoicing: false });`);
+    const seam = await invoke(['serve-demo', '--database-url', 'postgresql://starter_runtime@database:5432/neutral_store']);
+    assert.equal(seam.code, 2);
+    assert.equal(seam.stderr, `starter_email_provider_unused\nPath: owned/host-mount.ts\nFix: ${unusedSeamGuidance.starter_email_provider_unused.fix}\n`);
+    for (const [path, content] of stubs) await writeFile(resolve(directory, path), content);
 
     const recovery = await invoke(['checkout-recovery', '--database-url', 'postgresql://starter_runtime@database:5432/neutral_store']);
     assert.notEqual(recovery.code, 0);

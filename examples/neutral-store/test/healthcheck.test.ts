@@ -241,7 +241,7 @@ if [ "$4" = "-f" ]; then
   /bin/cat > override.json
   if [ "$FAIL_APP" = 1 ]; then exit 1; fi
 fi
-if [ "$4" = logs ]; then echo "application | starter_runtime_database_auth_failed"; fi
+if [ "$4" = logs ]; then echo "application | ${'$'}{APP_CODE:-starter_runtime_database_auth_failed}"; fi
 if [ "$4" = run ]; then printf '{"formatVersion":1,"state":"satisfied","exitCode":0,"configuration":"%s","packs":[],"findings":[]}\\n' "${config.id}"; fi
 if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_runtime_database_auth_failed\\n'; exit 2; fi
 `, { mode: 0o755 });
@@ -297,6 +297,9 @@ if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_ru
           env: { PATH: bin, HOME: home, OPENLUP_STARTER_PORT: String(address.port), MAPPING: 'override', ...extra } });
       for (const selector of [undefined, 'compose.yaml:custom.yml:compose.override.yaml']) {
         await writeFile(resolve(directory, 'custom.yml'), 'services: {}');
+        const unusedSeam = JSON.parse(run('up', { COMPOSE_FILE: selector, FAIL_APP: '1', APP_CODE: 'starter_email_provider_unused' }).stdout).findings[0];
+        assert.equal(unusedSeam.code, 'starter_email_provider_unused');
+        assert.match(unusedSeam.fix, /providerBindings\.emailTransport.*owned\/email-transport\.ts.*no order or account email would reach the provider/u);
         await writeFile(resolve(directory, 'commands'), '');
         await writeFile(resolve(directory, 'filters'), '');
         const failed = run('up', { COMPOSE_FILE: selector, FAIL_APP: '1' });
