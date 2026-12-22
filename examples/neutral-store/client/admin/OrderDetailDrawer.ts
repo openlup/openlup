@@ -24,8 +24,8 @@ function OrderEvidence({ detail, locale }: { detail: OmsOrderDetailPayload; loca
     hold: pl ? 'Sprawdź blokadę przed wznowieniem.' : 'Resolve the hold before retrying.',
     local: pl ? 'Przekaż odrzucone zdarzenie płatności do ponowienia lokalnego. Nie twórz drugiej przesyłki.'
       : 'Refer the discarded order-paid event for local retry. Do not create another shipment.',
-    inspect: pl ? 'Sprawdź zdarzenie płatności i zlecenie magazynowe. Brak dowodu nadania.'
-      : 'Check the order-paid event and warehouse work. No dispatch confirmed.',
+    inspect: pl ? 'Sprawdź zdarzenie płatności i zlecenie magazynowe. Brak potwierdzenia nadania. Nie wysyłaj ponownie.'
+      : 'Check the order-paid event and warehouse work. No dispatch confirmed. Do not send again.',
   };
   const parcel = (id: string, status: string | null, tracking: { trackingNumber: string }[]) =>
     h('li', { key: id }, h('a', { href: '?shipment=' + id + '#shipments' }, id),
@@ -57,6 +57,8 @@ function OrderEvidence({ detail, locale }: { detail: OmsOrderDetailPayload; loca
     detail.returns?.map(r => h('p', { key: r.returnRequestId },
       h('a', { href: '?return=' + r.returnRequestId + '#returns' }, (pl ? 'Zwrot ' : 'Return ') + r.returnRequestId),
       ' · ', r.status, ' · ', r.requestedAt)),
+    detail.holds.filter(hold => hold.status === 'active').map(hold => h('p', { key: hold.id },
+      pl ? 'Aktywna blokada' : 'Active hold', ' · ', hold.reason, ' · ', hold.id)),
     dispatch && h('p', { 'data-testid': 'dispatch-review' }, guidance[dispatch.route],
       dispatch.outboxEventId && ' · ' + (pl ? 'Zdarzenie ' : 'Event ') + dispatch.outboxEventId,
       dispatch.dispatchRefId && ' · ' + (pl ? 'Zlecenie ' : 'Dispatch ') + dispatch.dispatchRefId),

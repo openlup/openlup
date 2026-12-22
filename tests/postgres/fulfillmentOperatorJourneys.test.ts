@@ -101,7 +101,7 @@ for (const generation of lifecycleProfiles) describe(`operator parcel journeys o
     const emptyCreated = (await h.runtime.query("SELECT public.fulfillment_create_shipment($1,$2,'operator-fixture') AS value", [`create-${randomUUID()}`, empty.order])).rows[0].value;
     expect(await cancel(empty, emptyCreated.shipment.id)).toMatchObject({ releasedReservationCount: 0, reservationDisposition: 'recorded' });
   });
-  it('settles one reservation when two handoffs race cancellation on the same parcel', async () => {
+  it('settles one reservation when two handoffs race a forbidden cancellation after labeling', async () => {
     const f = await subject(h.owner, false), id = await reserve(h.runtime, f);
     f.shipment = (await h.runtime.query("SELECT public.fulfillment_create_shipment($1,$2,'operator-fixture') AS value",
       [randomUUID(), f.order])).rows[0].value.shipment.id;
@@ -112,20 +112,14 @@ for (const generation of lifecycleProfiles) describe(`operator parcel journeys o
       providerKind: 'carrier-a', providerTrackingId: tracking, labelUrl: 'https://labels.example.invalid/unit',
       deliveryEstimateDays: 3, rawProviderPayload: {}, metadata: {} });
     const ship = () => commands.handOffCommerceFulfillmentOrder({ idempotencyKey: randomUUID(), fulfillmentOrderId, actorUserId });
-    const [first, stop, second] = await Promise.allSettled([ship(), cancel(f), ship()]);
-    const cancelled = stop.status === 'fulfilled';
-    if (cancelled) {
-      expect(stop.value).toMatchObject({ status: 'cancelled', releasedReservationCount: 1 });
-      expect([first.status, second.status]).toEqual(['rejected', 'rejected']);
-    } else {
-      expect([first, second]).toEqual(expect.arrayContaining([false, true].map(replayed => expect.objectContaining({
-        status: 'fulfilled', value: expect.objectContaining({ status: 'handed_over', consumedReservationCount: 1, replayed }),
-      }))));
-      await expect(cancel(f)).rejects.toThrow();
-      expect((await h.owner.query("SELECT external_id FROM public.shipment_external_refs WHERE shipment_id=$1 AND ref_role='tracking'",
-        [fulfillmentOrderId])).rows).toEqual([{ external_id: tracking }]);
-    }
-    expect(await stock(f)).toEqual([expect.objectContaining({ id, status: cancelled ? 'released' : 'consumed' })]);
+    const [first, second] = await Promise.all([ship(), ship(), expect(cancel(f)).rejects.toThrow('after_label_forbidden')]);
+    expect([first, second]).toEqual(expect.arrayContaining([false, true].map(replayed => expect.objectContaining({
+      status: 'handed_over', consumedReservationCount: 1, replayed,
+    }))));
+    await expect(cancel(f)).rejects.toThrow('after_label_forbidden');
+    expect((await h.owner.query("SELECT external_id FROM public.shipment_external_refs WHERE shipment_id=$1 AND ref_role='tracking'",
+      [fulfillmentOrderId])).rows).toEqual([{ external_id: tracking }]);
+    expect(await stock(f)).toEqual([expect.objectContaining({ id, status: 'consumed' })]);
   });
   it('allocates a fresh counted generation with copied private contact and destination, preserving consumed original stock and delivery alignment', async () => {
     const f = await subject(h.owner), original = await reserve(h.runtime, f);

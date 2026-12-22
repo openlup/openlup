@@ -2,7 +2,11 @@ import { reconcileSupportAssignments } from '../../examples/neutral-store/host/s
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Pool } from "pg";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { OrderDetailDrawer } from "../../examples/neutral-store/client/admin/OrderDetailDrawer.ts";
+import * as review from "../../examples/neutral-store/host/dispatch-review.ts";
 import {
   createPostgresCommerceOmsControlPlane,
   createPostgresCommerceOmsPort,
@@ -770,10 +774,60 @@ it("separates local fulfillment work from an unknown dispatch and preserves the 
   await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type) VALUES('review-port','3pl')");
   await owner.query(`INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,create_idempotency_key,status)
     VALUES($1,$2,'review-port','3pl',$3,'created')`, [shipment,orderId,randomUUID()]);
+  expect(await read()).toEqual({ route: "inspect", outboxEventId });
   await owner.query(`INSERT INTO public.fulfillment_dispatch_refs(id,request_key,shipment_id,order_id,mode,status,evidence)
     VALUES($1,$2,$3,$4,'shadow','uncertain','{}')`, [dispatchRefId,randomUUID(),shipment,orderId]);
   expect(await read()).toEqual({ route: "reconcile", dispatchRefId, outboxEventId });
   expect(await read(nextShift)).toEqual({ route: "reconcile", dispatchRefId, outboxEventId });
   expect((await owner.query("SELECT status FROM public.outbox_events WHERE id=$1", [outboxEventId])).rows)
     .toEqual([{ status: "discarded" }]);
+});
+
+it("refreshes dispatch guidance when a hold changes or the secondary read fails", async () => {
+  const act = adminActions(), orderId = await order({}, "paid"), outboxEventId = randomUUID();
+  await moneyFact(orderId, "settled");
+  await owner.query(`INSERT INTO public.outbox_events(id,aggregate_type,aggregate_id,event_type,idempotency_key,payload)
+    VALUES($1,'order',$2,'commerce.order.paid',$3,'{}')`, [outboxEventId, orderId, randomUUID()]);
+  const hold = async () => (await owner.query(
+    "INSERT INTO public.commerce_order_holds(order_id,reason) VALUES($1,'manual_support') RETURNING id", [orderId])).rows[0].id;
+  const release = (id: string) => owner.query(
+    "UPDATE public.commerce_order_holds SET status='released',released_at=now() WHERE id=$1", [id]);
+  const read = async () => {
+    const result = await act("operator.omsGetOrderDetail", { orderId, includeDispatch: true });
+    if (!result.ok) throw new Error(result.code);
+    return omsGetOrderDetailResult.parse(result.value).order;
+  };
+  const first = await hold(), detail = await read();
+  expect(detail.dispatch).toEqual({ route: "wait", outboxEventId });
+  expect(detail.actionEligibility.releaseHold.allowed).toBe(false);
+  const html = renderToStaticMarkup(createElement(OrderDetailDrawer, { detail, locale: "en", extensions: {},
+    orderControls: configurations.supplements!.orderControls, onClose() {}, onMutated: async () => false }));
+  expect(html).toContain("Active hold · manual_support · " + first);
+  expect(html).toContain("Wait for existing processing.");
+  expect(html).toContain(outboxEventId);
+
+  await owner.query("UPDATE public.outbox_events SET status='discarded' WHERE id=$1", [outboxEventId]);
+  const inspectOldDetail = async () => {
+    const db = await runtime.connect();
+    try {
+      await db.query("BEGIN");
+      return await review.inspectDispatch(db, detail);
+    } finally {
+      await db.query("ROLLBACK");
+      db.release();
+    }
+  };
+  await release(first);
+  expect(await inspectOldDetail()).toEqual({ route: "refresh" });
+  const second = await hold();
+  expect(await inspectOldDetail()).toEqual({ route: "refresh" });
+  expect((await read()).dispatch).toEqual({ route: "hold", outboxEventId });
+  await release(second);
+  const failed = vi.spyOn(review, "inspectDispatch").mockRejectedValueOnce(new Error("snapshot unavailable"));
+  try {
+    expect((await read()).dispatch).toEqual({ route: "refresh" });
+  } finally {
+    failed.mockRestore();
+  }
+  expect((await read()).dispatch).toEqual({ route: "local", outboxEventId });
 });
