@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CARRIER_RATE_QUOTE_CONTRACT_VERSION } from "@openlup/platform/shipping";
-import { createFixtureShipAdapter } from "../server/index.js";
+import { createFixtureShipAdapter } from "../server/index.ts";
 
 describe("shipping/fixture-ship mount proof", () => {
   it("returns sorted rates and refuses unsupported currencies with zero I/O", async () => {
