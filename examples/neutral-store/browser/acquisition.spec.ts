@@ -579,6 +579,61 @@ test('releases, prices and activates a saved SKU from the operator panel', async
         .toMatchObject({ ok: true, value: { outcome: 'found', receipt: publishedSize } });
       await firstPaid();
       await largePaid();
+
+      // Recurring admission is independent of one-time eligibility and requires a fresh quote.
+      await syncStock(60, large);
+      const email = randomUUID() + '@example.test';
+      await createAccount(email);
+      const data = { email, locale, configuration: config.id, acquisitionCapability: 'subscription-acquisition.v1',
+        country: config.market.country, termsAccepted: true, termsRevision: config.legal.revision,
+        firstName: 'Example', lastName: 'Buyer', phone: '000000000', line1: '1 Example Lane', city: 'Example City',
+        postalCode: '00000', cart: { schemaVersion: 1, configuration: config.id, mode: 'subscription',
+          cadenceDays: config.offer.defaultCadenceDays, lines: [{ sku: large, quantity: 6 }] } };
+      const recurringQuote = () => call(stale, 'offer.validate', data);
+      expect((await recurringQuote()).ok).toBe(false);
+      const enable = async (revision: number) => {
+        await select(/Review subscription|Sprawdź subskrypcję/u).click();
+        await saved(revision);
+        await issue(/Allow new subscriptions|Włącz nowe subskrypcje/u);
+        await expect(panel).toContainText(available);
+      };
+      await enable(12);
+      expect((await call(stale, 'offer.validate', { ...data, cart: { ...data.cart, cadenceDays: 33 } })).ok).toBe(false);
+      const initial = await recurringQuote();
+      expect(initial.ok, initial.code).toBe(true);
+      expectOperationValue('offer.validate', initial);
+      expect(initial.value.renewalNotice.renderedDisclosure).toBeTruthy();
+      const checkout = (review: typeof initial) => call(stale, 'checkout.create', { ...data, ...review.value.renewalNotice,
+        quoteAcceptance: review.value.quoteAcceptance, expectedTotal: review.value.expectedTotal });
+      await select(/Review removal|Sprawdź wyłączenie/u).click();
+      await saved(13);
+      await issue(/Stop new subscriptions|Wyłącz nowe subskrypcje/u);
+      await expect(panel).toContainText(available);
+      expect((await recurringQuote()).ok).toBe(false);
+      expect((await quote(large)).ok).toBe(true);
+      await enable(14);
+      expect(await checkout(initial)).toMatchObject({ ok: false, code: 'starter_quote_refresh_required' });
+      const freshQuote = await recurringQuote();
+      expect(freshQuote.ok, freshQuote.code).toBe(true);
+      const purchased = await checkout(freshQuote);
+      expect(purchased.ok, purchased.code).toBe(true);
+      expect(await call(stale, 'payment.simulate', { orderRef: purchased.value.orderRef, token: purchased.value.token,
+        outcome: 'captured' })).toMatchObject({ ok: true, value: { status: 'paid' } });
+      const activated = await runtime.query(`SELECT s.id,s.next_cycle_at,s.cadence_days FROM public.subscriptions s
+        JOIN public.subscription_activations a ON a.subscription_id=s.id AND a.state='active' WHERE a.order_id=$1`,
+      [purchased.value.orderRef]);
+      expect(activated.rows).toMatchObject([{ cadence_days: config.offer.defaultCadenceDays }]);
+      await signIn(stale, email, locale);
+      const subscriptionId = activated.rows[0].id;
+      const catalogue = await call(stale, 'subscription.catalog', { subscriptionRef: subscriptionId, mode: 'classic' });
+      expect(catalogue.ok, catalogue.code).toBe(true);
+      const candidate = catalogue.value.candidates.find((item: { sku: string }) => item.sku === large);
+      expect(candidate).toBeDefined();
+      const request = { subscriptionId, expectedTemplateVersion: 1, planDays: config.offer.defaultCadenceDays,
+        base: [{ variantId: candidate.variantId, qty: 7 }], addons: [] };
+      const preview = await call(stale, 'subscription.preview', { request });
+      expect(preview.ok, preview.code).toBe(true);
+      expect(preview.value.preview.canApply).toBe(true);
     } finally { await stale.close(); }
   } finally { await fresh.close(); }
 });

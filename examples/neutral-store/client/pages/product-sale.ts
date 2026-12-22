@@ -1,4 +1,6 @@
 import type { ProductChange, ProductForm } from '../../shared/operator-catalogue-operation-schemas.ts';
+import { recurringTemplateVersion } from '../../shared/subscription-offer.ts';
+import { recurringCheckoutChoices } from '../../shared/offer.ts';
 import { isPolish } from '../../shared/locales.ts';
 import { act, actWithNewKey, createBrowserIdentifier } from '../api.ts';
 import type { PageContext } from '../context.ts';
@@ -65,14 +67,16 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
     // The command checks both before committing. Never present those pending checks as passed.
     const blockers = value.issues.filter(issue =>
       !(issue.code === 'catalog_publication_media_validation_unavailable' && issue.path === 'publication.evidence.media')
-      && !(change && issue.code === 'activation_unknown' && issue.path === 'publication'));
+      && !((change || stage === 'subscribe' || stage === 'remove_recurring') && issue.code === 'activation_unknown' && issue.path === 'publication'));
     if (blockers.length) return stop(blockers.map(issue => issue.path + ' ' + issue.code).join(', '));
     const { candidateDigest, candidateRef, expectedHead } = value;
     const candidate = { candidateDigest, candidateRef, productId };
     const postStateDigest = value.preparation.postStateDigest;
     const approveKey = createBrowserIdentifier(), publishKey = createBrowserIdentifier();
     if (!approveKey || !publishKey) return stop('starter_identifier_unavailable');
-    const effect = stage === 'edit' ? t('Publish mapping', 'Opublikuj powiązanie')
+    const effect = stage === 'subscribe' ? t('Allow new subscriptions', 'Włącz nowe subskrypcje')
+      : stage === 'remove_recurring' ? t('Stop new subscriptions', 'Wyłącz nowe subskrypcje')
+      : stage === 'edit' ? t('Publish mapping', 'Opublikuj powiązanie')
       : stage === 'compensate' ? t('Publish correction', 'Opublikuj korektę')
       : stage === 'withdraw' ? t('Withdraw this size', 'Wycofaj ten rozmiar')
       : stage === 'restore' ? t('Restore this size', 'Przywróć ten rozmiar')
@@ -86,6 +90,13 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
         el('code', {}, candidateRef, ' · ', candidateDigest, ' · ', postStateDigest)));
     for (const row of skus) if (row.variantId !== variantId) steps.append(el('p', {},
       t('Other size', 'Inny rozmiar'), ' · ', row.fields.sku, ' · ', row.fields.size, ' · ', row.fields.logisticsRef));
+    if (stage === 'subscribe' || stage === 'remove_recurring') {
+      const plan = recurringCheckoutChoices(context.config);
+      steps.append(el('p', {}, recurringTemplateVersion, ' · ', t('Quantity', 'Liczba sztuk'), ' 1–',
+        plan.maxQuantity, ' · ', t('Days', 'Dni'), ' ',
+        plan.cadenceDays.join(' / '), ' · ',
+        t('One-time orders and existing agreements remain unchanged.', 'Zakupy jednorazowe i obecne umowy pozostają bez zmian.')));
+    }
     if (change?.price) steps.append(el('p', {}, t('Gross price in minor units ', 'Cena brutto w najmniejszych jednostkach '),
       context.config.market.currency, ' · ', change.price.unitPriceMinor,
       t(' · Final eligibility is checked on publication.', ' · Dostępność sprzedaży zostanie sprawdzona przy publikacji.')));
@@ -140,6 +151,7 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
     }
     if (!target) return stop('catalog_publication_source_mismatch');
     if (pending && (stage === 'edit' || stage === 'compensate')) return review(head, undefined, target.facts.logisticsRef ?? '');
+    if (pending && (stage === 'subscribe' || stage === 'remove_recurring')) return review(head);
     if (pending && stage === 'withdraw') return review(head, { expectedRevision: target.reference.revision });
     const live = target.facts.lifecycleState === 'active';
     steps.append(el('p', {}, t('Published revision ', 'Opublikowana wersja '), head.revision, ' · ', sku, ' · ', fields.logisticsRef));
@@ -154,6 +166,11 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
         }
         if (lifecycleState !== 'active') continue;
         if (skus.length === 1) steps.append(button(t('Add size', 'Dodaj rozmiar'), add));
+        const recurring = item.facts.sellableInSubscription;
+        if (!recurring || item.facts.memberships.some(row => row.admitted && row.offerVersion === recurringTemplateVersion)) {
+          next((recurring ? t('Review removal', 'Sprawdź wyłączenie') : t('Review subscription', 'Sprawdź subskrypcję')) + ' · ' + code,
+            () => successor({ kind: recurring ? 'remove_recurring' : 'subscribe', sku: code }));
+        }
         const mapping = el('input', { name: 'mapping', required: true, value: logisticsRef ?? '', maxLength: 240 });
         steps.append(el('label', {}, code + ' · ' + t('Warehouse reference', 'Identyfikator magazynowy'), mapping));
         next(t('Save mapping', 'Zapisz powiązanie') + ' · ' + code, async () => {

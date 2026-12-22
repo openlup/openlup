@@ -1,10 +1,11 @@
 import type { PublishedCatalogOfferPage } from '@openlup/platform/catalog';
 import type { Product, PurchaseMode, StoreConfig } from './config.ts';
 import { mapStarterPresentation } from './catalogue-presentation.ts';
-import { canCheckoutSubscriptionSku } from './offer.ts';
+import { canCheckoutSubscriptionSku, recurringCheckoutChoices } from './offer.ts';
 
 type PublishedSku = PublishedCatalogOfferPage['products'][number]['skus'][number];
 export type StarterCatalogueItem = Product & {
+  recurring?: { unitPrice: Product['unitPrice']; cadenceDays: number[]; minQuantity: number; maxQuantity: number };
   variantTitle?: string;
   minQuantity?: number;
   attributes?: PublishedSku['attributes'];
@@ -12,13 +13,13 @@ export type StarterCatalogueItem = Product & {
 };
 const positiveInt32 = (value: number) => Number.isInteger(value) && value > 0 && value <= 2_147_483_647;
 
-export function readStarterProducts(page: PublishedCatalogOfferPage, config: StoreConfig) {
+export function readStarterProducts(page: PublishedCatalogOfferPage, config: StoreConfig, members: ReadonlySet<string> = new Set()) {
   const products: StarterCatalogueItem[] = [];
   const exclusions: Array<{ code: 'starter_catalogue_presentation_invalid' | 'starter_catalogue_one_time_required'
     | 'starter_catalogue_price_missing' | 'starter_catalogue_price_basis_unsupported'; subject: string }> = [];
   for (const { slug, presentation, attributes, skus } of page.products) {
     const copy = mapStarterPresentation(presentation);
-    for (const { skuCode: sku, title: variantTitle, price: { oneTime }, netContent, primaryUnitIdentifier, minQuantity,
+    for (const { skuCode: sku, title: variantTitle, price: { oneTime, subscription }, netContent, primaryUnitIdentifier, minQuantity,
       attributes: variantAttributes, sell } of skus) {
       if (!copy) { exclusions.push({ code: 'starter_catalogue_presentation_invalid', subject: sku }); continue; }
       if (!sell.oneTime) { exclusions.push({ code: 'starter_catalogue_one_time_required', subject: sku }); continue; }
@@ -29,10 +30,15 @@ export function readStarterProducts(page: PublishedCatalogOfferPage, config: Sto
       }
       if (!positiveInt32(minQuantity)) continue;
       const permittedPurchaseModes: PurchaseMode[] = ['one_time'];
-      if (sell.subscription && canCheckoutSubscriptionSku(config, sku, minQuantity)) permittedPurchaseModes.push('subscription');
+      const template = members.has(sku) && sell.subscription && !Object.hasOwn(config.subscriptionOffers.classic.bySku, sku)
+        ? recurringCheckoutChoices(config, minQuantity) : undefined;
+      const recurring = template && minQuantity <= template.maxQuantity && expectedBasis === 'tax_inclusive'
+        && subscription?.amountBasis === expectedBasis && subscription.currency === config.market.currency && positiveInt32(subscription.amountMinor)
+        ? { ...template, unitPrice: { amountMinor: subscription.amountMinor, currency: subscription.currency } } : undefined;
+      if (recurring || sell.subscription && canCheckoutSubscriptionSku(config, sku, minQuantity)) permittedPurchaseModes.push('subscription');
       products.push({ ...copy, slug, sku, variantTitle, minQuantity, attributes: { ...attributes, ...variantAttributes },
         physical: { netContent, primaryUnitIdentifier }, unitPrice: { amountMinor: oneTime.amountMinor, currency: oneTime.currency },
-        permittedPurchaseModes });
+        permittedPurchaseModes, ...(recurring && { recurring }) });
     }
   }
   return { products, exclusions };

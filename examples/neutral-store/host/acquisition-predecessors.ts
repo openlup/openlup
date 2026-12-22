@@ -580,6 +580,13 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
       || (input.clientId !== undefined && input.clientId !== payment.client_id)) throw new Error('starter_subscription_settlement_mismatch');
     const quote = input.acceptedQuote.quote;
     const quoteContext = quote.context as { shippingTerms?: ShippingTerms; pricingMode?: GovernedPricingMode; paymentChannel?: string; bundleAllocations?: unknown } | undefined;
+    // A delayed capture must honor the window the buyer reviewed, even if the store has since changed it.
+    const review = (quote.context as { recurringReview?: { editWindowHours?: number } } | undefined)?.recurringReview;
+    const hours = review === undefined ? input.editWindowHours : review?.editWindowHours;
+    if (review !== undefined && (hours === undefined || !Number.isInteger(hours) || hours < 1 || hours > 720)) {
+      throw new Error('starter_quote_refresh_required');
+    }
+    const editWindow = hours === undefined ? {} : { editWindowHours: hours };
     const cardChannel = quoteContext?.paymentChannel === 'offline_card' ? 'card_gateway'
       : quoteContext?.paymentChannel === referenceCardProvider ? referenceCardProvider : null;
     if (selection && cardChannel && (payment.channel_key !== cardChannel || quote.taxIncluded !== false)) {
@@ -610,7 +617,7 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
       if (!saved || Date.parse(saved.acceptedAt) !== Date.parse(disclosure.acceptedAt)) throw new Error('subscription_disclosure_mismatch');
     };
     if (hasAcquisitionTerms(input.acceptedQuote)) {
-      const renewalAttachment = await renewal.activate({ ...input, settlementChannelKey: payment.channel_key, beforeRenewalCompletion });
+      const renewalAttachment = await renewal.activate({ ...input, ...editWindow, settlementChannelKey: payment.channel_key, beforeRenewalCompletion });
       return { renewalAttachment, subscriptionId };
     }
     const lines = renewalLines(input.acceptedQuote, selection);
@@ -642,7 +649,7 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
       const executor = payment.channel_key === 'sandbox' ? db : groupActivationExecutor(db, input.orderId, payment.id);
       const result = await activateNativePurchaseGroups(executor, {
         orderId: input.orderId, idempotencyKey: `activate:${input.orderId}`, capturedReference: input.capturedReference, facts,
-        ...(input.editWindowHours === undefined ? {} : { editWindowHours: input.editWindowHours }),
+        ...editWindow,
       });
       return { renewalAttachment: result.renewalAttachment, subscriptionId: result.groups.find(group => group.subscriptionId)?.subscriptionId ?? null };
     }
@@ -651,7 +658,7 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
       idempotencyKey: `activate:${input.orderId}`,
       capturedReference: input.capturedReference,
       facts, beforeRenewalCompletion,
-      ...(input.editWindowHours === undefined ? {} : { editWindowHours: input.editWindowHours }),
+      ...editWindow,
     });
     subscriptionId = typeof result.activation.subscriptionId === 'string' ? result.activation.subscriptionId : null;
     return { renewalAttachment: result.renewalAttachment, subscriptionId };

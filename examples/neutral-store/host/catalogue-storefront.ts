@@ -1,10 +1,12 @@
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
-import { projectPublishedCatalogOfferPage, readPostgresCatalogStorefrontPage,
-  type CatalogMembershipCursor } from '@openlup/platform/catalog';
+import { projectPublishedCatalogOfferPage, readPostgresCatalogMembershipPage, readPostgresCatalogStorefrontPage,
+  type CatalogMembershipCursor, type CatalogMembershipItem, type CatalogSkuRevisionRef } from '@openlup/platform/catalog';
 import type { PgQueryExecutor, PostgresRoleFreeTransactionLane } from '@openlup/platform/data';
 import type { StoreConfig } from '../shared/config.ts';
 import { readStarterProducts, type StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import { checkoutSubscriptionOfferVersion, starterQuoteCatalogMaxItems } from '../shared/offer.ts';
+import { mapStarterPresentation } from '../shared/catalogue-presentation.ts';
+import { recurringTemplateRule, recurringTemplateVersion } from '../shared/subscription-offer.ts';
 import { editorProducts, starterCatalogue } from './editor-catalogue.ts';
 import type { ActionBinding } from './bindings.ts';
 
@@ -28,6 +30,65 @@ const fixes = {
 const failure = (code: string, message: string, cause?: unknown) =>
   Object.defineProperty({ ok: false as const, code, message, status: 503 as const }, 'cause', { value: cause });
 
+async function members(db: PgQueryExecutor, offerVersion: string, expectedHead?: string) {
+  let cursor: CatalogMembershipCursor | null = null;
+  const items = new Map<string, CatalogMembershipItem>();
+  do {
+    const page = await readPostgresCatalogMembershipPage(db, { offerVersion, cursor, mode: 'subscription', limit: 100 });
+    if ('outcome' in page) {
+      // The membership reader reports an unpublished offer as an invalid first page.
+      if (!cursor && page.outcome === 'validation_issue') return items;
+      throw new Error(page.reason);
+    }
+    if (page.protocol === 'legacy') return items;
+    if (expectedHead && page.headDigest !== expectedHead) throw new Error('catalog_publication_head_moved');
+    for (const item of page.items) items.set(item.skuId, item);
+    cursor = page.nextCursor;
+    if (items.size > starterQuoteCatalogMaxItems || cursor && items.size === starterQuoteCatalogMaxItems)
+      throw new Error('starter_catalogue_page_limit');
+  } while (cursor);
+  return items;
+}
+
+const sameRevision = (a: CatalogSkuRevisionRef, b: CatalogSkuRevisionRef) => a.skuId === b.skuId
+  && a.revisionId === b.revisionId && a.revision === b.revision && a.digest === b.digest;
+
+/** Use the caller's connection, including inside the existing editor write transaction.
+ * Storefront pages already certify classic membership and supply its publication head. */
+export async function readRecurringVariants(db: PgQueryExecutor, config: StoreConfig, classicHead?: string) {
+  if (config.purchase.taxBasis === 'tax_exclusive') return [];
+  const template = await members(db, recurringTemplateVersion, classicHead);
+  if (!template.size) return [];
+  const classic = classicHead ? undefined : await members(db, checkoutSubscriptionOfferVersion);
+  const { rows } = await db.query(`SELECT id, sku, min_order_qty FROM public.catalog_skus
+    WHERE id=ANY($1::uuid[]) AND status='active' AND sellable_standalone AND sellable_in_subscription
+      AND NOT is_addon AND publication_facts->'isAddon'='false'::jsonb
+      AND to_jsonb(min_order_qty)=publication_facts->'minQuantity'`, [[...template.keys()]]);
+  return rows.flatMap(({ id, sku, min_order_qty: minQuantity }) => {
+    const item = typeof id === 'string' && template.get(id);
+    if (!item || !item.sellableStandalone || sku !== item.skuCode || typeof minQuantity !== 'number'
+      || !recurringTemplateRule(config.subscriptionOffers.classic, minQuantity)) return [];
+    if (classic) {
+      const current = classic.get(item.skuId);
+      if (!current || !sameRevision(current.skuRevision, item.skuRevision)) return [];
+    }
+    const copy = mapStarterPresentation(item.presentation);
+    return copy ? [{ sku: item.skuCode, variantId: item.skuId, productSlug: item.productSlug,
+      name: copy.name, minQuantity, revision: item.skuRevision }] : [];
+  });
+}
+
+/** The draft writer holds the catalogue lock until commit. Reissuing the same
+ * facts can restore a digest while changing the issued revision. */
+export async function assertRecurringRevisions(db: PgQueryExecutor, config: StoreConfig,
+  pins: readonly (readonly [string, CatalogSkuRevisionRef])[]) {
+  if (!pins.length) return;
+  const variants = await readRecurringVariants(db, config);
+  if (pins.some(([sku, revision]) => !variants.some(item => item.sku === sku && sameRevision(item.revision, revision)))) {
+    throw new Error('starter_quote_refresh_required');
+  }
+}
+
 type Transactions = Pick<PostgresRoleFreeTransactionLane<PgQueryExecutor>, 'run'>;
 export function composeCatalogueStorefront(defaultTransactions: Transactions, readPage = readPostgresCatalogStorefrontPage,
   readCatalogue = starterCatalogue) {
@@ -40,6 +101,8 @@ export function composeCatalogueStorefront(defaultTransactions: Transactions, re
       let catalogue: ReturnType<typeof starterCatalogue> | undefined;
       try { catalogue = readCatalogue(); } catch { /* Unverified metadata carries no public attributes. */ }
       let cursor: CatalogMembershipCursor | null = null, headDigest: string | undefined, count = 0;
+      let variants: Awaited<ReturnType<typeof readRecurringVariants>> | undefined;
+      const revisions = new Map<string, CatalogSkuRevisionRef>();
       const visited = new Set<string>();
       for (let page = 1; page <= pages; page++) {
         const result = await readPage(transactions, { offerVersion: checkoutSubscriptionOfferVersion, limit: pageSize,
@@ -64,8 +127,23 @@ export function composeCatalogueStorefront(defaultTransactions: Transactions, re
           try { receipts.set(key, catalogue?.readInstalled(typeRef)); }
           catch { receipts.set(key, undefined); }
         }
-        const mapped = readStarterProducts(projectPublishedCatalogOfferPage(result, [...receipts.values()].filter(row => !!row)), config);
-        for (const item of mapped.products) if (!products.has(item.sku)) products.set(item.sku, item);
+        const candidates = result.products.flatMap(product => product.skus).filter(sku => sku.sell.subscription && sku.price.subscription);
+        const admitted = new Map<string, CatalogSkuRevisionRef>();
+        if (candidates.length) {
+          variants ??= await transactions.run(db => readRecurringVariants(db, config, result.headDigest));
+          for (const { skuId, skuCode, skuRevision, minQuantity } of candidates) {
+            if (products.has(skuCode) || !variants.some(item => item.variantId === skuId && item.sku === skuCode && item.minQuantity === minQuantity
+              && sameRevision(item.revision, skuRevision))) continue;
+            admitted.set(skuCode, skuRevision);
+          }
+        }
+        const mapped = readStarterProducts(projectPublishedCatalogOfferPage(result, [...receipts.values()].filter(row => !!row)),
+          config, new Set(admitted.keys()));
+        for (const item of mapped.products) {
+          if (products.has(item.sku)) continue;
+          products.set(item.sku, item);
+          if (item.recurring) revisions.set(item.sku, admitted.get(item.sku)!);
+        }
         for (const { code, subject } of mapped.exclusions) {
           const [path, cause, fix, recheck] = fixes[code];
           console.warn(JSON.stringify({ code, subject, path, observed: 'The published SKU was omitted from the storefront.',
@@ -79,10 +157,14 @@ export function composeCatalogueStorefront(defaultTransactions: Transactions, re
       ) active_sellable`, [starterQuoteCatalogMaxItems + 1]));
       if (typeof census?.count !== 'number') throw new Error('starter_catalogue_census_invalid');
       if (census.count > starterQuoteCatalogMaxItems) return failure('starter_catalogue_page_limit', pageFix);
-      return { ok: true as const, value: { products: [...products.values()] } };
+      return { ok: true as const, value: { products: [...products.values()] },
+        ...(revisions.size && { recurringRevisions: Object.fromEntries(revisions) }) };
     } catch (cause) { return failure('starter_catalogue_read_unavailable', readFix, cause); }
   }
-  const action: ActionBinding = (input, context) => !accountSchemas.storefrontCatalogueInput.safeParse(input).success
-    ? Promise.resolve({ ok: false, code: 'starter_input_invalid' }) : resolveCatalogue(context.config);
+  const action: ActionBinding = async (input, context) => {
+    if (!accountSchemas.storefrontCatalogueInput.safeParse(input).success) return { ok: false, code: 'starter_input_invalid' };
+    const result = await resolveCatalogue(context.config);
+    return result.ok ? { ok: true, value: result.value } : result;
+  };
   return { resolveCatalogue, action };
 }

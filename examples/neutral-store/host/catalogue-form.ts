@@ -2,6 +2,7 @@ import { buildCatalogReleaseDraftV3, canonicalCatalogDraftJson, CatalogReleaseDr
   createPostgresCatalogSkuEnvelopeReadPort, type CatalogDraftPayloadV4, type CatalogProductTypeDefinition,
   type CatalogFullPublicationV3, type CatalogProductSkuInput, type CatalogProductTypeRef, type PublicationDraftRecord } from '@openlup/platform/catalog';
 import type { PgQueryExecutor } from '@openlup/platform/data';
+import { recurringTemplateVersion } from '../shared/subscription-offer.ts';
 import { market } from '../owned/market.config.ts';
 import { productFields, type ProductChange, type ProductFields, type ProductForm } from '../shared/operator-catalogue-operation-schemas.ts';
 import { isSeedGramSize } from '../shared/seed-physical.ts';
@@ -63,6 +64,13 @@ function buildStage(definition: CatalogProductTypeDefinition, fields: ProductFie
       .map(op => op.op === 'set_product_status'
         ? { op: 'set_product_lifecycle', productSlug: slug, expectedState: 'draft', state: 'active', children: [] }
         : op.op === 'set_sku_status' ? { op: 'set_sku_lifecycle', skuCode, expectedState: 'draft', state: 'active' } : op);
+  } else if (stage === 'subscribe' || stage === 'remove_recurring') {
+    const admitted = stage === 'subscribe';
+    const membership = { skuCode, offerVersion: recurringTemplateVersion, admitted };
+    sharedContent.offerMemberships = [membership];
+    sharedContent.requestedModes = [{ skuCode, modes: admitted ? ['one_time', 'subscription'] : ['one_time'] }];
+    publication.operations = [{ op: 'set_offer_membership', ...membership },
+      { op: 'set_eligibility', skuCode, sellableStandalone: true, sellableInSubscription: admitted }];
   } else if (stage === 'withdraw') {
     publication.operations = [{ op: 'set_sku_lifecycle', skuCode, expectedState: 'active', state: 'withdrawn' }];
   } else if (stage === 'restore') {
@@ -99,6 +107,7 @@ export function readProductForm(definition: CatalogProductTypeDefinition, record
     }
     const op = publication.operations[0];
     const stage = op?.op === 'create_product' ? 'release' : op?.op === 'create_sku' ? 'add'
+      : op?.op === 'set_offer_membership' ? op.admitted ? 'subscribe' : 'remove_recurring'
       : op?.op === 'restore_sku' ? 'restore' : op?.op === 'set_sku_lifecycle' && op.state === 'withdrawn' ? 'withdraw'
       : op?.op === 'set_sku_metadata' ? publication.kind === 'compensation' ? 'compensate' : 'edit' : 'activate';
     const target = op && 'skuCode' in op ? skus.find(row => row.fields.sku === op.skuCode) : skus[0];
@@ -160,7 +169,13 @@ export async function successorDraft(definition: CatalogProductTypeDefinition, r
   } else {
     sku = change.sku;
     const target = fields.find(row => row.sku === sku);
-    const state = items.find(row => row.facts.code === sku)?.facts.lifecycleState;
+    const current = items.find(row => row.facts.code === sku)?.facts;
+    const state = current?.lifecycleState;
+    if (change.kind === 'subscribe' || change.kind === 'remove_recurring') {
+      const bound = current?.memberships.some(row => row.offerVersion === recurringTemplateVersion && row.admitted);
+      if (!current?.sellableStandalone || (change.kind === 'subscribe' ? current.sellableInSubscription : !bound))
+        return refused('catalog_lifecycle_state_conflict');
+    }
     if (!target || state !== (change.kind === 'restore' ? 'withdrawn' : 'active')) return refused('catalog_lifecycle_state_conflict');
     if (change.kind === 'withdraw' && !items.some(({ facts }) => facts.code !== sku && facts.lifecycleState === 'active'))
       return refused('catalog_lifecycle_last_active_child');
