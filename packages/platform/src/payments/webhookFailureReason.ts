@@ -87,6 +87,7 @@ const REASONS = new Set([
   "subscription_webhook_dunning_attempt_lookup_failed", "subscription_webhook_dunning_attempt_unattributed",
   "subscription_webhook_dunning_rpc_unavailable", "supabase_query_failed", "tpay_method_ref_upsert_failed", "tpay_webhook_lookup_failed",
   "tpay_webhook_lookup_invalid",
+  "payment_method_ref_link_invalid_input", "payment_method_ref_link_not_active", "payment_method_ref_subscription_not_found",
   "subscription_confirm_invalid_status", "subscription_webhook_dunning_failed",
   "subscription_dunning_case_already_recovered", "subscription_dunning_client_not_found", "subscription_dunning_cycle_mismatch",
   "subscription_dunning_invalid_input", "subscription_dunning_order_mismatch", "subscription_dunning_payment_intent_mismatch",

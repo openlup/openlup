@@ -32,10 +32,13 @@ function fixture(options: Partial<IngressInput> & { evidence?: VerifiedPaymentEv
     }, operationalEvents: recorded, ...rest });
   return { recorded, receive: () => ingress.receive(input) };
 }
+const source = (file: string) => readFileSync(new URL(`../../../../${file}`, import.meta.url), "utf8");
+const MANAGED_ADAPTERS = ["paymentWebhook", "paymentMethodLifecycle", "paymentWebhookGateway", "tpaySubscriptionActivation", "tpayMandateResolution",
+  "methodUpdateRetry", "paidEmailOutboxScope", "dunningEventAttempt"].map(name => `server/adapters/supabase/payment/${name}.ts`);
 const failWith = (error: unknown) => async (): Promise<never> => { throw error; };
 const applyFails = (error: unknown) => fixture({ control: { applyPaymentResult: failWith(error) } });
 const failureEvent = (details: Record<string, unknown>) => ({ name: "provider_payment_webhook_failed", domain: "payment", surface: "webhook",
-  details: { provider: "provider-a", eventType: "payment.succeeded", stage: "result_apply", ...details } });
+  details: { eventType: "payment.succeeded", stage: "result_apply", ...details } });
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -182,12 +185,11 @@ describe("a verified webhook that ends in the generic 503", () => {
     }
   });
 
-  it("omits a provider value that is not a plain key", async () => {
-    for (const provider of ["buyer@example.test", "Card Provider", "a".repeat(33)]) {
-      const f = fixture({ provider, evidence: { ...money, provider }, control: { applyPaymentResult: failWith(new Error("x")) } });
-      expect(await f.receive()).toEqual(FAILED);
-      expect(f.recorded.mock.calls[0][0].details.provider).toBeNull();
-    }
+  it("carries no configured name", async () => {
+    const provider = "customer-alice";
+    const f = fixture({ provider, evidence: { ...money, provider }, control: { applyPaymentResult: failWith(new Error("x")) } });
+    expect(await f.receive()).toEqual(FAILED);
+    expect(JSON.stringify(f.recorded.mock.calls)).not.toContain(provider);
   });
 
   it("prefers the raised code to its SQLSTATE class", async () => {
@@ -262,14 +264,11 @@ describe("a verified webhook that ends in the generic 503", () => {
   });
 
   it.each([
-    ["native", "db/platform/migrations/", "payment_decline_notice_timing_policy_invalid", ["payment_provider_event_ingest",
-      "payment_provider_result_apply", "payment_control_mark_setup_event_processed", "payment_method_ref_upsert", "payment_method_ref_deactivate"]],
-    ["managed", "supabase/migrations/", "tpay_alias_guard_subscription_mismatch", ["commerce_payment_control_ingest_event",
-      "commerce_payment_control_apply_result", "commerce_payment_control_mark_setup_event_processed",
-      "commerce_payment_method_ref_upsert", "commerce_tpay_alias_method_ref_upsert_guarded",
-      "commerce_webhook_confirm_subscription_from_intent", "subscription_recover_paid_activation_with_card",
-      "subscription_try_schedule_recovery_retry", "subscription_open_dunning_from_failed_payment_result"]],
-  ] as const)("knows every fixed code the %s webhook SQL and the functions it calls can raise", async (_rail, path, known, roots) => {
+    ["native", "db/platform/migrations/", "payment_decline_notice_timing_policy_invalid", ["payment_provider_result_apply"],
+      ["postgresProviderRail", "postgresProviderWebhook", "postgresPaymentMethods"].map(name => `packages/platform/src/payments/${name}.ts`)],
+    ["managed", "supabase/migrations/", "tpay_alias_guard_subscription_mismatch", ["commerce_payment_method_ref_link_subscription_mirror"],
+      [...MANAGED_ADAPTERS, "server/shared/applyPaymentResultRpc.ts"]],
+  ] as const)("knows every fixed code the %s webhook SQL and the functions it calls can raise", async (_rail, path, known, required, callers) => {
     const directory = new URL(`../../../../${path}`, import.meta.url);
     const bodies = new Map<string, string[]>();
     for (const file of readdirSync(directory).filter(name => name.endsWith(".sql"))) {
@@ -278,7 +277,10 @@ describe("a verified webhook that ends in the generic 503", () => {
         bodies.set(name, [...bodies.get(name) ?? [], body]);
       }
     }
-    expect(roots.filter(name => !bodies.has(name))).toEqual([]);
+    // The callers name their SQL functions, so a newly called function is covered without editing this test.
+    const roots = new Set<string>([...required, ...callers.flatMap(file => source(file).match(/\w+/gu) ?? []).filter(name => bodies.has(name))]);
+    expect(required.filter(name => !bodies.has(name))).toEqual([]);
+    expect(roots.size).toBeGreaterThan(4);
     const reached = new Set<string>(roots), raised = new Set<string>();
     for (const name of reached) {
       for (const body of bodies.get(name) ?? []) {
@@ -308,14 +310,18 @@ describe("a verified webhook that ends in the generic 503", () => {
     }
   });
 
+  it("keeps the database error attached wherever a managed adapter wraps one", () => {
+    const wrapped = MANAGED_ADAPTERS.flatMap(file => source(file).split("\n").filter(line => /if \(error\) throw .*new Error\(/u.test(line)));
+    expect(wrapped.length).toBeGreaterThan(10);
+    expect(wrapped.filter(line => !line.includes("{ cause: error }"))).toEqual([]);
+  });
+
   it("knows the fixed codes of a group-bound method and the supplied webhook adapters", async () => {
     const codes = ["subscription_group_method_bound"];
-    for (const file of ["packages/platform/src/payments/postgresProviderControl.ts", ...["paymentMethodLifecycle", "paymentWebhookGateway",
-      "tpaySubscriptionActivation", "methodUpdateRetry", "paidEmailOutboxScope", "dunningEventAttempt"].map(name => `server/adapters/supabase/payment/${name}.ts`)]) {
-      const found = [...readFileSync(new URL(`../../../../${file}`, import.meta.url), "utf8").matchAll(/new Error\("([a-z_]+)"[,)]/gu)];
-      expect(found.length, file).toBeGreaterThan(0);
-      codes.push(...found.map(match => match[1]));
+    for (const file of ["packages/platform/src/payments/postgresProviderControl.ts", ...MANAGED_ADAPTERS]) {
+      codes.push(...[...source(file).matchAll(/new Error\("([a-z_]+)"[,)]/gu)].map(match => match[1]));
     }
+    expect(codes).toContain("commerce_webhook_confirm_failed");
     for (const code of codes) {
       const f = applyFails(new Error(code));
       if ((await f.receive()).status === 503) expect(f.recorded.mock.calls[0][0].details.reason).toBe(code);
@@ -363,7 +369,7 @@ describe("the composed PostgreSQL rail", () => {
     const subject = rail(receipt, applied);
     expect(await subject.ingress.receive(input)).toEqual(FAILED);
     expect(await subject.ingress.receive(input)).toEqual(FAILED);
-    const line = ["provider_payment_webhook_failed", JSON.stringify({ provider: "custom_psp",
+    const line = ["provider_payment_webhook_failed", JSON.stringify({
       eventType: "payment.succeeded", stage: "result_apply", reason: "tax_transaction_commit_failed:tax_reference_conflict" })];
     expect(written.mock.calls).toEqual([line, line]);
     expect(applied).toEqual(Array(2).fill("provider-webhook:custom_psp:event-1:apply"));

@@ -110,7 +110,7 @@ including the PostgreSQL rail and the starter, writes it to the server error log
 
 | Field | Meaning |
 | --- | --- |
-| `provider`, `eventType` | Which provider and normalized event failed. `provider` is `null` unless it is a plain lowercase key of at most 32 characters. `eventType` is `null` when it failed before the event was normalized. |
+| `eventType` | Which normalized event failed, or `null` when it failed before the event was normalized. |
 | `stage` | The step that failed, for example `event_ingest`, `result_apply` or `after_processed`. |
 | `reason` | A fixed code, for example `tax_transaction_commit_failed:tax_reference_conflict` or `database_unavailable`. |
 
@@ -119,7 +119,9 @@ wraps a database error, attach the original as `cause` so that it can be named.
 `unclassified` means any other error, including one from your own code. Use
 `stage` to find the step, then repeat the delivery in a development environment
 with logging in your own code for that step. The event never carries the error
-text, an event or payment identifier, or customer data. After you fix the cause,
+text, an event or payment identifier, a configured name or customer data. If you
+run several providers, give each ingress its own recorder to tell them apart.
+After you fix the cause,
 have the provider deliver the event again and check that the delivery returns 200.
 
 When the order is cancelled or expired, the same owner retains a verified late
