@@ -56,9 +56,15 @@ const shipmentUnavailable = () => refused('starter_shipment_review_unavailable')
 const pageSize = 100;
 type Cursor = { decided: boolean; requestedAt: string; requestId: string };
 
+// The operator reviews one agreement's current date requests. Match the stored
+// cycle at full precision, including on submissions from an older drawer.
+const dateRequest = `(r.kind='shipment' AND r.topic='date' AND EXISTS (
+  SELECT FROM public.subscriptions s WHERE s.id=r.entity_id AND s.client_id=r.client_id
+    AND s.status='active' AND s.next_cycle_at=r.next_cycle_at::timestamptz))`;
+
 // Keyset order: pending first, then newest first, with the id breaking timestamp ties.
 // Only a paged (operator) list returns a cursor; customer replies keep next null.
-async function receipts(db: PoolClient, customer: string | null, id?: string, page?: { after?: Cursor | undefined }, target?: Target) {
+async function receipts(db: PoolClient, customer: string | null, id?: string, page?: { after?: Cursor | undefined; dateFor?: string | undefined }, target?: Target) {
   const after = page?.after;
   const rows = (await db.query(`SELECT * FROM (SELECT r.id AS "requestId", r.kind, r.entity_id AS "entityId", r.topic, r.next_cycle_at, r.suggested_at,
     CASE WHEN $1::uuid IS NULL AND r.kind='invoice' THEN (
@@ -71,13 +77,14 @@ async function receipts(db: PoolClient, customer: string | null, id?: string, pa
     FROM ${requestRows} r LEFT JOIN public.customer_support_receipts() d
       ON d.client_id=r.client_id AND d.entity_id=r.id AND d.kind IN ('forwarded','declined')
     WHERE ($1::uuid IS NULL OR r.client_id=$1) AND ($2::uuid IS NULL OR r.id=$2)
+      AND ($8::uuid IS NULL OR (r.entity_id=$8 AND ${dateRequest}))
       AND ($6::uuid IS NULL OR (r.entity_id=$6 AND r.next_cycle_at::timestamptz=$7::timestamptz))) q
     WHERE $3::boolean IS NULL OR q.decided > $3
       OR (q.decided = $3 AND (q.occurred_at < $4::timestamptz
         OR (q.occurred_at = $4::timestamptz AND q."requestId" < $5::uuid)))
     ORDER BY q.decided, q.occurred_at DESC, q."requestId" DESC LIMIT ${pageSize + 1}`,
   [customer, id ?? null, after?.decided ?? null, after?.requestedAt ?? null, after?.requestId ?? null,
-    target?.subscriptionId ?? null, target?.nextCycleAt ?? null])).rows;
+    target?.subscriptionId ?? null, target?.nextCycleAt ?? null, page?.dateFor ?? null])).rows;
   if (id && !rows.length) return refused('starter_support_not_found');
   const shown = rows.slice(0, pageSize), last = shown.at(-1);
   const next = page && rows.length > pageSize && last
@@ -145,7 +152,7 @@ export function operatorSupport(pool: Pool, authorize: (context: ActionContext) 
     const parsed = operatorSupportInput.safeParse(payload);
     if (!parsed.success) return refused('starter_input_invalid');
     const input = parsed.data;
-    if (input.action === 'list') return transaction(pool, db => receipts(db, null, input.requestId, { after: input.after }));
+    if (input.action === 'list') return transaction(pool, db => receipts(db, null, input.requestId, { after: input.after, dateFor: input.dateFor }));
     const { action, requestId } = input;
     const suggestedAt = action === 'forwarded' ? input.suggestedAt : undefined;
     return transaction(pool, async db => {
@@ -153,7 +160,7 @@ export function operatorSupport(pool: Pool, authorize: (context: ActionContext) 
       const row = (await db.query(`SELECT r.client_id, c.principal_id, r.kind, r.entity_id, r.next_cycle_at, r.topic, r.suggested_at, d.kind AS outcome
         FROM ${requestRows} r JOIN public.clients c ON c.id=r.client_id
         LEFT JOIN public.customer_support_receipts() d ON d.client_id=r.client_id AND d.entity_id=r.id AND d.kind IN ('forwarded','declined')
-        WHERE r.id=$1`, [requestId])).rows[0];
+        WHERE r.id=$1 AND ($2::uuid IS NULL OR (r.entity_id=$2 AND ${dateRequest}))`, [requestId, input.dateFor])).rows[0];
       if (!row?.principal_id) return refused('starter_support_not_found');
       if (row.outcome && (row.outcome !== action || (row.suggested_at ?? undefined) !== suggestedAt)) return conflict();
       if (suggestedAt && (row.kind !== 'shipment' || row.topic !== 'date')) return refused('starter_input_invalid');

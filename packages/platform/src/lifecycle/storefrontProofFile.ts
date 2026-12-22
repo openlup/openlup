@@ -38,6 +38,7 @@ export type StorefrontProofFile = {
     address_line1?: string;
     address_line2?: string;
     city?: string;
+    address_region?: string;
     postal_code?: string;
     email?: never;
   };

@@ -773,6 +773,7 @@ export type StorefrontProofFile = {
         address_line1?: string;
         address_line2?: string;
         city?: string;
+        address_region?: string;
         postal_code?: string;
         email?: never;
     };
@@ -1581,6 +1582,7 @@ export declare const proofFileSchema: z.ZodObject<{
         address_line1: z.ZodOptional<z.ZodString>;
         address_line2: z.ZodOptional<z.ZodString>;
         city: z.ZodOptional<z.ZodString>;
+        address_region: z.ZodOptional<z.ZodString>;
         postal_code: z.ZodOptional<z.ZodString>;
         email: z.ZodOptional<z.ZodNever>;
     }, z.core.$loose>>;

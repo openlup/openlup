@@ -157,6 +157,7 @@ export type StoreDoubleSwitches = {
   readonly fields?: Readonly<Record<string, FieldKind>>;
   /** Contact, then delivery, then a review with the consent and submit controls. */
   readonly steppedCheckout?: boolean;
+  readonly regionField?: boolean;
 };
 
 /** How a buyer field on the double's checkout differs from a plain input (see `StoreDoubleSwitches.fields`). */
@@ -168,7 +169,7 @@ export const ALL_OUTCOMES = ["activation_pending", "declined", "pending", "settl
 type View = "blank" | "cart" | "checkout" | "awaiting_payment" | "details_changed" | PaymentView;
 type PaymentView = "paying" | "awaiting_authority" | "declined" | "paid" | "paid_pending_activation";
 type PaymentStatus = "open" | "pending" | "declined" | "settled" | "activation_pending";
-type Order = { email: string; key: string; payable: boolean; hold: boolean; firstName: string };
+type Order = { email: string; key: string; payable: boolean; hold: boolean; buyerDetails: string };
 type Payment = { email: string; status: PaymentStatus };
 type Target = Parameters<PageHandle["find"]>[0];
 type Decide = Parameters<PageHandle["intercept"]>[0];
@@ -211,7 +212,7 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
   const calls: string[] = [];
   const keysSent: string[] = [];
   const withheld = new Map<string, number>();
-  const orders: Order[] = [{ email: OTHER_BUYER, key: "seed", payable: true, hold: true, firstName: "Seed" }];
+  const orders: Order[] = [{ email: OTHER_BUYER, key: "seed", payable: true, hold: true, buyerDetails: "Seed" }];
   const payments: Payment[] = [];
   const produced: [string, string][] = [];
   const answers = new Map<string, number>();
@@ -288,7 +289,7 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
     return `key-${keyCount}-d1c3a9`;
   };
 
-  const serve = async (method: string, path: string, key: string | null, email: string, click: number, firstName: string): Promise<string> => {
+  const serve = async (method: string, path: string, key: string | null, email: string, click: number, buyerDetails: string): Promise<string> => {
     if (switches.async === true) await new Promise<void>((resolve) => queue.push(resolve));
     if (method === "POST" && path === "/api/payments") {
       payments.push({ email, status: "open" });
@@ -300,21 +301,21 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
       const first = answers.get(key);
       if (first !== undefined) {
         const order = orders[first]!;
-        if (order.firstName !== firstName) {
+        if (order.buyerDetails !== buyerDetails) {
           const inPlace = switches.updateInPlace === true || (switches.updateInPlaceForControl === true && email.endsWith("-control@example.test"));
           if (!inPlace) return "refused";
-          order.firstName = firstName;
+          order.buyerDetails = buyerDetails;
           return "updated";
         }
-        if (switches.holdOnReplay === true) orders.push({ email, key, payable: false, hold: true, firstName });
-        if (switches.secondPayableOrder === true) orders.push({ email, key, payable: true, hold: true, firstName });
+        if (switches.holdOnReplay === true) orders.push({ email, key, payable: false, hold: true, buyerDetails });
+        if (switches.secondPayableOrder === true) orders.push({ email, key, payable: true, hold: true, buyerDetails });
         return "replayed";
       }
       answers.set(key, orders.length);
-      orders.push({ email, key, payable: true, hold: true, firstName });
+      orders.push({ email, key, payable: true, hold: true, buyerDetails });
       attempts.set(email, (attempts.get(email) ?? 0) + (switches.twoAttempts === true ? 2 : 0));
       captures.set(email, (captures.get(email) ?? 0) + (switches.doubleCapture === true ? 2 : 0));
-      if (switches.createsForOtherBuyer === true) orders.push({ email: OTHER_BUYER, key: `${key}-other`, payable: true, hold: false, firstName });
+      if (switches.createsForOtherBuyer === true) orders.push({ email: OTHER_BUYER, key: `${key}-other`, payable: true, hold: false, buyerDetails });
       if (switches.otherBuyerPays === true && orders[0]!.payable) orders[0]!.payable = false;
       return "created";
     }
@@ -324,7 +325,8 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
   /** Sends one request through the installed interceptor; resolves the server's answer, or `null` when the page received none. */
   const send = async (method: string, path: string, key: string | null, click = 0): Promise<string | null> => {
     const email = buyer();
-    const firstName = typeof fields.first_name === "string" ? fields.first_name : "";
+    // Both fields can be edited between submissions with the same idempotency key.
+    const buyerDetails = JSON.stringify([fields.first_name ?? "", fields.address_region]);
     if (key !== null) keysSent.push(key);
     if (method === "POST" && path === "/api/orders") events.push("create:start");
     const decision = decide === null ? "pass" : await decide({ method, path, header: (name) => name === "idempotency-key" ? key : null });
@@ -333,7 +335,7 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
       firstCreateDropped = true;
       return null;
     }
-    const answer = await serve(method, path, key, email, click, firstName);
+    const answer = await serve(method, path, key, email, click, buyerDetails);
     if (decision === "withhold") {
       if (method === "POST" && path === "/api/orders") withheld.set(email, (withheld.get(email) ?? 0) + 1);
       return null;
@@ -423,9 +425,9 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
     if (view === "checkout") {
       if (!switches.steppedCheckout || checkoutStep === "review") shown.set("action:place_order", true);
       else shown.set(checkoutStep === "contact" ? "action:enter_delivery" : "action:review_order", true);
-      for (const field of FIELDS) {
+      for (const field of switches.regionField ? [...FIELDS, "address_region"] : FIELDS) {
         if (switches.fields?.[field] === "absent" || removed.has(field)) continue;
-        const group = field === "terms_accepted" ? "review" : ["address_line1", "city", "postal_code"].includes(field) ? "delivery" : "contact";
+        const group = field === "terms_accepted" ? "review" : ["address_line1", "city", "postal_code", "address_region"].includes(field) ? "delivery" : "contact";
         const active = !switches.steppedCheckout || group === checkoutStep;
         shown.set(`field:${field}`, active && switches.fields?.[field] !== "hidden");
       }

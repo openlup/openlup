@@ -14,7 +14,7 @@ import type { PostgresContactClientRegistrar } from '@openlup/platform/identity'
 import { createPostgresCheckoutRateLimit, createCheckoutAttemptBindings, admitCheckoutAttempt, admitCheckoutReplay, type CheckoutRateLimit } from './checkout-attempts.ts';
 import { installedAcquisitionPredecessors, hasOriginalCardReview, paidOrderState, createInitialPurchaseActivation, createAcquisitionRenewalBinding, type AcquisitionPredecessors, type AcquisitionRenewalBinding } from './acquisition-predecessors.ts';
 import { createNativeQuoteService, governedCheckoutRefusal, isInclusiveQuoteSnapshot, quoteDiagnostic, type QuoteDiagnosticSink, quoteFailure } from './quote-composition.ts';
-import { referenceCardProvider, matchesMixedPaymentScope, mixedPaymentScope, validateSubdivisionCode, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
+import { declaredMixedChannel, offlineCardProvider, referenceCardProvider, matchesMixedPaymentScope, mixedPaymentScope, validateSubdivisionCode, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import { createPostgresDestinationPort } from '@openlup/platform/commerce/server/destinations';
@@ -31,7 +31,7 @@ import { createPostgresSandboxPaymentSimulator, type PostgresProviderPaymentRail
 import { recordPendingTaxTransaction } from './tax-transactions.ts';
 import { ACQUISITION_TERMS_CAPABILITY, type CreateQuoteResponse } from '@openlup/platform/pricing';
 import { unsupportedSelection, type ApplicationBindings, type ActionContext } from './bindings.ts';
-import { bindCatalogueOffers, checkoutOfferContext, parseCheckoutCart, isRecord, matchesExpectedTotal, type ExpectedTotal } from '../shared/offer.ts';
+import { bindCatalogueOffers, checkoutOfferContext, parseCheckoutCart, selectionPaymentRestriction, isRecord, matchesExpectedTotal, type ExpectedTotal } from '../shared/offer.ts';
 import { catalogAdmissionRefusal, generateCheckoutRecoveryToken } from '@openlup/platform/commerce/server';
 import { readCheckoutGuidance } from './checkout-recovery.ts';
 import type { PurchaseRecovery } from './checkout-recovery.ts';
@@ -206,7 +206,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
   let attemptBindings: ReturnType<typeof createCheckoutAttemptBindings> | undefined;
   const channelKey = quoteOptions.channelKey ?? quoteOptions.paymentRail?.provider ?? 'sandbox';
   const paymentRail = quoteOptions.paymentRail;
-  const offlineCard = quoteOptions.offlineMixedCard === true && channelKey === 'card_gateway'
+  const offlineCard = quoteOptions.offlineMixedCard === true && channelKey === offlineCardProvider
     && paymentRail?.provider === channelKey && paymentRail.mode === 'test'
     && paymentRail.adapter.capabilities.unattended === 'supported' && paymentRail.adapter.capabilities.readback === 'supported';
   const stripeReady = (config: ActionContext['config'], context: Record<string, unknown> = {
@@ -217,7 +217,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
   const matchesReceipt = (order: Receipt, config: ActionContext['config']) => {
     const channel = order.selection_channel;
     if (channel === referenceCardProvider) return stripeReady(config, { ...order.snapshot.quote.context });
-    return channel === 'card_gateway' ? offlineCard : !channel || quoteOptions.sandboxWrites;
+    return channel === offlineCardProvider ? offlineCard : !channel || quoteOptions.sandboxWrites;
   };
   const receiptRail = (order: Receipt, config: ActionContext['config']) =>
     order.selection_channel === 'sandbox' || !matchesReceipt(order, config) ? undefined : paymentRail;
@@ -415,11 +415,10 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       } else {
         if (requireAlignment && !await automaticAlignmentEnabled(draftSession)) return refused('purchase_mode_unavailable');
         if (offer.selection) {
-          if (context.config.offer.purchaseSelectionVersion !== 2) return refused('purchase_mode_unavailable');
+          if (selectionPaymentRestriction(context.config, quoteOptions.sandboxWrites)) return refused('purchase_mode_unavailable');
           if (context.config.purchase.taxBasis === 'tax_exclusive') {
-            const tax = context.config.purchase.taxExclusive;
-            if (!quoteOptions.keyring || !quoteOptions.exclusiveTax || tax?.mode !== 'test'
-              || tax.channelKey !== channelKey || tax.providerKey !== channelKey) return refused('purchase_mode_unavailable');
+            if (!quoteOptions.keyring || !quoteOptions.exclusiveTax
+              || declaredMixedChannel(context.config) !== channelKey) return refused('purchase_mode_unavailable');
             if (channelKey === referenceCardProvider) {
               if (!stripeReady(context.config) || !await stripeInstalled(draftSession)) return refused('purchase_mode_unavailable');
             } else {
@@ -428,7 +427,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
                 "SELECT to_regprocedure('public.commerce_checkout_us_mixed_v1(jsonb,uuid)') IS NOT NULL AS installed");
               if (!schema?.installed) return refused('purchase_mode_unavailable');
             }
-          } else if (!quoteOptions.sandboxWrites) return refused('purchase_mode_unavailable');
+          }
         }
         const unsupported = unsupportedSelection(payload);
         if (unsupported) return unsupported;

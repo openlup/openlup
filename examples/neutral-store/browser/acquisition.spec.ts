@@ -670,6 +670,19 @@ test('releases, prices and activates a saved SKU from the operator panel', async
       cart: { schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null, lines: [{ sku: large, quantity: 1 }] } };
     const review = await call(page, 'offer.validate', pending);
     expect(review).toMatchObject({ ok: true, value: { subtotalMinor: amount } });
+    // Keep this storefront document open while the other operator changes the price.
+    await page.goto(routes.catalog[locale]);
+    const listing = page.locator(`a[href="${productPath(slug, locale)}?sku=${encodeURIComponent(large)}"]`);
+    const listedPrice = listing.locator('xpath=ancestor::article').locator('.price');
+    const money = new Intl.NumberFormat(locale, { style: 'currency', currency: config.market.currency });
+    await expect(listedPrice).toHaveText(money.format(amount / 100));
+    const documentStart = await page.evaluate(() => performance.timeOrigin);
+    await listing.click();
+    const detail = page.locator('.product-detail');
+    const recurringPrice = detail.locator('[data-openlup-value="recurring_total"]');
+    const owned = Boolean(readClientUnit());
+    await expect(detail).toContainText(large);
+    if (owned) await expect(recurringPrice).toHaveText(money.format(6170 / 100));
     await button(panel, /Change price|Zmień cenę/u).filter({ hasText: large }).click();
     const card = panel.locator('[data-price-review]');
     await card.locator('[name=unitPriceMinor]').fill(String(changed));
@@ -722,6 +735,13 @@ test('releases, prices and activates a saved SKU from the operator panel', async
       await retry.click();
       await expect(card).toContainText(/Price updated|Cena zmieniona/u);
     } finally { await shiftAgreement(-1); }
+    await page.locator(`header a[href="${routes.catalog[locale]}"]`).click();
+    await expect(listedPrice).toHaveText(money.format(changed / 100));
+    await listing.click();
+    await expect(detail).toContainText(large);
+    await expect(detail.locator('.price')).toHaveText(money.format(changed / 100));
+    if (owned) await expect(recurringPrice).toHaveText(money.format(6550 / 100));
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
     expect(await call(page, 'checkout.create', { ...pending, quoteAcceptance: review.value.quoteAcceptance,
       expectedTotal: review.value.expectedTotal })).toMatchObject({ ok: false, code: 'starter_quote_price_changed' });
     expect(await quote(large)).toMatchObject({ ok: true, value: { subtotalMinor: changed } });
@@ -1473,11 +1493,20 @@ for (const locale of market.locales) {
     const status = isPolish(locale) ? 'Obsługa przekazała' : 'Staff forwarded';
     try {
       await portalOperator(staff, locale);
-      await staff.getByTestId('admin-tab-privacy').click();
-      const queue = staff.locator('[data-support-queue]');
-      await queue.getByRole('textbox', { name: isPolish(locale) ? 'Numer zgłoszenia' : 'Request reference', exact: true }).fill(reference);
-      await queue.getByRole('button', { name: isPolish(locale) ? 'Szukaj lub odśwież' : 'Find or refresh' }).click();
-      const request = queue.locator('li').filter({ hasText: reference });
+      await staff.getByTestId('admin-tab-customers').click();
+      const search = staff.getByTestId('admin-customers-view').getByRole('searchbox');
+      await search.fill(f.email);
+      await search.press('Enter');
+      await staff.getByTestId('inspect-customer-' + f.clientId).click();
+      const drawer = staff.getByTestId('admin-customer-drawer');
+      const dateRequests = (id: string) => drawer.locator('[data-agreement="' + id + '"]').getByRole('button', {
+        name: isPolish(locale) ? 'Prośby o zmianę terminu' : 'Shipment date requests',
+      });
+      await dateRequests(sibling.subscriptionId).click();
+      await expect(drawer.locator('[data-support-queue]')).toContainText(isPolish(locale) ? 'Brak próśb' : 'No date requests');
+      expect((await call(staff, 'operator.support', { action: 'declined', requestId: reference, dateFor: sibling.subscriptionId })).ok).toBe(false);
+      await dateRequests(f.subscriptionId).click();
+      const request = drawer.locator('[data-support-queue] li').filter({ hasText: reference });
       await expect(request).toContainText(f.subscriptionId);
       const target = new Date(Date.now() + 40 * 86400000).toISOString().slice(0, 10);
       await request.locator('input[type=date]').fill(target);
@@ -2015,6 +2044,24 @@ test('operator escalation uses configured recipients and narrow captured fields'
     const customer = page.locator('form').filter({ has: page.locator('[name=customerRef]') }).filter({ hasNot: page.locator('[name=caseRef]') }).last();
     await customer.locator('[name=customerRef]').fill(f.clientId); await customer.getByRole('button', { name: copy[market.defaultLocale].read, exact: true }).click();
     await expect(customer.locator('.action-result')).toContainText(String(obligation.caseId));
+    const pl = isPolish(market.defaultLocale), dunning = page.getByTestId('admin-dunning-view');
+    await page.getByTestId('admin-tab-dunning').click();
+    const link = dunning.locator('li').filter({ hasText: obligation.operationId })
+      .getByRole('link', { name: pl ? 'Otwórz sprawę płatności' : 'Open payment case' });
+    await owner.query('UPDATE public.platform_communication_operators SET active=false WHERE principal_id=$1', [operator]);
+    await link.click();
+    await expect(dunning.getByRole('alert')).toContainText(pl ? 'uprawnienia' : 'access');
+    await owner.query('UPDATE public.platform_communication_operators SET active=true WHERE principal_id=$1', [operator]);
+    await page.reload();
+    await expect(dunning).toContainText(String(obligation.caseId));
+    const issue = dunning.getByRole('button', { name: pl ? 'Zleć wysłanie linku' : 'Queue recovery link' });
+    await issue.click();
+    await expect(dunning).toContainText(pl ? 'Link już istnieje' : 'A link already exists');
+    await page.reload();
+    await expect(dunning).toContainText(pl ? 'Link już istnieje' : 'A link already exists');
+    await expect(issue).toHaveCount(0);
+    expect((await owner.query("SELECT id FROM public.subscription_dunning_notifications WHERE case_id=$1 AND notification_kind='payment_recovery'",
+      [obligation.caseId])).rows).toHaveLength(1);
     const list = await recipients.listNotificationRecipients({ notification_type: 'commerce_payment_critical' });
     await recipients.updateNotificationRecipient({ recipientId: list.recipients[0]!.id, active: false });
     const second = await purchase(page), next = await failedRenewal(second); await runCare(market.defaultLocale);
@@ -2381,7 +2428,7 @@ for (const locale of market.locales) {
           await expect(card(session).locator('time').first()).toHaveAttribute('datetime', due);
           await card(session).locator('summary').click();
           await expect(card(session).locator('details time')).toHaveAttribute('datetime', due);
-          await expect(card(session).getByRole('listitem').filter({ hasText: pl ? 'Przyjmij' : 'Accept' })).toHaveCount(1);
+          await expect(card(session).getByRole('listitem').filter({ hasText: pl ? 'Przyjęcie przez' : 'Accepted by' })).toHaveCount(1);
         }
         const later = new Date(Date.parse(due) + 3_600_000).toISOString().slice(0, 16);
         await card(second).locator('[name=dueAt]').fill(later);
@@ -3328,7 +3375,19 @@ for (const locale of market.locales) {
       await expect(queue.getByRole('status')).toHaveText('return_stock_owner_required');
       await row.getByRole('link', { name: returnRef, exact: true }).click();
       await expect(row.locator('[data-refund-decision]')).toHaveAttribute('data-refund-decision', 'review');
+      await expect(row).toContainText(isPolish(locale) ? 'Stan przy odbiorze · brak potwierdzenia' : 'Condition at receipt · unknown');
+      // The unbound sandbox cannot read the condition. Exercise a connected reader's wire result on reload.
+      await stubFirst(operator, '**/api/actions/operator.returnInspect', async route => {
+        const response = await route.fetch();
+        const json = await response.json();
+        json.value.review.receivedCondition = receipt.receivedCondition;
+        await route.fulfill({ response, json });
+      });
+      await operator.reload();
+      await expect(row).toContainText(isPolish(locale) ? 'Stan przy odbiorze · Otwarty' : 'Condition at receipt · Opened');
       await expect(row.locator('[data-paid-position]')).toHaveCount(1);
+      await expect(row.locator('[data-paid-position]')).toContainText('boxed · PAIR #1');
+      await expect(row).toContainText(sku + ' × 1 · ' + boxed);
       await expect(row).toContainText('refund:' + returnRef);
       await expect(row).not.toContainText(loose);
     } finally { await operator.close(); }
@@ -3555,6 +3614,10 @@ for (const locale of market.locales) {
       await card(lead).getByRole('button', { name: pl ? 'Przekaż' : 'Transfer' }).click();
       await expect(card(lead)).toContainText((pl ? 'przyjęcia przez ' : 'accepted by ') + email(colleagueId));
       await colleague.goto(lead.url());
+      await lead.goto(target);
+      await expect(detail).toContainText((pl ? 'Opiekun ' : 'Owner ') + leadId);
+      await expect(detail).toContainText((pl ? 'Proponowany odbiorca ' : 'Proposed recipient ') + colleagueId);
+      await detail.getByRole('link', { name: pl ? 'Otwórz sprawę refundacji' : 'Open refund case' }).click();
       await expect(card(colleague)).toContainText(responsible(leadId));
       await card(colleague).getByRole('button', { name: pl ? 'Przyjmij' : 'Accept', exact: true }).click();
       await expect(card(colleague)).toContainText(responsible(colleagueId));
@@ -3563,9 +3626,26 @@ for (const locale of market.locales) {
       await expect(card(lead).locator('time').first()).toHaveAttribute('datetime', due);
       await card(lead).locator('summary').click();
       await expect(card(lead).locator('details time')).toHaveAttribute('datetime', due);
-      await expect(card(lead).getByRole('listitem').filter({ hasText: pl ? 'Przyjmij' : 'Accept' })).toHaveCount(1);
+      const history = card(lead).getByRole('listitem');
+      await expect(history.filter({ hasText: pl ? 'Proponowany odbiorca' : 'Proposed recipient' })).toContainText(
+        (pl ? 'Opiekun ' : 'Owner ') + email(leadId) + (pl ? ' · Proponowany odbiorca ' : ' · Proposed recipient ') + email(colleagueId));
+      const accepted = history.filter({ hasText: pl ? 'Przyjęcie przez' : 'Accepted by' });
+      await expect(accepted).toContainText((pl ? 'Poprzedni opiekun ' : 'Previous owner ') + email(leadId)
+        + (pl ? ' · Przyjęcie przez ' : ' · Accepted by ') + email(colleagueId));
+      await stubFirst(lead, '**/api/actions/operator.exceptionsList', async route => {
+        const response = await route.fetch();
+        const json = await response.json();
+        json.value.items[0].assignment.history.splice(1);
+        await route.fulfill({ response, json });
+      });
+      await lead.reload();
+      await card(lead).locator('summary').click();
+      await expect(accepted).toContainText(pl ? 'Poprzedni opiekun nieznany' : 'Previous owner unknown');
+      await expect(accepted).not.toContainText(email(leadId));
       await card(lead).getByRole('link', { name: pl ? 'Sprawdź zatwierdzoną kwotę' : 'Check approved amount' }).click();
-      await expect(detail).toContainText(colleagueId);
+      await expect(detail).toContainText((pl ? 'Opiekun ' : 'Owner ') + colleagueId);
+      await expect(detail).not.toContainText(pl ? 'Proponowany odbiorca' : 'Proposed recipient');
+      await expect(detail).toContainText(due);
       await expect(detail).toContainText('50 ' + config.market.currency);
       await expect(detail.locator('[data-refund-decision]')).toHaveAttribute('data-refund-decision', 'review');
       expect((await runtime.query('SELECT public.payment_order_refunds(id) AS refunds,status FROM public.commerce_orders WHERE id=$1', [orderRef])).rows)
@@ -3641,7 +3721,7 @@ for (const locale of market.locales) {
     const root = (await owner.query("SELECT principal_id FROM public.platform_human_memberships WHERE membership_state='active' AND role='admin' AND principal_id<>$1 LIMIT 1", [principal])).rows[0].principal_id;
     const invitations = createDirectOperatorInvitationStore({ connectionString: material.ownerUrl });
     try { await invitations.remove({ actorPrincipalId: root, targetPrincipalId: principal }); } finally { await invitations.close(); }
-    for (const operation of decisions) expect((await call(page, operation, { returnRef: randomUUID() })).code).toBe('operator_required');
+    for (const operation of [...decisions, 'operator.returnInspect']) expect((await call(page, operation, { returnRef: randomUUID() })).code).toBe('operator_required');
     expect((await runtime.query('SELECT count(*)::int AS n FROM public.commerce_return_requests WHERE order_id=$1', [f.orderRef])).rows[0].n).toBe(0);
   });
 

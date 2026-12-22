@@ -176,25 +176,57 @@ async function recordedProject() {
     if (error.code !== 'ENOENT') throw error;
   }
 }
-async function lockProjectOperation() {
-  const lock = resolve(dirname(projectFile), '.compose-operation');
-  const pending = await mkdtemp(lock + '-');
+async function lockProjectOperation(project) {
+  const uid = process.getuid();
+  const busy = () => starterDiagnostic('starter_runtime_project_busy', undefined, {
+    fix: 'Wait for other lifecycle commands using this directory or Compose project to finish. If this persists, check lock ownership before retrying.',
+  });
+  async function checkDirectory(path) {
+    const state = await lstat(path);
+    if (!state.isDirectory() || state.uid !== uid || (state.mode & 0o777) !== 0o700) throw busy();
+  }
+  let lock = resolve(dirname(projectFile), '.compose-operation');
+  if (project !== undefined) {
+    // All clones on this host must agree even if HOME and TMPDIR differ.
+    const shared = join('/tmp', 'openlup-compose-' + uid);
+    try { await mkdir(shared, { mode: 0o700 }); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+    await checkDirectory(shared);
+    lock = join(shared, project);
+  }
+  // Pending names cannot be Compose projects, even during cleanup.
+  const prefix = join(dirname(lock), '.pending-');
+  const pending = await mkdtemp(prefix);
   // Publish only a complete lock. The unique owner entry lets one retry reclaim it.
-  const owner = process.pid + pending.slice(lock.length);
+  const owner = process.pid + '-' + pending.slice(prefix.length);
   await writeFile(resolve(pending, owner), '', { mode: 0o600 });
   async function release(name) {
-    await unlink(resolve(lock, name));
+    await checkDirectory(lock);
+    const path = resolve(lock, name);
+    const marker = await lstat(path);
+    if (!marker.isFile() || marker.uid !== uid || marker.nlink !== 1 || marker.size !== 0
+      || (marker.mode & 0o777) !== 0o600) throw busy();
+    await unlink(path);
     try { await rmdir(lock); }
     catch (error) { if (!['ENOENT', 'ENOTEMPTY'].includes(error.code)) throw error; }
   }
   try {
     while (true) {
-      try { await rename(pending, lock); return () => release(owner); }
-      catch (error) { if (!['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error; }
-      const [name] = await readdir(lock).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error));
-      if (!name) continue;
-      const pid = Number(/^([0-9]+)-[a-zA-Z0-9]+$/u.exec(name)?.[1]);
-      if (!(pid > 0)) throw starterDiagnostic('starter_runtime_project_busy');
+      let entries;
+      try {
+        await checkDirectory(lock);
+        entries = await readdir(lock);
+      } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      // A release can stop after unlinking its marker. POSIX rename also
+      // replaces an empty directory atomically, but never another owner.
+      if (!entries?.length) {
+        try { await rename(pending, lock); return () => release(owner); }
+        catch (error) { if (!['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error; }
+        continue;
+      }
+      const [name] = entries;
+      const pid = Number(/^([1-9][0-9]*)-[a-zA-Z0-9]{6}$/u.exec(name)?.[1]);
+      if (entries.length !== 1 || !(pid > 0 && pid <= 2147483647)) throw busy();
       try { process.kill(pid, 0); }
       catch (error) {
         if (error.code === 'ESRCH') {
@@ -203,9 +235,25 @@ async function lockProjectOperation() {
         }
         if (error.code !== 'EPERM') throw error;
       }
-      throw starterDiagnostic('starter_runtime_project_busy');
+      throw busy();
     }
   } finally { await rm(pending, { recursive: true, force: true }); }
+}
+// A custom volume name can overlap even when two project names differ.
+async function lockComposeInputs({ project, names }) {
+  const releases = [];
+  const release = () => Promise.all(releases.map(unlock => unlock()));
+  try {
+    releases.push(await lockProjectOperation(project));
+    for (const name of [...names.keys()].sort()) {
+      const digest = createHash('sha256').update(name).digest('hex');
+      releases.push(await lockProjectOperation('.volume-' + digest));
+    }
+    return release;
+  } catch (error) {
+    await release();
+    throw error;
+  }
 }
 async function recordProject(project) {
   const recorded = await recordedProject();
@@ -224,6 +272,178 @@ function composeOutput(output) {
     .replace(/[^\S\n\t ]/gu, ' ')
     .replace(/SCRAM-SHA-256\$[^\s"']+|[a-f0-9]{64}/giu, '[redacted]');
   if (safe) process.stderr.write(safe);
+}
+
+function checkDockerPrerequisites() {
+  const commands = [
+    [['version', '--format', '{{.Server.Version}}'], 'Docker daemon',
+      'Check the Docker daemon and active context with `docker version`.'],
+    [['buildx', 'version'], 'Docker Buildx',
+      'Run `docker buildx version` in the same shell. Install the Buildx plugin or restore the Docker CLI plugin path for this HOME.'],
+  ];
+  for (const [args, dependency, fix] of commands) {
+    const result = spawnSync('docker', args, { cwd: root, stdio: 'ignore' });
+    if (result.status !== 0)
+      throw refusal('starter_installation_failed', '/installation', dependency + ' is unavailable.',
+        'The local image build needs a working Docker installation.', fix, 'Run `./lifecycle up --json` again.');
+  }
+}
+
+const workspace = createHash('sha256').update(root).digest('hex');
+const workspaceLabel = 'com.openlup.starter.workspace';
+function ambiguousCompose() {
+  throw refusal('starter_installation_failed', '/installation', 'Cannot verify the starter Compose inputs.',
+    'The file list, named storage or local port mapping is ambiguous or unsupported.',
+    'Start with compose.yaml. Choose local overrides using COMPOSE_FILE in the shell, keep the starter mounts and use a distinct COMPOSE_PROJECT_NAME and OPENLUP_STARTER_PORT for another store.',
+    'Check docker compose config and retry from the original directory.');
+}
+
+// Explicit -f disables discovery, including the implicit override. Pin all
+// inputs before appending the generated stdin file at application startup.
+async function composeInputs(target) {
+  const local = await readdir(root);
+  if (env.COMPOSE_ENV_FILES || (local.includes('.env') && /^(?:\s*export)?\s*COMPOSE_(?:FILE|PATH_SEPARATOR|ENV_FILES)\b/mu.test(
+    await readFile(join(root, '.env'), 'utf8')))) ambiguousCompose();
+  let files;
+  if (env.COMPOSE_FILE !== undefined) {
+    const separator = env.COMPOSE_PATH_SEPARATOR ?? ':';
+    if (separator.length !== 1) ambiguousCompose();
+    files = env.COMPOSE_FILE.split(separator);
+  } else {
+    const overrides = local.filter(file => /^(?:docker-)?compose\.override\.ya?ml$/u.test(file));
+    if (overrides.length > 1 || local.some(file => /^(?:docker-compose\.ya?ml|compose\.yml)$/u.test(file))) ambiguousCompose();
+    files = ['compose.yaml', ...overrides];
+  }
+  const paths = files.map(file => resolve(root, file));
+  if (paths[0] !== join(root, 'compose.yaml') || new Set(paths).size !== files.length) ambiguousCompose();
+  for (const [index, path] of paths.entries()) {
+    if (files[index] === '-' || !(await lstat(path).catch(() => undefined))?.isFile()) ambiguousCompose();
+  }
+  const args = ['compose', ...files.flatMap(file => ['-f', file])];
+  if (target) args.push('--project-name', target);
+  const compose = { args, env: {
+    ...env, OPENLUP_STARTER_PORT: String(Number(env.OPENLUP_STARTER_PORT || '4319')),
+    OPENLUP_STARTER_PREFLIGHT_HANDOFF: '/dev/null', OPENLUP_STARTER_WORKSPACE: workspace,
+  } };
+  const model = composeModel(compose);
+  if (target && target !== model.project) ambiguousCompose();
+  if (!target) args.push('--project-name', model.project);
+  return { compose, ...model };
+}
+
+function composeModel(compose) {
+  const { stdout } = composeRun(compose, ['config', '--no-env-resolution', '--format', 'json']);
+  const { name: project, volumes, services } = JSON.parse(stdout);
+  if (typeof project !== 'string' || !/^[a-z0-9][a-z0-9_-]*$/u.test(project))
+    throw starterDiagnostic('starter_runtime_project_record_invalid');
+  const names = new Map();
+  for (const [key, volume] of Object.entries(volumes ?? {})) {
+    if (typeof volume?.name !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/u.test(volume.name)
+      || names.has(volume.name) || volume.external || volume.driver_opts || (volume.driver && volume.driver !== 'local')
+      || volume.labels?.[workspaceLabel] !== workspace)
+      ambiguousCompose();
+    names.set(volume.name, key);
+  }
+  for (const [service, key, target] of [
+    ['database', 'database', '/var/lib/postgresql/data'],
+    ['database', 'installation-socket', '/var/run/postgresql'],
+    ['installation', 'installation-socket', '/var/run/postgresql'],
+    ['installation', 'catalogue-builds', '/application/.context/catalogue-builds'],
+    ['application', 'catalogue-builds', '/application/.context/catalogue-builds'],
+  ]) {
+    const mount = services?.[service]?.volumes?.find(entry => entry.target === target);
+    if (!volumes?.[key] || mount?.type !== 'volume' || mount.source !== key) ambiguousCompose();
+  }
+  const ports = services.application.ports ?? [];
+  if (ports.length > 1 || ports.some(port => port.host_ip !== '127.0.0.1' || String(port.target) !== port.published
+    || port.published !== compose.env.OPENLUP_STARTER_PORT || (port.protocol && port.protocol !== 'tcp'))) ambiguousCompose();
+  return { project, names, published: ports.length > 0, database: volumes.database.name };
+}
+
+// Resolve by Compose labels, including stopped and one-off containers. A project
+// can have a database and retained volumes long before it has an application.
+async function checkProject({ project, names, compose }, occupied, stopping = false) {
+  const fail = () => {
+    throw refusal('starter_installation_failed', '/installation', 'Cannot verify the Compose project and storage for this directory.',
+      'Another store may own the project, a container or a retained volume.',
+      'Check Docker and restart from the original directory. For another store use a distinct COMPOSE_PROJECT_NAME and OPENLUP_STARTER_PORT.',
+      'Check docker compose ls --all and retry from the owning directory.');
+  };
+  function lines(...args) {
+    const result = spawnSync('docker', args, { cwd: root, env: compose.env, encoding: 'utf8' });
+    if (result.status !== 0) fail();
+    return result.stdout.trimEnd().split('\n').filter(Boolean);
+  }
+  const ids = lines('ps', '-aq', '--filter', 'label=com.docker.compose.project=' + project);
+  if (occupied && !ids.length) fail();
+  const attached = new Set();
+  if (ids.length) {
+    if (await recordedProject() !== project || ids.some(id => !/^[a-f0-9]{12,64}$/u.test(id))) fail();
+    const format = '{{json (index .Config.Labels "com.docker.compose.project.working_dir")}}{{range .Mounts}}{{if eq .Type "volume"}}|{{.Name}}{{end}}{{end}}';
+    const owners = lines('inspect', '--format', format, ...ids);
+    if (owners.length !== ids.length) fail();
+    for (const owner of owners) {
+      const directory = JSON.stringify(root);
+      if (owner !== directory && !owner.startsWith(directory + '|')) fail();
+      const mounted = owner.slice(directory.length).split('|').slice(1);
+      for (const name of mounted) attached.add(name);
+    }
+  }
+  const retained = lines('volume', 'ls', '-q', '--filter', 'label=com.docker.compose.project=' + project);
+  const pattern = [...names.keys()].map(name => name.replaceAll('.', '[.]')).join('|');
+  const existing = lines('volume', 'ls', '-q', '--filter', 'name=^(' + pattern + ')$');
+  if (existing.some(name => !names.has(name)) || [...retained, ...attached].some(name => !existing.includes(name))) fail();
+  if (!existing.length) return;
+  const format = '{{.Name}}|{{index .Labels "com.docker.compose.project"}}|{{index .Labels "com.docker.compose.volume"}}|{{index .Labels "com.openlup.starter.workspace"}}|{{.CreatedAt}}';
+  const details = lines('volume', 'inspect', '--format', format, ...existing);
+  const remaining = new Set(existing);
+  const legacy = [];
+  for (const row of details) {
+    const [name, owner, key, stamp, created, extra] = row.split('|');
+    if (extra !== undefined || !remaining.delete(name) || owner !== project || key !== names.get(name) || !created) fail();
+    if (stamp === workspace) continue;
+    if (stamp) fail();
+    // Old releases cannot add labels to existing storage. Keep a local
+    // fingerprint on down only after observing the exact mounted volumes.
+    legacy.push(row);
+  }
+  if (remaining.size) fail();
+  if (legacy.length) {
+    const proof = join(dirname(projectFile), 'compose-volumes-' + project);
+    const digest = createHash('sha256').update(JSON.stringify([workspace, legacy.sort()])).digest('hex');
+    if (legacy.every(row => attached.has(row.split('|')[0]))) {
+      if (stopping) {
+        const pending = await mkdtemp(proof + '-');
+        try {
+          await writeFile(join(pending, 'stamp'), digest, { mode: 0o600 });
+          await rename(join(pending, 'stamp'), proof);
+        } finally { await rm(pending, { recursive: true, force: true }); }
+      }
+    } else if (await readFile(proof, 'utf8').catch(() => undefined) !== digest) fail();
+  }
+}
+
+// A running instance of this project can keep its own port during an upgrade.
+async function checkListener(compose, port) {
+  const { createServer } = await import('node:net');
+  const occupied = await new Promise((done, fail) => {
+    const server = createServer();
+    server.once('error', error => error.code === 'EADDRINUSE' ? done(true) : fail(error));
+    server.listen(port, '127.0.0.1', () => server.close(() => done(false)));
+  });
+  const options = { cwd: root, env: compose.env, encoding: 'utf8' };
+  if (occupied) {
+    const { stdout, status } = spawnSync('docker', [...compose.args, 'port', 'application', String(port)], options);
+    if (status !== 0 || stdout?.trim() !== '127.0.0.1:' + port) {
+      process.stderr.write('Cannot bind 127.0.0.1:' + port + ': address already in use.\n');
+      throw refusal('starter_installation_failed', '/installation', 'The loopback port ' + port + ' is already in use.',
+        'This project cannot publish the selected application port.',
+        'Set OPENLUP_STARTER_PORT to a free port and check the configured public origin.',
+        'Run `./lifecycle up --json` again.');
+    }
+  }
+
+  return occupied;
 }
 
 function composeRun(compose, argv, input, finding) {
@@ -308,7 +528,7 @@ if (command === 'refusals') {
   }
 } else if (command === 'up') {
   let configuration = '', packs = [], stage = '/arguments';
-  let final, handoff, unlock, dataVolume;
+  let final, handoff, unlock, unlockProject, dataVolume;
   try {
     const selected = lifecycleOptions(args);
     const { assertConfig, isConfigurationId, parseStarterPort } = await import('./shared/config.ts');
@@ -327,28 +547,43 @@ if (command === 'refusals') {
     // Give each Compose subprocess the same listener port, ahead of any .env value.
     env.OPENLUP_STARTER_PORT = String(port);
     stage = '/installation';
-    const compose = { args: ['compose'], env: { ...env, OPENLUP_STARTER_PREFLIGHT_HANDOFF: '/dev/null' } };
-    const { stdout } = composeRun(compose, ['config', '--no-env-resolution', '--format', 'json']);
-    const { name: project, volumes } = JSON.parse(stdout);
+    const start = Date.now();
+    const progress = step => process.stderr.write(`[up +${Date.now() - start}ms] ${step}\n`);
+    progress('preflight');
+    checkDockerPrerequisites();
+    const inputs = await composeInputs();
+    const { compose, project, names, published } = inputs;
     await admitProjectState();
     unlock = await lockProjectOperation();
-    if (!/^[a-z0-9][a-z0-9_-]*$/u.test(project)) throw starterDiagnostic('starter_runtime_project_record_invalid');
-    await recordProject(project);
-    dataVolume = volumes?.database?.name ?? project + '_database';
+    const recorded = await recordedProject();
+    if (recorded && recorded !== project) throw starterDiagnostic('starter_runtime_project_mismatch');
+    unlockProject = await lockComposeInputs(inputs);
+    const occupied = published && await checkListener(compose, port);
+    await checkProject(inputs, occupied);
     handoff = prepareRuntimeHandoff(project, [root]);
-    compose.args.push('--project-name', project);
-    compose.env = { ...env, ...handoff.environment };
+    Object.assign(compose.env, handoff.environment);
+    // A custom override must not retarget storage through handoff interpolation.
+    const ready = composeModel(compose);
+    if (ready.project !== project || ready.published !== published || ready.names.size !== names.size
+      || [...names].some(([name, key]) => ready.names.get(name) !== key))
+      ambiguousCompose();
+    await recordProject(project);
+    dataVolume = inputs.database;
+    progress('build images');
     const build = composeRun(compose, ['build']);
     composeOutput(build.stdout + build.stderr);
+    progress('database');
     const databaseSince = new Date().toISOString();
     const database = composeRun(compose, ['up', '--wait', 'database'], undefined,
       () => serviceFinding(compose, 'database', databaseSince, [databaseLockHeld]));
     composeOutput(database.stdout + database.stderr);
+    progress('install migrations and catalogue');
     const report = await readInstallReport(compose, ['run', '--rm', '--no-deps', '-T', 'installation',
       'node', 'lifecycle.mjs', 'install', '--configuration', configuration, '--json'], configuration);
     if (report.state === 'violated') final = report;
     else {
       packs = report.packs;
+      progress('application');
       // Install and runtime receive the same non-secret configuration through arguments.
       const override = { services: { application: { command: [
         'node', '--experimental-strip-types', 'lifecycle.mjs', 'serve-demo',
@@ -359,10 +594,12 @@ if (command === 'refusals') {
       const healthcheck = applicationHealthcheck(config.publicOrigin, port);
       if (healthcheck) override.services.application.healthcheck = healthcheck;
       const appSince = new Date().toISOString();
-      composeRun(compose, ['-f', 'compose.yaml', '-f', '-', 'up', '--wait', 'application'], JSON.stringify(override),
+      composeRun(compose, ['-f', '-', 'up', '--wait', 'application'], JSON.stringify(override),
         () => serviceFinding(compose, 'application', appSince, [runtimeReadFailed, runtimeAuthFailed]));
+      progress('runtime probe');
       composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs', 'runtime-probe'], undefined,
         ({ stdout }) => [runtimeReadFailed, runtimeAuthFailed].includes(stdout?.trim()) ? stdout.trim() : undefined);
+      progress('ready');
       final = installReport(configuration, packs);
     }
   } catch (error) {
@@ -377,7 +614,7 @@ if (command === 'refusals') {
       else process.stderr.write(`${finding.code}\nFix: ${finding.fix}\n`);
       process.exitCode = 2;
     }
-  } finally { try { handoff?.cleanup(); } finally { await unlock?.(); } }
+  } finally { try { handoff?.cleanup(); } finally { try { await unlockProject?.(); } finally { await unlock?.(); } } }
   if (json) await emit({ command: 'up', ...final });
   else if (final?.state === 'violated') {
     process.exitCode = 2;
@@ -643,26 +880,32 @@ if (command === 'refusals') {
     }
   }
 } else if (command === 'down') {
-  let unlock;
+  let unlock, unlockProject;
   try {
     await admitProjectState();
     unlock = await lockProjectOperation();
     const recorded = await recordedProject(), selected = env.COMPOSE_PROJECT_NAME;
     if (recorded && selected && recorded !== selected) throw starterDiagnostic('starter_runtime_project_mismatch');
-    const project = recorded || selected;
-    const result = composeRun({ args: ['compose', ...(project ? ['--project-name', project] : [])], env }, ['down']);
+    const target = recorded || selected;
+    const inputs = await composeInputs(target);
+    const { compose } = inputs;
+    unlockProject = await lockComposeInputs(inputs);
+    await checkProject(inputs, false, true);
+    const result = composeRun(compose, ['down']);
     composeOutput(result.stdout + result.stderr);
     if (recorded) await rm(projectFile, { force: true });
   } catch (error) {
     const { code, fix } = commandRefusal(error, '/installation');
     process.stderr.write(`${code}\nFix: ${fix}\n`);
     process.exitCode = 2;
-  } finally { await unlock?.(); }
+  } finally { try { await unlockProject?.(); } finally { await unlock?.(); } }
 } else if (command === 'verify') {
   const binary = resolve(root, 'node_modules/.bin/openlup');
   try { await access(binary); }
   catch { throw new Error('starter_installed_verify_unavailable'); }
   const explicitApp = args.some(arg => arg === '--app' || arg.startsWith('--app='));
+  // Only the starter verifier is always local. A caller-supplied app owns its environment.
+  if (!explicitApp) delete env.OPENLUP_STOREFRONT_TARGET_URL;
   delegate(binary, ['verify', ...args, ...(explicitApp ? [] : ['--app', `./${managedPrefix}verification-input.ts`])]);
 } else if (command === 'upgrade') {
   if (['plan', 'apply', 'impact'].includes(args[0])) {
@@ -1222,7 +1465,7 @@ function parseFixtureProofArgs(argv) {
   return { scenario, width, targetUrl, allowLocalTarget };
 }
 
-async function runPublishGate({ verdictDirectory, verdictFiles, identity, configuration, tier, scenarioId, widths }) {
+async function runPublishGate({ targetUrl, proofFile, verdictDirectory, verdictFiles, identity, configuration, tier, scenarioId, widths }) {
   const { evaluateStorefrontPublishGate, storefrontFlows, storefrontScenarioResult } = await import('@openlup/platform/lifecycle');
   const verdicts = await Promise.all(verdictFiles.map(async file =>
     JSON.parse(await readFile(resolve(root, verdictDirectory, file), 'utf8'))));
@@ -1263,6 +1506,11 @@ async function runPublishGate({ verdictDirectory, verdictFiles, identity, config
       first?.cause ?? starterGuidance('starter_publish_gate_refused').cause,
       first?.fix ?? starterGuidance('starter_publish_gate_refused').fix,
       first?.recheck ?? starterGuidance('starter_publish_gate_refused').recheck);
+  }
+  if (proofFile.host?.requiredOperations !== undefined) {
+    const { checkRequiredStoreOperations } = await import('./browser/storefront-proof-kit.ts');
+    const finding = await checkRequiredStoreOperations(proofFile.host.requiredOperations, { targetUrl, tier, clients: identity.build.clients });
+    if (finding) throw refusal('starter_publish_gate_refused', finding.file, finding.observed, finding.cause, finding.fix, finding.recheck);
   }
   process.stdout.write(`Publish gate (${tier}): admitted (${configuration})\n`);
 }
@@ -1370,6 +1618,7 @@ async function storefrontProofFixture(argv) {
     process.exitCode = await completeStorefrontProof(kit.verdictDirectory, tag, reports);
     if (targetUrl && process.exitCode === 0) {
       await runPublishGate({
+        targetUrl, proofFile: proof.proofFile,
         verdictDirectory: kit.verdictDirectory,
         verdictFiles: reports.flatMap(report => report.verdictFiles),
         identity,
@@ -1575,6 +1824,7 @@ async function storefrontProofPostgres(argv) {
   if (targetUrl && process.exitCode === 0) {
     try {
       await runPublishGate({
+        targetUrl, proofFile: proof.proofFile,
         verdictDirectory: kit.verdictDirectory,
         verdictFiles: reports.flatMap(report => report.verdictFiles),
         identity,

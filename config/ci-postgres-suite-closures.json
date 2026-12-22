@@ -63,8 +63,16 @@
       "tests/postgres/destinationReceiptFixture.ts"
     ],
     "tests/postgres/catalogOrderProtection.test.ts": [
+      "@src",
       "@starter",
-      "tests/postgres/acquisitionAdmissionFixture.ts"
+      "tests/postgres/acquisitionAdmissionFixture.ts",
+      "tests/postgres/checkoutBundleFixture.ts",
+      "tests/postgres/checkoutOrderRefunds.ts",
+      "tests/postgres/checkoutUsMixedFixture.ts",
+      "tests/postgres/destinationDocumentFixture.ts",
+      "tests/postgres/destinationReceiptFixture.ts",
+      "tests/postgres/subscriptionLifecycleClosureFixture.ts",
+      "tests/postgres/subscriptionNativeFixture.ts"
     ],
     "tests/postgres/catalogPriceListBasis.test.ts": [
       "tests/postgres/catalogPublicationFixture.ts"
@@ -133,6 +141,7 @@
     "tests/postgres/catalogStorefrontPage.test.ts": [
       "@starter",
       "packages/core/docs/guide/how-to/build/customize-the-starter.md",
+      "tests/postgres/acquisitionAdmissionFixture.ts",
       "tests/postgres/catalogPublicationFixture.ts"
     ],
     "tests/postgres/catalogSubscriptionProfiles.test.ts": [

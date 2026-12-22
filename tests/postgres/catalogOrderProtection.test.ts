@@ -1,3 +1,4 @@
+import { readAccountRenewal } from "../../examples/neutral-store/host/account-renewal.ts";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
@@ -12,10 +13,11 @@ import { emptyCart } from "../../examples/neutral-store/shared/offer.ts";
 import { configurations } from "../../examples/neutral-store/owned/store.config.ts";
 import { createNativeRenewalCodec, createPostgresPurchaseRenewalWriter, createPostgresRenewalStore, createPostgresSubscriptionCommandStore } from "@openlup/platform/subscriptions";
 import { createPostgresCommercePriceAuthorityReadPort } from "@openlup/platform/commerce/server/postgres";
-import { createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore } from "@openlup/platform/pricing";
+import { canonicalCatalogPriceSetupCommand, createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore } from "@openlup/platform/pricing";
 import type { CatalogFactsProvenance } from "@openlup/platform/pricing/contracts";
 import type { NativeCheckoutDraftRequest } from "@openlup/platform/commerce/server/native-checkout";
 import { createAcquisitionFinancialPolicy } from "../../examples/neutral-store/owned/acquisition-policy.ts";
+import { providerPayment } from "./checkoutOrderRefunds.js";
 import { acquisitionFixture, configured } from "./acquisitionAdmissionFixture.js";
 import { captureSandboxPurchase } from "../helpers/captureSandboxPurchase.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
@@ -86,7 +88,7 @@ interface PurchaseOptions {
   coSettle?: boolean;
   derived?: { quantity: number; unit: number; discount: number; facts: CatalogFactsProvenance };
 }
-async function startPurchase(store: typeof f, options: PurchaseOptions = {}) {
+async function purchaseDraft(store: typeof f, options: PurchaseOptions = {}) {
   const { mode = "one_time", threshold = 500, shipping = 0 } = options;
   const promotionIds = [options.discount, options.extraDiscount].filter(id => id !== undefined);
   const discount = options.derived?.discount ?? 240;
@@ -150,6 +152,11 @@ async function startPurchase(store: typeof f, options: PurchaseOptions = {}) {
     await createPostgresDestinationPort(store.runtime).registerOrder({ orderId: id, idempotencyKey: `destination:${id}`, now: at,
       address: { recipientName: "Example Buyer", line1: "1 Example Lane", city: "Example", postalCode: "00000", country: "ZZ" } });
   }
+  return { id, clientId, input, submit, result, quote, line, at };
+}
+async function startPurchase(store: typeof f, options: PurchaseOptions = {}) {
+  const { id, clientId, input, submit, result, quote, line, at } = await purchaseDraft(store, options);
+  const shipping = options.shipping ?? 0;
   const intent = await val(store.runtime, "SELECT public.commerce_open_settlement_intent($1,$2,'sandbox',$3,'XXX','{}',$4) AS value",
     [`intent:${id}`,id,quote.totalGross.amountMinor,at]);
   const intentId = String(intent.settlement.id);
@@ -194,6 +201,62 @@ async function assertReadyOrder(db: Pool | PoolClient = read, count = 1) {
   } });
   return result;
 }
+
+// Each probe rolls back even successful writes, so all paths see the same sale and list.
+async function probePriceWrites(blocked: boolean) {
+  await edit(async db => {
+    const actor = randomUUID(), other = randomUUID();
+    await db.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)", [actor, `${actor}@example.invalid`]);
+    await db.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+      VALUES($1,'admin','active','legacy',clock_timestamp())`, [actor]);
+    await db.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: actor, role: "authenticated" })]);
+    await db.query(`INSERT INTO public.catalog_skus(id,product_id,sku,title,sellable_in_subscription)
+      VALUES($1,$2,$3,'Another item',true)`, [other,f.product,`OTHER-${other}`]);
+    const entryId = await val(db, `UPDATE public.price_entries SET mode='one_time',min_qty=1,amount_kind='gross'
+      WHERE price_list_id=$1 AND variant_id=$2 RETURNING id AS value`, [f.list, f.product]);
+    await db.query(`WITH revision AS (SELECT gen_random_uuid() AS id,date_trunc('milliseconds',now()) AS starts)
+      INSERT INTO public.subscription_price_policy_revisions
+        (id,price_list_id,region_code,currency,channel,revision_no,discount_bps,rounding_quantum_minor,rounding_rule,effective_from,digest)
+      SELECT id,$1,'ZZ','XXX','D2C',1,500,10,'FLOOR_TO_QUANTUM',starts,
+        public.catalog_price_setup_policy_digest(id,1,$1,'ZZ','XXX','D2C',starts,NULL,500,10,'FLOOR_TO_QUANTUM')
+      FROM revision`, [f.list]);
+    const probe = async (execute: () => Promise<unknown>, matches: object) => {
+      await db.query("SAVEPOINT probe");
+      if (blocked) await refuses(execute(), guardRefusal);
+      else expect(await execute()).toMatchObject(matches);
+      await db.query("ROLLBACK TO probe");
+    };
+    await db.query("SET LOCAL ROLE authenticated");
+    for (const variantId of [f.product, other]) {
+      const expected = variantId === other ? { entryId: null, unitPriceMinor: null } : { entryId, unitPriceMinor: 1000 };
+      const bytes = canonicalCatalogPriceSetupCommand({ schemaVersion: 1, commandKey: randomUUID(), variantId,
+        priceListId: f.list, mode: "one_time", minQty: 1, amountKind: "gross", unitPriceMinor: 1200, expected });
+      await probe(() => val(db, "SELECT public.catalog_price_setup_preview($1,$2,1200) AS value", [variantId,f.list]),
+        { proposed: { readiness: expect.any(Object) } });
+      await probe(() => val(db, "SELECT public.catalog_price_setup_apply($1,$2) AS value", [bytes,digest(bytes)]),
+        { outcome: "committed" });
+    }
+  });
+}
+
+it("checks first price and reprice across buyers before and after a provider sale and refunds", async () => {
+  const first = await startPurchase(f);
+  await startPurchase(f, { clientId: first.clientId });
+  const row = await promotion(f.owner, v2("example:price-probe", await fromYesterday(f.owner)));
+  await startPurchase(f, { discount: row.id });
+  await assertReadyOrder(read, 3);
+  await probePriceWrites(false);
+  const order = await purchaseDraft(f);
+  const payment = await providerPayment(f, order.id, order.at, 1000);
+  for (const stage of ["paid","partial","full"]) {
+    if (stage === "partial") await payment.refund("partially_refunded",300,"partial");
+    if (stage === "full") await payment.refund("refunded",700,"final");
+    expect(await val(f.owner,"SELECT status AS value FROM public.commerce_orders WHERE id=$1",[order.id]))
+      .toBe(stage === "full" ? "refunded" : "paid");
+    await refuses(readiness(read), guardRefusal);
+    await probePriceWrites(true);
+  }
+});
 
 it.each([
   ["charged shipping", { threshold: 1001, shipping: 50 }],
@@ -469,6 +532,14 @@ it.each(["actor", "command", "frozen"] as const)("prices and applies a derived-o
     ]);
     expect(await operations()).toEqual(frozen);
     if (path !== "frozen") await claim(newQuantity, 210);
+    else {
+      const account = await readAccountRenewal(runtime, { principalId: buyer, clientId });
+      const { pricingSnapshot } = JSON.parse(frozen[0].cycle_snapshot);
+      expect(account.subscriptions.find(row => row.subscriptionId === subscriptionId)?.nextCharge).toMatchObject({
+        source: "frozen_claim", chargeAt: scheduledAt, items: [{ sku, quantity }],
+        itemAmountMinor: quantity * 110, amountMinor: pricingSnapshot.totalAmountMinor,
+      });
+    }
     expect(await subscription()).toEqual({ ...bound, template_version: 2 });
   } finally { await store.close(); }
 }, postgresSetupTimeoutMs);

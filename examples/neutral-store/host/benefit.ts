@@ -6,7 +6,7 @@ import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import { createPostgresPromotionSchedule, type PromotionScheduleInput, type PromotionScheduleReview } from '@openlup/platform/promotions';
 import type { benefitInput } from '../shared/operator-catalogue-operation-schemas.ts';
-import { emptyCart } from '../shared/offer.ts';
+import { benefitRestriction, emptyCart } from '../shared/offer.ts';
 import { installedAcquisitionPredecessors } from './acquisition-predecessors.ts';
 import type { ActionContext } from './bindings.ts';
 import { createNativeQuoteService } from './quote-composition.ts';
@@ -16,8 +16,7 @@ export async function reviewBenefit(db: PgQueryExecutor, context: ActionContext,
   const { config } = context;
   const { benefit, change, sku, quantity, coupon, reviewKey } = input;
   const intro = benefit === 'intro';
-  if (config.purchase.taxBasis === 'tax_exclusive' || config.offer.purchaseSelectionVersion === 2
-    || (intro && !config.quote.acquisition.enabled) || (reviewKey && reviewKey !== context.commandKey))
+  if (benefitRestriction(config, benefit) || (reviewKey && reviewKey !== context.commandKey))
     return { ok: false as const, code: 'starter_input_invalid' };
   const writer = createPostgresPromotionSchedule(db);
   const command: PromotionScheduleInput = {

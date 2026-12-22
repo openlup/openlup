@@ -9,6 +9,7 @@ import {
   normalizeOptionalFields, requiresChargeTimingConfirmation, resolveOrderRecoveryRoute, resolvePostAuthDestination, safeAccountReturn,
   orderFacts, recoverSubscriptionPayment, refundFacts, renewalFacts, shouldInvalidateSaveOffer, startOrderRecovery, submitCareCommand, timelineEventLabel,
 } from '../shared/account-client.ts';
+import { operationTypes } from '../shared/operation-types.ts';
 import type { PortalSubscription } from '../shared/renewal-config.ts';
 
 test('renewal review gives separate remedies and keeps provider detail out of account facts', () => {
@@ -87,6 +88,37 @@ const baseSub: PortalSubscription = {
   editCutoffAt: '2026-12-18T12:00:00.000Z', blocker: null, action: null,
   payment: { healthState: 'healthy' }, pause: null, winback: null, saveOfferGeneration: 'a'.repeat(64),
 };
+
+for (const locale of configuredLocales) test(`${locale}: renewal card carries delivery through account.read and keeps fixed payments separate`, () => {
+  const estimate = { chargeAt: baseSub.nextCycleAt, source: 'retained_terms', currency: 'USD', amountMinor: 4400,
+    itemAmountMinor: 3600, shippingMinor: 800, discountMinor: 0, amountBasis: 'exclusive', taxStatus: 'pending' };
+  const schema = operationTypes['account.read'].result.shape.renewal.unwrap().shape.subscriptions.element.shape.nextCharge;
+  const nextCharge = schema.parse(estimate);
+  assert.deepEqual(nextCharge, estimate);
+  const card = (charge: ReturnType<typeof schema.parse>, status = 'active') =>
+    renewalFacts({ ...baseSub, status, nextCharge: charge }, locale).join(' ');
+  const pl = (locale as string) === 'pl';
+  const lines = card(nextCharge);
+  assert.match(lines, pl ? /przed.*podatkiem.*44,00/ : /before.*tax.*44[.,]00/);
+  assert.match(lines, /36[.,]00/);
+  assert.match(lines, pl ? /Dostawa.*8,00/ : /Shipping.*8[.,]00/);
+  const gross = card(schema.parse({ ...estimate, amountBasis: 'inclusive', taxStatus: 'included', amountMinor: 3099,
+    itemAmountMinor: 3600, shippingMinor: 0, discountMinor: 501 }));
+  assert.match(gross, pl ? /Szacunkowo z podatkiem.*30,99/ : /Estimate including tax.*30[.,]99/);
+  assert.match(gross, pl ? /Rabat.*5,01/ : /Discount.*5[.,]01/);
+  assert.match(gross, pl ? /Dostawa.*0,00/ : /Shipping.*0[.,]00/);
+  assert.equal(card(nextCharge, 'cancelled'), '');
+  assert.match(card(null), pl ? /nieznana/ : /unknown/);
+  const claim = schema.parse({ ...estimate, source: 'frozen_claim', amountMinor: 4719, taxMinor: 319,
+    amountBasis: 'inclusive', taxStatus: 'fixed' });
+  assert.match(card(claim), pl ? /Ustalona kwota odnowienia.*47,19/ : /Fixed renewal amount.*47[.,]19/);
+  assert.doesNotMatch(card(claim), /payment|płatność|estimate|szacunkowo/i);
+  assert.doesNotMatch(careEffect({ ...baseSub, nextCharge: claim }, 'skip', locale), /47[.,]19/);
+  const pending = card(schema.parse({ ...estimate, source: 'frozen_obligation', amountMinor: 4719, taxMinor: 319,
+    amountBasis: 'inclusive', taxStatus: 'fixed' }));
+  assert.match(pending, pl ? /Oczekująca płatność.*47,19/ : /Pending payment.*47[.,]19/);
+  assert.doesNotMatch(pending, /estimate|szacunkowo|44[.,]00/i);
+});
 
 for (const locale of configuredLocales) test(`${locale}: address remedies distinguish cycle locks and invalid inputs from payment and offer errors`, () => {
   const expected = {

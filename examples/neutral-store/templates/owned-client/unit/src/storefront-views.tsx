@@ -186,7 +186,11 @@ export function ProductView({ config, locale, products, slug, selections, catalo
   if (!product) return <NotFoundView locale={locale} alert={Boolean(catalogueError)} />;
   const minimum = product.minQuantity ?? 1;
   const siblings = products.filter(item => item.slug === slug && item.sku !== product.sku);
-  const subOffer = (!config.purchase.deliveryAlignment || product.permittedPurchaseModes.includes('subscription')) && offers?.find(o => o.mode === 'subscription');
+  const subOffer = offers?.find(o => o.mode === 'subscription');
+  const recurring = product.recurring?.unitPrice;
+  const subscriptionPrice = subOffer
+    ? new Intl.NumberFormat(locale, { style: 'currency', currency: subOffer.priceCurrency }).format(Number(subOffer.recurringPrice ?? subOffer.price))
+    : recurring && formatAmount(toDisplayAmount(recurring.amountMinor, recurring.currency), { locale });
   const add = () => {
     const count = Number(qtyText);
     if (!Number.isSafeInteger(count) || count < minimum || count > config.offer.maxUnits) { setFeedback('qty_invalid'); return; }
@@ -215,11 +219,11 @@ export function ProductView({ config, locale, products, slug, selections, catalo
         {product.contents ? <p className="small">{t.packContents}: {product.contents}</p> : null}
         <Prop65Warnings products={[product]} locale={locale} />
         <UnitPrice config={config} product={product} locale={locale} />
-        {subOffer && (
+        {product.permittedPurchaseModes.includes('subscription') && subscriptionPrice && (
           <p className="small">
             {t.subscribeOption}: <span {...{ [attribute.value]: 'recurring_total' }}>
-              {new Intl.NumberFormat(locale, { style: 'currency', currency: subOffer.priceCurrency }).format(Number(subOffer.recurringPrice ?? subOffer.price))}
-            </span> {isPolish(locale) ? 'za sztukę' : 'per unit'} / {subOffer.billingDurationDays ?? config.offer.defaultCadenceDays} {t.days}
+              {subscriptionPrice}
+            </span> {isPolish(locale) ? 'za sztukę' : 'per unit'} / {subOffer?.billingDurationDays ?? config.offer.defaultCadenceDays} {t.days}
             {config.quote.acquisition.enabled && config.quote.acquisition.initialDiscountBps > 0
               ? (isPolish(locale)
                 ? ` (pierwsze zamówienie z rabatem ${Math.round(config.quote.acquisition.initialDiscountBps / 100)}% w koszyku)`

@@ -83,6 +83,7 @@ async function start(): Promise<void> {
   const required = config.purchase.deliveryAlignment;
   const saleRoutes = ['home', 'catalog', 'product', 'cart', 'builder', 'checkout'];
   let catalogueSettled = false;
+  let navigation = 0;
   // The page on screen's disposers: every render runs them before it builds the next page and replaces the content.
   const disposers: Array<() => void> = [];
   function navigate(path: string, options: { replace?: boolean } = {}): void {
@@ -96,7 +97,7 @@ async function start(): Promise<void> {
     }
     if (options.replace) history.replaceState(null, '', path);
     else history.pushState(null, '', path);
-    render(true);
+    enterPage();
   }
   function render(focus: boolean): void {
     for (const dispose of disposers.splice(0)) dispose();
@@ -105,12 +106,6 @@ async function start(): Promise<void> {
     const route = resolveRoute(location.pathname, config.market);
     const locale = route.locale;
     const sale = saleRoutes.includes(route.key);
-    if (required && focus && sale && catalogueSettled) {
-      catalogueSettled = false;
-      catalogueError = undefined;
-      products = undefined;
-      loadCatalogue();
-    }
     let active = true;
     if (accountCart) disposers.push(() => { active = false; });
     const context: PageContext = {
@@ -157,7 +152,7 @@ async function start(): Promise<void> {
     if (focus) { main.focus(); window.scrollTo(0, 0); }
     if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
   }
-  window.addEventListener('popstate', () => render(true));
+  window.addEventListener('popstate', () => enterPage());
   document.addEventListener('click', event => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const target = event.target instanceof Element ? event.target.closest('a') : null;
@@ -170,27 +165,35 @@ async function start(): Promise<void> {
   });
   window.addEventListener('beforeunload', () => cart.close());
   renderReady = true;
-  render(false);
-  loadCatalogue();
-  function loadCatalogue() {
+  enterPage(true);
+
+  function enterPage(initial = false): void {
+    const entry = ++navigation;
+    const key = resolveRoute(location.pathname, config.market).key;
+    // Published cards share one price snapshot per list visit. Local redraws keep that snapshot.
+    const refresh = required ? saleRoutes.includes(key) : key === 'home' || key === 'catalog';
+    if (catalogueSettled && !refresh) return render(true);
+    catalogueSettled = false;
+    catalogueError = undefined;
+    products = undefined;
+    render(!initial);
     void settleCatalogueRequest(storefrontCatalogue, result => {
-      if (result.ok) {
-        products = result.products;
-        cart.reconcile();
-      } else if (required || result.code !== 'host_binding_required') {
+      if (entry !== navigation) return;
+      if (!result.ok && (required || result.code !== 'host_binding_required')) {
         catalogueError = result.code;
-      } else {
-        products = config.offer.products;
-        cart.reconcile();
+        return;
       }
+      products = result.ok ? result.products : config.offer.products;
+      cart.reconcile();
     }).then(failure => {
-      // Every outcome settles the catalogue, so a waiting selection entry is decided at most one action timeout later.
-      // A request that rejects or an answer that cannot be applied is unavailable, never the configured products.
-      if (failure) { catalogueError = failure; if (required) products = undefined; }
+      if (entry !== navigation) return;
+      if (failure) {
+        products = undefined;
+        catalogueError = failure;
+      }
       catalogueSettled = true;
-      const routeKey = resolveRoute(location.pathname, config.market).key;
-      if (['home', 'catalog', 'product', 'cart', 'builder'].includes(routeKey)
-        || (routeKey === 'checkout' && root?.querySelector('form') === null)) render(false);
+      if (['home', 'catalog', 'product', 'cart', 'builder'].includes(key)
+        || (key === 'checkout' && root?.querySelector('form') === null)) render(false);
     }).catch(() => { /* Render boundary handles route failures; avoid unhandled rejection. */ });
   }
 }

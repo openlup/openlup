@@ -770,7 +770,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         return createPostgresContactClientRegistrar({ connectionString }, { pool: borrowed });
       },
     }),
-    ...composeAuthenticatedRecovery(pool, { channelKey }), ...composeOperatorRecovery(pool, privateCapture), ...composeSubscriptionEditors(pool, quoteAcceptanceKeyring, exclusiveTax) };
+    ...composeAuthenticatedRecovery(pool, { channelKey }), ...composeOperatorRecovery(pool, privateCapture, sandboxWrites && config.renewal.enabled), ...composeSubscriptionEditors(pool, quoteAcceptanceKeyring, exclusiveTax) };
   Object.assign(actions, composePortalCapabilities(pool, async context => {
     const auth = await operatorAuth.authorize(context.actor.sessionToken ?? '', { allowedRoles: ['admin'] });
     return auth.ok && auth.principalId.toLowerCase() === context.actor.operatorRef?.toLowerCase();

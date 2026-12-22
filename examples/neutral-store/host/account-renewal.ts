@@ -1,12 +1,14 @@
-import { readStarterRenewalEstimate } from '@openlup/platform/subscriptions';
+import { z } from 'zod';
+import type { PortalSubscription } from '../shared/renewal-config.ts';
+import { createNativeRenewalCodec, isRenewalTaxQuoteExpired, readStarterRenewalEstimate } from '@openlup/platform/subscriptions';
 import { renewalReview, reviewFor } from './renewal-review.ts';
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import type { PgQueryExecutor } from '@openlup/platform/data';
 import { editCutoff, createPostgresAccountReadSources, createPostgresCustomerOrderHistoryReadStore } from '@openlup/platform/account-support';
-import { parseShippingTerms, resolveThresholdShipping } from '@openlup/platform/shipping';
+import { parseShippingTerms, resolveThresholdShipping, shippingTermsSchema } from '@openlup/platform/shipping';
 
-/** Bundles and independent checkout groups retain their own shipping promise. */
+/** Evaluate the retained shipping promise on the payable product amount. */
 export function retainedTotal(value: unknown, currency: string) {
   const facts = value as { shippingAmountMinor: number; renewalTerms?: { shippingTerms?: unknown } };
   const terms = parseShippingTerms(facts.renewalTerms?.shippingTerms);
@@ -79,6 +81,69 @@ export async function checkCareRevision(db: Executor, review: {
 
 const unavailable = async (): Promise<never> => { throw new Error('starter_account_section_unavailable'); };
 
+type NextCharge = NonNullable<PortalSubscription['nextCharge']>;
+const minor = z.number().int().nonnegative();
+const retained = z.object({
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  items: z.array(z.object({ sku: z.string().min(1), quantity: minor.positive(), unitAmountMinor: minor })).min(1),
+  facts: z.object({ shippingAmountMinor: minor, renewalTerms: z.object({
+    version: z.literal('native.renewal-terms.v1'), pricingMode: z.enum(['gross_fixed', 'net_fixed']).optional(),
+    shippingTerms: shippingTermsSchema.optional(), starterPack: z.object({}).optional(),
+  }).optional() }),
+});
+
+function frozenCharge(row: Record<string, unknown>, clientId: string): NextCharge | null {
+  // The claim freezes the amount before an order or payment exists. Never reprice it from today's template.
+  try {
+    const snapshot = createNativeRenewalCodec().decode(row.snapshot as Record<string, unknown>);
+    if (snapshot.subscriptionId !== row.id || snapshot.clientId !== clientId || snapshot.scheduledAt !== row.charge_at) return null;
+    const price = snapshot.pricingSnapshot;
+    if (price.pricingMode === 'net_fixed') {
+      if (price.taxAmountMinor === undefined || !price.taxCalculationExpiresAt) return null;
+      if (!row.prepared && isRenewalTaxQuoteExpired(price.taxCalculationExpiresAt, new Date().toISOString())) return null;
+    }
+    return { source: row.prepared ? 'frozen_obligation' : 'frozen_claim',
+      chargeAt: snapshot.scheduledAt, cadenceDays: snapshot.templateSnapshot.cadenceDays,
+      items: snapshot.orderSnapshot.lines.map(({ sku, quantity }) => ({ sku, quantity })),
+      amountMinor: price.totalAmountMinor, currency: price.currency, shippingMinor: price.shippingAmountMinor,
+      itemAmountMinor: price.productSubtotalAmountMinor ?? price.totalAmountMinor, discountMinor: price.discountAmountMinor ?? 0,
+      taxMinor: price.taxAmountMinor, amountBasis: 'inclusive', taxStatus: 'fixed' };
+  } catch {
+    return null;
+  }
+}
+
+async function retainedCharge(executor: Executor, scope: { principalId: string; clientId: string }, row: Record<string, unknown>): Promise<NextCharge | null> {
+  const parsed = retained.safeParse(row);
+  if (!parsed.success) return null;
+  const { currency, facts, items } = parsed.data;
+  const terms = facts.renewalTerms;
+  if (terms?.shippingTerms && terms.shippingTerms.currency !== currency) return null;
+  const common = { source: 'retained_terms', chargeAt: row.charge_at as string | null,
+    ...(terms?.pricingMode === 'net_fixed' ? { amountBasis: 'exclusive', taxStatus: 'pending' } as const
+      : { amountBasis: 'inclusive', taxStatus: 'included' } as const) };
+  if (terms?.starterPack) {
+    if (row.status !== 'active' || !common.chargeAt) return null;
+    // The pack owner applies the delivery discount before the shipping threshold and handles graduation.
+    try {
+      const estimate = await readStarterRenewalEstimate(executor, {
+        ...scope, subscriptionId: String(row.id), renewalAt: common.chargeAt,
+      });
+      return estimate && estimate.currency === currency ? { ...common, ...estimate } : null;
+    } catch (error) {
+      // Only a completed catalogue lookup can establish that a graduation item is missing.
+      if (error instanceof Error && !('code' in error) && error.message === 'subscription_starter_graduation_unknown_sku') return null;
+      throw error;
+    }
+  }
+  const itemAmountMinor = items.reduce((sum, item) => sum + item.quantity * item.unitAmountMinor, 0);
+  if (!Number.isSafeInteger(itemAmountMinor) || (terms?.shippingTerms && itemAmountMinor > 2_147_483_647)) return null;
+  const amountMinor = retainedTotal(facts, currency)(itemAmountMinor);
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) return null;
+  return { ...common, currency, amountMinor, itemAmountMinor, discountMinor: 0, shippingMinor: amountMinor - itemAmountMinor,
+    cadenceDays: Number(row.cadence_days), items: items.map(({ sku, quantity }) => ({ sku, quantity })) };
+}
+
 function accountSources(executor: Executor, scope: { principalId: string; clientId: string }) {
   const { clientId } = scope;
   return createPostgresAccountReadSources(executor, { ...scope, clientId,
@@ -89,47 +154,47 @@ function accountSources(executor: Executor, scope: { principalId: string; client
       fulfillmentEvidence: () => { throw new Error('starter_account_section_unavailable'); },
       presentation: { display: () => { throw new Error('starter_account_section_unavailable'); } } },
     additional: { readExtension: unavailable, async readNextCharges(rows) {
-      const result = await executor.query(`SELECT s.id,s.cadence_days,
-        op.id IS NULL AND s.status='active' AND s.next_cycle_at IS NOT NULL AND
-          public.subscription_renewal_purchase_terms(s.id)#>'{renewalTerms,starterPack}' IS NOT NULL AS starter,
-        COALESCE(op.cycle_snapshot->'lines',to_jsonb(terms)#>'{bundle_template,lines}',
-          (SELECT jsonb_agg(jsonb_build_object('sku',l.sku,'quantity',l.quantity) ORDER BY l.line_ordinal)
-            FROM public.subscription_renewal_term_lines l WHERE l.subscription_id=s.id)) AS items,
-        CASE WHEN op.id IS NULL THEN 'retained_terms' ELSE 'frozen_obligation' END AS source,
-        COALESCE(op.cycle_snapshot->'pricingSnapshot'->>'totalAmountMinor',
-          (SELECT sum((l->>'quantity')::bigint*(l->>'unitAmountMinor')::bigint)::text
-            FROM jsonb_array_elements(to_jsonb(terms)#>'{bundle_template,lines}') l),
-          (SELECT sum(line.quantity::bigint*line.unit_amount_minor)::text FROM public.subscription_renewal_term_lines line
-            WHERE line.subscription_id=s.id)) AS amount,
-        CASE WHEN op.id IS NULL AND (jsonb_typeof(to_jsonb(terms)->'bundle_template')='object'
-          OR EXISTS(SELECT FROM public.subscription_purchase_group_links(NULL,s.id) WHERE status='active'))
-          THEN public.subscription_renewal_purchase_terms(s.id) END AS facts,
-        COALESCE(op.cycle_snapshot->'pricingSnapshot'->>'currency',terms.currency_code) AS currency,
+      const result = await executor.query(`SELECT s.id,s.cadence_days,s.status,terms.currency_code AS currency,
+        op.id IS NOT NULL AS frozen,op.prepared,op.cycle_snapshot AS snapshot,
+        CASE WHEN op.id IS NULL THEN public.subscription_renewal_purchase_terms(s.id) END AS facts,
+        CASE WHEN op.id IS NULL THEN COALESCE(to_jsonb(terms)#>'{bundle_template,lines}',
+          (SELECT jsonb_agg(jsonb_build_object('sku',l.sku,'quantity',l.quantity,'unitAmountMinor',l.unit_amount_minor)
+            ORDER BY l.line_ordinal) FROM public.subscription_renewal_term_lines l WHERE l.subscription_id=s.id)) END AS items,
         to_char(COALESCE(op.scheduled_at,s.next_cycle_at) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS charge_at
         FROM public.subscriptions s JOIN public.clients c ON c.id=s.client_id
-        JOIN public.subscription_renewal_terms terms ON terms.subscription_id=s.id
-        LEFT JOIN LATERAL (SELECT operation.* FROM public.subscription_renewal_operations operation
-          JOIN public.commerce_settlement_intents intent ON intent.renewal_operation_id=operation.id
-          JOIN public.commerce_orders o ON o.id=intent.order_id
-          JOIN public.subscription_cycles cycle ON cycle.id=o.subscription_cycle_id
-          WHERE operation.subscription_id=s.id AND cycle.status='payment_pending'
-          ORDER BY operation.created_at,operation.id LIMIT 1) op ON true
+        LEFT JOIN public.subscription_renewal_terms terms ON terms.subscription_id=s.id
+        LEFT JOIN LATERAL (
+          SELECT operation.id,operation.scheduled_at,operation.cycle_snapshot,cycle.id IS NOT NULL AS prepared
+          FROM public.subscription_renewal_operations operation
+          LEFT JOIN public.subscription_cycles cycle ON cycle.renewal_operation_id=operation.id
+          LEFT JOIN public.subscription_stock_wait_cases w ON w.renewal_operation_id=operation.id
+          WHERE operation.subscription_id=s.id AND (
+            (cycle.status='payment_pending' AND cycle.subscription_id=s.id AND EXISTS (
+              SELECT FROM public.commerce_settlement_intents intent JOIN public.commerce_orders o ON o.id=intent.order_id
+              WHERE intent.renewal_operation_id=operation.id AND o.subscription_cycle_id=cycle.id))
+            OR (cycle.id IS NULL AND s.status='active' AND operation.scheduled_at=s.next_cycle_at
+              AND (w.id IS NULL OR (w.state IN ('waiting','stock_secured') AND w.subscription_id=s.id AND w.client_id=s.client_id
+                AND w.scheduled_at=operation.scheduled_at AND w.cycle_number=operation.cycle_number
+                AND w.identity_key=operation.identity_key AND w.fingerprint=operation.operation_fingerprint
+                AND w.cycle_snapshot=operation.cycle_snapshot AND w.cycle_id IS NULL AND w.order_id IS NULL AND w.fulfillment_id IS NULL))
+              AND (operation.state IN ('claimed','reserved') OR (
+                -- A reservation can expire before a wait exists. The lease delays recovery only.
+                operation.state='refused' AND operation.terminal_reason IN ('inventory_unavailable','reservation_expired')
+                AND operation.external_attempt_acknowledged_at IS NULL
+                AND public.subscription_stock_wait_frozen(s.id,s.next_cycle_at)->>'operationId'=operation.id::text
+                AND NOT EXISTS (SELECT FROM public.subscription_renewal_outcomes outcome
+                  WHERE outcome.renewal_operation_id=operation.id AND (outcome.reason IS NULL
+                    OR outcome.operation_fingerprint<>operation.operation_fingerprint
+                    OR outcome.event_key NOT IN (operation.identity_key||':inventory',operation.identity_key||':reservation-expired')))))))
+          ORDER BY prepared DESC,operation.created_at,operation.id LIMIT 1) op ON true
         WHERE s.id=ANY($1::uuid[]) AND c.id=$2::uuid AND c.principal_id=$3::uuid`,
       [rows.map(row => row.id), clientId, scope.principalId]);
-      const estimates = new Map<string, Awaited<ReturnType<typeof readStarterRenewalEstimate>>>();
+      const charges = new Map<string, NextCharge>();
       for (const row of result.rows) {
-        if (!row.starter) continue;
-        estimates.set(String(row.id), await readStarterRenewalEstimate(executor, {
-          ...scope, subscriptionId: String(row.id), renewalAt: String(row.charge_at),
-        }));
+        const charge = row.frozen ? frozenCharge(row, clientId) : await retainedCharge(executor, scope, row);
+        if (charge) charges.set(String(row.id), charge);
       }
-      return new Map(result.rows.filter(row => !row.starter || estimates.get(String(row.id))).map(row => {
-        const amountMinor = row.facts ? retainedTotal(row.facts, String(row.currency))(Number(row.amount)) : Number(row.amount);
-        if (row.amount == null || !Number.isSafeInteger(amountMinor) || amountMinor < 0
-          || typeof row.currency !== 'string' || !/^[A-Z]{3}$/.test(row.currency)) throw new Error('starter_account_charge_unavailable');
-        const items = Array.isArray(row.items) ? row.items.map(({ sku, quantity }) => ({ sku, quantity })) : [];
-        return [String(row.id), { items, cadenceDays: row.cadence_days, source: row.source, amountMinor, currency: row.currency, chargeAt: row.charge_at, ...estimates.get(String(row.id)) }];
-      }));
+      return charges;
     } },
   });
 }

@@ -69,10 +69,12 @@ export const STOP_PREFIX = "checkout.";
 /** States that say the payment settled: the ledger must then show a capture and no payable order. */
 export const PAID_STATES: ReadonlySet<string> = new Set(["state:paid", "state:paid_pending_activation"]);
 // settings-candidate: excluded (sample buyer details supplied by the test harness)
-export const DEFAULT_BUYER: Readonly<Record<string, string>> = {
-  first_name: "Test", last_name: "Buyer", phone: "+15550100", address_line1: "1 Example Street", city: "Example City", postal_code: "00000",
+export const DEFAULT_BUYER: Readonly<Record<string, string | undefined>> = {
+  first_name: "Test", last_name: "Buyer", phone: "+15550100", address_line1: "1 Example Street", city: "Example City",
+  // A declared region precedes the postal code that completes the address and triggers a quote.
+  address_region: undefined, postal_code: "00000",
 };
-export const BUYER_FIELDS: ReadonlySet<string> = new Set(["first_name", "last_name", "phone", "address_line1", "address_line2", "city", "postal_code"]);
+export const BUYER_FIELDS: ReadonlySet<string> = new Set(["first_name", "last_name", "phone", "address_line1", "address_line2", "city", "address_region", "postal_code"]);
 
 export type FieldNeed = "needed" | "best_effort";
 export type FieldSeen = "absent" | "hidden" | "gone" | "filled";

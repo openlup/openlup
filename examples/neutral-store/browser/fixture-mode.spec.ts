@@ -1637,13 +1637,17 @@ test.describe(() => {
 
     test('reviews one agreement and retries the same lost skip in both account views', async ({ page }) => {
       const now = '2027-01-01T10:00:00Z', subscriptionRef = randomUUID(), careRevision = 'a'.repeat(64);
+      let claimed = false;
       await page.clock.setFixedTime(new Date(now));
       await page.route('**/api/actions/account.read', async route => {
         const response = await route.fetch(), json = await response.json();
         const subscriptions = json.value.renewal.subscriptions;
         subscriptions.push({ ...subscriptions[0], subscriptionId: subscriptionRef, careRevision, cadenceDays: 56,
+          chargeAt: '2027-02-26T10:00:00Z',
           nextCycleAt: '2027-02-26T10:00:00Z', editCutoffAt: '2027-02-23T10:00:00Z',
-          nextCharge: { source: 'retained_terms', currency: 'USD', amountMinor: 1609, chargeAt: '2027-02-26T10:00:00Z' } });
+          nextCharge: { source: 'retained_terms', currency: 'USD', amountMinor: 1609, chargeAt: '2027-02-26T10:00:00Z',
+            itemAmountMinor: 1109, discountMinor: 0, shippingMinor: 500, amountBasis: 'exclusive', taxStatus: 'pending',
+            ...(claimed && { source: 'frozen_claim', amountMinor: 1709, taxMinor: 100, amountBasis: 'inclusive', taxStatus: 'fixed' }) } });
         await route.fulfill({ response, json });
       });
       const attempts: Request[] = [], addresses: Request[] = [];
@@ -1659,6 +1663,7 @@ test.describe(() => {
       });
       await withOwnedPreview(async owned => {
         for (const base of [origin, owned]) {
+          claimed = false;
           attempts.length = addresses.length = 0;
           const managed = base === origin;
           await page.goto(base + '/api/fixtures/state/account.renewal_upcoming');
@@ -1667,10 +1672,13 @@ test.describe(() => {
           await expect(card).toBeFocused();
           await expect(card.getByRole('heading', { name: subscriptionRef })).toBeVisible();
           await expect(card.locator('[name=subscriptionRef]')).toHaveCount(0);
+          await expect(card).toContainText('Items — $11.09');
+          await expect(card).toContainText('Shipping — $5.00');
+          await expect(card).toContainText('Estimate before any additional tax — $16.09');
           if (managed) await card.getByRole('button', { name: 'Skip one delivery' }).click();
           const review = managed ? page.getByRole('dialog') : card;
           await expect(review).toContainText('Skip Feb 26, 2027. Renew on Apr 23, 2027.');
-          await expect(review).toContainText('$16.09');
+          await expect(review).toContainText('Estimated renewal before tax $16.09');
           await review.getByRole('button', { name: managed ? 'Skip one delivery' : 'Skip delivery' }).click();
           const retrySkip = card.getByRole('button', { name: managed ? /Try again — Skip/ : 'Retry pending action — Skip delivery' });
           await expect(retrySkip).toBeVisible();
@@ -1699,6 +1707,10 @@ test.describe(() => {
             subscriptionRef, careRevision, action: 'skip', ...(managed && { locale: 'en' }),
           })));
           expect(attempts[1]!.headers()['idempotency-key']).toBe(attempts[0]!.headers()['idempotency-key']);
+          claimed = true;
+          await page.reload();
+          await expect(card).toContainText('Fixed renewal amount — $17.09');
+          await expect(card).not.toContainText(/Pending (renewal )?payment|Next charge:|\$16\.09/);
         }
       });
     });

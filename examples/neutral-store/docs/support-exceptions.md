@@ -103,6 +103,10 @@ Until that check, the queue shows ownership as unknown. When the current
 deadline passes, the scheduler escalates once, even if nobody claimed the
 case. An extension sets a new deadline that can trigger another escalation.
 The panel shows up to ten assignment history entries, newest first.
+A transfer shows the responsible operator and proposed recipient. Acceptance
+shows who accepted and the previous owner. If the preceding revision is
+missing, the previous owner stays unknown. Check the current owner above
+the history before acting.
 
 Securing stock ends the current assignment. If the same subscription
 returns to waiting for stock, refresh after the next scheduled check.
@@ -158,8 +162,9 @@ one shipment**. Choose the topic and keep the request ID. The request names
 one agreement and its scheduled date. It contains no new address or payment
 details. For an already paid order, start an address request from that order.
 
-In the staff support queue, find the request ID and verify the agreement
-and scheduled date. Decline the request or record a handoff while the
+For a date request, open **Customers** and choose **Shipment date requests**
+on the buyer's matching agreement. For other topics use the
+[full support queue](support.md#review-a-request). Verify the scheduled date. Decline the request or record a handoff while the
 shipment is still eligible. A handoff makes no change to products, dates,
 money or addresses. If the cycle has moved, review the new shipment with
 the buyer. Never use an agreement-wide edit to promise a one-off exception.
@@ -184,10 +189,17 @@ of a change.
 ### Match a received return to the order
 
 Open the return reference in Returns. Check the original paid position and
-quantity, including the box and line key when present. Record condition on
-receipt. Read stock disposition and movement from the warehouse binding.
-Without a matching read the movement stays unknown. Receiving an item does
-not authorize a payment or end the subscription.
+quantity, including the box and line key when present. Match the order item
+ID when a loose item has the same SKU. Record one condition for the whole
+receipt. Reopen the return to check **Condition at receipt**. Returns calls
+`operator.returnInspect` with `includeReceiptAndHandoff: true` to request
+`review.receivedCondition` and, on finance cases, `review.finance.proposedId`.
+Older callers that omit this flag receive neither field. If the authorized
+reader `decideReturnStock.readCondition` is absent or cannot confirm the
+condition, the requested condition is `null`. Check with the warehouse before acting.
+Read stock disposition and movement separately for each item. Without a
+matching read the movement stays unknown. Receiving an item does not
+authorize a payment or end the subscription.
 
 For a partial approval enter the amount in the order currency's minor units.
 Approval and receipt require an active administrator with the matching

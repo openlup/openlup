@@ -12,7 +12,9 @@ import {
 import { canonicalCatalogDraftJson } from "@openlup/platform/catalog/contracts";
 import { createPostgresRoleFreeTransactionLane, type PgQueryExecutor } from "@openlup/platform/data";
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions, type QualifiedPostgresInstallation } from "@openlup/platform/migrations";
-import { createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore } from "@openlup/platform/pricing";
+import { createPostgresCommercePriceAuthorityReadPort } from "@openlup/platform/commerce/server/postgres";
+import { createCatalogPriceSetupHandler, createCommercePriceAuthorityPort, createPostgresCatalogPriceSetupStore } from "@openlup/platform/pricing";
+import { boundOneTimePurchase } from "./acquisitionAdmissionFixture.js";
 import { hash, transaction } from "./catalogPublicationFixture.js";
 import { composeOperatorCapabilities } from "../../examples/neutral-store/host/operator-composition.js";
 import { composeCatalogueStorefront } from "../../examples/neutral-store/host/catalogue-storefront.js";
@@ -63,7 +65,8 @@ const draftId = randomUUID();
 let publishedHead: CatalogHeadRef, baseEntry: string;
 
 async function saveAndPublish(draftId: string, payload: CatalogDraftPayloadV3 | CatalogDraftPayloadV4, draftRevision: number,
-  expectedHead: CatalogHeadRef | null, changes: CatalogPublishCommand["changes"] = [], typeRegistry = registry) {
+  expectedHead: CatalogHeadRef | null, changes: CatalogPublishCommand["changes"] = [], typeRegistry = registry,
+  afterApproval?: () => Promise<void>) {
   const canonicalCommand = canonicalCatalogDraftJson({ schemaVersion: payload.schemaVersion, action: draftRevision === 1 ? "create" : "revise",
     draftId, commandKey: randomUUID(), expectedRevision: draftRevision - 1, payload });
   expect(await createPostgresCatalogDraftStoreV4(admin).apply({ canonicalCommand, fingerprint: hash(canonicalCommand), actorId: actor }))
@@ -80,6 +83,7 @@ async function saveAndPublish(draftId: string, payload: CatalogDraftPayloadV3 | 
   const key = { productId: payload.product.id, candidateRef: candidate.candidateRef, candidateDigest: candidate.candidateDigest };
   expect(await api.execute({ ...key, action: "approve", commandKey: randomUUID(), postStateDigest: candidate.preparation.postStateDigest }, operator))
     .toMatchObject({ outcome: "committed" });
+  await afterApproval?.();
   const result = await api.execute({ ...key, action: "publish", commandKey: randomUUID(), expectedHead, changes }, operator);
   if (result.outcome !== "committed" || !("head" in result.receipt)) throw new Error(JSON.stringify(result));
   return result.receipt.head;
@@ -232,7 +236,7 @@ it("mode_without_price_is_null_not_refusal", async () => {
   });
 });
 
-function starterPriceActions() {
+function starterPriceActions(beforeCommit?: () => Promise<void>) {
   const context = { config: { ...configurations.coffee!, market: { ...configurations.coffee!.market, currency: input.currency } },
     actor: { operatorRef: actor, customerRef: null, sessionToken: "fixture" }, commandKey: randomUUID() };
   const transactionCount = vi.fn();
@@ -242,7 +246,9 @@ function starterPriceActions() {
       transactionCount();
       await db.query("SET LOCAL ROLE authenticated");
       await db.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: actor, role: "authenticated" })]);
-      return work(db);
+      const result = await work(db);
+      await beforeCommit?.();
+      return result;
     }) });
   return { context, transactionCount, priceAction: operator.actions["operator.catalogPublication"]! };
 }
@@ -661,3 +667,115 @@ it("installed_storefront_follows_the_twenty_fifth_sibling_and_projects_certified
   expect(copied.documentDigest).toBe(active.documentDigest);
   expect(await find()).toMatchObject({ sku: wanted.skuCode, name: { en: "Article with revised copy" }, unitPrice: { amountMinor: wanted.amount } });
 });
+
+async function measureOrderGuard(orders: number) {
+  await transaction(admin, async db => {
+    const query = "SELECT public.catalog_price_setup_assert_order_guards(statement_timestamp())";
+    const timing = (await db.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${query}`)).rows[0]["QUERY PLAN"][0];
+    // The top-level plan returns one void result. Observe the actual nested selector separately.
+    await db.query(`LOAD 'auto_explain'; SET LOCAL auto_explain.log_nested_statements=on;
+      SET LOCAL auto_explain.log_analyze=on; SET LOCAL auto_explain.log_timing=off;
+      SET LOCAL auto_explain.log_format='json'; SET LOCAL auto_explain.log_level='notice';
+      SET LOCAL client_min_messages='notice'; SET LOCAL auto_explain.log_min_duration=0`);
+    const notices: string[] = [];
+    const collect = ({ message }: { message?: string }) => {
+      if (message?.includes("WITH candidates AS MATERIALIZED") && message.includes("public.commerce_orders"))
+        notices.push(message.slice(message.indexOf("\n") + 1));
+    };
+    db.on("notice", collect);
+    try { await db.query(query); } finally { db.off("notice", collect); }
+    expect(notices).toHaveLength(1);
+    type Node = { "Relation Name"?: string; "Actual Loops": number; "Actual Rows": number;
+      "Rows Removed by Filter"?: number; "Rows Removed by Index Recheck"?: number; Plans?: Node[] };
+    const { Plan }: { Plan: Node } = JSON.parse(notices[0]!);
+    const orderRows = (node: Node): number => node["Relation Name"] === "commerce_orders"
+      ? node["Actual Loops"] * (node["Actual Rows"] + (node["Rows Removed by Filter"] ?? 0) + (node["Rows Removed by Index Recheck"] ?? 0))
+      : (node.Plans ?? []).reduce((count, child) => count + orderRows(child), 0);
+    const selectorOrderRows = orderRows(Plan);
+    expect(Plan["Actual Rows"]).toBe(orders);
+    expect(selectorOrderRows).toBeGreaterThanOrEqual(orders);
+    process.stdout.write(JSON.stringify({ orderGuardMs: timing["Execution Time"], candidatesExamined: orders, selectorOrderRows }) + "\n");
+  });
+}
+
+it("keeps selling during first price, activation, reviewed reprice and lost-response replay", async () => {
+  const other = randomUUID(), slug = "trading-article", offerVersion = "test:trading", code = "TRADING-ARTICLE";
+  await admin.query(`WITH product AS (
+    INSERT INTO public.catalog_products(slug,name) VALUES('other-article','Other article') RETURNING id
+  ) INSERT INTO public.catalog_skus(id,product_id,sku,title) SELECT $1,id,'OTHER-ARTICLE','Other article' FROM product`, [other]);
+  await setBasePrice(other, 1000);
+  const sold: { id: string; amount: number }[] = [];
+  const sell = async (variantId: string, expected: number) => {
+    // The price reader memoizes entries for one quote. Each sale starts its own read.
+    const prices = createCommercePriceAuthorityPort(createPostgresCommercePriceAuthorityReadPort(runtime));
+    const { unitPriceMinor } = await prices.resolvePrice({ variantId, regionCode: input.regionCode,
+      currency: input.currency, channel: input.channel, mode: "one_time" });
+    expect(unitPriceMinor).toBe(expected);
+    const id = await boundOneTimePurchase(runtime, variantId === other ? "OTHER-ARTICLE" : code, unitPriceMinor);
+    sold.push({ id, amount: expected });
+  };
+  const sellOther = () => sell(other, 1000);
+  await sellOther();
+  const draft = buildCatalogReleaseDraftV3({ namespace: "test", type: typeRef, slug, name: "Trading article",
+    presentation: { title: "Trading article" }, skus: [{
+      code, title: "Trading article", options: options("matte"), attributes: { finish: "matte" },
+      netContent, grossMass: { ...netContent, unscaled: "120" }, logisticsRef: "test:logistics/trading",
+      identifiers: [{ scheme: "gs1:gtin", issuer: "test:internal", value: catalogInternalGtin(305),
+        packagingLevel: "unit", isPrimary: true }],
+      sell: { oneTime: true, subscription: true }, offerVersions: [offerVersion],
+    }] });
+  const key = randomUUID(), variantId = draft.release.payload.skus[0]!.id;
+  const released = await saveAndPublish(key, draft.release.payload, 1, null);
+  const selector = { variantId, priceListId: list };
+  // Each sale uses a separate connection while the operator still holds the transaction open.
+  const { priceAction, context } = starterPriceActions(sellOther);
+  const preview = async (unitPriceMinor: number) => {
+    const result = await priceAction({ ...selector, action: "price-preview", impact: true, unitPriceMinor }, context);
+    if (!result.ok || !("value" in result)) throw new Error(JSON.stringify(result));
+    return result.value as { priceSetup: { current: { entryId: string; unitPriceMinor: number } | null,
+      subscription: { revisionId: string } }, impact: { reviewKey: string | null } };
+  };
+  const first = await preview(2400);
+  expect(first.priceSetup.current).toBeNull();
+  const apply = { ...selector, action: "price-apply", policyRevisionId: first.priceSetup.subscription.revisionId };
+  expect(await priceAction({ ...apply, unitPriceMinor: 2400 }, context)).toMatchObject({
+    ok: true, value: { outcome: "committed", receipt: { previous: null, current: { unitPriceMinor: 2400 } } },
+  });
+  await saveAndPublish(key, draft.activation.payload, 2, released, [], registry, sellOther);
+  await sell(variantId, 2400);
+
+  const review = async (unitPriceMinor: number) => {
+    const { priceSetup, impact } = await preview(unitPriceMinor);
+    expect(priceSetup.current?.unitPriceMinor).toBe(2400);
+    if (!impact.reviewKey || !priceSetup.current) throw new Error("Missing price review");
+    const expected = { entryId: priceSetup.current.entryId, unitPriceMinor: 2400 };
+    return { command: { ...apply, reviewed: true, expected, unitPriceMinor }, commandKey: impact.reviewKey };
+  };
+  const stale = await review(2500), approved = await review(2600);
+  while (sold.length < 20) await sell(variantId, 2400);
+  await measureOrderGuard(20);
+  const submit = (request: typeof approved) => priceAction(request.command, { ...context, commandKey: request.commandKey });
+  // Discard the response. The durable receipt is the oracle for a retry with the same review.
+  await submit(approved);
+  const receipts = async () => (await admin.query(`SELECT response_payload->'receipt' AS receipt
+    FROM public.catalog_price_setup_receipts WHERE idempotency_key IN ($1,$2)`, [approved.commandKey, stale.commandKey])).rows;
+  const original = await receipts();
+  expect(original).toMatchObject([{ receipt: { commandKey: approved.commandKey,
+    previous: { unitPriceMinor: 2400 }, current: { unitPriceMinor: 2600 } } }]);
+  await sell(variantId, 2600);
+  expect(await submit(stale)).toEqual({ ok: false, code: "expected_state_mismatch" });
+  expect(await submit(approved)).toEqual({ ok: true, replayed: true,
+    value: { currency: input.currency, outcome: "replayed", receipt: original[0]!.receipt } });
+  expect(await receipts()).toEqual(original);
+  const page = await governed(read({ ...input, offerVersion }));
+  expect(page.products[0]!.skus[0]).toMatchObject({ skuId: variantId,
+    price: { oneTime: price(2600), subscription: price(2340) } });
+
+  while (sold.length < 50) await sell(variantId, 2600);
+  await measureOrderGuard(50);
+  const historic = await admin.query(`SELECT o.id, o.total_amount_minor::int AS amount, i.amount_minor::int AS capture
+    FROM unnest($1::uuid[]) WITH ORDINALITY sale(id, ordinal)
+    JOIN public.commerce_orders o USING(id) JOIN public.commerce_settlement_intents i ON i.order_id=o.id
+    WHERE i.status='settled' AND i.currency_code=o.currency_code ORDER BY sale.ordinal`, [sold.map(({ id }) => id)]);
+  expect(historic.rows).toEqual(sold.map(sale => ({ ...sale, capture: sale.amount })));
+}, postgresSetupTimeoutMs);

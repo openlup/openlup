@@ -114,6 +114,25 @@ Put the input and result types in `owned/operation-types.ts` as a
 forms. Startup refuses names outside `store.*` and collisions.
 Read `application.status` to see each mounted operation and its source file.
 
+If a missing action should block publication, list it in
+`owned/storefront-proof.json`. Add `"requiredOperations": ["store.packContents"]`
+inside `host`, keeping any existing client and command settings. List each
+essential `store.*` name once, independently of the mount. Omit the field
+or use an empty array to skip this check.
+
+Run `./lifecycle verify --json` to check the local registrations. For a
+nonempty list, verification imports the mount. Keep its imports free of
+side effects. Look in `storefront.flows[].proven.findings`. Restore missing
+entries in `owned/host-mount.ts`, repeat verification and restart the host.
+The default local verifier still reports unknown application readiness.
+
+Repeat the external fixture or PostgreSQL proof from a trusted runner with
+the same declaration and `--target-url`. Before admission, the gate requests
+`application.status` from that origin and checks the data mode, built clients
+and required bindings. A matching reply cannot rule out a replay. The
+registration check never calls the listed handlers. Test the action separately
+with a known SKU, an unknown SKU and unavailable data.
+
 Add a `fixtures` map to an operation to provide a scripted action result by
 state ID. The fixture host checks admission and input, then returns that
 state's answer. A missing answer returns
@@ -166,7 +185,9 @@ Use `readOrderDetail` and `orderFacts` for the original purchase. Render
 `parcels` separately. The legacy `fulfillment` field identifies the last parcel.
 A missing item read fails the request. A group awaiting a refund is still
 unsettled. Use `renewalFacts` for current items and amounts. Retained prices
-can still incur additional tax. Only a frozen payment has a fixed amount.
+can still incur additional tax. A renewal claim fixes the amount before
+payment preparation, including during a recoverable stock wait. Show the
+amount as unknown if the claim's tax quote expires before preparation.
 Keep `watchAccountSession` mounted on the account page so an authentication
 change in another tab discards pending reads and reloads the account.
 
@@ -180,10 +201,12 @@ as the next cycle. A renewal date does not promise arrival.
 
 Show the upcoming renewal (`nextCycleAt`), scheduled charge (`chargeAt`) and
 late delivery protection only for an active subscription with a scheduled
-cycle. Paused and cancelled subscriptions can retain those dates. When
-`nextCharge.source` is `frozen_obligation`, show `nextCharge.chargeAt` as a
-pending renewal payment even after pause or cancellation. Keep receipt
-confirmation hidden without an identified, delivered replacement.
+cycle. Paused and cancelled subscriptions can retain those dates. For
+`nextCharge.source` equal to `frozen_claim`, show the fixed renewal amount
+and omit the upcoming charge date. For `frozen_obligation`, show
+`nextCharge.chargeAt` as a pending renewal payment even after pause or
+cancellation. Keep receipt confirmation hidden without an identified,
+delivered replacement.
 
 In `account.paymentMethods`, handle null `last4`, `expMonth`, `expYear` and
 `isDefault` as unknown. Keep a failed read distinct from an empty list.

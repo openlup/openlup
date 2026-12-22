@@ -1405,18 +1405,27 @@ test('return inspection keeps paid positions distinct and separates approval, wa
       orderId: loose, customerId: null, subscriptionId: null, action: 'inspect_order', witness: reference,
       due, deadline: due, evidence: received }] };
   });
-  const actions = composeAdminPortalActions({ pool, sessions: createSessions(false), authorizeOperator: async () => true,
+  let authorized = true;
+  const reads: string[] = [];
+  const actions = composeAdminPortalActions({ pool, sessions: createSessions(false), authorizeOperator: async () => authorized,
     issueReturnRefund: async () => assert.fail('inspection cannot pay'),
     decideReturnStock: {
-      readCondition: async () => 'damaged', decide: async () => assert.fail('inspection cannot move stock'),
+      async readCondition(id) {
+        reads.push(id);
+        if (reads.length > 1) throw Error('receipt reader unavailable');
+        return 'opened';
+      },
+      decide: async () => assert.fail('inspection cannot move stock'),
       readDecision: async (returnRequestId, orderItemId) => ({
         returnRequestId, orderItemId, quantity: orderItemId === reference ? 1 : 2,
         disposition: 'quarantine', movement: 'pending',
       }),
     },
   });
-  const inspect = async () => {
-    const response = await actions['operator.returnInspect']!({ returnRef: reference },
+  const legacy = { returnRef: reference, locale: config.market.defaultLocale };
+  const details = { ...legacy, includeReceiptAndHandoff: true };
+  const inspect = async (input: OperationInput<'operator.returnInspect'> = details) => {
+    const response = await actions['operator.returnInspect']!(input,
       { ...context, actor: { customerRef: null, operatorRef: reference } });
     assert.ok(response.ok);
     return operatorSchemas.returnInspectResult.parse(response.value);
@@ -1424,15 +1433,38 @@ test('return inspection keeps paid positions distinct and separates approval, wa
   const pay = () => actions['operator.returnIssueRefund']!({ returnRef: reference, reason: 'Approved return' },
     { ...context, actor: { customerRef: null, operatorRef: reference } });
   assert.deepEqual(await pay(), { ok: false, code: 'return_refund_review_required' });
-  const result = await inspect();
-  assert.equal(result.currency, 'EUR');
-  assert.equal(result.refundAmountMinor, 300);
-  assert.deepEqual(result.review, {
+  // Already loaded admin clients reject any additional keys in review or finance.
+  const legacyReview = {
     mode: 'partial', approvedBy: reference, decision: 'review', balance: null, refunds: [],
     positions: [{ ...row.positions[0], stock: { disposition: 'quarantine', movement: 'pending' } },
       { ...row.positions[1], stock: null }],
     finance: { reference: 'refund:' + reference, ownerId: null, dueAt: due.toISOString() },
+  };
+  assert.deepEqual((await inspect(legacy)).review, legacyReview);
+  assert.deepEqual((await inspect({ ...legacy, includeReceiptAndHandoff: false })).review, legacyReview);
+  assert.deepEqual(reads, []);
+  const result = await inspect();
+  assert.equal(result.currency, 'EUR');
+  assert.equal(result.refundAmountMinor, 300);
+  assert.deepEqual(result.review, {
+    ...legacyReview, receivedCondition: 'opened', finance: { ...legacyReview.finance, proposedId: null },
   });
+  assert.deepEqual(reads, [reference]);
+  const unavailable = await inspect();
+  assert.equal(unavailable.review?.receivedCondition, null);
+  assert.deepEqual(unavailable.review?.positions, result.review?.positions);
+  assert.equal(unavailable.receivedAt, result.receivedAt);
+  Object.assign(row.contents, { receivedAt: null });
+  assert.equal(Object.hasOwn((await inspect(legacy)).review!, 'receivedCondition'), false);
+  assert.equal((await inspect()).review?.receivedCondition, null);
+  row.contents.receivedAt = received.toISOString();
+  authorized = false;
+  for (const input of [legacy, details]) {
+    assert.deepEqual(await actions['operator.returnInspect']!(input,
+      { ...context, actor: { customerRef: null, operatorRef: reference } }), { ok: false, code: 'operator_required' });
+  }
+  assert.deepEqual(reads, [reference, reference]);
+  authorized = true;
   row.refund_mode = 'full';
   assert.equal((await inspect()).review?.decision, 'review');
   row.whole_order = true;

@@ -391,6 +391,12 @@ for (const layout of ['full', 'skeleton']) test(`capabilities identify account o
   execFileSync(process.execPath, ['extract.mjs', dir, ...(thin ? ['--skeleton'] : [])], { cwd: root, stdio: 'pipe' });
   const args = [thin ? '_managed/host/capabilities.ts' : 'host/capabilities.ts', 'supplements', '--json'];
   const inspect = () => JSON.parse(execFileSync(process.execPath, args, { cwd: dir, encoding: 'utf8' })).customerAccount;
+  const input = JSON.stringify({ cart: { schemaVersion: 1, configuration: 'supplements', mode: 'one_time',
+    cadenceDays: null, lines: [{ sku: 'ASTER-DAWN-60', quantity: 2 }] }, payment: 'missing' });
+  const resultWithCart = JSON.parse(execFileSync(process.execPath, [...args, '--proposal'], { cwd: dir, encoding: 'utf8', input }));
+  assert.equal(resultWithCart.layout, layout);
+  assert.equal(resultWithCart.operations.quote.eligibility, 'eligible');
+  assert.equal(resultWithCart.operations.purchase.missingBinding, 'paymentChannel');
   const routes = [{ locale: 'en', path: '/account' }, { locale: 'pl', path: '/konto' }];
   if (!thin) {
     assert.deepEqual(inspect().routes, routes.map(route => ({ ...route, client: 'managed' })));

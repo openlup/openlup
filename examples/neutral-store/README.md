@@ -174,7 +174,7 @@ npm ci
 ./lifecycle up
 ```
 
-Use Node 24, npm 11.19.0, Git, curl, tar and Docker with Compose. Run from a
+Use Node 24, npm 11.19.0, Git, curl, tar and Docker with Compose and Buildx. Run from a
 parent with no `my-store` application; a nonempty target refuses. The lifecycle
 installs the packaged PostgreSQL history and fictional catalogue, then serves
 `http://127.0.0.1:4319`. It changes only this local demonstration's database.
@@ -344,6 +344,11 @@ An unset or empty value uses 4319, even if Compose has a
 different value in `.env`. Use a separate application directory,
 `COMPOSE_PROJECT_NAME`, and port for each concurrent demo.
 A configured `publicOrigin` still governs request authority.
+
+Run `./lifecycle up` and `./lifecycle down` from the same directory with the
+same Compose files. Both commands check stopped containers and retained
+volumes. For file selection and recovery, see
+[Run the local demonstration](../../packages/core/docs/guide/how-to/build/customize-the-starter.md#run-the-local-demonstration).
 
 ## Host origin and local sessions
 
@@ -1332,6 +1337,32 @@ missing required export means you need more evidence before enabling that flow.
 Use the running store to verify the resolver, provider, active catalogue and
 scheduled jobs. A selection marked `requires_quote` still needs a fresh quote
 and buyer acceptance. The native retry schedule skips net-fixed obligations.
+
+Before building a client, append `--proposal` and pipe one JSON object into
+the command. Use the same V1 or V2 `cart` as `offer.validate`. For example,
+check a one-time order with an existing code and a proposed provider channel.
+
+```sh
+node host/capabilities.ts supplements --json --proposal <<'JSON'
+{"cart":{"schemaVersion":1,"configuration":"supplements","mode":"one_time","cadenceDays":null,"lines":[{"sku":"ASTER-DAWN-60","quantity":2}]},"promoCodes":["SAVE"],"payment":"provider"}
+JSON
+```
+
+For subscriptions include `"acquisitionCapability":"subscription-acquisition.v1"`
+only if the client supports those terms. Optional `payment` accepts `provider`,
+`sandbox` or `missing`. Omit it if unknown. Use `"benefit":"intro"` to check
+welcome scheduling instead of the default `coupon`. Supply no secrets or
+buyer data. Tools can call `offerCapabilities(config, proposal)` from
+`host/offer-capabilities.ts` with the same input and a validated profile.
+
+Read each `operations` entry independently. `eligible` means the declared
+rules allow the operation. Runtime evidence remains unknown. Follow
+`next` and `verify` for the reported `reason` and `missingBinding`.
+The quote check cannot confirm an active code, price or stock. A V2 profile
+can accept a code on an eligible gross one-time cart while `operatorEdit`
+blocks scheduling. Fresh gross V2 checkout requires the sandbox channel.
+Keep provider checkout closed for that cart. Renewal and recovery describe
+scheduled work on retained agreements. A net renewal needs manual recovery.
 
 Use `renewalStock.operation` to investigate a shortage. In the native operator
 portal, open Settings and compare the latest warehouse sync with the last
