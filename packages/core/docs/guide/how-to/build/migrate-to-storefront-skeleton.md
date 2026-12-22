@@ -21,8 +21,30 @@ Extract a released starter (`--mode released --manifest ... --lockfile ...`), in
 ```sh
 ./lifecycle scaffold skeleton /path/to/my-store
 cd /path/to/my-store
+./lifecycle origin
 npm install
 ```
+
+Check that the skeleton reports the parent’s current release and source
+revision. After an upgrade, `parentOrigin` in the new `.starter-origin.json`
+retains the parent’s original extraction version and revision. A reconstructed
+parent produces a reconstructed skeleton. The skeleton adds lint dependencies,
+so commit the new lock after checking the three OpenLup versions. Use
+`npm ci` for subsequent installs.
+
+Starters with the parent-origin check need access to the public manifest and
+lockfile for the original release, both ends of the last upgrade and the
+current release. If a pair is unavailable, use a fresh full extraction of
+the current release with both inputs. For `starter_origin_invalid`, finish
+any pending upgrade, remove duplicate or aliased OpenLup dependencies and
+run `npm ci` in the parent. Use a clean extraction if managed files changed.
+Keep local tarball candidates in the full layout to preserve their bindings.
+
+Some earlier starters, including 1.15.0 and 1.16.0, can produce a skeleton
+that reports `local-candidate` and a null version from an installed release.
+Keep that directory and extract the matching full release beside it. Compare
+the templates and port your owned changes. Stay on the full layout for that
+release. Never guess or edit the recorded version.
 
 ### From a local monorepo source checkout
 
