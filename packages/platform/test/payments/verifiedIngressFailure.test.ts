@@ -101,6 +101,8 @@ describe("a verified webhook that ends in the generic 503", () => {
       ["composition", { createPorts: boom }, {}],
       ["event_ingest", { control: { ingestPaymentEvent: boom } }, {}],
       ["result_apply", { control: { applyPaymentResult: boom } }, {}],
+      ["result_apply", { control: { applyPaymentResult: async () => ({
+        get kind(): never { throw new Error("payment_event_receipt_unavailable"); } }) as never } }, {}],
       ["method_reference", { methodRefPort: { upsertFromWebhook: boom } }, {}],
       ["after_processed", { afterProcessed: boom }, {}],
       ["setup_close", { evidence: setup, control: { markSetupEventProcessed: boom } }, { eventType: "setup.succeeded" }],

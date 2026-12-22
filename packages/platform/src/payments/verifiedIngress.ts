@@ -255,8 +255,8 @@ export function createVerifiedPaymentIngress({
           occurredAt: event.occurredAt,
           failureReason: event.eventType === "payment.failed" ? "provider_webhook_failed" : null,
         });
-        stage = "acknowledge";
         if (applied.kind === CAPTURE_REVIEW_RESULT_KIND || applied.kind === PROTECTED_FAILURE_RESULT_KIND) {
+          stage = "acknowledge";
           sendSuccess(res, {
             provider, providerEventId: event.providerEventId, paymentEventId: ingested.paymentEventId,
             replayed: applied.replayed, acknowledged: true,
