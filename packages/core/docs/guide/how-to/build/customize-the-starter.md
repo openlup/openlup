@@ -1515,6 +1515,37 @@ the activation and approve that revision before choosing **Activate sale**.
 The panel checks a fresh one-time quote. Reopen the same draft after a lost
 response and repeat only the missing step.
 
+### When order history blocks a price check
+
+**Release without sale** publishes the draft. Selling a size still requires
+a price, fresh stock, activation and a successful quote. Both initial pricing
+and [price changes](#change-a-price-for-new-sales) check orders across the
+store. The code identifies the failed check. It cannot tell you which order
+triggered it.
+
+Give the order team the exact code and the time of the check. Keep customer
+details out of the report. Ask them to compare the original records privately.
+
+- For `native_order_guard_unverified`, compare recent orders with the saved
+  quotes, draft receipts and payment records. Check that the corresponding
+  order creation events are present.
+- For `native_order_admission_unverified`, verify the original checkout
+  submission and its matching receipt. Missing history and unsupported
+  purchase paths can both prevent verification.
+- For other order checks, follow the panel's guidance on amounts, offer
+  policies or promotion records. Involve the promotions team for discounts.
+
+Keep the original history intact. If records are missing, have the order team
+check the source or a verified backup. Never reconstruct acceptance from
+today's prices. For a comparison, run a [separate fresh demo](#run-the-local-demonstration)
+with the same configuration. Release a test SKU and preview its initial price
+before placing any orders. Expect a confirmation step. A successful preview
+there leaves the original store's history unverified.
+
+After verification, reopen the saved draft and choose **Check publication**,
+or choose **Review again** for a price change. If the panel reports that it
+recorded the price, check the current entry before making another change.
+
 ### Sell a second size and manage each SKU
 
 In the tax-inclusive starter with **Add size**, keep the original draft open.
