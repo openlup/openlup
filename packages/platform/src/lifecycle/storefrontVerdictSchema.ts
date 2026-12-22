@@ -284,6 +284,7 @@ export const proofFileSchema = z.looseObject({
     address_line1: z.string().optional(),
     address_line2: z.string().optional(),
     city: z.string().optional(),
+    address_region: z.string().optional(),
     postal_code: z.string().optional(),
     email: z.never().optional(),
   }).optional(),

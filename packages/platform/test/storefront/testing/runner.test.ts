@@ -1527,6 +1527,47 @@ describe("every field the runner fills or ticks: one decision (ADR-003 Decision 
   const filled = (double: Double, field: string) => double.calls.includes(`fill field:${field}`);
   // phone is needed when the proof file declares it, best-effort when it does not; the e-mail is always needed;
   // terms_accepted is consent, best-effort when absent.
+  it.each(["lost_response_reload", "lost_response_edited_payload", "decline_retry"])("fills the declared region on each delivery step of %s", async (scenario) => {
+    const double = storeDouble({ steppedCheckout: true, regionField: true });
+    const fill = vi.spyOn(double.page, "fill");
+    const proofFile = proofWith({ buyer: { address_region: "NY", postal_code: "10001" } });
+    const verdict = verdictOf(await runStorefrontScenario(options(double, scenario, { ...bounds, proofFile })));
+    expect(verdict.result).toBe("passed");
+    const deliveries = double.calls.filter(call => call === "perform action:review_order").length;
+    expect(deliveries).toBeGreaterThan(0);
+    expect(double.calls.indexOf("fill field:address_region")).toBeLessThan(double.calls.indexOf("fill field:postal_code"));
+    for (const [field, expected] of Object.entries(proofFile.buyer!)) {
+      expect(fill.mock.calls.filter(([target]) => "value" in target && target.value === field).map(([, value]) => value))
+        .toEqual(Array(deliveries).fill(expected));
+    }
+  });
+
+  it("edits a declared region on a single-page checkout without requiring it by default", async () => {
+    const base = storefrontScenarios.find((scenario) => scenario.id === "lost_response_edited_payload")!;
+    const scenario: StorefrontScenario = { ...base, id: "edits_declared_region",
+      steps: base.steps.map((step) => step.kind === "rearrange" ? { kind: "rearrange", edit: "address_region" } : step) };
+    const double = storeDouble({ regionField: true });
+    const fill = vi.spyOn(double.page, "fill");
+    const proofFile = proofWith({ buyer: { postal_code: "10001", address_region: "NY" } });
+    const verdict = verdictOf(await runStorefrontScenario(options(double, scenario, { ...bounds, proofFile })));
+    expect(verdict.result).toBe("passed");
+    const values = fill.mock.calls.filter(([target]) => "value" in target && target.value === "address_region").map(([, value]) => value);
+    expect(values).toContain("NY");
+    expect(values).toContain("NY Changed");
+    expect(JSON.stringify(verdict.findings)).not.toContain("NY Changed");
+    const control = await run("lost_response_reload", { regionField: true }, bounds);
+    expect(control.verdict.result).toBe("passed");
+    expect(control.double.calls).not.toContain("fill field:address_region");
+  });
+
+  it("reports a missing declared region before placing an order", async () => {
+    const proofFile = proofWith({ buyer: { address_region: "CA", postal_code: "94105" } });
+    const { verdict, double } = await run("lost_response_reload", {}, { ...bounds, proofFile });
+    expect(verdict.result).toBe("not_run");
+    expect(finding(verdict, "adapter_anchor_missing")?.observed).toContain("field:address_region");
+    expect(double.calls).not.toContain("perform action:place_order");
+  });
+
   const declaringPhone = proofWith({ buyer: { phone: "+15550199" } });
   type Row = readonly [need: string, field: string, kind: FieldKind | undefined, code: string | null, detail?: RegExp];
   const gone = /could not be filled \(it was gone when the runner typed\)/;
@@ -1633,7 +1674,7 @@ describe("every field the runner fills or ticks: one decision (ADR-003 Decision 
     expect(double.findTimeouts.filter(([name]) => name === "field:first_name").map(([, ms]) => ms)).toEqual([5, 50]);
   });
 
-  it.each(["nickname", "email", "address_line2"])("ends not_run with arrange_failed when a rearrange step edits %s, no buyer field the runner types", async (edit) => {
+  it.each(["nickname", "email", "address_line2", "address_region"])("ends not_run with arrange_failed when a rearrange step edits %s, no buyer field the runner types", async (edit) => {
     const base = storefrontScenarios.find((scenario) => scenario.id === "lost_response_edited_payload")!;
     const scenario: StorefrontScenario = { ...base, id: `edits_${edit}`, steps: base.steps.map((step) => step.kind === "rearrange" ? { kind: "rearrange", edit } : step) };
     const { verdict } = await run(scenario, {}, bounds);
