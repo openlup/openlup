@@ -839,7 +839,8 @@ test('native bundle acceptance binds the revision and the physical allocations a
     assert.fail('unexpected checkout query');
   });
   reprice(3900);
-  const quotes = createNativeQuoteService(db, unavailable, { current: 'fixture-only-acceptance-key-00000000000000' });
+  const keyring = { current: 'fixture-only-acceptance-key-00000000000000' };
+  const quotes = createNativeQuoteService(db, unavailable, keyring);
   const actor = { ...context, config: owned };
   const selection = { schemaVersion: 2 as const, configuration: owned.id,
     lines: [{ lineKey: 'pair', mode: 'one_time' as const, bundle: { code: card.code }, quantity: 2 }] };
@@ -854,6 +855,24 @@ test('native bundle acceptance binds the revision and the physical allocations a
   assert.ok(checkQuoteResponseParity(quotes.public(boxed), boxAndExtra).ok);
   assert.deepEqual(boxed.projection.lines.map(line => line.bundleLineKey ?? line.lineKey), ['pair', 'pair', 'extra']);
   assert.equal(boxed.projection.renewalSchedule, undefined);
+  // The local quote is real, but a fresh external order is still unsupported.
+  const external = offerCapabilities(owned, { cart: boxAndExtra, payment: 'provider' });
+  assert.equal(external.quote.reason, 'v2_sandbox_only');
+  assert.equal(external.purchase.eligibility, 'blocked');
+  const net = structuredClone(owned);
+  Object.assign(net.market, { country: 'US', currency: 'USD' });
+  Object.assign(net.purchase, { taxBasis: 'tax_exclusive', taxExclusive: { mode: 'test' } });
+  assert.equal(offerCapabilities(net, { cart: boxAndExtra, payment: 'provider' }).purchase.reason, 'exclusive_tax');
+  let admissions = 0;
+  const actions = composePurchaseCapabilities(db, {} as never, async () => { admissions++; return { allowed: false }; },
+    {} as never, { predecessors: unavailable, keyring, channelKey: 'card_gateway', sandboxWrites: false });
+  const externalHost = { ...pendingBindings(), actions, sandboxPayments: false };
+  const fresh = { ...payload, cart: boxAndExtra, expectedTotal: quotes.public(boxed).expectedTotal, quoteAcceptance: boxed.token };
+  const refused = { ok: false, code: 'purchase_mode_unavailable' };
+  assert.deepEqual(await dispatchAction(externalHost, 'offer.validate', { cart: boxAndExtra }, actor), refused);
+  assert.deepEqual(await dispatchAction(externalHost, 'checkout.create', fresh, actor), refused);
+  assert.equal(admissions, 0);
+
   const coupon = { cart: boxAndExtra, promoCodes: ['SAVE'] };
   assert.equal(offerCapabilities(owned, { ...coupon, payment: 'sandbox' }).purchase.reason, 'starter_promotion_codes_unsupported');
   await assert.rejects(quotes.quote(coupon, actor), /starter_promotion_codes_unsupported/);
