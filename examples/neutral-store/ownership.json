@@ -347,6 +347,7 @@
     "host/editor-ports.ts",
     "host/bundle-editor.ts",
     "host/subscription-editors.ts",
+    "host/support-assignments.ts",
     "host/support-exceptions.ts",
     "playwright.editors.config.ts",
     "shared/subscription-edit.ts",

@@ -5,13 +5,46 @@ on an order, customer or subscription to narrow the list. Use **All exceptions**
 to clear that filter. A failed read means availability is unknown. Refresh from
 the start after restoring access or resolving a case.
 
-Use the displayed reference as the external support ticket key. Check that
-ticket for an assignee before acting. Two operators see the same case and
-neither claims it by reading. Inspect the linked order or customer and use the
+By default, use the displayed reference as the external support ticket key.
+Check that ticket for an assignee before acting. If the ticket system fails,
+restore access there. Reading a case never claims it.
+
+Inspect the linked order or customer and use the
 source workflow with its own permission checks. Refresh after resolution.
 Stock waits and manual net renewal reviews can precede an order. Use the
 subscription ID on the customer record for these. Review tax and payment
 manually for net renewals. The queue never retries or moves money.
+
+## Hand off a case without an external ticket system
+
+Ask the database owner to configure a duty lead and a different supervisor
+under **Provision operator rosters** in
+`node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md`.
+Verify both administrators in [Diagnostics](customization.md#check-operator-access-and-stock).
+Have the scheduler run `./lifecycle care` for that same store. Wait for the
+first pass before assigning a newly detected case.
+
+1. Check the responsible operator and UTC deadline. The lead is responsible
+   until an active administrator selects **Claim**.
+2. As the owner, select a colleague by email and choose **Transfer**. Keep
+   working the case until the colleague opens it and selects **Accept**.
+3. Reopen the case. Verify the new owner, unchanged deadline and latest
+   entries in **History and original deadline UTC**. The supervisor alone
+   can set a later UTC deadline with a reason. Keep customer details out
+   of the reason. The original target stays visible.
+4. If a reply is lost, reopen the case and read ownership and history before
+   trying again. An unknown owner blocks assignment. Wait for the scheduled
+   check, ask the database owner to repair the roster or storage, or ask
+   the supervisor to verify a suspected reopening, as indicated on screen.
+
+For integration, read `operator.exceptionsList` again after each command.
+Use the case `reference`, `assignment.occurrenceId` and current
+`assignment.revision` as `expectedRevision` with `operator.exceptionsAssign`.
+Send `action` as `claim`, `transfer` with a `recipientId` from `staff.members`,
+`accept`, or `extend` with `dueAt` and `reason`. Keep the same idempotency key
+only for the identical command by the same administrator. After a stale
+revision, reload the case before deciding what to do. A command receipt
+identifies a revision. The current assignment may already have changed.
 
 ## Starter policy
 
@@ -19,7 +52,7 @@ The PostgreSQL binding for `operator.exceptionsList` requires a current
 operator on every page. Send an optional `scope` with `kind` (order, customer
 or subscription) and UUID `id`. Pass the returned `next` as `after` with the
 same scope. The default limit is 25 and the maximum is 50. Pages are live,
-ordered by earliest due time and then reference. Restart after source changes.
+ordered by source target time and then reference. Restart after source changes.
 The fixture host has no financial case history.
 
 The starter assigns a one-hour P1 target to open indeterminate payments,
@@ -29,11 +62,21 @@ waiting stock cases and failed document issuance, submission or delivery
 have a four-hour P2 target. These are illustrative elapsed-time targets in
 `host/support-exceptions.ts`. They use the source timestamp, including the
 latest record update when no failure timestamp exists. Updates can move a
-deadline. The queue groups activation gaps per order and failures per document.
+source target. The queue groups activation gaps per order and failures per document.
 Each document deadline runs from the earliest current failure. The queue
 uses the submission timestamp for a rejection (falling back to the document
 update), and the request or delivery row's update for a failed request or
-a failed or abandoned delivery. It stores no ticket history. Refund review
+a failed or abandoned delivery.
+
+With a configured roster, use `assignment.dueAt` for the effective deadline
+and `assignment.originalDueAt` for the first target. Neither a source update
+nor a transfer resets the clock. Where the opening is unknown, the clock
+starts at detection and the panel flags the unknown prior age. Scheduled
+checks assign the case to the supervisor if the owner loses access or
+the deadline passes, including when nobody claimed the case. The panel
+shows up to ten assignment history entries, newest first.
+
+Refund review
 reads `payment_order_refund_review_orders()`, which computes a refund balance
 only for orders with refund, dispute or held-group evidence. Activation gaps
 still check purchase-group links for each paid order, so measure read time on

@@ -1627,6 +1627,25 @@ Commerce row; deleting it clears that attribution and can make a human
 replay rechecks authority. A distributor or a roster row alone cannot authorize
 these administrator commands.
 
+For **Exceptions**, leave the store without an assignment roster if an
+external ticket system owns support cases. To use native assignments instead,
+have the database owner verify two distinct active administrators with the
+query above. Check the store configuration ID and substitute both principal
+UUIDs. This write enables native assignment for the selected store.
+
+```sql
+INSERT INTO public.support_assignment_roster (store_id, lead_id, supervisor_id)
+VALUES ('<configuration-id>', '<duty-lead-id>'::uuid, '<supervisor-id>'::uuid);
+```
+
+The native roster supports up to 200 active administrators. To change
+shifts, update the existing row's lead and supervisor IDs. Deleting and
+reinserting the row starts a new enrollment with separate assignment history.
+Schedule the **care** pass below. Verify the lead and UTC deadline before
+the first claim. For a lost reply, reopen the case and check the owner and
+history before acting again. See the support exceptions guide in the
+extracted application for transfer, acceptance and recovery steps.
+
 ## Run a bounded background pass
 
 From the application directory, load the recorded project name and set
@@ -1635,7 +1654,7 @@ From the application directory, load the recorded project name and set
 | Command | Work selected |
 | --- | --- |
 | `docker compose --project-name "$PROJECT" exec -T application ./lifecycle renewal --configuration "$CONFIGURATION"` | Drain receipts and post-purchase notices, then attempt a bounded sandbox renewal pass when enabled. |
-| `docker compose --project-name "$PROJECT" exec -T application ./lifecycle care --configuration "$CONFIGURATION"` | Run auto-resume, subscription notices and winback when care is enabled. |
+| `docker compose --project-name "$PROJECT" exec -T application ./lifecycle care --configuration "$CONFIGURATION"` | Check staffed exceptions. Run auto-resume, subscription notices and winback when care is enabled. |
 | `docker compose --project-name "$PROJECT" exec -T application ./lifecycle checkout-recovery --configuration "$CONFIGURATION"` | Reconcile reminders, enqueue eligible waves, expire checkouts and process reminders, initial declines, expiry and cancellation mail. |
 
 For a nondefault local port, add `--port "$OPENLUP_STARTER_PORT"` to `care`

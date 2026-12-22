@@ -910,6 +910,9 @@ before retrying an interrupted action.
    the Commerce row for hold attribution. Verify that the former session gets
    `operator_required`.
 
+For **Exceptions**, check the external ticket first. A store without ticket
+ownership can [configure a duty lead and hand off a case](support-exceptions.md#hand-off-a-case-without-an-external-ticket-system).
+
 **Settings** shows checkout availability for the storefront SKUs after holds
 and installed renewal protection. `operator.catalogStockList` reports the
 source key, last sync (`updatedAt`) and age in seconds at read time. A missing

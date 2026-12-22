@@ -657,14 +657,6 @@ async function ageCancellation(f: Purchase) {
 }
 
 async function withOwnedCarePolicy(run: (baseURL: string) => Promise<void>) {
-  const probe = createServer().listen(0, '127.0.0.1');
-  await once(probe, 'listening');
-  const address = probe.address();
-  await new Promise<void>(done => probe.close(() => done()));
-  if (!address || typeof address === 'string') throw Error('starter_care_browser_port_required');
-  const port = address.port, baseURL = `http://127.0.0.1:${port}`;
-  const database = new URL(material.runtimeUrl), password = decodeURIComponent(database.password);
-  database.password = '';
   // Run the shipped host with adopter-owned settings and an isolated child environment.
   const settings = `
     import { configurations } from ${JSON.stringify(pathToFileURL(resolve('owned/store.config.ts')).href)};
@@ -676,6 +668,18 @@ async function withOwnedCarePolicy(run: (baseURL: string) => Promise<void>) {
     Object.assign(care.terms, { pauseDays: 21, pauseMonths: 3 });
     Object.assign(care.retention, { pausePreset: 'indefinite', offerPresentation: ${JSON.stringify(material.id === 'coffee' ? 'off' : 'ask_permission_first')} });
   `;
+  return withFreshHost(run, settings);
+}
+
+async function withFreshHost(run: (baseURL: string) => Promise<void>, settings = '') {
+  const probe = createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const address = probe.address();
+  await new Promise<void>(done => probe.close(() => done()));
+  if (!address || typeof address === 'string') throw Error('starter_care_browser_port_required');
+  const port = address.port, baseURL = `http://127.0.0.1:${port}`;
+  const database = new URL(material.runtimeUrl), password = decodeURIComponent(database.password);
+  database.password = '';
   const host = spawn(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(settings)}`,
     resolve('host/server.ts'), '--configuration', material.id, '--port', String(port), '--database-url', database.href], {
     cwd: material.state, env: { PGPASSWORD: password }, stdio: 'ignore',
@@ -1534,6 +1538,95 @@ for (const locale of market.locales) {
     expect((await call(page, 'account.profile', { firstName: 'Recorded' }, key)).value.profile.firstName).toBe('Current');
     await page.reload(); await expect(section.locator('[name=firstName]')).toHaveValue('Current');
     await expect(section.locator('[name=phone]')).toHaveValue('');
+  });
+
+  test(`${locale}: portal exception transfer keeps its owner and deadline until acceptance`, async ({ page, browser }) => {
+    const { orderRef } = await purchase(page);
+    const pl = isPolish(locale);
+    const second = await browser.newPage({ baseURL: material.baseURL });
+    const restricted = await browser.newPage({ baseURL: material.baseURL });
+    const firstId = await portalOperator(page, locale);
+    const secondId = await portalOperator(second, locale);
+    await portalOperator(restricted, locale, 'distributor');
+    const target = routes.admin[locale] + '?exceptions=order&caseId=' + orderRef;
+    const held = await call(page, 'operator.hold', { orderRef, reason: 'manual_support' });
+    expect(held.ok).toBe(true);
+    const reference = 'hold:' + held.value.hold.id;
+    const read = { scope: { kind: 'order', id: orderRef } };
+    const card = (session: Page) => session.getByRole('article').filter({ hasText: reference });
+    const revisions = async () => (await owner.query(
+      'SELECT count(*)::int AS n FROM public.support_assignment_revisions WHERE store_id=$1 AND reference=$2',
+      [material.id, reference])).rows[0].n;
+    try {
+      await page.goto(target);
+      await expect(card(page)).toContainText(pl ? 'zewnętrznym zgłoszeniu' : 'external ticket');
+      await expect(card(page).getByRole('button')).toHaveCount(0);
+      expect((await call(page, 'operator.exceptionsAssign', {
+        reference, occurrenceId: randomUUID(), expectedRevision: 1, action: 'claim',
+      })).ok).toBe(false);
+      expect(await revisions()).toBe(0);
+      await owner.query('INSERT INTO public.support_assignment_roster(store_id,lead_id,supervisor_id) VALUES($1,$2,$3)',
+        [material.id, firstId, secondId]);
+      await page.reload();
+      await expect(card(page).getByRole('alert')).toContainText(pl ? 'Nieznany właściciel' : 'Ownership unknown');
+      await expect(card(page).getByRole('button')).toHaveCount(0);
+      expect(await revisions()).toBe(0);
+      const config = structuredClone(configurations[material.id]!);
+      config.renewal.subscriptionCare.enabled = false;
+      expect(await runScheduledCare(material.runtimeUrl, config)).toEqual({ kind: 'refused', code: 'disabled' });
+      await page.reload();
+      const claim = card(page).getByRole('button', { name: pl ? 'Przejmij' : 'Claim', exact: true });
+      await expect(claim).toBeVisible();
+      const due = await card(page).locator('time').first().innerText();
+      const current = (await call(page, 'operator.exceptionsList', read)).value;
+      const { occurrenceId, revision } = current.items.find((row: { reference: string }) => row.reference === reference).assignment;
+      const email = (id: string) => current.staff.members.find((member: { principalId: string }) => member.principalId === id).email;
+      const responsible = (id: string) => (pl ? 'Odpowiada ' : 'Responsible operator ') + email(id);
+      await expect(card(page)).toContainText(responsible(firstId));
+      expect((await call(restricted, 'operator.exceptionsList', read)).code).toBe('operator_required');
+      expect((await call(restricted, 'operator.exceptionsAssign', {
+        reference, occurrenceId, expectedRevision: revision, action: 'claim',
+      })).code).toBe('operator_required');
+      expect(await revisions()).toBe(1);
+      await claim.click();
+      await card(page).getByRole('combobox').selectOption(secondId);
+      await card(page).getByRole('button', { name: pl ? 'Przekaż' : 'Transfer' }).click();
+      await expect(card(page)).toContainText((pl ? 'przyjęcia przez ' : 'accepted by ') + email(secondId));
+      await second.goto(target);
+      await expect(card(second)).toContainText(responsible(firstId));
+      await expect(card(second).locator('time').first()).toHaveAttribute('datetime', due);
+      await stubFirst(second, '**/api/actions/operator.exceptionsAssign', async route => {
+        expect((await (await route.fetch()).json()).ok).toBe(true);
+        await route.abort();
+      });
+      await card(second).getByRole('button', { name: pl ? 'Przyjmij' : 'Accept', exact: true }).click();
+      await expect(second.getByRole('alert')).toContainText(pl ? 'Nie potwierdzono' : 'Change unconfirmed');
+      await stubFirst(second, '**/api/actions/operator.exceptionsList', route => route.abort());
+      await second.reload();
+      await expect(second.getByRole('alert')).toContainText(pl ? 'Nieznany właściciel' : 'Ownership unknown');
+      await expect(card(second)).toHaveCount(0);
+      await withFreshHost(async baseURL => {
+        for (const session of [second, page]) {
+          await session.goto(baseURL + target);
+          await expect(card(session)).toContainText(responsible(secondId));
+          await expect(card(session).locator('time').first()).toHaveAttribute('datetime', due);
+          await card(session).locator('summary').click();
+          await expect(card(session).locator('details time')).toHaveAttribute('datetime', due);
+          await expect(card(session).getByRole('listitem').filter({ hasText: pl ? 'Przyjmij' : 'Accept' })).toHaveCount(1);
+        }
+        const later = new Date(Date.parse(due) + 3_600_000).toISOString().slice(0, 16);
+        await card(second).locator('[name=dueAt]').fill(later);
+        await card(second).locator('[name=reason]').fill('Waiting on carrier');
+        await card(second).getByRole('button', { name: pl ? 'Przedłuż termin' : 'Extend deadline' }).click();
+        await expect(card(second).locator('time').first()).toHaveAttribute('datetime', later + ':00.000Z');
+        await expect(card(second).locator('details time')).toHaveAttribute('datetime', due);
+        await expect(card(second).locator('details')).toContainText('Waiting on carrier');
+      });
+      expect(await revisions()).toBe(5);
+    } finally {
+      await owner.query('DELETE FROM public.support_assignment_roster WHERE store_id=$1 AND lead_id=$2', [material.id, firstId]);
+      await Promise.all([second.close(), restricted.close()]);
+    }
   });
 
   test(`${locale}: portal shift access follows the active administrator and keeps one internal handover`, async ({ page, browser }) => {

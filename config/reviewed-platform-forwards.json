@@ -11957,6 +11957,66 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "support-assignments",
+        "path": "db/platform/migrations/20261219231811_support_assignments.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.support_assignment_staff(text)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.support_assignment_head(text,text,text)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.support_assignment_change(text,text,text,timestamptz,uuid,text,jsonb,timestamptz)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.support_assignment_open(text)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.support_assignment_cleared(text,uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.support_assignment_transition()",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": [],
+        "createdTriggers": [
+          {
+            "name": "support_close_payment_truth_events",
+            "table": "public.payment_truth_events",
+            "sha256": "41ff8b08b564e4b97906412d100aed51705aacbd88bc101be0b80666b9272db2"
+          },
+          {
+            "name": "support_close_fulfillment_shipments",
+            "table": "public.fulfillment_shipments",
+            "sha256": "fa4241fc9852f5cc6dccb1bf61e3cff2dbbee469c49006e3f4b85e2cc5778185"
+          },
+          {
+            "name": "support_close_accounting_documents",
+            "table": "public.accounting_documents",
+            "sha256": "2d352c69d1aeb99e507ebd08e8ae80280ed97333f70c7eb1333e7acc4c0619b7"
+          },
+          {
+            "name": "support_close_accounting_document_requests",
+            "table": "public.accounting_document_requests",
+            "sha256": "9af1276762b8f4294386a49258fdd5e35cd6502e77a53a2c3fa9ef12fcaefb72"
+          },
+          {
+            "name": "support_close_accounting_document_deliveries",
+            "table": "public.accounting_document_deliveries",
+            "sha256": "a489c962c3c77e2da800b81e1e300fab73e4fd41f655ffc0809ed6ea0542ea74"
+          }
+        ]
       }
     ]
   },
@@ -18292,6 +18352,42 @@
           "signature": "public.subscriber_retention_eligibility_refusal(text,text,timestamptz)",
           "beforeSha256": "cafb0aecb307dc823ad52515cd79a7046c871b00300ddbe9aa83c77408dbf0fc",
           "afterSha256": "e4b9b35cf65bf59a11b60415d872803153204c5fbd3bb00b7ecce413cf648667"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231811_support_assignments.sql",
+      "sha256": "c7d8eb79b27380cddea6d0e9d57c40cf3ca50cb56844a9cfdf9d969b1d54cbb1",
+      "functions": [
+        {
+          "signature": "public.support_assignment_staff(text)",
+          "beforeSha256": null,
+          "afterSha256": "32b64ac756ce796136d111ea77ea800b13519acd15941f28043b1e9b67e5a892"
+        },
+        {
+          "signature": "public.support_assignment_head(text,text,text)",
+          "beforeSha256": null,
+          "afterSha256": "030af84703ab8271e50898b97cb3f7be1fd313cd39cd9e763457a18ebbb514eb"
+        },
+        {
+          "signature": "public.support_assignment_change(text,text,text,timestamptz,uuid,text,jsonb,timestamptz)",
+          "beforeSha256": null,
+          "afterSha256": "889563db81ab04aca6dc42586c3cc2cab04eed5a4f4e6fde04680c130559143a"
+        },
+        {
+          "signature": "public.support_assignment_open(text)",
+          "beforeSha256": null,
+          "afterSha256": "67450364d0704211e6dd9ce017edbe4a97f6ed937862df869bcdd5d2a1dac95c"
+        },
+        {
+          "signature": "public.support_assignment_cleared(text,uuid)",
+          "beforeSha256": null,
+          "afterSha256": "bfea3031279c42dab60a25e6bd9190c661d89a40f4a48b6218d63fb16135ac98"
+        },
+        {
+          "signature": "public.support_assignment_transition()",
+          "beforeSha256": null,
+          "afterSha256": "93ec00af0dd90d8f7a57f779a0376d0be9831b0ca4a07fb89d442f8670956a83"
         }
       ]
     }
