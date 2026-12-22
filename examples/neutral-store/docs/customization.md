@@ -995,8 +995,9 @@ SKU code. It does not publish, set a price or add stock.
 Keep the draft ID. Choose **Open product draft** to see its current revision
 after an interruption or `catalog_revision_conflict`. Compare the saved values
 before editing again. **Preview saved revision** checks that revision only.
-Use `openlup:g` for net mass in whole grams. You can save a count in
-`starter:each`, but the preview requires net mass even if you enter gross weight.
+Use `openlup:g` for net mass from 1 to 2147483647 whole grams. Gross weight
+must equal or exceed net mass. You can save a count in `starter:each` on
+the first draft, but the preview requires net mass even if you enter gross weight.
 If an upgrade retains a type without size choices, the form reports
 `starter_catalogue_declaration_required`. Use the full editor until you
 install a catalogue type with size choices.
@@ -1016,7 +1017,9 @@ exact declared type version.
 The native draft writer owns the command. The host supplies the command key
 and session actor outside the JSON payload.
 
-For two sizes, use draft version 4 with the installed type from the example.
+To [add a second size](#add-and-manage-a-second-size) after activation, keep
+the same product draft. To author both sizes together in the full editor,
+use draft version 4 with the installed type from the example.
 Select the `size` axis once and give each SKU a distinct `small` or `large`
 choice with the same variant attribute. A single SKU can omit the axis.
 Keep the draft ID, revision and command key. Reopen that revision after an
@@ -1079,6 +1082,52 @@ When retrying a lost reply through the API, use the same administrator,
 publication key and request body. The price is a condition for issuing the
 activation. Changing only the price on a retry of an issued command returns
 the original receipt and leaves the price unchanged.
+
+### Add and manage a second size
+
+With one active SKU, choose **Check publication → Add size**. The simple
+form adds one size under the same slug, product names, image and default tax
+category. Enter a different size, unused SKU, distinct unit GTIN and its issuer,
+net mass, gross weight and warehouse reference. **Variant name (all languages)**
+uses one title across locales. The additional size requires `openlup:g`.
+Enter 1 to 2147483647 whole grams net and at least that many grams gross.
+If the form refuses a weight, correct it and save again. The draft stays
+at the same revision until you save. Use the full editor for more complex drafts.
+
+Choose **Save new size** and repeat [the sale steps](#sell-the-saved-sku)
+for the new SKU, including its own price, stock check and activation.
+In the storefront, follow the new variant link, check the SKU and price,
+then choose **Add to cart** and complete a one-time demo purchase. Keep the
+order ID. The form grants no subscription eligibility.
+
+You can correct the second size only before **Release without sale** succeeds.
+If review or release fails, reopen the draft and
+choose **Check publication → Correct new size**. Keep the reserved SKU.
+For a duplicate GTIN, verify the barcode and issuer against the packaging.
+Enter the corrected values, choose **Save new size** and review the new
+revision before approving it. The original size remains on sale.
+
+Start each change with **Check publication** on the same draft. After saving
+or preparing a change, check publication again, compare both SKUs and choose
+**Approve saved revision** before the final action.
+
+- Verify the active SKU's **Warehouse reference** with the warehouse. Choose
+  **Save mapping**, check the old and new values and **Publish mapping**.
+  If that publication is still current, **Prepare correction** proposes the
+  preceding reference. Verify it before **Publish correction**. This creates
+  a new publication and preserves the earlier receipt.
+- **Prepare withdrawal** requires another active size. Activate or restore
+  another size first. To stop sales of the entire product, use the full editor
+  under **Bundle administration** to draft a product withdrawal with all SKU
+  states, then have the catalogue operator review and publish it.
+  To withdraw just one of two active sizes, choose **Prepare withdrawal** for
+  the target SKU, then **Withdraw this size**.
+  Check that its storefront link offers help and the other active size still
+  sells. A cart containing the withdrawn SKU needs updating before checkout.
+  In **Orders**, find the original order by ID for service.
+- To sell it again, choose **Prepare restoration**, check publication and
+  verify the current price and fresh positive stock. Choose **Review activation**
+  before approval, then **Restore this size** and recheck the one-time quote.
 
 ## Acquisition location choices
 

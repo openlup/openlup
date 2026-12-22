@@ -45,7 +45,7 @@ export function NotFoundView({ locale, alert }: { locale: Locale; alert?: boolea
     <main className="checkout-layout">
       <h1>{t.notFound}</h1>
       {alert ? <p className="refusal" role="alert">{t.unavailable}</p> : <p>{t.notFoundBody}</p>}
-      <p><a className="button-link" href={routes.home[locale]}>{t.goHome}</a></p>
+      <p><a className="button-link" href={routes.home[locale]}>{t.goHome}</a> · <a href={routes.support[locale]}>{isPolish(locale) ? 'Pomoc' : 'Support'}</a></p>
     </main>
   );
 }

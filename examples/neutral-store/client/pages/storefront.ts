@@ -119,7 +119,7 @@ export function productPage(context: PageContext): HTMLElement {
   const product = selections.length <= 1 ? selectCatalogueProduct(context.catalogueProducts, slug, selections[0] ?? null) : undefined;
   if (!product) return el('section', {}, el('h1', {}, context.t('notFound')),
     context.catalogueError ? refusal(context, context.catalogueError, context.t('applicationUnavailable')) : null,
-    link(context.t('catalog'), routes.catalog[context.locale]));
+    link(context.t('catalog'), routes.catalog[context.locale]), ' · ', link(context.t('support'), routes.support[context.locale]));
   // The ordinary detail view can default to a first variant. Never guess a bundle placement.
   const unambiguous = selections.length === 1 || context.catalogueProducts.filter(item => item.slug === slug).length === 1;
   const codes = context.catalogueSettled !== false && !context.catalogueError && unambiguous
