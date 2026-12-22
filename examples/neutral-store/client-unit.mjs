@@ -315,7 +315,7 @@ function main([task, ...args]) {
     const files = positionals.length ? [] : globSync('**/{test,test/**/*,test-*,*[._-]test}.{js,mjs,cjs,ts,mts,cts}',
       { cwd: root, exclude: ['**/node_modules', 'owned/client', 'owned/adapters/*/*/tests', '.context'] });
     // Without files Node would discover tests itself, including the excluded suites.
-    if (!args.length && !files.length) {
+    if (!positionals.length && !files.length) {
       process.stdout.write('No application tests found.\n');
       return 0;
     }
