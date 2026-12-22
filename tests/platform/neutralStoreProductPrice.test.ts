@@ -11,12 +11,15 @@ const target = success({ priceListId: "list", currency: "USD", policy });
 const current = { entryId: "prior", unitPriceMinor: 100, validFrom: "2026-01-01" };
 const updated = { ...current, entryId: "next", unitPriceMinor: 120 };
 const applied = success({ currency: "USD", receipt: { commandKey: "review", previous: current, current: updated } });
-function preview(entry: typeof current | null, proposal = false) {
+const oneTimeOnly = { recurringMinimum: null };
+function preview(entry: typeof current | null, proposal = false, impact?: { recurringMinimum?: number | null }) {
   return success({ currency: "USD", listEffective: true, priceSetup: {
-    current: entry, currentCount: entry ? 1 : 0, inGate: !!entry, subscription: { ...policy, kind: "derived" },
-    proposed: proposal ? { unitPriceMinor: 120 } : null,
-  }, impact: { reviewKey: "review", before: { base: 100, recurring: 95, shipping28: 0, shipping56: 0 },
-    after: { base: 120, recurring: 114, shipping28: 0, shipping56: 0 } } });
+    current: entry, currentCount: entry ? 1 : 0, inGate: !!entry, hasPending: false, subscription: { ...policy, kind: "derived" },
+    ...(proposal && { proposed: { unitPriceMinor: 120 } }),
+  }, ...(impact && { impact: { ...impact, reviewKey: proposal ? "review" : null, scheduled: null, observedAt: current.validFrom,
+    included: 0, excluded: 0, unresolved: 0, active: 0, paused: 0, edited: 0, locked: 0, pending: 0, failed: 0,
+    before: { base: 100, recurring: 95, shipping28: 0, shipping56: 0 },
+    after: proposal ? { base: 120, recurring: 114, shipping28: 0, shipping56: 0 } : null } }) });
 }
 
 afterEach(() => { vi.unstubAllGlobals(); document.body.replaceChildren(); });
@@ -39,7 +42,8 @@ function sale(locale: "en" | "pl", state: "draft" | "active" | "activate", ...an
   const saved = { status: "open", productId: "product", variantId: "size", draftId: "draft", revision: state === "activate" ? 2 : 1,
     stage: state === "activate" ? "activate" : "release", sourceRevision: 1, fields,
     skus: [{ variantId: "size", fields }] } satisfies Parameters<typeof productSale>[1];
-  const area = productSale({ locale, config: { market: { currency: "USD" } } } as PageContext, saved, vi.fn(), vi.fn());
+  const money = (minor: number) => new Intl.NumberFormat(locale, { style: "currency", currency: "USD" }).format(minor / 100);
+  const area = productSale({ locale, money, config: { market: { currency: "USD" } } } as PageContext, saved, vi.fn(), vi.fn());
   document.body.append(area);
   const responses = [...publication(state), ...answers];
   const actions: string[] = [];
@@ -96,6 +100,7 @@ it("keeps the initial receipt distinct from a blocked check of the recorded pric
   await click("Check publication");
   area.querySelector("input")!.value = "120";
   await click("Preview initial price");
+  expect(area.textContent).toContain("$1.20");
   await click("Confirm initial price");
   expect(area.textContent).toContain("Initial price recorded.");
   expect(area.textContent).toContain(guard);
@@ -129,21 +134,36 @@ it("keeps a blocked price review in Polish and offers a fresh review", async () 
   expect(area.textContent).not.toContain("Zatwierdź zmianę ceny");
 });
 
+it("blocks a legacy price review that omits the recurring minimum", async () => {
+  const { area, actions, click } = sale("en", "active", preview(current), target, preview(current, false, {}));
+  await click("Check publication");
+  await click("Change price · SKU");
+  expect(area.textContent).toContain("Review the current price, policy and agreements again");
+  expect(area.textContent).toContain("Review again");
+  expect(area.querySelector("input")).toBeNull();
+  expect(area.textContent).not.toContain("Confirm price change");
+  expect(actions).not.toContain("price-apply");
+});
+
 it.each([
   ["blocked change", [denied(admission)], "Price change blocked", admission],
   ["blocked readback", [applied, denied(guard)], "Change recorded", guard],
   ["healthy readback", [applied, preview(updated)], "Price updated", ""],
   ["unrelated refusal", [denied("expected_state_mismatch")], "expected_state_mismatch", ""],
 ] as const)("distinguishes %s after confirming a reviewed price", async (_name, responses, message, code) => {
-  const { area, actions, click } = sale("en", "active", preview(current), target, preview(current), preview(current, true), ...responses);
+  const { area, actions, click } = sale("en", "active", preview(current), target,
+    preview(current, false, oneTimeOnly), preview(current, true, oneTimeOnly), ...responses);
   await click("Check publication");
   await click("Change price · SKU");
   area.querySelector("input")!.value = "120";
   await click("Preview price change");
   expect(area.textContent).toContain("Current price 100");
+  expect(area.textContent).toContain("New one-time purchases only");
+  expect(area.textContent).toContain("100 → 120 (+20)");
   await click("Confirm price change");
   if (responses[0] === applied) {
     expect(area.textContent).not.toContain("Current price 100");
+    expect(area.textContent).not.toContain("New one-time purchases only");
     expect(area.textContent).not.toContain("Unit price and shipping");
   }
   expect(actions.filter(action => action === "price-apply")).toHaveLength(1);
