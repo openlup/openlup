@@ -959,7 +959,9 @@ exact declared type version.
 The native draft writer owns the command. The host supplies the command key
 and session actor outside the JSON payload.
 
-For two sizes, use draft version 4 with the installed type from the example.
+To [add a second size](#add-and-manage-a-second-size) after activation, keep
+the same product draft. To author both sizes together in the full editor,
+use draft version 4 with the installed type from the example.
 Select the `size` axis once and give each SKU a distinct `small` or `large`
 choice with the same variant attribute. A single SKU can omit the axis.
 Keep the draft ID, revision and command key. Reopen that revision after an
@@ -1022,6 +1024,37 @@ When retrying a lost reply through the API, use the same administrator,
 publication key and request body. The price is a condition for issuing the
 activation. Changing only the price on a retry of an issued command returns
 the original receipt and leaves the price unchanged.
+
+### Add and manage a second size
+
+With one active SKU, choose **Check publication → Add size**. The simple
+form adds one size under the same slug, product names, image and default tax
+category. Enter a different size, unused SKU, distinct unit GTIN and its issuer,
+net mass, gross weight and warehouse reference. **Variant name (all languages)**
+uses one title across locales. Use the full editor for more complex drafts.
+
+Choose **Save new size** and repeat [the sale steps](#sell-the-saved-sku)
+for the new SKU, including its own price, stock check and activation.
+In the storefront, follow the new variant link, check the SKU and price,
+then choose **Add to cart** and complete a one-time demo purchase. Keep the
+order ID. The form grants no subscription eligibility.
+
+Start each change with **Check publication** on the same draft. After saving
+or preparing a change, check publication again, compare both SKUs and choose
+**Approve saved revision** before the final action.
+
+- Verify the active SKU's **Warehouse reference** with the warehouse. Choose
+  **Save mapping**, check the old and new values and **Publish mapping**.
+  If that publication is still current, **Prepare correction** proposes the
+  preceding reference. Verify it before **Publish correction**. This creates
+  a new publication and preserves the earlier receipt.
+- Choose **Prepare withdrawal** for the target SKU, then **Withdraw this size**.
+  Check that its storefront link offers help and the other active size still
+  sells. A cart containing the withdrawn SKU needs updating before checkout.
+  In **Orders**, find the original order by ID for service.
+- To sell it again, choose **Prepare restoration**, check publication and
+  verify the current price and fresh positive stock. Choose **Review activation**
+  before approval, then **Restore this size** and recheck the one-time quote.
 
 ## Acquisition location choices
 

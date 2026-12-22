@@ -23,6 +23,8 @@ export function productDraft(context: PageContext) {
       'Poproś administratora o sprawdzenie rozmiarów i jednostek całkowitych.'),
     starter_catalogue_rules_required: t('Ask the installer to verify the catalogue rules.',
       'Poproś administratora o sprawdzenie reguł katalogu.'),
+    duplicate_combination: t('Choose a different size.', 'Wybierz inny rozmiar.'),
+    catalog_publication_v3_compile_identifier_conflict: t('Use a distinct GTIN.', 'Wprowadź inny GTIN.'),
     duplicate_sku_code: t('Enter an unused SKU.', 'Podaj nieużywany kod SKU.'),
     draft_not_found: t('Check the draft ID.', 'Sprawdź identyfikator szkicu.'),
     starter_catalogue_read_unavailable: t('Retry the SKU check.', 'Ponów sprawdzanie kodu SKU.'),
@@ -49,9 +51,9 @@ export function productDraft(context: PageContext) {
     } finally { panel.disabled = false; }
   }
 
-  function show(draftId: string, form: ProductForm) {
+  function show(draftId: string, form: ProductForm, add = false) {
     const { saved, type, sizes, units } = form;
-    const values = saved?.fields, expectedRevision = saved?.revision ?? 0;
+    const values = add ? undefined : saved?.fields, expectedRevision = saved?.revision ?? 0;
     target.control.value = draftId;
     editor.replaceChildren(el('p', {}, context.t('catalogDraftId'), ' ', el('code', {}, draftId), ' · ',
       saved ? t('Revision ', 'Wersja ') + expectedRevision : t('Unsaved', 'Niezapisany')));
@@ -66,18 +68,18 @@ export function productDraft(context: PageContext) {
         options: ['', ...choices].map(value => ({ value, text: value || t('Choose', 'Wybierz') })) });
     const fields = [
       ...(saved ? [] : [input('slug', t('Product URL slug', 'Fragment adresu produktu'), '', 64)]),
-      input('sku', 'SKU', values?.sku, 160), select('size', t('Size', 'Rozmiar'), sizes),
-      ...market.locales.flatMap(locale => [
+      input('sku', 'SKU', values?.sku, 160), select('size', t('Size', 'Rozmiar'), sizes.filter(value => !add || value !== saved?.fields.size)),
+      ...(add ? [input('variant', t('Variant name (all languages)', 'Nazwa wariantu (wszystkie języki)'), '', 500)] : market.locales.flatMap(locale => [
         input('name-' + locale, t('Product name', 'Nazwa produktu') + ' (' + locale + ')', values?.name[locale], 500),
         input('variant-' + locale, t('Variant name', 'Nazwa wariantu') + ' (' + locale + ')', values?.variant[locale], 500),
-      ]),
+      ])),
       input('issuer', t('GTIN issuer', 'Wystawca GTIN'), values?.issuer), input('gtin', 'GTIN', values?.gtin, 128),
       input('net', t('Net contents (whole units)', 'Zawartość netto (całe jednostki)'), values?.net, 40),
       select('unit', t('Unit', 'Jednostka'), units), input('grams', t('Gross weight (g)', 'Masa brutto (g)'), values?.grams, 40),
-      input('mediaRef', t('Image path (/media/…)', 'Ścieżka obrazu (/media/…)'), values?.mediaRef),
+      ...(add ? [] : [input('mediaRef', t('Image path (/media/…)', 'Ścieżka obrazu (/media/…)'), values?.mediaRef),
       { ...input('taxClass', t('Tax category', 'Kategoria podatkowa'), saved ? 'default' : ''), type: 'select' as const,
         options: [{ value: '', text: t('Choose', 'Wybierz') }, { value: 'default',
-          text: t('Use store default', 'Domyślna kategoria sklepu') + ' (' + context.config.purchase.tax.category + ')' }] },
+          text: t('Use store default', 'Domyślna kategoria sklepu') + ' (' + context.config.purchase.tax.category + ')' }] }]),
       input('logisticsRef', t('Warehouse reference', 'Identyfikator magazynowy'), values?.logisticsRef),
     ];
     const whole = t('Enter a positive whole number without leading zeros.', 'Podaj dodatnią liczbę całkowitą bez zer na początku.');
@@ -91,15 +93,16 @@ export function productDraft(context: PageContext) {
     const pin = { draftId, expectedRevision };
     let refused = false;
     const refresh = () => queueMicrotask(() => { void open(draftId); });
-    const persist = actionForm(context, { operation, fields, submit: { label: t('Save product draft', 'Zapisz szkic produktu') },
+    const persist = actionForm(context, { operation, fields, submit: { label: add ? t('Save new size', 'Zapisz nowy rozmiar') : t('Save product draft', 'Zapisz szkic produktu') },
       async prepare(data) {
         result.replaceChildren();
         const localized = (key: string) => Object.fromEntries(market.locales.map(locale => [locale, data[key + '-' + locale]]));
         refused = false;
         const parsed = productFields.safeParse({
-          slug: values?.slug ?? data.slug, sku: data.sku, size: data.size, issuer: data.issuer, gtin: data.gtin,
-          net: data.net, unit: data.unit, grams: data.grams, name: localized('name'), variant: localized('variant'),
-          mediaRef: data.mediaRef, taxClass: data.taxClass === 'default' ? null : data.taxClass, logisticsRef: data.logisticsRef,
+          slug: saved?.fields.slug ?? data.slug, sku: data.sku, size: data.size, issuer: data.issuer, gtin: data.gtin,
+          net: data.net, unit: data.unit, grams: data.grams, name: add ? saved?.fields.name : localized('name'),
+          variant: add ? Object.fromEntries(market.locales.map(key => [key, data.variant])) : localized('variant'),
+          mediaRef: add ? saved?.fields.mediaRef : data.mediaRef, taxClass: add || data.taxClass === 'default' ? null : data.taxClass, logisticsRef: data.logisticsRef,
         });
         if (!parsed.success) {
           const key = parsed.error.issues[0]!.path.join('-');
@@ -108,7 +111,9 @@ export function productDraft(context: PageContext) {
             hints[key] ?? t('Enter a value.', 'Wpisz wartość.')));
           return null;
         }
-        const build = await actWithNewKey(operation, { action: 'build', type, fields: parsed.data });
+        const build = await actWithNewKey(operation, add
+          ? { ...pin, action: 'successor', change: { kind: 'add', fields: parsed.data } }
+          : { action: 'build', type, fields: parsed.data });
         if (!build.ok) { problem(build); return null; }
         return { ...pin, action: saved ? 'revise' : 'create', payload: build.value };
       },
@@ -122,9 +127,14 @@ export function productDraft(context: PageContext) {
     });
     persist.classList.add('form-grid');
     if (values) editor.append(el('p', {}, values.slug));
-    if (saved?.stage !== 'activate') editor.append(persist);
+    if (add && saved) {
+      editor.append(el('p', {}, saved.fields.name[context.locale], ' · ', saved.fields.mediaRef, ' · ', saved.fields.sku),
+        persist, button(t('Cancel', 'Anuluj'), () => show(draftId, form)));
+      return;
+    }
+    if (!saved || saved.stage === 'release') editor.append(persist);
     if (!saved) return;
-    editor.append(productSale(context, saved, refresh));
+    editor.append(productSale(context, saved, refresh, () => show(draftId, form, true)));
     editor.append(actionForm(context, { operation, submit: { label: t('Preview saved revision', 'Podgląd zapisanej wersji') },
       input: () => ({ ...pin, action: 'prepare' }) }),
     actionForm(context, { operation, submit: 'catalogDraftAbandon', input: () => ({ ...pin, action: 'abandon' }),

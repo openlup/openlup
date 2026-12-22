@@ -15,7 +15,7 @@ import { createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore,
   deriveSubscriptionUnitPrice } from '@openlup/platform/pricing';
 import { installationFinding } from '../shared/refusals.ts';
 import { isRecord } from '../shared/offer.ts';
-import { activationDraft, buildProduct, readProductForm } from './catalogue-form.ts';
+import { buildProduct, readProductForm, successorDraft } from './catalogue-form.ts';
 import { verifyStarterMedia } from './catalogue-media.ts';
 import type { ActionBinding, ActionContext, ApplicationBindings } from './bindings.ts';
 import { missingPackBuild, starterCatalogue, starterCatalogueType } from './editor-catalogue.ts';
@@ -274,7 +274,7 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
         if (!saved.record) return refused('draft_not_found');
         const definition = catalogue.registry.resolve(saved.record.payload.product.type);
         const form = definition && readProductForm(definition, saved.record);
-        if (!form?.ok || form.value.saved?.stage !== 'activate')
+        if (!form?.ok || !form.value.saved || (form.value.saved.stage !== 'activate' && form.value.saved.stage !== 'restore'))
           return price ? refused('starter_input_invalid') : request;
         const [change] = request.changes;
         if (request.changes.length !== 1 || change?.state !== 'active' || !price || context.config.purchase.taxBasis === 'tax_exclusive')
@@ -282,10 +282,10 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
         const exact = await publication.readbackV3(request.expectedHead, null);
         if ('reason' in exact) return publicationRefused(exact);
         const { variantId, expectedRevision } = change;
-        const { fields, revision } = form.value.saved;
-        const sku = exact.items[0];
+        const { fields, sourceRevision, skus } = form.value.saved;
+        const sku = exact.items.find(row => row.reference.skuId === variantId);
         if (exact.product.id !== request.productId || exact.product.source.draftId !== draftId
-          || exact.product.source.revision !== revision - 1 || exact.items.length !== 1 || sku?.reference.skuId !== variantId
+          || exact.product.source.revision !== sourceRevision || exact.items.length !== skus.length || sku?.reference.skuId !== variantId
           || sku.reference.revision !== expectedRevision || sku.facts.code !== fields.sku || sku.facts.logisticsRef !== fields.logisticsRef)
           return refused('starter_catalogue_mapping_required');
         const runtime = input.runtimeLane;
@@ -408,7 +408,8 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
   };
   actions['operator.catalogDrafts'] = async (payload, context) => {
     if (!context.actor.operatorRef) return refused('operator_required');
-    const fields = payload.action === 'activation' ? ['action', 'draftId', 'expectedRevision']
+    const fields = payload.action === 'successor' ? ['action', 'draftId', 'expectedRevision', 'change']
+      : payload.action === 'activation' ? ['action', 'draftId', 'expectedRevision']
       : payload.action === 'form' ? ['action', 'draftId'] : payload.action === 'build' ? ['action', 'type', 'fields']
       : payload.action === undefined ? [] : payload.action === 'example' ? ['action'] : payload.action === 'get'
       ? ['action', 'draftId', 'revision'] : ['action', 'draftId', 'expectedRevision', payload.action === 'prepare' ? 'expectedHead' : 'payload'];
@@ -416,16 +417,26 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
     const parsed = catalogueSchemas.draftInput.safeParse(payload);
     if (!parsed.success) return refused(payload.action === 'prepare' ? 'starter_input_invalid' : 'catalog_draft_input_invalid');
     const request = parsed.data;
-    if (request.action === 'form' || request.action === 'build' || request.action === 'activation') {
+    if (request.action === 'form' || request.action === 'build' || request.action === 'activation' || request.action === 'successor') {
       if (!installed) return refused('starter_catalogue_rules_required');
       if (context.config.purchase.taxBasis === 'tax_exclusive') return refused('starter_catalogue_advanced_draft');
       if (request.action === 'build') return buildProduct(installed, request.type, request.fields, input.executor);
       if (!request.draftId) return readProductForm(installed);
       const saved = await drafts.get({ draftId: request.draftId }, context);
       if ('reason' in saved) return publicationRefused(saved);
-      if (request.action === 'activation') return saved.record?.revision === request.expectedRevision
-        ? activationDraft(installed, saved.record) : refused('catalog_revision_conflict');
-      return saved.record ? readProductForm(installed, saved.record) : refused('draft_not_found');
+      if (request.action === 'form') return saved.record ? readProductForm(installed, saved.record) : refused('draft_not_found');
+      if (saved.record?.revision !== request.expectedRevision) return refused('catalog_revision_conflict');
+      if (!publication) return refused('host_binding_required');
+      const current = await publication.reads.current(saved.record.productId);
+      if ('reason' in current) return publicationRefused(current);
+      if (current.outcome !== 'found') return refused('head_conflict');
+      const exact = await publication.readbackV3(current.head, null);
+      if ('reason' in exact) return publicationRefused(exact);
+      const change = request.action === 'activation' ? { kind: 'activate' } as const : request.change;
+      const prior = change.kind === 'compensate' && request.expectedRevision > 1
+        ? await drafts.get({ draftId: request.draftId, revision: request.expectedRevision - 1 }, context) : undefined;
+      if (prior && 'reason' in prior) return publicationRefused(prior);
+      return successorDraft(installed, saved.record, exact, change, input.executor, prior?.record ?? undefined);
     }
     if (request.action === 'example') {
       if (installed) return success(publicationExample(installed));

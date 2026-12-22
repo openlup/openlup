@@ -280,11 +280,11 @@ test('releases, prices and activates a saved SKU from the operator panel', async
   const stock = createPostgresFulfillmentStockSyncPort(owner, {
     sourceKey: 'starter-demo:' + config.id, readLocalInventoryStock: async () => [],
   });
-  const syncStock = async (quantity: number) => {
+  const syncStock = async (quantity: number, skuRef = sku) => {
     const { providerRef, staleAfter } = config.purchase.stock, collectedAt = new Date().toISOString();
     expect(await stock.recordProviderStockCurrent({ requestKey: randomUUID(), inventoryClass: 'sellable',
       lastSyncedAt: collectedAt, staleAfter, snapshot: { providerRef, collectedAt, syncRunId: randomUUID(),
-        revisionSource: 'collection', sourceRevision: null, quantityKind: 'snapshot', skuRef: sku,
+        revisionSource: 'collection', sourceRevision: null, quantityKind: 'snapshot', skuRef,
         totalQuantity: quantity, forSaleQuantity: quantity, reservedOrUnavailableQuantity: 0 },
     })).toMatchObject({ readBack: true, replayed: false });
     return collectedAt;
@@ -294,8 +294,8 @@ test('releases, prices and activates a saved SKU from the operator panel', async
   const inspect = /Check publication|Sprawdź publikację/u, approve = /Approve saved revision|Zatwierdź zapisaną wersję/u;
   const release = /Release without sale|Opublikuj bez sprzedaży/u, activate = /Save activation draft|Zapisz szkic aktywacji/u;
   const activateSale = /Activate sale|Włącz sprzedaż/u, path = '**/api/actions/' + operation;
-  const quote = () => call(page, 'offer.validate', { cart: { schemaVersion: 1, configuration: config.id,
-    mode: 'one_time', cadenceDays: null, lines: [{ sku, quantity: 1 }] } });
+  const quote = (code = sku) => call(page, 'offer.validate', { cart: { schemaVersion: 1, configuration: config.id,
+    mode: 'one_time', cadenceDays: null, lines: [{ sku: code, quantity: 1 }] } });
   await portalOperator(page, locale);
   const first = page.locator('#product-draft');
   const draftId = await fillFirstProduct(first, slug, sku, catalogInternalGtin(468), sku);
@@ -422,7 +422,97 @@ test('releases, prices and activates a saved SKU from the operator panel', async
       observations: [{ sku, variantId, state: 'active' }] } });
     expect(await quote()).toMatchObject({ ok: true, value: { currency: config.market.currency, subtotalMinor: price,
       lines: [{ sku, quantity: 1, unitMinor: price, lineMinor: price }] } });
-    await buyReleasedSku(page, await browser.newPage({ baseURL: material.baseURL }), slug, sku, price);
+    const buyer = () => browser.newPage({ baseURL: material.baseURL });
+    const firstPaid = await buyReleasedSku(page, await buyer(), slug, sku, price);
+    const large = sku + '-L', amount = 6500;
+    test.setTimeout(150_000);
+    const saved = async (revision: number) => {
+      await expect(panel).toContainText(new RegExp('(Revision|Wersja) ' + revision + '(?![0-9])'));
+      await button(panel, inspect).click();
+    };
+    const issue = async (action: RegExp) => {
+      await expect(panel).toContainText(approve);
+      await button(panel, approve).click();
+      await button(panel, action).click();
+    };
+    const available = /Available for one-time purchase|Dostępny w sprzedaży jednorazowej/u;
+    await button(panel, /Add size|Dodaj rozmiar/u).click();
+    for (const [name, value] of Object.entries({ sku: large, variant: 'Large 250 g', issuer: 'starter:example',
+      gtin: catalogInternalGtin(469), grams: '270', net: '250', logisticsRef: large }))
+      await panel.locator('[name=' + name + ']').fill(value);
+    await panel.locator('[name=size]').selectOption('large');
+    await panel.locator('[name=unit]').selectOption('openlup:g');
+    await button(panel, /Save new size|Zapisz nowy rozmiar/u).click();
+    await saved(4);
+    const issuedSize = second.waitForResponse(response => response.url().endsWith('/api/actions/' + operation)
+      && response.request().postDataJSON().action === 'publish');
+    await issue(release);
+    const publication = await issuedSize;
+    const publishedSize = (await publication.json()).value.receipt;
+    const samePreview = publication.request().postDataJSON();
+    expect(samePreview.expectedHead.revision).toBe(2);
+    expect((await call(page, operation, samePreview)).ok).toBe(false);
+    expect(await current()).toMatchObject({ ok: true, value: { head: publishedSize.head } });
+    await expect(panel.getByRole('spinbutton')).toBeVisible();
+    expect((await quote()).ok).toBe(true);
+    expect((await quote(large)).ok).toBe(false);
+    await syncStock(7, large);
+    await panel.getByRole('spinbutton').fill(String(amount));
+    await button(panel, /Preview initial price|Sprawdź pierwszą cenę/u).click();
+    await button(panel, /Confirm initial price|Zatwierdź pierwszą cenę/u).click();
+    await button(panel, activate).click();
+    await saved(5);
+    await button(panel, /Review activation|Sprawdź aktywację/u).click();
+    await issue(activateSale);
+    await expect(panel).toContainText(available);
+    const largePaid = await buyReleasedSku(page, await buyer(), slug, large, amount);
+    const select = (name: RegExp) => button(panel, name).filter({ hasText: large });
+    const mapping = panel.locator('label').filter({ hasText: large }).locator('[name=mapping]');
+    await mapping.fill(large + '-CORRECTED');
+    await select(/Save mapping|Zapisz powiązanie/u).click();
+    await saved(6);
+    await issue(/Publish mapping|Opublikuj powiązanie/u);
+    await expect(mapping).toHaveValue(large + '-CORRECTED');
+    await select(/Prepare correction|Przygotuj korektę/u).click();
+    await saved(7);
+    await issue(/Publish correction|Opublikuj korektę/u);
+    await expect(mapping).toHaveValue(large);
+    const stale = await buyer();
+    try {
+      const url = (lang: Locale) => productPath(slug, lang) + '?sku=' + encodeURIComponent(large);
+      for (const lang of market.locales) for (const width of [320, 1280]) {
+        await stale.setViewportSize({ width, height: 900 });
+        await stale.goto(url(lang));
+        await stale.reload();
+        await expect(stale.locator('.product-detail')).toContainText(large);
+      }
+      await stale.locator('.product-detail button').click();
+      await stale.goto(routes.cart[locale]);
+      await expect(stale.locator('main')).toContainText(large);
+      await select(/Prepare withdrawal|Przygotuj wycofanie/u).click();
+      await saved(8);
+      await issue(/Withdraw this size|Wycofaj ten rozmiar/u);
+      const restore = select(/Prepare restoration|Przygotuj przywrócenie/u);
+      await expect(restore).toBeVisible();
+      expect((await quote(large)).ok).toBe(false);
+      expect((await quote()).ok).toBe(true);
+      await stale.reload();
+      await expect(stale.locator('main')).toContainText(large);
+      await expect(stale.locator('[data-openlup-action="proceed_to_checkout"]:enabled')).toHaveCount(0);
+      await stale.goto(url(locale));
+      await expect(stale.locator('.product-detail')).toHaveCount(0);
+      await expect(stale.locator('main a[href="' + routes.support[locale] + '"]').first()).toBeVisible();
+      await restore.click();
+      await saved(9);
+      await button(panel, /Review activation|Sprawdź aktywację/u).click();
+      await issue(/Restore this size|Przywróć ten rozmiar/u);
+      await expect(panel).toContainText(available);
+      expect(await quote(large)).toMatchObject({ ok: true, value: { subtotalMinor: amount } });
+      expect(await call(second, operation, { action: 'receipt', productId, commandKey: publishedSize.commandKey }))
+        .toMatchObject({ ok: true, value: { outcome: 'found', receipt: publishedSize } });
+      await firstPaid();
+      await largePaid();
+    } finally { await stale.close(); }
   } finally { await fresh.close(); }
 });
 
@@ -4121,7 +4211,7 @@ for (const locale of market.locales) {
 
 async function buyReleasedSku(operator: Page, buyer: Page, slug: string, sku: string, price: number) {
   const { defaultLocale: locale, currency } = configurations[material.id]!.market;
-  const owned = Boolean(readClientUnit()), email = slug + '@example.test';
+  const owned = Boolean(readClientUnit()), email = randomUUID() + '@example.test';
   const item = { sku, quantity: 1 }, unitPrice = { amountMinor: price, currency };
   try {
     await createAccount(email);
@@ -4165,13 +4255,17 @@ async function buyReleasedSku(operator: Page, buyer: Page, slug: string, sku: st
     const order = { orderId, status: 'paid', total };
     expect(await call(buyer, 'account.orders', { orderId, includeItems: true }))
       .toMatchObject({ ok: true, value: { order: { ...order, items: [item] } } });
-    expect(await call(operator, 'operator.omsGetOrderDetail', { orderId }))
-      .toMatchObject({ ok: true, value: { order: { ...order, lines: [{ ...item, unitPrice, total: unitPrice }] } } });
-    expect((await runtime.query(`SELECT r.purchase_order_id AS "orderId", r.status, l.sku, l.quantity
-      FROM public.fulfillment_inventory_reservations r
-      JOIN public.fulfillment_inventory_reservation_lines l ON l.reservation_id=r.id
-      WHERE r.purchase_order_id=$1 OR l.sku=$2`, [orderId, sku])).rows)
-      .toEqual([{ orderId, status: 'committed', ...item }]);
+    const verify = async () => {
+      expect(await call(operator, 'operator.omsGetOrderDetail', { orderId }))
+        .toMatchObject({ ok: true, value: { order: { ...order, lines: [{ ...item, unitPrice, total: unitPrice }] } } });
+      expect((await runtime.query(`SELECT r.purchase_order_id AS "orderId", r.status, l.sku, l.quantity
+        FROM public.fulfillment_inventory_reservations r
+        JOIN public.fulfillment_inventory_reservation_lines l ON l.reservation_id=r.id
+        WHERE r.purchase_order_id=$1 OR l.sku=$2`, [orderId, sku])).rows)
+        .toEqual([{ orderId, status: 'committed', ...item }]);
+    };
+    await verify();
+    return verify;
   } finally { await buyer.close(); }
 }
 

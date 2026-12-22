@@ -1,16 +1,17 @@
-import type { ProductForm } from '../../shared/operator-catalogue-operation-schemas.ts';
+import type { ProductChange, ProductForm } from '../../shared/operator-catalogue-operation-schemas.ts';
 import { isPolish } from '../../shared/locales.ts';
 import { act, actWithNewKey, createBrowserIdentifier } from '../api.ts';
 import type { PageContext } from '../context.ts';
-import { button, el } from '../dom.ts';
+import { routes } from '../../shared/routes.ts';
+import { button, el, link } from '../dom.ts';
 import type { OperationValue } from '../../shared/operation-types.ts';
 
 const publication = 'operator.catalogPublication', drafts = 'operator.catalogDrafts';
 type Current = Extract<OperationValue<typeof publication>, { outcome: 'found'; head: object }>;
 type Price = { priceListId: string; entryId: string; unitPriceMinor: number; policyRevisionId: string };
 
-export function productSale(context: PageContext, saved: NonNullable<ProductForm['saved']>, reload: () => void) {
-  const { productId, variantId, draftId, revision, fields, stage } = saved;
+export function productSale(context: PageContext, saved: NonNullable<ProductForm['saved']>, reload: () => void, add: () => void) {
+  const { productId, variantId, draftId, revision, fields, stage, skus } = saved;
   const { sku } = fields;
   const pin = { draftId, expectedRevision: revision };
   const t = (en: string, pl: string) => isPolish(context.locale) ? pl : en;
@@ -37,12 +38,23 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
     }));
   }
 
-  async function review(head: Current['head'] | null, change?: { expectedRevision: number; price: Price }) {
+  async function successor(change: ProductChange) {
+    const built = await actWithNewKey(drafts, { ...pin, action: 'successor', change });
+    if (!built.ok) return stop(built.code);
+    if (!('schemaVersion' in built.value) || built.value.schemaVersion !== 4 || built.value.product.id !== productId)
+      return stop('catalog_publication_candidate_invalid');
+    const revised = await actWithNewKey(drafts, { ...pin, action: 'revise', payload: built.value });
+    if (!revised.ok) return stop(revised.code);
+    reload();
+  }
+
+  async function review(head: Current['head'] | null, change?: { expectedRevision: number; price?: Price }, before?: string) {
     const prepared = await actWithNewKey(drafts, { ...pin, action: 'prepare', expectedHead: head });
     if (!prepared.ok) return stop(prepared.code);
     const value = prepared.value;
     if (!('candidateDigest' in value) || !value.candidateDigest || !value.preparation?.postStateDigest
-      || value.impact.productId !== productId || value.impact.skuIds.length !== 1 || value.impact.skuIds[0] !== variantId)
+      || value.impact.productId !== productId || value.impact.skuIds.length !== skus.length
+      || skus.some(row => !value.impact.skuIds.includes(row.variantId)))
       return stop('catalog_publication_candidate_invalid');
     if (value.preparation.structural.outcome !== 'staged') return stop('catalog_publication_candidate_invalid');
     // The native preview omits the media verifier and transactional activation assessment.
@@ -56,14 +68,21 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
     const postStateDigest = value.preparation.postStateDigest;
     const approveKey = createBrowserIdentifier(), publishKey = createBrowserIdentifier();
     if (!approveKey || !publishKey) return stop('starter_identifier_unavailable');
-    const effect = change ? t('Activate sale', 'Włącz sprzedaż') : t('Release without sale', 'Opublikuj bez sprzedaży');
+    const effect = stage === 'edit' ? t('Publish mapping', 'Opublikuj powiązanie')
+      : stage === 'compensate' ? t('Publish correction', 'Opublikuj korektę')
+      : stage === 'withdraw' ? t('Withdraw this size', 'Wycofaj ten rozmiar')
+      : stage === 'restore' ? t('Restore this size', 'Przywróć ten rozmiar')
+      : change ? t('Activate sale', 'Włącz sprzedaż') : t('Release without sale', 'Opublikuj bez sprzedaży');
     steps.replaceChildren(el('p', {}, effect, ' · ', fields.name[context.locale], ' · ', sku, ' · ', fields.size,
-      ' · ', fields.logisticsRef, ' · ', t('Saved revision ', 'Zapisana wersja '), revision,
+      ' · ', fields.variant[context.locale], ' · ', fields.net, ' ', fields.unit, ' · ', fields.gtin,
+      ' · ', before && before !== fields.logisticsRef ? before + ' → ' : '', fields.logisticsRef, ' · ', t('Saved revision ', 'Zapisana wersja '), revision,
       ' · ', fields.mediaRef, t(' (verified at approval)', ' (weryfikacja podczas zatwierdzenia)'),
       ' · ', t('Previous publication ', 'Poprzednia publikacja '), head?.revision ?? '—'),
       el('details', {}, el('summary', {}, t('Decision details', 'Szczegóły decyzji')),
         el('code', {}, candidateRef, ' · ', candidateDigest, ' · ', postStateDigest)));
-    if (change) steps.append(el('p', {}, t('Gross price in minor units ', 'Cena brutto w najmniejszych jednostkach '),
+    for (const row of skus) if (row.variantId !== variantId) steps.append(el('p', {},
+      t('Other size', 'Inny rozmiar'), ' · ', row.fields.sku, ' · ', row.fields.size, ' · ', row.fields.logisticsRef));
+    if (change?.price) steps.append(el('p', {}, t('Gross price in minor units ', 'Cena brutto w najmniejszych jednostkach '),
       context.config.market.currency, ' · ', change.price.unitPriceMinor,
       t(' · Final eligibility is checked on publication.', ' · Dostępność sprzedaży zostanie sprawdzona przy publikacji.')));
     next(t('Approve saved revision', 'Zatwierdź zapisaną wersję'), async () => {
@@ -77,8 +96,8 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
       steps.lastChild?.remove();
       next(effect, async () => {
         const issued = await act(publication, { action: 'publish', ...candidate, expectedHead,
-          changes: change ? [{ variantId, expectedRevision: change.expectedRevision, state: 'active' }] : [],
-          ...(change ? { price: change.price } : {}) }, publishKey);
+          changes: change ? [{ variantId, expectedRevision: change.expectedRevision, state: stage === 'withdraw' ? 'withdrawn' : 'active' }] : [],
+          ...(change?.price ? { price: change.price } : {}) }, publishKey);
         if (!issued.ok) {
           const check = await actWithNewKey(publication, { action: 'receipt', productId, commandKey: publishKey });
           if (!check.ok || !('receipt' in check.value) || !('head' in check.value.receipt))
@@ -100,25 +119,55 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
     const exact = await actWithNewKey(publication, { action: 'exact', head, cursor: null });
     if (!exact.ok) return stop(exact.code);
     if (!('items' in exact.value) || exact.value.schemaVersion !== 3 || exact.value.product.id !== productId
-      || exact.value.product.source.draftId !== draftId || exact.value.items.length !== 1) return stop('head_conflict');
-    const item = exact.value.items[0]!;
-    if (item.facts.id !== variantId || item.facts.code !== sku || item.facts.logisticsRef !== fields.logisticsRef)
-      return stop('catalog_publication_source_mismatch');
-    const live = item.facts.lifecycleState === 'active';
-    const sourceRevision = stage === 'activate' && !live ? revision - 1 : revision;
-    if (exact.value.product.source.revision !== sourceRevision || !live && item.facts.lifecycleState !== 'draft')
-      return stop('head_conflict');
+      || exact.value.product.source.draftId !== draftId) return stop('head_conflict');
+    const { product, items } = exact.value;
+    const pending = product.source.revision !== revision;
+    if (pending && product.source.revision !== saved.sourceRevision) return stop('head_conflict');
+    const adding = pending && stage === 'add';
+    const target = items.find(row => row.reference.skuId === variantId);
+    if (items.length !== skus.length - Number(adding) || items.some(item => !skus.some(row =>
+      row.variantId === item.reference.skuId && row.fields.sku === item.facts.code
+      && (row.fields.logisticsRef === item.facts.logisticsRef || pending && row.variantId === variantId
+        && (stage === 'edit' || stage === 'compensate'))))) return stop('catalog_publication_source_mismatch');
+    if (adding && !target) return review(head);
+    if (!target) return stop('catalog_publication_source_mismatch');
+    if (pending && (stage === 'edit' || stage === 'compensate')) return review(head, undefined, target.facts.logisticsRef ?? '');
+    if (pending && stage === 'withdraw') return review(head, { expectedRevision: target.reference.revision });
+    const live = target.facts.lifecycleState === 'active';
     steps.append(el('p', {}, t('Published revision ', 'Opublikowana wersja '), head.revision, ' · ', sku, ' · ', fields.logisticsRef));
+    if (!pending && !items.some(row => row.facts.lifecycleState === 'draft')) {
+      for (const item of items) {
+        const { code, lifecycleState, logisticsRef } = item.facts;
+        if (lifecycleState === 'withdrawn') {
+          steps.append(el('p', {}, code, ' · ', t('Withdrawn. Service existing orders through the OMS.',
+            'Wycofano. Dotychczasowe zamówienia obsłuż w OMS.'), ' · ', link(context.t('support'), routes.support[context.locale])));
+          next(t('Prepare restoration', 'Przygotuj przywrócenie') + ' · ' + code,
+            () => successor({ kind: 'restore', sku: code }));
+        }
+        if (lifecycleState !== 'active') continue;
+        if (skus.length === 1) steps.append(button(t('Add size', 'Dodaj rozmiar'), add));
+        const mapping = el('input', { name: 'mapping', required: true, value: logisticsRef ?? '', maxLength: 240 });
+        steps.append(el('label', {}, code + ' · ' + t('Warehouse reference', 'Identyfikator magazynowy'), mapping));
+        next(t('Save mapping', 'Zapisz powiązanie') + ' · ' + code, async () => {
+          if (mapping.reportValidity()) await successor({ kind: 'edit', sku: code, logisticsRef: mapping.value });
+        });
+        if (stage === 'edit' && code === sku) next(t('Prepare correction', 'Przygotuj korektę') + ' · ' + code,
+          () => successor({ kind: 'compensate', sku: code }));
+        next(t('Prepare withdrawal', 'Przygotuj wycofanie') + ' · ' + code,
+          () => successor({ kind: 'withdraw', sku: code }));
+      }
+      if (target.facts.lifecycleState === 'withdrawn') return;
+    }
     const stock = await actWithNewKey('operator.catalogStockList', { includeSku: sku });
     if (!stock.ok) return stop(stock.code);
     const row = stock.value.items.find(entry => entry.sku === sku);
     const available = !!row?.updatedAt && !row.stale && (row.availableQuantity ?? 0) > 0;
     steps.append(el('p', {}, t('Warehouse ', 'Magazyn '), row?.source ?? '—', ' · ', row?.availableQuantity ?? '—', ' · ',
       row?.updatedAt ?? '—', available ? '' : t(' · Request a fresh stock sync for this SKU.', ' · Odśwież stan magazynowy tego SKU.')));
-    const target = await actWithNewKey(publication, { action: 'price-target' });
-    if (!target.ok) return stop(target.code);
-    if (!('policy' in target.value)) return stop('price_setup_dependency_unavailable');
-    const { priceListId, policy, currency } = target.value;
+    const priceTarget = await actWithNewKey(publication, { action: 'price-target' });
+    if (!priceTarget.ok) return stop(priceTarget.code);
+    if (!('policy' in priceTarget.value)) return stop('price_setup_dependency_unavailable');
+    const { priceListId, policy, currency } = priceTarget.value;
     const query = { priceListId, variantId };
     const preview = await actWithNewKey(publication, { action: 'price-preview', ...query });
     if (!preview.ok) return stop(preview.code);
@@ -156,8 +205,8 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
       status.textContent = t('Available for one-time purchase', 'Dostępny w sprzedaży jednorazowej');
       return;
     }
-    if (stage === 'activate') {
-      next(t('Review activation', 'Sprawdź aktywację'), () => review(head, { expectedRevision: item.reference.revision,
+    if (pending && (stage === 'activate' || stage === 'restore')) {
+      next(t('Review activation', 'Sprawdź aktywację'), () => review(head, { expectedRevision: target.reference.revision,
         price: { entryId: entry.entryId, unitPriceMinor: entry.unitPriceMinor, policyRevisionId: policy.revisionId, priceListId } }));
       return;
     }
@@ -165,7 +214,7 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
       const built = await actWithNewKey(drafts, { action: 'activation', ...pin });
       if (!built.ok) return stop(built.code);
       if (!('schemaVersion' in built.value) || built.value.schemaVersion !== 4 || built.value.product.id !== productId
-        || built.value.skus[0]?.id !== variantId) return stop('catalog_publication_candidate_invalid');
+        || !built.value.skus.some(row => row.id === variantId)) return stop('catalog_publication_candidate_invalid');
       const revised = await actWithNewKey(drafts, { action: 'revise', ...pin, payload: built.value });
       if (!revised.ok) return stop(revised.code);
       reload();
