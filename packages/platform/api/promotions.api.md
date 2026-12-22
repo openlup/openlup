@@ -1399,6 +1399,7 @@ export * from "./adminPromotionsDataPort.js";
 export * from "./adminPromotionCodesDataPort.js";
 export * from "./promotionClaimSweepPort.js";
 export * from "./promotionClaims.js";
+export * from "./promotionSchedule.js";
 export * from "./sql.js";
 export type { PromotionStatus, AdminPromotion, AdminPromotionV2Mirror, AdminPromotionSemanticBenefit, AdminPromotionsListResponse, AdminPromotionUpdatePayload, AdminPromotionUpdateRequest, AdminPromotionUpdateResponse } from "./contracts/index.js";
 export type { QuoteAcquisitionBinding } from "./quoteAcquisitionBinding.js";
@@ -1771,6 +1772,41 @@ export declare function projectPromotionQuoteMoney(quote: CommerceQuote, acquisi
 export declare function promotionQuoteMoneySections(quote: CommerceQuote, acquisitionTerms?: ResolvedAcquisitionTerms, shippingTerms?: ShippingTerms): Record<PromotionQuoteMoneySection, unknown>;
 /** Key-sorted, `undefined`-dropping JSON. Every acceptance binding hashes this shape. */
 export declare function stableJson(value: unknown): string;
+```
+## dist/promotions/promotionSchedule.d.ts
+
+```ts
+import type { PgQueryExecutor } from "../data/index.js";
+export interface PromotionScheduleInput {
+    promotionId: string;
+    action: "schedule" | "withdraw";
+    /** Bounded UTC instants to millisecond precision. Omit both for withdrawal. */
+    validFrom?: string;
+    validTo?: string;
+    /** Supply only when scheduling a one-time percentage code. */
+    coupon?: {
+        code: string;
+        region: string;
+        discountBps: number;
+        limit: number;
+    };
+}
+export interface PromotionScheduleReview {
+    reviewKey: string;
+    revision: number;
+    definition: Record<string, unknown>;
+    active: boolean;
+}
+/**
+ * Use an authenticated human transaction. For a retry, replay before reading
+ * mutable price facts. For a fresh apply, lock and recompute the reviewed
+ * server-side price evidence until this transaction commits.
+ */
+export declare function createPostgresPromotionSchedule(db: PgQueryExecutor): {
+    preview: (input: PromotionScheduleInput, priceDigest: string) => Promise<PromotionScheduleReview>;
+    replay: (input: PromotionScheduleInput, reviewKey: string) => Promise<PromotionScheduleReview | null>;
+    apply: (input: PromotionScheduleInput, priceDigest: string, reviewKey: string) => Promise<PromotionScheduleReview>;
+};
 ```
 ## dist/promotions/quoteAcceptanceTokenV2.d.ts
 

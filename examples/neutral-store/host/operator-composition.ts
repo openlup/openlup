@@ -1,3 +1,4 @@
+import { reviewBenefit } from './benefit.ts';
 import { createHash } from 'node:crypto';
 import { resolveThresholdShipping } from '@openlup/platform/shipping';
 import { readPriceImpact } from './price-impact.ts';
@@ -335,6 +336,29 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
   if (commands && publication && publicationLane) actions['operator.catalogPublication'] = async (payload, context) => {
     const human = await authorizeHuman(context);
     if (!human.ok) return refused('operator_required');
+    if (payload.action === 'benefit-preview' || payload.action === 'benefit-apply') {
+      const parsed = catalogueSchemas.benefitInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      if (!input.asOperator) return refused('host_binding_required');
+      const applying = parsed.data.action === 'benefit-apply';
+      let checkingReceipt = applying;
+      let confirmed = false;
+      try {
+        return await input.asOperator(human.userId, async db => {
+          const result = await reviewBenefit(db, context, parsed.data, () => { checkingReceipt = false; });
+          confirmed = applying && result.ok;
+          return result;
+        });
+      } catch (error) {
+        // The gateway commits only after the callback returns. Keep the key
+        // for a lost COMMIT reply or an unavailable lookup of a prior receipt.
+        const refusedByWriter = error instanceof Error && 'code' in error
+          && (error.code === 'P0001' || error.code === '42501');
+        if (confirmed || (checkingReceipt && !refusedByWriter))
+          return { ...refused('starter_dependency_unavailable'), status: 503 };
+        return refused('starter_quote_refresh_required');
+      }
+    }
     if (typeof payload.action === 'string' && payload.action.startsWith('price-'))
       return cataloguePrice(payload, context, human.userId, publicationLane, input.asOperator);
     if (payload.action === 'approve' || payload.action === 'publish') {

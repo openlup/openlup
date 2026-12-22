@@ -521,13 +521,19 @@ registry. The catalogue builder reads the same
 `StoreConfig` as the UI: deterministic product/SKU/list/price identifiers and
 parameterized catalogue upserts populate `catalog_products`, `catalog_skus`,
 `price_lists` and `price_entries`. Repeating installation updates the same rows.
-Live products, SKUs, price lists, price entries and promotions are seed data: one owned demo-seed step with the install connection, no runtime writer for them. The starter can apply one configured percentage coupon to a tax-inclusive one-time cart. Bundle drafts, compositions, target prices and activation, and catalogue drafts, are administered by a native human operator through their native writers.
+When acquisition is enabled, installation also seeds the introductory
+subscription offer. Operators manage catalogue drafts, bundle drafts,
+compositions, target prices and activation through native writers.
 
-For a local coupon trial, use the installation owner to insert an active row
-in `commerce_promotion_definitions` with a unique promotion ID matching
-`definition.id`. Use a new ID, code and dates that cover the trial. Replace
-`<country>` with the selected profile’s `market.country` before inserting.
-No code is seeded. The following example permits one redemption.
+For a local trial in the standalone tax-inclusive profile, sign in as an
+administrator and [schedule a promotion](docs/customization.md#schedule-a-promotion-from-the-operator-panel).
+Use **Promotions** to schedule or withdraw the installed introduction or a
+separate percentage code for one-time orders. No code is seeded.
+
+The following legacy fixture illustrates an unmanaged row in
+`commerce_promotion_definitions` for one redemption. Its `definition.id`
+matches the promotion ID and `<country>` stands for the profile’s
+`market.country`. The operator panel cannot manage a manually inserted code.
 
 ```json
 {
@@ -545,8 +551,9 @@ No code is seeded. The following example permits one redemption.
 Submit `promoCodes: ["SAVE10"]` with the same cart to `offer.validate` and
 `checkout.create`. Use the returned `quoteAcceptance` and `expectedTotal`.
 A valid quote does not reserve the last use. The order transaction reserves it.
-Inspect the original order and its claim before retrying. Deactivate the row to
-stop new uses. Never delete existing claims or reuse a promotion ID for a new cap.
+Inspect the original order and its claim before retrying. Use **Withdraw now**
+for a scheduled code. Only the installation owner should deactivate an
+unmanaged fixture. Never delete existing claims or reuse a promotion ID for a new cap.
 
 
 The bootstrap must mark a newly created demonstration database with database

@@ -610,6 +610,8 @@ function freshQuoteFixture(
       unit_price_minor: price, amount_kind: 'gross', valid_from: validFrom, valid_to: null,
     }] };
     if (sql.startsWith('SELECT d.definition,d.active')) return { rows: [] };
+    if (sql.includes('commerce_promotion_schedule_managed')) return { rows: signed
+      ? [{ promotion_id: row().id, definition: row(), active: true, managed: null }] : [] };
     if (sql.includes('commerce_promotion_active_definitions')) return { rows: [{ result: signed ? [row()] : [] }] };
     if (sql.includes('commerce_promotion_paid_order_counts')) return { rows: [{ result: { oneTime: 0, subscription: paidSubscriptions } }] };
     if (sql.includes('commerce_promotion_redemption_counts')) return { rows: [] };

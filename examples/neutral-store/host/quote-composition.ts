@@ -156,7 +156,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
   async function quote(payload: Record<string, unknown>, context: ActionContext & {
     bundleEdit?: { action: 'edit_checkout_bundle'; subscriptionId: string; expectedTemplateVersion: number; bundleLineKey: string; nextCycleAt: string | null };
   }, replay?: QuoteSnapshot, atTime = new Date().toISOString(),
-    offerContext?: ReturnType<typeof checkoutOfferContext>, options?: { requireDestination?: boolean }) {
+    offerContext?: ReturnType<typeof checkoutOfferContext>, options?: { requireDestination?: boolean; preview?: PromotionRow }) {
     const config = context.config;
     const selected = parseCheckoutCart(config.id, payload.cart);
     if (!selected.ok) throw new Error(selected.issues[0]!.code);
@@ -240,7 +240,64 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       }
       return expansion;
     }
+    const nativePromotions = createPostgresCommercePromoDataPort(db);
+    const preview = options?.preview;
     const financialPolicy = createAcquisitionFinancialPolicy();
+    // The evaluator clones rows. Bind the receipt to the exact definition it saw.
+    const definitions = new Map<string, PromotionRow>();
+    const approvals = new Map<string, unknown>();
+    async function readApprovals(ids: string[], region?: string) {
+      const invalid = new Set<string>();
+      if (!ids.length && !region) return invalid;
+      // Even an inactive or reclassified introduction still belongs to its approved market.
+      const result = await db.query(`SELECT d.promotion_id,d.definition,d.active,public.commerce_promotion_schedule_managed(
+        d.promotion_id,d.revision,d.definition,d.active) AS managed FROM public.commerce_promotion_definitions d
+        WHERE (d.active AND d.promotion_id=ANY($1::text[]))
+          OR ($2::text IS NOT NULL AND public.commerce_promotion_schedule_introduction_region(d.promotion_id)=$2)`,
+      [ids, region ?? null]);
+      for (const row of result.rows) {
+        const id = String(row.promotion_id);
+        if (id === preview?.id) continue;
+        const key = canonicalCatalogDraftJson(row.definition);
+        if (row.active) approvals.set(key, row.managed);
+        const current = definitions.get(id);
+        if (row.managed === false || (row.active && (!current || key !== canonicalCatalogDraftJson(current)))) invalid.add(id);
+      }
+      return invalid;
+    }
+    const promotions = { ...nativePromotions, async listActivePromotions() {
+      const current = await nativePromotions.listActivePromotions();
+      const rows = preview ? current.filter(row => row.id !== preview.id) : current;
+      if (preview?.status === 'active') rows.push(preview);
+      for (const row of rows) definitions.set(row.id, row);
+      if (selected.cart.mode === 'subscription') {
+        const tagged = rows.filter(row => row.id !== preview?.id && row.region_availability.includes(config.market.country)
+          && financialPolicy.facts(row).metadataPresent);
+        const invalid = await readApprovals(tagged.map(row => row.id), config.market.country);
+        for (const row of tagged) if (!approvals.has(canonicalCatalogDraftJson(row))) invalid.add(row.id);
+        financialPolicy.isManagedWindow = row => approvals.get(canonicalCatalogDraftJson(row)) === true;
+        if (invalid.size) {
+          if (!resolvedClientId || !(await nativePromotions.countPaidOrdersByMode(resolvedClientId)).subscription)
+            throw new AcquisitionTermsError('acquisition_terms_not_effective');
+          return rows.filter(row => !invalid.has(row.id));
+        }
+      }
+      return rows;
+    } };
+    // Only the entered code or the selected introduction can use a managed receipt.
+    // Automatic winners in either lane require an explicit NULL (no receipt history).
+    async function checkWinners(snapshot: QuoteSnapshot, managedId?: string) {
+      const winners = snapshot.quote.discounts.filter(item => item.promotionId !== preview?.id).map(item => {
+        const row = definitions.get(item.promotionId);
+        if (!row) throw new Error('starter_quote_unavailable');
+        return row;
+      });
+      await readApprovals(winners.filter(row => !approvals.has(canonicalCatalogDraftJson(row))).map(row => row.id));
+      for (const row of winners) {
+        const approved = approvals.get(canonicalCatalogDraftJson(row));
+        if (approved !== null && !(approved === true && row.id === managedId)) throw new Error('starter_promotion_codes_unsupported');
+      }
+    }
     const acquisition = { financialPolicy, capability: (input: AcquisitionQuoteRequest) => input.acquisitionCapability };
     const promotionCustomerSemantic = () => undefined;
     const promo = createQuotePromoDiscounts({ acquisition, promotionCustomerSemantic });
@@ -248,8 +305,8 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       minimumProductPayableMinor: config.quote.acquisition.minimumProductPayableMinor });
     const automatic = createQuoteAutomaticPromotions<Request>({ ...promo, ...v2, acquisition, resolveEmailEligibility: () => typeof email === 'string' && email.length > 0 });
     const codes = createQuotePromotionCodeAdjustments({ minimumProductPayableMinor: config.quote.acquisition.minimumProductPayableMinor });
-    const promotions = createPostgresCommercePromoDataPort(db);
-    const resolvedClientId = context.actor.customerRef !== null
+
+    const resolvedClientId = preview ? null : context.actor.customerRef !== null
       ? context.actor.customerRef
       : email !== null && typeof predecessors.eligibility === 'function'
         ? (await predecessors.eligibility(db).resolve(email)).clientId
@@ -304,6 +361,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         offerContext,
         requireDestination: options?.requireDestination === true,
       });
+      await checkWinners(snapshot);
       await retainRenewalGroups(db, snapshot, admitted.selection?.subscription);
       const accepted = acceptedRequest(request, snapshot);
       return {
@@ -363,6 +421,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       || snapshot.quote.discountTotalGross.amountMinor <= 0))
       throw new Error('starter_promotion_codes_unsupported');
     const terms = snapshot.quote.context.acquisitionTerms;
+    await checkWinners(snapshot, coupon?.id ?? terms?.sourcePromotionId);
     const mixed = selected.selection?.subscription && selected.selection.lines.some(line => line.mode === 'one_time');
     if (expansion && terms) throw new Error('purchase_mode_unavailable');
     if (mixed && (terms || snapshot.quote.discounts.length || !snapshot.quote.context.shippingTerms)) {
@@ -390,7 +449,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     await retainRenewalGroups(db, snapshot, admitted.selection?.subscription);
     const accepted = acceptedRequest(request, snapshot);
     const signer = selected.selection || coupon || pins.length ? selectionReview : acceptance;
-    const token = terms || selected.selection || coupon || pins.length ? signer.issuePromotionQuoteAcceptance({ request: accepted, quote: snapshot.quote,
+    const token = !preview && (terms || selected.selection || coupon || pins.length) ? signer.issuePromotionQuoteAcceptance({ request: accepted, quote: snapshot.quote,
       ...(terms ? { acquisitionTerms: terms } : {}),
       ...(snapshot.quote.context.shippingTerms ? { shippingTerms: snapshot.quote.context.shippingTerms } : {}),
       keyring: requireKeyring(keyring) }) : null;

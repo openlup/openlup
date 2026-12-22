@@ -19,7 +19,7 @@ export interface AcquisitionOfferPolicyReadiness {
   ready: boolean;
   checkedAt: string;
   reasons: string[];
-  evidence?: { acquisition: AcquisitionReadinessEvidence | null };
+  evidence?: { acquisition: AcquisitionReadinessEvidence | null; nextBoundaryAt?: string | null };
 }
 
 import type { OfferPolicyReadinessPort } from "./offerPolicyReadiness.js";
@@ -101,10 +101,20 @@ function parseReadiness(value: unknown): AcquisitionOfferPolicyReadiness | null 
     !record.reasons.every((reason) => typeof reason === "string")
   ) return null;
   const evidence = record.evidence;
+  let nextBoundaryAt: string | null | undefined;
   let acquisition: AcquisitionReadinessEvidence | null | undefined;
   if (evidence && typeof evidence === "object" && !Array.isArray(evidence) && "acquisition" in evidence) {
     const raw = (evidence as Record<string, unknown>).acquisition;
-    acquisition = raw === null && !record.ready ? null : parseAcquisitionEvidence(raw);
+    const outside = z.object({
+      contractVersion: z.literal(ACQUISITION_READINESS_CONTRACT),
+      kind: z.literal("outside_window"),
+      nextBoundaryAt: z.string().datetime({ offset: true }).nullable(),
+    }).strict().safeParse(raw);
+    if (outside.success) {
+      nextBoundaryAt = outside.data.nextBoundaryAt;
+      if (nextBoundaryAt && Date.parse(nextBoundaryAt) <= Date.parse(record.checkedAt)) return null;
+      acquisition = null;
+    } else acquisition = raw === null && !record.ready ? null : parseAcquisitionEvidence(raw);
     if (acquisition === undefined) return null;
     if (record.ready && acquisition && (Date.parse(acquisition.effectiveFrom) > Date.parse(record.checkedAt)
       || acquisition.effectiveTo !== null && Date.parse(acquisition.effectiveTo) <= Date.parse(record.checkedAt)
@@ -115,7 +125,7 @@ function parseReadiness(value: unknown): AcquisitionOfferPolicyReadiness | null 
     ready: record.ready,
     checkedAt: record.checkedAt,
     reasons: record.reasons,
-    ...(acquisition !== undefined ? { evidence: { acquisition } } : {}),
+    ...(acquisition !== undefined ? { evidence: { acquisition, ...(nextBoundaryAt !== undefined ? { nextBoundaryAt } : {}) } } : {}),
   };
 }
 
@@ -134,7 +144,7 @@ function parseAcquisitionEvidence(value: unknown): AcquisitionReadinessEvidence 
 }
 
 function boundaryMs(readiness: AcquisitionOfferPolicyReadiness): number {
-  const boundary = readiness.evidence?.acquisition?.nextBoundaryAt;
+  const boundary = readiness.evidence?.acquisition?.nextBoundaryAt ?? readiness.evidence?.nextBoundaryAt;
   return boundary ? Date.parse(boundary) : Infinity;
 }
 

@@ -1,10 +1,10 @@
-/** Existing native read/lifecycle subset only; no code resolver or mounted acceptance parity claim. */
+/** Native read, lifecycle and approved schedule; no code resolver or mounted acceptance parity claim. */
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Pool, type PoolClient } from "pg";
 import { evaluatePromos } from "@openlup/core/promo";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { createPostgresCommercePromoDataPort, createPostgresPromotionClaimSweepPort, createPostgresQuoteCustomerEligibility, PROMOTIONS_MIGRATIONS } from "@openlup/platform/promotions";
+import { createPostgresPromotionSchedule, createPostgresCommercePromoDataPort, createPostgresPromotionClaimSweepPort, createPostgresQuoteCustomerEligibility, PROMOTIONS_MIGRATIONS } from "@openlup/platform/promotions";
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
 import { closePostgres, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, dockerAvailable, runPostgresContainer, waitForPostgresTcpReady, type PostgresContainer } from "../helpers/postgresContainer.js";
 
@@ -253,4 +253,90 @@ it("counts Gmail dot and Googlemail variants as one customer for per-customer li
   // A plus tag that leaves no local part never resolves a shared family.
   await expect(createPostgresQuoteCustomerEligibility(executor(pool)).resolve(mail("+promo", "gmail.com")))
     .resolves.toEqual({ clientId: null, source: "anonymous", matchKind: null });
+});
+
+it("reviews a bounded promotion schedule and fences stale approvals, foreign or revoked replay and duplicate codes", async () => {
+  const [actor, other] = [randomUUID(), randomUUID()] as const;
+  for (const id of [actor, other]) {
+    await pool.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)", [id, mail(id, "example.invalid")]);
+    await pool.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+      VALUES($1,'admin','active','legacy',statement_timestamp())`, [id]);
+  }
+  const db = await pool.connect();
+  const identify = (sub: string) => db.query("SELECT set_config('request.jwt.claims',$1,false)", [JSON.stringify({ sub, role: "authenticated" })]);
+  const writer = createPostgresPromotionSchedule(executor(db));
+  const price = "a".repeat(64), promotionId = randomUUID();
+  const input = { promotionId, action: "schedule", validFrom: before, validTo: "2099-01-01T00:00:00.000Z" } as const;
+  const withdrawal = { promotionId, action: "withdraw" } as const;
+  const managed = async () => (await pool.query(`SELECT public.commerce_promotion_schedule_managed(promotion_id,revision,definition,active) AS ok
+    FROM public.commerce_promotion_definitions WHERE promotion_id=$1`, [promotionId])).rows[0].ok;
+  const installed = { ...definition(promotionId), promotion_engine_version: "promotion-engine.v2", benefit_lane: "product",
+    benefit_kind: "target_percentage", benefit_value_bps: 1000, benefit_value_minor: null, v2_mirror_of: null,
+    redemption_limit_per_customer: 1, eligibility: { first_subscription_purchase: true }, applies_to_payload: { cart_mode: "subscription",
+      acquisitionTerms: { schemaVersion: "subscription-acquisition.v1", revision: "initial", delivery2DiscountBps: 500 } } };
+  await pool.query("INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,active) VALUES($1,$2,true)", [promotionId, installed]);
+  try {
+    await db.query("SET ROLE authenticated");
+    await identify(actor);
+    await expect(db.query("SELECT * FROM public.commerce_promotion_schedule_receipts")).rejects.toMatchObject({ code: "42501" });
+    for (const endpoint of ["validFrom", "validTo"] as const) {
+      for (const clock of ["24:00:00", "12:60:00", "23:59:60"]) {
+        await expect(writer.preview({ ...input, [endpoint]: `2098-01-01T${clock}.000Z` }, price))
+          .rejects.toThrow("promotion_schedule_invalid_window");
+      }
+    }
+    const first = await writer.preview(input, price);
+    expect(first).toMatchObject({ revision: 2, active: true, definition: { applies_to_payload: { acquisitionTerms: { revision: "window-v2" } } } });
+    expect(await managed()).toBeNull();
+    expect(await writer.replay(input, first.reviewKey)).toBeNull();
+    await expect(writer.apply(input, "b".repeat(64), first.reviewKey)).rejects.toThrow("promotion_schedule_stale");
+    const competing = await writer.preview(withdrawal, price);
+    expect(await writer.apply(input, price, first.reviewKey)).toEqual(first);
+    expect(await managed()).toBe(true);
+    await expect(writer.apply(withdrawal, price, competing.reviewKey)).rejects.toThrow("promotion_schedule_stale");
+    await expect(writer.replay(withdrawal, first.reviewKey)).rejects.toThrow("promotion_schedule_conflict");
+    const stop = await writer.preview(withdrawal, price);
+    const reschedule = await writer.preview(input, price);
+    await pool.query(`UPDATE public.commerce_promotion_definitions SET definition=jsonb_set(
+      definition,'{applies_to_payload,acquisitionTerms,delivery2DiscountBps}','600') WHERE promotion_id=$1`, [promotionId]);
+    expect(await managed()).toBe(false);
+    for (const [command, review] of [[input, reschedule], [withdrawal, stop]] as const) {
+      await expect(writer.preview(command, price)).rejects.toThrow("promotion_schedule_unsupported");
+      await expect(writer.apply(command, price, review.reviewKey)).rejects.toThrow("promotion_schedule_unsupported");
+    }
+    await pool.query("UPDATE public.commerce_promotion_definitions SET definition=$2 WHERE promotion_id=$1", [promotionId, first.definition]);
+    expect(await writer.apply(withdrawal, price, stop.reviewKey)).toMatchObject({ active: false, revision: 3, definition: { status: "paused" } });
+    expect(await managed()).toBe(true);
+    expect(await writer.replay(input, first.reviewKey)).toEqual(first);
+    expect(await writer.apply(input, price, first.reviewKey)).toEqual(first);
+    expect((await pool.query("SELECT revision,active FROM public.commerce_promotion_definitions WHERE promotion_id=$1", [promotionId])).rows)
+      .toEqual([{ revision: 3, active: false }]);
+
+    const code = { ...input, promotionId: randomUUID(), coupon: { code: "SAVE10", region: "ZZ", discountBps: 1000, limit: 1 } };
+    await expect(writer.preview({ ...code, validTo: code.validFrom }, price)).rejects.toThrow("promotion_schedule_invalid_window");
+    await expect(writer.preview({ ...code, coupon: { ...code.coupon, limit: 0 } }, price)).rejects.toThrow("promotion_schedule_invalid_coupon");
+    const coupon = await writer.preview(code, price);
+    const unowned = randomUUID();
+    await pool.query("INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,active) VALUES($1,$2,true)",
+      [unowned, { ...coupon.definition, id: unowned, code: "UNOWNED" }]);
+    await expect(writer.preview({ ...code, promotionId: unowned, coupon: { ...code.coupon, code: "UNOWNED" } }, price))
+      .rejects.toThrow("promotion_schedule_unsupported");
+    expect(await writer.apply(code, price, coupon.reviewKey)).toMatchObject({ revision: 1, definition: { discount_value: 10, stacking_rule: "exclusive" } });
+    await expect(writer.preview({ ...code, promotionId: randomUUID() }, price)).rejects.toThrow("promotion_schedule_duplicate_code");
+    const order = await reserveClaim(code.promotionId, customer);
+    await pool.query("UPDATE public.commerce_orders SET status='paid',paid_at=now() WHERE id=$1", [order]);
+    const removeCode = { ...withdrawal, promotionId: code.promotionId };
+    const close = await writer.preview(removeCode, price);
+    await writer.apply(removeCode, price, close.reviewKey);
+    expect((await read().redemptionCounts(customer)).get(code.promotionId)).toEqual({ global: 1, perCustomer: 1 });
+    await identify(other);
+    await expect(writer.replay(input, first.reviewKey)).rejects.toThrow("promotion_schedule_conflict");
+    await pool.query("SELECT public.platform_revoke_human_membership($1,$2,'Synthetic revocation')", [other, actor]);
+    await identify(actor);
+    await expect(writer.replay(input, first.reviewKey)).rejects.toMatchObject({ code: "42501" });
+  } finally {
+    await db.query("RESET ROLE");
+    await db.query("RESET request.jwt.claims");
+    db.release();
+  }
 });

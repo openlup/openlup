@@ -12035,6 +12035,41 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "promotion-schedule",
+        "path": "db/platform/migrations/20261219231815_promotion_schedule.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.commerce_promotion_schedule_managed(text,integer,jsonb,boolean)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.commerce_promotion_schedule_introduction_region(text)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.commerce_promotion_schedule(jsonb,text,text)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
+        "row": "acquisition-window",
+        "path": "db/platform/migrations/20261219231816_acquisition_window.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.catalog_price_setup_acquisition_terms(timestamptz)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "d17e2229c8a51c2927229fd8f5adfe3db60fd48b23479ea52af33e3424d343c7"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -18417,6 +18452,38 @@
           "signature": "public.customer_shipment_requests()",
           "beforeSha256": null,
           "afterSha256": "7cf47ebc64cb189561a5775870e490f373d87891749db519c2ca1acefac63d8e"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231815_promotion_schedule.sql",
+      "sha256": "399ce2cf099cdd1f8fba57a4705f716dec92b7e3d59aea4e6ddd41f1c7bc99aa",
+      "functions": [
+        {
+          "signature": "public.commerce_promotion_schedule_managed(text,integer,jsonb,boolean)",
+          "beforeSha256": null,
+          "afterSha256": "e607c23c43f789c41c6394c5c278536e4d003acc245dd85ed94fc26539d65af6"
+        },
+        {
+          "signature": "public.commerce_promotion_schedule_introduction_region(text)",
+          "beforeSha256": null,
+          "afterSha256": "b1225024cde65ee8c1473bfee239fed25cb2859f31f2f31e37b1d704de6d1ecc"
+        },
+        {
+          "signature": "public.commerce_promotion_schedule(jsonb,text,text)",
+          "beforeSha256": null,
+          "afterSha256": "c3d47601ab325adbee9ac7a2208d49b2c15d8416ec8c6e0402a4f7f0e9e99a5b"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231816_acquisition_window.sql",
+      "sha256": "984b405fd17cab93bbf6fdef4a96fb82defefa13e8ce48d1ef9656c4dab4387b",
+      "functions": [
+        {
+          "signature": "public.catalog_price_setup_acquisition_terms(timestamptz)",
+          "beforeSha256": "d17e2229c8a51c2927229fd8f5adfe3db60fd48b23479ea52af33e3424d343c7",
+          "afterSha256": "77fd49beb0d621cef161c8f29dcbec8bd2f7796e815c40a2d6abc961344ee511"
         }
       ]
     }
