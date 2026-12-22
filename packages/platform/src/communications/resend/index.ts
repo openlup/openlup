@@ -59,10 +59,10 @@ function testSender(approved: string | null, request: typeof fetch | undefined):
       const permitted = approved !== null && typeof reason === "string" && typeof credential === "string"
         && !withoutKey(reason, credential).includes(REDACTED) && decision.mode === "sandbox_direct" && decision.environmentTag === "non_production"
         && [message.to, decision.recipient, decision.intendedRecipient].every(recipient => recipient === approved);
-      return createResendTransport({
+      return createGuardedEmailTransport({
+        providerKind: "resend",
         policy: () => permitted ? decision : { mode: "blocked", reason: "test_recipient_refused" },
-        environmentTagName: "openlup_environment",
-        ...(request ? { fetch: request } : {}),
+        send: (checked, context) => postResendEmail(checked, context, "openlup_environment", request ?? fetch, context.credential),
       }).send(message);
     },
   };
@@ -84,12 +84,12 @@ function truncate(value: string, max: number): string {
 
 const REDACTED = "[redacted]";
 /** The provider can repeat the key of the request in any text it returns. */
-function withoutKey(value: string, credential: string): string {
+function withoutKey(value: string, credential = ""): string {
   const key = credential.trim();
   return key ? value.replaceAll(key, REDACTED) : value;
 }
 
-function redactSensitiveText(value: string, credential: string): string {
+function redactSensitiveText(value: string, credential?: string): string {
   return withoutKey(value, credential)
     .replace(BEARER_TOKEN_PATTERN, "Bearer [redacted]")
     .replace(RESEND_KEY_PATTERN, "[redacted]")
@@ -97,11 +97,11 @@ function redactSensitiveText(value: string, credential: string): string {
     .replace(EMAIL_ADDRESS_PATTERN, "[email]");
 }
 
-function sanitizeProviderText(value: string, credential: string): string {
+function sanitizeProviderText(value: string, credential?: string): string {
   return truncate(redactSensitiveText(value, credential).replace(/\s+/g, " ").trim(), PROVIDER_ERROR_MAX);
 }
 
-function sanitizeProviderCode(value: string, credential: string): string {
+function sanitizeProviderCode(value: string, credential?: string): string {
   return truncate(withoutKey(value, credential).replace(/[^A-Za-z0-9._:-]/g, "_"), PROVIDER_ERROR_CODE_MAX);
 }
 
@@ -213,7 +213,7 @@ async function readBoundedJsonBody(
   return parseJsonRecord(text);
 }
 
-function providerErrorFromBody(body: Record<string, unknown>, httpStatus: number, credential: string): string {
+function providerErrorFromBody(body: Record<string, unknown>, httpStatus: number, credential?: string): string {
   const errField = body.error;
   if (typeof errField === "string") return sanitizeProviderText(errField, credential);
   if (errField && typeof errField === "object") {
@@ -224,7 +224,7 @@ function providerErrorFromBody(body: Record<string, unknown>, httpStatus: number
   return `Resend HTTP ${httpStatus}`;
 }
 
-function providerErrorCodeFromBody(body: Record<string, unknown>, credential: string): string | null {
+function providerErrorCodeFromBody(body: Record<string, unknown>, credential?: string): string | null {
   const errField = body.error;
   const errorRecord = errField && typeof errField === "object"
     ? (errField as Record<string, unknown>)
@@ -241,7 +241,7 @@ function providerErrorCodeFromBody(body: Record<string, unknown>, credential: st
   return typeof value === "string" ? sanitizeProviderCode(value, credential) : null;
 }
 
-function providerErrorResponse(body: Record<string, unknown>, httpStatus: number, credential: string): Record<string, unknown> {
+function providerErrorResponse(body: Record<string, unknown>, httpStatus: number, credential?: string): Record<string, unknown> {
   const providerErrorMessage = providerErrorFromBody(body, httpStatus, credential);
   const providerErrorCode = providerErrorCodeFromBody(body, credential);
   return {
@@ -252,7 +252,7 @@ function providerErrorResponse(body: Record<string, unknown>, httpStatus: number
 }
 
 async function postResendEmail(
-  input: EmailMessage, context: Readonly<EmailEgressContext>, environmentTagName: string, fetcher: typeof fetch,
+  input: EmailMessage, context: Readonly<EmailEgressContext>, environmentTagName: string, fetcher: typeof fetch, secret?: string,
 ): Promise<EmailSendResult> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${context.credential}`,
@@ -297,13 +297,13 @@ async function postResendEmail(
           egressMode: context.mode,
           egressReason: context.reason,
         },
-        providerResponse: providerErrorResponse({}, res.status, context.credential),
+        providerResponse: providerErrorResponse({}, res.status, secret),
       };
     }
     const body = await readBoundedJsonBody(res, MAX_RESEND_RESPONSE_BYTES, scope.abortPromise);
     if (!res.ok) {
-      const providerErrorMessage = providerErrorFromBody(body, res.status, context.credential);
-      const providerErrorCode = providerErrorCodeFromBody(body, context.credential);
+      const providerErrorMessage = providerErrorFromBody(body, res.status, secret);
+      const providerErrorCode = providerErrorCodeFromBody(body, secret);
       return {
         outcome: {
           ok: false,
@@ -315,10 +315,10 @@ async function postResendEmail(
           egressMode: context.mode,
           egressReason: context.reason,
         },
-        providerResponse: providerErrorResponse(body, res.status, context.credential),
+        providerResponse: providerErrorResponse(body, res.status, secret),
       };
     }
-    const id = typeof body.id === "string" ? withoutKey(body.id, context.credential) : null;
+    const id = typeof body.id === "string" ? withoutKey(body.id, secret) : null;
     return {
       outcome: {
         ok: true,
@@ -342,7 +342,7 @@ async function postResendEmail(
         ok: false,
         resendId: null,
         httpStatus: 0,
-        providerError: sanitizeProviderText(msg, context.credential),
+        providerError: sanitizeProviderText(msg, secret),
         aborted,
         egressMode: context.mode,
         egressReason: context.reason,
@@ -406,7 +406,7 @@ async function getResendEmail(input: {
         httpStatus: res.status,
         lastEvent: null,
         recipientEmail: null,
-        providerError: providerErrorFromBody(parsed, res.status, input.apiKey),
+        providerError: providerErrorFromBody(parsed, res.status),
       };
     }
     const lastEvent = typeof parsed.last_event === "string" ? parsed.last_event : null;
@@ -423,7 +423,7 @@ async function getResendEmail(input: {
       httpStatus: 0,
       lastEvent: null,
       recipientEmail: null,
-      providerError: error instanceof Error ? sanitizeProviderText(error.message, input.apiKey) : "fetch_failed",
+      providerError: error instanceof Error ? sanitizeProviderText(error.message) : "fetch_failed",
     };
   } finally {
     scope.cleanup();
