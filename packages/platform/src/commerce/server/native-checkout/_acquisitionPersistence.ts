@@ -52,19 +52,10 @@ export function acquisitionCheckoutPersistence(
             throw new Error("acquisition_terms_changed");
           }
         }
-        async function checkDefinition(definition: PromotionRow) {
-          const locked = await db.query(
-            `SELECT active AND definition=$2::jsonb
-                AND public.commerce_promotion_schedule_managed(promotion_id,revision,definition,active) IS NOT FALSE
-                AND (definition->>'valid_from')::timestamptz <= clock_timestamp()
-                AND ((definition->>'valid_to') IS NULL OR (definition->>'valid_to')::timestamptz >= clock_timestamp()) AS matches
-              FROM public.commerce_promotion_lock_definition($1)`,
-            [definition.id, JSON.stringify(definition)],
-          );
-          if (locked.rows[0]?.matches !== true) throw new Error("acquisition_terms_changed");
-        }
-        if (expected && !mixed) return checkDefinition(expected);
-        if (context?.mode !== "subscription") return;
+        const changed = () => { throw new Error("acquisition_terms_changed"); };
+        const winners = new Set(discounts.map(item => item.promotionId));
+        const subscription = context?.mode === "subscription";
+        if (!subscription && !winners.size) return;
         const policy = options.financialPolicy;
         const read = async () => (await db.query(`SELECT promotion_id,definition,active,
           public.commerce_promotion_schedule_managed(promotion_id,revision,definition,active) AS managed
@@ -74,21 +65,37 @@ export function acquisitionCheckoutPersistence(
           const facts = policy.facts(definition);
           // A receipt mismatch still identifies a managed automatic row after its tag is removed.
           return facts.regionCodes.includes(options.regionCode) && (facts.metadataPresent
-            || policy.classify(definition).canonicalRow || (definition.trigger_type === "automatic" && row.managed === false));
+            || policy.classify(definition).canonicalRow || (definition.trigger_type === "automatic" && row.managed === false
+              && (definition.applies_to_payload.cart_mode !== "one_time" || definition.eligibility.first_subscription_purchase === true)));
         };
-        const before = (await read()).filter(scoped);
+        const before = subscription ? (await read()).filter(scoped) : [];
         // The draft writer also locks discounted rows. Lock them in the same
         // ordered pass before fencing definition writes, including region moves.
-        const ids = new Set(before.map(row => row.promotion_id));
-        for (const discount of discounts) {
-          if (discount.amountOffMinor > 0) ids.add(discount.promotionId);
-        }
+        const ids = new Set([...before.map(row => row.promotion_id), ...winners]);
         if (ids.size > 0) {
-          await db.query(
-            'WITH ordered AS MATERIALIZED (SELECT promotion_id FROM unnest($1::text[]) AS ids(promotion_id) ORDER BY promotion_id COLLATE "C") SELECT locked.* FROM ordered CROSS JOIN LATERAL public.commerce_promotion_lock_definition(ordered.promotion_id) AS locked',
+          const locked = await db.query(
+            'WITH ordered AS MATERIALIZED (SELECT promotion_id FROM unnest($1::text[]) AS ids(promotion_id) ORDER BY promotion_id COLLATE "C") SELECT locked.promotion_id FROM ordered CROSS JOIN LATERAL public.commerce_promotion_lock_definition(ordered.promotion_id) AS locked',
             [[...ids]],
           );
+          if (locked.rows.some(row => !row.promotion_id)) changed();
         }
+        // Read receipts in a fresh statement after any wait for a definition lock.
+        // An automatic discount (including a mixed extra) must have no managed history.
+        if (winners.size && (!subscription || mixed)) {
+          const checked = await db.query(`SELECT public.commerce_promotion_schedule_managed(
+              promotion_id,revision,definition,active) AS managed
+            FROM public.commerce_promotion_definitions WHERE promotion_id=ANY($1::text[]) AND active
+              AND ($2::jsonb IS NULL OR (definition=$2::jsonb
+                AND (definition->>'valid_from')::timestamptz <= clock_timestamp()
+                AND ((definition->>'valid_to') IS NULL OR (definition->>'valid_to')::timestamptz >= clock_timestamp())))`,
+          [[...winners], expected ? JSON.stringify(expected) : null]);
+          const entered = taxIncluded && context?.mode === "one_time" && expected?.trigger_type === "coupon_code"
+            && context.promoCodes.length === 1 && context.promoCodes[0] === expected.code
+            && discounts[0]?.code === expected.code && discounts[0].appliesTo === "order_total";
+          if (checked.rows.length !== winners.size || checked.rows.some(row =>
+            row.managed !== null && !(row.managed === true && entered))) changed();
+        }
+        if (!subscription) return;
         // Row locks cannot guard an empty selection. A conflicting writer may
         // already be waiting on our rows, so refuse instead of waiting back.
         // READ COMMITTED gives the next statement a fresh, protected snapshot.
@@ -98,11 +105,13 @@ export function acquisitionCheckoutPersistence(
           if ((error as { code?: string } | null)?.code === "55P03") throw new Error("acquisition_terms_changed");
           throw error;
         }
-        // A mixed extra never bypasses the subscription campaign fence or reverses its lock order.
-        if (expected) await checkDefinition(expected);
         const protectedRows = await read();
         const current = protectedRows.filter(scoped);
-        const changed = () => { throw new Error("acquisition_terms_changed"); };
+        for (const row of protectedRows) {
+          if (!winners.has(String(row.promotion_id)) || row.managed === null) continue;
+          if (row.managed !== true || !current.includes(row) || !policy.facts(row.definition as PromotionRow).metadataPresent)
+            throw new AcquisitionTermsError("acquisition_terms_not_effective");
+        }
         if (JSON.stringify(current.map(row => row.promotion_id)) !== JSON.stringify(before.map(row => row.promotion_id))) changed();
         const candidate = context.acquisitionTerms;
         type StarterMarker = { delivery2?: { discountBps?: unknown } };

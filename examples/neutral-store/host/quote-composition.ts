@@ -241,36 +241,54 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     const nativePromotions = createPostgresCommercePromoDataPort(db);
     const preview = options?.preview;
     const financialPolicy = createAcquisitionFinancialPolicy();
-    // Validate only rows the native selector actually considers. Returning
-    // subscribers do not use introduction terms. Reads clone promotion rows.
-    // A managed introduction can lose its tag. Check the stored identity before
-    // classifying any automatic promotion as an ordinary discount.
+    // The evaluator clones rows. Bind the receipt to the exact definition it saw.
+    const definitions = new Map<string, PromotionRow>();
+    const approvals = new Map<string, unknown>();
+    async function readApprovals(ids: string[]) {
+      if (!ids.length) return;
+      const result = await db.query(`SELECT d.definition, public.commerce_promotion_schedule_managed(
+        d.promotion_id,d.revision,d.definition,d.active) AS managed FROM public.commerce_promotion_definitions d
+        WHERE d.promotion_id=ANY($1::text[]) AND d.active`, [ids]);
+      for (const row of result.rows) approvals.set(canonicalCatalogDraftJson(row.definition), row.managed);
+    }
+    // A managed introduction can lose its tag. Check it during selection, even outside
+    // its window, without treating a one-time-only discount as an introduction.
     const classify = financialPolicy.classify;
-    const needsReceipt = (row: PromotionRow) => row.trigger_type === 'automatic' || financialPolicy.facts(row).metadataPresent;
+    const needsReceipt = (row: PromotionRow) => row.id !== preview?.id && (financialPolicy.facts(row).metadataPresent
+      || (row.trigger_type === 'automatic' && (row.applies_to_payload.cart_mode !== 'one_time' || row.eligibility.first_subscription_purchase === true)));
     const promotions = { ...nativePromotions, async listActivePromotions() {
       const current = await nativePromotions.listActivePromotions();
       const rows = preview ? current.filter(row => row.id !== preview.id) : current;
       if (preview?.status === 'active') rows.push(preview);
-      if (!preview && selected.cart.mode === 'subscription') {
-        const ids = rows.filter(row => needsReceipt(row)
-          && row.region_availability.includes(config.market.country)).map(row => row.id);
-        if (ids.length) {
-          const result = await db.query(`SELECT d.definition, public.commerce_promotion_schedule_managed(
-            d.promotion_id,d.revision,d.definition,d.active) AS managed FROM public.commerce_promotion_definitions d
-            WHERE d.promotion_id=ANY($1::text[]) AND d.active`, [ids]);
-          const approvals = new Map(result.rows.map(row => [canonicalCatalogDraftJson(row.definition), row.managed]));
-          financialPolicy.classify = row => {
-            if (!needsReceipt(row)) return classify(row);
+      for (const row of rows) definitions.set(row.id, row);
+      if (selected.cart.mode === 'subscription') {
+        await readApprovals(rows.filter(row => needsReceipt(row)
+          && row.region_availability.includes(config.market.country)).map(row => row.id));
+        financialPolicy.classify = row => {
+          if (needsReceipt(row)) {
             const approved = approvals.get(canonicalCatalogDraftJson(row));
-            // NULL is a pre-existing, unmanaged definition. A missing row changed between reads.
             if (approved !== null && approved !== true) throw new AcquisitionTermsError('acquisition_terms_not_effective');
-            return classify(row);
-          };
-          financialPolicy.isManagedWindow = row => approvals.get(canonicalCatalogDraftJson(row)) === true;
-        }
+          }
+          return classify(row);
+        };
+        financialPolicy.isManagedWindow = row => approvals.get(canonicalCatalogDraftJson(row)) === true;
       }
       return rows;
     } };
+    // Only the entered code or the selected introduction can use a managed receipt.
+    // Automatic winners in either lane require an explicit NULL (no receipt history).
+    async function checkWinners(snapshot: QuoteSnapshot, managedId?: string) {
+      const winners = snapshot.quote.discounts.filter(item => item.promotionId !== preview?.id).map(item => {
+        const row = definitions.get(item.promotionId);
+        if (!row) throw new Error('starter_quote_unavailable');
+        return row;
+      });
+      await readApprovals(winners.filter(row => !approvals.has(canonicalCatalogDraftJson(row))).map(row => row.id));
+      for (const row of winners) {
+        const approved = approvals.get(canonicalCatalogDraftJson(row));
+        if (approved !== null && !(approved === true && row.id === managedId)) throw new Error('starter_promotion_codes_unsupported');
+      }
+    }
     const acquisition = { financialPolicy, capability: (input: AcquisitionQuoteRequest) => input.acquisitionCapability };
     const promotionCustomerSemantic = () => undefined;
     const promo = createQuotePromoDiscounts({ acquisition, promotionCustomerSemantic });
@@ -334,6 +352,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         offerContext,
         requireDestination: options?.requireDestination === true,
       });
+      await checkWinners(snapshot);
       await retainRenewalGroups(db, snapshot, admitted.selection?.subscription);
       const accepted = acceptedRequest(request, snapshot);
       return {
@@ -351,14 +370,6 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     // Evaluate the reviewed definition set once. The draft locks and rechecks the winner.
     const rows = code ? await promotions.listActivePromotions() : undefined;
     const coupon = code && rows ? orderCoupon(rows, code) : undefined;
-    if (coupon && coupon.id !== preview?.id) {
-      // NULL preserves legacy codes. A changed or missing definition cannot authorize this quote.
-      const approval = await db.query(`SELECT public.commerce_promotion_schedule_managed(
-        promotion_id,revision,definition,active) IS NOT FALSE AS approved
-        FROM public.commerce_promotion_definitions WHERE promotion_id=$1 AND active AND definition=$2::jsonb`,
-      [coupon.id, JSON.stringify(coupon)]);
-      if (approval.rows[0]?.approved !== true) throw new Error('starter_promotion_codes_unsupported');
-    }
     const promoDataPort = rows ? { ...promotions, listActivePromotions: async () => rows } : promotions;
     const shipping = createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort });
     const expansion = await expand('gross');
@@ -391,6 +402,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       || snapshot.quote.discountTotalGross.amountMinor <= 0))
       throw new Error('starter_promotion_codes_unsupported');
     const terms = snapshot.quote.context.acquisitionTerms;
+    await checkWinners(snapshot, coupon?.id ?? terms?.sourcePromotionId);
     const mixed = selected.selection?.subscription && selected.selection.lines.some(line => line.mode === 'one_time');
     if (expansion && terms) throw new Error('purchase_mode_unavailable');
     if (mixed && (terms || snapshot.quote.discounts.length || !snapshot.quote.context.shippingTerms)) {

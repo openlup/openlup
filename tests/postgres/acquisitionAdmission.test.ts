@@ -214,13 +214,19 @@ it("quotes cloned starter windows and recovers a lost operator COMMIT acknowledg
     const buyer = await quote(0, "one_time", [coupon.coupon.code]);
     if (!("expectedOneTimePromotion" in buyer) || !buyer.expectedOneTimePromotion || !isInclusiveQuoteSnapshot(buyer.snapshot))
       throw new Error("Expected one-time code");
-    const checkout = (expectedOneTimePromotion: typeof buyer.expectedOneTimePromotion) =>
+    const checkout = (expectedOneTimePromotion?: typeof buyer.expectedOneTimePromotion) =>
       app.checkout.createPostgresAcquisitionCheckoutPersistence(app.runtime, {
-        regionCode: config.market.country, financialPolicy: policy, isAcquisitionDiscount: () => false, expectedOneTimePromotion,
+        regionCode: config.market.country, financialPolicy: policy, isAcquisitionDiscount: () => false,
+        ...(expectedOneTimePromotion && { expectedOneTimePromotion }),
       });
     const originalDraft = { idempotencyKey: randomUUID(), quoteSnapshot: buyer.snapshot };
     const identity = { clientId: await app.client() };
     const approved = checkout(buyer.expectedOneTimePromotion);
+    const unsigned = structuredClone(originalDraft);
+    unsigned.quoteSnapshot.quote.context!.promoCodes = [];
+    delete unsigned.quoteSnapshot.quote.discounts[0]!.code;
+    await expect(approved.createOrderDraft(unsigned, identity)).rejects.toThrow("acquisition_terms_changed");
+    await expect(checkout().createOrderDraft(unsigned, identity)).rejects.toThrow("acquisition_terms_changed");
     const order = await approved.createOrderDraft(originalDraft, identity);
     await app.owner.query("UPDATE public.commerce_orders SET status='paid',paid_at=now() WHERE id=$1", [order.orderDraft.orderId.slice(6)]);
     await expect(quote(0, "one_time", [coupon.coupon.code])).rejects.toThrow("starter_promotion_codes_unsupported");
@@ -249,6 +255,42 @@ it("quotes cloned starter windows and recovers a lost operator COMMIT acknowledg
     expect(other.snapshot.quote.discounts[0]?.promotionId).toBe(legacy.id);
     expect((await checkout(legacy).createOrderDraft({ idempotencyKey: randomUUID(), quoteSnapshot: other.snapshot }, identity))
       .orderDraft.replayed).toBe(false);
+
+    // Changing the exhausted code into a no-code winner cannot grant use two.
+    const automatic = { ...edited, trigger_type: "automatic", code: null };
+    await app.owner.query("UPDATE public.commerce_promotion_definitions SET definition=$2 WHERE promotion_id=$1",
+      [automatic.id, automatic]);
+    const exhausted = await app.effects();
+    await expect(quote(0, "one_time")).rejects.toThrow("starter_promotion_codes_unsupported");
+    unsigned.idempotencyKey = randomUUID();
+    await expect(checkout().createOrderDraft(unsigned, identity)).rejects.toThrow("acquisition_terms_changed");
+    expect((await checkout().createOrderDraft(originalDraft, identity)).orderDraft)
+      .toMatchObject({ orderId: order.orderDraft.orderId, replayed: true });
+    expect(await app.effects()).toEqual(exhausted);
+
+    // An unselected one-time row cannot block subscription pricing or a stronger legacy winner.
+    const ordinary = await quote(0);
+    expect(ordinary.terms).toBeUndefined();
+    if (!isInclusiveQuoteSnapshot(ordinary.snapshot)) throw new Error("Expected inclusive quote");
+    expect((await checkout().createOrderDraft({ idempotencyKey: randomUUID(), quoteSnapshot: ordinary.snapshot }, identity))
+      .orderDraft.replayed).toBe(false);
+    const stronger = { ...automatic, id: "legacy-auto", name: "Ordinary", discount_value: 20, benefit_value_bps: 2000 };
+    await app.owner.query("INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,active) VALUES($1,$2,true)",
+      [stronger.id, stronger]);
+    const winner = await quote(0, "one_time");
+    if (!isInclusiveQuoteSnapshot(winner.snapshot)) throw new Error("Expected inclusive quote");
+    expect(winner.token).toBeNull();
+    expect(winner.snapshot.quote.discounts.map(d => d.promotionId)).toEqual([stronger.id]);
+    expect((await checkout().createOrderDraft({ idempotencyKey: randomUUID(), quoteSnapshot: winner.snapshot }, identity))
+      .orderDraft.replayed).toBe(false);
+
+    // A second lane must not hide a changed managed definition behind the product winner.
+    await app.owner.query("UPDATE public.commerce_promotion_definitions SET definition=$2 WHERE promotion_id=$1",
+      [automatic.id, { ...automatic, discount_type: "free_shipping", benefit_lane: "shipping",
+        benefit_kind: "free_shipping", benefit_value_bps: null }]);
+    config.offer.freeShippingFromMinor = 20_000;
+    await expect(quote(0, "one_time")).rejects.toThrow("starter_promotion_codes_unsupported");
+    config.offer.freeShippingFromMinor = configurations.coffee!.offer.freeShippingFromMinor;
 
     await app.owner.query(`UPDATE public.commerce_promotion_definitions SET definition=jsonb_set(
       definition,'{applies_to_payload,acquisitionTerms,delivery2DiscountBps}','600') WHERE promotion_id=$1`,
