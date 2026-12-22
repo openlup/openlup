@@ -121,10 +121,10 @@ export function proveLifecycleConsumer(consumer: string): void {
   assert.deepEqual(diagnostics.map(error => error.messageText), [], "installed lifecycle exports must resolve");
   const declared = checker.getTypeOfSymbolAtLocation(lifecycle, source).getProperties().map(symbol => symbol.name);
   const expected = [
-    "APP_VERIFICATION_BOUNDARY", "AppUpgradeConflictError", "applyAppUpgrade", "createStorefrontEslintConfig",
+    "APP_VERIFICATION_BOUNDARY", "AppUpgradeConflictError", "applyAppUpgrade", "checkStoreBrief", "createStorefrontEslintConfig",
     "digestStorefrontFiles", "evaluateBackgroundWorkPublishGate", "evaluateStorefrontFlow", "evaluateStorefrontPublishGate",
     "inspectLegacyPostgresInstallRoles", "parseBackgroundWorkVerdict", "parseStorefrontProofFile", "parseStorefrontVerdict",
-    "planAppUpgrade", "purchaseContinuationFlow", "quoteSessionFlow", "storefrontCapabilities", "storefrontProofFileJsonSchema",
+    "planAppUpgrade", "purchaseContinuationFlow", "quoteSessionFlow", "storeBriefJsonSchema", "storefrontCapabilities", "storefrontProofFileJsonSchema",
     "storefrontSellStatus", "storefrontVerdictJsonSchema", "verifyApp",
   ];
   const checkoutNames = ["checkoutGoalSchema", "evaluateCheckoutGoal", "hasStorefrontPurchaseEvidence", "storefrontFlows", "storefrontScenarioResult"];
