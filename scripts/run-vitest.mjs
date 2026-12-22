@@ -121,16 +121,20 @@ if (isCoverageRun && env.OPENLUP_VITEST_COVERAGE_MAX_WORKERS && !env.VITEST_MAX_
   env.VITEST_MAX_WORKERS = env.OPENLUP_VITEST_COVERAGE_MAX_WORKERS;
 }
 
+const totalMemBytes = resolveVitestTotalMemBytes(env);
+const lowMem = totalMemBytes <= LOW_MEMORY_THRESHOLD_BYTES;
+
 if (isCoverageRun && env.AI_RESOURCE_GATE_CPU_TOKENS && !env.VITEST_MAX_WORKERS) {
-  env.VITEST_MAX_WORKERS = env.AI_RESOURCE_GATE_CPU_TOKENS;
+  const tokens = Number(env.AI_RESOURCE_GATE_CPU_TOKENS);
+  env.VITEST_MAX_WORKERS = env.CI !== "true" && lowMem && Number.isInteger(tokens) && tokens > 0
+    ? String(Math.max(1, Math.min(2, cpus().length, tokens)))
+    : env.AI_RESOURCE_GATE_CPU_TOKENS;
 }
 
 // Required local verification uses plain Vitest, even when admitted through the
 // broker's coverage lane. Its CPU accounting includes the main process and
 // child compilers, so leave one token for those instead of treating every token
 // as another worker. Explicit machine/caller pins still take precedence.
-const totalMemBytes = resolveVitestTotalMemBytes(env);
-const lowMem = totalMemBytes <= LOW_MEMORY_THRESHOLD_BYTES;
 if (!isCoverageRun && env.CI !== "true" && !env.VITEST_MAX_WORKERS
   && (env.OPENLUP_HEAVY_ACTIVE || env.AI_RESOURCE_GATE_ACTIVE === "1")) {
   const tokens = Number(env.AI_RESOURCE_GATE_CPU_TOKENS);

@@ -1,10 +1,10 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { availableParallelism } from "node:os";
+import { availableParallelism, loadavg, tmpdir } from "node:os";
 import { delimiter, join, relative, resolve } from "node:path";
 import { env as processEnvironment } from "node:process";
 import { afterAll, expect, it } from "vitest";
+import { resolveLocalVitestMaxWorkers } from "./resource-gate.mjs";
 
 const scratch = mkdtempSync(join(tmpdir(), "vitest-worker-witness-"));
 const bin = join(scratch, "bin");
@@ -251,18 +251,46 @@ it("caps local workers on <=16 GiB hosts while preserving >16 GiB, CI, and expli
   }).workers);
   expect(heavyLow).toBeLessThanOrEqual(Math.min(cores, 2));
 
+  // Broker-admitted coverage runs clamp AI_RESOURCE_GATE_CPU_TOKENS to <=2 on <=16 GiB hosts.
+  expect(run({
+    OPENLUP_VITEST_TOTAL_MEM_BYTES: lowMem,
+    AI_RESOURCE_GATE_ACTIVE: "1",
+    AI_RESOURCE_GATE_CPU_TOKENS: "8",
+  }, ["run", "--coverage"]).workers).toBe(String(Math.min(cores, 2)));
+  expect(run({
+    OPENLUP_VITEST_TOTAL_MEM_BYTES: highMem,
+    AI_RESOURCE_GATE_ACTIVE: "1",
+    AI_RESOURCE_GATE_CPU_TOKENS: "8",
+  }, ["run", "--coverage"]).workers).toBe("8");
+
   // Explicit pins and CI bypass the RAM cap.
   expect(run({ OPENLUP_VITEST_TOTAL_MEM_BYTES: lowMem, VITEST_MAX_WORKERS: "4" }).workers).toBe("4");
   expect(run({ OPENLUP_VITEST_TOTAL_MEM_BYTES: lowMem, OPENLUP_VITEST_MAX_WORKERS: "3" }).workers).toBe("3");
   expect(run({ OPENLUP_VITEST_TOTAL_MEM_BYTES: lowMem, CI: "true" }).workers).toBeUndefined();
 
+  // Direct unit assertions are independent of the host's own RAM class or load.
+  expect(resolveLocalVitestMaxWorkers({ env: {}, cores: 8, isCoverageRun: false, highLoad: false, heavyLaneActive: false, totalMemBytes: 16 * GiB })).toBe("2");
+  expect(resolveLocalVitestMaxWorkers({ env: {}, cores: 8, isCoverageRun: false, highLoad: false, heavyLaneActive: false, totalMemBytes: 32 * GiB })).toBe("3");
+  expect(resolveLocalVitestMaxWorkers({ env: {}, cores: 8, isCoverageRun: true, highLoad: false, heavyLaneActive: false, totalMemBytes: 16 * GiB })).toBe("2");
+  expect(resolveLocalVitestMaxWorkers({ env: {}, cores: 8, isCoverageRun: true, highLoad: false, heavyLaneActive: false, totalMemBytes: 32 * GiB })).toBe("50%");
+
   // >16 GiB and invalid overrides fall back cleanly without capping plain runs to 2 on multi-core hosts.
-  const expectedHighPlain = String(Math.max(1, Math.min(cores, 6, Math.max(2, Math.round(cores * 0.375)))));
+  const expectedHighPlain = resolveLocalVitestMaxWorkers({
+    env: {}, cores, isCoverageRun: false, highLoad: false, heavyLaneActive: false, totalMemBytes: 32 * GiB,
+  })!;
   const fakeEmptyLocks = join(scratch, "no-active-locks");
   mkdirSync(fakeEmptyLocks, { recursive: true });
-  expect(run({ OPENLUP_VITEST_TOTAL_MEM_BYTES: highMem, AI_RESOURCE_GATE_LOCK_DIR: fakeEmptyLocks }).workers).toBe(
-    Number(run({ AI_RESOURCE_GATE_LOCK_DIR: fakeEmptyLocks }).workers) <= 2 ? run({ AI_RESOURCE_GATE_LOCK_DIR: fakeEmptyLocks }).workers : expectedHighPlain,
-  );
+  const highLoadBefore = loadavg()[0] > cores;
+  const highPlain = run({ OPENLUP_VITEST_TOTAL_MEM_BYTES: highMem, AI_RESOURCE_GATE_LOCK_DIR: fakeEmptyLocks }).workers;
+  const highLoadAfter = loadavg()[0] > cores;
+  const expectedHigh = resolveLocalVitestMaxWorkers({
+    env: {}, cores, isCoverageRun: false, highLoad: highLoadBefore, heavyLaneActive: false, totalMemBytes: 32 * GiB,
+  });
+  if (highLoadBefore === highLoadAfter) {
+    expect(highPlain).toBe(expectedHigh);
+  } else {
+    expect([expectedHighPlain, String(Math.min(cores, 2))]).toContain(highPlain);
+  }
   for (const invalid of ["0", "-1024", "not-a-number", "Infinity"]) {
     expect(run({ OPENLUP_VITEST_TOTAL_MEM_BYTES: invalid, AI_RESOURCE_GATE_LOCK_DIR: fakeEmptyLocks }).workers).toBe(
       run({ AI_RESOURCE_GATE_LOCK_DIR: fakeEmptyLocks }).workers,

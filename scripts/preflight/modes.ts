@@ -374,7 +374,7 @@ export async function defaultPreflight(
         ["neutrality", () => withStaticStageCache("neutrality", () => neutrality(base), { baseSha: base })],
         ...(affected ? [["publication policy", () => withStaticStageCache("publication policy", () => command("publication policy", "npm", [
           "run", "oss:published-tree", "--", "--policy", ...publicationBaseArgs(() => base),
-        ]), { baseSha: processEnvironment.OPENLUP_STACK_BASE ?? base, stackBaseSensitive: true })] as const] : []),
+        ]), { baseSha: base })] as const] : []),
         ["fragments", () => fragments(changes)],
         ["settings-candidates", () => settingsCandidateGuard(base, changes, new Set(untrackedPaths))],
         ["test lines", () => {

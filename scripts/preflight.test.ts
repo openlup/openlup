@@ -1,6 +1,6 @@
 import { execFileSync, spawn, spawnSync, type ChildProcess, type SpawnOptions, type SpawnSyncOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, cpSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { env as processEnvironment } from "node:process";
@@ -1953,12 +1953,25 @@ describe("shift-left preflight guards and --affected discovery", () => {
       expect(selectTypecheckProjects(changed("vite.config.ts"))).toEqual(["tsconfig.node.json"]);
       expect(selectTypecheckProjects(changed("tests/unit/example.test.ts"))).toEqual(["tsconfig.tests.json"]);
       expect(selectTypecheckProjects(changed("packages/platform/test/catalog/catalogPackTypes.test.ts"))).toEqual(["tsconfig.tests.json"]);
+      expect(selectTypecheckProjects(changed("packages/platform/test/commerce/checkoutRuntimeFixtures.ts"))).toEqual(["tsconfig.tests.json"]);
+      expect(selectTypecheckProjects(changed("packages/core/scripts/release-npm-checks.ts"))).toEqual(["tsconfig.node.json"]);
+      expect(selectTypecheckProjects(changed("scripts/ci-vitest-duration-keys.ts"))).toEqual([
+        "tsconfig.app.json", "tsconfig.node.json", "tsconfig.api.json", "tsconfig.tests.json",
+      ]);
+      expect(selectTypecheckProjects(changed("tests/helpers/postgresContainer.ts"))).toEqual([
+        "tsconfig.node.json", "tsconfig.api.json", "tsconfig.tests.json",
+      ]);
+      expect(selectTypecheckProjects(changed("tests/helpers/catalogRouteResponse.ts"))).toEqual([
+        "tsconfig.node.json", "tsconfig.api.json", "tsconfig.tests.json",
+      ]);
+      expect(selectTypecheckProjects(changed("tests/preview/account/identity-composition.spec.ts"))).toEqual([
+        "tsconfig.api.json", "tsconfig.tests.json",
+      ]);
       expect(selectTypecheckProjects(changed("mcp/support/tools.test.ts"))).toEqual(["tsconfig.mcp.json"]);
       expect(selectTypecheckProjects(changed("mcp/support/tools.ts"))).toEqual(["tsconfig.mcp.json", "tsconfig.tests.json"]);
       expect(selectTypecheckProjects(changed("api/health.test.ts"))).toEqual(["tsconfig.api.json"]);
-      expect(selectTypecheckProjects(changed("server/index.ts"))).toEqual([
-        "tsconfig.node.json", "tsconfig.api.json", "tsconfig.mcp.json", "tsconfig.tests.json",
-      ]);
+      expect(selectTypecheckProjects(changed("server/index.ts"))).toEqual([...ROOT_TYPECHECK_PROJECTS]);
+      expect(selectTypecheckProjects(changed("server/domains/commerce/commerceCheckoutHandlerAdmission.ts"))).toEqual([...ROOT_TYPECHECK_PROJECTS]);
       expect(selectTypecheckProjects(changed("scripts/build-packages-incremental.mjs"))).toEqual([
         "tsconfig.node.json", "tsconfig.api.json", "tsconfig.tests.json",
       ]);
@@ -2084,7 +2097,7 @@ describe("shift-left preflight guards and --affected discovery", () => {
         expect(runs).toBe(1);
         expect(hitAmended.detail).toContain("[cached ");
 
-        // Bypass on CI=true and OPENLUP_PREFLIGHT_NO_CACHE=1.
+        // Bypass on CI=true, GITHUB_ACTIONS=true, and OPENLUP_PREFLIGHT_NO_CACHE=1.
         await withStaticStageCache("ast-grep", () => {
           runs += 1;
           return { check: "ast-grep", status: "PASS", detail: "ci run" };
@@ -2092,9 +2105,14 @@ describe("shift-left preflight guards and --affected discovery", () => {
         expect(runs).toBe(2);
         await withStaticStageCache("ast-grep", () => {
           runs += 1;
+          return { check: "ast-grep", status: "PASS", detail: "gha run" };
+        }, { cwd: primary, env: { ...cleanEnv, GITHUB_ACTIONS: "true" } });
+        expect(runs).toBe(3);
+        await withStaticStageCache("ast-grep", () => {
+          runs += 1;
           return { check: "ast-grep", status: "PASS", detail: "no cache" };
         }, { cwd: primary, env: { ...cleanEnv, OPENLUP_PREFLIGHT_NO_CACHE: "1" } });
-        expect(runs).toBe(3);
+        expect(runs).toBe(4);
 
         // Bypass on dirty tracked file and untracked file.
         writeFileSync(join(primary, "sgconfig.yml"), "# dirty\n");
@@ -2102,7 +2120,7 @@ describe("shift-left preflight guards and --affected discovery", () => {
           runs += 1;
           return { check: "ast-grep", status: "PASS", detail: "dirty tracked" };
         }, { cwd: primary, env: cleanEnv });
-        expect(runs).toBe(4);
+        expect(runs).toBe(5);
         gitRun(primary, "checkout", "--", "sgconfig.yml");
 
         writeFileSync(join(primary, "untracked.tmp"), "x\n");
@@ -2110,18 +2128,18 @@ describe("shift-left preflight guards and --affected discovery", () => {
           runs += 1;
           return { check: "ast-grep", status: "PASS", detail: "dirty untracked" };
         }, { cwd: primary, env: cleanEnv });
-        expect(runs).toBe(5);
+        expect(runs).toBe(6);
         rmSync(join(primary, "untracked.tmp"), { force: true });
 
-        // OPENLUP_STACK_BASE handling for diff-based stage (`publication policy`).
+        // Unconditional bypass whenever OPENLUP_STACK_BASE is set (valid or invalid SHA).
         const otherSha = "f".repeat(40);
         expect(resolveStaticCacheContext({ cwd: primary, env: { ...cleanEnv, OPENLUP_STACK_BASE: "bad" } })).toBeNull();
         expect(resolveStaticCacheContext({
-          cwd: primary, env: { ...cleanEnv, OPENLUP_STACK_BASE: otherSha }, baseSha: baseSha, stackBaseSensitive: true,
+          cwd: primary, env: { ...cleanEnv, OPENLUP_STACK_BASE: otherSha }, baseSha: baseSha,
         })).toBeNull();
         expect(resolveStaticCacheContext({
-          cwd: primary, env: { ...cleanEnv, OPENLUP_STACK_BASE: baseSha }, baseSha: baseSha, stackBaseSensitive: true,
-        })).not.toBeNull();
+          cwd: primary, env: { ...cleanEnv, OPENLUP_STACK_BASE: baseSha }, baseSha: baseSha,
+        })).toBeNull();
 
         // FAIL verdict is never cached.
         let typecheckRuns = 0;
@@ -2138,16 +2156,26 @@ describe("shift-left preflight guards and --affected discovery", () => {
         expect(afterFail.status).toBe("PASS");
         expect(typecheckRuns).toBe(2);
 
-        // Corrupt cache JSON is treated as miss without throwing.
+        // Symlink cache entry is refused without following it.
         const ctx = resolveStaticCacheContext({ cwd: primary, env: cleanEnv })!;
         const key = computeStaticCacheKey(ctx, "ast-grep");
-        writeFileSync(join(cacheDir, `${key}.json`), "{corrupt json");
+        const entryPath = join(cacheDir, `${key}.json`);
+        const realCopy = join(cacheDir, "real-entry.json");
+        writeFileSync(realCopy, readFileSync(entryPath));
+        rmSync(entryPath);
+        symlinkSync(realCopy, entryPath);
+        expect(readStaticStageCache(ctx, "ast-grep")).toBeNull();
+        rmSync(entryPath);
+        rmSync(realCopy);
+
+        // Corrupt cache JSON is treated as miss without throwing.
+        writeFileSync(entryPath, "{corrupt json");
         expect(readStaticStageCache(ctx, "ast-grep")).toBeNull();
         await withStaticStageCache("ast-grep", () => {
           runs += 1;
           return { check: "ast-grep", status: "PASS", detail: "rebuilt" };
         }, { cwd: primary, env: cleanEnv });
-        expect(runs).toBe(6);
+        expect(runs).toBe(7);
 
         // Test stages are never cached.
         for (const testStage of ["hosted tests", "related tests", "area guards"]) {

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { env as processEnvironment } from "node:process";
 
@@ -31,7 +31,6 @@ export type StaticCacheContext = {
   nodeVersion: string;
   platform: NodeJS.Platform;
   arch: NodeJS.Architecture;
-  stackBase: string | null;
 };
 
 type StaticCacheEntry = {
@@ -47,7 +46,6 @@ export type StaticCacheOptions = {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   baseSha?: string;
-  stackBaseSensitive?: boolean;
 };
 
 const asciiSort = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0);
@@ -129,12 +127,8 @@ function readCleanHeadTree(cwd: string): string | null {
 
 export function resolveStaticCacheContext(options: StaticCacheOptions = {}): StaticCacheContext | null {
   const env = options.env ?? processEnvironment;
-  if (env.CI === "true" || env.OPENLUP_PREFLIGHT_NO_CACHE === "1") return null;
-  const stackBase = env.OPENLUP_STACK_BASE;
-  if (stackBase !== undefined) {
-    if (!STACK_BASE_SHA.test(stackBase)) return null;
-    if (options.stackBaseSensitive && options.baseSha !== stackBase) return null;
-  }
+  if (env.CI === "true" || env.GITHUB_ACTIONS === "true" || env.OPENLUP_PREFLIGHT_NO_CACHE === "1") return null;
+  if (env.OPENLUP_STACK_BASE !== undefined) return null;
   const cwd = resolve(options.cwd ?? process.cwd());
   const tree = readCleanHeadTree(cwd);
   if (!tree) return null;
@@ -160,7 +154,6 @@ export function resolveStaticCacheContext(options: StaticCacheOptions = {}): Sta
     nodeVersion: process.version,
     platform: process.platform,
     arch: process.arch,
-    stackBase: stackBase ?? null,
   };
 }
 
@@ -174,7 +167,6 @@ export function computeStaticCacheKey(
     stage,
     tree: context.tree,
     baseSha: baseSha ? baseSha.trim().toLowerCase() : null,
-    stackBase: context.stackBase,
     nodeVersion: context.nodeVersion,
     platform: context.platform,
     arch: context.arch,
@@ -201,8 +193,8 @@ export function readStaticStageCache(
     return null;
   }
   const target = cacheEntryPath(context, key);
-  if (!existsSync(target)) return null;
   try {
+    if (!lstatSync(target).isFile()) return null;
     const parsed = JSON.parse(readFileSync(target, "utf8")) as Partial<StaticCacheEntry>;
     if (
       parsed?.schemaVersion !== 1

@@ -28,15 +28,17 @@ export const ROOT_TYPECHECK_PROJECTS = [
 const CODE_OR_JSON = /\.(?:[cm]?[jt]sx?|json)$/u;
 const GLOBAL_TYPECHECK_TRIGGER = /^(?:tsconfig.*\.json$|package\.json$|package-lock\.json$|config\/openlup-source-release-contract\.json$|config\/.*\.json$|packages\/[^/]+\/(?:src\/|package\.json$|tsconfig.*\.json$))/u;
 const TESTS_TSCONFIG_EXTRA_FILES = new Set([
-  "packages/platform/test/catalog/catalogPackTypes.test.ts",
-  "packages/platform/test/subscriptions/retentionBrowser.test.ts",
-  "packages/platform/test/operations/fixtures/settings-guide/owned/settings-host.ts",
   "scripts/packages/fixtures/settings-upgrade-host.ts",
+]);
+const SRC_TEST_SETUP_FILES = new Set([
   "src/test/setup.ts",
   "src/test/vitestProvidedContext.d.ts",
-  "src/vite-env.d.ts",
 ]);
-const TESTS_TAX_CLIENT_TYPES = /^packages\/platform\/test\/tax\/[^/]+\/clientTypes\.test\.ts$/u;
+const APP_IMPORTED_SCRIPTS = new Set([
+  "scripts/ci-vitest-duration-keys.ts",
+]);
+const PACKAGES_SCRIPTS_PATH = /^packages\/[^/]+\/scripts\//u;
+const PACKAGES_TEST_PATH = /^packages\/[^/]+\/test\//u;
 const SRC_OVERLAY_DISCLOSURE_TEST = /^src\/overlays\/[^/]+\/tests\/starterDisclosureNavigation\.test\.tsx$/u;
 
 /** Pure mapping from changed repository paths to affected root `tsconfig.*.json` projects (fail-closed). */
@@ -57,14 +59,22 @@ export function selectTypecheckProjects(changes: readonly Change[]): string[] {
       addAll();
       break;
     }
-    if (path === "src/test/setup.ts" || path === "src/test/vitestProvidedContext.d.ts") {
+    if (SRC_TEST_SETUP_FILES.has(path)) {
       selected.add("tsconfig.app.json");
       selected.add("tsconfig.tests.json");
       continue;
     }
-    if (TESTS_TSCONFIG_EXTRA_FILES.has(path) || TESTS_TAX_CLIENT_TYPES.test(path) || path.startsWith("tests/")) {
+    if (TESTS_TSCONFIG_EXTRA_FILES.has(path)) {
       selected.add("tsconfig.tests.json");
       if (path.startsWith("scripts/")) selected.add("tsconfig.node.json");
+      continue;
+    }
+    if (path.startsWith("tests/")) {
+      selected.add("tsconfig.tests.json");
+      if (!/\.test\.[cm]?[jt]sx?$/u.test(path)) {
+        selected.add("tsconfig.api.json");
+        if (path.startsWith("tests/helpers/")) selected.add("tsconfig.node.json");
+      }
       continue;
     }
     if (path.startsWith("src/")) {
@@ -82,9 +92,8 @@ export function selectTypecheckProjects(changes: readonly Change[]): string[] {
     if (path.startsWith("api/") || path.startsWith("server/")) {
       selected.add("tsconfig.api.json");
       if (!isTestEntry(path)) {
-        selected.add("tsconfig.mcp.json");
-        selected.add("tsconfig.node.json");
-        selected.add("tsconfig.tests.json");
+        addAll();
+        break;
       }
       continue;
     }
@@ -101,6 +110,15 @@ export function selectTypecheckProjects(changes: readonly Change[]): string[] {
       if (/\.test\.ts$/u.test(path)) continue;
       selected.add("tsconfig.node.json");
       selected.add("tsconfig.api.json");
+      selected.add("tsconfig.tests.json");
+      if (APP_IMPORTED_SCRIPTS.has(path)) selected.add("tsconfig.app.json");
+      continue;
+    }
+    if (PACKAGES_SCRIPTS_PATH.test(path)) {
+      selected.add("tsconfig.node.json");
+      continue;
+    }
+    if (PACKAGES_TEST_PATH.test(path)) {
       selected.add("tsconfig.tests.json");
       continue;
     }
