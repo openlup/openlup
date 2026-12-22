@@ -12098,6 +12098,25 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "provider-price-guard",
+        "path": "db/platform/migrations/20261219231819_provider_price_guard.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.catalog_price_setup_order_protection_verified(uuid,jsonb,jsonb,jsonb)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "7e9c4b197d2defb5426298e2eee8b78edbb00b3f1a2a0b923da86a489d84bc78"
+          }
+        ],
+        "createdFunctions": [
+          {
+            "signature": "public.catalog_price_setup_provider_capture_verified(uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -18534,6 +18553,22 @@
           "signature": "public.catalog_price_setup_order_protection_verified(uuid,jsonb,jsonb,jsonb)",
           "beforeSha256": "a663b628ddf5b6b2b074fafa7ffe6b908e4c56677b339a2c131216af4adaf6e1",
           "afterSha256": "7e9c4b197d2defb5426298e2eee8b78edbb00b3f1a2a0b923da86a489d84bc78"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231819_provider_price_guard.sql",
+      "sha256": "d3114d0f43ef1cc7c8b47787a1bff3798a2fbb0706d916a2d418e2ab4609a633",
+      "functions": [
+        {
+          "signature": "public.catalog_price_setup_order_protection_verified(uuid,jsonb,jsonb,jsonb)",
+          "beforeSha256": "7e9c4b197d2defb5426298e2eee8b78edbb00b3f1a2a0b923da86a489d84bc78",
+          "afterSha256": "0d03fd01bb87a96bd2a96a537d815163558b7e25661c9ef53d4a041898dabe8b"
+        },
+        {
+          "signature": "public.catalog_price_setup_provider_capture_verified(uuid)",
+          "beforeSha256": null,
+          "afterSha256": "ecbaedabee1644ba1d00c471d9bebc2d92233fa27ff9ae22a30617e1e042d196"
         }
       ]
     }
