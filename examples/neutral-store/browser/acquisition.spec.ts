@@ -678,7 +678,11 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     await expect(listedPrice).toHaveText(money.format(amount / 100));
     const documentStart = await page.evaluate(() => performance.timeOrigin);
     await listing.click();
-    await expect(page.locator('.product-detail')).toContainText(large);
+    const detail = page.locator('.product-detail');
+    const recurringPrice = detail.locator('[data-openlup-value="recurring_total"]');
+    const owned = Boolean(readClientUnit());
+    await expect(detail).toContainText(large);
+    if (owned) await expect(recurringPrice).toHaveText(money.format(6170 / 100));
     await button(panel, /Change price|Zmień cenę/u).filter({ hasText: large }).click();
     const card = panel.locator('[data-price-review]');
     await card.locator('[name=unitPriceMinor]').fill(String(changed));
@@ -733,6 +737,10 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     } finally { await shiftAgreement(-1); }
     await page.locator(`header a[href="${routes.catalog[locale]}"]`).click();
     await expect(listedPrice).toHaveText(money.format(changed / 100));
+    await listing.click();
+    await expect(detail).toContainText(large);
+    await expect(detail.locator('.price')).toHaveText(money.format(changed / 100));
+    if (owned) await expect(recurringPrice).toHaveText(money.format(6550 / 100));
     expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
     expect(await call(page, 'checkout.create', { ...pending, quoteAcceptance: review.value.quoteAcceptance,
       expectedTotal: review.value.expectedTotal })).toMatchObject({ ok: false, code: 'starter_quote_price_changed' });

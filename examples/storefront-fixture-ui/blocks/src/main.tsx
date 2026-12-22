@@ -46,7 +46,6 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
   // Only an explicitly unbound store uses its configured products.
   let catalogue = initialSsr;
   let navigation = 0;
-  const offersBySku = initialSsr?.offersBySku;
   const knownOwned = (path: string) => {
     const route = resolveRoute(path, config.market);
     if (['home', 'catalog', 'product', 'account', 'auth', 'callback', 'repair', 'returns', 'terms'].includes(route.key)) return true;
@@ -103,6 +102,13 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
       const skuSelection = new URLSearchParams(location.search).getAll('sku');
       const matched = skuSelection.length <= 1 ? selectCatalogueProduct(products, slug, skuSelection[0] ?? null) : undefined;
       pageTitle = `${matched ? matched.name[locale] : (pl ? 'Nie znaleziono produktu' : 'Product not found')} — ${config.brand.name}`;
+      // Configured subscription rules may have no catalogue recurring amount.
+      // Keep their server estimate only while the same variant and price inputs still match.
+      const original = matched && selectCatalogueProduct(initialSsr?.catalogueProducts ?? [], slug, matched.sku);
+      const unchanged = original && matched && !original.recurring && !matched.recurring
+        && original.minQuantity === matched.minQuantity && original.unitPrice.currency === matched.unitPrice.currency
+        && original.unitPrice.amountMinor === matched.unitPrice.amountMinor;
+      const offersBySku = catalogue?.offersBySku ?? (unchanged ? initialSsr?.offersBySku : undefined);
       body = <ProductView key={`${slug}:${location.search}`} config={config} locale={locale} products={products} slug={slug}
         selections={skuSelection} catalogueError={catalogueError} offers={matched ? offersBySku?.[matched.sku] : undefined} />;
     } else if (path === routes.cart[locale]) {
