@@ -1474,7 +1474,9 @@ for (const locale of market.locales) {
     try {
       await portalOperator(staff, locale);
       await staff.getByTestId('admin-tab-customers').click();
-      await staff.getByTestId('admin-customers-view').getByRole('searchbox').fill(f.email);
+      const search = staff.getByTestId('admin-customers-view').getByRole('searchbox');
+      await search.fill(f.email);
+      await search.press('Enter');
       await staff.getByTestId('inspect-customer-' + f.clientId).click();
       const drawer = staff.getByTestId('admin-customer-drawer');
       const dateRequests = (id: string) => drawer.locator('[data-agreement="' + id + '"]').getByRole('button', {

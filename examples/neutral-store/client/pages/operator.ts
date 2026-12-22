@@ -89,7 +89,7 @@ function customerActions(context: PageContext): HTMLElement {
           recovery: value.recovery.map(({ caseId, lastIssuedAt, lastDeliveryStatus }) => ({ caseId, lastIssuedAt, lastDeliveryStatus })) };
       },
     }),
-    link(isPolish(context.locale) ? 'Sprawdź możliwość wysłania linku w Windykacji' : 'Check recovery link eligibility in Dunning', '?dunning'));
+    link(isPolish(context.locale) ? 'Sprawdź możliwość wysłania linku w Windykacji' : 'Check recovery link eligibility in Dunning', routes.admin[context.locale] + '?dunning'));
 }
 
 function shipmentActions(context: PageContext): HTMLElement {
