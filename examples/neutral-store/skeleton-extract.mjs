@@ -628,6 +628,7 @@ export async function extractSkeleton({ source, target, provenance, application,
     setVersion: provenance.setVersion,
     sourceRevision: provenance.sourceRevision,
     profile: 'skeleton',
+    ...(provenance.parentOrigin ? { parentOrigin: provenance.parentOrigin } : {}),
   }, null, 2) + '\n');
 
   execFileSync('git', ['init', '--initial-branch=main'], { cwd: target, stdio: 'ignore' });

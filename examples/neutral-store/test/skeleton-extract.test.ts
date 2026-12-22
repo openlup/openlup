@@ -298,3 +298,228 @@ test('extracted skeleton builds fixture and serves dev loop HTTP 200 on / and /a
   const homeHtml = await home.text();
   assert.match(homeHtml, /data-openlup-fixture-banner/u);
 });
+
+test('installed scaffold carries verified release identity and refuses inconsistent inputs before writing', async t => {
+  const { createHash } = await import('node:crypto');
+  const { mkdir, writeFile } = await import('node:fs/promises');
+  const scratch = await mkdtemp(join(tmpdir(), 'openlup-scaffold-origin-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const parent = join(scratch, 'parent');
+  execFileSync(process.execPath, ['extract.mjs', parent], { cwd: starterRoot });
+  const read = async (path: string) => JSON.parse(await readFile(join(parent, path), 'utf8'));
+  const write = async (path: string, value: unknown) => writeFile(join(parent, path), JSON.stringify(value));
+  const version = '1.16.0', previous = '1.15.0', earlier = '1.9.0';
+  const path = (v: string) => 'release-inputs/openlup-core-v' + v;
+  const carrier = async (v: string) => JSON.parse(await readFile(join(starterRoot, path(v), 'manifest.json'), 'utf8'));
+  const current = await carrier(version), prior = await carrier(previous), initial = await carrier(earlier);
+  const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+  const lockDigest = async (v: string) => digest(await readFile(join(starterRoot, path(v), 'package-lock.json'), 'utf8'));
+  const url = (v: string) => 'https://raw.githubusercontent.com/openlup/openlup/main/examples/neutral-store/' + path(v);
+  const manifests = { [url(version)]: current, [url(previous)]: prior, [url(earlier)]: initial };
+  const locks = Object.fromEntries([version, previous, earlier].map(v =>
+    [url(v), join(starterRoot, path(v), 'package-lock.json')]));
+  const invoke = (dir: string) => {
+    const mock = `
+      import { readFile } from 'node:fs/promises';
+      const manifests = ${JSON.stringify(manifests)};
+      const locks = ${JSON.stringify(locks)};
+      globalThis.fetch = async url => {
+        console.error('carrier request', url);
+        const base = url.slice(0, url.lastIndexOf('/'));
+        if (manifests[base] && url === base + '/manifest.json') return Response.json(manifests[base]);
+        if (locks[base] && url === base + '/package-lock.json') return new Response(await readFile(locks[base]));
+        return new Response(null, {status: 404});
+      };`;
+    return spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(mock),
+      'lifecycle.mjs', 'scaffold', 'skeleton', join(scratch, dir)], { cwd: parent, encoding: 'utf8' });
+  };
+  const sourceRevision = current.commit;
+  const original = { schemaVersion: 2, mode: 'released', setVersion: version, sourceRevision,
+    contentSha256: 'a'.repeat(64), lockfileSha256: await lockDigest(version) };
+  const manifest = await read('package.json');
+  const inventory = await read('ownership.json');
+  const files = Object.fromEntries(await Promise.all(inventory.managed.slice().sort().map(async (path: string) =>
+    [path, await readFile(join(parent, path), 'utf8')])));
+  const rules = (await readFile(join(parent, 'AGENTS.md'), 'utf8')).match(/^<!-- BEGIN:openlup-agent-rules -->$[\s\S]*?^<!-- END:openlup-agent-rules -->$/mu)?.[0];
+  assert.ok(rules);
+  const pin = { snapshot: digest(JSON.stringify({ version, files }, null, 2) + '\n'), rules: digest(rules) };
+  const lockText = await readFile(locks[url(version)]!, 'utf8');
+  const { packages } = JSON.parse(lockText);
+  for (const { name } of current.packages) {
+    manifest.dependencies[name] = version;
+    const dir = 'node_modules/' + name;
+    await mkdir(join(parent, dir), { recursive: true });
+    await write(dir + '/package.json', { version, name, openlupStarterSnapshots: { [version]: pin } });
+  }
+  await symlink(join(repoNodeModules, 'typescript'), join(parent, 'node_modules/typescript'), 'dir');
+  const installed = structuredClone(packages);
+  delete installed[''];
+  const hidden = 'node_modules/.package-lock.json';
+  await write(hidden, { lockfileVersion: 3, packages: installed });
+  await write('.starter-origin.json', original);
+  const refuse = (name: string) => {
+    const result = invoke(name);
+    assert.equal(result.status, 2, name + ' ' + result.stderr);
+    assert.match(result.stderr, /starter_origin_invalid\nPath: .+\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u);
+    assert.equal(existsSync(join(scratch, name)), false);
+    return result.stderr;
+  };
+  const core = 'node_modules/@openlup/core';
+  const alias = 'node_modules/legacy-core';
+  const legacy = { name: '@openlup/core', version: previous };
+  const pins = { 'legacy-core': 'npm:@openlup/core@' + previous };
+  await write('package.json', { ...manifest, optionalDependencies: pins });
+  await write('package-lock.json', { lockfileVersion: 3, packages: { ...packages, [alias]: legacy } });
+  refuse('aliased-legacy-version');
+  await write('package-lock.json', { lockfileVersion: 3, packages });
+  refuse('manifest-only-alias');
+  await write('package.json', { ...manifest, devDependencies: { '@openlup/core': previous } });
+  refuse('duplicate-manifest-pin');
+  await write('package.json', manifest);
+  for (const [label, extra] of [
+    ['url-pin', { '': { ...packages[''], peerDependencies: { helper: packages[core].resolved } } }],
+    ['wrong-core-pin', { '': { dependencies: { ...manifest.dependencies, '@openlup/core': previous } } }],
+    ['root-alias', { '': { ...packages[''], devDependencies: pins } }],
+    ['same-version', { [alias]: { ...legacy, version } }],
+    ['nested', { ['node_modules/plugin/' + core]: { version } }],
+    ['encoded-url', { [alias]: { version, resolved: packages[core].resolved.replace('@openlup/core', '%40openlup%2F%63ore') } }],
+    ['nested-pin', { 'node_modules/plugin': { dependencies: pins } }],
+  ] as const) {
+    await write('package-lock.json', { lockfileVersion: 3, packages: { ...packages, ...extra } });
+    refuse(label);
+  }
+  await write('package-lock.json', { lockfileVersion: 3, packages });
+  await write(hidden, { lockfileVersion: 3, packages: { ...installed, [alias]: legacy } });
+  refuse('installed-alias');
+  await write(hidden, { lockfileVersion: 3, packages: { ...installed, [core]: { ...installed[core], integrity: prior.packages[0].integrity } } });
+  refuse('installed-integrity');
+  await write(hidden, { lockfileVersion: 3, packages: installed });
+  await write(core + '/package.json', legacy);
+  refuse('wrong-installed-version');
+  await write(core + '/package.json', { name: legacy.name, version });
+  const custom = { helper: 'npm:some-helper@1' };
+  await write('package.json', { ...manifest, optionalDependencies: custom });
+  await write('package-lock.json', { lockfileVersion: 3, packages: { ...packages,
+    '': { ...packages[''], optionalDependencies: custom }, 'node_modules/helper': { name: 'some-helper', version: '1.0.0' } } });
+  const fresh = invoke('fresh');
+  assert.equal(fresh.status, 0, fresh.stderr);
+
+  assert.deepEqual(JSON.parse(await readFile(join(scratch, 'fresh/package.json'), 'utf8')).optionalDependencies, custom);
+  await write('package.json', manifest);
+  await write('package-lock.json', { lockfileVersion: 3, packages });
+  await rm(join(parent, hidden));
+
+  const origin = (name: string) => JSON.parse(execFileSync(process.execPath, ['lifecycle.mjs', 'origin'],
+    { cwd: join(scratch, name), encoding: 'utf8' }));
+  const freshOrigin = origin('fresh');
+  assert.equal(freshOrigin.starterVersion, version);
+  assert.equal(freshOrigin.mode, 'released');
+  assert.equal(freshOrigin.sourceRevision, sourceRevision);
+  const transition = { from: previous, to: version, source: 'released carrier' };
+  const parentUpgrade = { ...original, setVersion: previous, sourceRevision: prior.commit, lockfileSha256: await lockDigest(previous), upgrade: transition };
+  await write('.starter-origin.json', parentUpgrade);
+  const result = invoke('upgraded');
+  assert.equal(result.status, 0, result.stderr);
+
+  assert.equal(origin('upgraded').starterVersion, version);
+  const upgraded = JSON.parse(await readFile(join(scratch, 'upgraded', '.starter-origin.json'), 'utf8'));
+  assert.equal(upgraded.parentOrigin.setVersion, transition.from);
+  assert.equal(upgraded.parentOrigin.sourceRevision, prior.commit);
+  assert.equal(upgraded.upgrade, undefined);
+  assert.equal(upgraded.sourceRevision, current.commit);
+  for (const [label, from] of [['downgrade', '1.17.0'], ['equal', version], ['before-origin', earlier]] as const) {
+    await t.test(label, async () => {
+      await write('.starter-origin.json', { ...parentUpgrade, upgrade: { ...transition, from } });
+      assert.doesNotMatch(refuse(label), /carrier request/u);
+    });
+  }
+  await write('.starter-origin.json', parentUpgrade);
+  delete manifests[url(version)];
+  await t.test('missing effective manifest', () => { refuse('missing-effective-manifest'); });
+  manifests[url(version)] = current;
+  const effectiveLock = locks[url(version)]!;
+  delete locks[url(version)];
+  await t.test('missing effective lock', () => { refuse('missing-effective-lock'); });
+  const tampered = join(scratch, 'tampered.json');
+  locks[url(version)] = tampered;
+  const malformed = JSON.parse(lockText);
+  delete malformed.packages[''].dependencies['@openlup/core'];
+  await writeFile(tampered, JSON.stringify(malformed));
+  await t.test('incomplete effective lock root', () => { refuse('incomplete-effective-root'); });
+  const local = JSON.parse(lockText);
+  local.packages['node_modules/@openlup/platform'].resolved = 'file:artifacts/openlup-platform.tgz';
+  await writeFile(tampered, JSON.stringify(local));
+  await t.test('non-registry effective lock', () => { refuse('local-effective-lock'); });
+  for (const { name } of current.packages) {
+    const lock = JSON.parse(lockText);
+    lock.packages['node_modules/' + name].integrity = prior.packages[0].integrity;
+    await writeFile(tampered, JSON.stringify(lock));
+    await t.test('effective lock disagrees on ' + name, () => { refuse('wrong-' + name.slice(9)); });
+  }
+  locks[url(version)] = effectiveLock;
+  const multiHop = { ...parentUpgrade, setVersion: earlier, sourceRevision: initial.commit, lockfileSha256: await lockDigest(earlier) };
+  await write('.starter-origin.json', multiHop);
+  const multi = invoke('multi');
+  assert.equal(multi.status, 0, multi.stderr);
+  const child = JSON.parse(await readFile(join(scratch, 'multi', '.starter-origin.json'), 'utf8'));
+  assert.deepEqual(child.parentOrigin, { setVersion: earlier, sourceRevision: initial.commit });
+  assert.equal(child.setVersion, version);
+  assert.equal(child.sourceRevision, current.commit);
+  assert.equal(multi.stderr.match(/carrier request/gu)?.length, 6);
+  for (const release of [earlier, previous, version]) {
+    const path = locks[url(release)]!;
+    const duplicate = JSON.parse(await readFile(path, 'utf8'));
+    duplicate.packages[alias] = legacy;
+    await writeFile(tampered, JSON.stringify(duplicate));
+    locks[url(release)] = tampered;
+    await write('.starter-origin.json', { ...multiHop, mode: 'reconstructed' });
+    refuse('duplicate-in-' + release);
+    locks[url(release)] = path;
+  }
+  await write('.starter-origin.json', multiHop);
+  const intermediateLock = locks[url(previous)]!;
+  locks[url(previous)] = effectiveLock;
+  await t.test('wrong intermediate lock', () => { refuse('wrong-intermediate-lock'); });
+  locks[url(previous)] = intermediateLock;
+  await write('.starter-origin.json', { ...multiHop, mode: 'reconstructed', reason: 'historical lock', lockfileSha256: 'b'.repeat(64) });
+  const reconstructed = invoke('reconstructed');
+  assert.equal(reconstructed.status, 0, reconstructed.stderr);
+  assert.equal(origin('reconstructed').mode, 'reconstructed');
+  await write('.starter-origin.json', { ...original, profile: 'skeleton' });
+  refuse('second-skeleton');
+  await write('.starter-origin.json', { ...original, mode: 'candidate' });
+  const candidate = refuse('candidate');
+  assert.match(candidate, /keep the full application/iu);
+  assert.doesNotMatch(candidate, /carrier request/u);
+  assert.equal(fresh.stderr.match(/carrier request/gu)?.length, 2);
+  assert.equal(result.stderr.match(/carrier request/gu)?.length, 4);
+  await write('.starter-origin.json', { ...parentUpgrade, sourceRevision });
+  refuse('wrong-parent-revision');
+  await write('.starter-origin.json', { ...original, sourceRevision: 'a'.repeat(40) });
+  refuse('wrong-revision');
+  await write('.starter-origin.json', { ...original, lockfileSha256: undefined });
+  refuse('missing-lock-digest');
+  await write('.starter-origin.json', { ...original, lockfileSha256: 'b'.repeat(64) });
+  refuse('wrong-lock-digest');
+  await write('.starter-origin.json', { ...original, contentSha256: 'invalid' });
+  refuse('invalid-content-digest');
+  await write('.starter-origin.json', { ...original, pendingUpgrade: transition });
+  refuse('pending');
+  await write('.starter-origin.json', { ...original, sourceRevision: 'invalid' });
+  refuse('invalid');
+  await write('.starter-origin.json', original);
+  await write('package-lock.json', { lockfileVersion: 3, packages: {} });
+  refuse('incomplete');
+  for (const [label, integrity] of [['missing-integrity', undefined], ['wrong-integrity', prior.packages[0].integrity]] as const) {
+    await write('package-lock.json', { lockfileVersion: 3, packages: { ...packages,
+      [core]: { ...packages[core] as object, integrity } } });
+    refuse(label);
+  }
+  await write('package-lock.json', { lockfileVersion: 3, packages });
+  const first = current.packages[0];
+  current.packages[0] = current.packages[1];
+  refuse('duplicate-carrier-package');
+  current.packages[0] = first;
+  await write('templates/owned-client/manifest.json', {});
+  refuse('drift');
+});

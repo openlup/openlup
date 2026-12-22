@@ -464,8 +464,11 @@ if (command === 'refusals') {
       process.exitCode = 1;
     } else {
       const target = resolve(root, destination);
-      await mkdir(target, { recursive: true });
-      if ((await readdir(target)).length > 0) {
+      const entries = await readdir(target).catch(error => {
+        if (error.code === 'ENOENT') return [];
+        throw error;
+      });
+      if (entries.length > 0) {
         process.stderr.write('starter_extract_directory_not_empty\n');
         process.exitCode = 1;
       } else if (await access(resolve(moduleDir, 'extract.mjs')).then(() => true, () => false)) {
@@ -476,10 +479,24 @@ if (command === 'refusals') {
         process.exitCode = res.status ?? 1;
       } else {
         const { extractSkeleton } = await import('./skeleton-extract.mjs');
-        const provenance = JSON.parse(await readFile(resolve(moduleDir, 'starter-release.json'), 'utf8'));
-        const application = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'));
-        await extractSkeleton({ source: moduleDir, target, provenance, application });
-        process.stdout.write(`Created thin storefront skeleton: ${target}\n`);
+        const { skeletonProvenance } = await import('./starter-upgrade.mjs');
+        let provenance, application;
+        try {
+          application = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'));
+          provenance = await skeletonProvenance(root, await starterOrigin(), application);
+        } catch (error) {
+          const observed = error?.observed ?? (error instanceof SyntaxError || error?.code
+            ? 'Missing or invalid starter input.' : error.message);
+          writeProofRefusal(refusal('starter_origin_invalid', '.starter-origin.json', observed,
+            'Scaffolding needs a consistent full starter extraction.',
+            'Use a clean released parent. Check access to its release inputs, finish any pending upgrade and run npm ci.',
+            'Run ./lifecycle origin and repeat scaffold skeleton.'));
+          process.exitCode = 2;
+        }
+        if (provenance) {
+          await extractSkeleton({ source: moduleDir, target, provenance, application });
+          process.stdout.write(`Created thin storefront skeleton: ${target}\n`);
+        }
       }
     }
   } else {
