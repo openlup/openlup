@@ -630,6 +630,5 @@ export function offerIssues(context: PageContext, result: Extract<OfferResult, {
 function rules(context: PageContext): HTMLElement {
   const offer = context.config.offer;
   return el('aside', { class: 'panel small' }, el('h2', {}, context.t('offerRules')),
-    el('p', {}, `${context.t('minUnits')}: ${offer.minUnits} · ${context.t('maxUnits')}: ${offer.maxUnits}`),
-    el('p', {}, context.t('acquisitionInterim')));
+    el('p', {}, `${context.t('minUnits')}: ${offer.minUnits} · ${context.t('maxUnits')}: ${offer.maxUnits}`));
 }

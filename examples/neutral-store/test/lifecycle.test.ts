@@ -70,7 +70,7 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
       import { appendFileSync, readFileSync, unlinkSync } from 'node:fs';
       import { env } from 'node:process';
       const args = process.argv.slice(2), mode = env.ST1_CARRIER_CASE;
-      if (args[0] === 'buildx' || args[0] === 'version') {
+      if (args[0] === 'buildx' || args[0] === 'version' || (args[0] === 'compose' && args[1] === 'version')) {
         if (mode === 'missing-' + args[0]) {
           process.stderr.write('untrusted-engine-output');
           process.exit(1);
@@ -120,7 +120,8 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
       if (report.state === 'violated') assert.deepEqual(Object.keys(report.findings[0]).sort(), findingKeys);
       return { run, calls, report };
     };
-    for (const [mode, expected] of [['missing-buildx', /docker buildx version/u], ['missing-version', /Docker daemon/u]] as const) {
+    for (const [mode, expected] of [['missing-buildx', /docker buildx version/u], ['missing-version', /Docker daemon/u],
+      ['missing-compose', /docker compose version/u]] as const) {
       const probe = up(mode);
       assert.equal(probe.run.status, 2);
       assert.equal(probe.report.findings[0].code, 'starter_installation_failed');
@@ -242,6 +243,10 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
     }
     const presentation = 'renewal.subscriptionCare.retention.offerPresentation';
     for (const [overrides, expectedId, code, path, fix] of [
+      ['legal: { ...config.legal, demoOnly: false }', defaultConfigurationId, 'starter_configuration_invalid', 'legal.demoOnly',
+        'Set legal.demoOnly to true. This starter runs only as a demonstration.'],
+      ["market: { ...config.market, currency: 'usd' }", defaultConfigurationId, 'starter_market_invalid', 'market.currency',
+        'Set market.currency to a three-letter uppercase currency code, such as USD.'],
       ['id: 42', '', 'starter_configuration_invalid', '/configuration'],
       ['id: 123', '', 'starter_configuration_invalid', '/configuration'],
       ['recovery: {}', defaultConfigurationId, 'starter_recovery_configuration_invalid', '/configuration'],

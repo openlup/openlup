@@ -284,6 +284,16 @@ startup creates and marks a new demonstration database. Use this procedure
 only with the owner's approval for a disposable demonstration, including
 when correction of an invalid seed issuer changes its retained digest.
 
+## Change the currency or country
+
+Prices, stock and orders in a local demonstration keep the currency they were
+created with. After a change to `market.currency` or `market.country`,
+`./lifecycle up` refuses with `starter_price_seed_conflict`. Set the product
+prices, shipping and tax inputs for the new market first. Then follow
+[Reset an interrupted first install](#reset-an-interrupted-first-install) to
+create the database again. The reset deletes all demonstration customers and
+orders. Choose the market before you enter data that you want to keep.
+
 ## Edit and refresh
 
 From the root of your extracted application, with dependencies prepared, run:
