@@ -287,6 +287,7 @@ export const taxQuoteAdapter: TaxCalculationPortV1 = {
     if (fault === 'refuse') {
       return { kind: 'refused', code: 'tax_calculation_unusable', field: 'calculationRef', remedy: 'Synthetic lasting refusal.' };
     }
+    if (fault === 'unsent') return { kind: 'unavailable', code: 'tax_adapter_unavailable', effect: 'none' };
     const originals = loadPositions(request.calculationRef.ref);
     return {
       kind: 'committed',
@@ -298,6 +299,9 @@ export const taxQuoteAdapter: TaxCalculationPortV1 = {
     };
   },
   async reverse(request) {
+    if (existsSync(${JSON.stringify(adapterLogPath + '.tax-fault')}) && readFileSync(${JSON.stringify(adapterLogPath + '.tax-fault')}, 'utf8') === 'keep') {
+      return { kind: 'refused', code: 'tax_reversal_unsubstantiated', field: 'originalRef', remedy: 'Synthetic refused reversal.' };
+    }
     record({ op: 'reverse', calculationRef: request.originalRef });
     return { kind: 'reversed', providerReversalRef: 'rev_' + request.reversalRef, positions: request.positions };
   },
@@ -1631,10 +1635,11 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'harmed' |
       providerKey: referenceCardProvider, accountRef: ownAccountRef, mode: 'test', currency: 'USD' };
     const storedScope = async (id: string) => (await installer!.query(
       "SELECT request_payload->'paymentScope' AS scope FROM public.payment_provider_attempts WHERE settlement_intent_id=$1", [id])).rows;
-    const run = (at: number, selected = paymentAdapter) => runScheduledRenewal(connection.href, config, {
+    const run = (at: number, selected = paymentAdapter, other: { config?: typeof config; taxLifecycle?: object } = {}) =>
+      runScheduledRenewal(connection.href, other.config ?? config, {
       paymentAdapter: selected, paymentRailMode: 'test', now: () => new Date(at).toISOString(),
       capture: createPrivateCapture(join(scratch, 'card-mail')),
-      taxLifecycle: createUsTaxLifecycleBridge({ config, now: () => new Date(at) }), diagnostics: true,
+      taxLifecycle: other.taxLifecycle ?? createUsTaxLifecycleBridge({ config, now: () => new Date(at) }), diagnostics: true,
     });
     async function verifyManualReview(subscription: string) {
       const read = async () => (await installer!.query(`
@@ -1980,18 +1985,35 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'harmed' |
             const paidAt = new Date(Date.now() - 27 * 86_400_000);
             await installer!.query('UPDATE public.commerce_settlement_intents SET settled_at=$2 WHERE id=$1', [capture.metadata.paymentIntentId, paidAt]);
             await installer!.query('UPDATE public.commerce_orders SET paid_at=$2 WHERE id=$1', [orderId, paidAt]);
-            const recovered = async () => (await run(Date.now())).activationRecovery;
-            expect(await recovered()).toEqual({ activated: 0, pending: [{ orderRef: orderId, reason: 'provider_readback_unavailable' }] });
+            const refusing = { ...taxLifecycle, taxAdapter: { ...taxLifecycle.taxAdapter, async commit() {
+              return { kind: 'refused', code: 'tax_calculation_unusable', field: 'calculationRef', remedy: 'Synthetic refusal.' };
+            } } };
+            const recovered = (selected = config) => run(Date.now(), paymentAdapter, { config: selected, taxLifecycle: refusing });
+            const unposted = (reason: string) => ({ posted: 0, unposted: [{ orderRef: orderId, reason }] });
+            // Another provider account cannot finish this purchase, so the run hands it to an operator.
+            const moved = structuredClone(config);
+            moved.purchase.taxExclusive!.paymentAccountRef = 'acct_other';
+            expect((await recovered(moved)).activationRecovery).toEqual({ activated: 0, pending: [{ orderRef: orderId, reason: 'operator_review_required' }] });
+            expect(await recovered()).toMatchObject({ taxPosting: unposted('tax_sale_awaiting_activation'),
+              activationRecovery: { activated: 0, pending: [{ orderRef: orderId, reason: 'provider_readback_unavailable' }] } });
             collected = true;
-            expect(await recovered()).toEqual({ activated: 1, pending: [] });
-            expect(await recovered()).toBeUndefined();
+            expect(await recovered()).toMatchObject({ activationRecovery: { activated: 1, pending: [] },
+              taxPosting: unposted('tax_transaction_commit_failed:tax_calculation_unusable') });
+            expect((await recovered()).activationRecovery).toBeUndefined();
             expect(await duties()).toMatchObject([28, 56].map(days => ({ days, status: 'active', method: expect.any(String), consent: expect.any(String) })));
             // The short group would renew tomorrow, inside its change window. The long group keeps its paid date.
             const due = (await installer!.query(`SELECT s.next_cycle_at AS at FROM public.subscription_purchase_groups g
               JOIN public.subscriptions s ON s.id=g.subscription_id WHERE g.order_id=$1 ORDER BY g.cadence_days`, [orderId])).rows.map(row => row.at.getTime());
             expect(Math.abs(due[0] - Date.now() - 28 * 86_400_000)).toBeLessThan(60_000);
             expect(due[1]).toBe(paidAt.getTime() + 56 * 86_400_000);
-            expect(await event()).toMatchObject({ status: 200 });
+            // A full refund arrives before tax accepted the sale. The operator corrects positions, so the sale posts first.
+            const providerEventId = 'evt_' + randomUUID();
+            expect(await paymentEvent(capture, false, { refund: true, providerEventId })()).toMatchObject({ status: 200 });
+            const command = { orderId, idempotencyKey: randomUUID(), providerEventId, target: { kind: 'remaining' } };
+            await expect(correct(command)).rejects.toThrow('tax_transaction_refund_unproven');
+            expect((await run(Date.now())).taxPosting).toEqual({ posted: 1, unposted: [] });
+            expect(await correct(command)).toMatchObject({ amountMinor: 6436, status: 'settled' });
+            expect((await run(Date.now())).taxPosting).toEqual({ posted: 0, unposted: [] });
             expect(attempts).toHaveLength(start + 1);
             config.offer.independentRenewals = false;
             return;
@@ -2699,7 +2721,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'harmed' |
 }
 
 describe.sequential('keeps paid subscriptions independent of tax', () => {
-  const tax = (fault: '' | 'refuse' | 'slow' | 'lost') => writeFileSync(adapterLogPath + '.tax-fault', fault);
+  const tax = (fault: '' | 'refuse' | 'unsent' | 'slow' | 'lost' | 'keep') => writeFileSync(adapterLogPath + '.tax-fault', fault);
   const paidReadback = (on: boolean) => writeFileSync(adapterLogPath + '.paid-readback', on ? 'on' : 'off');
   const config = buildUsConfiguration();
   const day = 86_400_000;
@@ -2803,7 +2825,7 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     const nextCycle = async (orderId: string) => (await installer!.query(`SELECT s.next_cycle_at FROM public.subscriptions s
       JOIN public.subscription_activations a ON a.subscription_id=s.id WHERE a.order_id=$1`, [orderId])).rows[0].next_cycle_at.getTime() as number;
     const repair = () => spawnSync(process.execPath, ['lifecycle.mjs', 'repair-activation', early.orderId, '--configuration', 'us-owned',
-      '--database-url', runtimeUrl], { cwd: app, encoding: 'utf8', env: { ...process.env, PGPASSWORD: 'synthetic-conformance' } });
+      '--database-url', runtimeUrl], { cwd: app, encoding: 'utf8', env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' } });
     const charged = executes();
     paidReadback(false);
     expect(repair().status).not.toBe(0);
@@ -2812,7 +2834,9 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     paidReadback(true);
     const repaired = repair();
     expect(JSON.parse(repaired.stdout), repaired.stderr).toMatchObject({ renewalAttachment: 'complete' });
-    expect(repair().status).toBe(0);
+    paidReadback(false);
+    expect(JSON.parse(repair().stdout)).toMatchObject({ renewalAttachment: 'complete' });
+    paidReadback(true);
     expect((await direct({ renewal: false })).activationRecovery).toEqual({ activated: 1, pending: [] });
     expect(worker().activationRecovery).toBeUndefined();
     paidReadback(false);
@@ -2827,6 +2851,42 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     }
     expect(await nextCycle(late.orderId)).toBe(lateDue);
     expect(executes()).toBe(charged);
+  }, 180_000);
+
+  it('finishes an interrupted start, dates its first renewal from the finished repair, and only then posts the sale', async () => {
+    tax('');
+    const { orderId, charge } = await start(), before = commits();
+    const at = new Date().toISOString();
+    const nextCycle = async () => (await installer!.query(`SELECT s.next_cycle_at FROM public.subscriptions s
+      JOIN public.subscription_activations a ON a.subscription_id=s.id WHERE a.order_id=$1`, [orderId])).rows[0].next_cycle_at.getTime() as number;
+    // The card is saved. The consent record then fails, on the webhook and on the first repair.
+    await installer!.query('ALTER TABLE public.subscription_terms_acceptances ADD CONSTRAINT fixture_consent_fault CHECK (false) NOT VALID');
+    try {
+      expect(await deliver(charge, 'evt_interrupted', at)).toBe(503);
+      expect(await state(orderId)).toMatchObject({ order: 'paid', terms: false, tax: 'pending' });
+      const paidAt = new Date(Date.now() - 40 * day);
+      await installer!.query('UPDATE public.commerce_settlement_intents SET settled_at=$2 WHERE id=$1', [charge.intent, paidAt]);
+      await installer!.query('UPDATE public.commerce_orders SET paid_at=$2 WHERE id=$1', [orderId, paidAt]);
+      await installer!.query(`UPDATE public.subscriptions SET started_at=$2::timestamptz, next_cycle_at=$2::timestamptz+make_interval(days=>cadence_days)
+        WHERE id=(SELECT subscription_id FROM public.subscription_activations WHERE order_id=$1)`, [orderId, paidAt]);
+      paidReadback(true);
+      expect(worker()).toMatchObject({
+        activationRecovery: { activated: 0, pending: [{ orderRef: orderId, reason: 'renewal_attachment_pending' }] },
+        taxPosting: { posted: 0, unposted: [{ orderRef: orderId, reason: 'tax_sale_awaiting_activation' }] },
+      });
+      expect(commits()).toBe(before);
+    } finally { await installer!.query('ALTER TABLE public.subscription_terms_acceptances DROP CONSTRAINT fixture_consent_fault'); }
+    // Five days pass before the repair completes.
+    await installer!.query(`UPDATE public.subscriptions SET next_cycle_at=next_cycle_at-interval '5 days'
+      WHERE id=(SELECT subscription_id FROM public.subscription_activations WHERE order_id=$1)`, [orderId]);
+    expect(worker()).toMatchObject({ activationRecovery: { activated: 1, pending: [] }, taxPosting: { posted: 1, unposted: [] } });
+    paidReadback(false);
+    const due = await nextCycle();
+    expect(Math.abs(due - Date.now() - config.offer.defaultCadenceDays * day)).toBeLessThan(60_000);
+    expect(await state(orderId)).toMatchObject({ ...started, tax: 'committed' });
+    expect(await deliver(charge, 'evt_interrupted', at)).toBe(200);
+    expect(await nextCycle()).toBe(due);
+    expect(commits()).toBe(before + 1);
   }, 180_000);
 
   it('posts one sale once for a webhook and two workers together, and repeats a lost reply unchanged', async () => {
@@ -2859,16 +2919,41 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     const reversals = () => log('reverse').length;
     const refund = (charge: Charge, id: string) => deliver(charge, id, undefined, 'payment.refunded');
 
-    // Tax refused, so nothing was sent. The refund leaves nothing to post or reverse.
+    // Tax refused, or its adapter failed before it sent anything. The refund leaves nothing to post or reverse.
+    let posted = 0, reversed = 0;
+    for (const fault of ['refuse', 'unsent'] as const) {
+      tax(fault);
+      const unsent = await start();
+      expect(await deliver(unsent.charge, 'evt_none_' + fault)).toBe(200);
+      tax('');
+      posted = commits(); reversed = reversals();
+      expect(await refund(unsent.charge, 'evt_none_refund_' + fault)).toBe(200);
+      expect(worker().taxPosting).toEqual(nothing);
+      expect([commits(), reversals()]).toEqual([posted, reversed]);
+      expect(await state(unsent.orderId)).toMatchObject({ order: 'refunded', tax: 'pending' });
+    }
+
+    // The refund commits after the worker read the paid order and before it sends the sale.
     tax('refuse');
-    const unsent = await start();
-    expect(await deliver(unsent.charge, 'evt_unsent')).toBe(200);
+    const overtaken = await start();
+    expect(await deliver(overtaken.charge, 'evt_overtaken')).toBe(200);
     tax('');
-    let posted = commits(), reversed = reversals();
-    expect(await refund(unsent.charge, 'evt_unsent_refund')).toBe(200);
-    expect(worker().taxPosting).toEqual(nothing);
-    expect([commits(), reversals()]).toEqual([posted, reversed]);
-    expect(await state(unsent.orderId)).toMatchObject({ order: 'refunded', tax: 'pending' });
+    posted = commits();
+    const refunding = await installer!.connect();
+    let overtakenRun: ReturnType<typeof direct>;
+    try {
+      await refunding.query('BEGIN');
+      await refunding.query("UPDATE public.commerce_orders SET status='refunded' WHERE id=$1", [overtaken.orderId]);
+      overtakenRun = direct({ renewal: false });
+      for (let i = 0, waiting = false; !waiting; i += 1) {
+        expect(i).toBeLessThan(200);
+        await new Promise(resolve => setTimeout(resolve, 50));
+        waiting = (await installer!.query(`SELECT EXISTS (SELECT FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid
+          WHERE NOT l.granted AND a.query LIKE '%taxSaleSentAt%') AS waiting`)).rows[0].waiting;
+      }
+    } finally { await refunding.query('COMMIT'); refunding.release(); }
+    expect((await overtakenRun).taxPosting).toEqual(nothing);
+    expect(commits()).toBe(posted);
 
     // The refund arrives while a worker is posting. It waits, then reverses the posted sale.
     tax('refuse');
@@ -2891,7 +2976,13 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     tax('refuse');
     const at = new Date().toISOString();
     expect(await deliver(unknown.charge, 'evt_unknown_refund', at, 'payment.refunded')).toBe(503);
-    expect(worker().taxPosting).toEqual({ posted: 0, unposted: [{ orderRef: unknown.orderId, reason: 'tax_refund_awaiting_provider_event' }] });
+    const awaiting = { posted: 0, unposted: [{ orderRef: unknown.orderId, reason: 'tax_refund_awaiting_provider_event' }] };
+    expect(worker().taxPosting).toEqual(awaiting);
+    // The repeated sale is accepted but its reversal is refused. The order stays listed until the reversal succeeds.
+    tax('keep');
+    expect(await deliver(unknown.charge, 'evt_unknown_refund', at, 'payment.refunded')).toBe(503);
+    expect(await state(unknown.orderId)).toMatchObject({ order: 'refunded', tax: 'committed' });
+    expect(worker().taxPosting).toEqual(awaiting);
     tax('');
     expect(await deliver(unknown.charge, 'evt_unknown_refund', at, 'payment.refunded')).toBe(200);
     expect(await state(unknown.orderId)).toMatchObject({ order: 'refunded', tax: 'reversed' });

@@ -474,13 +474,17 @@ the pending sale, so the provider has nothing left to repeat. Each run of
 `lifecycle.mjs renewal` posts every paid sale that is still unposted, even with
 renewals turned off. Schedule that command in every store with a tax adapter.
 Its `taxPosting` result gives the number `posted` and lists `unposted` orders
-with a fixed reason. An order stays on that list until its sale posts.
+with a fixed reason. An order stays on that list until its sale posts. The
+reason `tax_sale_awaiting_activation` means that the subscription must start
+first.
 
 A full refund of a sale that was never sent leaves nothing to post. If an
 earlier reply was lost, the refund repeats that sale and then reverses it. If
 tax refuses at that moment, the refund webhook returns 503 so that the provider
 delivers the refund again. Until then the order is listed with the reason
-`tax_refund_awaiting_provider_event`.
+`tax_refund_awaiting_provider_event`. A mixed or grouped order is different:
+its sale posts also after a full refund, because the operator procedure
+corrects that sale position by position.
 
 For an unattended renewal, the test transport passes recognized issuer
 advice and decline codes to the payment adapter only on a confirmed SDK

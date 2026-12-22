@@ -449,6 +449,7 @@ test('tax transaction lifecycle: pending -> idempotent commit -> partial refund 
         }
         return { rows: [] };
       }
+      if (sql.includes('taxSalePositions')) return { rows: [] };
       throw new Error(`Unexpected SQL: ${sql}`);
     },
   };
@@ -778,6 +779,7 @@ test('tax transaction commit and full-refund reversal succeed across brand-new e
   const taxCalcUuid = randomUUID();
   const storeSealDigest = 'a'.repeat(64);
   const txRows = new Map<string, TaxTransactionRecord>();
+  const salePositions = new Map<string, { originalPositionRef: string; postedPositionRef: string }[]>();
 
   const mockDb = {
     async query(sql: string, params?: unknown[]) {
@@ -822,6 +824,7 @@ test('tax transaction commit and full-refund reversal succeed across brand-new e
               id: checkoutOrderId, status: 'paid', currency_code: 'USD', total_amount_minor: quoted.money.payableMinor,
               tax_calculation_id: taxCalcUuid, subscription_cycle_id: null,
               metadata: {
+                ...(salePositions.has(oid) ? { taxSalePositions: salePositions.get(oid) } : {}),
                 quoteSnapshot: {
                   quote: {
                     taxTotal: taxTotalOf(postingSnapshot),
@@ -856,6 +859,7 @@ test('tax transaction commit and full-refund reversal succeed across brand-new e
         }
         return { rows: [] };
       }
+      if (sql.includes('taxSalePositions')) { salePositions.set(String(params?.[0]), JSON.parse(String(params?.[1]))); return { rows: [] }; }
       throw new Error(`Unexpected SQL: ${sql}`);
     },
   };
@@ -881,6 +885,13 @@ test('tax transaction commit and full-refund reversal succeed across brand-new e
   assert.equal(reversed.action, 'reversed');
   assert.equal(txRows.get(checkoutOrderId)?.status, 'reversed');
   assert.equal(reverseBridge.stats().reversals, 1);
+  // The refund names the lines that the provider posted, although this process never saw that posting.
+  const posted = salePositions.get(checkoutOrderId)!;
+  assert.ok(posted.length > 0);
+  assert.deepEqual(reverseBridge.getCommitted(checkoutOrderId)?.units.map(({ originalPositionRef, postedPositionRef }) =>
+    ({ originalPositionRef, postedPositionRef })).sort((x, y) => x.originalPositionRef.localeCompare(y.originalPositionRef)),
+  posted.map(({ originalPositionRef, postedPositionRef }) => ({ originalPositionRef, postedPositionRef }))
+    .sort((x, y) => x.originalPositionRef.localeCompare(y.originalPositionRef)));
 
   // Commit renewal order (snapshot stored under cycleSnapshot.pricingSnapshot) on a third brand-new empty bridge.
   await recordPendingTaxTransaction(mockDb, renewalOrderId, taxCalcUuid);

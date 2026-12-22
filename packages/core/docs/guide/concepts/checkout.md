@@ -430,26 +430,29 @@ original payment. The payment adapter must support readback and return
 `reusableMethod` when the request sets `includeReusableMethod`. Each run of
 `./lifecycle renewal` makes the same repair for every provider purchase that
 offers `repair-activation`. It reports `activationRecovery` with the number
-`activated` and each `pending` order with a reason.
+`activated` and each `pending` order with a reason. The reason
+`operator_review_required` means that the current configuration cannot finish
+the purchase, for example after a change of provider account.
 
 The first renewal stays one cadence after the payment while the full change
 window still remains before it. After a later repair, the first renewal is one
-full cadence after the repair, so the buyer is never charged early. For a
-short cadence, half of the cadence is enough notice.
+full cadence after the repair, so the buyer is never charged early. If a repair
+is interrupted, the run that completes it sets the date. For a short cadence,
+half of the cadence is enough notice.
 
 The US mixed checkout also supports repair for offline and provider test cards.
 Repair requires the active card saved by a verified capture on the original
-attempt. If the capture arrived without a reusable card, wait for the signed
-event that supplies it before running repair. Keep the original order and key.
+attempt. If the capture arrived without a reusable card, the repair reads that
+card from the original payment, as described above. Keep the original order and
+key.
 
 - For `renewalAttachment: "complete"`, read the original order again.
   The pending flag should be absent.
 - For `pending`, resolve the interruption and run the same command again.
   You can also repeat the command after a lost response.
 - For `starter_activation_repair_refused`, check the original configuration,
-  order and payment evidence. Only initial subscriptions paid through the
-  sandbox or the controlled offline card test are eligible. Use the provider's
-  reconciliation path for other payments.
+  order and payment evidence. For a provider payment, also check that the
+  payment adapter can read that payment and return its card.
 
 ## Purchase admission and replay
 

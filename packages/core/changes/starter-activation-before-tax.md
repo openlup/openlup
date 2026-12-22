@@ -12,8 +12,10 @@ Releases 1.5.0 to 1.16.0 could leave a paid purchase without its subscription.
 `lifecycle repair-activation` and the renewal worker now finish such a
 purchase. They read the saved card from the original payment and never charge
 again. If less than the change window remains before the first renewal, that
-renewal moves to one full cadence after the repair. A payment readback
-accepts the optional `includeReusableMethod`. The Stripe adapter supports it.
+renewal moves to one full cadence after the repair. A sale now keeps its posted
+lines, so another process can reverse it after a full refund. A payment readback
+accepts the optional `includeReusableMethod`. The supplied card adapter
+supports it.
 
 An existing store owns its host files. Port the changes in
 `host/paid-activation-recovery.ts`, `host/acquisition-predecessors.ts`,

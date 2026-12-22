@@ -334,11 +334,12 @@ export async function groupPaymentReconciled(db: SubscriptionQueryExecutor, orde
 /** The first renewal is due one cadence after payment. An activation can finish days later. Keep the paid date
  * while the buyer still has the whole change window before it. Otherwise give one full cadence from now, so the
  * buyer is never charged early or without that window. Half a cadence bounds the window for short cadences.
- * The untouched paid date is the condition, so a retry or a later renewal never moves the date again. */
+ * The scope admits only a subscription that no worker can charge yet, so a finished start never moves again.
+ * A date that an interrupted repair or the buyer already moved can only move later. */
 async function deferLateFirstRenewal(db: SubscriptionQueryExecutor, scope: string, ref: string) {
-  await db.query(`UPDATE public.subscriptions s SET next_cycle_at=now()+make_interval(days=>s.cadence_days), updated_at=now()
-    WHERE ${scope} AND s.status='active' AND s.next_cycle_at IN (s.started_at+make_interval(days=>s.cadence_days),s.started_at+make_interval(hours=>s.cadence_days*24))
-      AND s.next_cycle_at<now()+least(make_interval(hours=>s.edit_window_hours),make_interval(hours=>s.cadence_days*12))`, [ref]);
+  await db.query(`UPDATE public.subscriptions s SET next_cycle_at=greatest(s.next_cycle_at,now()+make_interval(days=>s.cadence_days)), updated_at=now()
+    WHERE ${scope} AND s.status='active' AND (s.next_cycle_at NOT IN (s.started_at+make_interval(days=>s.cadence_days),s.started_at+make_interval(hours=>s.cadence_days*24))
+      OR s.next_cycle_at<now()+least(make_interval(hours=>s.edit_window_hours),make_interval(hours=>s.cadence_days*12)))`, [ref]);
 }
 
 // Keep the native registration and resume commits independent. Serialize each
@@ -653,7 +654,7 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
     const beforeRenewalCompletion = async (id: string | null) => {
       subscriptionId = id;
       // Without renewal terms the worker cannot charge this subscription yet.
-      if (id) await deferLateFirstRenewal(db, `s.id=$1::uuid
+      if (id && payment.channel_key !== 'sandbox') await deferLateFirstRenewal(db, `s.id=$1::uuid
         AND NOT EXISTS (SELECT 1 FROM public.subscription_renewal_terms t WHERE t.subscription_id=s.id)`, id);
       const context = quote.context as Record<string, unknown> | undefined;
       const disclosure = readStoredTermsDisclosure(context?.termsDisclosure);

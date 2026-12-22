@@ -7,7 +7,7 @@ import { paidActivationGaps, repairPaidActivation } from './acquisition-predeces
 
 type LoadAdapter = () => Promise<PaymentAdapter | undefined>;
 type Pending = 'payment_evidence_missing' | 'provider_readback_unavailable' | 'provider_method_missing'
-  | 'activation_refused' | 'renewal_attachment_pending' | 'activation_failed';
+  | 'activation_refused' | 'renewal_attachment_pending' | 'activation_failed' | 'operator_review_required';
 
 /** The first signed success of the settled attempt. Its event key is the one that a redelivery uses. */
 async function signedCapture(db: Pool, orderRef: string) {
@@ -39,6 +39,11 @@ async function signedCapture(db: Pool, orderRef: string) {
 export async function recoverPaidActivation(db: Pool, config: StoreConfig, orderRef: string, loadAdapter: LoadAdapter) {
   const saved = await repairPaidActivation(db, config, orderRef);
   if (saved) return { result: saved };
+  // A purchase that already started needs no provider.
+  const { rows: [started] } = await db.query<{ id: string }>(`SELECT a.subscription_id AS id FROM public.subscription_activations a
+    JOIN public.subscription_renewal_terms t ON t.subscription_id=a.subscription_id
+    WHERE a.order_id=$1::uuid AND a.state='active' AND NOT EXISTS (SELECT FROM public.subscription_purchase_group_links(a.order_id,NULL))`, [orderRef]);
+  if (started) return { result: { renewalAttachment: 'complete', subscriptionId: started.id } };
   const capture = await signedCapture(db, orderRef);
   if (!capture) return { reason: 'payment_evidence_missing' as Pending };
   const { intent, eventId, occurredAt } = capture;
@@ -74,8 +79,13 @@ export async function recoverPaidActivations(db: Pool, config: StoreConfig, load
   const pending: { orderRef: string; reason: Pending }[] = [];
   do {
     const page: Awaited<ReturnType<typeof paidActivationGaps>> = await paidActivationGaps(db, config, cursor ?? undefined);
-    for (const { orderRef, nextAction, sandbox } of page.gaps) {
-      if (sandbox || nextAction !== 'repair-activation') continue;
+    for (const { orderRef, nextAction, operation, sandbox } of page.gaps) {
+      if (sandbox) continue;
+      if (nextAction !== 'repair-activation') {
+        // A started purchase with an open group has its own operator procedure.
+        if (operation !== 'purchase_group') pending.push({ orderRef, reason: 'operator_review_required' });
+        continue;
+      }
       try {
         const { result, reason } = await recoverPaidActivation(db, config, orderRef, loadAdapter);
         if (result?.renewalAttachment === 'complete') activated += 1;
