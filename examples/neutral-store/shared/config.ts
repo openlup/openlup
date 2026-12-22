@@ -213,6 +213,12 @@ export interface StoreConfig {
 type FieldRule = readonly [valid: boolean, path: string, expected: string];
 const MAX_INT32 = 2147483647;
 const isWhole = (value: unknown): value is number => Number.isSafeInteger(value);
+/** The entries of a list in a plain array. An empty slot is skipped, which was always accepted. */
+function occupied<T>(list: readonly T[]): (readonly [index: number, value: T])[] {
+  const found: (readonly [number, T])[] = [];
+  list.forEach((value, index) => { found.push([index, value]); });
+  return found;
+}
 /** Keeps a value from the configuration on one printed line. */
 const quoted = (value: string) => JSON.stringify(String(value)).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, char => `\\u{${char.codePointAt(0)!.toString(16)}}`);
 const whole = (min: number, unit = 'number') => `a whole ${unit} from ${min} to ${Number.MAX_SAFE_INTEGER}`;
@@ -330,13 +336,12 @@ function* bundleRules(config: StoreConfig, at: string, card: NonNullable<StoreCo
   const { offer } = config, grouped = 'groups' in card.contents, contents = grouped ? `${at}.contents.groups` : `${at}.contents`;
   const groups = 'groups' in card.contents ? card.contents.groups
     : card.contents.map(({ sku, quantity }) => ({ quantity, skus: [sku] }));
-  // The array methods skip an empty slot, which was always accepted.
-  const skus = groups.flatMap((group, index) => group.skus.map((sku, place) =>
+  const skus = occupied(groups).flatMap(([index, group]) => occupied(group.skus).map(([place, sku]) =>
     ({ sku, path: `${contents}[${index}].${grouped ? `skus[${place}]` : 'sku'}` })));
   yield [/^[A-Za-z0-9._:-]{1,128}$/.test(card.code), `${at}.code`, '1 to 128 of the characters a-z, A-Z, 0-9, ., _, : and -'];
   yield [!cards.has(card.code), `${at}.code`, 'a code that no earlier offer or version uses'];
   yield [groups.length > 0, contents, 'a list with at least one entry'];
-  yield* groups.flatMap((group, index): FieldRule[] => [
+  yield* occupied(groups).flatMap(([index, group]): FieldRule[] => [
     [group.skus.length > 0, `${contents}[${index}].skus`, 'a list with at least one SKU'],
     [isWhole(group.quantity) && group.quantity >= 1, `${contents}[${index}].quantity`, whole(1)],
   ]);
@@ -360,7 +365,7 @@ function* bundleRules(config: StoreConfig, at: string, card: NonNullable<StoreCo
   yield [config.purchase.taxBasis !== 'tax_exclusive', 'purchase.taxBasis', `tax_inclusive or omitted${withVersions}`];
   yield [!config.features.acquisition, 'features.acquisition', `false${withVersions}`];
   yield [!config.quote.acquisition.enabled, 'quote.acquisition.enabled', `false${withVersions}`];
-  yield* versions.flatMap((code, index): FieldRule[] => [
+  yield* occupied(versions).flatMap(([index, code]): FieldRule[] => [
     [typeof code === 'string' && /^[A-Za-z0-9._:-]{1,120}$/.test(code), `${at}.nativeVersions[${index}]`, '1 to 120 of the characters a-z, A-Z, 0-9, ., _, : and -'],
     [!cards.has(code), `${at}.nativeVersions[${index}]`, 'a code that no earlier offer or version uses'],
     [versions.indexOf(code) === index, `${at}.nativeVersions[${index}]`, 'a version code that this list has not named yet'],
