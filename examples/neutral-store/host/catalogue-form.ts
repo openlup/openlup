@@ -108,9 +108,26 @@ export function readProductForm(definition: CatalogProductTypeDefinition, record
       const rebuilt = buildStage(definition, skus.map(row => row.fields), stage, target.fields.sku, publication.evidence.media?.[0]?.revisionDigest);
       if (!rebuilt || canonicalCatalogDraftJson(payload) !== canonicalCatalogDraftJson(rebuilt)) return advanced;
     } catch { return advanced; }
-    saved = { draftId, revision, status, ...target, productId: product.id, stage, skus, sourceRevision: stage === 'release' ? null : revision - 1 };
+    saved = { draftId, revision, status, ...target, productId: product.id, stage, skus, sourceRevision: stage === 'release' || stage === 'add' ? null : revision - 1 };
   }
   return { ok: true as const, value: { ...form, saved } };
+}
+
+// Corrections advance the draft while publication still points to the same single-size source.
+export function additionSource(definition: CatalogProductTypeDefinition, pending: Saved, exact: CatalogFullPublicationV3,
+  prior: PublicationDraftRecord) {
+  const { product, items, nextCursor } = exact, { source } = product;
+  if (pending.stage !== 'add' || pending.productId !== product.id || pending.draftId !== source.draftId
+    || pending.revision <= source.revision || prior.draftId !== source.draftId || prior.revision !== source.revision
+    || prior.commandKey !== source.commandKey || prior.fingerprint !== source.fingerprint || prior.status !== 'open'
+    || product.lifecycleState !== 'active' || nextCursor || items.length !== 1) return false;
+  const form = readProductForm(definition, prior);
+  const primary = pending.skus[0]!, { facts, reference } = items[0]!;
+  return form.ok && form.value.saved?.skus.length === 1
+    && canonicalCatalogDraftJson(form.value.saved.skus[0]) === canonicalCatalogDraftJson(primary)
+    && product.primarySkuId === primary.variantId && reference.skuId === primary.variantId
+    && facts.id === primary.variantId && facts.code === primary.fields.sku && facts.lifecycleState === 'active'
+    && facts.logisticsRef === primary.fields.logisticsRef;
 }
 
 export async function successorDraft(definition: CatalogProductTypeDefinition, record: PublicationDraftRecord,
@@ -133,7 +150,6 @@ export async function successorDraft(definition: CatalogProductTypeDefinition, r
     if (change.fields.size === fields[0]!.size) return refused('duplicate_combination', 'size');
     if (change.fields.sku === sku) return refused('duplicate_sku_code', 'sku');
     if (change.fields.gtin.padStart(14, '0') === fields[0]!.gtin.padStart(14, '0')) return refused('catalog_publication_v3_compile_identifier_conflict', 'gtin');
-    // Unlike the editable first draft, a saved addition goes directly to publication review.
     if (change.fields.unit !== 'openlup:g') return refused('catalog_publication_integral_grams_required', 'unit');
     const added = await buildProduct(definition, form.value.type, change.fields, executor);
     if (!added.ok) return added;

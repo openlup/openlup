@@ -15,7 +15,7 @@ import { createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore,
   deriveSubscriptionUnitPrice } from '@openlup/platform/pricing';
 import { installationFinding } from '../shared/refusals.ts';
 import { isRecord } from '../shared/offer.ts';
-import { buildProduct, readProductForm, successorDraft } from './catalogue-form.ts';
+import { additionSource, buildProduct, readProductForm, successorDraft } from './catalogue-form.ts';
 import { verifyStarterMedia } from './catalogue-media.ts';
 import type { ActionBinding, ActionContext, ApplicationBindings } from './bindings.ts';
 import { missingPackBuild, starterCatalogue, starterCatalogueType } from './editor-catalogue.ts';
@@ -217,11 +217,12 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
     message: `rules version ${version} is not installed; run ./lifecycle up` });
   const catalog = createPostgresBundleCatalogStore(input.executor);
   const writer = createPostgresBundleAdminWriteStore({ connectionString: input.connectionString });
-  const drafts = createCatalogDraftHandlerV4<ActionContext>({
-    store: createPostgresCatalogDraftStoreV4(input.executor),
+  const draftsFor = (db: PgQueryExecutor) => createCatalogDraftHandlerV4<ActionContext>({
+    store: createPostgresCatalogDraftStoreV4(db),
     registry: catalogue.registry,
     authorizeOperator: async context => context.actor.operatorRef ? { actorId: context.actor.operatorRef } : null,
   });
+  const drafts = draftsFor(input.executor);
   const actions: ApplicationBindings['actions'] = {};
   // Native request authentication has already verified the operator session and active admin membership.
   const authorizeHuman = async ({ actor }: ActionContext) => actor.operatorRef && actor.sessionToken
@@ -424,14 +425,31 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
       if (!request.draftId) return readProductForm(installed);
       const saved = await drafts.get({ draftId: request.draftId }, context);
       if ('reason' in saved) return publicationRefused(saved);
-      if (request.action === 'form') return saved.record ? readProductForm(installed, saved.record) : refused('draft_not_found');
-      if (saved.record?.revision !== request.expectedRevision) return refused('catalog_revision_conflict');
+      if (request.action !== 'form' && saved.record?.revision !== request.expectedRevision) return refused('catalog_revision_conflict');
+      if (!saved.record) return refused('draft_not_found');
+      const form = request.action === 'form' || request.action === 'successor' && request.change.kind === 'add'
+        ? readProductForm(installed, saved.record) : undefined;
+      if (form && (!form.ok || request.action === 'form' && form.value.saved?.stage !== 'add')) return form;
       if (!publication) return refused('host_binding_required');
       const current = await publication.reads.current(saved.record.productId);
       if ('reason' in current) return publicationRefused(current);
       if (current.outcome !== 'found') return refused('head_conflict');
       const exact = await publication.readbackV3(current.head, null);
       if ('reason' in exact) return publicationRefused(exact);
+      const pending = form?.value.saved;
+      if (pending?.stage === 'add' && exact.product.source.revision !== pending.revision) {
+        const source = await drafts.get({ draftId: pending.draftId, revision: exact.product.source.revision }, context);
+        if ('reason' in source) return publicationRefused(source);
+        if (!source.record || !additionSource(installed, pending, exact, source.record)) return refused('head_conflict');
+        pending.sourceRevision = source.record.revision;
+        if (request.action === 'successor' && request.change.kind === 'add') {
+          if (request.change.fields.sku !== pending.fields.sku) return refused('catalog_revision_conflict');
+          const built = await successorDraft(installed, source.record, exact, request.change, input.executor);
+          if (built.ok && built.value.skus[1]?.id !== pending.variantId) return refused('catalog_revision_conflict');
+          return built;
+        }
+      }
+      if (request.action === 'form') return form!;
       const change = request.action === 'activation' ? { kind: 'activate' } as const : request.change;
       const prior = change.kind === 'compensate' && request.expectedRevision > 1
         ? await drafts.get({ draftId: request.draftId, revision: request.expectedRevision - 1 }, context) : undefined;
@@ -507,13 +525,37 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
       if ('reason' in prior) return refused(`catalog_${prior.reason}`);
       schemaVersion = prior.record?.payload.schemaVersion === 4 ? 4 : 1;
     }
+    const write = async (command: Record<string, unknown>) => {
+      if (request.action !== 'revise' || !installed || schemaVersion !== 4 || !isRecord(authored?.publication)
+        || !Array.isArray(authored.publication.operations) || authored.publication.operations[0]?.op !== 'create_sku')
+        return drafts.execute(command, context);
+      const conflict = new Error('catalog_revision_conflict');
+      if (!input.runtimeLane) return refused('host_binding_required');
+      try {
+        return await input.runtimeLane.run(async db => {
+          const result = await draftsFor(db).execute(command, context);
+          if (result.outcome !== 'committed') return result;
+          // Native revise and publish lock the same draft head. Check for an earlier
+          // publication under that lock and roll back the stale correction if it won.
+          const form = readProductForm(installed, result.record);
+          const saved = form.ok && form.value.saved;
+          if (saved && saved.stage === 'add' && (await db.query('SELECT id FROM public.catalog_skus WHERE id=$1', [saved.variantId])).rows.length)
+            throw conflict;
+          return result;
+        });
+      } catch (error) {
+        if (error === conflict) return refused(conflict.message);
+        throw error;
+      }
+    };
     const result = request.action === undefined ? await drafts.list({ limit: 30 }, context)
       : request.action === 'get' ? await drafts.get({ draftId: request.draftId,
         ...(request.revision === undefined ? {} : { revision: request.revision }) }, context)
-        : await drafts.execute({ schemaVersion,
+        : await write({ schemaVersion,
           action: request.action, draftId: request.draftId,
           expectedRevision: request.expectedRevision, ...(authored === undefined ? {} : { payload: authored }),
-          commandKey: context.commandKey }, context);
+          commandKey: context.commandKey });
+    if ('ok' in result) return result;
     if ('reason' in result) {
       const issues = 'issues' in result && Array.isArray(result.issues) ? result.issues : [];
       const type = isRecord(authored) && isRecord(authored.product) && isRecord(authored.product.type) ? authored.product.type : undefined;

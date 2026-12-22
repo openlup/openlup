@@ -57,7 +57,8 @@ export function productDraft(context: PageContext) {
 
   function show(draftId: string, form: ProductForm, add = false) {
     const { saved, type, sizes, units } = form;
-    const values = add ? undefined : saved?.fields, expectedRevision = saved?.revision ?? 0;
+    const primary = saved?.skus[0]?.fields;
+    const values = add ? saved?.skus[1]?.fields : saved?.fields, expectedRevision = saved?.revision ?? 0;
     target.control.value = draftId;
     editor.replaceChildren(el('p', {}, context.t('catalogDraftId'), ' ', el('code', {}, draftId), ' · ',
       saved ? t('Revision ', 'Wersja ') + expectedRevision : t('Unsaved', 'Niezapisany')));
@@ -72,8 +73,8 @@ export function productDraft(context: PageContext) {
         options: ['', ...choices].map(value => ({ value, text: value || t('Choose', 'Wybierz') })) });
     const fields = [
       ...(saved ? [] : [input('slug', t('Product URL slug', 'Fragment adresu produktu'), '', 64)]),
-      input('sku', 'SKU', values?.sku, 160), select('size', t('Size', 'Rozmiar'), sizes.filter(value => !add || value !== saved?.fields.size)),
-      ...(add ? [input('variant', t('Variant name (all languages)', 'Nazwa wariantu (wszystkie języki)'), '', 500)] : market.locales.flatMap(locale => [
+      input('sku', 'SKU', values?.sku, 160), select('size', t('Size', 'Rozmiar'), sizes.filter(value => !add || value !== primary?.size)),
+      ...(add ? [input('variant', t('Variant name (all languages)', 'Nazwa wariantu (wszystkie języki)'), values?.variant[market.defaultLocale], 500)] : market.locales.flatMap(locale => [
         input('name-' + locale, t('Product name', 'Nazwa produktu') + ' (' + locale + ')', values?.name[locale], 500),
         input('variant-' + locale, t('Variant name', 'Nazwa wariantu') + ' (' + locale + ')', values?.variant[locale], 500),
       ])),
@@ -132,8 +133,9 @@ export function productDraft(context: PageContext) {
     });
     persist.classList.add('form-grid');
     if (values) editor.append(el('p', {}, values.slug));
-    if (add && saved) {
-      editor.append(el('p', {}, saved.fields.name[context.locale], ' · ', saved.fields.mediaRef, ' · ', saved.fields.sku),
+    if (add && primary) {
+      if (values) persist.querySelector('input[name=sku]')?.setAttribute('readonly', '');
+      editor.append(el('p', {}, primary.name[context.locale], ' · ', primary.mediaRef, ' · ', primary.sku),
         persist, button(t('Cancel', 'Anuluj'), () => show(draftId, form)));
       return;
     }

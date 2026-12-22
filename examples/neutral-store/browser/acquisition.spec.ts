@@ -468,13 +468,41 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     expect((await quote()).ok).toBe(true);
     await panel.locator('[name=grams]').fill('270');
     await panel.locator('[name=net]').fill('250');
+    const taken = config.offer.products[0]!.physical!.primaryUnitIdentifier!.value;
+    const gtin = panel.locator('[name=gtin]');
+    await gtin.fill(taken);
+    for (const revision of [4, 5]) {
+      await saveSize.click();
+      await saved(revision);
+      const conflict = panel.getByText(/gtin_conflict/iu);
+      await expect(button(panel, approve).or(conflict).first()).toBeVisible();
+      if (await button(panel, approve).isVisible()) await issue(release);
+      await expect(conflict.first()).toBeVisible();
+      expect((await quote()).ok).toBe(true);
+      expect((await quote(large)).ok).toBe(false);
+      if (revision === 4) {
+        await button(panel, open).click();
+        await button(panel, inspect).click();
+      }
+      await button(panel, /Correct new size|Popraw nowy rozmiar/u).click();
+      await expect(panel.locator('[name=sku]')).toHaveValue(large);
+      await expect(gtin).toHaveValue(taken);
+      if (revision === 4) await panel.locator('[name=grams]').fill('271');
+    }
+    await gtin.fill(added.gtin);
     await saveSize.click();
-    await saved(4);
+    await saved(6);
+    const staleCorrection = await draft('successor', { expectedRevision: 6, change: { kind: 'add',
+      fields: { ...primary, ...added, variant, size: 'large', unit: 'openlup:g', net: '250', grams: '272' } } });
+    expect(staleCorrection.ok, staleCorrection.code).toBe(true);
     const issuedSize = second.waitForResponse(response => response.url().endsWith('/api/actions/' + operation)
       && response.request().postDataJSON().action === 'publish');
     await issue(release);
     const publication = await issuedSize;
     const publishedSize = (await publication.json()).value.receipt;
+    expect(await draft('revise', { expectedRevision: 6, payload: staleCorrection.value }))
+      .toMatchObject({ ok: false, code: 'catalog_revision_conflict' });
+    expect(await draft('get')).toMatchObject({ value: { record: { revision: 6 } } });
     const samePreview = publication.request().postDataJSON();
     expect(samePreview.expectedHead.revision).toBe(2);
     expect((await call(page, operation, samePreview)).ok).toBe(false);
@@ -487,7 +515,7 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     await button(panel, /Preview initial price|Sprawdź pierwszą cenę/u).click();
     await button(panel, /Confirm initial price|Zatwierdź pierwszą cenę/u).click();
     await button(panel, activate).click();
-    await saved(5);
+    await saved(7);
     await button(panel, /Review activation|Sprawdź aktywację/u).click();
     await issue(activateSale);
     await expect(panel).toContainText(available);
@@ -496,11 +524,11 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     const mapping = panel.locator('label').filter({ hasText: large }).locator('[name=mapping]');
     await mapping.fill(large + '-CORRECTED');
     await select(/Save mapping|Zapisz powiązanie/u).click();
-    await saved(6);
+    await saved(8);
     await issue(/Publish mapping|Opublikuj powiązanie/u);
     await expect(mapping).toHaveValue(large + '-CORRECTED');
     await select(/Prepare correction|Przygotuj korektę/u).click();
-    await saved(7);
+    await saved(9);
     await issue(/Publish correction|Opublikuj korektę/u);
     await expect(mapping).toHaveValue(large);
     const stale = await buyer();
@@ -516,13 +544,13 @@ test('releases, prices and activates a saved SKU from the operator panel', async
       await stale.goto(routes.cart[locale]);
       await expect(stale.locator('main')).toContainText(large);
       await select(/Prepare withdrawal|Przygotuj wycofanie/u).click();
-      await saved(8);
+      await saved(10);
       await expect(panel).toContainText(approve);
       await expect(panel).not.toContainText(/verified at approval|weryfikacja podczas zatwierdzenia/u);
       await issue(/Withdraw this size|Wycofaj ten rozmiar/u);
       const restore = select(/Prepare restoration|Przygotuj przywrócenie/u);
       await expect(restore).toBeVisible();
-      await checkLastActive(8);
+      await checkLastActive(10);
       expect((await quote(large)).ok).toBe(false);
       expect((await quote()).ok).toBe(true);
       await stale.reload();
@@ -532,7 +560,7 @@ test('releases, prices and activates a saved SKU from the operator panel', async
       await expect(stale.locator('.product-detail')).toHaveCount(0);
       await expect(stale.locator('main a[href="' + routes.support[locale] + '"]').first()).toBeVisible();
       await restore.click();
-      await saved(9);
+      await saved(11);
       await button(panel, /Review activation|Sprawdź aktywację/u).click();
       await issue(/Restore this size|Przywróć ten rozmiar/u);
       await expect(panel).toContainText(available);

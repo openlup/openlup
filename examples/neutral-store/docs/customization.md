@@ -1043,6 +1043,12 @@ In the storefront, follow the new variant link, check the SKU and price,
 then choose **Add to cart** and complete a one-time demo purchase. Keep the
 order ID. The form grants no subscription eligibility.
 
+If the second size fails review or publication, reopen the draft and
+choose **Check publication → Correct new size**. Keep the reserved SKU.
+For a duplicate GTIN, verify the barcode and issuer against the packaging.
+Enter the corrected values, choose **Save new size** and review the new
+revision before approving it. The original size remains on sale.
+
 Start each change with **Check publication** on the same draft. After saving
 or preparing a change, check publication again, compare both SKUs and choose
 **Approve saved revision** before the final action.

@@ -17,6 +17,7 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
   const t = (en: string, pl: string) => isPolish(context.locale) ? pl : en;
   const area = el('fieldset', {}, el('legend', {}, t('Start selling', 'Rozpocznij sprzedaż')));
   const status = el('p', { role: 'status' }), steps = el('div');
+  const correct = button(t('Correct new size', 'Popraw nowy rozmiar'), add);
   const stale = t('Reopen the saved draft to check its current state.', 'Otwórz ponownie szkic i sprawdź jego stan.');
   const lastActive = t('Keep one size active. Activate or restore another size first, or use the full editor to withdraw the entire product.',
     'Jeden rozmiar musi pozostać aktywny. Najpierw aktywuj lub przywróć inny rozmiar albo wycofaj cały produkt w pełnym edytorze.');
@@ -113,6 +114,7 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
 
   async function inspect() {
     steps.replaceChildren();
+    correct.remove();
     const current = await actWithNewKey(publication, { action: 'current', productId });
     if (!current.ok) return stop(current.code);
     if ('outcome' in current.value && current.value.outcome === 'unpublished' && stage === 'release')
@@ -132,7 +134,10 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
       row.variantId === item.reference.skuId && row.fields.sku === item.facts.code
       && (row.fields.logisticsRef === item.facts.logisticsRef || pending && row.variantId === variantId
         && (stage === 'edit' || stage === 'compensate'))))) return stop('catalog_publication_source_mismatch');
-    if (adding && !target) return review(head);
+    if (adding && !target) {
+      area.append(correct);
+      return review(head);
+    }
     if (!target) return stop('catalog_publication_source_mismatch');
     if (pending && (stage === 'edit' || stage === 'compensate')) return review(head, undefined, target.facts.logisticsRef ?? '');
     if (pending && stage === 'withdraw') return review(head, { expectedRevision: target.reference.revision });
