@@ -12,6 +12,7 @@ import { admitHost, createOriginPolicy } from '../host/origin-policy.ts';
 import { composePurchaseCapabilities } from '../host/purchase-composition.ts';
 import { buildTaxPostingSnapshot, createUsTaxLifecycleBridge, referenceCardProvider } from '../host/us-exclusive-tax.ts';
 import {
+  createTaxPosting,
   createTaxTransactionWebhookProcessor,
   reconcileStripeOrderRefund,
   recordPendingTaxTransaction,
@@ -660,6 +661,27 @@ test('a sale keeps one posting time whatever the host clock says, and waits for 
   assert.ok(early);
   assert.deepEqual(early, late);
   assert.deepEqual(await post('2026-12-01T14:58:00.000Z'), []);
+});
+
+test('a sale with nothing to report leaves no trace of a posting', async () => {
+  const base = createUsTaxLifecycleBridge({ config: makeUsConfig() });
+  const taxLifecycle = { ...base, getPostingSnapshot: () => ({ reportable: false }),
+    taxAdapter: { ...base.taxAdapter, async commit() { throw new Error('unexpected_commit'); } } };
+  let sent = false;
+  const marks: boolean[] = [];
+  const order = { id: randomUUID(), status: 'paid', currency_code: 'USD', total_amount_minor: 100, tax_calculation_id: randomUUID(),
+    subscription_cycle_id: null, metadata: {}, source_event_id: randomUUID(), occurred_at: new Date() };
+  const query = async (sql: string) => {
+    if (sql.includes('pg_try_advisory_lock')) return { rows: [{ held: true }] };
+    if (sql.startsWith('UPDATE')) { sent = sql.includes("||jsonb_build_object('taxSaleSentAt'"); marks.push(sent); return { rows: [{ id: order.id }] }; }
+    if (sql.includes('LEFT JOIN LATERAL')) return { rows: [{ ...order, sent, posted: false, starting: false }] };
+    return { rows: sql.includes('tax_transaction_read') ? [{ row: null }] : [order] };
+  };
+  const pool = { query, connect: async () => ({ query, release() {} }) };
+  const posting = createTaxPosting({ pool: pool as never, taxLifecycle: taxLifecycle as never, includeSubscriptions: true });
+  assert.deepEqual(await posting.postUnposted(), { posted: 0, unposted: [] });
+  // A mark that stayed would list the order after a refund, with no sale to reverse.
+  assert.deepEqual(marks, [true, false]);
 });
 
 test('mixed card webhooks retain posted IDs and wait for an explicit allocation even at the full charge total', async () => {

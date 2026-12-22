@@ -623,13 +623,14 @@ type RefundInput = Parameters<TaxTransactionWebhookProcessor['onPaymentRefunded'
 /** Paid orders whose sale is not posted yet: one order, or all of them. A refunded order needs no posting, with
  * two exceptions. An earlier send can have reached the tax provider, and then its reversal is due too. A mixed or
  * grouped order needs its posted sale, because the operator refund procedure corrects it position by position.
- * `starting` marks a first purchase whose subscription has no renewal terms yet. */
+ * `starting` marks a first purchase with a subscription or renewal group that has not started yet. */
 async function unpostedSales(db: PgQueryExecutor, orderId: string | null) {
   const { rows } = await db.query(
     `SELECT o.id, o.status, o.metadata, o.metadata ? 'taxSaleSentAt' AS sent, tax.status='committed' AS posted,
        truth.source_event_id, truth.occurred_at, EXISTS (SELECT FROM public.subscription_activations a
          WHERE a.order_id=o.id AND a.state IN ('provisional','active') AND NOT EXISTS (
-           SELECT FROM public.subscription_renewal_terms t WHERE t.subscription_id=a.subscription_id)) AS starting
+           SELECT FROM public.subscription_renewal_terms t WHERE t.subscription_id=a.subscription_id))
+         OR EXISTS (SELECT FROM public.subscription_purchase_group_links(o.id,NULL) g WHERE g.order_id=o.id AND g.status='pending') AS starting
      FROM public.commerce_orders o
      LEFT JOIN LATERAL (SELECT t.source_event_id, t.occurred_at FROM public.commerce_settlement_intents i
        JOIN public.payment_truth_events t ON t.settlement_intent_id=i.id
@@ -694,16 +695,19 @@ export function createTaxPosting({ pool, taxLifecycle, includeSubscriptions }: {
       WHERE id=$1::uuid AND NOT metadata ? 'taxSaleSentAt' AND (status<>'refunded' OR $2) RETURNING id`,
     [sale.id, usesRefundPositions(sale)])).rows.length === 1;
     if (!first && !sale.sent) return { action: 'refunded_before_posting' };
+    const nothingSent = async () => {
+      if (first) await db.query("UPDATE public.commerce_orders SET metadata=metadata-'taxSaleSentAt' WHERE id=$1::uuid", [sale.id]);
+    };
     try {
-      return await processor.onPaymentSucceeded({
+      const result = await processor.onPaymentSucceeded({
         orderId: sale.id, captureEvidenceRef: `capture:${sale.source_event_id}`, occurredAt: sale.occurred_at.toISOString(),
       });
+      if (result.action.startsWith('skipped_')) await nothingSent();
+      return result;
     } catch (error) {
       const code = postingReason(error);
       const untouched = error instanceof Error && 'effect' in error && error.effect === 'none';
-      if (first && (untouched || notTaken.has(code) || notSent.has(code))) {
-        await db.query("UPDATE public.commerce_orders SET metadata=metadata-'taxSaleSentAt' WHERE id=$1::uuid", [sale.id]);
-      }
+      if (untouched || notTaken.has(code) || notSent.has(code)) await nothingSent();
       throw error;
     }
   }

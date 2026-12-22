@@ -3,19 +3,21 @@ import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
 import type { Pool } from 'pg';
 import type { StoreConfig } from '../shared/config.ts';
 import { isRecord } from '../shared/offer.ts';
-import { paidActivationGaps, repairPaidActivation } from './acquisition-predecessors.ts';
+import { paidActivationGaps, repairableHere, repairPaidActivation, starterOrder } from './acquisition-predecessors.ts';
+import { mixedPaymentScope } from './us-exclusive-tax.ts';
 
 type LoadAdapter = () => Promise<PaymentAdapter | undefined>;
 type Pending = 'payment_evidence_missing' | 'provider_readback_unavailable' | 'provider_method_missing'
   | 'activation_refused' | 'renewal_attachment_pending' | 'activation_failed' | 'operator_review_required';
 
 /** The first signed success of the settled attempt. Its event key is the one that a redelivery uses. */
-async function signedCapture(db: Pool, orderRef: string) {
+async function signedCapture(db: Pool, config: StoreConfig, orderRef: string) {
   const { rows } = await db.query<{ id: string; client_id: string; channel_key: string; amount: number; currency: string; history: unknown }>(
     `SELECT i.id, o.client_id, i.channel_key, i.amount_minor::float8 AS amount, i.currency_code AS currency,
         public.commerce_checkout_payment_guidance_snapshot(o.id,i.id,NULL) AS history
       FROM public.commerce_orders o JOIN public.commerce_settlement_intents i ON i.order_id=o.id
-      WHERE o.id=$1::uuid AND i.status='settled' AND i.channel_key<>'sandbox'`, [orderRef]);
+      WHERE o.id=$1::uuid AND i.status='settled' AND i.channel_key<>'sandbox'
+        AND ${starterOrder('$2')} AND ${repairableHere('$3')}`, [orderRef, `starter-demo:${config.id}`, mixedPaymentScope(config) ?? null]);
   const intent = rows[0];
   if (rows.length !== 1 || !intent || !isRecord(intent.history) || !Array.isArray(intent.history.attempts)) return null;
   for (const attempt of intent.history.attempts.filter(isRecord)) {
@@ -41,10 +43,11 @@ export async function recoverPaidActivation(db: Pool, config: StoreConfig, order
   if (saved) return { result: saved };
   // A purchase that already started needs no provider.
   const { rows: [started] } = await db.query<{ id: string }>(`SELECT a.subscription_id AS id FROM public.subscription_activations a
-    JOIN public.subscription_renewal_terms t ON t.subscription_id=a.subscription_id
-    WHERE a.order_id=$1::uuid AND a.state='active' AND NOT EXISTS (SELECT FROM public.subscription_purchase_group_links(a.order_id,NULL))`, [orderRef]);
+    JOIN public.subscription_renewal_terms t ON t.subscription_id=a.subscription_id JOIN public.commerce_orders o ON o.id=a.order_id
+    WHERE a.order_id=$1::uuid AND ${starterOrder('$2')} AND a.state='active' AND NOT EXISTS (
+      SELECT FROM public.subscription_purchase_group_links(a.order_id,NULL) g WHERE g.status NOT IN ('active','refunded'))`, [orderRef, `starter-demo:${config.id}`]);
   if (started) return { result: { renewalAttachment: 'complete', subscriptionId: started.id } };
-  const capture = await signedCapture(db, orderRef);
+  const capture = await signedCapture(db, config, orderRef);
   if (!capture) return { reason: 'payment_evidence_missing' as Pending };
   const { intent, eventId, occurredAt } = capture;
   const adapter = await loadAdapter().catch(() => undefined);
@@ -79,11 +82,10 @@ export async function recoverPaidActivations(db: Pool, config: StoreConfig, load
   const pending: { orderRef: string; reason: Pending }[] = [];
   do {
     const page: Awaited<ReturnType<typeof paidActivationGaps>> = await paidActivationGaps(db, config, cursor ?? undefined);
-    for (const { orderRef, nextAction, operation, sandbox } of page.gaps) {
+    for (const { orderRef, nextAction, sandbox } of page.gaps) {
       if (sandbox) continue;
       if (nextAction !== 'repair-activation') {
-        // A started purchase with an open group has its own operator procedure.
-        if (operation !== 'purchase_group') pending.push({ orderRef, reason: 'operator_review_required' });
+        pending.push({ orderRef, reason: 'operator_review_required' });
         continue;
       }
       try {

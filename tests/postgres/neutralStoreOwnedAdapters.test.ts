@@ -2000,6 +2000,13 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'harmed' |
             expect(await recovered()).toMatchObject({ activationRecovery: { activated: 1, pending: [] },
               taxPosting: unposted('tax_transaction_commit_failed:tax_calculation_unusable') });
             expect((await recovered()).activationRecovery).toBeUndefined();
+            // A repeat for a finished purchase needs neither the original card nor the provider.
+            const { recoverPaidActivation } = await installed('host/paid-activation-recovery.ts');
+            const card = (active: boolean) => installer!.query(`UPDATE public.payment_method_refs SET active=$2, status=CASE WHEN $2 THEN 'active' ELSE 'revoked' END
+              WHERE provider_method_ref=$1`, ['pm_test_' + cardBuyer, active]);
+            await card(false);
+            expect(await recoverPaidActivation(runtime, config, orderId, async () => undefined)).toMatchObject({ result: { renewalAttachment: 'complete' } });
+            await card(true);
             expect(await duties()).toMatchObject([28, 56].map(days => ({ days, status: 'active', method: expect.any(String), consent: expect.any(String) })));
             // The short group would renew tomorrow, inside its change window. The long group keeps its paid date.
             const due = (await installer!.query(`SELECT s.next_cycle_at AS at FROM public.subscription_purchase_groups g
@@ -2097,6 +2104,11 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'harmed' |
         try {
           await event();
           expect(await duties()).toMatchObject([{ days: 28, status: 'active' }, { days: 56, status: 'pending', id: null }]);
+          // One group started. The sale waits for the other one, and the run hands the open group to an operator.
+          expect(await run(Date.now())).toMatchObject({
+            activationRecovery: { activated: 0, pending: [{ orderRef: orderId, reason: 'operator_review_required' }] },
+            taxPosting: { posted: 0, unposted: [{ orderRef: orderId, reason: 'tax_sale_awaiting_activation' }] },
+          });
         } finally {
           await installer!.query('ALTER TABLE public.subscription_method_state_events DROP CONSTRAINT fixture_group_fault');
         }
@@ -2832,6 +2844,13 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     expect(worker().activationRecovery).toEqual({ activated: 0,
       pending: [late, early].map(({ orderId }) => ({ orderRef: orderId, reason: 'provider_readback_unavailable' })) });
     paidReadback(true);
+    // Another store's configuration must leave the order alone, before it saves anything.
+    const { recoverPaidActivation } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/paid-activation-recovery.ts')).href);
+    const { loadConfiguredPaymentAdapter } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/scheduled-renewal.ts')).href);
+    expect(await recoverPaidActivation(runtime, { ...config, id: 'another-store' }, early.orderId, loadConfiguredPaymentAdapter))
+      .toEqual({ reason: 'payment_evidence_missing' });
+    expect((await installer!.query(`SELECT count(*)::int AS n FROM public.payment_method_refs m
+      JOIN public.commerce_orders o ON o.client_id=m.client_id WHERE o.id=$1`, [early.orderId])).rows[0].n).toBe(0);
     const repaired = repair();
     expect(JSON.parse(repaired.stdout), repaired.stderr).toMatchObject({ renewalAttachment: 'complete' });
     paidReadback(false);
@@ -2875,6 +2894,10 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
         taxPosting: { posted: 0, unposted: [{ orderRef: orderId, reason: 'tax_sale_awaiting_activation' }] },
       });
       expect(commits()).toBe(before);
+      // Repairs that follow each other closely keep one date.
+      const attempted = await nextCycle();
+      worker();
+      expect(await nextCycle()).toBe(attempted);
     } finally { await installer!.query('ALTER TABLE public.subscription_terms_acceptances DROP CONSTRAINT fixture_consent_fault'); }
     // Five days pass before the repair completes.
     await installer!.query(`UPDATE public.subscriptions SET next_cycle_at=next_cycle_at-interval '5 days'
@@ -2933,7 +2956,7 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
       expect(await state(unsent.orderId)).toMatchObject({ order: 'refunded', tax: 'pending' });
     }
 
-    // The refund commits after the worker read the paid order and before it sends the sale.
+    // The refund commits after the worker read the paid order and before it records the send.
     tax('refuse');
     const overtaken = await start();
     expect(await deliver(overtaken.charge, 'evt_overtaken')).toBe(200);

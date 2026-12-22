@@ -23,7 +23,7 @@ import { MAX_DISCLOSURE_BYTES, ROSCA_DISCLOSURE_VERSION_PREFIX, utf8ByteLength }
 type AcceptedQuoteSnapshot = CreateQuoteResponse | CreateExclusiveQuoteResponse;
 
 // Bind store ownership to original checkout evidence, including legacy reservations.
-function starterOrder(source: string) {
+export function starterOrder(source: string) {
   return `o.metadata#>>'{quoteSnapshot,quote,context,starterRequest}' IS NOT NULL
       AND (o.metadata#>>'{catalogAdmissionSubmit,ownerNamespace}'=${source} OR
         (NOT o.metadata ? 'catalogAdmissionSubmit' AND EXISTS (SELECT 1 FROM public.fulfillment_inventory_reservations f
@@ -272,6 +272,14 @@ export async function listPaidActivationGaps(db: Pool, config: StoreConfig, curs
   return { ...page, gaps: page.gaps.map(({ sandbox: _sandbox, ...gap }) => gap) };
 }
 
+/** The current configuration may finish order `o` paid by intent `i`. Another store or payment account may not. */
+export const repairableHere = (scope: string) => `(i.channel_key='sandbox'
+        OR NOT coalesce(o.metadata#>'{quoteSnapshot,quote,context}' ? 'purchaseSelection',false) OR (i.channel_key='card_gateway'
+        AND o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='offline_card')
+        OR (i.channel_key=o.metadata#>>'{quoteSnapshot,quote,context,paymentScope,channelKey}'
+          AND i.channel_key=o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'
+          AND o.metadata#>'{quoteSnapshot,quote,context,paymentScope}'=${scope}::jsonb))`;
+
 export async function paidActivationGaps(db: Pool, config: StoreConfig, cursor?: string) {
   // A position never grants authority. Reapply the namespace on every live page.
   const prefix = 'v1:' + config.id + ':';
@@ -284,12 +292,7 @@ export async function paidActivationGaps(db: Pool, config: StoreConfig, cursor?:
       CASE WHEN i.settled_at IS NOT NULL THEN greatest(0, floor(extract(epoch FROM statement_timestamp()-i.settled_at)))::int END AS "ageSeconds",
       CASE WHEN a.state='provisional' THEN 'activation'
            WHEN t.subscription_id IS NULL THEN 'renewal_attachment' ELSE 'purchase_group' END AS operation,
-      CASE WHEN (pending.groups IS NULL OR (a.state='provisional' AND i.channel_key<>'sandbox')) AND (i.channel_key='sandbox'
-        OR NOT coalesce(o.metadata#>'{quoteSnapshot,quote,context}' ? 'purchaseSelection',false) OR (i.channel_key='card_gateway'
-        AND o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='offline_card')
-        OR (i.channel_key=o.metadata#>>'{quoteSnapshot,quote,context,paymentScope,channelKey}'
-          AND i.channel_key=o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'
-          AND o.metadata#>'{quoteSnapshot,quote,context,paymentScope}'=$4::jsonb))
+      CASE WHEN (pending.groups IS NULL OR (a.state='provisional' AND i.channel_key<>'sandbox')) AND ${repairableHere('$4')}
         THEN 'repair-activation' ELSE 'escalate' END AS "nextAction"
     FROM public.commerce_orders o
     JOIN public.subscription_activations a ON a.order_id=o.id AND a.client_id=o.client_id
@@ -335,11 +338,13 @@ export async function groupPaymentReconciled(db: SubscriptionQueryExecutor, orde
  * while the buyer still has the whole change window before it. Otherwise give one full cadence from now, so the
  * buyer is never charged early or without that window. Half a cadence bounds the window for short cadences.
  * The scope admits only a subscription that no worker can charge yet, so a finished start never moves again.
- * A date that an interrupted repair or the buyer already moved can only move later. */
+ * A date that an interrupted repair or the buyer already moved can only move later. Repairs that overlap
+ * or repeat within an hour keep one date. */
 async function deferLateFirstRenewal(db: SubscriptionQueryExecutor, scope: string, ref: string) {
   await db.query(`UPDATE public.subscriptions s SET next_cycle_at=greatest(s.next_cycle_at,now()+make_interval(days=>s.cadence_days)), updated_at=now()
     WHERE ${scope} AND s.status='active' AND (s.next_cycle_at NOT IN (s.started_at+make_interval(days=>s.cadence_days),s.started_at+make_interval(hours=>s.cadence_days*24))
-      OR s.next_cycle_at<now()+least(make_interval(hours=>s.edit_window_hours),make_interval(hours=>s.cadence_days*12)))`, [ref]);
+      OR s.next_cycle_at<now()+least(make_interval(hours=>s.edit_window_hours),make_interval(hours=>s.cadence_days*12)))
+      AND s.next_cycle_at<now()+make_interval(days=>s.cadence_days,hours=>-1)`, [ref]);
 }
 
 // Keep the native registration and resume commits independent. Serialize each
