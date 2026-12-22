@@ -528,7 +528,7 @@ it("keeps the filtered count, page summaries and CSV order through the exact exp
 });
 
 it("support exception queue reads live owner cases across pages and operators", async () => {
-  const { orderId } = await paidGroupOrder({ owner, runtime });
+  const { orderId } = await paidGroupOrder({ owner, runtime }, "2026-08-05T00:00:00.000Z");
   const uncertain = await order({});
   await moneyFact(uncertain, "indeterminate");
   const refund = await order({});
@@ -607,8 +607,8 @@ it("support exception queue reads live owner cases across pages and operators", 
   }
   await owner.query("INSERT INTO public.support_assignment_roster(store_id,lead_id,supervisor_id) VALUES($1,$2,$3)", [storeId,operator,supervisor]);
   const reconcile = (now: string) => reconcileSupportAssignments(runtime,storeId,now);
-  const detectedAt = "2026-08-04T15:00:00.000Z";
-  const firstDeadline = "2026-08-04T19:00:00.000Z";
+  const detectedAt = "2026-08-04T15:00:00.123456Z";
+  const firstDeadline = "2026-08-04T19:00:00.123Z";
   await reconcile(detectedAt);
   const assignment = async () => {
     const row = (await read({ scope })).items.find(item => item.kind === "document")!;
@@ -618,6 +618,12 @@ it("support exception queue reads live owner cases across pages and operators", 
   const initial = await assignment();
   expect(initial).toMatchObject({ ownerId: operator, ageUnknown: true, claimed: false, escalated: false });
   expect(new Date(initial.originalDueAt).toISOString()).toBe(firstDeadline);
+  // The scheduler records microseconds. The cursor and inclusive cutoff use the displayed milliseconds.
+  const boundary = await read({ scope, limit: 1 });
+  expect(boundary.items).toMatchObject([{ kind: "document", dueAt: firstDeadline }]);
+  expect(boundary.next).toMatchObject({ dueAt: firstDeadline });
+  expect((await read({ scope, limit: 1, after: boundary.next })).items).toMatchObject([{ kind: "activation" }]);
+  expect((await read({ scope, dueThrough: boundary.next!.dueAt })).items).toEqual(boundary.items);
   const documentDue = async () => (await read({ scope })).items.filter(row => row.kind === "document").map(row => row.dueAt);
   expect(await documentDue()).toEqual([firstDeadline]);
   expect((await read({ scope })).items.find(row => row.kind === 'document')?.evidenceAt).toBe("2026-08-04T09:00:00.000Z");
@@ -632,7 +638,7 @@ it("support exception queue reads live owner cases across pages and operators", 
   // Moving the oldest evidence while another failure is live never moves the target.
   await reconcile("2026-08-04T18:59:59Z");
   expect(await assignment()).toEqual(initial);
-  await reconcile(firstDeadline);
+  await reconcile("2026-08-04T19:00:00.123456Z");
   await reconcile("2026-08-04T20:00:00Z");
   expect(await assignment()).toMatchObject({ ownerId: supervisor, revision: 2, originalDueAt: initial.originalDueAt,
     history: [{ action: "escalate", reason: "unattended" }, { action: "open" }] });

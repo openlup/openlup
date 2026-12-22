@@ -51,8 +51,10 @@ identifies a revision. The current assignment may already have changed.
 The PostgreSQL binding for `operator.exceptionsList` requires a current
 operator on every page. Send an optional `scope` with `kind` (order, customer
 or subscription) and UUID `id`. Pass the returned `next` as `after` with the
-same scope. The default limit is 25 and the maximum is 50. Pages are live,
-ordered by source target time and then reference. Restart after source changes.
+same scope and cutoff. The default limit is 25 and the maximum is 50.
+The live queue sorts by the effective deadline (`dueAt`) to the millisecond,
+then by case reference. It uses the current assignment deadline, including
+any extension, or the source target when the case has no assignment.
 The fixture host has no financial case history.
 
 The starter assigns a one-hour P1 target to open indeterminate payments,
@@ -63,19 +65,17 @@ have a four-hour P2 target. These are illustrative elapsed-time targets in
 `host/support-exceptions.ts`. They use the source timestamp, including the
 latest record update when no failure timestamp exists. Updates can move a
 source target. The queue groups activation gaps per order and failures per document.
-Each document deadline runs from the earliest current failure. The queue
+The source target for each document runs from its earliest current failure. The queue
 uses the submission timestamp for a rejection (falling back to the document
 update), and the request or delivery row's update for a failed request or
 a failed or abandoned delivery.
 
 Choose **Overdue only** to show work due through the time of the first
 read on your device. Each page keeps the same inclusive `dueThrough` cutoff
-until refresh. The list sorts by `dueAt`, then by the case reference. With an
-assignment, `dueAt` follows `assignment.dueAt` even after an extension.
-The source time and age at read describe the current evidence. They never
-prove resolution. Refresh from the start after an update, a changed roster
-or a handoff. A failed secondary read can prevent safe pagination. Restore
-access and refresh before assigning work.
+until refresh. The source time and age at read describe the current evidence.
+They never prove resolution. Refresh from the start after an update, a
+changed roster or a handoff. A failed secondary read can prevent safe
+pagination. Restore access and refresh before assigning work.
 
 An empty list does not prove shipment or settlement. Open **Orders** to
 inspect a missing shipment. Open **Returns** to check a request and its

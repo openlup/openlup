@@ -1569,6 +1569,9 @@ for (const locale of market.locales) {
         [material.id, firstId, secondId]);
       await page.reload();
       await expect(card(page).getByRole('alert')).toContainText(pl ? 'Nieznany właściciel' : 'Ownership unknown');
+      const pending = (await call(page, 'operator.exceptionsList', read)).value.items
+        .find((row: { reference: string }) => row.reference === reference);
+      await expect(card(page)).toContainText((pl ? 'Termin źródłowy UTC ' : 'Source target UTC ') + pending.dueAt);
       await expect(card(page).getByRole('button')).toHaveCount(0);
       expect(await revisions()).toBe(0);
       const config = structuredClone(configurations[material.id]!);

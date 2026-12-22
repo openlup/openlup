@@ -44,7 +44,10 @@ function assignmentControls(row: Page['items'][number], staff: Page['staff'], pl
     : 'Check ownership in the external ticket using the case reference.');
   if (!staff || !assignment || assignment.status === 'unknown') {
     const reason = assignment?.status === 'unknown' ? assignment.reason : 'unavailable';
-    return h('p', { role: 'alert' }, pl ? 'Nieznany właściciel. ' : 'Ownership unknown. ', labels[reason][lang]);
+    return h('div', null,
+      reason === 'pending' && h('p', null, pl ? 'Termin źródłowy UTC ' : 'Source target UTC ',
+        h('time', { dateTime: row.dueAt }, row.dueAt)),
+      h('p', { role: 'alert' }, pl ? 'Nieznany właściciel. ' : 'Ownership unknown. ', labels[reason][lang]));
   }
   const { actorId, supervisorId, members } = staff;
   const name = (id: string) => members.find(person => person.principalId === id)?.email ?? id;

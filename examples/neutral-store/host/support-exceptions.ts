@@ -72,7 +72,8 @@ ${renewalReview()}, faults(kind,source,opened,order_id,client_id,subscription_id
 // Rank by the live occurrence, before pagination. Fetch history only for the visible page.
 function queue(staffed: boolean) {
   const deadlines = staffed
-    ? 'SELECT p.*, coalesce(a.due_at, p.due) AS deadline FROM projected p LEFT JOIN public.support_assignment_open($7) a USING(reference,witness)'
+    ? `SELECT p.*, date_trunc('milliseconds', coalesce(a.due_at, p.due)) AS deadline
+       FROM projected p LEFT JOIN public.support_assignment_open($7) a USING(reference,witness)`
     : 'SELECT p.*, p.due AS deadline FROM projected p';
   return `
 SELECT * FROM (${deadlines}) ranked

@@ -146,7 +146,7 @@ function returnActions(context: PageContext): HTMLElement {
     el('p', {}, context.t('returnIntentBody')),
     ...(['operator.returnApprove', 'operator.returnReject'] as const).map(operation => actionForm(context, {
       operation, submit: operation === 'operator.returnApprove' ? 'approveReturn' : 'rejectReturn',
-      fields: [{ name: 'returnRef', label: 'returnRef', value: context.query.get('return') ?? '' }, { name: 'note', label: 'note', type: 'textarea', required: false },
+      fields: [{ name: 'returnRef', label: 'returnRef' }, { name: 'note', label: 'note', type: 'textarea', required: false },
         ...(operation === 'operator.returnApprove' ? [
           { name: 'refundMode', label: 'refundMode', type: 'select', options: [
             { value: 'full', text: context.t('refundFull') }, { value: 'partial', text: context.t('refundPartial') },
