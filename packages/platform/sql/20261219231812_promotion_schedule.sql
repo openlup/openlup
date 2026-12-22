@@ -15,13 +15,10 @@ REVOKE ALL ON TABLE public.commerce_promotion_schedule_receipts FROM PUBLIC;
 
 CREATE FUNCTION public.commerce_promotion_schedule_managed(text,integer,jsonb,boolean)
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT EXISTS (
-    SELECT 1 FROM public.commerce_promotion_schedule_receipts r
-    WHERE r.promotion_id=$1 AND r.revision=$2 AND r.response->'definition'=$3
-      AND r.response->'active'=to_jsonb($4)
-      AND NOT EXISTS (SELECT 1 FROM public.commerce_promotion_schedule_receipts later
-        WHERE later.promotion_id=$1 AND later.revision>$2)
-  )
+  -- No history returns NULL. Once managed, only the latest receipt can match.
+  SELECT (r.revision=$2 AND r.response->'definition'=$3 AND r.response->'active'=to_jsonb($4)) IS TRUE
+    FROM public.commerce_promotion_schedule_receipts r
+    WHERE r.promotion_id=$1 ORDER BY r.revision DESC LIMIT 1
 $$;
 
 -- No key means preview. No price digest means receipt lookup only. The caller
@@ -79,7 +76,7 @@ BEGIN
   IF NOT enabled AND prior.active IS NOT TRUE THEN RAISE EXCEPTION 'promotion_schedule_inactive'; END IF;
   IF coupon IS NOT NULL OR prior.definition->>'trigger_type'='coupon_code' THEN
     IF prior.promotion_id IS NOT NULL AND (prior.definition->>'trigger_type'<>'coupon_code'
-      OR NOT public.commerce_promotion_schedule_managed(target,prior.revision,prior.definition,prior.active)) THEN
+      OR public.commerce_promotion_schedule_managed(target,prior.revision,prior.definition,prior.active) IS NOT TRUE) THEN
       RAISE EXCEPTION 'promotion_schedule_unsupported';
     END IF;
     IF enabled THEN
@@ -123,7 +120,7 @@ BEGIN
       -- even an active row must still match its latest approved definition.
       AND ((prior.active AND prior.definition->>'status'='active'
           AND NOT EXISTS (SELECT 1 FROM public.commerce_promotion_schedule_receipts r WHERE r.promotion_id=target))
-        OR public.commerce_promotion_schedule_managed(target,prior.revision,prior.definition,prior.active))) IS NOT TRUE
+        OR public.commerce_promotion_schedule_managed(target,prior.revision,prior.definition,prior.active) IS TRUE)) IS NOT TRUE
       OR EXISTS (SELECT 1 FROM public.commerce_promotion_definitions d WHERE d.promotion_id<>target
         AND (d.definition->'eligibility' @> '{"first_subscription_purchase":true}'::jsonb
           OR d.definition->'applies_to_payload' ? 'acquisitionTerms')) THEN

@@ -281,7 +281,7 @@ it("reviews a bounded promotion schedule and fences stale approvals, foreign or 
     await expect(db.query("SELECT * FROM public.commerce_promotion_schedule_receipts")).rejects.toMatchObject({ code: "42501" });
     const first = await writer.preview(input, price);
     expect(first).toMatchObject({ revision: 2, active: true, definition: { applies_to_payload: { acquisitionTerms: { revision: "window-v2" } } } });
-    expect(await managed()).toBe(false);
+    expect(await managed()).toBeNull();
     expect(await writer.replay(input, first.reviewKey)).toBeNull();
     await expect(writer.apply(input, "b".repeat(64), first.reviewKey)).rejects.toThrow("promotion_schedule_stale");
     const competing = await writer.preview(withdrawal, price);
@@ -310,6 +310,11 @@ it("reviews a bounded promotion schedule and fences stale approvals, foreign or 
     await expect(writer.preview({ ...code, validTo: code.validFrom }, price)).rejects.toThrow("promotion_schedule_invalid_window");
     await expect(writer.preview({ ...code, coupon: { ...code.coupon, limit: 0 } }, price)).rejects.toThrow("promotion_schedule_invalid_coupon");
     const coupon = await writer.preview(code, price);
+    const unowned = randomUUID();
+    await pool.query("INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,active) VALUES($1,$2,true)",
+      [unowned, { ...coupon.definition, id: unowned, code: "UNOWNED" }]);
+    await expect(writer.preview({ ...code, promotionId: unowned, coupon: { ...code.coupon, code: "UNOWNED" } }, price))
+      .rejects.toThrow("promotion_schedule_unsupported");
     expect(await writer.apply(code, price, coupon.reviewKey)).toMatchObject({ revision: 1, definition: { discount_value: 10, stacking_rule: "exclusive" } });
     await expect(writer.preview({ ...code, promotionId: randomUUID() }, price)).rejects.toThrow("promotion_schedule_duplicate_code");
     const order = await reserveClaim(code.promotionId, customer);

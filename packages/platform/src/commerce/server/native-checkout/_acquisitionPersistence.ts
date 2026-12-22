@@ -130,17 +130,20 @@ export function acquisitionCheckoutPersistence(
           const now = (await db.query("SELECT clock_timestamp()::text AS instant")).rows[0]!.instant;
           const rows = current.map(row => ({ ...(row.definition as PromotionRow),
             status: row.active ? (row.definition as PromotionRow).status : "paused" }));
-          // A reviewed window permits ordinary pricing only for its exact definition.
-          // Recheck the receipt under the same locks and clock as the admitted terms.
-          if (current.length === 1 && candidate === undefined && !hasStarterMarker && !hasGrant
-            && rows[0]!.applies_to_payload.acquisitionTerms) {
-            const approved = await db.query(`SELECT public.commerce_promotion_schedule_managed(
-              d.promotion_id,d.revision,d.definition,d.active) AS managed
-              FROM public.commerce_promotion_definitions d WHERE d.promotion_id=$1
-                AND (NOT d.active OR $2::timestamptz < (d.definition->>'valid_from')::timestamptz
-                  OR $2::timestamptz >= (d.definition->>'valid_to')::timestamptz)`,
-            [current[0]!.promotion_id, now]);
-            if (approved.rows[0]?.managed === true) return;
+          // Under the existing fence, check every scoped receipt before selecting by time.
+          if (configured) {
+            const approval = await db.query(`SELECT public.commerce_promotion_schedule_managed(
+              d.promotion_id,d.revision,d.definition,d.active) AS managed,
+              (NOT d.active OR $2::timestamptz < (d.definition->>'valid_from')::timestamptz
+                OR $2::timestamptz >= (d.definition->>'valid_to')::timestamptz) AS outside
+              FROM public.commerce_promotion_definitions d WHERE d.promotion_id=ANY($1::text[])`,
+            [current.map(row => row.promotion_id), now]);
+            if (approval.rows.some(row => row.managed === false)) {
+              throw new AcquisitionTermsError("acquisition_terms_not_effective");
+            }
+            if (current.length === 1 && candidate === undefined && !hasStarterMarker && !hasGrant
+              && rows[0]!.applies_to_payload.acquisitionTerms && approval.rows[0]?.managed === true
+              && approval.rows[0].outside === true) return;
           }
           const selected = selectAcquisitionTerms(rows, String(now), options.regionCode, policy);
           if (!selected && configured) {

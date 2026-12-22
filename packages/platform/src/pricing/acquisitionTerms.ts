@@ -91,9 +91,9 @@ export function selectAcquisitionTerms<Row>(
   }
   const current = selections.filter(({ terms }) => Date.parse(terms.effectiveFrom) <= at
     && (terms.effectiveTo === null || Date.parse(terms.effectiveTo) > at));
-  if (!current.length && tagged.length === 1 && selections[0]?.kind === "v2_standalone"
+  if (policy.isManagedWindow && !current.length && tagged.length === 1 && selections[0]?.kind === "v2_standalone"
     && !scoped.some(row => !policy.facts(row).metadataPresent && policy.classify(row).canonicalRow)
-    && policy.isManagedWindow?.(tagged[0]!) === true) return null;
+    && policy.isManagedWindow(tagged[0]!) === true) return null;
   if (current.length !== 1) throw new AcquisitionTermsError("acquisition_terms_not_effective");
   if (scoped.some((row) => !policy.facts(row).metadataPresent && policy.classify(row).canonicalRow && effective(row, at, policy))) {
     throw new AcquisitionTermsError("acquisition_terms_invalid");

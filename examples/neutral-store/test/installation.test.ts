@@ -156,6 +156,7 @@ function installation(identity = { login: 'demo_install', role: 'demo_install', 
       if (text.startsWith('INSERT INTO public.commerce_promotion_definitions') && values) promotions.set(String(values[0]), { definition: values[1], active: values[2] });
       if (text.startsWith('SELECT d.definition,d.active')) return { rows: [...promotions.values()].filter(row =>
         (row.definition as { id: string }).id === values?.[0]) };
+      if (text.startsWith('SELECT public.commerce_promotion_schedule_managed')) return { rows: [{ managed: null }] };
       if (text.startsWith('SELECT definition,active')) return { rows: [promotions.get(String(values?.[0]))!] };
       if (text.startsWith('INSERT INTO public.price_entries') && values) prices.set(String(values[0]),
         Object.fromEntries(['id','price_list_id','variant_id','mode','min_qty','unit_price_minor','amount_kind','active','valid_from'].map((key,i) => [key, values[i]])));

@@ -8,7 +8,7 @@ import type { CreateQuoteRequest } from "@openlup/platform/pricing";
 import { createPostgresDataGateway, type PgQueryExecutor } from "@openlup/platform/data";
 import { installedAcquisitionPredecessors } from "../../examples/neutral-store/host/acquisition-predecessors.ts";
 import { composeOperatorCapabilities } from "../../examples/neutral-store/host/operator-composition.ts";
-import { createNativeQuoteService } from "../../examples/neutral-store/host/quote-composition.ts";
+import { createNativeQuoteService, isInclusiveQuoteSnapshot } from "../../examples/neutral-store/host/quote-composition.ts";
 import { applyDemoSeed, demonstrationMarker } from "../../examples/neutral-store/installation/install.ts";
 import { configurations } from "../../examples/neutral-store/owned/store.config.ts";
 import { uncertainAction } from "../../examples/neutral-store/shared/transport.ts";
@@ -69,7 +69,15 @@ it("admits ordinary pricing only outside the exact approved window and retains t
     const stale = await f.request(id, false);
     const granted = await f.request(id);
     await refused(() => draft(granted), { reason: "acquisition_terms_not_effective" });
-    await apply({ validFrom: at(-60_000), validTo: at(90_000) });
+    const active = await apply({ validFrom: at(-60_000), validTo: at(90_000) });
+    const edited = await db.query(`UPDATE public.commerce_promotion_definitions SET definition=jsonb_set(
+      definition,'{applies_to_payload,acquisitionTerms,delivery2DiscountBps}','600') WHERE promotion_id=$1 RETURNING definition`, [id]);
+    // Even a freshly assembled candidate matching the edited row must fail under the admission fence.
+    granted.quoteSnapshot.quote.context.acquisitionTerms =
+      f.pricing.selectAcquisitionTerms([edited.rows[0].definition], at(0), "ZZ", policy)!.terms;
+    await refused(() => draft(granted), { reason: "acquisition_terms_not_effective" });
+    await expect(selected(at(0))).rejects.toMatchObject({ message: "acquisition_terms_not_effective" });
+    await db.query("UPDATE public.commerce_promotion_definitions SET definition=$2 WHERE promotion_id=$1", [id, active.definition]);
     await refused(() => draft(stale), { message: "acquisition_terms_changed" });
     expect((await draft(first)).orderDraft).toMatchObject({ orderId: receipt.orderId, replayed: true });
     await apply({});
@@ -93,10 +101,11 @@ it("quotes cloned starter windows and recovers a lost operator COMMIT acknowledg
   config.quote.acquisition.revision = "window-vintage";
   const actor = randomUUID(), connectionString = app.runtimeUrl;
   const gateway = createPostgresDataGateway({ connectionString }, { pool: app.runtime });
-  let loseReply = false;
+  let loseReply = false, lookupUnavailable = false;
   const host = composeOperatorCapabilities({ executor: app.runtime, connectionString,
     publication: { async run() { throw new Error("unexpected publication"); }, async close() {} },
     async asOperator(sub, work) {
+      if (lookupUnavailable) return work({ query: async () => { throw new Error("receipt unavailable"); } });
       const result = await gateway.asActor({ role: "authenticated", sub }, db => work(db as PgQueryExecutor));
       if (loseReply) { loseReply = false; throw new Error("COMMIT reply lost"); }
       return result;
@@ -120,7 +129,8 @@ it("quotes cloned starter windows and recovers a lost operator COMMIT acknowledg
     const now = Date.now(), at = (offset: number) => new Date(now + offset).toISOString();
     const line = { sku: config.offer.products[0]!.sku, quantity: 3 };
     const quotes = createNativeQuoteService(app.runtime, installedAcquisitionPredecessors(), { current: "fixture-only-acceptance-key-00000000000000" });
-    const quote = (offset: number, mode = "subscription") => quotes.quote({
+    const quote = (offset: number, mode = "subscription", promoCodes: string[] = []) => quotes.quote({
+      promoCodes,
       cart: { schemaVersion: 1, configuration: config.id, mode, lines: [line],
         cadenceDays: mode === "subscription" ? config.offer.defaultCadenceDays : null },
       acquisitionCapability: "subscription-acquisition.v1", email: "new@example.invalid",
@@ -128,6 +138,8 @@ it("quotes cloned starter windows and recovers a lost operator COMMIT acknowledg
     expect((await quote(0)).terms?.revision).toBe("window-vintage");
     expect((await quote(0, "one_time")).terms).toBeUndefined();
 
+    const original = (await app.owner.query("SELECT definition FROM public.commerce_promotion_definitions WHERE promotion_id=$1",
+      ["demo-acquisition:" + config.id])).rows[0].definition;
     const action = host.actions["operator.catalogPublication"]!;
     const context = { config, actor: { operatorRef: actor, customerRef: null, sessionToken: "fixture" }, commandKey: randomUUID() };
     const input = { ...line, benefit: "intro", change: "schedule", validFrom: at(60_000), validTo: at(90_000) };
@@ -141,6 +153,11 @@ it("quotes cloned starter windows and recovers a lost operator COMMIT acknowledg
       .toEqual({ ok: false, code: "starter_quote_refresh_required" });
     loseReply = true;
     expect(uncertainAction(await confirm())).toBe(true);
+    lookupUnavailable = true;
+    expect(uncertainAction(await confirm())).toBe(true);
+    lookupUnavailable = false;
+    loseReply = true;
+    expect(uncertainAction(await confirm())).toBe(true);
     expect(await confirm()).toMatchObject({ ok: true, replayed: true, value: { reviewKey, revision: 2, applied: true } });
     expect((await quote(59_999)).terms).toBeUndefined();
     expect((await quote(60_000)).terms?.revision).toBe("window-v2");
@@ -152,10 +169,39 @@ it("quotes cloned starter windows and recovers a lost operator COMMIT acknowledg
       await expect(seed()).rejects.toThrow("starter_promotion_seed_conflict");
       config.quote.acquisition[field] -= 100;
     }
+    const coupon = { ...input, benefit: "coupon", validFrom: at(-60_000), coupon: { code: "LAST", percent: 15, limit: 1 } };
+    const reviewCoupon = async (proposal: typeof coupon) => {
+      const review = await action({ ...proposal, action: "benefit-preview" }, context);
+      if (!review.ok) throw new Error(review.code);
+      const { reviewKey } = review.value as { reviewKey: string };
+      return () => action({ ...proposal, action: "benefit-apply", reviewKey }, { ...context, commandKey: reviewKey });
+    };
+    const schedule = await reviewCoupon(coupon);
+    expect(await schedule()).toMatchObject({ ok: true, value: { revision: 1 } });
+    const reschedule = await reviewCoupon({ ...coupon, validTo: at(120_000) });
+    const buyer = await quote(0, "one_time", [coupon.coupon.code]);
+    if (!("expectedOneTimePromotion" in buyer) || !buyer.expectedOneTimePromotion || !isInclusiveQuoteSnapshot(buyer.snapshot))
+      throw new Error("Expected one-time code");
+    const checkout = app.checkout.createPostgresAcquisitionCheckoutPersistence(app.runtime, {
+      regionCode: config.market.country, financialPolicy: policy, isAcquisitionDiscount: () => false,
+      expectedOneTimePromotion: buyer.expectedOneTimePromotion,
+    });
+    const order = await checkout.createOrderDraft({ idempotencyKey: randomUUID(), quoteSnapshot: buyer.snapshot },
+      { clientId: await app.client() });
+    await app.owner.query("UPDATE public.commerce_orders SET status='paid',paid_at=now() WHERE id=$1", [order.orderDraft.orderId.slice(6)]);
+    await expect(quote(0, "one_time", [coupon.coupon.code])).rejects.toThrow("starter_promotion_codes_unsupported");
+    const previous = await app.publicTableDigests();
+    expect(await reschedule()).toEqual({ ok: false, code: "starter_quote_refresh_required" });
+    expect(await app.publicTableDigests()).toEqual(previous);
+
     await app.owner.query(`UPDATE public.commerce_promotion_definitions SET definition=jsonb_set(
       definition,'{applies_to_payload,acquisitionTerms,delivery2DiscountBps}','600') WHERE promotion_id=$1`,
     ["demo-acquisition:" + config.id]);
+    await expect(quote(60_000)).rejects.toThrow("acquisition_terms_not_effective");
     await expect(quote(90_000)).rejects.toThrow("acquisition_terms_not_effective");
+    await app.owner.query("UPDATE public.commerce_promotion_definitions SET definition=$2 WHERE promotion_id=$1",
+      ["demo-acquisition:" + config.id, original]);
+    await expect(seed()).rejects.toThrow("starter_promotion_seed_conflict");
   } finally { await host.close?.(); await app.close(); }
 }, postgresSetupTimeoutMs);
 

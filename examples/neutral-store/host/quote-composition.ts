@@ -237,24 +237,28 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     const nativePromotions = createPostgresCommercePromoDataPort(db);
     const preview = options?.preview;
     const financialPolicy = createAcquisitionFinancialPolicy();
-    // Only the exact row approved by the schedule writer permits regular pricing outside the window.
+    // Validate only rows the native selector actually considers. Returning
+    // subscribers do not use introduction terms. Reads clone promotion rows.
+    const validate = financialPolicy.validateMetadata;
     const promotions = { ...nativePromotions, async listActivePromotions() {
       const current = await nativePromotions.listActivePromotions();
       const rows = preview ? current.filter(row => row.id !== preview.id) : current;
       if (preview?.status === 'active') rows.push(preview);
       if (!preview && selected.cart.mode === 'subscription') {
-        const at = Date.parse(atTime);
-        const outside = rows.find(row => row.applies_to_payload?.acquisitionTerms
-          && row.region_availability.includes(config.market.country)
-          && (Date.parse(row.valid_from) > at || (row.valid_to !== null && Date.parse(row.valid_to) <= at)));
-        if (outside) {
-          const definition = canonicalCatalogDraftJson(outside);
-          const result = await db.query(`SELECT public.commerce_promotion_schedule_managed(
+        const ids = rows.filter(row => financialPolicy.facts(row).metadataPresent
+          && row.region_availability.includes(config.market.country)).map(row => row.id);
+        if (ids.length) {
+          const result = await db.query(`SELECT d.definition, public.commerce_promotion_schedule_managed(
             d.promotion_id,d.revision,d.definition,d.active) AS managed FROM public.commerce_promotion_definitions d
-            WHERE d.promotion_id=$1 AND d.definition=$2::jsonb AND d.active`, [outside.id, definition]);
-          // Promotion reads clone the rows before each evaluation.
-          if (result.rows[0]?.managed === true)
-            financialPolicy.isManagedWindow = row => canonicalCatalogDraftJson(row) === definition;
+            WHERE d.promotion_id=ANY($1::text[]) AND d.active`, [ids]);
+          const approvals = new Map(result.rows.map(row => [canonicalCatalogDraftJson(row.definition), row.managed]));
+          financialPolicy.validateMetadata = (row, terms) => {
+            const approved = approvals.get(canonicalCatalogDraftJson(row));
+            // NULL is a pre-existing, unmanaged definition. A missing row changed between reads.
+            if (approved !== null && approved !== true) throw new AcquisitionTermsError('acquisition_terms_not_effective');
+            validate(row, terms);
+          };
+          financialPolicy.isManagedWindow = row => approvals.get(canonicalCatalogDraftJson(row)) === true;
         }
       }
       return rows;

@@ -223,13 +223,21 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
       const parsed = catalogueSchemas.benefitInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
       if (!input.asOperator) return refused('host_binding_required');
+      const applying = parsed.data.action === 'benefit-apply';
+      let checkingReceipt = applying;
+      let confirmed = false;
       try {
-        return await input.asOperator(human.userId, db => reviewBenefit(db, context, parsed.data));
+        return await input.asOperator(human.userId, async db => {
+          const result = await reviewBenefit(db, context, parsed.data, () => { checkingReceipt = false; });
+          confirmed = applying && result.ok;
+          return result;
+        });
       } catch (error) {
-        // A lost COMMIT response needs the same review key for receipt replay.
+        // The gateway commits only after the callback returns. Keep the key
+        // for a lost COMMIT reply or an unavailable lookup of a prior receipt.
         const refusedByWriter = error instanceof Error && 'code' in error
           && (error.code === 'P0001' || error.code === '42501');
-        if (parsed.data.action === 'benefit-apply' && !refusedByWriter)
+        if (confirmed || (checkingReceipt && !refusedByWriter))
           return { ...refused('starter_dependency_unavailable'), status: 503 };
         return refused('starter_quote_refresh_required');
       }

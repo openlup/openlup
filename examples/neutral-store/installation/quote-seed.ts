@@ -86,15 +86,15 @@ export async function seedQuoteAuthority(config: StoreConfig, seed: ReturnType<t
     await connection.query(`INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,active)
       VALUES($1,$2,$3) ON CONFLICT (promotion_id) DO NOTHING`, [expected.id,expected,active]);
     const { rows } = await connection.query('SELECT definition,active FROM public.commerce_promotion_definitions WHERE promotion_id=$1 FOR SHARE', [expected.id]);
-    if (expected === definition && rows.length === 1
-      && canonicalCatalogDraftJson(rows[0]!.definition) !== canonicalCatalogDraftJson(expected)) {
+    if (expected === definition && rows.length === 1) {
       const approved = await connection.query(`SELECT public.commerce_promotion_schedule_managed(
-        d.promotion_id,d.revision,d.definition,d.active) AS managed
-        FROM public.commerce_promotion_definitions d WHERE d.promotion_id=$1
-          AND (d.definition - ARRAY['status','valid_from','valid_to'] #- '{applies_to_payload,acquisitionTerms,revision}')
-            = ($2::jsonb - ARRAY['status','valid_from','valid_to'] #- '{applies_to_payload,acquisitionTerms,revision}')`,
-      [expected.id,expected]);
-      if (approved.rows[0]?.managed === true) continue;
+        d.promotion_id,d.revision,d.definition,d.active) AS managed,
+        (d.definition - ARRAY['status','valid_from','valid_to'] #- '{applies_to_payload,acquisitionTerms,revision}')
+          = ($2::jsonb - ARRAY['status','valid_from','valid_to'] #- '{applies_to_payload,acquisitionTerms,revision}') AS same_terms
+        FROM public.commerce_promotion_definitions d WHERE d.promotion_id=$1`, [expected.id,expected]);
+      const row = approved.rows[0];
+      if (row?.managed === true && row.same_terms === true) continue;
+      if (row?.managed !== null) throw starterDiagnostic('starter_promotion_seed_conflict');
     }
     if (rows.length !== 1 || rows[0]!.active !== active
       || canonicalCatalogDraftJson(rows[0]!.definition) !== canonicalCatalogDraftJson(expected)) throw starterDiagnostic('starter_promotion_seed_conflict');

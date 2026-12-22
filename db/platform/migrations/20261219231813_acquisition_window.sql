@@ -9,7 +9,10 @@ BEGIN
   IF p_at IS NULL THEN RAISE EXCEPTION 'acquisition_terms_invalid' USING ERRCODE = '22023'; END IF;
   SELECT EXISTS(SELECT FROM public.catalog_price_setup_promotions() p WHERE p.status = 'active' AND region = ANY(p.region_availability)
     AND p.applies_to_payload ? 'acquisitionTerms') INTO configured;
-  FOR r IN SELECT * FROM public.catalog_price_setup_promotions() p
+  FOR r IN SELECT p.*, public.commerce_promotion_schedule_managed(
+      d.promotion_id,d.revision,d.definition,d.active) AS managed
+    FROM public.catalog_price_setup_promotions() p
+    JOIN public.commerce_promotion_definitions d ON d.promotion_id = p.id
     WHERE region = ANY(p.region_availability) AND p.status = 'active'
       AND (p.applies_to_payload ? 'acquisitionTerms' OR
         (p.trigger_type = 'automatic' AND p.code IS NULL AND p.discount_type = 'percentage'
@@ -17,6 +20,7 @@ BEGIN
           AND p.eligibility = '{"first_subscription_purchase":true}'::jsonb))
     ORDER BY p.valid_from, p.id
   LOOP
+    IF r.managed IS FALSE THEN RAISE EXCEPTION 'acquisition_terms_not_effective' USING ERRCODE = '55000'; END IF;
     m := public.catalog_price_setup_acquisition_metadata(r.applies_to_payload);
     IF configured AND m IS NULL THEN RAISE EXCEPTION 'acquisition_terms_invalid' USING ERRCODE = '22023'; END IF;
     IF r.trigger_type <> 'automatic' OR r.code IS NOT NULL OR r.discount_type <> 'percentage'
@@ -91,7 +95,7 @@ BEGIN
     -- Only a single, exactly approved definition may leave ordinary pricing
     -- available before start, after expiry or on explicit withdrawal.
     SELECT count(*) = 1 AND bool_and(p.applies_to_payload ? 'acquisitionTerms'
-      AND public.commerce_promotion_schedule_managed(d.promotion_id,d.revision,d.definition,d.active))
+      AND public.commerce_promotion_schedule_managed(d.promotion_id,d.revision,d.definition,d.active) IS TRUE)
       INTO configured
       FROM public.catalog_price_setup_promotions() p
       JOIN public.commerce_promotion_definitions d ON d.promotion_id = p.id

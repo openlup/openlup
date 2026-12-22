@@ -11,7 +11,8 @@ import { installedAcquisitionPredecessors } from './acquisition-predecessors.ts'
 import type { ActionContext } from './bindings.ts';
 import { createNativeQuoteService } from './quote-composition.ts';
 
-export async function reviewBenefit(db: PgQueryExecutor, context: ActionContext, input: z.infer<typeof benefitInput>) {
+export async function reviewBenefit(db: PgQueryExecutor, context: ActionContext, input: z.infer<typeof benefitInput>,
+  onMissingReceipt: () => void) {
   const { config } = context;
   const { benefit, change, sku, quantity, coupon, reviewKey } = input;
   const intro = benefit === 'intro';
@@ -29,6 +30,7 @@ export async function reviewBenefit(db: PgQueryExecutor, context: ActionContext,
   if (reviewKey) {
     const saved = await writer.replay(command, reviewKey);
     if (saved) return { ok: true as const, replayed: true, value: receipt(saved) };
+    onMissingReceipt();
   }
   // Ask the owner for the prospective definition, then price a sample without signing a checkout.
   const proposal = await writer.preview(command, '0'.repeat(64));

@@ -18429,28 +18429,28 @@
     },
     {
       "path": "db/platform/migrations/20261219231812_promotion_schedule.sql",
-      "sha256": "5e4810a70260f4e7eecc3fca04b1d9e987111bbf9f366776863d0ea25f0dc822",
+      "sha256": "12f88f00f8e3d7008d065302398b0d66ff1ac153b64dd8192c00515e6a99f744",
       "functions": [
         {
           "signature": "public.commerce_promotion_schedule_managed(text,integer,jsonb,boolean)",
           "beforeSha256": null,
-          "afterSha256": "3ac71b71646fe447e41481ebd2311fa1d9d72d1b0984de0d72a465880f550232"
+          "afterSha256": "e607c23c43f789c41c6394c5c278536e4d003acc245dd85ed94fc26539d65af6"
         },
         {
           "signature": "public.commerce_promotion_schedule(jsonb,text,text)",
           "beforeSha256": null,
-          "afterSha256": "ab1d098c06f522d1d73069155adfbd7086dfe7025e89fbf4bfd646e3ee4bcc0c"
+          "afterSha256": "9f76ae2e628687bd9ece5df80b5ba83b6f7930e643407da0112d952eb1ffc37a"
         }
       ]
     },
     {
       "path": "db/platform/migrations/20261219231813_acquisition_window.sql",
-      "sha256": "93a9995516ee7ffc93c1cc301711aa77906bdae0aa4ea455589107d7b8d2e5f1",
+      "sha256": "fffaf471b6d9f4c44d598930ae8fa0cd15b128af0e5ce13e40e08056ce299f4c",
       "functions": [
         {
           "signature": "public.catalog_price_setup_acquisition_terms(timestamptz)",
           "beforeSha256": "d17e2229c8a51c2927229fd8f5adfe3db60fd48b23479ea52af33e3424d343c7",
-          "afterSha256": "6a94c4a3d47daf45d34bd00b98296d68a37540ebe5ecf2651b2b0573f15ce9c2"
+          "afterSha256": "f75989b3bf3e5a245815b69f1a8f04b9863f28f46e36a8af1343d628ca1a827e"
         }
       ]
     }
