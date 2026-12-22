@@ -244,9 +244,9 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     } else if (!result.ok) card.message = careRefusal(result.code);
     renderCare(card);
   }
-  /** The card confirms the success of a form `inside` it, because its refresh replaces that form. */
+  /** The card shows the success of a form `inside` it, because its refresh replaces that form. */
   function formSend(card: ReturnType<typeof makeCard>, operation: Write, inside = true): FormSend {
-    return async ({ body }) => { const result = await write(card, operation, body); return !result || inside && result.ok && !raw ? null : result; };
+    return async ({ body }) => { const result = await write(card, operation, body); return !result || inside && result.ok ? null : result; };
   }
   async function write(card: ReturnType<typeof makeCard>, operation: Write, input: ActionInput) {
     if (card.pending.has(operation)) return;
@@ -276,6 +276,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     }
     const done = result.ok && confirmation(pending.operation, result.value);
     if (done) card.message = el('p', { role: 'status' }, done);
+    if (result.ok && raw) card.message = el('div', {}, card.message, el('h4', {}, context.t('response')), renderValue(result.value));
     // The buyer has moved on from a refused offer. Every other refusal is still theirs to read.
     if (!result.ok && !uncertain && (ownsInteraction() || pending.operation !== 'subscription.acceptSaveOffer')) card.message = careRefusal(result.code, pending.operation);
     if (ownsInteraction()) {
@@ -328,7 +329,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       if (offer && interaction.step === 'offer') {
         const action = offer.kind === 'reschedule' ? 'slide' : offer.kind;
         append(slot, el('p', { 'data-save-offer': '' }, context.t(labels[action]),
-          offer.kind === 'reschedule' ? ` — ${date(context, offer.newNextCycleAt.replace(/^(\d{5})-/u, '+0$1-'))}` : ''));
+          offer.kind === 'reschedule' ? ` — ${date(context, offer.newNextCycleAt)}` : ''));
         if (offer.kind === 'pause') {
           const accept = pending.get('subscription.acceptSaveOffer');
           const submittedPreset = accept?.interaction === interaction ? accept.input.pausePreset : undefined;
@@ -432,13 +433,15 @@ function savedSelection(context: PageContext, subscription: PortalSubscription &
     const result = await savedShippingAddresses();
     output.replaceChildren();
     if (!result.ok) { append(output, refusal(context, result.code)); return; }
-    const rows = result.addresses;
+    const rows = result.addresses, name = (row: typeof rows[number]) => `${row.label || row.line1} · ${row.city}`;
+    const current = rows.find(row => row.addressId === initial);
+    if (current && !showsDiagnostics(context)) pointer.textContent = `${buyerCopy.savedAddress[context.locale]} ${name(current)}`;
     if (!rows.length) { append(output, el('p', {}, context.t('savedAddressNone'))); return; }
     append(output, actionForm(context, { send, submit: 'savedAddressSelect',
       transform: values => ({ ...values, ...careTarget(subscription),
         savedUpdatedAt: rows.find(row => row.addressId === values.savedAddressId)?.updatedAt }), resultMessage: () => 'savedAddressSelected',
-      fields: [{ name: 'savedAddressId', label: 'savedAddresses', type: 'select', options: rows.map(row =>
-        ({ value: String(row.addressId), text: `${row.label || row.line1} · ${row.city}` })) },
+      fields: [{ name: 'savedAddressId', label: 'savedAddresses', type: 'select', value: initial ?? '',
+        options: rows.map(row => ({ value: String(row.addressId), text: name(row) })) },
         { name: 'reason', label: 'reason', required: false }],
     }));
   }));

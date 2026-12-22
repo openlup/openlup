@@ -7,7 +7,6 @@ import type { OrderStatus } from '@openlup/platform/commerce/contracts';
 import type { ReturnStatus } from '@openlup/platform/fulfillment/contracts';
 import type { SubscriptionRecordStatus } from '@openlup/core/subscription';
 import { safeOrder, type OrderAmount, type SimulatedOutcome } from '../shared/checkout-flow.ts';
-import type { OperationValue } from '../shared/operation-types.ts';
 import { isRecord, purchaseLabel } from '../shared/offer.ts';
 import { el, renderValue } from './dom.ts';
 
@@ -46,19 +45,12 @@ export const buyerCopy = Object.freeze({
   savedAddress: { en: 'This subscription uses one of your saved addresses.', pl: 'Ta subskrypcja używa zapisanego adresu.' },
 } satisfies Record<string, Localized>);
 export type BuyerText = keyof typeof buyerCopy;
-type InvoiceDocument = Extract<OperationValue<'account.invoice'>, { kind: 'found' }>['documents'][number];
 
-/** Labels of an order and an invoice document that the shared copy does not have. */
-const documentLabels = {
+/** Labels of an order that the shared copy does not have. */
+const orderLabels = {
   ordered: { en: 'Ordered', pl: 'Data zamówienia' },
   tax: { en: 'Tax', pl: 'Podatek' },
   total: { en: 'Total', pl: 'Razem' },
-  role: { en: 'Document type', pl: 'Rodzaj dokumentu' },
-  correction: { en: 'Correction', pl: 'Korekta' },
-  replacement: { en: 'Replacement', pl: 'Dokument zastępczy' },
-  number: { en: 'Document number', pl: 'Numer dokumentu' },
-  issuedAt: { en: 'Issued on', pl: 'Data wystawienia' },
-  createdAt: { en: 'Created on', pl: 'Data utworzenia' },
 } satisfies Record<string, Localized>;
 
 /** The fields of a saved record. A field that a form asks for has the form's label. */
@@ -223,26 +215,15 @@ export function orderView(context: PageContext, value: unknown): HTMLElement | n
   if (!isRecord(value)) return null;
   const order = safeOrder(value);
   const { createdAt } = isRecord(value.order) ? value.order : value;
-  const mode = order.mode === 'one_time' ? 'one_time' : order.mode?.startsWith('subscription') ? 'subscription' : undefined;
+  const mode = order.mode?.startsWith('one_time') ? 'one_time' : order.mode?.startsWith('subscription') ? 'subscription' : undefined;
   return fields([
     [context.t('orderRef'), order.orderRef],
-    [documentLabels.ordered[context.locale], typeof createdAt === 'string' ? dateText(context, createdAt) : undefined],
+    [orderLabels.ordered[context.locale], typeof createdAt === 'string' ? dateText(context, createdAt) : undefined],
     [context.t('status'), statusText(context, 'order', order.status)],
     [context.t('payment'), statusText(context, 'payment', value.state ?? value.attemptState)],
     [context.t('purchaseMode'), mode && purchaseLabel(mode, context.locale, order.cadenceDays)],
-    [documentLabels.tax[context.locale], order.tax && price(context, order.tax)],
-    [documentLabels.total[context.locale], order.total && price(context, order.total)],
-  ]);
-}
-
-/** What tells one invoice document from another: its type, number, date and total. */
-export function invoiceView(context: PageContext, document: InvoiceDocument): HTMLElement | null {
-  const { role, invoiceRef, providerDocumentNumber: number, issuedAt, createdAt, totalGrossMinor, currency } = document;
-  return fields([
-    [documentLabels.role[context.locale], role === 'correction' || role === 'replacement' ? documentLabels[role][context.locale] : undefined],
-    [documentLabels.number[context.locale], number && number !== invoiceRef ? number : undefined],
-    [documentLabels[issuedAt ? 'issuedAt' : 'createdAt'][context.locale], dateText(context, issuedAt ?? createdAt)],
-    [documentLabels.total[context.locale], totalGrossMinor === null ? undefined : price(context, { amountMinor: totalGrossMinor, currency })],
+    [orderLabels.tax[context.locale], order.tax && price(context, order.tax)],
+    [orderLabels.total[context.locale], order.total && price(context, order.total)],
   ]);
 }
 
@@ -252,7 +233,8 @@ export function buyerAnswer(context: PageContext, value: unknown): HTMLElement |
   if (!isRecord(value)) return null;
   const { preferences, returnRequestId, caseRef } = value;
   if (Array.isArray(preferences)) return preferences.length ? el('div', {}, ...preferences.filter(isRecord).map(item => recordView(context, item))) : null;
-  const saved = [value.preference, value.review].find(isRecord);
+  // A read answers with the saved record inside, and a review that was just sent is the answer itself.
+  const saved = value.reviewRef ? value : [value.preference, value.review].find(isRecord);
   if (saved) return recordView(context, saved);
   if (isRecord(value.payment) && isRecord(value.addresses)) return recordView(context, { ...value.payment, ...value.addresses });
   return safeOrder(value).orderRef === undefined ? recordView(context, { returnRequestId, caseRef }) : orderView(context, value);

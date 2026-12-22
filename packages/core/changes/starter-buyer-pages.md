@@ -4,9 +4,9 @@ audience: npm
 ---
 The starter's buyer pages no longer show developer output. After an action, a
 buyer sees a short localized message instead of "Observed response" and raw
-fields. Orders, invoices, saved addresses, billing profiles and preferences show
-labels, formatted money, localized dates and statuses in the buyer's language. A
-database with a nondefault `DateStyle` keeps its own date text. A subscription
+fields. Orders, the buyer of an invoice, saved addresses, billing profiles and
+preferences show labels, formatted money, localized dates and statuses in the
+buyer's language. A database with a nondefault `DateStyle` keeps its own date text. A subscription
 shows its charge date apart from its next cycle or pause. The named limit panels
 and their inert buttons stay on the limits page. An order's invoice history now
 offers the download, so a buyer no longer types a document reference. Refusal

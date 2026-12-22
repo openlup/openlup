@@ -931,6 +931,8 @@ An operator form turns only its buttons off.
 To show another field of a saved record, add its label to `labels`. The test
 `test/buyer-pages.test.ts` fails for a new field without a label until you add
 one or name the field in its `omittedFields` list.
+It also checks each sample answer against the host's response schema in
+`shared/operation-types.ts`, so keep the samples complete when a schema changes.
 `buyerStatuses` holds the text of each order, payment, subscription, invoice,
 return, parcel and review status. A status without text shows as unknown, except a parcel status,
 which keeps the host's word. `readDate` in `shared/locales.ts`

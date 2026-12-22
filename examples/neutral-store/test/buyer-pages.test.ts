@@ -4,7 +4,8 @@ import { configurations } from '../owned/store.config.ts';
 import { copy } from '../owned/copy.ts';
 import { fragments } from '../owned/fragments.ts';
 import { assertConfig } from '../shared/config.ts';
-import type { Locale } from '../shared/locales.ts';
+import { localTime, type Locale } from '../shared/locales.ts';
+import { managedOperations } from '../shared/operation-types.ts';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { ORDER_STATUSES } from '@openlup/platform/commerce';
@@ -74,52 +75,94 @@ const subscriptionId = '00000000-0000-4000-8000-0000000000a5', attemptRef = '000
 const correctionRef = '00000000-0000-4000-8000-0000000000a7';
 const store = Object.values(configurations)[0]!;
 const currency = store.market.currency, total = { amountMinor: 12345, currency };
+const clientId = '00000000-0000-4000-8000-0000000000a8', caseRef = 'acquisition-case:00000000-0000-4000-8000-0000000000a9';
+const review = { contractVersion: 'commerce.order-review.v1', reviewRef: 'order-review:00000000-0000-4000-8000-0000000000aa', rating: 4, comment: 'Good', moderation: 'pending', createdAt: '2030-01-06T12:00:00Z' };
+/** A subscription as the account read sends it, before a test changes some of its fields. */
+const plainRow = { subscriptionId, nextCycleAt: null, editCutoffAt: null, shippingSavedAddressId: null, blocker: null, pause: null, winback: null, chargeAt: null, nextCharge: null,
+  promisedArrival: { available: false }, action: null, payment: { healthState: 'healthy', unattendedChargeAuthorizedAt: null, stockWaitState: null }, deliveryAlignment: null, effectiveAddress: null, saveOfferGeneration: null };
+const blockedAction = { subscriptionId, orderId: null, blockedReason: 'payment_blocked', failureCause: 'method_dead', recoveryEligible: false, dueAt: null, nextRetryAt: null };
+const invoiceHistory = { kind: 'found', accountRef: 'account-1', orderId: orderRef,
+  documents: [{ documentRef, invoiceRef: 'INV-1', parentDocumentRef: null, role: 'original', status: 'issued', issuedAt: '2030-01-03 12:00:00+00', clearance: null,
+    documentKind: null, artifact: 'invoice', providerDocumentNumber: null, totalGrossMinor: 12345, currency, emailState: 'pending',
+    isCurrent: false, createdAt: '2030-01-02T12:00:00Z', downloadAvailable: true }],
+  buyerSnapshot: { name: 'Ada Buyer', email: 'buyer@example.test', taxId: null, companyName: null, source: 'legacy_x',
+    addressSource: 'legacy_y', ordererProfileId: null, billingAddressId: null, legacyFallback: true, address: { line1: 'Example Street 1', postalCode: '00-001', city: 'Exampletown', country: store.market.country } } };
 const answers: Record<string, unknown> = {
-  'account.read': { profile: { clientId: 'client-1', email: 'buyer@example.test', firstName: 'Ada', lastName: 'Buyer', phone: null, lifecycleStage: 'customer' },
-    accountEvents: [{ eventType: 'customer.invoice_correction_requested', entityId: documentRef, eventId: correctionRef }], subscriptionControl: null, renewal: { subscriptions: [{ subscriptionId, status: 'paused', nextCycleAt: null, editCutoffAt: null,
-      blocker: null, action: { blockedReason: 'payment_blocked', failureCause: 'method_dead' }, payment: { healthState: 'blocked' },
+  'account.read': { profile: { clientId, email: 'buyer@example.test', firstName: 'Ada', lastName: 'Buyer', phone: null, lifecycleStage: 'customer' }, subscriptionControl: null, subscriptionEditors: [],
+    fullProjection: { ok: false, code: 'starter_account_projection_binding_required' },
+    accountEvents: [{ eventType: 'customer.invoice_correction_requested', entityType: 'invoice', entityId: documentRef, eventId: correctionRef, occurredAt: '2030-01-04T12:00:00Z' }],
+    renewal: { subscriptions: [{ ...plainRow, status: 'paused', action: blockedAction, payment: { ...plainRow.payment, healthState: 'blocked' },
       nextCharge: { source: 'frozen_obligation', currency, amountMinor: 12345, chargeAt: '2030-01-09T12:00:00Z' },
       pause: { pausePreset: '1_month', pauseStartedAt: '2030-01-01T12:00:00Z', pauseEndsAt: '2030-02-01T12:00:00Z' },
-      winback: { status: 'refused', refusal: 'consent_missing' } }] } },
+      winback: { subscription_id: subscriptionId, status: 'refused', refusal: 'consent_missing', delivery_reference: null } }] } },
   'account.orders': { orders: [{ orderId: orderRef, status: 'failed', total, createdAt: '2030-01-02T12:00:00Z', recoverableCheckout: false,
-    refunds: [{ status: 'pending', amountMinor: 500, currency, positions: [] }] }] },
+    refunds: [{ status: 'pending', amountMinor: 500, currency, positions: [{ sourceOrdinal: 0, lineKey: 'line-1', quantity: 1, amountMinor: 500, vatRateBps: 0, netDeltaMinor: -500, taxDeltaMinor: 0 }] }] }] },
   'account.orderDetail': { order: { orderId: orderRef, orderRef, status: 'paid', total, createdAt: '2030-01-02T12:00:00Z', recoverableCheckout: false,
     lines: [{ lineId: 'line-1', skuId: null, title: 'Item', quantity: 1, unitPrice: total, total }], fulfillment: { fulfillmentOrderId: null, status: 'label_created',
       trackingNumber: 'TRACK-1', trackingTimeline: [{ eventType: 'handed_over', label: 'handed over', occurredAt: '2030-01-05T12:00:00Z' }] } } },
-  'account.addresses': { addresses: [{ addressId, kind: 'shipping', label: 'Home', recipientName: 'Ada Buyer', line1: 'Example Street 1',
-    postalCode: '00-001', city: 'Exampletown', country: store.market.country, isDefault: false, createdAt: '2030-01-01T12:00:00Z', updatedAt: '2030-01-01T12:00:00Z' }] },
-  'account.billing': { ordererProfiles: [{ profileId, fullName: 'Ada Buyer', email: 'buyer@example.test', companyIdentitySource: 'registry_x' }] },
-  'account.paymentPreference': { preferences: [{ scope: 'any', methodKind: 'demo-card', lastSelectedAt: '2030-01-01T12:00:00Z' }] },
-  'account.deliveryPreference': { preferences: [] },
-  'account.defaults': { version: 'commerce.customer_defaults_snapshot.v1', clientId: 'client-1',
+  'account.profile': { contractVersion: 'customer.self_service.v1', profile: { clientId, email: 'buyer@example.test', firstName: 'Ada', lastName: 'Buyer', phone: null, lifecycleStage: 'customer' } },
+  'account.addresses': { contractVersion: 'customer.addresses.v1', ordererProfiles: [], billingProfilesAvailable: true, addresses: [{ addressId, kind: 'shipping', label: 'Home', recipientName: 'Ada Buyer',
+    contactPhone: null, companyName: null, taxId: null, line1: 'Example Street 1', line2: null, postalCode: '00-001', city: 'Exampletown', country: store.market.country, isDefault: false,
+    deliveryNotes: null, courierInstructions: null, lastUsedAt: null, createdAt: '2030-01-01T12:00:00Z', updatedAt: '2030-01-01T12:00:00Z' }] },
+  'account.billing': { contractVersion: 'customer.billing.v1', ordererProfiles: [{ profileId, label: null, fullName: 'Ada Buyer', email: 'buyer@example.test', phone: null, companyName: null, taxId: null,
+    companyIdentitySource: 'registry_x', isDefault: false, createdAt: '2030-01-01T12:00:00Z', updatedAt: '2030-01-01T12:00:00Z' }] },
+  'account.paymentPreference': ({ action }: { action?: string }) => { const preference = { scope: 'any', methodKind: 'demo-card', lastSelectedAt: '2030-01-01T12:00:00Z' }; return action === 'save' ? { preference } : { preferences: [preference] }; },
+  'account.deliveryPreference': ({ action }: { action?: string }) => action === 'save' ? { preference: { scope: 'any', deliveryKind: 'courier', providerKind: 'demo-warehouse', carrierKind: 'demo-carrier',
+    carrierCode: 'demo', serviceCode: 'demo-standard', pickupPoint: null, lastSelectedAt: '2030-01-01T12:00:00Z' } } : { preferences: [] },
+  'account.defaults': { version: 'commerce.customer_defaults_snapshot.v1', clientId,
     payment: { available: true, scope: 'any', methodKind: 'demo-card', source: 'customer_payment_preferences', applied: false },
     addresses: { hasDefaultShippingAddress: true, defaultShippingAddressId: addressId, hasDefaultBillingAddress: false, defaultBillingAddressId: null,
       hasDefaultOrdererProfile: false, defaultOrdererProfileId: null, hasDeliveryNotes: false, hasCourierInstructions: false, source: 'customer_address_profiles', applied: false },
     redactedFields: ['contact'] },
   'account.support': { next: null, requests: [{ kind: 'export', requestId: addressId, entityId: null, status: 'pending', actor: 'customer', requestedAt: '2030-01-04T12:00:00Z' }] },
-  'account.consent': { marketingNewsletter: { state: 'unknown' } },
-  'account.invoice': { kind: 'found', accountRef: 'account-1', orderId: orderRef,
-    documents: [{ documentRef, invoiceRef: 'INV-1', parentDocumentRef: null, role: 'original', status: 'issued', issuedAt: '2030-01-03 12:00:00+00', clearance: null,
-      documentKind: null, artifact: 'invoice', providerDocumentNumber: null, totalGrossMinor: 12345, currency, emailState: 'pending',
-      isCurrent: false, createdAt: '2030-01-02T12:00:00Z', downloadAvailable: true }],
-    buyerSnapshot: { name: 'Ada Buyer', email: 'buyer@example.test', taxId: null, companyName: null, source: 'legacy_x',
-      addressSource: 'legacy_y', ordererProfileId: null, billingAddressId: null, legacyFallback: true, address: { line1: 'Example Street 1', postalCode: '00-001', city: 'Exampletown', country: store.market.country } } },
-  'review.read': { review: { rating: 4, comment: 'Good', reviewId: 'review-1' }, media: [] },
-  'review.submit': { reviewRef: 'review-1', state: 'recorded' },
+  'account.consent': { contractVersion: 'customer.communication_preferences.v1', contact: null,
+    marketingNewsletter: { purpose: 'marketing_newsletter', state: 'unknown', granted: false, source: null, reason: null, capturedAt: null, updatedAt: null } },
+  'account.invoice': ({ documentRef: one }: { documentRef?: string }) => one !== undefined ? { contentType: 'text/plain', fileName: 'INV-1.txt', base64: 'QQ==' } : invoiceHistory,
+  'account.invoiceCorrection': { contractVersion: 'customer.billing.v1', eventId: correctionRef },
+  'review.read': { review, media: [] },
+  'review.submit': { ...review, rating: 5, comment: 'Better' },
   'auth.request': { accepted: true },
   'auth.signOut': { signedOut: true },
   'unsubscribe.apply': { applied: true, permissionRef: 'permission-1' },
-  'acquisition.submit': { caseRef: 'case-1' }, 'partners.submit': { caseRef: 'case-1' },
+  'acquisition.submit': { caseRef }, 'partners.submit': { caseRef },
   'return.request': { returnRequestId: documentRef, status: 'requested', replayed: false },
-  'checkout.read': { orderRef, status: 'pending_payment' },
-  'checkout.payment': { orderRef, attemptRef, state: 'indeterminate', methodKey: 'primary', paymentBlocked: false },
+  'checkout.read': { orderRef, status: 'pending_payment', total },
+  'checkout.payment': { orderRef, attemptRef, state: 'indeterminate', methodKey: 'primary', paymentBlocked: false, canTokenPay: false, continuationAvailable: false, canInlineRetry: false },
 };
+/** What the host answers after a change of a subscription. */
+const changedAddress = { outcome: 'applied_from_next_parcel', appliesFrom: 'next_parcel', futureDestinationId: addressId, replayed: false,
+  currentParcel: { outcome: 'skipped', reason: null, orderId: null, shipmentId: null, destinationId: null } };
+const changedSelection = { status: 'applied', subscriptionId, shippingAddressId: addressId, subscriptionStatus: 'active', nextCycleAt: null, templateVersion: 1, eventId: correctionRef };
+const changedCycle = { outcome: 'applied', actorId: clientId, idempotencyKey: 'key-1', commandFingerprint: 'c'.repeat(64), subscriptionId, originalState: 'active', nextCycleAt: null, revision: 'r1', eventId: correctionRef };
 
 const settle = async () => { for (let turn = 0; turn < 30; turn++) await new Promise(resolve => setImmediate(resolve)); };
 
+/** What is wrong with an answer that the host would refuse to send, and `undefined` for a good one. */
+function answerProblem(operation: string, value: unknown, input: Record<string, unknown> = {}): string | undefined {
+  type Contract = { wire: { safeParse(value: unknown): { success: boolean; error?: Error } }; select?: (input: Record<string, unknown>) => Contract['wire'] };
+  const contract = (managedOperations as unknown as Record<string, Contract>)[operation];
+  if (!contract) return `${operation}: the host has no such operation`;
+  const { success, error } = (contract.select?.(input) ?? contract.wire).safeParse(JSON.parse(JSON.stringify(value)));
+  return success ? undefined : `${operation}: ${error?.message}`;
+}
+/** An answer that a test gives to a view itself, checked like one that a page fetches. */
+function hostAnswer<Value>(operation: string, value: Value, input?: Record<string, unknown>): Value {
+  assert.equal(answerProblem(operation, value, input), undefined);
+  return value;
+}
+
+/** A store page host. Each answer has to satisfy the response schema of its operation, or the test fails. */
 function install(t: TestContext, changed: Record<string, unknown> = {}) {
   const remembered = new Map([[`neutral-store:purchase:v2:${store.id}`, JSON.stringify({ orderRef })]]);
   const listeners = { addEventListener() {}, removeEventListener() {} };
+  const problems: string[] = [];
+  const check = async (operation: string, input: Record<string, unknown>, response: Response) => {
+    const body = await response.clone().json() as { ok: boolean; value?: unknown };
+    const problem = body.ok ? answerProblem(operation, body.value, input) : undefined;
+    if (problem) problems.push(problem);
+    return response;
+  };
+  t.after(() => assert.deepEqual([...new Set(problems)], [], 'a fixture has a shape that the host never sends'));
   const globals: Record<string, unknown> = {
     Node: FakeNode,
     document: { createElement: (tag: string) => new FakeNode(tag), createTextNode: textNode, querySelector: () => null, activeElement: null,
@@ -128,12 +171,13 @@ function install(t: TestContext, changed: Record<string, unknown> = {}) {
     location: { pathname: '/', search: '', hash: '', origin: 'http://127.0.0.1' }, history: { replaceState() {} },
     sessionStorage: { getItem: (key: string) => remembered.get(key) ?? null, setItem() {}, removeItem() {} },
     fetch: async (url: string, init?: { body?: string }) => {
-      const operation = decodeURIComponent(String(url)).split('/').at(-1)!;
+      const operation = decodeURIComponent(String(url)).split('/').at(-1)!, input = JSON.parse(init?.body ?? '{}') as Record<string, unknown>;
       const answer = Object.hasOwn(changed, operation) ? changed[operation] : undefined;
-      if (typeof answer === 'function') return answer(JSON.parse(init?.body ?? '{}')) as Promise<Response>;
-      const value = Object.hasOwn(changed, operation) ? changed[operation] : answers[operation];
-      if (value instanceof Promise) return value as Promise<Response>;
-      return Response.json(value ? { ok: true, value } : { ok: false, code: 'starter_example_refused', issues: [{ path: 'email', code: 'raw_issue_code' }] });
+      if (typeof answer === 'function') return check(operation, input, await (answer(input) as Promise<Response>));
+      const known = answers[operation], stored = typeof known === 'function' ? known(input) as unknown : known;
+      const value = Object.hasOwn(changed, operation) ? changed[operation] : stored;
+      if (value instanceof Promise) return check(operation, input, await (value as Promise<Response>));
+      return check(operation, input, Response.json(value ? { ok: true, value } : { ok: false, code: 'starter_example_refused', issues: [{ path: 'email', code: 'raw_issue_code' }] }));
     },
   };
   for (const [name, value] of Object.entries(globals)) {
@@ -218,7 +262,7 @@ for (const locale of store.market.locales) {
       assert.ok(!lines.includes(copy[locale].limits), `${page}: limits panel`);
       assert.doesNotMatch(value, /starter_[a-z_]+|host_binding_required|raw_issue_code|12345/u, page);
       assert.deepEqual(rawKeys.filter(key => lines.includes(key)), [], page);
-      for (const internal of [...(page === 'support' || page === 'account' ? [] : [addressId]), profileId, attemptRef, 'client-1', 'account-1', 'review-1', 'permission-1',
+      for (const internal of [...(page === 'support' || page === 'account' ? [] : [addressId]), profileId, attemptRef, clientId, 'account-1', review.reviewRef, 'permission-1',
         'demo-card', 'legacy_x', 'method_dead', 'consent_missing', '1_month'])
         assert.ok(!value.includes(internal), `${page}: ${internal}`);
       assert.equal(nodes[page]!.all().filter(node => node.className === 'refused-action').length, 0, `${page}: inert buttons`);
@@ -246,18 +290,17 @@ for (const locale of store.market.locales) {
     assert.ok(plain('preferences').includes(copy[locale].preferenceCard), 'the saved method has its label');
     assert.ok(plain('preferences').includes(pl ? 'Nic jeszcze nie zapisano.' : 'Nothing is saved yet.'));
     assert.match(plain('invoices'), new RegExp(`INV-1\\s+·\\s+${pl ? 'Wystawiona' : 'Issued'}`, 'u'));
-    assert.ok(plain('invoices').includes(`${pl ? 'Data wystawienia' : 'Issued on'}\n${on('2030-01-03')}`), 'the invoice has its date');
     assert.ok(plain('invoices').includes(correctionRef), 'a correction request keeps its reference');
-    assert.ok(plain('invoices').split(pl ? 'Data wystawienia' : 'Issued on')[1]!.includes(amount), 'the invoice has its total');
     assert.ok(plain('invoices').includes('Example Street 1, 00-001 Exampletown, ' + store.market.country));
     assert.ok(plain('completion').split('\n').includes(orderRef), 'the buyer keeps the order reference');
     assert.ok(nodes.completion!.all().some(node => node.getAttribute('data-payment-attempt') === attemptRef));
     assert.ok(plain('returns').includes(documentRef), 'the page asks the buyer to keep the return reference');
     // The host sends a code, and none at all for an unknown address or a repeated request.
     assert.match(plain('auth'), pl ? /Sprawdź, czy w skrzynce jest kod logowania\. Jeśli go nie ma/u : /Check your email for a sign-in code\. If none arrives/u);
-    for (const page of ['acquisition', 'partners']) assert.ok(plain(page).split('\n').includes('case-1'), `${page}: case reference`);
+    for (const page of ['acquisition', 'partners']) assert.ok(plain(page).split('\n').includes(caseRef), `${page}: case reference`);
     assert.match(plain('review'), pl ? /Dziękujemy za opinię/u : /Thank you for your review/u);
-    assert.ok(plain('review').includes(pl ? 'Ocena\n4\nKomentarz\nGood' : 'Rating\n4\nComment\nGood'), 'the saved review has its labels');
+    assert.ok(plain('review').includes(pl ? 'Ocena\n5\nKomentarz\nBetter' : 'Rating\n5\nComment\nBetter'), 'the page shows the review that was just saved');
+    assert.ok(!plain('review').includes('Good') && !plain('review').includes(pl ? 'Nic jeszcze nie zapisano.' : 'Nothing is saved yet.'), 'the earlier answer is gone');
     assert.ok(plain('completion').includes(copy[locale].sandboxOnly), 'the page says that the payment is a sandbox payment');
   });
 }
@@ -292,9 +335,12 @@ test('a payment attempt that no page state names still says what happened', asyn
     const context = { config: store, locale: store.market.defaultLocale, route: { key: 'completion' }, t: (name: keyof typeof copy[Locale]) => copy[store.market.defaultLocale][name] } as never;
     return (orderView(context, value) as unknown as FakeNode).all().filter(node => node.tagName === 'DD').map(node => node.textContent);
   };
-  assert.deepEqual(page({ orderRef, attemptRef, state: 'expired' }), [orderRef, { en: 'Expired', pl: 'Wygasła' }[store.market.defaultLocale]]);
+  assert.deepEqual(page(hostAnswer('checkout.payment', { orderRef, attemptRef, state: 'expired', paymentBlocked: false, readerAuthority: 'customer' }, { action: 'inspect' })), [orderRef, { en: 'Expired', pl: 'Wygasła' }[store.market.defaultLocale]]);
   // The terms and the date of an order that a recovery answer carries stay on the page.
-  assert.equal(page({ orderRef, order: { mode: 'subscription_initial', cadenceDays: 28, createdAt: '2030-01-02T12:00:00Z', total } }).length, 4);
+  const order = { orderId: orderRef, orderRef, orderNumber: '1', clientId, paymentIntentId: null, mode: 'subscription_cycle', cadenceDays: 28, createdAt: '2030-01-02T12:00:00Z', total };
+  assert.equal(page(hostAnswer('checkout.recovery', { originalOrderRef: orderRef, latestOrderRef: orderRef, recoverable: true, order }, { action: 'inspect' })).length, 4);
+  // The host names an order without a subscription `one_time_order`.
+  assert.equal(page(hostAnswer('checkout.read', { orderRef, status: 'pending_payment', total, mode: 'one_time_order' })).length, 4);
 });
 
 /** The values one `CHECK (column IN (...))` of the installed platform schema admits. */
@@ -338,8 +384,8 @@ test('no buyer URL turns diagnostics on', async t => {
 test('a refusal keeps its codes on buyer pages without diagnostics', async t => {
   let submitted = false;
   install(t, {
-    'checkout.read': { orderRef, status: 'pending_payment', total, sandboxPayment: true },
-    'checkout.payment': { orderRef, attemptRef: null, state: null, methodKey: null, paymentBlocked: false },
+    'checkout.read': { orderRef, status: 'pending_payment', total },
+    'checkout.payment': { orderRef, attemptRef: null, state: null, methodKey: null, paymentBlocked: false, canTokenPay: false, continuationAvailable: false, canInlineRetry: false },
     get 'payment.simulate'() { submitted = true; return Promise.resolve(Response.json({ ok: false, code: 'payment_simulator_attempt_unresolved' })); },
   });
   const { completionPage } = await import('../client/pages/checkout.ts');
@@ -375,15 +421,14 @@ const within = (page: FakeNode, attribute: string, value?: string) => page.all()
 const formOf = (page: FakeNode, submit: string) => page.all().find(node => node.tagName === 'FORM' && node.all().some(item => item.getAttribute('type') === 'submit' && item.textContent === submit))!;
 /** What the live regions still on the page say. */
 const announced = (page: FakeNode) => page.all().filter(node => node.getAttribute('role') === 'status').map(node => node.textContent.trim()).filter(Boolean);
-const liveRow = { subscriptionId, status: 'active', nextCycleAt: '2099-01-20T12:00:00Z', editCutoffAt: '2099-01-10T12:00:00Z', cadenceDays: 28,
-  blocker: null, action: null, payment: { healthState: 'healthy' }, nextCharge: null, pause: null, winback: null };
+const liveRow = { ...plainRow, status: 'active', nextCycleAt: '2099-01-20T12:00:00Z', editCutoffAt: '2099-01-10T12:00:00Z', cadenceDays: 28 };
 const accountWith = (subscriptions: unknown[]) => ({ ...answers['account.read'] as object, accountEvents: [], renewal: { subscriptions } });
 
 for (const locale of store.market.locales) {
   const pl = (locale as string) === 'pl', done = pl ? 'Gotowe.' : 'Done.';
 
   test(`${locale}: a saved form that its own answer replaces leaves its confirmation on the page`, async t => {
-    const changed: Record<string, unknown> = { 'account.profile': { profile: (answers['account.read'] as { profile: unknown }).profile } };
+    const changed: Record<string, unknown> = {};
     install(t, changed);
     const { accountPreferences, billingProfiles, profileEditor } = await import('../client/pages/account-views.ts');
     const { readAccountData } = await import('../shared/account-client.ts');
@@ -414,10 +459,8 @@ for (const locale of store.market.locales) {
   });
 
   test(`${locale}: a subscription card confirms a change after its forms are drawn again`, async t => {
-    const applied = { subscriptionId, outcome: 'applied', eventId: correctionRef };
-    const changed: Record<string, unknown> = { 'account.read': accountWith([liveRow]), 'subscription.command': applied,
-      'subscription.savedAddress': { subscriptionId, status: 'applied', eventId: correctionRef },
-      'subscription.address': { outcome: 'applied_from_next_parcel', appliesFrom: 'next_parcel', replayed: false } };
+    const changed: Record<string, unknown> = { 'account.read': accountWith([liveRow]), 'subscription.command': changedCycle,
+      'subscription.savedAddress': changedSelection, 'subscription.address': changedAddress };
     install(t, changed);
     const { subscriptionPortal } = await import('../client/pages/account.ts');
     const { readAccountData } = await import('../shared/account-client.ts');
@@ -461,12 +504,12 @@ for (const locale of store.market.locales) {
       return section.all().find(node => node.getAttribute('aria-label') === copy[locale].carePayment)?.children.map(node => node.textContent);
     };
     const link = `sub=${subscriptionId}&sekcja=payments`, title = copy[locale].carePayment;
-    assert.deepEqual(await payment({ payment: { healthState: 'method_missing' } }, link),
+    assert.deepEqual(await payment({ payment: { ...plainRow.payment, healthState: 'method_missing' } }, link),
       [title, pl ? 'Sprawdź metodę płatności przed kontynuowaniem.' : 'Check your payment method before continuing.']);
     assert.deepEqual(await payment({}, link), [title, pl ? 'Metoda płatności jest gotowa do następnego odnowienia.' : 'Your payment method is ready for the next renewal.']);
-    assert.deepEqual(await payment({ action: { blockedReason: 'payment_failed' } }, ''),
+    assert.deepEqual(await payment({ action: { ...blockedAction, blockedReason: 'payment_failed' } }, ''),
       [title, pl ? 'Ostatnia płatność za odnowienie nie powiodła się.' : 'The last renewal payment did not go through.']);
-    assert.deepEqual(await payment({ action: { blockedReason: 'payment_expired' } }, ''),
+    assert.deepEqual(await payment({ action: { ...blockedAction, blockedReason: 'payment_expired' } }, ''),
       [title, pl ? 'Odnów zapisaną metodę płatności przed wznowieniem.' : 'Renew your saved payment method before continuing.']);
     assert.equal(await payment({}, 'sekcja=payments'), undefined, 'the link names one subscription');
     const none = [title, pl ? 'Ta subskrypcja nie ma zaplanowanej płatności za odnowienie.' : 'No renewal payment is scheduled for this subscription.'];
@@ -479,15 +522,35 @@ for (const locale of store.market.locales) {
     for (const status of SUBSCRIPTION_RECORD_STATUSES) for (const nextCycleAt of [liveRow.nextCycleAt, null])
       for (const source of [null, 'retained_terms', 'frozen_claim', 'frozen_obligation']) for (const blockedReason of [null, 'payment_failed', 'payment_blocked', 'payment_expired'] as const)
         for (const healthState of ['healthy', 'method_missing'] as const) {
-          const text = (await payment({ status, nextCycleAt, payment: { healthState }, action: blockedReason && { blockedReason },
+          const text = (await payment({ status, nextCycleAt, payment: { ...plainRow.payment, healthState }, action: blockedReason && { ...blockedAction, blockedReason },
             nextCharge: source && { source, currency, amountMinor: 12345, chargeAt: null } }, link))![1];
           const live = ['active', 'paused'].includes(status), ready = status === 'active' && nextCycleAt ? method[healthState] : '';
           const started = source === 'frozen_obligation' ? pending : source === 'frozen_claim' ? preparing : '';
           assert.equal(text, blockedReason && (live || blockedReason === 'payment_failed') ? reasons[blockedReason]
             : [started, ready].filter(Boolean).join(' ') || none[1], [status, nextCycleAt, source, blockedReason, healthState].join(' '));
         }
-    const retry = await payment({ action: { blockedReason: 'payment_failed', nextRetryAt: '2030-01-09T12:00:00Z' } }, '');
+    const retry = await payment({ action: { ...blockedAction, blockedReason: 'payment_failed', nextRetryAt: '2030-01-09T12:00:00Z' } }, '');
     assert.match(retry!.at(-1)!, pl ? /^Następna próba płatności: 9 stycznia 2030$/u : /^Next payment attempt: (?:January 9|9 January),? 2030$/u);
+  });
+
+  test(`${locale}: the address choice names the saved address that the subscription uses now`, async t => {
+    const book = answers['account.addresses'] as { addresses: object[] }, changed: Record<string, unknown> = {
+      'account.addresses': { ...book, addresses: [book.addresses[0]!, { ...book.addresses[0]!, addressId: profileId, label: 'Office' }] } };
+    install(t, changed);
+    const { subscriptionPortal } = await import('../client/pages/account.ts');
+    const { readAccountData } = await import('../shared/account-client.ts');
+    for (const [used, name] of [[profileId, 'Office'], [addressId, 'Home'], [documentRef, '']] as const) {
+      changed['account.read'] = accountWith([{ ...liveRow, shippingSavedAddressId: used }]);
+      const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account' }), readAccountData()));
+      await settle();
+      section.all().find(node => node.tagName === 'BUTTON' && node.textContent === copy[locale].savedAddressLoad)!.fire('click');
+      await settle();
+      const options = section.all().filter(node => node.tagName === 'OPTION' && node.parent!.getAttribute('name') === 'savedAddressId');
+      assert.equal(options.length, 2);
+      assert.deepEqual(options.filter(node => node.hasAttribute('selected')).map(node => node.getAttribute('value')), name ? [used] : []);
+      const text = pl ? 'Ta subskrypcja używa zapisanego adresu.' : 'This subscription uses one of your saved addresses.';
+      assert.equal(within(section, 'data-saved-address-pointer').textContent, name ? `${text} ${name} · Exampletown` : text, 'an address that is no longer saved has no name');
+    }
   });
 
   test(`${locale}: an empty order or request list says so`, async t => {
@@ -503,25 +566,19 @@ for (const locale of store.market.locales) {
     assert.deepEqual(announced(requests), [pl ? 'Nie masz tu jeszcze zgłoszeń.' : 'You have no requests here yet.']);
   });
 
-  test(`${locale}: an invoice keeps an ambiguous database date, and a correction shows its reference at once`, async t => {
-    const history = answers['account.invoice'] as { documents: object[] };
-    for (const issuedAt of ['03/04/2030 12:00:00 UTC', '01/02/2030 12:00:00 UTC', '03.04.2030 12:00:00 UTC']) {
-      await t.test(issuedAt, async t => {
-        install(t, { 'account.read': accountWith([]), 'account.invoiceCorrection': { contractVersion: 'customer.billing.v1', eventId: correctionRef },
-          'account.invoice': { ...history, documents: [{ ...history.documents[0], issuedAt, isCurrent: true }] } });
-        const { invoicesPage } = await import('../client/pages/account.ts');
-        const page = show(invoicesPage(pageContext({ config: store, locale, key: 'invoices' })));
-        await settle();
-        formOf(page, copy[locale].read).fire('submit');
-        await settle();
-        assert.ok(page.all().some(node => node.tagName === 'DD' && node.textContent === issuedAt), 'the database text is unchanged');
-        const form = formOf(page, copy[locale].save);
-        form.fire('submit');
-        await settle();
-        const [receipt] = announced(form);
-        assert.ok(receipt?.includes(copy[locale].correctionRecorded) && receipt.includes(correctionRef), receipt);
-      });
-    }
+  test(`${locale}: an invoice correction shows its reference at once`, async t => {
+    const history = invoiceHistory;
+    install(t, { 'account.read': accountWith([]), 'account.invoice': { ...history, documents: [{ ...history.documents[0], isCurrent: true }] } });
+    const { invoicesPage } = await import('../client/pages/account.ts');
+    const page = show(invoicesPage(pageContext({ config: store, locale, key: 'invoices' })));
+    await settle();
+    formOf(page, copy[locale].read).fire('submit');
+    await settle();
+    const form = formOf(page, copy[locale].save);
+    form.fire('submit');
+    await settle();
+    const [receipt] = announced(form);
+    assert.ok(receipt?.includes(copy[locale].correctionRecorded) && receipt.includes(correctionRef), receipt);
   });
 }
 
@@ -561,7 +618,7 @@ for (const locale of store.market.locales) {
       const edit = () => formOf(list ? within(section, list === 'addresses' ? 'data-saved-address' : 'data-billing-profile') : section, copy[locale].save);
       const input = (form: FakeNode) => form.all().find(node => node.getAttribute('name') === name)!;
       const button = (form: FakeNode) => form.all().find(node => node.getAttribute('type') === 'submit')!;
-      const answer = (text: string) => list ? { [list]: [{ ...(answers[operation] as Record<string, object[]>)[list]![0]!, [name]: text }] } : { profile: { ...profile, [name]: text } };
+      const answer = (text: string) => list ? { ...answers[operation] as object, [list]: [{ ...(answers[operation] as Record<string, object[]>)[list]![0]!, [name]: text }] } : { ...answers['account.profile'] as object, profile: { ...profile, [name]: text } };
       const outside = Object.assign(new FakeNode('a'), { root: true });
       for (const end of ['refuse', 'lose', 'answer'] as const) {
         const calls = held(), form = edit(), start = from === 'submit' ? button(form) : from === 'field' ? input(form) : from === 'elsewhere' ? outside : dom.body;
@@ -605,7 +662,7 @@ for (const locale of store.market.locales) {
   });
 
   test(`${locale}: orders and invoices run one request at a time`, async t => {
-    const orders = held(), invoices = held(), correction = held(), account = held(), history = answers['account.invoice'] as { documents: object[] };
+    const orders = held(), invoices = held(), correction = held(), account = held(), history = invoiceHistory;
     const order = (answers['account.orders'] as { orders: object[] }).orders[0]!;
     const found = (invoiceRef: string) => ({ ...history, documents: [{ ...history.documents[0], invoiceRef, isCurrent: true }] });
     install(t, { 'account.orders': orders.send, 'account.invoice': invoices.send, 'account.invoiceCorrection': correction.send, 'account.read': account.send });
@@ -679,7 +736,7 @@ for (const locale of store.market.locales) {
       assert.ok(!section.all().find(node => node.textContent === copy[locale].careRead)!.off, 'the buyer can still read the account again');
       changed['account.read'] = accountWith([{ ...liveRow, editCutoffAt: '2099-01-11T12:00:00Z' }, { ...liveRow, subscriptionId: second }]);
       const [call] = address.calls.splice(0);
-      if (end === 'refuse') call!.refuse(); else call!.answer({ outcome: 'applied_from_next_parcel', appliesFrom: 'next_parcel', replayed: false });
+      if (end === 'refuse') call!.refuse(); else call!.answer(changedAddress);
       await settle();
       assert.ok(card.textContent.includes(end === 'refuse' ? 'starter_example_refused' : copy[locale].addressNextParcel), end);
       assert.ok(form.isConnected === (end === 'refuse') && !button(copy[locale].carePause).off, end);
@@ -715,7 +772,7 @@ for (const locale of store.market.locales) {
       ['account.profile', () => profileEditor(context, readAccountData()), null, null, 'firstName'],
     ] as const) for (const end of ['refuse', 'lose', 'never'] as const) {
       const row = list ? (answers[operation] as Record<string, object[]>)[list]![0]! : profile;
-      const answer = (text: string) => ({ ok: true, value: list ? { [list]: [{ ...row, [name]: text }] } : { profile: { ...row, [name]: text } } });
+      const answer = (text: string) => ({ ok: true, value: { ...answers[operation] as object, ...list ? { [list]: [{ ...row, [name]: text }] } : { profile: { ...row, [name]: text } } } });
       const section = show(build());
       await settle();
       // One answer arrives. Every later request of this section fails or stays without an answer.
@@ -766,31 +823,11 @@ for (const locale of store.market.locales) {
   });
 
   test(`${locale}: a date that names no single day keeps its text`, async t => {
-    const changed: Record<string, unknown> = {};
-    install(t, changed);
-    const { subscriptionPortal } = await import('../client/pages/account.ts');
-    const { readAccountData, chargeTimingDate, recoveryDetail } = await import('../shared/account-client.ts');
-    const drawn = async (row: object) => {
-      changed['account.read'] = accountWith([{ ...liveRow, ...row }]);
-      const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account', query: `sub=${subscriptionId}&sekcja=payments` }), readAccountData()));
-      await settle();
-      return section.textContent;
-    };
-    const guessed = /2099-0[34]|(?:March|April|marca|kwietnia|Mar|Apr|mar|kwi) ?[34]?,? 2099|[34]\/[34]\/2099,|0?[34]\.0?[34]\.2099/u;
-    // An unknown day and month order, a day over 12, no end, a day that February does not have, and a year that JavaScript misreads.
-    const texts = ['03/04/2099 12:00:00 UTC', '23/04/2099 12:00:00 UTC', 'infinity', '2099-02-30 12:00:00+00', '10000-01-01 00:00:00+00'], text = texts[0]!;
-    for (const text of texts) for (const [row, label] of [
-      [{ status: 'paused', nextCycleAt: text, pause: { pausePreset: '1_month', pauseStartedAt: text, pauseEndsAt: text } }, pl ? 'Wstrzymana do' : 'Paused until'],
-      [{ nextCycleAt: text }, `${copy[locale].careNext}:`], [{ editCutoffAt: text }, pl ? 'Termin zmian' : 'Edit deadline'],
-      [{ nextCharge: { source: 'retained_terms', currency, amountMinor: 1, chargeAt: text } }, pl ? 'Data obciążenia:' : 'Charge date:'],
-      [{ action: { blockedReason: 'payment_failed', nextRetryAt: text } }, pl ? 'Następna próba płatności:' : 'Next payment attempt:'],
-      [{ review: { issue: 'transient', operationId: 'operation-1', netFixed: false, nextRetryAt: text } }, pl ? 'Najbliższa możliwa próba' : 'Next eligible attempt'],
-    ] as const) {
-      const shown = await drawn(row);
-      assert.ok(shown.includes(`${label} ${text}`), `${label}: ${shown}`);
-      assert.doesNotMatch(shown, guessed, label);
-    }
-    assert.match(await drawn({ status: 'paused', pause: { pausePreset: '1_month', pauseStartedAt: text, pauseEndsAt: '2099-02-01T12:00:00Z' } }), pl ? /Wstrzymana do 1 lutego 2099/u : /Paused until (?:February 1, 2099|1 February 2099)/u);
+    install(t);
+    const { chargeTimingDate, recoveryDetail } = await import('../shared/account-client.ts');
+    // An unknown day and month order, a day over 12, no end, and a day that February does not have.
+    const texts = ['03/04/2099 12:00:00 UTC', '23/04/2099 12:00:00 UTC', 'infinity', '2099-02-30 12:00:00+00'], text = texts[0]!;
+    // The host refuses such text in these two answers. The functions still guess no day.
     assert.equal(chargeTimingDate({ ...liveRow, nextCycleAt: text } as never, 'resume', 2, locale), '—');
     const renewal = { orderRef, subscriptionRef: subscriptionId, total, nextRetryAt: text };
     assert.ok(recoveryDetail({ state: 'recoverable', renewal } as never, locale).includes(text));
@@ -800,6 +837,25 @@ for (const locale of store.market.locales) {
     assert.deepEqual([date(context, null), date(context, ' ')], ['—', '—']);
   });
 
+  test(`${locale}: each date of a subscription card shows its own day`, async t => {
+    const changed: Record<string, unknown> = {}, at = '2099-03-04T12:00:00Z', day = new Intl.DateTimeFormat(locale, { timeZone: store.market.timezone, dateStyle: 'long' }).format(new Date(at)), moment = localTime(at, locale);
+    install(t, changed);
+    const { subscriptionPortal } = await import('../client/pages/account.ts');
+    const { readAccountData } = await import('../shared/account-client.ts');
+    for (const [row, label, text = day] of [
+      [{ status: 'paused', nextCycleAt: null, pause: { pausePreset: '1_month', pauseStartedAt: '2099-01-01T12:00:00Z', pauseEndsAt: at } }, pl ? 'Wstrzymana do' : 'Paused until'],
+      [{ nextCycleAt: at }, `${copy[locale].careNext}:`], [{ editCutoffAt: at }, pl ? 'Termin zmian' : 'Edit deadline', moment],
+      [{ nextCharge: { source: 'retained_terms', currency, amountMinor: 1, chargeAt: at } }, pl ? 'Data obciążenia:' : 'Charge date:'],
+      [{ action: { ...blockedAction, blockedReason: 'payment_failed', nextRetryAt: at } }, pl ? 'Następna próba płatności:' : 'Next payment attempt:'],
+      [{ review: { issue: 'transient', operationId: orderRef, netFixed: false, nextRetryAt: at } }, pl ? 'Najbliższa możliwa próba' : 'Next eligible attempt', moment],
+    ] as const) {
+      changed['account.read'] = accountWith([{ ...liveRow, ...row }]);
+      const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account', query: `sub=${subscriptionId}&sekcja=payments` }), readAccountData()));
+      await settle();
+      assert.ok(section.textContent.includes(`${label} ${text}`), `${label}: ${section.textContent}`);
+    }
+  });
+
   test(`${locale}: ISO and PostgreSQL ISO dates show the day that is written`, async () => {
     const { date } = await import('../client/editors/view.ts'), { dateText } = await import('../client/buyer-view.ts'), { readDate } = await import('../shared/locales.ts');
     const context = pageContext({ config: { ...store, market: { ...store.market, timezone: 'UTC' } }, locale, key: 'account' });
@@ -807,11 +863,12 @@ for (const locale of store.market.locales) {
     for (const [value, iso] of [['2030-01-03', '2030-01-03T00:00:00.000Z'], ['2030-01-03T12:00:00Z', '2030-01-03T12:00:00.000Z'], ['2030-01-03 12:00:00+00', '2030-01-03T12:00:00.000Z'],
       ['2030-01-03 12:00:00.123456-0530', '2030-01-03T17:30:00.123Z'], ['2030-01-03T12:00+02:00', '2030-01-03T10:00:00.000Z'],
       ['1900-01-03 12:00:00+01:24:30', '1900-01-03T10:35:30.000Z'], ['0001-12-31 12:00:00+00', '0001-12-31T12:00:00.000Z'],
-      ['+010000-01-01T00:00:00Z', '+010000-01-01T00:00:00.000Z']] as const) {
+      ['+010000-01-01T00:00:00Z', '+010000-01-01T00:00:00.000Z'],
+      ['10000-01-01 00:00:00+00', '+010000-01-01T00:00:00.000Z'], ['10000-01-20T12:00:00.000000Z', '+010000-01-20T12:00:00.000Z'], ['275760-01-01 02:00:00+02', '+275760-01-01T00:00:00.000Z']] as const) {
       assert.equal(readDate(value)?.toISOString(), iso, value);
       assert.deepEqual([date(context, value), dateText(context, value)], [on(iso), on(iso)], value);
     }
-    for (const value of ['', 'infinity', '23/04/2099', '03/04/2099', '2030-13-01', '2030-02-29', '2030-01-03 24:00:00+00', '2030-01-03 12:00:00+00 BC', '2030-01-03 noon', ' 2030-01-03'])
+    for (const value of ['', 'infinity', '23/04/2099', '03/04/2099', '2030-13-01', '2030-02-29', '2030-01-03 24:00:00+00', '2030-01-03 12:00:00+00 BC', '2030-01-03 noon', ' 2030-01-03', '10000-02-30', '300000-01-01', '1000000-01-01'])
       assert.equal(readDate(value), undefined, value);
   });
 
@@ -831,7 +888,8 @@ for (const locale of store.market.locales) {
       form.fire('submit');
       await settle();
       assert.ok(panel.textContent.includes(old), `${operation}: a refused change keeps the details`);
-      changed[operation] = { preference: { scope: 'any', methodKind: 'demo-transfer', carrierCode: 'new-code', lastSelectedAt: '2030-01-02T12:00:00Z' } };
+      changed[operation] = { preference: { ...operation === 'account.paymentPreference' ? { scope: 'any', methodKind: 'demo-transfer' }
+        : { scope: 'any', deliveryKind: 'courier', providerKind: 'demo-warehouse', carrierKind: 'demo-carrier', carrierCode: 'new-code', serviceCode: 'demo-standard', pickupPoint: null }, lastSelectedAt: '2030-01-02T12:00:00Z' } };
       form.fire('submit');
       await settle();
       assert.ok(!panel.textContent.includes(old), `${operation}: the older details are gone`);
@@ -843,7 +901,9 @@ for (const locale of store.market.locales) {
   test(`${locale}: a saved record names a choice the store no longer has and the reference of a pickup point`, async t => {
     install(t);
     const { buyerAnswer } = await import('../client/buyer-view.ts'), context = pageContext({ config: store, locale, key: 'account' });
-    const saved = (preference: object) => (buyerAnswer(context, { preferences: [{ scope: 'any', lastSelectedAt: '2030-01-01T12:00:00Z', ...preference }] }) as unknown as FakeNode).textContent;
+    const parcel = { deliveryKind: 'parcel-locker', providerKind: 'demo-warehouse', carrierKind: 'demo-carrier', carrierCode: 'demo', serviceCode: 'demo-standard', pickupPoint: { id: 'LOCKER-1', name: 'Station', address: null } };
+    const saved = (preference: object) => (buyerAnswer(context, hostAnswer('methodKind' in preference ? 'account.paymentPreference' : 'account.deliveryPreference',
+      { preferences: [{ scope: 'any', lastSelectedAt: '2030-01-01T12:00:00Z', ...'methodKind' in preference ? preference : { ...parcel, ...preference } }] }, { action: 'read' })) as unknown as FakeNode).textContent;
     const other = pl ? 'Inna opcja' : 'Another option';
     assert.ok(saved({ methodKind: 'legacy_bank_transfer' }).includes(`${pl ? 'Metoda płatności' : 'Payment method'} ${other}`));
     assert.ok(!saved({ methodKind: 'legacy_bank_transfer' }).includes('legacy_bank_transfer'));
@@ -864,11 +924,10 @@ for (const locale of store.market.locales) {
       const card = within(section, 'data-subscription'), form = formOf(card, copy[locale].save), dom = document as unknown as { activeElement: FakeNode | null; body: FakeNode };
       const submit = form.all().find(node => node.getAttribute('type') === 'submit')!, reads = held();
       const save = async () => { dom.activeElement = submit; form.fire('submit'); dom.activeElement = dom.body; await settle(); };
-      const applied = { outcome: 'applied_from_next_parcel', appliesFrom: 'next_parcel', replayed: false };
       changed['account.read'] = reads.send;
       if (refreshed === 'after an earlier save') {
         await save();
-        address.calls.shift()!.answer(applied);
+        address.calls.shift()!.answer(changedAddress);
         await settle();
         assert.ok(form.isConnected, 'the read after the first save still waits');
       }
@@ -878,7 +937,7 @@ for (const locale of store.market.locales) {
       reads.calls.shift()!.answer(accountWith([{ ...liveRow, editCutoffAt: '2099-01-11T12:00:00Z' }]));
       await settle();
       assert.ok(!form.isConnected && address.calls.length === 1);
-      if (end === 'answer') address.calls[0]!.answer(applied); else address.calls[0]![end]();
+      if (end === 'answer') address.calls[0]!.answer(changedAddress); else address.calls[0]![end]();
       await settle();
       assert.equal(dom.activeElement, card, `${refreshed} ${end}`);
       assert.ok(card.isConnected && !card.all().some(node => node.tagName === 'FIELDSET' && node.disabled));
@@ -962,7 +1021,7 @@ for (const locale of store.market.locales) {
       formOf(section, copy[locale].save).fire('submit');
       await settle();
       changed['account.read'] = next === 'gone' ? accountWith([]) : null;
-      address.calls[0]!.answer({ outcome: 'applied_from_next_parcel', appliesFrom: 'next_parcel', replayed: false });
+      address.calls[0]!.answer(changedAddress);
       await settle();
       assert.ok(announced(section).includes(copy[locale].addressNextParcel), next);
       assert.ok(!section.textContent.includes(copy[locale].notSubmitted), next);
@@ -971,7 +1030,7 @@ for (const locale of store.market.locales) {
 
   test(`${locale}: a card replacement answers after its subscription leaves the account`, async t => {
     const setup = held(), changed: Record<string, unknown> = {
-      'account.read': accountWith([{ ...liveRow, cardBinding: { kind: 'individual', methodId: addressId, unusable: false } }]), 'account.paymentMethodSetup': setup.send };
+      'account.read': accountWith([{ ...liveRow, cardBinding: { kind: 'individual', methodId: addressId } }]), 'account.paymentMethodSetup': setup.send };
     install(t, changed);
     const { subscriptionPortal } = await import('../client/pages/account.ts');
     const { readAccountData } = await import('../shared/account-client.ts');
@@ -1005,13 +1064,60 @@ for (const locale of store.market.locales) {
   });
 }
 
+test('demo diagnostics keep the raw answer of a change after the card is drawn again', async t => {
+  const locale = store.market.defaultLocale, changed: Record<string, unknown> = { 'subscription.address': changedAddress, 'subscription.savedAddress': changedSelection,
+    'subscription.command': changedCycle, 'subscription.cancelDirect': changedCycle, 'subscription.cancelFeedback': { status: 'recorded' } };
+  install(t, changed);
+  const { subscriptionPortal } = await import('../client/pages/account.ts');
+  const { readAccountData } = await import('../shared/account-client.ts');
+  let day = 20;
+  const again = () => { changed['account.read'] = accountWith([{ ...liveRow, nextCycleAt: `2099-01-${++day}T12:00:00Z` }]); };
+  again();
+  const section = show(subscriptionPortal(pageContext({ config: { ...store, demoDiagnostics: true }, locale, key: 'account' }), readAccountData()));
+  await settle();
+  const card = within(section, 'data-subscription');
+  const press = async (label: string) => { section.all().find(node => node.tagName === 'BUTTON' && node.textContent === label)!.fire('click'); await settle(); };
+  const send = async (label: string) => { again(); formOf(section, label).fire('submit'); await settle(); };
+  for (const [name, run, value] of [
+    ['address', () => send(copy[locale].save), 'applied_from_next_parcel'],
+    ['saved address', async () => { await press(copy[locale].savedAddressLoad); await send(copy[locale].savedAddressSelect); }, correctionRef],
+    ['pause', async () => { await press(copy[locale].carePause); await send(copy[locale].carePause); }, changedCycle.commandFingerprint],
+    ['cancel', async () => { again(); await press(copy[locale].cancelSubscription); }, changedCycle.commandFingerprint],
+    ['cancel reason', async () => {
+      const reason = card.all().find(node => node.getAttribute('name') === 'reasonCode')!;
+      reason.value = 'other';
+      reason.fire('change');
+      again();
+      await press(copy[locale].careFeedbackSubmit);
+    }, 'recorded'],
+  ] as const) {
+    await run();
+    const lines = card.all().filter(node => !node.children.length).map(node => node.textContent);
+    assert.ok(lines.includes(copy[locale].response) && lines.includes(value), `${name}: ${lines.join(' | ')}`);
+    assert.ok(card.textContent.includes(new Intl.DateTimeFormat(locale, { timeZone: store.market.timezone, dateStyle: 'long' }).format(new Date(`2099-01-${day}T12:00:00Z`))), `${name}: the card is drawn again`);
+  }
+});
+
+test('the note and the buttons of an operator form span both columns of the product draft', async t => {
+  install(t);
+  const { actionForm } = await import('../client/forms.ts');
+  const form = actionForm(pageContext({ config: store, locale: store.market.defaultLocale, key: 'admin' }), { operation: 'operator.support', submit: 'save', fields: [{ name: 'email', label: 'email' }] }) as unknown as FakeNode;
+  const lock = form.children.find(node => node.className === 'lock')!;
+  assert.deepEqual(lock.children.map(node => node.className), ['muted small', 'actions']);
+  const css = readFileSync(new URL('../client/style.css', import.meta.url), 'utf8'), [, selectors] = /([^{}]*)\{ grid-column: 1 \/ -1; \}/u.exec(css)!;
+  // The lock has no box of its own, so its children are the cells of the grid.
+  assert.match(css, /fieldset\.lock \{[^}]*display: contents;/u);
+  assert.deepEqual(selectors!.split(',').map(item => item.trim()), ['#product-draft .form-grid > :not(.field)', '#product-draft .form-grid > .lock > :not(.field)']);
+});
+
 test('an operator form stays editable while its request runs, and an edit drops the late answer', async t => {
   const sent = held(), locale = store.market.defaultLocale;
-  install(t, { 'operator.probe': sent.send });
+  const requests = (requestId: string) => ({ next: null, requests: [{ kind: 'export', requestId, entityId: null, status: 'pending', actor: 'customer', requestedAt: '2030-01-04T12:00:00Z' }] });
+  install(t, { 'operator.support': sent.send });
   const { actionForm, readPanel } = await import('../client/forms.ts');
   const dom = document as unknown as { activeElement: FakeNode | null; body: FakeNode }, context = pageContext({ config: store, locale, key: 'admin' });
   let finish!: () => void;
-  const form = show(actionForm(context, { operation: 'operator.probe' as never, submit: 'save', fields: [{ name: 'email', label: 'email' }],
+  const form = show(actionForm(context, { operation: 'operator.support', submit: 'save', fields: [{ name: 'email', label: 'email' }],
     onSuccess: () => new Promise<void>(resolve => { finish = resolve; }) }));
   const field = form.all().find(node => node.getAttribute('name') === 'email')!, buttons = form.all().filter(node => node.tagName === 'BUTTON');
   const result = () => form.all().find(node => node.className === 'action-result')!.textContent;
@@ -1024,9 +1130,9 @@ test('an operator form stays editable while its request runs, and an edit drops 
     assert.ok(!field.off && buttons.every(node => node.off), 'only the buttons wait');
     form.fire('submit');
     if (edit) form.fire('input');
-    sent.calls.at(-1)!.answer({ note: 'Stored' });
+    sent.calls.at(-1)!.answer(requests(correctionRef));
     await settle();
-    assert.equal(result().includes('Stored'), !edit);
+    assert.equal(result().includes(correctionRef), !edit);
     assert.ok(buttons.every(node => !node.off), 'the page does not wait for the work after a success');
     assert.equal(dom.activeElement, dom.body, 'a success leaves the focus alone');
   }
@@ -1039,15 +1145,15 @@ test('an operator form stays editable while its request runs, and an edit drops 
   sent.calls[2]!.refuse();
   await settle();
   assert.equal((dom.activeElement as FakeNode).className, 'action-result');
-  const panel = show(readPanel(context, 'orders', 'operator.probe' as never)), reload = panel.all().find(node => node.tagName === 'BUTTON')!;
+  const panel = show(readPanel(context, 'orders', 'operator.support')), reload = panel.all().find(node => node.tagName === 'BUTTON')!;
   dom.activeElement = reload;
   reload.fire('click');
   dom.activeElement = dom.body;
   await settle();
   assert.ok(reload.off);
-  sent.calls[3]!.answer({ note: 'Read' });
+  sent.calls[3]!.answer(requests(addressId));
   await settle();
-  assert.ok(!reload.off && panel.textContent.includes('Read') && dom.activeElement === dom.body);
+  assert.ok(!reload.off && panel.textContent.includes(addressId) && dom.activeElement === dom.body);
 });
 
 /** The fields that a saved record leaves out on purpose. The buyer reads neither the technical origin of a value nor an internal identifier. */

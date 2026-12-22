@@ -55,14 +55,16 @@ export function assertLocaleCopy(copy: unknown, locales: readonly Locale[], path
   }
 }
 
-const isoDate = /^((?:\d{4}|\+\d{6})-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)(?:Z|([+-])([01]\d)(?::?([0-5]\d)(?::?([0-5]\d))?)?)?)?$/u;
+const isoDate = /^((?:\d{4,6}|\+\d{6})-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)(?:Z|([+-])([01]\d)(?::?([0-5]\d)(?::?([0-5]\d))?)?)?)?$/u;
 /** Reads ISO text, also as PostgreSQL writes it. Any other `DateStyle` is `undefined`: its day and month order is unknown. No zone means UTC. */
 export function readDate(text: string | null): Date | undefined {
-  const [, day = '', time = '00:00', sign = '+', ...offset] = isoDate.exec(text ?? '') ?? [];
-  const written = new Date(`${day}T${time}Z`), [hours = 0, minutes = 0, seconds = 0] = offset.map(part => Number(part ?? 0));
+  const [, written = '', time = '00:00', sign = '+', ...offset] = isoDate.exec(text ?? '') ?? [];
+  // PostgreSQL writes a year after 9999 without the sign and the padding of ISO.
+  const day = written.replace(/^\d{5,6}-/u, year => `+${year.padStart(7, '0')}`), local = new Date(`${day}T${time}Z`);
+  const [hours = 0, minutes = 0, seconds = 0] = offset.map(part => Number(part ?? 0));
   // A day that the calendar does not have would move to the next month.
-  if (!Number.isFinite(written.getTime()) || !written.toISOString().startsWith(day)) return undefined;
-  return new Date(written.getTime() - Number(`${sign}1000`) * ((hours * 60 + minutes) * 60 + seconds));
+  if (!Number.isFinite(local.getTime()) || !local.toISOString().startsWith(day)) return undefined;
+  return new Date(local.getTime() - Number(`${sign}1000`) * ((hours * 60 + minutes) * 60 + seconds));
 }
 /** Text that `readDate` cannot read stays as it is. */
 export const localTime = (value: string, locale: Locale, options: Intl.DateTimeFormatOptions = { timeZoneName: 'short' }) =>
