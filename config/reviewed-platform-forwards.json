@@ -18558,7 +18558,7 @@
     },
     {
       "path": "db/platform/migrations/20261219231819_provider_price_guard.sql",
-      "sha256": "57d3f8b82d9984ba081ff4cecc71ebef6937270d8cd4c4532955efa8257c6ceb",
+      "sha256": "12c94eb34eec9041d5f69189ff4c03c9b6ec15dad678e693028aba6d7a4c1745",
       "functions": [
         {
           "signature": "public.catalog_price_setup_order_protection_verified(uuid,jsonb,jsonb,jsonb)",
@@ -18568,7 +18568,7 @@
         {
           "signature": "public.catalog_price_setup_provider_capture_verified(uuid)",
           "beforeSha256": null,
-          "afterSha256": "fce4cba3e8f97597975af83496d3e3ee33f53aaf270e64fe83ffaf5947717e9e"
+          "afterSha256": "68d1472be7e4fe42955563a11654963c8cafaa5764d2ae9f1be47da8e0453247"
         }
       ]
     }

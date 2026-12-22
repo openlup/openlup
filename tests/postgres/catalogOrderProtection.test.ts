@@ -202,8 +202,14 @@ async function assertReadyOrder(db: Pool | PoolClient = read, count = 1) {
 }
 
 // Each probe rolls back even successful writes, so all paths see the same sale and list.
-async function probePriceWrites(blocked: boolean) {
+async function probePriceWrites(blocked: boolean, recordEvidence?: (db: PoolClient) => Promise<void>) {
   await edit(async db => {
+    if (recordEvidence) {
+      await recordEvidence(db);
+      await db.query("SAVEPOINT readiness");
+      await refuses(readiness(db), guardRefusal);
+      await db.query("ROLLBACK TO readiness");
+    }
     const actor = randomUUID(), other = randomUUID();
     await db.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)", [actor, `${actor}@example.invalid`]);
     await db.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
@@ -311,6 +317,21 @@ it("requires a qualified one-time provider payment and a consistent result befor
     ] as const) await edit(async db => {
       expect((await db.query(sql,[value])).rowCount).toBe(1);
       await refuses(readiness(db), guardRefusal);
+    });
+    const conflictingMoney = money(event.amountMinor + 1, event.currency);
+    for (const payload of [{ observedMoney: conflictingMoney }, { normalizedStatus: "succeeded", ...conflictingMoney }]) {
+      await probePriceWrites(true, async db => {
+        await db.query(`SELECT public.commerce_payment_control_record_reconciliation(
+          $1,$2,$3,$4,$5,'succeeded','succeeded','observed',$6,$7)`,
+        ["read:" + order.id, provider, event.providerPaymentId, intent, attempt, event.occurredAt, payload]);
+      });
+    }
+    await probePriceWrites(true, async db => {
+      await db.query(`SELECT public.payment_truth_record_reconciliation(
+        id,$2,$3,'observed','refused',$4,'authorization_refused',NULL,'{}',$5,$6,$7)
+        FROM public.payment_truth_events WHERE settlement_intent_id=$1`,
+      [intent, "refused:" + order.id, digest("refused:" + order.id), event.occurredAt,
+        settings.dunningTemplateSlug, settings.recoveryUrlPath, settings.recoveryTemplateSlug]);
     });
     await webhook.ingestPaymentEvent({ ...event, providerEventId: "second:" + order.id, amountMinor: event.amountMinor+1 });
     await refuses(readiness(read), guardRefusal);

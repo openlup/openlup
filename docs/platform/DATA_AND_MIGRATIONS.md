@@ -2747,8 +2747,11 @@ payment clock reader's authoritative result, the local order and buyer on the
 prepared attempt, the same provider handle and money, a single settled truth
 and the matching applied result receipt. The existing frozen quote, item and
 promotion checks run first. This path excludes scoped selections, subscriptions,
-live payments, a second attempt, competing events, contradictory reconciliation
-and outstanding refund evidence. Replaying the same event and result is safe.
+live payments, a second attempt, competing events and outstanding refund evidence.
+Any reconciliation evidence on the settled truth or provider run linked by
+intent, attempt or provider payment handle also blocks the change. Even a
+successful read can report different money without changing the settled truth.
+Replaying the same event and result is safe.
 Inspect the original payment and reconcile missing or conflicting evidence
 through the payment owner before trying a new price. Never change account
 qualification to work around an unresolved payment.

@@ -32,11 +32,13 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalo
         'paymentId',s.payment_id,'orderId',o.id,'status','succeeded','kind','state_changed',
         'idempotencyKey',r.idempotency_key,'replayed',false)
       AND public.payment_order_refund_balance(o.id) IS NULL
+      -- A later read can disagree without changing settled truth. Neither
+      -- reconciliation store guarantees a verified account and captured money.
+      AND NOT EXISTS (SELECT FROM public.payment_truth_reconciliation_evidence x WHERE x.event_id = c.truth_id)
       AND NOT EXISTS (
         SELECT FROM public.payment_provider_reconciliation_runs x
-        WHERE (x.payment_intent_id = i.id OR x.payment_attempt_id = a.id
-          OR (x.provider = a.provider AND x.provider_payment_id = a.provider_attempt_id))
-          AND (x.provider_status <> 'succeeded' OR x.correction_status = 'failed' OR x.error IS NOT NULL)
+        WHERE x.payment_intent_id = i.id OR x.payment_attempt_id = a.id
+          OR (x.provider = a.provider AND x.provider_payment_id = a.provider_attempt_id)
       )
       AND NOT EXISTS (SELECT FROM public.payment_truth_events x WHERE x.settlement_intent_id = i.id AND x.id <> c.truth_id)
       AND NOT EXISTS (SELECT FROM public.payment_provider_attempts x WHERE x.settlement_intent_id = i.id AND x.id <> a.id)
