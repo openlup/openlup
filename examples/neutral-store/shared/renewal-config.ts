@@ -101,7 +101,7 @@ export interface PortalSubscription {
   cardBinding?: NonNullable<OperationValue<'account.read'>['renewal']>['subscriptions'][number]['cardBinding'];
   nextCharge?: NonNullable<OperationValue<'account.read'>['renewal']>['subscriptions'][number]['nextCharge'];
   saveOfferGeneration?: string | null;
-  blocker: string | null; action: { blockedReason?: string } | null;
+  blocker: string | null; action: { blockedReason?: string; nextRetryAt?: string | null } | null;
   payment: { healthState?: string } | null;
   pause: { pausePreset?: string; pauseEndsAt?: string | null } | null;
   winback: { status?: string; refusal?: string | null; delivery_reference?: string | null } | null;

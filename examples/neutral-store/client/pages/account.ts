@@ -95,7 +95,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     const evidence = el('div'), actions = el('div', { class: 'actions' }), slot = el('div');
     const card = el('article', { class: 'panel', id: `subscription-${row.subscriptionId}`, tabindex: -1,
       'data-subscription': row.subscriptionId }, el('h3', {}, row.subscriptionId), evidence, actions, slot);
-    return { row, card, evidence, actions, slot, change: undefined as CardChange | undefined, present: true, interaction: undefined as Interaction | undefined,
+    return { row, card, evidence, actions, slot, change: undefined as CardChange | undefined, help: undefined as { cycle: string; panel: HTMLElement | null } | undefined, present: true, interaction: undefined as Interaction | undefined,
       pending: new Map<Write, Pending>(), cancelKey: '', reason: '', message: undefined as HTMLElement | undefined };
   }
   function cancellable(card: ReturnType<typeof makeCard>) {
@@ -146,8 +146,10 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       : cards.size ? '' : context.t('careMissing');
     return true;
   }
-  function paymentText({ action, payment }: Row): string {
-    if (action) return action.blockedReason === 'payment_failed' ? buyerCopy.paymentFailed[context.locale] : friendlyAccountError(action.blockedReason, context.locale);
+  function paymentText({ action, payment, status, nextCycleAt }: Row): string {
+    if (action?.blockedReason === 'payment_failed') return buyerCopy.paymentFailed[context.locale];
+    if (!['active', 'paused'].includes(status) || !action && (status === 'paused' || !nextCycleAt)) return buyerCopy.noRenewal[context.locale];
+    if (action) return friendlyAccountError(action.blockedReason, context.locale);
     return payment?.healthState === 'healthy' ? buyerCopy.paymentReady[context.locale] : friendlyAccountError('missing_payment_method', context.locale);
   }
   /** The card keeps this message when a refresh redraws its forms. Feedback has its own message. */
@@ -162,8 +164,10 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     evidence.replaceChildren(el('p', { 'data-care-state': row.status }, `${context.t('careStatus')}: ${raw ? row.status : statusText(context, 'subscription', row.status)}`));
     if (row.status === 'active' && row.nextCycleAt) {
       append(evidence, el('p', {}, `${context.t('careNext')}: ${date(context, row.nextCycleAt)}`));
-      const help = shipmentRequestPanel(context, row, suggestion => void reviewDate(card, suggestion));
-      if (help) append(evidence, help);
+      // A redraw keeps the open panel of the same shipment, and with it a request that still waits for its answer.
+      if (card.help?.cycle !== row.nextCycleAt) card.help = { cycle: row.nextCycleAt,
+        panel: shipmentRequestPanel(context, row, suggestion => void reviewDate(card, suggestion)) };
+      append(evidence, card.help.panel);
     }
     // The charge has its own date: it can differ from the next cycle and from the end of a pause.
     if (row.nextCharge?.chargeAt) append(evidence, el('p', { 'data-next-charge': row.nextCharge.chargeAt },
@@ -186,7 +190,8 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     // A renewal-at-risk message links here with `sekcja=payments`.
     if (row.action || context.query.get('sekcja') === 'payments' && target === row.subscriptionId) {
       append(evidence, el('section', { 'aria-label': context.t('carePayment') }, el('h4', {}, context.t('carePayment')),
-        ...(raw ? [renderValue(row.action), renderValue(row.payment)] : [el('p', {}, paymentText(row))])));
+        ...(raw ? [renderValue(row.action), renderValue(row.payment)] : [el('p', {}, paymentText(row)),
+          ['active', 'paused'].includes(row.status) && row.action?.nextRetryAt && el('p', {}, `${buyerCopy.nextRetry[context.locale]}: ${dateText(context, row.action.nextRetryAt)}`)])));
     }
     if (raw && row.winback) append(evidence, el('section', { 'data-winback': row.winback.status }, el('h4', {}, context.t('careWinback')),
       renderValue(row.winback), el('p', {}, context.t('careConsent'))));
@@ -252,15 +257,16 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       finishFeedback(card, 'careFeedbackRecorded');
     }
     const done = result.ok && confirmation(pending.operation, result.value);
-    if (done && (ownsInteraction() || !card.message)) card.message = el('p', { role: 'status' }, done);
+    // Another change of this card can answer first, so its message stays above this one.
+    const say = (message: HTMLElement) => { card.message = card.message ? el('div', {}, card.message, message) : message; };
+    if (done) say(el('p', { role: 'status' }, done));
+    // The buyer has moved on from a refused offer. Every other refusal is still theirs to read.
+    if (!result.ok && !uncertain && (ownsInteraction() || pending.operation !== 'subscription.acceptSaveOffer')) say(careRefusal(result.code, pending.operation));
     if (ownsInteraction()) {
-      if (uncertain) card.message = el('p', { role: 'status' }, isPolish(context.locale)
-        ? 'Wynik jest nieznany. Ponów tę samą akcję.' : 'The result is uncertain. Retry this same action.');
-      else {
-        if (!result.ok) card.message = careRefusal(result.code, pending.operation);
-        if (pending.operation === 'subscription.acceptSaveOffer'
-          || result.ok && pending.operation === 'subscription.cancelDirect') card.interaction = undefined;
-      }
+      if (uncertain) say(el('p', { role: 'status' }, isPolish(context.locale)
+        ? 'Wynik jest nieznany. Ponów tę samą akcję.' : 'The result is uncertain. Retry this same action.'));
+      else if (pending.operation === 'subscription.acceptSaveOffer'
+        || result.ok && pending.operation === 'subscription.cancelDirect') card.interaction = undefined;
     }
     renderCare(card);
     if (result.ok || uncertain || result.code === 'starter_subscription_stale') void refresh();

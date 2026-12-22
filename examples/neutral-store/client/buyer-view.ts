@@ -32,6 +32,8 @@ export const buyerCopy = Object.freeze({
   noRequests: { en: 'You have no requests here yet.', pl: 'Nie masz tu jeszcze zgłoszeń.' },
   paymentFailed: { en: 'The last renewal payment did not go through.', pl: 'Ostatnia płatność za odnowienie nie powiodła się.' },
   paymentReady: { en: 'Your payment method is ready for the next renewal.', pl: 'Metoda płatności jest gotowa do następnego odnowienia.' },
+  noRenewal: { en: 'No renewal payment is scheduled for this subscription.', pl: 'Ta subskrypcja nie ma zaplanowanej płatności za odnowienie.' },
+  nextRetry: { en: 'Next payment attempt', pl: 'Następna próba płatności' },
   pausedUntil: { en: 'Paused until', pl: 'Wstrzymana do' },
   pausedOpen: { en: 'Paused until you resume it.', pl: 'Wstrzymana do czasu wznowienia.' },
   nextCharge: { en: 'Charge date', pl: 'Data obciążenia' },
@@ -95,6 +97,11 @@ const labels = {
   rating: { en: 'Rating', pl: 'Ocena' },
   comment: { en: 'Comment', pl: 'Komentarz' },
   moderation: { en: 'Status', pl: 'Status' },
+  hasDefaultShippingAddress: { en: 'Default delivery address', pl: 'Domyślny adres dostawy' },
+  hasDefaultBillingAddress: { en: 'Default billing address', pl: 'Domyślny adres rozliczeniowy' },
+  hasDefaultOrdererProfile: { en: 'Default billing profile', pl: 'Domyślny profil rozliczeniowy' },
+  hasDeliveryNotes: { en: 'Delivery notes', pl: 'Uwagi do dostawy' },
+  hasCourierInstructions: { en: 'Courier instructions', pl: 'Wskazówki dla kuriera' },
   createdAt: { en: 'Added', pl: 'Dodano' },
   updatedAt: { en: 'Last changed', pl: 'Ostatnia zmiana' },
   lastUsedAt: { en: 'Last used', pl: 'Ostatnie użycie' },
@@ -192,6 +199,8 @@ const line = (value: Record<string, unknown>) => [value.name, value.line1, value
 
 function fieldText(context: PageContext, key: string, value: unknown): string | undefined {
   if (key === 'isDefault') return value === true ? { en: 'Yes', pl: 'Tak' }[context.locale] : undefined;
+  if (key.startsWith('has')) return value === undefined ? undefined
+    : (value === true ? { en: 'Saved', pl: 'Zapisano' } : { en: 'Not saved', pl: 'Nie zapisano' })[context.locale];
   if (key === 'address' && isRecord(value)) return line(value);
   if (key === 'pickupPoint' && isRecord(value)) return line({ name: value.name, ...(isRecord(value.address) ? value.address : {}) });
   if (typeof value === 'number') return String(value);
@@ -257,7 +266,7 @@ export function invoiceView(context: PageContext, document: InvoiceDocument): HT
   ]);
 }
 
-/** What an answer means to the buyer: saved choices, a review, a return or case reference, or an order. `null` when nothing. */
+/** What an answer means to the buyer: saved choices, default hints, a review, a return or case reference, or an order. `null` when nothing. */
 export function buyerAnswer(context: PageContext, value: unknown): HTMLElement | null {
   if (showsDiagnostics(context)) return renderValue(value);
   if (!isRecord(value)) return null;
@@ -267,6 +276,8 @@ export function buyerAnswer(context: PageContext, value: unknown): HTMLElement |
   }
   const saved = [value.preference, value.review].find(isRecord);
   if (saved) return recordView(context, saved);
+  // The default hints say which details exist, never what they contain.
+  if (isRecord(value.payment) && isRecord(value.addresses)) return recordView(context, { ...value.payment, ...value.addresses });
   const { returnRequestId, caseRef } = value;
   if (returnRequestId || caseRef) return recordView(context, { returnRequestId, caseRef });
   return safeOrder(value).orderRef === undefined ? null : orderView(context, value);

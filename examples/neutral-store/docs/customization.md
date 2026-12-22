@@ -921,8 +921,9 @@ output on the operator panel, on the limits page, and on every page when
 `demoDiagnostics` is `true` in the owned configuration.
 
 To add a success message to a form, add text to `buyerCopy` and name it in the
-form's `success` option. When a success replaces the form itself, pass a live
-region outside it as `receipt`. To show another field, add its label.
+form's `success` option. When the page can replace the form before its answer
+comes, pass a live region outside it as `receipt`. Add `redraws` when the form's
+own success replaces it. To show another field, add its label.
 `buyerStatuses` holds the text of each order, payment, subscription, invoice,
 return, parcel and review status. A status without text shows as unknown, except a parcel status,
 which keeps the host's word. `dateText` formats ISO dates. It keeps the text of a

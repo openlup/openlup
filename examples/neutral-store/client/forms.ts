@@ -50,8 +50,10 @@ interface ActionFormBase {
   resultMessage?: (value: unknown) => CopyKey | undefined;
   /** The buyer's success message when `resultMessage` gives none. */
   success?: BuyerText;
-  /** A live region that outlives the form. A form that its own success replaces confirms there. */
-  receipt?: HTMLElement;
+  /** A live region that outlives the form. It takes the answer when the page replaced the form before the answer came. */
+  receipt?: HTMLElement | undefined;
+  /** The form's own success redraws the content around it, so that success always goes to `receipt`. */
+  redraws?: boolean;
   /** A `storefrontAnchor.action` value, rendered as `data-openlup-action` on the submit button. */
   submitAnchor?: ActionAnchor;
   /** A sandbox simulate button's outcome, rendered as `data-starter-sandbox-outcome` on the submit button. */
@@ -147,7 +149,14 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
     const requestGeneration = ++generation;
     options.receipt?.replaceChildren();
     const submittedWithFocus = document.activeElement === submit;
-    const current = () => form.isConnected && generation === requestGeneration;
+    // An edit makes the answer to the earlier input stale. A replaced form takes no edits, so its answer still counts.
+    const current = () => form.isConnected ? generation === requestGeneration : options.receipt?.isConnected === true;
+    /** Two answers can reach one receipt, so it keeps both until the next submit. */
+    const tell = (done: boolean, ...nodes: HTMLElement[]) => {
+      const lasting = options.receipt && (!form.isConnected || done && options.redraws);
+      output.replaceChildren(...(lasting ? [] : nodes));
+      if (lasting) options.receipt!.append(...nodes);
+    };
     const focusFailure = () => {
       // Disabling a focused submit button can drop focus back to the document.
       if (submittedWithFocus && current() && document.activeElement === document.body) {
@@ -157,7 +166,7 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
     };
     const showLocalRefusal = (code: string) => {
       if (!current()) return;
-      output.replaceChildren(refusal(context, code));
+      tell(false, refusal(context, code));
       focusFailure();
     };
     void (async () => {
@@ -221,9 +230,8 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
         const shown = custom ?? (result.ok
           ? successView(context, options, result.value)
           : refusal(context, result.code, limit?.code === result.code ? limit.explanation[context.locale] : undefined));
-        if (result.ok && options.receipt) { output.replaceChildren(); options.receipt.replaceChildren(shown); }
-        else output.replaceChildren(shown);
-        if (!result.ok) append(output, issuesView(context, result.issues));
+        const issues = result.ok ? null : issuesView(context, result.issues);
+        tell(result.ok, shown, ...(issues ? [issues] : []));
         if (result.ok) {
           for (const { spec, control } of controls) if (spec.type === 'password') control.value = '';
           options.onSuccess?.(result.value);

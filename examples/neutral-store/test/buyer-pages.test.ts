@@ -79,6 +79,11 @@ const answers: Record<string, unknown> = {
   'account.billing': { ordererProfiles: [{ profileId, fullName: 'Ada Buyer', email: 'buyer@example.test', companyIdentitySource: 'registry_x' }] },
   'account.paymentPreference': { preferences: [{ scope: 'any', methodKind: 'demo-card', lastSelectedAt: '2030-01-01T12:00:00Z' }] },
   'account.deliveryPreference': { preferences: [] },
+  'account.defaults': { version: 'commerce.customer_defaults_snapshot.v1', clientId: 'client-1',
+    payment: { available: true, scope: 'any', methodKind: 'demo-card', source: 'customer_payment_preferences', applied: false },
+    addresses: { hasDefaultShippingAddress: true, defaultShippingAddressId: addressId, hasDefaultBillingAddress: false, defaultBillingAddressId: null,
+      hasDefaultOrdererProfile: false, defaultOrdererProfileId: null, hasDeliveryNotes: false, hasCourierInstructions: false, source: 'customer_address_profiles', applied: false },
+    redactedFields: ['contact'] },
   'account.support': { next: null, requests: [{ kind: 'export', requestId: addressId, entityId: null, status: 'pending', actor: 'customer', requestedAt: '2030-01-04T12:00:00Z' }] },
   'account.consent': { marketingNewsletter: { state: 'unknown' } },
   'account.invoice': { kind: 'found', accountRef: 'account-1', orderId: orderRef,
@@ -110,8 +115,10 @@ function install(t: TestContext, changed: Record<string, unknown> = {}) {
     window: { setTimeout: () => 0, clearTimeout() {}, dispatchEvent() {}, ...listeners },
     location: { pathname: '/', search: '', hash: '', origin: 'http://127.0.0.1' }, history: { replaceState() {} },
     sessionStorage: { getItem: (key: string) => remembered.get(key) ?? null, setItem() {}, removeItem() {} },
-    fetch: async (url: string) => {
+    fetch: async (url: string, init?: { body?: string }) => {
       const operation = decodeURIComponent(String(url)).split('/').at(-1)!;
+      const answer = Object.hasOwn(changed, operation) ? changed[operation] : undefined;
+      if (typeof answer === 'function') return answer(JSON.parse(init?.body ?? '{}')) as Promise<Response>;
       const value = Object.hasOwn(changed, operation) ? changed[operation] : answers[operation];
       if (value instanceof Promise) return value as Promise<Response>;
       return Response.json(value ? { ok: true, value } : { ok: false, code: 'starter_example_refused', issues: [{ path: 'email', code: 'raw_issue_code' }] });
@@ -236,6 +243,8 @@ for (const locale of store.market.locales) {
     assert.match(plain('auth'), pl ? /Sprawdź, czy w skrzynce jest kod logowania\. Jeśli go nie ma/u : /Check your email for a sign-in code\. If none arrives/u);
     for (const page of ['acquisition', 'partners']) assert.ok(plain(page).split('\n').includes('case-1'), `${page}: case reference`);
     assert.match(plain('review'), pl ? /Dziękujemy za opinię/u : /Thank you for your review/u);
+    assert.ok(plain('review').includes(pl ? 'Ocena\n4\nKomentarz\nGood' : 'Rating\n4\nComment\nGood'), 'the saved review has its labels');
+    assert.ok(plain('completion').includes(copy[locale].sandboxOnly), 'the page says that the payment is a sandbox payment');
   });
 }
 
@@ -327,6 +336,7 @@ test('a refusal keeps its codes on buyer pages without diagnostics', async t => 
   const page = show(completionPage(context));
   await settle();
   const codes = () => page.all().filter(node => node.tagName === 'CODE').map(node => node.textContent);
+  assert.ok(page.textContent.includes(copy[locale].sandboxOnly), 'a payment that has not started has the sandbox notice too');
   const form = page.all().find(node => node.tagName === 'FORM' && node.all().some(item => item.tagName === 'BUTTON' && item.textContent === copy[locale].simulatePaid));
   assert.ok(form, 'the sandbox payment form is shown');
   // The status read that follows the refusal is held, so the page shows the host's answer.
@@ -438,6 +448,13 @@ for (const locale of store.market.locales) {
     assert.deepEqual(await payment({ action: { blockedReason: 'payment_expired' } }, ''),
       [title, pl ? 'Odnów zapisaną metodę płatności przed wznowieniem.' : 'Renew your saved payment method before continuing.']);
     assert.equal(await payment({}, 'sekcja=payments'), undefined, 'the link names one subscription');
+    const none = [title, pl ? 'Ta subskrypcja nie ma zaplanowanej płatności za odnowienie.' : 'No renewal payment is scheduled for this subscription.'];
+    for (const status of SUBSCRIPTION_RECORD_STATUSES) for (const healthState of ['healthy', 'method_missing']) {
+      if (status !== 'active') assert.deepEqual(await payment({ status, payment: { healthState } }, link), none, `${status} ${healthState}`);
+      assert.deepEqual(await payment({ status, nextCycleAt: null, payment: { healthState } }, link), none, `${status} ${healthState} without a date`);
+    }
+    const retry = await payment({ action: { blockedReason: 'payment_failed', nextRetryAt: '2030-01-09T12:00:00Z' } }, '');
+    assert.match(retry!.at(-1)!, pl ? /^Następna próba płatności: 9 stycznia 2030$/u : /^Next payment attempt: (?:January 9|9 January),? 2030$/u);
   });
 
   test(`${locale}: an empty order or request list says so`, async t => {
@@ -472,5 +489,170 @@ for (const locale of store.market.locales) {
         assert.ok(receipt?.includes(copy[locale].correctionRecorded) && receipt.includes(correctionRef), receipt);
       });
     }
+  });
+}
+
+/** Each call of one operation waits until the test answers it. */
+function held() {
+  const calls: Array<{ body: Record<string, unknown>; answer(value: unknown): void; refuse(code?: string): void; lose(): void }> = [];
+  return { calls, send: (body: Record<string, unknown>) => new Promise<Response>((resolve, reject) => {
+    calls.push({ body, answer: value => { resolve(Response.json({ ok: true, value })); }, refuse: (code = 'starter_example_refused') => { resolve(Response.json({ ok: false, code })); },
+      lose: () => { reject(new TypeError('lost')); } });
+  }) };
+}
+
+for (const locale of store.market.locales) {
+  const pl = (locale as string) === 'pl', done = pl ? 'Gotowe.' : 'Done.';
+
+  test(`${locale}: an answer reaches the page after another answer replaced its form`, async t => {
+    const changed: Record<string, unknown> = {};
+    install(t, changed);
+    const { accountPreferences, billingProfiles } = await import('../client/pages/account-views.ts');
+    const context = pageContext({ config: store, locale, key: 'account' });
+    for (const [operation, build, load, record, list, id, name] of [
+      ['account.billing', billingProfiles, 'billingLoad', 'data-billing-profile', 'ordererProfiles', 'profileId', 'fullName'],
+      ['account.addresses', accountPreferences, 'savedAddressLoad', 'data-saved-address', 'addresses', 'addressId', 'line1'],
+    ] as const) {
+      const first = { ...(answers[operation] as Record<string, object[]>)[list]![0], [id]: 'first' }, rows = [first, { ...first, [id]: 'second', [name]: 'Old text' }];
+      const writes = held(), reads: Array<ReturnType<typeof held>['calls'][number]> = [];
+      const immediate = (body: Record<string, unknown>) => body.action === 'read' ? Promise.resolve(Response.json({ ok: true, value: { [list]: rows } })) : writes.send(body);
+      changed[operation] = immediate;
+      const open = async () => {
+        const section = show(build(context));
+        formOf(section, copy[locale][load]).fire('submit');
+        await settle();
+        return section;
+      };
+      const saves = (section: FakeNode) => ['first', 'second'].map(key => formOf(within(section, record, key), copy[locale].save));
+
+      // Two saves wait. The first answer redraws the list, and the second still confirms and shows the new text.
+      let section = await open();
+      for (const form of saves(section)) form.fire('submit');
+      await settle();
+      const [one, two] = writes.calls.splice(0);
+      one!.answer({ [list]: rows });
+      await settle();
+      rows[1] = { ...rows[1]!, [name]: 'New text' };
+      two!.answer({ [list]: rows });
+      await settle();
+      assert.equal(announced(section).join(' ').split(done).length, 3, `${operation}: both saves are confirmed`);
+      assert.ok(within(section, record, 'second').textContent.includes('New text'), `${operation}: the list is current`);
+
+      // A reload redraws the list while a save waits. Its refusal or lost answer is still visible.
+      for (const [end, code] of [['refuse', 'starter_example_refused'], ['lose', 'starter_transport_unavailable']] as const) {
+        saves(section)[0]!.fire('submit');
+        await settle();
+        formOf(section, copy[locale][load]).fire('submit');
+        await settle();
+        for (const call of writes.calls.splice(0)) call[end]();
+        await settle();
+        for (const call of writes.calls.splice(0)) call[end]();
+        await settle();
+        assert.ok(section.textContent.includes(code), `${operation}: ${code}`);
+      }
+
+      // An older read that answers last does not put back its older list.
+      const waiting = held();
+      saves(section)[0]!.fire('submit');
+      saves(section)[1]!.fire('submit');
+      await settle();
+      changed[operation] = (body: Record<string, unknown>) => body.action === 'read' ? waiting.send(body) : writes.send(body);
+      for (const call of writes.calls.splice(0)) { call.answer({ [list]: rows }); await settle(); }
+      reads.push(...waiting.calls);
+      assert.equal(reads.length, 2);
+      reads[1]!.answer({ [list]: [{ ...first, [name]: 'Newest text' }] });
+      await settle();
+      reads[0]!.answer({ [list]: [first] });
+      await settle();
+      assert.ok(within(section, record, 'first').textContent.includes('Newest text'), operation);
+      changed[operation] = immediate;
+
+      // A page that the buyer left takes no late answer.
+      section = await open();
+      saves(section)[0]!.fire('submit');
+      await settle();
+      section.root = false;
+      const before = section.textContent;
+      for (const call of writes.calls.splice(0)) call.answer({ [list]: [] });
+      await settle();
+      assert.equal(section.textContent, before, operation);
+    }
+  });
+
+  for (const cancelling of [false, true]) test(`${locale}: a card keeps every late answer and an open shipment request through a redraw${cancelling ? ' while the buyer cancels' : ''}`, async t => {
+    const row = { ...liveRow, saveOfferGeneration: 'generation-1' };
+    const address = held(), command = held(), support = held();
+    const changed: Record<string, unknown> = { 'account.read': accountWith([row]), 'subscription.address': address.send, 'subscription.command': command.send };
+    install(t, changed);
+    const { subscriptionPortal } = await import('../client/pages/account.ts');
+    const { readAccountData } = await import('../shared/account-client.ts');
+    const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account' }), readAccountData()));
+    await settle();
+    const card = within(section, 'data-subscription');
+    const press = (node: FakeNode, label: string) => node.all().find(item => item.tagName === 'BUTTON' && item.textContent.trim() === label)!.fire('click');
+    const help = within(card, 'data-shipment-requests');
+    help.open = true;
+    help.fire('toggle');
+    await settle();
+    changed['account.support'] = support.send;
+    help.all().find(node => node.tagName === 'BUTTON')!.fire('click');
+    const form = formOf(card, copy[locale].save);
+    form.fire('submit');
+    press(card, copy[locale].carePause);
+    formOf(section, copy[locale].carePause).fire('submit');
+    await settle();
+    command.calls[0]!.answer({ outcome: 'applied', subscriptionId });
+    changed['account.read'] = accountWith([{ ...row, editCutoffAt: '2099-01-11T12:00:00Z' }]);
+    await settle();
+    assert.equal(form.isConnected, false);
+    // A buyer who has started to cancel still learns that the address was refused.
+    if (cancelling) press(card, copy[locale].cancelSubscription);
+    address.calls[0]!.refuse();
+    support.calls[0]!.answer({ next: null, requests: [{ kind: 'shipment', topic: 'item', requestId: correctionRef, entityId: subscriptionId, nextCycleAt: liveRow.nextCycleAt,
+      status: 'pending', actor: 'customer', requestedAt: '2030-01-04T12:00:00Z' }] });
+    await settle();
+    assert.match(card.textContent, /starter_example_refused/u);
+    assert.equal(announced(card).includes(done), !cancelling, 'the refusal does not remove the confirmation of the pause');
+    assert.ok(help.isConnected && help.textContent.includes(correctionRef), 'the shipment request shows its reference');
+  });
+
+  test(`${locale}: an invoice or order form that a reload replaced still answers`, async t => {
+    const correction = held(), recovery = held(), history = answers['account.invoice'] as { documents: object[] };
+    const order = (answers['account.orders'] as { orders: object[] }).orders[0]!;
+    install(t, { 'account.read': accountWith([]), 'account.invoiceCorrection': correction.send, 'checkout.recoveryStart': recovery.send,
+      'account.orders': { orders: [{ ...order, recoverableCheckout: true }] }, 'account.invoice': { ...history, documents: [{ ...history.documents[0], isCurrent: true }] } });
+    const { invoicesPage } = await import('../client/pages/account.ts');
+    const page = show(invoicesPage(pageContext({ config: store, locale, key: 'invoices' })));
+    await settle();
+    const read = async () => { formOf(page, copy[locale].read).fire('submit'); await settle(); };
+    await read();
+    const form = formOf(page, copy[locale].save), payment = formOf(page, copy[locale].completeOrderPayment);
+    form.fire('submit');
+    payment.fire('submit');
+    await settle();
+    await read();
+    page.all().find(node => node.tagName === 'BUTTON' && node.textContent === copy[locale].reload)!.fire('click');
+    await settle();
+    assert.ok(!form.isConnected && !payment.isConnected);
+    correction.calls[0]!.answer({ contractVersion: 'customer.billing.v1', eventId: correctionRef });
+    recovery.calls[0]!.refuse('starter_order_not_recoverable');
+    await settle();
+    assert.ok(page.textContent.includes(correctionRef), 'the correction shows its reference');
+    assert.ok(page.textContent.includes('starter_order_not_recoverable'));
+  });
+
+  test(`${locale}: the default hints say which details are saved`, async t => {
+    install(t);
+    const { billingProfiles } = await import('../client/pages/account-views.ts');
+    const section = show(billingProfiles(pageContext({ config: store, locale, key: 'account' })));
+    formOf(section, copy[locale].defaultsRead).fire('submit');
+    await settle();
+    const list = section.all().find(node => node.tagName === 'DL')!;
+    const saved = pl ? 'Zapisano' : 'Saved', missing = pl ? 'Nie zapisano' : 'Not saved';
+    assert.deepEqual(list.children.map(node => node.textContent), pl
+      ? ['Dotyczy', copy[locale].preferenceAny, 'Metoda płatności', copy[locale].preferenceCard, 'Domyślny adres dostawy', saved, 'Domyślny adres rozliczeniowy', missing,
+        'Domyślny profil rozliczeniowy', missing, 'Uwagi do dostawy', missing, 'Wskazówki dla kuriera', missing]
+      : ['Applies to', copy[locale].preferenceAny, 'Payment method', copy[locale].preferenceCard, 'Default delivery address', saved, 'Default billing address', missing,
+        'Default billing profile', missing, 'Delivery notes', missing, 'Courier instructions', missing]);
   });
 }
