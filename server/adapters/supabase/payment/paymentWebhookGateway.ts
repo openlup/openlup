@@ -202,7 +202,7 @@ export function createSubscriptionWebhookDunningAfterProcessedViaGateway(
           const error = result.error;
           throw error instanceof Error
             ? error
-            : new Error(`subscription_webhook_dunning_failed: ${String(error.message ?? error.code ?? "unknown")}`);
+            : Object.assign(new Error(`subscription_webhook_dunning_failed: ${String(error.message ?? error.code ?? "unknown")}`), { code: error.code });
         }
       }),
     });

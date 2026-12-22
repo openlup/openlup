@@ -255,6 +255,7 @@ export function createVerifiedPaymentIngress({
           occurredAt: event.occurredAt,
           failureReason: event.eventType === "payment.failed" ? "provider_webhook_failed" : null,
         });
+        stage = "acknowledge";
         if (applied.kind === CAPTURE_REVIEW_RESULT_KIND || applied.kind === PROTECTED_FAILURE_RESULT_KIND) {
           sendSuccess(res, {
             provider, providerEventId: event.providerEventId, paymentEventId: ingested.paymentEventId,
@@ -303,9 +304,11 @@ export function createVerifiedPaymentIngress({
       // Reached only when every setup mutation above resolved (a throw 5xx's →
       // provider redelivers into a still-'received' row). Runs on replays too,
       // so redelivery self-heals rows stuck from before this closer existed.
-      if (resultStatus === null && event.eventType.startsWith("setup.")) stage = "setup_close";
-      if (resultStatus === null && event.eventType.startsWith("setup.") && ports.paymentControlPort.markSetupEventProcessed) {
-        await ports.paymentControlPort.markSetupEventProcessed({ paymentEventId: ingested.paymentEventId });
+      if (resultStatus === null && event.eventType.startsWith("setup.")) {
+        stage = "setup_close";
+        if (ports.paymentControlPort.markSetupEventProcessed) {
+          await ports.paymentControlPort.markSetupEventProcessed({ paymentEventId: ingested.paymentEventId });
+        }
       }
       stage = "acknowledge";
       sendSuccess(res, {

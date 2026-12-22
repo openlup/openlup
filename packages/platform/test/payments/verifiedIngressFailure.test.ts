@@ -153,6 +153,22 @@ describe("a verified webhook that ends in the generic 503", () => {
     expect(f.recorded.mock.calls[0]?.[0].details.stage).toBe("setup_close");
   });
 
+  it.each(["Connection terminated unexpectedly", "timeout exceeded when trying to connect"])("recognizes the driver's uncoded failure: %s", async message => {
+    const f = applyFails(new Error(message));
+    expect(await f.receive()).toEqual(FAILED);
+    expect(f.recorded.mock.calls[0][0].details.reason).toBe("database_unavailable");
+  });
+
+  it("reports a formatted code without its detail, unless the database names the cause", async () => {
+    for (const [message, code, reason] of [["subscription_confirm_invalid_status: buyer@example.test", "22023", "subscription_confirm_invalid_status"],
+      ["subscription_webhook_dunning_failed: canceling statement due to lock timeout", "55P03", "database_contention"],
+      ["unlisted_code: detail", "22023", "unclassified"]]) {
+      const f = applyFails(Object.assign(new Error(message), { code }));
+      expect(await f.receive()).toEqual(FAILED);
+      expect(f.recorded.mock.calls[0][0].details.reason).toBe(reason);
+    }
+  });
+
   it("prefers the raised code to its SQLSTATE class", async () => {
     const f = applyFails(Object.assign(new Error("payment_control_result_order_not_found"), { code: "42704" }));
     await f.receive();
@@ -173,6 +189,21 @@ describe("a verified webhook that ends in the generic 503", () => {
       paymentAttemptId: null, get replayed(): boolean { throw new Error("x"); } }) } });
     expect(await f.receive()).toEqual(FAILED);
     expect(f.recorded.mock.calls[0][0].details.stage).toBe("acknowledge");
+
+    const review = { kind: "ignored_success_requiring_review", get replayed(): boolean { throw new Error("x"); } };
+    const g = fixture({ control: { applyPaymentResult: async () => review } });
+    expect(await g.receive()).toEqual(FAILED);
+    expect(g.recorded.mock.calls[0][0].details.stage).toBe("acknowledge");
+  });
+
+  it("reads the setup event type once before closing the setup", async () => {
+    let reads = 0;
+    const closed = vi.fn(async () => {});
+    const f = fixture({ evidence: setup, control: { markSetupEventProcessed: closed }, afterProcessed: async ({ event }) => {
+      Object.defineProperty(event, "eventType", { get() { if ((reads += 1) > 1) throw new Error("x"); return "setup.succeeded"; } });
+    } });
+    expect((await f.receive()).status).toBe(200);
+    expect(closed).toHaveBeenCalledOnce();
   });
 
   it("writes one server error line only when the host supplies no recorder", async () => {
@@ -230,7 +261,7 @@ describe("a verified webhook that ends in the generic 503", () => {
     const reached = new Set<string>(roots), raised = new Set<string>();
     for (const name of reached) {
       for (const body of bodies.get(name) ?? []) {
-        for (const [, code] of body.matchAll(/RAISE EXCEPTION\s+(?:USING[^;]*?MESSAGE\s*=\s*)?'([a-z_]+)'/giu)) raised.add(code);
+        for (const [, code] of body.matchAll(/RAISE EXCEPTION\s+(?:USING[^;]*?MESSAGE\s*=\s*)?'([a-z_]+)(?:: ?%[^']*)?'/giu)) raised.add(code);
         for (const [, called] of body.matchAll(/\bpublic\.(\w+)\s*\(/gu)) reached.add(called);
       }
     }

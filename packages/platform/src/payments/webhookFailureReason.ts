@@ -87,6 +87,7 @@ const REASONS = new Set([
   "subscription_webhook_dunning_attempt_lookup_failed", "subscription_webhook_dunning_attempt_unattributed",
   "subscription_webhook_dunning_rpc_unavailable", "supabase_query_failed", "tpay_method_ref_upsert_failed", "tpay_webhook_lookup_failed",
   "tpay_webhook_lookup_invalid",
+  "subscription_confirm_invalid_status", "subscription_webhook_dunning_failed",
   // Tax transaction recorded after a verified result.
   "tax_transaction_accepted_quote_missing", "tax_transaction_calculation_not_found", "tax_transaction_committed_snapshot_missing",
   "tax_transaction_conflict", "tax_transaction_increment_unsupported", "tax_transaction_invalid_input", "tax_transaction_invalid_transition",
@@ -95,6 +96,10 @@ const REASONS = new Set([
   ...TAX_CODES.flatMap(code => [`tax_transaction_commit_failed:${code}`, `tax_transaction_reverse_failed:${code}`]),
 ]);
 
+/** The PostgreSQL driver reports these connection failures without a code. */
+const CONNECTION_MESSAGES = new Set(["Connection terminated", "Connection terminated unexpectedly",
+  "Connection terminated due to connection timeout", "timeout exceeded when trying to connect", "timeout expired", "Query read timeout",
+  "Client has encountered a connection error and is not queryable", "Client was closed and is not queryable"]);
 const CONNECTION_CODES = new Set(["ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "EPIPE", "ETIMEDOUT"]);
 
 function databaseReason(code: unknown): string {
@@ -113,7 +118,14 @@ function read(error: unknown, key: "message" | "code"): unknown {
   catch { return undefined; }
 }
 
+/** Returns only fixed text. A raised `code: detail` without a known database cause is reported by its listed code alone. */
 export function webhookFailureReason(error: unknown): string {
   const message = read(error, "message");
-  return typeof message === "string" && REASONS.has(message) ? message : databaseReason(read(error, "code"));
+  if (typeof message === "string") {
+    if (REASONS.has(message)) return message;
+    if (CONNECTION_MESSAGES.has(message)) return "database_unavailable";
+  }
+  const cause = databaseReason(read(error, "code"));
+  const code = typeof message === "string" ? message.split(": ", 1)[0]! : "";
+  return cause === "unclassified" && REASONS.has(code) ? code : cause;
 }
