@@ -222,6 +222,23 @@ for (const state of storefrontFixtureStates) {
   });
 }
 
+for (const status of ['paused', 'cancelled'] as const) {
+  test(`fixture current package shows no renewal date or amount when ${status}`, async ({ page }) => {
+    await page.route('**/api/actions/account.read', async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      for (const subscription of json.value.subscriptionEditors) Object.assign(subscription, { status, canEditUpcomingPackage: false });
+      await route.fulfill({ response, json });
+    });
+    await page.goto(origin + states.find(value => value.id === 'account.signed_in')!.address);
+    const entry = page.getByTestId('subscription-editor-entries').locator('[data-editor-subscription]');
+    await expect(entry.locator('li')).not.toHaveCount(0);
+    // The heading, the package lines and why it cannot be edited; no paragraph promises a renewal or names its price.
+    await expect(entry.locator(':scope > p')).toHaveCount(1);
+    await expect(entry.locator(':scope > p')).toHaveAttribute('role', 'alert');
+  });
+}
+
 for (const policy of ['refuse_changed', 'update_in_place'] as const) {
   test(`fixture checkout checks fresh totals and preserves ${policy} replay`, async ({ request }, info) => {
     const proof = await readFixtureProof();

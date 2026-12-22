@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { env } from 'node:process';
 import { stripVTControlCharacters } from 'node:util';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { parseTargetOriginUrl, readStarterDiagnostic, starterDiagnostic } from './shared/refusals.ts';
+import { parseTargetOriginUrl, readStarterDiagnostic, starterDiagnostic, unusedSeamCodes } from './shared/refusals.ts';
 import { seedPhysicalGuidance } from './shared/seed-physical.ts';
 import { actionPath } from './shared/action-path.ts';
 import { assertRuntimeIdentity, connectRuntime, mountedRuntimeLine, prepareRuntimeHandoff,
@@ -280,6 +280,8 @@ function checkDockerPrerequisites() {
       'Check the Docker daemon and active context with `docker version`.'],
     [['buildx', 'version'], 'Docker Buildx',
       'Run `docker buildx version` in the same shell. Install the Buildx plugin or restore the Docker CLI plugin path for this HOME.'],
+    [['compose', 'version'], 'Docker Compose',
+      'Run `docker compose version` in the same shell. Install the Compose plugin or restore the Docker CLI plugin path for this HOME.'],
   ];
   for (const [args, dependency, fix] of commands) {
     const result = spawnSync('docker', args, { cwd: root, stdio: 'ignore' });
@@ -595,7 +597,7 @@ if (command === 'refusals') {
       if (healthcheck) override.services.application.healthcheck = healthcheck;
       const appSince = new Date().toISOString();
       composeRun(compose, ['-f', '-', 'up', '--wait', 'application'], JSON.stringify(override),
-        () => serviceFinding(compose, 'application', appSince, [runtimeReadFailed, runtimeAuthFailed]));
+        () => serviceFinding(compose, 'application', appSince, [runtimeReadFailed, runtimeAuthFailed, ...Object.values(unusedSeamCodes)]));
       progress('runtime probe');
       composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs', 'runtime-probe'], undefined,
         ({ stdout }) => [runtimeReadFailed, runtimeAuthFailed].includes(stdout?.trim()) ? stdout.trim() : undefined);
