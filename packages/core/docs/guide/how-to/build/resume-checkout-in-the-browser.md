@@ -646,7 +646,7 @@ starting the fixture host or running fixture proof or state capture.
 | `routes` | `surfaces`: a path per surface (`product`, `cart`, `checkout`, `account`), without query or fragment. `selectionEntry`: per purchase mode, a route that opens the cart with the first sellable product at its minimum quantity. |
 | `changedPayloadPolicy` | `refuse_changed` or `update_in_place`: the policy your server applies; see [What the package owns and what you declare](#what-the-package-owns-and-what-you-declare). Absent or unknown reads as `refuse_changed`. |
 | `autoProgress` | Buyer actions your UI performs by itself. |
-| `buyer` | Buyer details the proof types instead of its defaults. `email` is refused: the e-mail names the run's buyer. |
+| `buyer` | Buyer details the proof types instead of its defaults. In the platform runner, declare `buyer.address_region` when the checkout needs a state or province. The runner requires that field and types it before `postal_code` on each delivery step. Omit it for forms without a region field. `email` is refused: the e-mail names the run's buyer. |
 | `recheck` | The command that reruns one scenario; `{scenario}` is replaced by its id. The shipped value runs the `proof:postgres` script for that scenario. |
 | `adapterModule` | Refused on the starter; see [Anchors or an adapter](#anchors-or-an-adapter). |
 | `host` | Fields of your own; the package never reads them. |
