@@ -407,6 +407,15 @@ it("merchant price impact counts each retained agreement once and detects unchan
   expect(active).toMatchObject({ ...pair, active: 1 });
   await db.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at+interval '1 microsecond' WHERE id=$1", [id]);
   expect(await impact()).toEqual({ ...active, digest: expect.not.stringMatching(active.digest) });
+  await db.query("SAVEPOINT stock_refusal");
+  await db.query(`INSERT INTO public.subscription_renewal_operations(subscription_id,scheduled_at,cycle_number,identity_key,
+      operation_fingerprint,cycle_snapshot,state,claim_token,claimed_by,claimed_at,lease_expires_at,
+      terminal_outcome,terminal_at,terminal_reason)
+    SELECT id,next_cycle_at,1,repeat('a',64),repeat('b',64),'{}','refused',gen_random_uuid(),'test',
+      now()-interval '2 minutes',now()-interval '1 minute','refused',now(),'inventory_unavailable'
+    FROM public.subscriptions WHERE id=$1`, [id]);
+  expect(await impact()).toMatchObject({ ...empty, edited: 1, unresolved: 1, excluded: 1 });
+  await db.query("ROLLBACK TO SAVEPOINT stock_refusal");
   await db.query("UPDATE public.subscriptions SET status='paused' WHERE id=$1", [id]);
   expect(await impact()).toMatchObject({ ...pair, paused: 1 });
   await db.query("INSERT INTO public.subscription_cycles(subscription_id,scheduled_at,status) VALUES($1,$2,'payment_pending')", [id, genuine.next]);
@@ -419,7 +428,7 @@ it("merchant price impact counts each retained agreement once and detects unchan
     WHERE subscription_id=$1`, [id, op]);
   expect(await impact()).toMatchObject({ ...pair, locked: 1 });
   await db.query("UPDATE public.subscription_renewal_operations SET state='refused',terminal_outcome='refused',terminal_at=now() WHERE id=$1", [op]);
-  expect(await impact()).toMatchObject({ ...pair, failed: 1 });
+  expect(await impact()).toMatchObject({ ...empty, edited: 1, unresolved: 1, excluded: 1 });
   await db.query(`WITH orders AS (
     INSERT INTO public.commerce_orders(subscription_cycle_id,currency_code,total_amount_minor)
     SELECT id,'XXX',274 FROM public.subscription_cycles WHERE renewal_operation_id=$1 RETURNING id,subscription_cycle_id

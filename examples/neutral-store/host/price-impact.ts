@@ -23,6 +23,7 @@ export async function readPriceImpact(db: PgQueryExecutor, variantId: string, cu
         IS NOT TRUE THEN 'unresolved'
       WHEN operations.locked THEN 'locked'
       WHEN operations.failed THEN 'failed'
+      WHEN operations.unresolved THEN 'unresolved'
       WHEN pending.cycles IS NOT NULL THEN 'pending'
       WHEN s.status='paused' THEN 'paused'
       WHEN edit.id IS NOT NULL THEN 'edited'
@@ -48,7 +49,8 @@ export async function readPriceImpact(db: PgQueryExecutor, variantId: string, cu
     ) pending ON true
     LEFT JOIN LATERAL (
       SELECT bool_or(op.state IN ('claimed','reserved','attempt_prepared') OR r.state='prepared') AS locked,
-        bool_or(op.state='refused' OR r.state='waiting') AS failed,
+        bool_or(i.status='failed') AS failed,
+        bool_or((op.state='refused' OR r.state='waiting') AND i.status IS DISTINCT FROM 'failed') AS unresolved,
         jsonb_agg(jsonb_build_array(op.id,op.operation_fingerprint,op.state,op.claim_generation,c.id,i.id,i.status,
           r.id,r.state,r.retry_attempt,r.attempt_sequence,extract(epoch FROM r.next_retry_at)) ORDER BY op.id) AS attempts
       FROM public.subscription_renewal_operations op

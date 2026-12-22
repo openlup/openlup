@@ -485,8 +485,12 @@ test('catalogue_apply_reports_and_bounds', async () => {
   const { demonstrationMarker, demonstrationMarkerQuery } = await import('../host/demonstration-marker.ts');
   const variantId = randomUUID(), priceListId = randomUUID(), revisionId = randomUUID(), actorId = randomUUID();
   const config = selectConfiguration();
-  const policy = { revisionId, discountBps: 500, roundingQuantumMinor: 10, roundingRule: 'FLOOR_TO_QUANTUM' };
-  const validTarget = { priceListId, currency: config.market.currency, basis: null as null | 'tax_exclusive', policies: [policy], valid: true };
+  const { digestSubscriptionPricePolicy } = await import('@openlup/platform/pricing');
+  const revision = { id: revisionId, revisionNo: 1, priceListId, currency: config.market.currency, regionCode: 'ZZ', channel: 'D2C',
+    effectiveFrom: '2026-11-25T09:00:00.000Z', effectiveTo: null, discountBps: 500, roundingQuantumMinor: 10, roundingRule: 'FLOOR_TO_QUANTUM' as const };
+  const policy = { ...revision, digest: await digestSubscriptionPricePolicy(revision) };
+  const invalid = { policies: [{ ...policy, digest: '0'.repeat(64) }] };
+  const validTarget = { priceListId, currency: config.market.currency, basis: null as null | 'tax_exclusive', policies: [policy] };
   let target = validTarget, inGate = false, switchListOnPreview = false, successorStarts: string | undefined;
   let overlap = false, overlapOnPreview = false;
   const previewAt = '2026-11-25T10:00:00.000123Z';
@@ -604,12 +608,12 @@ test('catalogue_apply_reports_and_bounds', async () => {
     assert.deepEqual(trace.slice(-2), ['asActor', 'preview']);
     for (const [change, code] of [
       [{ currency: config.market.currency === 'XTS' ? 'XXX' : 'XTS' }, 'starter_catalogue_currency_mismatch'],
-      [{ currency: config.market.currency, valid: false }, 'starter_catalogue_d2c_policy_required'],
+      [invalid, 'starter_catalogue_d2c_policy_required'],
     ] as const) {
       target = { ...validTarget, ...change };
       assert.deepEqual(await price({ action: 'price-target' }, context), { ok: false, code });
     }
-    for (const change of [{ policies: [] }, { valid: false }]) {
+    for (const change of [{ policies: [] }, invalid]) {
       trace.length = 0;
       target = { ...validTarget, ...change };
       assert.deepEqual(await price(previewInput, context), { ok: false, code: 'starter_catalogue_d2c_policy_required' });
