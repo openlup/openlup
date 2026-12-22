@@ -260,7 +260,7 @@ local listener; they never establish provider-account readiness.
 Required root `test` accepts only success from all ten `test-full-shard` jobs;
 failed, cancelled or skipped shard jobs refuse it. Main-push reuse requires a
 complete successful exact-commit merge-group run, including raw pgTAP.
-The `test-full-shard`, `pgtap` and `managed-services` jobs authenticate ghcr.io pulls with the
+The `test-full-shard`, `pgtap` and `managed-services-leg` jobs authenticate ghcr.io pulls with the
 job's `GITHUB_TOKEN` and `packages: read` before non-reused tests; login failure
 fails the job.
 `install-packages` and every `install-browser` shard also authenticate before
@@ -286,12 +286,21 @@ fingerprints. The runner takes one of the five planned `--sabotage` switches,
 each of which must fail. It is not a required context of its own; the required
 `test` aggregate, which native review waits for, requires it.
 
-The non-required raw `managed-services` job runs `node scripts/public-ci-managed-services.mjs`
-with GHCR login and no package cache when `scope-gate` sets `run_managed_services=true`
+The non-required `managed-services` check aggregates a three-shard ARM64
+(`ubuntu-24.04-arm`) `managed-services-leg` matrix (`fail-fast: false`,
+`timeout-minutes: 15`) with balanced leg slices: `fenced-stock`,
+`restore,fenced-cloudsql`, and `replay,fenced-provided`. Each shard runs with
+GHCR login (`GITHUB_TOKEN` and `packages: read`), no package cache, and
+`OPENLUP_TEST_FENCED_RESTORE: '1'`, invoking
+`node scripts/public-ci-managed-services.mjs --legs "$MANAGED_SERVICES_LEGS"`
+when `scope-gate` sets `run_managed_services=true`
 (changes to `supabase/migrations/`,
 `packages/core/docs/guide/how-to/operate/run-managed-sql-on-plain-postgresql.md`,
 `scripts/public-ci-managed-services.mjs`, its fenced-restore helpers or fixtures,
-`config/managed-restore/`, or `config/ci-images.json`). It extracts
+`config/managed-restore/`, or `config/ci-images.json`). The lightweight
+`managed-services` aggregator runs on `ubuntu-latest` (`timeout-minutes: 2`)
+without GHCR login and requires every `managed-services-leg` shard to succeed.
+The script extracts
 the exact fenced SQL blocks from that reader guide, replays the committed
 managed chain without PostgreSQL superuser on the digest-pinned stock PostgreSQL
 17 image (`install-proof-postgres`), verifies the `openlup_admin.apply_bypass_policies`
@@ -309,7 +318,11 @@ before capture, refuses pending Auth migrations, and rechecks the ledger after
 capture before preparing the target. It then starts the pinned Auth image on the
 sealed restored target and requires unchanged ledger, schema, data, Auth
 sequence and privilege evidence across startup before the login probes.
-Locally it also accepts `--database-url <url>` to run the replay
+Locally, `node scripts/public-ci-managed-services.mjs` defaults to `replay,restore`
+(or all five legs when `OPENLUP_TEST_FENCED_RESTORE=1`) and accepts
+`--legs <list>` (comma-separated subset of `replay`, `restore`, `fenced-stock`,
+`fenced-cloudsql`, `fenced-provided`; cannot be combined with `--database-url`).
+It also accepts `--database-url <url>` to run the replay
 leg against a supplied empty non-superuser database on a fresh disposable instance
 (refusing any user object, any existing managed cluster role, or unexpected
 administrator attributes before resolving Auth/PostgREST images or modifying the
@@ -322,7 +335,7 @@ modifying committed migration bytes. It needs Docker,
 requires no npm install or Supabase CLI, removes its disposable containers,
 volumes, and network on exit, and does not feed any required check aggregate.
 
-The job sets `OPENLUP_TEST_FENCED_RESTORE=1` to exercise the checkout-only
+The `managed-services-leg` matrix sets `OPENLUP_TEST_FENCED_RESTORE=1` to exercise the checkout-only
 fenced restore against disposable PostgreSQL 17 pairs. The stock and restricted
 Cloud SQL stand-in use the pinned Auth image and confirm database parity after
 health. The stock extension fixtures exercise exact-version `pgcrypto`,

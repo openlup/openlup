@@ -584,4 +584,78 @@ it('attributes managed-services aggregator guard failures to the failing managed
   expect(evidence.attempts[0]?.jobs.find((entry: { name: string }) => entry.name === 'managed-services')?.dependencyGuardFailed).toBe(true);
   const report = buildQueueChurnReport(evidence);
   expect(report.groups.failures.map(({ jobName }: { jobName: string }) => jobName)).toEqual(['managed-services-leg (restore,fenced-cloudsql)']);
+  expect(renderQueueChurnSummary(report)).toContain('managed-services-leg (restore,fenced-cloudsql)');
+});
+
+it('attributes pre-split monolithic managed-services failures and earlier job failures while failing closed on ambiguous steps', async () => {
+  const repository = { full_name: 'openlup/openlup', id: 1376035358 };
+  const preSplitStep = 'Managed SQL replay without superuser on stock PostgreSQL with Auth and PostgREST';
+  const makeRun = (id: number) => ({
+    repository, id, workflow_id: 361484090, path: '.github/workflows/published-tree-ci.yml',
+    run_attempt: 1, head_sha: 'a'.repeat(40),
+    head_branch: `gh-readonly-queue/main/pr-${id}-1111`, event: 'merge_group', status: 'completed',
+    conclusion: 'failure', created_at: time(0), updated_at: time(600),
+  });
+  const jobsByRun = new Map<number, object[]>([
+    [30, [
+      { run_id: 30, run_attempt: 1, head_sha: 'a'.repeat(40), id: 201,
+        name: 'managed-services', conclusion: 'failure',
+        started_at: time(10), completed_at: time(480),
+        steps: [
+          { name: 'Authenticate GitHub Container Registry pulls', conclusion: 'success' },
+          { name: preSplitStep, conclusion: 'failure' },
+        ] },
+    ]],
+    [31, [
+      { run_id: 31, run_attempt: 1, head_sha: 'a'.repeat(40), id: 202,
+        name: 'typecheck', conclusion: 'failure',
+        started_at: time(10), completed_at: time(120),
+        steps: [{ name: 'Lint and typecheck', conclusion: 'failure' }] },
+      { run_id: 31, run_attempt: 1, head_sha: 'a'.repeat(40), id: 203,
+        name: 'managed-services', conclusion: 'failure',
+        started_at: time(10), completed_at: time(480),
+        steps: [
+          { name: 'Authenticate GitHub Container Registry pulls', conclusion: 'success' },
+          { name: preSplitStep, conclusion: 'failure' },
+        ] },
+    ]],
+    [32, [
+      { run_id: 32, run_attempt: 1, head_sha: 'a'.repeat(40), id: 204,
+        name: 'managed-services', conclusion: 'failure',
+        started_at: time(10), completed_at: time(480),
+        steps: [{ name: 'Authenticate GitHub Container Registry pulls', conclusion: 'failure' }] },
+    ]],
+    [33, [
+      { run_id: 33, run_attempt: 1, head_sha: 'a'.repeat(40), id: 205,
+        name: 'managed-services', conclusion: 'failure',
+        started_at: time(10), completed_at: time(480),
+        steps: [] },
+    ]],
+  ]);
+  const runs = [...jobsByRun.keys()].map(makeRun);
+  const read = async (args: string[]) => {
+    const path = args.find(value => value.startsWith('repos/'));
+    if (args.join(' ').includes('search/issues')) return [{ items: [], total_count: 0 }];
+    if (args.join(' ').includes('mergeQueue(')) {
+      return { data: { repository: { nameWithOwner: 'openlup/openlup', databaseId: 1376035358,
+        mergeQueue: { entries: { totalCount: 0, nodes: [], pageInfo: { hasNextPage: false } } } } } };
+    }
+    if (path?.includes('/workflows/')) return [{ workflow_runs: runs, total_count: runs.length }];
+    const runId = Number(/\/runs\/(\d+)\//u.exec(path ?? '')?.[1]);
+    if (path?.includes('/jobs')) {
+      const jobs = jobsByRun.get(runId) ?? [];
+      return [{ total_count: jobs.length, jobs }];
+    }
+    return makeRun(runId);
+  };
+  const evidence = await collectQueueChurn({ since, until }, read);
+  const findGuard = (id: string) => evidence.attempts
+    .find((attempt: { id: string }) => attempt.id === id)?.jobs
+    .find((job: { name: string }) => job.name === 'managed-services')?.dependencyGuardFailed;
+  expect([findGuard('30:1'), findGuard('31:1'), findGuard('32:1'), findGuard('33:1')])
+    .toEqual([false, false, undefined, undefined]);
+  const report = buildQueueChurnReport(evidence);
+  expect(report.groups.failures.map(({ attemptId, jobName }: { attemptId: string; jobName: string | null }) => [attemptId, jobName]))
+    .toEqual([['30:1', 'managed-services'], ['31:1', 'typecheck'], ['32:1', null], ['33:1', null]]);
+  expect(report.groups.failedAttemptsWithoutProducer).toBe(2);
 });

@@ -28,6 +28,7 @@ const aggregateGuards = new Map([
   ['managed-services', ['Require all managed-services legs to succeed']],
   ['native-review', ['Require six actual mechanical successes']],
 ]);
+const preSplitManagedServicesStep = 'Managed SQL replay without superuser on stock PostgreSQL with Auth and PostgREST';
 const numericId = value => Number.isSafeInteger(value) && value > 0;
 const numericIdText = value => typeof value === 'string' && /^[1-9][0-9]{0,15}$/u.test(value) && numericId(Number(value));
 // A browser shard name means the groups of its commit: `install-browser (6)` was the remainder before the storefront
@@ -580,7 +581,7 @@ export function renderQueueChurnSummary(report) {
     '',
     ...report.groups.failures.slice(0, 20).map(({ attemptId, groupSha, jobName, url }) => {
       const label = attemptId.replace(/[^\w:-]/gu, '?');
-      const name = (jobName ?? 'unidentified job').replace(/[^\w ()/.-]/gu, '?');
+      const name = (jobName ?? 'unidentified job').replace(/[^\w ()/,.-]/gu, '?');
       return `- Failed attempt ${url ? `[${label}](${url})` : label}, ${name}${groupSha ? ` (${groupSha})` : ''}`;
     }),
     '',
@@ -755,6 +756,13 @@ function guardFailureEvidence(job) {
   const names = aggregateGuards.get(job.name);
   if (!names || !Array.isArray(job.steps)) return undefined;
   const guards = job.steps.filter(step => names.includes(step?.name));
+  if (guards.length === 0) {
+    // Pre-split monolithic managed-services runs execute directly without the aggregator guard step.
+    if (job.name === 'managed-services' && job.steps.some(step => step?.name === preSplitManagedServicesStep)) {
+      return false;
+    }
+    return undefined;
+  }
   if (guards.length !== 1) return undefined;
   if (guards[0].conclusion === 'failure') return true;
   if (guards[0].conclusion === 'success' && job.steps.every(step => step?.status === 'completed' && typeof step.conclusion === 'string') &&
