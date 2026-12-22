@@ -3,7 +3,7 @@ import type { ActionInput, ActionResult } from './api.ts';
 import { purchaseLabel } from './offer.ts';
 import { documentCredentials, handoffToCompletion } from './checkout-credentials.ts';
 import type { StoreConfig } from './config.ts';
-import { localTime, namesOneDay, type Locale } from './locales.ts';
+import { localTime, readDate, type Locale } from './locales.ts';
 import { isRecord } from './offer.ts';
 import type { OperationValue } from './operation-types.ts';
 import { demoRecoveryConfiguration, type RecoveryState } from './recovery-config.ts';
@@ -81,7 +81,7 @@ export async function savedShippingAddresses() {
 }
 
 function renewalSchedule(row: PortalSubscription, now: number) {
-  const next = row.nextCycleAt && namesOneDay(row.nextCycleAt) ? Date.parse(row.nextCycleAt) : NaN;
+  const next = readDate(row.nextCycleAt)?.getTime() ?? NaN;
   const cadence = (row.cadenceDays ?? 0) * 86400000;
   const scheduled = Number.isFinite(next) && cadence > 0;
   const resumeAt = scheduled ? next + Math.max(0, Math.floor((now - next) / cadence) + 1) * cadence : null;

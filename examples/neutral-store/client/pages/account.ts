@@ -203,7 +203,6 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     }
     if (row.pause) append(evidence, raw ? renderValue(row.pause) : el('p', {}, row.pause.pauseEndsAt
       ? `${buyerCopy.pausedUntil[context.locale]} ${date(context, row.pause.pauseEndsAt)}` : buyerCopy.pausedOpen[context.locale]));
-    // A renewal-at-risk message links here with `sekcja=payments`.
     if (row.action || context.query.get('sekcja') === 'payments' && target === row.subscriptionId) {
       append(evidence, el('section', { 'aria-label': context.t('carePayment') }, el('h4', {}, context.t('carePayment')),
         ...(raw ? [renderValue(row.action), renderValue(row.payment)] : [el('p', {}, paymentText(row)),
@@ -222,8 +221,8 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       append(evidence, el('p', {}, careEffect(row, 'cancel', context.locale)));
       if (blocked) append(evidence, el('p', {}, context.t('changeAddress') + ' — ' + friendlyAccountError(blocked, context.locale)));
       else {
-        append(evidence, el('p', {}, careEffect(row, 'address', context.locale)), addressForm(context, row, cardSend(card, 'subscription.address')));
-        if (!needsUSAddressRegion(context.config)) append(evidence, savedSelection(context, row, cardSend(card, 'subscription.savedAddress')));
+        append(evidence, el('p', {}, careEffect(row, 'address', context.locale)), addressForm(context, row, formSend(card, 'subscription.address')));
+        if (!needsUSAddressRegion(context.config)) append(evidence, savedSelection(context, row, formSend(card, 'subscription.savedAddress')));
       }
     }
     renderCare(card);
@@ -245,12 +244,9 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     } else if (!result.ok) card.message = careRefusal(result.code);
     renderCare(card);
   }
-  function formSend(card: ReturnType<typeof makeCard>, operation: Write): FormSend {
-    return async ({ body }) => (await write(card, operation, body)) ?? null;
-  }
-  /** The card confirms a success itself, because its refresh replaces the forms inside it. */
-  function cardSend(card: ReturnType<typeof makeCard>, operation: Write): FormSend {
-    return async ({ body }) => { const result = await write(card, operation, body); return !result || result.ok && !raw ? null : result; };
+  /** The card confirms the success of a form `inside` it, because its refresh replaces that form. */
+  function formSend(card: ReturnType<typeof makeCard>, operation: Write, inside = true): FormSend {
+    return async ({ body }) => { const result = await write(card, operation, body); return !result || inside && result.ok && !raw ? null : result; };
   }
   async function write(card: ReturnType<typeof makeCard>, operation: Write, input: ActionInput) {
     if (card.pending.has(operation)) return;
@@ -404,7 +400,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     }
     if (action === 'pause') fields.push(duration());
     if (action === 'slide' && !suggestion) fields.push({ name: 'newNextCycleAt', label: 'careNext', type: 'date' });
-    const form = actionForm(context, { send: formSend(card, 'subscription.command'), submit: labels[action], fields,
+    const form = actionForm(context, { send: formSend(card, 'subscription.command', false), submit: labels[action], fields,
       answerView(result) {
         if (result && (result.ok || uncertainAction(result))) { close(); return null; }
         return result && !result.ok ? careRefusal(result.code) : null;

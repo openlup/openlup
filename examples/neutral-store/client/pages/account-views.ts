@@ -417,15 +417,16 @@ export function accountPreferences(context: PageContext): HTMLElement {
   }
   append(section, lockGroup(actionForm(context, { operation: 'account.addresses', submit: 'savedAddressLoad', ...list, input: () => ({ action: 'read' }) }), receipt, book, addressFormFor()));
   const scopes = [{ value: 'one_time', text: context.t('preferenceOneTime') }, { value: 'subscription', text: context.t('subscription') }, { value: 'any', text: context.t('preferenceAny') }];
+  const payment = readPanel(context, 'paymentPreference', 'account.paymentPreference', { action: 'read' });
+  const delivery = readPanel(context, 'deliveryPreference', 'account.deliveryPreference', { action: 'read' });
+  // A saved change clears the details that were read before it.
   append(section, el('fieldset', { class: 'lock', 'data-payment-preferences': '' }, el('h3', {}, context.t('paymentPreference')),
-    readPanel(context, 'paymentPreference', 'account.paymentPreference', { action: 'read' }),
-    actionForm(context, { operation: 'account.paymentPreference', submit: 'save', input: () => ({ action: 'save' }), fields: [
+    payment, actionForm(context, { operation: 'account.paymentPreference', submit: 'save', input: () => ({ action: 'save' }), onSuccess: () => payment.lastElementChild!.replaceChildren(), fields: [
       { name: 'scope', label: 'preferenceScope', type: 'select', options: scopes },
       { name: 'methodKind', label: 'payment', type: 'select', options: Object.entries(accountPreferencePolicy.methods).map(([key, value]) =>
         ({ value, text: context.t(key === 'card' ? 'preferenceCard' : key === 'instant' ? 'preferenceInstant' : 'preferenceTransfer') })) }] })),
     el('fieldset', { class: 'lock', 'data-delivery-preferences': '' }, el('h3', {}, context.t('deliveryPreference')), el('p', {}, context.t('lockerPreferenceEffect')),
-      readPanel(context, 'deliveryPreference', 'account.deliveryPreference', { action: 'read' }),
-      actionForm(context, { operation: 'account.deliveryPreference', submit: 'save', fields: [
+      delivery, actionForm(context, { operation: 'account.deliveryPreference', submit: 'save', onSuccess: () => delivery.lastElementChild!.replaceChildren(), fields: [
         { name: 'scope', label: 'preferenceScope', type: 'select', options: scopes },
         { name: 'deliveryKind', label: 'deliveryPreference', type: 'select', options: [{ value: 'courier', text: context.t('preferenceCourier') }, { value: 'parcel-locker', text: context.t('preferenceLocker') }] },
         { name: 'providerKind', label: 'shipmentProvider', type: 'select', options: Object.entries(accountPreferencePolicy.providers).map(([key, value]) => ({ value, text: context.t(key === 'warehouse' ? 'preferenceWarehouse' : key === 'carrier' ? 'preferenceCarrier' : key === 'manual' ? 'preferenceManual' : 'preferenceSimulator') })) },

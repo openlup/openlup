@@ -26,6 +26,7 @@ class FakeNode {
   set textContent(value: string) { this.replaceChildren(); this.text = value; }
   get valueAsNumber() { return Number(this.value); }
   get parentElement(): FakeNode | null { return this.parent; }
+  get lastElementChild(): FakeNode | null { return this.children.filter(child => child.tagName !== '#TEXT').at(-1) ?? null; }
   get isConnected(): boolean { return this.root || this.parent?.isConnected === true; }
   get childElementCount() { return this.children.filter(child => child.tagName !== '#TEXT').length; }
   setAttribute(name: string, value: string) { this.attributes.set(name, value); if (name === 'value') this.value = value; }
@@ -442,6 +443,10 @@ for (const locale of store.market.locales) {
     dom.activeElement = pause.all().find(node => node.getAttribute('type') === 'submit')!;
     await confirms(pause, done);
     assert.equal(dom.activeElement, card, 'the focus leaves the closed dialog for its card');
+    changed['account.read'] = null;
+    formOf(card, copy[locale].save).fire('submit');
+    await settle();
+    assert.deepEqual(announced(card), [copy[locale].addressNextParcel], 'a form that no refresh replaces does not confirm the change again');
   });
 
   test(`${locale}: a payment link shows the payment section of its subscription`, async t => {
@@ -760,8 +765,8 @@ for (const locale of store.market.locales) {
       }
   });
 
-  test(`${locale}: a date with an unknown day and month order keeps its text`, async t => {
-    const text = '03/04/2099 12:00:00 UTC', changed: Record<string, unknown> = {};
+  test(`${locale}: a date that names no single day keeps its text`, async t => {
+    const changed: Record<string, unknown> = {};
     install(t, changed);
     const { subscriptionPortal } = await import('../client/pages/account.ts');
     const { readAccountData, chargeTimingDate, recoveryDetail } = await import('../shared/account-client.ts');
@@ -772,7 +777,9 @@ for (const locale of store.market.locales) {
       return section.textContent;
     };
     const guessed = /2099-0[34]|(?:March|April|marca|kwietnia|Mar|Apr|mar|kwi) ?[34]?,? 2099|[34]\/[34]\/2099,|0?[34]\.0?[34]\.2099/u;
-    for (const [row, label] of [
+    // An unknown day and month order, a day over 12, no end, a day that February does not have, and a year that JavaScript misreads.
+    const texts = ['03/04/2099 12:00:00 UTC', '23/04/2099 12:00:00 UTC', 'infinity', '2099-02-30 12:00:00+00', '10000-01-01 00:00:00+00'], text = texts[0]!;
+    for (const text of texts) for (const [row, label] of [
       [{ status: 'paused', nextCycleAt: text, pause: { pausePreset: '1_month', pauseStartedAt: text, pauseEndsAt: text } }, pl ? 'Wstrzymana do' : 'Paused until'],
       [{ nextCycleAt: text }, `${copy[locale].careNext}:`], [{ editCutoffAt: text }, pl ? 'Termin zmian' : 'Edit deadline'],
       [{ nextCharge: { source: 'retained_terms', currency, amountMinor: 1, chargeAt: text } }, pl ? 'Data obciążenia:' : 'Charge date:'],
@@ -789,7 +796,61 @@ for (const locale of store.market.locales) {
     assert.ok(recoveryDetail({ state: 'recoverable', renewal } as never, locale).includes(text));
     const { date } = await import('../client/editors/view.ts');
     const context = pageContext({ config: store, locale, key: 'account' });
-    assert.deepEqual([date(context, text), date(context, null), date(context, 'nothing')], [text, '—', '—']);
+    for (const value of [...texts, '-infinity', 'nothing']) assert.equal(date(context, value), value);
+    assert.deepEqual([date(context, null), date(context, ' ')], ['—', '—']);
+  });
+
+  test(`${locale}: ISO and PostgreSQL ISO dates show the day that is written`, async () => {
+    const { date } = await import('../client/editors/view.ts'), { dateText } = await import('../client/buyer-view.ts'), { readDate } = await import('../shared/locales.ts');
+    const context = pageContext({ config: { ...store, market: { ...store.market, timezone: 'UTC' } }, locale, key: 'account' });
+    const on = (iso: string) => new Intl.DateTimeFormat(locale, { timeZone: 'UTC', dateStyle: 'long' }).format(new Date(iso));
+    for (const [value, iso] of [['2030-01-03', '2030-01-03T00:00:00.000Z'], ['2030-01-03T12:00:00Z', '2030-01-03T12:00:00.000Z'], ['2030-01-03 12:00:00+00', '2030-01-03T12:00:00.000Z'],
+      ['2030-01-03 12:00:00.123456-0530', '2030-01-03T17:30:00.123Z'], ['2030-01-03T12:00+02:00', '2030-01-03T10:00:00.000Z'],
+      ['1900-01-03 12:00:00+01:24:30', '1900-01-03T10:35:30.000Z'], ['0001-12-31 12:00:00+00', '0001-12-31T12:00:00.000Z'],
+      ['+010000-01-01T00:00:00Z', '+010000-01-01T00:00:00.000Z']] as const) {
+      assert.equal(readDate(value)?.toISOString(), iso, value);
+      assert.deepEqual([date(context, value), dateText(context, value)], [on(iso), on(iso)], value);
+    }
+    for (const value of ['', 'infinity', '23/04/2099', '03/04/2099', '2030-13-01', '2030-02-29', '2030-01-03 24:00:00+00', '2030-01-03 12:00:00+00 BC', '2030-01-03 noon', ' 2030-01-03'])
+      assert.equal(readDate(value), undefined, value);
+  });
+
+  test(`${locale}: a saved preference replaces the details that the page showed before`, async t => {
+    const saved = (value: object) => ({ preferences: [{ scope: 'any', lastSelectedAt: '2030-01-01T12:00:00Z', ...value }] }), changed: Record<string, unknown> = {
+      'account.paymentPreference': saved({ methodKind: 'demo-card' }),
+      'account.deliveryPreference': saved({ deliveryKind: 'parcel-locker', providerKind: 'demo-warehouse', carrierKind: 'demo-carrier', carrierCode: 'old-code', serviceCode: 'demo-standard', pickupPoint: { id: 'LOCKER-1', name: 'Station', address: null } }) };
+    install(t, changed);
+    const { accountPreferences } = await import('../client/pages/account-views.ts');
+    const section = show(accountPreferences(pageContext({ config: store, locale, key: 'account' })));
+    for (const [block, operation, old] of [['data-payment-preferences', 'account.paymentPreference', copy[locale].preferenceCard], ['data-delivery-preferences', 'account.deliveryPreference', 'old-code']] as const) {
+      const area = within(section, block), panel = area.all().find(node => node.className === 'panel')!, form = area.all().find(node => node.tagName === 'FORM')!, read = changed[operation];
+      panel.all().find(node => node.tagName === 'BUTTON')!.fire('click');
+      await settle();
+      assert.ok(panel.textContent.includes(old), operation);
+      changed[operation] = null;
+      form.fire('submit');
+      await settle();
+      assert.ok(panel.textContent.includes(old), `${operation}: a refused change keeps the details`);
+      changed[operation] = { preference: { scope: 'any', methodKind: 'demo-transfer', carrierCode: 'new-code', lastSelectedAt: '2030-01-02T12:00:00Z' } };
+      form.fire('submit');
+      await settle();
+      assert.ok(!panel.textContent.includes(old), `${operation}: the older details are gone`);
+      assert.ok(form.textContent.includes(operation === 'account.paymentPreference' ? copy[locale].preferenceTransfer : 'new-code'), 'the form shows the saved choice');
+      changed[operation] = read;
+    }
+  });
+
+  test(`${locale}: a saved record names a choice the store no longer has and the reference of a pickup point`, async t => {
+    install(t);
+    const { buyerAnswer } = await import('../client/buyer-view.ts'), context = pageContext({ config: store, locale, key: 'account' });
+    const saved = (preference: object) => (buyerAnswer(context, { preferences: [{ scope: 'any', lastSelectedAt: '2030-01-01T12:00:00Z', ...preference }] }) as unknown as FakeNode).textContent;
+    const other = pl ? 'Inna opcja' : 'Another option';
+    assert.ok(saved({ methodKind: 'legacy_bank_transfer' }).includes(`${pl ? 'Metoda płatności' : 'Payment method'} ${other}`));
+    assert.ok(!saved({ methodKind: 'legacy_bank_transfer' }).includes('legacy_bank_transfer'));
+    assert.ok(saved({ providerKind: 'old_provider' }).includes(other));
+    assert.ok(saved({ pickupPoint: { id: 'LOCKER-1', name: 'Station', address: null } }).includes('Station, LOCKER-1'));
+    assert.ok(saved({ pickupPoint: { id: 'LOCKER-2', name: 'Station', address: { line1: 'Example Street 1', postalCode: '00-001', city: 'Exampletown', country: 'XX' } } })
+      .includes('Station, LOCKER-2, Example Street 1, 00-001 Exampletown, XX'));
   });
 
   test(`${locale}: the focus stays in a card that a refresh redraws during a save`, async t => {
@@ -987,4 +1048,42 @@ test('an operator form stays editable while its request runs, and an edit drops 
   sent.calls[3]!.answer({ note: 'Read' });
   await settle();
   assert.ok(!reload.off && panel.textContent.includes('Read') && dom.activeElement === dom.body);
+});
+
+/** The fields that a saved record leaves out on purpose. The buyer reads neither the technical origin of a value nor an internal identifier. */
+const omittedFields: Record<string, readonly string[]> = {
+  // `label` is the heading of the record.
+  'billing profile': ['profileId', 'label', 'companyVerificationLevel', 'companyIdentitySource', 'companyIdentityEvidenceHash'],
+  'saved address': ['addressId', 'label'],
+  'invoice buyer': ['source', 'addressSource', 'ordererProfileId', 'billingAddressId', 'legacyFallback', 'address.addressId', 'address.source'],
+  'payment preference': [], 'delivery preference': [],
+  'payment default': ['available', 'source', 'applied'],
+  'address defaults': ['defaultShippingAddressId', 'defaultBillingAddressId', 'defaultOrdererProfileId', 'source', 'applied'],
+  review: ['contractVersion', 'reviewRef'],
+};
+
+test('a saved record shows every field of its answer that is not left out on purpose', async t => {
+  install(t);
+  const { recordView } = await import('../client/buyer-view.ts'), accounts = await import('../shared/account-operation-schemas.ts');
+  const { reviewResult } = await import('../shared/intake-operation-schemas.ts');
+  type Schema = { shape?: Record<string, Schema>; options?: readonly unknown[]; def: { type: string }; unwrap?: () => Schema };
+  /** Each field, a nested one after a dot, with the values that a record can have in it. */
+  const leaves = (schema: Schema, path: string[] = []): Array<[string, unknown[]]> => {
+    if (schema.shape) return Object.entries(schema.shape).flatMap(([key, field]) => leaves(field, [...path, key]));
+    if (['nullable', 'optional'].includes(schema.def.type)) return leaves(schema.unwrap!(), path);
+    const { type } = schema.def;
+    return [[path.join('.'), type === 'enum' ? [...schema.options!] : type === 'boolean' ? [true] : type === 'number' ? [5] : ['2030-01-01T12:00:00Z']]];
+  };
+  const { paymentPreference, deliveryPreference, buyerSnapshot, billingResult, addressesResult, defaultsResult } = accounts;
+  const records: Record<string, unknown> = { 'billing profile': billingResult.shape.ordererProfiles.element, 'saved address': addressesResult.shape.addresses.element,
+    'invoice buyer': buyerSnapshot, 'payment preference': paymentPreference, 'delivery preference': deliveryPreference,
+    'payment default': defaultsResult.shape.payment, 'address defaults': defaultsResult.shape.addresses, review: reviewResult };
+  assert.deepEqual(Object.keys(records).sort(), Object.keys(omittedFields).sort());
+  for (const locale of store.market.locales) for (const [name, schema] of Object.entries(records)) {
+    const context = pageContext({ config: store, locale, key: 'account' }), missing = new Set<string>(), found = leaves(schema as Schema);
+    assert.ok(found.length > 2, name);
+    for (const [path, values] of found) for (const value of values)
+      if (!recordView(context, path.split('.').reduceRight<unknown>((inner, key) => ({ [key]: inner }), value) as Record<string, unknown>)) missing.add(path);
+    assert.deepEqual([...missing].sort(), [...omittedFields[name]!].sort(), `${name}: add a label to \`labels\` in client/buyer-view.ts, or name the field in \`omittedFields\``);
+  }
 });

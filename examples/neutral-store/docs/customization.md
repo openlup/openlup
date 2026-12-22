@@ -916,7 +916,8 @@ Omitting `supportEmail` removes the contact. Opening the link submits nothing.
 
 `client/buyer-view.ts` owns the buyer's success messages, field labels and
 statuses in every configured language, so an older `owned/copy.ts` still works.
-It shows only the fields it has a label for. `showsDiagnostics` returns the raw
+It shows only the fields it has a label for, and a choice that the store no
+longer offers as another option. `showsDiagnostics` returns the raw
 output on the operator panel, on the limits page, and on every page when
 `demoDiagnostics` is `true` in the owned configuration.
 
@@ -927,12 +928,15 @@ at a time and turns its controls off until the answer is on the page. To make
 several forms and buttons wait for each other, put them in one `lockGroup()` and
 run each button's request through `oneAtATime`. Links keep working.
 An operator form turns only its buttons off.
-To show another field, add its label.
+To show another field of a saved record, add its label to `labels`. The test
+`test/buyer-pages.test.ts` fails for a new field without a label until you add
+one or name the field in its `omittedFields` list.
 `buyerStatuses` holds the text of each order, payment, subscription, invoice,
 return, parcel and review status. A status without text shows as unknown, except a parcel status,
-which keeps the host's word. `dateText` formats ISO dates. It keeps the text of a
-database with a nondefault `DateStyle`, because its day and month order is
-ambiguous.
+which keeps the host's word. `readDate` in `shared/locales.ts`
+reads ISO dates, also as PostgreSQL writes them. Every page shows other text
+as it is, for example from a database with a nondefault `DateStyle`, because its
+day and month order is ambiguous.
 
 ## Public origin
 

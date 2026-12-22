@@ -1,7 +1,7 @@
 import type { BrowserCart } from '../shared/cart-draft.ts';
 import { selectionCadence } from '../shared/cart-draft.ts';
 import type { StoreConfig } from '../shared/config.ts';
-import { namesOneDay, type LocaleMarket } from '../shared/locales.ts';
+import { localTime, type LocaleMarket } from '../shared/locales.ts';
 import type { CheckoutSelection } from '../shared/offer.ts';
 import { isPolish, matchesOwnedClientPrefix, resolveRoute, routes } from '../shared/routes.ts';
 import { cartSessionEvent } from '../shared/transport.ts';
@@ -137,7 +137,7 @@ export function accountCartPanel(context: PageContext, page: HTMLElement, curren
       remote ? summary(context, remote.cart) : context.t('cartEmpty'));
     if (saved) append(output, el('p', {}, pl ? 'Zapisano koszyk.' : 'Cart saved.'));
     if (remote) {
-      append(output, el('p', {}, pl ? 'Ważny do ' : 'Available until ', namesOneDay(remote.expiresAt) ? new Date(remote.expiresAt).toLocaleString(context.locale) : remote.expiresAt));
+      append(output, el('p', {}, pl ? 'Ważny do ' : 'Available until ', localTime(remote.expiresAt, context.locale, {})));
       if (!canRestoreAccountCart(context.config, remote.cart)) {
         append(output, el('p', {}, context.t('purchase_mode_unavailable')));
       } else append(actions, button(pl ? 'Zastąp wybór w tej karcie' : 'Replace this tab’s cart', () => request('load')));

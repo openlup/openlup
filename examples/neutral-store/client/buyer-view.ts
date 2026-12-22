@@ -1,6 +1,6 @@
 import { formatAmount, toDisplayAmount } from '@openlup/platform/storefront';
 import type { PageContext } from './context.ts';
-import { namesOneDay, type Localized } from '../shared/locales.ts';
+import { localTime, type Localized } from '../shared/locales.ts';
 import type { CopyKey } from '../owned/copy.ts';
 import { accountPreferencePolicy } from '../owned/renewal.config.ts';
 import type { OrderStatus } from '@openlup/platform/commerce/contracts';
@@ -41,6 +41,7 @@ export const buyerCopy = Object.freeze({
   pausedUntil: { en: 'Paused until', pl: 'Wstrzymana do' },
   pausedOpen: { en: 'Paused until you resume it.', pl: 'Wstrzymana do czasu wznowienia.' },
   nextCharge: { en: 'Charge date', pl: 'Data obciążenia' },
+  otherChoice: { en: 'Another option', pl: 'Inna opcja' },
   statusUnknown: { en: 'Status unknown', pl: 'Status nieznany' },
   savedAddress: { en: 'This subscription uses one of your saved addresses.', pl: 'Ta subskrypcja używa zapisanego adresu.' },
 } satisfies Record<string, Localized>);
@@ -169,22 +170,21 @@ export function statusText(context: PageContext, kind: keyof typeof buyerStatuse
   return (Object.hasOwn(known, status) ? known[status]! : buyerCopy.statusUnknown)[context.locale];
 }
 
-/** A timestamp as a date in the store's time zone. Diagnostics keep the original. So does text that names no single day. */
+/** A timestamp as a date in the store's time zone. Diagnostics keep the original. */
 export function dateText(context: PageContext, value: string, time = false): string {
-  return showsDiagnostics(context) || !namesOneDay(value) ? value
-    : new Intl.DateTimeFormat(context.locale, { timeZone: context.config.market.timezone, dateStyle: 'long',
-      ...(time ? { timeStyle: 'short' } : {}) }).format(new Date(value));
+  return showsDiagnostics(context) ? value
+    : localTime(value, context.locale, { timeZone: context.config.market.timezone, dateStyle: 'long', timeStyle: time ? 'short' : undefined });
 }
 
-const line = (value: Record<string, unknown>) => [value.name, value.line1, value.line2,
+const line = (value: Record<string, unknown>) => [value.name, value.id, value.line1, value.line2,
   [value.postalCode, value.city].filter(Boolean).join(' '), value.country].filter(Boolean).join(', ');
 
 function fieldText(context: PageContext, key: string, value: unknown): string | undefined {
   if (key === 'isDefault') return value === true ? { en: 'Yes', pl: 'Tak' }[context.locale] : undefined;
   if (key.startsWith('has')) return value === undefined ? undefined
     : (value === true ? { en: 'Saved', pl: 'Zapisano' } : { en: 'Not saved', pl: 'Nie zapisano' })[context.locale];
-  if (key === 'address' && isRecord(value)) return line(value);
-  if (key === 'pickupPoint' && isRecord(value)) return line({ name: value.name, ...(isRecord(value.address) ? value.address : {}) });
+  // An address, or a pickup point with its reference and, when the store has one, its address.
+  if (isRecord(value)) return line({ ...value, ...(isRecord(value.address) ? value.address : {}) });
   if (typeof value === 'number') return String(value);
   if (typeof value !== 'string' || !value) return undefined;
   if (key.endsWith('At')) return dateText(context, value);
@@ -199,7 +199,7 @@ function fieldText(context: PageContext, key: string, value: unknown): string | 
       [providers.manual]: 'preferenceManual', [providers.simulator]: 'preferenceSimulator' },
   };
   const known = choices[key];
-  return !known ? value : Object.hasOwn(known, value) ? context.t(known[value]!) : undefined;
+  return !known ? value : Object.hasOwn(known, value) ? context.t(known[value]!) : buyerCopy.otherChoice[context.locale];
 }
 
 function fields(rows: ReadonlyArray<readonly [string, string | undefined]>): HTMLElement | null {
@@ -207,10 +207,9 @@ function fields(rows: ReadonlyArray<readonly [string, string | undefined]>): HTM
   return shown.length ? el('dl', { class: 'response-fields' }, ...shown.flatMap(([label, text]) => [el('dt', {}, label), el('dd', {}, text)])) : null;
 }
 
-/** The known fields of one record with their labels. A field without a label is not for the buyer and is left out. */
-export function recordView(context: PageContext, value: unknown): HTMLElement | null {
+/** The known fields of one record with their labels. A field without a label is left out: `omittedFields` in the test names each one. */
+export function recordView(context: PageContext, value: Record<string, unknown>): HTMLElement | null {
   if (showsDiagnostics(context)) return renderValue(value);
-  if (!isRecord(value)) return null;
   return fields(Object.entries(labels).map(([key, label]) => [typeof label === 'string' ? context.t(label) : label[context.locale], fieldText(context, key, value[key])]));
 }
 
@@ -251,15 +250,10 @@ export function invoiceView(context: PageContext, document: InvoiceDocument): HT
 export function buyerAnswer(context: PageContext, value: unknown): HTMLElement | null {
   if (showsDiagnostics(context)) return renderValue(value);
   if (!isRecord(value)) return null;
-  if (Array.isArray(value.preferences)) {
-    const saved = value.preferences.map(item => recordView(context, item)).filter(item => item !== null);
-    return saved.length ? el('div', {}, ...saved) : null;
-  }
+  const { preferences, returnRequestId, caseRef } = value;
+  if (Array.isArray(preferences)) return preferences.length ? el('div', {}, ...preferences.filter(isRecord).map(item => recordView(context, item))) : null;
   const saved = [value.preference, value.review].find(isRecord);
   if (saved) return recordView(context, saved);
-  // The default hints say which details exist, never what they contain.
   if (isRecord(value.payment) && isRecord(value.addresses)) return recordView(context, { ...value.payment, ...value.addresses });
-  const { returnRequestId, caseRef } = value;
-  if (returnRequestId || caseRef) return recordView(context, { returnRequestId, caseRef });
-  return safeOrder(value).orderRef === undefined ? null : orderView(context, value);
+  return safeOrder(value).orderRef === undefined ? recordView(context, { returnRequestId, caseRef }) : orderView(context, value);
 }
