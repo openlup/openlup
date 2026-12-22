@@ -173,6 +173,7 @@ export async function reviewPrice(code: string, variantId: string, t: Translate,
         return;
       }
       const { receipt } = applied.value;
+      details.replaceChildren();
       const check = await actWithNewKey(publication, { action: 'price-preview', ...query });
       if (!check.ok) return blocked(check.code, true);
       const readback = 'priceSetup' in check.value && check.value.currency === currency

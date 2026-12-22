@@ -7,12 +7,12 @@ const guard = "native_order_guard_unverified", admission = "native_order_admissi
 const denied = (code: string) => ({ ok: false, code, message: "private order details" });
 const success = (value: unknown) => ({ ok: true, value });
 const policy = { revisionId: "policy", discountBps: 500, roundingQuantumMinor: 1 };
-const target = success({ priceListId: "list", currency: "PLN", policy });
+const target = success({ priceListId: "list", currency: "USD", policy });
 const current = { entryId: "prior", unitPriceMinor: 100, validFrom: "2026-01-01" };
 const updated = { ...current, entryId: "next", unitPriceMinor: 120 };
-const applied = success({ currency: "PLN", receipt: { commandKey: "review", previous: current, current: updated } });
+const applied = success({ currency: "USD", receipt: { commandKey: "review", previous: current, current: updated } });
 function preview(entry: typeof current | null, proposal = false) {
-  return success({ currency: "PLN", listEffective: true, priceSetup: {
+  return success({ currency: "USD", listEffective: true, priceSetup: {
     current: entry, currentCount: entry ? 1 : 0, inGate: !!entry, subscription: { ...policy, kind: "derived" },
     proposed: proposal ? { unitPriceMinor: 120 } : null,
   }, impact: { reviewKey: "review", before: { base: 100, recurring: 95, shipping28: 0, shipping56: 0 },
@@ -33,11 +33,13 @@ function publication(state: "draft" | "active" | "activate") {
 }
 
 function sale(locale: "en" | "pl", state: "draft" | "active" | "activate", ...answers: unknown[]) {
-  const fields = { sku: "SKU", logisticsRef: "stock", name: { en: "Book" }, variant: { en: "Small" } };
-  const saved = { productId: "product", variantId: "size", draftId: "draft", revision: state === "activate" ? 2 : 1,
+  const fields = { slug: "book", sku: "SKU", issuer: "fixture", gtin: "4006381333931", size: "small",
+    unit: "starter:each", net: "1", grams: "100", logisticsRef: "stock", taxClass: null, mediaRef: "cover",
+    name: { en: "Book", pl: "Książka" }, variant: { en: "Small", pl: "Mały" } };
+  const saved = { status: "open", productId: "product", variantId: "size", draftId: "draft", revision: state === "activate" ? 2 : 1,
     stage: state === "activate" ? "activate" : "release", sourceRevision: 1, fields,
-    skus: [{ variantId: "size", fields }] } as Parameters<typeof productSale>[1];
-  const area = productSale({ locale, config: { market: { currency: "PLN" } } } as PageContext, saved, vi.fn(), vi.fn());
+    skus: [{ variantId: "size", fields }] } satisfies Parameters<typeof productSale>[1];
+  const area = productSale({ locale, config: { market: { currency: "USD" } } } as PageContext, saved, vi.fn(), vi.fn());
   document.body.append(area);
   const responses = [...publication(state), ...answers];
   const actions: string[] = [];
@@ -90,7 +92,7 @@ it("keeps the initial price refusal after confirmation in Polish", async () => {
 
 it("keeps the initial receipt distinct from a blocked check of the recorded price", async () => {
   const { area, actions, click } = sale("en", "draft", preview(null), preview(null, true),
-    success({ currency: "PLN", receipt: { previous: null, current: updated } }), ...publication("draft"), denied(guard));
+    success({ currency: "USD", receipt: { previous: null, current: updated } }), ...publication("draft"), denied(guard));
   await click("Check publication");
   area.querySelector("input")!.value = "120";
   await click("Preview initial price");
@@ -138,7 +140,12 @@ it.each([
   await click("Change price · SKU");
   area.querySelector("input")!.value = "120";
   await click("Preview price change");
+  expect(area.textContent).toContain("Current price 100");
   await click("Confirm price change");
+  if (responses[0] === applied) {
+    expect(area.textContent).not.toContain("Current price 100");
+    expect(area.textContent).not.toContain("Unit price and shipping");
+  }
   expect(actions.filter(action => action === "price-apply")).toHaveLength(1);
   expect(area.textContent).toContain(message);
   if (code) {
