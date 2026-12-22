@@ -25,6 +25,7 @@ const outcomeByReason = new Map([
 const aggregateGuards = new Map([
   ['test', ['Require all full-root shards and pgTAP to succeed', 'Require all eight full-root shards and pgTAP to succeed']],
   ['install-proof', ['Require package proof, fixture proof and every browser shard to succeed', 'Require package proof and every browser shard to succeed']],
+  ['managed-services', ['Require all managed-services legs to succeed']],
   ['native-review', ['Require six actual mechanical successes']],
 ]);
 const numericId = value => Number.isSafeInteger(value) && value > 0;
@@ -35,7 +36,8 @@ const numericIdText = value => typeof value === 'string' && /^[1-9][0-9]{0,15}$/
 // products and (10) is the remainder. Read shard records with their group commit.
 const jobLabel = value => typeof value === 'string' && (workflowJobs.has(value) ||
   /^test-full-shard \((?:[1-8]\/8|(?:[1-9]|10)\/10)\)$/u.test(value) ||
-  /^install-browser \((?:0|6|7|8|9|10|11|1|2|1,2|3,5|4|1,6|2,4|7,8)\)$/u.test(value)) ? value : 'unknown';
+  /^install-browser \((?:0|6|7|8|9|10|11|1|2|1,2|3,5|4|1,6|2,4|7,8)\)$/u.test(value) ||
+  /^managed-services-leg \((?:fenced-stock|restore,fenced-cloudsql|replay,fenced-provided)\)$/u.test(value)) ? value : 'unknown';
 
 export function timestamp(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/u.test(value)) return null;
@@ -775,7 +777,7 @@ async function collectAttempt(read, run, ordinal, report) {
     sourceHead: null, complete: meta ? meta.status === 'completed' : null,
     completedAt: meta?.status === 'completed' ? meta.updated_at : null,
     jobs: exactJobs.map(job => ({
-      id: String(job.id), name: typeof job.name === 'string' ? job.name.slice(0, 96).replace(/[^\w ()/.-]/gu, '?') : 'unknown', conclusion: job.conclusion, startedAt: job.started_at, completedAt: job.completed_at,
+      id: String(job.id), name: typeof job.name === 'string' ? job.name.slice(0, 96).replace(/[^\w ()/,.-]/gu, '?') : 'unknown', conclusion: job.conclusion, startedAt: job.started_at, completedAt: job.completed_at,
       dependencyGuardFailed: guardFailureEvidence(job),
     })) };
 }

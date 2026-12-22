@@ -953,16 +953,21 @@ jobs:
           OPENLUP_PGTAP_DEB_CACHE: ${{ github.workspace }}/.context/scratch/cache/pgtap-debs
         run: node scripts/public-ci-pgtap.mjs
 
-  managed-services:
-    name: managed-services
+  managed-services-leg:
+    name: managed-services-leg (${{ matrix.legs }})
     needs: [reuse-gate, scope-gate]
     if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.reuse-gate.outputs.reuse_managed_services != 'true' && needs.scope-gate.outputs.run_managed_services != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
+    timeout-minutes: 15
     permissions:
       contents: read
       actions: read
       packages: read
+    # Balanced 3-shard split from ARM64 timings (fenced-stock 325s; restore 164s + fenced-cloudsql 77s; replay 17s + fenced-provided 205s).
+    strategy:
+      fail-fast: false
+      matrix:
+        legs: ['fenced-stock', 'restore,fenced-cloudsql', 'replay,fenced-provided']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -982,10 +987,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_ACTOR: ${{ github.actor }}
         run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin
-      - name: Managed SQL replay without superuser on stock PostgreSQL with Auth and PostgREST
+      - name: Managed SQL replay without superuser on stock PostgreSQL with Auth and PostgREST (${{ matrix.legs }})
         env:
           OPENLUP_TEST_FENCED_RESTORE: '1'
-        run: node scripts/public-ci-managed-services.mjs
+          MANAGED_SERVICES_LEGS: ${{ matrix.legs }}
+        run: node scripts/public-ci-managed-services.mjs --legs "$MANAGED_SERVICES_LEGS"
+
+  managed-services:
+    name: managed-services
+    needs: [reuse-gate, scope-gate, managed-services-leg]
+    if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.reuse-gate.outputs.reuse_managed_services != 'true' && needs.scope-gate.outputs.run_managed_services != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require all managed-services legs to succeed
+        env:
+          LEGS_RESULT: ${{ needs.managed-services-leg.result }}
+        run: test "$LEGS_RESULT" = "success"
 
   blob-s3:
     name: blob-s3
