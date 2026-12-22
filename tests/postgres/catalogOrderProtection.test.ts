@@ -16,7 +16,8 @@ import { canonicalCatalogPriceSetupCommand, createCatalogPriceSetupHandler, crea
 import type { CatalogFactsProvenance } from "@openlup/platform/pricing/contracts";
 import type { NativeCheckoutDraftRequest } from "@openlup/platform/commerce/server/native-checkout";
 import { createAcquisitionFinancialPolicy } from "../../examples/neutral-store/owned/acquisition-policy.ts";
-import { providerPayment } from "./checkoutOrderRefunds.js";
+import { canonicalCatalogDraftJson } from "@openlup/platform/catalog";
+import { harness, providerPayment } from "./checkoutOrderRefunds.js";
 import { acquisitionFixture, configured } from "./acquisitionAdmissionFixture.js";
 import { captureSandboxPurchase } from "../helpers/captureSandboxPurchase.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
@@ -85,6 +86,7 @@ interface PurchaseOptions {
   clientId?: string;
   useAcquisitionAdapter?: boolean;
   coSettle?: boolean;
+  reviewedSelection?: boolean;
   derived?: { quantity: number; unit: number; discount: number; facts: CatalogFactsProvenance };
 }
 async function purchaseDraft(store: typeof f, options: PurchaseOptions = {}) {
@@ -115,8 +117,14 @@ async function purchaseDraft(store: typeof f, options: PurchaseOptions = {}) {
   quote.netTotal = quote.totalGross = money(quote.subtotalGross.amountMinor - orderDiscount + shipping);
   const input: NativeCheckoutDraftRequest = { idempotencyKey: `purchase:${randomUUID()}`, quoteSnapshot: { contractVersion: "commerce.v0", quote } };
   const submit = { schemaVersion: 1, ownerNamespace: "example:checkout", clientId, lane: "example-checkout", requestKey: input.idempotencyKey,
-    acceptanceTokenDigest: options.terms ? digest(input.idempotencyKey) : null,
+    acceptanceTokenDigest: options.terms || options.reviewedSelection ? digest(input.idempotencyKey) : null,
     submitDigest: digest(options.derived ? JSON.stringify({ clientId, requestKey: input.idempotencyKey }) : clientId) };
+  if (options.reviewedSelection) {
+    const purchaseSelection = { schemaVersion: 2, configuration: "fixture",
+      lines: [{ lineKey: "item", sku: line.sku, quantity: line.quantity, mode: "one_time" }] };
+    Object.assign(quote.context, { purchaseSelection,
+      selectionAcceptanceDigest: digest(canonicalCatalogDraftJson(["selection-acceptance.v1",submit,{ purchaseSelection }])) });
+  }
   const session = await store.runtime.connect();
   let result;
   try {
@@ -316,6 +324,99 @@ it("requires a qualified one-time provider payment and a consistent result befor
     await refuses(readiness(read), guardRefusal);
     await probePriceWrites(true);
   } finally { await f.owner.query("DELETE FROM public.payment_capture_time_test_qualification WHERE singleton"); }
+});
+
+// Persist a reviewed gross selection through the native draft and provider ports.
+// This does not enable provider checkout for selections in the starter.
+async function withRefundPurchase(selection: boolean, work: (fixture: {
+  orderId: string;
+  intent: string;
+  refund: (index: number, amountMinor: number, status: "partially_refunded" | "refunded" | "disputed") => Promise<string>;
+}) => Promise<void>) {
+  const order = await purchaseDraft(f, { reviewedSelection: selection, threshold: 1001, shipping: 50 });
+  const { provider, account, intent, attempt, webhook, event } = await qualifiedPurchase(order);
+  const refund = async (index: number, amountMinor: number, resultStatus: "partially_refunded" | "refunded" | "disputed") => {
+    const providerEventId = `evt:${order.id}:${index}`;
+    const disputed = resultStatus === "disputed";
+    const observation = { provider, providerEventId, providerPaymentId: event.providerPaymentId,
+      paymentIntentId: intent, paymentAttemptId: attempt, occurredAt: event.occurredAt,
+      eventType: disputed ? "payment.disputed" as const : "payment.refunded" as const, amountMinor, currency: event.currency,
+      rawPayload: { livemode: false, providerAccountRef: account, openlupEvidence: { refund: {
+        operationId: providerEventId, originalPaymentMoney: money(event.amountMinor),
+        ...(disputed ? { kind: "full-reversal", reason: "chargeback" } : { kind: "event-delta", refundedMoney: money(amountMinor) }),
+      } } } };
+    const { paymentEventId } = await webhook.ingestPaymentEvent(observation);
+    const result = { idempotencyKey: "apply:" + providerEventId, paymentIntentId: intent, paymentEventId,
+      resultStatus, occurredAt: event.occurredAt, failureReason: null };
+    await webhook.applyPaymentResult!(result);
+    expect(await webhook.ingestPaymentEvent(observation)).toMatchObject({ paymentEventId, replayed: true });
+    expect(await webhook.applyPaymentResult!(result)).toMatchObject({ replayed: true });
+    return paymentEventId;
+  };
+  await f.owner.query("INSERT INTO public.payment_capture_time_test_qualification VALUES(true,now(),$1,'signed_webhook',$2)", [provider,account]);
+  try { await work({ orderId: order.id, intent, refund }); }
+  finally { await f.owner.query("DELETE FROM public.payment_capture_time_test_qualification WHERE singleton"); }
+}
+
+it("keeps a legacy refund under review without captured position keys", async () => {
+  await withRefundPurchase(false, async ({ orderId, refund }) => {
+    await assertReadyOrder();
+    const { port, command } = harness(f, orderId);
+    await expect(port.request(command())).rejects.toThrow("payment_refund_unsupported_order");
+    await refund(1,1050,"refunded");
+    await refuses(readiness(read), guardRefusal);
+    await probePriceWrites(true);
+  });
+});
+
+it("admits a reconciled partial refund and final delivery once, refusing pending or ambiguous positions", async () => {
+  await withRefundPurchase(true, async ({ orderId, intent, refund }) => {
+    const { port, command, evidence, calls } = harness(f, orderId);
+    for (const [index, target, amount, status, remaining] of [
+      [1,command(1),1000,"partially_refunded",50],
+      [2,command(),50,"refunded",0],
+    ] as const) {
+      expect(await port.request(target)).toMatchObject({ status: "pending", amountMinor: amount });
+      await refuses(readiness(read), guardRefusal);
+      const eventId = await refund(index,amount,status);
+      await refuses(readiness(read), guardRefusal);
+      const result = await port.reconcile(evidence(target,index));
+      expect(result).toMatchObject({ status: "settled", amountMinor: amount,
+        positions: [{ sourceOrdinal: index === 1 ? 1 : 0, lineKey: index === 1 ? "item" : "delivery:0", amountMinor: amount }] });
+      expect(await port.reconcile(evidence(target,index))).toEqual({ ...result, replayed: true });
+      expect(calls).toHaveLength(index);
+      expect(await val(f.runtime,"SELECT public.payment_order_refund_balance($1) AS value",[orderId]))
+        .toMatchObject({ status: "confirmed", remainingMinor: remaining, currency: "XXX" });
+      await assertReadyOrder();
+      await probePriceWrites(false);
+      for (const [sql, value] of [
+        [`UPDATE public.payment_order_refund_requests SET positions=jsonb_set(positions,'{0,lineKey}','"other"') WHERE id=$1`,result.id],
+        [`UPDATE public.payment_order_refund_requests SET positions=positions||positions WHERE id=$1`,result.id],
+        ["UPDATE public.payment_order_refund_requests SET from_minor=from_minor+1 WHERE id=$1",result.id],
+        ["UPDATE public.payment_provider_attempt_evidence SET currency='XTS' WHERE id=$1",eventId],
+        [`UPDATE public.payment_provider_attempt_evidence SET payload=jsonb_set(payload,'{providerAccountRef}','"other"') WHERE id=$1`,eventId],
+        ["DELETE FROM public.payment_provider_receipts WHERE scope='commerce.payment_result.apply' AND idempotency_key=$1", "apply:evt:" + orderId + ":" + index],
+        ["UPDATE public.payment_truth_events SET event_fingerprint=repeat('0',64) WHERE settlement_intent_id=$1",intent],
+      ] as const) await edit(async db => {
+        expect((await db.query(sql,[value])).rowCount).toBe(1);
+        await refuses(readiness(db), guardRefusal);
+      });
+    }
+  });
+});
+
+it("blocks a dispute even after a reconciled partial refund", async () => {
+  await withRefundPurchase(true, async ({ orderId, refund }) => {
+    const { port, command, evidence } = harness(f, orderId);
+    const target = command(1);
+    await port.request(target);
+    await refund(1,1000,"partially_refunded");
+    await port.reconcile(evidence(target,1));
+    await assertReadyOrder();
+    await refund(2,1050,"disputed");
+    await refuses(readiness(read), guardRefusal);
+    await probePriceWrites(true);
+  });
 });
 
 it.each([
