@@ -11,7 +11,7 @@ import {
 } from './browser/storefront-proof-kit.ts';
 import { applicationRoot } from './client-unit.mjs';
 import { pendingBindings, type ApplicationBindings } from './host/bindings.ts';
-import { composeStoreOperations, loadStoreOperations, storeMountPath } from './host/store-operations.ts';
+import { composeStoreOperations, loadStoreMount, storeMountPath } from './host/store-operations.ts';
 import { configurations, defaultConfigurationId } from './owned/store.config.ts';
 import { installationFinding } from './shared/refusals.ts';
 import { checkoutSubscriptionOfferVersion, validateCart, validateCheckoutCart } from './shared/offer.ts';
@@ -133,8 +133,9 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
   const { proof } = declaration;
   const proofFileRefusal = declaration.proofFileRefusal ?? await checkRequiredStoreOperations(
     proof?.proofFile.host?.requiredOperations, async () => {
-      const mount = await loadStoreOperations(pathToFileURL(join(root, storeMountPath)));
-      return composeStoreOperations(mount, bindings.actions).names;
+      // Use the checked application even when the verifier was imported from another store.
+      const mount = await loadStoreMount(() => import(pathToFileURL(join(root, storeMountPath)).href));
+      return composeStoreOperations(mount.storeOperations, bindings.actions).names;
     },
   );
   const [identity, retained] = await Promise.all([

@@ -231,8 +231,9 @@ export async function loadStoreMount(
     providerWebhookRoutes?: unknown;
     storeJobs?: unknown;
   }>,
-  ownedMount = new URL('../owned/host-mount.ts', import.meta.url),
 ): Promise<StoreMount> {
+  // The URL import lets stores typecheck without the optional owned mount.
+  const ownedMount = new URL('../owned/host-mount.ts', import.meta.url);
   if (!loader && !existsSync(ownedMount)) return { storeOperations: [], providerWebhookRoutes: [] };
   try {
     const mounted = await (loader ? loader() : import(ownedMount.href) as Promise<{
@@ -253,8 +254,8 @@ export async function loadStoreMount(
   }
 }
 
-export async function loadStoreOperations(ownedMount?: URL): Promise<unknown> {
-  return (await loadStoreMount(undefined, ownedMount)).storeOperations;
+export async function loadStoreOperations(): Promise<unknown> {
+  return (await loadStoreMount()).storeOperations;
 }
 
 export function composeStoreOperations(source: unknown, managed: ApplicationBindings['actions']) {
