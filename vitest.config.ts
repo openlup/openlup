@@ -9,6 +9,7 @@ import { flatTestTimeoutMs, type DurationSections } from "./scripts/ci-vitest-du
 import { WeightedSequencer } from "./scripts/ci-vitest-sequencer.ts";
 import { GIT_FIXTURE_SUITES } from "./scripts/ci-vitest-shard.mjs";
 import { hasTargetedTestArgs } from "./scripts/disposable-docker.mjs";
+import { resolveLocalVitestMaxWorkers } from "./scripts/resource-gate.mjs";
 
 // The wrapper pins only its own child; a nested invocation gets a new identity.
 const disposableRunKey = Symbol.for("openlup.disposable.run");
@@ -167,8 +168,11 @@ const FAST_UNIT_EXCLUDES = isFastUnitRun
 // percentage in it to a count first. CI is intentionally left
 // untouched so the dedicated coverage-shard worker counts below stay
 // authoritative; see CONTRIBUTING.md#test-scope-and-diagnostics.
-const localWorkerCap =
-  process.env.VITEST_MAX_WORKERS ?? (isHostedCi ? undefined : "37.5%");
+const localWorkerCap = resolveLocalVitestMaxWorkers({
+  env: process.env,
+  isCoverageRun,
+  preservePercentDefault: true,
+});
 
 export default defineConfig({
   build: {

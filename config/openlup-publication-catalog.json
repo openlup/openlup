@@ -15894,6 +15894,10 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/preflight/static-cache.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/preflight/types.ts",
       "class": "public-output"
     },

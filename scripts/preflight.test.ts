@@ -1,6 +1,6 @@
 import { execFileSync, spawn, spawnSync, type ChildProcess, type SpawnOptions, type SpawnSyncOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { env as processEnvironment } from "node:process";
@@ -12,9 +12,9 @@ vi.mock("node:child_process", async (original) => {
 });
 
 import {
-  AFFECTED_MAX_ESTIMATED_WALL_MS, AFFECTED_MAX_FILES, AFFECTED_MAX_POSTGRES_FILES, CLIENT_SECRET_BOUNDARY_TRIGGER, CORE_SMOKE_TSCONFIG, GUIDE_TRIGGER, MIGRATION_MANIFEST_TRIGGER, REPOSITORY_INVARIANT_TESTS, SITE_ROUTES_TRIGGER,
+  AFFECTED_MAX_ESTIMATED_WALL_MS, AFFECTED_MAX_FILES, AFFECTED_MAX_POSTGRES_FILES, CLIENT_SECRET_BOUNDARY_TRIGGER, CORE_SMOKE_TSCONFIG, GUIDE_TRIGGER, MIGRATION_MANIFEST_TRIGGER, REPOSITORY_INVARIANT_TESTS, ROOT_TYPECHECK_PROJECTS, SITE_ROUTES_TRIGGER,
   addedLines, affectedTestCandidates, areaGuardTests, checkMigrationManifestAndInventory, coreSmokeTypecheckTrigger, estimateHostedTestCost, extractFailedVitestFiles, formatCheckLine, formatFailureDigest, hostedTestsVerdict, inventoryClosureDigest, isTestEntry, isTestFile, missingFragments, narrowAffectedRootFiles, nearDates,
-  parseNameStatus, main, neutralityVerdict, releasedPackageSource, removedLines, separateTestFiles, shortExpiries, skipMarkers, skippedCases,
+  parseNameStatus, main, neutralityVerdict, releasedPackageSource, removedLines, selectTypecheckProjects, selectiveTypecheck, separateTestFiles, shortExpiries, skipMarkers, skippedCases,
   sqlTreeChanges, testChangeCheck, testDiscoveryVerdict, testRemovals, vitestFiles, type AddedLine, type Change,
 } from "./preflight.ts";
 import {
@@ -25,6 +25,13 @@ import { localFixtureEnvironment } from "./fixtures/landing-test-environment.ts"
 import * as toolchain from "./local-toolchain.mjs";
 import { runBounded } from "./preflight/exec.ts";
 import { HOSTED_TESTS_LOG_PATH, formatHostedFailureNotes } from "./preflight/checks.ts";
+import {
+  CACHED_STATIC_STAGES,
+  computeStaticCacheKey,
+  readStaticStageCache,
+  resolveStaticCacheContext,
+  withStaticStageCache,
+} from "./preflight/static-cache.ts";
 
 type FakeSpawnResult = { status: number | null; stdout?: string; stderr?: string; error?: NodeJS.ErrnoException };
 function mockChildProcesses(handler: (bin: string, args: readonly string[] | undefined, options: SpawnSyncOptions | SpawnOptions | undefined) => FakeSpawnResult): void {
@@ -1932,6 +1939,263 @@ describe("shift-left preflight guards and --affected discovery", () => {
       expect(
         formatFailureDigest([{ check: "typecheck", status: "FAIL", detail: "tsc failed", notes: ["src/foo.ts(10,3): error TS2322: bad type"] }]).join("\n"),
       ).toContain("src/foo.ts(10,3): error TS2322: bad type");
+    });
+
+    it("selects exact affected root tsconfig projects matching the source release contract and skips docs-only edits", async () => {
+      const contract = JSON.parse(readFileSync("config/openlup-source-release-contract.json", "utf8")) as {
+        compatibility: { typecheck: { projects: string[] } };
+      };
+      expect([...ROOT_TYPECHECK_PROJECTS]).toEqual(contract.compatibility.typecheck.projects);
+
+      expect(selectTypecheckProjects([])).toEqual([]);
+      expect(selectTypecheckProjects(changed("README.md", "docs/platform/README.md", "db/platform/migrations/20400101000000_x.sql"))).toEqual([]);
+      expect(selectTypecheckProjects(changed("scripts/preflight.test.ts"))).toEqual([]);
+      expect(selectTypecheckProjects(changed("vite.config.ts"))).toEqual(["tsconfig.node.json"]);
+      expect(selectTypecheckProjects(changed("tests/unit/example.test.ts"))).toEqual(["tsconfig.tests.json"]);
+      expect(selectTypecheckProjects(changed("packages/platform/test/catalog/catalogPackTypes.test.ts"))).toEqual(["tsconfig.tests.json"]);
+      expect(selectTypecheckProjects(changed("packages/platform/test/commerce/checkoutRuntimeFixtures.ts"))).toEqual(["tsconfig.tests.json"]);
+      expect(selectTypecheckProjects(changed("packages/core/scripts/release-npm-checks.ts"))).toEqual(["tsconfig.node.json"]);
+      expect(selectTypecheckProjects(changed("scripts/ci-vitest-duration-keys.ts"))).toEqual([
+        "tsconfig.app.json", "tsconfig.node.json", "tsconfig.api.json", "tsconfig.tests.json",
+      ]);
+      expect(selectTypecheckProjects(changed("tests/helpers/postgresContainer.ts"))).toEqual([
+        "tsconfig.node.json", "tsconfig.api.json", "tsconfig.tests.json",
+      ]);
+      expect(selectTypecheckProjects(changed("tests/helpers/catalogRouteResponse.ts"))).toEqual([
+        "tsconfig.node.json", "tsconfig.api.json", "tsconfig.tests.json",
+      ]);
+      expect(selectTypecheckProjects(changed("tests/preview/account/identity-composition.spec.ts"))).toEqual([
+        "tsconfig.api.json", "tsconfig.tests.json",
+      ]);
+      expect(selectTypecheckProjects(changed("mcp/support/tools.test.ts"))).toEqual(["tsconfig.mcp.json"]);
+      expect(selectTypecheckProjects(changed("mcp/support/tools.ts"))).toEqual(["tsconfig.mcp.json", "tsconfig.tests.json"]);
+      expect(selectTypecheckProjects(changed("api/health.test.ts"))).toEqual(["tsconfig.api.json"]);
+      expect(selectTypecheckProjects(changed("server/index.ts"))).toEqual([...ROOT_TYPECHECK_PROJECTS]);
+      expect(selectTypecheckProjects(changed("server/domains/commerce/commerceCheckoutHandlerAdmission.ts"))).toEqual([...ROOT_TYPECHECK_PROJECTS]);
+      expect(selectTypecheckProjects(changed("scripts/build-packages-incremental.mjs"))).toEqual([
+        "tsconfig.node.json", "tsconfig.api.json", "tsconfig.tests.json",
+      ]);
+      expect(selectTypecheckProjects(changed("src/pages/Home.test.tsx"))).toEqual(["tsconfig.app.json"]);
+      expect(selectTypecheckProjects(changed("src/overlays/example/tests/starterDisclosureNavigation.test.tsx"))).toEqual([
+        "tsconfig.app.json", "tsconfig.tests.json",
+      ]);
+
+      for (const shared of [
+        "src/pages/Home.tsx",
+        "src/vite-env.d.ts",
+        "packages/core/src/index.ts",
+        "packages/platform/package.json",
+        "tsconfig.json",
+        "tsconfig.app.json",
+        "package.json",
+        "package-lock.json",
+        "config/openlup-source-release-contract.json",
+        "config/environment-variables.json",
+      ]) {
+        expect(selectTypecheckProjects(changed(shared)), shared).toEqual([...ROOT_TYPECHECK_PROJECTS]);
+      }
+
+      expect(await selectiveTypecheck(changed("README.md"), false)).toEqual({
+        check: "typecheck",
+        status: "SKIP",
+        detail: "no root tsconfig project affected",
+      });
+      expect(await selectiveTypecheck(changed("vite.config.ts"), false)).toEqual({
+        check: "typecheck",
+        status: "SKIP",
+        detail: "package build failed",
+      });
+
+      const tscCalls: string[][] = [];
+      mockChildProcesses((_command, args) => {
+        const list = [...(args ?? [])];
+        if (list.some((arg) => arg.endsWith("typescript/bin/tsc"))) tscCalls.push(list);
+        return { status: 0, stdout: "", stderr: "" };
+      });
+      const pass = await selectiveTypecheck(changed("vite.config.ts"), true);
+      expect(pass.status).toBe("PASS");
+      expect(tscCalls).toHaveLength(1);
+      expect(tscCalls[0]).toContain("tsconfig.node.json");
+      expect(pass.detail).toContain("tsconfig.node.json");
+
+      // Docs-only --check skips tsc cleanly.
+      const docsCalls: string[] = [];
+      mockChildProcesses((command, args) => {
+        const call = `${command} ${(args ?? []).join(" ")}`;
+        docsCalls.push(call);
+        if (command === "git") {
+          if (args?.includes("--show-toplevel")) return { status: 0, stdout: process.cwd() };
+          if (args?.includes("merge-base")) return { status: 0, stdout: "a".repeat(40) };
+          if (args?.includes("--name-status")) return { status: 0, stdout: "M\0README.md\0" };
+          return { status: 0, stdout: "" };
+        }
+        return { status: 0, stdout: "", stderr: "" };
+      });
+      const docsLines: string[] = [];
+      vi.spyOn(console, "log").mockImplementation((value) => { docsLines.push(String(value)); });
+      vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      expect(await main(now, ["--check"])).toBe(0);
+      expect(docsCalls.some((call) => call.includes("typescript/bin/tsc"))).toBe(false);
+      expect(docsLines).toContain("SKIP typecheck: no root tsconfig project affected");
+    });
+
+    it("caches immutable PASS verdicts in .git/<common-dir> across sibling worktrees with mandatory bypasses", async () => {
+      const actualChild = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+      vi.mocked(spawnSync).mockImplementation(actualChild.spawnSync);
+
+      const primary = mkdtempSync(join(tmpdir(), "openlup-static-cache-main-"));
+      const sibling = join(mkdtempSync(join(tmpdir(), "openlup-static-cache-wt-")), "wt");
+      const gitRun = (cwd: string, ...args: string[]) => actualChild.execFileSync(
+        "git", args, { cwd, env: localFixtureEnvironment(), encoding: "utf8" },
+      ).trim();
+
+      try {
+        gitRun(primary, "init", "-q");
+        writeFileSync(join(primary, "package-lock.json"), '{"lockfileVersion":3}\n');
+        writeFileSync(join(primary, "sgconfig.yml"), "ruleDirs: [scripts/ast-grep/rules]\n");
+        mkdirSync(join(primary, "scripts/ast-grep/rules"), { recursive: true });
+        writeFileSync(join(primary, "scripts/ast-grep/rules/r.yml"), "id: r\n");
+        gitRun(primary, "add", ".");
+        gitRun(primary, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false", "commit", "-qm", "Initial");
+        const baseSha = gitRun(primary, "rev-parse", "HEAD");
+        gitRun(primary, "worktree", "add", "-q", "-b", "sibling", sibling, "HEAD");
+
+        const cleanEnv: NodeJS.ProcessEnv = { ...processEnvironment };
+        delete cleanEnv.CI;
+        delete cleanEnv.GITHUB_ACTIONS;
+        delete cleanEnv.OPENLUP_PREFLIGHT_NO_CACHE;
+        delete cleanEnv.OPENLUP_STACK_BASE;
+
+        let runs = 0;
+        const first = await withStaticStageCache("ast-grep", () => {
+          runs += 1;
+          return { check: "ast-grep", status: "PASS", detail: "no structural rule errors (1 s)" };
+        }, { cwd: primary, env: cleanEnv });
+        expect(runs).toBe(1);
+        expect(first.status).toBe("PASS");
+
+        // Cache lives in .git/openlup-preflight-cache/v1 with no leftover .tmp files.
+        const cacheDir = join(primary, ".git", "openlup-preflight-cache", "v1");
+        const files = readdirSync(cacheDir);
+        expect(files).toHaveLength(1);
+        expect(files[0]).toMatch(/^[0-9a-f]{64}\.json$/u);
+
+        // Sibling worktree with the same HEAD^{tree} hits the shared cache.
+        const hitSibling = await withStaticStageCache("ast-grep", () => {
+          runs += 1;
+          return { check: "ast-grep", status: "PASS", detail: "should not run" };
+        }, { cwd: sibling, env: cleanEnv });
+        expect(runs).toBe(1);
+        expect(hitSibling.status).toBe("PASS");
+        expect(hitSibling.detail).toContain("[cached ");
+
+        // Amend commit message only (same tree!) -> still hits cache.
+        gitRun(primary, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false", "commit", "--amend", "--no-edit", "-qm", "Amended message");
+        const hitAmended = await withStaticStageCache("ast-grep", () => {
+          runs += 1;
+          return { check: "ast-grep", status: "PASS", detail: "should not run" };
+        }, { cwd: primary, env: cleanEnv });
+        expect(runs).toBe(1);
+        expect(hitAmended.detail).toContain("[cached ");
+
+        // Bypass on CI=true, GITHUB_ACTIONS=true, and OPENLUP_PREFLIGHT_NO_CACHE=1.
+        await withStaticStageCache("ast-grep", () => {
+          runs += 1;
+          return { check: "ast-grep", status: "PASS", detail: "ci run" };
+        }, { cwd: primary, env: { ...cleanEnv, CI: "true" } });
+        expect(runs).toBe(2);
+        await withStaticStageCache("ast-grep", () => {
+          runs += 1;
+          return { check: "ast-grep", status: "PASS", detail: "gha run" };
+        }, { cwd: primary, env: { ...cleanEnv, GITHUB_ACTIONS: "true" } });
+        expect(runs).toBe(3);
+        await withStaticStageCache("ast-grep", () => {
+          runs += 1;
+          return { check: "ast-grep", status: "PASS", detail: "no cache" };
+        }, { cwd: primary, env: { ...cleanEnv, OPENLUP_PREFLIGHT_NO_CACHE: "1" } });
+        expect(runs).toBe(4);
+
+        // Bypass on dirty tracked file and untracked file.
+        writeFileSync(join(primary, "sgconfig.yml"), "# dirty\n");
+        await withStaticStageCache("ast-grep", () => {
+          runs += 1;
+          return { check: "ast-grep", status: "PASS", detail: "dirty tracked" };
+        }, { cwd: primary, env: cleanEnv });
+        expect(runs).toBe(5);
+        gitRun(primary, "checkout", "--", "sgconfig.yml");
+
+        writeFileSync(join(primary, "untracked.tmp"), "x\n");
+        await withStaticStageCache("ast-grep", () => {
+          runs += 1;
+          return { check: "ast-grep", status: "PASS", detail: "dirty untracked" };
+        }, { cwd: primary, env: cleanEnv });
+        expect(runs).toBe(6);
+        rmSync(join(primary, "untracked.tmp"), { force: true });
+
+        // Unconditional bypass whenever OPENLUP_STACK_BASE is set (valid or invalid SHA).
+        const otherSha = "f".repeat(40);
+        expect(resolveStaticCacheContext({ cwd: primary, env: { ...cleanEnv, OPENLUP_STACK_BASE: "bad" } })).toBeNull();
+        expect(resolveStaticCacheContext({
+          cwd: primary, env: { ...cleanEnv, OPENLUP_STACK_BASE: otherSha }, baseSha: baseSha,
+        })).toBeNull();
+        expect(resolveStaticCacheContext({
+          cwd: primary, env: { ...cleanEnv, OPENLUP_STACK_BASE: baseSha }, baseSha: baseSha,
+        })).toBeNull();
+
+        // FAIL verdict is never cached.
+        let typecheckRuns = 0;
+        const failResult = await withStaticStageCache("typecheck", () => {
+          typecheckRuns += 1;
+          return { check: "typecheck", status: "FAIL", detail: "bad type" };
+        }, { cwd: primary, env: cleanEnv });
+        expect(failResult.status).toBe("FAIL");
+        expect(typecheckRuns).toBe(1);
+        const afterFail = await withStaticStageCache("typecheck", () => {
+          typecheckRuns += 1;
+          return { check: "typecheck", status: "PASS", detail: "ok now" };
+        }, { cwd: primary, env: cleanEnv });
+        expect(afterFail.status).toBe("PASS");
+        expect(typecheckRuns).toBe(2);
+
+        // Symlink cache entry is refused without following it.
+        const ctx = resolveStaticCacheContext({ cwd: primary, env: cleanEnv })!;
+        const key = computeStaticCacheKey(ctx, "ast-grep");
+        const entryPath = join(cacheDir, `${key}.json`);
+        const realCopy = join(cacheDir, "real-entry.json");
+        writeFileSync(realCopy, readFileSync(entryPath));
+        rmSync(entryPath);
+        symlinkSync(realCopy, entryPath);
+        expect(readStaticStageCache(ctx, "ast-grep")).toBeNull();
+        rmSync(entryPath);
+        rmSync(realCopy);
+
+        // Corrupt cache JSON is treated as miss without throwing.
+        writeFileSync(entryPath, "{corrupt json");
+        expect(readStaticStageCache(ctx, "ast-grep")).toBeNull();
+        await withStaticStageCache("ast-grep", () => {
+          runs += 1;
+          return { check: "ast-grep", status: "PASS", detail: "rebuilt" };
+        }, { cwd: primary, env: cleanEnv });
+        expect(runs).toBe(7);
+
+        // Test stages are never cached.
+        for (const testStage of ["hosted tests", "related tests", "area guards"]) {
+          expect(CACHED_STATIC_STAGES.has(testStage as never)).toBe(false);
+          let testRuns = 0;
+          await withStaticStageCache(testStage, () => {
+            testRuns += 1;
+            return { check: testStage, status: "PASS", detail: "ok" };
+          }, { cwd: primary, env: cleanEnv });
+          await withStaticStageCache(testStage, () => {
+            testRuns += 1;
+            return { check: testStage, status: "PASS", detail: "ok" };
+          }, { cwd: primary, env: cleanEnv });
+          expect(testRuns).toBe(2);
+        }
+      } finally {
+        rmSync(join(sibling, ".."), { recursive: true, force: true });
+        rmSync(primary, { recursive: true, force: true });
+      }
     });
   });
 });
