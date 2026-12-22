@@ -46,6 +46,7 @@ export const NON_BAILOUT_SCRIPTS = [
   'scripts/verify-local.mjs',
   'scripts/test-hosted.mjs',
   'scripts/workflow-jobs.ts',
+  'scripts/agent-ci-diagnose.ts',
   'scripts/agent-ci-queued-diagnose.ts',
   'scripts/agent-context/evaluate.mjs',
   'scripts/agent-context/matrix-exit.mjs',
