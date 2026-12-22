@@ -148,7 +148,7 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
     if (inFlight || submit.disabled || submit.getAttribute('aria-disabled') === 'true' || !form.isConnected || !form.reportValidity()) return;
     const requestGeneration = ++generation;
     options.receipt?.replaceChildren();
-    const submittedWithFocus = document.activeElement === submit;
+    const focused = document.activeElement;
     // An edit makes the answer to the earlier input stale. A replaced form takes no edits, so its answer still counts.
     const current = () => form.isConnected ? generation === requestGeneration : options.receipt?.isConnected === true;
     /** Two answers can reach one receipt, so it keeps both until the next submit. */
@@ -159,9 +159,11 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
     };
     const focusFailure = () => {
       // Disabling a focused submit button can drop focus back to the document.
-      if (submittedWithFocus && current() && document.activeElement === document.body) {
-        output.tabIndex = -1;
-        output.focus();
+      // Replacing the form drops it from every control inside, and the answer is then in the receipt.
+      const shown = form.isConnected ? output : options.receipt;
+      if (shown && (form.isConnected ? focused === submit : form.contains(focused)) && current() && document.activeElement === document.body) {
+        shown.tabIndex = -1;
+        shown.focus();
       }
     };
     const showLocalRefusal = (code: string) => {

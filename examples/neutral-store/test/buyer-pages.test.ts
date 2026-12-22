@@ -42,6 +42,7 @@ class FakeNode {
   fire(type: string) { for (const run of this.listeners.get(type) ?? []) run({ preventDefault() {}, target: this }); }
   reportValidity() { return true; }
   setCustomValidity() {}
+  contains(node: FakeNode | null) { return node !== null && this.all().includes(node); }
   closest() { return null; }
   querySelector() { return null; }
   querySelectorAll() { return []; }
@@ -665,6 +666,83 @@ for (const locale of store.market.locales) {
     }
   });
 
+  test(`${locale}: a list keeps a saved change in every order of a save and a load`, async t => {
+    const changed: Record<string, unknown> = {};
+    install(t, changed);
+    const { accountPreferences, billingProfiles } = await import('../client/pages/account-views.ts');
+    const context = pageContext({ config: store, locale, key: 'account' });
+    for (const [operation, build, load, list, name] of [
+      ['account.addresses', accountPreferences, 'savedAddressLoad', 'addresses', 'line1'],
+      ['account.billing', billingProfiles, 'billingLoad', 'ordererProfiles', 'fullName'],
+    ] as const) for (const starts of ['write', 'read']) for (const answersFirst of ['write', 'read']) for (const followUp of ['refuse', 'lose', 'answer'] as const) {
+      const order = `${operation}: ${starts} starts, ${answersFirst} answers, follow-up ${followUp}`;
+      const requests = held(), row = (answers[operation] as Record<string, object[]>)[list]![0]!;
+      const book = (text: string) => ({ [list]: [{ ...row, [name]: text }] });
+      delete changed[operation];
+      const section = show(build(context));
+      const loads = formOf(section, copy[locale][load]);
+      loads.fire('submit');
+      await settle();
+      changed[operation] = requests.send;
+      const save = formOf(within(section, list === 'addresses' ? 'data-saved-address' : 'data-billing-profile'), copy[locale].save);
+      for (const form of starts === 'write' ? [save, loads] : [loads, save]) form.fire('submit');
+      await settle();
+      const calls = requests.calls.splice(0), write = calls.find(call => call.body.action === 'upsert')!, read = calls.find(call => call.body.action === 'read')!;
+      for (const call of answersFirst === 'write' ? [write, read] : [read, write]) {
+        call.answer(book(call === write ? 'Saved text' : 'Old text'));
+        await settle();
+        for (const next of requests.calls.splice(0)) if (followUp === 'answer') next.answer(book(call === write || answersFirst === 'write' ? 'Refreshed text' : 'Old text')); else next[followUp]();
+        await settle();
+      }
+      const text = section.textContent;
+      assert.ok(text.includes(followUp === 'answer' ? 'Refreshed text' : 'Saved text') && !text.includes('Old text'), order);
+      assert.ok(announced(section).join(' ').includes(done) && !text.includes(copy[locale].notSubmitted), order);
+    }
+  });
+
+  test(`${locale}: a card names a charge date only for a scheduled charge or a pending payment`, async t => {
+    const changed: Record<string, unknown> = {};
+    install(t, changed);
+    const { subscriptionPortal } = await import('../client/pages/account.ts');
+    const { readAccountData } = await import('../shared/account-client.ts');
+    for (const status of ['active', 'paused', 'cancelled']) for (const nextCycleAt of [liveRow.nextCycleAt, null])
+      for (const source of ['retained_terms', 'frozen_claim', 'frozen_obligation']) for (const chargeAt of [liveRow.nextCycleAt, null]) {
+        changed['account.read'] = accountWith([{ ...liveRow, status, nextCycleAt, nextCharge: { source, currency, amountMinor: 12345, chargeAt } }]);
+        const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account' }), readAccountData()));
+        await settle();
+        const named = section.textContent.includes(pl ? 'Data obciążenia' : 'Charge date');
+        const expected = chargeAt !== null && (source === 'frozen_obligation' || source === 'retained_terms' && status === 'active' && nextCycleAt !== null);
+        assert.equal(named, expected, [status, nextCycleAt, source, chargeAt].join(' '));
+      }
+  });
+
+  test(`${locale}: a refusal in the receipt takes the focus that the replaced form lost`, async t => {
+    const writes = held(), changed: Record<string, unknown> = {};
+    install(t, changed);
+    const { accountPreferences } = await import('../client/pages/account-views.ts');
+    const page = document as unknown as { activeElement: FakeNode | null; body: FakeNode };
+    for (const from of ['submit', 'field', 'elsewhere']) {
+      delete changed['account.addresses'];
+      const section = show(accountPreferences(pageContext({ config: store, locale, key: 'account' })));
+      const load = formOf(section, copy[locale].savedAddressLoad);
+      load.fire('submit');
+      await settle();
+      const form = formOf(within(section, 'data-saved-address'), copy[locale].save), focused: FakeNode[] = [];
+      for (const node of section.all()) node.focus = () => { focused.push(node); };
+      page.activeElement = from === 'elsewhere' ? section : form.all().find(node => from === 'submit' ? node.getAttribute('type') === 'submit' : node.getAttribute('name') === 'line1')!;
+      changed['account.addresses'] = writes.send;
+      form.fire('submit');
+      delete changed['account.addresses'];
+      load.fire('submit');
+      page.activeElement = page.body;
+      await settle();
+      assert.equal(form.isConnected, false);
+      writes.calls.splice(0)[0]!.refuse('starter_address_in_use');
+      await settle();
+      assert.deepEqual(focused.map(node => node.isConnected && node.textContent.includes('starter_address_in_use')), from === 'elsewhere' ? [] : [true], from);
+    }
+  });
+
   test(`${locale}: a shipment request answers on the page after its card changes`, async t => {
     const support = held(), changed: Record<string, unknown> = {};
     install(t, changed);
@@ -780,3 +858,40 @@ for (const locale of store.market.locales) {
         'Default billing profile', missing, 'Delivery notes', missing, 'Courier instructions', missing]);
   });
 }
+
+test('no order of two writes and two reads hides the write that started last, and a follow-up read shows both', async () => {
+  const { answerOrder } = await import('../client/pages/account-views.ts');
+  const names = ['a', 'b', 'read 1', 'read 2'], orders: number[][] = [];
+  // Every request starts, reaches the server and answers, so each order holds its number three times. Equal requests start in turn.
+  (function extend(order: number[], steps: number[]) {
+    if (order.length === 12) { orders.push(order); return; }
+    for (const [request, done] of steps.entries()) if (done < 3 && (done || request % 2 === 0 || steps[request - 1]! > 0))
+      extend([...order, request], steps.map((step, index) => step + Number(index === request)));
+  })([], [0, 0, 0, 0]);
+  assert.equal(orders.length, 92_400);
+  for (const followUp of ['fails', 'answers at once', 'answers last']) for (const order of orders) {
+    let server = '', page = '', lastAnswered = '', lastRead = 0;
+    const steps = [0, 0, 0, 0], snapshots: string[] = [], answers: Array<(value: unknown) => void> = [], waiting: Array<() => void> = [];
+    const redraws = answerOrder(value => { page = String(value); }, () => ({ then(run: (result: unknown) => void) {
+      const value = server;
+      if (followUp === 'answers at once') run({ ok: true, value });
+      else if (followUp === 'answers last') waiting.unshift(() => { run({ ok: true, value }); });
+      else run({ ok: false, code: 'starter_example_refused' });
+    } }) as never);
+    for (const request of order) {
+      const step = steps[request]!++, write = request < 2;
+      if (step === 0) answers[request] = redraws(write ? 'write' : 'read')();
+      else if (step === 1) { if (write) server += names[request]; snapshots[request] = server; }
+      else {
+        if (write && names[request]! > lastAnswered) lastAnswered = names[request]!;
+        if (!write) lastRead = Math.max(lastRead, request);
+        answers[request]!(snapshots[request]);
+        // Before any write answers, the page shows the read that started last.
+        if (!lastAnswered && followUp === 'fails') assert.equal(page, snapshots[lastRead], order.join());
+      }
+      if (!page.includes(lastAnswered)) assert.fail(`${followUp}: ${order.join()} hides ${lastAnswered}`);
+    }
+    for (const run of waiting) run();
+    if (followUp !== 'fails' && page.length !== 2) assert.fail(`${followUp}: ${order.join()} ends with "${page}"`);
+  }
+});

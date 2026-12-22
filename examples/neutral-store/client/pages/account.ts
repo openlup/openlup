@@ -179,8 +179,9 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
         panel: shipmentRequestPanel(context, row, suggestion => void reviewDate(card, suggestion), () => { help.sent = true; }) };
       append(evidence, help.panel);
     }
-    // The charge has its own date: it can differ from the next cycle and from the end of a pause.
-    if (row.nextCharge?.chargeAt) append(evidence, el('p', { 'data-next-charge': row.nextCharge.chargeAt },
+    // The charge has its own date: it can differ from the next cycle and from the end of a pause. A pending payment keeps it.
+    // Other terms promise a charge only while a cycle is scheduled, and a claim fixes the amount before any payment exists.
+    if (row.nextCharge?.chargeAt && (row.nextCharge.source === 'frozen_obligation' || cycle && row.nextCharge.source !== 'frozen_claim')) append(evidence, el('p', { 'data-next-charge': row.nextCharge.chargeAt },
       `${buyerCopy.nextCharge[context.locale]}: ${dateText(context, row.nextCharge.chargeAt)}`));
     for (const text of renewalFacts(row, context.locale)) append(evidence, el('p', {}, text));
     const change = cardReplacement(row, context.locale, card.change, next => {

@@ -51,23 +51,28 @@ export function invoicesPage(context: PageContext): HTMLElement {
 const lastingRegion = () => el('div', { role: 'status', 'aria-live': 'polite' });
 
 /**
- * Shows each answer at once, unless a request that started later has already answered. When requests overlap, no single
- * answer is sure to hold every change, so one more read follows. If that read fails, the page keeps what it shows.
+ * Orders the answers that redraw one list. A write shows its answer unless a write that started later has answered.
+ * A read that a write answer overtook can hold the list from before that write, so it is dropped. Otherwise the read that
+ * started last wins. An answer that another request overlapped asks for one more read. If that fails, the list stays as it is.
  */
-function newestAnswer(show: (value: unknown) => void, read: () => Promise<ActionResult>) {
-  let started = 0, shown = 0;
-  const start = () => {
-    const own = ++started;
+export function answerOrder(show: (value: unknown) => void, read: () => Promise<ActionResult>) {
+  let clock = 0, lastWrite = 0, lastWriteAnswer = 0, lastRead = 0;
+  const start = (kind: 'read' | 'write') => {
+    const own = ++clock;
     return (value: unknown) => {
-      if (own > shown) { shown = own; show(value); }
-      return own < started;
+      const overlapped = own < clock;
+      const wins = kind === 'write' ? own > lastWrite : own > lastWriteAnswer && own > lastRead;
+      if (kind === 'write') { lastWrite = Math.max(lastWrite, own); lastWriteAnswer = ++clock; }
+      else lastRead = Math.max(lastRead, own);
+      if (wins) show(value);
+      return overlapped;
     };
   };
-  return () => {
-    const answer = start();
+  return (kind: 'read' | 'write') => () => {
+    const answer = start(kind);
     return (value: unknown) => {
       if (!answer(value)) return;
-      const again = start();
+      const again = start('read');
       void read().then(result => result.ok && again(result.value));
     };
   };
@@ -224,7 +229,7 @@ async function showInvoiceActions(context: PageContext, section: HTMLElement, do
 
 export function billingProfiles(context: PageContext): HTMLElement {
   const book = el('div', { 'data-billing-book': '', 'aria-live': 'polite' }), receipt = lastingRegion();
-  const lasting = { receipt, redraws: newestAnswer(show, () => actWithNewKey('account.billing', { action: 'read' })) };
+  const redraws = answerOrder(show, () => actWithNewKey('account.billing', { action: 'read' })), lasting = { receipt, redraws: redraws('write') };
   const section = el('section', { class: 'panel', 'data-billing-profiles': '' }, el('h2', {}, context.t('billing')),
     el('p', {}, context.t('billingEffect')), el('p', {}, context.t('billingCommitNote')));
   function show(value: unknown) {
@@ -255,7 +260,7 @@ export function billingProfiles(context: PageContext): HTMLElement {
     if (row.isDefault) result.querySelector<HTMLInputElement>('[name=isDefault]')!.checked = true;
     return result;
   }
-  append(section, actionForm(context, { operation: 'account.billing', submit: 'billingLoad', ...lasting, input: () => ({ action: 'read' }) }), receipt, book, form());
+  append(section, actionForm(context, { operation: 'account.billing', submit: 'billingLoad', receipt, redraws: redraws('read'), input: () => ({ action: 'read' }) }), receipt, book, form());
   append(section, el('p', {}, context.t('defaultsEffect')), actionForm(context, { operation: 'account.defaults', submit: 'defaultsRead', fields: [
       { name: 'checkoutKind', label: 'purchaseMode', type: 'select', options: [{ value: 'one_time', text: context.t('oneTime') }, { value: 'subscription_initial', text: context.t('subscription') }] },
     ] }));
@@ -393,7 +398,7 @@ export function orderPortal(context: PageContext): HTMLElement {
 export function profileEditor(context: PageContext, initialAccount: ReturnType<typeof readAccountData>): HTMLElement {
   const output = el('div', { 'aria-live': 'polite' });
   const receipt = lastingRegion();
-  const redraws = newestAnswer(show, () => readAccountData());
+  const redraws = answerOrder(show, () => readAccountData())('write');
   const section = el('section', { class: 'panel', 'data-profile-editor': '' }, el('h2', {}, context.t('editProfile')), receipt, output);
   function show(value: unknown) {
     if (!section.isConnected || !isRecord(value) || !isRecord(value.profile)) return;
@@ -414,7 +419,7 @@ export function profileEditor(context: PageContext, initialAccount: ReturnType<t
 
 export function accountPreferences(context: PageContext): HTMLElement {
   const book = el('div', { 'data-address-book': '', 'aria-live': 'polite' }), receipt = lastingRegion();
-  const lasting = { receipt, redraws: newestAnswer(showBook, () => actWithNewKey('account.addresses', { action: 'read' })) };
+  const redraws = answerOrder(showBook, () => actWithNewKey('account.addresses', { action: 'read' })), lasting = { receipt, redraws: redraws('write') };
   const section = el('section', { id: 'account-preferences', class: 'panel' }, el('h2', {}, context.t('accountPreferences')),
     el('p', {}, context.t('preferencesEffect')), el('p', {}, context.t('savedAddressCommitNote')));
   const addressFields = (row: Record<string, unknown> = {}): FieldSpec[] => {
@@ -447,7 +452,7 @@ export function accountPreferences(context: PageContext): HTMLElement {
     if (row?.isDefault) form.querySelector<HTMLInputElement>('[name=isDefault]')!.checked = true;
     return form;
   }
-  append(section, actionForm(context, { operation: 'account.addresses', submit: 'savedAddressLoad', ...lasting, input: () => ({ action: 'read' }) }), receipt, book, addressFormFor());
+  append(section, actionForm(context, { operation: 'account.addresses', submit: 'savedAddressLoad', receipt, redraws: redraws('read'), input: () => ({ action: 'read' }) }), receipt, book, addressFormFor());
   const scopes = [{ value: 'one_time', text: context.t('preferenceOneTime') }, { value: 'subscription', text: context.t('subscription') }, { value: 'any', text: context.t('preferenceAny') }];
   append(section, el('section', { 'data-payment-preferences': '' }, el('h3', {}, context.t('paymentPreference')),
     readPanel(context, 'paymentPreference', 'account.paymentPreference', { action: 'read' }),
