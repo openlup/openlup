@@ -165,7 +165,7 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
     assert.doesNotMatch(refusal.run.stderr, /runtime probe|ready/u);
     for (const [mode, code, fix] of [
       ['legacy-conflict', 'starter_catalogue_build_conflict', /Restore the original declaration and rules.*new pack version/u],
-      ['price-conflict', 'starter_price_seed_conflict', /owned price, discount or rounding inputs after seeding, restore the originals.*reconcile divergent seed rows with the original demo inputs.*close other active or open explicit subscription rows or withdraw pending rows.*rebuild a disposable demo/u],
+      ['price-conflict', 'starter_price_seed_conflict', /owned price, discount or rounding inputs after seeding, restore the originals.*reconcile divergent seed rows with the original demo inputs.*close other active or open explicit subscription rows or withdraw pending rows.*rebuild a disposable demo.*new market\.currency needs that rebuild.*Change the currency or country/u],
       ['driver', 'starter_installation_failed', /Compose availability/u],
     ] as const) {
       const { report, calls } = up(mode);
@@ -369,6 +369,14 @@ test('physical findings precede Docker, bootstrap, runtime connection and key pr
       assert.ifError(host.error);
       assert.deepEqual([host.status, host.stdout, host.stderr], [0, '', '']);
       assert.equal(readFileSync(join(app, 'io'), 'utf8'), '', 'host');
+    }
+    writeFileSync(owner, original + '\nselectConfiguration().legal.demoOnly = false;\n');
+    const located = 'starter_configuration_invalid\nPath: legal.demoOnly\nFix: Set legal.demoOnly to true. This starter runs only as a demonstration.';
+    for (const [command, status] of [[['lifecycle.mjs', 'install'], 2], [['lifecycle.mjs', 'serve-demo'], 2],
+      [['--experimental-strip-types', 'host/server.ts'], 1]] as const) {
+      const run = spawnSync(process.execPath, command, { cwd: app, env, encoding: 'utf8', timeout: 10_000 });
+      assert.equal(run.status, status, run.stderr);
+      assert.ok(run.stderr.includes(located), run.stderr);
     }
   } finally { rmSync(app, { recursive: true, force: true }); }
 });

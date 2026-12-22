@@ -777,6 +777,7 @@ it('explains in the host log why a captured mailbox received no second sign-in c
         expect(hints()).toBe(0);
         expect(await customer.requestCode(f.email)).toEqual({ delivered: false });
         expect(hints()).toBe(1);
+        expect(log.mock.calls.flat().join('')).toMatch(/not eligible, or its limit of 1 code per minute and 5 per hour is reached\. Check the address\. Wait a minute/u);
         expect(log.mock.calls.flat().join('')).not.toContain(f.email);
       } finally { await bindings.close(); }
     });
