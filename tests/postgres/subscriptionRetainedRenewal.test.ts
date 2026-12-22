@@ -10,7 +10,7 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeEach, expect, it, vi } from "vitest";
-import { api, purchase, admin, at, days, deps, executor, facts, inventory, now, rpc, runtime, runtimeLogin, transaction, checkout, destinations, fulfillment, identity, payments, runtimeUrl, captureStore, withRestoredStore, expectFrozenGenerationShape, frozenGenerationSql, plantExcludedFrozenFields } from "./subscriptionPublicRenewalFixture.js";
+import { api, purchase, admin, at, days, deps, executor, facts, inventory, now, rpc, runtime, runtimeLogin, stock, transaction, checkout, destinations, fulfillment, identity, payments, runtimeUrl, captureStore, withRestoredStore, expectFrozenGenerationShape, frozenGenerationSql, plantExcludedFrozenFields } from "./subscriptionPublicRenewalFixture.js";
 import { allPublicRows } from "./subscriptionStockWaitCases.js";
 import { captureSandboxPurchase } from "../helpers/captureSandboxPurchase.js";
 import type { SubscriptionQueryExecutor } from "@openlup/platform/subscriptions";
@@ -70,6 +70,53 @@ it.each([200, 201])("projects standalone shipping at a retained free threshold o
   expect((await readCharge(f)).nextCharge).toMatchObject({ amountMinor: expected, shippingMinor: expected - 200 });
   const d = await driver(f.subscriptionId);
   expect((await d.input.store.buildCycleSnapshots(d.due)).pricingSnapshot.totalAmountMinor).toEqual(expected);
+});
+
+it("isolates an oversized threshold subtotal to the affected agreement", async () => {
+  const f = await active({ version: "native.renewal-terms.v1", shippingTerms: terms().shippingTerms! });
+  await admin.query("UPDATE public.subscription_renewal_term_lines SET unit_amount_minor=1073741824 WHERE subscription_id=$1", [f.subscriptionId]);
+  expect((await readCharge(f)).nextCharge).toBeNull();
+});
+
+it.each([true, false])("reads the original tax-inclusive claim during a stock wait only with valid tax (valid=%s)", async valid => {
+  const f = await active({ version: "native.renewal-terms.v1", pricingMode: "net_fixed" });
+  const d = await driver(f.subscriptionId);
+  const snapshot = d.codec.withTax!(await d.input.store.buildCycleSnapshots(d.due), {
+    taxAmountMinor: 16, taxCalculationRef: "taxcalc_wait", taxEvidenceDigest: "c".repeat(64),
+    taxCalculationExpiresAt: days(new Date().toISOString(), valid ? 1 : -1),
+  });
+  const { operationId, claimToken, cycleSnapshot } = await d.input.store.claimDue({ snapshot, workerId: d.input.workerId, now });
+  const waits = api.createPostgresStockWaitStore({ executor, codec: d.codec, withTransaction: transaction, workerId: d.input.workerId });
+  await stock(0);
+  try {
+    expect(await waits.admit({ operationId, claimToken, snapshot: cycleSnapshot, now })).toMatchObject({ waiting: true });
+    const account = await readCharge(f);
+    if (!valid) {
+      expect(account.nextCharge).toBeNull();
+      return;
+    }
+    expect(account.nextCharge).toMatchObject({ source: "frozen_claim", currency: facts.currency, amountMinor: 216,
+      itemAmountMinor: 200, taxMinor: 16, taxStatus: "fixed" });
+    await admin.query("UPDATE public.subscription_renewal_term_lines SET unit_amount_minor=999 WHERE subscription_id=$1", [f.subscriptionId]);
+    await admin.query("UPDATE public.subscription_renewal_terms SET currency_code='USD' WHERE subscription_id=$1", [f.subscriptionId]);
+    expect((await readCharge(f)).nextCharge).toEqual(account.nextCharge);
+    await admin.query("UPDATE public.subscription_stock_wait_cases SET state='closed',block_reason='schedule_superseded' WHERE renewal_operation_id=$1", [operationId]);
+    expect((await readCharge(f)).nextCharge).toMatchObject({ source: "retained_terms", amountMinor: 1998, currency: "USD" });
+    expect(d.execute).not.toHaveBeenCalled();
+  } finally { await stock(1000); }
+});
+
+it("keeps the starter pack claim after an expired reservation before a wait case exists", async () => {
+  const f = await active(), d = await driver(f.subscriptionId);
+  const snapshot = await d.input.store.buildCycleSnapshots(d.due);
+  const { operationId, claimToken } = await d.input.store.claimDue({ snapshot, workerId: d.input.workerId, now });
+  expect(await d.input.inventory.reserve({ operationId, claimToken, now })).toMatchObject({ reserved: true });
+  await d.input.inventory.expireReservations({ now: days(now, 1) });
+  expect(await d.input.store.readRenewal(d.codec.identity(snapshot))).toMatchObject({ terminalReason: "reservation_expired" });
+  expect((await readCharge(f)).nextCharge).toMatchObject({ source: "frozen_claim", amountMinor: 186, currency: facts.currency });
+  await admin.query("UPDATE public.subscription_renewal_outcomes SET event_key='unrelated' WHERE renewal_operation_id=$1", [operationId]);
+  expect((await readCharge(f)).nextCharge).toBeNull();
+  expect(d.execute).not.toHaveBeenCalled();
 });
 
 it("keeps a discounted pending payment fixed and refuses incomplete account evidence", async () => {

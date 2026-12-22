@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { PortalSubscription } from '../shared/renewal-config.ts';
-import { createNativeRenewalCodec, readStarterRenewalEstimate } from '@openlup/platform/subscriptions';
+import { createNativeRenewalCodec, isRenewalTaxQuoteExpired, readStarterRenewalEstimate } from '@openlup/platform/subscriptions';
 import { renewalReview, reviewFor } from './renewal-review.ts';
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
@@ -98,7 +98,10 @@ function frozenCharge(row: Record<string, unknown>, clientId: string): NextCharg
     const snapshot = createNativeRenewalCodec().decode(row.snapshot as Record<string, unknown>);
     if (snapshot.subscriptionId !== row.id || snapshot.clientId !== clientId || snapshot.scheduledAt !== row.charge_at) return null;
     const price = snapshot.pricingSnapshot;
-    if (price.pricingMode === 'net_fixed' && price.taxAmountMinor === undefined) return null;
+    if (price.pricingMode === 'net_fixed') {
+      if (price.taxAmountMinor === undefined || !price.taxCalculationExpiresAt) return null;
+      if (!row.prepared && isRenewalTaxQuoteExpired(price.taxCalculationExpiresAt, new Date().toISOString())) return null;
+    }
     return { source: row.prepared ? 'frozen_obligation' : 'frozen_claim',
       chargeAt: snapshot.scheduledAt, cadenceDays: snapshot.templateSnapshot.cadenceDays,
       items: snapshot.orderSnapshot.lines.map(({ sku, quantity }) => ({ sku, quantity })),
@@ -134,7 +137,7 @@ async function retainedCharge(executor: Executor, scope: { principalId: string; 
     }
   }
   const itemAmountMinor = items.reduce((sum, item) => sum + item.quantity * item.unitAmountMinor, 0);
-  if (!Number.isSafeInteger(itemAmountMinor)) return null;
+  if (!Number.isSafeInteger(itemAmountMinor) || (terms?.shippingTerms && itemAmountMinor > 2_147_483_647)) return null;
   const amountMinor = retainedTotal(facts, currency)(itemAmountMinor);
   if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) return null;
   return { ...common, currency, amountMinor, itemAmountMinor, discountMinor: 0, shippingMinor: amountMinor - itemAmountMinor,
@@ -164,14 +167,25 @@ function accountSources(executor: Executor, scope: { principalId: string; client
           SELECT operation.id,operation.scheduled_at,operation.cycle_snapshot,cycle.id IS NOT NULL AS prepared
           FROM public.subscription_renewal_operations operation
           LEFT JOIN public.subscription_cycles cycle ON cycle.renewal_operation_id=operation.id
+          LEFT JOIN public.subscription_stock_wait_cases w ON w.renewal_operation_id=operation.id
           WHERE operation.subscription_id=s.id AND (
             (cycle.status='payment_pending' AND cycle.subscription_id=s.id AND EXISTS (
               SELECT FROM public.commerce_settlement_intents intent JOIN public.commerce_orders o ON o.id=intent.order_id
               WHERE intent.renewal_operation_id=operation.id AND o.subscription_cycle_id=cycle.id))
             OR (cycle.id IS NULL AND s.status='active' AND operation.scheduled_at=s.next_cycle_at
-              AND operation.state IN ('claimed','reserved')
-              AND NOT EXISTS (SELECT FROM public.subscription_stock_wait_cases w
-                WHERE w.renewal_operation_id=operation.id AND w.state='closed' AND w.block_reason='schedule_superseded')))
+              AND (w.id IS NULL OR (w.state IN ('waiting','stock_secured') AND w.subscription_id=s.id AND w.client_id=s.client_id
+                AND w.scheduled_at=operation.scheduled_at AND w.cycle_number=operation.cycle_number
+                AND w.identity_key=operation.identity_key AND w.fingerprint=operation.operation_fingerprint
+                AND w.cycle_snapshot=operation.cycle_snapshot AND w.cycle_id IS NULL AND w.order_id IS NULL AND w.fulfillment_id IS NULL))
+              AND (operation.state IN ('claimed','reserved') OR (
+                -- A reservation can expire before a wait exists. The lease delays recovery only.
+                operation.state='refused' AND operation.terminal_reason IN ('inventory_unavailable','reservation_expired')
+                AND operation.external_attempt_acknowledged_at IS NULL
+                AND public.subscription_stock_wait_frozen(s.id,s.next_cycle_at)->>'operationId'=operation.id::text
+                AND NOT EXISTS (SELECT FROM public.subscription_renewal_outcomes outcome
+                  WHERE outcome.renewal_operation_id=operation.id AND (outcome.reason IS NULL
+                    OR outcome.operation_fingerprint<>operation.operation_fingerprint
+                    OR outcome.event_key NOT IN (operation.identity_key||':inventory',operation.identity_key||':reservation-expired')))))))
           ORDER BY prepared DESC,operation.created_at,operation.id LIMIT 1) op ON true
         WHERE s.id=ANY($1::uuid[]) AND c.id=$2::uuid AND c.principal_id=$3::uuid`,
       [rows.map(row => row.id), clientId, scope.principalId]);
