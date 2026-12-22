@@ -84,7 +84,7 @@ describe('merge queue churn', () => {
       jobs: [{ id: String(60 + attempt), name, conclusion: 'failure', startedAt: time(attempt - 1), completedAt: time(attempt) }] });
     const names = ['0', '1', '2', '3,5', '4', '6', '7', '8', '9', '10', '11', '1,2', '1,6', '2,4', '7,8']
       .map(groups => `install-browser (${groups})`);
-    names.push('install-starter', 'install-fixture');
+    names.push('install-starter', 'install-fixture', 'managed-services', 'blob-s3');
     const unknown = 'install-browser (12)';
     const report = buildQueueChurnReport({ since, until, coverage, events: [], attempts: [...names, unknown].map((name, index) => shard(index + 1, name)) });
     expect(report.groups.failures.map(({ jobName, groupSha: commit }: { jobName: string; groupSha: string }) => [jobName, commit]))

@@ -98,6 +98,10 @@
       "class": "public-output"
     },
     {
+      "path": ".github/workflows/merge-queue-churn-weekly.yml",
+      "class": "public-output"
+    },
+    {
       "path": ".github/workflows/merge-queue-supersede.yml",
       "class": "public-output"
     },
@@ -14159,6 +14163,14 @@
     },
     {
       "path": "scripts/affected-tests/shared.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-ci-diagnose.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-ci-diagnose.ts",
       "class": "public-output"
     },
     {

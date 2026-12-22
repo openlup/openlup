@@ -58,7 +58,7 @@ export async function readPullRequestChangedPaths(api, root, prNumber) {
   }
   throw new Error('queued PR files listing exceeded the bounded pagination limit');
 }
-export async function findBlockingMigrationQueuePrs({ api, root, owner, name, prNumber }) {
+export async function findBlockingQueuePrs({ api, root, owner, name, prNumber, changedPaths = [] }) {
   const queueQuery = `query { repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}) { mergeQueue(branch:"main") { entries(first:${MERGE_QUEUE_SCAN_LIMIT}) { pageInfo { hasNextPage } nodes { state pullRequest { number } } } } } }`;
   const response = await api.get(`/graphql?query=${encodeURIComponent(queueQuery)}`);
   const entries = response?.data?.repository?.mergeQueue?.entries;
@@ -77,12 +77,31 @@ export async function findBlockingMigrationQueuePrs({ api, root, owner, name, pr
     seen.add(peerNumber);
     activePeers.push(peerNumber);
   }
-  const blockingPrs = [];
+  if (activePeers.length === 0) return { migrationBlockers: [], overlapBlockers: [], overlappingPaths: [] };
+  const candidateIsMigration = changedPaths.some(isMigrationQueueSerializedPath);
+  const candidatePaths = new Set(changedPaths);
+  const migrationBlockers = [];
+  const overlapBlockers = [];
+  const overlappingPathSet = new Set();
   for (const peerNumber of activePeers) {
     const peerPaths = await readPullRequestChangedPaths(api, root, peerNumber);
-    if (peerPaths.some(isMigrationQueueSerializedPath)) blockingPrs.push(peerNumber);
+    if (candidateIsMigration && peerPaths.some(isMigrationQueueSerializedPath)) migrationBlockers.push(peerNumber);
+    let overlaps = false;
+    for (const path of peerPaths) {
+      if (candidatePaths.has(path)) {
+        overlaps = true;
+        overlappingPathSet.add(path);
+      }
+    }
+    if (overlaps) overlapBlockers.push(peerNumber);
   }
-  return blockingPrs;
+  return { migrationBlockers, overlapBlockers, overlappingPaths: [...overlappingPathSet].sort().slice(0, 10) };
+}
+export async function findBlockingMigrationQueuePrs({ api, root, owner, name, prNumber }) {
+  const { migrationBlockers } = await findBlockingQueuePrs({
+    api, root, owner, name, prNumber, changedPaths: [REVIEWED_FORWARD_PATH],
+  });
+  return migrationBlockers;
 }
 const isMigrationRailSqlPath = path =>
   (path.startsWith('db/platform/migrations/') || path.startsWith('supabase/migrations/')) && path.endsWith('.sql');
@@ -449,22 +468,37 @@ export async function enqueueAfterChecks({ event, env, api, enqueue, cwd = proce
   const finalAccess = await api.get(`${root}/collaborators/${encodeURIComponent(login)}/permission`);
   demand(['write', 'maintain', 'admin'].includes(finalAccess?.permission ?? finalAccess?.role_name), 'auto-merge authority changed before enqueue');
   demand(Array.isArray(admittedCandidate?.changedPaths), 'native admission did not yield candidate paths');
-  if (admittedCandidate.changedPaths.some(isMigrationQueueSerializedPath)) {
-    const blockingPrs = await findBlockingMigrationQueuePrs({ api, root, owner, name, prNumber: number });
-    if (blockingPrs.length > 0) {
-      const blockingList = blockingPrs.map(id => `#${id}`).join(', ');
-      return {
-        status: 'deferred',
-        pr: number,
-        head: source.head_sha,
-        blockingPrs,
-        reason: 'another migration PR is already active in the merge queue',
-        remediation: `Wait for ${blockingList} to leave the merge queue. `
-          + 'If armed, rerun Queue Handoff for the same head. '
-          + 'If unarmed, run `node scripts/merge-queue-check-arm.mjs <PR> <head>` and arm when it reports `ready`. '
-          + 'Re-slot only after a stale-slot refusal under the landing rule (docs/platform/contributing/delivery.md#when-to-run-the-landing-helper).',
-      };
-    }
+  const { migrationBlockers, overlapBlockers, overlappingPaths } = await findBlockingQueuePrs({
+    api, root, owner, name, prNumber: number, changedPaths: admittedCandidate.changedPaths,
+  });
+  if (migrationBlockers.length > 0) {
+    const blockingList = migrationBlockers.map(id => `#${id}`).join(', ');
+    return {
+      status: 'deferred',
+      pr: number,
+      head: source.head_sha,
+      blockingPrs: migrationBlockers,
+      reason: 'another migration PR is already active in the merge queue',
+      remediation: `Wait for ${blockingList} to leave the merge queue. `
+        + 'If armed, rerun Queue Handoff for the same head. '
+        + 'If unarmed, run `node scripts/merge-queue-check-arm.mjs <PR> <head>` and arm when it reports `ready`. '
+        + 'Re-slot only after a stale-slot refusal under the landing rule (docs/platform/contributing/delivery.md#when-to-run-the-landing-helper).',
+    };
+  }
+  if (overlapBlockers.length > 0) {
+    const blockingList = overlapBlockers.map(id => `#${id}`).join(', ');
+    const pathSample = overlappingPaths.join(', ');
+    return {
+      status: 'deferred',
+      pr: number,
+      head: source.head_sha,
+      blockingPrs: overlapBlockers,
+      overlappingPaths,
+      reason: 'overlapping_paths',
+      remediation: `Wait for ${blockingList} to leave the merge queue (overlapping path(s): ${pathSample}). `
+        + 'If armed, rerun Queue Handoff for the same head. '
+        + 'If unarmed, run `node scripts/merge-queue-check-arm.mjs <PR> <head>` and arm when it reports `ready`.',
+    };
   }
   const queued = await enqueue({ pullRequestId: pr.id, expectedHeadOid: source.head_sha, jump: false });
   demand(typeof queued?.id === 'string' && queued.id.length > 0, 'enqueue did not confirm a queue entry');
@@ -513,11 +547,16 @@ async function main() {
     const result = await enqueueAfterChecks({ event, env, api, enqueue });
     if (result.status === 'deferred') {
       const blockingList = (result.blockingPrs ?? []).map(id => `#${id}`).join(', ');
-      console.log(`::notice title=Migration PR deferred::PR #${result.pr} deferred because migration PR(s) ${blockingList} are active in the merge queue. ${result.remediation}`);
+      const overlap = result.reason === 'overlapping_paths';
+      const title = overlap ? 'Overlapping PR deferred' : 'Migration PR deferred';
+      const cause = overlap
+        ? `overlapping active merge-queue PR(s) ${blockingList} (${(result.overlappingPaths ?? []).join(', ')})`
+        : `migration PR(s) ${blockingList} are active in the merge queue`;
+      console.log(`::notice title=${title}::PR #${result.pr} deferred because ${cause}. ${result.remediation}`);
       if (env.GITHUB_STEP_SUMMARY) {
         await appendFile(
           env.GITHUB_STEP_SUMMARY,
-          `### Migration PR deferred\n\nPR #${result.pr} (\`${result.head}\`) was deferred because migration PR(s) ${blockingList} are already active in the merge queue.\n\n**Next steps:** ${result.remediation}\n`,
+          `### ${title}\n\nPR #${result.pr} (\`${result.head}\`) was deferred because ${cause}.\n\n**Next steps:** ${result.remediation}\n`,
           'utf8',
         );
       }

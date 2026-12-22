@@ -93,7 +93,12 @@ function handoffFixture(candidate = receipt) {
     permission: 'write', clock: time, getHook: (_path: string) => {} };
   const api = { get: vi.fn(async (path: string) => {
     f.getHook(path);
-    if (path.startsWith('/graphql?')) return { data: { repository: { pullRequest: structuredClone(f.queuePr) } } };
+    if (path.startsWith('/graphql?')) {
+      if (decodeURIComponent(path).includes('mergeQueue(')) {
+        return { data: { repository: { mergeQueue: { entries: { pageInfo: { hasNextPage: false }, nodes: [] } } } } };
+      }
+      return { data: { repository: { pullRequest: structuredClone(f.queuePr) } } };
+    }
     if (path.includes('/collaborators/')) return { permission: f.permission };
     if (path.includes('/jobs?')) {
       const params = new URL(path, 'https://example.invalid').searchParams;
@@ -117,7 +122,7 @@ function handoffFixture(candidate = receipt) {
   });
   const enqueue = vi.fn(async () => { f.queuePr.mergeQueueEntry = { id: 'QUEUE_1' }; return { id: 'QUEUE_1' }; });
   const pauseMergeability = vi.fn(async (_ms: number) => {});
-  const liveReads = () => api.get.mock.calls.filter(([path]) => path.startsWith('/graphql?')).length;
+  const liveReads = () => api.get.mock.calls.filter(([path]) => path.startsWith('/graphql?') && !decodeURIComponent(path).includes('mergeQueue(')).length;
   return { ...f, api, runGit, enqueue, pauseMergeability, liveReads, state: f,
     execute: () => enqueueAfterChecks({ event: f.event, env: f.env, api, runGit, enqueue, pauseMergeability, now: () => f.clock }) };
 }
@@ -677,11 +682,12 @@ describe('CI completion queue handoff', () => {
     expect(f.api.get.mock.calls.filter(([path]) => path === runPath)).toHaveLength(pause ? 3 : 2);
     expect(f.api.get.mock.calls.filter(([path]) => path === listingPath)).toHaveLength(pause ? 3 : 2);
     const graphQL = expect.stringContaining('/graphql?');
-    expect(f.api.get.mock.calls.slice(-5)).toEqual([
+    expect(f.api.get.mock.calls.slice(-6)).toEqual([
       [runPath],
       [listingPath],
       [graphQL],
       ['/repos/openlup/openlup/collaborators/merge-owner/permission'],
+      [expect.stringContaining('mergeQueue')],
       [graphQL],
     ]);
     const reads = f.api.get.mock.invocationCallOrder;
@@ -1078,8 +1084,12 @@ describe('migration merge-queue serialization', () => {
     const peerFiles = { 12: [{ filename: firstPaths }], 13: [{ filename: secondPaths }] };
     const first = migrationHandoffFixture({ queueNodes, peerFiles, changedPath: firstPaths });
     const second = disjoint
-      ? handoffFixture(secondReceipt)
+      ? migrationHandoffFixture({ queueNodes, peerFiles, changedPath: 'source.txt', candidate: secondReceipt })
       : migrationHandoffFixture({ queueNodes, peerFiles, changedPath: secondPaths, candidate: secondReceipt });
+    if (disjoint) {
+      second.comments.splice(0, second.comments.length, comment({ body: body(secondReceipt) }));
+      peerFiles[13] = [{ filename: 'source.txt' }];
+    }
     let releaseBoth!: () => void;
     const bothReady = new Promise<void>(resolve => { releaseBoth = resolve; });
     let ready = 0;
@@ -1191,10 +1201,74 @@ describe('migration merge-queue serialization', () => {
     expect(f.enqueue).not.toHaveBeenCalled();
   });
 
-  it('never inspects the merge queue for non-migration PRs', async () => {
+  it('takes the empty-queue fast path with 1 GraphQL call and 0 peer file fetches for non-migration PRs', async () => {
     const f = handoffFixture();
     await expect(f.execute()).resolves.toMatchObject({ status: 'enqueued', pr: 12 });
-    expect(f.api.get.mock.calls.some(([path]) => path.startsWith('/graphql?') && decodeURIComponent(path).includes('mergeQueue('))).toBe(false);
+    expect(f.api.get.mock.calls.filter(([path]) => path.startsWith('/graphql?') && decodeURIComponent(path).includes('mergeQueue('))).toHaveLength(1);
+    expect(f.api.get.mock.calls.filter(([path]) => path.includes('/files?'))).toHaveLength(0);
+  });
+
+  it('defers an overlapping non-migration PR without burning its merge intent and admits it once cleared', async () => {
+    const queueNodes = [{ state: 'AWAITING_CHECKS', pullRequest: { number: 77 } }];
+    const f = migrationHandoffFixture({
+      changedPath: 'src/shared.ts',
+      queueNodes,
+      peerFiles: { 77: [{ filename: 'src/shared.ts' }, { filename: 'src/other.ts' }] },
+    });
+    const deferred = await f.execute();
+    expect(deferred).toMatchObject({
+      status: 'deferred',
+      pr: 12,
+      head: receipt.head,
+      blockingPrs: [77],
+      overlappingPaths: ['src/shared.ts'],
+      reason: 'overlapping_paths',
+    });
+    expect(f.enqueue).not.toHaveBeenCalled();
+    queueNodes.length = 0;
+    await expect(f.execute()).resolves.toMatchObject({ status: 'enqueued', pr: 12, head: receipt.head });
+    expect(f.enqueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('admits a disjoint non-migration PR while another non-migration PR is active in the queue', async () => {
+    const f = migrationHandoffFixture({
+      changedPath: 'src/alpha.ts',
+      queueNodes: [{ state: 'QUEUED', pullRequest: { number: 77 } }],
+      peerFiles: { 77: [{ filename: 'src/beta.ts' }] },
+    });
+    await expect(f.execute()).resolves.toMatchObject({ status: 'enqueued', pr: 12 });
+    expect(f.enqueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('defers a migration PR with overlapping_paths when a non-migration peer touches the same non-migration file', async () => {
+    const f = migrationHandoffFixture({
+      changedPath: 'src/shared.ts',
+      queueNodes: [{ state: 'QUEUED', pullRequest: { number: 77 } }],
+      peerFiles: { 77: [{ filename: 'src/shared.ts' }] },
+    });
+    await expect(f.execute()).resolves.toMatchObject({
+      status: 'deferred',
+      pr: 12,
+      blockingPrs: [77],
+      overlappingPaths: ['src/shared.ts'],
+      reason: 'overlapping_paths',
+    });
+    expect(f.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('defers when a queued non-migration peer renames a candidate path away', async () => {
+    const f = migrationHandoffFixture({
+      changedPath: 'src/old-name.ts',
+      queueNodes: [{ state: 'QUEUED', pullRequest: { number: 77 } }],
+      peerFiles: { 77: [{ status: 'renamed', filename: 'src/new-name.ts', previous_filename: 'src/old-name.ts' }] },
+    });
+    await expect(f.execute()).resolves.toMatchObject({
+      status: 'deferred',
+      blockingPrs: [77],
+      overlappingPaths: ['src/old-name.ts'],
+      reason: 'overlapping_paths',
+    });
+    expect(f.enqueue).not.toHaveBeenCalled();
   });
 
   it.each([
