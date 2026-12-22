@@ -94,6 +94,7 @@ function bundleCard(context: PageContext, card: ReturnType<typeof bundleCards>[n
 }
 
 function productGrid(context: PageContext): HTMLElement {
+  if (context.catalogueSettled === false) return el('p', { role: 'status' }, context.t('loading'));
   return el('div', { class: `products ${context.config.offer.layout}` },
     context.catalogueError ? refusal(context, context.catalogueError, context.t('applicationUnavailable')) : null,
     ...bundleCards(context.config).map(card => bundleCard(context, card)),
