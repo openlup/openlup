@@ -670,7 +670,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       const taxCalcId = typeof quoteContext?.taxCalculationId === 'string' && uuid(quoteContext.taxCalculationId)
         ? quoteContext.taxCalculationId
         : null;
-      if (taxCalcId && quote.mode !== 'subscription') {
+      if (taxCalcId) {
         await recordPendingTaxTransaction(session, orderId, taxCalcId);
       }
       // Replayed registration compares the original immutable address before returning it.

@@ -281,6 +281,9 @@ export const taxQuoteAdapter: TaxCalculationPortV1 = {
   closeCalculation: (ref, reason, key) => table.closeCalculation(ref, reason, key),
   async commit(request) {
     record({ op: 'commit', calculationRef: request.calculationRef.ref });
+    if (existsSync(${JSON.stringify(adapterLogPath + '.refuse-tax')}) && readFileSync(${JSON.stringify(adapterLogPath + '.refuse-tax')}, 'utf8') === 'on') {
+      return { kind: 'refused', code: 'tax_calculation_unusable', field: 'calculationRef', remedy: 'Synthetic lasting refusal.' };
+    }
     const originals = loadPositions(request.calculationRef.ref);
     return {
       kind: 'committed',
@@ -307,7 +310,7 @@ export function createOwnedTaxQuoteAdapter(options: { readonly adapter?: TaxCalc
   writeFileSync(
     join(app, 'owned/payment-rail.ts'),
     `import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { brandTransientSecret } from '@openlup/platform/payments';
 ${existingPaymentRail.replace(
   'export const ownedPaymentAdapters: readonly PaymentAdapter[] = [];',
@@ -451,6 +454,12 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
     },
     readbackPort: {
       async readPayment(input) {
+        if (input.purpose === 'recovery' && existsSync(${JSON.stringify(adapterLogPath + '.paid-readback')})
+          && readFileSync(${JSON.stringify(adapterLogPath + '.paid-readback')}, 'utf8') === 'on') {
+          return { identity: input.identity, expectedMoney: input.expectedMoney, purpose: input.purpose, kind: 'succeeded' as const,
+            observedMoney: input.expectedMoney, providerOccurredAt: new Date().toISOString(), capturedAmountBasis: 'provider_capture_v1' as const,
+            providerAccountRef: ${JSON.stringify(ownAccountRef)} };
+        }
         return {
           identity: input.identity,
           expectedMoney: input.expectedMoney,
@@ -2651,3 +2660,106 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
     await bindings.close();
   }
 }
+
+it('starts and renews a paid subscription while tax refuses every sale, then posts each sale once', async () => {
+  const taxRefused = (on: boolean) => writeFileSync(adapterLogPath + '.refuse-tax', on ? 'on' : 'off');
+  const paidReadback = (on: boolean) => writeFileSync(adapterLogPath + '.paid-readback', on ? 'on' : 'off');
+  const config = buildUsConfiguration();
+  const buy = async () => {
+    const request = { locale: 'en', email: customerEmail, configuration: config.id, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY,
+      country: 'US', subdivisionCode: 'NY', termsAccepted: true, termsRevision: config.legal.revision, firstName: 'Example', lastName: 'Buyer',
+      phone: '2125550101', line1: '100 Broadway', city: 'New York', postalCode: '10005',
+      cart: { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: config.offer.defaultCadenceDays,
+        lines: [{ sku: config.offer.products[0]!.sku, quantity: 2 }] } };
+    const offer = (await callAction('offer.validate', request)).body.value!;
+    const disclosure = buildRoscaDisclosure({ locale: 'en', legalRevision: config.legal.revision, money: minor => `$${(minor / 100).toFixed(2)}`,
+      cancelPath: '/account#subscriptions', quote: { ...(offer as unknown as OfferQuote), mode: 'subscription',
+        cadenceDays: config.offer.defaultCadenceDays, taxIncluded: false } });
+    const created = await callAction('checkout.create', { ...request, quoteAcceptance: offer.quoteAcceptance, expectedTotal: offer.expectedTotal,
+      disclosureVersion: disclosure.disclosureVersion, renderedDisclosure: disclosure.renderedDisclosure });
+    expect(created.body).toMatchObject({ ok: true });
+    return String(created.body.value!.orderRef);
+  };
+  const capture = async (order: string) => (await installer!.query(`SELECT i.id AS intent, i.amount_minor::int AS amount, p.provider_attempt_id AS remote
+    FROM public.commerce_settlement_intents i JOIN public.payment_provider_attempts p ON p.settlement_intent_id=i.id WHERE i.order_id=$1`, [order])).rows[0];
+  const deliver = async (charge: { intent: string; amount: number; remote: string }, id: string, createdAt: string) => {
+    const webhook = signGatewayWebhook({ id, type: 'payment.succeeded', createdAt, providerPaymentRef: charge.remote,
+      intentRef: charge.intent, amountMinor: charge.amount, currency: 'USD', customerRef: 'cus_owned', paymentMethodRef: 'pm_owned_saved', setupFutureUsage: 'off_session' });
+    return (await fetch(`${baseURL}/api/webhooks/${providerKind}`, { method: 'POST', headers: { Host: new URL(baseURL).host,
+      'Content-Type': 'application/json', 'x-card-gateway-signature': webhook.signature }, body: webhook.rawBody })).status;
+  };
+  const state = async (order: string) => (await installer!.query(`SELECT to_jsonb(q) AS row FROM (SELECT o.status AS "order", i.status AS intent, a.state AS activation,
+      s.status AS subscription, t.subscription_id IS NOT NULL AS terms, op.state AS renewal, public.tax_transaction_read(o.id)->>'status' AS tax
+    FROM public.commerce_orders o JOIN public.commerce_settlement_intents i ON i.order_id=o.id
+    LEFT JOIN public.subscription_activations a ON a.order_id=o.id LEFT JOIN public.subscriptions s ON s.id=a.subscription_id
+    LEFT JOIN public.subscription_renewal_terms t ON t.subscription_id=s.id
+    LEFT JOIN public.subscription_renewal_operations op ON op.id=o.renewal_operation_id WHERE o.id=$1) q`, [order])).rows[0].row;
+  const commits = () => readAdapterLog().filter(row => row.op === 'commit').length;
+  const worker = () => JSON.parse(runCommand(process.execPath, ['lifecycle.mjs', 'renewal', '--configuration', 'us-owned', '--database-url', runtimeUrl,
+    '--diagnostics'], app, { PGPASSWORD: 'synthetic-conformance' }).trim().split('\n').at(-1)!);
+  const refusal = (orderRef: string) => ({ orderRef, reason: 'tax_transaction_commit_failed:tax_calculation_unusable' });
+  const started = { order: 'paid', intent: 'settled', activation: 'active', subscription: 'active', terms: true };
+
+  // First purchase: the sale is recorded before payment, and the webhook still asks for redelivery.
+  taxRefused(true);
+  const orderId = await buy();
+  expect(await state(orderId)).toMatchObject({ order: 'pending_payment', tax: 'pending' });
+  const first = await capture(orderId), firstAt = new Date().toISOString();
+  expect(await deliver(first, 'evt_tax_first', firstAt)).toBe(503);
+  expect(await state(orderId)).toMatchObject({ ...started, tax: 'pending' });
+  expect(await deliver(first, 'evt_tax_first', firstAt)).toBe(503);
+  const { listPaidActivationGaps } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/acquisition-predecessors.ts')).href);
+  expect(JSON.stringify(await listPaidActivationGaps(runtime, config))).not.toContain(orderId);
+  // The worker keeps the refused sale on its report and posts it once tax accepts, without the provider's help.
+  expect(worker().taxPosting.unposted).toContainEqual(refusal(orderId));
+  taxRefused(false);
+  const beforeFirstPosting = commits();
+  expect(worker().taxPosting).toEqual({ posted: 1, unposted: [] });
+  expect(await state(orderId)).toMatchObject({ ...started, tax: 'committed' });
+  expect(await deliver(first, 'evt_tax_first', firstAt)).toBe(200);
+  expect(worker().taxPosting).toEqual({ posted: 0, unposted: [] });
+  expect(commits()).toBe(beforeFirstPosting + 1);
+
+  const subscription = (await installer!.query('SELECT subscription_id AS id FROM public.subscription_activations WHERE order_id=$1', [orderId])).rows[0].id;
+  const nextCycle = async () => (await installer!.query('SELECT next_cycle_at FROM public.subscriptions WHERE id=$1', [subscription])).rows[0].next_cycle_at.getTime() as number;
+  const charge = async () => {
+    const at = new Date(Date.now() - 120_000).toISOString();
+    await installer!.query("UPDATE public.subscription_cycles SET scheduled_at=$2::timestamptz-interval '28 days' WHERE subscription_id=$1", [subscription, at]);
+    await installer!.query('UPDATE public.subscriptions SET next_cycle_at=$2::timestamptz WHERE id=$1', [subscription, at]);
+    worker();
+    const order = (await installer!.query(`SELECT o.id FROM public.commerce_orders o JOIN public.subscription_renewal_operations op ON op.id=o.renewal_operation_id
+      WHERE op.subscription_id=$1 ORDER BY op.created_at DESC LIMIT 1`, [subscription])).rows[0].id as string;
+    expect(await state(order)).toMatchObject({ order: 'pending_payment', tax: 'pending' });
+    return order;
+  };
+  const renewed = { order: 'paid', intent: 'settled', renewal: 'succeeded' };
+
+  // Renewal by webhook: the cycle moves although tax refuses.
+  taxRefused(true);
+  const byWebhook = await charge(), webhookCapture = await capture(byWebhook);
+  expect(await deliver(webhookCapture, 'evt_tax_renewal', new Date().toISOString())).toBe(503);
+  expect(await state(byWebhook)).toMatchObject({ ...renewed, tax: 'pending' });
+  expect(await nextCycle()).toBeGreaterThan(Date.now());
+  taxRefused(false);
+  expect(worker().taxPosting).toEqual({ posted: 1, unposted: [] });
+  expect(await state(byWebhook)).toMatchObject({ ...renewed, tax: 'committed' });
+
+  // Renewal by status check: no webhook ever arrives, so only the worker can post the sale.
+  taxRefused(true);
+  const byReadback = await charge();
+  const lease = (await installer!.query(`SELECT op.lease_expires_at FROM public.subscription_renewal_operations op
+    JOIN public.commerce_orders o ON o.renewal_operation_id=op.id WHERE o.id=$1`, [byReadback])).rows[0].lease_expires_at.getTime() + 1;
+  const { runScheduledRenewal } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/scheduled-renewal.ts')).href);
+  const url = new URL(runtimeUrl); url.password = 'synthetic-conformance';
+  paidReadback(true);
+  await runScheduledRenewal(url.toString(), config, { diagnostics: true, now: () => new Date(lease).toISOString() });
+  paidReadback(false);
+  expect(await state(byReadback)).toMatchObject({ ...renewed, tax: 'pending' });
+  expect(await nextCycle()).toBeGreaterThan(Date.now());
+  expect(worker().taxPosting).toEqual({ posted: 0, unposted: [refusal(byReadback)] });
+  taxRefused(false);
+  // Turning renewals off must not strand a sale that is already paid.
+  const disabled = await runScheduledRenewal(url.toString(), { ...config, renewal: { ...config.renewal, enabled: false } });
+  expect(disabled).toMatchObject({ code: 'disabled', taxPosting: { posted: 1, unposted: [] } });
+  expect(await state(byReadback)).toMatchObject({ ...renewed, tax: 'committed' });
+}, 240_000);

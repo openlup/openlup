@@ -609,7 +609,55 @@ function refundOperationId(event: NormalizedProviderPaymentWebhook): string {
   return event.providerEventId;
 }
 
-/** Wrap a payment rail's webhook control port so verified captures and full refunds drive tax commit/reversal. */
+/** Paid orders whose sale is not posted yet: one order, or all of them. A fully refunded order needs no posting. */
+async function unpostedSales(db: PgQueryExecutor, orderId: string | null) {
+  const { rows } = await db.query(
+    `SELECT o.id, truth.source_event_id, truth.occurred_at
+     FROM public.commerce_orders o
+     LEFT JOIN LATERAL (SELECT t.source_event_id, t.occurred_at FROM public.commerce_settlement_intents i
+       JOIN public.payment_truth_events t ON t.settlement_intent_id=i.id
+       WHERE i.order_id=o.id AND i.status='settled' AND t.state='settled' AND t.outcome='captured'
+       ORDER BY t.created_at, t.id LIMIT 1) truth ON true
+     WHERE o.tax_calculation_id IS NOT NULL AND o.status IN ('paid','fulfillment_pending','fulfilled')
+       AND ($1::uuid IS NULL OR o.id=$1::uuid)
+       AND coalesce(public.tax_transaction_read(o.id)->>'status','pending')='pending'
+     ORDER BY o.paid_at, o.id`,
+    [orderId],
+  );
+  return rows as { id: string; source_event_id: string | null; occurred_at: Date | null }[];
+}
+
+// Every caller takes the capture from the payment owner, so a webhook, a redelivery and the worker send the same request.
+async function postSale(taxProcessor: TaxTransactionWebhookProcessor, sale: Awaited<ReturnType<typeof unpostedSales>>[number]) {
+  if (!sale.source_event_id || !sale.occurred_at) throw new Error('payment_truth_event_not_found');
+  return taxProcessor.onPaymentSucceeded({
+    orderId: sale.id, captureEvidenceRef: `capture:${sale.source_event_id}`, occurredAt: sale.occurred_at.toISOString(),
+  });
+}
+
+/** Post the sale of one settled payment. A refusal rejects, so that the provider delivers the event again. */
+export async function postPaidOrderTax(db: PgQueryExecutor, taxProcessor: TaxTransactionWebhookProcessor, paymentIntentId: string) {
+  const { rows } = await db.query('SELECT order_id FROM public.commerce_settlement_intents WHERE id = $1::uuid', [paymentIntentId]);
+  if (typeof rows[0]?.order_id !== 'string') return;
+  for (const sale of await unpostedSales(db, rows[0].order_id)) await postSale(taxProcessor, sale);
+}
+
+/** One worker pass. It covers a refused posting, a payment settled by readback and an event that is never delivered again. */
+export async function postUnpostedTax(db: PgQueryExecutor, taxProcessor: TaxTransactionWebhookProcessor) {
+  let posted = 0;
+  const unposted: { orderRef: string; reason: string }[] = [];
+  for (const sale of await unpostedSales(db, null)) {
+    try {
+      if ((await postSale(taxProcessor, sale)).action === 'committed') posted += 1;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      unposted.push({ orderRef: sale.id, reason: /^[a-z_]+(?::[a-z_]+)?$/u.test(message) ? message : 'tax_posting_failed' });
+    }
+  }
+  return { posted, unposted };
+}
+
+/** Wrap a payment rail's webhook control port so verified full refunds drive the tax reversal. Sales post after activation. */
 export function composeWebhookWithTaxLifecycle(
   db: PgQueryExecutor,
   taxProcessor: TaxTransactionWebhookProcessor,
@@ -625,11 +673,7 @@ export function composeWebhookWithTaxLifecycle(
         if (applied.kind === CAPTURE_REVIEW_RESULT_KIND || applied.kind === PROTECTED_FAILURE_RESULT_KIND) {
           return applied;
         }
-        if (applyInput.resultStatus !== 'succeeded'
-          && applyInput.resultStatus !== 'refunded'
-          && applyInput.resultStatus !== 'partially_refunded') {
-          return applied;
-        }
+        if (applyInput.resultStatus !== 'refunded' && applyInput.resultStatus !== 'partially_refunded') return applied;
         const { rows } = await db.query(
           'SELECT order_id FROM public.commerce_settlement_intents WHERE id = $1::uuid',
           [applyInput.paymentIntentId],
@@ -637,22 +681,14 @@ export function composeWebhookWithTaxLifecycle(
         const orderId = typeof rows[0]?.order_id === 'string' ? rows[0].order_id : null;
         if (!orderId) return applied;
 
-        if (applyInput.resultStatus === 'succeeded') {
-          await taxProcessor.onPaymentSucceeded({
-            orderId,
-            captureEvidenceRef: `capture:${event.providerEventId}`,
-            occurredAt: applyInput.occurredAt,
-          });
-        } else if (applyInput.resultStatus === 'refunded' || applyInput.resultStatus === 'partially_refunded') {
-          const opId = refundOperationId(event);
-          await taxProcessor.onPaymentRefunded({
-            orderId,
-            refundKind: applyInput.resultStatus === 'refunded' ? 'full' : 'partial',
-            operationId: opId,
-            refundEvidenceRef: `refund:${opId}`,
-            occurredAt: applyInput.occurredAt,
-          });
-        }
+        const opId = refundOperationId(event);
+        await taxProcessor.onPaymentRefunded({
+          orderId,
+          refundKind: applyInput.resultStatus === 'refunded' ? 'full' : 'partial',
+          operationId: opId,
+          refundEvidenceRef: `refund:${opId}`,
+          occurredAt: applyInput.occurredAt,
+        });
         return applied;
       },
     };

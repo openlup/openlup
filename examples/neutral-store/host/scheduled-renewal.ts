@@ -34,6 +34,7 @@ import {
 } from './native-composition.ts';
 import { composePortablePaymentRail } from './portable-rail-composition.ts';
 import { referenceCardProvider, createUsRenewalDynamicTaxPort, createUsTaxLifecycleBridge, matchesMixedPaymentScope, mixedPaymentScope, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
+import { createTaxTransactionWebhookProcessor, postUnpostedTax } from './tax-transactions.ts';
 import { renewalPolicy } from '../owned/renewal-policy.ts';
 
 /** Structural contract satisfied by composePortablePaymentRail and direct provider bindings. */
@@ -114,8 +115,21 @@ export async function runScheduledRenewal(
     }).run();
     const paidMail = options.diagnostics ? { ...dispatch, emailMode: delivery.mode,
       ...(delivery.issue ? { emailIssue: delivery.issue } : {}) } : dispatch;
+    const { loadStoreMount } = await import('./store-operations.ts');
+    const taxExclusive = config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive;
+    const ownedTaxAdapter = !options.dynamicTax && !options.taxLifecycle && taxExclusive
+      ? ((await loadStoreMount()).providerBindings?.taxAdapter as Awaited<ReturnType<typeof loadOwnedTaxQuoteAdapter>>)
+        ?? await loadOwnedTaxQuoteAdapter()
+      : undefined;
+    const effectiveTaxLifecycle = options.taxLifecycle
+      ?? (ownedTaxAdapter ? createUsTaxLifecycleBridge({ config, adapter: ownedTaxAdapter }) : undefined);
+    // One-time sales need this pass too, so it runs before the renewal switch.
+    const taxPosting = effectiveTaxLifecycle && taxExclusive
+      ? await postUnpostedTax(pool, createTaxTransactionWebhookProcessor({
+        db: pool, taxLifecycle: effectiveTaxLifecycle, includeSubscriptions: true }))
+      : undefined;
     if (!config.renewal.enabled) return {
-      kind: 'refused' as const, code: 'disabled', paidMail,
+      kind: 'refused' as const, code: 'disabled', paidMail, taxPosting,
       ...(options.diagnostics ? { diagnostics: { state: 'disabled' as const } } : {}),
     };
     const withSession = async <T>(work: (db: pg.PoolClient) => Promise<T>): Promise<T> => {
@@ -142,7 +156,6 @@ export async function runScheduledRenewal(
         providerMethods.set(id, method);
       }
     }
-    const { loadStoreMount } = await import('./store-operations.ts');
     const slot = (await loadStoreMount()).providerBindings;
     const { configuredPaymentAdapter } = resolveOwnedPaymentComposition(await loadOwnedPaymentRailModule(), {
       ...(options.paymentAdapter
@@ -246,12 +259,6 @@ export async function runScheduledRenewal(
       },
     };
     let dynamicTax: RenewalDynamicTaxPort | undefined = options.dynamicTax;
-    const ownedTaxAdapter = !dynamicTax && !options.taxLifecycle && config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive
-      ? (slot?.taxAdapter as Awaited<ReturnType<typeof loadOwnedTaxQuoteAdapter>>)
-        ?? await loadOwnedTaxQuoteAdapter()
-      : undefined;
-    const effectiveTaxLifecycle = options.taxLifecycle
-      ?? (ownedTaxAdapter ? createUsTaxLifecycleBridge({ config, adapter: ownedTaxAdapter }) : undefined);
     let offlineTax = false;
     if (!dynamicTax && effectiveTaxLifecycle && config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive) {
       offlineTax = effectiveTaxLifecycle.offline === true && config.purchase.taxExclusive.mode === 'test';
@@ -363,15 +370,15 @@ export async function runScheduledRenewal(
       },
     });
     const result = await binding.services.run();
-    if (!options.diagnostics) return { ...result, paidMail };
-    if (result === null) return { paidMail, diagnostics: { state: 'busy' as const } };
-    if ('kind' in result) return { ...result, paidMail, diagnostics: { state: 'refused' as const } };
+    if (!options.diagnostics) return { ...result, paidMail, taxPosting };
+    if (result === null) return { paidMail, taxPosting, diagnostics: { state: 'busy' as const } };
+    if ('kind' in result) return { ...result, paidMail, taxPosting, diagnostics: { state: 'refused' as const } };
     const counts = summarizeRenewalRun(result);
     const state = counts.errors > 0 ? 'row_failure' : counts.checked === 0 ? 'idle' : 'completed';
     const retries = result.retries.map(retry => retry.reason
       ? { ...retry, nextStep: retryNextStep[retry.reason] }
       : retry);
-    return { ...result, retries, paidMail, diagnostics: { state, ...counts } };
+    return { ...result, retries, paidMail, taxPosting, diagnostics: { state, ...counts } };
   } finally {
     await Promise.all([receipts.close(), pool.end()]);
   }

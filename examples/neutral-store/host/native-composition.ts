@@ -66,7 +66,7 @@ import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, operat
 import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type VerifiedActor } from './bindings.ts';
 import { referenceCardProvider, createUsTaxLifecycleBridge, matchesMixedPaymentScope, type UsTaxLifecycleBridge, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { composeReturnRefunds } from './return-refund.ts';
-import { composeWebhookWithTaxLifecycle, createTaxTransactionWebhookProcessor, readOrderRefundDetail } from './tax-transactions.ts';
+import { composeWebhookWithTaxLifecycle, createTaxTransactionWebhookProcessor, postPaidOrderTax, readOrderRefundDetail } from './tax-transactions.ts';
 import type { IncomingMessage } from 'node:http';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import type { OriginPolicy } from './origin-policy.ts';
@@ -561,7 +561,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
             ? composeWebhookWithTaxLifecycle(pool, taxProcessor, renewalInner)(event, control)
             : renewalInner(event, control);
         };
-        const railConfig: Parameters<typeof createPostgresProviderPaymentRail>[0] = {
+        type AfterProcessed = NonNullable<Parameters<typeof createPostgresProviderPaymentRail>[0]['afterProcessed']>;
+        const railConfig: Parameters<typeof createPostgresProviderPaymentRail>[0] & { afterProcessed: AfterProcessed } = {
           executor: pool,
           adapter,
           mode,
@@ -683,6 +684,21 @@ export async function composeNativeBindings(connectionString: string, origin: Or
             if (activation?.renewalAttachment === 'pending') throw new Error('starter_renewal_attachment_pending');
           },
         };
+        // The buyer has paid. A tax refusal must never decide whether the subscription starts.
+        const afterProcessed: AfterProcessed = async input => {
+          const postTax = async () => {
+            if (taxProcessor && input.resultStatus === 'succeeded' && input.paymentIntentId && uuid(input.paymentIntentId)) {
+              await postPaidOrderTax(pool, taxProcessor, input.paymentIntentId);
+            }
+          };
+          try { await railConfig.afterProcessed(input); }
+          catch (error) {
+            // Report the activation failure. The worker reports a sale that is still unposted.
+            await postTax().catch(() => undefined);
+            throw error;
+          }
+          await postTax();
+        };
         const createRail = (executor: PaymentProviderExecutor) => {
           const ownedComposed = ownedRailModule?.createOwnedPaymentRail?.({
             adapters: [adapter],
@@ -692,10 +708,10 @@ export async function composeNativeBindings(connectionString: string, origin: Or
             resolveMethodOwner: railConfig.resolveMethodOwner,
             resolveSavedMethodOwner: railConfig.resolveSavedMethodOwner,
             composeWebhook: railConfig.composeWebhook,
-            afterProcessed: railConfig.afterProcessed,
+            afterProcessed,
           });
           return ownedComposed?.rails.get(adapter.capabilities.providerKind)
-            ?? createPostgresProviderPaymentRail({ ...railConfig, executor });
+            ?? createPostgresProviderPaymentRail({ ...railConfig, afterProcessed, executor });
         };
         const rail = createRail(pool);
         if ((options?.channelKey ?? rail.provider) === rail.provider) {
