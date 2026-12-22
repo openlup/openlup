@@ -10,7 +10,7 @@ export async function resolveDunningEventAttempt(client: unknown, eventId: strin
     .eq("provider_event_id", eventId)
     .eq("payment_intent_id", intentId)
     .eq("transition_kind", "business_result");
-  if (error) throw new Error("subscription_webhook_dunning_attempt_lookup_failed");
+  if (error) throw new Error("subscription_webhook_dunning_attempt_lookup_failed", { cause: error });
   if (!Array.isArray(data) || data.length === 0) throw new Error("subscription_webhook_dunning_attempt_unattributed");
   const attempts = new Set<string>();
   for (const row of data) {

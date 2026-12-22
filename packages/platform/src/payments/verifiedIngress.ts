@@ -110,6 +110,8 @@ type IngressResponse = Awaited<ReturnType<PaymentIngressPort["receive"]>>;
 type OperationalEventRecorder = (event: { name: string; domain: string; surface: string; details: Record<string, unknown> }) => void;
 
 const silent: OperationalEventRecorder = () => {};
+/** Only a plain key is logged, so a contact or credential configured here by mistake is not. */
+const PROVIDER_KEY = /^[a-z][a-z0-9_-]{0,31}$/u;
 
 /** Verified ingress boundary; persistence and transport response writing belong to the host. */
 export function createVerifiedPaymentIngress({
@@ -394,7 +396,7 @@ export function createVerifiedPaymentIngress({
       }
       sendBffError(res, "UPSTREAM_UNAVAILABLE", "Provider webhook processing failed");
       // Provider identifiers stay out: some providers derive the event id from the stored method alias.
-      recordFailure({ provider, eventType, stage, reason: webhookFailureReason(error) });
+      recordFailure({ provider: PROVIDER_KEY.test(provider) ? provider : null, eventType, stage, reason: webhookFailureReason(error) });
     }
     }
   } };

@@ -110,11 +110,12 @@ including the PostgreSQL rail and the starter, writes it to the server error log
 
 | Field | Meaning |
 | --- | --- |
-| `provider`, `eventType` | Which provider and normalized event failed. `eventType` is `null` when it failed before the event was normalized. |
+| `provider`, `eventType` | Which provider and normalized event failed. `provider` is `null` unless it is a plain lowercase key of at most 32 characters. `eventType` is `null` when it failed before the event was normalized. |
 | `stage` | The step that failed, for example `event_ingest`, `result_apply` or `after_processed`. |
 | `reason` | A fixed code, for example `tax_transaction_commit_failed:tax_reference_conflict` or `database_unavailable`. |
 
-The list covers the errors that OpenLup's own webhook steps are known to raise.
+The list covers known errors of OpenLup's own webhook steps. If your adapter
+wraps a database error, attach the original as `cause` so that it can be named.
 `unclassified` means any other error, including one from your own code. Use
 `stage` to find the step, then repeat the delivery in a development environment
 with logging in your own code for that step. The event never carries the error

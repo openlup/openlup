@@ -88,6 +88,11 @@ const REASONS = new Set([
   "subscription_webhook_dunning_rpc_unavailable", "supabase_query_failed", "tpay_method_ref_upsert_failed", "tpay_webhook_lookup_failed",
   "tpay_webhook_lookup_invalid",
   "subscription_confirm_invalid_status", "subscription_webhook_dunning_failed",
+  "subscription_dunning_case_already_recovered", "subscription_dunning_client_not_found", "subscription_dunning_cycle_mismatch",
+  "subscription_dunning_invalid_input", "subscription_dunning_order_mismatch", "subscription_dunning_payment_intent_mismatch",
+  "subscription_dunning_retry_attempt_stale", "subscription_dunning_subscription_not_found",
+  "subscription_webhook_dunning_cycle_mismatch", "subscription_webhook_dunning_order_mismatch",
+  "subscription_webhook_dunning_subscription_mismatch", "subscription_webhook_dunning_subscription_not_found",
   // Tax transaction recorded after a verified result.
   "tax_transaction_accepted_quote_missing", "tax_transaction_calculation_not_found", "tax_transaction_committed_snapshot_missing",
   "tax_transaction_conflict", "tax_transaction_increment_unsupported", "tax_transaction_invalid_input", "tax_transaction_invalid_transition",
@@ -99,7 +104,9 @@ const REASONS = new Set([
 /** The PostgreSQL driver reports these connection failures without a code. */
 const CONNECTION_MESSAGES = new Set(["Connection terminated", "Connection terminated unexpectedly",
   "Connection terminated due to connection timeout", "timeout exceeded when trying to connect", "timeout expired", "Query read timeout",
-  "Client has encountered a connection error and is not queryable", "Client was closed and is not queryable"]);
+  "Client has encountered a connection error and is not queryable", "Client was closed and is not queryable",
+  "The server does not support SSL connections", "There was an error establishing an SSL connection",
+  "Cannot use a pool after calling end on the pool"]);
 const CONNECTION_CODES = new Set(["ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "EPIPE", "ETIMEDOUT"]);
 
 function databaseReason(code: unknown): string {
@@ -113,19 +120,25 @@ function databaseReason(code: unknown): string {
 }
 
 /** One guarded read, so that an unusual thrown value cannot disturb the response. */
-function read(error: unknown, key: "message" | "code"): unknown {
+function read(error: unknown, key: "message" | "code" | "cause"): unknown {
   try { return typeof error === "object" && error !== null ? (error as Record<string, unknown>)[key] : undefined; }
   catch { return undefined; }
 }
 
-/** Returns only fixed text. A raised `code: detail` without a known database cause is reported by its listed code alone. */
-export function webhookFailureReason(error: unknown): string {
+/** A raised `code: detail` without a known database cause is reported by its listed code alone. */
+function ownReason(error: unknown): string {
   const message = read(error, "message");
   if (typeof message === "string") {
     if (REASONS.has(message)) return message;
     if (CONNECTION_MESSAGES.has(message)) return "database_unavailable";
   }
-  const cause = databaseReason(read(error, "code"));
+  const database = databaseReason(read(error, "code"));
   const code = typeof message === "string" ? message.split(": ", 1)[0]! : "";
-  return cause === "unclassified" && REASONS.has(code) ? code : cause;
+  return database === "unclassified" && REASONS.has(code) ? code : database;
+}
+
+/** Returns only fixed text. An adapter that wraps a database error attaches it as `cause`, which names the failure better. */
+export function webhookFailureReason(error: unknown): string {
+  const cause = ownReason(read(error, "cause"));
+  return cause === "unclassified" ? ownReason(error) : cause;
 }

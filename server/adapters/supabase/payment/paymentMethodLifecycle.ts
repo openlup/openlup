@@ -100,7 +100,7 @@ async function readMethodRef(
     .eq("provider_kind", providerKind)
     .eq("provider_method_ref", providerMethodRef)
     .maybeSingle();
-  if (error) throw error instanceof Error ? error : new Error("method_ref_lookup_failed");
+  if (error) throw error instanceof Error ? error : new Error("method_ref_lookup_failed", { cause: error });
   if (!data || typeof data !== "object") return null;
   const row = data as Record<string, unknown>;
   const id = readNullableString(row, "id");
@@ -137,7 +137,7 @@ async function deactivate(
       occurredAt: event.occurredAt,
     },
   });
-  if (error) throw error instanceof Error ? error : new Error("method_ref_deactivate_failed");
+  if (error) throw error instanceof Error ? error : new Error("method_ref_deactivate_failed", { cause: error });
 }
 
 async function refresh(
@@ -164,7 +164,7 @@ async function refresh(
     p_consent_snapshot: { ...ref.consentSnapshot, ...methodFactSnapshotKeys(facts) },
     p_raw_provider_payload: ref.rawProviderPayload,
   });
-  if (error) throw error instanceof Error ? error : new Error("method_ref_refresh_failed");
+  if (error) throw error instanceof Error ? error : new Error("method_ref_refresh_failed", { cause: error });
 }
 
 function idempotencyKey(event: PaymentMethodLifecycleEvent): string {

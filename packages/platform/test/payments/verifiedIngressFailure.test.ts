@@ -153,7 +153,7 @@ describe("a verified webhook that ends in the generic 503", () => {
     expect(f.recorded.mock.calls[0]?.[0].details.stage).toBe("setup_close");
   });
 
-  it.each(["Connection terminated unexpectedly", "timeout exceeded when trying to connect"])("recognizes the driver's uncoded failure: %s", async message => {
+  it.each(["Connection terminated unexpectedly", "The server does not support SSL connections", "timeout exceeded when trying to connect"])("recognizes the driver's uncoded failure: %s", async message => {
     const f = applyFails(new Error(message));
     expect(await f.receive()).toEqual(FAILED);
     expect(f.recorded.mock.calls[0][0].details.reason).toBe("database_unavailable");
@@ -166,6 +166,27 @@ describe("a verified webhook that ends in the generic 503", () => {
       const f = applyFails(Object.assign(new Error(message), { code }));
       expect(await f.receive()).toEqual(FAILED);
       expect(f.recorded.mock.calls[0][0].details.reason).toBe(reason);
+    }
+  });
+
+  it("names the database cause an adapter wrapped", async () => {
+    const wrapped = (cause: unknown) => new Error("commerce_webhook_confirm_failed", { cause });
+    const hostile = { get code() { throw new Error("commerce_idempotency_conflict"); } };
+    for (const [error, reason] of [[wrapped({ message: "lock timeout", code: "55P03" }), "database_contention"],
+      [wrapped({ message: "subscription_dunning_failed_attempt_ambiguous", code: "55000" }), "subscription_dunning_failed_attempt_ambiguous"],
+      [wrapped({ message: "buyer@example.test", code: "22023" }), "commerce_webhook_confirm_failed"],
+      [wrapped(hostile), "commerce_webhook_confirm_failed"]] as const) {
+      const f = applyFails(error);
+      expect(await f.receive()).toEqual(FAILED);
+      expect(f.recorded.mock.calls[0][0].details.reason).toBe(reason);
+    }
+  });
+
+  it("omits a provider value that is not a plain key", async () => {
+    for (const provider of ["buyer@example.test", "Card Provider", "a".repeat(33)]) {
+      const f = fixture({ provider, evidence: { ...money, provider }, control: { applyPaymentResult: failWith(new Error("x")) } });
+      expect(await f.receive()).toEqual(FAILED);
+      expect(f.recorded.mock.calls[0][0].details.provider).toBeNull();
     }
   });
 
@@ -247,7 +268,7 @@ describe("a verified webhook that ends in the generic 503", () => {
       "commerce_payment_control_apply_result", "commerce_payment_control_mark_setup_event_processed",
       "commerce_payment_method_ref_upsert", "commerce_tpay_alias_method_ref_upsert_guarded",
       "commerce_webhook_confirm_subscription_from_intent", "subscription_recover_paid_activation_with_card",
-      "subscription_try_schedule_recovery_retry"]],
+      "subscription_try_schedule_recovery_retry", "subscription_open_dunning_from_failed_payment_result"]],
   ] as const)("knows every fixed code the %s webhook SQL and the functions it calls can raise", async (_rail, path, known, roots) => {
     const directory = new URL(`../../../../${path}`, import.meta.url);
     const bodies = new Map<string, string[]>();
@@ -291,7 +312,7 @@ describe("a verified webhook that ends in the generic 503", () => {
     const codes = ["subscription_group_method_bound"];
     for (const file of ["packages/platform/src/payments/postgresProviderControl.ts", ...["paymentMethodLifecycle", "paymentWebhookGateway",
       "tpaySubscriptionActivation", "methodUpdateRetry", "paidEmailOutboxScope", "dunningEventAttempt"].map(name => `server/adapters/supabase/payment/${name}.ts`)]) {
-      const found = [...readFileSync(new URL(`../../../../${file}`, import.meta.url), "utf8").matchAll(/new Error\("([a-z_]+)"\)/gu)];
+      const found = [...readFileSync(new URL(`../../../../${file}`, import.meta.url), "utf8").matchAll(/new Error\("([a-z_]+)"[,)]/gu)];
       expect(found.length, file).toBeGreaterThan(0);
       codes.push(...found.map(match => match[1]));
     }
