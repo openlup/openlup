@@ -1546,6 +1546,21 @@ test('native version cards admit one active code, preserve each eligible mode an
   assert.equal(matchesAdmittedBox(admittedCard, line, expansion), false);
   assert.deepEqual(saleBundleCards(restricted, []), []);
   assert.equal(restricted.offer.products, sale.offer.products);
+  // The live component is still published after leaving the seed configuration.
+  const removed = structuredClone(sale);
+  removed.offer.bundleOffers = [family];
+  removed.offer.products = removed.offer.products.filter(item => item.sku !== sku);
+  delete removed.purchase.stock.quantities[sku];
+  assertConfig(removed);
+  assert.deepEqual(bundleCards(await resolveBundleCards(db, removed)), []);
+  const publishedOnly = await resolveBundleCards(db, removed, undefined, undefined, undefined, products);
+  assert.deepEqual(saleBundleCards(publishedOnly, products), []);
+  assertConfig(publishedOnly);
+  const oneTimeOnly = structuredClone(sale);
+  oneTimeOnly.offer.products = oneTimeOnly.offer.products.map(item => item.sku === sku ? products[0]! : item);
+  assertConfig(oneTimeOnly);
+  const broader = await resolveBundleCards(db, oneTimeOnly, undefined, undefined, undefined, sale.offer.products);
+  assert.deepEqual(bundleCards(broader)[1]?.permittedPurchaseModes, ['one_time']);
   expansion.bundleAllocations.at(-1)!.priceId = target.id;
   assert.ok(matchesAdmittedBox(admittedCard, line, expansion));
   // Changing the distribution keeps the whole cart total but breaks both individual targets.

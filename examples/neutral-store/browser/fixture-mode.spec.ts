@@ -17,7 +17,7 @@ import { createPageHandle, runStorefrontScenario, storefrontFixtureStates, store
 import { purchaseRecordKey } from '../client/purchase.ts';
 import { readStorefrontProof, starterStorefrontCommands, starterStorefrontKeyHeader, storefrontBuildIdentity, storefrontTestTimeoutMs } from './storefront-proof-kit.ts';
 import { bindOfflineCardElement, offlineCardModule } from './card-payment-element.ts';
-import { createApplication } from '../host/server.ts';
+import { buildSsrOffersBySku, createApplication } from '../host/server.ts';
 import { createFixtureHost, readFixtureProof } from '../host/fixture-mode.ts';
 import { projectStarterQuoteView } from '../host/quote-view.ts';
 import { fixtureQuote } from '../host/fixture-quote.ts';
@@ -1210,6 +1210,48 @@ test.describe(() => {
       await rm(tmpDir, { recursive: true, force: true });
     }
   }
+
+  test('sale eligibility refreshes owned product offers from the catalogue as alignment changes', async ({ page }) => {
+    await withOwnedPreview(async base => {
+      const store = structuredClone(config), product = store.offer.products[0]!;
+      store.purchase.deliveryAlignment = 'auto_align';
+      let products = [product];
+      await page.route('**/api/config', route => route.fulfill({ json: { config: store } }));
+      await page.route('**/api/actions/storefront.catalogue', route => route.fulfill({ json: { ok: true, value: { products } } }));
+      // Supply the same per-document state as the owned SSR host on this static preview.
+      await page.route('**/products**', async route => {
+        const response = await route.fetch();
+        const path = new URL(route.request().url()).pathname;
+        const state = JSON.stringify({ catalogueProducts: products, catalogueError: null,
+          offersBySku: buildSsrOffersBySku(store, base, path, products) }).replaceAll('<', '\\u003c');
+        await route.fulfill({ response, body: (await response.text()).replace('</head>',
+          `<script type="application/json" data-openlup-ssr>${state}</script></head>`) });
+      });
+      const open = () => page.getByRole('link', { name: 'View product' }).click();
+      const catalogue = () => page.locator('.product-detail').getByRole('link', { name: 'Catalog' }).click();
+      const offer = page.locator('.product-detail').getByText(/Subscription offer/);
+      await page.goto(base + routes.catalog.en);
+      await open();
+      await expect(offer).toContainText('37.00 per unit / 28 days');
+      products = [{ ...product, permittedPurchaseModes: ['one_time'] }];
+      await catalogue();
+      await open();
+      await expect(page.locator('.product-detail')).toBeVisible();
+      await expect(offer).toHaveCount(0);
+      await catalogue();
+      await expect(page.getByRole('link', { name: 'View product' })).toBeVisible();
+      products = [{ ...product, unitPrice: { ...product.unitPrice, amountMinor: 5000 }, permittedPurchaseModes: ['subscription'] }];
+      await open();
+      await expect(offer).toContainText('47.50 per unit / 28 days');
+      // Playwright disables the back/forward cache. Exercise its restore signal explicitly.
+      products = [{ ...product, permittedPurchaseModes: ['one_time'] }];
+      const restored = page.waitForEvent('framenavigated', frame => frame === page.mainFrame());
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+      await restored;
+      await expect(page.locator('.product-detail')).toBeVisible();
+      await expect(offer).toHaveCount(0);
+    });
+  });
 
   test('sale eligibility preserves reloaded drafts until explicit conversion in both clients', async ({ browser }) => {
     await withOwnedPreview(async ownedOrigin => {

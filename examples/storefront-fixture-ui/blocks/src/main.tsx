@@ -47,8 +47,12 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
   let catalogue = initialSsr;
   let loadingCatalogue = false;
   const required = config.purchase.deliveryAlignment;
+  // The catalogue action omits offer prices and intervals. Use a fresh SSR
+  // document for product links and history traversal when alignment is required.
+  const productDocument = required && resolveRoute(cleanPath(), config.market).key === 'product';
   const knownOwned = (path: string) => {
     const route = resolveRoute(path, config.market);
+    if (productDocument || (required && route.key === 'product')) return false;
     if (['home', 'catalog', 'product', 'account', 'auth', 'callback', 'repair', 'returns', 'terms'].includes(route.key)) return true;
     return config.market.locales.some(item =>
       path === routes.cart[item] || path === routes.builder[item] || path === routes.completion[item]
@@ -177,6 +181,10 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
     event.preventDefault();
     navigate(url.pathname + url.search + url.hash);
   });
-  window.addEventListener('popstate', () => { if (required) catalogue = null; captureRecoveryEntry(); render(false); });
+  if (productDocument) {
+    window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+  } else {
+    window.addEventListener('popstate', () => { if (required) catalogue = null; captureRecoveryEntry(); render(false); });
+  }
   render(true);
 }).catch(() => createRoot(mountNode).render(<main><p role="alert">Store configuration is unavailable. Try reloading this page.</p></main>));
