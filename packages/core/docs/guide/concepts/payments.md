@@ -111,7 +111,7 @@ including the PostgreSQL rail and the starter, writes it to the server error log
 | Field | Meaning |
 | --- | --- |
 | `provider`, `eventType` | Which provider and normalized event failed. `eventType` is `null` when it failed before the event was normalized. |
-| `paymentEventId` | The event row OpenLup saved, or `null` when it failed earlier. |
+| `paymentEventId` | The event row OpenLup saved, or `null` when it failed earlier or the host returned no valid ID. |
 | `stage` | The step that failed, for example `event_ingest`, `result_apply` or `after_processed`. |
 | `reason` | A fixed code, for example `tax_transaction_commit_failed:tax_reference_conflict` or `database_unavailable`. |
 

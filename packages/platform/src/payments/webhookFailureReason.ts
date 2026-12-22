@@ -66,6 +66,15 @@ const REASONS = new Set([
   "subscription_retry_not_prepared", "subscription_retry_not_unpaid", "subscription_retry_positive_evidence_required",
   "subscription_retry_replay_conflict", "subscription_retry_schedule_policy_invalid",
   "subscription_webhook_dunning_intent_not_found", "subscription_webhook_dunning_invalid_input", "wrong_attempt",
+  // Refusals only the managed SQL tree can raise.
+  "commerce_webhook_confirm_intent_not_found", "commerce_webhook_confirm_invalid_input",
+  "paid_activation_card_recovery_invalid_input", "paid_activation_card_recovery_subscription_not_found",
+  "paid_activation_card_recovery_verified_card_missing", "payment_control_result_aggregate_changed",
+  "payment_control_result_cycle_not_found", "payment_control_result_subscription_not_found",
+  "subscription_confirm_invalid_input", "subscription_confirm_order_not_found", "subscription_confirm_order_not_paid",
+  "subscription_confirm_order_not_subscription_cycle", "subscription_confirm_payment_intent_not_found",
+  "subscription_confirm_payment_not_succeeded", "subscription_confirm_subscription_not_found",
+  "subscription_recovery_retry_invalid_input", "tpay_alias_guard_invalid_method", "tpay_alias_guard_subscription_mismatch",
   // Tax transaction recorded after a verified result.
   "tax_transaction_accepted_quote_missing", "tax_transaction_calculation_not_found", "tax_transaction_committed_snapshot_missing",
   "tax_transaction_conflict", "tax_transaction_increment_unsupported", "tax_transaction_invalid_input", "tax_transaction_invalid_transition",
@@ -86,21 +95,19 @@ function databaseReason(code: unknown): string {
   return code.startsWith("23") ? "database_constraint_refused" : "unclassified";
 }
 
-/** Text used only to route the response. An unreadable or non-text message routes to the generic failure. */
+/** Text used only to route the response. A message that cannot become text routes to the generic failure. */
 export function readFailureMessage(error: unknown): string {
-  try {
-    const message: unknown = error instanceof Error ? error.message : String(error);
-    return typeof message === "string" ? message : "";
-  } catch { return ""; }
+  try { return `${error instanceof Error ? error.message : String(error)}`; }
+  catch { return ""; }
 }
 
-/** Database clients can reject with a plain object, so fields are read from either form. */
-function read(error: unknown, key: "message" | "code"): unknown {
-  try { return typeof error === "object" && error !== null ? (error as Record<string, unknown>)[key] : undefined; }
+/** One guarded read of a value that a host or a database client supplied. */
+export function readField(source: unknown, key: string): unknown {
+  try { return typeof source === "object" && source !== null ? (source as Record<string, unknown>)[key] : undefined; }
   catch { return undefined; }
 }
 
 export function webhookFailureReason(error: unknown): string {
-  const message = read(error, "message");
-  return typeof message === "string" && REASONS.has(message) ? message : databaseReason(read(error, "code"));
+  const message = readField(error, "message");
+  return typeof message === "string" && REASONS.has(message) ? message : databaseReason(readField(error, "code"));
 }

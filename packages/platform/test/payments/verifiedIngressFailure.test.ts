@@ -131,6 +131,44 @@ describe("a verified webhook that ends in the generic 503", () => {
     }
   });
 
+  it("never reports an unchecked local event and reads it only after the response is decided", async () => {
+    for (const change of [0, 1, 2, 3, 4]) {
+      let reads = 0;
+      const ingested = { get paymentEventId() { reads += 1; return reads <= change ? LOCAL_EVENT : "buyer@example.test"; },
+        paymentIntentId: "intent-1", paymentAttemptId: null, replayed: false };
+      const f = fixture({ control: { applyPaymentResult: failWith(new Error("x")), ingestPaymentEvent: async () => ingested } });
+      expect(await f.receive()).toEqual(FAILED);
+      // The result call reads the receipt first; the failure event reads it once more.
+      expect(f.recorded.mock.calls[0][0].details.paymentEventId, String(change)).toBe(change < 2 ? null : LOCAL_EVENT);
+      expect(reads).toBe(2);
+    }
+
+    const afterProcessed = vi.fn(async () => { throw new Error("x"); });
+    const g = fixture({ evidence: setup, createPorts: () => ({ afterProcessed, paymentControlPort: { ingestPaymentEvent: async () => ({
+      get paymentEventId(): string { throw new Error("payment_control_result_terminal_intent"); },
+      paymentIntentId: null, paymentAttemptId: null, replayed: false }) } }) });
+    expect(await g.receive()).toEqual(FAILED);
+    expect(afterProcessed).toHaveBeenCalledOnce();
+    expect(g.recorded.mock.calls[0][0].details).toMatchObject({ paymentEventId: null, stage: "after_processed" });
+  });
+
+  it("reports the event type from before the host hooks", async () => {
+    for (const property of [{ value: "buyer@example.test" }, { get() { throw new Error("x"); } }]) {
+      const f = fixture({ evidence: setup, afterProcessed: async ({ event }) => {
+        Object.defineProperty(event, "eventType", property);
+        throw new Error("x");
+      } });
+      expect(await f.receive()).toEqual(FAILED);
+      expect(f.recorded.mock.calls[0][0].details.eventType).toMatch(/^setup\./u);
+    }
+  });
+
+  it("routes a message that converts to text as before", async () => {
+    for (const [message, status] of [[23505, 409], [new String("payment_control_result_terminal_intent"), 200]] as const) {
+      expect((await applyFails(Object.assign(new Error(), { message })).receive()).status).toBe(status);
+    }
+  });
+
   it("names the setup close step when its port cannot be read", async () => {
     const f = fixture({ evidence: setup, createPorts: () => ({ paymentControlPort: {
       ingestPaymentEvent: async () => ({ paymentEventId: LOCAL_EVENT, paymentIntentId: null, paymentAttemptId: null, replayed: false }),
@@ -190,26 +228,32 @@ describe("a verified webhook that ends in the generic 503", () => {
     expect(accepted.recorded).not.toHaveBeenCalled();
   });
 
-  it("knows every fixed code the webhook SQL and the functions it calls can raise", async () => {
-    const directory = new URL("../../../../db/platform/migrations/", import.meta.url);
+  it.each([
+    ["native", "db/platform/migrations/", "payment_decline_notice_timing_policy_invalid", ["payment_provider_event_ingest",
+      "payment_provider_result_apply", "payment_control_mark_setup_event_processed", "payment_method_ref_upsert"]],
+    ["managed", "supabase/migrations/", "tpay_alias_guard_subscription_mismatch", ["commerce_payment_control_ingest_event",
+      "commerce_payment_control_apply_result", "commerce_payment_control_mark_setup_event_processed",
+      "commerce_payment_method_ref_upsert", "commerce_tpay_alias_method_ref_upsert_guarded",
+      "commerce_webhook_confirm_subscription_from_intent", "subscription_recover_paid_activation_with_card",
+      "subscription_try_schedule_recovery_retry"]],
+  ] as const)("knows every fixed code the %s webhook SQL and the functions it calls can raise", async (_rail, path, known, roots) => {
+    const directory = new URL(`../../../../${path}`, import.meta.url);
     const bodies = new Map<string, string[]>();
     for (const file of readdirSync(directory).filter(name => name.endsWith(".sql"))) {
       for (const [, name, , body] of readFileSync(new URL(file, directory), "utf8")
-        .matchAll(/CREATE (?:OR REPLACE )?FUNCTION\s+([\w.]+)[\s\S]*?AS\s+(\$\w*\$)([\s\S]*?)\2/giu)) {
+        .matchAll(/CREATE (?:OR REPLACE )?FUNCTION\s+"?public"?\."?(\w+)"?[\s\S]*?\bAS\s+(\$\w*\$)([\s\S]*?)\2/giu)) {
         bodies.set(name, [...bodies.get(name) ?? [], body]);
       }
     }
-    const reached = new Set(["public.payment_provider_event_ingest", "public.payment_provider_result_apply",
-      "public.payment_control_mark_setup_event_processed", "public.payment_method_ref_upsert"]);
-    expect([...reached].filter(name => !bodies.has(name))).toEqual([]);
-    const raised = new Set<string>();
+    expect(roots.filter(name => !bodies.has(name))).toEqual([]);
+    const reached = new Set<string>(roots), raised = new Set<string>();
     for (const name of reached) {
       for (const body of bodies.get(name) ?? []) {
         for (const [, code] of body.matchAll(/RAISE EXCEPTION\s+(?:USING[^;]*?MESSAGE\s*=\s*)?'([a-z_]+)'/giu)) raised.add(code);
-        for (const [, called] of body.matchAll(/\b(public\.\w+)\s*\(/gu)) reached.add(called);
+        for (const [, called] of body.matchAll(/\bpublic\.(\w+)\s*\(/gu)) reached.add(called);
       }
     }
-    expect(raised).toContain("payment_decline_notice_timing_policy_invalid");
+    expect(raised).toContain(known);
     const unlisted: string[] = [];
     for (const code of raised) {
       const f = applyFails(new Error(code));
