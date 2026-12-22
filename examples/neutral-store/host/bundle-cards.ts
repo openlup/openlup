@@ -1,7 +1,27 @@
-import { listCheckoutBundles, type CheckoutBundleOffer } from '@openlup/platform/catalog';
+import { listCheckoutBundles, type CheckoutBundleExpansion, type CheckoutBundleOffer } from '@openlup/platform/catalog';
 import type { PgQueryExecutor } from '@openlup/platform/data';
 import { boxComponents, boxTargets, sharedTarget, type BoxTarget } from './box-preview.ts';
 import type { BundleCard, StoreConfig } from '../shared/config.ts';
+
+// Each projection belongs to one request. Only its server-side object can carry
+// admission evidence through dispatch. JSON and the shared card schema stay unchanged.
+const admitted = new WeakMap<BundleCard, Pick<CheckoutBundleOffer, 'bundleId' | 'priceId' | 'revision' | 'targetPriceMinor'>>();
+
+export function matchesAdmittedBox(card: BundleCard, line: { lineKey: string; quantity: number },
+  expansion: CheckoutBundleExpansion<'gross' | 'net'>) {
+  const expected = admitted.get(card);
+  if (!expected) return true; // Static cards have no version family.
+  const totals = Array<number>(line.quantity).fill(0);
+  for (const part of expansion.bundleAllocations) {
+    if (part.bundleLineKey !== line.lineKey) continue;
+    if (part.bundleCode !== card.code || part.bundleId !== expected.bundleId || part.priceId !== expected.priceId
+      || part.revision !== expected.revision || part.bundleIndex < 1 || part.bundleIndex > line.quantity) return false;
+    const price = expansion.bundlePricing.find(row => row.lineKey === part.lineKey);
+    if (!price || !('unitGrossMinor' in price)) return false;
+    totals[part.bundleIndex - 1]! += price.quantity * price.unitGrossMinor;
+  }
+  return totals.every(total => total === expected.targetPriceMinor);
+}
 
 /** Select the version independently of eligibility. Losing a price must never expose an older box. */
 export async function resolveBundleCards(db: PgQueryExecutor, config: StoreConfig, atTime = new Date().toISOString(),
@@ -42,9 +62,12 @@ export async function resolveBundleCards(db: PgQueryExecutor, config: StoreConfi
       const current = candidates[0];
       if (!current?.choice || current.choice.groups.reduce((sum, group) => sum + group.quantity, 0) > offer.maxUnits) return [];
       const { groups, pricing } = current.choice;
-      return [{ code: current.code, title: card.title,
+      const projected: BundleCard = { code: current.code, title: card.title,
         permittedPurchaseModes: card.permittedPurchaseModes.filter(mode => candidates.some(item => item.mode === mode)),
-        contents: { groups, pricing, limits: Object.fromEntries(current.components.map(part => [part.sku, part.quantity])) } }];
+        contents: { groups, pricing, limits: Object.fromEntries(current.components.map(part => [part.sku, part.quantity])) } };
+      const { bundleId, priceId, revision, targetPriceMinor } = current;
+      admitted.set(projected, { bundleId, priceId, revision, targetPriceMinor });
+      return [projected];
     }));
   } catch {
     // An unavailable family cannot supply fallback contents. Independent static cards still work.

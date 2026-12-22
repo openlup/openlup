@@ -24,7 +24,7 @@ import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { resolveLocale, type Locale } from '../shared/locales.ts';
 import { routes } from '../shared/routes.ts';
 import { projectStarterQuoteView } from './quote-view.ts';
-import { resolveBundleCards } from './bundle-cards.ts';
+import { matchesAdmittedBox, resolveBundleCards } from './bundle-cards.ts';
 import { assertNoAcquisitionCampaign, type AcquisitionPredecessors } from './acquisition-predecessors.ts';
 import { ExclusiveQuoteRefusal, executeUsExclusiveQuote, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 
@@ -231,7 +231,8 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
           const physical = expansion.lines.find(row => row.lineKey === part.lineKey)!;
           amounts.set(physical.sku, (amounts.get(physical.sku) ?? 0) + physical.quantity);
         }
-        if (!contents || amounts.size !== contents.length || contents.some(item => amounts.get(item.sku) !== item.quantity)) {
+        if (!contents || amounts.size !== contents.length || contents.some(item => amounts.get(item.sku) !== item.quantity)
+          || !matchesAdmittedBox(card, line, expansion)) {
           throw new Error('starter_quote_refresh_required');
         }
       }

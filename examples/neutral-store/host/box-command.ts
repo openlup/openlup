@@ -79,7 +79,8 @@ export async function reviewedBox(db: PgGatewayClient, context: ActionContext, r
   const code = request.action === 'clone' ? request.newCode : request.bundleCode;
   const currency = config.market.currency;
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`starter-box:${card.code}`]);
-  const key = mode === 'commit' ? context.commandKey : undefined;
+  // Raw HTTP keys exclude colons. Keep legacy writes in their original namespace.
+  const key = mode === 'commit' ? `starter-box:${context.commandKey}` : undefined;
   const fingerprint = key && createHash('sha256').update(JSON.stringify([actor, config.id, intent, review])).digest('hex');
   if (key) {
     // The native key is global across routines and versions. Bind it to the

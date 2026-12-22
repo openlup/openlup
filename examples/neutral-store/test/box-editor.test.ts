@@ -62,6 +62,7 @@ test('eligibility is mode-specific, and an ambiguous exact price cannot fall bac
 test('preview calls native dry_run without a key, binds the command, and reuses a saved receipt', async () => {
   const context = { config: Object.values(configurations)[0]!, actor: { operatorRef: 'staff', customerRef: null,
     sessionToken: 'authenticated-test-session' }, commandKey: 'test-box-command-1234' };
+  const ledgerKey = `starter-box:${context.commandKey}`;
   const calls: unknown[][] = [];
   let saved: unknown;
   const db = new PgGatewayClient({ async query(sql, values = []) {
@@ -70,12 +71,12 @@ test('preview calls native dry_run without a key, binds the command, and reuses 
       const dryRun = values.includes('dry_run');
       if (!dryRun) {
         assert.match(sql, /p_request_id/);
-        assert.equal(values.at(-2), context.commandKey);
+        assert.equal(values.at(-2), ledgerKey);
         saved = values.at(-1);
       }
       return { rows: [{ admin_upsert_bundle_draft: { code: 'box-1', dryRun, idempotent: false } }] };
     }
-    if (sql.includes('AS fingerprint') && saved && values[0] === context.commandKey) return { rows: [{ fingerprint: saved }] };
+    if (sql.includes('AS fingerprint') && saved && values[0] === ledgerKey) return { rows: [{ fingerprint: saved }] };
     return { rows: [] };
   } });
   const result = await reviewedBox(db, context, preview, card);

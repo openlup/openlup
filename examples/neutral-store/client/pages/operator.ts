@@ -1,6 +1,6 @@
 import { boxEditor } from './box-editor.ts';
 import { productDraft } from './product-draft.ts';
-import { actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier } from '../api.ts';
+import { actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, isOperationValue } from '../api.ts';
 import type { PageContext } from '../context.ts';
 import type { Operation } from '../../shared/api.ts';
 import type { CopyKey } from '../../owned/copy.ts';
@@ -174,9 +174,19 @@ function bundleActions(context: PageContext): HTMLElement {
     operation: 'operator.bundleCommand', title: label, submit: label,
     fields: [{ name: 'bundleCode', label: 'bundleCode' }, ...fields], input: () => ({ action }),
   });
+  let editor: HTMLElement | null = null;
+  const list = readPanel(context, 'bundles', 'operator.bundles', {}, value => {
+    if (!isOperationValue('operator.bundles', value) || !value.allowedVersions?.length) {
+      editor?.remove();
+      editor = null;
+    } else if (!editor) {
+      editor = boxEditor(context);
+      if (editor) list.after(editor);
+    }
+  });
   return el('section', { id: 'catalogue', class: 'panel' }, el('h2', {}, context.t('bundles')),
     bundleOfferStatus(context),
-    readPanel(context, 'bundles', 'operator.bundles'), boxEditor(context),
+    list,
     actionForm(context, {
       operation: 'operator.bundle', submit: 'read', fields: [{ name: 'bundleCode', label: 'bundleCode' }],
     }),

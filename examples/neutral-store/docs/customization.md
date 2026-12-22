@@ -365,7 +365,9 @@ configurations.supplements = selectableBoxProfile(configurations.supplements!);
 This sets selection v2, disables acquisition and installs explicit gross
 component prices. Keep this profile separate from derived recurring pricing.
 
-In the operator panel, preview and confirm each step.
+In the operator panel, open **Bundle administration** and click **Read current state**.
+The list shows the allowed version codes and opens the selectable box editor.
+Preview and confirm each step.
 
 1. Create draft `SIX-V1`. Replace choices and limits with six slots, Dawn
    and Noon, each with a maximum of six. Set the gross price to `7799`

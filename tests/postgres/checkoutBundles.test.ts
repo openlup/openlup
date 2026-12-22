@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { PgGatewayClient } from "@openlup/platform/data";
-import { resolveCheckoutBundles } from "@openlup/platform/catalog";
+import { createBundleAdminWriteStore, resolveCheckoutBundles } from "@openlup/platform/catalog";
 import { createPostgresDestinationPort } from "@openlup/platform/commerce/server/destinations";
 import { createPostgresStockAvailability, createPostgresPurchaseReservationPort, createPostgresRenewalReservationPort } from "@openlup/platform/inventory";
 import { createPostgresSandboxPaymentSimulator } from "@openlup/platform/payments";
@@ -9,6 +9,8 @@ import {
   activateNativePurchaseWithRenewal, createPostgresRenewalSettlementPort, createPostgresRenewalStore,
   createPostgresSandboxRenewalRail, createSandboxRenewalPolicy, runOneAutomaticSubscriptionRenewal,
 } from "@openlup/platform/subscriptions";
+import { installedAcquisitionPredecessors } from "../../examples/neutral-store/host/acquisition-predecessors.ts";
+import { createNativeQuoteService } from "../../examples/neutral-store/host/quote-composition.ts";
 import { reviewedBox } from "../../examples/neutral-store/host/box-command.ts";
 import { resolveBundleCards } from "../../examples/neutral-store/host/bundle-cards.ts";
 import { configurations } from "../../examples/neutral-store/owned/store.config.ts";
@@ -45,6 +47,8 @@ it("binds reviewed attempts and withdraws a conflicting choice box before activa
   config.market.currency = f.currency;
   const card = config.offer.bundleOffers![0]!;
   const sku = await f.component(), id = await readyComponent(sku, "0000000000017");
+  const plan = config.subscriptionOffers.classic;
+  plan.bySku = { [sku]: plan.bySku[config.offer.products[0]!.sku]! };
   config.offer.products = [{ ...config.offer.products[0]!, sku }];
   await owner.query("UPDATE public.fulfillment_stock_current SET source_key=$1 WHERE sku=$2", [`starter-demo:${config.id}`, sku]);
   await owner.query("UPDATE public.price_lists SET amount_basis='tax_inclusive' WHERE currency=$1", [f.currency]);
@@ -72,6 +76,16 @@ it("binds reviewed attempts and withdraws a conflicting choice box before activa
   const key = randomUUID(), first = await review(price);
   expect(await run(first, key)).toMatchObject({ ok: true, value: { idempotent: false } });
   expect(await run(first, key)).toMatchObject({ ok: true, replayed: true });
+  // Legacy writes use the raw HTTP key. Each path must apply and replay its own action in either order.
+  const fixed = await f.offer({ [sku]: 2 }, 7799);
+  const legacy = createBundleAdminWriteStore(new PgGatewayClient(runtime));
+  const deactivate = () => legacy.deactivate(actor.operatorRef, { code: fixed, mode: "commit", idempotencyKey: key });
+  expect(await deactivate()).toMatchObject({ idempotent: false });
+  expect(await deactivate()).toMatchObject({ idempotent: true });
+  const reverse = randomUUID();
+  const archive = () => legacy.archive(actor.operatorRef, { code: fixed, mode: "commit", idempotencyKey: reverse });
+  expect(await archive()).toMatchObject({ idempotent: false });
+  expect((await runtime.query("SELECT status FROM public.catalog_bundles WHERE code=$1", [fixed])).rows).toEqual([{ status: "archived" }]);
   const activate = { action: "activate", bundleCode, mode: "dry_run" } as const;
   const conflict = { ok: false, code: "starter_command_conflict" };
   expect(await run(await review({ ...price, amountMinor: 7899 }), key)).toEqual(conflict);
@@ -89,7 +103,12 @@ it("binds reviewed attempts and withdraws a conflicting choice box before activa
     AND bundle_id=(SELECT id FROM public.catalog_bundles WHERE code=$1)`, [bundleCode]);
   await apply(activate);
   expect(await visible()).toMatchObject([{ code: bundleCode, permittedPurchaseModes: ["one_time", "subscription"] }]);
-  await apply({ action: "clone", bundleCode, newCode });
+  const clone = await review({ action: "clone", bundleCode, newCode });
+  expect(await run(clone, reverse)).toMatchObject({ ok: true, value: { idempotent: false } });
+  expect(await run(clone, reverse)).toMatchObject({ ok: true, replayed: true });
+  expect(await archive()).toMatchObject({ idempotent: true });
+  expect((await runtime.query(`SELECT count(*)::int AS events FROM public.catalog_bundle_write_events
+    WHERE idempotency_key=ANY($1::text[])`, [[key, reverse, `starter-box:${key}`, `starter-box:${reverse}`]])).rows).toEqual([{ events: 4 }]);
   await apply({ ...price, bundleCode: newCode });
   for (const mode of ["one_time", "subscription"]) {
     await entry(mode, "net");
@@ -99,7 +118,19 @@ it("binds reviewed attempts and withdraws a conflicting choice box before activa
     await owner.query("UPDATE public.price_entries SET active=false WHERE variant_id=$1 AND amount_kind='net'", [id]);
     await apply(activate);
   }
-  await override();
+  // Commit an effective override after dispatch has admitted the shared target but before expansion.
+  const { projected, atTime } = await transaction(runtime, async db => {
+    await db.query("SELECT public.admin_set_bundle_target_price($1,$2,'subscription',8999,$3)",
+      [actor.operatorRef, bundleCode, f.currency]);
+    const atTime = (await db.query("SELECT clock_timestamp()::text AS instant")).rows[0].instant;
+    return { projected: await resolveBundleCards(runtime, config, atTime), atTime };
+  });
+  expect(projected.offer.bundleOffers).toMatchObject([{ code: bundleCode, permittedPurchaseModes: ["one_time", "subscription"] }]);
+  const cart = { schemaVersion: 2, configuration: config.id, subscription: { offerVersion: "classic", cadenceDays: 28 },
+    lines: [{ lineKey: "six", mode: "subscription", quantity: 2, bundle: { code: bundleCode, choices: [{ sku, quantity: 6 }] } }] };
+  const quotes = createNativeQuoteService(runtime, installedAcquisitionPredecessors());
+  await expect(quotes.quote({ cart, acquisitionCapability: "subscription-acquisition.v1" },
+    { config: projected, actor, commandKey: randomUUID() }, undefined, atTime)).rejects.toThrow("starter_quote_refresh_required");
   // Native writes start at a PostgreSQL microsecond. The JS clock may still
   // be in the same millisecond, so exercise both sides of that exact boundary.
   const { rows: [window] } = await runtime.query(`SELECT (valid_from-interval '1 microsecond')::text AS prior,

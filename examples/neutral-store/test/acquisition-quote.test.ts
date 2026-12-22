@@ -1243,7 +1243,8 @@ test('guest one_time quotes resolve canonical eligibility and promotion limit ex
 });
 
 test('native version cards admit one active code, preserve each eligible mode and replay without a live card', async t => {
-  const { resolveBundleCards } = await import('../host/bundle-cards.ts');
+  const { resolveBundleCards, matchesAdmittedBox } = await import('../host/bundle-cards.ts');
+  const { resolveCheckoutBundles } = await import('@openlup/platform/catalog');
   const { bundleCards, bundleSlots, addBundle } = await import('../shared/cart-draft.ts');
   const owned = structuredClone(config), sku = cart.lines[0]!.sku;
   const fixed = { code: 'PAIR', title: { en: 'Pair', pl: 'Para' }, permittedPurchaseModes: ['one_time'] as const,
@@ -1271,6 +1272,7 @@ test('native version cards admit one active code, preserve each eligible mode an
   const physical = owned.offer.products[0]!.physical.primaryUnitIdentifier!;
   const target = { id: '00000000-0000-4000-8000-000000000007', bundle_id: bundleId, mode: 'any', target_price_minor: 7799 };
   let override = false, ambiguous = '', priceId = target.id, amount = target.target_price_minor;
+  let revision = '1', expandedId = bundleId;
   let fallback = false, active = ['PICK-B'], recurring = true, reads = 0, currentCode = 'PICK-B';
   const { db, reprice, actor: customer } = freshQuoteFixture((sql, values) => {
     if (sql.includes('AS derived,')) return { rows: [{ id: 'list', region_code: owned.market.country,
@@ -1288,13 +1290,13 @@ test('native version cards admit one active code, preserve each eligible mode an
       return { rows: active.map(code => ({ code, id: bundleId, revision: '1' })) };
     }
     if (sql.includes('FROM public.catalog_bundles')) return { rows: !recurring && values[3] === 'subscription' ? [] : [{
-      code: currentCode, id: bundleId, title: 'Choose', mode: values[3], region_code: owned.market.country,
-      currency: owned.market.currency, target_price_minor: amount, fulfillment_mode: 'virtual', revision: '1',
+      code: currentCode, id: expandedId, title: 'Choose', mode: values[3], region_code: owned.market.country,
+      currency: owned.market.currency, target_price_minor: amount, fulfillment_mode: 'virtual', revision,
       composition_constraint: { kind: 'choice', version: 1, data: { editable: true, pricing: 'fixed', groups: [{ quantity: 2, skus: [sku] }] } },
       price_list_id: '00000000-0000-4000-8000-000000000004', price_id: priceId,
     }] };
     if (sql.includes('JOIN public.catalog_bundle_components')) return { rows: [{
-      bundle_id: bundleId, sku, quantity: 2, is_addon: false, sku_status: 'active', product_status: 'active',
+      bundle_id: expandedId, sku, quantity: 2, is_addon: false, sku_status: 'active', product_status: 'active',
       net_weight_g: 10, sellable_standalone: true, sellable_in_subscription: true, document_ready: true,
       reference_price_count: 1, reference_unit_price_minor: 3900, identifiers: [{ issuer: physical.issuer,
         kind: 'gtin', normalizedValue: physical.value, packKind: 'unit', packQuantity: 1, isPrimary: true }],
@@ -1343,6 +1345,39 @@ test('native version cards admit one active code, preserve each eligible mode an
   const selection = (code: string, selected = sku) => ({ cart: { schemaVersion: 2, configuration: owned.id,
     lines: [{ lineKey: 'box', mode: 'one_time', bundle: { code, choices: [{ sku: selected, quantity: 2 }] }, quantity: 1 }] } });
   const input = selection('PICK-B');
+  assert.ok(!JSON.stringify(projected).includes(target.id));
+  const line = { ...input.cart.lines[0]!, mode: 'one_time' as const, quantity: 2 };
+  const expansion = await resolveCheckoutBundles(db, { lines: [line], atTime: new Date().toISOString(),
+    currency: owned.market.currency, regionCode: owned.market.country,
+    readStock: async () => new Map([[sku, { stale: false, availableForNewPurchases: 4 }]]) });
+  const matches = () => matchesAdmittedBox(bundleCards(projected)[1]!, line, expansion);
+  assert.ok(matches());
+  expansion.bundleAllocations.at(-1)!.priceId = 'other';
+  assert.ok(!matches());
+  expansion.bundleAllocations.at(-1)!.priceId = target.id;
+  // Changing the distribution keeps the whole cart total but breaks both individual targets.
+  expansion.bundlePricing[0]!.unitGrossMinor--;
+  expansion.bundlePricing.at(-1)!.unitGrossMinor++;
+  assert.ok(!matches());
+  // Change only the second read. All four stale projections still have identical physical choices.
+  for (const change of [
+    () => { priceId = '00000000-0000-4000-8000-000000000008'; },
+    () => { amount--; },
+    () => { revision = '2'; },
+    () => { expandedId = '00000000-0000-4000-8000-000000000009'; },
+  ]) {
+    const interleaved = { ...bindings, async resolveBundleCards(source: typeof config) {
+      const current = await resolveBundleCards(db, source);
+      change();
+      return current;
+    } };
+    assert.deepEqual(await dispatchAction(interleaved, 'offer.validate', input, actor),
+      { ok: false, code: 'starter_quote_refresh_required' });
+    priceId = target.id;
+    amount = target.target_price_minor;
+    revision = '1';
+    expandedId = bundleId;
+  }
   await assert.rejects(quotes.quote(selection('PICK-A'), actor), /purchase_mode_unavailable/);
   await assert.rejects(quotes.quote(selection('PICK'), actor), /purchase_mode_unavailable/);
   await assert.rejects(quotes.quote(selection('PICK-B', family.contents.groups[0]!.skus[0]), actor), /cart_invalid/);

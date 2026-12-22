@@ -706,7 +706,7 @@ test('install uses the native stock writer for every exact editor SKU and seeds 
 });
 
 test('a versioned choice card installs explicit gross prices once, leaving merchant versions and withdrawals alone', async () => {
-  const standard = selectConfiguration('supplements');
+  const standard = selectConfiguration();
   const before = structuredClone(standard);
   const config = selectableBoxProfile(standard);
   assert.deepEqual(standard, before);
@@ -723,7 +723,7 @@ test('a versioned choice card installs explicit gross prices once, leaving merch
     assert.ok(entries.every(row => row[1] === seed.priceLists[0]!.id));
     assert.ok(!seed.prices.some(row => row.id === entries[1]![0]), 'subscription ID cannot match a legacy seed row');
   }
-  assert.equal(fixture.promotions.has('demo-acquisition:supplements'), false);
+  assert.equal(fixture.promotions.has('demo-acquisition:' + config.id), false);
   const initial = fixture.calls.length;
   await applyDemoSeed(config, fixture.binding);
   assert.equal(fixture.calls.slice(initial).some(call => call.text.includes('public.price_entries')), false);
@@ -732,7 +732,7 @@ test('a versioned choice card installs explicit gross prices once, leaving merch
 });
 
 test('a choice card without native versions still installs the standard policy even with acquisition off and v2', async () => {
-  const config = selectableBoxProfile(selectConfiguration('supplements'));
+  const config = selectableBoxProfile(selectConfiguration());
   delete config.offer.bundleOffers![0]!.nativeVersions;
   const fixture = installation();
   await applyDemoSeed(config, fixture.binding);
@@ -742,7 +742,7 @@ test('a choice card without native versions still installs the standard policy e
 });
 
 test('a versioned choice card refuses a list with policy history or ambiguous effective lists', async () => {
-  const config = selectableBoxProfile(selectConfiguration('supplements'));
+  const config = selectableBoxProfile(selectConfiguration());
   for (const [conflict, message] of [
     ['SELECT 1 FROM public.subscription_price_policy_revisions', 'starter_policy_seed_conflict'],
     ['SELECT id, amount_basis FROM public.price_lists', 'starter_price_seed_conflict'],

@@ -240,7 +240,8 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
   return form;
 }
 
-export function readPanel(context: PageContext, title: CopyKey, operation: Operation, input: ActionInput = {}): HTMLElement {
+export function readPanel(context: PageContext, title: CopyKey, operation: Operation, input: ActionInput = {},
+  onSuccess?: (value: unknown) => void): HTMLElement {
   const section = el('section', { class: 'panel' }, el('h2', {}, context.t(title)));
   const output = el('div', { role: 'status', 'aria-live': 'polite' });
   const reload = button(context.t('readStatus'), async () => {
@@ -248,6 +249,7 @@ export function readPanel(context: PageContext, title: CopyKey, operation: Opera
     output.replaceChildren(el('p', {}, context.t('loading')));
     try {
       const result = await actWithNewKey(operation, input);
+      if (result.ok) onSuccess?.(result.value);
       output.replaceChildren(result.ok ? renderValue(result.value) : refusal(context, result.code, operationLimits[operation]?.code === result.code ? operationLimits[operation]!.explanation[context.locale] : undefined));
     } catch {
       output.replaceChildren(refusal(context, 'starter_transport_unavailable'));
