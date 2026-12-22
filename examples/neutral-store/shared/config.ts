@@ -214,7 +214,8 @@ type FieldRule = readonly [valid: boolean, path: string, expected: string];
 const MAX_INT32 = 2147483647;
 const isWhole = (value: unknown): value is number => Number.isSafeInteger(value);
 /** Keeps a value from the configuration on one printed line. */
-const quoted = (value: string) => JSON.stringify(value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, char => `\\u{${char.codePointAt(0)!.toString(16)}}`);
+const quoted = (value: string) => JSON.stringify(String(value)).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, char => `\\u{${char.codePointAt(0)!.toString(16)}}`);
+const whole = (min: number, unit = 'number') => `a whole ${unit} from ${min} to ${Number.MAX_SAFE_INTEGER}`;
 const minor = (min: number) => `a whole amount in minor units from ${min} to ${MAX_INT32}`;
 
 /** The rules run in order and stop at the first broken one, so the rule that refuses is also the one that names the field. */
@@ -227,7 +228,7 @@ function requireFields(code: string, rules: Iterable<FieldRule>): void {
 /** Both JSON commands check the ID before the rest of the configuration, because their report carries it. */
 export function assertConfigurationId(id: unknown): asserts id is string {
   requireFields('starter_configuration_invalid', [[isConfigurationId(id), 'id',
-    '1 to 80 characters: groups of lowercase letters a-z and digits, separated by single hyphens']]);
+    '1 to 80 characters: groups of the characters a-z and 0-9, separated by single - characters']]);
 }
 
 function* protectionRules(protection: StoreConfig['inventory']['renewalProtection']): Generator<FieldRule> {
@@ -239,8 +240,8 @@ function* protectionRules(protection: StoreConfig['inventory']['renewalProtectio
 }
 
 function* marketRules({ country, currency, timezone }: StoreConfig['market']): Generator<FieldRule> {
-  yield [typeof country === 'string' && /^[A-Z]{2}$/.test(country), 'market.country', 'a two-letter uppercase country code, such as US'];
-  yield [typeof currency === 'string' && /^[A-Z]{3}$/.test(currency), 'market.currency', 'a three-letter uppercase currency code, such as USD'];
+  yield [typeof country === 'string' && /^[A-Z]{2}$/.test(country), 'market.country', 'a country code of two letters A-Z, such as US'];
+  yield [typeof currency === 'string' && /^[A-Z]{3}$/.test(currency), 'market.currency', 'a currency code of three letters A-Z, such as USD'];
   yield [typeof timezone === 'string' && isValidMarketTimeZone(timezone), 'market.timezone', 'UTC or an IANA time zone name with a slash that Node.js knows, such as America/New_York. Each part must start with a capital letter, a part of four or more capital letters only is refused, and so is a letter case that Node.js corrects'];
 }
 
@@ -256,7 +257,7 @@ function* offerAmountRules(offer: StoreConfig['offer']): Generator<FieldRule> {
   for (const [key, expected] of [
     ['minUnits', `a whole number from 1 to ${MAX_STARTER_OFFER_UNITS}`], ['maxUnits', `a whole number from 1 to ${MAX_STARTER_OFFER_UNITS}`],
     ['shippingMinor', minor(0)], ['freeShippingFromMinor', minor(0)], ['subscriptionDiscountBps', 'a whole number from 0 to 10000'],
-    ['subscriptionRoundingQuantumMinor', 'a whole number of minor units from 1'],
+    ['subscriptionRoundingQuantumMinor', whole(1, 'number of minor units')],
   ] as const) yield [isWhole(offer[key]) && offer[key] >= 0, `offer.${key}`, expected];
   yield [offer.savedCartDays === undefined || (isWhole(offer.savedCartDays) && offer.savedCartDays >= 0 && offer.savedCartDays <= 365),
     'offer.savedCartDays', 'a whole number from 0 to 365, or omitted'];
@@ -267,7 +268,7 @@ function* offerRangeRules(offer: StoreConfig['offer']): Generator<FieldRule> {
   const cadence: readonly [string, string] = ['offer.cadenceDays', `a list with only whole numbers of days from 1 to ${MAX_CADENCE_DAYS}, at least one`];
   yield [offer.shippingMinor <= MAX_INT32, 'offer.shippingMinor', minor(0)];
   yield [offer.freeShippingFromMinor <= MAX_INT32, 'offer.freeShippingFromMinor', minor(0)];
-  yield [offer.subscriptionRoundingQuantumMinor >= 1, 'offer.subscriptionRoundingQuantumMinor', 'a whole number of minor units from 1'];
+  yield [offer.subscriptionRoundingQuantumMinor >= 1, 'offer.subscriptionRoundingQuantumMinor', whole(1, 'number of minor units')];
   yield [offer.minUnits >= 1, 'offer.minUnits', `a whole number from 1 to ${MAX_STARTER_OFFER_UNITS}`];
   yield [offer.minUnits <= MAX_STARTER_OFFER_UNITS, 'offer.minUnits', `a whole number from 1 to ${MAX_STARTER_OFFER_UNITS}`];
   yield [offer.maxUnits >= offer.minUnits, 'offer.maxUnits', 'at least offer.minUnits'];
@@ -282,28 +283,28 @@ function* purchaseRules(purchase: StoreConfig['purchase']): Generator<FieldRule>
   yield [Boolean(purchase), 'purchase', 'present'];
   const { attemptLimits: limits, inputLimits: inputs, tax, stock, sandbox } = purchase, slug = /^[a-z0-9-]+$/;
   yield [purchase.deliveryAlignment === undefined || purchase.deliveryAlignment === 'auto_align', 'purchase.deliveryAlignment', 'auto_align, or omitted'];
-  yield [isWhole(purchase.responseFloorMs) && purchase.responseFloorMs >= 0, 'purchase.responseFloorMs', 'a whole number of milliseconds from 0'];
+  yield [isWhole(purchase.responseFloorMs) && purchase.responseFloorMs >= 0, 'purchase.responseFloorMs', whole(0, 'number of milliseconds')];
   yield [Boolean(purchase.contact.acquisitionSource.trim()) && purchase.contact.acquisitionSource.length <= 100, 'purchase.contact.acquisitionSource', 'at most 100 characters that are not all blank'];
   yield [['lead', 'customer', 'inactive'].includes(purchase.contact.lifecycleStage), 'purchase.contact.lifecycleStage', 'lead, customer or inactive'];
-  for (const [key, value] of Object.entries(limits)) yield [isWhole(value) && value >= 1, `purchase.attemptLimits.${key}`, 'a whole number from 1'];
+  for (const [key, value] of Object.entries(limits)) yield [isWhole(value) && value >= 1, `purchase.attemptLimits.${key}`, whole(1)];
   yield [!(limits.retentionMs < limits.windowMs), 'purchase.attemptLimits.retentionMs', 'at least purchase.attemptLimits.windowMs'];
   const inputMaximums = { text: 200, postalCode: 32, email: 160, name: 80, phone: 64 } as const;
   for (const key of ['text', 'postalCode', 'email', 'name', 'phone'] as const) {
     yield [!(inputs[key] > inputMaximums[key]), `purchase.inputLimits.${key}`, `a whole number from 1 to ${inputMaximums[key]}`];
   }
-  yield [isWhole(purchase.reservationMinutes) && purchase.reservationMinutes >= 1, 'purchase.reservationMinutes', 'a whole number from 1'];
+  yield [isWhole(purchase.reservationMinutes) && purchase.reservationMinutes >= 1, 'purchase.reservationMinutes', whole(1)];
   yield [isWhole(tax.vatRateBps) && tax.vatRateBps >= 0 && tax.vatRateBps <= 10000, 'purchase.tax.vatRateBps', 'a whole number from 0 to 10000'];
-  yield [/^[a-z][a-z0-9_]*$/.test(tax.category), 'purchase.tax.category', 'lowercase letters a-z, digits and underscores, starting with a letter'];
+  yield [/^[a-z][a-z0-9_]*$/.test(tax.category), 'purchase.tax.category', 'characters from a-z, 0-9 and _, starting with a-z'];
   yield [Boolean(stock.providerRef.trim()), 'purchase.stock.providerRef', 'a reference that is not blank'];
   yield [Boolean(stock.syncRunId.trim()), 'purchase.stock.syncRunId', 'a reference that is not blank'];
   yield [Boolean(tax.legalBasis.trim()) && tax.legalBasis.trim().length <= 200, 'purchase.tax.legalBasis', '1 to 200 characters, not counting whitespace at either end'];
   for (const [key, value] of Object.entries(inputs)) {
     yield [isWhole(value) && value >= 1, `purchase.inputLimits.${key}`, Object.hasOwn(inputMaximums, key)
-      ? `a whole number from 1 to ${inputMaximums[key as keyof typeof inputMaximums]}` : 'a whole number from 1'];
+      ? `a whole number from 1 to ${inputMaximums[key as keyof typeof inputMaximums]}` : whole(1)];
   }
-  yield [slug.test(sandbox.dunningTemplateSlug), 'purchase.sandbox.dunningTemplateSlug', 'one or more lowercase letters a-z, digits and hyphens'];
-  yield [slug.test(sandbox.recoveryTemplateSlug), 'purchase.sandbox.recoveryTemplateSlug', 'one or more lowercase letters a-z, digits and hyphens'];
-  yield [/^\/[a-zA-Z0-9/_-]+$/.test(sandbox.recoveryUrlPath), 'purchase.sandbox.recoveryUrlPath', 'a slash followed by one or more letters a-z or A-Z, digits, hyphens, underscores and slashes, such as /recovery'];
+  yield [slug.test(sandbox.dunningTemplateSlug), 'purchase.sandbox.dunningTemplateSlug', 'one or more of the characters a-z, 0-9 and -'];
+  yield [slug.test(sandbox.recoveryTemplateSlug), 'purchase.sandbox.recoveryTemplateSlug', 'one or more of the characters a-z, 0-9 and -'];
+  yield [/^\/[a-zA-Z0-9/_-]+$/.test(sandbox.recoveryUrlPath), 'purchase.sandbox.recoveryUrlPath', 'a / followed by one or more of the characters a-z, A-Z, 0-9, -, _ and /, such as /recovery'];
   yield [Number.isFinite(Date.parse(stock.collectedAt)), 'purchase.stock.collectedAt', 'a date that Node.js can read, with or without a time, such as 2030-01-31T12:00:00.000Z'];
   yield [Number.isFinite(Date.parse(stock.staleAfter)), 'purchase.stock.staleAfter', 'a date that Node.js can read, with or without a time, such as 2030-01-31T12:00:00.000Z'];
   yield [Date.parse(stock.staleAfter) > Date.parse(stock.collectedAt), 'purchase.stock.staleAfter', 'later than purchase.stock.collectedAt'];
@@ -316,8 +317,8 @@ function* productRules(config: StoreConfig, at: string, product: StoreConfig['of
   const { sku, slug, unitPrice, permittedPurchaseModes: modes } = product;
   yield [!seen.has(sku), `${at}.sku`, 'a SKU that no earlier product uses'];
   yield [!slugs.has(slug), `${at}.slug`, 'a slug that no earlier product uses'];
-  yield [/^[A-Z0-9-]{1,80}$/.test(sku), `${at}.sku`, '1 to 80 uppercase letters A-Z, digits and hyphens'];
-  yield [/^[a-z0-9-]{1,80}$/.test(slug), `${at}.slug`, '1 to 80 lowercase letters a-z, digits and hyphens'];
+  yield [/^[A-Z0-9-]{1,80}$/.test(sku), `${at}.sku`, '1 to 80 of the characters A-Z, 0-9 and -'];
+  yield [/^[a-z0-9-]{1,80}$/.test(slug), `${at}.slug`, '1 to 80 of the characters a-z, 0-9 and -'];
   yield [isWhole(unitPrice.amountMinor) && unitPrice.amountMinor >= 1 && unitPrice.amountMinor <= MAX_INT32, `${at}.unitPrice.amountMinor`, minor(1)];
   yield [unitPrice.currency === config.market.currency, `${at}.unitPrice.currency`, `${config.market.currency}, the value of market.currency`];
   yield [modes.length > 0 && !modes.some(mode => mode !== 'one_time' && mode !== 'subscription'), `${at}.permittedPurchaseModes`, purchaseModes];
@@ -332,12 +333,12 @@ function* bundleRules(config: StoreConfig, at: string, card: NonNullable<StoreCo
   // The array methods skip an empty slot, which was always accepted.
   const skus = groups.flatMap((group, index) => group.skus.map((sku, place) =>
     ({ sku, path: `${contents}[${index}].${grouped ? `skus[${place}]` : 'sku'}` })));
-  yield [/^[A-Za-z0-9._:-]{1,128}$/.test(card.code), `${at}.code`, '1 to 128 letters a-z or A-Z, digits, dots, underscores, colons and hyphens'];
+  yield [/^[A-Za-z0-9._:-]{1,128}$/.test(card.code), `${at}.code`, '1 to 128 of the characters a-z, A-Z, 0-9, ., _, : and -'];
   yield [!cards.has(card.code), `${at}.code`, 'a code that no earlier offer or version uses'];
   yield [groups.length > 0, contents, 'a list with at least one entry'];
   yield* groups.flatMap((group, index): FieldRule[] => [
     [group.skus.length > 0, `${contents}[${index}].skus`, 'a list with at least one SKU'],
-    [isWhole(group.quantity) && group.quantity >= 1, `${contents}[${index}].quantity`, 'a whole number from 1'],
+    [isWhole(group.quantity) && group.quantity >= 1, `${contents}[${index}].quantity`, whole(1)],
   ]);
   yield [!(groups.reduce((sum, group) => sum + group.quantity, 0) > offer.maxUnits), contents, `entries with a total quantity up to ${offer.maxUnits}, the value of offer.maxUnits`];
   yield [card.permittedPurchaseModes.length > 0 && !card.permittedPurchaseModes.some(mode => !['one_time', 'subscription'].includes(mode)),
@@ -349,7 +350,7 @@ function* bundleRules(config: StoreConfig, at: string, card: NonNullable<StoreCo
     named.add(sku);
   }
   yield [card.fixtureTargetMinor === undefined || (isWhole(card.fixtureTargetMinor) && card.fixtureTargetMinor >= 1), `${at}.fixtureTargetMinor`,
-    'a whole amount in minor units from 1, or omitted'];
+    `${whole(1, 'amount in minor units')}, or omitted`];
   const versions = card.nativeVersions;
   if (versions === undefined) return;
   const withVersions = ` because ${at}.nativeVersions is set`;
@@ -360,7 +361,7 @@ function* bundleRules(config: StoreConfig, at: string, card: NonNullable<StoreCo
   yield [!config.features.acquisition, 'features.acquisition', `false${withVersions}`];
   yield [!config.quote.acquisition.enabled, 'quote.acquisition.enabled', `false${withVersions}`];
   yield* versions.flatMap((code, index): FieldRule[] => [
-    [typeof code === 'string' && /^[A-Za-z0-9._:-]{1,120}$/.test(code), `${at}.nativeVersions[${index}]`, '1 to 120 letters a-z or A-Z, digits, dots, underscores, colons and hyphens'],
+    [typeof code === 'string' && /^[A-Za-z0-9._:-]{1,120}$/.test(code), `${at}.nativeVersions[${index}]`, '1 to 120 of the characters a-z, A-Z, 0-9, ., _, : and -'],
     [!cards.has(code), `${at}.nativeVersions[${index}]`, 'a code that no earlier offer or version uses'],
     [versions.indexOf(code) === index, `${at}.nativeVersions[${index}]`, 'a version code that this list has not named yet'],
   ]);
@@ -411,7 +412,7 @@ export function assertConfig(config: StoreConfig): void {
   assertConfigurationId(config.id);
   requireFields('starter_configuration_invalid', demonstrationRules(config));
   requireFields('starter_theme_invalid', Object.entries(config.theme).map(([name, token]): FieldRule =>
-    [/^#[0-9a-f]{6}$/i.test(token), `theme.${name}`, 'a six-digit hex colour, such as #1a2b3c']));
+    [/^#[0-9a-f]{6}$/i.test(token), `theme.${name}`, '# followed by six of the characters 0-9, a-f and A-F, such as #1a2b3c']));
   requireFields('starter_offer_invalid', offerAmountRules(offer));
   requireFields('starter_units_above_representation', [[offer.maxUnits <= MAX_STARTER_OFFER_UNITS, 'offer.maxUnits', `a whole number from 1 to ${MAX_STARTER_OFFER_UNITS}`]]);
   requireFields('starter_offer_invalid', offerRangeRules(offer));
