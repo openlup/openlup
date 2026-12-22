@@ -114,6 +114,25 @@ Put the input and result types in `owned/operation-types.ts` as a
 forms. Startup refuses names outside `store.*` and collisions.
 Read `application.status` to see each mounted operation and its source file.
 
+If a missing action should block publication, list it in
+`owned/storefront-proof.json`. Add `"requiredOperations": ["store.packContents"]`
+inside `host`, keeping any existing client and command settings. List each
+essential `store.*` name once, independently of the mount. Omit the field
+or use an empty array to skip this check.
+
+Run `./lifecycle verify --json` to check the local registrations. For a
+nonempty list, verification imports the mount. Keep its imports free of
+side effects. Look in `storefront.flows[].proven.findings`. Restore missing
+entries in `owned/host-mount.ts`, repeat verification and restart the host.
+The default local verifier still reports unknown application readiness.
+
+Repeat the external fixture or PostgreSQL proof from a trusted runner with
+the same declaration and `--target-url`. Before admission, the gate requests
+`application.status` from that origin and checks the data mode, built clients
+and required bindings. A matching reply cannot rule out a replay. The
+registration check never calls the listed handlers. Test the action separately
+with a known SKU, an unknown SKU and unavailable data.
+
 Add a `fixtures` map to an operation to provide a scripted action result by
 state ID. The fixture host checks admission and input, then returns that
 state's answer. A missing answer returns

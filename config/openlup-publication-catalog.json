@@ -2854,6 +2854,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/application-status.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/cart-draft.ts",
       "class": "public-output"
     },

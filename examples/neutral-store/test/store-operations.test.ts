@@ -87,6 +87,37 @@ test('store operations use HTTP admission and see verified actor references and 
     { operation: 'store.proposal', declared: true, bound: true, checked: false, path: 'owned/host-mount.ts' });
 });
 
+test('a required pack operation distinguishes a matching SKU, missing data and a disconnected host', async t => {
+  const operation = {
+    name: 'store.packContents', admission: 'public',
+    parseInput: value => typeof value.sku === 'string' ? { sku: value.sku } : undefined,
+    async handler({ sku }) {
+      calls++;
+      if (sku !== 'JUN-60') return { ok: false, code: 'unknown_sku', status: 409 };
+      if (!dataAvailable) return { ok: false, code: 'pack_unavailable', status: 503 };
+      return { ok: true, value: { sku, count: 60 } };
+    },
+  } satisfies StoreOperation<{ sku: string }>;
+  let calls = 0, dataAvailable = true;
+  const connected = await host(t, [operation]);
+  const disconnected = await host(t, []);
+  const input = { sku: 'JUN-60' };
+  const expected = { status: 200, body: { ok: true, value: { sku: 'JUN-60', count: 60 } } };
+  assert.deepEqual(await connected.action(operation.name, input), expected);
+  assert.partialDeepStrictEqual(await connected.action(operation.name, { sku: 'unknown' }),
+    { status: 409, body: { ok: false, code: 'unknown_sku' } });
+  dataAvailable = false;
+  assert.partialDeepStrictEqual(await connected.action(operation.name, input),
+    { status: 503, body: { ok: false, code: 'pack_unavailable' } });
+  assert.equal((await disconnected.action('application.status', {})).status, 200);
+  assert.partialDeepStrictEqual(await disconnected.action(operation.name, input),
+    { status: 404, body: { ok: false, code: 'starter_operation_unknown' } });
+  assert.equal(calls, 3);
+  dataAvailable = true;
+  assert.deepEqual(await connected.action(operation.name, input), expected);
+  assert.equal(calls, 4);
+});
+
 test('startup refuses managed names, duplicate names and names outside the store namespace', () => {
   for (const [name, code] of [['checkout.create', 'starter_store_operation_collision'], ['store.proposal', 'starter_store_operation_collision'],
     ['proposal', 'starter_store_operation_namespace'], ['store.', 'starter_store_operation_namespace']] as const) {

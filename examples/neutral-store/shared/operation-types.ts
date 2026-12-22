@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { acquisitionTermsSchema } from '@openlup/platform/pricing/browser';
 import { quoteViewSchema, type QuoteView } from '@openlup/platform/storefront';
+import { statusWire } from './application-status.ts';
 import type { StoreOperationName } from './api.ts';
 import { isPurchaseSelection, isRecord, matchesExpectedTotal, unsupportedCartField, type PurchaseSelection } from './offer.ts';
 import { configuredLocales } from './locales.ts';
@@ -356,9 +357,6 @@ const accepted = z.object({ accepted: z.literal(true) });
 const verified = z.object({ expiresAt: date });
 const authOperatorInput = z.union([z.object({ token: challengeToken }), z.object({ token: z.never().optional(), email: emailAddress })]);
 const authOperatorResult = z.union([accepted.extend({ expiresAt: z.never().optional() }), verified.extend({ accepted: z.never().optional() })]);
-const statusWire = z.object({ artifact: z.literal('local-candidate'), installation: z.literal('unknown'), risk: z.literal('off'),
-  dataMode: z.enum(['preview', 'fixture', 'database']), clients: z.array(z.object({ name: id, digest: id })),
-  bindings: z.array(z.object({ operation: id, declared: z.literal(true), bound: z.boolean(), checked: z.literal(false), path: id.optional() })) });
 const recoveryStartWire = z.discriminatedUnion('recoverable', [
   z.object({ contractVersion: z.literal('commerce.checkout-recovery.v1'), recoverable: z.literal(true),
     token: id, mode: z.enum(['subscription_cycle', 'one_time_order']) }),
