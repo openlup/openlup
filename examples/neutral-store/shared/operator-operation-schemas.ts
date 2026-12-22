@@ -126,7 +126,8 @@ export const returnApproveInput = returnRejectInput.extend({ refundMode: z.enum(
 export const returnResult = returnLifecycleResult.extend({ status: z.enum(['requested', 'approved', 'rejected']) });
 export const paymentLinkInput = z.strictObject({ orderRef: guid, delivery: z.unknown(), locale });
 export const paymentLinkResult = adminCommerceOrderPaymentLinkResponseSchema.extend({ orderRef: guid });
-export const recoveryInput = z.strictObject({ customerRef: uuid, caseRef: uuid, locale: text });
+export const recoveryInput = z.strictObject({ customerRef: uuid, caseRef: uuid, locale: text,
+  renewal: z.strictObject({ operationId: uuid, subscriptionId: uuid, orderId: uuid, expectedAttempt: count }).optional() });
 export const recoveryResult = z.object({ state: z.literal('queued') });
 
 export function paymentLinkWire(input: Record<string, unknown>) {
@@ -340,6 +341,7 @@ export const recoveryPage = z.strictObject({
   pageTotals: z.array(recoveryAmount.extend({ count, oldestAgeSeconds: minor.nullable() })).max(100),
 });
 export const dunningListInput = z.strictObject({
+  supportFor: uuid.optional(),
   includeRecovery: z.boolean().optional(),
   includePayment: z.boolean().optional(),
   page: z.coerce.number().int().min(1).default(1),
@@ -357,6 +359,7 @@ export const dunningListResult = z.strictObject({
     attemptCount: minor.nullable(),
     automaticRetryLimit: count.optional(),
     retryEligible: z.boolean(),
+    support: z.strictObject({ caseRef: uuid, customerRef: uuid, link: z.enum(['eligible', 'existing', 'review']) }).optional(),
     originalPayment: z.strictObject({ orderId: uuid, amountMinor: minor, currency: bounded(3) }).optional(),
     updatedAt: date,
   })),

@@ -14,9 +14,9 @@ export const customerSupportInput = z.discriminatedUnion('action', [
 // Position after the last row of a page: pending first, then newest first.
 export const supportCursor = z.strictObject({ decided: z.boolean(), requestedAt: z.iso.datetime(), requestId: z.uuid() });
 export const operatorSupportInput = z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('list'), requestId: z.uuid().optional(), after: supportCursor.optional() }),
-  z.strictObject({ action: z.literal('forwarded'), requestId: z.uuid(), suggestedAt: suggestedAt.optional() }),
-  z.strictObject({ action: z.literal('declined'), requestId: z.uuid() }),
+  z.strictObject({ action: z.literal('list'), dateFor: z.uuid().optional(), requestId: z.uuid().optional(), after: supportCursor.optional() }),
+  z.strictObject({ action: z.literal('forwarded'), dateFor: z.uuid().optional(), requestId: z.uuid(), suggestedAt: suggestedAt.optional() }),
+  z.strictObject({ action: z.literal('declined'), dateFor: z.uuid().optional(), requestId: z.uuid() }),
 ]);
 const receipt = z.strictObject({
   requestId: z.uuid(), requestedAt: z.iso.datetime(), status: z.enum(['pending', 'forwarded', 'declined']),

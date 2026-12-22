@@ -83,3 +83,26 @@ test('only a forwarded date request carries a suggestion and its slide requires 
   assert.ok(lifecycleInput.safeParse(reviewed).success);
   assert.ok(!lifecycleInput.safeParse({ ...reviewed, action: 'skip' }).success);
 });
+
+test('agreement review keeps the same date scope on reads and decisions, without buyer consent', async () => {
+  const { operatorSupportInput } = await import('../shared/support.ts');
+  const dateFor = '12345678-1234-4567-89ab-123456789abc', requestId = '11111111-1111-4111-8111-111111111111';
+  for (const action of ['list', 'declined', 'forwarded']) {
+    assert.ok(operatorSupportInput.safeParse({ action, dateFor, requestId }).success);
+    assert.ok(!operatorSupportInput.safeParse({ action, dateFor, requestId, confirmed: true }).success);
+  }
+  assert.ok(!operatorSupportInput.safeParse({ action: 'list', dateFor: 'all' }).success);
+});
+
+test('a scoped recovery link requires the order, agreement and attempt that the operator reviewed', async () => {
+  const { dunningListInput, recoveryInput } = await import('../shared/operator-operation-schemas.ts');
+  const id = '12345678-1234-4567-89ab-123456789abc';
+  assert.ok(dunningListInput.safeParse({ supportFor: id }).success);
+  const legacy = { customerRef: id, caseRef: id, locale: 'en' };
+  const renewal = { operationId: id, subscriptionId: id, orderId: id, expectedAttempt: 1 };
+  assert.ok(recoveryInput.safeParse(legacy).success);
+  assert.ok(recoveryInput.safeParse({ ...legacy, renewal }).success);
+  for (const field of Object.keys(renewal)) {
+    assert.ok(!recoveryInput.safeParse({ ...legacy, renewal: { ...renewal, [field]: undefined } }).success);
+  }
+});

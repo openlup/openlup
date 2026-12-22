@@ -162,8 +162,9 @@ one shipment**. Choose the topic and keep the request ID. The request names
 one agreement and its scheduled date. It contains no new address or payment
 details. For an already paid order, start an address request from that order.
 
-In the staff support queue, find the request ID and verify the agreement
-and scheduled date. Decline the request or record a handoff while the
+For a date request, open **Customers** and choose **Shipment date requests**
+on the buyer's matching agreement. For other topics use the
+[full support queue](support.md#review-a-request). Verify the scheduled date. Decline the request or record a handoff while the
 shipment is still eligible. A handoff makes no change to products, dates,
 money or addresses. If the cycle has moved, review the new shipment with
 the buyer. Never use an agreement-wide edit to promise a one-off exception.
