@@ -2748,9 +2748,10 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
   };
   const direct = async (input: { renewal?: boolean; now?: () => string } = {}) => {
     const { runScheduledRenewal } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/scheduled-renewal.ts')).href);
+    const { createPrivateCapture } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/private-capture.ts')).href);
     const url = new URL(runtimeUrl); url.password = 'synthetic-conformance';
     return runScheduledRenewal(url.toString(), input.renewal === false ? { ...config, renewal: { ...config.renewal, enabled: false } } : config,
-      { diagnostics: true, ...(input.now ? { now: input.now } : {}) });
+      { diagnostics: true, capture: createPrivateCapture(join(app, '.context/captured-messages')), ...(input.now ? { now: input.now } : {}) });
   };
   const nothing = { posted: 0, unposted: [] };
   const commitStarted = async (from: number) => {
