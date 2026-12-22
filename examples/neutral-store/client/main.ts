@@ -80,6 +80,8 @@ async function start(): Promise<void> {
     ? bindAccountCart(cart, () => {
       if (['cart', 'checkout', 'builder', 'product', 'catalog', 'home'].includes(resolveRoute(location.pathname, config.market).key)) render(false);
     }) : undefined;
+  const required = config.purchase.deliveryAlignment;
+  const saleRoutes = ['home', 'catalog', 'product', 'cart', 'builder', 'checkout'];
   let catalogueSettled = false;
   // The page on screen's disposers: every render runs them before it builds the next page and replaces the content.
   const disposers: Array<() => void> = [];
@@ -102,11 +104,19 @@ async function start(): Promise<void> {
     captureRecoveryEntry();
     const route = resolveRoute(location.pathname, config.market);
     const locale = route.locale;
+    const sale = saleRoutes.includes(route.key);
+    if (required && focus && sale && catalogueSettled) {
+      catalogueSettled = false;
+      catalogueError = undefined;
+      products = undefined;
+      loadCatalogue();
+    }
     let active = true;
     if (accountCart) disposers.push(() => { active = false; });
     const context: PageContext = {
       config, locale, route, query: new URLSearchParams(location.search), fragments,
-      catalogueProducts: products ?? (catalogueError ? [] : config.offer.products), ...(catalogueError ? { catalogueError } : {}), catalogueSettled,
+      catalogueProducts: required && !sale ? config.offer.products
+        : products ?? (catalogueError || required ? [] : config.offer.products), ...(catalogueError ? { catalogueError } : {}), catalogueSettled,
       t: key => copy[locale][key],
       money: amount => new Intl.NumberFormat(locale, {
         style: 'currency', currency: config.market.currency,
@@ -120,7 +130,7 @@ async function start(): Promise<void> {
     document.documentElement.lang = locale;
     let content: HTMLElement;
     try {
-      content = pages[route.key](context);
+      content = required && sale && !catalogueSettled ? el('p', { role: 'status' }, context.t('loading')) : pages[route.key](context);
       if (['invoices', 'classicEdit', 'sizedEdit'].includes(route.key)) {
         context.onDispose(watchAccountSession(() => content.isConnected));
       }
@@ -161,25 +171,28 @@ async function start(): Promise<void> {
   window.addEventListener('beforeunload', () => cart.close());
   renderReady = true;
   render(false);
-  void settleCatalogueRequest(storefrontCatalogue, result => {
-    if (result.ok) {
-      products = result.products;
-      cart.reconcile();
-    } else if (result.code !== 'host_binding_required') {
-      catalogueError = result.code;
-    } else {
-      products = config.offer.products;
-      cart.reconcile();
-    }
-  }).then(failure => {
-    // Every outcome settles the catalogue, so a waiting selection entry is decided at most one action timeout later.
-    // A request that rejects or an answer that cannot be applied is unavailable, never the configured products.
-    if (failure) catalogueError = failure;
-    catalogueSettled = true;
-    const routeKey = resolveRoute(location.pathname, config.market).key;
-    if (['home', 'catalog', 'product', 'cart', 'builder'].includes(routeKey)
-      || (routeKey === 'checkout' && root?.querySelector('form') === null)) render(false);
-  }).catch(() => { /* Render boundary handles route failures; avoid unhandled rejection. */ });
+  loadCatalogue();
+  function loadCatalogue() {
+    void settleCatalogueRequest(storefrontCatalogue, result => {
+      if (result.ok) {
+        products = result.products;
+        cart.reconcile();
+      } else if (required || result.code !== 'host_binding_required') {
+        catalogueError = result.code;
+      } else {
+        products = config.offer.products;
+        cart.reconcile();
+      }
+    }).then(failure => {
+      // Every outcome settles the catalogue, so a waiting selection entry is decided at most one action timeout later.
+      // A request that rejects or an answer that cannot be applied is unavailable, never the configured products.
+      if (failure) { catalogueError = failure; if (required) products = undefined; }
+      catalogueSettled = true;
+      const routeKey = resolveRoute(location.pathname, config.market).key;
+      if (['home', 'catalog', 'product', 'cart', 'builder'].includes(routeKey)
+        || (routeKey === 'checkout' && root?.querySelector('form') === null)) render(false);
+    }).catch(() => { /* Render boundary handles route failures; avoid unhandled rejection. */ });
+  }
 }
 
 function renderErrorFallback(locale: keyof typeof copy, code: string, homeHref?: string): HTMLElement {

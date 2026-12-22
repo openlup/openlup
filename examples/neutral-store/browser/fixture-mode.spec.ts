@@ -1211,6 +1211,103 @@ test.describe(() => {
     }
   }
 
+  test('sale eligibility preserves reloaded drafts until explicit conversion in both clients', async ({ browser }) => {
+    await withOwnedPreview(async ownedOrigin => {
+      for (const address of [origin, ownedOrigin]) {
+        const page = await browser.newPage();
+        try {
+          const store = structuredClone(config), product = store.offer.products[0]!;
+          store.purchase.deliveryAlignment = 'auto_align';
+          store.offer.purchaseSelectionVersion = 2;
+          store.quote.acquisition.enabled = store.features.acquisition = false;
+          store.offer.bundleOffers = [{ code: 'BOX', title: { en: 'Set', pl: 'Zestaw' },
+            permittedPurchaseModes: ['one_time', 'subscription'], contents: [{ sku: product.sku, quantity: store.offer.minUnits }] }];
+          const key = `neutral-store:cart:v1:${store.id}`;
+          const bundle = { schemaVersion: 2, configuration: store.id,
+            lines: [{ lineKey: 'saved', bundle: { code: 'BOX' }, mode: 'subscription', quantity: 1 }],
+            subscription: { offerVersion: 'classic', cadenceDays: store.offer.defaultCadenceDays } };
+          const single = { schemaVersion: 1, configuration: store.id, mode: 'subscription',
+            cadenceDays: store.offer.defaultCadenceDays, lines: [{ sku: product.sku, quantity: store.offer.minUnits }] };
+          const read = () => page.evaluate(k => JSON.parse(localStorage.getItem(k) ?? 'null'), key);
+          await page.route('**/api/config', route => route.fulfill({ json: { config: store } }));
+          let release!: () => void;
+          const gate = new Promise<void>(resolve => { release = resolve; });
+          let state = 'one_time', quotes = 0;
+          await page.route('**/api/actions/storefront.catalogue', async route => {
+            await gate;
+            const products = state === 'empty' ? [] : [{ ...product, permittedPurchaseModes: [state] }];
+            await route.fulfill({ json: state === 'failed' ? { ok: false, code: 'host_binding_required' } : { ok: true, value: { products } } });
+          });
+          await page.route('**/api/actions/offer.validate', route => {
+            quotes++;
+            return route.fulfill({ json: { ok: false, code: 'purchase_mode_unavailable' } });
+          });
+          await page.addInitScript(({ key, bundle }) => {
+            if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify(bundle));
+          }, { key, bundle });
+          await page.goto(address + routes.cart.en);
+          await expect(page.getByText('Loading…', { exact: true }).first()).toBeVisible();
+          const recurrence = page.locator('option[value="subscription"], [data-line-cadence], [data-plan-cadence], [data-add-alternate]');
+          await expect(recurrence).toHaveCount(0);
+          release();
+          const lineMode = page.locator('[data-line-mode]');
+          await expect(lineMode).toHaveValue('');
+          await page.reload();
+          await expect(lineMode).toHaveValue('');
+          await expect(recurrence).toHaveCount(0);
+          expect(await read()).toEqual(bundle);
+          expect(quotes).toBe(0);
+          await lineMode.selectOption('one_time');
+          await expect.poll(read).toEqual({ schemaVersion: 2, configuration: store.id, lines: [{ ...bundle.lines[0], mode: 'one_time' }] });
+          await expect(lineMode).toHaveValue('one_time');
+          await expect(recurrence).toHaveCount(0);
+          await page.evaluate(({ key, single }) => localStorage.setItem(key, JSON.stringify(single)), { key, single });
+          await page.goto(address + routes.builder.en);
+          await expect(page.locator('select[name="mode"]')).toHaveValue('');
+          await expect(page.locator('select[name="cadenceDays"]')).toBeHidden();
+          await expect(page.locator('option[value="subscription"]')).toHaveCount(0);
+          expect(await read()).toEqual(single);
+          await page.locator('select[name="mode"]').selectOption('one_time');
+          await expect(page.locator('select[name="mode"]')).toHaveValue('one_time');
+          expect(await read()).toEqual(single);
+          await page.goto(address + routes.cart.en);
+          const cartMode = page.locator('select[name="mode"]');
+          await expect(cartMode).toHaveValue('');
+          await expect(recurrence).toHaveCount(0);
+          expect(await read()).toEqual(single);
+          await cartMode.selectOption('one_time');
+          if (address === origin) await page.getByRole('button', { name: 'Update', exact: true }).click();
+          await expect.poll(read).toEqual({ ...single, mode: 'one_time', cadenceDays: null });
+          state = 'subscription';
+          await page.evaluate(({ key, bundle }) => localStorage.setItem(key, JSON.stringify(bundle)), { key, bundle });
+          await page.reload();
+          await expect(lineMode).toHaveValue('subscription');
+          await expect(page.locator('[data-plan-cadence]')).toBeVisible();
+          expect(await read()).toEqual(bundle);
+          state = 'one_time';
+          await page.locator('a[href="/products"]').first().click();
+          await expect(page.locator('[data-bundle-code="BOX"]')).toBeVisible();
+          await expect(recurrence).toHaveCount(0);
+          for (state of ['empty', 'failed']) {
+            store.offer.independentRenewals = true;
+            await page.evaluate(({ key, bundle }) => localStorage.setItem(key, JSON.stringify(bundle)), { key, bundle });
+            await page.goto(address + routes.cart.en);
+            await expect(lineMode).toBeDisabled();
+            await expect(recurrence).toHaveCount(0);
+            expect(await read()).toEqual(bundle);
+            await page.getByRole('button', { name: 'Remove', exact: true }).click();
+            await expect.poll(async () => (await read()).lines).toEqual([]);
+            await page.goto(address + routes.catalog.en);
+            await expect(page.locator('main h1').first()).toBeVisible();
+            await expect(page.locator('[data-bundle-code], .product-card')).toHaveCount(0);
+          }
+          await page.goto(address + routes.account.en);
+          await expect(page.getByRole('link', { name: 'Sign in', exact: true }).last()).toBeVisible();
+        } finally { await page.close(); }
+      }
+    });
+  });
+
   test('owned account reloads the requested order and discards a late response across sessions', async ({ page }) => {
     await withOwnedPreview(async base => {
       const id = '44444444-4444-4444-8444-444444444444';

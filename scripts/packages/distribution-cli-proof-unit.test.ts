@@ -620,7 +620,9 @@ it("selects the greatest numeric stable tagged release visible in the complete n
   expect(() => previousPublishedSet("latest", tags, [visible])).toThrow("upgrade_pair_invalid");
 });
 
-const checkoutAssets = ["shared/checkout-review.ts", "shared/rosca-disclosure.ts", "templates/owned-client/unit/src/checkout.tsx"];
+const checkoutAssets = ["shared/checkout-review.ts", "shared/rosca-disclosure.ts", "templates/owned-client/unit/src/checkout.tsx",
+  "shared/cart-draft.ts", "templates/owned-client/unit/src/main.tsx", "templates/owned-client/unit/src/storefront-views.tsx",
+  "templates/owned-client/unit/src/configurator.tsx", "templates/owned-client/unit/src/cart.tsx"];
 
 it("checks each managed checkout file present in the occupied upgrade target", () => {
   const loop = ts.findAncestor(guardedDecision("operation_map_installed"), ts.isForOfStatement);

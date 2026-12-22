@@ -389,12 +389,20 @@ async function renderOwnedSsrDocument(url: URL, path: string, html: string, orig
     }
   }
   if (!renderer) return undefined;
-  if (bindings.resolveBundleCards) activeConfig = await bindings.resolveBundleCards(activeConfig);
+  const required = activeConfig.purchase.deliveryAlignment;
+  if (!required && bindings.resolveBundleCards) activeConfig = await bindings.resolveBundleCards(activeConfig);
   let catalogueProducts: readonly StarterCatalogueItem[] = activeConfig.offer.products, catalogueError: string | null = null;
-  if (bindings.resolveCatalogue) {
-    const resolved = await bindings.resolveCatalogue(activeConfig);
-    if (resolved.ok) catalogueProducts = resolved.value.products; else catalogueError = 'applicationUnavailable';
+  const read = required ? bindings.resolveSaleCatalogue : bindings.resolveCatalogue;
+  if (read || required) {
+    const resolved = await read?.(activeConfig);
+    if (resolved?.ok) catalogueProducts = resolved.value.products;
+    else {
+      catalogueError = 'applicationUnavailable';
+      if (required) catalogueProducts = [];
+    }
   }
+  // Restrict the native candidates before the selected card receives its server evidence.
+  if (required && bindings.resolveBundleCards) activeConfig = await bindings.resolveBundleCards(activeConfig, catalogueProducts);
   const offersBySku = route.key === 'home' || route.key === 'catalog' || route.key === 'product' || route.key === 'returns' || route.key === 'terms'
     ? buildSsrOffersBySku(activeConfig, origin, path, catalogueProducts) : {};
   const rendered = renderer({ url: `${url.pathname}${url.search}`, origin, config: activeConfig, catalogueProducts, catalogueError, offersBySku });

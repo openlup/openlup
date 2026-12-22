@@ -161,10 +161,27 @@ export function composeCatalogueStorefront(defaultTransactions: Transactions, re
         ...(revisions.size && { recurringRevisions: Object.fromEntries(revisions) }) };
     } catch (cause) { return failure('starter_catalogue_read_unavailable', readFix, cause); }
   }
+  // The shell, editors and order continuations still need the complete product identities.
+  async function resolveSaleCatalogue(config: StoreConfig) {
+    const result = await resolveCatalogue(config);
+    if (!result.ok || !config.purchase.deliveryAlignment) return result;
+    try {
+      const { rows } = await defaultTransactions.run(db =>
+        db.query('SELECT public.subscription_delivery_alignment_get_mode() AS mode'));
+      if (rows[0]?.mode === 'auto_align') return result;
+      const products = result.value.products.flatMap(product => {
+        if (!product.permittedPurchaseModes.includes('one_time')) return [];
+        const single = { ...product, permittedPurchaseModes: ['one_time' as const] };
+        delete single.recurring;
+        return [single];
+      });
+      return { ok: true as const, value: { products } };
+    } catch (cause) { return failure('starter_catalogue_read_unavailable', readFix, cause); }
+  }
   const action: ActionBinding = async (input, context) => {
     if (!accountSchemas.storefrontCatalogueInput.safeParse(input).success) return { ok: false, code: 'starter_input_invalid' };
-    const result = await resolveCatalogue(context.config);
+    const result = await resolveSaleCatalogue(context.config);
     return result.ok ? { ok: true, value: result.value } : result;
   };
-  return { resolveCatalogue, action };
+  return { resolveCatalogue, resolveSaleCatalogue, action };
 }

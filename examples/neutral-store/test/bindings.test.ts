@@ -2230,3 +2230,43 @@ test('communications outbox is read-only even for older operator clients', async
   assert.equal(query.mock.callCount(), 1);
   assert.match(String(Array.from(query.mock.calls[0]!.arguments)[0]), /^\s*SELECT /);
 });
+
+test('sale eligibility can be empty without invalidating the shell or changing editor products', async () => {
+  const store = structuredClone(config);
+  let mode = 'protect', reads = 0;
+  const catalogue = composeCatalogueStorefront({ async run(work) {
+    return work({ async query(sql) {
+      if (sql.includes('subscription_delivery_alignment_get_mode')) {
+        reads++;
+        if (mode === 'failed') throw new Error('test failure');
+        return { rows: mode ? [{ mode }] : [] };
+      }
+      assert.match(sql, /FROM public\.catalog_skus/u);
+      return { rows: [{ count: 0 }] };
+    } });
+  } }, legacyCataloguePage);
+  const sale = () => catalogue.action({}, { ...context, config: store });
+  const original = { ok: true, value: { products: store.offer.products } };
+  assert.deepEqual(await sale(), original);
+  assert.equal(reads, 0);
+  store.purchase.deliveryAlignment = 'auto_align';
+  const products = store.offer.products.map(item => ({ ...item, permittedPurchaseModes: ['subscription' as const] }));
+  store.offer.products = products;
+  assertConfig(store);
+  assert.deepEqual(await sale(), { ok: true, value: { products: [] } });
+  assert.equal(reads, 1);
+  assert.deepEqual(await catalogue.resolveCatalogue(store), { ok: true, value: { products } });
+  assert.equal(reads, 1);
+  assertConfig(store);
+  store.offer.products = [config.offer.products[0]!, ...products.slice(1)];
+  for (mode of ['off', '', 'protect']) {
+    const expected = { ok: true, value: { products: [{ ...store.offer.products[0], permittedPurchaseModes: ['one_time'] }] } };
+    assert.deepEqual(await sale(), expected);
+    assert.deepEqual(await catalogue.resolveSaleCatalogue(store), expected);
+  }
+  mode = 'auto_align';
+  assert.deepEqual(await sale(), { ok: true, value: { products: store.offer.products } });
+  mode = 'failed';
+  assert.equal((await sale()).ok, false);
+  assertConfig(store);
+});

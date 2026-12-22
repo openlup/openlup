@@ -46,7 +46,7 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
   // Only an explicitly unbound store uses its configured products.
   let catalogue = initialSsr;
   let loadingCatalogue = false;
-  const offersBySku = initialSsr?.offersBySku;
+  const required = config.purchase.deliveryAlignment;
   const knownOwned = (path: string) => {
     const route = resolveRoute(path, config.market);
     if (['home', 'catalog', 'product', 'account', 'auth', 'callback', 'repair', 'returns', 'terms'].includes(route.key)) return true;
@@ -71,18 +71,22 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
       path === routes.cart[item] || path === routes.builder[item] || path === routes.completion[item]
       || path === routes.checkout[item] || path === `${routes.checkout[item]}/status`) ?? route.locale;
     document.documentElement.lang = locale;
-    if (!catalogue?.catalogueProducts && ['home', 'catalog', 'product', 'cart', 'builder', 'checkout'].includes(route.key)) {
+    const sale = ['home', 'catalog', 'product', 'cart', 'builder', 'checkout'].includes(route.key);
+    if (sale && !catalogue?.catalogueProducts) {
+      if (required) mount(<><StoreHeader config={config} locale={locale} /><p role="status">{isPolish(locale) ? 'Ładowanie…' : 'Loading…'}</p></>, false);
       if (!loadingCatalogue) {
         loadingCatalogue = true;
-        void storefrontCatalogue().then(result => {
+        void storefrontCatalogue().catch(() => ({ ok: false as const, code: 'starter_catalogue_unavailable' })).then(result => {
+          loadingCatalogue = false;
           catalogue = result.ok ? { catalogueProducts: result.products }
-            : result.code === 'host_binding_required' ? { catalogueProducts: config.offer.products }
+            : !required && result.code === 'host_binding_required' ? { catalogueProducts: config.offer.products }
             : { catalogueProducts: [], catalogueError: result.code };
           render(false);
         });
       }
       return;
     }
+    const offersBySku = catalogue?.offersBySku;
     const catalogueError = catalogue?.catalogueError ?? null;
     const products = catalogueError ? [] : catalogue?.catalogueProducts ?? [];
     const header = <StoreHeader config={config} locale={locale} />;
@@ -156,6 +160,7 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
       location.assign(url.href);
       return;
     }
+    if (required) catalogue = null;
     history.pushState(null, '', url.pathname + url.search + url.hash);
     captureCompletionEntry();
     captureRecoveryEntry();
@@ -172,6 +177,6 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
     event.preventDefault();
     navigate(url.pathname + url.search + url.hash);
   });
-  window.addEventListener('popstate', () => { captureRecoveryEntry(); render(false); });
+  window.addEventListener('popstate', () => { if (required) catalogue = null; captureRecoveryEntry(); render(false); });
   render(true);
 }).catch(() => createRoot(mountNode).render(<main><p role="alert">Store configuration is unavailable. Try reloading this page.</p></main>));

@@ -25,7 +25,8 @@ export function matchesAdmittedBox(card: BundleCard, line: { lineKey: string; qu
 
 /** Select the version independently of eligibility. Losing a price must never expose an older box. */
 export async function resolveBundleCards(db: PgQueryExecutor, config: StoreConfig, atTime = new Date().toISOString(),
-  subscriptionOffers?: CheckoutBundleOffer[], reviewedTarget?: BoxTarget): Promise<StoreConfig> {
+  subscriptionOffers?: CheckoutBundleOffer[], reviewedTarget?: BoxTarget,
+  products = config.offer.products): Promise<StoreConfig> {
   const { offer, market } = config;
   const cards = offer.bundleOffers ?? [];
   const codes = cards.flatMap(card => card.nativeVersions ?? []);
@@ -57,7 +58,7 @@ export async function resolveBundleCards(db: PgQueryExecutor, config: StoreConfi
         && item.components.every(part => {
           const price = prices.get(part.sku);
           return part.unitPriceMinor === (item.mode === 'one_time' ? price?.oneTimeMinor : price?.subscriptionMinor)
-            && offer.products.some(product => product.sku === part.sku && product.permittedPurchaseModes.includes(item.mode));
+            && products.some(product => product.sku === part.sku && product.permittedPurchaseModes.includes(item.mode));
         }));
       const current = candidates[0];
       if (!current?.choice || current.choice.groups.reduce((sum, group) => sum + group.quantity, 0) > offer.maxUnits) return [];

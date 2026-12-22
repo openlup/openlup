@@ -404,3 +404,43 @@ test('a catalogue request that rejects, or whose answer cannot be applied, settl
   assert.equal(await settleCatalogueRequest(async () => ({ ok: true as const, products: [] }), () => { throw new Error('reconcile'); }),
     'starter_catalogue_unavailable');
 });
+
+test('sale eligibility checks the exact saved bundle and components before conversion or addition', () => {
+  const config = structuredClone(Object.values(configurations)[0]!);
+  config.purchase.deliveryAlignment = 'auto_align';
+  config.offer.purchaseSelectionVersion = 2;
+  config.quote.acquisition.enabled = false;
+  const [a, b] = config.offer.products;
+  const single = { ...a!, permittedPurchaseModes: ['one_time' as const] };
+  const recurring = { ...b!, permittedPurchaseModes: ['subscription' as const] };
+  const card = { code: 'FIRST', title: { en: 'Box', pl: 'Box' }, permittedPurchaseModes: ['one_time', 'subscription'] as const,
+    contents: [{ sku: a!.sku, quantity: 1 }] };
+  config.offer.bundleOffers = [card, { ...card, code: 'BOTH', contents: [...card.contents, { sku: b!.sku, quantity: 1 }] },
+    { ...card, code: 'CHOICE', contents: { groups: [{ quantity: 1, skus: [a!.sku, b!.sku] }], pricing: 'fixed' } }];
+  const saved = { lineKey: 'key', mode: 'subscription', quantity: 1, bundle: { code: 'FIRST' } } as const;
+  const products = [single, recurring];
+  const cart = withPlan(config, [saved], config.offer.defaultCadenceDays);
+  const stale = lineActions(config, cart, saved, undefined, products);
+  assert.equal(stale.stale, true);
+  assert.equal(stale.canAdd, false);
+  assert.equal(stale.add(), cart);
+  assert.equal(stale.canChange, true);
+  assert.deepEqual(stale.change().lines, [{ ...saved, mode: 'one_time' }]);
+  assert.deepEqual(cart.lines, [saved]);
+  for (const code of ['GONE', 'BOTH', 'CHOICE']) {
+    const actions = lineActions(config, cart, { ...saved, bundle: { code } }, single, products);
+    assert.equal(actions.stale, true);
+    assert.equal(actions.canChange, false);
+    assert.equal(actions.change(), cart);
+    assert.equal(actions.canAdd, false);
+  }
+  const picked = { ...saved, bundle: { code: 'CHOICE', choices: [{ sku: recurring.sku, quantity: 1 }] } };
+  assert.equal(lineActions(config, cart, picked, undefined, products).stale, false);
+  assert.equal(lineActions(config, cart, picked, undefined, []).stale, true);
+  const sku = { lineKey: 'key', mode: 'subscription' as const, sku: single.sku, quantity: 1 };
+  const blocked = lineActions(config, cart, sku, single, products);
+  assert.equal(blocked.stale, true);
+  assert.equal(blocked.canAdd, false);
+  assert.equal(blocked.canChange, true);
+  assert.equal(removeCartLine(config, cart, 'key').lines.length, 0);
+});
