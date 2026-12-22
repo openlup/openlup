@@ -1498,6 +1498,15 @@ For `starter_catalogue_media_invalid`, choose an existing file under
 `starter_catalogue_advanced_draft`, read the full draft in **Bundle
 administration** to preserve fields outside this form.
 
+For one tax-inclusive SKU, reopen the saved draft and choose **Check
+publication**. Verify the revision and approve **Release without sale**.
+Preview and confirm the initial gross price in minor units. Ask the warehouse
+to sync the same SKU. Check the available quantity and last observation,
+then choose **Save activation draft**. Check publication again, review
+the activation and approve that revision before choosing **Activate sale**.
+The panel checks a fresh one-time quote. Reopen the same draft after a lost
+response and repeat only the missing step.
+
 ### Publish a saved catalogue draft
 
 If you change an input, follow [Change a product rule](#change-a-product-rule)
@@ -1522,22 +1531,34 @@ UUID for each new request unless retrying a command.
    `{action: "approve", productId, candidateRef, candidateDigest, postStateDigest}`
    to `operator.catalogPublication`. Use the product ID and digests from
    preparation. Keep the decision receipt.
-3. Send `{action: "publish", productId, candidateRef, candidateDigest, expectedHead, changes: []}`
-   to the same operation with a distinct publication key. Keep the request body
-   and its key until you have the publication receipt. **Load draft example**
-   returns the release payload, which publishes a draft SKU. The example omits
-   `grossMass` and `logisticsRef`, so its description needs both before you build
-   a product for activation. For a product you intend to activate, supply a valid
-   `grossMass` and a nonempty `logisticsRef` on each SKU in the original description
-   before building both artifacts. The [product authoring recipe](../extend/catalogue-extension.md#author-a-product)
-   shows how to publish the release, set prices, then prepare, approve and publish
-   the activation.
+3. Send the reviewed publication to `operator.catalogPublication` with a
+   distinct key. Keep the request body and its key until you have the receipt.
+   Choose the body that matches the saved draft.
+
+   - For a release without sale or an advanced draft, send
+     `{action: "publish", productId, candidateRef, candidateDigest, expectedHead, changes: []}`.
+     Advanced drafts can include lifecycle assertions in `changes`. **Load
+     draft example** returns a release payload that omits `grossMass` and
+     `logisticsRef`. Supply both for each SKU before building the release and
+     activation as shown in the [product authoring recipe](../extend/catalogue-extension.md#author-a-product).
+   - For an activation saved by the single-SKU product form, send
+     `{action: "publish", productId, candidateRef, candidateDigest, expectedHead, changes: [{variantId, expectedRevision, state: "active"}], price: {priceListId, policyRevisionId, entryId, unitPriceMinor}}`.
+     Use `{action: "exact", head: expectedHead, cursor: null}` to read the
+     released SKU's `reference.skuId` and `reference.revision` for `variantId`
+     and `expectedRevision`. Read `priceListId` and `policy.revisionId` with
+     `{action: "price-target"}`. Use the latter as `policyRevisionId`. Review
+     `priceSetup.current` from `{action: "price-preview", variantId, priceListId}`
+     for the entry ID and gross amount. Publication checks this price and
+     fresh positive stock before committing. A refusal leaves the SKU off sale.
 4. If the response is lost, sign in and send
    `{action: "receipt", productId, commandKey}` with the original publication
    key in the body. Use a fresh transport header for the lookup. The authorized
    result is `found` with the full receipt or `absent`. Retry with the same
    issuing administrator, original publish body and original header key. A
    committed command returns the same receipt with `replayed: true`.
+   The starter checks `price` only when issuing the activation. It is outside
+   the native command fingerprint. Changing only that field on a replay
+   returns the original receipt and cannot change the price.
 5. Use `{action: "current", productId}` to read the current head. Send
    `{action: "exact", head, cursor: null}` with the receipt's head to get the
    product and SKU facts as issued. The example uses schema version 2.
@@ -1656,6 +1677,25 @@ Commerce row; deleting it clears that attribution and can make a human
 replay rechecks authority. A distributor or a roster row alone cannot authorize
 these administrator commands.
 
+For **Exceptions**, leave the store without an assignment roster if an
+external ticket system owns support cases. To use native assignments instead,
+have the database owner verify two distinct active administrators with the
+query above. Check the store configuration ID and substitute both principal
+UUIDs. This write enables native assignment for the selected store.
+
+```sql
+INSERT INTO public.support_assignment_roster (store_id, lead_id, supervisor_id)
+VALUES ('<configuration-id>', '<duty-lead-id>'::uuid, '<escalation-admin-id>'::uuid);
+```
+
+The native roster supports up to 200 active administrators. To change
+shifts, update the existing row's lead and escalation administrator IDs. Deleting and
+reinserting the row starts a new enrollment with separate assignment history.
+Schedule the **care** pass below. Verify the lead and UTC deadline before
+the first claim. For a lost reply, reopen the case and check the owner and
+history before acting again. See the support exceptions guide in the
+extracted application for transfer, acceptance and recovery steps.
+
 ## Run a bounded background pass
 
 From the application directory, load the recorded project name and set
@@ -1664,7 +1704,7 @@ From the application directory, load the recorded project name and set
 | Command | Work selected |
 | --- | --- |
 | `docker compose --project-name "$PROJECT" exec -T application ./lifecycle renewal --configuration "$CONFIGURATION"` | Drain receipts and post-purchase notices, then attempt a bounded sandbox renewal pass when enabled. |
-| `docker compose --project-name "$PROJECT" exec -T application ./lifecycle care --configuration "$CONFIGURATION"` | Run auto-resume, subscription notices and winback when care is enabled. |
+| `docker compose --project-name "$PROJECT" exec -T application ./lifecycle care --configuration "$CONFIGURATION"` | Check staffed exceptions. Run auto-resume, subscription notices and winback when care is enabled. |
 | `docker compose --project-name "$PROJECT" exec -T application ./lifecycle checkout-recovery --configuration "$CONFIGURATION"` | Reconcile reminders, enqueue eligible waves, expire checkouts and process reminders, initial declines, expiry and cancellation mail. |
 
 For a nondefault local port, add `--port "$OPENLUP_STARTER_PORT"` to `care`

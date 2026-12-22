@@ -951,6 +951,9 @@ before retrying an interrupted action.
    the Commerce row for hold attribution. Verify that the former session gets
    `operator_required`.
 
+For **Exceptions**, check the external ticket first. A store without ticket
+ownership can [configure a duty lead and hand off a case](support-exceptions.md#hand-off-a-case-without-an-external-ticket-system).
+
 **Settings** shows checkout availability for the storefront SKUs after holds
 and installed renewal protection. `operator.catalogStockList` reports the
 source key, last sync (`updatedAt`) and age in seconds at read time. A missing
@@ -1037,6 +1040,43 @@ and repeat the server quote. With the publication binding enabled, run
 `npm run catalogue:apply` to publish the catalogue. After Activation, this
 command only verifies live prices. To review and change a live base price,
 run `npm run catalogue:apply -- --reprice`.
+
+### Sell the saved SKU
+
+1. Reopen the product draft and choose **Check publication**. Check the
+   saved revision, size and warehouse reference. A human administrator must
+   choose **Approve saved revision**, then **Release without sale**. Saving
+   or releasing alone leaves the SKU unavailable.
+2. Enter the initial gross price in minor currency units. Choose **Preview
+   initial price**, check the amount, currency and price list, then
+   **Confirm initial price**. If an entry already exists, read it back.
+   Never overwrite a different entry to resume setup.
+3. Check the warehouse source, last sync time and available quantity for this
+   SKU. Have the warehouse operator sync the exact code if stock is missing,
+   stale or zero. The form cannot create inventory.
+4. Choose **Save activation draft**, then **Check publication** and
+   **Review activation**. Check the price and the previous publication.
+   The administrator approves the saved revision again before choosing
+   **Activate sale**. Verify the one-time quote and open the product in
+   the storefront. Checkout checks availability again at purchase.
+
+After an interruption, reopen the same draft ID and choose **Check
+publication**. The panel checks the publication head, issued SKU, price
+and current stock. A missing receipt in a different administrator's session
+does not prove a publish failed. For `head_conflict` or
+`publication_draft_advanced`, compare the latest revision and obtain a fresh
+decision. For `expected_state_mismatch`, have the price owner verify the
+current entry and policy first.
+
+The host recognizes this activation from the saved product form. Before
+committing it checks the exact released SKU, the reviewed gross price and
+policy, and fresh stock available for new purchases. These checks do not
+reserve stock. Advanced drafts use their own publication workflow.
+
+When retrying a lost reply through the API, use the same administrator,
+publication key and request body. The price is a condition for issuing the
+activation. Changing only the price on a retry of an issued command returns
+the original receipt and leaves the price unchanged.
 
 ## Acquisition location choices
 

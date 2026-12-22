@@ -132,16 +132,18 @@ export const productFields = z.strictObject({
   taxClass: z.null(), mediaRef: singleLine(240), name: localizedName, variant: localizedName,
 });
 const formInput = z.strictObject({ action: z.literal('form'), draftId: id.optional(), locale });
+const activationDraft = z.strictObject({ action: z.literal('activation'), draftId: id, expectedRevision: revision, locale });
 const buildInput = z.strictObject({ action: z.literal('build'), type, fields: productFields, locale });
 const formResult = z.strictObject({ type, units: z.array(namespacedKey).nonempty(), sizes: z.array(text.min(1)).nonempty(),
-  saved: z.strictObject({ draftId: id, revision, status: z.enum(['open', 'abandoned']), fields: productFields }).nullable() });
+  saved: z.strictObject({ draftId: id, revision, status: z.enum(['open', 'abandoned']), fields: productFields,
+    productId: uuid, variantId: uuid, stage: z.enum(['release', 'activate']) }).nullable() });
 export type ProductForm = z.output<typeof formResult>;
 export type ProductFields = z.output<typeof productFields>;
 // The native draft parser checks the authoritative V1–V4 grammar after the
 // authorized placeholder lookup. The JSON payload here retains its original bytes.
 export const draftInput = z.union([
   z.strictObject({ action: z.undefined().optional(), locale }),
-  z.strictObject({ action: z.literal('example'), locale }), draftGet, prepareInput, draftCommand, formInput, buildInput,
+  z.strictObject({ action: z.literal('example'), locale }), draftGet, prepareInput, draftCommand, formInput, buildInput, activationDraft,
 ]);
 
 const product = z.object({ id, type, slug: code.optional(), primarySkuId: id.optional(), dimensions: z.array(dimensions).max(16),
@@ -244,6 +246,7 @@ export const draftWire = (input: Record<string, unknown>, context?: ReceiptConte
         && (request.data.revision === undefined || record.revision === request.data.revision)), { path: ['record'] }) : z.never();
     }
     case 'form': return formResult.refine(({ saved }) => saved?.draftId === input.draftId);
+    case 'activation': return payloadV4;
     case 'build': {
       const request = buildInput.safeParse(input);
       if (!request.success) return z.never();
@@ -281,6 +284,7 @@ const publicationCommand = { productId: uuid, candidateRef: text.max(200), candi
 export const publishInput = z.discriminatedUnion('action', [
   z.strictObject({ ...publicationCommand, action: z.literal('approve'), reason: publicationReason.optional(), postStateDigest: digest, locale }),
   z.strictObject({ ...publicationCommand, action: z.literal('publish'), expectedHead: head.nullable(), locale,
+    price: z.strictObject({ priceListId: id, policyRevisionId: id, entryId: id, unitPriceMinor: revision }).optional(),
     changes: z.array(z.strictObject({ variantId: uuid, expectedRevision: revision, state: z.enum(['active', 'withdrawn']) })).max(10_000) }),
 ]);
 const exactReadInput = z.strictObject({ action: z.literal('exact'), head, cursor: nextCursor.optional(), locale });

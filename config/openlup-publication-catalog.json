@@ -2002,6 +2002,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client/pages/product-sale.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/pages/sized-editor.ts",
       "class": "public-output"
     },
@@ -2379,6 +2383,10 @@
     },
     {
       "path": "examples/neutral-store/host/subscription-editors.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/support-assignments.ts",
       "class": "public-output"
     },
     {

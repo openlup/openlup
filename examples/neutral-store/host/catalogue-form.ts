@@ -16,25 +16,32 @@ function declaration({ key, version, dimensions, units, netContentUnits }: Catal
   return { type: { key, version }, sizes: size.values, units: choices.map(row => row.code) };
 }
 
-function release(definition: CatalogProductTypeDefinition, fields: ProductFields, revisionDigest: string) {
+function buildStage(definition: CatalogProductTypeDefinition, fields: ProductFields, revisionDigest: string, activate = false) {
   const { slug, sku: code, issuer, gtin, size, logisticsRef, grams, name, variant, mediaRef, taxClass } = fields;
   const unit = definition.units.find(row => row.code === fields.unit && row.integral);
   const form = declaration(definition);
   if (!form || !unit || !form.units.includes(unit.code) || !form.sizes.includes(size)
     || [name, variant].some(copy => Object.keys(copy).length !== market.locales.length || market.locales.some(key => !copy[key]))) return;
   const title = name[market.defaultLocale]!;
-  const { release } = buildCatalogReleaseDraftV3({ namespace: 'starter', type: form.type, slug, name: title,
+  const { release, activation } = buildCatalogReleaseDraftV3({ namespace: 'starter', type: form.type, slug, name: title,
     presentation: { title, shortName: name, mediaRef }, document: { variantName: variant },
-    skus: [{ code, title: variant[market.defaultLocale]!,
+    skus: [{ code, logisticsRef, title: variant[market.defaultLocale]!,
       options: { size: { kind: 'choice', value: size } }, attributes: { size },
       netContent: { dimension: unit.dimension, unit: unit.code, unscaled: fields.net, scale: 0 },
       grossMass: { dimension: 'mass', unit: 'openlup:g', unscaled: grams, scale: 0 },
       identifiers: [{ scheme: 'gs1:gtin', issuer, value: gtin, packagingLevel: 'unit' }],
       sell: { oneTime: true, subscription: false } }] });
-  const payload: CatalogDraftPayloadV4 = { ...release.payload, schemaVersion: 4 };
+  const payload: CatalogDraftPayloadV4 = { ...(activate ? activation : release).payload, schemaVersion: 4 };
   payload.product.taxClass = taxClass;
-  payload.skus[0]!.logisticsRef = logisticsRef;
-  payload.publication.operations.push({ op: 'set_sku_metadata', skuCode: code, logisticsRef });
+  if (activate) {
+    payload.publication.operations = payload.publication.operations.map(op => op.op === 'set_product_status'
+      ? { op: 'set_product_lifecycle', productSlug: slug, expectedState: 'draft', state: 'active',
+        children: [] }
+      : op.op === 'set_sku_status' ? { op: 'set_sku_lifecycle', skuCode: code, expectedState: 'draft', state: 'active' } : op);
+  } else {
+    payload.skus[0]!.logisticsRef = logisticsRef;
+    payload.publication.operations.push({ op: 'set_sku_metadata', skuCode: code, logisticsRef });
+  }
   payload.publication.evidence.media = [{ skuCode: code, mediaRef, assetRefs: [], revisionDigest }];
   return payload;
 }
@@ -57,12 +64,25 @@ export function readProductForm(definition: CatalogProductTypeDefinition, record
     if (!fields || !digest) return advanced;
     // Never rebuild an advanced draft from a partial projection.
     try {
-      const rebuilt = release(definition, fields, digest);
+      const rebuilt = buildStage(definition, fields, digest, product.sharedContent.catalogAction === 'revise');
       if (!rebuilt || canonicalCatalogDraftJson(payload) !== canonicalCatalogDraftJson(rebuilt)) return advanced;
     } catch { return advanced; }
-    saved = { draftId, revision, status, fields };
+    saved = { draftId, revision, status, fields, productId: product.id, variantId: sku!.id,
+      stage: product.sharedContent.catalogAction === 'revise' ? 'activate' : 'release' };
   }
   return { ok: true as const, value: { ...form, saved } };
+}
+
+export async function activationDraft(definition: CatalogProductTypeDefinition, record: PublicationDraftRecord) {
+  const form = readProductForm(definition, record);
+  if (!form.ok) return form;
+  const saved = form.value.saved;
+  if (!saved || saved.stage !== 'release' || saved.status !== 'open') return refused('catalog_revision_conflict');
+  const digest = await digestStarterMedia(saved.fields.mediaRef);
+  if (!digest || record.payload.schemaVersion !== 4 || digest !== record.payload.publication.evidence.media?.[0]?.revisionDigest)
+    return refused('starter_catalogue_media_invalid', 'mediaRef');
+  const value = buildStage(definition, saved.fields, digest, true);
+  return value ? { ok: true as const, value } : refused('starter_catalogue_declaration_required');
 }
 
 export async function buildProduct(definition: CatalogProductTypeDefinition, type: CatalogProductTypeRef,
@@ -71,7 +91,7 @@ export async function buildProduct(definition: CatalogProductTypeDefinition, typ
   const digest = await digestStarterMedia(fields.mediaRef);
   if (!digest) return refused(digest === null ? 'starter_catalogue_media_unavailable' : 'starter_catalogue_media_invalid', 'mediaRef');
   try {
-    const payload = release(definition, fields, digest);
+    const payload = buildStage(definition, fields, digest);
     if (!payload) return refused('starter_catalogue_declaration_required');
     try {
       const existing = await createPostgresCatalogSkuEnvelopeReadPort(executor).getSkuEnvelope({ kind: 'sku_code', skuCode: fields.sku });

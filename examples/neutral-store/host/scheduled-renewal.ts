@@ -1,3 +1,4 @@
+import { reconcileSupportAssignments } from './support-assignments.ts';
 import { findPackageJSON } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { createPostgresTransactionalDeliveryStore } from '@openlup/platform/communications';
@@ -412,7 +413,6 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
   publicOrigin?: string; now?: () => string; capture?: PrivateCapture; email?: StoreEmailOptions;
 } = {}) {
   assertSubscriptionCare(config.renewal.subscriptionCare);
-  if (!config.renewal.subscriptionCare.enabled) return { kind: 'refused' as const, code: 'disabled' };
   const pool = new pg.Pool({ connectionString, max: 4 });
   const receipts = createPostgresTransactionalDeliveryStore({ connectionString });
   const capture = options.capture ?? createPrivateCapture();
@@ -427,6 +427,13 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
     const role = (await pool.query(`SELECT session_user AS login,current_user AS role,rolsuper,rolbypassrls
       FROM pg_roles WHERE rolname=current_user`)).rows[0];
     if (role?.login !== 'starter_runtime' || role.role !== 'starter_runtime' || role.rolsuper !== false || role.rolbypassrls !== false) throw new Error('starter_runtime_connection_required');
+    // A broken handoff roster must not stop scheduled buyer notices.
+    const supportIssue = await reconcileSupportAssignments(pool, config.id, options.now?.())
+      .then(() => null, () => 'support_assignment_unavailable');
+    if (!config.renewal.subscriptionCare.enabled) {
+      if (supportIssue) throw new Error(supportIssue);
+      return { kind: 'refused' as const, code: 'disabled' };
+    }
     if (!await renewalLedgerReady(pool)) throw new Error('starter_care_installation_required');
     const metadata = findPackageJSON('@openlup/platform/subscriptions', import.meta.url);
     if (!metadata) throw new Error('starter_care_artifact_required');
@@ -446,7 +453,7 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
         },
       }, withSession, reconcileChanges: true, reconcileDeliverySchedule: true, dispatch: config.renewal.subscriptionCare.dispatch, recovered: config.renewal.subscriptionCare.recovered, notices: config.renewal.subscriptionCare.notices });
     const winback = createPostgresSubscriptionWinback({ withSession, bind: extra.bindWinback, delivery: extra.delivery });
-    return await withSession(async db => {
+    const outcome = await withSession(async db => {
       const name = `subscription-care:${config.id}`;
       if ((await db.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS acquired', [name])).rows[0]?.acquired !== true) return { kind: 'refused' as const, code: 'busy' };
       try {
@@ -472,5 +479,7 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
         }
       } finally { await db.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [name]); }
     });
+    if (supportIssue) throw new Error(supportIssue);
+    return outcome;
   } finally { await receipts.close(); await pool.end(); }
 }

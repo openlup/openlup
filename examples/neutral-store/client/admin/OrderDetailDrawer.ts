@@ -50,7 +50,9 @@ function OrderEvidence({ detail, locale }: { detail: OmsOrderDetailPayload; loca
       h('h4', null, pl ? 'Przesyłki od najnowszej' : 'Parcels, newest first'),
       h('ul', null, parcel(fulfillment.fulfillmentOrderId, fulfillment.status, fulfillment.trackingReferences),
         replacementChain?.supersededParcels.map(row => parcel(row.fulfillmentOrderId, row.status, row.trackingReferences))),
-      fulfillment.trackingTimeline.map((event, index) => h('p', { key: index }, event.occurredAt, ' · ', event.label))) : null,
+      fulfillment.trackingTimeline.map((event, index) => h('p', { key: index }, event.occurredAt, ' · ', event.label)))
+      : h('p', null, pl ? 'Brak przesyłki w tym zamówieniu. Status u przewoźnika jest nieznany.'
+        : 'No shipment recorded for this order. Carrier status is unknown.'),
     exceptionLink('order', detail.orderId, pl),
     h('a', { href: '?orderTools=' + detail.orderId + '#orders' }, pl ? 'Faktura i odzyskiwanie płatności' : 'Invoice and payment recovery'),
   );

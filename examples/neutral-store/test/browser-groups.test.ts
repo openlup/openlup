@@ -114,6 +114,9 @@ test('shift access runs with payment retry so the portal cancellations fit the c
   for (const locale of ['en', 'pl']) {
     const portal = titles.filter(title => title.includes(` ${locale}: portal `));
     const shift = portal.filter(title => title.includes('portal shift access '));
+    const transfer = portal.filter(title => title.includes('portal exception transfer '));
+    assert.equal(transfer.length, 1);
+    assert.deepEqual(groupsOf(transfer[0]!), [5]);
     const cancellations = portal.filter(title => title.includes(' cancellation '));
     assert.equal(shift.length, 1);
     assert.equal(cancellations.length, 2);

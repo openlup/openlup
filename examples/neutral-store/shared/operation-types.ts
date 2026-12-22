@@ -498,6 +498,7 @@ const declarations = [
   ['operator.reviewModerate', checkedAtBinding('operator', { input: intakeSchemas.reviewModerationInput, result: intakeSchemas.reviewResult, select: intakeSchemas.reviewModerationWire })],
   ['operator.partners', checked('operator', { input: operatorListInput, result: intakeSchemas.partnersResult })],
   ['operator.partnerTransition', checkedAtBinding('operator', { input: intakeSchemas.partnerTransitionInput, result: intakeSchemas.partnerTransitionResult, select: intakeSchemas.partnerTransitionWire })],
+  ['operator.exceptionsAssign', checked('operator', { input: operatorSchemas.exceptionAssignInput, result: operatorSchemas.exceptionAssignResult })],
   ['operator.exceptionsList', checked('operator', { input: operatorSchemas.exceptionsInput, result: operatorSchemas.exceptionsResult })],
   ['operator.omsListOrders', checked('operator', { input: operatorSchemas.omsListOrdersInput, result: operatorSchemas.omsListOrdersResult })],
   ['operator.omsGetOrderDetail', checked('operator', { input: operatorSchemas.omsGetOrderDetailInput, result: operatorSchemas.omsGetOrderDetailResult })],
