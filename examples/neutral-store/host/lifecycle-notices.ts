@@ -97,7 +97,7 @@ export function createLifecycleNoticeHost(input: {
   const origin = new URL(input.publicOrigin);
   if (origin.origin !== input.publicOrigin || origin.username || origin.password) throw new Error('starter_notice_origin_invalid');
 
-  async function authority(db: Executor, notice: NativeLifecycleNotice) {
+  async function authority(db: Executor, notice: NativeLifecycleNotice, missingCapture: boolean) {
     await db.query(`SELECT s.id FROM public.subscriptions s JOIN public.subscription_dunning_notifications n
       ON n.subscription_id=s.id WHERE n.id=$1::uuid FOR UPDATE OF s`, [notice.id]);
     await db.query(`SELECT obligation.id FROM public.subscription_retry_obligations obligation
@@ -137,9 +137,10 @@ export function createLifecycleNoticeHost(input: {
       || row.obligation_state === 'recovered' || row.notification_kind !== notice.kind) return fail();
     // Issuing a token revokes every prior link for the order. Under the case
     // lock, defer to a later operator notice even after it has been sent.
-    if ((notice.kind !== 'payment_recovery' && row.superseded) || row.route === 'manual' || row.pricing_mode === 'net_fixed') {
-      throw new ObsoleteCapture('starter_notice_capture_obsolete');
-    }
+    if (notice.kind !== 'payment_recovery' && row.superseded) throw new ObsoleteCapture('starter_notice_capture_obsolete');
+    // A reclaimed reminder without a capture can be retired above, never reconstructed.
+    if (missingCapture && Number(row.attempt_count) !== 1) return fail();
+    if (row.route === 'manual' || row.pricing_mode === 'net_fixed') throw new ObsoleteCapture('starter_notice_capture_obsolete');
     return row;
   }
   async function readToken(db: Executor, record: NoticeArtifactV1) {
@@ -253,20 +254,20 @@ export function createLifecycleNoticeHost(input: {
       if (upcoming && owner.eligible === false) throw new ObsoleteCapture('starter_notice_capture_obsolete');
       if (upcoming && owner.eligible !== true) return fail();
       const existing = await capture.read(notice.messageKey);
+      const needsToken = notice.source === 'dunning' && ['payment_failed', 'payment_expired', 'payment_recovery'].includes(notice.kind);
       if (existing === null) {
         // Recovery links queued by staff must retain the original buyer, locale
         // and route. Never reconstruct them for a test mailbox from a token alone.
         if (kind === 'payment_recovery' && input.email?.mode === 'test') return fail();
         if (await input.receipts.readReceipt(notice.messageKey)) return fail();
-        if (notice.source === 'dunning') {
+        if (notice.source === 'dunning' && !needsToken) {
           const claim = (await db.query(`SELECT attempt_count FROM public.subscription_dunning_notifications
             WHERE id=$1::uuid AND status='sending' AND lease_expires_at>clock_timestamp()`, [notice.id])).rows[0];
           if (Number(claim?.attempt_count) !== 1) return fail();
         }
       }
       let record = existing;
-      const needsToken = notice.source === 'dunning' && ['payment_failed', 'payment_expired', 'payment_recovery'].includes(notice.kind);
-      const current = needsToken ? await authority(db, notice) : null;
+      const current = needsToken ? await authority(db, notice, existing === null) : null;
       if (record && (record.kind !== kind || !sameId(record.noticeId, notice.id) || !sameId(record.subscriptionId, notice.subscriptionId)
         || !sameId(record.clientId, notice.clientId) || (!refreshable && record.recipient !== recipient.email)
         || !sameId(record.caseId, current ? String(current.case_id) : null)
@@ -282,7 +283,6 @@ export function createLifecycleNoticeHost(input: {
       if (!record || (refreshable && !priorEmail) || kind === 'payment_failed') {
         let token = record?.token ?? null, expiresAt = record?.expiresAt ?? null;
         if (needsToken && !record) {
-          if (Number(current?.attempt_count) !== 1) return fail();
           if (notice.kind === 'payment_recovery') {
             const path = new URL(String(current?.recovery_url_path), input.publicOrigin);
             token = path.searchParams.get('token');
