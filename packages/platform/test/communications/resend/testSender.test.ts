@@ -99,7 +99,7 @@ describe("the ready test sender", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it.each(["o'connor@example.test", "first.last+tag@mail.example.test"])("accepts the plain mailbox %s", async address => {
+  it.each(["o'connor@example.test", "first.last+tag@mail.example.test", "qa@example.xn--p1ai"])("accepts the plain mailbox %s", async address => {
     const request = accepted();
     await createTestEmailSender({ settings: { ...settings, OPENLUP_EMAIL_FROM: address, OPENLUP_EMAIL_TEST_RECIPIENT: address }, fetch: request })
       .sendTest({ ...message, to: address }, { ...decision, recipient: address, intendedRecipient: address });
