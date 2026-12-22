@@ -15106,6 +15106,10 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/fixtures/source-preview-release-fixture.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/fulfillment-stock-evidence-proof.ts",
       "class": "public-output"
     },
@@ -15531,6 +15535,14 @@
     },
     {
       "path": "scripts/packages/consumer-evidence.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/distribution-cli-proof-unit.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/distribution-cli-proof-upgrades.test.ts",
       "class": "public-output"
     },
     {
@@ -16075,6 +16087,14 @@
     },
     {
       "path": "scripts/site-routes.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/source-preview-release-forwards.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/source-preview-release-runtime.test.ts",
       "class": "public-output"
     },
     {
