@@ -695,6 +695,7 @@ export function runShardInvocations(
     let exitCode = 0;
     for (let index = 0; index < invocations.length; index += 1) {
       const invocation = invocations[index];
+      // Record durations only for the primary pass; quarantined files rerun with --retry=2 and would skew weights.
       const recordDurations = index === 0 && Boolean(durationReportPath);
       const childEnv = recordDurations ? env : (() => {
         const next = { ...env };
@@ -735,7 +736,9 @@ export function withLocalBinOnPath(env, rootDir = REPOSITORY_ROOT) {
 }
 
 async function main(argv = process.argv.slice(2)) {
-  if (argv.includes("--refresh-weights-median")) {
+  const separatorIndex = argv.indexOf("--");
+  const flagArgs = separatorIndex === -1 ? argv : argv.slice(0, separatorIndex);
+  if (flagArgs.includes("--refresh-weights-median")) {
     const options = parseRefreshMedianArgs(argv);
     const env = { ...processEnvironment };
     delete env.OPENLUP_VITEST_EXCLUDE_FILE;

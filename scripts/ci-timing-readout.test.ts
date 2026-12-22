@@ -55,6 +55,87 @@ describe("ci-timing-readout", () => {
     expect(classifyReuseHit(FIXTURE_RUNS[1])).toBe(true);
     expect(classifyReuseHit(FIXTURE_RUNS[2])).toBeNull();
     expect(classifyReuseHit({ reused: true, jobs: [] })).toBe(true);
+    expect(classifyReuseHit({ reused: false, jobs: [{ name: "reuse-gate", conclusion: "success" }] })).toBe(false);
+
+    // Real published-tree-ci.yml job shapes (typecheck never skips at job level on reuse).
+    expect(classifyReuseHit({
+      event: "merge_group",
+      conclusion: "success",
+      jobs: [
+        { name: "reuse-gate", conclusion: "success", startedAt: "2024-01-15T10:00:00Z", completedAt: "2024-01-15T10:00:10Z" },
+        { name: "scope-gate", conclusion: "success", startedAt: "2024-01-15T10:00:00Z", completedAt: "2024-01-15T10:00:15Z" },
+        { name: "typecheck", conclusion: "success", startedAt: "2024-01-15T10:00:10Z", completedAt: "2024-01-15T10:00:12Z" },
+        { name: "test-prep", conclusion: "skipped", startedAt: "2024-01-15T10:00:15Z", completedAt: "2024-01-15T10:00:15Z" },
+        { name: "test-full-shard", conclusion: "skipped", startedAt: "2024-01-15T10:00:15Z", completedAt: "2024-01-15T10:00:15Z" },
+      ],
+    })).toBe(true);
+    expect(classifyReuseHit({
+      event: "merge_group",
+      conclusion: "success",
+      jobs: [
+        { name: "reuse-gate", conclusion: "success", startedAt: "2024-01-15T10:00:00Z", completedAt: "2024-01-15T10:00:10Z" },
+        { name: "scope-gate", conclusion: "success", startedAt: "2024-01-15T10:00:00Z", completedAt: "2024-01-15T10:00:15Z" },
+        { name: "typecheck", conclusion: "success", startedAt: "2024-01-15T10:00:10Z", completedAt: "2024-01-15T10:02:00Z" },
+        { name: "test-prep", conclusion: "success", startedAt: "2024-01-15T10:00:15Z", completedAt: "2024-01-15T10:01:00Z" },
+        { name: "test-full-shard (1/10)", conclusion: "success", startedAt: "2024-01-15T10:01:00Z", completedAt: "2024-01-15T10:04:00Z" },
+      ],
+    })).toBe(false);
+    expect(classifyReuseHit({
+      event: "merge_group",
+      conclusion: "failure",
+      jobs: [
+        { name: "reuse-gate", conclusion: "success", startedAt: "2024-01-15T10:00:00Z", completedAt: "2024-01-15T10:00:10Z" },
+        { name: "scope-gate", conclusion: "success", startedAt: "2024-01-15T10:00:00Z", completedAt: "2024-01-15T10:00:15Z" },
+        { name: "test-prep", conclusion: "failure", startedAt: "2024-01-15T10:00:15Z", completedAt: "2024-01-15T10:00:45Z" },
+        { name: "test-full-shard (1/10)", conclusion: "skipped", startedAt: "2024-01-15T10:00:45Z", completedAt: "2024-01-15T10:00:45Z" },
+      ],
+    })).toBe(false);
+    expect(classifyReuseHit({
+      event: "pull_request",
+      conclusion: "success",
+      jobs: [
+        { name: "reuse-gate", conclusion: "skipped", startedAt: "2024-01-15T12:00:00Z", completedAt: "2024-01-15T12:00:00Z" },
+        { name: "scope-gate", conclusion: "success", startedAt: "2024-01-15T12:00:00Z", completedAt: "2024-01-15T12:00:15Z" },
+        { name: "test-prep", conclusion: "skipped", startedAt: "2024-01-15T12:00:15Z", completedAt: "2024-01-15T12:00:15Z" },
+      ],
+    })).toBeNull();
+    expect(classifyReuseHit({
+      event: "push",
+      conclusion: "failure",
+      jobs: [
+        { name: "reuse-gate", conclusion: "success" },
+        { name: "scope-gate", conclusion: "failure" },
+        { name: "test-prep", conclusion: "skipped" },
+        { name: "test-full-shard", conclusion: "skipped" },
+      ],
+    })).toBe(false);
+    expect(classifyReuseHit({
+      event: "push",
+      conclusion: "cancelled",
+      jobs: [
+        { name: "reuse-gate", conclusion: "success" },
+        { name: "scope-gate", conclusion: "success" },
+        { name: "test-prep", conclusion: "skipped" },
+      ],
+    })).toBe(false);
+    expect(classifyReuseHit({
+      event: "push",
+      conclusion: "failure",
+      jobs: [
+        { name: "reuse-gate", conclusion: "success" },
+        { name: "typecheck", conclusion: "failure" },
+        { name: "test-full-shard", conclusion: "skipped" },
+      ],
+    })).toBe(false);
+    expect(classifyReuseHit({
+      event: "push",
+      conclusion: "success",
+      jobs: [
+        { name: "reuse-gate", conclusion: "success" },
+        { name: "typecheck", conclusion: "success" },
+        { name: "test-full-shard (${{ matrix.shard }}/10)", conclusion: "skipped" },
+      ],
+    })).toBe(true);
 
     const readout = computeTimingReadout(FIXTURE_RUNS);
     expect(readout.runsAnalyzed).toBe(3);

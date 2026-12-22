@@ -23,6 +23,7 @@ function normalizeRepoPath(rootDir, filePath) {
 
 function loadWeightsManifest(rootDir, env) {
   try {
+    // Fall back to an empty manifest when weights are absent or unreadable so telemetry never breaks a test run.
     const parsed = JSON.parse(readFileSync(resolve(rootDir, env.OPENLUP_VITEST_DURATIONS_FILE?.trim() || "config/vitest-shard-weights.json"), "utf8"));
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return EMPTY_MANIFEST;
     const durationsMs = parsed.durationsMs && typeof parsed.durationsMs === "object" && !Array.isArray(parsed.durationsMs) ? parsed.durationsMs : {};
@@ -78,7 +79,7 @@ export function reportDurationWarnings(report, { env = processEnvironment, log =
   for (const w of warnings) log(`[ci-duration]   - ${w.path}: ${w.durationMs}ms (pinned=${w.pinnedMs}ms, budget=${w.budgetMs}ms, ${w.reasons.join(", ")})`);
   if (env.GITHUB_STEP_SUMMARY) {
     const rows = warnings.map((w) => `| \`${w.path}\` | ${w.durationMs}ms | ${w.pinnedMs}ms | ${w.budgetMs}ms | ${(w.budgetPressure * 100).toFixed(0)}% | ${w.reasons.join(", ")} |`);
-    append(env.GITHUB_STEP_SUMMARY, [`### Vitest duration warnings${label}`, "", "| Test file | Duration | Pinned | Budget | Pressure | Trigger |", "| --- | ---: | ---: | ---: | ---: | --- |", ...rows, ""].join("\n"));
+    append(env.GITHUB_STEP_SUMMARY, ["", `### Vitest duration warnings${label}`, "", "| Test file | Duration | Pinned | Budget | Pressure | Trigger |", "| --- | ---: | ---: | ---: | ---: | --- |", ...rows, ""].join("\n"));
   }
   return warnings;
 }

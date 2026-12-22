@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 
-const SHARD_JOB = /^test-full-shard \(\d+\/\d+\)$/u;
+const SHARD_JOB = /^test-full-shard(?:\s+\(.*\))?$/u;
 const MATRIX_JOB = /^(.+) \([^)]+\)$/u;
 const byCodeUnits = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const roundTo = (v, d = 2) => Math.round(v * 10 ** d) / 10 ** d;
@@ -28,7 +28,13 @@ export function classifyReuseHit(run) {
   if (typeof run?.reused === "boolean") return run.reused;
   const jobs = Array.isArray(run?.jobs) ? run.jobs : [];
   if (!jobs.some((j) => j?.name === "reuse-gate" && j?.conclusion === "success")) return null;
-  if (jobs.find((j) => j?.name === "typecheck")?.conclusion === "skipped") return true;
+  if (run?.conclusion === "cancelled") return false;
+  const scopeGate = jobs.find((j) => j?.name === "scope-gate");
+  if (scopeGate && scopeGate.conclusion !== "success") return false;
+  const testPrep = jobs.find((j) => j?.name === "test-prep");
+  if (testPrep) return testPrep.conclusion === "skipped";
+  const typecheck = jobs.find((j) => j?.name === "typecheck");
+  if (typecheck && typecheck.conclusion !== "success" && typecheck.conclusion !== "skipped") return false;
   const shards = jobs.filter((j) => SHARD_JOB.test(j?.name ?? ""));
   return shards.length > 0 && shards.every((j) => j?.conclusion === "skipped");
 }

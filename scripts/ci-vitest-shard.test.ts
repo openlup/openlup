@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { env as processEnvironment } from "node:process";
@@ -52,6 +52,8 @@ import DurationReporter, {
 } from "./ci-vitest-duration-reporter.mjs";
 import {
   computeMedian,
+  fetchDurationRunsFromGh,
+  loadDurationRunsFromDirectory,
   parseRefreshMedianArgs,
   refreshShardWeights,
   refreshShardWeightsFromArtifacts,
@@ -991,6 +993,7 @@ describe("ci-vitest-duration-reporter and median weight refresh", () => {
     expect(logged.join("\n")).toContain("scripts/drift.test.ts");
     expect(logged.join("\n")).not.toContain("scripts/healthy.test.ts");
     expect(appended).toHaveLength(1);
+    expect(appended[0]?.body.startsWith("\n### Vitest duration warnings")).toBe(true);
     expect(appended[0]?.body).toContain("| Test file | Duration | Pinned | Budget | Pressure | Trigger |");
   });
 
@@ -1107,5 +1110,133 @@ describe("ci-vitest-duration-reporter and median weight refresh", () => {
     });
     expect(() => refreshShardWeightsFromArtifacts(runs.slice(0, 4), manifest, files, { minRuns: 5, arch: "arm64" }))
       .toThrow(/Need at least 5 green merge_group\/push runs for arch=arm64, found 4/);
+
+    // Missing event or conclusion must fail closed (cannot pad matchingRuns to bypass >= 5).
+    const missingMetaRuns = [
+      ...runs.slice(0, 4),
+      { conclusion: "success", shards: [{ schemaVersion: 1, arch: "arm64", files: [{ path: "scripts/existing.test.ts", durationMs: 100 }] }] },
+      { event: "merge_group", shards: [{ schemaVersion: 1, arch: "arm64", files: [{ path: "scripts/existing.test.ts", durationMs: 100 }] }] },
+      { shards: [{ schemaVersion: 1, arch: "arm64", files: [{ path: "scripts/existing.test.ts", durationMs: 100 }] }] },
+    ];
+    expect(() => refreshShardWeightsFromArtifacts(missingMetaRuns, manifest, files, { minRuns: 5, arch: "arm64" }))
+      .toThrow(/Need at least 5 green merge_group\/push runs for arch=arm64, found 4/);
+
+    // Empty shards or shards with no live entries must not count toward matchingRuns.
+    const emptyShardRuns = [
+      ...runs.slice(0, 4),
+      { event: "merge_group", conclusion: "success", shards: [{ schemaVersion: 1, arch: "arm64", files: [] }] },
+      { event: "push", conclusion: "success", shards: [{ schemaVersion: 1, arch: "arm64", files: [{ path: "scripts/deleted.test.ts", durationMs: 50 }] }] },
+    ];
+    expect(() => refreshShardWeightsFromArtifacts(emptyShardRuns, manifest, files, { minRuns: 5, arch: "arm64" }))
+      .toThrow(/Need at least 5 green merge_group\/push runs for arch=arm64, found 4/);
+  });
+
+  it("loads only metadata-backed run wrappers or run.json subdirectories and rejects malformed or bare shard JSON", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-vitest-dur-dir-"));
+    try {
+      const wrapperPath = join(dir, "run-wrapper.json");
+      writeFileSync(wrapperPath, JSON.stringify({
+        event: "merge_group",
+        conclusion: "success",
+        shards: [{ schemaVersion: 1, arch: "arm64", files: [{ path: "scripts/existing.test.ts", durationMs: 120 }] }],
+      }), "utf8");
+      const subDir = join(dir, "run-2");
+      mkdirSync(join(subDir, "vitest-durations-1"), { recursive: true });
+      writeFileSync(join(subDir, "run.json"), JSON.stringify({ event: "push", conclusion: "success" }), "utf8");
+      writeFileSync(join(subDir, "vitest-durations-1", "report.json"), JSON.stringify({
+        schemaVersion: 1,
+        arch: "arm64",
+        files: [{ path: "scripts/existing.test.ts", durationMs: 140 }],
+      }), "utf8");
+
+      const loaded = loadDurationRunsFromDirectory(dir);
+      expect(loaded).toHaveLength(2);
+      expect(loaded[0]?.event).toBe("push");
+      expect(loaded[0]?.shards).toHaveLength(1);
+      expect(loaded[1]?.event).toBe("merge_group");
+      expect(loaded[1]?.shards).toHaveLength(1);
+
+      const bareDir = mkdtempSync(join(tmpdir(), "ci-vitest-dur-bare-"));
+      const missingMetaDir = mkdtempSync(join(tmpdir(), "ci-vitest-dur-nometa-"));
+      const malformedDir = mkdtempSync(join(tmpdir(), "ci-vitest-dur-bad-"));
+      try {
+        writeFileSync(join(bareDir, "vitest-durations-1.json"), JSON.stringify({
+          schemaVersion: 1,
+          arch: "arm64",
+          files: [{ path: "scripts/existing.test.ts", durationMs: 100 }],
+        }), "utf8");
+        expect(() => loadDurationRunsFromDirectory(bareDir)).toThrow(/bare shard JSON files without run metadata/);
+
+        mkdirSync(join(missingMetaDir, "run-1"), { recursive: true });
+        writeFileSync(join(missingMetaDir, "run-1", "shard.json"), JSON.stringify({
+          schemaVersion: 1,
+          arch: "arm64",
+          files: [],
+        }), "utf8");
+        expect(() => loadDurationRunsFromDirectory(missingMetaDir)).toThrow(/missing required run\.json/);
+
+        writeFileSync(join(malformedDir, "broken.json"), "{not-json", "utf8");
+        expect(() => loadDurationRunsFromDirectory(malformedDir)).toThrow(/Failed to parse duration JSON/);
+      } finally {
+        rmSync(bareDir, { recursive: true, force: true });
+        rmSync(missingMetaDir, { recursive: true, force: true });
+        rmSync(malformedDir, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("queries merge_group and push separately, deduplicates newest-first, and validates databaseId in fetchDurationRunsFromGh", () => {
+    const eventsQueried: string[] = [];
+    const execOk = (_cmd: string, args: string[]) => {
+      if (args[1] === "list") {
+        const event = args[args.indexOf("--event") + 1];
+        eventsQueried.push(event);
+        if (event === "merge_group") {
+          return JSON.stringify([
+            { databaseId: 20, event: "merge_group", conclusion: "success", createdAt: "2024-01-15T12:00:00Z" },
+            { databaseId: 10, event: "merge_group", conclusion: "success", createdAt: "2024-01-15T10:00:00Z" },
+          ]);
+        }
+        return JSON.stringify([
+          { databaseId: 20, event: "push", conclusion: "success", createdAt: "2024-01-15T12:00:00Z" },
+          { databaseId: 30, event: "push", conclusion: "success", createdAt: "2024-01-15T13:00:00Z" },
+        ]);
+      }
+      if (args[1] === "download") {
+        const outDir = args[args.indexOf("--dir") + 1];
+        mkdirSync(outDir, { recursive: true });
+        writeFileSync(join(outDir, "shard.json"), JSON.stringify({
+          schemaVersion: 1,
+          arch: "arm64",
+          files: [{ path: "scripts/existing.test.ts", durationMs: Number(args[2]) }],
+        }), "utf8");
+        return "";
+      }
+      throw new Error(`Unexpected gh args: ${args.join(" ")}`);
+    };
+
+    const fetched = fetchDurationRunsFromGh({ runs: 5, arch: "arm64", execImpl: execOk });
+    expect(eventsQueried).toEqual(["merge_group", "push"]);
+    expect(fetched.map((r) => r.runId)).toEqual([30, 20, 10]);
+
+    const execBadId = (_cmd: string, args: string[]) => {
+      if (args[1] === "list") {
+        return JSON.stringify([{ databaseId: "--help", event: "merge_group", conclusion: "success", createdAt: "2024-01-15T12:00:00Z" }]);
+      }
+      throw new Error("Should not download invalid databaseId");
+    };
+    expect(() => fetchDurationRunsFromGh({ runs: 5, arch: "arm64", execImpl: execBadId })).toThrow(/invalid databaseId/);
+  });
+
+  it("ignores --refresh-weights-median when passed after --", () => {
+    const result = spawnSync(
+      process.execPath,
+      ["scripts/ci-vitest-shard.mjs", "--shard", "1", "--total", "2", "--", "--refresh-weights-median"],
+      { cwd: process.cwd(), encoding: "utf8", env: { PATH: "" } },
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).not.toContain("--refresh-weights-median");
   });
 });

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -79,18 +79,16 @@ export function refreshShardWeightsFromArtifacts(runs, manifest, files, { minRun
   const samples = new Map();
   let matchingRuns = 0;
   for (const run of Array.isArray(runs) ? runs : []) {
-    if (!run || (run.event !== undefined && !ALLOWED_EVENTS.has(run.event)) || (run.conclusion !== undefined && run.conclusion !== "success")) continue;
+    if (!run || !ALLOWED_EVENTS.has(run.event) || run.conclusion !== "success") continue;
     const runTimings = new Map();
-    let matched = false;
     for (const shard of Array.isArray(run.shards) ? run.shards : []) {
       if (shard?.schemaVersion !== 1 || shard.arch !== arch || !Array.isArray(shard.files)) continue;
-      matched = true;
       for (const e of shard.files) {
         if (typeof e?.path !== "string" || !files.has(e.path) || !TEST_PATH.test(e.path) || typeof e?.durationMs !== "number" || !Number.isFinite(e.durationMs) || e.durationMs < 0) continue;
         runTimings.set(e.path, Math.max(runTimings.get(e.path) ?? 1, Math.max(1, Math.round(e.durationMs))));
       }
     }
-    if (!matched) continue;
+    if (runTimings.size === 0) continue;
     matchingRuns += 1;
     for (const [file, ms] of runTimings) samples.set(file, [...(samples.get(file) ?? []), ms]);
   }
@@ -106,26 +104,74 @@ export function refreshShardWeightsFromArtifacts(runs, manifest, files, { minRun
   return { runsUsed: matchingRuns, measured: samples.size, pruned: original.length - retained.length, weights: { schemaVersion: 1, defaultDurationMs: manifest.defaultDurationMs, durationsMs } };
 }
 
-function readShardJsonFiles(dir) {
+function readJsonFile(filePath) {
+  try {
+    return JSON.parse(readFileSync(filePath, "utf8"));
+  } catch (error) {
+    throw new Error(`Failed to parse duration JSON ${filePath}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+function readShardJsonFiles(dir, { excludePath = null } = {}) {
   const out = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => byCodeUnits(a.name, b.name))) {
     const full = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...readShardJsonFiles(full));
-    else if (entry.name.endsWith(".json")) { try { out.push(JSON.parse(readFileSync(full, "utf8"))); } catch { continue; } }
+    if (full === excludePath) continue;
+    if (entry.isDirectory()) out.push(...readShardJsonFiles(full, { excludePath }));
+    else if (entry.name.endsWith(".json")) out.push(readJsonFile(full));
   }
   return out;
 }
 
 export function loadDurationRunsFromDirectory(inputDir) {
-  return readShardJsonFiles(inputDir).flatMap((p) => Array.isArray(p?.shards) ? [p] : p?.schemaVersion === 1 && Array.isArray(p.files) ? [{ shards: [p] }] : []);
+  const runs = [];
+  for (const entry of readdirSync(inputDir, { withFileTypes: true }).sort((a, b) => byCodeUnits(a.name, b.name))) {
+    const full = join(inputDir, entry.name);
+    if (entry.isDirectory()) {
+      const metaPath = join(full, "run.json");
+      if (!existsSync(metaPath)) {
+        throw new Error(`Run directory ${full} is missing required run.json metadata (expected { event, conclusion }).`);
+      }
+      const meta = readJsonFile(metaPath);
+      if (!meta || typeof meta !== "object" || Array.isArray(meta) || typeof meta.event !== "string" || !meta.event || typeof meta.conclusion !== "string" || !meta.conclusion) {
+        throw new Error(`Run metadata ${metaPath} must be an object with non-empty string event and conclusion fields.`);
+      }
+      const shards = readShardJsonFiles(full, { excludePath: metaPath }).filter((doc) => doc?.schemaVersion === 1 && Array.isArray(doc.files));
+      runs.push({ ...meta, shards });
+    } else if (entry.name.endsWith(".json")) {
+      const parsed = readJsonFile(full);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !Array.isArray(parsed.shards) || typeof parsed.event !== "string" || !parsed.event || typeof parsed.conclusion !== "string" || !parsed.conclusion) {
+        throw new Error(`Duration run file ${full} must contain { event, conclusion, shards: [...] }; bare shard JSON files without run metadata are not accepted.`);
+      }
+      runs.push(parsed);
+    }
+  }
+  return runs;
 }
 
 export function fetchDurationRunsFromGh({ runs = MIN_MEDIAN_RUNS, arch = DEFAULT_MEDIAN_ARCH, workflow = "published-tree-ci.yml", execImpl = execFileSync } = {}) {
-  const listed = JSON.parse(execImpl("gh", ["run", "list", "--workflow", workflow, "--status", "completed", "--limit", String(Math.max(runs * 4, 20)), "--json", "databaseId,event,conclusion"], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }));
-  if (!Array.isArray(listed)) throw new Error("gh run list did not return a JSON array.");
+  const limit = String(Math.max(runs * 4, 20));
+  const byId = new Map();
+  for (const event of ALLOWED_EVENTS) {
+    const listed = JSON.parse(execImpl("gh", ["run", "list", "--workflow", workflow, "--status", "completed", "--event", event, "--limit", limit, "--json", "databaseId,event,conclusion,createdAt"], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }));
+    if (!Array.isArray(listed)) throw new Error(`gh run list (--event ${event}) did not return a JSON array.`);
+    for (const item of listed) {
+      if (!ALLOWED_EVENTS.has(item?.event) || item?.conclusion !== "success") continue;
+      if (!Number.isSafeInteger(item?.databaseId) || item.databaseId <= 0) {
+        throw new Error(`gh run list (--event ${event}) returned an invalid databaseId: ${String(item?.databaseId)}`);
+      }
+      if (!byId.has(item.databaseId)) byId.set(item.databaseId, item);
+    }
+  }
+  const candidates = [...byId.values()].sort((a, b) => {
+    const aTime = Date.parse(a?.createdAt ?? "");
+    const bTime = Date.parse(b?.createdAt ?? "");
+    if (Number.isFinite(aTime) && Number.isFinite(bTime) && bTime !== aTime) return bTime - aTime;
+    return b.databaseId - a.databaseId;
+  });
   const collected = [], tempRoot = mkdtempSync(join(tmpdir(), "ci-vitest-durations-"));
   try {
-    for (const item of listed.filter((r) => ALLOWED_EVENTS.has(r?.event) && r?.conclusion === "success")) {
+    for (const item of candidates) {
       if (collected.length >= runs) break;
       const runDir = join(tempRoot, String(item.databaseId));
       try { execImpl("gh", ["run", "download", String(item.databaseId), "--pattern", "vitest-durations-*", "--dir", runDir], { stdio: "pipe" }); } catch { continue; }
