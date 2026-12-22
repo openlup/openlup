@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { PgGatewayClient } from "@openlup/platform/data";
 import { resolveCheckoutBundles } from "@openlup/platform/catalog";
 import { createPostgresDestinationPort } from "@openlup/platform/commerce/server/destinations";
 import { createPostgresStockAvailability, createPostgresPurchaseReservationPort, createPostgresRenewalReservationPort } from "@openlup/platform/inventory";
@@ -8,6 +9,11 @@ import {
   activateNativePurchaseWithRenewal, createPostgresRenewalSettlementPort, createPostgresRenewalStore,
   createPostgresSandboxRenewalRail, createSandboxRenewalPolicy, runOneAutomaticSubscriptionRenewal,
 } from "@openlup/platform/subscriptions";
+import { reviewedBox } from "../../examples/neutral-store/host/box-command.ts";
+import { resolveBundleCards } from "../../examples/neutral-store/host/bundle-cards.ts";
+import { configurations } from "../../examples/neutral-store/owned/store.config.ts";
+import type { BundleCommand } from "../../examples/neutral-store/shared/operator-catalogue-operation-schemas.ts";
+import { selectableBoxProfile } from "../../examples/neutral-store/templates/selectable-box.ts";
 import { readAccountRenewal } from "../../examples/neutral-store/host/account-renewal.ts";
 import { captureSandboxPurchase } from "../helpers/captureSandboxPurchase.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
@@ -20,18 +26,107 @@ beforeAll(async () => { env = await lifecycleInstallation("qualified-v2"); }, po
 afterAll(() => env?.close(), postgresTeardownTimeoutMs);
 const bundle = (code: string, quantity = 1, lineKey = "pair") => ({ lineKey, quantity, mode: "one_time" as const, bundle: { code } });
 
-it("resolves effective offers as the runtime and admits only one basket against the final pair", async () => {
-  const f = await bundleFixture(env, "XTS");
-  const sku = await f.component(3900, 2);
-  const code = await f.offer({ [sku]: 2 }, 7799);
+async function readyComponent(sku: string, gtin: string) {
   const id = (await env.owner.query("SELECT id FROM public.catalog_skus WHERE sku=$1", [sku])).rows[0].id;
   await env.owner.query("UPDATE public.catalog_skus SET net_weight_g=250 WHERE id=$1", [id]);
   await env.owner.query(`INSERT INTO public.catalog_sku_identifiers(catalog_sku_id,issuer,identifier_kind,normalized_value,pack_kind,quantity,is_primary)
-    VALUES($1,'synthetic','gtin','0000042000211','unit',1,true)`, [id]);
+    VALUES($1,'synthetic','gtin',$2,'unit',1,true)`, [id, gtin]);
   const revision = (await env.owner.query(`INSERT INTO public.catalog_product_document_revisions
     (product_id,revision_no,schema_id,document_ref,document_payload,source_ref,provenance,digest)
     VALUES($1,1,'synthetic.v1','synthetic:document','{}','synthetic:source','{}',$2) RETURNING id`, [id, "a".repeat(64)])).rows[0].id;
   await env.owner.query("UPDATE public.catalog_products SET primary_sku_id=$1,current_document_revision_id=$2 WHERE id=$1", [id, revision]);
+  return id;
+}
+
+it("binds reviewed attempts and withdraws a conflicting choice box before activating its correction", async () => {
+  const { owner, runtime } = env;
+  const f = await bundleFixture(env, "XBU");
+  const config = selectableBoxProfile(configurations.supplements!);
+  config.market.currency = f.currency;
+  const card = config.offer.bundleOffers![0]!;
+  const sku = await f.component(), id = await readyComponent(sku, "0000000000017");
+  config.offer.products = [{ ...config.offer.products[0]!, sku }];
+  await owner.query("UPDATE public.fulfillment_stock_current SET source_key=$1 WHERE sku=$2", [`starter-demo:${config.id}`, sku]);
+  await owner.query("UPDATE public.price_lists SET amount_basis='tax_inclusive' WHERE currency=$1", [f.currency]);
+  const entry = async (mode: string, kind = "gross") => owner.query(`INSERT INTO public.price_entries
+    (price_list_id,variant_id,mode,unit_price_minor,amount_kind,valid_from)
+    SELECT id,$2,$3,3900,$4,now()-interval '1 minute' FROM public.price_lists WHERE currency=$1`, [f.currency, id, mode, kind]);
+  await entry("one_time");
+  await entry("subscription");
+  const actor = { operatorRef: randomUUID(), customerRef: null, sessionToken: randomUUID() };
+  const run = (input: BundleCommand, commandKey: string = randomUUID()) => transaction(runtime, db =>
+    reviewedBox(new PgGatewayClient(db), { config, actor, commandKey }, input, card));
+  async function review(input: BundleCommand) {
+    const preview = await run({ ...input, mode: "dry_run" });
+    if (!preview.ok || !("review" in preview.value)) throw new Error(JSON.stringify(preview));
+    return { ...input, mode: "commit" as const, confirmed: true as const, review: preview.value.review };
+  }
+  async function apply(input: BundleCommand) {
+    expect(await run(await review(input))).toMatchObject({ ok: true, value: { idempotent: false } });
+  }
+  const visible = async (atTime?: string) => (await resolveBundleCards(runtime, config, atTime)).offer.bundleOffers;
+  const bundleCode = "SIX-V1", newCode = "SIX-V2";
+  await apply({ action: "create", bundleCode, title: "Choose six" });
+  await apply({ action: "set_choice", bundleCode, quantity: 6, options: [{ sku, quantity: 6 }] });
+  const price = { action: "set_target_price", bundleCode, amountMinor: 7799 } as const;
+  const key = randomUUID(), first = await review(price);
+  expect(await run(first, key)).toMatchObject({ ok: true, value: { idempotent: false } });
+  expect(await run(first, key)).toMatchObject({ ok: true, replayed: true });
+  const activate = { action: "activate", bundleCode, mode: "dry_run" } as const;
+  const conflict = { ok: false, code: "starter_command_conflict" };
+  expect(await run(await review({ ...price, amountMinor: 7899 }), key)).toEqual(conflict);
+  const reviewed = await review(activate);
+  expect(await run(reviewed, key)).toEqual(conflict);
+  expect((await runtime.query(`SELECT after_state->>'targetPriceMinor' AS price FROM public.catalog_bundle_write_events
+    WHERE bundle_code=$1 AND action='bundle_target_price_set'`, [bundleCode])).rows).toEqual([{ price: "7799" }]);
+
+  const override = () => runtime.query("SELECT public.admin_set_bundle_target_price($1,$2,'subscription',8999,$3)",
+    [actor.operatorRef, bundleCode, f.currency]);
+  await override();
+  expect(await run(reviewed)).toEqual({ ok: false, code: "bundle_review_stale" });
+  expect(await run(activate)).toEqual({ ok: false, code: "bundle_not_ready" });
+  await owner.query(`UPDATE public.catalog_bundle_prices SET active=false WHERE mode='subscription'
+    AND bundle_id=(SELECT id FROM public.catalog_bundles WHERE code=$1)`, [bundleCode]);
+  await apply(activate);
+  expect(await visible()).toMatchObject([{ code: bundleCode, permittedPurchaseModes: ["one_time", "subscription"] }]);
+  await apply({ action: "clone", bundleCode, newCode });
+  await apply({ ...price, bundleCode: newCode });
+  for (const mode of ["one_time", "subscription"]) {
+    await entry(mode, "net");
+    expect(await visible()).toMatchObject(mode === "one_time" ? [] : [{ code: bundleCode, permittedPurchaseModes: ["one_time"] }]);
+    await apply({ action: "deactivate", bundleCode });
+    expect(await run(activate)).toEqual({ ok: false, code: "bundle_not_ready" });
+    await owner.query("UPDATE public.price_entries SET active=false WHERE variant_id=$1 AND amount_kind='net'", [id]);
+    await apply(activate);
+  }
+  await override();
+  // Native writes start at a PostgreSQL microsecond. The JS clock may still
+  // be in the same millisecond, so exercise both sides of that exact boundary.
+  const { rows: [window] } = await runtime.query(`SELECT (valid_from-interval '1 microsecond')::text AS prior,
+    valid_from::text AS effective FROM public.catalog_bundle_prices WHERE mode='subscription' AND active
+    AND bundle_id=(SELECT id FROM public.catalog_bundles WHERE code=$1)`, [bundleCode]);
+  expect(await visible(window.prior)).toMatchObject([{ code: bundleCode, permittedPurchaseModes: ["one_time", "subscription"] }]);
+  expect(await visible(window.effective)).toEqual([]);
+  await owner.query(`INSERT INTO public.catalog_bundle_prices(bundle_id,price_list_id,mode,target_price_minor,valid_from)
+    SELECT bundle_id,price_list_id,'any',7999,valid_from-interval '1 minute' FROM public.catalog_bundle_prices
+    WHERE mode='any' AND bundle_id=(SELECT id FROM public.catalog_bundles WHERE code=$1)`, [bundleCode]);
+  const withdraw = { action: "deactivate", bundleCode } as const;
+  const stale = await review(withdraw);
+  await owner.query(`UPDATE public.catalog_bundle_prices SET target_price_minor=8000 WHERE target_price_minor=7999
+    AND bundle_id=(SELECT id FROM public.catalog_bundles WHERE code=$1)`, [bundleCode]);
+  expect(await run(stale)).toEqual({ ok: false, code: "bundle_review_stale" });
+  await apply(withdraw);
+  await apply({ action: "archive", bundleCode });
+  await apply({ ...activate, bundleCode: newCode });
+  expect(await visible()).toMatchObject([{ code: newCode, permittedPurchaseModes: ["one_time", "subscription"] }]);
+  expect(await run(first, key)).toMatchObject({ ok: true, replayed: true });
+});
+
+it("resolves effective offers as the runtime and admits only one basket against the final pair", async () => {
+  const f = await bundleFixture(env, "XTS");
+  const sku = await f.component(3900, 2);
+  const code = await f.offer({ [sku]: 2 }, 7799);
+  await readyComponent(sku, "0000042000211");
   const atTime = (await env.owner.query("SELECT clock_timestamp()+interval '1 second' AS at")).rows[0].at.toISOString();
   const resolve = () => resolveCheckoutBundles(env.runtime, { currency: "XTS", regionCode: "ZZ",
     lines: [bundle(code)], atTime, readStock: createPostgresStockAvailability(env.runtime, { sourceKey: f.stockSourceKey, now: () => atTime }).readInstalled });

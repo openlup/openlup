@@ -38,13 +38,19 @@ test('only an explicit preview accepts a native dry run without a created bundle
 });
 
 test('eligibility is mode-specific, and an ambiguous exact price cannot fall back to any', () => {
-  const any = { id: 'a', mode: 'any', amount: 125 };
-  const once = { id: 'o', mode: 'one_time', amount: 150 };
+  const any = { id: 'a', mode: 'any', kind: 'gross', amount: 125 };
+  const once = { id: 'o', mode: 'one_time', kind: 'gross', amount: 150 };
   assert.equal(componentPrice([once, any], 'one_time'), 150);
   assert.equal(componentPrice([once, any], 'subscription'), null);
   assert.equal(componentPrice([once], 'subscription'), null);
   assert.equal(componentPrice([once, any, once], 'one_time'), null);
   assert.equal(componentPrice([any, any], 'subscription'), null);
+  for (const mode of ['one_time', 'subscription'] as const) {
+    const gross = { ...once, mode }, net = { ...gross, id: 'net', kind: 'net' };
+    assert.equal(componentPrice([gross, net], mode), null);
+    assert.equal(componentPrice([net], mode), null);
+    assert.equal(componentPrice([{ ...gross, amount: 0 }], mode), null);
+  }
   const a = { sku: 'a', quantity: 2, stock: 1, oneTimeMinor: 125, subscriptionMinor: 100 };
   const b = { ...a, sku: 'b', quantity: 1, stock: 3, subscriptionMinor: 200 };
   assert.equal(boxReady([a, b], 2, 200, card), true);
@@ -62,10 +68,14 @@ test('preview calls native dry_run without a key, binds the command, and reuses 
     if (sql.includes('admin_upsert_bundle_draft')) {
       calls.push(values);
       const dryRun = values.includes('dry_run');
-      if (!dryRun) saved = values.at(-1);
+      if (!dryRun) {
+        assert.match(sql, /p_request_id/);
+        assert.equal(values.at(-2), context.commandKey);
+        saved = values.at(-1);
+      }
       return { rows: [{ admin_upsert_bundle_draft: { code: 'box-1', dryRun, idempotent: false } }] };
     }
-    if (sql.includes('WHERE principal_id=') && saved && values.at(-1) === saved) return { rows: [{ present: true }] };
+    if (sql.includes('AS fingerprint') && saved && values[0] === context.commandKey) return { rows: [{ fingerprint: saved }] };
     return { rows: [] };
   } });
   const result = await reviewedBox(db, context, preview, card);
@@ -77,9 +87,12 @@ test('preview calls native dry_run without a key, binds the command, and reuses 
     { ok: false, code: 'bundle_review_stale' });
   assert.equal(calls.length, 1);
   assert.ok((await reviewedBox(db, context, commit, card)).ok);
-  assert.equal(calls[1]?.at(-2), 'commit');
+  assert.equal(calls[1]?.at(-3), 'commit');
   assert.ok(saved);
   assert.deepEqual(await reviewedBox(db, context, commit, card),
     { ok: true, replayed: true, value: { code: 'box-1', dryRun: false, idempotent: true } });
+  for (const changed of [{ title: 'Changed' }, { review: '0'.repeat(64) }, { bundleCode: 'box-2' }, { action: 'archive' as const }]) {
+    assert.deepEqual(await reviewedBox(db, context, { ...commit, ...changed }, card), { ok: false, code: 'starter_command_conflict' });
+  }
   assert.equal(calls.length, 2);
 });

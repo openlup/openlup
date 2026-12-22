@@ -352,10 +352,16 @@ External refund dispatch and tax reversal still require separate qualification.
 ## Sell a choice of six with one gross price
 
 Start a separate supplements demo with a fresh database. Before first install,
-copy `templates/selectable-box.ts` to `owned/selectable-box.ts`. Import
-`selectableBoxProfile` from `./selectable-box.ts` in `owned/store.config.ts`.
-After building the configurations and before selecting the store, add
-`configurations.supplements = selectableBoxProfile(configurations.supplements!)`.
+copy `templates/selectable-box.ts` to `owned/selectable-box.ts`. Update
+`owned/store.config.ts` as follows.
+
+```ts
+import { selectableBoxProfile } from './selectable-box.ts';
+
+// After building the configurations and before selecting the store
+configurations.supplements = selectableBoxProfile(configurations.supplements!);
+```
+
 This sets selection v2, disables acquisition and installs explicit gross
 component prices. Keep this profile separate from derived recurring pricing.
 
@@ -375,7 +381,9 @@ In the operator panel, preview and confirm each step.
    The example allows four version codes. Extend the owned list to add more.
 
 The card needs exactly one active version. If it disappears, check the
-active versions, allowed SKUs and prices before retrying. Refresh a stale
+active versions, allowed SKUs and prices before retrying. Use one gross
+`any` target with no overrides for either mode. Each SKU needs one gross
+entry per mode. You can still withdraw a version with conflicting prices. Refresh a stale
 selection and review the new quote. Existing orders and subscriber contents
 keep their original version. A subscriber must accept a fresh quote for an
 eligible edit.

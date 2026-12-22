@@ -1,10 +1,10 @@
 import { assertPrimaryUnitGtinAuthority, type CatalogSkuIdentifier } from '@openlup/platform/catalog/contracts';
 import { createPostgresStockAvailability } from '@openlup/platform/inventory';
 import { asPostgresSqlExecutor, type PgQueryExecutor } from '@openlup/platform/data';
-import type { StoreConfig } from '../shared/config.ts';
+import type { BundleCard, StoreConfig } from '../shared/config.ts';
 
 type Option = { sku: string; quantity: number };
-type Entry = { id: string; mode: string; amount: number };
+type Entry = { id: string; mode: string; amount: number; kind: string };
 type Candidate = {
   sku: string; ready: boolean; once: boolean; recurring: boolean;
   identifiers: CatalogSkuIdentifier[]; entries: Entry[];
@@ -13,11 +13,30 @@ type Candidate = {
 export function componentPrice(entries: Entry[], mode: 'one_time' | 'subscription') {
   const exact = entries.filter(row => row.mode === mode);
   // Strict D1 admits an 'any' target, but only exact physical price entries.
-  return exact.length === 1 && exact[0]!.amount > 0 ? exact[0]!.amount : null;
+  return exact.length === 1 && exact[0]!.kind === 'gross' && exact[0]!.amount > 0 ? exact[0]!.amount : null;
 }
 
-// A proposed SKU may not belong to any persisted bundle yet. Read gross reference
-// entries here. The native checkout reader verifies both modes again on activation.
+export type BoxTarget = { id: string; bundle_id: string; mode: 'any' | 'one_time' | 'subscription'; target_price_minor: number };
+
+// Unlike the native detail view, keep the target ID and all effective overrides.
+// Checkout prefers an exact mode even if it has the same amount as the shared row.
+export async function boxTargets(db: PgQueryExecutor, ids: unknown[], list: unknown, atTime: string) {
+  const { rows } = await asPostgresSqlExecutor(db).query<BoxTarget>(`
+    SELECT id, bundle_id, mode, target_price_minor FROM public.catalog_bundle_prices
+    WHERE bundle_id=ANY($1::uuid[]) AND price_list_id=$2 AND active AND amount_kind='gross'
+      AND target_price_minor > 0 AND valid_from <= $3 AND (valid_to IS NULL OR valid_to > $3)
+    ORDER BY id`, [ids, list, atTime]);
+  return rows;
+}
+
+export function sharedTarget(rows: BoxTarget[], id: unknown, card: BundleCard) {
+  const applicable = rows.filter(row => row.bundle_id === id
+    && (row.mode === 'any' || card.permittedPurchaseModes.includes(row.mode)));
+  return applicable.length === 1 && applicable[0]?.mode === 'any' ? applicable[0] : undefined;
+}
+
+// A proposed SKU may not belong to any persisted bundle yet. Count all exact
+// entries before requiring gross, as the strict checkout authority does.
 export async function boxComponents(db: PgQueryExecutor, config: StoreConfig, options: Option[], atTime: string, readStock = true) {
   const skus = options.map(item => item.sku);
   const { rows: lists } = await db.query(`SELECT id, region_code, amount_basis,
@@ -38,9 +57,9 @@ export async function boxComponents(db: PgQueryExecutor, config: StoreConfig, op
       ARRAY(SELECT jsonb_build_object('issuer', i.issuer, 'normalizedValue', i.normalized_value,
         'kind', i.identifier_kind, 'packKind', i.pack_kind, 'packQuantity', i.quantity, 'isPrimary', i.is_primary)
         FROM public.catalog_sku_identifiers i WHERE i.catalog_sku_id=s.id ORDER BY i.normalized_value) AS identifiers,
-      ARRAY(SELECT jsonb_build_object('mode', e.mode, 'amount', e.unit_price_minor, 'id', e.id)
+      ARRAY(SELECT jsonb_build_object('mode', e.mode, 'amount', e.unit_price_minor, 'kind', e.amount_kind, 'id', e.id)
         FROM public.price_entries e WHERE e.variant_id=s.id AND e.price_list_id=$2
-          AND e.active AND e.min_qty=1 AND e.amount_kind='gross'
+          AND e.active AND e.min_qty=1
           AND e.valid_from <= $3 AND (e.valid_to IS NULL OR e.valid_to > $3) ORDER BY e.id) AS entries
     FROM public.catalog_skus s JOIN public.catalog_products p ON p.id=s.product_id
     WHERE s.sku=ANY($1::text[]) ORDER BY s.sku`, [skus, list, atTime]);

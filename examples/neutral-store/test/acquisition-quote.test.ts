@@ -1269,13 +1269,18 @@ test('native version cards admit one active code, preserve each eligible mode an
   assert.equal(addBundle(cappedConfig, emptyCart(cappedConfig), capped, 'one_time', [sku, sku]), undefined);
   const bundleId = '00000000-0000-4000-8000-000000000006';
   const physical = owned.offer.products[0]!.physical.primaryUnitIdentifier!;
+  const target = { id: '00000000-0000-4000-8000-000000000007', bundle_id: bundleId, mode: 'any', target_price_minor: 7799 };
+  let override = false, ambiguous = '', priceId = target.id, amount = target.target_price_minor;
   let fallback = false, active = ['PICK-B'], recurring = true, reads = 0, currentCode = 'PICK-B';
   const { db, reprice, actor: customer } = freshQuoteFixture((sql, values) => {
     if (sql.includes('AS derived,')) return { rows: [{ id: 'list', region_code: owned.market.country,
       effective: true, amount_basis: 'tax_inclusive', derived: false }] };
     if (sql.includes('s.sellable_standalone AS once')) return { rows: [{ sku, ready: true, once: true, recurring: true,
       identifiers: [{ issuer: physical.issuer, kind: 'gtin', normalizedValue: physical.value, packKind: 'unit', packQuantity: 1, isPrimary: true }],
-      entries: [{ mode: 'one_time', amount: 3900 }, { mode: fallback ? 'any' : 'subscription', amount: 3900 }] }] };
+      entries: [{ mode: 'one_time', kind: 'gross', amount: 3900 }, { mode: fallback ? 'any' : 'subscription', kind: 'gross', amount: 3900 },
+        ...(ambiguous ? [{ mode: ambiguous, kind: 'net', amount: 3900 }] : [])] }] };
+    if (sql.includes('FROM public.catalog_bundle_prices')) return { rows: override
+      ? [target, { ...target, id: 'other', mode: 'subscription' }] : [target] };
     if (sql.includes('to_regprocedure')) return { rows: [{ installed: true }] };
     if (sql.includes('FROM public.catalog_bundles') && !sql.includes('catalog_bundle_prices')) {
       reads++;
@@ -1284,9 +1289,9 @@ test('native version cards admit one active code, preserve each eligible mode an
     }
     if (sql.includes('FROM public.catalog_bundles')) return { rows: !recurring && values[3] === 'subscription' ? [] : [{
       code: currentCode, id: bundleId, title: 'Choose', mode: values[3], region_code: owned.market.country,
-      currency: owned.market.currency, target_price_minor: 7799, fulfillment_mode: 'virtual', revision: '1',
+      currency: owned.market.currency, target_price_minor: amount, fulfillment_mode: 'virtual', revision: '1',
       composition_constraint: { kind: 'choice', version: 1, data: { editable: true, pricing: 'fixed', groups: [{ quantity: 2, skus: [sku] }] } },
-      price_list_id: '00000000-0000-4000-8000-000000000004', price_id: '00000000-0000-4000-8000-000000000007',
+      price_list_id: '00000000-0000-4000-8000-000000000004', price_id: priceId,
     }] };
     if (sql.includes('JOIN public.catalog_bundle_components')) return { rows: [{
       bundle_id: bundleId, sku, quantity: 2, is_addon: false, sku_status: 'active', product_status: 'active',
@@ -1306,6 +1311,20 @@ test('native version cards admit one active code, preserve each eligible mode an
   assertConfig(projected);
   assert.deepEqual(bundleCards(projected).map(card => card.code), ['PAIR', 'PICK-B']);
   assert.deepEqual(bundleCards(projected)[1]?.permittedPurchaseModes, family.permittedPurchaseModes);
+  override = true;
+  assert.deepEqual(bundleCards(await resolveBundleCards(db, owned)), [fixed]);
+  override = false;
+  priceId = 'other';
+  assert.deepEqual(bundleCards(await resolveBundleCards(db, owned)), [fixed]);
+  priceId = target.id;
+  amount++;
+  assert.deepEqual(bundleCards(await resolveBundleCards(db, owned)), [fixed]);
+  amount = target.target_price_minor;
+  ambiguous = 'one_time';
+  assert.deepEqual(bundleCards(await resolveBundleCards(db, owned)), [fixed]);
+  ambiguous = 'subscription';
+  assert.deepEqual(bundleCards(await resolveBundleCards(db, owned))[1]?.permittedPurchaseModes, ['one_time']);
+  ambiguous = '';
   fallback = true;
   assert.deepEqual(bundleCards(await resolveBundleCards(db, owned))[1]?.permittedPurchaseModes, ['one_time']);
   fallback = false;

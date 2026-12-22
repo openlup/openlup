@@ -1,11 +1,11 @@
 import { listCheckoutBundles, type CheckoutBundleOffer } from '@openlup/platform/catalog';
 import type { PgQueryExecutor } from '@openlup/platform/data';
-import { boxComponents } from './box-preview.ts';
+import { boxComponents, boxTargets, sharedTarget, type BoxTarget } from './box-preview.ts';
 import type { BundleCard, StoreConfig } from '../shared/config.ts';
 
 /** Select the version independently of eligibility. Losing a price must never expose an older box. */
 export async function resolveBundleCards(db: PgQueryExecutor, config: StoreConfig, atTime = new Date().toISOString(),
-  subscriptionOffers?: CheckoutBundleOffer[]): Promise<StoreConfig> {
+  subscriptionOffers?: CheckoutBundleOffer[], reviewedTarget?: BoxTarget): Promise<StoreConfig> {
   const { offer, market } = config;
   const cards = offer.bundleOffers ?? [];
   const codes = cards.flatMap(card => card.nativeVersions ?? []);
@@ -19,7 +19,8 @@ export async function resolveBundleCards(db: PgQueryExecutor, config: StoreConfi
       listCheckoutBundles(db, { mode, currency: market.currency, regionCode: market.country, atTime }).catch(() => [])))).flat();
     const options = offers.filter(item => codes.includes(item.code)).flatMap(item => item.components);
     if (!options.length) return project(cards.filter(card => !card.nativeVersions));
-    const { components } = await boxComponents(db, config, options, atTime, false);
+    const { components, list } = await boxComponents(db, config, options, atTime, false);
+    const targets = await boxTargets(db, rows.map(row => row.id), list, atTime);
     const prices = new Map(components.map(item => [item.sku, item]));
     return project(cards.flatMap((card): BundleCard[] => {
       const versions = card.nativeVersions;
@@ -27,8 +28,12 @@ export async function resolveBundleCards(db: PgQueryExecutor, config: StoreConfi
       const active = rows.filter(row => typeof row.code === 'string' && versions.includes(row.code));
       if (active.length !== 1) return [];
       const live = active[0]!;
+      const target = sharedTarget(targets, live.id, card);
+      if (!target || (reviewedTarget && (target.id !== reviewedTarget.id
+        || target.target_price_minor !== reviewedTarget.target_price_minor))) return [];
       const candidates = offers.filter(item => item.code === live.code && item.bundleId === live.id
-        && item.revision === live.revision && item.choice && card.permittedPurchaseModes.includes(item.mode)
+        && item.priceId === target.id && item.targetPriceMinor === target.target_price_minor
+        && item.revision === live.revision && item.choice?.pricing === 'fixed' && card.permittedPurchaseModes.includes(item.mode)
         && item.components.every(part => {
           const price = prices.get(part.sku);
           return part.unitPriceMinor === (item.mode === 'one_time' ? price?.oneTimeMinor : price?.subscriptionMinor)

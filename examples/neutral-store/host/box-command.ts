@@ -8,7 +8,7 @@ import type { BundleCard } from '../shared/config.ts';
 import type { BundleCommand } from '../shared/operator-catalogue-operation-schemas.ts';
 import type { ActionContext } from './bindings.ts';
 import { resolveBundleCards } from './bundle-cards.ts';
-import { boxComponents } from './box-preview.ts';
+import { boxComponents, boxTargets, sharedTarget } from './box-preview.ts';
 
 const refused = (code: string) => ({ ok: false as const, code });
 const group = z.object({ quantity: z.int().min(1).max(99), skus: z.array(z.string()) });
@@ -17,12 +17,13 @@ const fixedChoice = z.object({ kind: z.literal('choice'), version: z.literal(1),
 
 // Use the same native port inside one transaction for constraint + cap replacement,
 // and to let a failed checkout read roll back publication.
-function transactionalWriter(db: PgGatewayClient) {
+function transactionalWriter(db: PgGatewayClient, fingerprint?: string) {
   return createBundleAdminWriteStore({
     from: table => db.from(table),
     rpc(name, args) {
       // As in the PostgreSQL adapter, pg would otherwise encode a JS array as a SQL array.
-      return db.rpc(name, args.p_components ? { ...args, p_components: JSON.stringify(args.p_components) } : args);
+      return db.rpc(name, { ...args, ...(args.p_components ? { p_components: JSON.stringify(args.p_components) } : {}),
+        ...(fingerprint && { p_request_id: fingerprint }) });
     },
   });
 }
@@ -77,15 +78,18 @@ export async function reviewedBox(db: PgGatewayClient, context: ActionContext, r
     || !mode || request.action === 'set_composition') return refused('bundle_review_required');
   const code = request.action === 'clone' ? request.newCode : request.bundleCode;
   const currency = config.market.currency;
-  const writer = transactionalWriter(db);
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`starter-box:${card.code}`]);
-  const key = mode === 'commit' ? context.commandKey + ':' + createHash('sha256')
-    .update(JSON.stringify([actor, intent, review])).digest('hex') : undefined;
+  const key = mode === 'commit' ? context.commandKey : undefined;
+  const fingerprint = key && createHash('sha256').update(JSON.stringify([actor, config.id, intent, review])).digest('hex');
   if (key) {
-    // The existing event identifies a lost reply even after the reviewed facts changed.
-    const { rows } = await db.query(`SELECT 1 FROM public.catalog_bundle_write_events
-      WHERE principal_id=$1 AND bundle_code=$2 AND idempotency_key=$3`, [actor, code, key]);
-    if (rows.length) return { ok: true as const, replayed: true, value: { code, dryRun: false, idempotent: true } };
+    // The native key is global across routines and versions. Bind it to the
+    // reviewed request before checking facts that may have changed since commit.
+    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`starter-box-command:${key}`]);
+    const { rows: [prior] } = await db.query(`SELECT after_state->>'requestId' AS fingerprint
+      FROM public.catalog_bundle_write_events WHERE idempotency_key=$1`, [key]);
+    if (prior) return prior.fingerprint === fingerprint
+      ? { ok: true as const, replayed: true, value: { code, dryRun: false, idempotent: true } }
+      : refused('starter_command_conflict');
   }
   const { rows: family } = await db.query(`SELECT b.id, b.code, b.status, b.updated_at::text AS revision,
     EXISTS (SELECT 1 FROM public.catalog_bundle_write_events e
@@ -98,8 +102,9 @@ export async function reviewedBox(db: PgGatewayClient, context: ActionContext, r
   if (request.action === 'activate' && (member?.status !== 'draft' || family.some(row => row.status === 'active')))
     return refused('bundle_withdraw_first');
   const atTime = new Date().toISOString();
-  const reading = createPostgresBundleCatalogStore(db, { priceAuthority: 'effective' });
-  const detail = member && await reading.getBundle({ code: request.bundleCode, currency, regionCode: config.market.country, atTime });
+  // Structural detail includes raw prices even when no sale can be resolved.
+  // Withdrawal, archival and cloning must remain possible in that state.
+  const detail = member && await createPostgresBundleCatalogStore(db).getBundle({ code: request.bundleCode, currency });
   const current = fixedChoice.safeParse(detail?.compositionConstraint).data?.data.groups[0];
   const options = request.action === 'set_choice' ? request.options : detail?.components ?? [];
   const quantity = request.action === 'set_choice' ? request.quantity : current?.quantity ?? null;
@@ -107,18 +112,23 @@ export async function reviewedBox(db: PgGatewayClient, context: ActionContext, r
     || options.some(option => !config.offer.products.some(product => product.sku === option.sku
       && card.permittedPurchaseModes.every(mode => product.permittedPurchaseModes.includes(mode))))))
     return refused('starter_input_invalid');
-  const targetPriceMinor = request.action === 'clone' ? null : request.action === 'set_target_price'
-    ? request.amountMinor : detail?.resolvedTargetPrice?.targetPriceMinor ?? null;
   const facts = await boxComponents(db, config, options, atTime);
+  const targets = member ? await boxTargets(db, [member.id], facts.list, atTime) : [];
+  const target = sharedTarget(targets, member?.id, card);
+  const targetPriceMinor = request.action === 'clone' ? null : request.action === 'set_target_price'
+    ? request.amountMinor : target?.target_price_minor ?? null;
   const digest = createHmac('sha256', sessionToken)
-    .update(JSON.stringify([actor, config.id, card, intent, family, detail, facts])).digest('hex');
+    .update(JSON.stringify([actor, config.id, card, intent, family, detail, facts, targets])).digest('hex');
   if (key && review !== digest) return refused('bundle_review_stale');
-  if (request.action === 'activate' && (!quantity || !targetPriceMinor || detail?.resolvedTargetPrice?.mode !== 'any'
+  if (request.action === 'set_target_price' && targets.some(row => row.mode !== 'any' && card.permittedPurchaseModes.includes(row.mode)))
+    return refused('bundle_not_ready');
+  if (request.action === 'activate' && (!quantity || !targetPriceMinor || !target
     || !boxReady(facts.components, quantity, targetPriceMinor, card))) return refused('bundle_not_ready');
-  const value = await apply(writer, actor, request, currency, key);
+  const value = await apply(transactionalWriter(db, fingerprint), actor, request, currency, key);
   if (!key) return { ok: true as const, value: { ...value, review: digest, quantity, targetPriceMinor, components: facts.components } };
+  if (value.idempotent) throw new BundleRpcError('P0001', 'bundle_command_conflict');
   if (request.action === 'activate') {
-    const resolved = await resolveBundleCards(db, config, atTime);
+    const resolved = await resolveBundleCards(db, config, atTime, undefined, target);
     const live = resolved.offer.bundleOffers?.find(item => item.code === code);
     if (!live || !card.permittedPurchaseModes.every(mode => live.permittedPurchaseModes.includes(mode)))
       throw new BundleCatalogReadError('bundle_not_ready');
