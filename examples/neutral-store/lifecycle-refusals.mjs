@@ -1,5 +1,5 @@
 import { buildGuidance, infrastructure, rulesRecheck, up } from './installation/refusals.ts';
-import { hostPortFix, ownedClientImportGuidance, ownedClientImportRefusalCode } from './shared/refusals.ts';
+import { hostPortFix, ownedClientImportGuidance, ownedClientImportRefusalCode, unusedSeamGuidance } from './shared/refusals.ts';
 import { seedPhysicalGuidance } from './shared/seed-physical.ts';
 
 const retryBrowser = 'Run `./lifecycle browser` again.';
@@ -148,6 +148,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   checkout_recovery_schedule_change_blocked_open_episodes: owner,
   fulfillment_stock_current_idempotency_conflict: owner,
   ...buildGuidance,
+  ...unusedSeamGuidance,
   starter_acquisition_seed_conflict: verifySeed,
   starter_cutover_database_required: {
     cause: 'Managed startup requires a fixed application build and a runtime database.',
