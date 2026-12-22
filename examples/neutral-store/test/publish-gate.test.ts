@@ -156,6 +156,20 @@ test('external gate V8 loader guard blocks ESM and CJS merchant imports when OPE
   assert.equal(probe.status, 0, `${probe.stdout}\n${probe.stderr}`);
 });
 
+const inheritedTarget = { ...env, OPENLUP_STOREFRONT_TARGET_URL: 'http://127.0.0.1:4321', OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET: '0' };
+
+test('the stock verification input stays local when the CLI inherits a proof target', () => {
+  const cli = existsSync(join(root, 'node_modules/.bin/openlup')) ? 'node_modules/.bin/openlup' : '../../node_modules/.bin/openlup';
+  const verify = (environment: NodeJS.ProcessEnv) => {
+    const result = spawnSync(process.execPath, [cli, 'verify', '--json', '--app', './verification-input.ts'],
+      { cwd: root, env: environment, encoding: 'utf8', timeout: 15_000 });
+    assert.equal(result.status, 2, result.stderr);
+    assert.equal(JSON.parse(result.stdout).state, 'unknown');
+    return result.stdout;
+  };
+  assert.equal(verify(inheritedTarget), verify({ ...env, OPENLUP_STOREFRONT_TARGET_URL: undefined }));
+});
+
 test('registration checks distinguish missing actions from an invalid declaration or inconclusive status', async t => {
   const operation = 'store.packContents';
   const required = [operation];
@@ -241,7 +255,7 @@ test('external --target-url fixture gate proves a live running host even when ru
       const requiredProof = JSON.stringify({ ...JSON.parse(originalProof), host: { requiredOperations: ['store.packContents'] } });
       const verifyMount = (...args: string[]) => {
         const result = spawnSync(process.execPath, ['lifecycle.mjs', 'verify', '--json', ...args],
-          { cwd: runnerApp, encoding: 'utf8', timeout: 15_000 });
+          { cwd: runnerApp, env: inheritedTarget, encoding: 'utf8', timeout: 15_000 });
         assert.equal(result.status, 2, result.stderr);
         const report = JSON.parse(result.stdout);
         assert.equal(report.state, 'unknown');
@@ -252,9 +266,17 @@ test('external --target-url fixture gate proves a live running host even when ru
       assert.match(JSON.stringify(verifyMount().findings), /host\.requiredOperations/u);
       await writeFile(proofPath, requiredProof);
       const missing = verifyMount();
+      await writeFile(join(runnerApp, 'custom.mjs'), `import { env } from 'node:process';
+        import { writeFileSync } from 'node:fs';
+        if (env.OPENLUP_STOREFRONT_TARGET_URL === 'http://127.0.0.1:4321') writeFileSync('custom-called', '');
+        export { createVerificationInput } from './verification-input.ts';`);
+      assert.deepEqual(verifyMount('--app', './custom.mjs'), missing);
+      assert.ok(existsSync(join(runnerApp, 'custom-called')));
       const mountPath = join(runnerApp, 'owned', 'host-mount.ts');
       const dispatched = join(temp, 'handler-called');
       await writeFile(mountPath, `import { writeFileSync } from 'node:fs';
+        import { env } from 'node:process';
+        if (env.OPENLUP_STOREFRONT_TARGET_URL) throw new Error('unexpected target in local mount');
         export const storeOperations = [{
           name: 'store.packContents', admission: 'public', parseInput: value => value,
           handler() { writeFileSync(${JSON.stringify(dispatched)}, 'called'); }

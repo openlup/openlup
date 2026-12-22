@@ -1,14 +1,10 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { env } from 'node:process';
 import { pathToFileURL } from 'node:url';
 import type { ReadinessInput, StorefrontReadinessObservation } from '@openlup/core/readiness';
 import { parseStorefrontVerdict, type CheckoutGoal, type StorefrontVerdict } from '@openlup/platform/lifecycle';
 import { storefrontScenarios } from '@openlup/platform/storefront/testing';
-import {
-  checkRequiredStoreOperations, expectedStorefrontResult, fixtureOutcomes, fixtureRecheck,
-  judgeStorefrontVerdict, observeStorefrontBuild, positiveStorefrontVerdict, proofPath, readStorefrontProof, readStorefrontRunContexts,
-  postgresProofOutcomes, proofOwnsCheckout, storefrontProofWidths, summaryClientDigest, verdictDirectory,
-} from './browser/storefront-proof-kit.ts';
 import { applicationRoot } from './client-unit.mjs';
 import { pendingBindings, type ApplicationBindings } from './host/bindings.ts';
 import { composeStoreOperations, loadStoreMount, storeMountPath } from './host/store-operations.ts';
@@ -16,6 +12,25 @@ import { configurations, defaultConfigurationId } from './owned/store.config.ts'
 import { installationFinding } from './shared/refusals.ts';
 import { checkoutSubscriptionOfferVersion, validateCart, validateCheckoutCart } from './shared/offer.ts';
 import { starterSellingConditions } from './shared/selling-conditions.ts';
+
+// Direct `openlup verify --app ./verification-input.ts` also loads this module.
+// The kit chooses its import guard and shipped proof at module evaluation.
+async function localProofKit() {
+  const target = env.OPENLUP_STOREFRONT_TARGET_URL;
+  if (!target) return import('./browser/storefront-proof-kit.ts');
+  delete env.OPENLUP_STOREFRONT_TARGET_URL;
+  try {
+    return await import('./browser/storefront-proof-kit.ts');
+  } finally {
+    env.OPENLUP_STOREFRONT_TARGET_URL = target;
+  }
+}
+
+const {
+  checkRequiredStoreOperations, expectedStorefrontResult, fixtureOutcomes, fixtureRecheck,
+  judgeStorefrontVerdict, observeStorefrontBuild, positiveStorefrontVerdict, proofPath, readStorefrontProof, readStorefrontRunContexts,
+  postgresProofOutcomes, proofOwnsCheckout, storefrontProofWidths, summaryClientDigest, verdictDirectory,
+} = await localProofKit();
 
 const appRoot = applicationRoot;
 const bindingFile = 'host/native-composition.ts';
@@ -168,7 +183,7 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
       boundOperations: Object.keys(declaredOperations).filter(operation => typeof bindings.actions[operation as keyof typeof declaredOperations] === 'function'),
       ...(goal && proof ? { checkoutClient: proofOwnsCheckout(proof) ? 'owned' : 'managed' } : {}),
       ...(profile && goal ? { checkoutSelection: observeSelection(profile, goal) } : {}),
-      conditions: starterSellingConditions(goal ? (profile ? [profile] : []) : undefined), judgedVerdicts, verdictRefusals,
+      conditions: starterSellingConditions(goal ? (profile ? [profile] : []) : Object.values(configurations)), judgedVerdicts, verdictRefusals,
       ...(proofFileRefusal ? { proofFileRefusal } : { build }),
       recheckByTier: { fixture_preview: 'npm run proof:fixture -- --scenario {scenario} --width {width}',
         ...(goal?.lines.some(line => line.mode === 'subscription') ? { postgres_sandbox: 'npm run proof:postgres -- --checkout' } : {}) },

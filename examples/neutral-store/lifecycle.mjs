@@ -658,6 +658,8 @@ if (command === 'refusals') {
   try { await access(binary); }
   catch { throw new Error('starter_installed_verify_unavailable'); }
   const explicitApp = args.some(arg => arg === '--app' || arg.startsWith('--app='));
+  // Only the starter verifier is always local. A caller-supplied app owns its environment.
+  if (!explicitApp) delete env.OPENLUP_STOREFRONT_TARGET_URL;
   delegate(binary, ['verify', ...args, ...(explicitApp ? [] : ['--app', `./${managedPrefix}verification-input.ts`])]);
 } else if (command === 'upgrade') {
   if (['plan', 'apply', 'impact'].includes(args[0])) {
