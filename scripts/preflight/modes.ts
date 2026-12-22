@@ -16,6 +16,7 @@ import {
   discoverTests,
   eslintChanged,
   hostedTests,
+  relatedTests,
   releaseGatesHeadroom,
   runTriggeredGuard,
   sqlAdmit,
@@ -242,6 +243,39 @@ export async function fastPreflight(now: Date, started: number, timings: CheckTi
   printTimings(started, [...timings, ...ordered]);
   console.log(JSON.stringify({ preflight: "fast", result: failed.length ? "fail" : "pass", head, failed }));
   return failed.length ? 1 : 0;
+}
+
+export async function checkPreflight(started: number, timings: CheckTiming[], toolchain: CheckResult): Promise<number> {
+  const fork = readForkChanges();
+  if ("error" in fork) {
+    print(fork.error);
+    printTimings(started, timings);
+    return 1;
+  }
+  const { changes } = fork;
+  let built = false;
+  return runCheckWaves(started, timings, toolchain, [
+    {
+      parallel: false,
+      checks: [
+        ["package build", async () => {
+          const result = await executeAsync(process.execPath, ["scripts/build-packages-incremental.mjs"]);
+          built = result.code === 0;
+          return result.code === 0
+            ? { check: "package build", status: "PASS", detail: `packages up to date (${result.seconds} s)` }
+            : { check: "package build", status: "FAIL", detail: lastLine(result.output) || "package build failed", notes: result.output.split("\n").filter((line) => line.trim()).slice(-20) };
+        }],
+      ],
+    },
+    {
+      parallel: true,
+      checks: [
+        ["eslint changed", () => eslintChanged(changes)],
+        ["ast-grep", () => astGrep()],
+        ["related tests", () => relatedTests(changes, built)],
+      ],
+    },
+  ]);
 }
 
 export async function areaPreflight(started: number, timings: CheckTiming[], toolchain: CheckResult): Promise<number> {

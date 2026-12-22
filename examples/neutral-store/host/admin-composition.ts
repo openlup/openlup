@@ -891,7 +891,8 @@ export function composeAdminPortalActions(input: {
           authorizeEvidence: async () => false, readOwnedAccount: async () => null,
         }).listAdmin({ state: 'waiting', page: parsed.data.page ?? 1, pageSize: 25 });
         const skus = [...new Set([...products.map(product => product.sku),
-          ...waiting.cases.flatMap(row => row.deficits.map(line => line.sku))])];
+          ...waiting.cases.flatMap(row => row.deficits.map(line => line.sku)),
+          ...(parsed.data.includeSku ? [parsed.data.includeSku] : [])])];
         const policy = await readRenewalStockProtectionPolicy(db);
         const stock = await createPostgresStockAvailability(db, { sourceKey, now: () => now.toISOString() }).readInstalled(skus);
         const sync = await db.query<{ sku: string; last_synced_at: Date }>(

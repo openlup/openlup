@@ -20,21 +20,32 @@ const currency = text.regex(/^[A-Z]{3}$/u);
 
 export const bundlesInput = z.strictObject({ locale });
 export const bundleInput = bundlesInput.extend({ bundleCode: bounded(120) });
+const bundleWrite = bundleInput.extend({
+  mode: z.enum(['dry_run', 'commit']).optional(), review: digest.optional(), confirmed: z.literal(true).optional(),
+});
+const choiceCount = z.int().min(1).max(99);
 export const bundleCommandInput = z.discriminatedUnion('action', [
-  bundleInput.extend({ action: z.literal('create'), title: bounded(200) }),
-  bundleInput.extend({ action: z.literal('set_composition'), components: z.array(z.strictObject({
+  bundleWrite.extend({ action: z.literal('create'), title: bounded(200) }),
+  bundleWrite.extend({ action: z.literal('set_composition'), components: z.array(z.strictObject({
     sku: bounded(160), quantity: z.int().min(1).max(10_000), isAddon: z.boolean(),
   })).max(100) }),
-  bundleInput.extend({ action: z.literal('set_target_price'), amountMinor: revision }),
-  bundleInput.extend({ action: z.literal('clone'), newCode: bounded(120) }),
-  bundleInput.extend({ action: z.enum(['activate', 'deactivate', 'archive', 'restore']) }),
-]);
+  bundleWrite.extend({ action: z.literal('set_choice'), quantity: choiceCount,
+    options: z.array(z.strictObject({ sku: bounded(160), quantity: choiceCount })).min(1).max(50) }),
+  bundleWrite.extend({ action: z.literal('set_target_price'), amountMinor: revision }),
+  bundleWrite.extend({ action: z.literal('clone'), newCode: bounded(120) }),
+  bundleWrite.extend({ action: z.enum(['activate', 'deactivate', 'archive', 'restore']) }),
+]).refine(command => command.mode === 'commit' ? command.confirmed && command.review !== undefined
+  : !command.confirmed && !command.review && (command.action !== 'set_choice' || command.mode === 'dry_run'))
+  .refine(command => command.action !== 'set_choice' ||
+    (new Set(command.options.map(item => item.sku)).size === command.options.length
+      && command.options.reduce((total, item) => total + item.quantity, 0) >= command.quantity));
+export type BundleCommand = z.infer<typeof bundleCommandInput>;
 const bundleSummary = z.object({ code: text, title: text, status: z.enum(['draft', 'active', 'archived']), fulfillmentMode: z.enum(['virtual', 'kitted']), componentCount: z.int().nonnegative(),
   hasActiveTargetPrice: z.boolean(), updatedAt: invoiceDate });
 const bundlePrice = z.object({ mode: z.enum(['one_time', 'subscription', 'any']), targetPriceMinor: int32, currency,
   amountKind: z.enum(['gross', 'net']), active: z.boolean(),
   validFrom: invoiceDate, validTo: invoiceDate.nullable() });
-export const bundlesResult = z.object({ bundles: z.array(bundleSummary), total: z.int().nonnegative() });
+export const bundlesResult = z.object({ bundles: z.array(bundleSummary), total: z.int().nonnegative(), allowedVersions: z.array(text).optional() });
 export const bundleResult = bundleSummary.extend({
   compositionConstraint: z.object({ kind: text, version: z.int(), data: facts }).nullable(),
   metadata: facts, components: z.array(z.object({ sku: text, title: text.nullable(), productSlug: text, variantId: guid,
@@ -42,8 +53,15 @@ export const bundleResult = bundleSummary.extend({
   prices: z.array(bundlePrice), resolvedTargetPrice: bundlePrice.nullish(),
   resolvedCurrency: currency.nullable(), resolvedPriceListId: guid.nullable(),
 });
-export const bundleCommandResult = z.object({ idempotent: z.boolean(), dryRun: z.literal(false),
+const committedBundle = z.object({ idempotent: z.boolean(), dryRun: z.literal(false),
   code: text.min(1), bundleId: guid.optional(), componentCount: z.int().nonnegative().optional() });
+const bundlePreview = committedBundle.extend({
+  dryRun: z.literal(true), idempotent: z.literal(false), review: digest,
+  quantity: choiceCount.nullable(), targetPriceMinor: revision.nullable(),
+  components: z.array(z.object({ sku: text, quantity: choiceCount, stock: z.int().nullable(),
+    oneTimeMinor: revision.nullable(), subscriptionMinor: revision.nullable() })),
+});
+export const bundleCommandResult = z.discriminatedUnion('dryRun', [committedBundle, bundlePreview]);
 export function bundleCommandWire(input: Record<string, unknown>) {
   const request = bundleCommandInput.safeParse(input);
   if (!request.success) return z.never();
@@ -51,8 +69,20 @@ export function bundleCommandWire(input: Record<string, unknown>) {
   const code = command.action === 'clone' ? command.newCode : command.bundleCode;
   return bundleCommandResult.superRefine((receipt, context) => {
     if (receipt.code !== code) context.addIssue({ code: 'custom', path: ['code'], message: 'Return the commanded bundle code.' });
-    if (!receipt.idempotent && (command.action === 'create' || command.action === 'clone') && receipt.bundleId === undefined)
+    if (receipt.dryRun !== (command.mode === 'dry_run'))
+      context.addIssue({ code: 'custom', path: ['dryRun'], message: 'Return the requested write mode.' });
+    if (receipt.dryRun && command.action === 'set_choice'
+      && (receipt.quantity !== command.quantity || receipt.components.length !== command.options.length
+        || command.options.some(({ sku, quantity }, index) =>
+          receipt.components[index]?.sku !== sku || receipt.components[index]?.quantity !== quantity)))
+      context.addIssue({ code: 'custom', path: ['components'], message: 'Return the reviewed choices and limits.' });
+    if (receipt.dryRun && ((command.action === 'set_target_price' && receipt.targetPriceMinor !== command.amountMinor)
+      || (command.action === 'clone' && receipt.targetPriceMinor !== null)))
+      context.addIssue({ code: 'custom', path: ['targetPriceMinor'], message: 'Return the reviewed target.' });
+    if (!receipt.dryRun && !receipt.idempotent && (command.action === 'create' || command.action === 'clone') && receipt.bundleId === undefined)
       context.addIssue({ code: 'custom', path: ['bundleId'], message: 'Return the created bundle ID.' });
+    if (command.action === 'set_choice' && !receipt.idempotent && receipt.componentCount !== command.options.length)
+      context.addIssue({ code: 'custom', path: ['componentCount'], message: 'Return the applied option count.' });
     if (command.action === 'set_composition' && (!receipt.idempotent || receipt.componentCount !== undefined)
       && receipt.componentCount !== command.components.length)
       context.addIssue({ code: 'custom', path: ['componentCount'], message: 'Return the applied component count.' });
@@ -66,13 +96,6 @@ const draftGet = z.strictObject({ action: z.literal('get'), draftId: id, revisio
 const draftCommand = z.strictObject({ action: z.enum(['create', 'revise', 'abandon', 'resume']), draftId: id,
   expectedRevision: int32.max(2_147_483_646), locale, payload: z.custom<Record<string, unknown>>(value =>
     value !== null && typeof value === 'object' && !Array.isArray(value)).optional() });
-// The native draft parser checks the authoritative V1/V2/V3 grammar after the
-// authorized placeholder lookup. The JSON payload here retains its original bytes.
-export const draftInput = z.union([
-  z.strictObject({ action: z.undefined().optional(), locale }),
-  z.strictObject({ action: z.literal('example'), locale }), draftGet, prepareInput, draftCommand,
-]);
-
 const commercialMode = z.enum(['one_time', 'subscription']);
 const safeText = (limit: number) => text.min(1).refine(value =>
   new TextEncoder().encode(value).length <= limit && !/\0|[\uD800-\uDFFF]/u.test(value));
@@ -99,6 +122,30 @@ const attributes = z.record(text, z.union([scalar, z.array(scalar)]));
 const documentRevision = z.object({ id: guid, productId: guid, revisionNo: z.int().positive(), schemaId: text.trim().min(1).max(240),
   documentRef: text.trim().min(1).max(240), sourceRef: text.trim().min(1).max(240), digest });
 const type = z.object({ key: namespacedKey, version: revision });
+// The simple editor uses single-line controls. Keep multiline values in the full editor.
+const singleLine = (max: number) => bounded(max).regex(/^[^\r\n]+$/u);
+const localizedName = z.record(text, singleLine(500));
+export const productFields = z.strictObject({
+  slug: bounded(64).regex(/^[a-z0-9][a-z0-9_-]*$/u), sku: code, issuer: singleLine(240),
+  gtin: bounded(128).refine(isValidGtin), size: bounded(120),
+  unit: namespacedKey, net: quantity.shape.unscaled, grams: quantity.shape.unscaled, logisticsRef: singleLine(240),
+  taxClass: z.null(), mediaRef: singleLine(240), name: localizedName, variant: localizedName,
+});
+const formInput = z.strictObject({ action: z.literal('form'), draftId: id.optional(), locale });
+const activationDraft = z.strictObject({ action: z.literal('activation'), draftId: id, expectedRevision: revision, locale });
+const buildInput = z.strictObject({ action: z.literal('build'), type, fields: productFields, locale });
+const formResult = z.strictObject({ type, units: z.array(namespacedKey).nonempty(), sizes: z.array(text.min(1)).nonempty(),
+  saved: z.strictObject({ draftId: id, revision, status: z.enum(['open', 'abandoned']), fields: productFields,
+    productId: uuid, variantId: uuid, stage: z.enum(['release', 'activate']) }).nullable() });
+export type ProductForm = z.output<typeof formResult>;
+export type ProductFields = z.output<typeof productFields>;
+// The native draft parser checks the authoritative V1–V4 grammar after the
+// authorized placeholder lookup. The JSON payload here retains its original bytes.
+export const draftInput = z.union([
+  z.strictObject({ action: z.undefined().optional(), locale }),
+  z.strictObject({ action: z.literal('example'), locale }), draftGet, prepareInput, draftCommand, formInput, buildInput, activationDraft,
+]);
+
 const product = z.object({ id, type, slug: code.optional(), primarySkuId: id.optional(), dimensions: z.array(dimensions).max(16),
   documentRevision: documentRevision.optional(), sharedContent: json.optional() });
 const identifier = z.object({ scheme: namespacedKey, issuer: ref, value: text.min(1).max(128), packagingLevel: z.enum(['unit', 'case']),
@@ -141,9 +188,21 @@ const payloadV3 = z.object({ schemaVersion: z.literal(3), product: productV2.ext
   skus: z.array(skuV2).max(10_000), publication: z.object({ kind: z.enum(['release', 'compensation']), operations: z.array(publicationOperation),
     evidence: z.object({ drafts: z.array(claim).optional(),
       media: z.array(z.object({ skuCode: text, mediaRef: text, assetRefs: z.array(text), revisionDigest: digest })).optional() }) }) });
+const lifecycle = z.enum(['draft', 'active', 'withdrawn', 'archived']);
+const taxClass = text.min(1).max(120).nullable().optional();
+const lifecycleOperation = z.discriminatedUnion('op', [
+  z.object({ op: z.literal('set_product_lifecycle'), productSlug: text, expectedState: lifecycle, state: lifecycle,
+    children: z.array(z.object({ skuCode: text, expectedState: lifecycle })) }),
+  z.object({ op: z.literal('restore_product'), productSlug: text, expectedState: z.literal('withdrawn') }),
+  z.object({ op: z.literal('set_sku_lifecycle'), skuCode: text, expectedState: lifecycle, state: lifecycle }),
+  z.object({ op: z.literal('restore_sku'), skuCode: text, expectedState: z.literal('withdrawn') }),
+]);
+const payloadV4 = payloadV3.extend({ schemaVersion: z.literal(4), product: payloadV3.shape.product.extend({ taxClass }),
+  skus: z.array(skuV2.extend({ taxClassOverride: taxClass })).max(10_000),
+  publication: payloadV3.shape.publication.extend({ operations: z.array(z.union([publicationOperation, lifecycleOperation])) }) });
 const payload = z.discriminatedUnion('schemaVersion', [
   z.object({ schemaVersion: z.literal(1), product, skus: z.array(sku).max(10_000) }),
-  z.object({ schemaVersion: z.literal(2), product: productV2, skus: z.array(skuV2).max(10_000) }), payloadV3,
+  z.object({ schemaVersion: z.literal(2), product: productV2, skus: z.array(skuV2).max(10_000) }), payloadV3, payloadV4,
 ]);
 const draftSummary = claim.extend({ productId: id, status: z.enum(['open', 'abandoned']), actorId: ref, createdAt: z.iso.datetime({ offset: true }) });
 const draftRecord = draftSummary.extend({ payload }).refine(record => record.productId === record.payload.product.id);
@@ -168,7 +227,7 @@ const draftRead = z.object({ outcome: z.literal('found'), record: draftRecord.nu
 const draftWritten = z.object({ outcome: z.enum(['committed', 'replayed']), record: draftRecord,
   readiness: z.object({ publication: z.object({ status: z.enum(['incomplete', 'not_assessed']), issues: z.array(draftIssue) }),
     commercial: z.object({ status: z.literal('inactive'), issues: z.array(draftIssue) }) }).optional() });
-export const draftResult = z.union([draftList, draftRead, draftWritten, draftPreparation, payloadV3]);
+export const draftResult = z.union([draftList, draftRead, draftWritten, draftPreparation, payloadV3, formResult, payloadV4]);
 export interface ReceiptContext {
   commandKey: string;
   operatorRef: string | null;
@@ -185,6 +244,15 @@ export const draftWire = (input: Record<string, unknown>, context?: ReceiptConte
       const request = draftGet.safeParse(input);
       return request.success ? draftRead.refine(({ record }) => record === null || (record.draftId === request.data.draftId
         && (request.data.revision === undefined || record.revision === request.data.revision)), { path: ['record'] }) : z.never();
+    }
+    case 'form': return formResult.refine(({ saved }) => saved?.draftId === input.draftId);
+    case 'activation': return payloadV4;
+    case 'build': {
+      const request = buildInput.safeParse(input);
+      if (!request.success) return z.never();
+      const { fields, type } = request.data;
+      return payloadV4.refine(({ product, skus }) => product.type.key === type.key && product.type.version === type.version
+        && product.slug === fields.slug && skus.length === 1 && skus[0]?.code === fields.sku && product.primarySkuId === skus[0].id);
     }
     case 'example': return payloadV3;
     case 'prepare': {
@@ -216,6 +284,7 @@ const publicationCommand = { productId: uuid, candidateRef: text.max(200), candi
 export const publishInput = z.discriminatedUnion('action', [
   z.strictObject({ ...publicationCommand, action: z.literal('approve'), reason: publicationReason.optional(), postStateDigest: digest, locale }),
   z.strictObject({ ...publicationCommand, action: z.literal('publish'), expectedHead: head.nullable(), locale,
+    price: z.strictObject({ priceListId: id, policyRevisionId: id, entryId: id, unitPriceMinor: revision }).optional(),
     changes: z.array(z.strictObject({ variantId: uuid, expectedRevision: revision, state: z.enum(['active', 'withdrawn']) })).max(10_000) }),
 ]);
 const exactReadInput = z.strictObject({ action: z.literal('exact'), head, cursor: nextCursor.optional(), locale });
@@ -255,7 +324,6 @@ const stamp = text.regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/u);
 const publicationReceipt = z.object({ commandKey: receiptKey, fingerprint: digest, actorId: uuid, previousHead: head.nullable(),
   head, changes: z.array(observation).max(10_000) });
 const versionedReceipt = publicationReceipt.extend({ schemaVersion: z.literal(2), productId: uuid, publicationDigest: digest, committedAt: stamp });
-const lifecycle = z.enum(['draft', 'active', 'withdrawn', 'archived']);
 const storedReceipt = z.discriminatedUnion('schemaVersion', [versionedReceipt, versionedReceipt.extend({ schemaVersion: z.literal(3),
   changes: z.array(observation.extend({ state: lifecycle })).max(10_000) })]);
 const approved = z.object({ ...publicationCommand, schemaVersion: z.literal(2), action: z.literal('approve'), commandKey: safeText(200),
@@ -271,7 +339,7 @@ const history = z.object({ outcome: z.literal('page'), receipts: z.array(publica
 const receipt = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('absent') }), z.object({ outcome: z.literal('found'), receipt: storedReceipt }),
 ]);
-// Exact readback serves the native publication codec's V2 product and SKU projections.
+// Keep legacy and governed publication projections distinct.
 const localeTag = text.min(2).max(35).regex(/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/u);
 const title = text.min(1).max(500);
 const presentation = z.strictObject({
@@ -309,8 +377,16 @@ function utf8Before(left: string, right: string) {
   return mismatch < 0 ? a.length < b.length : mismatch < b.length && a[mismatch]! < b[mismatch]!;
 }
 
-const exact = z.object({ outcome: z.literal('page'), schemaVersion: z.literal(2), head, product: publicationProduct,
-  items: z.array(z.object({ reference: z.object({ skuId: uuid, revisionId: uuid, revision, digest }), facts: publicationSku })).max(pageItems), nextCursor });
+const skuReference = z.object({ skuId: uuid, revisionId: uuid, revision, digest });
+const page = z.object({ outcome: z.literal('page'), head, nextCursor });
+const governed = { schemaVersion: z.literal(3), lifecycleState: lifecycle };
+const exact = z.discriminatedUnion('schemaVersion', [
+  page.extend({ schemaVersion: z.literal(2), product: publicationProduct,
+    items: z.array(z.object({ reference: skuReference, facts: publicationSku })).max(pageItems) }),
+  page.extend({ schemaVersion: z.literal(3), product: publicationProduct.extend({ ...governed, definitionDigest: digest, taxClass }),
+    items: z.array(z.object({ reference: skuReference, facts: publicationSku.safeExtend({
+      ...governed, optionDigest: digest, taxClassOverride: taxClass }) })).max(pageItems) }),
+]);
 export const publicationResult = z.union([priceTarget, pricePreview, priceApply, approval, published, exact, current, history, receipt]);
 
 export function publicationWire(input: Record<string, unknown>, context?: ReceiptContext) {

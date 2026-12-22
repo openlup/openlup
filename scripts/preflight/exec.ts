@@ -5,6 +5,7 @@ import { carrierNpmCli, describeCarrierToolchain } from "../agent-review-landing
 import { readToolchainPins, toolchainVersionError } from "../local-toolchain.mjs";
 import {
   elapsed,
+  formatFailureDigest,
   lastLine,
   print,
   printTimings,
@@ -209,6 +210,7 @@ export async function runCheckWaves(
   }
   const count = (status: Status) => results.filter((result) => result.status === status).length;
   console.log(`preflight: ${count("PASS")} PASS, ${count("WARN")} WARN, ${count("SKIP")} SKIP, ${count("FAIL")} FAIL in ${seconds(elapsed(started))}`);
+  for (const line of formatFailureDigest(results)) console.log(line);
   printTimings(started, timings);
   return count("FAIL") > 0 ? 1 : 0;
 }

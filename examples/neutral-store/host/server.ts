@@ -389,6 +389,7 @@ async function renderOwnedSsrDocument(url: URL, path: string, html: string, orig
     }
   }
   if (!renderer) return undefined;
+  if (bindings.resolveBundleCards) activeConfig = await bindings.resolveBundleCards(activeConfig);
   let catalogueProducts: readonly StarterCatalogueItem[] = activeConfig.offer.products, catalogueError: string | null = null;
   if (bindings.resolveCatalogue) {
     const resolved = await bindings.resolveCatalogue(activeConfig);
@@ -491,7 +492,8 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       ? mode.fixture.selection(request, origin).bindings.authHandlers
       : bindings.authHandlers;
     const capabilities = activeAuthHandlers?.capabilities;
-    sendJson(response, 200, { config: activeConfig, artifact: { kind: 'local-candidate', setVersion: null, verified: false },
+    const config = bindings.resolveBundleCards ? await bindings.resolveBundleCards(activeConfig) : activeConfig;
+    sendJson(response, 200, { config, artifact: { kind: 'local-candidate', setVersion: null, verified: false },
       ...(unit && unit.paths !== 'all' ? { ownedClientPaths: unit.paths } : {}),
       ...(bindings.actions['account.cart'] ? { accountCart: true } : {}),
       ...(unit && bindings.sandboxPayments ? { sandboxPayments: true } : {}),

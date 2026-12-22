@@ -1,6 +1,7 @@
 import type { IncomingMessage } from 'node:http';
 import { commerceQuoteV2Schema } from '@openlup/platform/pricing';
-import { catalogDraftPageSchema, catalogDraftPayloadV3Schema, catalogDraftPublicationStoredRecordSchema } from '@openlup/platform/catalog';
+import { catalogDraftPageSchema, catalogDraftPayloadV3Schema, catalogDraftPublicationStoredRecordSchema,
+  catalogDraftPayloadV4Schema, catalogDraftSummarySchema } from '@openlup/platform/catalog';
 import { createHash } from 'node:crypto';
 import type { ZodType } from 'zod';
 import type { StoreConfig } from '../shared/config.ts';
@@ -102,6 +103,7 @@ export interface ApplicationBindings {
   authHandlers?: HostAuthHandlers;
   actions: Partial<Record<ManagedOperation, ActionBinding>>;
   resolveCatalogue?: ReturnType<typeof composeCatalogueStorefront>['resolveCatalogue'];
+  resolveBundleCards?(config: StoreConfig): Promise<StoreConfig>;
   readAvailability?(config: StoreConfig, sku: string): Promise<number | null>;
   authenticate: ((request: IncomingMessage) => Promise<VerifiedActor>) & {
     /** Specific to the native authenticator and its actor-independent catalogue binding. */
@@ -272,6 +274,9 @@ export function prepareWireSuccess(operation: Operation, result: Success, schema
   }
 }
 
+const governedDraftRecord = catalogDraftSummarySchema.extend({ payload: catalogDraftPayloadV4Schema }).strict()
+  .refine(record => record.productId === record.payload.product.id);
+
 export function prepareActionSuccess(operation: ManagedOperation, result: Success, input: ActionInput, quoteCanScope = true,
   context?: Pick<ActionContext, 'commandKey' | 'actor'>) {
   const contract = managedOperations[operation];
@@ -279,8 +284,10 @@ export function prepareActionSuccess(operation: ManagedOperation, result: Succes
     if (!isRecord(value)) return;
     if (operation === 'operator.catalogDrafts') {
       const field = input.action === 'example' && !catalogDraftPayloadV3Schema.safeParse(value).success ? 'value'
+        : (input.action === 'build' || input.action === 'activation') && !catalogDraftPayloadV4Schema.safeParse(value).success ? 'value'
         : value.outcome === 'listed' && !catalogDraftPageSchema.safeParse(value.page).success ? 'value.page'
         : value.record !== undefined && value.record !== null && !catalogDraftPublicationStoredRecordSchema.safeParse(value.record).success
+          && !governedDraftRecord.safeParse(value.record).success
           ? 'value.record' : undefined;
       if (field) return { cause: 'The serialized draft fails the platform’s catalogue draft contract.', field };
     }
@@ -362,6 +369,9 @@ export async function dispatchAction(
       if (!result.ok) return result;
       context = { ...context, quoteProducts: result.value.products };
       if (operation === 'offer.validate') input = { ...input, cart: preCheck.selection ?? preCheck.cart };
+    }
+    if (bindings.resolveBundleCards && preCheck.selection?.lines.some(line => line.bundle)) {
+      context = { ...context, config: await bindings.resolveBundleCards(context.config) };
     }
     if (preCheck.cart.mode === 'subscription' && context.config.purchase.taxBasis === 'tax_exclusive') {
       try {

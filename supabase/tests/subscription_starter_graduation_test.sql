@@ -30,6 +30,10 @@
 BEGIN;
 SELECT plan(26);
 
+-- This test inserts synthetic open cycles directly to verify starter-graduation
+-- guards, not delivery-alignment admission; isolate from the seeded auto_align mode.
+UPDATE public.subscription_delivery_alignment_control SET mode = 'off' WHERE singleton;
+
 SELECT has_function(
   'public', 'subscription_apply_starter_graduation',
   'graduation: the RPC exists');
