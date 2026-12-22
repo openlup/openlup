@@ -4639,7 +4639,7 @@ writes nothing. No command creates a store from a brief yet.
 ```ts
 import { checkStoreBrief } from "@openlup/platform/lifecycle";
 
-const report = await checkStoreBrief({ briefPath: "brief.json", recheck: "npm run check:brief" });
+const report = await checkStoreBrief({ briefPath: "brief.json", recheck: "node check-brief.mjs" });
 console.log(JSON.stringify(report));
 ```
 

@@ -125,9 +125,9 @@ const inlineCases: Case[] = [
   ["a short color", input => { input.brand.colors.border = "#ddd"; }, ["brief_color_invalid", "/brand/colors/border"]],
   ["low contrast", input => { input.brand.colors.accentInk = "#2f7b55"; }, ["brief_contrast_low", "/brand/colors/accentInk"]],
   ["pale links", input => { input.brand.colors.accent = "#c0d8c8"; input.brand.colors.accentInk = "#000000"; }, ["brief_contrast_low", "/brand/colors/accent"]],
-  ["another country", input => { input.market.country = "PL"; }, ["brief_unsupported", "/market/country"]],
+  ["another country", input => { input.market.country = "CA"; }, ["brief_unsupported", "/market/country"]],
   ["another currency", input => { input.market.currency = "EUR"; }, ["brief_unsupported", "/market/currency"]],
-  ["a country name", input => { input.market.country = "Poland"; }, ["brief_value_invalid", "/market/country"]],
+  ["a country name", input => { input.market.country = "Canada"; }, ["brief_value_invalid", "/market/country"]],
   ["an unknown time zone", input => { input.market.timezone = "EST5"; }, ["brief_time_zone_invalid", "/market/timezone"]],
   ["no products", input => { input.products = []; }, ["brief_products_invalid", "/products"]],
   ["too many products", input => { input.products = Array.from({ length: 501 }, (_, index) => product(index)); }, ["brief_products_invalid", "/products"]],
@@ -208,7 +208,7 @@ describe("checkStoreBrief refuses", () => {
 
   it("reports every problem together and counts those above 100", async () => {
     const rows = Array.from({ length: 120 }, (_, index) => line({ slug: `p-${index}`, sku: `P-${index}`, price: "free" }));
-    const report = await check({ ...brief(), market: { ...brief().market, country: "PL" }, products: { file: "products.csv" } }, { "products.csv": [header, ...rows].join("\n") });
+    const report = await check({ ...brief(), market: { ...brief().market, country: "CA" }, products: { file: "products.csv" } }, { "products.csv": [header, ...rows].join("\n") });
     expect(report.findings).toHaveLength(100);
     expect(report.omittedFindings).toBe(21);
     expect(report.findings[0]?.code).toBe("brief_unsupported");
