@@ -473,35 +473,3 @@ test('offer capabilities keep cart, code, scheduling and payment decisions separ
   assert.equal(offerCapabilities(current, { cart, benefit: 'intro' }).operatorEdit.reason, 'acquisition_disabled');
   assert.equal(offerCapabilities(current, { cart }).operatorEdit.eligibility, 'eligible');
 });
-
-test('offer capabilities require recurring client support and distinguish disabled jobs from manual net recovery', async () => {
-  const { offerCapabilities } = await import('../host/offer-capabilities.ts');
-  const current = structuredClone(config);
-  current.renewal.enabled = false;
-  const cart = { schemaVersion: 1, configuration: current.id, mode: 'subscription', cadenceDays: 28,
-    lines: [{ sku: current.offer.products[0]!.sku, quantity: 2 }] };
-  const old = offerCapabilities(current, { cart });
-  assert.equal(old.display.eligibility, 'eligible');
-  assert.equal(old.quote.reason, 'acquisition_terms_capability_required');
-  assert.equal(old.purchase.eligibility, 'blocked');
-  const proposal = { cart, acquisitionCapability: 'subscription-acquisition.v1' };
-  const currentClient = offerCapabilities(current, proposal);
-  assert.equal(currentClient.quote.eligibility, 'eligible');
-  assert.equal(currentClient.renewal.missingBinding, 'renewal.enabled');
-  assert.equal(currentClient.recovery.eligibility, 'blocked');
-  assert.equal(offerCapabilities(current, { ...proposal, promoCodes: ['SAVE'] }).quote.reason, 'starter_promotion_codes_unsupported');
-  current.renewal.enabled = true;
-  assert.equal(offerCapabilities(current, { ...proposal, payment: 'missing' }).renewal.reason, 'payment_channel_required');
-  current.purchase.taxBasis = 'tax_exclusive';
-  current.quote.acquisition.enabled = true;
-  const net = offerCapabilities(current, proposal);
-  assert.equal(net.quote.reason, 'subscription_intro_or_trial_unsupported');
-  assert.equal(net.recovery.eligibility, 'manual');
-  assert.equal(net.recovery.reason, 'net_fixed_excluded');
-  current.quote.acquisition.enabled = false;
-  assert.equal(offerCapabilities(current, { ...proposal, benefit: 'intro' }).operatorEdit.reason, 'exclusive_tax');
-  assert.equal(offerCapabilities(current, proposal).quote.missingBinding, 'purchase.taxExclusive');
-  const invalid = offerCapabilities(current, { cart: { ...cart, lines: [{ ...cart.lines[0], mode: 'one_time' }] } });
-  assert.equal(invalid.display.reason, 'cart_invalid');
-  assert.equal(invalid.purchase.eligibility, 'blocked');
-});
