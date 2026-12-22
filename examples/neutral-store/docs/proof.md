@@ -268,17 +268,16 @@ order creation or settlement.
 
 ## Check three renewals after a promotional purchase
 
-From the matching OpenLup source checkout with Docker running, repeat the
-installed starter check with a scripted card provider and local PostgreSQL.
+In the matching OpenLup source checkout, select the case beginning
+`retains the verified channel` in
+`tests/postgres/neutralStoreOwnedAdapters.test.ts`. It uses the installed
+starter with a scripted card provider and local PostgreSQL.
 
-```sh
-npm run test:hosted -- tests/postgres/neutralStoreOwnedAdapters.test.ts --maxWorkers=1 -t 'retains the verified channel'
-```
-
-Expect one pass. The buyer pays 6384 XTS minor units. The worker collects
-7392, then 7970 twice. The first renewal waits for a delayed signed result
-across a worker restart. Replaying a result leaves one settlement for the
-cycle. An immediate worker repeat creates no new order or charge.
+The buyer pays 6384 XTS minor units. The worker collects 7392, then 7970
+twice. The first renewal waits for a delayed signed result across two
+worker invocations after the original lease expires. Replaying a result
+leaves one settlement for the cycle. An immediate worker repeat creates
+no new order or charge.
 
 For an external test, use a supported currency and an approved test account.
 Match each order, cycle, payment reference, amount and currency against the
