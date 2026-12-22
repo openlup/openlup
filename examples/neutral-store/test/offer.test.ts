@@ -524,7 +524,7 @@ test('a refused configuration names the rejected field and keeps its code', () =
     ['offer.cadenceDays', [0], 'must be a list with only whole numbers of days from 1 to 3660, at least one.', [offer.defaultCadenceDays]],
     ['purchase.contact.acquisitionSource', ' ', 'must be at most 100 characters that are not all blank.', 'site'],
     ['purchase.tax.legalBasis', '\t', 'must be 1 to 200 characters, not counting blanks at either end.', 'basis'],
-    ['purchase.stock.staleAfter', 'soon', 'must be an ISO date and time.', purchase.stock.staleAfter],
+    ['purchase.stock.staleAfter', 'soon', 'must be a date and time that Node.js can read, such as 2030-01-31T12:00:00.000Z.', purchase.stock.staleAfter],
     ['purchase.stock.staleAfter', purchase.stock.collectedAt, 'must be later than purchase.stock.collectedAt.', purchase.stock.staleAfter],
     ['market.timezone', 'CET', 'must be UTC or a time zone with a region and a city in the IANA spelling, such as America/New_York.', 'UTC'],
     ['market.locales', [], 'must be a list with at least one language, each named once.', ['en']],
@@ -532,7 +532,7 @@ test('a refused configuration names the rejected field and keeps its code', () =
     ['market.defaultLocale', 'de', `must be one of the values in market.locales: ${configurations.supplements!.market.locales.join(' or ')}.`, 'en'],
   ] as const) {
     assert.equal(refusal([path, value])?.guidance?.fix, `${path} ${rule}`);
-    assert.equal(refusal([path, accepted]), undefined, path);
+    assert.doesNotThrow(() => assertConfig(changed([path, accepted])), path);
   }
   assert.ok(refusal(['purchase.stock.quantities', { ...configurations.supplements!.purchase.stock.quantities, 'A\nB': 1 }])?.guidance?.fix.endsWith('"A\\nB" is not one of them.'));
   // Two broken rules are named one after the other.
@@ -545,6 +545,19 @@ test('a refused configuration names the rejected field and keeps its code', () =
   }
   // A long unsupported language still has a code that the refusal catalogue knows.
   assert.equal(refusal(['market.locales', ['en', 'a'.repeat(33)]])?.code, 'starter_locale_unsupported: invalid');
+  // A bundle names the entry that breaks the rule, and a native bundle also accepts an omitted tax basis.
+  const sku = products[0]!.sku, groups = 'offer.bundleOffers[0].contents.groups[1]';
+  const bundle = (contents: unknown, nativeVersions?: string[]): [string, unknown] => ['offer.bundleOffers', [{
+    code: 'box', title: { en: 'Box', pl: 'Box' }, permittedPurchaseModes: ['one_time'], contents, ...(nativeVersions && { nativeVersions }) }]];
+  for (const [group, field] of [[{ quantity: 1, skus: [] }, 'skus'], [{ quantity: 0, skus: [sku] }, 'quantity']] as const) {
+    assert.equal(refusal(bundle({ pricing: 'fixed', groups: [{ quantity: 1, skus: [sku] }, group] }))?.guidance?.path, `${groups}.${field}`);
+  }
+  assert.equal(refusal(bundle([{ sku, quantity: 0 }]))?.guidance?.path, 'offer.bundleOffers[0].contents[0].quantity');
+  const native = [bundle({ pricing: 'fixed', groups: [{ quantity: 1, skus: [sku] }] }, ['version']), ['offer.purchaseSelectionVersion', 2],
+    ['features.acquisition', false], ['quote.acquisition.enabled', false]] as [string, unknown][];
+  assert.equal(refusal(...native, ['purchase.taxBasis', 'tax_exclusive'])?.guidance?.fix,
+    'purchase.taxBasis must be tax_inclusive or omitted because offer.bundleOffers[0].nativeVersions is set.');
+  assert.doesNotThrow(() => assertConfig(changed(...native, ['purchase.taxBasis', undefined])));
   // An empty slot in the cadence list was accepted before and stays accepted.
   assert.doesNotThrow(() => assertConfig(changed(['offer.cadenceDays', Object.assign(Array(2), { 1: 30 })], ['offer.defaultCadenceDays', 30])));
   // Naming the field must not change what is accepted.

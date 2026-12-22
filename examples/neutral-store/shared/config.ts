@@ -302,8 +302,8 @@ function* purchaseRules(purchase: StoreConfig['purchase']): Generator<FieldRule>
   yield [slug.test(sandbox.dunningTemplateSlug), 'purchase.sandbox.dunningTemplateSlug', 'lowercase letters, digits and hyphens'];
   yield [slug.test(sandbox.recoveryTemplateSlug), 'purchase.sandbox.recoveryTemplateSlug', 'lowercase letters, digits and hyphens'];
   yield [/^\/[a-zA-Z0-9/_-]+$/.test(sandbox.recoveryUrlPath), 'purchase.sandbox.recoveryUrlPath', 'an absolute path with letters, digits, hyphens, underscores and slashes, such as /recovery'];
-  yield [Number.isFinite(Date.parse(stock.collectedAt)), 'purchase.stock.collectedAt', 'an ISO date and time'];
-  yield [Number.isFinite(Date.parse(stock.staleAfter)), 'purchase.stock.staleAfter', 'an ISO date and time'];
+  yield [Number.isFinite(Date.parse(stock.collectedAt)), 'purchase.stock.collectedAt', 'a date and time that Node.js can read, such as 2030-01-31T12:00:00.000Z'];
+  yield [Number.isFinite(Date.parse(stock.staleAfter)), 'purchase.stock.staleAfter', 'a date and time that Node.js can read, such as 2030-01-31T12:00:00.000Z'];
   yield [Date.parse(stock.staleAfter) > Date.parse(stock.collectedAt), 'purchase.stock.staleAfter', 'later than purchase.stock.collectedAt'];
 }
 
@@ -331,8 +331,10 @@ function* bundleRules(config: StoreConfig, at: string, card: NonNullable<StoreCo
   yield [/^[A-Za-z0-9._:-]{1,128}$/.test(card.code), `${at}.code`, '1 to 128 letters, digits, dots, underscores, colons and hyphens'];
   yield [!cards.has(card.code), `${at}.code`, 'a code that no earlier offer or version uses'];
   yield [groups.length > 0, contents, 'a list with at least one entry'];
-  yield [!groups.some(group => !group.skus.length || !isWhole(group.quantity) || group.quantity < 1), contents,
-    `entries that each have ${grouped ? 'at least one SKU' : 'a SKU'} and a whole quantity from 1`];
+  for (const [index, group] of groups.entries()) {
+    yield [group.skus.length > 0, `${contents}[${index}].skus`, 'a list with at least one SKU'];
+    yield [isWhole(group.quantity) && group.quantity >= 1, `${contents}[${index}].quantity`, 'a whole number from 1'];
+  }
   yield [!(groups.reduce((sum, group) => sum + group.quantity, 0) > offer.maxUnits), contents, `entries with a total quantity up to ${offer.maxUnits}, the value of offer.maxUnits`];
   yield [card.permittedPurchaseModes.length > 0 && !card.permittedPurchaseModes.some(mode => !['one_time', 'subscription'].includes(mode)),
     `${at}.permittedPurchaseModes`, purchaseModes];
@@ -346,7 +348,7 @@ function* bundleRules(config: StoreConfig, at: string, card: NonNullable<StoreCo
   yield [Array.isArray(versions) && versions.length > 0, `${at}.nativeVersions`, 'a list with at least one version code, or omitted'];
   yield [grouped, `${at}.contents`, `an object with groups${withVersions}`];
   yield [offer.purchaseSelectionVersion === 2, 'offer.purchaseSelectionVersion', `2${withVersions}`];
-  yield [config.purchase.taxBasis !== 'tax_exclusive', 'purchase.taxBasis', `tax_inclusive${withVersions}`];
+  yield [config.purchase.taxBasis !== 'tax_exclusive', 'purchase.taxBasis', `tax_inclusive or omitted${withVersions}`];
   yield [!config.features.acquisition, 'features.acquisition', `false${withVersions}`];
   yield [!config.quote.acquisition.enabled, 'quote.acquisition.enabled', `false${withVersions}`];
   yield [!versions.some(code => typeof code !== 'string' || !/^[A-Za-z0-9._:-]{1,120}$/.test(code) || cards.has(code)), `${at}.nativeVersions`,
@@ -446,7 +448,7 @@ export function assertConfig(config: StoreConfig): void {
     cards.add(card.code);
   }
   requireFields('starter_purchase_configuration_invalid', Object.keys(purchase.stock.quantities).map((sku): FieldRule =>
-    [seen.has(sku), 'purchase.stock.quantities', `a list of SKUs from offer.products only. ${JSON.stringify(sku)} is not one of them`]));
+    [seen.has(sku), 'purchase.stock.quantities', `an object with only the SKUs from offer.products as its keys. ${JSON.stringify(sku)} is not one of them`]));
 }
 
 /** One validator for the optional public contact; no URL or HTML is accepted. */
