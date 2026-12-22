@@ -105,10 +105,14 @@ export async function reviewedBox(db: PgGatewayClient, context: ActionContext, r
     if (member?.status === 'active') return refused('bundle_already_active');
     if (family.some(row => row.status === 'active')) return refused('bundle_withdraw_first');
   }
-  const atTime = new Date().toISOString();
+  // Use the price writer's clock after the locks, preserving sub-millisecond windows.
+  const { rows: [instant] } = await db.query(
+    `SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS as_of`);
+  if (typeof instant?.as_of !== 'string') throw new BundleCatalogReadError('bundle_not_ready');
+  const atTime = instant.as_of;
   // Structural detail includes raw prices even when no sale can be resolved.
   // Withdrawal, archival and cloning must remain possible in that state.
-  const detail = member && await createPostgresBundleCatalogStore(db).getBundle({ code: request.bundleCode, currency });
+  const detail = member && await createPostgresBundleCatalogStore(db).getBundle({ code: request.bundleCode, currency, atTime });
   const current = fixedChoice.safeParse(detail?.compositionConstraint).data?.data.groups[0];
   const options = request.action === 'set_choice' ? request.options : detail?.components ?? [];
   const quantity = request.action === 'set_choice' ? request.quantity : current?.quantity ?? null;

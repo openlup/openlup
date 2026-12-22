@@ -67,6 +67,7 @@ test('configured boxes require their own runtime transaction and work without ca
   const runtime = { executor: { async query() { return assert.fail('unexpected nontransactional query'); } },
     connectionString: 'postgresql://unused.invalid/none' };
   const db = new PgGatewayClient({ async query(sql) {
+    if (sql.includes('AS as_of')) return { rows: [{ as_of: '2040-01-01T00:00:00.123456Z' }] };
     return { rows: sql.includes('admin_upsert_bundle_draft')
       ? [{ admin_upsert_bundle_draft: { code: draft.bundleCode, dryRun: true, idempotent: false } }] : [] };
   } });
@@ -87,6 +88,7 @@ test('preview calls native dry_run without a key, binds the command, and reuses 
   const calls: unknown[][] = [];
   let saved: unknown;
   const db = new PgGatewayClient({ async query(sql, values = []) {
+    if (sql.includes('AS as_of')) return { rows: [{ as_of: '2040-01-01T00:00:00.123456Z' }] };
     if (sql.includes('admin_upsert_bundle_draft')) {
       calls.push(values);
       const dryRun = values.includes('dry_run');
