@@ -2381,7 +2381,7 @@ for (const locale of market.locales) {
           await expect(card(session).locator('time').first()).toHaveAttribute('datetime', due);
           await card(session).locator('summary').click();
           await expect(card(session).locator('details time')).toHaveAttribute('datetime', due);
-          await expect(card(session).getByRole('listitem').filter({ hasText: pl ? 'Przyjmij' : 'Accept' })).toHaveCount(1);
+          await expect(card(session).getByRole('listitem').filter({ hasText: pl ? 'Przyjęcie przez' : 'Accepted by' })).toHaveCount(1);
         }
         const later = new Date(Date.parse(due) + 3_600_000).toISOString().slice(0, 16);
         await card(second).locator('[name=dueAt]').fill(later);
@@ -3328,7 +3328,19 @@ for (const locale of market.locales) {
       await expect(queue.getByRole('status')).toHaveText('return_stock_owner_required');
       await row.getByRole('link', { name: returnRef, exact: true }).click();
       await expect(row.locator('[data-refund-decision]')).toHaveAttribute('data-refund-decision', 'review');
+      await expect(row).toContainText(isPolish(locale) ? 'Stan przy odbiorze · brak potwierdzenia' : 'Condition at receipt · unknown');
+      // The unbound sandbox cannot read the condition. Exercise a connected reader's wire result on reload.
+      await stubFirst(operator, '**/api/actions/operator.returnInspect', async route => {
+        const response = await route.fetch();
+        const json = await response.json();
+        json.value.review.receivedCondition = receipt.receivedCondition;
+        await route.fulfill({ response, json });
+      });
+      await operator.reload();
+      await expect(row).toContainText(isPolish(locale) ? 'Stan przy odbiorze · Otwarty' : 'Condition at receipt · Opened');
       await expect(row.locator('[data-paid-position]')).toHaveCount(1);
+      await expect(row.locator('[data-paid-position]')).toContainText('boxed · PAIR #1');
+      await expect(row).toContainText(sku + ' × 1 · ' + boxed);
       await expect(row).toContainText('refund:' + returnRef);
       await expect(row).not.toContainText(loose);
     } finally { await operator.close(); }
@@ -3555,6 +3567,10 @@ for (const locale of market.locales) {
       await card(lead).getByRole('button', { name: pl ? 'Przekaż' : 'Transfer' }).click();
       await expect(card(lead)).toContainText((pl ? 'przyjęcia przez ' : 'accepted by ') + email(colleagueId));
       await colleague.goto(lead.url());
+      await lead.goto(target);
+      await expect(detail).toContainText((pl ? 'Opiekun ' : 'Owner ') + leadId);
+      await expect(detail).toContainText((pl ? 'Proponowany odbiorca ' : 'Proposed recipient ') + colleagueId);
+      await detail.getByRole('link', { name: pl ? 'Otwórz sprawę refundacji' : 'Open refund case' }).click();
       await expect(card(colleague)).toContainText(responsible(leadId));
       await card(colleague).getByRole('button', { name: pl ? 'Przyjmij' : 'Accept', exact: true }).click();
       await expect(card(colleague)).toContainText(responsible(colleagueId));
@@ -3563,9 +3579,26 @@ for (const locale of market.locales) {
       await expect(card(lead).locator('time').first()).toHaveAttribute('datetime', due);
       await card(lead).locator('summary').click();
       await expect(card(lead).locator('details time')).toHaveAttribute('datetime', due);
-      await expect(card(lead).getByRole('listitem').filter({ hasText: pl ? 'Przyjmij' : 'Accept' })).toHaveCount(1);
+      const history = card(lead).getByRole('listitem');
+      await expect(history.filter({ hasText: pl ? 'Proponowany odbiorca' : 'Proposed recipient' })).toContainText(
+        (pl ? 'Opiekun ' : 'Owner ') + email(leadId) + (pl ? ' · Proponowany odbiorca ' : ' · Proposed recipient ') + email(colleagueId));
+      const accepted = history.filter({ hasText: pl ? 'Przyjęcie przez' : 'Accepted by' });
+      await expect(accepted).toContainText((pl ? 'Poprzedni opiekun ' : 'Previous owner ') + email(leadId)
+        + (pl ? ' · Przyjęcie przez ' : ' · Accepted by ') + email(colleagueId));
+      await stubFirst(lead, '**/api/actions/operator.exceptionsList', async route => {
+        const response = await route.fetch();
+        const json = await response.json();
+        json.value.items[0].assignment.history.splice(1);
+        await route.fulfill({ response, json });
+      });
+      await lead.reload();
+      await card(lead).locator('summary').click();
+      await expect(accepted).toContainText(pl ? 'Poprzedni opiekun nieznany' : 'Previous owner unknown');
+      await expect(accepted).not.toContainText(email(leadId));
       await card(lead).getByRole('link', { name: pl ? 'Sprawdź zatwierdzoną kwotę' : 'Check approved amount' }).click();
-      await expect(detail).toContainText(colleagueId);
+      await expect(detail).toContainText((pl ? 'Opiekun ' : 'Owner ') + colleagueId);
+      await expect(detail).not.toContainText(pl ? 'Proponowany odbiorca' : 'Proposed recipient');
+      await expect(detail).toContainText(due);
       await expect(detail).toContainText('50 ' + config.market.currency);
       await expect(detail.locator('[data-refund-decision]')).toHaveAttribute('data-refund-decision', 'review');
       expect((await runtime.query('SELECT public.payment_order_refunds(id) AS refunds,status FROM public.commerce_orders WHERE id=$1', [orderRef])).rows)
@@ -3641,7 +3674,7 @@ for (const locale of market.locales) {
     const root = (await owner.query("SELECT principal_id FROM public.platform_human_memberships WHERE membership_state='active' AND role='admin' AND principal_id<>$1 LIMIT 1", [principal])).rows[0].principal_id;
     const invitations = createDirectOperatorInvitationStore({ connectionString: material.ownerUrl });
     try { await invitations.remove({ actorPrincipalId: root, targetPrincipalId: principal }); } finally { await invitations.close(); }
-    for (const operation of decisions) expect((await call(page, operation, { returnRef: randomUUID() })).code).toBe('operator_required');
+    for (const operation of [...decisions, 'operator.returnInspect']) expect((await call(page, operation, { returnRef: randomUUID() })).code).toBe('operator_required');
     expect((await runtime.query('SELECT count(*)::int AS n FROM public.commerce_return_requests WHERE order_id=$1', [f.orderRef])).rows[0].n).toBe(0);
   });
 

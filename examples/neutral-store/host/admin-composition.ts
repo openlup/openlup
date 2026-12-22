@@ -1,6 +1,6 @@
 import { enqueueReturnReceipt } from './post-purchase-mail.ts';
 import { inspectDispatch } from './dispatch-review.ts';
-import { inspectPositions, inspectReturn } from './return-inspection.ts';
+import { inspectReceipt, inspectReturn } from './return-inspection.ts';
 import { decideStock, type ReturnStockBinding } from './return-stock.ts';
 import { mailHistory, sendCopy, type MailTools } from './mail-history.ts';
 import { assignException } from './support-assignments.ts';
@@ -679,19 +679,22 @@ export function composeAdminPortalActions(input: {
       const inspection = await inspectReturn(pool, parsed.data.returnRef, Boolean(input.issueReturnRefund));
       if (!inspection) return refused('starter_return_not_found');
       const { row, approved, decision } = inspection;
+      const { includeReceiptAndHandoff = false } = parsed.data;
       let finance: NonNullable<OperationValue<'operator.returnInspect'>['review']>['finance'] = null;
       if (decision === 'review' || decision === 'request_remaining') {
         const reference = `refund:${row.id}` as const;
         const page = await readExceptions(pool, { scope: { kind: 'order', id: row.order_id }, reference, limit: 1 },
           context.config.id, actorId).catch(() => null);
         const item = page?.items.find(i => i.reference === reference);
+        const assignment = item?.assignment?.status === 'assigned' ? item.assignment : null;
         finance = { reference, dueAt: item?.dueAt ?? null,
-          ownerId: item?.assignment?.status === 'assigned' ? item.assignment.ownerId : null };
+          ownerId: assignment?.ownerId ?? null,
+          ...(includeReceiptAndHandoff && { proposedId: assignment?.proposedId ?? null }) };
       }
       return success({
         review: {
           mode: approved ? row.refund_mode : null, approvedBy: approved ? row.decided_by : null,
-          positions: await inspectPositions(input.decideReturnStock, row.id, row.contents, row.positions),
+          ...await inspectReceipt(input.decideReturnStock, row.id, row.contents, row.positions, includeReceiptAndHandoff),
           decision, finance, refunds: row.refunds ?? [], balance: row.balance ?? null,
         },
         ...row.contents,

@@ -287,21 +287,27 @@ it('assigns a partial return to finance from receipt time and reads back the sta
     [randomUUID(), order, JSON.stringify([{ orderItemId: item, quantity: 1 }]), principalRef]);
   const returnRef = request.returnRequestId;
   await runtime.query("SELECT public.commerce_return_approve($1,$2,$3,'partial',100,NULL)", [randomUUID(), returnRef, approver]);
-  const { rows: [{ receipt }] } = await runtime.query("SELECT public.commerce_return_receive($1,$2,'damaged',$3,$4) AS receipt",
+  const { rows: [{ receipt }] } = await runtime.query("SELECT public.commerce_return_receive($1,$2,'opened',$3,$4) AS receipt",
     [returnRef, approver, { [item]: 1 }, randomUUID()]);
   const at = Date.parse(receipt.receivedAt), dueAt = new Date(at + 3600000).toISOString();
   const reference = 'refund:' + returnRef;
   await owner.query('INSERT INTO public.support_assignment_roster(store_id,lead_id,supervisor_id) VALUES($1,$2,$3)', [config.id,lead,supervisor]);
   try {
     await reconcileSupportAssignments(runtime, config.id, new Date(at + 600000).toISOString());
-    const admin = composeAdminPortalActions({ pool: runtime, sessions: createSessions(false), authorizeOperator: async () => true });
+    const admin = composeAdminPortalActions({ pool: runtime, sessions: createSessions(false), authorizeOperator: async () => true,
+      decideReturnStock: {
+        readCondition: async id => (await owner.query('SELECT received_condition FROM public.commerce_return_receipts WHERE return_request_id=$1', [id]))
+          .rows[0]?.received_condition ?? null,
+        async decide() { throw Error('inspection cannot move stock'); },
+      },
+    });
     const ctx = { ...operator, actor: { operatorRef: lead, customerRef: null } };
     const page = await admin['operator.exceptionsList']!({ scope: { kind: 'order', id: order } }, ctx);
     expect(page).toMatchObject({ ok: true, value: { items: [{ reference, team: 'payments', dueAt,
       assignment: { ownerId: lead, ageUnknown: false, originalDueAt: dueAt } }] } });
-    expect(await admin['operator.returnInspect']!({ returnRef }, ctx)).toMatchObject({ ok: true, value: {
+    expect(await admin['operator.returnInspect']!({ returnRef, includeReceiptAndHandoff: true }, ctx)).toMatchObject({ ok: true, value: {
       refundAmountMinor: 100, currency: 'XTS', lines: [{ orderItemId: item, quantity: 1, sku: 'A' }],
-      review: { decision: 'review', mode: 'partial', approvedBy: approver, finance: { reference, ownerId: lead, dueAt },
+      review: { decision: 'review', mode: 'partial', approvedBy: approver, receivedCondition: 'opened', finance: { reference, ownerId: lead, dueAt },
         positions: [{ orderItemId: item, sourceOrdinal: 1, paidQuantity: 2, lineKey: 'box-a', box: 'BOX #1', stock: null }] },
     } });
   } finally {
