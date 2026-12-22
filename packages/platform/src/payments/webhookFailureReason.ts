@@ -206,6 +206,11 @@ const REASONS = new Set([
   "subscription_renewal_snapshot_inconsistent", "subscription_renewal_snapshot_integer_invalid",
   "subscription_renewal_snapshot_lines_invalid", "subscription_renewal_snapshot_value_invalid",
   "subscription_renewal_snapshot_wire_mismatch", "subscription_renewal_tax_requires_net_fixed",
+  ...["operationId", "operationFingerprint", "cycleId", "orderId", "settlementIntentId", "snapshot_sku", "snapshot_subscription_id",
+    "snapshot_client_id", "snapshot_currency_code", "snapshot_stock_source_key", "snapshot_settlement_channel_key",
+    "snapshot_authorization_ref", "snapshot_templateId", "snapshot_scheduledAt", "snapshot_subscriptionId", "snapshot_clientId",
+    "snapshot_frozenRevision", "snapshot_frozenFingerprint", "snapshot_stockSourceKey", "snapshot_settlementChannelKey",
+    "snapshot_authorizationRef", "snapshot_unattendedChargeAuthorizedAt"].map(field => `subscription_renewal_${field}_invalid`),
   // Tax transaction recorded after a verified result.
   "tax_transaction_accepted_quote_missing", "tax_transaction_calculation_not_found", "tax_transaction_committed_snapshot_missing",
   "tax_transaction_conflict", "tax_transaction_increment_unsupported", "tax_transaction_invalid_input", "tax_transaction_invalid_transition",

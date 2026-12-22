@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path/posix";
+import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPostgresProviderPaymentRail, createVerifiedPaymentIngress } from "@openlup/platform/payments";
 import type { PaymentAdapter, VerifiedMethodEvidence, VerifiedPaymentEvidence } from "@openlup/platform/payments/contracts";
@@ -50,6 +51,28 @@ const withImports = (files: readonly string[]) => {
     }
   }
   return [...reached];
+};
+/** Codes that a helper completes from a fixed argument, such as `required(row, "orderId")`. */
+const completedCodes = (file: string) => {
+  const helpers = new Map<string, { index: number; before: string; after: string }>(), codes: string[] = [];
+  const visit = (node: ts.Node, act: (node: ts.Node) => void) => { act(node); node.forEachChild(child => visit(child, act)); };
+  const root = ts.createSourceFile(file, source(file), ts.ScriptTarget.Latest, true);
+  visit(root, node => {
+    if (!ts.isTemplateExpression(node) || node.templateSpans.length !== 1 || !ts.isNewExpression(node.parent) || !node.parent.expression.getText().endsWith("Error")) return;
+    const span = node.templateSpans[0]!;
+    let owner: ts.Node = node;
+    while (owner.parent && !ts.isFunctionLike(owner)) owner = owner.parent;
+    if (!ts.isFunctionLike(owner)) return;
+    const name = owner.name ?? (ts.isVariableDeclaration(owner.parent) ? owner.parent.name : undefined);
+    const index = owner.parameters.findIndex(parameter => parameter.name.getText() === span.expression.getText());
+    if (name && index >= 0) helpers.set(name.getText(), { index, before: node.head.text, after: span.literal.text });
+  });
+  visit(root, node => {
+    const helper = ts.isCallExpression(node) ? helpers.get(node.expression.getText()) : undefined;
+    const argument = helper && (node as ts.CallExpression).arguments[helper.index];
+    if (argument && ts.isStringLiteralLike(argument)) codes.push(helper.before + argument.text + helper.after);
+  });
+  return codes;
 };
 const failWith = (error: unknown) => async (): Promise<never> => { throw error; };
 const applyFails = (error: unknown) => fixture({ control: { applyPaymentResult: failWith(error) } });
@@ -374,8 +397,9 @@ describe("a verified webhook that ends in the generic 503", () => {
   });
 
   it("knows every fixed code the native rail, renewals and the starter's own steps throw", async () => {
-    const codes = withImports(NATIVE_CALLERS).flatMap(file => [...source(file).matchAll(/new \w*Error\(\s*["']([a-z][a-z0-9]*(?:_[a-z0-9]+)+)["'][,)]/gu)].map(match => match[1]!));
-    expect(codes).toEqual(expect.arrayContaining(["tax_transaction_accepted_quote_missing", "subscription_renewal_snapshot_wire_mismatch"]));
+    const codes = withImports(NATIVE_CALLERS).flatMap(file => [...completedCodes(file), ...[...source(file).matchAll(/new \w*Error\(\s*["']([a-z][a-z0-9]*(?:_[a-z0-9]+)+)["'][,)]/gu)].map(match => match[1]!)]);
+    expect(codes).toEqual(expect.arrayContaining(["tax_transaction_accepted_quote_missing", "subscription_renewal_snapshot_wire_mismatch",
+      "subscription_renewal_snapshot_authorizationRef_invalid"]));
     const unlisted: string[] = [];
     for (const code of codes) {
       const f = applyFails(new Error(code));
