@@ -252,7 +252,9 @@ async function targetOperations({ targetUrl, tier, clients }: GateTarget) {
   const bytes = await targetBytes(response, 1024 * 1024);
   if (response.status !== 200 || !bytes) return;
   const payload: unknown = JSON.parse(bytes);
-  if (!isRecord(payload) || payload.ok !== true) return;
+  if (!isRecord(payload) || !Object.hasOwn(payload, 'ok') || payload.ok !== true || !Object.hasOwn(payload, 'value')) return;
+  // A replayed success cannot confirm the running host's current registrations.
+  if (Object.hasOwn(payload, 'replayed') && payload.replayed !== false) return;
   const parsed = statusWire.safeParse(payload.value, { jitless: true });
   if (!parsed.success) return;
   const { dataMode, clients: observed, bindings } = parsed.data;

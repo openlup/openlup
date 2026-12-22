@@ -220,6 +220,30 @@ test('registration checks distinguish missing actions from an invalid declaratio
     assert.match(finding!.observed, /Could not confirm/u);
     assert.doesNotMatch(JSON.stringify(finding), /private timeout|bad status payload/u);
   }
+  for (const [tier, dataMode] of [['fixture_preview', 'fixture'], ['postgres_sandbox', 'database']] as const) {
+    const value = { ...status, dataMode };
+    const success = { ok: true, value };
+    for (const [label, envelope, fresh] of [
+      ['no replay flag', success, true],
+      ['explicitly fresh', { ...success, replayed: false }, true],
+      ['replayed', { ...success, replayed: true }, false],
+      ['null flag', { ...success, replayed: null }, false],
+      ['string flag', { ...success, replayed: 'invalid' }, false],
+      ['numeric flag', { ...success, replayed: 0 }, false],
+      ['missing ok', { value }, false],
+      ['nonboolean ok', { ok: 1, value }, false],
+      ['missing value', { ok: true }, false],
+      ['invalid status', { ok: true, value: { ...value, risk: 'on' } }, false],
+      ['wrong tier', { ok: true, value: { ...value, dataMode: dataMode === 'fixture' ? 'database' : 'fixture' } }, false],
+    ] as const) {
+      await t.test(`${tier} application.status, ${label}`, async () => {
+        reply = () => Response.json(envelope);
+        const finding = await checkRequiredStoreOperations(required, { ...target, tier });
+        if (fresh) assert.equal(finding, undefined);
+        else assert.match(finding?.observed ?? '', /Could not confirm/u);
+      });
+    }
+  }
 });
 
 test('external --target-url fixture gate proves a live running host even when runner owned modules are poisoned', async () => {
