@@ -679,6 +679,7 @@ export function composeAdminPortalActions(input: {
       const inspection = await inspectReturn(pool, parsed.data.returnRef, Boolean(input.issueReturnRefund));
       if (!inspection) return refused('starter_return_not_found');
       const { row, approved, decision } = inspection;
+      const { includeReceiptAndHandoff = false } = parsed.data;
       let finance: NonNullable<OperationValue<'operator.returnInspect'>['review']>['finance'] = null;
       if (decision === 'review' || decision === 'request_remaining') {
         const reference = `refund:${row.id}` as const;
@@ -687,12 +688,13 @@ export function composeAdminPortalActions(input: {
         const item = page?.items.find(i => i.reference === reference);
         const assignment = item?.assignment?.status === 'assigned' ? item.assignment : null;
         finance = { reference, dueAt: item?.dueAt ?? null,
-          ownerId: assignment?.ownerId ?? null, proposedId: assignment?.proposedId ?? null };
+          ownerId: assignment?.ownerId ?? null,
+          ...(includeReceiptAndHandoff && { proposedId: assignment?.proposedId ?? null }) };
       }
       return success({
         review: {
           mode: approved ? row.refund_mode : null, approvedBy: approved ? row.decided_by : null,
-          ...await inspectReceipt(input.decideReturnStock, row.id, row.contents, row.positions),
+          ...await inspectReceipt(input.decideReturnStock, row.id, row.contents, row.positions, includeReceiptAndHandoff),
           decision, finance, refunds: row.refunds ?? [], balance: row.balance ?? null,
         },
         ...row.contents,

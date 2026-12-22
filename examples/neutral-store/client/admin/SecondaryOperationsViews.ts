@@ -44,7 +44,7 @@ export function ReturnsView({ locale, onUnauthorized, canDecideStock, canRefund 
     setBusy(true);
     const options = { signal: controller.signal };
     const res = target
-      ? await callAdminOp('operator.returnInspect', { returnRef: target, locale }, options)
+      ? await callAdminOp('operator.returnInspect', { returnRef: target, includeReceiptAndHandoff: true, locale }, options)
       : await callAdminOp('operator.returnsList', { page, pageSize: 25, locale }, options);
     if (!mountedRef.current || controller.signal.aborted) return;
     setBusy(false);

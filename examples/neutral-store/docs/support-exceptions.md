@@ -190,10 +190,12 @@ of a change.
 Open the return reference in Returns. Check the original paid position and
 quantity, including the box and line key when present. Match the order item
 ID when a loose item has the same SKU. Record one condition for the whole
-receipt. Reopen the return to check **Condition at receipt**. If the
-authorized reader `decideReturnStock.readCondition` is absent or cannot
-confirm it, `operator.returnInspect` returns `null` in
-`review.receivedCondition`. Check with the warehouse before acting.
+receipt. Reopen the return to check **Condition at receipt**. Returns calls
+`operator.returnInspect` with `includeReceiptAndHandoff: true` to request
+`review.receivedCondition` and, on finance cases, `review.finance.proposedId`.
+Older callers that omit this flag receive neither field. If the authorized
+reader `decideReturnStock.readCondition` is absent or cannot confirm the
+condition, the requested condition is `null`. Check with the warehouse before acting.
 Read stock disposition and movement separately for each item. Without a
 matching read the movement stays unknown. Receiving an item does not
 authorize a payment or end the subscription.

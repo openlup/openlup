@@ -461,7 +461,7 @@ export const returnsListResult = z.strictObject({
   page: count,
   pageSize: count,
 });
-export const returnInspectInput = z.strictObject({ returnRef: guid, locale });
+export const returnInspectInput = z.strictObject({ returnRef: guid, includeReceiptAndHandoff: z.boolean().optional(), locale });
 const disposition = z.enum(['quarantine', 'write_off', 'restock']);
 const receivedCondition = z.enum(['intact', 'opened', 'damaged']);
 export const returnInspectResult = returnContents.extend({

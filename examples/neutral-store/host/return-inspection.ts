@@ -94,10 +94,10 @@ export async function inspectReturn(pool: Pool, returnRef: string, connected: bo
 
 export async function inspectReceipt(owner: ReturnStockBinding | undefined, request: string,
   contents: Pick<OperationValue<'operator.returnInspect'>, 'lines' | 'receivedAt'>,
-  positions: Omit<Position, 'stock'>[]): Promise<Pick<Review, 'receivedCondition' | 'positions'>> {
+  positions: Omit<Position, 'stock'>[], includeCondition: boolean): Promise<Pick<Review, 'receivedCondition' | 'positions'>> {
   // One condition applies to the whole receipt, independently of per-item movements.
   let receivedCondition: Review['receivedCondition'] = null;
-  if (contents.receivedAt && owner) {
+  if (includeCondition && contents.receivedAt && owner) {
     try {
       receivedCondition = returnRecordReceiptInput.shape.receivedCondition.safeParse(await owner.readCondition(request)).data ?? null;
     } catch {
@@ -119,5 +119,5 @@ export async function inspectReceipt(owner: ReturnStockBinding | undefined, requ
     }
     result.push({ ...position, stock });
   }
-  return { receivedCondition, positions: result };
+  return { ...(includeCondition && { receivedCondition }), positions: result };
 }

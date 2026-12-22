@@ -305,7 +305,7 @@ it('assigns a partial return to finance from receipt time and reads back the sta
     const page = await admin['operator.exceptionsList']!({ scope: { kind: 'order', id: order } }, ctx);
     expect(page).toMatchObject({ ok: true, value: { items: [{ reference, team: 'payments', dueAt,
       assignment: { ownerId: lead, ageUnknown: false, originalDueAt: dueAt } }] } });
-    expect(await admin['operator.returnInspect']!({ returnRef }, ctx)).toMatchObject({ ok: true, value: {
+    expect(await admin['operator.returnInspect']!({ returnRef, includeReceiptAndHandoff: true }, ctx)).toMatchObject({ ok: true, value: {
       refundAmountMinor: 100, currency: 'XTS', lines: [{ orderItemId: item, quantity: 1, sku: 'A' }],
       review: { decision: 'review', mode: 'partial', approvedBy: approver, receivedCondition: 'opened', finance: { reference, ownerId: lead, dueAt },
         positions: [{ orderItemId: item, sourceOrdinal: 1, paidQuantity: 2, lineKey: 'box-a', box: 'BOX #1', stock: null }] },
