@@ -82,6 +82,7 @@ import { accountPolicyForMarket, portalResponder, composePortalCapabilities, com
 import { composeExistingCapabilities } from './e-composition.ts';
 import { composeSubscriptionEditors, readEditorSubscriptions } from './subscription-editors.ts';
 import { composeCatalogueStorefront } from './catalogue-storefront.ts';
+import { resolveBundleCards } from './bundle-cards.ts';
 import { catalogueWatchdogPrincipalId, startCatalogueReadinessJobs } from './catalogue-readiness-jobs.ts';
 import { operatorOrderInput } from '../shared/operator-operation-schemas.ts';
 
@@ -481,7 +482,9 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   const asCustomer = <T>(principalId: string, work: (db: PgGatewayClient) => Promise<T>) =>
     gateway.asActor({ role: 'authenticated', sub: principalId }, db => work(db as PgGatewayClient));
   const runtimeLane = publication && createPostgresRoleFreeTransactionLane<PgQueryExecutor>({ connectionString }, { pool });
-  const capabilities = composeExistingCapabilities({ executor: pool, customerSupportPool: pool, connectionString, publication, runtimeLane, asOperator: asCustomer });
+  const boxCommands = createPostgresRoleFreeTransactionLane<PgGatewayClient>({ connectionString }, { pool });
+  const capabilities = composeExistingCapabilities({ executor: pool, customerSupportPool: pool, connectionString,
+    publication, runtimeLane, boxCommands, asOperator: asCustomer });
   const contacts = createPostgresContactClientRegistrar({ connectionString });
   const checkoutRecoveryTokenLane = createPostgresRoleFreeTransactionLane({ connectionString });
   const storefront = composeCatalogueStorefront(createPostgresRoleFreeTransactionLane<PgQueryExecutor>({ connectionString }, { pool }));
@@ -1274,6 +1277,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     offlineMixedQuotes: exclusiveTax?.offline === true,
     scopedMixedQuotes: !!exclusiveTax && !!taxProcessor && activePaymentRail?.mode === 'test' && channelKey === referenceCardProvider,
     resolveCatalogue: storefront.resolveCatalogue,
+    resolveBundleCards: config => resolveBundleCards(pool, config),
     async readAvailability(config, sku) {
       const stock = await createPostgresStockAvailability(pool, { sourceKey: `starter-demo:${config.id}`,
         now: () => new Date().toISOString() }).readInstalled([sku]);

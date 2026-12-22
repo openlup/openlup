@@ -1,4 +1,5 @@
 import { singleActivationPending } from './acquisition-predecessors.ts';
+import { receivedReturns } from './return-inspection.ts';
 import { renewalReview } from './renewal-review.ts';
 import type { Pool } from 'pg';
 import type { OperationInput, OperationValue } from '../shared/api.ts';
@@ -44,6 +45,9 @@ ${renewalReview()}, faults(kind,source,opened,order_id,client_id,subscription_id
     encode(sha256(convert_to(jsonb_build_array(o.status,public.payment_order_refunds(o.id))::text,'UTF8')),'hex')
   FROM public.payment_order_refund_review_orders() r JOIN public.commerce_orders o ON o.id=r.order_id
   UNION ALL
+  SELECT 'refund', r.id, r.received, r.order_id, NULL, NULL, r.id::text
+  FROM (${receivedReturns()}) r WHERE NOT r.settled
+  UNION ALL
   SELECT 'document', d.id, min(failure.opened), d.order_id, NULL, NULL, d.id::text
   FROM public.accounting_documents d JOIN (
     SELECT id AS document_id, coalesce(submission_updated_at, updated_at) AS opened
@@ -80,13 +84,13 @@ WHERE ($2::text IS NULL OR ($2='order' AND "orderId"=$3) OR ($2='customer' AND "
   OR ($2='subscription' AND ("subscriptionId"=$3 OR EXISTS (
     SELECT FROM public.subscription_purchase_group_links("orderId",$3) g WHERE g.order_id="orderId"))))
 AND ($4::timestamptz IS NULL OR (deadline,reference)>($4,$5::text))
-AND ($7::timestamptz IS NULL OR deadline <= $7)
+AND ($7::timestamptz IS NULL OR deadline <= $7) AND ($8::text IS NULL OR reference=$8)
 ORDER BY deadline,reference LIMIT $6`;
 }
 
 export async function readExceptions(pool: Pool, { scope, after, dueThrough, limit = 25 }: OperationInput<'operator.exceptionsList'>,
-  storeId: string, actorId: string): Promise<Page | null> {
-  const values = [storeId, scope?.kind, scope?.id, after?.dueAt, after?.reference, limit + 1, dueThrough];
+  storeId: string, actorId: string, reference?: string): Promise<Page | null> {
+  const values = [storeId, scope?.kind, scope?.id, after?.dueAt, after?.reference, limit + 1, dueThrough, reference];
   type Row = Omit<Item, 'dueAt' | 'evidenceAt'> & { deadline: Date; due: Date; evidence: Date; witness: string };
   const page = (rows: Row[], staff?: Page['staff']) => {
     const items = rows.slice(0, limit).map(({ deadline, due: _due, evidence, witness: _witness, ...row }) =>

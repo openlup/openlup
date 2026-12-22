@@ -103,6 +103,7 @@ export interface ApplicationBindings {
   authHandlers?: HostAuthHandlers;
   actions: Partial<Record<ManagedOperation, ActionBinding>>;
   resolveCatalogue?: ReturnType<typeof composeCatalogueStorefront>['resolveCatalogue'];
+  resolveBundleCards?(config: StoreConfig): Promise<StoreConfig>;
   readAvailability?(config: StoreConfig, sku: string): Promise<number | null>;
   authenticate: ((request: IncomingMessage) => Promise<VerifiedActor>) & {
     /** Specific to the native authenticator and its actor-independent catalogue binding. */
@@ -368,6 +369,9 @@ export async function dispatchAction(
       if (!result.ok) return result;
       context = { ...context, quoteProducts: result.value.products };
       if (operation === 'offer.validate') input = { ...input, cart: preCheck.selection ?? preCheck.cart };
+    }
+    if (bindings.resolveBundleCards && preCheck.selection?.lines.some(line => line.bundle)) {
+      context = { ...context, config: await bindings.resolveBundleCards(context.config) };
     }
     if (preCheck.cart.mode === 'subscription' && context.config.purchase.taxBasis === 'tax_exclusive') {
       try {

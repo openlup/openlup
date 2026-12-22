@@ -20,21 +20,32 @@ const currency = text.regex(/^[A-Z]{3}$/u);
 
 export const bundlesInput = z.strictObject({ locale });
 export const bundleInput = bundlesInput.extend({ bundleCode: bounded(120) });
+const bundleWrite = bundleInput.extend({
+  mode: z.enum(['dry_run', 'commit']).optional(), review: digest.optional(), confirmed: z.literal(true).optional(),
+});
+const choiceCount = z.int().min(1).max(99);
 export const bundleCommandInput = z.discriminatedUnion('action', [
-  bundleInput.extend({ action: z.literal('create'), title: bounded(200) }),
-  bundleInput.extend({ action: z.literal('set_composition'), components: z.array(z.strictObject({
+  bundleWrite.extend({ action: z.literal('create'), title: bounded(200) }),
+  bundleWrite.extend({ action: z.literal('set_composition'), components: z.array(z.strictObject({
     sku: bounded(160), quantity: z.int().min(1).max(10_000), isAddon: z.boolean(),
   })).max(100) }),
-  bundleInput.extend({ action: z.literal('set_target_price'), amountMinor: revision }),
-  bundleInput.extend({ action: z.literal('clone'), newCode: bounded(120) }),
-  bundleInput.extend({ action: z.enum(['activate', 'deactivate', 'archive', 'restore']) }),
-]);
+  bundleWrite.extend({ action: z.literal('set_choice'), quantity: choiceCount,
+    options: z.array(z.strictObject({ sku: bounded(160), quantity: choiceCount })).min(1).max(50) }),
+  bundleWrite.extend({ action: z.literal('set_target_price'), amountMinor: revision }),
+  bundleWrite.extend({ action: z.literal('clone'), newCode: bounded(120) }),
+  bundleWrite.extend({ action: z.enum(['activate', 'deactivate', 'archive', 'restore']) }),
+]).refine(command => command.mode === 'commit' ? command.confirmed && command.review !== undefined
+  : !command.confirmed && !command.review && (command.action !== 'set_choice' || command.mode === 'dry_run'))
+  .refine(command => command.action !== 'set_choice' ||
+    (new Set(command.options.map(item => item.sku)).size === command.options.length
+      && command.options.reduce((total, item) => total + item.quantity, 0) >= command.quantity));
+export type BundleCommand = z.infer<typeof bundleCommandInput>;
 const bundleSummary = z.object({ code: text, title: text, status: z.enum(['draft', 'active', 'archived']), fulfillmentMode: z.enum(['virtual', 'kitted']), componentCount: z.int().nonnegative(),
   hasActiveTargetPrice: z.boolean(), updatedAt: invoiceDate });
 const bundlePrice = z.object({ mode: z.enum(['one_time', 'subscription', 'any']), targetPriceMinor: int32, currency,
   amountKind: z.enum(['gross', 'net']), active: z.boolean(),
   validFrom: invoiceDate, validTo: invoiceDate.nullable() });
-export const bundlesResult = z.object({ bundles: z.array(bundleSummary), total: z.int().nonnegative() });
+export const bundlesResult = z.object({ bundles: z.array(bundleSummary), total: z.int().nonnegative(), allowedVersions: z.array(text).optional() });
 export const bundleResult = bundleSummary.extend({
   compositionConstraint: z.object({ kind: text, version: z.int(), data: facts }).nullable(),
   metadata: facts, components: z.array(z.object({ sku: text, title: text.nullable(), productSlug: text, variantId: guid,
@@ -42,8 +53,15 @@ export const bundleResult = bundleSummary.extend({
   prices: z.array(bundlePrice), resolvedTargetPrice: bundlePrice.nullish(),
   resolvedCurrency: currency.nullable(), resolvedPriceListId: guid.nullable(),
 });
-export const bundleCommandResult = z.object({ idempotent: z.boolean(), dryRun: z.literal(false),
+const committedBundle = z.object({ idempotent: z.boolean(), dryRun: z.literal(false),
   code: text.min(1), bundleId: guid.optional(), componentCount: z.int().nonnegative().optional() });
+const bundlePreview = committedBundle.extend({
+  dryRun: z.literal(true), idempotent: z.literal(false), review: digest,
+  quantity: choiceCount.nullable(), targetPriceMinor: revision.nullable(),
+  components: z.array(z.object({ sku: text, quantity: choiceCount, stock: z.int().nullable(),
+    oneTimeMinor: revision.nullable(), subscriptionMinor: revision.nullable() })),
+});
+export const bundleCommandResult = z.discriminatedUnion('dryRun', [committedBundle, bundlePreview]);
 export function bundleCommandWire(input: Record<string, unknown>) {
   const request = bundleCommandInput.safeParse(input);
   if (!request.success) return z.never();
@@ -51,8 +69,20 @@ export function bundleCommandWire(input: Record<string, unknown>) {
   const code = command.action === 'clone' ? command.newCode : command.bundleCode;
   return bundleCommandResult.superRefine((receipt, context) => {
     if (receipt.code !== code) context.addIssue({ code: 'custom', path: ['code'], message: 'Return the commanded bundle code.' });
-    if (!receipt.idempotent && (command.action === 'create' || command.action === 'clone') && receipt.bundleId === undefined)
+    if (receipt.dryRun !== (command.mode === 'dry_run'))
+      context.addIssue({ code: 'custom', path: ['dryRun'], message: 'Return the requested write mode.' });
+    if (receipt.dryRun && command.action === 'set_choice'
+      && (receipt.quantity !== command.quantity || receipt.components.length !== command.options.length
+        || command.options.some(({ sku, quantity }, index) =>
+          receipt.components[index]?.sku !== sku || receipt.components[index]?.quantity !== quantity)))
+      context.addIssue({ code: 'custom', path: ['components'], message: 'Return the reviewed choices and limits.' });
+    if (receipt.dryRun && ((command.action === 'set_target_price' && receipt.targetPriceMinor !== command.amountMinor)
+      || (command.action === 'clone' && receipt.targetPriceMinor !== null)))
+      context.addIssue({ code: 'custom', path: ['targetPriceMinor'], message: 'Return the reviewed target.' });
+    if (!receipt.dryRun && !receipt.idempotent && (command.action === 'create' || command.action === 'clone') && receipt.bundleId === undefined)
       context.addIssue({ code: 'custom', path: ['bundleId'], message: 'Return the created bundle ID.' });
+    if (command.action === 'set_choice' && !receipt.idempotent && receipt.componentCount !== command.options.length)
+      context.addIssue({ code: 'custom', path: ['componentCount'], message: 'Return the applied option count.' });
     if (command.action === 'set_composition' && (!receipt.idempotent || receipt.componentCount !== undefined)
       && receipt.componentCount !== command.components.length)
       context.addIssue({ code: 'custom', path: ['componentCount'], message: 'Return the applied component count.' });
