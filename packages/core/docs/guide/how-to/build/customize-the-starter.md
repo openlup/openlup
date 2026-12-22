@@ -214,7 +214,7 @@ where possible. A normal shutdown clears the lock. If shutdown was unclean and t
 
 ```sh
 : "${VOLUME:?Set VOLUME to the reported data volume name}"
-: "${DATABASE_IMAGE:?Set DATABASE_IMAGE to the project's PostgreSQL image}"
+: "${DATABASE_IMAGE:?Set DATABASE_IMAGE to the PostgreSQL image for this project}"
 docker volume inspect "$VOLUME" >/dev/null || exit 1
 OWNERS=$(docker ps --quiet --filter "volume=$VOLUME") || exit 1
 if [ -n "$OWNERS" ]; then
@@ -619,13 +619,27 @@ and mixed carts. Omit the field to keep current checkout behavior. Any other
 value fails startup with `starter_purchase_configuration_invalid`.
 Run `npm --silent run settings -- show purchase.deliveryAlignment --configuration supplements --json`
 with your configuration ID. The result shows the file requirement (`null` for
-omission). The setting never changes the database.
+omission). The settings command only reads configuration.
 
-Check `SELECT public.subscription_delivery_alignment_get_mode()` on the store's
-database. The native installation starts at `off`. Before an operator selects
-`auto_align`, verify the renewal admission binding and review paid history
-and outstanding deliveries as described under
-[Control modes](../../concepts/subscriptions.md#control-modes).
+If you opt in before the first `./lifecycle up`, the local demo installer
+selects `auto_align` in the database it creates. It waits for migrations to
+finish and checks the locked control row. It changes only `off`. Wait until
+installation finishes before explicitly selecting `off`, since during first
+setup that value looks the same as the migration default.
+
+On an existing demo database, the installer only reads the mode. This also
+applies if setup stopped after marking the database and before changing the
+mode. Run `./lifecycle up` again to finish installation. Check
+`deliveryAlignment` in the progress output on stderr. A value of `null`
+means the control row is missing. Ask the database operator to investigate
+the installation before accepting new recurring purchases.
+
+Check `SELECT public.subscription_delivery_alignment_get_mode()` on the
+intended store database. The native migration default remains `off`.
+Before an operator selects `auto_align`, verify the renewal admission
+binding and review paid history and outstanding deliveries as described
+under [Control modes](../../concepts/subscriptions.md#control-modes).
+Removing the configuration field leaves the database mode unchanged.
 
 The native host checks the mode at quote time and again for a new order,
 holding the control row through draft commit. A missing row or another mode

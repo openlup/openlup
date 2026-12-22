@@ -468,17 +468,22 @@ if (command === 'refusals') {
         if (error.code === 'ENOENT') return [];
         throw error;
       });
+      const sourceMode = await access(resolve(moduleDir, 'extract.mjs')).then(() => true, () => false);
+      const { extractSkeleton, portRefusal } = entries.length || sourceMode ? {} :
+        await (await import('./skeleton-extract.mjs')).prepareSkeleton(moduleDir);
       if (entries.length > 0) {
         process.stderr.write('starter_extract_directory_not_empty\n');
         process.exitCode = 1;
-      } else if (await access(resolve(moduleDir, 'extract.mjs')).then(() => true, () => false)) {
+      } else if (sourceMode) {
         const res = spawnSync(process.execPath, [resolve(moduleDir, 'extract.mjs'), target, '--skeleton'], {
           cwd: moduleDir,
           stdio: 'inherit',
         });
         process.exitCode = res.status ?? 1;
+      } else if (portRefusal) {
+        process.stderr.write(portRefusal);
+        process.exitCode = 2;
       } else {
-        const { extractSkeleton } = await import('./skeleton-extract.mjs');
         const { skeletonProvenance } = await import('./starter-upgrade.mjs');
         let provenance, application;
         try {
