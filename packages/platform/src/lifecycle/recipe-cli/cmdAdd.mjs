@@ -27,6 +27,7 @@ import {
 import { renderAddText } from "./render.mjs";
 import { resolveWorkspaceContext } from "./semverCompat.mjs";
 import { verifyRecipeAtPath } from "./verify.mjs";
+import { VITEST_MISSING_FIX, VITEST_MISSING_MESSAGE } from "./vitestRunner.mjs";
 
 export async function runAddSubcommand({ values, positionals, isJson, cwd, fetchImpl, emit, refuse, renderFinding }) {
   if (
@@ -134,6 +135,10 @@ export async function runAddSubcommand({ values, positionals, isJson, cwd, fetch
 
   // Check compatibility-matrix.json (when present alongside index.json) before writing anything to disk.
   const workspace = await resolveWorkspaceContext(cwd, cwd);
+  if (values.verify === true && !workspace.vitestEntry) {
+    refuse(74, "OPENLUP_E_RECIPE_VITEST_MISSING", VITEST_MISSING_MESSAGE, VITEST_MISSING_FIX);
+    return;
+  }
   let compatMatrix = null;
   try {
     compatMatrix = await source.readCompatibilityMatrix();

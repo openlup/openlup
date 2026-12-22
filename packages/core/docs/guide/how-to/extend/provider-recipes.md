@@ -8,7 +8,7 @@ Install a code-owned, zero-SDK provider adapter into `owned/adapters/<domain>/<p
 2. **Tier 2 (Built-in platform adapters):** Opt-in reference adapters shipped inside `@openlup/platform`. Include them in discovery and planning with `--include-platform`.
 3. **Tier 3 (Public zero-SDK catalog):** Code-owned recipes in `openlup/recipes` on GitHub (see [recipes/README.md](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/recipes/README.md)). The catalog's `index.json` lists every recipe with its domain, status and supported platform range; `openlup recipe list --registry official` reads the same index. Every recipe is verified offline only, and no provider is qualified live by a recipe.
 
-Recipes copy plain TypeScript into `owned/adapters/<domain>/<provider>`, import only declared `@openlup/*` exports, Node built-ins (server only), and relative files, inject credentials and `fetchImpl` explicitly, and verify Stages 1–3 offline.
+Recipes copy plain TypeScript into `owned/adapters/<domain>/<provider>`, import only declared `@openlup/*` exports, Node built-ins (server only), and relative files, inject credentials and `fetchImpl` explicitly, and verify Stages 1–3 offline. Relative imports name the file on disk, including its `.ts` extension, so the starter host can load a recipe without a build. If your own TypeScript configuration compiles recipes, set `allowImportingTsExtensions`. The starter already does, and it leaves recipe suites to `openlup recipe verify`.
 
 ## Discover, inspect, and plan
 
@@ -22,6 +22,12 @@ npx --no -- openlup recipe plan payments/<provider> shipping/<provider> --regist
 Remote `--registry` access is explicit opt-in over HTTPS with redirect refusal (or use `--catalog <dir>` for a local checkout); pass `--ref <sha|tag>` to pin an immutable ref and `--json` for `formatVersion: 1` output. `openlup recipe plan` merges host seams, egress origins, webhook routes, and CSP directives (`--env test|live`) and exits `1` on conflicts.
 
 ## Install, verify, and scaffold
+
+Verification runs each recipe's Vitest suites. If your application does not have Vitest, install it first:
+
+```bash
+npm install --save-dev vitest
+```
 
 ```bash
 npx --no -- openlup recipe add payments/<provider> --registry official --ref <sha|tag> --verify

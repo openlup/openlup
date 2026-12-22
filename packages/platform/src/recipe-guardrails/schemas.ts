@@ -495,7 +495,7 @@ utils:
         has: { matches: static-fetch-index }
   fetch-binding:
     any: [ { kind: object_pattern }, { kind: array_pattern } ]
-    regex: "\\bfetch\\b"
+    regex: "\\\\bfetch\\\\b"
 rule:
   any:
     - kind: call_expression
@@ -527,7 +527,7 @@ rule:
             field: function
             any:
               - regex: "^(import|require)$"
-              - { kind: call_expression, has: { field: function, regex: "(^|\\.)createRequire$" } }
+              - { kind: call_expression, has: { field: function, regex: "(^|\\\\.)createRequire$" } }
         - has: { field: arguments, has: { stopBy: end, kind: string_fragment, regex: "^(?:(?:node:)?(?:http|https|net)|undici)$" } }
 ---
 id: recipes-no-ambient-fetch-tsx
@@ -556,7 +556,7 @@ utils:
         has: { matches: static-fetch-index }
   fetch-binding:
     any: [ { kind: object_pattern }, { kind: array_pattern } ]
-    regex: "\\bfetch\\b"
+    regex: "\\\\bfetch\\\\b"
 rule:
   any:
     - kind: call_expression
@@ -588,7 +588,7 @@ rule:
             field: function
             any:
               - regex: "^(import|require)$"
-              - { kind: call_expression, has: { field: function, regex: "(^|\\.)createRequire$" } }
+              - { kind: call_expression, has: { field: function, regex: "(^|\\\\.)createRequire$" } }
         - has: { field: arguments, has: { stopBy: end, kind: string_fragment, regex: "^(?:(?:node:)?(?:http|https|net)|undici)$" } }
 `,
     "recipes-no-environment-reads.yml": [

@@ -1,10 +1,10 @@
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import https from "node:https";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { runRecipeCommand } from "../../src/lifecycle/recipeCli.mjs";
@@ -731,6 +731,36 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     expect(nfBody.findings[0]?.code).toBe("OPENLUP_E_RECIPE_NOT_FOUND");
     expect(nfBody.tier2Alternatives.some((a) => a.id === tier2PaymentId && a.tier === 2)).toBe(true);
     expect(nfBody.suggestedScaffoldCommand).toContain("recipe scaffold --domain payments --provider nonexistent-pay");
+  });
+
+  it("installs and scaffolds recipes that Node loads from source without a bundler", async () => {
+    const appDir = await makeTempDir("openlup-recipe-cli-native-load-");
+    await fs.writeFile(join(appDir, "package.json"), '{"type":"module"}\n', "utf8");
+    // The fixture recipe and the scaffold import @openlup/* packages, so expose this workspace's install.
+    await fs.symlink(join(REPO_ROOT, "node_modules"), join(appDir, "node_modules"));
+    const added = await runCli(["recipe", "add", "payments/fixture-pay", "--catalog", CATALOG_DIR, "--json"], { cwd: appDir });
+    expect(added.exitCode).toBe(0);
+    const scaffolded = await runCli(["recipe", "scaffold", "--domain", "payments", "--provider", "acme-pay", "--json"], { cwd: appDir });
+    expect(scaffolded.exitCode).toBe(0);
+    const { dest } = JSON.parse(scaffolded.stdout) as { dest: string };
+    for (const recipe of ["owned/adapters/payments/fixture-pay", dest]) {
+      const loaded = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "--eval",
+        `await import(${JSON.stringify(pathToFileURL(join(appDir, recipe, "server/index.ts")).href)})`], { cwd: appDir, encoding: "utf8" });
+      expect(loaded.stderr).not.toContain("ERR_MODULE_NOT_FOUND");
+      expect(loaded.status).toBe(0);
+    }
+  });
+
+  it("refuses add --verify before writing when Vitest is missing", async () => {
+    const appDir = await makeTempDir("openlup-recipe-cli-no-vitest-");
+    await fs.writeFile(join(appDir, "package.json"), '{"type":"module"}\n', "utf8");
+    await fs.mkdir(join(appDir, "node_modules/@openlup"), { recursive: true });
+    await fs.symlink(join(REPO_ROOT, "node_modules/@openlup/platform"), join(appDir, "node_modules/@openlup/platform"));
+    const refused = await runCli(["recipe", "add", "payments/fixture-pay", "--catalog", CATALOG_DIR, "--verify", "--json"], { cwd: appDir });
+    expect(refused.exitCode).toBe(74);
+    expect(refused.stdout + refused.stderr).toContain("OPENLUP_E_RECIPE_VITEST_MISSING");
+    expect(refused.stdout + refused.stderr).toContain("npm install --save-dev vitest");
+    await expect(fs.access(join(appDir, "owned"))).rejects.toThrow();
   });
 
   it("enforces single-source Manifest v1.1 validation, isolated tsc typecheck, --skip-typecheck, and vitest stderrSnippet", async () => {

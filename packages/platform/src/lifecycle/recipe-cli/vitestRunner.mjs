@@ -6,6 +6,9 @@ import { dirname, join, relative, resolve } from "node:path";
 import { MAX_VITEST_STDERR_BYTES, TSC_TIMEOUT_MS, VITEST_TIMEOUT_MS } from "./constants.mjs";
 import { isContained, statOrNull } from "./fsUtils.mjs";
 
+export const VITEST_MISSING_MESSAGE = "Local vitest binary (node_modules/vitest/vitest.mjs) was not found in the workspace.";
+export const VITEST_MISSING_FIX = "Run `npm install --save-dev vitest` in the application, then retry.";
+
 function appendCappedBuffer(state, chunk, maxBytes) {
   if (state.truncated) return;
   const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
@@ -135,6 +138,8 @@ export async function runRecipeTypecheck(recipeDir, manifest, workspace) {
       esModuleInterop: true,
       resolveJsonModule: true,
       isolatedModules: true,
+      // Recipes import sibling files as `.ts` so Node can load them without a bundler.
+      allowImportingTsExtensions: true,
       jsx: "react-jsx",
       types: ["node"],
       typeRoots: [join(workspace.workspaceRoot, "node_modules", "@types")],
@@ -228,7 +233,8 @@ export async function runRecipeVitest(recipeDir, manifest, workspace) {
       durationMs: 0,
       failedTests: [],
       errorCode: "OPENLUP_E_RECIPE_VITEST_MISSING",
-      message: "Local vitest binary (node_modules/vitest/vitest.mjs) was not found in the workspace.",
+      message: VITEST_MISSING_MESSAGE,
+      fix: VITEST_MISSING_FIX,
     };
   }
 

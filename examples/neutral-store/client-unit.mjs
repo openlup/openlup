@@ -307,13 +307,13 @@ function compileClient(root, task, unit, tools) {
 function main([task, ...args]) {
   const root = applicationRoot;
   if (task === 'test') {
-    // Match Node's default discovery with the independently tested unit excluded.
+    // Match Node's default discovery without the client unit and recipe suites, which have their own runners.
     const valueFlags = ['test-concurrency', 'test-name-pattern', 'test-skip-pattern', 'test-shard', 'test-timeout',
       'test-reporter', 'test-reporter-destination', 'test-global-setup', 'test-random-seed'];
     const options = Object.fromEntries(valueFlags.map(flag => [flag, { type: 'string', multiple: true }]));
     const { positionals } = parseArgs({ args, options, allowPositionals: true, strict: false });
     const files = positionals.length ? [] : globSync('**/{test,test/**/*,test-*,*[._-]test}.{js,mjs,cjs,ts,mts,cts}',
-      { cwd: root, exclude: ['**/node_modules', 'owned/client', '.context'] });
+      { cwd: root, exclude: ['**/node_modules', 'owned/client', 'owned/adapters/*/*/tests', '.context'] });
     return run(root, process.execPath, ['--experimental-strip-types', '--test', ...args, ...files.sort()]);
   }
   if (['build', 'build:fixture', 'typecheck'].includes(task)) {
