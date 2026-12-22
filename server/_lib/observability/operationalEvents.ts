@@ -47,8 +47,6 @@ const OPERATIONAL_EVENT_DETAIL_KEYS = new Set([
   "clientEventCode",
   "provider",
   "providerPaymentId",
-  // The local event row UUID of `provider_payment_webhook_failed`; the ingress admits no other shape.
-  "paymentEventId",
   "resultStatus",
   "failureClass",
   "failureReason",

@@ -111,14 +111,14 @@ including the PostgreSQL rail and the starter, writes it to the server error log
 | Field | Meaning |
 | --- | --- |
 | `provider`, `eventType` | Which provider and normalized event failed. `eventType` is `null` when it failed before the event was normalized. |
-| `paymentEventId` | The event row OpenLup saved, or `null` when it failed earlier or the host returned no valid ID. |
 | `stage` | The step that failed, for example `event_ingest`, `result_apply` or `after_processed`. |
 | `reason` | A fixed code, for example `tax_transaction_commit_failed:tax_reference_conflict` or `database_unavailable`. |
 
-`unclassified` means the error is not on the fixed list. Use `stage` to find the
-step, then repeat the delivery in a development environment with logging in your
-own code for that step. The event never carries the
-error text, a provider identifier or customer data. After you fix the cause,
+The list covers the errors that OpenLup's own webhook steps are known to raise.
+`unclassified` means any other error, including one from your own code. Use
+`stage` to find the step, then repeat the delivery in a development environment
+with logging in your own code for that step. The event never carries the error
+text, an event or payment identifier, or customer data. After you fix the cause,
 have the provider deliver the event again and check that the delivery returns 200.
 
 When the order is cancelled or expired, the same owner retains a verified late

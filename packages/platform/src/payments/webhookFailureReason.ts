@@ -1,5 +1,6 @@
 export type WebhookStage = "historical_replay" | "evidence" | "method_owner" | "composition" | "event_ingest" | "result_apply"
-  | "unmatched_payment_report" | "method_reference" | "after_processed" | "setup_close";
+  | "unmatched_payment_report" | "method_reference" | "after_processed" | "setup_close"
+  | "acknowledge";
 
 /** The tax contract's refusal and unavailable codes; the owning test checks this list against that contract. */
 const TAX_CODES = [
@@ -75,6 +76,17 @@ const REASONS = new Set([
   "subscription_confirm_order_not_subscription_cycle", "subscription_confirm_payment_intent_not_found",
   "subscription_confirm_payment_not_succeeded", "subscription_confirm_subscription_not_found",
   "subscription_recovery_retry_invalid_input", "tpay_alias_guard_invalid_method", "tpay_alias_guard_subscription_mismatch",
+  // Stored method changes and the managed webhook adapters.
+  "commerce_webhook_confirm_failed", "method_ref_deactivate_failed", "method_ref_lookup_failed", "method_ref_refresh_failed",
+  "method_update_retry_lookup_failed", "paid_email_dispatch_scope_lookup_failed", "payment_method_delivery_consumer_unavailable",
+  "payment_method_ref_deactivate_invalid_input", "payment_method_ref_link_failed", "payment_method_ref_not_found",
+  "payment_provider_attempt_record_readback_invalid", "payment_provider_intent_readback_invalid",
+  "payment_webhook_apply_result_unavailable", "payment_webhook_mark_setup_event_processed_unavailable",
+  "payment_webhook_paid_activation_card_recovery_unavailable", "payment_webhook_subscription_confirmation_unavailable",
+  "subscription_group_method_bound", "subscription_recovery_retry_failed", "subscription_webhook_dunning_attempt_ambiguous",
+  "subscription_webhook_dunning_attempt_lookup_failed", "subscription_webhook_dunning_attempt_unattributed",
+  "subscription_webhook_dunning_rpc_unavailable", "supabase_query_failed", "tpay_method_ref_upsert_failed", "tpay_webhook_lookup_failed",
+  "tpay_webhook_lookup_invalid",
   // Tax transaction recorded after a verified result.
   "tax_transaction_accepted_quote_missing", "tax_transaction_calculation_not_found", "tax_transaction_committed_snapshot_missing",
   "tax_transaction_conflict", "tax_transaction_increment_unsupported", "tax_transaction_invalid_input", "tax_transaction_invalid_transition",
@@ -95,19 +107,13 @@ function databaseReason(code: unknown): string {
   return code.startsWith("23") ? "database_constraint_refused" : "unclassified";
 }
 
-/** Text used only to route the response. A message that cannot become text routes to the generic failure. */
-export function readFailureMessage(error: unknown): string {
-  try { return `${error instanceof Error ? error.message : String(error)}`; }
-  catch { return ""; }
-}
-
-/** One guarded read of a value that a host or a database client supplied. */
-export function readField(source: unknown, key: string): unknown {
-  try { return typeof source === "object" && source !== null ? (source as Record<string, unknown>)[key] : undefined; }
+/** One guarded read, so that an unusual thrown value cannot disturb the response. */
+function read(error: unknown, key: "message" | "code"): unknown {
+  try { return typeof error === "object" && error !== null ? (error as Record<string, unknown>)[key] : undefined; }
   catch { return undefined; }
 }
 
 export function webhookFailureReason(error: unknown): string {
-  const message = readField(error, "message");
-  return typeof message === "string" && REASONS.has(message) ? message : databaseReason(readField(error, "code"));
+  const message = read(error, "message");
+  return typeof message === "string" && REASONS.has(message) ? message : databaseReason(read(error, "code"));
 }
