@@ -663,7 +663,8 @@ if (command === 'refusals') {
     const [installation, owner] = await Promise.all([
       import('./installation/install.ts'), import('./owned/store.config.ts'),
     ]).catch(error => {
-      if (readStarterDiagnostic(error)) throw error;
+      const diagnostic = readStarterDiagnostic(error);
+      if (json ? diagnostic : diagnostic?.guidance?.fix) throw error;
       throw installationFailure(error);
     });
     const config = ownedConfiguration(owner, selected);

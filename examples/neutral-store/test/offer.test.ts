@@ -515,13 +515,10 @@ test('a refused configuration names the rejected field and keeps its code', () =
   };
   // Each fix gives a complete rule, so a value that follows it is accepted.
   for (const [path, value, expected, accepted] of [
-    ['offer.subscriptionRoundingQuantumMinor', 2147483648, /^Set offer\.subscriptionRoundingQuantumMinor to a whole number from 1 to the lowest discounted subscription price\. ASTER-\S+ costs less than 2147483648 after the discount/u, 10],
-    ['offer.subscriptionDiscountBps', 10000, /^Set offer\.subscriptionDiscountBps to a value that keeps every discounted subscription price at or above offer\.subscriptionRoundingQuantumMinor, now 10\. /u, 9900],
-    ['offer.products.0.unitPrice.amountMinor', 1, /^Set offer\.products\[0\]\.unitPrice\.amountMinor to an amount that stays at or above offer\.subscriptionRoundingQuantumMinor, now 10, /u, 100],
-    ['offer.minUnits', 101, /^Set offer\.minUnits to a whole number from 1 to offer\.maxUnits, now 12\.$/u, 12],
-    ['offer.minUnits', -1, /^Set offer\.minUnits to a whole number from 1 to offer\.maxUnits, now 12\.$/u, 12],
-    ['offer.cadenceDays', [0], /at least one\. offer\.defaultCadenceDays must be one of them\.$/u, [configurations.supplements!.offer.defaultCadenceDays]],
-    ['offer.cadenceDays', [], /^Set offer\.cadenceDays to a list with only whole numbers of days from 1 to 3660, at least one\. /u, [configurations.supplements!.offer.defaultCadenceDays]],
+    ['offer.minUnits', 101, /^Set offer\.minUnits to a whole number from 1 to 100, not above offer\.maxUnits\.$/u, 12],
+    ['offer.minUnits', -1, /^Set offer\.minUnits to a whole number from 1 to 100, not above offer\.maxUnits\.$/u, 12],
+    ['offer.cadenceDays', [0], /, at least one\.$/u, [configurations.supplements!.offer.defaultCadenceDays]],
+    ['offer.cadenceDays', [], /^Set offer\.cadenceDays to a list with only whole numbers of days from 1 to 3660, at least one\.$/u, [configurations.supplements!.offer.defaultCadenceDays]],
     ['purchase.contact.acquisitionSource', ' ', /not all blank/u, 'site'],
     ['purchase.tax.legalBasis', '\t', /not counting blanks/u, 'basis'],
     ['market.timezone', 'CET', /^Set market\.timezone to UTC or a time zone with a region and a city/u, 'UTC'],
@@ -536,9 +533,11 @@ test('a refused configuration names the rejected field and keeps its code', () =
   assert.ok(refusal(['purchase.stock.quantities', { ...configurations.supplements!.purchase.stock.quantities, 'A\nB': 1 }])?.guidance?.fix.includes('Remove "A\\nB"'));
   // Two broken rules are named one after the other.
   assert.equal(refusal(['offer.shippingMinor', 0], ['offer.minUnits', 0])?.guidance?.path, 'offer.minUnits');
-  // No price or discount alone repairs these, so the rounding step is named first.
-  for (const edit of [['offer.subscriptionDiscountBps', 10000], ['offer.products.0.unitPrice.amountMinor', 1]] as [string, unknown][]) {
-    assert.equal(refusal(edit, ['offer.subscriptionRoundingQuantumMinor', 2147483647])?.guidance?.path, 'offer.subscriptionRoundingQuantumMinor');
+  for (const edits of [[['offer.subscriptionDiscountBps', 10000]], [['offer.subscriptionRoundingQuantumMinor', 2147483648]],
+    [['offer.products.0.unitPrice.amountMinor', 1]]] as [string, unknown][][]) {
+    const guidance = refusal(...edits)?.guidance;
+    assert.match(guidance?.path ?? '', /^offer\.products\[\d\]$/u);
+    assert.match(guidance?.fix ?? '', /^Change its price, offer\.subscriptionDiscountBps or offer\.subscriptionRoundingQuantumMinor\. The discounted and rounded price of ASTER-\S+ is 0 and must be a whole amount/u);
   }
   // An empty slot in the cadence list was accepted before and stays accepted.
   assert.doesNotThrow(() => assertConfig(changed(['offer.cadenceDays', Object.assign(Array(2), { 1: 30 })], ['offer.defaultCadenceDays', 30])));
