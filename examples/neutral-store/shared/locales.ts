@@ -18,7 +18,7 @@ export function isPolish(locale: PlatformLocale): boolean {
 }
 
 export function assertLocaleMarket(market: LocaleMarket): void {
-  const fix = `Set market.locales to a list with at least one language, ${supportedLocales.join(' or ')}, each named once.`;
+  const fix = `Set market.locales to a list with market.defaultLocale. Use only the languages ${supportedLocales.join(' and ')}, and name each one once.`;
   if (!Array.isArray(market.locales) || !market.locales.length || new Set(market.locales).size !== market.locales.length) {
     throw starterDiagnostic('starter_locales_invalid', undefined, { path: 'market.locales', fix });
   }

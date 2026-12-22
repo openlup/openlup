@@ -494,7 +494,7 @@ test('a refused configuration names the rejected field and keeps its code', () =
     ['starter_product_invalid', 'offer.products[1].media', ['offer.products.1.media', 'x.svg']],
     ['starter_market_invalid', 'market.country', ['market.country', ['US']]],
     ['starter_offer_invalid', 'offer.minUnits', ['offer.minUnits', 101]],
-    ['starter_offer_invalid', 'offer.defaultCadenceDays', ['offer.cadenceDays', Array(1)], ['offer.defaultCadenceDays', undefined]],
+    ['starter_offer_invalid', 'offer.cadenceDays', ['offer.cadenceDays', Array(1)], ['offer.defaultCadenceDays', undefined]],
     ['starter_offer_invalid', 'offer.defaultCadenceDays', ['offer.cadenceDays', [0, 30]], ['offer.defaultCadenceDays', 31]],
     ['starter_purchase_configuration_invalid', 'purchase.inputLimits.text', ['purchase.inputLimits.text', 201], ['purchase.sandbox', undefined]],
     ['starter_product_invalid', 'offer.bundleOffers[0].contents', ['offer.bundleOffers', [{ code: 'box', permittedPurchaseModes: ['one_time'], contents: [{ sku: 'MISSING', quantity: 1 }] }]]],
@@ -515,19 +515,22 @@ test('a refused configuration names the rejected field and keeps its code', () =
   };
   // Each fix gives a complete rule, so a value that follows it is accepted.
   for (const [path, value, expected, accepted] of [
-    ['offer.subscriptionRoundingQuantumMinor', 2147483648, /^Set offer\.subscriptionRoundingQuantumMinor to a whole number from 1 to the lowest discounted subscription price\. ASTER-\S+ costs \d+ minor units/u, 10],
+    ['offer.subscriptionRoundingQuantumMinor', 2147483648, /^Set offer\.subscriptionRoundingQuantumMinor to a whole number from 1 to the lowest discounted subscription price\. ASTER-\S+ costs less than 2147483648 after the discount/u, 10],
     ['offer.subscriptionDiscountBps', 10000, /^Set offer\.subscriptionDiscountBps to a value that keeps every discounted subscription price at or above offer\.subscriptionRoundingQuantumMinor, now 10\. /u, 9900],
+    ['offer.products.0.unitPrice.amountMinor', 1, /^Set offer\.products\[0\]\.unitPrice\.amountMinor to an amount that stays at or above offer\.subscriptionRoundingQuantumMinor, now 10, /u, 100],
+    ['offer.minUnits', -1, /^Set offer\.minUnits to a whole number from 1 to offer\.maxUnits, now 12\.$/u, 12],
+    ['offer.cadenceDays', [0], /with offer\.defaultCadenceDays/u, [configurations.supplements!.offer.defaultCadenceDays]],
     ['offer.cadenceDays', [], /a list with offer\.defaultCadenceDays and only whole numbers of days from 1 to 3660\.$/u, [configurations.supplements!.offer.defaultCadenceDays]],
     ['purchase.contact.acquisitionSource', ' ', /not all blank/u, 'site'],
     ['purchase.tax.legalBasis', '\t', /not counting blanks/u, 'basis'],
     ['market.timezone', 'CET', /^Set market\.timezone to UTC or a time zone with a region and a city/u, 'UTC'],
-    ['market.locales', [], /^Set market\.locales to a list with at least one language, en or pl, each named once\.$/u, ['en']],
+    ['market.locales', [], /^Set market\.locales to a list with market\.defaultLocale\. Use only the languages en and pl, and name each one once\.$/u, ['en']],
     ['market.locales', Array(1), /^Set market\.locales to a list/u, ['en']],
     ['market.defaultLocale', 'de', /^Set market\.defaultLocale to one of the values in market\.locales: /u, 'en'],
   ] as const) {
     const fix = refusal([path, value])?.guidance?.fix ?? '';
     assert.match(fix, expected, path);
-    if (path !== 'market.locales') assert.equal(refusal([path, accepted]), undefined, path);
+    assert.equal(refusal([path, accepted]), undefined, path);
   }
   assert.ok(refusal(['purchase.stock.quantities', { ...configurations.supplements!.purchase.stock.quantities, 'A\nB': 1 }])?.guidance?.fix.includes('Remove "A\\nB"'));
   // An empty slot in the cadence list was accepted before and stays accepted.
