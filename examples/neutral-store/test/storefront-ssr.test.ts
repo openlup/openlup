@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { env } from 'node:process';
@@ -80,6 +80,8 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
       await mkdir(dirname(join(target, file)), { recursive: true });
       copyFileSync(join(root, src), join(target, file));
     }
+    // An owned file can import files that the store added, such as an installed recipe.
+    await cp(join(root, 'owned'), join(target, 'owned'), { recursive: true, filter: path => path !== join(root, 'owned/client') });
     await rm(join(target, 'owned/storefront-proof.json'), { force: true });
     const scaffold = spawnSync(process.execPath, ['lifecycle.mjs', 'scaffold', 'client'], { cwd: target, encoding: 'utf8' });
     assert.equal(scaffold.status, 0, scaffold.stderr);
