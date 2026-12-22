@@ -84,10 +84,11 @@ for (const field of ['shippingMinor', 'freeShippingFromMinor'] as const) {
 test('shipping terms accept paid delivery and a configurable threshold in both offers', () => {
   for (const original of Object.values(configurations)) {
     const config = structuredClone(original);
-    config.offer.shippingMinor = 640; config.offer.freeShippingFromMinor = 5000;
+    const product = config.offer.products[0]!, quantity = config.offer.minUnits;
+    config.offer.shippingMinor = 640; config.offer.freeShippingFromMinor = product.unitPrice.amountMinor * quantity + 1;
     assertConfig(config);
     const result = evaluateOffer(config, { schemaVersion: 1, configuration: config.id, mode: 'one_time',
-      cadenceDays: null, lines: [{ sku: config.offer.products[0]!.sku, quantity: 1 }] });
+      cadenceDays: null, lines: [{ sku: product.sku, quantity }] });
     assert.ok(result.ok); assert.equal(result.quote.shippingMinor, 640);
     assert.equal(result.quote.totalMinor, result.quote.subtotalMinor + 640);
   }

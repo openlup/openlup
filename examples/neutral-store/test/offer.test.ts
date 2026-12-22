@@ -6,6 +6,7 @@ import { createSubscriptionServices, NATIVE_SUBSCRIPTION_CAPABILITIES } from '@o
 import { offerCapabilities } from '../host/offer-capabilities.ts';
 import { fixtureQuote } from '../host/fixture-quote.ts';
 import { configurations } from '../owned/store.config.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { assertConfig, parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import { evaluateOffer, validateCart, type Cart } from '../shared/offer.ts';
 import { createBrowserCart } from '../client/cart.ts';
@@ -398,7 +399,7 @@ test('a v2 selection has stable keys, distinct purchase modes and exactly one pl
 });
 
 test('local V2 quotes preserve extras and intervals without promising a payment or renewal', async () => {
-  const config = offerFixture(Object.values(configurations)[0]!);
+  const config = offerFixture(selectDemoConfiguration());
   const [a, b] = config.offer.products;
   const short = { lineKey: 'short', sku: a!.sku, mode: 'subscription', quantity: 2 } as const;
   const long = { ...short, lineKey: 'long', sku: b!.sku };

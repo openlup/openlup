@@ -14,6 +14,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { canonicalCatalogDraftJson, type NeutralSkuEnvelopeV1 } from '@openlup/platform/catalog';
 import { documentDigest, editorDocuments, verifySizedProductDocument, type MixedProductRead } from '../host/editor-catalogue.ts';
 import { configurations } from '../owned/store.config.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
 import { offerCapabilities } from '../host/offer-capabilities.ts';
 import { demoBundlePromotion } from '../shared/quote-config.ts';
@@ -33,7 +34,7 @@ import { createCheckoutReview } from '../shared/checkout-review.ts';
 import { checkoutQuoteReview, managedOperations } from '../shared/operation-types.ts';
 import { range } from '../shared/policy.ts';
 
-const original = Object.values(configurations)[0]!;
+const original = selectDemoConfiguration();
 // The native PostgreSQL tests check the privacy delay. These fixtures assert outcomes and effects.
 const config = { ...original, purchase: { ...original.purchase, responseFloorMs: 0 } };
 const cart = { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: config.offer.defaultCadenceDays,
@@ -1203,7 +1204,7 @@ function exactCatalogRefusal(refusal: { code: string; path?: string; fix?: strin
 }
 
 function documentFixture() {
-  const config = Object.values(configurations)[0]!;
+  const config = selectDemoConfiguration();
   const { id: revisionId, document: gramDocument } = editorDocuments(config)[0]!;
   const gram = gramDocument.variants[0]!;
   const sibling = { ...gram, skuId: 'f0000000-0000-4000-8000-000000000001', sku: 'LIQUID',

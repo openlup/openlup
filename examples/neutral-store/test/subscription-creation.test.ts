@@ -1,7 +1,8 @@
 import { referenceCardProvider } from '../host/us-exclusive-tax.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { configurations, selectConfiguration } from '../owned/store.config.ts';
+import { configurations } from '../owned/store.config.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { configuredLocales } from '../shared/locales.ts';
 import { assertConfig } from '../shared/config.ts';
 import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, retainedQuoteTerms } from '../host/acquisition-predecessors.ts';
@@ -139,7 +140,7 @@ test('activation refuses a channel different from the one already settled before
 
 test('a provider without unattended payments refuses a fresh subscription before opening the order', async () => {
   const { composePurchaseCapabilities } = await import('../host/purchase-composition.ts');
-  const config = selectConfiguration();
+  const config = selectDemoConfiguration();
   let writes = 0;
   const query = async (sql: string) => {
     if (/pg_advisory|commerce_order_draft_receipts/.test(sql)) return { rows: [] };
@@ -167,7 +168,7 @@ test('a provider without unattended payments refuses a fresh subscription before
 
 test('an older native installation cannot create a mixed US order with only the inclusive selection routine', async () => {
   const { composePurchaseCapabilities } = await import('../host/purchase-composition.ts');
-  const config = structuredClone(selectConfiguration());
+  const config = structuredClone(selectDemoConfiguration());
   Object.assign(config.market, { country: 'US', currency: 'USD' });
   Object.assign(config.purchase, { taxBasis: 'tax_exclusive', taxExclusive: { mode: 'test', channelKey: 'card_gateway', providerKey: 'card_gateway' } });
   config.offer.purchaseSelectionVersion = 2;
@@ -433,7 +434,7 @@ test('paid receipts keep each accepted interval even for repeated physical SKUs'
 
   const { createPaidMailHost } = await import('../host/paid-mail.ts');
   const { COMMERCE_ORDER_PAID_EMAIL_EVENT_TYPE: eventType } = await import('@openlup/platform/commerce');
-  const config = selectConfiguration();
+  const config = selectDemoConfiguration();
   let body = '';
   const mail = createPaidMailHost({ executor: db, config, capture: {
     async read() { return null; }, async writeOnce(_key, value) { body = (value as { body: string }).body; },
@@ -449,7 +450,7 @@ test('paid receipts keep each accepted interval even for repeated physical SKUs'
 
 test('upcoming reminder uses local cutoff across daylight saving and separates an estimate from prior payment', async () => {
   const { describeUpcoming } = await import('../host/lifecycle-notices.ts');
-  const original = selectConfiguration();
+  const original = selectDemoConfiguration();
   const config = { ...original, market: { ...original.market, timezone: 'America/New_York' } };
   const charge = { amountMinor: 12345, currency: 'USD', shippingMinor: 425, discountMinor: 0,
     previousMinor: 11795, previousDiscount: 550, taxPending: true, cadenceDays: 28, editWindowHours: 24,

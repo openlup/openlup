@@ -1,0 +1,165 @@
+import { market } from './market.config.ts';
+import { quoteConfigurations } from './quote.config.ts';
+import { demoRenewalConfig } from './renewal.config.ts';
+import { demoRecoveryConfiguration } from '../shared/recovery-config.ts';
+import type { StarterExclusiveTaxConfig, StoreConfig } from '../shared/config.ts';
+import type { SubscriptionOffers } from '../shared/subscription-offer.ts';
+import { choices, set, range, type Numbers } from '../shared/policy.ts';
+import { subscriptionEditing } from './subscription-editing.ts';
+
+/** Explicit SKU expansion: new catalogue variants receive no commercial admission automatically. */
+function offers(days: Numbers, defaultDays: number, skus: readonly string[]): SubscriptionOffers {
+  const common = { days, defaultDays, maximumUnits: 1782, maximumBaseLines: 6, maximumAddonLines: 12,
+    bySku: Object.fromEntries(skus.map(sku => [sku, [{ days, quantities: range(1, 99, 1) }]])) };
+  return { classic: { ...common, minimumBaseUnits: 1, checkoutMinimumBaseUnits: 1 }, sized: { ...common, minimumBaseUnits: 1 } };
+}
+
+/**
+ * US sales tax is added at checkout. The origin and registered states are test values.
+ */
+const harborTax: StarterExclusiveTaxConfig = {
+  installationRef: 'harbor', accountRef: 'acct_harbor_local', mode: 'test',
+  channelKey: 'sandbox', providerKey: 'sandbox', paymentAccountRef: 'acct_harbor_local',
+  market: 'US', shipFromRef: 'harbor-warehouse', policyRevision: 'harbor-us-v1', classMapRevision: 'harbor-us-v1',
+  defaultTaxClassKey: 'standard', shippingTaxClassKey: 'shipping', carrierRef: 'harbor-ground', serviceRef: 'ground',
+  registeredSubdivisions: ['CA', 'NY'],
+  origin: { line1: '1 Placeholder Way', city: 'San Francisco', postalCode: '94105', countryCode: 'US', subdivisionCode: 'CA' },
+};
+
+/** Change this single input to personalize the running application. */
+const inputs = {
+  harbor: {
+    id: 'harbor',
+    inventory: { renewalProtection: { revision: 'starter-1', renewalProtectionDays: 14 } },
+    checkoutRecoveryReminders: { revision: 'starter-1',
+      abandonedCart: [{ stage: 'first', afterHours: 1 }, { stage: 'gentle', afterHours: 24 }, { stage: 'last', afterHours: 72 }],
+      checkoutRecovery: [{ stage: 'first', afterHours: 1 }, { stage: 'last', afterHours: 20 }] },
+    subscriptionCreation: { editWindowHours: 72 },
+    subscriptionOffers: offers(set(30, 60), 30, ['HB-SOAP', 'HB-TOWEL', 'HB-CANDLE', 'HB-BRUSH']),
+    quote: quoteConfigurations.harbor,
+    renewal: demoRenewalConfig('harbor'),
+    recovery: structuredClone(demoRecoveryConfiguration),
+    brand: {
+      name: 'Harbor Goods',
+      strapline: { en: 'Fictional household goods' },
+      description: {
+        en: 'A test catalogue of household goods. Buy once or subscribe.',
+      },
+    },
+    theme: { ink: '#222b2a', paper: '#f7f7f2', accent: '#3d6657', accentInk: '#ffffff', border: '#ccd6cf' },
+    copy: {
+      heroTitle: { en: 'Four household basics.' },
+      heroBody: {
+        en: 'Buy once, or subscribe every 30 or 60 days and save 10%. $6 shipping, free above $60.',
+      },
+      offerTitle: { en: 'Build your collection' },
+      offerBody: { en: 'Choose products and a purchase frequency.' },
+    },
+    media: {
+      hero: '/media/dawn.svg',
+      heroAlt: { en: 'Harbor Goods containers' },
+    },
+    market: { country: 'US', currency: 'USD', timezone: 'America/New_York', ...market },
+    offer: {
+      layout: 'cards',
+      minUnits: 1,
+      maxUnits: 12,
+      shippingMinor: 600,
+      freeShippingFromMinor: 6000,
+      subscriptionDiscountBps: 1000, subscriptionRoundingQuantumMinor: 1,
+      products: [
+        {
+          sku: 'HB-SOAP', slug: 'bar-soap', title: 'Bar Soap',
+          physical: { netContent: { dimension: 'mass', unit: 'openlup:g', unscaled: '300', scale: 0 },
+            primaryUnitIdentifier: { scheme: 'gs1:gtin', issuer: 'harbor-placeholder', value: '0000000000017' } },
+          name: { en: 'Bar Soap' },
+          description: { en: 'A fictional bar of soap.' },
+          details: { en: 'A test product with no real specification.' },
+          media: '/media/dawn.svg', mediaAlt: { en: 'Bar Soap container' },
+          contents: '1 piece', unitPrice: { amountMinor: 3900, currency: 'USD' },
+          permittedPurchaseModes: ['one_time', 'subscription'],
+        },
+        {
+          sku: 'HB-TOWEL', slug: 'linen-towel', title: 'Linen Towel',
+          physical: { netContent: { dimension: 'mass', unit: 'openlup:g', unscaled: '250', scale: 0 },
+            primaryUnitIdentifier: { scheme: 'gs1:gtin', issuer: 'harbor-placeholder', value: '0000000000024' } },
+          name: { en: 'Linen Towel' },
+          description: { en: 'A fictional linen towel.' },
+          details: { en: 'A test product with no real specification.' },
+          media: '/media/noon.svg', mediaAlt: { en: 'Linen Towel container' },
+          contents: '1 piece', unitPrice: { amountMinor: 2400, currency: 'USD' },
+          permittedPurchaseModes: ['one_time', 'subscription'],
+        },
+        {
+          sku: 'HB-CANDLE', slug: 'candle', title: 'Candle',
+          physical: { netContent: { dimension: 'mass', unit: 'openlup:g', unscaled: '250', scale: 0 },
+            primaryUnitIdentifier: { scheme: 'gs1:gtin', issuer: 'harbor-placeholder', value: '0000000000031' } },
+          name: { en: 'Candle' },
+          description: { en: 'A fictional candle.' },
+          details: { en: 'A test product with no real specification.' },
+          media: '/media/dusk.svg', mediaAlt: { en: 'Candle container' },
+          contents: '1 piece', unitPrice: { amountMinor: 2900, currency: 'USD' },
+          permittedPurchaseModes: ['one_time', 'subscription'],
+        },
+        {
+          sku: 'HB-BRUSH', slug: 'wooden-brush', title: 'Wooden Brush',
+          physical: { netContent: { dimension: 'mass', unit: 'openlup:g', unscaled: '300', scale: 0 },
+            primaryUnitIdentifier: { scheme: 'gs1:gtin', issuer: 'harbor-placeholder', value: '0000000000048' } },
+          name: { en: 'Wooden Brush' },
+          description: { en: 'A fictional wooden brush.' },
+          details: { en: 'A test product with no real specification.' },
+          media: '/media/dusk.svg', mediaAlt: { en: 'Wooden Brush container' },
+          contents: '1 piece', unitPrice: { amountMinor: 3200, currency: 'USD' },
+          permittedPurchaseModes: ['one_time', 'subscription'],
+        },
+      ],
+    },
+    purchase: {
+      recoveryMessage: {
+        subject: { en: 'Complete your Harbor Goods purchase' },
+        body: { en: 'Use this private link to view your order and complete the payment.' },
+        expiryLabel: { en: 'Link expires at:' },
+        orderLabel: { en: 'Order:' },
+      },
+      inputLimits: { text: 200, postalCode: 32, email: 160, name: 64, phone: 32 }, reservationMinutes: 30,
+      contact: { acquisitionSource: 'storefront', lifecycleStage: 'lead' }, responseFloorMs: 150,
+      attemptLimits: { windowMs: 180000, maxPerRequester: 36, maxPerEmail: 12, retentionMs: 900000, maxEntries: 2000 },
+      stock: { quantities: { 'HB-SOAP': 1000, 'HB-TOWEL': 1000, 'HB-CANDLE': 1000, 'HB-BRUSH': 1000 },
+        collectedAt: '2000-01-01T00:00:00.000Z', staleAfter: '3000-01-01T00:00:00.000Z', providerRef: 'starter-sandbox', syncRunId: 'starter-demo-v1' },
+      tax: { vatRateBps: 0, category: 'standard', legalBasis: 'US destination sales tax' },
+      taxBasis: 'tax_exclusive',
+      taxExclusive: harborTax,
+      sandbox: { dunningTemplateSlug: 'starter-sandbox-refused', recoveryTemplateSlug: 'starter-sandbox-recovered', recoveryUrlPath: '/payment-repair' },
+    },
+    documents: { sandbox: { enabled: true, providerRef: 'captured-demo' } },
+    returns: { reasons: [{ code: 'changed_mind', label: { en: 'Changed my mind' } },
+      { code: 'damaged', label: { en: 'Damaged item' } }] },
+    orderControls: { holdReasons: [
+      { code: 'payment_not_succeeded', label: { en: 'Payment review' } },
+      { code: 'inventory_review', label: { en: 'Inventory review' } },
+      { code: 'risk_review', label: { en: 'Risk review' } },
+      { code: 'address_review', label: { en: 'Address review' } },
+      { code: 'fulfillment_exception', label: { en: 'Fulfillment exception' } },
+      { code: 'manual_support', label: { en: 'Manual support' } },
+    ] },
+    legal: { revision: 'harbor-1', returnsDays: 14, demoOnly: true },
+    features: { reviews: true, acquisition: true, research: true, partners: true, risk: false, normalizedIngest: true },
+  },
+} satisfies Record<string, Omit<StoreConfig, 'subscriptionEditing' | 'offer'> & { offer: Omit<StoreConfig['offer'], 'cadenceDays' | 'defaultCadenceDays'> }>;
+
+export const configurations: Record<string, StoreConfig> = Object.fromEntries(Object.entries(inputs)
+  .map(([id, config]) => {
+    const editing = subscriptionEditing(config.offer.products, config.subscriptionOffers);
+    return [id, { ...config, offer: { ...config.offer, cadenceDays: choices(config.subscriptionOffers.classic.checkoutDays ?? config.subscriptionOffers.classic.days),
+      defaultCadenceDays: config.subscriptionOffers.classic.defaultDays },
+      subscriptionEditing: editing }];
+  }));
+
+/** The application owns its default identity and registry, including additional brands. */
+export const defaultConfigurationId = 'harbor';
+
+export function selectConfiguration(id: string = defaultConfigurationId): StoreConfig {
+  const config = Object.hasOwn(configurations, id) ? configurations[id] : undefined;
+  if (!config) throw new Error('starter_configuration_unknown');
+  return config;
+}
