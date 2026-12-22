@@ -681,6 +681,12 @@ Keep an existing selector if it already offers both choices.
    $5, $0 and $0 shipping respectively. Verify destination tax and the
    persisted total. Test a subscription separately without a promotion.
    Confirm that the next charge retains the terms of a pre-change order.
+   In the current starter account, check the retained merchandise, discount
+   and shipping together. For example, $36 in goods and $8 in shipping on a
+   net-priced agreement give a $44 estimate before tax. The customer may
+   owe more once tax is fixed. A pending payment shows the frozen total.
+   Preserve an unavailable amount when evidence is incomplete. Starter pack
+   estimates can show the next and regular totals without an itemized split.
    After a lost response resume the original order with the same key.
 4. Cancel an unapproved proposal without changing the store. A changed
    base needs a new review. To reverse an applied edit, propose the old
