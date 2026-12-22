@@ -179,6 +179,33 @@ const REASONS = new Set([
   "subscription_renewal_external_attempt_ref_required", "subscription_renewal_prepare_response_invalid",
   "subscription_renewal_provider_intent_mismatch", "subscription_renewal_provider_request_mismatch",
   "subscription_renewal_success_external_ref_required", "subscription_renewal_transaction_required",
+  // The modules that those steps share.
+  "acquisition_terms_not_effective", "base_price_not_found", "native_instant_invalid",
+  "payment_capture_review_attempt_readback_invalid", "payment_method_ref_cannot_become_active",
+  "payment_method_ref_switch_invalid_input", "payment_reconciliation_apply_readback_invalid",
+  "payment_reconciliation_claim_readback_invalid", "payment_reconciliation_failure_cannot_terminalize",
+  "payment_reconciliation_input_invalid", "payment_reconciliation_interactive_reopen_readback_invalid",
+  "payment_reconciliation_reopen_readback_invalid", "payment_source_fingerprint_input_invalid", "payment_truth_amount_invalid",
+  "payment_truth_currency_invalid", "payment_truth_failure_only_for_refusal", "payment_truth_idempotency_key_invalid",
+  "payment_truth_payload_fingerprint_invalid", "payment_truth_settlement_intent_required",
+  "payment_truth_source_event_id_required", "payment_truth_source_evidence_invalid", "payment_truth_source_kind_invalid",
+  "payment_truth_time_invalid", "purchase_mode_unavailable", "starter_exclusive_tax_config_required", "starter_input_invalid",
+  "starter_quote_unavailable", "starter_subscription_offer_invalid", "subscription_activation_declaration_conflict",
+  "subscription_activation_not_ready", "subscription_activation_owner_unknown", "subscription_disclosure_required",
+  "subscription_disclosure_too_large", "subscription_purchase_groups_required", "subscription_renewal_attachment_not_active",
+  "subscription_renewal_attachment_not_ready", "subscription_renewal_bundle_pricing_mismatch",
+  "subscription_renewal_delivery_admission_invalid", "subscription_renewal_pending_response_invalid",
+  "subscription_renewal_purchase_not_declared", "subscription_renewal_purchase_order_missing",
+  "subscription_renewal_response_invalid", "subscription_renewal_snapshot_fingerprint_mismatch",
+  "subscription_renewal_snapshot_not_found", "subscription_renewal_tax_required", "subscription_retry_candidates_invalid",
+  "subscription_retry_initial_case_conflict", "subscription_retry_state_invalid", "subscription_sandbox_method_conflict",
+  "subscription_sandbox_method_invalid", "subscription_sandbox_method_missing", "subscription_sandbox_method_stale",
+  "subscription_shipping_currency_mismatch", "subscription_starter_graduation_invalid_lines",
+  "subscription_starter_graduation_open_cycle", "subscription_starter_graduation_unknown_sku",
+  "subscription_renewal_host_metadata_refused", "subscription_renewal_schedule_mismatch",
+  "subscription_renewal_snapshot_inconsistent", "subscription_renewal_snapshot_integer_invalid",
+  "subscription_renewal_snapshot_lines_invalid", "subscription_renewal_snapshot_value_invalid",
+  "subscription_renewal_snapshot_wire_mismatch", "subscription_renewal_tax_requires_net_fixed",
   // Tax transaction recorded after a verified result.
   "tax_transaction_accepted_quote_missing", "tax_transaction_calculation_not_found", "tax_transaction_committed_snapshot_missing",
   "tax_transaction_conflict", "tax_transaction_increment_unsupported", "tax_transaction_invalid_input", "tax_transaction_invalid_transition",
@@ -189,7 +216,7 @@ const REASONS = new Set([
 
 /** The PostgreSQL driver reports these connection failures without a code. */
 const CONNECTION_MESSAGES = new Set(["Connection terminated", "Connection terminated unexpectedly",
-  "Connection terminated due to connection timeout", "timeout exceeded when trying to connect", "timeout expired", "Query read timeout",
+  "Connection terminated due to connection timeout", "timeout exceeded when trying to connect", "timeout expired",
   "Client has encountered a connection error and is not queryable", "Client was closed and is not queryable",
   "The server does not support SSL connections", "There was an error establishing an SSL connection",
   "Cannot use a pool after calling end on the pool"]);
@@ -198,9 +225,9 @@ const CONNECTION_CODES = new Set(["ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "EA
 function databaseReason(code: unknown): string {
   if (typeof code !== "string") return "unclassified";
   if (CONNECTION_CODES.has(code)) return "database_unavailable";
-  // The database gateway of a managed installation: no connection, or a function or column it does not know.
+  // The database gateway of a managed installation: no connection, or a relation, function or column it does not know.
   if (/^PGRST00[0-3]$/u.test(code)) return "database_unavailable";
-  if (/^PGRST20[2-5]$/u.test(code)) return "database_contract_mismatch";
+  if (/^PGRST20[0-5]$/u.test(code)) return "database_contract_mismatch";
   if (!/^[0-9A-Z]{5}$/u.test(code)) return "unclassified";
   if (/^(?:08|53|57P)/u.test(code)) return "database_unavailable";
   if (code === "40001" || code === "40P01" || code === "55P03") return "database_contention";

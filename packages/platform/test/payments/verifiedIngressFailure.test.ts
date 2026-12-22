@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path/posix";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPostgresProviderPaymentRail, createVerifiedPaymentIngress } from "@openlup/platform/payments";
 import type { PaymentAdapter, VerifiedMethodEvidence, VerifiedPaymentEvidence } from "@openlup/platform/payments/contracts";
@@ -37,8 +38,19 @@ const MANAGED_ADAPTERS = ["paymentWebhook", "paymentMethodLifecycle", "paymentWe
   "methodUpdateRetry", "paidEmailOutboxScope", "dunningEventAttempt"].map(name => `server/adapters/supabase/payment/${name}.ts`);
 const NATIVE_CALLERS = [
   ...["postgresProviderRail", "postgresProviderControl", "postgresProviderWebhook", "postgresPaymentMethods"].map(name => `packages/platform/src/payments/${name}.ts`),
-  ...["postgresProviderRenewalBinding", "postgresRenewalSettlement", "nativePurchaseGroups"].map(name => `packages/platform/src/subscriptions/${name}.ts`),
+  ...["postgresProviderRenewalBinding", "postgresRenewalSettlement", "nativePurchaseGroups", "nativePurchaseRenewal", "postgresNativeCheckoutSubscriptionPort",
+    "nativeRenewalCodec"].map(name => `packages/platform/src/subscriptions/${name}.ts`),
   ...["tax-transactions", "group-activation", "acquisition-predecessors"].map(name => `examples/neutral-store/host/${name}.ts`)];
+/** The files and every local module they import, so that a refusal in a shared parser or codec is covered too. */
+const withImports = (files: readonly string[]) => {
+  const reached = new Set(files);
+  for (const file of reached) {
+    for (const [, path] of source(file).matchAll(/^(?:import|export)\s(?!type\b)[^;]*?from ["'](\.[^"']+)["']/gmu)) {
+      reached.add(join(dirname(file), path!.replace(/\.js$/u, ".ts")));
+    }
+  }
+  return [...reached];
+};
 const failWith = (error: unknown) => async (): Promise<never> => { throw error; };
 const applyFails = (error: unknown) => fixture({ control: { applyPaymentResult: failWith(error) } });
 const failureEvent = (details: Record<string, unknown>) => ({ name: "provider_payment_webhook_failed", domain: "payment", surface: "webhook",
@@ -110,7 +122,7 @@ describe("a verified webhook that ends in the generic 503", () => {
     ["08006", "database_unavailable"], ["53300", "database_unavailable"], ["57P01", "database_unavailable"],
     ["ECONNREFUSED", "database_unavailable"], ["ECONNRESET", "database_unavailable"], ["ETIMEDOUT", "database_unavailable"],
     ["40001", "database_contention"], ["40P01", "database_contention"], ["55P03", "database_contention"],
-    ["42883", "database_contract_mismatch"], ["PGRST001", "database_unavailable"], ["PGRST202", "database_contract_mismatch"],
+    ["42883", "database_contract_mismatch"], ["PGRST001", "database_unavailable"], ["PGRST200", "database_contract_mismatch"],
     ["PGRST116", "unclassified"], ["23514", "database_constraint_refused"], ["22023", "unclassified"], [8006, "unclassified"],
   ])("classifies the error code %s as %s", async (code, reason) => {
     const f = applyFails(Object.assign(new Error("driver text"), { code }));
@@ -120,6 +132,7 @@ describe("a verified webhook that ends in the generic 503", () => {
 
   it("classifies plain database errors", async () => {
     for (const [thrown, reason] of [[{ message: "connection failure", code: "08006" }, "database_unavailable"],
+      [new Error("Query read timeout"), "unclassified"],
       [{ message: "payment_event_receipt_unavailable", code: "P0001" }, "payment_event_receipt_unavailable"]] as const) {
       const f = applyFails(thrown);
       expect(await f.receive()).toEqual(FAILED);
@@ -361,13 +374,14 @@ describe("a verified webhook that ends in the generic 503", () => {
   });
 
   it("knows every fixed code the native rail, renewals and the starter's own steps throw", async () => {
-    const codes = NATIVE_CALLERS.flatMap(file => [...source(file).matchAll(/new Error\(["']([a-z_]+)["']\)/gu)].map(match => match[1]));
-    expect(codes).toContain("tax_transaction_accepted_quote_missing");
+    const codes = withImports(NATIVE_CALLERS).flatMap(file => [...source(file).matchAll(/new \w*Error\(\s*["']([a-z][a-z0-9]*(?:_[a-z0-9]+)+)["'][,)]/gu)].map(match => match[1]!));
+    expect(codes).toEqual(expect.arrayContaining(["tax_transaction_accepted_quote_missing", "subscription_renewal_snapshot_wire_mismatch"]));
+    const unlisted: string[] = [];
     for (const code of codes) {
       const f = applyFails(new Error(code));
-      await f.receive();
-      expect(f.recorded.mock.calls[0][0].details.reason).toBe(code);
+      if ((await f.receive()).status === 503 && f.recorded.mock.calls[0][0].details.reason !== code) unlisted.push(code);
     }
+    expect([...new Set(unlisted)], "Add these codes to webhookFailureReason.ts").toEqual([]);
   });
 });
 

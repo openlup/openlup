@@ -117,7 +117,7 @@ the server error log.
 
 The list covers known errors of OpenLup's own webhook steps. If your adapter
 wraps a database error, attach the original as `cause` so that it can be named.
-The innermost error that OpenLup knows gives the reason.
+The innermost known error, up to eight levels deep, gives the reason.
 `unclassified` means any other error, including one from your own code. Use
 `stage` to find the step, then repeat the delivery in a development environment
 with logging in your own code for that step. The event never carries the error
