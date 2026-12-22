@@ -314,6 +314,11 @@ function main([task, ...args]) {
     const { positionals } = parseArgs({ args, options, allowPositionals: true, strict: false });
     const files = positionals.length ? [] : globSync('**/{test,test/**/*,test-*,*[._-]test}.{js,mjs,cjs,ts,mts,cts}',
       { cwd: root, exclude: ['**/node_modules', 'owned/client', 'owned/adapters/*/*/tests', '.context'] });
+    // Without files Node would discover tests itself, including the excluded suites.
+    if (!positionals.length && !files.length) {
+      process.stdout.write('No application tests found.\n');
+      return 0;
+    }
     return run(root, process.execPath, ['--experimental-strip-types', '--test', ...args, ...files.sort()]);
   }
   if (['build', 'build:fixture', 'typecheck'].includes(task)) {

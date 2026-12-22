@@ -753,7 +753,7 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
   });
 
   it("reports a recipe that passes its suites but needs a bundler to load", async () => {
-    const appDir = await makeTempDir("openlup-recipe-cli-bundler-only-");
+    const appDir = await makeTempDir("openlup-recipe-cli-native-load-");
     const dest = join(appDir, "owned/adapters/shipping/fixture-ship");
     await runCli(["recipe", "add", "shipping/fixture-ship", "--catalog", CATALOG_DIR], { cwd: appDir });
     const nativeLoad = async () => {
@@ -762,15 +762,15 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
       return (JSON.parse(verified.stdout) as { stages: { nativeLoad: { state: string; reason?: string } } }).stages.nativeLoad;
     };
     expect(await nativeLoad()).toMatchObject({ state: "failed", reason: expect.stringContaining("@openlup/platform"),
-      fix: expect.stringContaining("Install the packages") });
+      fix: expect.stringContaining("imported packages must be installed") });
     await fs.symlink(join(REPO_ROOT, "node_modules"), join(appDir, "node_modules"));
     expect(await nativeLoad()).toMatchObject({ state: "loads" });
     const index = join(dest, "server/index.ts");
     await fs.writeFile(index, (await fs.readFile(index, "utf8")).replace("./adapter.ts", "./adapter.js"), "utf8");
-    expect(await nativeLoad()).toMatchObject({ state: "bundler-only", reason: expect.stringContaining("adapter.js") });
+    expect(await nativeLoad()).toMatchObject({ state: "failed", reason: expect.stringContaining("adapter.js"), fix: expect.stringContaining("`.ts` extension") });
     const human = await runCli(["recipe", "verify", dest]);
     expect(human.stdout).toContain("Native Node load: WARN");
-    expect(human.stdout).toContain("End its relative imports in `.ts`");
+    expect(human.stdout).toContain("Relative imports must name the file on disk with its `.ts` extension");
   });
 
   it("reports why a server entry does not load, without trusting its exit code or the caller's loader", async () => {
@@ -782,9 +782,7 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     };
     expect(await load("export const ready = true; setInterval(() => {}, 1000);\n")).toMatchObject({ state: "loads" });
     expect(await load('import "./missing.js";\n')).toMatchObject({ state: "failed", reason: expect.stringContaining("missing.js") });
-    await fs.mkdir(join(recipeDir, "server/folder.ts"));
-    expect(await load('import "./folder.js";\n')).toMatchObject({ state: "failed" });
-    expect(await load(`import "./${"x".repeat(256)}.js";\n`)).toMatchObject({ state: "failed" });
+    expect(await load('throw new Error("\\nThe shipping profile\\nis invalid");\n')).toMatchObject({ state: "failed", reason: "Error: The shipping profile is invalid" });
     for (const code of [0, 13, 86]) {
       expect(await load(`process.exit(${code});\n`)).toMatchObject({
         state: "failed",
@@ -803,7 +801,7 @@ registerHooks({ resolve: (specifier, context, next) => next(specifier.replace(/a
     await fs.writeFile(join(recipeDir, "server/adapter.ts"), "export {};\n", "utf8");
     vi.stubEnv("NODE_OPTIONS", `--import=${pathToFileURL(hook).href}`);
     try {
-      expect(await load('import "./adapter.js";\n')).toMatchObject({ state: "bundler-only" });
+      expect(await load('import "./adapter.js";\n')).toMatchObject({ state: "failed" });
     } finally {
       vi.unstubAllEnvs();
     }

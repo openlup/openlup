@@ -452,21 +452,10 @@ finish({ loaded: true });`;
     });
   });
   if (outcome.loaded) return { state: "loads", serverEntry };
-  const reason = outcome.reason.split("\n").find((line) => line.trim()) ?? "The recipe threw an empty value.";
-  const missing = /Cannot find module '(.+)\.js' imported from/u.exec(reason)?.[1];
-  const hasTypeScriptFile = missing && await fs.stat(`${missing}.ts`).then((found) => found.isFile(), () => false);
-  if (hasTypeScriptFile) {
-    return {
-      state: "bundler-only",
-      serverEntry,
-      reason,
-      fix: "The starter host cannot load this recipe. End its relative imports in `.ts`, then rerun verification.",
-    };
-  }
   return {
     state: "failed",
     serverEntry,
-    reason,
-    fix: "Install the packages and restore the files this recipe imports, or fix the error above, then rerun verification.",
+    reason: outcome.reason.replace(/\s+/gu, " ").trim(),
+    fix: "The starter host cannot load this recipe. Relative imports must name the file on disk with its `.ts` extension, and imported packages must be installed. Fix the error above, then rerun verification.",
   };
 }
