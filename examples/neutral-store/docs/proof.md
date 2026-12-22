@@ -448,6 +448,36 @@ stores, preview environments and their service credentials separate.
    After any destination write, reconcile against the current databases before
    routing traffic back.
 
+### Verify a scheduled renewal
+
+Check the exact population in the manifest, for example
+`subscription-renewal:demo:supplements`. An unmounted job has no cron
+route. A mounted job rejects an unauthenticated POST. Configure one
+scheduler to call its advertised path.
+
+If a pass returns `busy`, check the matching skipped run's `error` in
+`public.platform_job_runs` and the job's `public.platform_job_controls` row.
+Wait for lease release or expiry only if you confirm `lease_active`.
+For `job_disabled`, `job_paused` or `inactive_driver`, check the intended
+schedule and active driver. If no skipped row appears, another worker
+may hold the advisory lock.
+
+Compare the latest successful rows for that job in
+`public.platform_job_runs` with the due subscription, order and payment.
+For one due agreement expect one update and one settlement. On replay
+expect no further update or charge. A successful idle pass alone says
+nothing about the previous payment.
+
+To check a missed run, declare the store's `max_success_gap_seconds`
+constraint on the renewal job. Supply the latest successful finish time
+as `observations[instanceKey].lastSuccessAt` in the trusted jobs mount
+and run the same doctor command with `--as-of` one full second past the
+limit. The check rounds to whole seconds. For a 900-second limit, use a
+timestamp 901 seconds after the last success.
+Expect `job_constraint_max_gap_exceeded` for that population. An absent
+observation leaves the gap unknown. Verify the actual scheduler and
+alert destination separately before relying on them.
+
 ### Restore checkout on separate databases
 
 Use this checklist when the data must move too. Keep the application build,
