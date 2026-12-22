@@ -351,6 +351,14 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     // Evaluate the reviewed definition set once. The draft locks and rechecks the winner.
     const rows = code ? await promotions.listActivePromotions() : undefined;
     const coupon = code && rows ? orderCoupon(rows, code) : undefined;
+    if (coupon && coupon.id !== preview?.id) {
+      // NULL preserves legacy codes. A changed or missing definition cannot authorize this quote.
+      const approval = await db.query(`SELECT public.commerce_promotion_schedule_managed(
+        promotion_id,revision,definition,active) IS NOT FALSE AS approved
+        FROM public.commerce_promotion_definitions WHERE promotion_id=$1 AND active AND definition=$2::jsonb`,
+      [coupon.id, JSON.stringify(coupon)]);
+      if (approval.rows[0]?.approved !== true) throw new Error('starter_promotion_codes_unsupported');
+    }
     const promoDataPort = rows ? { ...promotions, listActivePromotions: async () => rows } : promotions;
     const shipping = createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort });
     const expansion = await expand('gross');

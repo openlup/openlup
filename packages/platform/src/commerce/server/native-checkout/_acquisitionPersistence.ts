@@ -55,6 +55,7 @@ export function acquisitionCheckoutPersistence(
         async function checkDefinition(definition: PromotionRow) {
           const locked = await db.query(
             `SELECT active AND definition=$2::jsonb
+                AND public.commerce_promotion_schedule_managed(promotion_id,revision,definition,active) IS NOT FALSE
                 AND (definition->>'valid_from')::timestamptz <= clock_timestamp()
                 AND ((definition->>'valid_to') IS NULL OR (definition->>'valid_to')::timestamptz >= clock_timestamp()) AS matches
               FROM public.commerce_promotion_lock_definition($1)`,
