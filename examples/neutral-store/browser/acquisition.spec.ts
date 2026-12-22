@@ -3483,6 +3483,99 @@ for (const locale of market.locales) {
     expect((await call(page, 'return.request', input)).code).toBe('starter_return_refused'); expect(await count()).toBe(before);
   });
 
+  test(`${locale}: returns portal hands off a received refund without moving money`, async ({ page, browser }) => {
+    const buyer = await preferencesCustomer(page, locale);
+    const config = structuredClone(configurations[material.id]!);
+    const pl = isPolish(locale);
+    const orderRef = randomUUID(), orderItemId = randomUUID();
+    // Start from a paid sale. The buyer, receipt and handoff use the installed host.
+    await owner.query(`WITH sale AS (INSERT INTO public.commerce_orders(id,client_id,status,currency_code,total_amount_minor,metadata)
+      VALUES($1,$2,'paid',$3,200,$4) RETURNING id)
+      INSERT INTO public.commerce_order_items(id,order_id,line_ordinal,quantity,unit_amount_minor,line_amount_minor)
+      SELECT $5,id,1,2,100,200 FROM sale`,
+    [orderRef, buyer.clientId, config.market.currency, { orderDraftSnapshot: { lines: [{ sku: config.offer.products[0]!.sku }] } }, orderItemId]);
+    const created = await call(page, 'return.request', { orderRef, reasonCode: config.returns.reasons[0]!.code, lines: [{ orderItemId, quantity: 1 }] });
+    expect(created.ok).toBe(true);
+    const returnRef = created.value.returnRequestId;
+    const target = routes.admin[locale] + '?return=' + returnRef + '#returns';
+    const reference = 'refund:' + returnRef;
+    const scope = { kind: 'order', id: orderRef };
+    expect((await call(page, 'operator.exceptionsList', { scope, reference })).code).toBe('operator_required');
+    const lead = await browser.newPage({ baseURL: material.baseURL });
+    const colleague = await browser.newPage({ baseURL: material.baseURL });
+    const leadId = await portalOperator(lead, locale);
+    const colleagueId = await portalOperator(colleague, locale);
+    const detail = lead.locator(`[data-return-id="${returnRef}"]`);
+    const card = (session: Page) => session.getByRole('article').filter({ hasText: reference });
+    try {
+      expect((await call(lead, 'operator.hold', { orderRef, reason: 'manual_support' })).ok).toBe(true);
+      expect((await call(lead, 'operator.returnApprove', { returnRef, refundMode: 'partial', refundAmountCents: 50 })).ok).toBe(true);
+      expect((await call(lead, 'operator.returnRecordReceipt', {
+        returnRef, receivedCondition: 'opened', lines: [{ orderItemId, quantity: 1 }],
+      })).ok).toBe(true);
+      await lead.goto(target);
+      await expect(detail).toContainText(reference);
+      await expect(detail).toContainText('50 ' + config.market.currency);
+      const received = await detail.locator('[data-received-at]').getAttribute('data-received-at');
+      const due = new Date(Date.parse(received!) + 3_600_000).toISOString();
+      await detail.getByRole('link', { name: pl ? 'Otwórz sprawę refundacji' : 'Open refund case' }).click();
+      await expect(card(lead)).toContainText(pl ? 'zewnętrznym zgłoszeniu' : 'external ticket');
+      await expect(card(lead)).toContainText(pl ? 'dyżurnego' : 'duty lead');
+      await expect(lead.getByTestId('admin-workspace-shell').getByRole('article')).toHaveCount(1);
+      await expect(card(lead)).toContainText(pl ? 'nie zleca ani nie potwierdza' : 'does not initiate or confirm');
+      await expect(card(lead).getByRole('button')).toHaveCount(0);
+      expect((await call(lead, 'operator.exceptionsList', { scope })).value.items).toHaveLength(2);
+      expect((await call(lead, 'operator.exceptionsList', { reference })).code).toBe('starter_input_invalid');
+      expect((await call(lead, 'operator.exceptionsList', { scope, reference: 'refund:' })).code).toBe('starter_input_invalid');
+      const mismatched = new URL(lead.url());
+      mismatched.searchParams.set('caseId', randomUUID());
+      await colleague.goto(mismatched.href);
+      await expect(colleague.getByText(pl ? 'Brak otwartej sprawy dla tego zwrotu i zamówienia.' : 'No open case matches this refund and order.')).toBeVisible();
+      await expect(card(colleague)).toHaveCount(0);
+      // A broken roster must never look like external ticket ownership.
+      await owner.query('INSERT INTO public.support_assignment_roster(store_id,lead_id,supervisor_id) VALUES($1,$2,$3)',
+        [material.id, leadId, randomUUID()]);
+      await lead.reload();
+      await expect(card(lead).getByRole('alert')).toContainText(pl ? 'dyżuru i dostępu do danych' : 'roster and storage');
+      await expect(card(lead)).not.toContainText(pl ? 'zewnętrznym zgłoszeniu' : 'external ticket');
+      await owner.query('UPDATE public.support_assignment_roster SET supervisor_id=$2 WHERE store_id=$1', [material.id, colleagueId]);
+      await lead.reload();
+      await expect(card(lead).getByRole('alert')).toContainText('./lifecycle care');
+      await expect(card(lead).getByRole('button')).toHaveCount(0);
+      config.renewal.subscriptionCare.enabled = false;
+      expect(await runScheduledCare(material.runtimeUrl, config)).toEqual({ kind: 'refused', code: 'disabled' });
+      await lead.reload();
+      const current = (await call(lead, 'operator.exceptionsList', { scope, reference, limit: 1 })).value;
+      expect(current.items).toMatchObject([{ reference, assignment: { ownerId: leadId, claimed: false, originalDueAt: due } }]);
+      const email = (id: string) => current.staff.members.find((member: { principalId: string }) => member.principalId === id).email;
+      const responsible = (id: string) => (pl ? 'Odpowiada ' : 'Responsible operator ') + email(id);
+      await expect(card(lead)).toContainText(responsible(leadId));
+      await card(lead).getByRole('button', { name: pl ? 'Przejmij' : 'Claim', exact: true }).click();
+      await card(lead).getByRole('combobox').selectOption({ label: email(colleagueId) });
+      await card(lead).getByRole('button', { name: pl ? 'Przekaż' : 'Transfer' }).click();
+      await expect(card(lead)).toContainText((pl ? 'przyjęcia przez ' : 'accepted by ') + email(colleagueId));
+      await colleague.goto(lead.url());
+      await expect(card(colleague)).toContainText(responsible(leadId));
+      await card(colleague).getByRole('button', { name: pl ? 'Przyjmij' : 'Accept', exact: true }).click();
+      await expect(card(colleague)).toContainText(responsible(colleagueId));
+      await lead.reload();
+      await expect(card(lead)).toContainText(responsible(colleagueId));
+      await expect(card(lead).locator('time').first()).toHaveAttribute('datetime', due);
+      await card(lead).locator('summary').click();
+      await expect(card(lead).locator('details time')).toHaveAttribute('datetime', due);
+      await expect(card(lead).getByRole('listitem').filter({ hasText: pl ? 'Przyjmij' : 'Accept' })).toHaveCount(1);
+      await card(lead).getByRole('link', { name: pl ? 'Sprawdź zatwierdzoną kwotę' : 'Check approved amount' }).click();
+      await expect(detail).toContainText(colleagueId);
+      await expect(detail).toContainText('50 ' + config.market.currency);
+      await expect(detail.locator('[data-refund-decision]')).toHaveAttribute('data-refund-decision', 'review');
+      expect((await runtime.query('SELECT public.payment_order_refunds(id) AS refunds,status FROM public.commerce_orders WHERE id=$1', [orderRef])).rows)
+        .toEqual([{ refunds: null, status: 'paid' }]);
+    } finally {
+      await owner.query('DELETE FROM public.support_assignment_roster WHERE store_id=$1 AND lead_id=$2', [material.id, leadId]);
+      await Promise.all([lead.close(), colleague.close()]);
+    }
+  });
+
   test(`${locale}: returns portal admin decisions use exact reference and record intent without execution`, async ({ page, context }) => {
     const f = await pendingCheckout(page, locale);
     expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'captured' })).ok).toBe(true);

@@ -681,9 +681,9 @@ export function composeAdminPortalActions(input: {
       const { row, approved, decision } = inspection;
       let finance: NonNullable<OperationValue<'operator.returnInspect'>['review']>['finance'] = null;
       if (decision === 'review' || decision === 'request_remaining') {
-        const reference = 'refund:' + row.id;
-        const page = await readExceptions(pool, { scope: { kind: 'order', id: row.order_id }, limit: 1 },
-          context.config.id, actorId, reference).catch(() => null);
+        const reference = `refund:${row.id}` as const;
+        const page = await readExceptions(pool, { scope: { kind: 'order', id: row.order_id }, reference, limit: 1 },
+          context.config.id, actorId).catch(() => null);
         const item = page?.items.find(i => i.reference === reference);
         finance = { reference, dueAt: item?.dueAt ?? null,
           ownerId: item?.assignment?.status === 'assigned' ? item.assignment.ownerId : null };

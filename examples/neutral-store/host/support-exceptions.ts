@@ -88,8 +88,8 @@ AND ($7::timestamptz IS NULL OR deadline <= $7) AND ($8::text IS NULL OR referen
 ORDER BY deadline,reference LIMIT $6`;
 }
 
-export async function readExceptions(pool: Pool, { scope, after, dueThrough, limit = 25 }: OperationInput<'operator.exceptionsList'>,
-  storeId: string, actorId: string, reference?: string): Promise<Page | null> {
+export async function readExceptions(pool: Pool, { scope, reference, after, dueThrough, limit = 25 }: OperationInput<'operator.exceptionsList'>,
+  storeId: string, actorId: string): Promise<Page | null> {
   const values = [storeId, scope?.kind, scope?.id, after?.dueAt, after?.reference, limit + 1, dueThrough, reference];
   type Row = Omit<Item, 'dueAt' | 'evidenceAt'> & { deadline: Date; due: Date; evidence: Date; witness: string };
   const page = (rows: Row[], staff?: Page['staff']) => {

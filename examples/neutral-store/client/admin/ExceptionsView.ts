@@ -6,7 +6,8 @@ import { callAdminOp, isAbortedResult } from './api.ts';
 type Page = OperationValue<'operator.exceptionsList'>;
 type Command = OperationInput<'operator.exceptionsAssign'>;
 const labels = {
-  pending: ['Refresh after the next scheduled check.', 'Odśwież po następnym sprawdzeniu dyżuru.'],
+  pending: ['Waiting for assignment. Check that ./lifecycle care runs for this store and refresh after the next pass.',
+    'Sprawa czeka na przypisanie. Sprawdź, czy dla tego sklepu działa ./lifecycle care i odśwież widok po kolejnym uruchomieniu.'],
   continuity: ['Ask the supervisor to verify the case history.', 'Poproś przełożonego o sprawdzenie historii sprawy.'],
   unavailable: ['Ask the database owner to check the roster and storage.', 'Poproś administratora bazy o sprawdzenie dyżuru i dostępu do danych.'],
   open: ['Opened', 'Otwarto'],
@@ -114,16 +115,17 @@ export function ExceptionsView({ locale, onUnauthorized, canViewReturns }: {
   const [page, setPage] = useState<Page | 'loading' | 'error' | 'unconfirmed'>('loading');
   const params = new URLSearchParams(location.search);
   const kind = params.get('exceptions') || null, id = params.get('caseId');
+  const reference = params.get('reference') ?? undefined;
   useEffect(() => {
     const controller = new AbortController(); const { signal } = controller;
     const scope = kind === null ? undefined : { kind, id };
-    void callAdminOp('operator.exceptionsList', { scope, after: request.after ?? undefined, dueThrough: request.dueThrough }, { signal }).then(res => {
+    void callAdminOp('operator.exceptionsList', { scope, reference, after: request.after ?? undefined, dueThrough: request.dueThrough }, { signal }).then(res => {
       if (isAbortedResult(res, signal)) return;
       if (!res.ok && res.code === 'operator_required') return onUnauthorized();
       setPage(res.ok && isOperationValue('operator.exceptionsList', res.value) ? res.value : 'error');
     }).catch(() => { if (!signal.aborted) setPage('error'); });
     return () => controller.abort();
-  }, [request, kind, id, onUnauthorized]);
+  }, [request, kind, id, reference, onUnauthorized]);
 
   function load(after: Page['next'], overdue = !!request.dueThrough) {
     setPage('loading');
@@ -138,9 +140,10 @@ export function ExceptionsView({ locale, onUnauthorized, canViewReturns }: {
   }
   return h('section', { className: 'panel' },
     h('h2', null, pl ? 'Wyjątki do sprawdzenia' : 'Support exceptions'),
-    kind && h('p', null, id, ' · ', h('a', { href: '?exceptions' }, pl ? 'Wszystkie wyjątki' : 'All exceptions')),
+    kind && h('p', null, id, ' · ', reference && kind === 'order' && id && h('span', null, exceptionLink('order', id, pl), ' · '),
+      h('a', { href: '?exceptions' }, pl ? 'Wszystkie wyjątki' : 'All exceptions')),
     h('button', { type: 'button', disabled: page === 'loading', onClick: () => load(null) }, pl ? 'Odśwież od początku' : 'Refresh from start'),
-    h('label', null, h('input', { type: 'checkbox', checked: !!request.dueThrough, disabled: page === 'loading',
+    !reference && h('label', null, h('input', { type: 'checkbox', checked: !!request.dueThrough, disabled: page === 'loading',
       onChange: () => load(null, !request.dueThrough) }), pl ? 'Tylko po terminie' : 'Overdue only'),
     page === 'loading' ? h('p', { role: 'status' }, pl ? 'Ładowanie…' : 'Loading…')
       : page === 'unconfirmed' ? h('p', { role: 'alert' }, pl
@@ -152,7 +155,8 @@ export function ExceptionsView({ locale, onUnauthorized, canViewReturns }: {
         page.staff && h('p', null, pl ? 'Przełożony na dyżurze ' : 'Supervisor on duty ',
           page.staff.members.find(person => person.principalId === page.staff?.supervisorId)?.email ?? page.staff.supervisorId),
         !page.items.length && h('div', null,
-          h('p', null, pl ? 'Brak wyjątków na tej stronie.' : 'No exceptions on this page.'),
+          h('p', null, reference ? (pl ? 'Brak otwartej sprawy dla tego zwrotu i zamówienia.' : 'No open case matches this refund and order.')
+            : (pl ? 'Brak wyjątków na tej stronie.' : 'No exceptions on this page.')),
           h('p', null, pl ? 'Sprawdź wysyłkę, zwrot towaru i płatności w źródłach.'
             : 'Verify shipment, return and payment outcomes in their own records.'),
           h('a', { href: kind === 'order' && id ? '?order=' + encodeURIComponent(id) : '?orders=1' },
@@ -163,7 +167,17 @@ export function ExceptionsView({ locale, onUnauthorized, canViewReturns }: {
           h('p', null, labels[row.team][lang], !row.assignment && !page.staff && h('span', null,
             pl ? ' · Termin ' : ' · Due ', h('time', { dateTime: row.dueAt }, new Date(row.dueAt).toLocaleString(locale)))),
           h('p', null, h('code', null, row.reference)),
+          reference && h('p', null, pl ? 'Przekazanie sprawy do finansów nie zleca ani nie potwierdza wypłaty.'
+            : 'A handoff to finance does not initiate or confirm a refund.',
+            canViewReturns && row.reference !== 'refund:' + row.orderId && h('a', { href: '?return=' + row.reference.slice('refund:'.length) + '#returns' },
+              pl ? ' Sprawdź zatwierdzoną kwotę' : ' Check approved amount')),
+          reference && row.assignment?.status === 'assigned' && !row.assignment.claimed && h('p', null, pl
+            ? 'Aby przekazać sprawę, najpierw ją przejmij. Następnie wybierz osobę z finansów po adresie e-mail.'
+            : 'Claim the case first, then select your finance colleague by email to transfer it.'),
           assignmentControls(row, page.staff, pl, assign),
+          reference && !row.assignment && !page.staff && h('p', null, pl
+            ? 'Aby przekazywać sprawy w tym panelu, poproś administratora bazy o wskazanie dyżurnego i drugiej osoby do eskalacji. Zaplanuj zadanie ./lifecycle care dla tego sklepu.'
+            : 'To hand off cases here, ask the database owner to configure a duty lead and a different supervisor. Schedule ./lifecycle care for this store.'),
           h('p', null, followUp[row.kind][lang]),
           h('p', null, pl ? 'Dane źródłowe z ' : 'Source evidence from ',
             h('time', { dateTime: row.evidenceAt }, new Date(row.evidenceAt).toLocaleString(locale)), ' · ',
