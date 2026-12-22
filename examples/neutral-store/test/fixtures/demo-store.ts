@@ -1,6 +1,8 @@
 // The fixed store that managed tests use when an assertion depends on exact products, prices or policy.
 // It never reads the configuration in owned/, so a store owner can change that without changing these results.
+// Only the languages follow owned/market.config.ts, because the managed request schemas accept no others.
 // Tests about the running store import owned/store.config.ts instead.
+import { market } from '../../owned/market.config.ts';
 import type { StorefrontProofFile } from '@openlup/platform/lifecycle';
 import { demoRecoveryConfiguration } from '../../shared/recovery-config.ts';
 import type { StoreConfig } from '../../shared/config.ts';
@@ -45,7 +47,7 @@ function demoRenewal(configuration: string) {
   return { subscriptionCare: demoSubscriptionCare(), enabled: false, retryBackoffHours: [24, 48, 72], population: `demo:${configuration}`, cadenceSeconds: 90,
     batchLimit: 10, leaseSeconds: 180, sandbox: { initial: 'declined', retry: 'succeeded' },
     recovery: { activeGraceSeconds: 21600, exhaustedTtlSeconds: 86400 },
-    notices: { locale: 'en', countryLocales: {}, copy: renewalNoticeCopy } };
+    notices: { locale: market.defaultLocale, countryLocales: {}, copy: renewalNoticeCopy } };
 }
 
 function demoSubscriptionCare() {
@@ -115,7 +117,7 @@ const inputs = {
       hero: '/media/collection.svg',
       heroAlt: { en: 'Three illustrated fictional containers', pl: 'Trzy ilustracje fikcyjnych opakowań' },
     },
-    market: { country: 'ZZ', currency: 'XTS', timezone: 'UTC', locales: ['en', 'pl'], defaultLocale: 'en' },
+    market: { country: 'ZZ', currency: 'XTS', timezone: 'UTC', ...market },
     offer: {
       layout: 'cards',
       minUnits: 1,
@@ -219,7 +221,7 @@ const inputs = {
       offerBody: { en: 'Mix the fictional roasts and choose your frequency.', pl: 'Połącz fikcyjne kawy i wybierz częstotliwość.' },
     },
     media: { hero: '/media/coffee.svg', heroAlt: { en: 'Illustrated coffee bags', pl: 'Ilustracja torebek kawy' } },
-    market: { country: 'ZZ', currency: 'XTS', timezone: 'UTC', locales: ['en', 'pl'], defaultLocale: 'en' },
+    market: { country: 'ZZ', currency: 'XTS', timezone: 'UTC', ...market },
     offer: {
       layout: 'list', minUnits: 1, maxUnits: 12, shippingMinor: 640,
       freeShippingFromMinor: 1000, subscriptionDiscountBps: 500, subscriptionRoundingQuantumMinor: 10,
