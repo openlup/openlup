@@ -599,6 +599,15 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       const reviewed = { ...quoteSnapshot.quote.context, selectionAcceptanceDigest };
       quoteSnapshot.quote.context = reviewed;
     }
+    // A plain subscription has no promotion token. Bind its reviewed agreement
+    // to the original request, leaving previously frozen orders untouched.
+    if (!priorOrder && expectedTotal && validatedDisclosure && !offer.selection && !observed.terms
+      && isInclusiveQuoteSnapshot(quoteSnapshot) && quoteSnapshot.quote.context
+      && !quoteSnapshot.quote.discounts.length && submit.acceptanceTokenDigest === null) {
+      const subscriptionAcceptanceDigest = checkoutDigest(['subscription-acceptance.v1', submit, quoteSnapshot.quote.context]);
+      const reviewed = { ...quoteSnapshot.quote.context, subscriptionAcceptanceDigest };
+      quoteSnapshot.quote.context = reviewed;
+    }
     // Keep the original purchase writer and attach private submit evidence
     // before its COMMIT on the session holding the request key.
     const drafts = predecessors.checkout({ async connect() {

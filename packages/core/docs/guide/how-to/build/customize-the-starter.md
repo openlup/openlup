@@ -1530,7 +1530,12 @@ details out of the report. Ask them to compare the original records privately.
   quotes, draft receipts and payment records. Check that the corresponding
   order creation events are present. For a one-time purchase using purchase
   selection schema version 2, check that the quote and draft carry the same
-  `selectionAcceptanceDigest`. Upgrade the checkout host and apply the
+  `selectionAcceptanceDigest`. For a new subscription without a welcome
+  discount, check `subscriptionAcceptanceDigest` on both records. Verify that
+  the saved consent, paid cycle and completed renewal setup all belong to
+  that purchase, even if the buyer has another subscription. A previous
+  welcome discount belongs to the original order only.
+  Upgrade the checkout host and apply the
   platform migrations together. An earlier order may lack this evidence.
   Leave it intact and recheck after the order is more than 24 hours old.
   If a new purchase still blocks pricing, escalate with the check time and

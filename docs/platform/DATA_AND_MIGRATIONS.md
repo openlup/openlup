@@ -2677,7 +2677,7 @@ feature; the migration fragment describes the separate RLS-preserving twin.
 ### Recent native order protection
 
 Price Setup and Publish can evaluate readiness with recent one-time orders and
-activated initial V2 acquisition subscription orders. Each needs a bound native
+verified initial V2 subscription orders. Each needs a bound native
 draft and direct sandbox capture. The check includes undiscounted one-time
 orders with free shipping. It evaluates shipping after non-shipping discounts.
 The governed server runtime is trusted by design because it already holds write
@@ -2710,6 +2710,21 @@ receive a refusal. An intervening promotion definition or activity change that
 was reverted leaves no history for the check to inspect. A repaired activation
 qualifies when it links to the paid cycle and records the settlement time.
 
+For a plain tax-inclusive initial subscription without a promotion, the
+starter checks the expected total and rendered disclosure. There is no
+promotion token or claim. The starter freezes `subscriptionAcceptanceDigest`
+using the same encoding as above with
+`["subscription-acceptance.v1", submit, context]` before adding the digest
+to the quote context. The same creation event and compaction checks apply.
+
+The guard matches the schedule and legal revisions, disclosure text and
+acceptance time to the buyer's saved gross consent. It checks the paid cycle
+and activation at settlement, then compares the completed renewal attachment
+with the original cadence, currency, shipping and ordered lines. The purchase
+must have no acquisition reference. Each order stands on its own evidence,
+even when the buyer already has a subscription. No current customer count or
+editable renewal price is used to infer acceptance.
+
 An unsupported stored policy pair still raises
 `catalog_price_setup_native_order_policy_pair_unverified` first. An
 incomplete order with a claim raises
@@ -2720,8 +2735,8 @@ recheck. Other incomplete V2 orders raise
 `catalog_price_setup_native_order_guard_unverified`. Remaining incomplete
 orders raise `catalog_price_setup_native_order_admission_unverified`. Recheck
 after unresolved orders age past the inclusive 24-hour window. Provider
-captures, renewals, recovery replacements, unbound drafts, subscription orders
-without acquisition terms, legacy-pair subscriptions and refunded orders keep
+captures, renewals, recovery replacements, unbound drafts, subscriptions without
+either form of proof, legacy-pair subscriptions and refunded orders keep
 their hard refusals during that window.
 
 Once the recent orders pass, the read verdict can expose
