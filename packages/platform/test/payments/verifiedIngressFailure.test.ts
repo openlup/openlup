@@ -1,0 +1,228 @@
+import { readFileSync } from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createPostgresProviderPaymentRail, createVerifiedPaymentIngress } from "@openlup/platform/payments";
+import type { PaymentAdapter, VerifiedMethodEvidence, VerifiedPaymentEvidence } from "@openlup/platform/payments/contracts";
+import type { TaxRefusalCode, TaxUnavailable } from "@openlup/platform/tax/contracts";
+
+type IngressInput = Parameters<typeof createVerifiedPaymentIngress>[0];
+type Recorder = NonNullable<IngressInput["operationalEvents"]>;
+
+const AT = "2026-10-21T10:00:00.000Z";
+const LOCAL_EVENT = "33333333-3333-4333-8333-333333333333";
+const FAILED = { status: 503, data: { error: "Provider webhook processing failed" } };
+const input = { rawBody: new TextEncoder().encode("{}"), headers: {}, receivedAt: AT };
+const reusableMethod = { providerCustomerRef: "customer-1", providerMethodRef: "method-1", providerMandateRef: null,
+  methodKind: "card", status: "active" as const };
+const money: VerifiedPaymentEvidence = { kind: "money", provider: "provider-a", providerEventId: "event-1",
+  providerPaymentRef: "remote-1", intentRef: "intent-1", attemptRef: "attempt-1", providerOccurredAt: AT,
+  fingerprint: "a".repeat(64), outcome: "succeeded", money: { amountMinor: 9000, currency: "XXX" } };
+const setup: VerifiedMethodEvidence = { kind: "method", provider: "provider-a", providerEventId: "event-2",
+  providerOccurredAt: AT, fingerprint: "b".repeat(64), outcome: "registered", methodRef: "method-1", setupRef: "setup-1",
+  intentRef: null, reusableMethod };
+
+function fixture(options: Partial<IngressInput> & { evidence?: VerifiedPaymentEvidence | VerifiedMethodEvidence;
+  control?: Partial<IngressInput["paymentControlPort"]> } = {}) {
+  const { evidence = money, control, ...rest } = options;
+  const recorded = vi.fn<Recorder>();
+  const ingress = createVerifiedPaymentIngress({ provider: "provider-a", verifyPort: { verifyAndNormalize: async () => evidence },
+    paymentControlPort: {
+      ingestPaymentEvent: async () => ({ paymentEventId: LOCAL_EVENT, paymentIntentId: "intent-1", paymentAttemptId: "attempt-1",
+        replayed: false, occurredAt: AT }),
+      applyPaymentResult: async () => ({ replayed: false }), ...control,
+    }, operationalEvents: recorded, ...rest });
+  return { recorded, receive: () => ingress.receive(input) };
+}
+const failWith = (error: unknown) => async (): Promise<never> => { throw error; };
+const applyFails = (error: unknown) => fixture({ control: { applyPaymentResult: failWith(error) } });
+const failureEvent = (details: Record<string, unknown>) => ({ name: "provider_payment_webhook_failed", domain: "payment", surface: "webhook",
+  details: { provider: "provider-a", paymentEventId: LOCAL_EVENT, eventType: "payment.succeeded", stage: "result_apply", ...details } });
+
+afterEach(() => { vi.restoreAllMocks(); });
+
+describe("a verified webhook that ends in the generic 503", () => {
+  it("records the tax commit refusal that stopped the result", async () => {
+    const f = applyFails(new Error("tax_transaction_commit_failed:tax_reference_conflict"));
+    expect(await f.receive()).toEqual(FAILED);
+    expect(f.recorded.mock.calls).toEqual([[failureEvent({ reason: "tax_transaction_commit_failed:tax_reference_conflict" })]]);
+  });
+
+  it("names the step that was running", async () => {
+    const boom = failWith(new Error("payment_event_receipt_unavailable"));
+    const before = { paymentEventId: null };
+    const cases: Array<[string, Parameters<typeof fixture>[0], Record<string, unknown>]> = [
+      ["historical_replay", { evidence: { ...money, historicalCaptureFingerprint: "c".repeat(64) },
+        control: { findCompletedHistoricalCapture: boom } }, { ...before, eventType: null }],
+      ["historical_replay", { evidence: { ...money, historicalCaptureFingerprint: "c".repeat(64) }, createPorts: boom },
+        { ...before, eventType: null }],
+      ["evidence", { evidence: { ...money, money: null } }, { ...before, eventType: null, reason: "payment_control_result_amount_mismatch" }],
+      ["method_owner", { evidence: setup, resolveMethodOwner: boom }, { ...before, eventType: "setup.succeeded" }],
+      ["method_owner", { evidence: { ...money, reusableMethod }, resolveSavedMethodOwner: boom }, before],
+      ["composition", { createPorts: boom }, before],
+      ["event_ingest", { control: { ingestPaymentEvent: boom } }, before],
+      ["result_apply", { control: { applyPaymentResult: boom } }, {}],
+      ["method_reference", { methodRefPort: { upsertFromWebhook: boom } }, {}],
+      ["after_processed", { afterProcessed: boom }, {}],
+      ["setup_close", { evidence: setup, control: { markSetupEventProcessed: boom } }, { eventType: "setup.succeeded" }],
+    ];
+    for (const [stage, options, details] of cases) {
+      const f = fixture(options);
+      expect(await f.receive(), stage).toEqual(FAILED);
+      expect(f.recorded.mock.calls, stage).toEqual([[failureEvent({ stage, reason: "payment_event_receipt_unavailable", ...details })]]);
+    }
+  });
+
+  it("keeps the retry when the recorder for an unmatched payment throws", async () => {
+    const recorded = vi.fn<Recorder>().mockImplementationOnce(() => { throw new Error("sink_down"); });
+    const f = fixture({ operationalEvents: recorded, control: { ingestPaymentEvent: async () => ({ paymentEventId: LOCAL_EVENT,
+      paymentIntentId: null, paymentAttemptId: null, replayed: false, occurredAt: AT }) } });
+    expect(await f.receive()).toEqual(FAILED);
+    expect(recorded.mock.calls.map(([event]) => event.name)).toEqual(["provider_payment_unmatched_out_of_band", "provider_payment_webhook_failed"]);
+    expect(recorded.mock.calls[1][0]).toEqual(failureEvent({ stage: "unmatched_payment_report", reason: "unclassified" }));
+  });
+
+  it("never copies error text, provider identifiers or an unexpected local id", async () => {
+    const canaries = ["buyer@example.test", "sk_test_canary", "4242424242424242", "alias-canary"];
+    const error = Object.assign(new Error(`Card ${canaries.join(" ")}`, { cause: new Error(canaries.join(" ")) }),
+      { detail: canaries.join(" "), code: canaries[1] });
+    for (const custom of [true, false]) {
+      const written = vi.spyOn(console, "error").mockImplementation(() => {});
+      const f = fixture({ evidence: { ...money, providerEventId: "alias-canary:registered", providerPaymentRef: "alias-canary",
+        }, control: { ingestPaymentEvent: async () => ({ paymentEventId: "alias-canary", paymentIntentId: "intent-1",
+        paymentAttemptId: null, replayed: false }), applyPaymentResult: failWith(error) }, ...(custom ? {} : { operationalEvents: undefined }) });
+      expect(await f.receive()).toEqual(FAILED);
+      const output = JSON.stringify(custom ? f.recorded.mock.calls : written.mock.calls);
+      expect(output).toContain("unclassified");
+      for (const canary of canaries) expect(output).not.toContain(canary);
+      written.mockRestore();
+    }
+    const extended = applyFails(new Error("tax_transaction_accepted_quote_missing for buyer@example.test"));
+    await extended.receive();
+    expect(extended.recorded.mock.calls[0][0].details.reason).toBe("unclassified");
+  });
+
+  it.each([
+    ["08006", "database_unavailable"], ["53300", "database_unavailable"], ["57P01", "database_unavailable"],
+    ["ECONNREFUSED", "database_unavailable"], ["ECONNRESET", "database_unavailable"], ["ETIMEDOUT", "database_unavailable"],
+    ["40001", "database_contention"], ["40P01", "database_contention"], ["55P03", "database_contention"],
+    ["42883", "database_contract_mismatch"], ["23514", "database_constraint_refused"], ["22023", "unclassified"], [8006, "unclassified"],
+  ])("classifies the error code %s as %s", async (code, reason) => {
+    const f = applyFails(Object.assign(new Error("driver text"), { code }));
+    expect(await f.receive()).toEqual(FAILED);
+    expect(f.recorded.mock.calls[0][0].details.reason).toBe(reason);
+  });
+
+  it("prefers the raised code to its SQLSTATE class", async () => {
+    const f = applyFails(Object.assign(new Error("payment_control_result_order_not_found"), { code: "42704" }));
+    await f.receive();
+    expect(f.recorded.mock.calls[0][0].details.reason).toBe("payment_control_result_order_not_found");
+  });
+
+  it("answers 503 when the thrown value cannot be read", async () => {
+    const unreadable = Object.defineProperties(new Error(), { message: { get() { throw new Error("no"); } }, code: { get() { throw new Error("no"); } } });
+    for (const thrown of [unreadable, { toString() { throw new Error("no"); } }, Object.create(null), undefined, "tax_transaction_not_found"]) {
+      const f = applyFails(thrown);
+      expect(await f.receive()).toEqual(FAILED);
+      expect(f.recorded.mock.calls[0][0].details.reason).toBe("unclassified");
+    }
+  });
+
+  it("writes one server error line only when the host supplies no recorder", async () => {
+    const written = vi.spyOn(console, "error").mockImplementation(() => {});
+    const error = new Error("payment_event_receipt_unavailable");
+    await applyFails(error).receive();
+    expect(written).not.toHaveBeenCalled();
+    expect(await fixture({ operationalEvents: undefined, control: { applyPaymentResult: failWith(error) } }).receive()).toEqual(FAILED);
+    expect(written).toHaveBeenCalledExactlyOnceWith("provider_payment_webhook_failed",
+      JSON.stringify(failureEvent({ reason: "payment_event_receipt_unavailable" }).details));
+    written.mockImplementation(() => { throw new Error("closed"); });
+    expect(await fixture({ operationalEvents: undefined, control: { applyPaymentResult: failWith(error) } }).receive()).toEqual(FAILED);
+  });
+
+  it("does not wait for a recorder and survives its failure", async () => {
+    for (const recorder of [() => { throw new Error("sink_down"); }, failWith(new Error("sink_down")), () => new Promise<void>(() => {})]) {
+      const f = fixture({ operationalEvents: recorder, control: { applyPaymentResult: failWith(new Error("x")) } });
+      expect(await f.receive()).toEqual(FAILED);
+    }
+  });
+
+  it("stays silent on every other response", async () => {
+    for (const [message, status] of [["payment_control_result_terminal_intent", 200], ["payment_control_result_attempt_mismatch", 200],
+      ["wrapped: commerce_idempotency_conflict", 409]] as const) {
+      const f = applyFails(new Error(message));
+      expect((await f.receive()).status).toBe(status);
+      expect(f.recorded.mock.calls.map(([event]) => event.name)).not.toContain("provider_payment_webhook_failed");
+    }
+    const mismatch = fixture({ evidence: { ...money, provider: "provider-b" } });
+    expect((await mismatch.receive()).status).toBe(400);
+    expect(mismatch.recorded).not.toHaveBeenCalled();
+    const accepted = fixture();
+    expect((await accepted.receive()).status).toBe(200);
+    expect(accepted.recorded).not.toHaveBeenCalled();
+  });
+
+  it("knows every refusal and unavailable code of the tax contract", async () => {
+    const codes = { tax_invalid_input: 1, tax_scope_mismatch: 1, tax_class_missing: 1, tax_rule_missing: 1, tax_coverage_undeclared: 1,
+      tax_coverage_inconsistent: 1, tax_breakdown_incomplete: 1, tax_amount_out_of_range: 1, tax_reference_conflict: 1,
+      tax_calculation_unusable: 1, tax_calculation_expired: 1, tax_calculation_closed: 1, tax_close_not_eligible: 1,
+      tax_operation_unsupported: 1, tax_reversal_unsubstantiated: 1, tax_coverage_evidence_unavailable: 1,
+      tax_fiscal_validity_unavailable: 1, tax_adapter_unavailable: 1 } satisfies Record<TaxRefusalCode | TaxUnavailable["code"], 1>;
+    for (const reason of Object.keys(codes).flatMap(code => [`tax_transaction_commit_failed:${code}`, `tax_transaction_reverse_failed:${code}`])) {
+      const f = applyFails(new Error(reason));
+      await f.receive();
+      expect(f.recorded.mock.calls[0][0].details.reason).toBe(reason);
+    }
+  });
+
+  it("knows every fixed code the starter's tax composition throws", async () => {
+    const source = readFileSync(new URL("../../../../examples/neutral-store/host/tax-transactions.ts", import.meta.url), "utf8");
+    const codes = [...source.matchAll(/new Error\('([a-z_]+)'\)/gu)].map(match => match[1]);
+    expect(codes).toContain("tax_transaction_accepted_quote_missing");
+    for (const code of codes) {
+      const f = applyFails(new Error(code));
+      await f.receive();
+      expect(f.recorded.mock.calls[0][0].details.reason).toBe(code);
+    }
+  });
+});
+
+describe("the composed PostgreSQL rail", () => {
+  const ids = { intent: "11111111-1111-4111-8111-111111111111", attempt: "22222222-2222-4222-8222-222222222222" };
+  function rail(receipt: unknown, applied: unknown[]) {
+    const verifyPort = { verifyAndNormalize: async () => ({ ...money, provider: "custom_psp", intentRef: ids.intent, attemptRef: ids.attempt,
+      capturedAmountBasis: "provider_capture_v1" as const }) };
+    return createPostgresProviderPaymentRail({
+      executor: { query: async (text: string) => {
+        if (text.includes("payment_provider_event_ingest")) return { rows: [{ response: receipt }] };
+        throw new Error(`unexpected query: ${text}`);
+      } },
+      adapter: { capabilities: { providerKind: "custom_psp" }, verifyPort } as unknown as PaymentAdapter, mode: "test",
+      truth: { contractVersion: "payment.truth.v1", provider: "custom_psp", providerReference: "test-ref", environment: "test" },
+      resolveMethodOwner: async () => null, resolveSavedMethodOwner: async () => null,
+      composeWebhook: (_event, control) => ({ ...control, applyPaymentResult: async value => {
+        applied.push(value.idempotencyKey);
+        throw new Error("tax_transaction_commit_failed:tax_reference_conflict");
+      } }),
+    });
+  }
+
+  it("reports each delivery of the same event and keeps one application key", async () => {
+    const written = vi.spyOn(console, "error").mockImplementation(() => {});
+    const applied: unknown[] = [];
+    let replayed = false;
+    const receipt = { get paymentEvent() { const event = { id: LOCAL_EVENT, paymentIntentId: ids.intent, paymentAttemptId: ids.attempt, replayed, occurredAt: AT };
+      replayed = true; return event; } };
+    const subject = rail(receipt, applied);
+    expect(await subject.ingress.receive(input)).toEqual(FAILED);
+    expect(await subject.ingress.receive(input)).toEqual(FAILED);
+    const line = ["provider_payment_webhook_failed", JSON.stringify({ provider: "custom_psp", paymentEventId: LOCAL_EVENT,
+      eventType: "payment.succeeded", stage: "result_apply", reason: "tax_transaction_commit_failed:tax_reference_conflict" })];
+    expect(written.mock.calls).toEqual([line, line]);
+    expect(applied).toEqual(Array(2).fill("provider-webhook:custom_psp:event-1:apply"));
+  });
+
+  it("names an unusable database receipt", async () => {
+    const written = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await rail(null, []).ingress.receive(input)).toEqual(FAILED);
+    expect(JSON.parse(written.mock.calls[0][1] as string)).toMatchObject({ stage: "event_ingest", reason: "payment_event_receipt_unavailable", paymentEventId: null });
+  });
+});

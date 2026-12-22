@@ -6,6 +6,7 @@ export type OperationalEventName =
   | "provider_payment_unmatched_out_of_band"
   | "provider_payment_result_after_terminal_intent"
   | "provider_payment_result_attempt_mismatch"
+  | "provider_payment_webhook_failed"
   | "payment_decline_terminal"
   | "checkout_client_event";
 
