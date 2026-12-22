@@ -4,6 +4,7 @@ import type { StoreConfig } from '../../shared/config.ts';
 import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions } from './admin-extensions.ts';
 import { adminTarget, clearAdminTarget, callAdminOp, formatMinorMoney, isAbortedResult } from './api.ts';
+import { LabelBatch } from './LabelBatch.ts';
 import { OrderDetailDrawer, type OmsOrderDetailPayload } from './OrderDetailDrawer.ts';
 
 type Orders = OperationValue<'operator.omsListOrders'>;
@@ -97,7 +98,7 @@ export function OrdersView({
     detailAbortRef.current = controller;
     const seq = ++detailSeqRef.current;
     setMessage(null);
-    const res = await callAdminOp('operator.omsGetOrderDetail', { orderId, locale }, { signal: controller.signal });
+    const res = await callAdminOp('operator.omsGetOrderDetail', { orderId, locale, includeDispatch: true }, { signal: controller.signal });
     if (!mountedRef.current || detailSeqRef.current !== seq || activeOrderIdRef.current !== orderId || isAbortedResult(res, controller.signal)) return false;
     if (!res.ok) {
       if (res.code === 'operator_required') onUnauthorized();
@@ -185,6 +186,9 @@ export function OrdersView({
       h('button', { type: 'submit', disabled: loading }, (locale as string) === 'pl' ? 'Filtruj' : 'Filter'),
       h('button', { type: 'button', disabled: exporting, 'data-testid': 'oms-export-csv', onClick: exportCsv }, (locale as string) === 'pl' ? 'Eksport CSV' : 'Export CSV'),
     ),
+    extensions.retrieveLabel && current && !loading
+      ? h(LabelBatch, { orders, locale, retrieveLabel: extensions.retrieveLabel, onUnauthorized })
+      : null,
     message ? h('p', { role: 'status' }, message) : null,
     listError ? h('p', { role: 'status' }, listError, ' ',
       h('button', { type: 'button', onClick: () => void loadOrders() }, pl ? 'Ponów' : 'Retry')) : null,

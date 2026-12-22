@@ -11,7 +11,12 @@ export interface AdminWorkspaceTabExtension {
   readonly render: (context: { locale: Locale; config: StoreConfig }) => ReactNode;
 }
 
+export type LabelReference = Readonly<{ orderId: string; shipmentId: string; labelOperationId: string }>;
+export type LabelReadResult = 'retrieved' | 'stale' | 'unavailable' | 'retryable';
+
 export interface AdminWorkspaceExtensions {
+  /** Authorize and retrieve an existing label. Never issue, dispatch or print during this read. */
+  readonly retrieveLabel?: (reference: LabelReference, signal: AbortSignal) => Promise<LabelReadResult>;
   readonly customTabs?: readonly AdminWorkspaceTabExtension[];
   readonly orderDetailSlot?: (context: { orderId: string; locale: Locale }) => ReactNode;
   readonly customerDetailSlot?: (context: { customerId: string; locale: Locale }) => ReactNode;

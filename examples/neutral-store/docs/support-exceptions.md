@@ -110,3 +110,22 @@ reads `payment_order_refund_review_orders()`, which computes a refund balance
 only for orders with refund, dispute or held-group evidence. Activation gaps
 still check purchase-group links for each paid order, so measure read time on
 the store's volume before adopting the query.
+
+### A paid order has no tracking
+
+Open the order in Orders. A missing parcel does not prove a carrier attempt.
+Check the active holds, stock and pickup availability first. Resolve the cause
+or ask the buyer for a supported alternative. Refresh before deciding.
+
+- If the original paid event is queued or running, let that worker finish.
+- For a discarded event with a local retry recommendation, give the event ID
+  to the recovery operator. Recheck eligibility there. This view cannot resend it.
+- Reconcile an unknown handoff against the original dispatch reference. Read
+  both tracking references for a replacement. A label proves neither handoff
+  nor arrival. Retrieve an existing label through the optional store reader.
+- Cancel only while the shipment owner allows it. After handoff use tracking
+  and the return process. Keep a replacement outstanding until it arrives.
+
+The optional `includeDispatch` detail read adds guidance only. A changed parcel
+or unreadable evidence requires a fresh read. Never create a second shipment
+to resolve an unknown outcome.

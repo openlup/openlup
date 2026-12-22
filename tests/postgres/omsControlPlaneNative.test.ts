@@ -743,3 +743,37 @@ it("support exception queue reads live owner cases across pages and operators", 
   expect(await offline["operator.exceptionsList"]!({}, { actor: { operatorRef: operator,customerRef: null },
     config: configurations.supplements!,commandKey: randomUUID() })).toMatchObject({ ok: false, code: "support_queue_unavailable" });
 });
+
+it("separates local fulfillment work from an unknown dispatch and preserves the original reference", async () => {
+  const act = adminActions(), nextShift = adminActions();
+  const orderId = await order({}, "paid");
+  await moneyFact(orderId, "settled");
+  const read = async (operator = act) => {
+    const result = await operator("operator.omsGetOrderDetail", { orderId, includeDispatch: true });
+    if (!result.ok) throw new Error(result.code);
+    return omsGetOrderDetailResult.parse(result.value).order.dispatch;
+  };
+  const old = await act("operator.omsGetOrderDetail", { orderId });
+  expect(old.ok && omsGetOrderDetailResult.parse(old.value).order.dispatch).toBeUndefined();
+  expect(await adminActions(randomUUID(), false)("operator.omsGetOrderDetail", { orderId, includeDispatch: true }))
+    .toMatchObject({ ok: false, code: "operator_required" });
+  expect(await read()).toEqual({ route: "inspect" });
+  const outboxEventId = randomUUID();
+  await owner.query(`INSERT INTO public.outbox_events(id,aggregate_type,aggregate_id,event_type,idempotency_key,payload)
+    VALUES($1,'order',$2,'commerce.order.paid',$3,'{}')`, [outboxEventId, orderId, randomUUID()]);
+  expect(await read()).toEqual({ route: "wait", outboxEventId });
+  await owner.query("UPDATE public.outbox_events SET status='discarded' WHERE id=$1", [outboxEventId]);
+  expect(await read()).toEqual({ route: "local", outboxEventId });
+  await owner.query("INSERT INTO public.commerce_order_holds(order_id,reason) VALUES($1,'manual_support')", [orderId]);
+  expect(await read(nextShift)).toEqual({ route: "hold", outboxEventId });
+  const shipment = randomUUID(), dispatchRefId = randomUUID();
+  await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type) VALUES('review-port','3pl')");
+  await owner.query(`INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,create_idempotency_key,status)
+    VALUES($1,$2,'review-port','3pl',$3,'created')`, [shipment,orderId,randomUUID()]);
+  await owner.query(`INSERT INTO public.fulfillment_dispatch_refs(id,request_key,shipment_id,order_id,mode,status,evidence)
+    VALUES($1,$2,$3,$4,'shadow','uncertain','{}')`, [dispatchRefId,randomUUID(),shipment,orderId]);
+  expect(await read()).toEqual({ route: "reconcile", dispatchRefId, outboxEventId });
+  expect(await read(nextShift)).toEqual({ route: "reconcile", dispatchRefId, outboxEventId });
+  expect((await owner.query("SELECT status FROM public.outbox_events WHERE id=$1", [outboxEventId])).rows)
+    .toEqual([{ status: "discarded" }]);
+});

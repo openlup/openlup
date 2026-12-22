@@ -1,0 +1,35 @@
+import type { Pool } from 'pg';
+import { collectPaidFulfillmentRecoveryCandidates, createPostgresPaidFulfillmentRecoveryOpsPort } from '@openlup/platform/fulfillment';
+
+// Only the existing cancellation or dispatch owner can authorize a write.
+// A snapshot mismatch is an instruction to refresh, never permission to requeue.
+export async function inspectDispatch(db: { query: Pool['query'] }, order: {
+  orderId: string; status: string; activeHoldCount: number;
+  fulfillment: { fulfillmentOrderId: string | null; status: string | null };
+}) {
+  await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+  const { rows } = await db.query(`SELECT o.status, clock_timestamp() AS now, s.id, s.status AS shipment_status,
+    s.port_key, s.provider_type, (SELECT count(*)::int FROM public.commerce_order_holds h
+      WHERE h.order_id=o.id AND h.status='active') AS holds
+    FROM public.commerce_orders o LEFT JOIN public.fulfillment_shipments s ON s.order_id=o.id
+      AND NOT EXISTS (SELECT FROM public.fulfillment_shipments n WHERE n.replaces_shipment_id=s.id)
+    WHERE o.id=$1`, [order.orderId]);
+  const current = rows[0];
+  if (rows.length !== 1 || current.status !== order.status || current.holds !== order.activeHoldCount
+    || current.id !== order.fulfillment.fulfillmentOrderId || current.shipment_status !== order.fulfillment.status)
+    return { route: 'refresh' };
+  const providerRef = current.provider_type ?? '';
+  const port = createPostgresPaidFulfillmentRecoveryOpsPort(db, { portKey: current.port_key ?? '', providerRef });
+  const criteria = { now: current.now, minimumAgeSeconds: 0 };
+  const facts = await port.readRecoveryInputs({ ...criteria, orderIds: [order.orderId], limit: 1 });
+  if (facts.orders.length !== 1 || (current.id && !facts.fulfillmentOrders.some(row => row.id === current.id)))
+    return { route: 'refresh' };
+  const candidate = collectPaidFulfillmentRecoveryCandidates({ ...facts, ...criteria, providerRef }).candidates
+    .find(row => row.fulfillmentOrderId === current.id);
+  if (!candidate) return { route: current.id ? 'track' : current.holds ? 'hold' : 'inspect' };
+  const { recoveryPosture, dispatchRefId, outboxEventId } = candidate;
+  const route = recoveryPosture === 'wait_for_existing_automation' ? 'wait'
+    : current.id ? 'reconcile' : current.holds ? 'hold'
+    : recoveryPosture === 'automatic_local_requeue_safe' && outboxEventId ? 'local' : 'inspect';
+  return { route, ...(dispatchRefId ? { dispatchRefId } : {}), ...(outboxEventId ? { outboxEventId } : {}) };
+}
