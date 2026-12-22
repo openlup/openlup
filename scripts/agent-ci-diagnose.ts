@@ -56,7 +56,6 @@ export interface CiRunInput extends Record<string, unknown> {
   conclusion?: string | null;
   runAttempt?: number;
   run_attempt?: number;
-  attempt?: number;
   removalReason?: string;
   superseded?: boolean;
   jobs?: CiJobInput[];
@@ -145,7 +144,7 @@ function pickFailingJob(latestJobs: CiJobInput[]): CiJobInput | null {
 }
 
 function hasRecoveredRetry(run: CiRunInput, jobs: CiJobInput[], activeFailingJobs: CiJobInput[], logText: string): boolean {
-  if (activeFailingJobs.length > 0 || (run.conclusion != null && run.conclusion !== 'success')) return false;
+  if (activeFailingJobs.length > 0 || run.conclusion !== 'success') return false;
   const attempts = Array.isArray(run.attempts) ? run.attempts : [];
   if (attempts.length >= 2) {
     const sorted = [...attempts].sort((a, b) => a.attempt - b.attempt);
@@ -161,7 +160,7 @@ function hasRecoveredRetry(run: CiRunInput, jobs: CiJobInput[], activeFailingJob
     const ordered = [...group].sort((a, b) => jobAttempt(a) - jobAttempt(b));
     if (ordered.slice(0, -1).some(isFailureConclusion) && ordered.at(-1)?.conclusion === 'success') return true;
   }
-  return run.conclusion === 'success' && RETRY_RECOVERED_PATTERN.test(logText);
+  return RETRY_RECOVERED_PATTERN.test(logText);
 }
 
 export function suggestLocalRepro(
@@ -230,6 +229,7 @@ function buildDiagnosis(
 export function diagnoseCiRun(run: CiRunInput, nowMs = Date.now()): CiDiagnosis {
   const jobs = Array.isArray(run.jobs) ? run.jobs : [];
   const latestJobs = getLatestJobs(jobs);
+  const projectedRun = { ...run, jobs: latestJobs };
   const activeFailingJobs = latestJobs.filter(isFailureConclusion);
   const failingJob = pickFailingJob(latestJobs);
   const rawLog = [failingJob?.log, run.log].filter((part): part is string => typeof part === 'string' && part.length > 0).join('\n');
@@ -256,15 +256,15 @@ export function diagnoseCiRun(run: CiRunInput, nowMs = Date.now()): CiDiagnosis 
     );
   }
 
-  const queued = activeFailingJobs.length === 0 && !isFailureConclusion(run)
-    ? classifyQueuedRun(run, nowMs)
+  const queued = run.conclusion !== 'success' && activeFailingJobs.length === 0 && !isFailureConclusion(run)
+    ? classifyQueuedRun(projectedRun, nowMs)
     : null;
   if (queued) {
     const queuedJob = (queued.job.id !== undefined
-      ? jobs.find((item) => (item.databaseId ?? item.id) === queued.job.id)
+      ? latestJobs.find((item) => (item.databaseId ?? item.id) === queued.job.id)
       : undefined)
       ?? (typeof queued.job.name === 'string' && queued.job.name.length > 0
-        ? jobs.find((item) => item.name === queued.job.name)
+        ? latestJobs.find((item) => item.name === queued.job.name)
         : undefined)
       ?? failingJob;
     return buildDiagnosis(run, queuedJob, 'github_actions_runner_queue_stuck', queued.reason, queued.action, rawLog);
@@ -340,7 +340,7 @@ async function ghJson(args: string[]): Promise<Record<string, unknown>> {
 async function fetchRun(runId: string, prNumber?: number): Promise<CiRunInput> {
   const run = await ghJson([
     'run', 'view', runId,
-    '--json', 'databaseId,workflowName,event,headBranch,headSha,createdAt,status,conclusion,attempt,jobs',
+    '--json', 'databaseId,workflowName,event,headBranch,headSha,createdAt,status,conclusion,jobs',
   ]) as CiRunInput;
   const jobs = Array.isArray(run.jobs) ? run.jobs : [];
   const failing = pickFailingJob(getLatestJobs(jobs));

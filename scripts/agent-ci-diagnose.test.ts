@@ -312,6 +312,65 @@ describe('agent-ci-diagnose', () => {
     expect(multiFailure.job?.name).toBe('typecheck');
   });
 
+  it('does not classify superseded cancelled attempts or in-progress runs as queue-stuck or recovered', () => {
+    const completedSuccessAfterCancel = diagnoseCiRun({
+      databaseId: 601,
+      createdAt: STALE_CREATED_AT,
+      status: 'completed',
+      conclusion: 'success',
+      jobs: [
+        { databaseId: 611, name: 'test-full-shard (1/10)', runAttempt: 1, status: 'completed', conclusion: 'cancelled', steps: [] },
+        { databaseId: 612, name: 'test-full-shard (1/10)', runAttempt: 2, status: 'completed', conclusion: 'success', steps: [{ name: 'test' }] },
+      ],
+    }, NOW_MS);
+    expect(completedSuccessAfterCancel.classification).not.toBe('github_actions_runner_queue_stuck');
+
+    const inProgressAfterCancel = diagnoseCiRun({
+      databaseId: 602,
+      createdAt: STALE_CREATED_AT,
+      status: 'in_progress',
+      conclusion: null,
+      jobs: [
+        { databaseId: 613, name: 'test-full-shard (2/10)', runAttempt: 1, status: 'completed', conclusion: 'cancelled', steps: [] },
+        { databaseId: 614, name: 'test-full-shard (2/10)', runAttempt: 2, status: 'in_progress', conclusion: null, steps: [{ name: 'install' }] },
+      ],
+    }, NOW_MS);
+    expect(inProgressAfterCancel.classification).not.toBe('github_actions_runner_queue_stuck');
+
+    const inProgressRecoveredByJobs = diagnoseCiRun({
+      databaseId: 603,
+      status: 'in_progress',
+      conclusion: null,
+      jobs: [
+        { databaseId: 615, name: 'blob-s3', runAttempt: 1, status: 'completed', conclusion: 'failure' },
+        { databaseId: 616, name: 'blob-s3', runAttempt: 2, status: 'completed', conclusion: 'success' },
+      ],
+    }, NOW_MS);
+    expect(inProgressRecoveredByJobs.classification).not.toBe('flaky_test_recovered');
+
+    const inProgressRecoveredByAttempts = diagnoseCiRun({
+      databaseId: 604,
+      status: 'in_progress',
+      conclusion: null,
+      attempts: [{ attempt: 1, conclusion: 'failure' }, { attempt: 2, conclusion: 'success' }],
+      jobs: [{ databaseId: 617, name: 'blob-s3', runAttempt: 2, status: 'completed', conclusion: 'success' }],
+    }, NOW_MS);
+    expect(inProgressRecoveredByAttempts.classification).not.toBe('flaky_test_recovered');
+
+    const prCancelledAfterCancel = diagnoseCiRun({
+      databaseId: 605,
+      event: 'pull_request',
+      createdAt: STALE_CREATED_AT,
+      status: 'completed',
+      conclusion: 'cancelled',
+      jobs: [
+        { databaseId: 618, name: 'typecheck', runAttempt: 1, status: 'completed', conclusion: 'cancelled', steps: [] },
+        { databaseId: 619, name: 'typecheck', runAttempt: 2, status: 'completed', conclusion: 'cancelled', steps: [{ name: 'lint' }] },
+      ],
+    }, NOW_MS);
+    expect(prCancelledAfterCancel.classification).not.toBe('github_actions_runner_queue_stuck');
+  });
+
   it('fails closed on invalid --run values and non-object --offline JSON', () => {
     for (const badRun of ['0', '-1', 'abc', '12abc', '01']) {
       const res = runCli([`--run=${badRun}`]);
