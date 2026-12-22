@@ -40,17 +40,26 @@ import { checkoutCompletionUrl } from '../shared/routes.ts';
 import { checkoutQuoteReview, isOperationValue, operationTypes, type OperationInput, type TypedOperation } from '../shared/operation-types.ts';
 import { act } from '../shared/transport.ts';
 import { childScope, childTestTimeoutMs } from './child-signal.ts';
+import { demoStorefrontProof, selectDemoConfiguration } from './fixtures/demo-store.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const proof = existsSync(new URL('../owned/storefront-proof.json', import.meta.url)) ? await readFixtureProof() : undefined;
-const config = selectConfiguration(proof?.configurations[0]);
-const requiresProof = { skip: !proof && 'Fixture journeys require the owned proof file.' };
+// These journeys assert exact amounts and routes, so they run the demo store. The tests named "owned" run the store's
+// own configuration and proof file.
+const config = selectDemoConfiguration();
+const proof = structuredClone(demoStorefrontProof);
+const proofDirectory = mkdtempSync(join(tmpdir(), 'openlup-demo-proof-'));
+const demoProofFile = pathToFileURL(join(proofDirectory, 'storefront-proof.json'));
+writeFileSync(demoProofFile, JSON.stringify(proof));
+after(() => rmSync(proofDirectory, { recursive: true, force: true }));
+const useDemoStore = ['--import', new URL('./fixtures/use-demo-store.ts', import.meta.url).href];
+const ownedProof = existsSync(new URL('../owned/storefront-proof.json', import.meta.url)) ? await readFixtureProof() : undefined;
 const subject = 'buyer@example.test';
 const ledger = { orders: 0, payableOrders: 0, holds: 0, attempts: 0, captures: 0 };
 const fixtureArgs = ['--data-mode', 'fixture'];
 const fixtureAsset = '/assets/fixture-payment-element.js';
 
-async function start(t: { after(fn: () => Promise<void>): void }, args: string[] = [], date?: number, changeConfig?: (owned: StoreConfig) => void) {
+async function start(t: { after(fn: () => Promise<void>): void }, args: string[] = [], date?: number, changeConfig?: (owned: StoreConfig) => void,
+  ownedConfiguration?: string) {
   const probe = createServer().listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const address = probe.address();
@@ -68,7 +77,8 @@ async function start(t: { after(fn: () => Promise<void>): void }, args: string[]
     (${changeConfig.toString()})(selectConfiguration(${JSON.stringify(config.id)}));
   `)];
   const child = spawn(process.execPath,
-    [...clock, ...owned, 'host/server.ts', '--configuration', config.id, '--port', String(address.port), ...args],
+    [...clock, ...(ownedConfiguration === undefined ? useDemoStore : []), ...owned, 'host/server.ts',
+      '--configuration', ownedConfiguration ?? config.id, '--port', String(address.port), ...args],
     { cwd: root, ...(changeConfig ? { env: {} } : {}) });
   const closed = once(child, 'close');
   t.after(async () => { child.kill(); await closed; });
@@ -123,7 +133,7 @@ function defaultFixtureHost() {
 }
 
 function purchase(mode: 'one_time' | 'subscription' = 'one_time') {
-  const entry = proof?.routes?.selectionEntry?.[mode];
+  const entry = proof.routes?.selectionEntry?.[mode];
   assert.ok(entry, `The proof file needs a selection entry for ${mode}.`);
   const parsed = parseSelectionEntry(config, new URL(entry, 'https://example.test').searchParams);
   assert.equal(parsed.kind, 'read');
@@ -131,7 +141,7 @@ function purchase(mode: 'one_time' | 'subscription' = 'one_time') {
   return { cart: parsed.candidate, email: subject, termsAccepted: true, termsRevision: config.legal.revision };
 }
 
-test('default fixture journeys share one listener and open isolated sessions', requiresProof, async () => {
+test('default fixture journeys share one listener and open isolated sessions', async () => {
   const first = await defaultFixtureHost();
   const second = await defaultFixtureHost();
   assert.equal(first.origin, second.origin);
@@ -143,7 +153,7 @@ test('default fixture journeys share one listener and open isolated sessions', r
   assert.deepEqual(await first.observe(one.cookie), ledger);
 });
 
-test('fixture buy-path and account results satisfy the owned-client schemas', requiresProof, async () => {
+test('fixture buy-path and account results satisfy the owned-client schemas', async () => {
   const host = await defaultFixtureHost();
   const { cookie } = await host.open('/api/fixtures/state/checkout.declined');
   async function result<K extends TypedOperation>(operation: K, input: unknown, session = cookie) {
@@ -198,7 +208,7 @@ test('the signed-in fixture account names the missing subscription product', asy
     fix: 'Use a store configuration with a product that permits subscription purchases.', docs: actionAdmissionDocs });
 });
 
-test('HTTP admission refusals explain the remedy before action dispatch', requiresProof, async t => {
+test('HTTP admission refusals explain the remedy before action dispatch', async t => {
   const host = await defaultFixtureHost();
   const path = '/api/actions/account.read';
   const headers = { origin: host.origin, 'content-type': 'application/json' };
@@ -226,7 +236,7 @@ test('HTTP admission refusals explain the remedy before action dispatch', requir
   assert.deepEqual(await act('account.read', {}, randomUUID()), sameOriginRefusal);
 });
 
-test('the offline state list matches the catalogue and its addresses resolve', requiresProof, async () => {
+test('the offline state list matches the catalogue and its addresses resolve', async () => {
   const command = spawnSync(process.execPath, ['lifecycle.mjs', 'preview', '--states', '--json'], { cwd: root, encoding: 'utf8' });
   assert.equal(command.status, 0, command.stderr);
   const states: ReturnType<typeof import('../host/fixture-mode.ts').fixtureStateList> = JSON.parse(command.stdout);
@@ -246,7 +256,29 @@ test('the offline state list matches the catalogue and its addresses resolve', r
   }
 });
 
-test('fixture addresses select isolated scripts and reopen clears the old session', requiresProof, async t => {
+test('every owned proof configuration opens the fixture states and quotes its selection entries', {
+  skip: !ownedProof && 'Fixture journeys require the owned proof file.' }, async t => {
+  for (const id of ownedProof!.configurations) await t.test(id, async t => {
+    const store = selectConfiguration(id);
+    const host = await start(t, fixtureArgs, undefined, undefined, id);
+    for (const state of storefrontFixtureStates) {
+      const response = await host.get(`/api/fixtures/state/${state.id}`);
+      const unavailable = state.id === 'checkout.tax_added' && store.purchase.taxBasis !== 'tax_exclusive';
+      assert.equal(response.status, unavailable ? 409 : 303, state.id);
+    }
+    const { cookie } = await host.open('/');
+    for (const entry of Object.values(ownedProof!.routes?.selectionEntry ?? {})) {
+      const parsed = parseSelectionEntry(store, new URL(entry, host.origin).searchParams);
+      assert.ok(parsed.kind === 'read', entry);
+      const quoted = await host.action('offer.validate', { cart: parsed.candidate, email: subject, termsAccepted: true,
+        termsRevision: store.legal.revision, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY }, cookie);
+      assert.equal(quoted.ok, true, JSON.stringify(quoted));
+      assert.equal(quoted.value.expectedTotal.currency, store.market.currency);
+    }
+  });
+});
+
+test('fixture addresses select isolated scripts and reopen clears the old session', async t => {
   const args = [...fixtureArgs, '--fixture-default-state', 'checkout.declined'];
   const host = await start(t, args, Date.UTC(2020, 0, 1));
   const first = await host.open('/');
@@ -282,8 +314,8 @@ test('fixture addresses select isolated scripts and reopen clears the old sessio
   assert.equal(missingRoute.headers.get('x-frame-options'), 'DENY');
 });
 
-test('fixture proof reads survive a socket reset while a separate session switches scenarios', requiresProof, async t => {
-  const fixture = await createFixtureHost(config);
+test('fixture proof reads survive a socket reset while a separate session switches scenarios', async t => {
+  const fixture = await createFixtureHost(config, undefined, demoProofFile);
   let observerReads = 0;
   let resetNextRead = false;
   const server = createApplication(undefined, config, 0, { dataMode: 'fixture', fixture: {
@@ -341,7 +373,7 @@ test('fixture proof reads survive a socket reset while a separate session switch
   assert.equal(observerReads, 4);
 });
 
-test('a fixture checkout retries a declined payment and settles the new attempt', requiresProof, async () => {
+test('a fixture checkout retries a declined payment and settles the new attempt', async () => {
   const host = await defaultFixtureHost();
   const scenario = '/api/fixtures/scenario/decline_retry';
   const { cookie } = await host.open(scenario);
@@ -391,13 +423,13 @@ test('a fixture checkout retries a declined payment and settles the new attempt'
   assert.deepEqual(await host.observe(cookie), { ...ledger, orders: 1, attempts: 2, captures: 1 });
 });
 
-test('every runner scenario uses starter actions and reports a subject ledger', requiresProof, async () => {
+test('every runner scenario uses starter actions and reports a subject ledger', async () => {
   const host = await defaultFixtureHost();
   for (const scenario of storefrontScenarios) {
     const { cookie, target } = await host.open(`/api/fixtures/scenario/${scenario.id}`);
     const mode = scenario.purchaseMode === 'one_time' ? 'one_time' : scenario.purchaseMode === 'subscription' ? 'subscription' : undefined;
     assert.ok(mode, scenario.id);
-    assert.equal(target.pathname + target.search, proof?.routes?.selectionEntry?.[mode]);
+    assert.equal(target.pathname + target.search, proof.routes?.selectionEntry?.[mode]);
     const selection = { ...purchase(mode), acquisitionCapability: ACQUISITION_TERMS_CAPABILITY };
     const quote = await host.action('offer.validate', selection, cookie);
     assert.equal(quote.ok, true, `${scenario.id}: ${quote.code}`);
@@ -463,7 +495,7 @@ test('every runner scenario uses starter actions and reports a subject ledger', 
   }
 });
 
-test('selection refusals are named and ordinary preview leaves the native quote unbound', requiresProof, async t => {
+test('selection refusals are named and ordinary preview leaves the native quote unbound', async t => {
   const host = await defaultFixtureHost();
   for (const [path, status, code] of [
     ['state/unknown', 404, 'starter_fixture_state_unknown'],
@@ -489,7 +521,7 @@ test('selection refusals are named and ordinary preview leaves the native quote 
   assert.equal(response.headers.has('x-openlup-data-mode'), false);
 });
 
-test('fixture host serves a supplied build with a banner and confines asset paths to it', requiresProof, async t => {
+test('fixture host serves a supplied build with a banner and confines asset paths to it', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'openlup-client-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const build = join(directory, 'client');
@@ -527,7 +559,7 @@ test('fixture host serves a supplied build with a banner and confines asset path
   }
 });
 
-test('fixture host refuses HTML without an explicit body and ordinary preview serves it unchanged', requiresProof, async t => {
+test('fixture host refuses HTML without an explicit body and ordinary preview serves it unchanged', async t => {
   const build = await mkdtemp(join(tmpdir(), 'openlup-body-'));
   t.after(() => rm(build, { recursive: true, force: true }));
   const html = '<!doctype html><html><head><!-- <body> --><title>Standalone <body> page</title>'
@@ -600,7 +632,7 @@ test('host exits with its listen error when the requested port is occupied', { t
   assert.equal(result.stdout, '');
 });
 
-test('fixture returns Quote V2 money for both modes with and without a session', requiresProof, async () => {
+test('fixture returns Quote V2 money for both modes with and without a session', async () => {
   const host = await defaultFixtureHost();
   const { cookie } = await host.open('/');
   for (const mode of ['one_time', 'subscription'] as const) {
@@ -631,7 +663,7 @@ test('fixture returns Quote V2 money for both modes with and without a session',
   }
 });
 
-test('fixture quotes add a requested checkout scope only for an active session', requiresProof, async () => {
+test('fixture quotes add a requested checkout scope only for an active session', async () => {
   const host = await defaultFixtureHost();
   const { cart } = purchase();
   const headers = { origin: host.origin, 'content-type': 'application/json', 'x-starter-request': '1',
@@ -659,15 +691,15 @@ test('fixture quotes add a requested checkout scope only for an active session',
   assert.equal(await expired.text(), bytes);
 });
 
-test('exclusive CLI opens fixture state addresses and defaults without staging checkout', requiresProof, async t => {
+test('exclusive CLI opens fixture state addresses and defaults without staging checkout', async t => {
   const host = await start(t, [...fixtureArgs, '--fixture-default-state', 'checkout.tax_added'], undefined, owned => {
     owned.purchase.taxBasis = 'tax_exclusive';
     owned.quote.acquisition.enabled = false;
   });
   for (const address of ['/', '/api/fixtures/state/checkout.tax_added']) {
     const { cookie, target } = await host.open(address);
-    assert.deepEqual([...target.searchParams], [...new URL(proof!.routes!.selectionEntry!.one_time!, host.origin).searchParams]);
-    assert.equal(target.pathname, new URL(proof!.routes!.surfaces!.checkout!, host.origin).pathname);
+    assert.deepEqual([...target.searchParams], [...new URL(proof.routes!.selectionEntry!.one_time!, host.origin).searchParams]);
+    assert.equal(target.pathname, new URL(proof.routes!.surfaces!.checkout!, host.origin).pathname);
     assert.deepEqual(await host.observe(cookie, 'address'), ledger);
     assert.deepEqual(await host.observe(cookie), ledger);
   }
@@ -677,12 +709,12 @@ test('exclusive CLI opens fixture state addresses and defaults without staging c
   const directory = await mkdtemp(join(tmpdir(), 'exclusive-proof-'));
   t.after(() => rm(directory, { recursive: true }));
   const proofFile = pathToFileURL(join(directory, 'storefront-proof.json'));
-  const incomplete = structuredClone(proof!);
+  const incomplete = structuredClone(proof);
   delete incomplete.routes!.selectionEntry!.one_time;
   await writeFile(proofFile, JSON.stringify(incomplete));
   await assert.rejects(() => createFixtureHost(owned, 'checkout.tax_added', proofFile),
     /starter_fixture_proof_routes_required\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u);
-  const oneTimeOnly = structuredClone(proof!);
+  const oneTimeOnly = structuredClone(proof);
   delete oneTimeOnly.routes!.selectionEntry!.subscription;
   await writeFile(proofFile, JSON.stringify(oneTimeOnly));
   const fixture = await createFixtureHost(owned, 'checkout.tax_added', proofFile);
@@ -697,7 +729,7 @@ test('exclusive CLI opens fixture state addresses and defaults without staging c
   assert.equal((await response.json()).code, 'starter_fixture_selection_entry_required');
 });
 
-test('exclusive CLI seals the discounted net merchandise and delivery tax at the state clock', requiresProof, async t => {
+test('exclusive CLI seals the discounted net merchandise and delivery tax at the state clock', async t => {
   const host = await start(t, fixtureArgs, undefined, owned => {
     owned.purchase.taxBasis = 'tax_exclusive';
     owned.quote.acquisition.enabled = false;
@@ -828,7 +860,7 @@ test('exclusive tax producer verifies the estimate request key independently of 
   assert.deepEqual(changedDelivery, { ok: false, code: 'starter_quote_unavailable' });
 });
 
-test('exclusive embedded replay keeps the original pair when calculation overflows', requiresProof, async () => {
+test('exclusive embedded replay keeps the original pair when calculation overflows', async () => {
   const clock = Date.UTC(2035, 0, 1);
   const input = purchase();
   for (const changedPayloadPolicy of ['refuse_changed', 'update_in_place'] as const) {
@@ -896,7 +928,7 @@ test('exclusive embedded replay keeps the original pair when calculation overflo
   }
 });
 
-test('exclusive replay retains the latest accepted selection and the original embedded amounts', requiresProof, async () => {
+test('exclusive replay retains the latest accepted selection and the original embedded amounts', async () => {
   const owned = structuredClone(config);
   owned.purchase.taxBasis = 'tax_exclusive';
   owned.offer.maxUnits = 1;
@@ -943,7 +975,7 @@ test('exclusive replay retains the latest accepted selection and the original em
   assert.deepEqual(await script.observer.ledger(subject), before);
 });
 
-test('exclusive HTTP replay admits changed selection before applying update policy', requiresProof, async t => {
+test('exclusive HTTP replay admits changed selection before applying update policy', async t => {
   const owned = structuredClone(config);
   owned.purchase.taxBasis = 'tax_exclusive';
   owned.offer.maxUnits = 1;
@@ -1007,7 +1039,7 @@ test('exclusive HTTP replay admits changed selection before applying update poli
   assert.deepEqual(await script.observer.ledger(subject), prior);
 });
 
-test('exclusive embedded replay and token read retain amounts after settlement', requiresProof, async () => {
+test('exclusive embedded replay and token read retain amounts after settlement', async () => {
   const owned = structuredClone(config);
   owned.purchase.taxBasis = 'tax_exclusive';
   const scenario = 'client_action_pending_reload_return';
@@ -1042,7 +1074,7 @@ test('exclusive embedded replay and token read retain amounts after settlement',
   assert.equal((await script.observer.ledger(subject)).orders, 1);
 });
 
-test('fixture subscription selection matches seeded prices and acquisition pricing', requiresProof, async () => {
+test('fixture subscription selection matches seeded prices and acquisition pricing', async () => {
   const { cart } = purchase('subscription');
   assert.equal(cart.mode, 'subscription');
   const { skus, prices } = buildDemoSeed(config);
@@ -1091,7 +1123,7 @@ test('fixture subscription selection matches seeded prices and acquisition prici
 });
 
 test('fixture applies the seeded bundle at the one-time threshold and prices shipping after discounts', async () => {
-  const owned = structuredClone(selectConfiguration());
+  const owned = structuredClone(selectDemoConfiguration());
   const [first, second] = owned.offer.products;
   first!.unitPrice.amountMinor = 3750;
   owned.offer.freeShippingFromMinor = 12000;
@@ -1114,7 +1146,7 @@ test('fixture applies the seeded bundle at the one-time threshold and prices shi
 });
 
 test('a configured card retains its commercial line, split cents and identical checkout replay', async () => {
-  const owned = structuredClone(selectConfiguration());
+  const owned = structuredClone(selectDemoConfiguration());
   // The target ladder includes the full price of two units. Keep it independent of the store's catalogue.
   owned.offer.products[0]!.unitPrice.amountMinor = 3900;
   // Switching the contents below must still allow the same target, so only the accepted selection changes.
@@ -1181,7 +1213,7 @@ test('a configured card retains its commercial line, split cents and identical c
 });
 
 test('the six-item quiz matches the cart and never subscribes an extra', async () => {
-  const config = structuredClone(selectConfiguration());
+  const config = structuredClone(selectDemoConfiguration());
   config.offer.purchaseSelectionVersion = 2;
   config.offer.bundleOffers = [pick];
   config.quote.acquisition.enabled = false;
@@ -1211,7 +1243,7 @@ test('the six-item quiz matches the cart and never subscribes an extra', async (
 });
 
 test('a US box draft and one-time product converge with the six-item quiz in either order', () => {
-  const store = structuredClone(selectConfiguration());
+  const store = structuredClone(selectDemoConfiguration());
   Object.assign(store.market, { country: 'US', currency: 'USD' });
   Object.assign(store.purchase, { taxBasis: 'tax_exclusive', taxExclusive: { mode: 'test' } });
   store.offer.purchaseSelectionVersion = 2;
@@ -1247,7 +1279,7 @@ test('a US box draft and one-time product converge with the six-item quiz in eit
 });
 
 test('a selectable subscription enforces 2 + 4 per set and leaves a loose unit out of renewal', async () => {
-  const owned = structuredClone(selectConfiguration());
+  const owned = structuredClone(selectDemoConfiguration());
   const [a, b, c] = owned.offer.products.map(product => product.sku) as [string, string, string];
   const kit = { code: 'SIX', title: { en: 'Six', pl: 'Sześć' }, permittedPurchaseModes: ['subscription'] as const,
     contents: { pricing: 'sum' as const, groups: [{ quantity: 2, skus: [a, c] }, { quantity: 4, skus: [b] }] } };
@@ -1285,7 +1317,7 @@ test('a selectable subscription enforces 2 + 4 per set and leaves a loose unit o
 });
 
 test('fixture v2 prices each line and retains only recurring items for the next delivery', async () => {
-  const owned = structuredClone(selectConfiguration());
+  const owned = structuredClone(selectDemoConfiguration());
   const clock = Date.UTC(2035, 0, 1);
   const [first, second] = owned.offer.products;
   const lines = [
@@ -1334,7 +1366,7 @@ test('fixture v2 prices each line and retains only recurring items for the next 
 });
 
 test('fixture renewal quotes keep the second charge, shipping threshold and regular cadence distinct', async () => {
-  const owned = structuredClone(selectConfiguration());
+  const owned = structuredClone(selectDemoConfiguration());
   const clock = Date.UTC(2035, 0, 1);
   // One Dawn + Noon pair lists at 8400. The regular subscription unit prices sum to 7970.
   const regularDays = owned.quote.acquisition.graduationCadenceDays;
@@ -1387,7 +1419,7 @@ test('fixture renewal quotes keep the second charge, shipping threshold and regu
 });
 
 test('fixture matches inclusive display VAT and keeps Quote V2 component tax evidence', async () => {
-  const owned = structuredClone(selectConfiguration());
+  const owned = structuredClone(selectDemoConfiguration());
   owned.purchase.tax.vatRateBps = 2300;
   const cart = { schemaVersion: 1, configuration: owned.id, mode: 'subscription', cadenceDays: owned.offer.defaultCadenceDays,
     lines: owned.offer.products.slice(0, 2).map(({ sku }) => ({ sku, quantity: 1 })) };
@@ -1422,7 +1454,7 @@ test('fixture matches inclusive display VAT and keeps Quote V2 component tax evi
   assert.equal(disabled.value.taxMinor, 1490);
 });
 
-test('fixture price review updates both the Quote V2 estimate and the accepted total', requiresProof, async () => {
+test('fixture price review updates both the Quote V2 estimate and the accepted total', async () => {
   const host = await defaultFixtureHost();
   const { cookie } = await host.open('/api/fixtures/state/checkout.price_changed');
   const input = purchase();
@@ -1438,7 +1470,7 @@ test('fixture price review updates both the Quote V2 estimate and the accepted t
   assert.equal((await submit(after.expectedTotal)).ok, true);
 });
 
-test('CLI origins admit their own requests and keep sessions on different ports separate', requiresProof, async t => {
+test('CLI origins admit their own requests and keep sessions on different ports separate', async t => {
   const first = 'https://preview.example.test';
   const second = `${first}:8443`;
   const host = await start(t, [...fixtureArgs, '--public-origin', `${first}:443/`, '--public-origin', second]);
@@ -1466,7 +1498,7 @@ test('CLI origins admit their own requests and keep sessions on different ports 
   assert.equal((await action.json()).code, 'starter_same_origin_required');
 });
 
-test('a development proxy opens a fixture session on its own origin', requiresProof, async t => {
+test('a development proxy opens a fixture session on its own origin', async t => {
   const authority = 'localhost:4321';
   const origin = `http://${authority}`;
   const host = await start(t, [...fixtureArgs, '--dev-origin', origin]);
@@ -1482,7 +1514,7 @@ test('a development proxy opens a fixture session on its own origin', requiresPr
   assert.equal((await account.json()).ok, true);
 });
 
-test('framed fixture permits one ancestor and issues a partitioned session cookie', requiresProof, async t => {
+test('framed fixture permits one ancestor and issues a partitioned session cookie', async t => {
   const preview = 'https://preview.example.test', frame = 'https://editor.example.test:8443';
   const host = await start(t, [...fixtureArgs, '--public-origin', preview, '--fixture-frame-ancestor', `${frame}/`]);
   const response = await host.get('/', undefined, { host: new URL(preview).host });
@@ -1547,7 +1579,6 @@ test('production builds exclude fixture payment code and only fixture hosts serv
   const preview = await start(t, ['--static-root', dist]);
   assert.equal((await preview.get(fixtureAsset)).status, 404);
   assert.equal((await preview.get('/assets/%66ixture-payment-element.js')).status, 404);
-  if (!proof) return;
 
   await build({ root, logLevel: 'error', mode: 'fixture' });
   const defaultFixture = await start(t, fixtureArgs);
@@ -1575,7 +1606,7 @@ test('startup refuses credential options, ambiguous exposure and unsupported def
     [['--fixture-default-state', 'unknown'], 'starter_fixture_state_unknown'],
     [['--fixture-default-state', 'checkout.tax_added'], 'starter_fixture_tax_adapter_required'],
   ] as const) {
-    const result = await children.run(process.execPath, ['host/server.ts', ...fixtureArgs, ...args], { cwd: root });
+    const result = await children.run(process.execPath, [...useDemoStore, 'host/server.ts', '--configuration', config.id, ...fixtureArgs, ...args], { cwd: root });
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, new RegExp(`${code}\\nObserved: .+\\nCause: .+\\nFix: .+\\nRecheck: .+`, 'u'));
     assert.equal(result.stdout, '');
@@ -1586,21 +1617,21 @@ test('startup refuses credential options, ambiguous exposure and unsupported def
   assert.throws(() => parseHostArguments(['--port', '0'], true, true), /starter_port_invalid/u);
   assert.throws(() => parseHostArguments(['--port', '0', '--database-url-file', 'unused']), /starter_port_invalid/u);
   assert.throws(() => parseHostArguments(['--port', '0', '--listen', '0.0.0.0']), /starter_port_invalid/u);
-  if (proof) {
+  {
     const exposed = await start(t, [...fixtureArgs, '--listen', '0.0.0.0', '--allow-fixture-non-loopback']);
     assert.equal((await exposed.get('/api/config')).status, 200);
     const retry = await start(t, [...fixtureArgs, '--fixture-default-state', 'checkout.declined_retry_same_attempt']);
     const { cookie, target } = await retry.open('/');
     assert.equal((await retry.action('checkout.read', { token: target.searchParams.get('token') }, cookie)).value.attemptState, 'refused');
-  } else {
-    await assert.rejects(() => createFixtureHost(config), /starter_fixture_proof_unreadable/u);
   }
+  const missing = pathToFileURL(join(proofDirectory, 'missing.json'));
+  await assert.rejects(() => createFixtureHost(config, undefined, missing), /starter_fixture_proof_unreadable/u);
 });
 
-test('fixture state APIs, dot-in-slug routing, data CSP, partitioned cookies, dependencies pins, and single-port Vite dev', { ...requiresProof, timeout: childTestTimeoutMs }, async t => {
+test('fixture state APIs, dot-in-slug routing, data CSP, partitioned cookies, dependencies pins, and single-port Vite dev', { timeout: childTestTimeoutMs }, async t => {
   const apiServer = createApplication(undefined, config, 0, {
     dataMode: 'fixture',
-    fixture: await createFixtureHost(config, 'browse.default'),
+    fixture: await createFixtureHost(config, 'browse.default', demoProofFile),
   });
   apiServer.listen(0, '127.0.0.1');
   await once(apiServer, 'listening');
@@ -1734,7 +1765,7 @@ test('fixture state APIs, dot-in-slug routing, data CSP, partitioned cookies, de
   const viteSlot: ViteDevSlot = {};
   const viteServer = createApplication(undefined, config, 0, {
     dataMode: 'fixture',
-    fixture: await createFixtureHost(config, 'browse.default'),
+    fixture: await createFixtureHost(config, 'browse.default', demoProofFile),
   }, undefined, viteSlot);
   const { createServer: createViteServer } = await import('vite');
   const vite = await createViteServer({
@@ -1847,7 +1878,7 @@ test('fixture state APIs, dot-in-slug routing, data CSP, partitioned cookies, de
   }
 });
 
-test('non-Vite host SIGTERM drains an active in-flight HTTP request cleanly', requiresProof, async t => {
+test('non-Vite host SIGTERM drains an active in-flight HTTP request cleanly', async t => {
   const scope = childScope(t, childTestTimeoutMs);
   const inlineScript = [
     "import { startHostApplication } from './host/server.ts';",
@@ -1856,7 +1887,7 @@ test('non-Vite host SIGTERM drains an active in-flight HTTP request cleanly', re
     "process.on('SIGTERM', () => { setImmediate(() => process.stdout.write('SIGTERM_HANDLED\\n')); });",
   ].join('\n');
   const child = scope.watch(process.execPath, [
-    '--experimental-strip-types', '--input-type=module', '-e', inlineScript,
+    '--experimental-strip-types', ...useDemoStore, '--input-type=module', '-e', inlineScript,
     'ignored', '--configuration', config.id, '--port', '0', '--data-mode', 'fixture',
   ], { cwd: root });
   const readyLine = await child.line(/^Fixture preview:\s+http:\/\/127\.0\.0\.1:\d+$/u);
@@ -1921,7 +1952,7 @@ test('the watched dev host entry keeps the mounted-credential refusals of the di
   }
 });
 
-test('interactive fixture simulate refuses expired recovery links, declined attempts, and embedded actions', requiresProof, async t => {
+test('interactive fixture simulate refuses expired recovery links, declined attempts, and embedded actions', async t => {
   const host = await start(t, fixtureArgs);
   for (const [stateId, expectedCode] of [
     ['checkout.recovery_link_expired', 'starter_recovery_expired'],
@@ -1950,7 +1981,7 @@ test('dev host entry logs named starter_dev_host_crash diagnostic on uncaught er
 });
 
 test('fixtureQuote computes grouped renewalSchedule and ROSCA disclosure for multi-interval groups (UI-1)', async () => {
-  const owned = structuredClone(selectConfiguration());
+  const owned = structuredClone(selectDemoConfiguration());
   const first = owned.offer.products[0]!;
   const second = owned.offer.products[1] ?? first;
   const [c1, c2] = [14, 28];
@@ -2014,7 +2045,7 @@ test('fixtureQuote computes grouped renewalSchedule and ROSCA disclosure for mul
 });
 
 test('planning projects fixture orders before generation and never silently splits or double-counts stock', async () => {
-  const owned = structuredClone(selectConfiguration());
+  const owned = structuredClone(selectDemoConfiguration());
   const { set } = await import('../shared/policy.ts');
   const clock = Date.parse(owned.quote.policy.effectiveFrom) + 60_000;
   const sku = 'PLAN-ONE';

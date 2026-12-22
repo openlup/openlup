@@ -5,6 +5,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { market } from '../owned/market.config.ts';
 import { configurations } from '../owned/store.config.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { emptyCart, validateCart, validateCheckoutCart, type Cart, type OfferIssue } from '../shared/offer.ts';
 import { routes } from '../shared/routes.ts';
@@ -147,7 +148,7 @@ for (const config of Object.values(configurations)) {
 }
 
 function withCadences(cadenceDays: number[], defaultCadenceDays: number) {
-  const config = structuredClone(Object.values(configurations)[0]!);
+  const config = structuredClone(selectDemoConfiguration());
   const plan = config.subscriptionOffers.classic;
   plan.days = set(...cadenceDays);
   plan.defaultDays = defaultCadenceDays;
@@ -290,7 +291,7 @@ test('US test checkout admits independent recurring products and whole boxes wit
 });
 
 test('per-line links preserve keys, the single plan and both modes of one SKU, or refuse before replacing a draft', () => {
-  const config = structuredClone(Object.values(configurations)[0]!);
+  const config = structuredClone(selectDemoConfiguration());
   config.offer.purchaseSelectionVersion = 2;
   config.quote.acquisition.enabled = false;
   const [a, b] = config.offer.products;
@@ -322,7 +323,7 @@ test('per-line links preserve keys, the single plan and both modes of one SKU, o
 });
 
 test('returning through an unkeyed link preserves upgraded checkout keys only for an identical homogeneous selection', () => {
-  const config = structuredClone(Object.values(configurations)[0]!);
+  const config = structuredClone(selectDemoConfiguration());
   config.offer.purchaseSelectionVersion = 2;
   for (const mode of ['one_time', 'subscription'] as const) {
     const original = selection(config, mode);
@@ -352,7 +353,7 @@ test('returning through an unkeyed link preserves upgraded checkout keys only fo
 });
 
 test('US single-mode carts retain their wire version when mixed checkout is available', () => {
-  const config = structuredClone(Object.values(configurations)[0]!);
+  const config = structuredClone(selectDemoConfiguration());
   config.offer.purchaseSelectionVersion = 2;
   config.purchase.taxBasis = 'tax_exclusive';
   for (const mode of ['one_time', 'subscription'] as const) {
@@ -362,7 +363,7 @@ test('US single-mode carts retain their wire version when mixed checkout is avai
 });
 
 test('the per-line editor keeps identities across a reload, merges like modes and gives a removed item a new key', t => {
-  const config = structuredClone(Object.values(configurations)[0]!);
+  const config = structuredClone(selectDemoConfiguration());
   const initial = selection(config, 'subscription');
   assert.equal(editableCart(config, initial), initial);
   config.offer.purchaseSelectionVersion = 2;
@@ -410,7 +411,7 @@ test('the per-line editor keeps identities across a reload, merges like modes an
 });
 
 test('a SKU with a colon and a dot splits at the last colon; the builder refuses a SKU outside the grammar', () => {
-  const config = Object.values(configurations)[0]!;
+  const config = selectDemoConfiguration();
   const parsed = parseSelectionEntry(config, query(selectionEntryPath(locale, { mode: 'one_time', lines: [{ sku: 'a:b.c', quantity: 2 }] })));
   assert.equal(parsed.kind, 'read');
   if (parsed.kind === 'read') assert.deepEqual(parsed.candidate.lines, [{ sku: 'a:b.c', quantity: 2 }]);
@@ -476,7 +477,7 @@ test('a catalogue request that rejects, or whose answer cannot be applied, settl
 });
 
 test('sale eligibility checks the exact saved bundle and components before conversion or addition', () => {
-  const config = structuredClone(Object.values(configurations)[0]!);
+  const config = structuredClone(selectDemoConfiguration());
   config.purchase.deliveryAlignment = 'auto_align';
   config.offer.purchaseSelectionVersion = 2;
   config.quote.acquisition.enabled = false;

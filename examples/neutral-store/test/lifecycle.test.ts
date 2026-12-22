@@ -14,6 +14,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { composeFixture } from './compose-fixture.ts';
 import { catalogueUpgradeFixture } from './catalogue-upgrade-fixture.ts';
 import { childScope, childTestTimeoutMs } from './child-signal.ts';
+import { shippedStorefrontProof } from '../browser/storefront-proof-kit.ts';
 import { configurations, selectConfiguration } from '../owned/store.config.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -1481,6 +1482,7 @@ function proofApplication(prefix: string, timeout = 30_000, scratch = join(root,
     cpSync(join(root, path), join(app, path), { recursive: true });
   writeFileSync(join(app, 'package.json'), '{"type":"module"}');
   for (const tool of ['docker', 'npx']) writeFileSync(join(app, tool), `#!/bin/sh\nprintf "${tool}\\n" >> io\nexit 70\n`, { mode: 0o755 });
+  writeFileSync(join(app, 'owned/storefront-proof.json'), JSON.stringify(shippedStorefrontProof));
   writeFileSync(join(app, 'io'), '');
   const env = { ...processEnv, PATH: [app, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) };
   const invoke = (...args: string[]) => spawnSync(process.execPath, ['lifecycle.mjs', ...args], { cwd: app, env, encoding: 'utf8', timeout });

@@ -21,6 +21,7 @@ import { configurations, defaultConfigurationId } from '../owned/store.config.ts
 import { isConfiguredLocale } from '../shared/locales.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import { market } from '../owned/market.config.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { evaluateOffer } from '../shared/offer.ts';
 import { buildSsrOffersBySku } from '../host/server.ts';
 import { productPath, routes } from '../shared/routes.ts';
@@ -358,7 +359,7 @@ test('React CheckoutView SSR respects catalogueUnavailable, refusal rendering, a
     const { CheckoutView } = await vite.ssrLoadModule('/src/checkout.tsx') as {
       CheckoutView: (props: Record<string, unknown>) => React.ReactElement;
     };
-    const cfg = configurations[defaultConfigurationId] ?? Object.values(configurations)[0]!;
+    const cfg = selectDemoConfiguration();
     const locale = cfg.market.defaultLocale;
     const store = structuredClone(cfg);
     store.purchase.deliveryAlignment = 'auto_align';
