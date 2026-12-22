@@ -523,10 +523,10 @@ test('a refused configuration names the rejected field and keeps its code', () =
     ['offer.shippingMinor', -1, 'must be a whole amount in minor units from 0 to 2147483647.', 0],
     ['offer.cadenceDays', [0], 'must be a list with only whole numbers of days from 1 to 3660, at least one.', [offer.defaultCadenceDays]],
     ['purchase.contact.acquisitionSource', ' ', 'must be at most 100 characters that are not all blank.', 'site'],
-    ['purchase.tax.legalBasis', '\t', 'must be 1 to 200 characters, not counting blanks at either end.', 'basis'],
+    ['purchase.tax.legalBasis', '\t', 'must be 1 to 200 characters, not counting whitespace at either end.', 'basis'],
     ['purchase.stock.staleAfter', 'soon', 'must be a date that Node.js can read, with or without a time, such as 2030-01-31T12:00:00.000Z.', purchase.stock.staleAfter],
     ['purchase.stock.staleAfter', purchase.stock.collectedAt, 'must be later than purchase.stock.collectedAt.', purchase.stock.staleAfter],
-    ['market.timezone', 'CET', 'must be UTC or an IANA time zone name with a slash that Node.js knows, such as America/New_York. A changed letter case can be refused.', 'UTC'],
+    ['market.timezone', 'CET', 'must be UTC or an IANA time zone name with a slash that Node.js knows, such as America/New_York. A part with four or more letters all in capitals is refused, and so is another change of letter case that Node.js corrects.', 'UTC'],
     ['market.locales', [], 'must be a list with at least one language, each named once.', ['en']],
     ['market.locales', Array(1), 'must have only the languages en and pl.', ['en']],
     ['market.defaultLocale', 'de', `must be one of the values in market.locales: ${configurations.supplements!.market.locales.join(' or ')}.`, 'en'],
@@ -562,7 +562,9 @@ test('a refused configuration names the rejected field and keeps its code', () =
     ['features.acquisition', false], ['quote.acquisition.enabled', false]] as [string, unknown][];
   // An indexed entry that enumeration skips is still checked.
   assert.equal(refusal(bundle({ pricing: 'fixed', groups: [{ quantity: 1, skus: Object.defineProperty([sku], 1, { value: 'NO\u2028' }) }] }))?.guidance?.fix,
-    'offer.bundleOffers[0].contents.groups[0].skus[1] must be a SKU from offer.products. "NO\\u2028" is not one of them.');
+    'offer.bundleOffers[0].contents.groups[0].skus[1] must be a SKU from offer.products. "NO\\u{2028}" is not one of them.');
+  assert.equal(refusal(bundle({ pricing: 'fixed', groups: Object.defineProperty([{ quantity: 1, skus: [sku] }], 1, { value: { quantity: 0, skus: [products[1]!.sku] } }) }))?.guidance?.path,
+    'offer.bundleOffers[0].contents.groups[1].quantity');
   for (const versions of [['version', 'BAD VERSION'], ['version', 'version']]) {
     assert.equal(refusal(bundle({ pricing: 'fixed', groups: [{ quantity: 1, skus: [sku] }] }, versions), ...native.slice(1))?.guidance?.path,
       'offer.bundleOffers[0].nativeVersions[1]');

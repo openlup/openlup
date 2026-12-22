@@ -481,7 +481,7 @@ test('every_thrown_starter_code_is_in_the_refusal_table and discovery needs no c
   const assertLocale = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
     import { starterGuidance } from './lifecycle-refusals.mjs';
-    for (const code of ['starter_locale_unsupported: ' + 'a'.repeat(32), 'starter_locale_copy_missing: ' + 'a'.repeat(120) + ' (pl)',
+    for (const code of ['starter_locale_unsupported: ' + 'a'.repeat(32), 'starter_locale_unsupported: invalid', 'starter_locale_copy_missing: ' + 'a'.repeat(120) + ' (pl)',
       'starter_predecessor_cancel_failed', 'saved_address_policy_invalid']) assert.ok(starterGuidance(code), code);
     for (const code of ['starter_locale_unsupported: ' + 'a'.repeat(33), 'starter_locale_copy_missing: ' + 'a'.repeat(121) + ' (pl)',
       'starter_locale_copy_missing: key (EN)', 'starter_locale_unsupported: de\\n', 'starter_predecessor_cancel_failed: detail',

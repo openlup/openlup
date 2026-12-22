@@ -214,7 +214,7 @@ type FieldRule = readonly [valid: boolean, path: string, expected: string];
 const MAX_INT32 = 2147483647;
 const isWhole = (value: unknown): value is number => Number.isSafeInteger(value);
 /** Keeps a value from the configuration on one printed line. */
-const quoted = (value: string) => JSON.stringify(value).replace(/[\u2028\u2029]/gu, char => `\\u${char.charCodeAt(0).toString(16)}`);
+const quoted = (value: string) => JSON.stringify(value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, char => `\\u{${char.codePointAt(0)!.toString(16)}}`);
 const minor = (min: number) => `a whole amount in minor units from ${min} to ${MAX_INT32}`;
 
 /** The rules run in order and stop at the first broken one, so the rule that refuses is also the one that names the field. */
@@ -241,12 +241,12 @@ function* protectionRules(protection: StoreConfig['inventory']['renewalProtectio
 function* marketRules({ country, currency, timezone }: StoreConfig['market']): Generator<FieldRule> {
   yield [typeof country === 'string' && /^[A-Z]{2}$/.test(country), 'market.country', 'a two-letter uppercase country code, such as US'];
   yield [typeof currency === 'string' && /^[A-Z]{3}$/.test(currency), 'market.currency', 'a three-letter uppercase currency code, such as USD'];
-  yield [typeof timezone === 'string' && isValidMarketTimeZone(timezone), 'market.timezone', 'UTC or an IANA time zone name with a slash that Node.js knows, such as America/New_York. A changed letter case can be refused'];
+  yield [typeof timezone === 'string' && isValidMarketTimeZone(timezone), 'market.timezone', 'UTC or an IANA time zone name with a slash that Node.js knows, such as America/New_York. A part with four or more letters all in capitals is refused, and so is another change of letter case that Node.js corrects'];
 }
 
 function* demonstrationRules({ legal, brand, features }: StoreConfig): Generator<FieldRule> {
   yield [typeof legal.revision === 'string' && legal.revision === legal.revision.trim() && legal.revision.length >= 1 && legal.revision.length <= 64,
-    'legal.revision', '1 to 64 characters without spaces at either end'];
+    'legal.revision', '1 to 64 characters without whitespace at either end'];
   yield [Boolean(brand.name.trim()), 'brand.name', 'text that is not blank'];
   yield [Boolean(legal.demoOnly), 'legal.demoOnly', 'true. This starter runs only as a demonstration'];
   yield [features.risk === false, 'features.risk', 'false. The starter has no risk service'];
@@ -296,7 +296,7 @@ function* purchaseRules(purchase: StoreConfig['purchase']): Generator<FieldRule>
   yield [/^[a-z][a-z0-9_]*$/.test(tax.category), 'purchase.tax.category', 'lowercase letters, digits and underscores, starting with a letter'];
   yield [Boolean(stock.providerRef.trim()), 'purchase.stock.providerRef', 'a reference that is not blank'];
   yield [Boolean(stock.syncRunId.trim()), 'purchase.stock.syncRunId', 'a reference that is not blank'];
-  yield [Boolean(tax.legalBasis.trim()) && tax.legalBasis.trim().length <= 200, 'purchase.tax.legalBasis', '1 to 200 characters, not counting blanks at either end'];
+  yield [Boolean(tax.legalBasis.trim()) && tax.legalBasis.trim().length <= 200, 'purchase.tax.legalBasis', '1 to 200 characters, not counting whitespace at either end'];
   for (const [key, value] of Object.entries(inputs)) {
     yield [isWhole(value) && value >= 1, `purchase.inputLimits.${key}`, Object.hasOwn(inputMaximums, key)
       ? `a whole number from 1 to ${inputMaximums[key as keyof typeof inputMaximums]}` : 'a whole number from 1'];
@@ -365,7 +365,7 @@ function* bundleRules(config: StoreConfig, at: string, card: NonNullable<StoreCo
     [versions.indexOf(code) === index, `${at}.nativeVersions[${index}]`, 'a version code that this list has not named yet'],
   ]);
   // An empty slot counts as a missing code in this check, as before.
-  yield [new Set(versions).size === versions.length, `${at}.nativeVersions`, 'version codes without duplicates'];
+  yield [new Set(versions).size === versions.length, `${at}.nativeVersions`, 'version codes without duplicates and without more than one empty slot'];
 }
 
 export function assertConfig(config: StoreConfig): void {
