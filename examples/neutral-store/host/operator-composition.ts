@@ -10,8 +10,7 @@ import { BundleCatalogReadError, createPostgresBundleCatalogStore, createPostgre
   buildCatalogReleaseDraftV3, evaluateBundleComposition, createPostgresCatalogPublicationCommands, createPostgresCatalogPublicationReads, nativeCatalogPublication,
   type CatalogHeadRef, type CatalogPublicationCommand, type CatalogPublicationFailure, type CatalogDraftPayloadV3, type CatalogProductTypeRef } from '@openlup/platform/catalog';
 import { reviewedBox } from './box-command.ts';
-import { createPostgresRoleFreeTransactionLane, type PgGatewayClient } from '@openlup/platform/data';
-import type { PgQueryExecutor, PostgresRoleFreeTransactionLane } from '@openlup/platform/data';
+import type { PgGatewayClient, PgQueryExecutor, PostgresRoleFreeTransactionLane } from '@openlup/platform/data';
 import { createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore,
   deriveSubscriptionUnitPrice } from '@openlup/platform/pricing';
 import { installationFinding } from '../shared/refusals.ts';
@@ -175,6 +174,7 @@ function publicationExample(type: CatalogProductTypeRef): CatalogDraftPayloadV3 
 export function composeOperatorCapabilities(input: {
   executor: PgQueryExecutor; connectionString: string; publication?: PublicationLane | undefined;
   customerSupportPool?: Pool;
+  boxCommands?: Pick<PostgresRoleFreeTransactionLane<PgGatewayClient>, 'run'>;
   asOperator?: OperatorTransaction;
   watchdogEvidence?: PostgresRoleFreeTransactionLane<PgQueryExecutor> | undefined;
 }):
@@ -191,7 +191,6 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
   const rulesVersionIssue = (version: number) => ({ path: 'product.type', code: 'type_not_installed',
     message: `rules version ${version} is not installed; run ./lifecycle up` });
   const catalog = createPostgresBundleCatalogStore(input.executor);
-  const boxLane = createPostgresRoleFreeTransactionLane<PgGatewayClient>({ connectionString: input.connectionString });
   const writer = createPostgresBundleAdminWriteStore({ connectionString: input.connectionString });
   const drafts = createCatalogDraftHandlerV4<ActionContext>({
     store: createPostgresCatalogDraftStoreV4(input.executor),
@@ -303,7 +302,10 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
     try {
       const family = context.config.offer.bundleOffers?.find(card => card.nativeVersions?.includes(request.bundleCode)
         || (request.action === 'clone' && card.nativeVersions?.includes(request.newCode)));
-      if (family) return await boxLane.run(db => reviewedBox(db, context, request, family));
+      if (family) {
+        if (!input.boxCommands) return refused('host_binding_required');
+        return await input.boxCommands.run(db => reviewedBox(db, context, request, family));
+      }
       if (request.mode || request.action === 'set_choice') return refused('bundle_not_connected');
       let value;
       switch (request.action) {
@@ -446,5 +448,5 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
     }
     return { ...success(result), ...(result.outcome === 'replayed' ? { replayed: true } : {}) };
   };
-  return { actions, close: async () => { await Promise.all([writer.close(), boxLane.close()]); } };
+  return { actions, close: () => writer.close() };
 }

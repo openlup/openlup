@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { PgGatewayClient } from '@openlup/platform/data';
 import { boxReady, reviewedBox } from '../host/box-command.ts';
 import { componentPrice } from '../host/box-preview.ts';
+import { composeExistingCapabilities } from '../host/e-composition.ts';
 import { configurations } from '../owned/store.config.ts';
 import type { BundleCard } from '../shared/config.ts';
 import { bundleCommandInput, bundleCommandWire } from '../shared/operator-catalogue-operation-schemas.ts';
@@ -57,6 +58,26 @@ test('eligibility is mode-specific, and an ambiguous exact price cannot fall bac
   assert.equal(boxReady([a, b], 2, 201, card), false);
   assert.equal(boxReady([{ ...a, stock: null }, b], 2, 200, card), false);
   assert.equal(boxReady([a, { ...b, subscriptionMinor: null }], 2, 200, card), false);
+});
+
+test('configured boxes require their own runtime transaction and work without catalogue publication', async t => {
+  const store = Object.values(configurations)[0]!;
+  const context = { config: { ...store, offer: { ...store.offer, bundleOffers: [card] } },
+    actor: { operatorRef: 'staff', customerRef: null, sessionToken: 'authenticated-test-session' }, commandKey: 'test-box-preview' };
+  const runtime = { executor: { async query() { return assert.fail('unexpected nontransactional query'); } },
+    connectionString: 'postgresql://unused.invalid/none' };
+  const db = new PgGatewayClient({ async query(sql) {
+    return { rows: sql.includes('admin_upsert_bundle_draft')
+      ? [{ admin_upsert_bundle_draft: { code: draft.bundleCode, dryRun: true, idempotent: false } }] : [] };
+  } });
+  const bound = composeExistingCapabilities({ ...runtime, boxCommands: { run: work => work(db) } });
+  const unbound = composeExistingCapabilities(runtime);
+  t.after(() => bound.close());
+  t.after(() => unbound.close());
+  const result = await bound.actions['operator.bundleCommand']!(preview, context);
+  assert.ok(result.ok && bundleCommandWire(preview).safeParse(result.value).success);
+  assert.deepEqual(await unbound.actions['operator.bundleCommand']!(preview, context),
+    { ok: false, code: 'host_binding_required' });
 });
 
 test('preview calls native dry_run without a key, binds the command, and reuses a saved receipt', async () => {
