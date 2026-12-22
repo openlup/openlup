@@ -383,14 +383,41 @@ test('releases, prices and activates a saved SKU from the operator panel', async
         .toMatchObject({ ok: false, code: 'starter_catalogue_review_required' });
       expect(await call(second, operation, { ...command, price: { ...command.price, entryId: randomUUID() } }))
         .toMatchObject({ ok: false, code: 'expected_state_mismatch' });
-      await syncStock(0);
-      expect(await call(second, operation, command)).toMatchObject({ ok: false, code: 'operator_stock_unavailable' });
-      expect(await current()).toMatchObject({ ok: true, value: { head: receipt.value.receipt.head } });
+      // Commit a competing write only once PostgreSQL sees publication waiting on this candidate.
+      const race = async (write: () => Promise<unknown>, code: string) => {
+        const lease = await owner.connect();
+        let pending: Promise<unknown>;
+        try {
+          await lease.query('SELECT pg_advisory_lock(hashtextextended($1,0))',
+            ['catalog-publication-candidate:' + JSON.stringify(command.candidateRef)]);
+          pending = call(second, operation, command);
+          await expect.poll(async () => (await lease.query(`SELECT EXISTS (
+            SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted
+              AND pg_backend_pid()=ANY(pg_blocking_pids(pid))) AS blocked`)).rows[0].blocked).toBe(true);
+          await write();
+        } finally { lease.release(true); }
+        expect(await pending).toMatchObject({ ok: false, code });
+        expect(await current()).toMatchObject({ ok: true, value: { head: receipt.value.receipt.head } });
+      };
+      await race(() => syncStock(0), 'operator_stock_unavailable');
       await syncStock(7);
+      const reprice = async (amount: number) => {
+        expect((await owner.query('UPDATE public.price_entries SET unit_price_minor=$2 WHERE id=$1',
+          [command.price.entryId, amount])).rowCount).toBe(1);
+      };
+      try { await race(() => reprice(price + 100), 'expected_state_mismatch'); }
+      finally { await reprice(price); }
       await route.continue();
     });
+    const issued = second.waitForResponse(response => response.url().endsWith('/api/actions/' + operation)
+      && response.request().postDataJSON().action === 'publish');
     await button(panel, activateSale).click();
     await expect(panel).toContainText(/Available for one-time purchase|Dostępny w sprzedaży jednorazowej/u);
+    // Price guards first issuance. Replaying a committed native command recovers that exact receipt.
+    const response = await issued, request = response.request(), command = request.postDataJSON();
+    const key = request.headers()['idempotency-key']!;
+    expect(await call(second, operation, { ...command, price: { ...command.price, entryId: randomUUID(), unitPriceMinor: price + 100 } }, key))
+      .toEqual({ ok: true, replayed: true, value: { outcome: 'replayed', receipt: (await response.json()).value.receipt } });
     expect(await current()).toMatchObject({ ok: true, value: { head: { revision: 2 },
       observations: [{ sku, variantId, state: 'active' }] } });
     expect(await quote()).toMatchObject({ ok: true, value: { currency: config.market.currency, subtotalMinor: price,
@@ -401,7 +428,8 @@ test('releases, prices and activates a saved SKU from the operator panel', async
 
 test('publishes and recovers an installed catalogue issue under human authority', async ({ page, browser }) => {
   const operation = 'operator.catalogPublication', drafts = 'operator.catalogDrafts', locale = market.defaultLocale;
-  const config = configurations[material.id]!, draftId = randomUUID(), missingListId = randomUUID();
+  // The native draft grammar permits lowercase GUIDs with a non-RFC version nibble.
+  const config = configurations[material.id]!, draftId = '11111111-1111-0111-8111-111111111111', missingListId = randomUUID();
   const priceListId = buildDemoSeed(config).priceLists[0]!.id;
   const principal = await portalOperator(page, locale);
   const email = (await owner.query('SELECT email FROM public.platform_human_principals WHERE principal_id=$1', [principal])).rows[0].email;
@@ -521,11 +549,13 @@ test('publishes and reads two governed sizes under human authority', async ({ pa
   const example = await call(page, drafts, { action: 'example' });
   expect(example).toMatchObject({ ok: true, value: { schemaVersion: 3, product: { type: { key: 'starter:item' } } } });
   const type = example.value.product.type, title = 'Two sizes';
-  const { release } = buildCatalogReleaseDraftV3({ namespace: 'starter', type, slug: 'two-sizes', name: title, presentation: { title },
+  const { release, activation } = buildCatalogReleaseDraftV3({ namespace: 'starter', type, slug: 'two-sizes', name: title, presentation: { title },
     skus: ['small', 'large'].map((size, index) => ({
       code: `STARTER-${size.toUpperCase()}`, title: size, primary: index === 0, attributes: { size },
       options: { size: { kind: 'choice', value: size } },
       netContent: { dimension: 'mass', unit: 'openlup:g', unscaled: index === 0 ? '100' : '200', scale: 0 },
+      grossMass: { dimension: 'mass', unit: 'openlup:g', unscaled: index === 0 ? '120' : '220', scale: 0 },
+      logisticsRef: 'fixture:logistics/' + size,
       identifiers: [{ scheme: 'gs1:gtin', issuer: 'starter:example', value: catalogInternalGtin(461 + index), packagingLevel: 'unit' }],
       sell: { oneTime: true, subscription: false },
     })),
@@ -594,6 +624,29 @@ test('publishes and reads two governed sizes under human authority', async ({ pa
     .toMatchObject({ ok: true, value: { record: { revision: 3, status: 'open' } } });
   expect(await call(page, drafts, abandon, abandonKey))
     .toMatchObject({ ok: true, replayed: true, value: { record: { revision: 2, status: 'abandoned' } } });
+
+  // The full editor can supply logistics on activation and approve both sizes together.
+  const target = await call(page, publication, { action: 'price-target' });
+  expect(target.ok).toBe(true);
+  for (const sku of payload.skus) expect(await call(page, publication, { action: 'price-apply', variantId: sku.id,
+    priceListId: target.value.priceListId, policyRevisionId: target.value.policy.revisionId, unitPriceMinor: 2400 }))
+    .toMatchObject({ ok: true, value: { outcome: 'committed' } });
+  const active: CatalogDraftPayloadV4 = { ...activation.payload, schemaVersion: 4, publication: { ...activation.payload.publication,
+    operations: activation.payload.publication.operations.map(operation =>
+      operation.op === 'set_product_status' ? { op: 'set_product_lifecycle', productSlug: operation.productSlug, expectedState: 'draft', state: 'active', children: [] }
+        : operation.op === 'set_sku_status' ? { op: 'set_sku_lifecycle', skuCode: operation.skuCode, expectedState: 'draft', state: 'active' } : operation),
+  } };
+  expect(await call(page, drafts, { action: 'revise', draftId, expectedRevision: 3, payload: active }))
+    .toMatchObject({ ok: true, value: { record: { revision: 4 } } });
+  const next = await call(page, drafts, { action: 'prepare', draftId, expectedRevision: 4, expectedHead: receipt.head });
+  expect(next).toMatchObject({ ok: true, value: { preparation: { postStateDigest: digest } } });
+  const subject = { productId, candidateRef: next.value.candidateRef, candidateDigest: next.value.candidateDigest };
+  expect(await call(page, publication, { action: 'approve', ...subject, postStateDigest: next.value.preparation.postStateDigest }))
+    .toMatchObject({ ok: true, value: { outcome: 'committed' } });
+  expect(await call(page, publication, { action: 'publish', ...subject, expectedHead: receipt.head,
+    changes: payload.skus.map(sku => ({ variantId: sku.id, expectedRevision: 1, state: 'active' })) }))
+    .toMatchObject({ ok: true, value: { outcome: 'committed', receipt: { head: { revision: 2 },
+      changes: ordered.map(sku => ({ variantId: sku.id, state: 'active' })) } } });
 
   // The installed seed has a live product but no publication predecessor.
   const seeded = buildDemoSeed(configurations[material.id]!).skus[0]!, seedDraft = randomUUID();

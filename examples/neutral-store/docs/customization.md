@@ -1013,6 +1013,16 @@ does not prove a publish failed. For `head_conflict` or
 decision. For `expected_state_mismatch`, have the price owner verify the
 current entry and policy first.
 
+The host recognizes this activation from the saved product form. Before
+committing it checks the exact released SKU, the reviewed gross price and
+policy, and fresh stock available for new purchases. These checks do not
+reserve stock. Advanced drafts use their own publication workflow.
+
+When retrying a lost reply through the API, use the same administrator,
+publication key and request body. The price is a condition for issuing the
+activation. Changing only the price on a retry of an issued command returns
+the original receipt and leaves the price unchanged.
+
 ## Acquisition location choices
 
 `owned/acquisition-addresses.ts` supplies choice IDs, localized labels and

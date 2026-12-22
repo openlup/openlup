@@ -1531,22 +1531,34 @@ UUID for each new request unless retrying a command.
    `{action: "approve", productId, candidateRef, candidateDigest, postStateDigest}`
    to `operator.catalogPublication`. Use the product ID and digests from
    preparation. Keep the decision receipt.
-3. Send `{action: "publish", productId, candidateRef, candidateDigest, expectedHead, changes: []}`
-   to the same operation with a distinct publication key. Keep the request body
-   and its key until you have the publication receipt. **Load draft example**
-   returns the release payload, which publishes a draft SKU. The example omits
-   `grossMass` and `logisticsRef`, so its description needs both before you build
-   a product for activation. For a product you intend to activate, supply a valid
-   `grossMass` and a nonempty `logisticsRef` on each SKU in the original description
-   before building both artifacts. The [product authoring recipe](../extend/catalogue-extension.md#author-a-product)
-   shows how to publish the release, set prices, then prepare, approve and publish
-   the activation.
+3. Send the reviewed publication to `operator.catalogPublication` with a
+   distinct key. Keep the request body and its key until you have the receipt.
+   Choose the body that matches the saved draft.
+
+   - For a release without sale or an advanced draft, send
+     `{action: "publish", productId, candidateRef, candidateDigest, expectedHead, changes: []}`.
+     Advanced drafts can include lifecycle assertions in `changes`. **Load
+     draft example** returns a release payload that omits `grossMass` and
+     `logisticsRef`. Supply both for each SKU before building the release and
+     activation as shown in the [product authoring recipe](../extend/catalogue-extension.md#author-a-product).
+   - For an activation saved by the single-SKU product form, send
+     `{action: "publish", productId, candidateRef, candidateDigest, expectedHead, changes: [{variantId, expectedRevision, state: "active"}], price: {priceListId, policyRevisionId, entryId, unitPriceMinor}}`.
+     Use `{action: "exact", head: expectedHead, cursor: null}` to read the
+     released SKU's `reference.skuId` and `reference.revision` for `variantId`
+     and `expectedRevision`. Read `priceListId` and `policy.revisionId` with
+     `{action: "price-target"}`. Use the latter as `policyRevisionId`. Review
+     `priceSetup.current` from `{action: "price-preview", variantId, priceListId}`
+     for the entry ID and gross amount. Publication checks this price and
+     fresh positive stock before committing. A refusal leaves the SKU off sale.
 4. If the response is lost, sign in and send
    `{action: "receipt", productId, commandKey}` with the original publication
    key in the body. Use a fresh transport header for the lookup. The authorized
    result is `found` with the full receipt or `absent`. Retry with the same
    issuing administrator, original publish body and original header key. A
    committed command returns the same receipt with `replayed: true`.
+   The starter checks `price` only when issuing the activation. It is outside
+   the native command fingerprint. Changing only that field on a replay
+   returns the original receipt and cannot change the price.
 5. Use `{action: "current", productId}` to read the current head. Send
    `{action: "exact", head, cursor: null}` with the receipt's head to get the
    product and SKU facts as issued. The example uses schema version 2.

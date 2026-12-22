@@ -72,10 +72,8 @@ const only = (payload: Record<string, unknown>, keys: string[]) =>
 type PublicationLane = PostgresRoleFreeTransactionLane<PgQueryExecutor>;
 type OperatorTransaction = <T>(actorId: string, work: (db: PgQueryExecutor) => Promise<T>) => Promise<T>;
 
-async function effectivePriceTarget(lane: PublicationLane, marketCurrency: string) {
-  const { rows: [target, overlapping] } = await lane.run(async db => {
-    await db.query('SET TRANSACTION READ ONLY');
-    return db.query(`WITH list AS (
+async function effectivePriceTarget(db: PgQueryExecutor, marketCurrency: string) {
+  const { rows: [target, overlapping] } = await db.query(`WITH list AS (
       SELECT id, region_code, currency, amount_basis FROM public.price_lists
       WHERE region_code=public.catalog_price_setup_region_code() AND currency=public.catalog_price_setup_settlement_currency()
         AND status='active' AND valid_from<=statement_timestamp() AND (valid_to IS NULL OR valid_to>statement_timestamp())
@@ -91,7 +89,6 @@ async function effectivePriceTarget(lane: PublicationLane, marketCurrency: strin
       WHERE (p.price_list_id,p.region_code,p.currency)=(l.id,l.region_code,l.currency) AND p.channel='D2C'
         AND p.effective_from<=statement_timestamp() AND (p.effective_to IS NULL OR p.effective_to>statement_timestamp())
     ) p`);
-  });
   if (overlapping) return refused('active_price_list_ambiguous');
   const priceListId = catalogueSchemas.publicationProductId.safeParse(target?.priceListId).data;
   if (!priceListId || typeof target?.currency !== 'string') return refused('price_list_not_active');
@@ -102,13 +99,42 @@ async function effectivePriceTarget(lane: PublicationLane, marketCurrency: strin
   return { ok: true as const, priceListId, currency: target.currency, policy: policies[0]! };
 }
 
+type PublishInput = Extract<z.output<typeof catalogueSchemas.publishInput>, { action: 'publish' }>;
+
+async function activationRefusal(stock: PgQueryExecutor, db: PgQueryExecutor, context: ActionContext,
+  sku: string, variantId: string, price: NonNullable<PublishInput['price']>) {
+  const sourceKey = `starter-demo:${context.config.id}`;
+  // Never wait on a warehouse writer while the other transaction holds catalogue locks.
+  const locked = await stock.query(`SELECT sku FROM public.fulfillment_stock_current
+    WHERE source_key=$1 AND sku=$2 FOR SHARE NOWAIT`, [sourceKey, sku]);
+  if (!locked.rows.length) return refused('operator_stock_unavailable');
+  const { rows: [entry, duplicate] } = await db.query(`SELECT locked.*, EXISTS (
+    SELECT 1 FROM public.price_entries WHERE variant_id=$1 AND price_list_id=$2
+      AND mode='one_time' AND min_qty=1 AND active AND valid_from>statement_timestamp()
+      AND (valid_to IS NULL OR valid_to>statement_timestamp())) AS pending
+    FROM public.catalog_publication_lock_effective_base_price($1,$2) locked`, [variantId, price.priceListId]);
+  if (duplicate || entry?.pending !== false || entry.id !== price.entryId || entry.unit_price_minor !== price.unitPriceMinor)
+    return refused('expected_state_mismatch');
+  const availability = await createPostgresStockAvailability(stock, { sourceKey, now: () => new Date().toISOString() }).readInstalled([sku]);
+  const row = availability.get(sku);
+  if (!row || row.catalogSkuId !== variantId || row.source === 'missing' || row.stale || (row.availableForNewPurchases ?? 0) <= 0)
+    return refused('operator_stock_unavailable');
+  const target = await effectivePriceTarget(db, context.config.market.currency);
+  if (!target.ok) return target;
+  if (target.priceListId !== price.priceListId || target.policy.revisionId !== price.policyRevisionId)
+    return refused('expected_state_mismatch');
+}
+
 async function cataloguePrice(payload: Record<string, unknown>, context: ActionContext, actorId: string,
   lane: PublicationLane, asOperator?: OperatorTransaction): Promise<Awaited<ReturnType<ActionBinding>>> {
   const parsed = catalogueSchemas.priceAction.safeParse(payload);
   if (!parsed.success) return refused('starter_input_invalid');
   if (!asOperator) return refused('host_binding_required');
   const input = parsed.data;
-  const target = await effectivePriceTarget(lane, context.config.market.currency);
+  const target = await lane.run(async db => {
+    await db.query('SET TRANSACTION READ ONLY');
+    return effectivePriceTarget(db, context.config.market.currency);
+  });
   if (!target.ok) return target;
   const { priceListId, currency, policy } = target;
   if (input.action === 'price-target') return success({ actorId, priceListId, currency, policy });
@@ -175,7 +201,7 @@ export function composeOperatorCapabilities(input: {
   executor: PgQueryExecutor; connectionString: string; publication?: PublicationLane | undefined;
   customerSupportPool?: Pool;
   asOperator?: OperatorTransaction;
-  watchdogEvidence?: PostgresRoleFreeTransactionLane<PgQueryExecutor> | undefined;
+  runtimeLane?: PublicationLane | undefined;
 }):
 Pick<ApplicationBindings, 'actions' | 'close'> {
   const catalogue = starterCatalogue();
@@ -201,10 +227,11 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
   const authorizeHuman = async ({ actor }: ActionContext) => actor.operatorRef && actor.sessionToken
     ? { ok: true as const, userId: actor.operatorRef, role: 'admin', isMachineActor: false } : { ok: false as const };
   const publicationLane = input.publication;
-  const commands = publicationLane && createPostgresCatalogPublicationCommands({
-    catalogPublicationOwner: publicationLane, authorizeHuman, registry: catalogue.registry,
+  const commandsFor = (catalogPublicationOwner: Pick<PublicationLane, 'run'>) => createPostgresCatalogPublicationCommands({
+    catalogPublicationOwner, authorizeHuman, registry: catalogue.registry,
     verifyMedia: (_db, claim) => verifyStarterMedia(claim),
   });
+  const commands = publicationLane && commandsFor(publicationLane);
   const publication = input.publication && createPostgresCatalogPublicationReads({ transactions: input.publication, authorizeHuman });
   const filterFailedJobs = catalogueFailedJobFilter();
   if (publicationLane) actions['catalogue.demoTarget'] = (payload, context) => {
@@ -224,14 +251,13 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
     if (payload.action === 'approve' || payload.action === 'publish') {
       const { locale: _locale, ...command } = payload;
       if (Object.hasOwn(command, 'commandKey')) return refused('starter_input_invalid');
-      const capability = await commands.authorize(context);
-      if (!capability) return refused('operator_required');
       const parsed = catalogueSchemas.publishInput.safeParse(payload);
       if (!parsed.success) return invalidPublicationQuery();
       const { locale: _requestLocale, ...raw } = parsed.data;
+      let publisher = commands;
+      let activationFailure: ReturnType<typeof refused> | undefined;
       const preparePublish = async (candidate: Extract<typeof raw, { action: 'publish' }>) => {
         const { price, ...request } = candidate;
-        const active = request.changes.filter(change => change.state === 'active');
         // A previous publication owns its result even if the price or stock changed since.
         const reader = await publication.authorize(context);
         if (!reader) return refused('operator_required');
@@ -239,49 +265,52 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
         if ('reason' in receipt) return publicationRefused(receipt);
         if (receipt.outcome === 'found') return request;
         if (!request.expectedHead) return price ? refused('head_conflict') : request;
-        // Native changes are assertions, not a complete list of effects. Check the
-        // saved candidate before letting a missing assertion skip activation checks.
-        const ref = /^v1:([^@]+)@(\d+)\//u.exec(request.candidateRef);
-        if (!ref || !uuid(ref[1])) return refused('starter_input_invalid');
-        const saved = await drafts.get({ draftId: ref[1], revision: Number(ref[2]) }, context);
+        // The saved payload determines the workflow. Native changes are optional assertions.
+        const ref = /^v1:([^@]+)@([1-9][0-9]*)\//u.exec(request.candidateRef);
+        const draftId = catalogueSchemas.publicationProductId.safeParse(ref?.[1]).data;
+        if (!ref || !draftId) return refused('starter_input_invalid');
+        const saved = await drafts.get({ draftId, revision: Number(ref[2]) }, context);
         if ('reason' in saved) return publicationRefused(saved);
-        const draft = saved.record?.payload;
-        if (!draft) return refused('draft_not_found');
-        if (draft.schemaVersion !== 4) return price ? refused('starter_input_invalid') : request;
-        const activated = draft.publication.operations.flatMap(op =>
-          op.op === 'set_sku_lifecycle' && op.state === 'active' ? [op.skuCode] : []);
-        if (!activated.length && !active.length) return price ? refused('starter_input_invalid') : request;
-        if (activated.length !== 1 || active.length !== 1 || !price || context.config.purchase.taxBasis === 'tax_exclusive')
+        if (!saved.record) return refused('draft_not_found');
+        const definition = catalogue.registry.resolve(saved.record.payload.product.type);
+        const form = definition && readProductForm(definition, saved.record);
+        if (!form?.ok || form.value.saved?.stage !== 'activate')
+          return price ? refused('starter_input_invalid') : request;
+        const [change] = request.changes;
+        if (request.changes.length !== 1 || change?.state !== 'active' || !price || context.config.purchase.taxBasis === 'tax_exclusive')
           return refused('starter_catalogue_review_required');
         const exact = await publication.readbackV3(request.expectedHead, null);
         if ('reason' in exact) return publicationRefused(exact);
-        const { variantId, expectedRevision } = active[0]!;
-        const sku = exact.items.find(item => item.reference.skuId === variantId);
-        if (exact.product.id !== request.productId || sku?.reference.revision !== expectedRevision || sku.facts.code !== activated[0] || !sku.facts.logisticsRef)
+        const { variantId, expectedRevision } = change;
+        const { fields, revision } = form.value.saved;
+        const sku = exact.items[0];
+        if (exact.product.id !== request.productId || exact.product.source.draftId !== draftId
+          || exact.product.source.revision !== revision - 1 || exact.items.length !== 1 || sku?.reference.skuId !== variantId
+          || sku.reference.revision !== expectedRevision || sku.facts.code !== fields.sku || sku.facts.logisticsRef !== fields.logisticsRef)
           return refused('starter_catalogue_mapping_required');
-        const code = sku.facts.code;
-        const sourceKey = `starter-demo:${context.config.id}`;
-        const availability = await createPostgresStockAvailability(input.executor, { sourceKey, now: () => new Date().toISOString() }).readInstalled([code]);
-        const row = availability.get(code);
-        if (!row || row.source === 'missing' || row.stale || (row.availableForNewPurchases ?? 0) <= 0)
-          return refused('operator_stock_unavailable');
-        const current = await cataloguePrice({ action: 'price-preview', priceListId: price.priceListId, variantId },
-          context, human.userId, publicationLane, input.asOperator);
-        if (!current.ok) return current;
-        const preview = catalogueSchemas.publicationResult.safeParse(current.value).data;
-        if (!preview || !('priceSetup' in preview) || !preview.listEffective || preview.priceSetup.hasPending
-          || preview.priceSetup.currentCount !== 1 || preview.priceSetup.current?.entryId !== price.entryId
-          || preview.priceSetup.current.unitPriceMinor !== price.unitPriceMinor
-          || preview.priceSetup.subscription.kind !== 'derived' || preview.priceSetup.subscription.revisionId !== price.policyRevisionId)
-          return refused('expected_state_mismatch');
+        const runtime = input.runtimeLane;
+        if (!runtime) return refused('host_binding_required');
+        // Only the runtime can lock stock. Hold that row through the inner publication
+        // commit. Native issuance already holds the price context and candidate locks.
+        publisher = commandsFor({ run: work => runtime.run(stock => publicationLane.run(async db => {
+          const result = await work(db);
+          if (isRecord(result) && result.outcome === 'replayed') return result;
+          activationFailure = await activationRefusal(stock, db, context, fields.sku, variantId, price);
+          // Throw before the lane commits so the projection and receipt roll back together.
+          if (activationFailure) throw new Error(activationFailure.code);
+          return result;
+        })) });
         return request;
       };
       const request = raw.action === 'approve' ? raw : await preparePublish(raw);
       if ('ok' in request) return request;
-      const result = await commands.execute({ ...request, commandKey: context.commandKey } satisfies CatalogPublicationCommand, capability);
+      const capability = await publisher.authorize(context);
+      if (!capability) return refused('operator_required');
+      const result = await publisher.execute({ ...request, commandKey: context.commandKey } satisfies CatalogPublicationCommand, capability);
+      if (activationFailure) return activationFailure;
       if ('reason' in result) return publicationRefused(result, request.action === 'publish'
-        && result.reason === 'publication_price_readiness' && result.subject === 'promotion_watchdog_not_ready' && input.watchdogEvidence
-        ? await watchdogFailureEvidence(input.watchdogEvidence, filterFailedJobs) : undefined);
+        && result.reason === 'publication_price_readiness' && result.subject === 'promotion_watchdog_not_ready' && input.runtimeLane
+        ? await watchdogFailureEvidence(input.runtimeLane, filterFailedJobs) : undefined);
       return { ...success(result), ...(result.outcome === 'replayed' ? { replayed: true } : {}) };
     }
     const parsed = catalogueSchemas.publicationReadRequest.safeParse(payload);
