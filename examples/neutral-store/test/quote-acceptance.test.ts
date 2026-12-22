@@ -206,7 +206,7 @@ function headless(t: TestContext, overrides: Partial<Parameters<typeof createChe
     currency: config.market.currency, bindCheckoutScope: true, requireDisclosure: false, revalidateOneTime: false,
     disclosure, isQuote: isOfferQuoteView, isActive: () => true,
     validate: input => new Promise(resolve => requests.push({ input, resolve })),
-    render: view => { views.push(view); }, onStateChange: state => { states.push(state); }, onClear() {},
+    render: view => { views.push(view); }, onStateChange: state => { states.push(state); }, onClear() {}, onWithdraw() {},
     ...overrides,
   });
   const reply = (index: number, value: unknown) => requests[index]!.resolve({ ok: true, value });
@@ -229,6 +229,36 @@ function headless(t: TestContext, overrides: Partial<Parameters<typeof createChe
 }
 
 const input = { email: '  buyer@example.test ', termsAccepted: true, locale: config.market.defaultLocale };
+
+test('an edit withdraws prior consent but keeps a tick given while the unchanged terms are still shown', async t => {
+  const { review, reply, present, accept, states } = headless(t);
+  const loaded = review.refresh(input);
+  reply(0, quote);
+  assert.equal(await loaded, true);
+  const revision = accept();
+  const edited = review.refresh({ ...input, city: 'Other City' });
+  assert.equal(states.at(-1)?.consentChecked, false);
+  review.setConsent(revision, true);
+  reply(1, equal);
+  assert.equal(await edited, true);
+  assert.equal(present(), revision);
+  assert.equal(states.at(-1)?.consentChecked, true);
+  assert.equal(states.at(-1)?.quoteRendered, true);
+});
+
+test('a tick given during an edit does not survive terms that changed', async t => {
+  const { review, reply, ready, present, states } = headless(t);
+  const loaded = review.refresh(input);
+  reply(0, quote);
+  assert.equal(await loaded, true);
+  const revision = present();
+  const edited = review.refresh({ ...input, city: 'Other City' });
+  review.setConsent(revision, true);
+  reply(1, { ...quote, secondTotalMinor: 100 });
+  assert.equal(await edited, true);
+  assert.notEqual(ready().revision, revision);
+  assert.equal(states.at(-1)?.consentChecked, false);
+});
 
 test('a change to regular terms alone invalidates consent and an incomplete or inconsistent notice cannot be accepted', async t => {
   const { review, reply, disclosure, accept, states, views } = headless(t, { requireDisclosure: true });
