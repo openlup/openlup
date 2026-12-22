@@ -83,6 +83,27 @@ function invalidMount(explanation: string, fix: string, subject?: string, cause?
   return mountRefusal('starter_store_mount_invalid', subject, { cause: explanation, fix }, cause);
 }
 
+const unusedSeams = {
+  fulfillment: { option: 'providerBindings.fulfillmentAdapters', file: 'owned/fulfillment-adapter.ts', effect: 'no shipment would reach the provider' },
+  email: { option: 'providerBindings.emailTransport', file: 'owned/email-transport.ts', effect: 'no order or account email would reach the provider' },
+  invoicing: { option: 'providerBindings.invoiceProvider', file: 'owned/invoice-provider.ts', effect: 'no invoice would reach the provider' },
+};
+
+/** This host has no consumer for these seams. Accepting an adapter would look like a working integration. */
+export function refuseUnusedProviderSeams(
+  seams: Partial<Record<keyof typeof unusedSeams, { readonly mode: 'sandbox' | 'provider' } | undefined>>,
+) {
+  for (const seam of ['fulfillment', 'email', 'invoicing'] as const) {
+    if (seams[seam]?.mode !== 'provider') continue;
+    const { option, file, effect } = unusedSeams[seam];
+    const fix = `Remove the ${seam} provider from ${option} and ${file}. To use its adapter now, call it from your own storeOperations or storeJobs in ${storeMountPath}.`;
+    throw starterDiagnostic('starter_provider_seam_unused', new Error(`starter_provider_seam_unused: ${seam}\n`
+      + `Observed: A provider is mounted for the ${seam} seam.\n`
+      + `Cause: The starter host does not call this seam yet, so ${effect}.\n`
+      + `Fix: ${fix}\nRecheck: Run \`npm start\`.`), { path: storeMountPath, subject: option, fix });
+  }
+}
+
 const webhookPathPattern = /^\/api\/webhooks\/[a-z0-9][a-z0-9_-]*$/u;
 
 export interface ProviderWebhookRoute {

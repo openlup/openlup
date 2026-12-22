@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { createInMemoryEmailTransport } from '@openlup/platform/communications';
 import { pathToFileURL } from 'node:url';
 import { pendingBindings } from '../host/bindings.ts';
 import { readHostPolicy } from '../host/content-policy.ts';
@@ -318,4 +319,22 @@ test('storeJobs optional mount serves authenticated /api/cron routes, refuses in
   }));
   assert.equal(input.composition.projection.storeId, 'slot-cron-store');
   assert.equal(input.runnerMode, 'http-cron');
+});
+
+test('a provider on a seam this host never calls stops startup and names the seam', async () => {
+  const { composeNativeBindings } = await import('../host/native-composition.ts');
+  const unreachable = 'postgresql://starter_runtime@127.0.0.1:1/unused';
+  const invoice = async () => { throw new Error('must not run'); };
+  for (const [seam, options] of [
+    ['fulfillment', { fulfillmentAdapters: [{ capabilities: { providerRef: 'fixture-carrier', role: 'warehouse', operations: {} } }] }],
+    ['email', { emailTransport: createInMemoryEmailTransport() }],
+    ['invoicing', { invoiceProvider: { issue: invoice, correct: invoice, void: invoice, read: invoice } }],
+  ] as const) {
+    await assert.rejects(composeNativeBindings(unreachable, undefined as never, config, undefined, undefined, options as never), error => {
+      assert.equal(starterDiagnosticCode(error), 'starter_provider_seam_unused');
+      assert.match(String(error), new RegExp(`starter_provider_seam_unused: ${seam}\\n`, 'u'));
+      assert.match(String(error), /Fix: Remove the .+ from providerBindings\..+ and owned\/.+\.ts\./u);
+      return true;
+    });
+  }
 });

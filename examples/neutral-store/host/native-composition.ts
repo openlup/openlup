@@ -82,6 +82,7 @@ import { accountPolicyForMarket, portalResponder, composePortalCapabilities, com
 import { composeExistingCapabilities } from './e-composition.ts';
 import { composeSubscriptionEditors, readEditorSubscriptions } from './subscription-editors.ts';
 import { composeCatalogueStorefront } from './catalogue-storefront.ts';
+import { refuseUnusedProviderSeams } from './store-operations.ts';
 import { resolveBundleCards } from './bundle-cards.ts';
 import { catalogueWatchdogPrincipalId, startCatalogueReadinessJobs } from './catalogue-readiness-jobs.ts';
 import { operatorOrderInput } from '../shared/operator-operation-schemas.ts';
@@ -395,6 +396,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       };
     }).createOwnedInvoiceProvider?.(options?.invoiceProvider ? { provider: options.invoiceProvider } : {})
     : undefined;
+  refuseUnusedProviderSeams({ fulfillment: ownedFulfillmentComposition, email: ownedEmailComposition, invoicing: ownedInvoiceComposition });
   const pool = new pg.Pool({ connectionString, max: 4 });
   const publication = publicationPassword === undefined ? undefined : (() => {
     const url = new URL(connectionString);
