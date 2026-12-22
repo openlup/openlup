@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { timingSafeEqualString } from "../../_internal/timingSafeEqual.js";
+import { readProviderSettings } from "../../_internal/providerSettings.js";
 import { createGuardedEmailTransport, type EmailEgressPolicy, type EmailEgressContext } from "../emailEgress.js";
 import type { EmailMessage, EmailSendResult, EmailTransport } from "../emailTransport.js";
 import { processEmailObservation, type EmailObservationPort } from "../emailObservation.js";
@@ -16,6 +17,41 @@ export function createResendTransport(input: {
     policy: input.policy,
     send: (message, context) => postResendEmail(message, context, input.environmentTagName, input.fetch ?? fetch),
   });
+}
+
+const mailbox = (value: string) => /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/iu.test(value);
+const mailboxCause = "Test mode sends real email, so it needs one plain address here.";
+
+/**
+ * Ready sender for a store's test mode. It reaches one approved mailbox and nobody else.
+ * Construction sends nothing. In test mode it throws `provider_settings_invalid` with every wrong setting.
+ */
+export function createTestEmailSender(input: { settings: Readonly<Record<string, string | undefined>>; fetch?: typeof fetch }): {
+  readonly providerKind: string;
+  sendTest(message: EmailMessage, decision: Readonly<EmailEgressContext>): Promise<EmailSendResult>;
+} {
+  const { OPENLUP_EMAIL_MODE: mode } = readProviderSettings(input.settings, {
+    OPENLUP_EMAIL_MODE: { optional: true, valid: value => ["capture", "disabled", "test"].includes(value),
+      cause: "The sender does not know this delivery mode.", fix: "Use capture, disabled or test, or remove the setting to capture mail." },
+  });
+  const approved = mode !== "test" ? null : readProviderSettings(input.settings, {
+    OPENLUP_EMAIL_FROM: { valid: mailbox, cause: mailboxCause, fix: "Set the sender address that your provider account has verified." },
+    OPENLUP_EMAIL_TEST_RECIPIENT: { valid: mailbox, cause: mailboxCause, fix: "Set the one mailbox that may receive test mail." },
+    OPENLUP_EMAIL_API_KEY: { valid: value => /^re_[A-Za-z0-9_]+$/u.test(value.trim()),
+      cause: "Test mode needs an API key of this email provider.", fix: "Set the key from your provider account through your secret store." },
+  }).OPENLUP_EMAIL_TEST_RECIPIENT;
+  return {
+    providerKind: "resend",
+    async sendTest(message, decision) {
+      const permitted = approved !== null && decision.mode === "sandbox_direct" && decision.environmentTag === "non_production"
+        && [message.to, decision.recipient, decision.intendedRecipient].every(recipient => recipient === approved);
+      return createResendTransport({
+        policy: () => permitted ? decision : { mode: "blocked", reason: "test_recipient_refused" },
+        environmentTagName: "openlup_environment",
+        ...(input.fetch ? { fetch: input.fetch } : {}),
+      }).send(message);
+    },
+  };
 }
 
 const RESEND_ENDPOINT = "https://api.resend.com/emails";

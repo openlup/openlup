@@ -608,6 +608,13 @@ to verify that denied requests never reach your sender. Do not substitute an
 existing transport with its own policy. It could redirect mail before the host
 can check the result.
 
+`@openlup/platform/communications/resend` supplies a ready sender. Import
+`createTestEmailSender` there and use
+`createTestEmailSender({ settings: process.env })` as that default instead of
+writing your own. It sends only to the address in
+`OPENLUP_EMAIL_TEST_RECIPIENT`. The entry is experimental, supports test mode
+only and has not been qualified against a real provider account.
+
 A configured adapter can send real email to the approved address. Other addresses
 are refused. There is no forwarding or production mode. Missing configuration
 in test mode or an unrecognized mode pauses the email workers before claiming work.

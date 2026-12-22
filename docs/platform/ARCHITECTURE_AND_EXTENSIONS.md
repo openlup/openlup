@@ -303,6 +303,7 @@ A provider recipe is a self-contained, source-owned provider integration. Adopte
 ### Recipe placement
 
 - All new provider integrations are authored as provider recipes in the dedicated public catalog repository [`openlup/recipes`](https://github.com/openlup/recipes) (`<domain>/<provider>/`, or `multi/<provider>/` for multi-domain providers). No new vendor-specific subpath is added to `@openlup/platform` or `@openlup/core` without a topology trigger under the [package placement decision](#package-placement-decision-canonical); the existing opt-in reference adapters remain contract witnesses.
+- The existing opt-in email subpath may also ship a ready test-mode sender, so that a store owns its settings and not a copy of the sending code. It adds no package, public subpath or vendor SDK. Every other provider stays a recipe.
 - The former monorepo incubator under `recipes/` is retired in favor of `openlup/recipes`; `recipes/README.md` redirects contributors and agents to `https://github.com/openlup/recipes` and `openlup recipe list --registry official`.
 
 ### Recipe dependency and isolation rules

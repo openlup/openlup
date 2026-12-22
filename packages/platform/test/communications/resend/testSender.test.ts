@@ -1,0 +1,84 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { describe, expect, it, vi } from "vitest";
+import { createGuardedEmailTransport, type EmailEgressContext } from "@openlup/platform/communications";
+import { createTestEmailSender } from "@openlup/platform/communications/resend";
+
+const approved = "tester@example.test";
+const key = ["re", "synthetic", "key"].join("_");
+const settings = { OPENLUP_EMAIL_MODE: "test", OPENLUP_EMAIL_FROM: "store@example.test", OPENLUP_EMAIL_TEST_RECIPIENT: approved, OPENLUP_EMAIL_API_KEY: key };
+const message = { from: "store@example.test", to: approved, subject: "Order received", html: "<p>Thanks</p>", text: "Thanks", idempotencyKey: "store-email:1" };
+const decision: EmailEgressContext = { mode: "sandbox_direct", environmentTag: "non_production", intendedRecipient: approved,
+  recipient: approved, credential: key, reason: "store_test_recipient" };
+const accepted = () => vi.fn<typeof fetch>(async () => Response.json({ id: "msg_1" }));
+const refusal = (change: Record<string, string | undefined>) => {
+  try { createTestEmailSender({ settings: { ...settings, ...change } }); } catch (error) { return error as Error & Record<string, unknown>; }
+  throw new Error("expected a refusal");
+};
+
+describe("the ready test sender", () => {
+  it("sends the approved message once with the host's credential and message key", async () => {
+    const request = accepted();
+    const sender = createTestEmailSender({ settings, fetch: request });
+    expect(request).not.toHaveBeenCalled();
+    const result = await sender.sendTest(message, decision);
+    expect(result.outcome).toMatchObject({ ok: true, httpStatus: 200, egressMode: "sandbox_direct" });
+    expect(request).toHaveBeenCalledOnce();
+    const [, init] = request.mock.calls[0]!;
+    expect(new Headers(init!.headers).get("authorization")).toBe(`Bearer ${key}`);
+    expect(new Headers(init!.headers).get("idempotency-key")).toBe(message.idempotencyKey);
+    expect(JSON.parse(String(init!.body))).toMatchObject({ to: [approved], from: message.from, tags: [{ name: "openlup_environment", value: "non_production" }] });
+  });
+
+  it.each([
+    ["another message address", { to: "buyer@example.test" }, {}],
+    ["another recipient", {}, { recipient: "buyer@example.test" }],
+    ["another intended recipient", {}, { intendedRecipient: "buyer@example.test" }],
+    ["every address changed together", { to: "buyer@example.test" }, { recipient: "buyer@example.test", intendedRecipient: "buyer@example.test" }],
+    ["a production decision", {}, { mode: "production", environmentTag: "production" }],
+    ["a sink decision", {}, { mode: "sandbox_sink" }],
+    ["a production tag", {}, { environmentTag: "production" }],
+    ["two addresses in one", { to: `${approved},buyer@example.test` }, {}],
+  ] as const)("makes no request for %s", async (_name, changedMessage, changedDecision) => {
+    const request = accepted();
+    const result = await createTestEmailSender({ settings, fetch: request })
+      .sendTest({ ...message, ...changedMessage }, { ...decision, ...changedDecision } as EmailEgressContext);
+    expect(result.outcome.ok).toBe(false);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, "capture", "disabled"])("needs no credential and sends nothing in %s mode", async mode => {
+    const request = accepted();
+    const sender = createTestEmailSender({ settings: { OPENLUP_EMAIL_MODE: mode }, fetch: request });
+    expect((await sender.sendTest(message, decision)).outcome.ok).toBe(false);
+    const full = createTestEmailSender({ settings: { ...settings, OPENLUP_EMAIL_MODE: mode }, fetch: request });
+    expect((await full.sendTest(message, decision)).outcome.ok).toBe(false);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("reports every wrong setting together and no value", () => {
+    const wrong = { OPENLUP_EMAIL_FROM: "Store <store@example.test>", OPENLUP_EMAIL_TEST_RECIPIENT: `${approved},b@example.test`, OPENLUP_EMAIL_API_KEY: "other provider key" };
+    const malformed = refusal(wrong);
+    expect(malformed).toMatchObject({ code: "provider_settings_invalid", problems: Object.keys(wrong).map(setting => ({ setting, observed: "malformed" })) });
+    for (const value of Object.values(wrong)) {
+      expect(JSON.stringify([malformed.message, malformed.problems])).not.toContain(value);
+    }
+    const missing = refusal({ OPENLUP_EMAIL_FROM: undefined, OPENLUP_EMAIL_TEST_RECIPIENT: "", OPENLUP_EMAIL_API_KEY: undefined });
+    expect(missing.problems).toMatchObject(Object.keys(wrong).map(setting => ({ setting, observed: "missing" })));
+    expect(missing.message).toMatch(/Cause: .+\nFix: .+\nRecheck: /su);
+    expect(refusal({ OPENLUP_EMAIL_MODE: "tset" }).problems).toMatchObject([{ setting: "OPENLUP_EMAIL_MODE", observed: "malformed" }]);
+  });
+
+  it("passes the store's own policy and reports a dropped reply as unknown, never as accepted", async () => {
+    let requests = 0;
+    const server = createServer((incoming, response) => { requests += 1; incoming.resume(); incoming.on("end", () => response.destroy()); });
+    await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const sender = createTestEmailSender({ settings, fetch: (_url, init) => fetch(`http://127.0.0.1:${port}`, init) });
+      const transport = createGuardedEmailTransport({ providerKind: sender.providerKind, policy: () => decision, send: sender.sendTest });
+      expect((await transport.send(message)).outcome).toMatchObject({ ok: false, httpStatus: 0 });
+      expect(requests).toBe(1);
+    } finally { await new Promise(done => server.close(done)); }
+  });
+});
