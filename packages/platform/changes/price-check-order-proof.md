@@ -4,17 +4,29 @@ audience: npm
 ---
 First prices, price changes and subscription price plans are blocked while a
 store order from the last 24 hours cannot be verified. The check now recognises
-more valid orders, so these no longer block a price by themselves:
+more orders. All of them need tax-inclusive prices and complete, matching
+payment records:
 
-- reviewed tax-inclusive one-time purchases made with purchase selection
-  version 2
-- new subscriptions without a welcome discount
-- one-time test payments confirmed by a signed provider event
-- paid tax-inclusive sandbox renewals, including a successful retry of the
-  same debt
-- settled partial or full refunds of a one-time test payment for one item
+- one-time purchases made with purchase selection version 2, without a discount
+  code
+- new subscriptions paid through the sandbox, without a first-subscription
+  offer, discount, box or purchase selection
+- one-time purchases in a provider's test mode, paid in one attempt and
+  confirmed by a signed event from a qualified test account
+- sandbox renewals on unchanged original terms without a discount, and the
+  first successful retry of the same debt
+- settled partial or full refunds of such a provider test payment, only for a
+  purchase selection version 2 order with one line and no box or discount
 
-Disputes, unsettled reversals and orders with missing evidence still block.
+These orders can still block a price until they are more than 24 hours old:
+
+- every order paid through a live provider. This check does not accept live
+  payments.
+- paid one-time orders with a discount code
+- subscriptions to a size for which you allowed subscriptions in the starter's
+  product panel
+- refunded orders outside the case above, disputes, unsettled reversals and
+  orders with missing evidence
 
 Migration: Apply these files in order, together with the updated checkout host:
 
@@ -25,8 +37,10 @@ Migration: Apply these files in order, together with the updated checkout host:
 - `20261219231821_recovered_price_guard.sql`
 - `20261219231822_refund_price_guard.sql`
 
-They replace check functions only and change no order, price or table. Version 2
-purchases and direct subscriptions placed before the host upgrade lack the
-evidence that the new checks read. They can block a price until they are more
-than 24 hours old. Do not edit order history or issue another refund to clear a
-block. Compare the original order and payment records, or wait and check again.
+They replace check functions, and `20261219231819` and
+`20261219231820` also add one function each.
+They change no order, price or table. Version 2 purchases and direct
+subscriptions placed before the host upgrade lack the evidence that the new
+checks read, so they can block a price for the same 24 hours. Do not edit order
+history or issue another refund to clear a block. Compare the original order and
+payment records, or wait and check again.

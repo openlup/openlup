@@ -14,15 +14,21 @@ Three optional host connections add actions. All are off by default:
 - `decideReturnStock` in `composeNativeBindings` records a stock decision for
   each received item. Your warehouse system must apply a repeated command once.
 - `returnRefunds: { pool, scope }` in `composeNativeBindings` lets staff request
-  the remaining refund for an approved and received return of the whole order.
-  It does not cover partial returns or renewals. The payment adapter must
-  support creating and observing refunds.
+  the refund for an approved full return. The return must be received, cover
+  every item of the order, and the order must have no earlier refund. It does
+  not cover renewals. The payment adapter must support creating and observing
+  refunds.
 - `extensions.retrieveLabel` in `mountAdminWorkspace` retrieves existing
   shipping labels. It must not create labels or dispatch parcels.
 
 Migration: No change is required to keep these actions off. If you already
-supply your own `issueReturnRefund`, the starter now calls it only for a full
-return of the whole order that was approved and received, and not for a renewal.
-Other requests, including any with an explicit amount, are refused with
-`return_refund_review_required`. Handle those refunds through your payment
-provider and finance process.
+supply your own `issueReturnRefund`, the starter now calls it only under the
+same conditions: an approved, received full return of the whole order, no
+earlier refund and no renewal. Other requests, including any with an explicit
+amount, are refused with `return_refund_review_required`. Handle those refunds
+through your payment provider and finance process.
+
+A repeated request after a lost reply is refused with the same code, unless your
+binding also sets `supportsReturnRefundReplay: true`. Set it only if your
+`issueReturnRefund` recognises the original return and answers a repeat with
+`replayed: true` without a second payment.

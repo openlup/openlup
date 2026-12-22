@@ -10,9 +10,19 @@ contact, once for that deadline. Only that contact can extend a deadline, and a
 reason is required.
 
 Migration: Apply `20261219231811_support_assignments.sql` before the updated
-host and care worker, including when you keep an external ticket system. The
-updated **Exceptions** list calls a function from this migration. Without it,
-case ownership is unknown and paging fails with `support_queue_unavailable`.
+host and care worker, including when you keep an external ticket system. Both
+call functions from this migration. Without it:
+
+- **Exceptions** shows up to 25 cases with unknown ownership. With more cases
+  the list does not open and returns `support_queue_unavailable`.
+- The care pass ends with `support_assignment_unavailable`, even when
+  `subscriptionCare.enabled` is `false`.
+
+The list has the same limit in a store with assignment enabled when the duty
+lead or the escalation contact is no longer an active administrator. Without an
+active escalation contact the care pass fails too. Without an active duty lead
+it leaves new cases unassigned. Before you remove either administrator, ask the
+database owner to update the roster row.
 
 The migration adds two tables, their functions and triggers on the payment
 event, shipment, accounting document, document request, document delivery and
@@ -21,6 +31,13 @@ in `public.support_assignment_roster`, the external ticket stays authoritative.
 
 To opt in, have the database owner add one roster row with your configuration
 ID, a duty lead (`lead_id`) and a different escalation contact
-(`supervisor_id`). Both must be active administrators.
-Schedule `./lifecycle care --configuration "$CONFIGURATION"` for that store.
-To change a shift, update that row. Do not delete and reinsert it.
+(`supervisor_id`). Both must be active administrators. Then schedule the care
+pass for that store. With Compose, run it in the application container:
+
+```sh
+docker compose --project-name "$PROJECT" exec -T application \
+  ./lifecycle care --configuration "$CONFIGURATION"
+```
+
+Outside the container, add `--database-url "$RUNTIME_URL"`. To change a shift,
+update the roster row. Do not delete and reinsert it.
