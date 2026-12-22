@@ -30,6 +30,8 @@ it("keeps released price and readiness responses byte-identical with the paired 
     const password = randomUUID(), url = new URL(owner.options.connectionString!);
     url.username = "openlup_catalog_publication";
     url.password = password;
+    const { rows: [{ rolpassword: priorPassword }] } = await owner.query<{ rolpassword: string | null }>(
+      "SELECT rolpassword FROM pg_catalog.pg_authid WHERE rolname='openlup_catalog_publication'");
     await owner.query(`ALTER ROLE openlup_catalog_publication PASSWORD '${password}'`);
     const publisher = new Pool({ connectionString: url.href });
     try {
@@ -156,7 +158,12 @@ ${aggregate}`);
       expect(await applyFreshV1(json({ ...JSON.parse(v1), commandKey: "fresh-released-core-price", unitPriceMinor: 170,
         expected: { entryId: operation.expected.entryId, unitPriceMinor: 160 } })))
         .toMatchObject({ outcome: "committed", receipt: { current: { unitPriceMinor: 170 } } });
-    } finally { await publisher.end(); }
+    } finally {
+      await publisher.end();
+      await owner.query(priorPassword === null
+        ? "ALTER ROLE openlup_catalog_publication PASSWORD NULL"
+        : `ALTER ROLE openlup_catalog_publication PASSWORD '${priorPassword.replaceAll("'", "''")}'`);
+    }
   });
 }, postgresSetupTimeoutMs);
 

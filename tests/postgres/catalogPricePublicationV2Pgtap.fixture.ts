@@ -2,13 +2,13 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseError, Pool, type PoolClient } from "pg";
-import { expect } from "vitest";
+import { afterAll, expect } from "vitest";
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
 import { withPlatformCatalog } from "../helpers/issuedPlatformCatalog.js";
 import { runManagedCompatPostgres } from "../helpers/managedCompatPostgres.js";
-import { closePostgres, postgresSetupTimeoutMs } from "../helpers/postgresContainer.js";
+import { closePostgres, postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
 import { actorId, documentRow, fixture, graph, hash, insertGraph, installPublicationActors, json, sealedState, stageProductRows, transaction } from "./catalogPublicationFixture.js";
-import { installAccountMutations, type AccountMutationsStore, type AccountProfile } from "./customerAccountMutations.fixture.js";
+import { createAccountMutationsPrefixCluster, type AccountMutationsPrefixCluster, type AccountMutationsStore, type AccountProfile } from "./customerAccountMutations.fixture.js";
 
 export const catalogPath = "config/platform-migration-manifest.json";
 export const current = () => JSON.parse(readFileSync(catalogPath, "utf8")) as Parameters<typeof withPlatformCatalog>[0];
@@ -65,18 +65,67 @@ export async function verifyPrefix(manifest: ReturnType<typeof current>, root: s
   expect(await runner.apply()).toEqual({ applied: [] });
 }
 
-export async function withPriceUpgrade(profile: Extract<AccountProfile, "legacy" | "bootstrap" | "admin-managed">,
+type PriceClusterProfile = Extract<AccountProfile, "legacy" | "bootstrap" | "admin-managed">;
+const priceClusters = new Map<string, AccountMutationsPrefixCluster>();
+
+function getPricePrefixCluster(profile: PriceClusterProfile, legacyServiceRole: boolean): AccountMutationsPrefixCluster {
+  const useLegacyServiceRole = profile === "legacy" && legacyServiceRole;
+  const key = useLegacyServiceRole ? `${profile}:service_role` : profile;
+  let cluster = priceClusters.get(key);
+  if (!cluster) {
+    cluster = createAccountMutationsPrefixCluster(profile, useLegacyServiceRole ? "price-legacy-sr" : `price-${profile}`, {
+      ...(useLegacyServiceRole ? { legacyServiceRole: true } : {}),
+      ...(profile === "bootstrap" ? { seedManifest: () => prefix(recorderForward) } : {}),
+    });
+    priceClusters.set(key, cluster);
+  }
+  return cluster;
+}
+
+export async function closePricePrefixClusters(): Promise<void> {
+  const clusters = [...priceClusters.values()];
+  priceClusters.clear();
+  const settled = await Promise.allSettled(clusters.map(cluster => cluster.close()));
+  const failure = settled.find((result): result is PromiseRejectedResult => result.status === "rejected");
+  if (failure) throw failure.reason;
+}
+
+afterAll(closePricePrefixClusters, postgresTeardownTimeoutMs);
+
+export async function withPricePrefix(
+  profile: PriceClusterProfile,
+  forward: RegExp,
+  include: boolean,
+  label: string,
+  verify: (store: AccountMutationsStore, root: string) => Promise<void>,
+  options?: { legacyServiceRole?: boolean },
+) {
+  const manifest = prefix(forward, include);
+  const cluster = getPricePrefixCluster(profile, options?.legacyServiceRole === true);
+  await withPlatformCatalog(manifest, async root => {
+    const store = await cluster.cloneAt(manifest, root, label);
+    try {
+      await verifyPrefix(manifest, root, store);
+      await verify(store, root);
+    } finally { await store.close(); }
+  });
+}
+
+export async function withPriceUpgrade(profile: PriceClusterProfile,
   forward: RegExp, label: string, verify: (prior: AccountMutationsStore, fresh: AccountMutationsStore, upgrade: () => Promise<void>) => Promise<void>,
   options?: { legacyServiceRole?: boolean }) {
   const predecessor = prefix(forward);
   const candidate = prefix(forward, true);
+  const cluster = getPricePrefixCluster(profile, options?.legacyServiceRole === true);
   await withPlatformCatalog(candidate, afterRoot => withPlatformCatalog(predecessor, async beforeRoot => {
-    const prior = await installAccountMutations(profile, true, `${label}-before`, beforeRoot, afterRoot, options);
+    const prior = await cluster.cloneAt(predecessor, beforeRoot, `${label}-before`, afterRoot);
     try {
-      await verifyPrefix(predecessor, beforeRoot, prior);
-      const fresh = await installAccountMutations(profile, true, `${label}-fresh`, afterRoot, undefined, options);
+      const fresh = await cluster.cloneAt(candidate, afterRoot, `${label}-fresh`);
       try {
-        await verifyPrefix(candidate, afterRoot, fresh);
+        await Promise.all([
+          verifyPrefix(predecessor, beforeRoot, prior),
+          verifyPrefix(candidate, afterRoot, fresh),
+        ]);
         const upgrade = async () => {
           expect(await prior.runner.apply()).toEqual({ applied: [candidate.forward.at(-1)!.file] });
           expect(await prior.runner.apply()).toEqual({ applied: [] });

@@ -59,10 +59,14 @@ it("preserves raw verdict, gross preview and readiness, and v1 replay bytes acro
     publicationUrl.username = "openlup_catalog_publication";
     publicationUrl.password = password;
     const publisher = new Pool({ connectionString: publicationUrl.href });
+    const { rows: [{ rolpassword: priorPassword }] } = await owner.query<{ rolpassword: string | null }>(
+      "SELECT rolpassword FROM pg_catalog.pg_authid WHERE rolname='openlup_catalog_publication'");
+    let passwordChanged = false;
     try {
       if (installation.generation !== "qualified-v2") throw new Error("Expected the qualified runtime login");
       expect((await runtime.query("SELECT session_user AS login")).rows).toEqual([{ login: installation.runtimeLogin }]);
       await owner.query(`ALTER ROLE openlup_catalog_publication PASSWORD '${password}'`);
+      passwordChanged = true;
       expect((await publisher.query("SELECT session_user AS login")).rows).toEqual([{ login: "openlup_catalog_publication" }]);
       await installPublicationActors(owner);
       const claims = JSON.stringify({ sub: actorId, role: "authenticated" });
@@ -233,6 +237,11 @@ it("preserves raw verdict, gross preview and readiness, and v1 replay bytes acro
         .toEqual([{ prices: 1 }]);
     } finally {
       await publisher.end();
+      if (passwordChanged) {
+        await owner.query(priorPassword === null
+          ? "ALTER ROLE openlup_catalog_publication PASSWORD NULL"
+          : `ALTER ROLE openlup_catalog_publication PASSWORD '${priorPassword.replaceAll("'", "''")}'`);
+      }
     }
   });
 }, postgresSetupTimeoutMs);

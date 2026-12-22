@@ -16,17 +16,13 @@ import {
   mutation, pairedGrants, prefix, prepareInheritedPricePublication, preview,
   pricePublicationEffects, prices, privateRoutines, readinessForward, recorder,
   recorderForward, refusal, replaced, routineAttributes, seedStandaloneCorePrice,
-  snapshot, standaloneCorePrice, targetVerdict, validator, verifyPrefix, withPriceUpgrade,
+  snapshot, standaloneCorePrice, targetVerdict, validator, verifyPrefix, withPricePrefix, withPriceUpgrade,
 } from "./catalogPricePublicationV2Pgtap.fixture.js";
 
 it("uses sealed prospective SKU facts in assessment, issuance proof, and locked readback", async () => {
-  const candidate = prefix(coreModesForward, true);
-  await withPlatformCatalog(candidate, async root => {
-    const store = await installAccountMutations("bootstrap", true, "sealed-core-price", root);
+  await withPricePrefix("bootstrap", coreModesForward, true, "sealed-core-price", async store => {
     const { owner } = store;
-    try {
-      await verifyPrefix(candidate, root, store);
-      await installPublicationActors(owner);
+    await installPublicationActors(owner);
       await owner.query(pairedGrants());
       const priceListId = randomUUID(), data = fixture();
       await owner.query(`INSERT INTO public.commerce_settings(key,value_text) VALUES('settlement_region','ZZ'),('settlement_currency','XXX')
@@ -120,7 +116,6 @@ it("uses sealed prospective SKU facts in assessment, issuance proof, and locked 
         await expect(read()).rejects.toMatchObject({ code: "23514", constraint: notReady });
         await db.query("ROLLBACK TO SAVEPOINT missing_subscription; RELEASE SAVEPOINT missing_subscription");
       });
-    } finally { await store.close(); }
   });
 }, postgresSetupTimeoutMs);
 
@@ -469,39 +464,46 @@ it.each(["legacy", "admin-managed", "bootstrap"] as const)("preserves installed 
         expect(installedCalls(fn, installedBody(fn), after)).toContain(identity(callee));
       }
       const { rows: [{ present }] } = await store.owner.query("SELECT to_regrole('openlup_catalog_publication') IS NOT NULL AS present");
-      if (!present) {
-        await store.owner.query("CREATE ROLE openlup_catalog_publication LOGIN NOINHERIT");
-        const grant = current().forward.find(unit => unit.file.endsWith("_catalogue_read_grant.sql"))!;
-        await store.owner.query(readFileSync(grant.file, "utf8"));
-      }
-      const acl = await store.owner.query(`SELECT r.rolname, f, has_function_privilege(r.oid,to_regprocedure(f),'EXECUTE') AS allowed
-        FROM pg_roles r CROSS JOIN unnest($1::text[]) f
-        WHERE r.rolname IN ('anon','authenticated','service_role','openlup_catalog_publication')`, [signatures]);
-      for (const { rolname, f, allowed } of acl.rows) expect(allowed, `${profile}: ${rolname} ${f}`).toBe(
-        (rolname === "authenticated" && f === preview) || (f === activation &&
-          (rolname === "service_role" || (rolname === "openlup_catalog_publication" && profile === "bootstrap"))));
-      await assertDormant(store);
-      await store.owner.query("UPDATE public.price_lists SET amount_basis='tax_exclusive' WHERE id=$1", [priceList]);
-      await transaction(store.owner, async db => {
-        await db.query("SET LOCAL ROLE authenticated");
-        await db.query("SELECT set_config('request.jwt.claims',$1,true)", [actorClaims()]);
-        expect((await db.query("SELECT public.catalog_price_setup_preview($1,$2) AS value", [subject.skuId, priceList])).rows[0].value)
-          .toEqual({ outcome: "validation_issue", reason: "catalog_price_setup_basis_mismatch" });
-      });
-      const { rows: [{ digest }] } = await store.owner.query("SELECT public.catalog_publication_read_head()->>'headDigest' AS digest");
-      for (const role of ["service_role", ...(profile === "bootstrap" ? ["openlup_catalog_publication"] : [])]) {
+      if (!present) await store.owner.query("CREATE ROLE openlup_catalog_publication LOGIN NOINHERIT");
+      try {
+        if (!present) {
+          const grant = current().forward.find(unit => unit.file.endsWith("_catalogue_read_grant.sql"))!;
+          await store.owner.query(readFileSync(grant.file, "utf8"));
+        }
+        const acl = await store.owner.query(`SELECT r.rolname, f, has_function_privilege(r.oid,to_regprocedure(f),'EXECUTE') AS allowed
+          FROM pg_roles r CROSS JOIN unnest($1::text[]) f
+          WHERE r.rolname IN ('anon','authenticated','service_role','openlup_catalog_publication')`, [signatures]);
+        for (const { rolname, f, allowed } of acl.rows) expect(allowed, `${profile}: ${rolname} ${f}`).toBe(
+          (rolname === "authenticated" && f === preview) || (f === activation &&
+            (rolname === "service_role" || (rolname === "openlup_catalog_publication" && profile === "bootstrap"))));
+        await assertDormant(store);
+        await store.owner.query("UPDATE public.price_lists SET amount_basis='tax_exclusive' WHERE id=$1", [priceList]);
         await transaction(store.owner, async db => {
-          await db.query(`SET LOCAL ROLE ${role}`);
-          expect((await db.query("SELECT public.catalog_publication_activation_readiness($1,$2) AS value", [[subject.facts.code], digest])).rows[0].value)
-            .toMatchObject({ kind: "batch", value: { priceContext: { priceListId: priceList },
-              items: [{ taxClassKey: null, priceReasons: ["base_price_amount_kind_invalid"] }] } });
-          for (const call of ["catalog_publication_readiness_snapshot(NULL,NULL,NULL)", "catalog_publication_price_reasons(NULL,NULL)",
-            "catalog_publication_target_price_verdict(NULL,NULL)"]) {
-            await db.query("SAVEPOINT private_read");
-            await expect(db.query(`SELECT public.${call}`)).rejects.toMatchObject({ code: "42501" });
-            await db.query("ROLLBACK TO SAVEPOINT private_read");
-          }
+          await db.query("SET LOCAL ROLE authenticated");
+          await db.query("SELECT set_config('request.jwt.claims',$1,true)", [actorClaims()]);
+          expect((await db.query("SELECT public.catalog_price_setup_preview($1,$2) AS value", [subject.skuId, priceList])).rows[0].value)
+            .toEqual({ outcome: "validation_issue", reason: "catalog_price_setup_basis_mismatch" });
         });
+        const { rows: [{ digest }] } = await store.owner.query("SELECT public.catalog_publication_read_head()->>'headDigest' AS digest");
+        for (const role of ["service_role", ...(profile === "bootstrap" ? ["openlup_catalog_publication"] : [])]) {
+          await transaction(store.owner, async db => {
+            await db.query(`SET LOCAL ROLE ${role}`);
+            expect((await db.query("SELECT public.catalog_publication_activation_readiness($1,$2) AS value", [[subject.facts.code], digest])).rows[0].value)
+              .toMatchObject({ kind: "batch", value: { priceContext: { priceListId: priceList },
+                items: [{ taxClassKey: null, priceReasons: ["base_price_amount_kind_invalid"] }] } });
+            for (const call of ["catalog_publication_readiness_snapshot(NULL,NULL,NULL)", "catalog_publication_price_reasons(NULL,NULL)",
+              "catalog_publication_target_price_verdict(NULL,NULL)"]) {
+              await db.query("SAVEPOINT private_read");
+              await expect(db.query(`SELECT public.${call}`)).rejects.toMatchObject({ code: "42501" });
+              await db.query("ROLLBACK TO SAVEPOINT private_read");
+            }
+          });
+        }
+      } finally {
+        if (!present) {
+          await store.owner.query("DROP OWNED BY openlup_catalog_publication");
+          await store.owner.query("DROP ROLE openlup_catalog_publication");
+        }
       }
     }
   }, { legacyServiceRole: true });
