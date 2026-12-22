@@ -14,7 +14,7 @@ into a customized copy. In `owned/store.config.ts`, omit the field or add
 `starter_purchase_configuration_invalid`. Run the starter settings check for
 your configuration and restart.
 
-The file never sets database policy. Before opting in, verify renewal admission,
+Quotes and checkout only read database policy. On existing databases, verify renewal admission,
 review outstanding obligations and confirm the operator selected `auto_align`
 in the correct database. Other modes and missing control rows cause
 `purchase_mode_unavailable` on new recurring quotes and checkout.

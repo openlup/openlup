@@ -1403,6 +1403,115 @@ describe.sequential('installed quote proofs', () => {
     });
   });
 
+  it('initializes demo delivery alignment only for the creator and respects concurrent operators', async () => {
+    const database = clonedQuoteCaseFixture('supplements', false);
+    try {
+      const { ownerUrl } = await database.setup();
+      const script = String.raw`
+        import assert from 'node:assert/strict';
+        import pg from 'pg';
+        import { configurations } from './application/owned/store.config.ts';
+        import * as installer from './application/installation/install.ts';
+        const config = structuredClone(configurations.supplements);
+        const owner = new pg.Pool({ connectionString });
+        const operator = await owner.connect();
+        const set = mode => operator.query('SELECT public.subscription_delivery_alignment_set_mode($1)', [mode]);
+        const read = async () => (await owner.query('SELECT mode, updated_at::text FROM public.subscription_delivery_alignment_control')).rows[0];
+        const blocked = async (waiter, holder) => {
+          const until = Date.now() + 2000;
+          do {
+            if ((await owner.query('SELECT $1::int = ANY(pg_blocking_pids($2)) AS blocked', [holder, waiter()])).rows[0].blocked) return;
+            await new Promise(resolve => setTimeout(resolve, 10));
+          } while (Date.now() < until);
+          assert.fail('expected a row lock between installer and operator');
+        };
+        let open = 0, beforeCommit, installerPid;
+        const output = [];
+        const install = created => installer.installDemonstrationAlignment(config, created, () => {
+          open++;
+          const client = new pg.Client({ connectionString });
+          const query = client.query.bind(client);
+          client.query = async sql => {
+            installerPid = client.processID;
+            if (sql === 'COMMIT' && beforeCommit) return beforeCommit(client.processID, () => query(sql));
+            return query(sql);
+          };
+          return client;
+        }, { write: text => output.push(JSON.parse(text)) });
+        try {
+          const initial = await read();
+          assert.equal(initial.mode, 'off');
+          await install(true);
+          await install(false);
+          assert.equal(open, 0);
+          assert.deepEqual(output, []);
+          config.purchase.deliveryAlignment = 'auto_align';
+          // A restart after migration, before the first policy write, has lost creation authority.
+          await install(false);
+          assert.deepEqual(await read(), initial);
+          assert.equal(output.at(-1).deliveryAlignment, 'off');
+          assert.match(output.at(-1).fix, /subscription_delivery_alignment_get_mode/);
+          beforeCommit = () => { throw new Error('interrupted'); };
+          await assert.rejects(install(true), /interrupted/);
+          assert.equal(output.length, 1);
+          await install(false);
+          assert.deepEqual(await read(), initial);
+          beforeCommit = undefined;
+          await install(true);
+          assert.equal(output.at(-1).deliveryAlignment, 'auto_align');
+          const fresh = await read();
+          assert.equal(fresh.mode, 'auto_align');
+          await install(false);
+          assert.deepEqual(await read(), fresh);
+
+          await set('off');
+          await operator.query('BEGIN');
+          await set('protect');
+          installerPid = undefined;
+          const pending = install(true);
+          try {
+            await blocked(() => installerPid, operator.processID);
+          } finally {
+            await operator.query('COMMIT');
+            await pending;
+          }
+          assert.equal(output.at(-1).deliveryAlignment, 'protect');
+          assert.equal((await read()).mode, 'protect');
+
+          await set('off');
+          beforeCommit = async (pid, commit) => {
+            const change = set('shadow');
+            try { await blocked(() => operator.processID, pid); }
+            finally { await commit(); await change; }
+          };
+          await install(true);
+          assert.equal((await read()).mode, 'shadow');
+          assert.equal(output.at(-1).deliveryAlignment, 'shadow');
+          for (const mode of ['shadow', 'protect', 'off', 'auto_align']) {
+            await set(mode);
+            const saved = await read();
+            await install(false);
+            assert.deepEqual(await read(), saved);
+            assert.equal(output.at(-1).deliveryAlignment, mode);
+          }
+          await operator.query('DELETE FROM public.subscription_delivery_alignment_control WHERE singleton');
+          await install(false);
+          assert.equal(output.at(-1).deliveryAlignment, null);
+          assert.match(output.at(-1).fix, /operator/);
+          await operator.query('COMMENT ON DATABASE neutral_store IS NULL');
+          await assert.rejects(install(true), error => error.code === 'starter_seed_demonstration_database_required');
+        } finally {
+          operator.release(true);
+          await owner.end();
+        }
+      `;
+      execFileSync(process.execPath, ['--input-type=module', '-'], {
+        cwd: consumer, input: 'const connectionString = ' + JSON.stringify(ownerUrl) + ';\n' + script,
+        stdio: ['pipe', 'inherit', 'inherit'], timeout: 45_000,
+      });
+    } finally { await database.teardown(); }
+  });
+
   it('serializes delivery alignment at draft commit through the installed host', async () => {
     const { runPurchaseProof } = await import('./neutralStorePurchaseProof.js');
     const database = clonedQuoteCaseFixture('supplements', false);
