@@ -9,20 +9,26 @@ import type { PortalSubscription } from '../shared/renewal-config.ts';
 // obligation can establish a schedule. The retry owner still rechecks at dispatch.
 export function renewalReview(sandboxOnly = false) {
   const unavailable = sandboxOnly ? `r.state='waiting' AND NOT EXISTS (${sandboxRetryMethod('op')})` : 'false';
+  // A stale operation must never turn a frozen net-price obligation into an automatic retry.
+  const manual = `coalesce(op.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed',false)
+           OR coalesce(r.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed',false)`;
   return `WITH cases AS (
   SELECT op.id, op.subscription_id, sc.id AS cycle_id, c.email, c.id AS client_id, c.principal_id, r.retry_attempt,
          r.id AS obligation_id, r.attempt_sequence,
          CASE WHEN decision->>'route' = 'reconcile' AND decision->>'reconcileReason' <> 'prepared' THEN decision->>'reconcileReason'
               WHEN decision->>'methodUnavailable' = 'true' OR (${unavailable}) THEN 'payment_method_unavailable'
               ELSE COALESCE(decision->>'failureClass', r.failure_class, op.terminal_reason) END AS failure_code,
-         coalesce(op.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed',false) AS net_fixed,
+         (${manual}) AS net_fixed,
+         i.order_id, i.amount_minor, i.currency_code,
          GREATEST(op.updated_at, r.updated_at) AS updated_at,
          -- Only an in-flight attempt is processing. Other reconcile causes need review.
          CASE WHEN op.state = 'attempt_prepared' OR (decision->>'route' = 'reconcile'
                 AND coalesce(decision->>'reconcileReason', 'prepared') = 'prepared') THEN 'retry_processing'
               WHEN op.state = 'claimed' THEN 'delivery_hold'
               WHEN r.id IS NULL THEN 'refused'
-              WHEN r.next_retry_at IS NULL OR s.status <> 'active'
+              WHEN (${manual}) OR r.next_retry_at IS NULL OR s.status <> 'active'
+                OR (i.id=r.settlement_intent_id AND i.order_id=r.order_id AND sc.id=r.cycle_id
+                    AND r.subscription_id=op.subscription_id) IS NOT TRUE
                 OR d.status IS DISTINCT FROM 'open' OR d.retry_attempt <> r.retry_attempt
                 OR (decision->>'route' IN ('retry','authorized')) IS NOT TRUE OR (${unavailable})
                 THEN 'review_required'

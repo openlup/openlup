@@ -97,7 +97,7 @@ function assignmentControls(row: Page['items'][number], staff: Page['staff'], pl
 const followUp = {
   payment: ['Reconcile the original attempt before retrying.', 'Uzgodnij wynik pierwotnej próby przed ponowieniem.'],
   net_review: ['Review the tax and payment evidence with finance.', 'Zweryfikuj podatek i płatność z działem finansowym.'],
-  activation: ['Check each paid group for activation or a refund.', 'Sprawdź aktywację lub zwrot dla każdej opłaconej grupy.'],
+  activation: ['Already paid. Check activation, renewal terms and any group refund.', 'Opłacono. Sprawdź aktywację, warunki odnowienia i ewentualny zwrot dla grupy.'],
   delivery: ['Check the latest parcel and its delivery evidence.', 'Sprawdź ostatnią przesyłkę i potwierdzenie dostawy.'],
   stock: ['Verify stock and the next cycle before promising dispatch.', 'Sprawdź stan i kolejny cykl przed obietnicą wysyłki.'],
   hold: ['Check the hold reason and shipment status before release.', 'Przed zwolnieniem sprawdź przyczynę blokady i stan przesyłki.'],

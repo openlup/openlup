@@ -70,6 +70,14 @@ uses the submission timestamp for a rejection (falling back to the document
 update), and the request or delivery row's update for a failed request or
 a failed or abandoned delivery.
 
+An active subscription may still lack its renewal terms. The buyer and
+operator see that the original order is already paid. Do not collect again.
+Have a runtime operator run `./lifecycle activation-gaps` and match the order
+reference. A `renewal_attachment` gap needs separate authorization for
+`repair-activation` when offered. Otherwise escalate. For grouped purchases,
+check each interval and its refund hold in Orders. Refresh both views after
+reconciliation.
+
 Choose **Overdue only** to show work due through the time of the first
 read on your device. Each page keeps the same inclusive `dueThrough` cutoff
 until refresh. The source time and age at read describe the current evidence.

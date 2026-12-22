@@ -2611,6 +2611,23 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await expect(dunning.getByRole('listitem')).toContainText('Payment pending');
   await expect(dunning.getByRole('button', { name: 'Retry renewal' })).toHaveCount(0);
 
+  // The attempt count can stay unchanged when support must switch from retry to manual review.
+  const originalOrder = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  await stubFirst(page, '**/api/actions/operator.dunningList', async route => {
+    expect(route.request().postDataJSON().includePayment).toBe(true);
+    const response = await route.fetch();
+    const data = await response.json();
+    Object.assign(data.value.items[0], { state: 'review_required', issue: 'tax', netFixed: true, retryEligible: false,
+      originalPayment: { orderId: originalOrder, amountMinor: 2345, currency: 'USD' } });
+    await route.fulfill({ response, json: data });
+  });
+  await dunning.getByRole('button', { name: 'Refresh renewals' }).click();
+  await expect(dunning).toContainText('Manually review the order');
+  await expect(dunning).toContainText('23.45');
+  await expect(dunning.getByRole('link', { name: 'Inspect payment on the order' })).toHaveAttribute('href', '?order=' + originalOrder);
+  await expect(dunning).not.toContainText('Payment pending');
+  await expect(retryRenewal).toHaveCount(0);
+
   await page.getByTestId('admin-tab-staff').click();
   await expect(page.getByTestId('admin-staff-view')).toContainText('admin@example.test');
   await page.getByTestId('admin-invite-form').locator('input[type="email"]').fill('ops2@example.test');

@@ -112,6 +112,7 @@ export const orderDetailResult = z.object({
     })).min(1),
     fulfillment: parcel.nullable(),
     parcels: z.array(parcel).optional(),
+    activationPending: z.literal(true).optional(),
     paidActivationGaps: z.array(z.object({ orderId: id, paidAt: nullableText })).optional(),
   }),
 });

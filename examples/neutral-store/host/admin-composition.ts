@@ -215,7 +215,7 @@ export function composeAdminPortalActions(input: {
       const result = await oms.getOrderDetail({ orderId });
       if (!result) return refused('starter_order_not_found');
       const [purchase, groups, returns, events, state] = await Promise.all([
-        operatorPurchaseFacts(pool, result.order),
+        operatorPurchaseFacts(pool, result.order, 'oms', context.config.id),
         pool.query(`WITH linked AS (
           SELECT cadence_days, status, subscription_id, cycle_id FROM public.subscription_purchase_group_links($1,NULL)
         ), purchase AS (
@@ -485,7 +485,7 @@ export function composeAdminPortalActions(input: {
       if (!(await requireOp(context))) return refused('operator_required');
       const parsed = operatorSchemas.dunningListInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      const { page, pageSize, includeRecovery } = parsed.data;
+      const { page, pageSize, includeRecovery, includePayment } = parsed.data;
       if (includeRecovery && !input.recoveryReporting) return refused('starter_recovery_reporting_required');
       const recovery = includeRecovery && input.recoveryReporting
         ? await readRecoveryPage(input.recoveryReporting, page, pageSize).catch(() => null) : undefined;
@@ -504,6 +504,9 @@ export function composeAdminPortalActions(input: {
         items: result.rows.filter(r => r.id).map(r => ({
           ...reviewFor(r), subscriptionId: r.subscription_id, cycleId: r.cycle_id,
           customerEmail: r.email, state: r.state, failureCode: r.failure_code,
+          ...(includePayment && r.order_id && { originalPayment: {
+            orderId: r.order_id, amountMinor: Number(r.amount_minor), currency: r.currency_code,
+          } }),
           attemptCount: r.retry_attempt, automaticRetryLimit: hours.length, retryEligible: r.retry_eligible,
           updatedAt: toIso(r.updated_at),
         })),
