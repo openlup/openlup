@@ -4,13 +4,17 @@ import type { OperationInput, TypedOperation } from '../../shared/operation-type
 import { configuration } from '../../shared/transport.ts';
 
 // The page router remounts this workspace on query navigation. Only an opaque ID selects a read.
-export function adminTarget(kind: 'order' | 'customer') {
-  const id = new URLSearchParams(location.search).get(kind);
+export function adminTarget(kind: 'order' | 'customer' | 'return') {
+  const ids = new URLSearchParams(location.search).getAll(kind);
+  const id = ids.length === 1 ? ids[0] : null;
   return id && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu.test(id) ? id.toLowerCase() : null;
 }
 
 export function clearAdminTarget() {
-  if (new URLSearchParams(location.search).has('exceptions') || adminTarget('customer') || adminTarget('order')) history.replaceState(null, '', location.pathname);
+  const query = new URLSearchParams(location.search);
+  if (['exceptions', 'orders', 'order', 'customer', 'returns', 'return'].some(key => query.has(key))) {
+    history.replaceState(null, '', location.pathname);
+  }
 }
 
 export async function callAdminOp<K extends TypedOperation>(
