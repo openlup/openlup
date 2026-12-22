@@ -2945,6 +2945,11 @@ for (const locale of market.locales) {
       await decision.selectOption('quarantine');
       await row.getByRole('button', { name: isPolish(locale) ? 'Zapisz decyzję' : 'Record decision' }).click();
       await expect(queue.getByRole('status')).toHaveText('return_stock_owner_required');
+      await row.getByRole('link', { name: returnRef, exact: true }).click();
+      await expect(row.locator('[data-refund-decision]')).toHaveAttribute('data-refund-decision', 'review');
+      await expect(row.locator('[data-paid-position]')).toHaveCount(1);
+      await expect(row).toContainText('refund:' + returnRef);
+      await expect(row).not.toContainText(loose);
     } finally { await operator.close(); }
     expect((await owner.query('SELECT quantities FROM public.commerce_return_receipts WHERE return_request_id=$1', [returnRef])).rows)
       .toEqual([{ quantities: { [boxed]: 1 } }]);
@@ -2962,6 +2967,8 @@ for (const locale of market.locales) {
     await expect(row).not.toContainText(loose);
     const state = await row.innerText();
     await page.reload();
+    await expect(page.locator('[data-return-settlement]')).toContainText(
+      isPolish(locale) ? 'Rozliczenie zamówienia' : 'Order settlement');
     await expect(row).toHaveText(state, { useInnerText: true });
     await expect(page.locator(`[data-paid-item="${loose}"] form`)).toBeVisible();
   });

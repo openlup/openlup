@@ -2342,6 +2342,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/return-inspection.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/return-refund.ts",
       "class": "public-output"
     },

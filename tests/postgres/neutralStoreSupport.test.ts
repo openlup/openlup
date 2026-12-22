@@ -264,6 +264,51 @@ it('assigns support once, accepts a transfer and restores the original receipt a
   await owner.query('DELETE FROM public.support_assignment_roster WHERE store_id=$1', [config.id]);
 });
 
+it('assigns a partial return to finance from receipt time and reads back the staffed deadline', async () => {
+  const { owner, runtime } = db;
+  const lead = randomUUID(), supervisor = randomUUID(), approver = randomUUID();
+  const order = randomUUID(), item = randomUUID(), loose = randomUUID();
+  for (const id of [lead, supervisor]) {
+    await owner.query('INSERT INTO public.platform_human_principals(principal_id,email) VALUES ($1,$2)', [id, id + '@example.invalid']);
+    await owner.query(`INSERT INTO public.platform_human_memberships(principal_id, role, membership_state, membership_provenance, membership_accepted_at)
+      VALUES ($1,'admin','active','legacy',now())`, [id]);
+  }
+  await owner.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'Approver')", [approver]);
+  await owner.query(`WITH o AS (INSERT INTO public.commerce_orders(id,client_id,status,currency_code,total_amount_minor,metadata)
+      VALUES($1,$2,'paid','XTS',300,$3) RETURNING id)
+    INSERT INTO public.commerce_order_items(id,order_id,line_ordinal,quantity,unit_amount_minor,line_amount_minor)
+    SELECT $4::uuid,id,1,2,100,200 FROM o UNION ALL SELECT $5::uuid,id,2,1,100,100 FROM o`,
+    [order,customerRef,{ orderDraftSnapshot: { lines: [{ sku: 'A' }, { sku: 'A' }], context: {
+      purchaseSelection: { lines: [{ lineKey: 'box-a' }, { lineKey: 'extra-a' }] },
+      bundleAllocations: [{ lineKey: 'box-a', bundleIndex: 1, bundleCode: 'BOX' }],
+    } } },item,loose]);
+  const { rows: [{ request }] } = await runtime.query(
+    "SELECT public.commerce_return_request_create($1,$2,$3,'other',NULL,$4) AS request",
+    [randomUUID(), order, JSON.stringify([{ orderItemId: item, quantity: 1 }]), principalRef]);
+  const returnRef = request.returnRequestId;
+  await runtime.query("SELECT public.commerce_return_approve($1,$2,$3,'partial',100,NULL)", [randomUUID(), returnRef, approver]);
+  const { rows: [{ receipt }] } = await runtime.query("SELECT public.commerce_return_receive($1,$2,'damaged',$3,$4) AS receipt",
+    [returnRef, approver, { [item]: 1 }, randomUUID()]);
+  const at = Date.parse(receipt.receivedAt), dueAt = new Date(at + 3600000).toISOString();
+  const reference = 'refund:' + returnRef;
+  await owner.query('INSERT INTO public.support_assignment_roster(store_id,lead_id,supervisor_id) VALUES($1,$2,$3)', [config.id,lead,supervisor]);
+  try {
+    await reconcileSupportAssignments(runtime, config.id, new Date(at + 600000).toISOString());
+    const admin = composeAdminPortalActions({ pool: runtime, sessions: createSessions(false), authorizeOperator: async () => true });
+    const ctx = { ...operator, actor: { operatorRef: lead, customerRef: null } };
+    const page = await admin['operator.exceptionsList']!({ scope: { kind: 'order', id: order } }, ctx);
+    expect(page).toMatchObject({ ok: true, value: { items: [{ reference, team: 'payments', dueAt,
+      assignment: { ownerId: lead, ageUnknown: false, originalDueAt: dueAt } }] } });
+    expect(await admin['operator.returnInspect']!({ returnRef }, ctx)).toMatchObject({ ok: true, value: {
+      refundAmountMinor: 100, currency: 'XTS', lines: [{ orderItemId: item, quantity: 1, sku: 'A' }],
+      review: { decision: 'review', mode: 'partial', approvedBy: approver, finance: { reference, ownerId: lead, dueAt },
+        positions: [{ orderItemId: item, sourceOrdinal: 1, paidQuantity: 2, lineKey: 'box-a', box: 'BOX #1', stock: null }] },
+    } });
+  } finally {
+    await owner.query('DELETE FROM public.support_assignment_roster WHERE store_id=$1', [config.id]);
+  }
+});
+
 it('upgrades an open support case without adopting it and safely reapplies', async () => {
   const manifest = readPlatformMigrationManifest(process.cwd()) as PlatformMigrationManifest;
   if (manifest.schemaVersion !== 3) throw new Error('Complete native catalogue required');
