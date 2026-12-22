@@ -47,7 +47,8 @@ type ApplicationMode = { dataMode: 'preview' | 'database'; cutover?: StarterCuto
 /** A direct host start has no lifecycle command around it, so Node prints this text instead of a bare code and frames. */
 function withGuidance(error: unknown): unknown {
   const diagnostic = isCliHostInvocation ? readStarterDiagnostic(error) : undefined;
-  if (diagnostic?.guidance?.fix) (error as Error).stack = `${diagnostic.code}\nPath: ${diagnostic.guidance.path}\nFix: ${diagnostic.guidance.fix}`;
+  // Product facts carry a subject and keep their own report.
+  if (diagnostic?.guidance?.fix && !diagnostic.guidance.subject) (error as Error).stack = `${diagnostic.code}\nPath: ${diagnostic.guidance.path}\nFix: ${diagnostic.guidance.fix}`;
   return error;
 }
 const rawHostArgs = process.argv.slice(2);

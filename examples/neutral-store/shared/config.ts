@@ -255,12 +255,12 @@ function* offerAmountRules(offer: StoreConfig['offer']): Generator<FieldRule> {
 
 function* offerRangeRules(offer: StoreConfig['offer']): Generator<FieldRule> {
   const validDay = (day: unknown) => isWhole(day) && day >= 1 && day <= MAX_CADENCE_DAYS;
-  const cadence: readonly [string, string] = ['offer.cadenceDays', `a list with offer.defaultCadenceDays and only whole numbers of days from 1 to ${MAX_CADENCE_DAYS}`];
+  const cadence: readonly [string, string] = ['offer.cadenceDays', `a list with only whole numbers of days from 1 to ${MAX_CADENCE_DAYS}, at least one. offer.defaultCadenceDays must be one of them`];
   yield [offer.shippingMinor <= MAX_INT32, 'offer.shippingMinor', minor(0)];
   yield [offer.freeShippingFromMinor <= MAX_INT32, 'offer.freeShippingFromMinor', minor(0)];
   yield [offer.subscriptionRoundingQuantumMinor >= 1, 'offer.subscriptionRoundingQuantumMinor', 'a whole number of minor units from 1'];
   yield [offer.minUnits >= 1, 'offer.minUnits', `a whole number from 1 to offer.maxUnits, now ${offer.maxUnits}`];
-  yield [offer.minUnits <= MAX_STARTER_OFFER_UNITS, 'offer.minUnits', `a whole number from 1 to ${MAX_STARTER_OFFER_UNITS}`];
+  yield [offer.minUnits <= MAX_STARTER_OFFER_UNITS, 'offer.minUnits', `a whole number from 1 to offer.maxUnits, now ${offer.maxUnits}`];
   yield [offer.maxUnits >= offer.minUnits, 'offer.maxUnits', `a whole number from ${offer.minUnits}, the value of offer.minUnits, to ${MAX_STARTER_OFFER_UNITS}`];
   yield [offer.subscriptionDiscountBps <= 10000, 'offer.subscriptionDiscountBps', 'a whole number from 0 to 10000'];
   yield [offer.cadenceDays.some(validDay), ...cadence];
@@ -429,10 +429,12 @@ export function assertConfig(config: StoreConfig): void {
       const repairedBy = (change: Partial<StoreConfig['offer']>) => !outOfRange(
         estimateOffer({ ...config, offer: { ...offer, ...change } }, mode, [{ sku: product.sku, quantity: 1 }]).lines[0]!.unitMinor);
       const quantum = offer.subscriptionRoundingQuantumMinor;
+      const smallerQuantum = `a whole number from 1 to the lowest discounted subscription price. ${product.sku} costs less than ${quantum} after the discount`;
       requireFields('starter_product_invalid', [
-        [!repairedBy({ subscriptionRoundingQuantumMinor: 1 }), 'offer.subscriptionRoundingQuantumMinor', `a whole number from 1 to the lowest discounted subscription price. ${product.sku} costs less than ${quantum} after the discount`],
+        [!repairedBy({ subscriptionRoundingQuantumMinor: 1 }), 'offer.subscriptionRoundingQuantumMinor', smallerQuantum],
         [!repairedBy({ subscriptionDiscountBps: 0 }), 'offer.subscriptionDiscountBps', `a value that keeps every discounted subscription price at or above offer.subscriptionRoundingQuantumMinor, now ${quantum}. ${product.sku} falls below it`],
-        [false, `${at}.unitPrice.amountMinor`, `an amount that stays at or above offer.subscriptionRoundingQuantumMinor, now ${quantum}, after the subscription discount`],
+        [!repairedBy({ products: offer.products.map(item => ({ ...item, unitPrice: { ...item.unitPrice, amountMinor: MAX_INT32 } })) }), `${at}.unitPrice.amountMinor`, `an amount that stays at or above offer.subscriptionRoundingQuantumMinor, now ${quantum}, after the subscription discount`],
+        [false, 'offer.subscriptionRoundingQuantumMinor', smallerQuantum],
       ]);
     }
     seen.add(product.sku);
