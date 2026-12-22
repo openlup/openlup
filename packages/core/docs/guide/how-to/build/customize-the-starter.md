@@ -1635,11 +1635,11 @@ UUIDs. This write enables native assignment for the selected store.
 
 ```sql
 INSERT INTO public.support_assignment_roster (store_id, lead_id, supervisor_id)
-VALUES ('<configuration-id>', '<duty-lead-id>'::uuid, '<supervisor-id>'::uuid);
+VALUES ('<configuration-id>', '<duty-lead-id>'::uuid, '<escalation-admin-id>'::uuid);
 ```
 
 The native roster supports up to 200 active administrators. To change
-shifts, update the existing row's lead and supervisor IDs. Deleting and
+shifts, update the existing row's lead and escalation administrator IDs. Deleting and
 reinserting the row starts a new enrollment with separate assignment history.
 Schedule the **care** pass below. Verify the lead and UTC deadline before
 the first claim. For a lost reply, reopen the case and check the owner and
