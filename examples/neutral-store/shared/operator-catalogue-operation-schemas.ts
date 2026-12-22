@@ -149,7 +149,7 @@ export type ProductFields = z.output<typeof productFields>;
 // The native draft parser checks the authoritative V1–V4 grammar after the
 // authorized placeholder lookup. The JSON payload here retains its original bytes.
 export const draftInput = z.union([
-  z.strictObject({ action: z.undefined().optional(), afterDraftId: id.optional(), locale }),
+  z.strictObject({ action: z.undefined().optional(), afterDraftId: id.optional(), productDetails: z.literal(true).optional(), locale }),
   z.strictObject({ action: z.literal('example'), locale }), draftGet, prepareInput, draftCommand, formInput, buildInput, activationDraft, successor,
 ]);
 
@@ -308,7 +308,8 @@ const benefitResult = z.strictObject({
 });
 
 export const priceTargetInput = z.strictObject({ action: z.literal('price-target'), locale });
-export const pricePreviewInput = z.strictObject({ action: z.literal('price-preview'), ...identifiers, impact: z.literal(true).optional(), unitPriceMinor: revision.optional(), locale });
+export const pricePreviewInput = z.strictObject({ action: z.literal('price-preview'), ...identifiers,
+  productDetails: z.literal(true).optional(), impact: z.literal(true).optional(), unitPriceMinor: revision.optional(), locale });
 export const priceApplyInput = z.strictObject({ action: z.literal('price-apply'), ...identifiers, reviewed: z.literal(true).optional(),
   policyRevisionId: id, unitPriceMinor: revision, expected: expected.optional(), locale });
 export const priceAction = z.discriminatedUnion('action', [priceTargetInput, pricePreviewInput, priceApplyInput]);
@@ -345,7 +346,7 @@ const priceImpact = z.object({
   included: z.literal(0), excluded: int32, unresolved: int32, active: int32, paused: int32, edited: int32,
   locked: int32, pending: int32, failed: int32, observedAt: z.iso.datetime({ offset: true }),
   scheduled: priceEntry.omit({ entryId: true }).nullable(), reviewKey: digest.nullable(),
-  before: sample.nullable(), after: sample.nullable(),
+  before: sample.nullable(), after: sample.nullable(), recurringMinimum: revision.nullable().optional(),
 });
 const pricePreview = z.object({ currency, priceListName: text.min(1).optional(), impact: priceImpact.optional(), listEffective: z.boolean(), priceSetup: z.object({
   outcome: z.literal('preview'), ...identifiers, inGate: z.boolean(), current: priceEntry.nullable(), currentCount: z.int().nonnegative(),

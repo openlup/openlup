@@ -31,7 +31,7 @@ export function productDraft(context: PageContext) {
     result.replaceChildren();
     matches.replaceChildren();
     try {
-      const response = await actWithNewKey(operation, { afterDraftId });
+      const response = await actWithNewKey(operation, { afterDraftId, productDetails: true });
       if (!response.ok) {
         if (response.code === 'operator_required') editor.replaceChildren();
         return problem(response);

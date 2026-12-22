@@ -178,13 +178,7 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
         if (lifecycleState === 'active') next(t('Change price', 'Zmień cenę') + ' · ' + code, async () => {
           const panel = el('section', { 'data-price-review': code });
           steps.replaceChildren(panel);
-          const recurring = item.facts.sellableInSubscription
-            && item.facts.memberships.some(row => row.admitted && row.offerVersion === recurringTemplateVersion);
-          const plan = context.config.subscriptionOffers.classic;
-          const { cadenceDays, maxQuantity } = recurringCheckoutChoices(context.config);
-          const example = recurring && cadenceDays.includes(28) && cadenceDays.includes(56) && maxQuantity >= 2
-            && Math.max(item.facts.minQuantity, context.config.offer.minUnits, plan.checkoutMinimumBaseUnits ?? plan.minimumBaseUnits) === 1;
-          await reviewPrice(code, item.reference.skuId, { recurring, example }, t, panel, (label, run) => next(label, run, panel), inspect);
+          await reviewPrice(code, item.reference.skuId, context.config, t, panel, (label, run) => next(label, run, panel), inspect);
         });
         if (hasDraft) continue;
         if (lifecycleState === 'withdrawn') {
@@ -226,7 +220,7 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
     if (!('policy' in priceTarget.value)) return stop('price_setup_dependency_unavailable');
     const { priceListId, policy, currency } = priceTarget.value;
     const query = { priceListId, variantId };
-    const preview = await actWithNewKey(publication, { action: 'price-preview', ...query });
+    const preview = await actWithNewKey(publication, { action: 'price-preview', productDetails: true, ...query });
     if (!preview.ok) return stop(preview.code, { priceRecorded });
     if (live && !pending && 'priceSetup' in preview.value && preview.value.priceSetup.hasPending) {
       status.textContent = t('A price change is scheduled. Select Change price for details.',
@@ -244,7 +238,7 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
       next(t('Preview initial price', 'Sprawdź pierwszą cenę'), async () => {
         if (!amount.reportValidity()) return;
         const unitPriceMinor = amount.valueAsNumber;
-        const proposed = await actWithNewKey(publication, { action: 'price-preview', ...query, unitPriceMinor });
+        const proposed = await actWithNewKey(publication, { action: 'price-preview', productDetails: true, ...query, unitPriceMinor });
         if (!proposed.ok) return stop(proposed.code);
         if (!('priceSetup' in proposed.value) || !proposed.value.listEffective || proposed.value.priceSetup.hasPending
           || proposed.value.priceSetup.currentCount || !proposed.value.priceSetup.proposed) return stop('expected_state_mismatch');

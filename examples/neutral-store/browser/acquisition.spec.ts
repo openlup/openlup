@@ -212,7 +212,7 @@ test('edits a first product draft without exposing it for sale', async ({ page, 
   await panel.locator('[name=sku]').fill('SKU 1');
   await save(panel);
   await expect(panel).toContainText(/SKU.*without spaces|SKU.*bez spacji/u);
-  await expect(panel).not.toContainText(/Open the draft by ID|Przed ponowną próbą otwórz szkic/u);
+  await expect(panel).not.toContainText(/Find the product|Przed ponowną próbą znajdź produkt/u);
   expect(await read()).toMatchObject({ ok: true, value: { record: null } });
   await panel.locator('[name=sku]').fill(sku);
   await panel.locator('[name=mediaRef]').fill('/media/missing-file.svg');
@@ -630,7 +630,21 @@ test('releases, prices and activates a saved SKU from the operator panel', async
         await issue(/Allow new subscriptions|Włącz nowe subskrypcje/u);
         await expect(panel).toContainText(available);
       };
+      // The first operator inspected a one-time size before the second enabled subscriptions.
+      await button(first, open).click();
+      await expect(first).toContainText(/Revision 11|Wersja 11/u);
+      await button(first, inspect).click();
+      const changePrice = button(first, /Change price|Zmień cenę/u).filter({ hasText: large });
+      await expect(changePrice).toBeVisible();
       await enable(12);
+      await changePrice.click();
+      const earlier = first.locator('[data-price-review]');
+      const previewEarlier = async () => {
+        await earlier.locator('[name=unitPriceMinor]').fill('6900');
+        await button(earlier, /Preview price change|Sprawdź zmianę ceny/u).click();
+      };
+      await previewEarlier();
+      await expect(earlier).toContainText(/Derived recurring price|Wyliczona cena subskrypcyjna/u);
       expect((await call(stale, 'offer.validate', { ...data, cart: { ...data.cart, cadenceDays: 33 } })).ok).toBe(false);
       const initial = await recurringQuote();
       expect(initial.ok, initial.code).toBe(true);
@@ -641,9 +655,15 @@ test('releases, prices and activates a saved SKU from the operator panel', async
       await select(/Review removal|Sprawdź wyłączenie/u).click();
       await saved(13);
       await issue(/Stop new subscriptions|Wyłącz nowe subskrypcje/u);
+      // Wait for the second tab's publication and verify removal before trying the stale price.
       await expect(panel).toContainText(available);
       expect((await recurringQuote()).ok).toBe(false);
-      expect((await quote(large)).ok).toBe(true);
+      await button(earlier, /Confirm price change|Zatwierdź zmianę ceny/u).click();
+      await expect(earlier).toContainText('expected_state_mismatch');
+      await button(earlier, /Review again|Sprawdź ponownie/u).click();
+      await previewEarlier();
+      await expect(earlier).toContainText(/New one-time purchases only|Tylko nowe zakupy jednorazowe/u);
+      expect(await quote(large)).toMatchObject({ ok: true, value: { subtotalMinor: amount } });
       await enable(14);
       expect(await checkout(initial)).toMatchObject({ ok: false, code: 'starter_quote_refresh_required' });
       const freshQuote = await recurringQuote();

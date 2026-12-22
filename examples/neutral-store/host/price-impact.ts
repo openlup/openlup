@@ -1,8 +1,10 @@
 import type { PgQueryExecutor } from '@openlup/platform/data';
 import { z } from 'zod';
+import { recurringTemplateVersion } from '../shared/subscription-offer.ts';
 
 const count = z.int().nonnegative();
 const population = z.object({
+  recurringMinimum: z.int().positive().nullable(),
   digest: z.string().regex(/^[a-f0-9]{64}$/u),
   active: count, paused: count, edited: count, locked: count, pending: count, failed: count, unresolved: count,
 });
@@ -63,8 +65,12 @@ export async function readPriceImpact(db: PgQueryExecutor, variantId: string, cu
         AND r.state IS DISTINCT FROM 'recovered' AND (i.status IS DISTINCT FROM 'settled' OR r.state='prepared')
     ) operations ON true
     WHERE s.status<>'cancelled' AND NOT s.is_test_fixture
+  ), audience AS (
+    SELECT min_order_qty FROM public.catalog_skus WHERE id=$1 AND sellable_in_subscription
+      AND publication_facts->'memberships' @> jsonb_build_array(jsonb_build_object('offerVersion',$3::text,'admitted',true))
   )
-  SELECT encode(sha256(convert_to(jsonb_build_array($1::uuid,$2::text,
+  SELECT (SELECT min_order_qty FROM audience) AS "recurringMinimum",
+    encode(sha256(convert_to(jsonb_build_array($1::uuid,$2::text,(SELECT min_order_qty FROM audience),
       jsonb_agg(jsonb_build_array(category,evidence) ORDER BY id))::text,'UTF8')),'hex') AS digest,
     count(*) FILTER (WHERE category='active')::int AS active,
     count(*) FILTER (WHERE category='paused')::int AS paused,
@@ -73,7 +79,7 @@ export async function readPriceImpact(db: PgQueryExecutor, variantId: string, cu
     count(*) FILTER (WHERE category='pending')::int AS pending,
     count(*) FILTER (WHERE category='failed')::int AS failed,
     count(*) FILTER (WHERE category='unresolved')::int AS unresolved
-  FROM cohort`, [variantId, currency]);
+  FROM cohort`, [variantId, currency, recurringTemplateVersion]);
   const result = population.parse(rows[0]);
   const excluded = result.active + result.paused + result.edited + result.locked + result.pending + result.failed;
   return { ...result, included: 0 as const, excluded };

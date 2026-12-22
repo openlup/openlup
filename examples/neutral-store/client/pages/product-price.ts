@@ -1,11 +1,12 @@
 import { act, actWithNewKey, uncertainAction, type OperationValue } from '../api.ts';
 import { el } from '../dom.ts';
+import { recurringCheckoutChoices } from '../../shared/offer.ts';
+import type { PageContext } from '../context.ts';
 
 const publication = 'operator.catalogPublication';
 type Preview = Extract<OperationValue<typeof publication>, { priceSetup: object }>;
 type Impact = NonNullable<Preview['impact']>;
 type Amounts = NonNullable<Impact['before']>;
-type Sales = { recurring: boolean; example: boolean };
 type Translate = (en: string, pl: string) => string;
 
 // Match the native pricing refusals exactly. The guard checks the store's history across SKUs.
@@ -32,7 +33,7 @@ export function orderPriceRemedy(t: Translate, code: string) {
   }
 }
 
-function comparison(t: Translate, before: Amounts, after: Amounts, sales: Sales) {
+function comparison(t: Translate, before: Amounts, after: Amounts, recurringMinimum: number | null, config: PageContext['config']) {
   const delta = (a: number, b: number) => (b > a ? '+' : '') + (b - a);
   const change = (a: number, b: number) => el('dd', {}, a, ' → ', b, ' (', delta(a, b), ')');
   const current = before.recurring + before.shipping28;
@@ -45,14 +46,17 @@ function comparison(t: Translate, before: Amounts, after: Amounts, sales: Sales)
   }
   const prices = el('dl', { class: 'response-fields' },
     el('dt', {}, t('One-time purchase', 'Zakup jednorazowy')), change(before.base, after.base));
-  const result = el('div', {}, el('h4', {}, sales.recurring
+  const result = el('div', {}, el('h4', {}, recurringMinimum !== null
     ? t('New one-time purchases and new subscriptions', 'Nowe zakupy jednorazowe i nowe subskrypcje')
     : t('New one-time purchases only', 'Tylko nowe zakupy jednorazowe')), prices);
-  if (!sales.recurring) return result;
+  if (recurringMinimum === null) return result;
   prices.append(el('dt', {}, t('Recurring discount after rounding', 'Rabat subskrypcyjny po zaokrągleniu')),
     change(before.base - before.recurring, after.base - after.recurring),
     el('dt', {}, t('Derived recurring price', 'Wyliczona cena subskrypcyjna')), change(before.recurring, after.recurring));
-  if (!sales.example) return result;
+  const plan = config.subscriptionOffers.classic;
+  const { cadenceDays, maxQuantity } = recurringCheckoutChoices(config);
+  if (!cadenceDays.includes(28) || !cadenceDays.includes(56) || maxQuantity < 2
+    || Math.max(recurringMinimum, config.offer.minUnits, plan.checkoutMinimumBaseUnits ?? plan.minimumBaseUnits) !== 1) return result;
   prices.append(el('dt', {}, t('Shipping for one unit', 'Dostawa jednej sztuki')), change(before.shipping28, after.shipping28),
     el('dt', {}, t('Shipping for two units', 'Dostawa dwóch sztuk')), change(before.shipping56, after.shipping56));
   result.append(
@@ -81,11 +85,11 @@ function agreements(t: Translate, impact: Impact) {
       'Umowy pozostaną bez zmian. Przyjęte zamówienia, uzgodnione warunki, zablokowane płatności i ich ponowienia zachowają pierwotne kwoty i identyfikatory.')));
 }
 
-export async function reviewPrice(code: string, variantId: string, sales: Sales, t: Translate, panel: HTMLElement,
+export async function reviewPrice(code: string, variantId: string, config: PageContext['config'], t: Translate, panel: HTMLElement,
   next: (label: string, run: () => Promise<void>) => void, back: () => Promise<void>) {
   const heading = el('h3', {}, t('Change price', 'Zmień cenę'), ' · ', code);
   const details = el('div'), status = el('p', { role: 'status' });
-  const again = () => reviewPrice(code, variantId, sales, t, panel, next, back);
+  const again = () => reviewPrice(code, variantId, config, t, panel, next, back);
   const cancel = () => next(t('Back to sizes', 'Wróć do rozmiarów'), back);
   function restart(reason: string) {
     status.textContent = reason;
@@ -112,15 +116,15 @@ export async function reviewPrice(code: string, variantId: string, sales: Sales,
   const query = { priceListId, variantId };
 
   async function preview(unitPriceMinor?: number, previousId?: string) {
-    const result = await actWithNewKey(publication, { action: 'price-preview', ...query, impact: true,
+    const result = await actWithNewKey(publication, { action: 'price-preview', ...query, impact: true, productDetails: true,
       ...(unitPriceMinor === undefined ? {} : { unitPriceMinor }) });
     if (!result.ok) return blocked(result.code);
     if (!('priceSetup' in result.value) || !result.value.impact || result.value.currency !== currency
       || !result.value.listEffective) return restart(stale);
     const { priceSetup, impact, priceListName } = result.value;
     const { current, subscription } = priceSetup;
-    const { scheduled, before, after, reviewKey } = impact;
-    if (!current || priceSetup.currentCount !== 1 || !priceSetup.inGate
+    const { scheduled, before, after, reviewKey, recurringMinimum } = impact;
+    if (recurringMinimum === undefined || !current || priceSetup.currentCount !== 1 || !priceSetup.inGate
       || subscription.kind !== 'derived' || subscription.revisionId !== policy.revisionId
       || subscription.discountBps !== policy.discountBps || subscription.roundingQuantumMinor !== policy.roundingQuantumMinor)
       return restart(stale);
@@ -160,7 +164,7 @@ export async function reviewPrice(code: string, variantId: string, sales: Sales,
     }
     if (previousId !== current.entryId || before?.base !== current.unitPriceMinor || after?.base !== unitPriceMinor
       || priceSetup.proposed?.unitPriceMinor !== unitPriceMinor) return restart(stale);
-    details.append(comparison(t, before, after, sales), agreements(t, impact),
+    details.append(comparison(t, before, after, recurringMinimum, config), agreements(t, impact),
       el('p', { class: 'notice' }, t('The price takes effect on confirmation for new purchases. Buyers must reconfirm changed totals. To reverse it, review another price change.',
         'Po zatwierdzeniu cena obowiązuje przy nowych zakupach. Kupujący muszą ponownie potwierdzić zmienioną kwotę. Aby przywrócić cenę, zatwierdź kolejną zmianę.')));
     if (after.recurring <= 0) return restart(t('Choose a higher price so the rounded recurring price is positive.',

@@ -1207,12 +1207,14 @@ test('product search forwards the native cursor only for an authorized draft lis
     } } });
   t.after(() => host.close?.());
   const list = host.actions['operator.catalogDrafts']!;
-  const input = { afterDraftId: reference };
+  const input = { afterDraftId: reference, productDetails: true };
   assert.deepEqual(await list(input, context), { ok: false, code: 'operator_required' });
   assert.deepEqual(calls, []);
   const result = await list(input, { ...context, actor: { ...context.actor, operatorRef: reference } });
   assert.deepEqual(calls, [[reference, 30]]);
   assert.deepEqual(result, { ok: true, value: { outcome: 'listed', page: { items: [], nextCursor: null }, products: [] } });
+  const legacy = await list({}, { ...context, actor: { ...context.actor, operatorRef: reference } });
+  assert.deepEqual(legacy, { ok: true, value: { outcome: 'listed', page: { items: [], nextCursor: null } } });
 });
 
 test('first product form binds the installed type and refuses a lossy advanced edit', async () => {
@@ -1242,7 +1244,7 @@ test('first product form binds the installed type and refuses a lossy advanced e
   const { payload: _payload, ...summary } = record;
   const page = { items: [summary], nextCursor: reference };
   assert.equal(catalogueSchemas.draftInput.safeParse({ afterDraftId: 'invalid' }).success, false);
-  assert.equal(prepareActionSuccess(operation, { ok: true, value: { outcome: 'listed', page, products } }, {}).ok, true);
+  assert.equal(prepareActionSuccess(operation, { ok: true, value: { outcome: 'listed', page, products } }, { productDetails: true }).ok, true);
   const loaded = readProductForm(definition, record);
   assert.ok(loaded.ok);
   assert.deepEqual(loaded.value.saved?.fields, fields);

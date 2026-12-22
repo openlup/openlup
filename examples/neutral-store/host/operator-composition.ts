@@ -159,7 +159,7 @@ function priceReviewKey(actor: string, variant: string, list: string, entry: str
 class PriceReviewRefusal extends Error {}
 
 // Replay the native receipt before consulting mutable policy or agreement facts. A new
-// write only commits if its exact predecessor and the reviewed population still match.
+// write only commits if the predecessor, sales audience and reviewed agreements still match.
 async function applyReviewedPrice(input: z.output<typeof catalogueSchemas.priceApplyInput>, context: ActionContext,
   actorId: string, asOperator: OperatorTransaction) {
   const { variantId, priceListId, expected, unitPriceMinor } = input;
@@ -237,10 +237,11 @@ async function cataloguePrice(payload: Record<string, unknown>, context: ActionC
           AND (valid_to IS NULL OR valid_to > $3::timestamptz)) AS "hasPending" FROM lists`, [query.variantId, query.priceListId, previewAt]);
       if (!state) return refused('price_setup_dependency_unavailable');
       if (state.listAmbiguous) return refused('active_price_list_ambiguous');
-      const response = { listEffective: state.listEffective, priceListName: state.priceListName ?? undefined,
+      const response = { listEffective: state.listEffective,
+        ...(input.productDetails && state.priceListName ? { priceListName: state.priceListName } : {}),
         currency, priceSetup: { ...priceSetup, hasPending: state.hasPending } };
       if (!input.impact) return success(response);
-      const { digest, ...population } = await readPriceImpact(db, query.variantId, currency);
+      const { digest, recurringMinimum, ...population } = await readPriceImpact(db, query.variantId, currency);
       const { rows: [scheduled] } = state.hasPending ? await db.query(`SELECT valid_from AS "validFrom",
         unit_price_minor AS "unitPriceMinor" FROM public.price_entries
         WHERE variant_id=$1 AND price_list_id=$2 AND mode='one_time' AND min_qty=1 AND active AND valid_from>$3
@@ -255,7 +256,8 @@ async function cataloguePrice(payload: Record<string, unknown>, context: ActionC
       const reviewKey = eligible && current && after && after.recurring > 0 && current.unitPriceMinor !== after.base
         ? priceReviewKey(actorId, query.variantId, priceListId, current.entryId, policy,
           current.unitPriceMinor, after.base, digest, context) : null;
-      return success({ ...response, impact: { ...population, observedAt: new Date(String(previewAt)).toISOString(),
+      return success({ ...response, impact: { ...population, ...(input.productDetails && { recurringMinimum }),
+        observedAt: new Date(String(previewAt)).toISOString(),
         scheduled: scheduled ? { validFrom: z.date().parse(scheduled.validFrom).toISOString(), unitPriceMinor: scheduled.unitPriceMinor } : null,
         before, after, reviewKey } });
     }
@@ -536,7 +538,7 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
     const fields = payload.action === 'successor' ? ['action', 'draftId', 'expectedRevision', 'change']
       : payload.action === 'activation' ? ['action', 'draftId', 'expectedRevision']
       : payload.action === 'form' ? ['action', 'draftId'] : payload.action === 'build' ? ['action', 'type', 'fields']
-      : payload.action === undefined ? ['afterDraftId'] : payload.action === 'example' ? ['action'] : payload.action === 'get'
+      : payload.action === undefined ? ['afterDraftId', 'productDetails'] : payload.action === 'example' ? ['action'] : payload.action === 'get'
       ? ['action', 'draftId', 'revision'] : ['action', 'draftId', 'expectedRevision', payload.action === 'prepare' ? 'expectedHead' : 'payload'];
     if (!only(payload, fields)) return refused('starter_input_invalid');
     const parsed = catalogueSchemas.draftInput.safeParse(payload);
@@ -692,8 +694,9 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
     if (result.outcome === 'listed') {
       const definition = context.config.purchase.taxBasis === 'tax_exclusive' ? undefined : installed;
       const items = result.page.items.map(({ payload: _payload, ...summary }) => summary);
-      const products = result.page.items.flatMap(record => productDraftSummary(definition, record));
-      return success({ outcome: 'listed', page: { ...result.page, items }, products });
+      const list = { outcome: 'listed', page: { ...result.page, items } };
+      if (request.action !== undefined || !request.productDetails) return success(list);
+      return success({ ...list, products: result.page.items.flatMap(record => productDraftSummary(definition, record)) });
     }
     return { ...success(result), ...(result.outcome === 'replayed' ? { replayed: true } : {}) };
   };
