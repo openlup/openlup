@@ -14,7 +14,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { canonicalCatalogDraftJson, type NeutralSkuEnvelopeV1 } from '@openlup/platform/catalog';
 import { documentDigest, editorDocuments, verifySizedProductDocument, type MixedProductRead } from '../host/editor-catalogue.ts';
 import { configurations } from '../owned/store.config.ts';
-import { selectDemoConfiguration } from './fixtures/demo-store.ts';
+import { demoConfigurations, selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
 import { offerCapabilities } from '../host/offer-capabilities.ts';
 import { demoBundlePromotion } from '../shared/quote-config.ts';
@@ -67,10 +67,14 @@ test('quote failures preserve exact public reasons without exposing arbitrary de
 });
 
 test('mixed-store preview preserves one-time quotes and explains the missing subscription binding', async () => {
-  for (const config of Object.values(configurations)) {
+  for (const config of [...Object.values(demoConfigurations), ...Object.values(configurations)]) {
+    const sold = (mode: 'one_time' | 'subscription') => config.offer.products.find(product => product.permittedPurchaseModes.includes(mode));
+    const product = sold('one_time'), recurring = sold('subscription');
+    // An owner can sell in one mode only; the demo stores sell in both.
+    if (!product || !recurring) continue;
     const selected = { ...cart,configuration: config.id,cadenceDays: config.offer.defaultCadenceDays,
-      lines: [{ sku: config.offer.products[0]!.sku,quantity: config.offer.minUnits }] };
-    const once = { ...selected, mode: 'one_time', cadenceDays: null };
+      lines: [{ sku: recurring.sku,quantity: config.offer.minUnits }] };
+    const once = { ...selected, mode: 'one_time', cadenceDays: null, lines: [{ ...selected.lines[0]!, sku: product.sku }] };
     const oneTime = await dispatchAction(pendingBindings(), 'offer.validate', { cart: once }, { ...context, config });
     const missing = offerCapabilities(config, { cart: once, payment: 'missing' });
     assert.equal(missing.quote.eligibility, 'eligible');
@@ -80,7 +84,7 @@ test('mixed-store preview preserves one-time quotes and explains the missing sub
     assert.deepEqual(await dispatchAction(pendingBindings(), 'checkout.create',
       { ...payload, cart: once, configuration: config.id, termsRevision: config.legal.revision },
       { ...context, config }), { ok: false, code: 'host_binding_required' });
-    assert.equal(oneTime.value.lines[0]!.unitMinor, config.offer.products[0]!.unitPrice.amountMinor);
+    assert.equal(oneTime.value.lines[0]!.unitMinor, product.unitPrice.amountMinor);
     assert.deepEqual(await dispatchAction(pendingBindings(), 'offer.validate',
       { cart: selected,acquisitionCapability: ACQUISITION_TERMS_CAPABILITY }, { ...context,config }), { ok: false,code: 'host_binding_required' });
   }

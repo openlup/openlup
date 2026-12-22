@@ -6,7 +6,7 @@ import { createSubscriptionServices, NATIVE_SUBSCRIPTION_CAPABILITIES } from '@o
 import { offerCapabilities } from '../host/offer-capabilities.ts';
 import { fixtureQuote } from '../host/fixture-quote.ts';
 import { configurations } from '../owned/store.config.ts';
-import { selectDemoConfiguration } from './fixtures/demo-store.ts';
+import { demoConfigurations, selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { assertConfig, parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import { evaluateOffer, validateCart, type Cart } from '../shared/offer.ts';
 import { createBrowserCart } from '../client/cart.ts';
@@ -174,7 +174,7 @@ test('malformed input and a configuration with unsafe money refuse', () => {
   assert.equal(evaluateOffer(custom, cart(custom)).ok, false);
 });
 
-for (const original of Object.values(configurations)) {
+for (const original of Object.values(demoConfigurations)) {
   test(`${original.id}: partial browser selections survive reload and storage events below the checkout minimum`, () => {
     const config: StoreConfig = structuredClone(original);
     config.offer.minUnits = 3;

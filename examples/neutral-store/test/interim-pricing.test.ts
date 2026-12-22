@@ -2,7 +2,7 @@ import { MAX_CADENCE_DAYS } from '@openlup/core/subscription';
 import { set } from '../shared/subscription-offer.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { configurations } from '../owned/store.config.ts';
+import { demoConfigurations as configurations } from './fixtures/demo-store.ts';
 import { assertConfig } from '../shared/config.ts';
 import { evaluateOffer } from '../shared/offer.ts';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
@@ -22,7 +22,7 @@ test('1499 at five percent with quantum ten resolves to 1420 before quantity', (
   assert.equal(quote.quote.modeDiscountMinor, 237);
 });
 
-for (const original of Object.values(configurations)) test(`${original.id}: owned price values, quantum and shipping change without managed edits`, () => {
+for (const original of Object.values(configurations)) test(`${original.id}: price values, quantum and shipping change without managed edits`, () => {
   const config = structuredClone(original);
   config.offer.products[0]!.unitPrice.amountMinor = 1499;
   config.offer.subscriptionDiscountBps = 700;
@@ -84,11 +84,10 @@ for (const field of ['shippingMinor', 'freeShippingFromMinor'] as const) {
 test('shipping terms accept paid delivery and a configurable threshold in both offers', () => {
   for (const original of Object.values(configurations)) {
     const config = structuredClone(original);
-    const product = config.offer.products[0]!, quantity = config.offer.minUnits;
-    config.offer.shippingMinor = 640; config.offer.freeShippingFromMinor = product.unitPrice.amountMinor * quantity + 1;
+    config.offer.shippingMinor = 640; config.offer.freeShippingFromMinor = 5000;
     assertConfig(config);
     const result = evaluateOffer(config, { schemaVersion: 1, configuration: config.id, mode: 'one_time',
-      cadenceDays: null, lines: [{ sku: product.sku, quantity }] });
+      cadenceDays: null, lines: [{ sku: config.offer.products[0]!.sku, quantity: 1 }] });
     assert.ok(result.ok); assert.equal(result.quote.shippingMinor, 640);
     assert.equal(result.quote.totalMinor, result.quote.subtotalMinor + 640);
   }

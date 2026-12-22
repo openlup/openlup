@@ -307,7 +307,8 @@ async function buildShippedProofFromConfigurations(configurations: Record<string
   const id = Object.keys(configurations)[0]!;
   const config = configurations[id]!;
   const locale = config.market.defaultLocale;
-  const firstProduct = config.offer.products.at(0)!;
+  const firstSku = (mode: 'one_time' | 'subscription') => (config.offer.products
+    .find(product => product.permittedPurchaseModes.includes(mode)) ?? config.offer.products[0]!).sku;
   const units = config.offer.minUnits;
   return deepFreeze({
     formatVersion: 1 as const,
@@ -316,8 +317,8 @@ async function buildShippedProofFromConfigurations(configurations: Record<string
     routes: {
       surfaces: { product: routes.catalog[locale], cart: routes.cart[locale], checkout: routes.checkout[locale], account: routes.account[locale] },
       selectionEntry: {
-        one_time: buildSelectionEntryPath(locale, 'one_time', firstProduct.sku, units),
-        subscription: buildSelectionEntryPath(locale, 'subscription', firstProduct.sku, units),
+        one_time: buildSelectionEntryPath(locale, 'one_time', firstSku('one_time'), units),
+        subscription: buildSelectionEntryPath(locale, 'subscription', firstSku('subscription'), units),
       },
     },
     changedPayloadPolicy: 'refuse_changed',

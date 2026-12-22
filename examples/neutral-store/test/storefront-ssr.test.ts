@@ -189,7 +189,7 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
         ...(mode === 'subscription' ? { recurringPrice: price, billingDurationDays: config.offer.defaultCadenceDays } : {}),
       };
     });
-    if (product.permittedPurchaseModes.includes('subscription') && config.offer.subscriptionDiscountBps > 0) {
+    if (product.permittedPurchaseModes.length === 2 && config.offer.subscriptionDiscountBps > 0) {
       const oneTime = expectedOffers.find(o => o.mode === 'one_time');
       const subscription = expectedOffers.find(o => o.mode === 'subscription');
       assert.ok(oneTime && subscription && oneTime.price !== subscription.price, 'subscription offer reflects discount');

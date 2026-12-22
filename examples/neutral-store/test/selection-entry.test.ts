@@ -5,7 +5,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { market } from '../owned/market.config.ts';
 import { configurations } from '../owned/store.config.ts';
-import { selectDemoConfiguration } from './fixtures/demo-store.ts';
+import { demoConfigurations, selectDemoConfiguration } from './fixtures/demo-store.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { emptyCart, validateCart, validateCheckoutCart, type Cart, type OfferIssue } from '../shared/offer.ts';
 import { routes } from '../shared/routes.ts';
@@ -49,6 +49,31 @@ function refused(config: StoreConfig, path: string): OfferIssue[] {
 }
 
 for (const config of Object.values(configurations)) {
+  test(`${config.id}: a built selection reads back as the same cart in every purchase mode the store offers`, () => {
+    let modes = 0;
+    for (const mode of ['one_time', 'subscription'] as const) {
+      const product = config.offer.products.find(({ permittedPurchaseModes }) => permittedPurchaseModes.includes(mode));
+      if (!product) continue;
+      modes++;
+      const { classic } = config.subscriptionOffers;
+      const quantity = mode === 'one_time' ? config.offer.minUnits
+        : Math.max(config.offer.minUnits, classic.checkoutMinimumBaseUnits ?? classic.minimumBaseUnits);
+      const lines = [{ sku: product.sku, quantity }];
+      const offered: Cart = { schemaVersion: 1, configuration: config.id, mode,
+        cadenceDays: mode === 'subscription' ? admissibleCadence(config, lines) : null, lines };
+      assert.equal(validateCart(config, offered).ok, true, mode);
+      const path = selectionEntryPath(locale, offered);
+      assert.ok(path.startsWith(`${routes.cart[locale]}?`));
+      const parsed = parseSelectionEntry(config, query(path));
+      assert.equal(parsed.kind, 'read');
+      if (parsed.kind === 'read') assert.deepEqual(parsed.candidate, offered);
+    }
+    assert.ok(modes > 0);
+  });
+}
+
+// The remaining cases count exact units, so they use the demo stores.
+for (const config of Object.values(demoConfigurations)) {
   test(`${config.id}: a built selection reads back as the same cart in both purchase modes`, () => {
     for (const mode of ['one_time', 'subscription'] as const) {
       const offered = selection(config, mode);
@@ -85,9 +110,7 @@ for (const config of Object.values(configurations)) {
     for (const quantity of ['0', '-1', '1.5', '02', '', '1234567890']) {
       assert.deepEqual(refused(config, one(`${encoded}%3A${quantity}`)), [{ code: 'quantity_invalid', sku }], quantity);
     }
-    // Several lines at the limit exceed only the cart total; a single product needs one unit more.
-    const units = config.offer.maxUnits + Number(config.offer.products.length === 1);
-    const over = config.offer.products.map(product => `line=${encodeURIComponent(product.sku)}%3A${units}`).join('&');
+    const over = config.offer.products.map(product => `line=${encodeURIComponent(product.sku)}%3A${config.offer.maxUnits}`).join('&');
     assert.ok(codes(refused(config, `?${over}`)).includes('maximum_units'));
     assert.deepEqual(codes(refused(config, `?line=${encoded}%3A1&line=${encoded}%3A1`)), ['duplicate_sku']);
     const fiftyOne = Array.from({ length: 51 }, (_, index) => `line=S${index}%3A1`).join('&');

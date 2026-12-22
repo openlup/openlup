@@ -10,8 +10,8 @@
       "account": "/account"
     },
     "selectionEntry": {
-      "one_time": "/cart?mode=one_time&line=HB-SOAP%3A1",
-      "subscription": "/cart?mode=subscription&line=HB-SOAP%3A1"
+      "one_time": "/cart?mode=one_time&line=HB-SOAP%3A2",
+      "subscription": "/cart?mode=subscription&line=HB-SOAP%3A2"
     }
   },
   "changedPayloadPolicy": "refuse_changed",
