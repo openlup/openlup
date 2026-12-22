@@ -898,6 +898,10 @@
       "class": "public-output"
     },
     {
+      "path": "config/vitest-unit-pure-exclude.json",
+      "class": "public-output"
+    },
+    {
       "path": "context7.json",
       "class": "agent-guidance"
     },

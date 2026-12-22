@@ -16,7 +16,8 @@ import { CONTROL_POSTGRES_SUITES, PG_SUITE_CLOSURES_PATH, readPgSuiteClosures } 
 // migration helpers, preflight, oss-* and unknown scripts all bail out), and
 // test setup.
 export const SHARED_INPUTS = ['tests/setup/', 'src/test/',
-  'src/checkout/machine/commerceRequestCache.ts'];
+  'src/checkout/machine/commerceRequestCache.ts',
+  'config/vitest-unit-pure-exclude.json'];
 
 // Explicit fail-closed allowlist for files under scripts/ that do NOT trigger
 // the global bailout:

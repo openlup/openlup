@@ -2,10 +2,10 @@ import { defaultExclude, defineConfig } from "vitest/config";
 import { defaultClientConditions, defaultServerConditions } from "vite";
 import react from "@vitejs/plugin-react";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { globSync, readFileSync } from "node:fs";
 import { env as processEnvironment } from "node:process";
 import path from "path";
-import { flatTestTimeoutMs, type DurationSections } from "./scripts/ci-vitest-duration-keys.ts";
+import { digestKeyForPath, flatTestTimeoutMs, isDigestKey, type DurationSections } from "./scripts/ci-vitest-duration-keys.ts";
 import { WeightedSequencer } from "./scripts/ci-vitest-sequencer.ts";
 import { GIT_FIXTURE_SUITES } from "./scripts/ci-vitest-shard.mjs";
 import { hasTargetedTestArgs } from "./scripts/disposable-docker.mjs";
@@ -100,55 +100,88 @@ const NODE_FORKS_COMPAT_FILES = [
   "scripts/agent-review-derived-carriers.test.ts",
   "scripts/preflight.test.ts",
 ] as const;
-// Pure domain and library unit suites share worker threads with `isolate: false`
-// in `unit-pure` to avoid repeating module-graph import/setup overhead per file.
-// Any file under these roots that mocks modules, stubs/mutates globals or env,
-// opts into a DOM pragma, spawns child processes, or relies on module-singleton
-// store state stays in `node-isolated` (`pool: "threads"`, `isolate: true`).
+// Pure domain, adapter, runtime, API, infra, page, and platform unit suites share
+// worker threads with `isolate: false` in `unit-pure` to avoid repeating
+// module-graph import/setup overhead per file. Any file under these roots that
+// mocks modules, stubs/mutates globals or env, opts into a DOM pragma, spawns
+// child processes, opens HTTP servers, or relies on module-singleton store state
+// stays in `node-isolated` (`pool: "threads"`, `isolate: true`) via
+// `config/vitest-unit-pure-exclude.json`.
 // scripts/run-vitest.test.ts enforces both disjoint coverage and pure-file safety.
 const UNIT_PURE_ROOT_GLOBS = [
   "src/domains/**/*.{test,spec}.ts",
   "server/domains/**/*.{test,spec}.ts",
   "src/lib/**/*.{test,spec}.ts",
+  "server/adapters/**/*.{test,spec}.ts",
+  "server/shared/**/*.{test,spec}.ts",
+  "mcp/**/*.{test,spec}.ts",
+  "server/runtime/**/*.{test,spec}.ts",
+  "api/**/*.{test,spec}.ts",
+  "server/_lib/**/*.{test,spec}.ts",
+  "server/infra/**/*.{test,spec}.ts",
+  "src/pages/**/*.{test,spec}.ts",
+  "packages/platform/test/**/*.{test,spec}.ts",
 ] as const;
+
+type UnitPureExcludeManifest = {
+  schemaVersion: number;
+  files: string[];
+  patterns?: string[];
+};
+
+const unitPureExcludeManifest = (() => {
+  const raw = JSON.parse(
+    readFileSync(path.resolve(repositoryRoot, "config/vitest-unit-pure-exclude.json"), "utf8"),
+  ) as unknown;
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("config/vitest-unit-pure-exclude.json must be a JSON object");
+  }
+  const { schemaVersion, files, patterns } = raw as Record<string, unknown>;
+  if (schemaVersion !== 1) {
+    throw new Error(`config/vitest-unit-pure-exclude.json schemaVersion must be 1, got ${String(schemaVersion)}`);
+  }
+  if (!Array.isArray(files) || !files.every((entry): entry is string => typeof entry === "string")) {
+    throw new Error("config/vitest-unit-pure-exclude.json files must be an array of strings");
+  }
+  if (patterns !== undefined && (!Array.isArray(patterns) || !patterns.every((entry): entry is string => typeof entry === "string"))) {
+    throw new Error("config/vitest-unit-pure-exclude.json patterns must be an array of strings when present");
+  }
+  const normalizedFiles = files.map((entry) => {
+    if (entry.startsWith("sha256:") && !isDigestKey(entry)) {
+      throw new Error(`config/vitest-unit-pure-exclude.json contains malformed digest key: ${entry}`);
+    }
+    return isDigestKey(entry) ? entry : entry.split("\\").join("/");
+  });
+  return { schemaVersion: 1, files: normalizedFiles, patterns } satisfies UnitPureExcludeManifest;
+})();
+function resolveUnitPureExcludeFiles(entries: readonly string[], rootGlobs: readonly string[]): string[] {
+  if (!entries.some(isDigestKey)) return [...entries];
+  const byDigest = new Map<string, string[]>();
+  const seen = new Set<string>();
+  for (const glob of rootGlobs) {
+    for (const file of globSync(glob, { cwd: repositoryRoot })) {
+      const normalized = file.split("\\").join("/");
+      if (seen.has(normalized)) continue;
+      seen.add(normalized);
+      const key = digestKeyForPath(normalized);
+      const matches = byDigest.get(key);
+      if (matches) matches.push(normalized);
+      else byDigest.set(key, [normalized]);
+    }
+  }
+  return entries.map((entry) => {
+    if (!isDigestKey(entry)) return entry;
+    const matches = byDigest.get(entry) ?? [];
+    if (matches.length !== 1) {
+      throw new Error(`config/vitest-unit-pure-exclude.json digest key ${entry} matched ${matches.length} files under UNIT_PURE_ROOT_GLOBS`);
+    }
+    return matches[0]!;
+  });
+}
 const UNIT_PURE_ISOLATE_FILES = [
-  "src/domains/**/*Client.{test,spec}.ts",
-  "server/domains/adminBffServiceRoleGateways.test.ts",
-  "server/domains/commerce/adminPromotionCodesHandler.test.ts",
-  "server/domains/commerce/commerceCheckoutCommandExecution.test.ts",
-  "server/domains/commerce/commerceCheckoutHandler.diagnostics.test.ts",
-  "server/domains/commerce/commerceCheckoutTiming.test.ts",
-  "server/domains/commerce/commerceDiagnostics.test.ts",
-  "server/domains/commerce/commercePricingPolicy.test.ts",
-  "server/domains/commerce/commerceReturnsHandlers.test.ts",
-  "server/domains/commerce/outboxShipmentDeliveredEmailHandler.test.ts",
-  "server/domains/commerce/quoteCurrencyReference.test.ts",
-  "server/domains/partners/publicB2BInquiryHandler.test.ts",
-  "server/domains/subscription/renewalPreflightLadderFreeze.test.ts",
-  "server/domains/subscription/runSubscriptionRenewalBatch.test.ts",
-  "src/domains/commerce/emails/shipmentDelivered.test.ts",
-  "src/domains/commerce/emails/shipmentDispatched.test.ts",
-  "src/domains/commerce/orderReviewContracts.test.ts",
-  "src/domains/commerce/visitorId.test.ts",
-  "src/domains/fulfillment/visibleQueryFreshness.test.ts",
-  "src/domains/shipping/inpostGeowidgetLoader.test.ts",
-  "src/domains/subscription/emails/subscriptionEmailPublicParity.test.ts",
-  "src/domains/subscription/emails/subscriptionStarterDetail.test.ts",
-  "src/lib/adminBffTrustBoundaryGuardrails.test.ts",
-  "src/lib/analytics/gtm.test.ts",
-  "src/lib/analytics/vercel.test.ts",
-  "src/lib/auth/socialProviders.test.ts",
-  "src/lib/browserStorage.test.ts",
-  "src/lib/chunkReload.test.ts",
-  "src/lib/commerceVisitorId.test.ts",
-  "src/lib/customerRecoverySession.test.ts",
-  "src/lib/diagnostics/customerJourneyCheckoutProducer.test.ts",
-  "src/lib/diagnostics/customerJourneyReporter.test.ts",
-  "src/lib/formStore.test.ts",
-  "src/lib/publicRoutes.test.ts",
-  "src/lib/telemetry/checkoutClientEvent.test.ts",
-  "src/lib/validation/zod.test.ts",
-] as const;
+  ...(unitPureExcludeManifest.patterns ?? []),
+  ...resolveUnitPureExcludeFiles(unitPureExcludeManifest.files, UNIT_PURE_ROOT_GLOBS),
+];
 const FAST_UNIT_EXCLUDES = isFastUnitRun
   ? [
       ...DOCKER_REQUIRING_ROOT_SUITES,
