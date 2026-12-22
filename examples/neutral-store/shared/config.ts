@@ -210,22 +210,6 @@ export interface StoreConfig {
   };
 }
 
-type FieldRule = readonly [valid: boolean, path: string, expected: string];
-const CONFIGURATION_ID_RULE = 'a configuration ID of lowercase letters, digits and hyphens';
-const MAX_INT32 = 2147483647;
-const whole = (value: unknown, min: number, max = Number.MAX_SAFE_INTEGER) =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
-
-/** Name the first rejected field of a refused group. The rules only locate a refusal, they never decide one. */
-function refuseField(code: string, rules: () => Iterable<FieldRule>): Error {
-  try {
-    for (const [valid, path, expected] of rules()) {
-      if (!valid) return starterDiagnostic(code, undefined, { path, fix: `Set ${path} to ${expected}.` });
-    }
-  } catch { /* A malformed section can hide the field. The code alone still applies. */ }
-  return starterDiagnostic(code);
-}
-
 export function assertConfig(config: StoreConfig): void {
   assertLocaleMarket(config.market);
   const schedule = config.checkoutRecoveryReminders;
@@ -258,7 +242,7 @@ export function assertConfig(config: StoreConfig): void {
     throw starterDiagnostic('starter_subscription_creation_invalid');
   }
   if (config.policyAuthority !== undefined && config.policyAuthority !== 'repo' && config.policyAuthority !== 'database') {
-    throw refuseField('starter_configuration_invalid', () => [[false, 'policyAuthority', 'repo or database, or omit it']]);
+    throw starterDiagnostic('starter_configuration_invalid');
   }
   assertRenewalConfig(config.renewal, config.market.locales);
   assertRetention(config.renewal.subscriptionCare);
@@ -273,86 +257,36 @@ export function assertConfig(config: StoreConfig): void {
   if (typeof config.market.country !== 'string' || !/^[A-Z]{2}$/.test(config.market.country)
     || typeof config.market.currency !== 'string' || !/^[A-Z]{3}$/.test(config.market.currency)
     || typeof config.market.timezone !== 'string' || !isValidMarketTimeZone(config.market.timezone)) {
-    throw refuseField('starter_market_invalid', () => [
-      [typeof config.market.country === 'string' && /^[A-Z]{2}$/.test(config.market.country), 'market.country', 'a two-letter uppercase country code, such as US'],
-      [typeof config.market.currency === 'string' && /^[A-Z]{3}$/.test(config.market.currency), 'market.currency', 'a three-letter uppercase currency code, such as USD'],
-      [false, 'market.timezone', 'an IANA time zone, such as America/New_York'],
-    ]);
+    throw starterDiagnostic('starter_market_invalid');
   }
   try { new Intl.DateTimeFormat(config.market.defaultLocale, { timeZone: config.market.timezone }); }
-  catch { throw refuseField('starter_market_invalid', () => [[false, 'market.defaultLocale', 'a supported locale, such as en-US']]); }
-  if (!isConfigurationId(config.id)) throw refuseField('starter_configuration_invalid', () => [[false, 'id', CONFIGURATION_ID_RULE]]);
+  catch { throw starterDiagnostic('starter_market_invalid'); }
+  if (!isConfigurationId(config.id)) throw starterDiagnostic('starter_configuration_invalid');
   if (typeof config.legal.revision !== 'string' || config.legal.revision !== config.legal.revision.trim()
-    || config.legal.revision.length < 1 || config.legal.revision.length > 64) {
-    throw refuseField('starter_configuration_invalid', () => [[false, 'legal.revision', '1 to 64 characters without spaces at either end']]);
-  }
+    || config.legal.revision.length < 1 || config.legal.revision.length > 64) throw starterDiagnostic('starter_configuration_invalid');
   if (!config.brand.name.trim() || !config.legal.demoOnly || config.features.risk !== false) {
-    throw refuseField('starter_configuration_invalid', () => [
-      [Boolean(config.brand.name.trim()), 'brand.name', 'a store name'],
-      [config.legal.demoOnly, 'legal.demoOnly', 'true. This starter runs only as a demonstration'],
-      [false, 'features.risk', 'false. The starter has no risk service'],
-    ]);
+    throw starterDiagnostic('starter_configuration_invalid');
   }
-  for (const [name, token] of Object.entries(config.theme)) {
-    if (!/^#[0-9a-f]{6}$/i.test(token)) throw refuseField('starter_theme_invalid', () => [[false, `theme.${name}`, 'a six-digit hex colour, such as #1a2b3c']]);
+  for (const token of Object.values(config.theme)) {
+    if (!/^#[0-9a-f]{6}$/i.test(token)) throw starterDiagnostic('starter_theme_invalid');
   }
-  const offerRefusal = () => refuseField('starter_offer_invalid', () => [
-    [whole(offer.minUnits, 1, MAX_STARTER_OFFER_UNITS), 'offer.minUnits', `a whole number from 1 to ${MAX_STARTER_OFFER_UNITS}`],
-    [whole(offer.maxUnits, offer.minUnits), 'offer.maxUnits', 'a whole number that is not below offer.minUnits'],
-    [whole(offer.shippingMinor, 0, MAX_INT32), 'offer.shippingMinor', 'a whole amount in minor units from 0 to 2147483647'],
-    [whole(offer.freeShippingFromMinor, 0, MAX_INT32), 'offer.freeShippingFromMinor', 'a whole amount in minor units from 0 to 2147483647'],
-    [whole(offer.subscriptionDiscountBps, 0, 10000), 'offer.subscriptionDiscountBps', 'a whole number from 0 to 10000'],
-    [whole(offer.subscriptionRoundingQuantumMinor, 1), 'offer.subscriptionRoundingQuantumMinor', 'a whole number of minor units from 1'],
-    [offer.savedCartDays === undefined || whole(offer.savedCartDays, 0, 365), 'offer.savedCartDays', 'a whole number from 0 to 365, or omit it'],
-    [offer.cadenceDays.length > 0 && [...offer.cadenceDays].every(day => whole(day, 1, MAX_CADENCE_DAYS)),
-      'offer.cadenceDays', `at least one whole number of days from 1 to ${MAX_CADENCE_DAYS}`],
-    [false, 'offer.defaultCadenceDays', 'one of the values in offer.cadenceDays'],
-  ]);
   for (const amount of [offer.minUnits, offer.maxUnits, offer.shippingMinor,
     offer.freeShippingFromMinor, offer.subscriptionDiscountBps,
     offer.subscriptionRoundingQuantumMinor]) {
-    if (!Number.isSafeInteger(amount) || amount < 0) throw offerRefusal();
+    if (!Number.isSafeInteger(amount) || amount < 0) throw starterDiagnostic('starter_offer_invalid');
   }
   if (offer.savedCartDays !== undefined && (!Number.isInteger(offer.savedCartDays)
-    || offer.savedCartDays < 0 || offer.savedCartDays > 365)) throw offerRefusal();
-  if (offer.maxUnits > MAX_STARTER_OFFER_UNITS) {
-    throw refuseField('starter_units_above_representation', () => [[false, 'offer.maxUnits', `a whole number that is not above ${MAX_STARTER_OFFER_UNITS}`]]);
-  }
+    || offer.savedCartDays < 0 || offer.savedCartDays > 365)) throw starterDiagnostic('starter_offer_invalid');
+  if (offer.maxUnits > MAX_STARTER_OFFER_UNITS) throw starterDiagnostic('starter_units_above_representation');
   if (offer.shippingMinor > 2147483647 || offer.freeShippingFromMinor > 2147483647
     || offer.subscriptionRoundingQuantumMinor < 1 || offer.minUnits < 1 || offer.maxUnits < offer.minUnits
     || offer.subscriptionDiscountBps > 10000 || offer.cadenceDays.length === 0
     || !offer.cadenceDays.includes(offer.defaultCadenceDays)
     || !Number.isSafeInteger(offer.defaultCadenceDays) || offer.defaultCadenceDays < 1 || offer.defaultCadenceDays > MAX_CADENCE_DAYS
     || offer.cadenceDays.some(day => !Number.isSafeInteger(day) || day < 1 || day > MAX_CADENCE_DAYS)) {
-    throw offerRefusal();
+    throw starterDiagnostic('starter_offer_invalid');
   }
   const purchase = config.purchase;
-  const purchaseRefusal = () => refuseField('starter_purchase_configuration_invalid', function* (): Generator<FieldRule> {
-    // Each rule runs only after the earlier ones pass, so a malformed later section cannot hide the rejected field.
-    if (!purchase) return yield [false, 'purchase', 'the purchase section of the selected configuration'];
-    const { attemptLimits: limits, inputLimits: inputs, tax, stock, sandbox, contact } = purchase, slug = /^[a-z0-9-]+$/;
-    yield [purchase.deliveryAlignment === undefined || purchase.deliveryAlignment === 'auto_align', 'purchase.deliveryAlignment', 'auto_align, or omit it'];
-    yield [whole(purchase.responseFloorMs, 0), 'purchase.responseFloorMs', 'a whole number of milliseconds from 0'];
-    yield [Boolean(contact.acquisitionSource.trim()) && contact.acquisitionSource.length <= 100, 'purchase.contact.acquisitionSource', '1 to 100 characters'];
-    yield [['lead', 'customer', 'inactive'].includes(contact.lifecycleStage), 'purchase.contact.lifecycleStage', 'lead, customer or inactive'];
-    for (const [key, value] of Object.entries(limits)) yield [whole(value, 1), `purchase.attemptLimits.${key}`, 'a whole number from 1'];
-    yield [limits.retentionMs >= limits.windowMs, 'purchase.attemptLimits.retentionMs', 'at least purchase.attemptLimits.windowMs'];
-    for (const [key, value] of Object.entries(inputs)) {
-      yield [whole(value, 1, { text: 200, postalCode: 32, email: 160, name: 80, phone: 64 }[key]), `purchase.inputLimits.${key}`,
-        'a whole number within the supported limit: text 200, postalCode 32, email 160, name 80, phone 64'];
-    }
-    yield [whole(purchase.reservationMinutes, 1), 'purchase.reservationMinutes', 'a whole number from 1'];
-    yield [whole(tax.vatRateBps, 0, 10000), 'purchase.tax.vatRateBps', 'a whole number from 0 to 10000'];
-    yield [/^[a-z][a-z0-9_]*$/.test(tax.category), 'purchase.tax.category', 'lowercase letters, digits and underscores, starting with a letter'];
-    yield [Boolean(tax.legalBasis.trim()) && tax.legalBasis.trim().length <= 200, 'purchase.tax.legalBasis', '1 to 200 characters'];
-    yield [Boolean(stock.providerRef.trim()), 'purchase.stock.providerRef', 'a nonempty reference'];
-    yield [Boolean(stock.syncRunId.trim()), 'purchase.stock.syncRunId', 'a nonempty reference'];
-    yield [slug.test(sandbox.dunningTemplateSlug), 'purchase.sandbox.dunningTemplateSlug', 'lowercase letters, digits and hyphens'];
-    yield [slug.test(sandbox.recoveryTemplateSlug), 'purchase.sandbox.recoveryTemplateSlug', 'lowercase letters, digits and hyphens'];
-    yield [/^\/[a-zA-Z0-9/_-]+$/.test(sandbox.recoveryUrlPath), 'purchase.sandbox.recoveryUrlPath', 'an absolute path, such as /recovery'];
-    yield [Number.isFinite(Date.parse(stock.collectedAt)), 'purchase.stock.collectedAt', 'an ISO date and time'];
-    yield [false, 'purchase.stock.staleAfter', 'an ISO date and time after purchase.stock.collectedAt'];
-  });
   if (!purchase
     || (purchase.deliveryAlignment !== undefined && purchase.deliveryAlignment !== 'auto_align')
     || !Number.isSafeInteger(purchase.responseFloorMs) || purchase.responseFloorMs < 0
@@ -373,7 +307,7 @@ export function assertConfig(config: StoreConfig): void {
     || !/^[a-z0-9-]+$/.test(purchase.sandbox.recoveryTemplateSlug)
     || !/^\/[a-zA-Z0-9/_-]+$/.test(purchase.sandbox.recoveryUrlPath)
     || !Number.isFinite(Date.parse(purchase.stock.collectedAt)) || !Number.isFinite(Date.parse(purchase.stock.staleAfter))
-    || Date.parse(purchase.stock.staleAfter) <= Date.parse(purchase.stock.collectedAt)) throw purchaseRefusal();
+    || Date.parse(purchase.stock.staleAfter) <= Date.parse(purchase.stock.collectedAt)) throw starterDiagnostic('starter_purchase_configuration_invalid');
   if (!config.documents || typeof config.documents.sandbox.enabled !== 'boolean'
     || !config.documents.sandbox.providerRef.trim() || !config.returns?.reasons.length
     || !config.orderControls?.holdReasons.length) throw starterDiagnostic('starter_order_controls_configuration_invalid');
@@ -389,9 +323,8 @@ export function assertConfig(config: StoreConfig): void {
   }
   const seen = new Set<string>();
   const slugs = new Set<string>();
-  if (offer.products.length === 0) throw refuseField('starter_catalog_empty', () => [[false, 'offer.products', 'a list with at least one product']]);
-  for (const [index, product] of offer.products.entries()) {
-    const at = `offer.products[${index}]`;
+  if (offer.products.length === 0) throw starterDiagnostic('starter_catalog_empty');
+  for (const product of offer.products) {
     configuredSeedPhysical(product.physical, product.sku, isValidGtin);
     if (seen.has(product.sku) || slugs.has(product.slug)
       || !/^[A-Z0-9-]{1,80}$/.test(product.sku)
@@ -402,34 +335,22 @@ export function assertConfig(config: StoreConfig): void {
       || product.permittedPurchaseModes.length === 0
       || product.permittedPurchaseModes.some(mode => mode !== 'one_time' && mode !== 'subscription')
       || !product.media.startsWith('/media/')) {
-      throw refuseField('starter_product_invalid', () => [
-        [/^[A-Z0-9-]{1,80}$/.test(product.sku) && !seen.has(product.sku), `${at}.sku`, 'a unique SKU of 1 to 80 uppercase letters, digits and hyphens'],
-        [/^[a-z0-9-]{1,80}$/.test(product.slug) && !slugs.has(product.slug), `${at}.slug`, 'a unique slug of 1 to 80 lowercase letters, digits and hyphens'],
-        [whole(product.unitPrice.amountMinor, 1, MAX_INT32), `${at}.unitPrice.amountMinor`, 'a whole amount in minor units from 1 to 2147483647'],
-        [product.unitPrice.currency === config.market.currency, `${at}.unitPrice.currency`, `${config.market.currency}, the value of market.currency`],
-        [product.permittedPurchaseModes.length > 0 && product.permittedPurchaseModes.every(mode => mode === 'one_time' || mode === 'subscription'),
-          `${at}.permittedPurchaseModes`, 'one_time, subscription or both'],
-        [false, `${at}.media`, 'a path that starts with /media/'],
-      ]);
+      throw starterDiagnostic('starter_product_invalid');
     }
     if (!Number.isSafeInteger(purchase.stock.quantities[product.sku]) || purchase.stock.quantities[product.sku]! < 0 || purchase.stock.quantities[product.sku]! > 2147483647) {
-      throw refuseField('starter_purchase_configuration_invalid', () => [[false, `purchase.stock.quantities.${product.sku}`, 'a whole number from 0 to 2147483647']]);
+      throw starterDiagnostic('starter_purchase_configuration_invalid');
     }
     for (const mode of product.permittedPurchaseModes) {
       const amount = estimateOffer(config, mode, [{ sku: product.sku, quantity: 1 }]).lines[0]!.unitMinor;
-      if (amount < 1 || amount > 2147483647) {
-        throw refuseField('starter_product_invalid', () => [[false, 'offer.subscriptionDiscountBps',
-          `a discount that leaves ${product.sku} a price from 1 to 2147483647, together with offer.subscriptionRoundingQuantumMinor`]]);
-      }
+      if (amount < 1 || amount > 2147483647) throw starterDiagnostic('starter_product_invalid');
     }
     seen.add(product.sku);
     slugs.add(product.slug);
   }
-  if (offer.independentRenewals !== undefined && typeof offer.independentRenewals !== 'boolean') throw refuseField('starter_configuration_invalid', () => [[false, 'offer.independentRenewals', 'true or false, or omit it']]);
-  if (offer.bundleSales !== undefined && typeof offer.bundleSales !== 'boolean') throw refuseField('starter_configuration_invalid', () => [[false, 'offer.bundleSales', 'true or false, or omit it']]);
+  if (offer.independentRenewals !== undefined && typeof offer.independentRenewals !== 'boolean') throw starterDiagnostic('starter_configuration_invalid');
+  if (offer.bundleSales !== undefined && typeof offer.bundleSales !== 'boolean') throw starterDiagnostic('starter_configuration_invalid');
   const cards = new Set<string>();
-  for (const [index, card] of (offer.bundleOffers ?? []).entries()) {
-    const at = `offer.bundleOffers[${index}]`;
+  for (const card of offer.bundleOffers ?? []) {
     const groups = 'groups' in card.contents ? card.contents.groups
       : card.contents.map(({ sku, quantity }) => ({ quantity, skus: [sku] }));
     const skus = groups.flatMap(group => group.skus);
@@ -439,13 +360,7 @@ export function assertConfig(config: StoreConfig): void {
       || !card.permittedPurchaseModes.length || card.permittedPurchaseModes.some(mode => !['one_time', 'subscription'].includes(mode))
       || skus.length !== new Set(skus).size || skus.some(sku => !seen.has(sku))
       || (card.fixtureTargetMinor !== undefined && (!Number.isSafeInteger(card.fixtureTargetMinor) || card.fixtureTargetMinor < 1))) {
-      throw refuseField('starter_product_invalid', () => [
-        [/^[A-Za-z0-9._:-]{1,128}$/.test(card.code) && !cards.has(card.code), `${at}.code`, 'a unique code of 1 to 128 letters, digits, dots, underscores, colons and hyphens'],
-        [card.permittedPurchaseModes.length > 0 && card.permittedPurchaseModes.every(mode => ['one_time', 'subscription'].includes(mode)),
-          `${at}.permittedPurchaseModes`, 'one_time, subscription or both'],
-        [card.fixtureTargetMinor === undefined || whole(card.fixtureTargetMinor, 1), `${at}.fixtureTargetMinor`, 'a whole amount in minor units from 1, or omit it'],
-        [false, `${at}.contents`, 'different SKUs from offer.products with whole quantities from 1 and a total that is not above offer.maxUnits'],
-      ]);
+      throw starterDiagnostic('starter_product_invalid');
     }
     const versions = card.nativeVersions;
     if (versions !== undefined) {
@@ -453,16 +368,12 @@ export function assertConfig(config: StoreConfig): void {
         || offer.purchaseSelectionVersion !== 2 || purchase.taxBasis === 'tax_exclusive'
         || config.features.acquisition || config.quote.acquisition.enabled
         || versions.some(code => typeof code !== 'string' || !/^[A-Za-z0-9._:-]{1,120}$/.test(code) || cards.has(code))
-        || new Set(versions).size !== versions.length) {
-        throw refuseField('starter_product_invalid', () => [[false, `${at}.nativeVersions`,
-          'unique version codes for a grouped offer. This also needs offer.purchaseSelectionVersion 2, prices that include tax, and both acquisition settings off']]);
-      }
+        || new Set(versions).size !== versions.length) throw starterDiagnostic('starter_product_invalid');
       for (const code of versions) cards.add(code);
     }
     cards.add(card.code);
   }
-  const unlisted = Object.keys(purchase.stock.quantities).find(sku => !seen.has(sku));
-  if (unlisted !== undefined) throw refuseField('starter_purchase_configuration_invalid', () => [[false, 'purchase.stock.quantities', `entries for offer.products only. Remove ${unlisted} or add its product`]]);
+  if (Object.keys(purchase.stock.quantities).some(sku => !seen.has(sku))) throw starterDiagnostic('starter_purchase_configuration_invalid');
 }
 
 /** One validator for the optional public contact; no URL or HTML is accepted. */

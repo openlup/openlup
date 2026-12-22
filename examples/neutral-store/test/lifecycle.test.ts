@@ -243,12 +243,8 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
     }
     const presentation = 'renewal.subscriptionCare.retention.offerPresentation';
     for (const [overrides, expectedId, code, path, fix] of [
-      ['legal: { ...config.legal, demoOnly: false }', defaultConfigurationId, 'starter_configuration_invalid', 'legal.demoOnly',
-        'Set legal.demoOnly to true. This starter runs only as a demonstration.'],
-      ["market: { ...config.market, currency: 'usd' }", defaultConfigurationId, 'starter_market_invalid', 'market.currency',
-        'Set market.currency to a three-letter uppercase currency code, such as USD.'],
-      ['id: 42', '', 'starter_configuration_invalid', 'id', 'Set id to a configuration ID of lowercase letters, digits and hyphens.'],
-      ['id: 123', '', 'starter_configuration_invalid', 'id', 'Set id to a configuration ID of lowercase letters, digits and hyphens.'],
+      ['id: 42', '', 'starter_configuration_invalid', '/configuration'],
+      ['id: 123', '', 'starter_configuration_invalid', '/configuration'],
       ['recovery: {}', defaultConfigurationId, 'starter_recovery_configuration_invalid', '/configuration'],
       [`renewal: { ...config.renewal, subscriptionCare: {
         ...config.renewal.subscriptionCare, retention: { ...config.renewal.subscriptionCare.retention, offerPresentation: 'always' },
@@ -369,14 +365,6 @@ test('physical findings precede Docker, bootstrap, runtime connection and key pr
       assert.ifError(host.error);
       assert.deepEqual([host.status, host.stdout, host.stderr], [0, '', '']);
       assert.equal(readFileSync(join(app, 'io'), 'utf8'), '', 'host');
-    }
-    writeFileSync(owner, original + '\nselectConfiguration().legal.demoOnly = false;\n');
-    const located = 'starter_configuration_invalid\nPath: legal.demoOnly\nFix: Set legal.demoOnly to true. This starter runs only as a demonstration.';
-    for (const [command, status] of [[['lifecycle.mjs', 'install'], 2], [['lifecycle.mjs', 'serve-demo'], 2],
-      [['--experimental-strip-types', 'host/server.ts'], 1]] as const) {
-      const run = spawnSync(process.execPath, command, { cwd: app, env, encoding: 'utf8', timeout: 10_000 });
-      assert.equal(run.status, status, run.stderr);
-      assert.ok(run.stderr.includes(located), run.stderr);
     }
   } finally { rmSync(app, { recursive: true, force: true }); }
 });

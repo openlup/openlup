@@ -777,6 +777,10 @@ it('explains in the host log why a captured mailbox received no second sign-in c
         expect(hints()).toBe(0);
         expect(await customer.requestCode(f.email)).toEqual({ delivered: false });
         expect(hints()).toBe(1);
+        // The operator sign-in has its own refusal path.
+        expect(await bindings.authHandlers!.operatorOtp!.requestCode('unknown-operator@example.test')).toEqual({ delivered: false });
+        expect(hints()).toBe(2);
+        expect(log.mock.calls.flat().join('')).not.toContain('unknown-operator@example.test');
         expect(log.mock.calls.flat().join('')).toMatch(/not eligible, or its limit of 1 code per minute and 5 per hour is reached\. Check the address\. Wait a minute/u);
         expect(log.mock.calls.flat().join('')).not.toContain(f.email);
       } finally { await bindings.close(); }
