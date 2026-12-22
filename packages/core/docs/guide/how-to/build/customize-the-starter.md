@@ -671,6 +671,14 @@ binding and review paid history and outstanding deliveries as described
 under [Control modes](../../concepts/subscriptions.md#control-modes).
 Removing the configuration field leaves the database mode unchanged.
 
+When the requirement is set, the native storefront lists recurring offers
+only while the database reports `auto_align`. A subscription-only store
+can have an empty catalogue. The account and existing payment routes remain
+available. If the catalogue read fails, reload the page after restoring the
+connection. Buyers can remove unavailable items or explicitly choose another
+eligible mode. [Update an owned client](own-the-client.md#keep-a-mode-per-cart-line)
+before enabling this requirement.
+
 The native host checks the mode at quote time and again for a new order,
 holding the control row through draft commit. A missing row or another mode
 returns `purchase_mode_unavailable`, even if the cart still displays the offer.

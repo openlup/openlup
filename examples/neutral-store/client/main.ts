@@ -80,6 +80,8 @@ async function start(): Promise<void> {
     ? bindAccountCart(cart, () => {
       if (['cart', 'checkout', 'builder', 'product', 'catalog', 'home'].includes(resolveRoute(location.pathname, config.market).key)) render(false);
     }) : undefined;
+  const required = config.purchase.deliveryAlignment;
+  const saleRoutes = ['home', 'catalog', 'product', 'cart', 'builder', 'checkout'];
   let catalogueSettled = false;
   let navigation = 0;
   // The page on screen's disposers: every render runs them before it builds the next page and replaces the content.
@@ -103,11 +105,13 @@ async function start(): Promise<void> {
     captureRecoveryEntry();
     const route = resolveRoute(location.pathname, config.market);
     const locale = route.locale;
+    const sale = saleRoutes.includes(route.key);
     let active = true;
     if (accountCart) disposers.push(() => { active = false; });
     const context: PageContext = {
       config, locale, route, query: new URLSearchParams(location.search), fragments,
-      catalogueProducts: products ?? (catalogueError ? [] : config.offer.products), ...(catalogueError ? { catalogueError } : {}), catalogueSettled,
+      catalogueProducts: required && !sale ? config.offer.products
+        : products ?? (catalogueError || required ? [] : config.offer.products), ...(catalogueError ? { catalogueError } : {}), catalogueSettled,
       t: key => copy[locale][key],
       money: amount => new Intl.NumberFormat(locale, {
         style: 'currency', currency: config.market.currency,
@@ -121,7 +125,7 @@ async function start(): Promise<void> {
     document.documentElement.lang = locale;
     let content: HTMLElement;
     try {
-      content = pages[route.key](context);
+      content = required && sale && !catalogueSettled ? el('p', { role: 'status' }, context.t('loading')) : pages[route.key](context);
       if (['invoices', 'classicEdit', 'sizedEdit'].includes(route.key)) {
         context.onDispose(watchAccountSession(() => content.isConnected));
       }
@@ -167,14 +171,15 @@ async function start(): Promise<void> {
     const entry = ++navigation;
     const key = resolveRoute(location.pathname, config.market).key;
     // Published cards share one price snapshot per list visit. Local redraws keep that snapshot.
-    if (catalogueSettled && key !== 'home' && key !== 'catalog') return render(true);
+    const refresh = required ? saleRoutes.includes(key) : key === 'home' || key === 'catalog';
+    if (catalogueSettled && !refresh) return render(true);
     catalogueSettled = false;
     catalogueError = undefined;
     products = undefined;
     render(!initial);
     void settleCatalogueRequest(storefrontCatalogue, result => {
       if (entry !== navigation) return;
-      if (!result.ok && result.code !== 'host_binding_required') {
+      if (!result.ok && (required || result.code !== 'host_binding_required')) {
         catalogueError = result.code;
         return;
       }

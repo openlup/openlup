@@ -133,19 +133,50 @@ export function withPlan(config: StoreConfig, lines: Line[], plan?: number | nul
   return result;
 }
 
+const bothModes: readonly PurchaseMode[] = ['one_time', 'subscription'];
+
+function permits(products: readonly StarterCatalogueItem[], sku: string, mode: PurchaseMode) {
+  return products.some(product => product.sku === sku && product.permittedPurchaseModes.includes(mode));
+}
+
+/** A single-mode draft needs a common mode across its selected products. */
+export function cartModes(config: StoreConfig, products: readonly StarterCatalogueItem[], lines: readonly CartLine[]) {
+  if (!config.purchase.deliveryAlignment) return bothModes;
+  return bothModes.filter(mode => lines.length ? lines.every(line => permits(products, line.sku, mode))
+    : products.some(product => product.permittedPurchaseModes.includes(mode)));
+}
+
+function linePermits(config: StoreConfig, products: readonly StarterCatalogueItem[], line: Line, mode: PurchaseMode) {
+  if (!line.bundle) return permits(products, line.sku, mode);
+  const card = bundleCards(config).find(item => item.code === line.bundle.code);
+  return !!card?.permittedPurchaseModes.includes(mode)
+    && bundleContents(card, line.bundle)?.every(item => permits(products, item.sku, mode)) === true;
+}
+
+export function staleSelection(config: StoreConfig, products: readonly StarterCatalogueItem[], cart: CheckoutSelection) {
+  if (!config.purchase.deliveryAlignment) return false;
+  return cart.schemaVersion === 1 ? !cartModes(config, products, cart.lines).includes(cart.mode)
+    : cart.lines.some(line => !linePermits(config, products, line, line.mode));
+}
+
 /** A mode change preserves identity. Adding another unit in a different mode creates a separate line. */
-export function lineActions(config: StoreConfig, cart: PurchaseSelection, line: Line, product?: StarterCatalogueItem) {
+export function lineActions(config: StoreConfig, cart: PurchaseSelection, line: Line, product?: StarterCatalogueItem,
+  products: readonly StarterCatalogueItem[] = product ? [product] : []) {
   const other: Line['mode'] = line.mode === 'subscription' ? 'one_time' : 'subscription';
-  const card = line.bundle && bundleCards(config).find(item => item.code === line.bundle.code);
+  const card = !config.purchase.deliveryAlignment && line.bundle ? bundleCards(config).find(item => item.code === line.bundle.code) : undefined;
   const existing = !line.bundle ? cart.lines.find(item => item.sku === line.sku && item.mode === other) : undefined;
   const cadence = cart.subscription;
-  const canChange = (card ?? product)?.permittedPurchaseModes.includes(other) === true;
+  const stale = !!config.purchase.deliveryAlignment && !linePermits(config, products, line, line.mode);
+  const canChange = config.purchase.deliveryAlignment ? linePermits(config, products, line, other)
+    : (card ?? product)?.permittedPurchaseModes.includes(other) === true;
+  const options = config.purchase.deliveryAlignment
+    ? [...(stale ? [] : [line.mode]), ...(canChange ? [other] : [])] : [line.mode, other];
+  const canAdd = !stale && canChange && !existing;
   return {
-    other, canChange,
-    canAdd: canChange && !existing,
-    add: () => withPlan(config, [...cart.lines, { ...line, lineKey: newLineKey(), mode: other,
+    other, options, stale, canChange, canAdd,
+    add: () => config.purchase.deliveryAlignment && !canAdd ? cart : withPlan(config, [...cart.lines, { ...line, lineKey: newLineKey(), mode: other,
       quantity: product?.minQuantity ?? 1 }], cadence),
-    change: () => withPlan(config, cart.lines.flatMap(item => {
+    change: () => config.purchase.deliveryAlignment && !canChange ? cart : withPlan(config, cart.lines.flatMap(item => {
       if (item.lineKey === existing?.lineKey) return [{ ...item, quantity: item.quantity + line.quantity }];
       if (item.lineKey !== line.lineKey) return [item];
       return existing ? [] : [{ ...item, mode: other }];
@@ -171,6 +202,19 @@ export function bundleCards(config: StoreConfig): readonly BundleCard[] {
   if (!config.quote.acquisition.enabled) return cards;
   return cards.filter(card => card.permittedPurchaseModes.includes('one_time'))
     .map(card => ({ ...card, permittedPurchaseModes: ['one_time'] }));
+}
+
+/** Listing one mode exposes every slot, so every advertised option must support it. */
+export function saleBundleCards(config: StoreConfig, products: readonly StarterCatalogueItem[]): readonly BundleCard[] {
+  const cards = bundleCards(config);
+  if (!config.purchase.deliveryAlignment) return cards;
+  return cards.flatMap(card => {
+    const skus = 'groups' in card.contents ? card.contents.groups.flatMap(group => group.skus)
+      : card.contents.map(part => part.sku);
+    const permittedPurchaseModes = card.permittedPurchaseModes.filter(mode => skus.every(sku => permits(products, sku, mode)));
+    if (!permittedPurchaseModes.length) return [];
+    return permittedPurchaseModes.length === card.permittedPurchaseModes.length ? [card] : [{ ...card, permittedPurchaseModes }];
+  });
 }
 
 /** Each select represents one slot. Equal SKUs become one choice with a quantity. */
@@ -228,7 +272,7 @@ export function addProduct(config: StoreConfig, cart: CheckoutSelection, product
     else cart.lines.push({ sku, quantity, mode, lineKey: newLineKey() });
     return withPlan(config, cart.lines, cart.subscription);
   }
-  if (product.minQuantity !== undefined && !cart.lines.length && !permittedPurchaseModes.includes(cart.mode)) {
+  if ((config.purchase.deliveryAlignment || product.minQuantity !== undefined) && !cart.lines.length && !permittedPurchaseModes.includes(cart.mode)) {
     cart.mode = permittedPurchaseModes[0]!;
     cart.cadenceDays = cart.mode === 'subscription' ? config.offer.defaultCadenceDays : null;
   }

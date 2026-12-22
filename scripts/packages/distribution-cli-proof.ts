@@ -419,7 +419,9 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
     }
     // Managed code and the clean checkout template advance together. An existing client stays store-owned.
     for (const [index, managedPath] of ["shared/operation-types.ts", "shared/checkout-review.ts",
-      "shared/rosca-disclosure.ts", "templates/owned-client/unit/src/checkout.tsx"].entries()) {
+      "shared/rosca-disclosure.ts", "templates/owned-client/unit/src/checkout.tsx",
+      "shared/cart-draft.ts", "templates/owned-client/unit/src/main.tsx", "templates/owned-client/unit/src/storefront-views.tsx",
+      "templates/owned-client/unit/src/configurator.tsx", "templates/owned-client/unit/src/cart.tsx"].entries()) {
       if (next.files[managedPath] === undefined) continue;
       const installed = site("operation_map_read", "operation_map_read", () => readFileSync(join(from, managedPath), "utf8"), { labels: [index] });
       site("operation_map_installed", "operation_map_installed", () => assert.equal(installed, next.files[managedPath]), { labels: [index] });

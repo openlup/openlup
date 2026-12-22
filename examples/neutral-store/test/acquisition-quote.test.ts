@@ -1538,7 +1538,7 @@ test('guest one_time quotes resolve canonical eligibility and promotion limit ex
 test('native version cards admit one active code, preserve each eligible mode and replay without a live card', async t => {
   const { resolveBundleCards, matchesAdmittedBox } = await import('../host/bundle-cards.ts');
   const { resolveCheckoutBundles } = await import('@openlup/platform/catalog');
-  const { bundleCards, bundleSlots, addBundle } = await import('../shared/cart-draft.ts');
+  const { bundleCards, saleBundleCards, bundleSlots, addBundle } = await import('../shared/cart-draft.ts');
   const owned = structuredClone(config), sku = cart.lines[0]!.sku;
   const fixed = { code: 'PAIR', title: { en: 'Pair', pl: 'Para' }, permittedPurchaseModes: ['one_time'] as const,
     contents: [{ sku, quantity: 2 }] };
@@ -1647,7 +1647,32 @@ test('native version cards admit one active code, preserve each eligible mode an
   assert.ok(matches());
   expansion.bundleAllocations.at(-1)!.priceId = 'other';
   assert.ok(!matches());
+  const sale = structuredClone(owned);
+  sale.purchase.deliveryAlignment = 'auto_align';
+  const products = [{ ...owned.offer.products[0]!, permittedPurchaseModes: ['one_time' as const] }];
+  const restricted = await resolveBundleCards(db, sale, undefined, undefined, undefined, products);
+  const admittedCard = saleBundleCards(restricted, products)[1]!;
+  assert.deepEqual(admittedCard.permittedPurchaseModes, ['one_time']);
+  assert.equal(matchesAdmittedBox(admittedCard, line, expansion), false);
+  assert.deepEqual(saleBundleCards(restricted, []), []);
+  assert.equal(restricted.offer.products, sale.offer.products);
+  // The live component is still published after leaving the seed configuration.
+  const removed = structuredClone(sale);
+  removed.offer.bundleOffers = [family];
+  removed.offer.products = removed.offer.products.filter(item => item.sku !== sku);
+  delete removed.purchase.stock.quantities[sku];
+  assertConfig(removed);
+  assert.deepEqual(bundleCards(await resolveBundleCards(db, removed)), []);
+  const publishedOnly = await resolveBundleCards(db, removed, undefined, undefined, undefined, products);
+  assert.deepEqual(saleBundleCards(publishedOnly, products), []);
+  assertConfig(publishedOnly);
+  const oneTimeOnly = structuredClone(sale);
+  oneTimeOnly.offer.products = oneTimeOnly.offer.products.map(item => item.sku === sku ? products[0]! : item);
+  assertConfig(oneTimeOnly);
+  const broader = await resolveBundleCards(db, oneTimeOnly, undefined, undefined, undefined, sale.offer.products);
+  assert.deepEqual(bundleCards(broader)[1]?.permittedPurchaseModes, ['one_time']);
   expansion.bundleAllocations.at(-1)!.priceId = target.id;
+  assert.ok(matchesAdmittedBox(admittedCard, line, expansion));
   // Changing the distribution keeps the whole cart total but breaks both individual targets.
   expansion.bundlePricing[0]!.unitGrossMinor--;
   expansion.bundlePricing.at(-1)!.unitGrossMinor++;
