@@ -24,6 +24,55 @@ In a starter extracted from a release after 1.4.0, `./lifecycle origin` prints
 the starter version the store was extracted from, read from
 `.starter-origin.json`. An upgraded store still reports its extraction version.
 
+### Create an independent store from a current release
+
+Use the full extraction as the starting point. The extractor creates a Git repository,
+a matching lockfile and a local checkout. Use Node 24, npm 11.19.0,
+Git with an author configured, curl, tar and a running Docker daemon with
+Compose and Buildx. Check `docker compose version`, `docker buildx version`
+and `docker version` from the same shell. Check free disk space for the
+images and a writable npm cache. If the default cache is unavailable, choose
+a private writable directory with `npm_config_cache`.
+
+Run the following in a new empty download directory. Choose an exact stable
+release in `OPENLUP_VERSION` or leave it unset to try the latest registry
+version. The script stops if an input is absent. In that case select
+the last complete supported release or wait for its qualification inputs.
+Never combine a newer lock with older starter files. Use the
+[adoption identity checks](../../start/adopt-from-npm.md#compare-at-first-adoption-and-upgrade)
+before trusting downloaded code.
+
+```sh
+(
+  set -eu
+  version=${OPENLUP_VERSION:-$(npm view @openlup/core version)}
+  root=https://raw.githubusercontent.com/openlup/openlup/main
+  inputs="$root/examples/neutral-store/release-inputs/openlup-core-v$version"
+  curl -fsSL "$inputs/manifest.json" -o manifest.json
+  curl -fsSL "$inputs/package-lock.json" -o starter-package-lock.json
+  revision=$(node -e 'const {commit} = require("./manifest.json")
+    if (!/^[a-f0-9]{40}$/.test(commit)) process.exit(1)
+    console.log(commit)')
+  curl -fsSL "https://github.com/openlup/openlup/archive/$revision.tar.gz" -o source.tar.gz
+  tar -xzf source.tar.gz
+  node "openlup-$revision/examples/neutral-store/extract.mjs" ../my-store \
+    --mode released --set-version "$version" --source-revision "$revision" \
+    --manifest manifest.json --lockfile starter-package-lock.json
+  cd ../my-store
+  npm ci
+  ./lifecycle origin
+)
+```
+
+Open the new `../my-store` directory. Follow its `AGENTS.md`. Change the
+example products and brand in `owned/`. Check the selected profile before
+the first local purchase. Run `./lifecycle up --configuration supplements`
+for a database-backed store. Use `npm run dev` for layout preview only.
+For structural UI changes, start with [your own client](own-the-client.md).
+You do not need to extract another store to change an existing one.
+
+### Historical extraction example
+
 For the historical **0.43.0 starter recipe** below, use Node 24, npm 11.19.0,
 Git, curl and tar. Start in a directory with no application named `my-store`.
 The extractor refuses a nonempty destination.

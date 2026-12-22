@@ -130,6 +130,16 @@ the released `manifest.json` and `package-lock.json`:
   base. This compares the prepared snapshot with committed HEAD and runs the
   one-byte control. With no prepared carrier, the source-only check exits
   without extraction or registry resolution.
+- **Local candidate layouts.** Keep two disposable extractions of the same
+  commit and verified pack manifest when testing both startup and upgrades.
+  `prepareStarterCandidate` in [exact-set qualification](../../scripts/packages/exact-set-qualification.mjs)
+  relocates the three archives to `file:artifacts/` for the installed runtime
+  and container build. For an upgrade rehearsal use the separate result of
+  `prepareReleasedStarter(receipt, directory, run, absoluteCandidateManifest, false, { legacy: false })`.
+  Preserve its original lock and keep the three absolute `file:/` archives
+  available through the rehearsal. The launcher checks those paths and
+  SHA-512 digests. Recreate a mismatched input from the same commit and packs.
+  Neither layout qualifies a published release.
 - **Release wiring.** Every release set, minor or patch, commits its
   `snapshot.json` in the release preparation pull request; each set adds a
   `sourceOnly` row to the managed `ownership.json`, so consecutive snapshots

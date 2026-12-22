@@ -89,6 +89,11 @@ each subpath.
 
 Requires Node 24 and npm 11.19.0.
 
+**Build your own store.** Start with the [independent starter](packages/core/docs/guide/how-to/build/customize-the-starter.md#create-an-independent-store-from-a-current-release).
+Use the matching source archive, manifest and lock. The extractor creates
+your Git repository. Run `npm ci` and `./lifecycle up` there for local purchases.
+The demo below has a separate lock and release schedule.
+
 **Try the demo store.** The [demo store](https://github.com/openlup/demo-store) is a
 first-party store built only from the published npm packages. It pins its own
 package set, which can trail the latest release. With Docker Compose
