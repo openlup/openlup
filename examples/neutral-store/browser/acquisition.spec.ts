@@ -436,13 +436,39 @@ test('releases, prices and activates a saved SKU from the operator panel', async
       await button(panel, action).click();
     };
     const available = /Available for one-time purchase|Dostępny w sprzedaży jednorazowej/u;
+    const draft = (action: string, input = {}) => call(second, 'operator.catalogDrafts', { action, draftId, ...input });
+    const checkLastActive = async (expectedRevision: number) => {
+      await expect(panel).toContainText(/Keep one size active|Jeden rozmiar musi pozostać aktywny/u);
+      await expect(button(panel, /Prepare withdrawal|Przygotuj wycofanie/u)).toHaveCount(0);
+      expect(await draft('successor', { expectedRevision, change: { kind: 'withdraw', sku } }))
+        .toMatchObject({ ok: false, code: 'catalog_lifecycle_last_active_child' });
+      expect(await draft('get')).toMatchObject({ value: { record: { revision: expectedRevision } } });
+    };
+    await checkLastActive(3);
+    const primary = (await draft('form')).value.saved.fields;
+    const added = { sku: large, issuer: 'starter:example', gtin: catalogInternalGtin(469), logisticsRef: large };
+    const variant = Object.fromEntries(market.locales.map(key => [key, 'Large 250 g']));
+    expect(await draft('successor', { expectedRevision: 3, change: { kind: 'add',
+      fields: { ...primary, ...added, variant, size: 'large', unit: 'starter:each', net: '1', grams: '100' } } }))
+      .toMatchObject({ ok: false, code: 'catalog_publication_integral_grams_required' });
     await button(panel, /Add size|Dodaj rozmiar/u).click();
-    for (const [name, value] of Object.entries({ sku: large, variant: 'Large 250 g', issuer: 'starter:example',
-      gtin: catalogInternalGtin(469), grams: '270', net: '250', logisticsRef: large }))
+    for (const [name, value] of Object.entries({ ...added, variant: 'Large 250 g', grams: '249', net: '250' }))
       await panel.locator('[name=' + name + ']').fill(value);
     await panel.locator('[name=size]').selectOption('large');
+    await expect(panel.locator('[name=unit] option[value="starter:each"]')).toHaveCount(0);
     await panel.locator('[name=unit]').selectOption('openlup:g');
-    await button(panel, /Save new size|Zapisz nowy rozmiar/u).click();
+    const saveSize = button(panel, /Save new size|Zapisz nowy rozmiar/u);
+    await saveSize.click();
+    await expect(panel).toContainText(/at least as large as the net weight|co najmniej równą masie netto/u);
+    await panel.locator('[name=grams]').fill('2147483648');
+    await panel.locator('[name=net]').fill('2147483648');
+    await saveSize.click();
+    await expect(panel).toContainText('catalog_publication_integral_grams_required');
+    expect(await draft('get')).toMatchObject({ value: { record: { revision: 3 } } });
+    expect((await quote()).ok).toBe(true);
+    await panel.locator('[name=grams]').fill('270');
+    await panel.locator('[name=net]').fill('250');
+    await saveSize.click();
     await saved(4);
     const issuedSize = second.waitForResponse(response => response.url().endsWith('/api/actions/' + operation)
       && response.request().postDataJSON().action === 'publish');
@@ -491,9 +517,12 @@ test('releases, prices and activates a saved SKU from the operator panel', async
       await expect(stale.locator('main')).toContainText(large);
       await select(/Prepare withdrawal|Przygotuj wycofanie/u).click();
       await saved(8);
+      await expect(panel).toContainText(approve);
+      await expect(panel).not.toContainText(/verified at approval|weryfikacja podczas zatwierdzenia/u);
       await issue(/Withdraw this size|Wycofaj ten rozmiar/u);
       const restore = select(/Prepare restoration|Przygotuj przywrócenie/u);
       await expect(restore).toBeVisible();
+      await checkLastActive(8);
       expect((await quote(large)).ok).toBe(false);
       expect((await quote()).ok).toBe(true);
       await stale.reload();

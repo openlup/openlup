@@ -18,9 +18,12 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
   const area = el('fieldset', {}, el('legend', {}, t('Start selling', 'Rozpocznij sprzedaż')));
   const status = el('p', { role: 'status' }), steps = el('div');
   const stale = t('Reopen the saved draft to check its current state.', 'Otwórz ponownie szkic i sprawdź jego stan.');
+  const lastActive = t('Keep one size active. Activate or restore another size first, or use the full editor to withdraw the entire product.',
+    'Jeden rozmiar musi pozostać aktywny. Najpierw aktywuj lub przywróć inny rozmiar albo wycofaj cały produkt w pełnym edytorze.');
   function stop(code: string) {
     const remedy = code === 'operator_stock_unavailable'
       ? t('Request a fresh stock sync for this SKU.', 'Odśwież stan magazynowy tego SKU.')
+      : code === 'catalog_lifecycle_last_active_child' ? lastActive
       : code === 'expected_state_mismatch' || code === 'price_list_not_active'
         ? t('Ask the price owner to check the current entry and price list.', 'Poproś opiekuna cen o sprawdzenie ceny i cennika.')
         : code === 'operator_required' ? t('Sign in as an administrator.', 'Zaloguj się jako administrator.') : '';
@@ -76,7 +79,7 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
     steps.replaceChildren(el('p', {}, effect, ' · ', fields.name[context.locale], ' · ', sku, ' · ', fields.size,
       ' · ', fields.variant[context.locale], ' · ', fields.net, ' ', fields.unit, ' · ', fields.gtin,
       ' · ', before && before !== fields.logisticsRef ? before + ' → ' : '', fields.logisticsRef, ' · ', t('Saved revision ', 'Zapisana wersja '), revision,
-      ' · ', fields.mediaRef, t(' (verified at approval)', ' (weryfikacja podczas zatwierdzenia)'),
+      ' · ', fields.mediaRef, stage === 'withdraw' ? '' : t(' (verified at approval)', ' (weryfikacja podczas zatwierdzenia)'),
       ' · ', t('Previous publication ', 'Poprzednia publikacja '), head?.revision ?? '—'),
       el('details', {}, el('summary', {}, t('Decision details', 'Szczegóły decyzji')),
         el('code', {}, candidateRef, ' · ', candidateDigest, ' · ', postStateDigest)));
@@ -153,8 +156,10 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
         });
         if (stage === 'edit' && code === sku) next(t('Prepare correction', 'Przygotuj korektę') + ' · ' + code,
           () => successor({ kind: 'compensate', sku: code }));
-        next(t('Prepare withdrawal', 'Przygotuj wycofanie') + ' · ' + code,
-          () => successor({ kind: 'withdraw', sku: code }));
+        if (items.some(row => row.facts.code !== code && row.facts.lifecycleState === 'active'))
+          next(t('Prepare withdrawal', 'Przygotuj wycofanie') + ' · ' + code,
+            () => successor({ kind: 'withdraw', sku: code }));
+        else steps.append(el('p', {}, code, ' · ', lastActive));
       }
       if (target.facts.lifecycleState === 'withdrawn') return;
     }

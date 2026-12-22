@@ -4,6 +4,7 @@ import { buildCatalogReleaseDraftV3, canonicalCatalogDraftJson, CatalogReleaseDr
 import type { PgQueryExecutor } from '@openlup/platform/data';
 import { market } from '../owned/market.config.ts';
 import { productFields, type ProductChange, type ProductFields, type ProductForm } from '../shared/operator-catalogue-operation-schemas.ts';
+import { isSeedGramSize } from '../shared/seed-physical.ts';
 import { digestStarterMedia } from './catalogue-media.ts';
 
 const refused = (code: string, path?: string) =>
@@ -132,6 +133,8 @@ export async function successorDraft(definition: CatalogProductTypeDefinition, r
     if (change.fields.size === fields[0]!.size) return refused('duplicate_combination', 'size');
     if (change.fields.sku === sku) return refused('duplicate_sku_code', 'sku');
     if (change.fields.gtin.padStart(14, '0') === fields[0]!.gtin.padStart(14, '0')) return refused('catalog_publication_v3_compile_identifier_conflict', 'gtin');
+    // Unlike the editable first draft, a saved addition goes directly to publication review.
+    if (change.fields.unit !== 'openlup:g') return refused('catalog_publication_integral_grams_required', 'unit');
     const added = await buildProduct(definition, form.value.type, change.fields, executor);
     if (!added.ok) return added;
     sku = change.fields.sku;
@@ -143,6 +146,8 @@ export async function successorDraft(definition: CatalogProductTypeDefinition, r
     const target = fields.find(row => row.sku === sku);
     const state = items.find(row => row.facts.code === sku)?.facts.lifecycleState;
     if (!target || state !== (change.kind === 'restore' ? 'withdrawn' : 'active')) return refused('catalog_lifecycle_state_conflict');
+    if (change.kind === 'withdraw' && !items.some(({ facts }) => facts.code !== sku && facts.lifecycleState === 'active'))
+      return refused('catalog_lifecycle_last_active_child');
     if (change.kind === 'compensate' || change.kind === 'edit') {
       let mapping;
       if (change.kind === 'edit') mapping = change.logisticsRef;
@@ -167,6 +172,10 @@ export async function successorDraft(definition: CatalogProductTypeDefinition, r
 export async function buildProduct(definition: CatalogProductTypeDefinition, type: CatalogProductTypeRef,
   fields: ProductFields, executor: PgQueryExecutor) {
   if (definition.key !== type.key || definition.version !== type.version) return refused('starter_catalogue_declaration_required');
+  if (fields.unit === 'openlup:g') {
+    if (!isSeedGramSize(Number(fields.net))) return refused('catalog_publication_integral_grams_required', 'net');
+    if (BigInt(fields.grams) < BigInt(fields.net)) return refused('catalog_publication_gross_below_net', 'grams');
+  }
   const digest = await digestStarterMedia(fields.mediaRef);
   if (!digest) return refused(digest === null ? 'starter_catalogue_media_unavailable' : 'starter_catalogue_media_invalid', 'mediaRef');
   try {

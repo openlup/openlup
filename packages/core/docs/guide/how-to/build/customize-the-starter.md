@@ -1483,8 +1483,9 @@ category. A registered tax class override needs the full editor.
 Select **Save product draft**. Keep the draft ID and revision. Saving reserves
 the SKU code without adding warehouse stock or listing the product.
 **Preview saved revision** checks that exact revision. Use `openlup:g` for
-net mass in whole grams. You can save a count in `starter:each`, but the
-preview requires net mass even if you enter gross weight.
+net mass from 1 to 2147483647 whole grams. Gross weight must equal or
+exceed net mass. You can save a count in `starter:each` on the first draft,
+but the preview requires net mass even if you enter gross weight.
 If an upgrade retains a type without size choices, the form reports
 `starter_catalogue_declaration_required`. Use the full editor until you
 install a catalogue type with size choices.
@@ -1517,7 +1518,10 @@ under **Bundle administration** for additional variants or other draft fields.
 1. With the first SKU active, choose **Check publication → Add size**. Select
    a different size. Enter an unused SKU, a distinct unit GTIN and its issuer,
    net mass, gross weight and warehouse reference. **Variant name (all languages)**
-   sets one title for the new size across all locales.
+   sets one title for the new size across all locales. This size requires
+   `openlup:g`. Enter 1 to 2147483647 whole grams net and at least that many
+   grams gross. If the form refuses a weight, correct it and retry on the same
+   revision.
 2. Choose **Save new size**. Repeat the release, price, stock and activation
    steps above for this SKU. Review **Other size** before each approval.
 3. In the storefront catalogue, follow the new size's link. Verify the SKU
@@ -1538,7 +1542,9 @@ then choose **Approve saved revision** before publishing.
   Confirm it with the warehouse before **Publish correction**. This issues a
   compensating publication and preserves both receipts. After a later publication,
   use **Save mapping** with a verified reference if the SKU is active.
-- **Stop new sales.** Choose **Prepare withdrawal**, then **Withdraw this size**.
+- **Stop new sales of one size.** Keep another size active. If necessary,
+  activate or restore another size first. Choose **Prepare withdrawal** for
+  the target SKU, then **Withdraw this size**.
   Reopen the saved link and check that the buyer sees a support link and
   cannot buy that SKU. Remove it from any saved cart before checkout. Verify
   the other active size still accepts a quote. To service a past purchase,
@@ -1547,6 +1553,11 @@ then choose **Approve saved revision** before publishing.
   verify the current gross price and fresh positive stock for the withdrawn SKU.
   Choose **Review activation**, approve, then choose **Restore this size**.
   Check the new one-time quote. A stock sync alone cannot restore a size.
+
+To stop all sales of the product, use the full editor to prepare a version 4
+product withdrawal. Set `set_product_lifecycle` to `withdrawn` with the current
+product state and every SKU in `children`, sorted by SKU code with its current
+`expectedState`. Review and [publish the advanced draft](#publish-a-saved-catalogue-draft).
 
 ### Publish a saved catalogue draft
 
