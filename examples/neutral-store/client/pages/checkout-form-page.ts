@@ -214,7 +214,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
   }
 
   function drawReview(value: ReviewSnapshot): void {
-    if (value.clears !== drawn.clears) { drawn.clears = value.clears; review.clear(); }
+    if (value.clears !== drawn.clears) { drawn.clears = value.clears; if (value.disclosure) review.withdraw(); else review.clear(); }
     if (value.render === drawn.render) return;
     drawn.render = value.render;
     if (value.notice) { review.show({ kind: 'refresh_notice' }); return; }

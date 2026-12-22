@@ -61,6 +61,11 @@ export function createReviewRenderer(context: PageContext, summary: HTMLElement,
     target.hidden = false;
   }
 
+  function withdraw() {
+    const checkbox = form && consent();
+    if (checkbox) checkbox.checked = false;
+  }
+
   function setPreviewOnly(active: boolean) {
     if (previewOnly === active || !form) return;
     previewOnly = active;
@@ -75,10 +80,11 @@ export function createReviewRenderer(context: PageContext, summary: HTMLElement,
       form = element as HTMLFormElement;
       previewOnly = false;
     },
-    /** Assent was withdrawn: the consent control clears and the disclosure goes. */
+    /** Assent was withdrawn: the consent control clears; the disclosure stays. */
+    withdraw,
+    /** The review is gone: the consent control clears and the disclosure goes. */
     clear() {
-      const checkbox = form && consent();
-      if (checkbox) checkbox.checked = false;
+      withdraw();
       renderDisclosure(null);
     },
     show(view: ReviewRenderView) {
@@ -177,6 +183,7 @@ export function createQuoteAcceptance(
       presentedRevision = undefined;
       view.clear();
     },
+    onWithdraw: () => view.withdraw(),
     onStateChange: state => options?.onStateChange?.(state),
     render(next) {
       view.show(next);

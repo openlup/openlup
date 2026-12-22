@@ -12150,6 +12150,25 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "refund-price-guard",
+        "path": "db/platform/migrations/20261219231822_refund_price_guard.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.catalog_price_setup_provider_capture_verified(uuid)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "ecbaedabee1644ba1d00c471d9bebc2d92233fa27ff9ae22a30617e1e042d196"
+          },
+          {
+            "signature": "public.catalog_price_setup_order_protection_verified(uuid,jsonb,jsonb,jsonb)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "0d03fd01bb87a96bd2a96a537d815163558b7e25661c9ef53d4a041898dabe8b"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -18629,6 +18648,22 @@
           "signature": "public.catalog_price_setup_renewal_verified(uuid)",
           "beforeSha256": "5a97e260e31a942e1ad6a0d36d3c362c3055007bafa486c0f8cc60ebd8c4dc3f",
           "afterSha256": "e4ec5ff148a2855c969b560370ceaa3f047ff6d0f237458acca14f5af3fdadf2"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231822_refund_price_guard.sql",
+      "sha256": "ecd2bb5421dac320593a4aaaddf879c3424049f50c39f8f404bd075991018952",
+      "functions": [
+        {
+          "signature": "public.catalog_price_setup_provider_capture_verified(uuid)",
+          "beforeSha256": "ecbaedabee1644ba1d00c471d9bebc2d92233fa27ff9ae22a30617e1e042d196",
+          "afterSha256": "61ea1f712954b0efe50e750e560e6bef82a5de677d691bf13b4500a035b71a2f"
+        },
+        {
+          "signature": "public.catalog_price_setup_order_protection_verified(uuid,jsonb,jsonb,jsonb)",
+          "beforeSha256": "0d03fd01bb87a96bd2a96a537d815163558b7e25661c9ef53d4a041898dabe8b",
+          "afterSha256": "f83caca986723edf8b55a4d9c74cd0d6a0b342f5a8a2bec62f1a89c1aded2fa9"
         }
       ]
     }
