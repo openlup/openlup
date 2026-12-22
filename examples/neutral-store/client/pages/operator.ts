@@ -254,6 +254,9 @@ function catalogDraftActions(context: PageContext): HTMLElement {
     submit: { label: polski ? 'Przygotuj zapisany szkic' : 'Prepare saved draft' }, input: () => ({ action: 'prepare' }),
     fields: [{ name: 'draftId', label: 'catalogDraftId' }, { name: 'expectedRevision', label: 'catalogDraftRevision', type: 'number', min: 1, value: '1' }] });
   return el('section', { id: 'catalogue-drafts' },
+    el('h2', {}, polski ? 'Zaawansowany edytor szkiców JSON' : 'Advanced JSON draft editor'),
+    el('p', {}, polski ? 'Użyj pełnego dokumentu JSON, jeśli prosty edytor nie obsługuje tego szkicu.'
+      : 'Use the full JSON document for drafts the simple editor cannot handle.'),
     readPanel(context, 'catalogDrafts', 'operator.catalogDrafts'),
     actionForm(context, { operation: 'operator.catalogDrafts', submit: 'catalogDraftRead',
       fields: [{ name: 'draftId', label: 'catalogDraftId' }], input: () => ({ action: 'get' }) }),

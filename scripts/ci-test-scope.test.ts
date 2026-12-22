@@ -420,6 +420,13 @@ describe('conservative tooling scope', () => {
     }
     expect(excludedToolingTests([renewalDestinationFixture])).toContain(restoreSuite);
   });
+  it('retains the base price writer for changes to price impact and its shared offer dependencies', () => {
+    const suite = 'tests/postgres/catalogBasePriceWriter.test.ts';
+    for (const input of ['host/price-impact.ts', 'shared/subscription-offer.ts', 'shared/policy.ts', 'shared/refusals.ts']) {
+      expect(excludedToolingTests([`examples/neutral-store/${input}`]), input).not.toContain(suite);
+    }
+    expect(excludedToolingTests(['examples/neutral-store/host/server.ts'])).toContain(suite);
+  });
   it('scopes all tests/postgres suites per-file and per-axis without broad tests/postgres/ prefixes', () => {
     const purePgSuites = [
       'tests/postgres/catalogPublication.test.ts',

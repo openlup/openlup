@@ -571,7 +571,7 @@ test('catalogue_apply_reports_and_bounds', async () => {
           assert.deepEqual(trace.slice(-4), ['asActor', 'reference instant', 'preview', 'runtime read']);
           assert.match(sql, /valid_from > \$3::timestamptz/u);
           const hasPending = successorStarts !== undefined && Date.parse(successorStarts) > Date.parse(String(values?.[2]));
-          return { rows: [{ listEffective: target.priceListId === priceListId, hasPending,
+          return { rows: [{ listEffective: target.priceListId === priceListId, hasPending, priceListName: 'Retail',
             listAmbiguous: overlapOnPreview && !sql.includes('LIMIT 1') }] };
         }
         trace.push('apply');
@@ -628,7 +628,12 @@ test('catalogue_apply_reports_and_bounds', async () => {
       { ok: false, code: 'starter_catalogue_derived_price_zero' });
     assert.deepEqual(trace.slice(-2), ['asActor', 'preview']);
     const previewInput = { action: 'price-preview', variantId, priceListId };
-    assert.equal((await price({ ...previewInput, unitPriceMinor: 22 }, context)).ok, true);
+    const legacy = await price({ ...previewInput, unitPriceMinor: 22 }, context);
+    assert.ok(legacy.ok && 'value' in legacy);
+    assert.equal(Object.hasOwn(legacy.value as object, 'priceListName'), false);
+    const named = await price({ ...previewInput, unitPriceMinor: 22, productDetails: true }, context);
+    assert.ok(named.ok && 'value' in named);
+    assert.equal((named.value as { priceListName: string }).priceListName, 'Retail');
     assert.deepEqual(previews.at(-1), [variantId, priceListId, 22]);
     assert.deepEqual(await price({ ...previewInput, unitPriceMinor: 0 }, context), { ok: false, code: 'starter_input_invalid' });
     trace.length = 0;

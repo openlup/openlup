@@ -1074,9 +1074,13 @@ or registered class overrides, use the full editor.
 Use a local image such as `/media/dawn.svg`. **Save product draft** reserves the
 SKU code. It does not publish, set a price or add stock.
 
-Keep the draft ID. Choose **Open product draft** to see its current revision
-after an interruption or `catalog_revision_conflict`. Compare the saved values
-before editing again. **Preview saved revision** checks that revision only.
+In the same tab, choose **Reopen last draft** after an interruption or
+`catalog_revision_conflict`. The tab remembers only the draft ID when session
+storage is available. You can also search by product name, slug or SKU with
+**Find drafts**. Leave the field blank to browse open drafts that fit the simple
+editor. Use **Next page** to continue. Selecting a product reads the current
+revision under your current permissions. Compare the saved values before
+editing again. **Preview saved revision** checks that revision only.
 Use `openlup:g` for net mass from 1 to 2147483647 whole grams. Gross weight
 must equal or exceed net mass. You can save a count in `starter:each` on
 the first draft, but the preview requires net mass even if you enter gross weight.
@@ -1084,8 +1088,8 @@ If an upgrade retains a type without size choices, the form reports
 `starter_catalogue_declaration_required`. Use the full editor until you
 install a catalogue type with size choices.
 **Abandon draft** closes it and retains the SKU reservation. For
-`starter_catalogue_advanced_draft`, read the full payload in the editor under
-**Bundle administration**. Keep the extra fields when revising it.
+`starter_catalogue_advanced_draft`, read the full payload in **Advanced JSON draft editor**
+under **Bundle administration**. Keep the extra fields when revising it.
 
 `owned/catalogue.ts` supplies the draft type. If `owned/catalogue-rules.cjs`
 is present, `./lifecycle up` installs its rules and the operator form uses
@@ -1140,14 +1144,15 @@ run `npm run catalogue:apply -- --reprice`.
    Never overwrite a different entry to resume setup.
 3. Check the warehouse source, last sync time and available quantity for this
    SKU. Have the warehouse operator sync the exact code if stock is missing,
-   stale or zero. The form cannot create inventory.
+   stale or zero. Choose **Refresh stock** to reread the warehouse snapshot,
+   publication and price. This does not start a sync or create inventory.
 4. Choose **Save activation draft**, then **Check publication** and
    **Review activation**. Check the price and the previous publication.
    The administrator approves the saved revision again before choosing
    **Activate sale**. Verify the one-time quote and open the product in
    the storefront. Checkout checks availability again at purchase.
 
-After an interruption, reopen the same draft ID and choose **Check
+After an interruption, reopen the same product and choose **Check
 publication**. The panel checks the publication head, issued SKU, price
 and current stock. A missing receipt in a different administrator's session
 does not prove a publish failed. For `head_conflict` or
@@ -1239,13 +1244,15 @@ sized boxes or change their contents.
 ### Change a price for new sales
 
 In the product panel choose **Change price** beside the active size.
-Check the gross price in minor currency units, the price list, entry,
-effective time, recurring discount and rounding rule. A pending price
-blocks a replacement. Review again when it takes effect.
+Check the price list name, gross price in minor currency units and effective
+time. **Price details** shows the entry, recurring discount and rounding rule.
+A pending price blocks a replacement. Review again when it takes effect.
 
-Enter a new unit price and choose **Preview price change**. Compare the
-amount per payment with the total for two units over 56 days. The example
-separates the product, recurring discount and shipping. Tax is included
+Enter a new unit price and choose **Preview price change**. Check which new
+purchases use that price. A subscription example appears only for eligible
+sizes when the store supports one unit every 28 days and two every 56 days.
+Compare the amount per payment with the total for two units over 56 days.
+The example separates the product, recurring discount and shipping. Tax is included
 in the gross price. A larger payment can cover more days. The example
 does not enable a new plan or predict a particular customer's bill.
 

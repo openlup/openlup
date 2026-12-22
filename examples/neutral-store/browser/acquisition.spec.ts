@@ -212,7 +212,7 @@ test('edits a first product draft without exposing it for sale', async ({ page, 
   await panel.locator('[name=sku]').fill('SKU 1');
   await save(panel);
   await expect(panel).toContainText(/SKU.*without spaces|SKU.*bez spacji/u);
-  await expect(panel).not.toContainText(/Open the draft by ID|Przed ponowną próbą otwórz szkic/u);
+  await expect(panel).not.toContainText(/Find the product|Przed ponowną próbą znajdź produkt/u);
   expect(await read()).toMatchObject({ ok: true, value: { record: null } });
   await panel.locator('[name=sku]').fill(sku);
   await panel.locator('[name=mediaRef]').fill('/media/missing-file.svg');
@@ -240,12 +240,15 @@ test('edits a first product draft without exposing it for sale', async ({ page, 
       expectedTotal: { amountMinor: 3900, currency: config.market.currency } })).toMatchObject({ ok: false, code: 'unknown_sku' });
     await portalOperator(other, alternate);
     const reopened = other.locator('#product-draft');
-    await reopened.locator('[name=openDraft]').fill(draftId);
-    await reopened.getByRole('button', { name: /Open product draft|Otwórz szkic produktu/u }).click();
+    await reopened.locator('[name=productSearch]').fill('Product ' + alternate);
+    await reopened.getByRole('button', { name: /Find drafts|Znajdź szkice/u }).click();
+    await reopened.getByRole('button').filter({ hasText: slug }).click();
     for (const language of market.locales) {
       await expect(reopened.locator('[name=name-' + language + ']')).toHaveValue('Product ' + language);
       await expect(reopened.locator('[name=variant-' + language + ']')).toHaveValue('Variant ' + language);
     }
+    await other.reload();
+    await reopened.getByRole('button', { name: /Reopen last draft|Otwórz ostatni szkic/u }).click();
     await reopened.locator('[name=grams]').fill('150');
     await save(reopened);
     await expect(reopened).toContainText(/Revision 2|Wersja 2/u);
@@ -267,6 +270,9 @@ test('edits a first product draft without exposing it for sale', async ({ page, 
     await portalOperator(page, locale, 'distributor');
     expect(await call(page, operation, prepare)).toMatchObject({ ok: false, code: 'operator_required' });
     expect(await call(page, 'operator.catalogPublication', publish)).toMatchObject({ ok: false, code: 'operator_required' });
+    await panel.getByRole('button', { name: /Reopen last draft|Otwórz ostatni szkic/u }).click();
+    await expect(panel).toContainText('operator_required');
+    await expect(panel.locator('[name=grams]')).toHaveCount(0);
     await reopened.getByRole('button', { name: copy[alternate].catalogDraftAbandon, exact: true }).click();
     await expect(reopened).toContainText(/Draft abandoned|Szkic porzucony/u);
     expect((await call(other, operation, { action: 'get', draftId })).value.record)
@@ -290,7 +296,7 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     return collectedAt;
   };
   const button = (panel: Locator, name: RegExp) => panel.getByRole('button', { name });
-  const save = /Save product draft|Zapisz szkic produktu/u, open = /Open product draft|Otwórz szkic produktu/u;
+  const save = /Save product draft|Zapisz szkic produktu/u, open = /Reopen last draft|Otwórz ostatni szkic/u;
   const inspect = /Check publication|Sprawdź publikację/u, approve = /Approve saved revision|Zatwierdź zapisaną wersję/u;
   const release = /Release without sale|Opublikuj bez sprzedaży/u, activate = /Save activation draft|Zapisz szkic aktywacji/u;
   const activateSale = /Activate sale|Włącz sprzedaż/u, path = '**/api/actions/' + operation;
@@ -310,8 +316,9 @@ test('releases, prices and activates a saved SKU from the operator panel', async
   try {
     const second = await fresh.newPage(), panel = second.locator('#product-draft');
     const actorId = await portalOperator(second, market.locales.at(-1)!);
-    await panel.locator('[name=openDraft]').fill(draftId);
-    await button(panel, open).click();
+    await panel.locator('[name=productSearch]').fill(sku);
+    await button(panel, /Find drafts|Znajdź szkice/u).click();
+    await panel.getByRole('button').filter({ hasText: sku }).click();
     await panel.locator('[name=grams]').fill('140');
     await button(panel, save).click();
     await expect(panel).toContainText(/Revision 2|Wersja 2/u);
@@ -359,9 +366,9 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     await expect(button(first, activate)).toHaveCount(0);
     expect(await quote()).toMatchObject({ ok: false, code: 'unknown_sku' });
 
-    await syncStock(7);
-    await button(panel, open).click();
-    await button(panel, inspect).click();
+    const refreshed = await syncStock(7);
+    await button(panel, /Refresh stock|Odśwież stan SKU/u).click();
+    await expect(panel).toContainText(refreshed);
     await button(panel, activate).click();
     await expect(panel).toContainText(/Revision 3|Wersja 3/u);
     await button(panel, inspect).click();
@@ -545,6 +552,14 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     await button(panel, /Review activation|Sprawdź aktywację/u).click();
     await issue(activateSale);
     await expect(panel).toContainText(available);
+    await button(panel, /Change price|Zmień cenę/u).filter({ hasText: large }).click();
+    const single = panel.locator('[data-price-review]');
+    await single.locator('[name=unitPriceMinor]').fill('6900');
+    await button(single, /Preview price change|Sprawdź zmianę ceny/u).click();
+    await expect(button(single, /Confirm price change|Zatwierdź zmianę ceny/u)).toBeVisible();
+    await expect(single).toContainText(/New one-time purchases only|Tylko nowe zakupy jednorazowe/u);
+    await expect(single).not.toContainText(/56 (days|dni)/u);
+    await button(single, /Back to sizes|Wróć do rozmiarów/u).click();
     const largePaid = await buyReleasedSku(page, await buyer(), slug, large, amount, recordPurchase);
     const select = (name: RegExp) => button(panel, name).filter({ hasText: large });
     const mapping = panel.locator('label').filter({ hasText: large }).locator('[name=mapping]');
@@ -615,7 +630,21 @@ test('releases, prices and activates a saved SKU from the operator panel', async
         await issue(/Allow new subscriptions|Włącz nowe subskrypcje/u);
         await expect(panel).toContainText(available);
       };
+      // The first operator inspected a one-time size before the second enabled subscriptions.
+      await button(first, open).click();
+      await expect(first).toContainText(/Revision 11|Wersja 11/u);
+      await button(first, inspect).click();
+      const changePrice = button(first, /Change price|Zmień cenę/u).filter({ hasText: large });
+      await expect(changePrice).toBeVisible();
       await enable(12);
+      await changePrice.click();
+      const earlier = first.locator('[data-price-review]');
+      const previewEarlier = async () => {
+        await earlier.locator('[name=unitPriceMinor]').fill('6900');
+        await button(earlier, /Preview price change|Sprawdź zmianę ceny/u).click();
+      };
+      await previewEarlier();
+      await expect(earlier).toContainText(/Derived recurring price|Wyliczona cena subskrypcyjna/u);
       expect((await call(stale, 'offer.validate', { ...data, cart: { ...data.cart, cadenceDays: 33 } })).ok).toBe(false);
       const initial = await recurringQuote();
       expect(initial.ok, initial.code).toBe(true);
@@ -626,9 +655,15 @@ test('releases, prices and activates a saved SKU from the operator panel', async
       await select(/Review removal|Sprawdź wyłączenie/u).click();
       await saved(13);
       await issue(/Stop new subscriptions|Wyłącz nowe subskrypcje/u);
+      // Wait for the second tab's publication and verify removal before trying the stale price.
       await expect(panel).toContainText(available);
       expect((await recurringQuote()).ok).toBe(false);
-      expect((await quote(large)).ok).toBe(true);
+      await button(earlier, /Confirm price change|Zatwierdź zmianę ceny/u).click();
+      await expect(earlier).toContainText('expected_state_mismatch');
+      await button(earlier, /Review again|Sprawdź ponownie/u).click();
+      await previewEarlier();
+      await expect(earlier).toContainText(/New one-time purchases only|Tylko nowe zakupy jednorazowe/u);
+      expect(await quote(large)).toMatchObject({ ok: true, value: { subtotalMinor: amount } });
       await enable(14);
       expect(await checkout(initial)).toMatchObject({ ok: false, code: 'starter_quote_refresh_required' });
       const freshQuote = await recurringQuote();
@@ -685,6 +720,7 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     if (owned) await expect(recurringPrice).toHaveText(money.format(6170 / 100));
     await button(panel, /Change price|Zmień cenę/u).filter({ hasText: large }).click();
     const card = panel.locator('[data-price-review]');
+    await expect(card).toContainText(buildDemoSeed(config).priceLists[0]!.name);
     await card.locator('[name=unitPriceMinor]').fill(String(changed));
     const proposal = second.waitForResponse(response => response.url().endsWith('/api/actions/' + operation)
       && response.request().postDataJSON().unitPriceMinor === changed);
@@ -694,6 +730,7 @@ test('releases, prices and activates a saved SKU from the operator panel', async
       before: { base: amount, recurring: 6170 }, after: { base: changed, recurring: 6550 } } } });
     const confirm = button(card, /Confirm price change|Zatwierdź zmianę ceny/u);
     await expect(confirm).toBeVisible();
+    await expect(card).toContainText(/New one-time purchases and new subscriptions|Nowe zakupy jednorazowe i nowe subskrypcje/u);
     const setup = proposed.value.priceSetup, original = setup.current;
     const reviewed = { action: 'price-apply', reviewed: true, priceListId: setup.priceListId, variantId: setup.variantId,
       policyRevisionId: setup.subscription.revisionId, unitPriceMinor: changed,

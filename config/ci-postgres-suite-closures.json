@@ -51,6 +51,9 @@
     ],
     "tests/postgres/catalogBasePriceWriter.test.ts": [
       "examples/neutral-store/host/price-impact.ts",
+      "examples/neutral-store/shared/policy.ts",
+      "examples/neutral-store/shared/refusals.ts",
+      "examples/neutral-store/shared/subscription-offer.ts",
       "tests/postgres/acquisitionAdmissionFixture.ts"
     ],
     "tests/postgres/catalogDefinitionInstall.test.ts": [
