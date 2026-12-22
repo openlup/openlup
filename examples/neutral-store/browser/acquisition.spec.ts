@@ -670,6 +670,15 @@ test('releases, prices and activates a saved SKU from the operator panel', async
       cart: { schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null, lines: [{ sku: large, quantity: 1 }] } };
     const review = await call(page, 'offer.validate', pending);
     expect(review).toMatchObject({ ok: true, value: { subtotalMinor: amount } });
+    // Keep this storefront document open while the other operator changes the price.
+    await page.goto(routes.catalog[locale]);
+    const listing = page.locator(`a[href="${productPath(slug, locale)}?sku=${encodeURIComponent(large)}"]`);
+    const listedPrice = listing.locator('xpath=ancestor::article').locator('.price');
+    const money = new Intl.NumberFormat(locale, { style: 'currency', currency: config.market.currency });
+    await expect(listedPrice).toHaveText(money.format(amount / 100));
+    const documentStart = await page.evaluate(() => performance.timeOrigin);
+    await listing.click();
+    await expect(page.locator('.product-detail')).toContainText(large);
     await button(panel, /Change price|Zmień cenę/u).filter({ hasText: large }).click();
     const card = panel.locator('[data-price-review]');
     await card.locator('[name=unitPriceMinor]').fill(String(changed));
@@ -722,6 +731,9 @@ test('releases, prices and activates a saved SKU from the operator panel', async
       await retry.click();
       await expect(card).toContainText(/Price updated|Cena zmieniona/u);
     } finally { await shiftAgreement(-1); }
+    await page.locator(`header a[href="${routes.catalog[locale]}"]`).click();
+    await expect(listedPrice).toHaveText(money.format(changed / 100));
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
     expect(await call(page, 'checkout.create', { ...pending, quoteAcceptance: review.value.quoteAcceptance,
       expectedTotal: review.value.expectedTotal })).toMatchObject({ ok: false, code: 'starter_quote_price_changed' });
     expect(await quote(large)).toMatchObject({ ok: true, value: { subtotalMinor: changed } });

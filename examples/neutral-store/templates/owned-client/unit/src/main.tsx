@@ -45,7 +45,7 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
   // A direct cart, builder or checkout visit has no server-rendered catalogue.
   // Only an explicitly unbound store uses its configured products.
   let catalogue = initialSsr;
-  let loadingCatalogue = false;
+  let navigation = 0;
   const offersBySku = initialSsr?.offersBySku;
   const knownOwned = (path: string) => {
     const route = resolveRoute(path, config.market);
@@ -64,40 +64,39 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
     }
     root.render(node);
   };
-  const render = (canHydrate: boolean) => {
+  const render = async (canHydrate: boolean) => {
+    const entry = ++navigation;
     const path = cleanPath();
     const route = resolveRoute(path, config.market);
     const locale = config.market.locales.find(item =>
       path === routes.cart[item] || path === routes.builder[item] || path === routes.completion[item]
       || path === routes.checkout[item] || path === `${routes.checkout[item]}/status`) ?? route.locale;
     document.documentElement.lang = locale;
+    // Hydrate the server's list once. Subsequent list entries need a fresh shared price snapshot.
+    if (!canHydrate && (route.key === 'home' || route.key === 'catalog')) catalogue = null;
+    const header = <StoreHeader config={config} locale={locale} />;
+    const pl = isPolish(locale);
     if (!catalogue?.catalogueProducts && ['home', 'catalog', 'product', 'cart', 'builder', 'checkout'].includes(route.key)) {
-      if (!loadingCatalogue) {
-        loadingCatalogue = true;
-        void storefrontCatalogue().then(result => {
-          catalogue = result.ok ? { catalogueProducts: result.products }
-            : result.code === 'host_binding_required' ? { catalogueProducts: config.offer.products }
-            : { catalogueProducts: [], catalogueError: result.code };
-          render(false);
-        });
-      }
-      return;
+      mount(<>{header}<main><p role="status">{pl ? 'Wczytywanie…' : 'Loading…'}</p></main></>, false);
+      const result = await storefrontCatalogue();
+      if (entry !== navigation) return;
+      catalogue = result.ok ? { catalogueProducts: result.products }
+        : result.code === 'host_binding_required' ? { catalogueProducts: config.offer.products }
+        : { catalogueProducts: [], catalogueError: result.code };
     }
     const catalogueError = catalogue?.catalogueError ?? null;
     const products = catalogueError ? [] : catalogue?.catalogueProducts ?? [];
-    const header = <StoreHeader config={config} locale={locale} />;
     let body: React.ReactElement;
     let isSsr = false;
     let pageTitle = config.brand.name;
-    const pl = isPolish(locale);
     if (route.key === 'home') {
       isSsr = true;
       pageTitle = `${config.copy.heroTitle[locale]} — ${config.brand.name}`;
-      body = <HomeView config={config} locale={locale} products={products} catalogueError={catalogueError} />;
+      body = <HomeView key={entry} config={config} locale={locale} products={products} catalogueError={catalogueError} />;
     } else if (route.key === 'catalog') {
       isSsr = true;
       pageTitle = `${pl ? 'Katalog' : 'Catalog'} — ${config.brand.name}`;
-      body = <CatalogView config={config} locale={locale} products={products} catalogueError={catalogueError} />;
+      body = <CatalogView key={entry} config={config} locale={locale} products={products} catalogueError={catalogueError} />;
     } else if (route.key === 'product') {
       isSsr = true;
       const slug = route.slug ?? '';
@@ -159,7 +158,7 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
     history.pushState(null, '', url.pathname + url.search + url.hash);
     captureCompletionEntry();
     captureRecoveryEntry();
-    render(false);
+    void render(false);
     window.scrollTo(0, 0);
   }
   document.addEventListener('click', event => {
@@ -172,6 +171,6 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
     event.preventDefault();
     navigate(url.pathname + url.search + url.hash);
   });
-  window.addEventListener('popstate', () => { captureRecoveryEntry(); render(false); });
-  render(true);
+  window.addEventListener('popstate', () => { captureRecoveryEntry(); void render(false); });
+  return render(true);
 }).catch(() => createRoot(mountNode).render(<main><p role="alert">Store configuration is unavailable. Try reloading this page.</p></main>));
