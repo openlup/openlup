@@ -4,11 +4,11 @@
       "legacy": {
         "count": 306,
         "exactTailCount": 196,
-        "objectInventorySha256": "e28eda54b522b6baf5100c98a09f788e45e327d4ac6927489ee02161f9b9ed55",
+        "objectInventorySha256": "574ce083551584fefd932195f3fa2c79abe780ea525543d3129e8336fddbdcd8",
         "tail": [
           {
             "file": "db/platform/migrations/20261219231822_refund_price_guard.sql",
-            "sha256": "37add0cead075996cab95fb5953ac10a1c682f0dc6a3edc279be082f95ec248a"
+            "sha256": "ecd2bb5421dac320593a4aaaddf879c3424049f50c39f8f404bd075991018952"
           },
           {
             "file": "db/platform/migrations/20261219231821_recovered_price_guard.sql",
@@ -1235,11 +1235,11 @@
       "bootstrap": {
         "count": 312,
         "exactTailCount": 197,
-        "objectInventorySha256": "7790438aa644ea962e0be9e83be8b35c575f6bf96b6dd046311b2b2a09ca355b",
+        "objectInventorySha256": "0292d2c7fa23a8a186c25325ee9371cb12304a2b334448a463440dafe57e9022",
         "tail": [
           {
             "file": "db/platform/migrations/20261219231822_refund_price_guard.sql",
-            "sha256": "37add0cead075996cab95fb5953ac10a1c682f0dc6a3edc279be082f95ec248a"
+            "sha256": "ecd2bb5421dac320593a4aaaddf879c3424049f50c39f8f404bd075991018952"
           },
           {
             "file": "db/platform/migrations/20261219231821_recovered_price_guard.sql",
@@ -2490,11 +2490,11 @@
       "separate": {
         "count": 312,
         "exactTailCount": 197,
-        "objectInventorySha256": "4afb8d29ed4c9a84fc2d15dd31b00755fb62e2c40a1f6650e925822529c3c459",
+        "objectInventorySha256": "9fedc5b42b6bb8de3aefd6a69e100e3bf8ed3865e0f65a5ed4863ed5447d3045",
         "tail": [
           {
             "file": "db/platform/migrations/20261219231822_refund_price_guard.sql",
-            "sha256": "37add0cead075996cab95fb5953ac10a1c682f0dc6a3edc279be082f95ec248a"
+            "sha256": "ecd2bb5421dac320593a4aaaddf879c3424049f50c39f8f404bd075991018952"
           },
           {
             "file": "db/platform/migrations/20261219231821_recovered_price_guard.sql",
@@ -3745,11 +3745,11 @@
       "admin-managed": {
         "count": 310,
         "exactTailCount": 196,
-        "objectInventorySha256": "14dfb6b2acc138d1aca06fc0fa41ad948e925d2791ef4c512483d43321e60c89",
+        "objectInventorySha256": "1cfcc332d65d818e0d71f240aad48a8b59947382857143548a2583bb029865aa",
         "tail": [
           {
             "file": "db/platform/migrations/20261219231822_refund_price_guard.sql",
-            "sha256": "37add0cead075996cab95fb5953ac10a1c682f0dc6a3edc279be082f95ec248a"
+            "sha256": "ecd2bb5421dac320593a4aaaddf879c3424049f50c39f8f404bd075991018952"
           },
           {
             "file": "db/platform/migrations/20261219231821_recovered_price_guard.sql",
@@ -4992,11 +4992,11 @@
       "admin-operator": {
         "count": 310,
         "exactTailCount": 196,
-        "objectInventorySha256": "6726c8d688a9c325c5de433f8ba12495c4f18072d27b34747aeacb0e74cc9657",
+        "objectInventorySha256": "5251f162e1d930ac1c3c9bd4528041fc683d7a7384b5b2cf27a88686c87c6b18",
         "tail": [
           {
             "file": "db/platform/migrations/20261219231822_refund_price_guard.sql",
-            "sha256": "37add0cead075996cab95fb5953ac10a1c682f0dc6a3edc279be082f95ec248a"
+            "sha256": "ecd2bb5421dac320593a4aaaddf879c3424049f50c39f8f404bd075991018952"
           },
           {
             "file": "db/platform/migrations/20261219231821_recovered_price_guard.sql",

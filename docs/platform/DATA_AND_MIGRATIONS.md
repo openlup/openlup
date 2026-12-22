@@ -2760,7 +2760,9 @@ qualification to work around an unresolved payment.
 has a separate proof for an existing single-item gross test capture with
 frozen V2 positions. Trace each refund from its request through the signed
 event and transition to its item or shipping position and the remaining
-balance. A return decision alone cannot reduce the balance. For missing
+balance. A signed `full-reversal` qualifies only when its reason is `refund`
+and one settled request covers the entire original charge, including delivery.
+A return decision alone cannot reduce the balance. For missing
 positions, a dispute or an unsettled reversal, ask the payments operator to
 reconcile the original requests and provider events before reviewing prices
 again. Never issue another refund to clear a price check. This read does
@@ -2796,8 +2798,8 @@ recheck. Other incomplete V2 orders raise
 orders raise `catalog_price_setup_native_order_admission_unverified`. Recheck
 after unresolved orders age past the inclusive 24-hour window. Unqualified provider
 captures, unverified renewals, recovery replacements, unbound drafts, subscriptions without
-either form of proof, legacy-pair subscriptions and refunded orders keep
-their hard refusals during that window.
+either form of proof, legacy-pair subscriptions and refunds without the
+required proof still block price changes during that window.
 
 Once the recent orders pass, the read verdict can expose
 `first_subscription_mirror_not_ready`, `first_subscription_pair_invalid`,

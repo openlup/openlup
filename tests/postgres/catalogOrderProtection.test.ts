@@ -352,21 +352,21 @@ it("requires a qualified one-time provider payment and a consistent result befor
 async function withRefundPurchase(selection: boolean, work: (fixture: {
   orderId: string;
   intent: string;
-  refund: (index: number, amountMinor: number, disputed?: boolean) => Promise<{ eventId: string; replay: () => Promise<void> }>;
+  refund: (index: number, amountMinor: number, reversal?: "refund" | "chargeback") => Promise<{ eventId: string; replay: () => Promise<void> }>;
 }) => Promise<void>) {
   const order = await purchaseDraft(f, { reviewedSelection: selection, threshold: 1001, shipping: 50 });
   const { provider, account, intent, attempt, webhook, event } = await qualifiedPurchase(order);
-  const refund = async (index: number, amountMinor: number, disputed = false) => {
+  const refund = async (index: number, amountMinor: number, reversal?: "refund" | "chargeback") => {
     const providerEventId = `evt:${order.id}:${index}`;
     const originalPaymentMoney = money(event.amountMinor);
     const ingress = createVerifiedPaymentIngress({ provider, paymentControlPort: webhook,
       verifyPort: { async verifyAndNormalize() {
         return { kind: "money", provider, providerEventId, providerPaymentRef: event.providerPaymentId,
-          providerOccurredAt: event.occurredAt, fingerprint: digest(JSON.stringify([providerEventId, amountMinor, disputed])),
+          providerOccurredAt: event.occurredAt, fingerprint: digest(JSON.stringify([providerEventId, amountMinor, reversal])),
           intentRef: intent, attemptRef: attempt, outcome: "refunded", money: originalPaymentMoney,
           providerAuditPayload: { livemode: false, providerAccountRef: account },
-          refund: disputed
-            ? { operationId: providerEventId, originalPaymentMoney, kind: "full-reversal", reason: "chargeback" }
+          refund: reversal
+            ? { operationId: providerEventId, originalPaymentMoney, kind: "full-reversal", reason: reversal }
             : { operationId: providerEventId, originalPaymentMoney, kind: "event-delta", refundedMoney: money(amountMinor) } };
       } },
     });
@@ -446,6 +446,29 @@ it("admits a reconciled partial refund and final delivery once, refusing pending
   });
 });
 
+it("admits a signed full-reversal refund only after reconciling the entire charge", async () => {
+  await withRefundPurchase(true, async ({ orderId, refund }) => {
+    const { port, command, evidence } = harness(f, orderId);
+    const target = command();
+    expect(await port.request(target)).toMatchObject({ status: "pending", amountMinor: 1050 });
+    const { eventId, replay } = await refund(1,1050,"refund");
+    await refuses(readiness(read), guardRefusal);
+    expect(await port.reconcile(evidence(target,1))).toMatchObject({ status: "settled", amountMinor: 1050,
+      positions: [{ sourceOrdinal: 1, amountMinor: 1000 }, { sourceOrdinal: 0, amountMinor: 50 }] });
+    await replay();
+    expect(await val(f.runtime,"SELECT public.payment_order_refund_balance($1) AS value",[orderId]))
+      .toMatchObject({ status: "confirmed", remainingMinor: 0, currency: "XXX" });
+    await assertReadyOrder();
+    await probePriceWrites(false);
+    for (const change of [{ reason: "chargeback" }, { operationId: "other" },
+      { originalPaymentMoney: money(1050,"XTS") }, { refundedMoney: money(1050) }]) await edit(async db => {
+      expect((await db.query(`UPDATE public.payment_provider_attempt_evidence SET payload=jsonb_set(payload,
+        '{openlupEvidence,refund}',(payload#>'{openlupEvidence,refund}') || $2::jsonb) WHERE id=$1`, [eventId,change])).rowCount).toBe(1);
+      await refuses(readiness(db), guardRefusal);
+    });
+  });
+});
+
 it("blocks a dispute even after a reconciled partial refund", async () => {
   await withRefundPurchase(true, async ({ orderId, refund }) => {
     const { port, command, evidence } = harness(f, orderId);
@@ -454,7 +477,7 @@ it("blocks a dispute even after a reconciled partial refund", async () => {
     await refund(1,1000);
     await port.reconcile(evidence(target,1));
     await assertReadyOrder();
-    await refund(2,1050,true);
+    await refund(2,1050,"chargeback");
     await refuses(readiness(read), guardRefusal);
     await probePriceWrites(true);
   });

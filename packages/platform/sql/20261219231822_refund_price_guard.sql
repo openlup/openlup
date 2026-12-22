@@ -104,7 +104,7 @@ BEGIN
       AND e.provider = sale.provider AND e.provider_payment_id = sale.remote AND e.provider_event_id = f.operation_id
       AND e.received_via = 'payment.control.v0' AND e.processed_at IS NOT NULL
       AND e.signature_verified AND e.event_type = 'payment.refunded' AND e.processing_status = 'processed'
-      -- Verified ingress carries the charge at the top level and the increment in refundedMoney.
+      -- Verified ingress carries the original charge at the top level.
       AND e.amount_minor = sale.total AND e.currency = sale.currency
       AND e.payload @> jsonb_build_object('providerPaymentId',sale.remote,'amountMinor',sale.total,'currency',sale.currency,
         'openlupEvidence',jsonb_build_object('kind','money','outcome','refunded','provider',sale.provider,
@@ -115,9 +115,16 @@ BEGIN
         'observedAt',e.payload#>'{openlupEvidence,providerOccurredAt}')
       AND (NOT e.payload ? 'refundIdempotencyKey' OR e.payload->'refundIdempotencyKey' = to_jsonb(r.id))
       AND e.payload->'livemode' = 'false'::jsonb AND e.payload->'providerAccountRef' = sale.account
-      AND e.payload#>'{openlupEvidence,refund}' = jsonb_build_object('kind','event-delta','operationId',r.provider_ref,
-        'originalPaymentMoney',jsonb_build_object('amountMinor',sale.total,'currency',sale.currency),
-        'refundedMoney',jsonb_build_object('amountMinor',r.amount_minor,'currency',sale.currency))
+      -- The ledger also records a whole refund as one delta. Its signed
+      -- full-reversal envelope has no refundedMoney and cannot cover a partial.
+      AND (
+        e.payload#>'{openlupEvidence,refund}' = jsonb_build_object('kind','event-delta','operationId',r.provider_ref,
+          'originalPaymentMoney',jsonb_build_object('amountMinor',sale.total,'currency',sale.currency),
+          'refundedMoney',jsonb_build_object('amountMinor',r.amount_minor,'currency',sale.currency))
+        OR (r.from_minor = 0 AND r.amount_minor = sale.total
+          AND e.payload#>'{openlupEvidence,refund}' = jsonb_build_object('kind','full-reversal','reason','refund',
+            'operationId',r.provider_ref,'originalPaymentMoney',jsonb_build_object('amountMinor',sale.total,'currency',sale.currency)))
+      )
     WHERE r.intent_id = sale.intent AND r.status = 'settled' AND nullif(btrim(r.provider_ref),'') IS NOT NULL
     ORDER BY r.from_minor
   LOOP

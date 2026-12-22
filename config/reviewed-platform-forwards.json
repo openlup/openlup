@@ -18653,12 +18653,12 @@
     },
     {
       "path": "db/platform/migrations/20261219231822_refund_price_guard.sql",
-      "sha256": "37add0cead075996cab95fb5953ac10a1c682f0dc6a3edc279be082f95ec248a",
+      "sha256": "ecd2bb5421dac320593a4aaaddf879c3424049f50c39f8f404bd075991018952",
       "functions": [
         {
           "signature": "public.catalog_price_setup_provider_capture_verified(uuid)",
           "beforeSha256": "ecbaedabee1644ba1d00c471d9bebc2d92233fa27ff9ae22a30617e1e042d196",
-          "afterSha256": "31e38e1645ee72ca2addb1ea94481c700d43871206365d465c6656247a9a9a88"
+          "afterSha256": "61ea1f712954b0efe50e750e560e6bef82a5de677d691bf13b4500a035b71a2f"
         },
         {
           "signature": "public.catalog_price_setup_order_protection_verified(uuid,jsonb,jsonb,jsonb)",
