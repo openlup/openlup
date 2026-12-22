@@ -1,7 +1,10 @@
+import { reconcileSupportAssignments } from '../../examples/neutral-store/host/support-assignments.ts';
+import { exceptionsResult } from '../../examples/neutral-store/shared/operator-operation-schemas.ts';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createDirectOperatorInvitationStore, createDirectOperatorIdentityDirectory } from '@openlup/platform/identity';
-import { createAccountMutationsTemplate, type AccountMutationsStore, type AccountMutationsTemplate } from './customerAccountMutations.fixture.js';
+import { readPlatformMigrationManifest, type PlatformMigrationManifest } from '../../scripts/platform-migration-manifest.js';
+import { createAccountMutationsTemplate, installAccountMutationsBeforeForward, type AccountMutationsStore, type AccountMutationsTemplate } from './customerAccountMutations.fixture.js';
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from '../helpers/postgresContainer.js';
 import { composePortalCapabilities } from '../../examples/neutral-store/host/e4-composition.ts';
 import { composeAdminPortalActions } from '../../examples/neutral-store/host/admin-composition.ts';
@@ -181,4 +184,232 @@ it('pages the queue through pending and decided rows without skipping or repeati
   const history = page(await submit({ action: 'list' }, buyer));
   expect(history.requests).toHaveLength(100);
   expect(history.next).toBeNull();
+});
+
+it('assigns support once, accepts a transfer and restores the original receipt across restart', async () => {
+  const { owner, runtime } = db;
+  const peer = randomUUID(), supervisor = randomUUID(), lead = randomUUID();
+  for (const id of [peer, supervisor, lead]) {
+    await owner.query('INSERT INTO public.platform_human_principals(principal_id,email) VALUES ($1,$2)', [id, id + '@example.invalid']);
+    await owner.query(`INSERT INTO public.platform_human_memberships(principal_id, role, membership_state, membership_provenance, membership_accepted_at)
+      VALUES ($1,'admin','active','legacy',now())`, [id]);
+  }
+  expect((await runtime.query(`SELECT has_table_privilege('public.support_assignment_revisions','INSERT') AS append,
+    has_table_privilege('public.support_assignment_revisions','SELECT') AS read,
+    has_table_privilege('public.support_assignment_roster','UPDATE') AS configure,
+    has_function_privilege('public.support_assignment_staff(text)','EXECUTE') AS staff`)).rows)
+    .toEqual([{ append: false, read: false, configure: false, staff: true }]);
+  const { rows: [hold] } = await owner.query("INSERT INTO public.commerce_order_holds(order_id,reason) VALUES($1,'manual_support') RETURNING id", [orderRef]);
+  const reference = 'hold:' + hold.id;
+  const context = (actor: string, commandKey = randomUUID()) => ({ config, commandKey, actor: { operatorRef: actor, customerRef: null } });
+  const actions = () => composeAdminPortalActions({ pool: runtime, sessions: createSessions(false), authorizeOperator: async () => true });
+  const read = async () => {
+    const response = await actions()['operator.exceptionsList']!({ scope: { kind: 'order', id: orderRef } }, context(lead));
+    if (!response.ok) throw new Error(response.code);
+    return exceptionsResult.parse(response.value).items.find(row => row.reference === reference)!.assignment;
+  };
+  const run = (now?: string) => reconcileSupportAssignments(runtime, config.id, now);
+  await run();
+  expect(await read()).toBeUndefined();
+  await owner.query('INSERT INTO public.support_assignment_roster(store_id,lead_id,supervisor_id) VALUES($1,$2,$3)', [config.id,lead,supervisor]);
+  expect(await read()).toEqual({ status: 'unknown', reason: 'pending' });
+  expect((await owner.query('SELECT count(*)::int AS n FROM public.support_assignment_revisions')).rows).toEqual([{ n: 0 }]);
+  await run();
+  const first = await read();
+  if (first?.status !== 'assigned') throw new Error('assignment not initialized');
+  expect(first).toMatchObject({ ownerId: lead, claimed: false, revision: 1, ageUnknown: false });
+  const { occurrenceId, originalDueAt } = first;
+  const claim = { reference, occurrenceId, expectedRevision: 1, action: 'claim' };
+  const assign = (id: string, input: Record<string, unknown>, key = randomUUID()) => actions()['operator.exceptionsAssign']!(input, context(id, key));
+  const results = await Promise.all([assign(operatorRef,claim),assign(peer,claim)]);
+  expect(results.filter(result => result.ok)).toHaveLength(1);
+  expect(results.find(result => !result.ok)).toMatchObject({ code: 'support_assignment_stale' });
+  const [winner,recipient] = results[0]!.ok ? [operatorRef,peer] as const : [peer,operatorRef] as const;
+  const transfer = { ...claim, action: 'transfer', recipientId: recipient, expectedRevision: 2 };
+  expect(await assign(recipient, transfer)).toMatchObject({ code: 'support_assignment_forbidden' });
+  expect(await assign(winner, transfer)).toMatchObject({ ok: true });
+  expect(await read()).toMatchObject({ ownerId: winner, proposedId: recipient, originalDueAt });
+  const accept = { ...claim, action: 'accept', expectedRevision: 3 };
+  expect(await assign(lead, accept)).toMatchObject({ code: 'support_assignment_forbidden' });
+  const key = randomUUID();
+  const receipt = await assign(recipient, accept, key);
+  expect(receipt).toMatchObject({ ok: true, value: { revision: 4 } });
+  const dueAt = new Date(Date.parse(originalDueAt) + 3600000).toISOString();
+  const extend = { ...claim, action: 'extend', dueAt, reason: 'Waiting for warehouse', expectedRevision: 4 };
+  expect(await assign(recipient, extend)).toMatchObject({ code: 'support_assignment_forbidden' });
+  expect(await assign(supervisor, extend)).toMatchObject({ ok: true });
+  expect(await assign(recipient, accept, key)).toEqual(receipt);
+  expect(await assign(recipient, { ...accept, expectedRevision: 5 }, key)).toMatchObject({ code: 'support_assignment_conflict' });
+  expect(await read()).toMatchObject({ ownerId: recipient, revision: 5, originalDueAt, proposedId: null });
+  expect(await assign(recipient, { ...transfer, recipientId: lead, expectedRevision: 5 })).toMatchObject({ ok: true });
+  const invitations = createDirectOperatorInvitationStore({ connectionString: 'injected' }, { poolFactory: () => owner });
+  await invitations.remove({ actorPrincipalId: lead, targetPrincipalId: recipient, reason: 'Left' });
+  expect(await assign(recipient, accept, key)).toMatchObject({ code: 'support_assignment_forbidden' });
+  expect(await assign(lead, { ...accept, expectedRevision: 6 })).toMatchObject({ code: 'support_assignment_unavailable' });
+
+  expect(await read()).toEqual({ status: 'unknown', reason: 'unavailable' });
+  await run();
+  await run();
+  expect(await read()).toMatchObject({ ownerId: supervisor, revision: 7, escalated: true, originalDueAt });
+
+  // An earlier revocation cannot cover another ownership period on this occurrence.
+  expect(await assign(supervisor, { ...transfer, recipientId: winner, expectedRevision: 7 })).toMatchObject({ ok: true });
+  expect(await assign(winner, { ...accept, expectedRevision: 8 })).toMatchObject({ ok: true });
+  await invitations.remove({ actorPrincipalId: lead, targetPrincipalId: winner, reason: 'Left' });
+  expect(await read()).toEqual({ status: 'unknown', reason: 'unavailable' });
+  await run();
+  await run();
+  expect(await read()).toMatchObject({ ownerId: supervisor, revision: 10, occurrenceId, originalDueAt, dueAt,
+    history: expect.arrayContaining([7, 10].map(revision => expect.objectContaining({ action: 'escalate', reason: 'revoked', revision }))) });
+  await owner.query('DELETE FROM public.support_assignment_roster WHERE store_id=$1', [config.id]);
+});
+
+it('assigns a partial return to finance from receipt time and reads back the staffed deadline', async () => {
+  const { owner, runtime } = db;
+  const lead = randomUUID(), supervisor = randomUUID(), approver = randomUUID();
+  const order = randomUUID(), item = randomUUID(), loose = randomUUID();
+  for (const id of [lead, supervisor]) {
+    await owner.query('INSERT INTO public.platform_human_principals(principal_id,email) VALUES ($1,$2)', [id, id + '@example.invalid']);
+    await owner.query(`INSERT INTO public.platform_human_memberships(principal_id, role, membership_state, membership_provenance, membership_accepted_at)
+      VALUES ($1,'admin','active','legacy',now())`, [id]);
+  }
+  await owner.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'Approver')", [approver]);
+  await owner.query(`WITH o AS (INSERT INTO public.commerce_orders(id,client_id,status,currency_code,total_amount_minor,metadata)
+      VALUES($1,$2,'paid','XTS',300,$3) RETURNING id)
+    INSERT INTO public.commerce_order_items(id,order_id,line_ordinal,quantity,unit_amount_minor,line_amount_minor)
+    SELECT $4::uuid,id,1,2,100,200 FROM o UNION ALL SELECT $5::uuid,id,2,1,100,100 FROM o`,
+    [order,customerRef,{ orderDraftSnapshot: { lines: [{ sku: 'A' }, { sku: 'A' }], context: {
+      purchaseSelection: { lines: [{ lineKey: 'box-a' }, { lineKey: 'extra-a' }] },
+      bundleAllocations: [{ lineKey: 'box-a', bundleIndex: 1, bundleCode: 'BOX' }],
+    } } },item,loose]);
+  const { rows: [{ request }] } = await runtime.query(
+    "SELECT public.commerce_return_request_create($1,$2,$3,'other',NULL,$4) AS request",
+    [randomUUID(), order, JSON.stringify([{ orderItemId: item, quantity: 1 }]), principalRef]);
+  const returnRef = request.returnRequestId;
+  await runtime.query("SELECT public.commerce_return_approve($1,$2,$3,'partial',100,NULL)", [randomUUID(), returnRef, approver]);
+  const { rows: [{ receipt }] } = await runtime.query("SELECT public.commerce_return_receive($1,$2,'damaged',$3,$4) AS receipt",
+    [returnRef, approver, { [item]: 1 }, randomUUID()]);
+  const at = Date.parse(receipt.receivedAt), dueAt = new Date(at + 3600000).toISOString();
+  const reference = 'refund:' + returnRef;
+  await owner.query('INSERT INTO public.support_assignment_roster(store_id,lead_id,supervisor_id) VALUES($1,$2,$3)', [config.id,lead,supervisor]);
+  try {
+    await reconcileSupportAssignments(runtime, config.id, new Date(at + 600000).toISOString());
+    const admin = composeAdminPortalActions({ pool: runtime, sessions: createSessions(false), authorizeOperator: async () => true });
+    const ctx = { ...operator, actor: { operatorRef: lead, customerRef: null } };
+    const page = await admin['operator.exceptionsList']!({ scope: { kind: 'order', id: order } }, ctx);
+    expect(page).toMatchObject({ ok: true, value: { items: [{ reference, team: 'payments', dueAt,
+      assignment: { ownerId: lead, ageUnknown: false, originalDueAt: dueAt } }] } });
+    expect(await admin['operator.returnInspect']!({ returnRef }, ctx)).toMatchObject({ ok: true, value: {
+      refundAmountMinor: 100, currency: 'XTS', lines: [{ orderItemId: item, quantity: 1, sku: 'A' }],
+      review: { decision: 'review', mode: 'partial', approvedBy: approver, finance: { reference, ownerId: lead, dueAt },
+        positions: [{ orderItemId: item, sourceOrdinal: 1, paidQuantity: 2, lineKey: 'box-a', box: 'BOX #1', stock: null }] },
+    } });
+  } finally {
+    await owner.query('DELETE FROM public.support_assignment_roster WHERE store_id=$1', [config.id]);
+  }
+});
+
+it('upgrades an open support case without adopting it and safely reapplies', async () => {
+  const manifest = readPlatformMigrationManifest(process.cwd()) as PlatformMigrationManifest;
+  if (manifest.schemaVersion !== 3) throw new Error('Complete native catalogue required');
+  const forward = manifest.forward.find(unit => unit.file.endsWith('_support_assignments.sql'))!.file;
+  const store = await installAccountMutationsBeforeForward(manifest, forward, 'bootstrap', 'support-upgrade');
+  try {
+    const { rows: [hold] } = await store.owner.query(`WITH inserted AS (
+        INSERT INTO public.commerce_orders(status,currency_code,total_amount_minor)
+        VALUES ('pending_payment','XXX',100) RETURNING id
+      ), positions AS (
+        INSERT INTO public.commerce_order_items(order_id,line_ordinal,quantity,unit_amount_minor,line_amount_minor)
+        SELECT id,1,1,100,100 FROM inserted
+      ) INSERT INTO public.commerce_order_holds(order_id,reason)
+        SELECT id,'manual_support' FROM inserted RETURNING id`);
+    expect((await store.runner.apply()).applied[0]).toBe(forward);
+    expect((await store.runner.apply()).applied).toEqual([]);
+    await reconcileSupportAssignments(store.runtime, config.id);
+    expect((await store.owner.query('SELECT status FROM public.commerce_order_holds WHERE id=$1', [hold.id])).rows)
+      .toEqual([{ status: 'active' }]);
+    expect((await store.owner.query('SELECT count(*)::int AS n FROM public.support_assignment_revisions')).rows).toEqual([{ n: 0 }]);
+  } finally { await store.close(); }
+}, postgresSetupTimeoutMs);
+
+it('tracks one owned renewal through handoff and refusal without changing an agreement', async () => {
+  const { submit, queue } = supportActions();
+  const buyer = await seedCustomer(), other = await seedCustomer();
+  const subscriptionId = randomUUID(), sibling = randomUUID();
+  const { rows: [row] } = await db.owner.query(`INSERT INTO public.subscriptions(id,client_id,status,cadence_days,next_cycle_at)
+    SELECT id,$1,'active',28,now()+interval '10 days' FROM unnest($2::uuid[]) AS id
+    RETURNING to_jsonb(next_cycle_at) AS due`, [buyer.actor.customerRef, [subscriptionId, sibling]]);
+  const shipment = { subscriptionId, nextCycleAt: row.due };
+  const request = { action: 'shipment', ...shipment, topic: 'quantity' };
+  const list = { action: 'list', shipment };
+  const unavailable = { ok: false, code: 'starter_shipment_review_unavailable' };
+  const agreements = async () => (await db.owner.query('SELECT * FROM public.subscriptions WHERE client_id=$1 ORDER BY id',
+    [buyer.actor.customerRef])).rows;
+  const before = await agreements();
+  expect(await submit(request, other)).toEqual(unavailable);
+  const [first, retry] = await Promise.all([submit(request, buyer), submit(request, buyer)]);
+  expect(retry).toEqual(first);
+  const { requestId } = page(first).requests[0]!;
+  expect(page(first).requests).toEqual([{ requestId, kind: 'shipment', entityId: subscriptionId, topic: 'quantity',
+    nextCycleAt: row.due, requestedAt: expect.any(String), status: 'pending', actor: 'customer' }]);
+  expect(page(await submit(list, other)).requests).toEqual([]);
+  expect(page(await submit({ ...list, shipment: { ...shipment, subscriptionId: sibling } }, buyer)).requests).toEqual([]);
+  for (const change of [{ topic: 'address' }, { subscriptionId: sibling }, { nextCycleAt: '2021-01-01T00:00:00Z' }]) {
+    expect(await submit({ ...request, ...change }, buyer)).toMatchObject({ code: 'starter_support_conflict' });
+  }
+  expect(await queue({ action: 'list', requestId }, operator)).toEqual(first);
+  const forward = { action: 'forwarded', requestId };
+  expect(await queue({ ...forward, subscriptionId }, operator)).toMatchObject({ code: 'starter_input_invalid' });
+  expect(await queue(forward, buyer)).toMatchObject({ code: 'operator_required' });
+  const suggestedAt = new Date(Date.now() + 14 * 86400000).toISOString();
+  expect(await queue({ ...forward, suggestedAt }, operator)).toMatchObject({ code: 'starter_input_invalid' });
+  const result = await queue(forward, operator);
+  expect(page(result).requests).toMatchObject([{ requestId, status: 'forwarded', actor: 'operator' }]);
+  expect(await submit(list, buyer)).toEqual(result);
+  expect(await agreements()).toEqual(before);
+
+  const fresh = () => ({ ...buyer, commandKey: randomUUID() });
+  const pending = page(await submit({ ...request, topic: 'date' }, fresh())).requests[0]!;
+  await db.owner.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at+interval '1 microsecond' WHERE id=$1", [subscriptionId]);
+  expect(await submit(request, fresh())).toEqual(unavailable);
+  expect(await submit(request, buyer)).toEqual(result);
+  expect(await queue(forward, operator)).toEqual(result);
+  expect(await queue({ ...forward, requestId: pending.requestId }, operator)).toEqual(unavailable);
+  expect(await queue({ action: 'declined', requestId: pending.requestId }, operator)).toMatchObject({ ok: true });
+  expect(page(await submit(list, buyer)).requests).toMatchObject([
+    { requestId: pending.requestId, status: 'declined' }, { requestId, status: 'forwarded' },
+  ]);
+  await db.owner.query("UPDATE public.subscriptions SET status='paused' WHERE id=$1", [sibling]);
+  expect(await submit({ ...request, subscriptionId: sibling }, fresh())).toEqual(unavailable);
+});
+
+it('refuses fresh shipment help on a planned cycle linked to a paid order while replaying earlier receipts', async () => {
+  const { submit, queue } = supportActions();
+  const buyer = await seedCustomer(), subscriptionId = randomUUID();
+  const { rows: [row] } = await db.owner.query(`INSERT INTO public.subscriptions(id,client_id,status,cadence_days,next_cycle_at)
+    VALUES ($1,$2,'active',28,now()+interval '10 days') RETURNING to_jsonb(next_cycle_at) AS due`,
+  [subscriptionId, buyer.actor.customerRef]);
+  const request = { action: 'shipment', subscriptionId, nextCycleAt: row.due, topic: 'date' };
+  const pending = page(await submit(request, buyer)).requests[0]!;
+  const suggestedAt = new Date(Date.now() + 14 * 86400000).toISOString();
+  const forward = { action: 'forwarded', requestId: pending.requestId, suggestedAt };
+  const result = await queue(forward, operator);
+  expect(page(result).requests).toEqual([{ ...pending, status: 'forwarded', actor: 'operator', suggestedAt }]);
+  expect(await queue({ ...forward, suggestedAt: row.due.slice(0, 10) + 'T12:00:00.000Z' }, operator))
+    .toMatchObject({ code: 'starter_support_conflict' });
+  const fresh = () => ({ ...buyer, commandKey: randomUUID() });
+  const second = page(await submit({ ...request, topic: 'item' }, fresh())).requests[0]!;
+  await db.owner.query(`WITH planned AS (
+    INSERT INTO public.subscription_cycles(subscription_id,scheduled_at,status) VALUES($1,$2,'planned') RETURNING id
+  ), paid AS (
+    INSERT INTO public.commerce_orders(client_id,subscription_cycle_id,status,currency_code,total_amount_minor,paid_at)
+    SELECT $3,id,'paid','XXX',100,now() FROM planned RETURNING id
+  ) INSERT INTO public.commerce_order_items(order_id,line_ordinal,quantity,unit_amount_minor,line_amount_minor)
+    SELECT id,1,1,100,100 FROM paid`, [subscriptionId, row.due, buyer.actor.customerRef]);
+  const unavailable = { ok: false, code: 'starter_shipment_review_unavailable' };
+  expect(await submit(request, fresh())).toEqual(unavailable);
+  expect(await queue({ action: 'forwarded', requestId: second.requestId }, operator)).toEqual(unavailable);
+  expect(await queue(forward, operator)).toEqual(result);
+  expect(await submit(request, buyer)).toEqual(result);
+  expect(await queue({ action: 'declined', requestId: second.requestId }, operator)).toMatchObject({ ok: true });
 });

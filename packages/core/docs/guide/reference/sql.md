@@ -322,6 +322,8 @@ in [Upgrade the database](../upgrade/database-migrations.md).
 | [`20261219231808_at_risk_scan_page.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/platform/sql/20261219231808_at_risk_scan_page.sql) |
 | [`20261219231809_account_sync_grant.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/platform/sql/20261219231809_account_sync_grant.sql) |
 | [`20261219231810_retention_delivery_window.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/platform/sql/20261219231810_retention_delivery_window.sql) |
+| [`20261219231811_support_assignments.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/platform/sql/20261219231811_support_assignments.sql) |
+| [`20261219231814_customer_shipment_requests.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/platform/sql/20261219231814_customer_shipment_requests.sql) |
 | [`q2_00000000000000_platform_baseline.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/platform/sql/q2_00000000000000_platform_baseline.sql) |
 | [`q2_20260810180001_self_host_actor_auth.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/platform/sql/q2_20260810180001_self_host_actor_auth.sql) |
 | [`q2_20260816140000_acquisition_case_foundation.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/platform/sql/q2_20260816140000_acquisition_case_foundation.sql) |

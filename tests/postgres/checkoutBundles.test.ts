@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { resolveCheckoutBundles } from "@openlup/platform/catalog";
+import { PgGatewayClient } from "@openlup/platform/data";
+import { createBundleAdminWriteStore, resolveCheckoutBundles } from "@openlup/platform/catalog";
 import { createPostgresDestinationPort } from "@openlup/platform/commerce/server/destinations";
 import { createPostgresStockAvailability, createPostgresPurchaseReservationPort, createPostgresRenewalReservationPort } from "@openlup/platform/inventory";
 import { createPostgresSandboxPaymentSimulator } from "@openlup/platform/payments";
@@ -8,6 +9,13 @@ import {
   activateNativePurchaseWithRenewal, createPostgresRenewalSettlementPort, createPostgresRenewalStore,
   createPostgresSandboxRenewalRail, createSandboxRenewalPolicy, runOneAutomaticSubscriptionRenewal,
 } from "@openlup/platform/subscriptions";
+import { installedAcquisitionPredecessors } from "../../examples/neutral-store/host/acquisition-predecessors.ts";
+import { createNativeQuoteService } from "../../examples/neutral-store/host/quote-composition.ts";
+import { reviewedBox } from "../../examples/neutral-store/host/box-command.ts";
+import { resolveBundleCards } from "../../examples/neutral-store/host/bundle-cards.ts";
+import { configurations } from "../../examples/neutral-store/owned/store.config.ts";
+import type { BundleCommand } from "../../examples/neutral-store/shared/operator-catalogue-operation-schemas.ts";
+import { selectableBoxProfile } from "../../examples/neutral-store/templates/selectable-box.ts";
 import { readAccountRenewal } from "../../examples/neutral-store/host/account-renewal.ts";
 import { captureSandboxPurchase } from "../helpers/captureSandboxPurchase.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
@@ -20,18 +28,163 @@ beforeAll(async () => { env = await lifecycleInstallation("qualified-v2"); }, po
 afterAll(() => env?.close(), postgresTeardownTimeoutMs);
 const bundle = (code: string, quantity = 1, lineKey = "pair") => ({ lineKey, quantity, mode: "one_time" as const, bundle: { code } });
 
-it("resolves effective offers as the runtime and admits only one basket against the final pair", async () => {
-  const f = await bundleFixture(env, "XTS");
-  const sku = await f.component(3900, 2);
-  const code = await f.offer({ [sku]: 2 }, 7799);
+async function readyComponent(sku: string, gtin: string) {
   const id = (await env.owner.query("SELECT id FROM public.catalog_skus WHERE sku=$1", [sku])).rows[0].id;
   await env.owner.query("UPDATE public.catalog_skus SET net_weight_g=250 WHERE id=$1", [id]);
   await env.owner.query(`INSERT INTO public.catalog_sku_identifiers(catalog_sku_id,issuer,identifier_kind,normalized_value,pack_kind,quantity,is_primary)
-    VALUES($1,'synthetic','gtin','0000042000211','unit',1,true)`, [id]);
+    VALUES($1,'synthetic','gtin',$2,'unit',1,true)`, [id, gtin]);
   const revision = (await env.owner.query(`INSERT INTO public.catalog_product_document_revisions
     (product_id,revision_no,schema_id,document_ref,document_payload,source_ref,provenance,digest)
     VALUES($1,1,'synthetic.v1','synthetic:document','{}','synthetic:source','{}',$2) RETURNING id`, [id, "a".repeat(64)])).rows[0].id;
   await env.owner.query("UPDATE public.catalog_products SET primary_sku_id=$1,current_document_revision_id=$2 WHERE id=$1", [id, revision]);
+  return id;
+}
+
+it("binds reviewed attempts and withdraws a conflicting choice box before activating its correction", async () => {
+  const { owner, runtime } = env;
+  const f = await bundleFixture(env, "XBU");
+  const config = selectableBoxProfile(configurations.supplements!);
+  config.market.currency = f.currency;
+  const card = config.offer.bundleOffers![0]!;
+  const sku = await f.component(), id = await readyComponent(sku, "0000000000017");
+  const plan = config.subscriptionOffers.classic;
+  plan.bySku = { [sku]: plan.bySku[config.offer.products[0]!.sku]! };
+  config.offer.products = [{ ...config.offer.products[0]!, sku }];
+  await owner.query("UPDATE public.fulfillment_stock_current SET source_key=$1 WHERE sku=$2", [`starter-demo:${config.id}`, sku]);
+  await owner.query("UPDATE public.price_lists SET amount_basis='tax_inclusive' WHERE currency=$1", [f.currency]);
+  const entry = async (mode: string, kind = "gross") => owner.query(`INSERT INTO public.price_entries
+    (price_list_id,variant_id,mode,unit_price_minor,amount_kind,valid_from)
+    SELECT id,$2,$3,3900,$4,now()-interval '1 minute' FROM public.price_lists WHERE currency=$1`, [f.currency, id, mode, kind]);
+  await entry("one_time");
+  await entry("subscription");
+  const actor = { operatorRef: randomUUID(), customerRef: null, sessionToken: randomUUID() };
+  const run = (input: BundleCommand, commandKey: string = randomUUID()) => transaction(runtime, db =>
+    reviewedBox(new PgGatewayClient(db), { config, actor, commandKey }, input, card));
+  async function review(input: BundleCommand) {
+    const preview = await run({ ...input, mode: "dry_run" });
+    if (!preview.ok || !("review" in preview.value)) throw new Error(JSON.stringify(preview));
+    return { ...input, mode: "commit" as const, confirmed: true as const, review: preview.value.review };
+  }
+  async function apply(input: BundleCommand) {
+    expect(await run(await review(input))).toMatchObject({ ok: true, value: { idempotent: false } });
+  }
+  const visible = async (atTime?: string) => (await resolveBundleCards(runtime, config, atTime)).offer.bundleOffers;
+  const bundleCode = "SIX-V1", newCode = "SIX-V2";
+  await apply({ action: "create", bundleCode, title: "Choose six" });
+  await apply({ action: "set_choice", bundleCode, quantity: 6, options: [{ sku, quantity: 6 }] });
+  const price = { action: "set_target_price", bundleCode, amountMinor: 7799 } as const;
+  const key = randomUUID(), first = await review(price);
+  expect(await run(first, key)).toMatchObject({ ok: true, value: { idempotent: false } });
+  expect(await run(first, key)).toMatchObject({ ok: true, replayed: true });
+  // Keep the old, identical target in place. Merely finding 7799 on the reviewed list cannot prove this write.
+  const again = await review(price), other = randomUUID(), attempt = randomUUID();
+  await owner.query(`INSERT INTO public.price_lists(id,name,region_code,currency,status,created_at)
+    VALUES($1,'Other region','YY',$2,'draft',clock_timestamp())`, [other, f.currency]);
+  await owner.query(`INSERT INTO public.price_entries(price_list_id,variant_id,unit_price_minor)
+    VALUES($1,$2,3900)`, [other, id]);
+  await expect(transaction(runtime, db => reviewedBox(new PgGatewayClient({
+    async query(sql, values) {
+      if (sql.includes("admin_set_bundle_target_price"))
+        await owner.query("UPDATE public.price_lists SET status='active' WHERE id=$1", [other]);
+      return db.query(sql, values);
+    },
+  }), { config, actor, commandKey: attempt }, again, card))).rejects.toThrow("bundle_not_ready");
+  expect((await owner.query("SELECT id FROM public.catalog_bundle_prices WHERE price_list_id=$1", [other])).rows).toEqual([]);
+  expect((await owner.query("SELECT 1 FROM public.catalog_bundle_write_events WHERE idempotency_key=$1",
+    [`starter-box:${attempt}`])).rows).toEqual([]);
+  expect(await run({ ...price, mode: "dry_run" })).toEqual({ ok: false, code: "bundle_price_list_required" });
+  expect(await run(again, attempt)).toEqual({ ok: false, code: "bundle_review_stale" });
+  await owner.query(`UPDATE public.price_lists SET created_at=(SELECT created_at FROM public.price_lists
+    WHERE currency=$2 AND region_code='ZZ') WHERE id=$1`, [other, f.currency]);
+  expect(await run({ ...price, mode: "dry_run" })).toEqual({ ok: false, code: "bundle_price_list_required" });
+  await owner.query("UPDATE public.price_lists SET status='archived' WHERE id=$1", [other]);
+  // Legacy writes use the raw HTTP key. Each path must apply and replay its own action in either order.
+  const fixed = await f.offer({ [sku]: 2 }, 7799);
+  const legacy = createBundleAdminWriteStore(new PgGatewayClient(runtime));
+  const deactivate = () => legacy.deactivate(actor.operatorRef, { code: fixed, mode: "commit", idempotencyKey: key });
+  expect(await deactivate()).toMatchObject({ idempotent: false });
+  expect(await deactivate()).toMatchObject({ idempotent: true });
+  const reverse = randomUUID();
+  const archive = () => legacy.archive(actor.operatorRef, { code: fixed, mode: "commit", idempotencyKey: reverse });
+  expect(await archive()).toMatchObject({ idempotent: false });
+  expect((await runtime.query("SELECT status FROM public.catalog_bundles WHERE code=$1", [fixed])).rows).toEqual([{ status: "archived" }]);
+  const activate = { action: "activate", bundleCode, mode: "dry_run" } as const;
+  const conflict = { ok: false, code: "starter_command_conflict" };
+  expect(await run(await review({ ...price, amountMinor: 7899 }), key)).toEqual(conflict);
+  const reviewed = await review(activate);
+  expect(await run(reviewed, key)).toEqual(conflict);
+  expect((await runtime.query(`SELECT after_state->>'targetPriceMinor' AS price FROM public.catalog_bundle_write_events
+    WHERE bundle_code=$1 AND action='bundle_target_price_set'`, [bundleCode])).rows).toEqual([{ price: "7799" }]);
+
+  const override = () => runtime.query("SELECT public.admin_set_bundle_target_price($1,$2,'subscription',8999,$3)",
+    [actor.operatorRef, bundleCode, f.currency]);
+  await override();
+  expect(await run(reviewed)).toEqual({ ok: false, code: "bundle_review_stale" });
+  expect(await run(activate)).toEqual({ ok: false, code: "bundle_not_ready" });
+  await owner.query(`UPDATE public.catalog_bundle_prices SET active=false WHERE mode='subscription'
+    AND bundle_id=(SELECT id FROM public.catalog_bundles WHERE code=$1)`, [bundleCode]);
+  await apply(activate);
+  expect(await visible()).toMatchObject([{ code: bundleCode, permittedPurchaseModes: ["one_time", "subscription"] }]);
+  const clone = await review({ action: "clone", bundleCode, newCode });
+  expect(await run(clone, reverse)).toMatchObject({ ok: true, value: { idempotent: false } });
+  expect(await run(clone, reverse)).toMatchObject({ ok: true, replayed: true });
+  expect(await archive()).toMatchObject({ idempotent: true });
+  expect((await runtime.query(`SELECT count(*)::int AS events FROM public.catalog_bundle_write_events
+    WHERE idempotency_key=ANY($1::text[])`, [[key, reverse, `starter-box:${key}`, `starter-box:${reverse}`]])).rows).toEqual([{ events: 4 }]);
+  await apply({ ...price, bundleCode: newCode });
+  for (const mode of ["one_time", "subscription"]) {
+    await entry(mode, "net");
+    expect(await visible()).toMatchObject(mode === "one_time" ? [] : [{ code: bundleCode, permittedPurchaseModes: ["one_time"] }]);
+    await apply({ action: "deactivate", bundleCode });
+    expect(await run(activate)).toEqual({ ok: false, code: "bundle_not_ready" });
+    await owner.query("UPDATE public.price_entries SET active=false WHERE variant_id=$1 AND amount_kind='net'", [id]);
+    await apply(activate);
+  }
+  // Commit an effective override after dispatch has admitted the shared target but before expansion.
+  const { projected, atTime } = await transaction(runtime, async db => {
+    await db.query("SELECT public.admin_set_bundle_target_price($1,$2,'subscription',8999,$3)",
+      [actor.operatorRef, bundleCode, f.currency]);
+    const atTime = (await db.query("SELECT clock_timestamp()::text AS instant")).rows[0].instant;
+    return { projected: await resolveBundleCards(runtime, config, atTime), atTime };
+  });
+  expect(projected.offer.bundleOffers).toMatchObject([{ code: bundleCode, permittedPurchaseModes: ["one_time", "subscription"] }]);
+  const cart = { schemaVersion: 2, configuration: config.id, subscription: { offerVersion: "classic", cadenceDays: 28 },
+    lines: [{ lineKey: "six", mode: "subscription", quantity: 2, bundle: { code: bundleCode, choices: [{ sku, quantity: 6 }] } }] };
+  const quotes = createNativeQuoteService(runtime, installedAcquisitionPredecessors());
+  await expect(quotes.quote({ cart, acquisitionCapability: "subscription-acquisition.v1" },
+    { config: projected, actor, commandKey: randomUUID() }, undefined, atTime)).rejects.toThrow("starter_quote_refresh_required");
+  // Native writes start at a PostgreSQL microsecond. The JS clock may still
+  // be in the same millisecond, so exercise both sides of that exact boundary.
+  const { rows: [window] } = await runtime.query(`SELECT (valid_from-interval '1 microsecond')::text AS prior,
+    valid_from::text AS effective FROM public.catalog_bundle_prices WHERE mode='subscription' AND active
+    AND bundle_id=(SELECT id FROM public.catalog_bundles WHERE code=$1)`, [bundleCode]);
+  expect(await visible(window.prior)).toMatchObject([{ code: bundleCode, permittedPurchaseModes: ["one_time", "subscription"] }]);
+  expect(await visible(window.effective)).toEqual([]);
+  await owner.query(`INSERT INTO public.catalog_bundle_prices(bundle_id,price_list_id,mode,target_price_minor,valid_from)
+    SELECT bundle_id,price_list_id,'any',7999,valid_from-interval '1 minute' FROM public.catalog_bundle_prices
+    WHERE mode='any' AND bundle_id=(SELECT id FROM public.catalog_bundles WHERE code=$1)`, [bundleCode]);
+  const withdraw = { action: "deactivate", bundleCode } as const;
+  const stale = await review(withdraw);
+  await owner.query(`UPDATE public.catalog_bundle_prices SET target_price_minor=8000 WHERE target_price_minor=7999
+    AND bundle_id=(SELECT id FROM public.catalog_bundles WHERE code=$1)`, [bundleCode]);
+  expect(await run(stale)).toEqual({ ok: false, code: "bundle_review_stale" });
+  await apply(withdraw);
+  await apply({ action: "archive", bundleCode });
+  expect(await run(activate)).toEqual({ ok: false, code: "bundle_restore_first" });
+  await apply({ ...activate, bundleCode: newCode });
+  expect(await run(activate)).toEqual({ ok: false, code: "bundle_restore_first" });
+  expect(await run({ ...activate, bundleCode: newCode })).toEqual({ ok: false, code: "bundle_already_active" });
+  await apply({ action: "restore", bundleCode });
+  expect(await run(activate)).toEqual({ ok: false, code: "bundle_withdraw_first" });
+  expect(await visible()).toMatchObject([{ code: newCode, permittedPurchaseModes: ["one_time", "subscription"] }]);
+  expect(await run(first, key)).toMatchObject({ ok: true, replayed: true });
+});
+
+it("resolves effective offers as the runtime and admits only one basket against the final pair", async () => {
+  const f = await bundleFixture(env, "XTS");
+  const sku = await f.component(3900, 2);
+  const code = await f.offer({ [sku]: 2 }, 7799);
+  await readyComponent(sku, "0000042000211");
   const atTime = (await env.owner.query("SELECT clock_timestamp()+interval '1 second' AS at")).rows[0].at.toISOString();
   const resolve = () => resolveCheckoutBundles(env.runtime, { currency: "XTS", regionCode: "ZZ",
     lines: [bundle(code)], atTime, readStock: createPostgresStockAvailability(env.runtime, { sourceKey: f.stockSourceKey, now: () => atTime }).readInstalled });
@@ -212,6 +365,27 @@ async function installServicingMinimum(units: number) {
   await env.owner.query(`INSERT INTO public.commerce_settings(key,value_text) VALUES('subscription_minimum_base_units',$1)
     ON CONFLICT(key) DO UPDATE SET value_text=excluded.value_text`, [String(units)]);
 }
+
+it("retains a paid unedited choice and both allocations through withdrawal and two renewals", async () => {
+  const f = await bundleFixture(env);
+  const a = await f.component(), b = await f.component();
+  const code = await f.offer({ [a]: 2, [b]: 2 }, 7799, "subscription",
+    { groups: [{ quantity: 2, skus: [a, b] }], editable: true, pricing: "fixed" });
+  const purchase = await f.purchase([{ lineKey: "pair", mode: "subscription", quantity: 1,
+    bundle: { code, choices: [{ sku: a, quantity: 2 }] } }]);
+  const { orderId, subscriptionId } = await activate(f, purchase);
+  const paid = async () => (await env.owner.query(`SELECT o.status, o.metadata->'orderDraftSnapshot' AS draft,
+    array_agg(i.unit_amount_minor::int ORDER BY i.line_ordinal) AS prices
+    FROM public.commerce_orders o JOIN public.commerce_order_items i ON i.order_id=o.id
+    WHERE o.id=$1 GROUP BY o.id`, [orderId])).rows[0];
+  const original = await paid();
+  expect(original).toEqual({ status: "paid", draft: purchase.draft, prices: [3900, 3899] });
+  await env.runtime.query("SELECT public.admin_archive_bundle($1,$2)", [randomUUID(), code]);
+  await expect(purchase.submit(randomUUID())).rejects.toThrow("commerce_order_draft_catalog_price_changed");
+  expect(await purchase.submit()).toMatchObject({ orderId, replayed: true });
+  await renewTwice(subscriptionId, 7799, a, 1);
+  expect(await paid()).toEqual(original);
+});
 
 it("edits a recurring choice before freeze and renews two split sets twice without the one-time extra", async () => {
   const f = await bundleFixture(env);

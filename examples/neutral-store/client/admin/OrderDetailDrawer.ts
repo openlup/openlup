@@ -50,7 +50,9 @@ function OrderEvidence({ detail, locale }: { detail: OmsOrderDetailPayload; loca
       h('h4', null, pl ? 'Przesyłki od najnowszej' : 'Parcels, newest first'),
       h('ul', null, parcel(fulfillment.fulfillmentOrderId, fulfillment.status, fulfillment.trackingReferences),
         replacementChain?.supersededParcels.map(row => parcel(row.fulfillmentOrderId, row.status, row.trackingReferences))),
-      fulfillment.trackingTimeline.map((event, index) => h('p', { key: index }, event.occurredAt, ' · ', event.label))) : null,
+      fulfillment.trackingTimeline.map((event, index) => h('p', { key: index }, event.occurredAt, ' · ', event.label)))
+      : h('p', null, pl ? 'Brak przesyłki w tym zamówieniu. Status u przewoźnika jest nieznany.'
+        : 'No shipment recorded for this order. Carrier status is unknown.'),
     exceptionLink('order', detail.orderId, pl),
     h('a', { href: '?orderTools=' + detail.orderId + '#orders' }, pl ? 'Faktura i odzyskiwanie płatności' : 'Invoice and payment recovery'),
   );
@@ -127,6 +129,7 @@ export function OrderDetailDrawer({
   const activeHolds = detail.holds.filter(item => item.status === 'active');
   const busy = mutation === 'busy' || deliveryReview;
   const stale = mutation === 'stale';
+  const noteBlocked = busy || stale || !detail.actionEligibility.addNote.allowed;
   const locked = busy || Boolean(decision?.retryKey);
   const selectedHoldActive = activeHolds.some(hold => hold.id === decision?.holdId);
   // An inspection may already show the effect. The host rechecks the actor on replay.
@@ -163,7 +166,7 @@ export function OrderDetailDrawer({
 
   async function submitNote(event: FormEvent) {
     event.preventDefault();
-    if (busy || stale || decision || !detail.actionEligibility.addNote.allowed || !noteText.trim()) return;
+    if (noteBlocked || decision || !noteText.trim()) return;
     const orderId = detail.orderId;
     setMutation('busy');
     setActionStatus(null);
@@ -241,6 +244,9 @@ export function OrderDetailDrawer({
         `${detail.shippingAddress.recipientName ?? ''}, ${detail.shippingAddress.line1 ?? ''}, ${detail.shippingAddress.postalCode ?? ''} ${detail.shippingAddress.city ?? ''}`,
       )
       : null,
+    detail.activationPending ? h('p', { role: 'status' }, detail.orderId, ' · ', pl
+      ? 'Opłacono. Nie pobieraj płatności ponownie. Sprawdź aktywację i warunki odnowienia przez ./lifecycle activation-gaps. Naprawa przez repair-activation wymaga osobnej zgody.'
+      : 'Already paid. Do not collect again. Check activation and renewal terms with ./lifecycle activation-gaps. A repair-activation action requires separate authorization.') : null,
     h(OrderEvidence, { detail, locale }),
     activation ? h('section', { 'data-testid': 'group-activation' },
       h('h4', null, pl ? 'Aktywacja subskrypcji' : 'Subscription activation'),
@@ -270,7 +276,8 @@ export function OrderDetailDrawer({
     ) : null,
     h('h4', null, pl ? 'Akcje OMS' : 'OMS actions'),
     detail.actionEligibility.addNote.reason === 'commerce_operator_required'
-      ? h('p', null, pl ? 'Zmiany wymagają uprawnień operatora Commerce.' : 'Order changes require a Commerce operator account.') : null,
+      ? h('p', null, pl ? 'Brak uprawnień Commerce. Zamknij zamówienie i wybierz Diagnostyka.'
+        : 'Commerce access is missing. Close this order and open Diagnostics.') : null,
     stale ? h('p', { role: 'alert' },
       pl ? 'Nie udało się odświeżyć zamówienia. Otwórz je ponownie.' : 'The order could not be refreshed. Reopen it before making another change.') : null,
     decision ? h('form', { onSubmit: submitDecision, 'data-testid': 'oms-decision' },
@@ -324,7 +331,7 @@ export function OrderDetailDrawer({
     h('h4', null, pl ? 'Notatki i oś czasu' : 'Notes & timeline'),
     h('form', { onSubmit: submitNote, 'data-testid': 'oms-note-form' },
       h('select', {
-        value: visibility, disabled: busy || stale, 'aria-label': pl ? 'Widoczność notatki' : 'Note visibility',
+        value: visibility, disabled: noteBlocked, 'aria-label': pl ? 'Widoczność notatki' : 'Note visibility',
         onChange: (e: { target: { value: string } }) => setVisibility(e.target.value === 'customer' ? 'customer' : 'internal'),
       },
         h('option', { value: 'internal' }, pl ? 'Wewnętrzna' : 'Internal'),
@@ -333,11 +340,11 @@ export function OrderDetailDrawer({
       h('input', {
         type: 'text',
         required: true,
-        value: noteText,
+        value: noteText, disabled: noteBlocked,
         onChange: (e: { target: { value: string } }) => setNoteText(e.target.value),
         placeholder: pl ? 'Dodaj notatkę operacyjną…' : 'Add operational note…',
       }),
-      h('button', { type: 'submit', disabled: busy || stale || Boolean(decision) || !detail.actionEligibility.addNote.allowed }, pl ? 'Zapisz notatkę' : 'Save note'),
+      h('button', { type: 'submit', disabled: noteBlocked || Boolean(decision) }, pl ? 'Zapisz notatkę' : 'Save note'),
     ),
     h('ul', { 'data-testid': 'oms-timeline' },
       detail.operations.map(op => {

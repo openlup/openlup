@@ -9,6 +9,10 @@ import { createPostgresOrderRefunds, createPostgresPaymentWebhookControlPort, cr
   type OrderRefundCommand } from "@openlup/platform/payments";
 import type { PaymentRefundCreateRequest } from "@openlup/platform/payments/contracts";
 import { taxReverseRequestV1Schema, type TaxReverseRequestV1 } from "@openlup/platform/tax/contracts";
+import { composeAdminPortalActions } from "../../examples/neutral-store/host/admin-composition.ts";
+import { confirmedRefund } from "../../examples/neutral-store/host/post-purchase-mail.ts";
+import { createSessions } from "../../examples/neutral-store/host/sessions.ts";
+import { configurations } from "../../examples/neutral-store/owned/store.config.ts";
 import { composeReturnRefunds } from "../../examples/neutral-store/host/return-refund.ts";
 import { paidOrderState } from "../../examples/neutral-store/host/acquisition-predecessors.ts";
 import { reconcileStripeOrderRefund } from "../../examples/neutral-store/host/tax-transactions.ts";
@@ -163,13 +167,25 @@ function orderProjection(sku: string) {
   };
 }
 
+function returnActions(env: UsMixedInstallation, actor: string, refunds = composeReturnRefunds(env.runtime)) {
+  const admin = composeAdminPortalActions({ pool: env.runtime, sessions: createSessions(false),
+    authorizeOperator: async () => true, ...refunds });
+  const context = { config: configurations.supplements!, commandKey: randomUUID(), actor: { operatorRef: actor, customerRef: null } };
+  return {
+    issue: (returnRef: string) => admin["operator.returnIssueRefund"]!({ returnRef, reason: "Approved return" }, context),
+    inspect: (returnRef: string) => admin["operator.returnInspect"]!({ returnRef }, context),
+    queue: (id: string) => admin["operator.exceptionsList"]!({ scope: { kind: "order", id } }, context),
+  };
+}
+
 export function installOrderRefundTests(getEnv: () => UsMixedInstallation, capture: Payment,
   discountedOrder: () => Promise<{ orderId: string; clientId: string }>) {
-  it.each([true, false])("requires a complete receipt and matched capture before requesting the remaining order refund once (complete=%s)", async complete => {
+  it.each(["incomplete", "competing key", "lost reply"])("requires a complete receipt and matched capture before requesting the remaining order refund once (%s)", async scenario => {
+    const complete = scenario !== "incomplete";
     const env = getEnv();
     const { orderId, clientId } = await discountedOrder();
     const payment = await capture(orderId, new Date().toISOString(), 228);
-    const { adapter, calls, port } = harness(env, orderId);
+    const { adapter, calls, port, command, evidence } = harness(env, orderId);
     const rail = { adapter, mode: "test", provider: adapter.capabilities.providerKind } as const;
     const scope = { installation: "fixture", mode: "test", account: "fixture", provider: rail.provider } as const;
     const reporting = { pool: env.owner, scope };
@@ -186,7 +202,7 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     await env.owner.query(`INSERT INTO public.commerce_return_lines(return_request_id,order_item_id,quantity,restock_disposition,sku)
       SELECT $1,id,quantity,'quarantine','ignored' FROM public.commerce_order_items WHERE order_id=$2 ORDER BY line_ordinal LIMIT $3`,
     [returnRef,orderId,complete ? null : 1]);
-    await env.owner.query("UPDATE public.commerce_return_requests SET status='approved' WHERE id=$1", [returnRef]);
+    await env.runtime.query("SELECT public.commerce_return_approve($1,$2,$3,'full',NULL,NULL)", [randomUUID(), returnRef, actor]);
     expect(await issue({ returnRef })).toMatchObject({ ok: false });
     await env.runtime.query(`SELECT public.commerce_return_receive($1,$2,'intact',
       (SELECT jsonb_object_agg(line->>'orderItemId',line->'quantity')
@@ -202,15 +218,24 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
       accountScope: { mode: "test", accountRef: "other" } } }, { pool: env.owner, scope: { ...scope, account: "other" } });
     expect(await mismatch.issueReturnRefund?.({ returnRef })).toMatchObject({ ok: false });
     expect(calls).toHaveLength(0);
-    for (const id of [returnRef, returnRef.toUpperCase()]) {
-      expect(await issue({ returnRef: id })).toEqual({ ok: true, status: "pending", refundedAmountMinor: null });
-    }
+    const admin = returnActions(env, actor, composeReturnRefunds(env.runtime, rail, reporting));
+    const competing = scenario === "competing key";
+    const original = { ...command(), ...(competing ? {} : { idempotencyKey: "return:" + returnRef }) };
+    if (competing) expect(await port.request(original)).toMatchObject({ status: "pending" });
+    else expect(await admin.issue(returnRef)).toEqual({ ok: true, value: {
+      returnRequestId: returnRef, status: "pending", refundedAmountMinor: null } });
+    const checkReplay = async (status: "pending" | "settled") => {
+      const review = { ok: false, code: "return_refund_review_required" };
+      expect(await returnActions(env, actor, mismatch).issue(returnRef)).toEqual(review);
+      expect(await admin.issue(returnRef.toUpperCase())).toEqual(competing ? review : { ok: true, replayed: true, value: {
+        returnRequestId: returnRef, status, refundedAmountMinor: status === "settled" ? 228 : null } });
+    };
+    await checkReplay("pending");
     expect(calls).toHaveLength(1);
     expect(calls[0]?.money.amountMinor).toBe(228);
     await payment.refund("refunded", 228, "1");
-    await port.reconcile({ orderId, idempotencyKey: "return:" + returnRef, providerEventId: "evt:" + orderId + ":1",
-      providerRefundRef: "evt:" + orderId + ":1" });
-    expect(await issue({ returnRef })).toEqual({ ok: true, status: "settled", refundedAmountMinor: 228 });
+    await port.reconcile(evidence(original, 1));
+    await checkReplay("settled");
     expect(calls).toHaveLength(1);
   });
 
@@ -707,6 +732,43 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     const lines = await account.readOrderLines(orderId);
     expect(deriveOrderMoney(toOrderMoneyHeader(header!), lines.map(toOrderMoneyItem)))
       .toMatchObject({ reconciled: true, lines: [{ effectiveNet: quote.netTotal.amountMinor }] });
+  });
+
+  it("keeps a partial return under review and withholds its notice when the refund covers a different paid split", async () => {
+    const env = getEnv(), fixture = await bundleFixture(env, "XTS");
+    const sku = await fixture.component();
+    const code = await fixture.offer({ [sku]: 2 }, 7600);
+    const basket = await fixture.purchase([{ lineKey: "pair", quantity: 1, mode: "one_time", bundle: { code } }], 7);
+    const { orderId } = await basket.submitQuoted(2000);
+    const payment = await capture(orderId, new Date().toISOString(), 7593, "XTS");
+    const [first, second] = (await env.runtime.query(`SELECT id, line_amount_minor::int AS paid
+      FROM public.commerce_order_items WHERE order_id=$1 AND source_line_ordinal=1 ORDER BY line_ordinal`, [orderId])).rows;
+    expect(first.paid).not.toBe(second.paid);
+    const { port, command, evidence } = harness(env, orderId);
+    const one = command(1);
+    expect(await port.request(one)).toMatchObject({ status: "pending", amountMinor: first.paid });
+    await payment.refund("partially_refunded", first.paid, "1");
+    expect(await port.reconcile(evidence(one, 1))).toMatchObject({ status: "settled" });
+
+    const actor = randomUUID(), returnRef = randomUUID();
+    await env.owner.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'Operator')", [actor]);
+    await env.owner.query(`INSERT INTO public.commerce_return_requests(id,order_id,requested_by,reason_code,status)
+      VALUES ($1,$2,$3,'other','requested')`, [returnRef, orderId, fixture.clientId]);
+    await env.owner.query(`INSERT INTO public.commerce_return_lines(return_request_id,order_item_id,quantity,restock_disposition,sku)
+      VALUES ($1,$2,1,'quarantine',$3)`, [returnRef, second.id, sku]);
+    await env.runtime.query("SELECT public.commerce_return_approve($1,$2,$3,'partial',$4,NULL)", [randomUUID(), returnRef, actor, first.paid]);
+    await env.runtime.query("SELECT public.commerce_return_receive($1,$2,'intact',$3,$4)", [returnRef, actor, { [second.id]: 1 }, randomUUID()]);
+
+    const admin = returnActions(env, actor), reference = "refund:" + returnRef;
+    expect(await admin.inspect(returnRef)).toMatchObject({ ok: true, value: { review: {
+      decision: "review", finance: { reference }, positions: [{ orderItemId: second.id }],
+      balance: { status: "confirmed", remainingMinor: second.paid },
+    } } });
+    expect(await admin.queue(orderId)).toMatchObject({ ok: true, value: { items: expect.arrayContaining([
+      expect.objectContaining({ reference, team: "payments" }),
+    ]) } });
+    expect(await confirmedRefund(env.runtime, orderId, { returnRequestId: returnRef,
+      refundEvidenceVersion: "provider-refund.v2", refundCents: first.paid, currency: "XTS" })).toBe(false);
   });
 
   it("uses the same single-rate VAT cents from the discounted bundle quote through invoice and reversal", async () => {

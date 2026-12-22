@@ -349,6 +349,49 @@ This exercise does not enable live payments, multiple schedules, promotions
 or boxes. Refund evidence produces position corrections for the host.
 External refund dispatch and tax reversal still require separate qualification.
 
+## Sell a choice of six with one gross price
+
+Start a separate supplements demo with a fresh database. Before first install,
+copy `templates/selectable-box.ts` to `owned/selectable-box.ts`. Update
+`owned/store.config.ts` as follows.
+
+```ts
+import { selectableBoxProfile } from './selectable-box.ts';
+
+// After building the configurations and before selecting the store
+configurations.supplements = selectableBoxProfile(configurations.supplements!);
+```
+
+This sets selection v2, disables acquisition and installs explicit gross
+component prices. Keep this profile separate from derived recurring pricing.
+
+In the operator panel, open **Bundle administration** and click **Read current state**.
+The list shows the allowed version codes and opens the selectable box editor.
+Preview and confirm each step.
+
+1. Create draft `SIX-V1`. Replace choices and limits with six slots, Dawn
+   and Noon, each with a maximum of six. Set the gross price to `7799`
+   minor units for both purchase modes.
+2. Check stock and both prices per SKU. The target cannot replace a missing
+   component price. Activate and reload the shop. Check that the card lets
+   you choose six units and the quote identifies `SIX-V1`.
+3. Copy to `SIX-V2`, replace Noon with Dusk and set a new price. A copy
+   needs its own price. Preview the changes while the old version sells.
+   Withdraw V1, then activate V2. Sales pause between these actions.
+4. To reverse the change, withdraw V2 and activate V1 again. Restore an
+   archived version as a draft first. Keep published compositions intact.
+   The example allows four version codes. Extend the owned list to add more.
+
+The card needs exactly one active version. If it disappears, check the
+active versions, allowed SKUs and prices before retrying. The market needs
+one effective price list with tax included. It must be the newest active
+list for that currency across all regions, with no tie in creation time.
+Use one gross `any` target with no overrides for either mode. Each SKU needs one gross
+entry per mode. You can still withdraw a version with conflicting prices. Refresh a stale
+selection and review the new quote. Existing orders and subscriber contents
+keep their original version. A subscriber must accept a fresh quote for an
+eligible edit.
+
 ## Add a recurring box and a one-time extra
 
 Apply `20261207140028_checkout_net_box.sql` before updating the host and
@@ -869,14 +912,25 @@ arrival and all outstanding parcels again before it settles an open case.
 
 ## Check operator access and stock
 
-Use a native PostgreSQL session for access checks. The scripted fixture
-simulates notes, email correction and all six optional actions. It has no
-notification roster. `application.status` lists mounted handlers. Check
-`operator.workspaceMetadata` for the individual retry, refund, export,
-erasure, invitation and removal capabilities. The default native composition
-leaves these six integrations disconnected. After connecting one, sign in
-again and verify the corresponding control and its refusal on an ineligible
-record. Each command rechecks access.
+Before a shift, sign in as each administrator in a separate browser profile.
+Open **Diagnostics** and check **Shift access** in PostgreSQL mode. Verify
+distinct principal IDs. The scripted fixture simulates actions and has no
+notification roster. For missing invitations or removal, ask the identity
+administrator to use their trusted workflow or have the integrator
+[connect Staff](support.md#enable-staff-access). Renewal retries and return
+settlement need separate bindings. Sandbox renewal retries can be connected
+when renewals are enabled. A connection alone never establishes eligibility
+for a specific case.
+
+For an automated check, read `operator.workspaceMetadata` and pass its
+`operator.principalId` as `expectedPrincipalId` to `operator.systemDiagnostics`.
+On `operator_required`, verify the session and restart both reads. Check
+`access.omsAddNote` for the Commerce prerequisite shared by notes and holds,
+and `access.notificationOperator` separately. Workspace capabilities also
+report export and erasure bindings. After any change, reload Diagnostics
+and reopen the order. Read `operator.omsGetOrderDetail` with its `orderId`
+to verify notes in `order.operations` and active holds in `order.holds`
+before retrying an interrupted action.
 
 1. Keep the installer free of operator accounts and grants. From a trusted
    host, use `createPostgresOperatorIdentityStore({ connectionString })` with
@@ -898,6 +952,9 @@ record. Each command rechecks access.
    `OperatorInvitationStore.remove` and revoke sessions by principal. Preserve
    the Commerce row for hold attribution. Verify that the former session gets
    `operator_required`.
+
+For **Exceptions**, check the external ticket first. A store without ticket
+ownership can [configure a duty lead and hand off a case](support-exceptions.md#hand-off-a-case-without-an-external-ticket-system).
 
 **Settings** shows checkout availability for the storefront SKUs after holds
 and installed renewal protection. `operator.catalogStockList` reports the

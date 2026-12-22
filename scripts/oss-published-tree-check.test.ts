@@ -690,7 +690,7 @@ describe("complete public CI", () => {
     expect(workflowJob("test").split("\n").find(line => line.startsWith("    if:"))).toBe(eventFence.replace("${{ ", "${{ !cancelled() && "));
     expect(shard).toContain("    strategy:\n      fail-fast: ${{ github.event_name == 'merge_group' }}\n      max-parallel: 10\n      matrix:\n        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]\n");
     expect(shard).not.toMatch(/include:|exclude:|continue-on-error|--(?:maxWorkers|pool|retry|testTimeout|hookTimeout|bail)/u);
-    expect(shard).toContain("    runs-on: ubuntu-latest\n    timeout-minutes: 35\n");
+    expect(shard).toContain("    runs-on: ubuntu-24.04-arm\n    timeout-minutes: 35\n");
     expect(shard).toContain("          fetch-depth: 0\n");
     expect(shard).toContain("          cache: npm\n");
     expect(shard).toContain("uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333");
@@ -900,7 +900,7 @@ describe("complete public CI", () => {
       ["test-full-shard", 35],
     ] as const) {
       const job = workflowJob(name);
-      expect(job).toContain(`    runs-on: ubuntu-latest\n    timeout-minutes: ${timeoutMinutes}\n`);
+      expect(job).toContain(`    runs-on: ubuntu-24.04-arm\n    timeout-minutes: ${timeoutMinutes}\n`);
       expect(job).toContain("      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false\n");
       expect(job).toContain("      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: 24.21.0\n          cache: npm\n");
       const unconditionalPrGroup = job.replace(/^ {8}if: (?:needs\.scope-gate\.outputs\.run_install_pack != 'false'|needs\.install-pack\.outputs\.run_reference_build != 'false' \|\| needs\.install-pack\.outputs\.run_package_gates != 'false'|needs\.install-pack\.outputs\.run_(?:reference_build|package_gates) != 'false'|always\(\) && steps\.postgres\.outcome != 'skipped')\n/gmu, "");

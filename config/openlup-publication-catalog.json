@@ -1962,6 +1962,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client/pages/box-editor.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/pages/checkout-completion-page.ts",
       "class": "public-output"
     },
@@ -2119,6 +2123,18 @@
     },
     {
       "path": "examples/neutral-store/host/bindings.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/box-command.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/box-preview.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/bundle-cards.ts",
       "class": "public-output"
     },
     {
@@ -2326,6 +2342,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/return-inspection.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/return-refund.ts",
       "class": "public-output"
     },
@@ -2367,6 +2387,10 @@
     },
     {
       "path": "examples/neutral-store/host/subscription-editors.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/support-assignments.ts",
       "class": "public-output"
     },
     {
@@ -3042,6 +3066,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/templates/selectable-box.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/account-client.test.ts",
       "class": "public-output"
     },
@@ -3059,6 +3087,10 @@
     },
     {
       "path": "examples/neutral-store/test/bindings.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/box-editor.test.ts",
       "class": "public-output"
     },
     {
@@ -10654,6 +10686,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/subscriptions/packageEditDeadline.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/subscriptions/packageEditErrors.ts",
       "class": "public-output"
     },
@@ -14347,6 +14383,14 @@
     },
     {
       "path": "scripts/build-packages-incremental.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/build-public-reference-bundles.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/build-public-reference-bundles.test.ts",
       "class": "public-output"
     },
     {
@@ -33999,7 +34043,7 @@
     },
     {
       "name": "build:public-reference",
-      "command": "node scripts/build-packages-incremental.mjs && npm run guard:client-secret-boundary && npm run guard:public-reference-site-routes && npm run build:public-reference:client && npm run build:public-reference:ssr && npm run build:public-reference:prerender",
+      "command": "node scripts/build-packages-incremental.mjs && npm run guard:client-secret-boundary && npm run guard:public-reference-site-routes && node scripts/build-public-reference-bundles.mjs && npm run build:public-reference:prerender",
       "publicDocs": [
         "CONTRIBUTING.md",
         "README.md"
@@ -34299,7 +34343,7 @@
     },
     {
       "path": "package.json",
-      "digest": "sha256-7f2d07e85893cb4c7ceef22c6339c39dfd38aaaa556a7a824c43810b1098a014"
+      "digest": "sha256-d8085d74b7e8a8f0c7b91e85733f56d8840eb67dd2ae7cdf63e6d4fe0a77177f"
     },
     {
       "path": "packages/core/package.json",

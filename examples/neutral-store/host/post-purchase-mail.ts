@@ -12,6 +12,7 @@ import { isPolish, resolveLocale } from '../shared/locales.ts';
 import type { StoreEmailDelivery } from './email-delivery.ts';
 import { checkoutContact, contactOrder, signedBody, type OrderMailKind } from './order-mail.ts';
 import type { PrivateCapture } from './private-capture.ts';
+import { returnQuantities } from './return-inspection.ts';
 import { isUuid } from './recurring-fence.ts';
 
 // Only the financial event may bind the refund handler. The order status
@@ -44,7 +45,7 @@ interface Dependencies {
 
 // Settlement positions carry no return ID. Require exactly one matching
 // request and settlement pair before naming a return. Full refunds are cumulative.
-async function confirmedRefund(db: SqlExecutor, orderId: string, payload: OutboxEventRow['payload']) {
+export async function confirmedRefund(db: SqlExecutor, orderId: string, payload: OutboxEventRow['payload']) {
   const request = payload.returnRequestId;
   if (payload.refundEvidenceVersion !== 'provider-refund.v2' || !Number.isSafeInteger(payload.refundCents)
     || Number(payload.refundCents) <= 0 || typeof payload.currency !== 'string'
@@ -58,16 +59,14 @@ async function confirmedRefund(db: SqlExecutor, orderId: string, payload: Outbox
           'currency',o.currency_code,'refundCents',$3::bigint,'refundEvidenceVersion','provider-refund.v2')
       ELSE public.payment_order_refund_balance(o.id)->>'status'='confirmed' AND (
         SELECT array_agg(r.id)=ARRAY[$4::uuid]
-        FROM public.commerce_return_requests r, jsonb_array_elements(public.payment_order_refunds(o.id)) f
+        FROM public.commerce_return_requests r
+        CROSS JOIN LATERAL public.commerce_return_contents(r.id) contents
+        CROSS JOIN LATERAL jsonb_array_elements(public.payment_order_refunds(o.id)) f
         WHERE r.order_id=o.id AND r.requested_by=o.client_id AND r.status='approved'
           AND r.refund_mode='partial' AND r.refund_amount_minor=$3
           AND f->>'status'='settled' AND (f->>'amountMinor')::bigint=$3 AND f->>'currency'=o.currency_code
           AND (SELECT jsonb_object_agg(p->>'sourceOrdinal',p->'quantity') FROM jsonb_array_elements(f->'positions') p)
-            = (SELECT jsonb_object_agg(ordinal,qty) FROM (
-              SELECT coalesce(item.source_line_ordinal,item.line_ordinal) AS ordinal,sum((l->>'quantity')::int) AS qty
-              FROM jsonb_array_elements(public.commerce_return_contents(r.id)->'lines') l
-              JOIN public.commerce_order_items item ON item.id=(l->>'orderItemId')::uuid
-              WHERE item.order_id=o.id GROUP BY 1) lines)
+            = ${returnQuantities}
       ) END`, [orderId, payload.currency, payload.refundCents, request ?? null]);
   return rows.length === 1;
 }

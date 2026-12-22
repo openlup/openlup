@@ -109,6 +109,22 @@ async function acquisitionTitles(): Promise<string[]> {
     .map(title => `supplements browser/acquisition.spec.ts database subscription care ${title}`);
 }
 
+test('shift access runs with payment retry so the portal cancellations fit the checkout quota', async () => {
+  const titles = await acquisitionTitles();
+  for (const locale of ['en', 'pl']) {
+    const portal = titles.filter(title => title.includes(` ${locale}: portal `));
+    const shift = portal.filter(title => title.includes('portal shift access '));
+    const transfer = portal.filter(title => title.includes('portal exception transfer '));
+    assert.equal(transfer.length, 1);
+    assert.deepEqual(groupsOf(transfer[0]!), [5]);
+    const cancellations = portal.filter(title => title.includes(' cancellation '));
+    assert.equal(shift.length, 1);
+    assert.equal(cancellations.length, 2);
+    assert.deepEqual(groupsOf(shift[0]!), [5]);
+    for (const title of cancellations) assert.deepEqual(groupsOf(title), [1], title);
+  }
+});
+
 test('the pending-attempt journeys run in groups of their own, so subscription care keeps its time and checkout quota', async () => {
   const titles = await acquisitionTitles();
   const pending = titles.filter(title => / (?:en|pl): (?:pending attempt |pending recreated attempt |payment status before a first attempt )/u.test(title));
@@ -118,8 +134,18 @@ test('the pending-attempt journeys run in groups of their own, so subscription c
   const second = / (?:en|pl): pending attempt (?:re-read shows the late settlement |after 60 readings |loop reading without a token |shown twice )/u;
   assert.equal(pending.filter(title => second.test(title)).length, 10);
   for (const title of pending) assert.deepEqual(groupsOf(title), [second.test(title) ? 8 : 7], title);
-  // No other journey moves into a pending-attempt group.
-  for (const title of titles.filter(title => !pending.includes(title))) assert.ok(groupsOf(title)[0]! < 7 || groupsOf(title)[0] === remainderGroupIndex, title);
+  // Only the two-agreement reschedule journey shares a pending-attempt group from this spec.
+  const reschedules = new Set<string>();
+  for (const locale of ['en', 'pl']) {
+    const journey = `browser/acquisition.spec.ts database subscription care ${locale}: reschedule submits the chosen date`;
+    const expected = `supplements ${journey}`;
+    assert.equal(titles.filter(title => title === expected).length, 1, expected);
+    reschedules.add(expected);
+    for (const project of Object.keys(configurations)) assert.deepEqual(groupsOf(`${project} ${journey}`), [8], project);
+  }
+  for (const title of titles.filter(title => !pending.includes(title) && !reschedules.has(title))) {
+    assert.ok(groupsOf(title)[0]! < 7 || groupsOf(title)[0] === remainderGroupIndex, title);
+  }
   for (const title of pending) assert.ok(!matches(browserJourneyGroups[0]!, title), title);
   // The subscription reviewed-total journey and its creates run in the second pending-attempt group's database.
   assert.deepEqual(groupsOf('supplements browser/checkout-expected-total.spec.ts subscription checkout refuses a total that moved after review'), [8]);

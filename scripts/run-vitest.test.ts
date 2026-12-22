@@ -1,8 +1,8 @@
-import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { availableParallelism } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, join, relative, resolve } from "node:path";
 import { env as processEnvironment } from "node:process";
 import { afterAll, expect, it } from "vitest";
 
@@ -151,18 +151,70 @@ it("defaults local config workers to 37.5% and keeps explicit pins and CI schedu
   expect(configWorkers({ CI: "true" })).toBeNull();
 
   const pluginsOut = spawnSync(process.execPath, ["--input-type=module", "-e",
-    "import { loadConfigFromFile } from 'vite'; const { config } = await loadConfigFromFile({ command: 'serve', mode: 'test' }, 'vitest.config.ts'); console.log(JSON.stringify(config.test.projects.map(p => ({ name: p.test.name, hasReact: (p.plugins ?? []).flat().some(pl => String(pl?.name ?? '').includes('react')), include: p.test.include ?? [] }))));"],
+    "import { loadConfigFromFile } from 'vite'; const { config } = await loadConfigFromFile({ command: 'serve', mode: 'test' }, 'vitest.config.ts'); console.log(JSON.stringify(config.test.projects.map(p => ({ name: p.test.name, isolate: p.test.isolate ?? true, hasReact: (p.plugins ?? []).flat().some(pl => String(pl?.name ?? '').includes('react')), include: p.test.include ?? [] }))));"],
   { cwd: resolve("."), env: { ...processEnvironment }, encoding: "utf8", timeout: 30_000 });
   expect(pluginsOut.status, pluginsOut.stderr).toBe(0);
-  const projects = JSON.parse(pluginsOut.stdout.trim().split("\n").at(-1)!) as Array<{ name: string; hasReact: boolean; include: string[] }>;
-  expect(projects.map(({ name, hasReact }) => ({ name, hasReact }))).toEqual([
-    { name: "node", hasReact: false },
-    { name: "node-forks", hasReact: false },
-    { name: "dom", hasReact: true },
+  const projects = JSON.parse(pluginsOut.stdout.trim().split("\n").at(-1)!) as Array<{ name: string; isolate: boolean; hasReact: boolean; include: string[] }>;
+  expect(projects.map(({ name, isolate, hasReact }) => ({ name, isolate, hasReact }))).toEqual([
+    { name: "unit-pure", isolate: false, hasReact: false },
+    { name: "node", isolate: true, hasReact: false },
+    { name: "node-isolated", isolate: true, hasReact: false },
+    { name: "node-forks", isolate: true, hasReact: false },
+    { name: "dom", isolate: true, hasReact: true },
   ]);
+  const nodeIsolated = projects.find((project) => project.name === "node-isolated");
+  const missingIsolated = (nodeIsolated?.include ?? []).filter((entry) => !entry.includes("*") && !existsSync(resolve(entry)));
+  expect(missingIsolated, "stale exact entries in UNIT_PURE_ISOLATE_FILES").toEqual([]);
   const nodeForks = projects.find((project) => project.name === "node-forks");
   expect(nodeForks?.include).toContain("packages/platform/test/subscriptions/cancelOfferPolicy.test.ts");
   expect(nodeForks?.include).toContain("packages/platform/test/account-support/accountReadModels.test.ts");
+}, 60_000);
+
+it("keeps unit-pure strictly disjoint from other projects and free of isolation-breaking APIs", () => {
+  const env: NodeJS.ProcessEnv = { ...processEnvironment, VITEST_SKIP_INSTALL_CHECKS: "1" };
+  delete env.OPENLUP_VITEST_EXCLUDE_FILE;
+  delete env.OPENLUP_VITEST_FAST_UNIT;
+  const npx = process.platform === "win32" ? "npx.cmd" : "npx";
+  const allOut = execFileSync(npx, ["--no", "--", "vitest", "list", "--filesOnly", "--json"], {
+    cwd: resolve("."), env, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
+  });
+  const allListed = (JSON.parse(allOut) as Array<{ file: string }>)
+    .map(({ file }) => relative(resolve("."), file).split("\\").join("/"));
+  const seen = new Set<string>();
+  const duplicates: string[] = [];
+  for (const file of allListed) {
+    if (seen.has(file)) duplicates.push(file);
+    else seen.add(file);
+  }
+  expect(duplicates, "test files matched by more than one Vitest project").toEqual([]);
+
+  const pureOut = execFileSync(npx, ["--no", "--", "vitest", "list", "--project", "unit-pure", "--filesOnly", "--json"], {
+    cwd: resolve("."), env, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
+  });
+  const pureFiles = (JSON.parse(pureOut) as Array<{ file: string }>)
+    .map(({ file }) => relative(resolve("."), file).split("\\").join("/"));
+  expect(pureFiles.length).toBeGreaterThan(500);
+
+  const envMutate = `${"process"}\\.${"env"}`;
+  const ISOLATION_BREAKING = new RegExp(
+    `\\bvi\\.(?:mock|doMock|unmock|resetModules|stubGlobal|stubEnv)\\b|@vitest-environment|\\bprocess\\.chdir\\b|\\bprocess\\.umask\\b|\\bchild_process\\b|\\b${envMutate}(?:\\.[A-Za-z0-9_]+|\\[[^\\]]+\\])\\s*=(?!=)|\\bdelete\\s+${envMutate}\\b|\\bObject\\.defineProperty\\(\\s*globalThis\\b|\\bglobalThis(?:\\.[A-Za-z0-9_]+|\\[[^\\]]+\\])\\s*=(?!=)|\\bdelete\\s+globalThis\\b|\\bformStore\\b`,
+    "u",
+  );
+  // Self-check the guard regex so idiomatic whitespace assignments cannot evade it
+  // and read-only equality checks do not produce false positives.
+  expect(ISOLATION_BREAKING.test("globalThis.fetch = vi.fn();")).toBe(true);
+  expect(ISOLATION_BREAKING.test('globalThis["x"] = 1;')).toBe(true);
+  expect(ISOLATION_BREAKING.test("Object.defineProperty(globalThis, 'x', {});")).toBe(true);
+  expect(ISOLATION_BREAKING.test("delete globalThis.fetch;")).toBe(true);
+  expect(ISOLATION_BREAKING.test(`${"process"}.${"env"}.FOO = "bar";`)).toBe(true);
+  expect(ISOLATION_BREAKING.test(`${"process"}.${"env"}.FOO === "bar"`)).toBe(false);
+  expect(ISOLATION_BREAKING.test("globalThis.fetch === undefined")).toBe(false);
+
+  const unsafe = pureFiles.filter((file) => ISOLATION_BREAKING.test(readFileSync(resolve(file), "utf8")));
+  expect(
+    unsafe,
+    "Files in unit-pure (isolate: false) must not mock modules, mutate environment variables or globalThis, spawn child processes, use @vitest-environment, or mutate formStore. Move them to UNIT_PURE_ISOLATE_FILES in vitest.config.ts or make them pure.",
+  ).toEqual([]);
 }, 60_000);
 
 it("supports --unit fast-unit mode, clears inherited fast-unit env on normal runs, and refuses combining --unit with --config", () => {

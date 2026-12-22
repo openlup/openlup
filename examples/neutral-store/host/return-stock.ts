@@ -16,6 +16,10 @@ export type ReturnStockOwner = (command: Decision & {
 export type ReturnStockBinding = {
   readCondition: (returnRequestId: string) => Promise<OperationInput<'operator.returnRecordReceipt'>['receivedCondition'] | null>;
   decide: ReturnStockOwner;
+  // Warehouse readback is independent of command acceptance. Return only recorded facts.
+  readDecision?: (returnRequestId: string, orderItemId: string) => Promise<(Decision & {
+    movement: 'confirmed' | 'pending' | 'unknown';
+  }) | null>;
 };
 
 export async function decideStock(pool: Pool, owner: ReturnStockBinding, actorUserId: string,

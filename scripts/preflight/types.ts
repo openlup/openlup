@@ -41,6 +41,21 @@ export function print(result: CheckResult): void {
   if (notes.length > 40) console.log(`    ... ${notes.length - 40} more`);
 }
 
+export function formatFailureDigest(results: readonly CheckResult[], maxLines = 10): string[] {
+  const failed = results.filter((result) => result.status === "FAIL");
+  if (failed.length === 0) return [];
+  const lines = [`preflight: failure digest (${failed.length} failed check${failed.length === 1 ? "" : "s"}):`];
+  for (const result of failed) {
+    const firstSignal = (result.notes ?? []).find((note) =>
+      /^\s*(?:FAIL\b|×\s|❯\s|AssertionError:|Error:|TypeError:)|(?:^|\s)error TS\d+:/u.test(note),
+    );
+    const suffix = firstSignal ? ` | ${firstSignal.trim().slice(0, 140)}` : "";
+    lines.push(`  - ${result.check}: ${result.detail}${suffix}`);
+    if (lines.length >= maxLines) break;
+  }
+  return lines;
+}
+
 export function printTimings(started: number, timings: readonly CheckTiming[]): void {
   const checks = timings.map(({ name, milliseconds }) => `${name} ${seconds(milliseconds)}`).join(", ");
   console.log(`preflight: wall time ${seconds(elapsed(started))} total; ${checks}`);

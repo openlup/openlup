@@ -6,7 +6,7 @@ import { DuplicateJsonKeyError, parseStrictJson } from "./oss-strict-json.mts";
 
 export const PUBLIC_POLICY_REGISTRY_PATH = "config/openlup-policy-registry.json";
 export const PUBLICATION_CATALOG_PATH = "config/openlup-publication-catalog.json";
-export const PUBLIC_REFERENCE_BUILD_COMMAND = "node scripts/build-packages-incremental.mjs && npm run guard:client-secret-boundary && npm run guard:public-reference-site-routes && npm run build:public-reference:client && npm run build:public-reference:ssr && npm run build:public-reference:prerender";
+export const PUBLIC_REFERENCE_BUILD_COMMAND = "node scripts/build-packages-incremental.mjs && npm run guard:client-secret-boundary && npm run guard:public-reference-site-routes && node scripts/build-public-reference-bundles.mjs && npm run build:public-reference:prerender";
 export const PUBLIC_TEST_SCOPE = ["api", "mcp", "scripts", "server", "src", "tests"] as const;
 export const PUBLIC_TEST_COMMAND = "node scripts/run-vitest.mjs run";
 export type ContractOwner = { id: string; owners: [string] };
