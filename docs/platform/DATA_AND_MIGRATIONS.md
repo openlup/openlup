@@ -2762,9 +2762,18 @@ registered authorization, frozen lines and shipping, paid cycle, settlement
 and subscription receipt against one operation. Both the sandbox observation
 and the terminal success must name its acknowledged attempt. A sibling with
 the same amount cannot supply that evidence. Edited templates, acquisition
-discounts, retries and net renewals remain outside this proof. See the
+discounts and net renewals remain outside this proof. See the
 [renewal guard](../../db/platform/migrations/20261219231820_renewal_price_guard.sql)
 and its [sibling test](../../tests/postgres/neutralStoreRenewal.test.ts).
+
+For a [recovered renewal](../../db/platform/migrations/20261219231821_recovered_price_guard.sql),
+the original attempt must still show a refusal. A single retry must prove
+the same debt, authorized method, applied payment and paid cycle. The stored
+preparation must replay the same snapshot and request. Any reconciliation
+evidence on the capture blocks this proof, even if it stays settled. A recovery
+link, an expired checkout or replacement lineage alone cannot prove payment.
+Keep the refusal if discounted positions cannot be verified. See the
+[recreation tests](../../tests/postgres/checkoutRecoveryRecreation.test.ts).
 
 An unsupported stored policy pair still raises
 `catalog_price_setup_native_order_policy_pair_unverified` first. An

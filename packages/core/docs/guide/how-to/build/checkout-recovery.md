@@ -435,6 +435,12 @@ Preparation locks source and replacement, checking payment evidence and the
 recovery deadline after waiting for locks. Exact linked replay precedes fresh
 admission checks.
 
+A paid replacement can [block price checks across the store](customize-the-starter.md#when-order-history-blocks-a-price-check).
+The starter's recovery host creates a new draft without binding a checkout
+submission to its receipt. The original submission covers a different request
+key. Leave both records intact and refer missing evidence to the checkout
+owner. A confirmed payment needs no further charge.
+
 Use READ COMMITTED for fresh admission. Recreation returns
 `ExpiredCheckoutRecoveryError` with reason `unavailable` if either order has a
 versioned destination binding, even if a legacy address hint is still present.

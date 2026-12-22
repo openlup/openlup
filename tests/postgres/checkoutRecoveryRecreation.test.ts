@@ -5,7 +5,7 @@ import { createExpiredCheckoutRecoveryService, createPostgresCheckoutRecoveryOrd
  createPostgresExpiredCheckoutDraftPort, createPostgresExpiredCheckoutRuntime, createPostgresExpiredCheckoutCompensation, checkoutRecoveryExecutionFingerprint,
  type NativeCheckoutRecoveryOrder, type CheckoutRecoveryWriteExecutor } from '@openlup/platform/commerce/server';
 import { createPostgresNativeCheckoutPersistence } from '@openlup/platform/commerce/server/native-checkout';
-import { createPostgresSandboxExpiredCheckoutSafety, createPostgresSandboxPaymentSimulator } from '@openlup/platform/payments';
+import { createPostgresPaymentTruthPort, createPostgresSandboxExpiredCheckoutSafety, createPostgresSandboxPaymentSimulator } from '@openlup/platform/payments';
 import { createPostgresPurchaseReservationPort } from '@openlup/platform/inventory';
 import { createPostgresBillingInvoiceStore } from '@openlup/platform/invoicing';
 import { lifecycleInstallation, lifecycleProfiles, call, lifecycleSubject, type LifecycleInstallation } from './subscriptionLifecycleClosureFixture.js';
@@ -19,7 +19,7 @@ const money=(amountMinor:number)=>({amountMinor,currency:'XXX'});
 function quote(sku:string,mode:'subscription'|'one_time'='subscription',unit=100){return{contractVersion:'commerce.v0' as const,quote:{
  currency:'XXX',taxIncluded:true as const,lines:[{sku,productSlug:sku.toLowerCase(),quantity:1,unitPriceGross:money(unit),lineSubtotalGross:money(unit),
  tax:{included:true as const,country:'ZZ',category:'standard',vatRateBps:0,legalBasis:'Synthetic',netAmount:money(unit),vatAmount:money(0),grossAmount:money(unit)}}],
- discounts:[],context:{mode,cadenceDays:mode==='subscription'?28:null,promoCodes:[],pricingPolicy:{version:'frozen'},offerVersion:{version:1},offerEvidence:{binding:'frozen'},sizeConstraint:{minimum:1,maximum:10}},
+ discounts:[],context:{mode,cadenceDays:mode==='subscription'?28:null,promoCodes:[],pricingPolicy:{offerPolicyVersion:'commerce.offer-policy.v1',promotionEngineVersion:'promotion-engine.v1'},offerVersion:{version:1},offerEvidence:{binding:'frozen'},sizeConstraint:{minimum:1,maximum:10}},
  subtotalGross:money(unit),discountTotalGross:money(0),shippingGross:money(0),shippingDiscountGross:money(0),totalGross:money(unit),netTotal:money(unit),taxTotal:money(0)}};}
 
 function addSelection(snapshot:ReturnType<typeof quote>){
@@ -37,10 +37,11 @@ describe.each(lifecycleProfiles)('expired checkout recreation on %s',profile=>{
  const persistence=()=>createPostgresNativeCheckoutPersistence(env.runtime);
  const prepare=()=>createPostgresExpiredCheckoutRecoveryPort(env.runtime,{recoveryWindowMs:7*86400000});
  const read=async(id:string)=>(await createPostgresCheckoutRecoveryOrderPort(env.runtime).getRecoveryOrder({orderId:id}))!;
- const simulator=()=>createPostgresSandboxPaymentSimulator(env.runtime,{dunningTemplateSlug:"dunning",recoveryUrlPath:"/recover",recoveryTemplateSlug:"recover"});
+ const paymentOptions={dunningTemplateSlug:"dunning",recoveryUrlPath:"/recover",recoveryTemplateSlug:"recover"};
+ const simulator=()=>createPostgresSandboxPaymentSimulator(env.runtime,paymentOptions);
  const lane={run:async<T>(work:(db:unknown)=>Promise<T>)=>{const db=await env.runtime.connect();try{await db.query('BEGIN');const result=await work(db);await db.query('COMMIT');return result;}catch(e){await db.query('ROLLBACK');throw e;}finally{db.release();}}};
  async function subject(mode:'subscription'|'one_time'='subscription',stock=10,shared?:{sku:string;skuId:ReturnType<typeof randomUUID>;client:string;stockSource:string},cadenceDays=28,
-  {promotionTokenDigest,selection}:{promotionTokenDigest?:string;selection?:boolean}={}){
+  {promotionTokenDigest,selection}:{promotionTokenDigest?:string|null;selection?:boolean}={}){
   const {sku,skuId,client,stockSource}=shared??{sku:`RECOVERY-${randomUUID()}`,skuId:randomUUID(),client:randomUUID(),stockSource:randomUUID()};
   if(!shared){
   await env.owner.query('INSERT INTO public.clients(id,email)VALUES($1,$2)',[client,`${client}@example.invalid`]);
@@ -54,7 +55,7 @@ describe.each(lifecycleProfiles)('expired checkout recreation on %s',profile=>{
   const frozen=quote(sku,mode);if(mode==='subscription')frozen.quote.context.cadenceDays=cadenceDays;
   if(selection)addSelection(frozen);
   const request={idempotencyKey:`source:${randomUUID()}`,quoteSnapshot:frozen};
-  const draft=promotionTokenDigest ? await transaction(env.runtime,async db=>{
+  const draft=promotionTokenDigest!==undefined ? await transaction(env.runtime,async db=>{
    const result=await createPostgresNativeCheckoutPersistence(db).createOrderDraft(request,{clientId:client});
    await db.query('SELECT public.catalog_admission_attach_legacy_submit($1,$2,$3)',[request.idempotencyKey,client,{
     schemaVersion:1,ownerNamespace:'example',lane:'starter-checkout',requestKey:request.idempotencyKey,clientId:client,
@@ -84,7 +85,7 @@ describe.each(lifecycleProfiles)('expired checkout recreation on %s',profile=>{
    verifyPriorPayment:(input,db)=>createPostgresSandboxExpiredCheckoutSafety(db).verifyPriorPayment(input),
    reserveOrderItems:async(input,db)=>{await options.beforeReserve?.(db);return createPostgresPurchaseReservationPort(db).reserveOrderItems(input);},startPayment:async (input,db)=>{
     options.beforePayment?.();if(options.fail)throw new Error('downstream_failure');
-    return createPostgresSandboxPaymentSimulator(db,{dunningTemplateSlug:"dunning",recoveryUrlPath:"/recover",recoveryTemplateSlug:"recover"}).beginAttempt({idempotencyKey:input.idempotencyKey,settlementIntentId:input.settlementIntentId,requestFingerprint:checkoutRecoveryExecutionFingerprint(input),at:at()});
+    return createPostgresSandboxPaymentSimulator(db,paymentOptions).beginAttempt({idempotencyKey:input.idempotencyKey,settlementIntentId:input.settlementIntentId,requestFingerprint:checkoutRecoveryExecutionFingerprint(input),at:at()});
    }});
   const deps={supports:()=>options.supports!==false,quoteRequest:()=>({}),quotePort,
    orderDraftPort:createPostgresExpiredCheckoutDraftPort(env.runtime,persistence()),recoveryPort:{async prepareReplacement(input:Parameters<ReturnType<typeof prepare>['prepareReplacement']>[0]){const result=await prepare().prepareReplacement(input);await options.afterPrepare?.(input.replacementOrderId);return result;}},
@@ -131,6 +132,53 @@ describe.each(lifecycleProfiles)('expired checkout recreation on %s',profile=>{
   ['SELECT id,channel_key,status,amount_minor,currency_code FROM public.commerce_settlement_intents WHERE order_id=$1::uuid',[f.id]],
   ['SELECT public.payment_simulator_read_attempt($1::uuid,NULL::uuid) AS result',[f.intentId]],
  ];
+
+ it.each(['direct capture','concurrent repair'] as const)(
+  'keeps one paid recreation protected after %s without a replacement submit',async path=>{
+   const original=await subject('one_time',10,undefined,28,{promotionTokenDigest:null});
+   const sibling=await subject('one_time',10,original,28,{promotionTokenDigest:null});
+   const before=await sourceRows(original),other=await sourceRows(sibling);
+   expect(before[0].row.metadata.catalogAdmissionSubmit).toMatchObject({clientId:original.client,acceptanceTokenDigest:null});
+   const [attempt,replay]=await Promise.all([recreate(original),recreate(original)]);
+   expect(replay.id).toBe(attempt.id);
+   const {settlementIntentId,orderId,id:attemptId}=attempt;
+   const payment=simulator();
+   const observation=await payment.recordObservation({attemptId,idempotencyKey:randomUUID(),
+    outcome:path==='direct capture'?'captured':'indeterminate',occurredAt:at()});
+   const rawBody=new TextEncoder().encode(JSON.stringify({settlementIntentId,attemptId,observationId:observation.id}));
+   expect(await payment.ingress.receive({rawBody,headers:{},receivedAt:at()})).toMatchObject({status:200});
+   if(path==='concurrent repair'){
+    const event=await env.owner.query("SELECT id,state FROM public.payment_truth_events WHERE source_event_id=$1",[`sandbox:${observation.id}`]);
+    expect(event.rows).toEqual([{id:expect.any(String),state:'open'}]);
+    const occurredAt=at();
+    await payment.recordObservation({attemptId,idempotencyKey:randomUUID(),outcome:'captured',occurredAt});
+    const latest=(await payment.readAttempt({settlementIntentId}))!.latestObservation!;
+    const repair={eventId:event.rows[0].id,idempotencyKey:randomUUID(),evidenceStatus:'observed' as const,
+     outcome:'captured' as const,occurredAt,failure:null,evidence:{sourceKind:'reconciliation_read' as const,
+      sourceReference:latest.id,observedStatus:latest.outcome,observedAt:occurredAt,payloadFingerprint:latest.fingerprint,attemptRef:attemptId}};
+    const truth=createPostgresPaymentTruthPort(env.runtime,paymentOptions);
+    const results=await Promise.all([truth.recordReconciliation(repair),truth.recordReconciliation(repair)]);
+    expect(results.filter(result=>!result.event.replayed)).toHaveLength(1);
+    for(const result of results)expect(result.financial.orderStatus).toBe('paid');
+   }
+   expect(await children(original.id)).toEqual([{id:orderId,status:'paid',subscription_cycle_id:null}]);
+   expect(await effects(orderId)).toMatchObject({intents:1,attempts:1,metadata:{recoveryRootOrderId:original.id,recreatedFromOrderId:original.id}});
+   // composeExpiredRecovery creates a draft without the submit that purchase-composition
+   // binds inside the original transaction. The original request key cannot cover a new receipt.
+   const proof=await env.owner.query(`SELECT r.idempotency_key,o.metadata ? 'catalogAdmissionSubmit' AS bound,
+     public.catalog_price_setup_order_protection_verified(o.id,'[]'::jsonb,jsonb_build_array(to_jsonb(t)),NULL) AS verified
+    FROM public.commerce_orders o JOIN public.commerce_order_draft_receipts r ON r.order_id=o.id AND r.invalidated_at IS NULL
+    JOIN public.commerce_settlement_intents i ON i.order_id=o.id AND i.status='settled'
+    JOIN public.payment_truth_events t ON t.settlement_intent_id=i.id AND t.state='settled' AND t.outcome='captured'
+    WHERE o.id=$1 AND o.recovery_root_order_id=$2`,[orderId,original.id]);
+   expect(proof.rows).toEqual([{idempotency_key:`checkout-recovery-recreate:${original.id}`,bound:false,verified:false}]);
+   const settlements=await env.owner.query(`SELECT order_id FROM public.commerce_settlement_intents
+    WHERE order_id=ANY($1::uuid[]) AND status='settled'`,[[original.id,orderId,sibling.id]]);
+   expect(settlements.rows).toEqual([{order_id:orderId}]);
+   expect(await sourceRows(original)).toEqual(before);
+   expect(await sourceRows(sibling)).toEqual(other);
+   expect(await children(sibling.id)).toEqual([]);
+  });
 
  it.each([['one_time','source'],['subscription','source'],['one_time','replacement']] as const)(
   'refuses expired %s recreation with keyed %s even at identical prices',async (mode,side)=>{
@@ -553,7 +601,7 @@ describe.each(lifecycleProfiles)('expired checkout recreation on %s',profile=>{
   const starting=recreate(f,s);let observation:Promise<unknown>|undefined;
   try{
    await Promise.race([reached,starting]);const observerPid=(await observer.query('SELECT pg_backend_pid() AS id')).rows[0].id;
-   observation=createPostgresSandboxPaymentSimulator(observer,{dunningTemplateSlug:'dunning',recoveryUrlPath:'/recover',recoveryTemplateSlug:'recover'})
+   observation=createPostgresSandboxPaymentSimulator(observer,paymentOptions)
     .recordObservation({attemptId:f.attemptId,idempotencyKey:`after-runtime:${f.id}`,outcome:'captured',occurredAt:at()});
    let waiting=false;
    for(let n=0;n<100&&!waiting;n++){
