@@ -742,6 +742,66 @@ describe('native review decisions', () => {
       });
     }
   });
+  it('counts failed heads once, retains superseded failures and escalates after regroup', () => {
+    const rules = { version: 3 };
+    const first = { ...observed, rules, intent: { ...intent, risk: 'behavior' }, authorSessionId: 'author' };
+    const fail = (id: string, tree = first.tree) => report({
+      reviewer: id, tree, verdict: 'FAIL', findings: [{ id, material: true, summary: id }],
+    });
+    let session = recordReport(prepare(first), fail('A'), time);
+    session = recordReport(session, fail('B'), time);
+    session = recordReport(prepareCandidate(session, first, time, true), fail('C'), time);
+    expect(explainSession(session, first, time).campaignAdvisory).toMatchObject({ failedCandidates: 1, stopRepairs: false });
+    const second = { ...first, head: '2'.repeat(40), tree: '3'.repeat(40) };
+    session = recordReport(prepareCandidate(session, second, time), fail('D', second.tree), time);
+    expect(explainSession(session, second, time)).toMatchObject({
+      requirements: { missingReports: 2 }, campaignAdvisory: { failedCandidates: 2, stopRepairs: true },
+    });
+    expect(explainSession(session, first, time).nextAction).toContain('Stop automatic repairs');
+    session = recordRegroup(session, 'Different approach', time);
+    expect(explainSession(session, second, time).campaignAdvisory).toMatchObject({ failedCandidates: 0, stopRepairs: false });
+    const third = { ...first, head: '4'.repeat(40), tree: '5'.repeat(40) };
+    session = recordReport(prepareCandidate(session, third, time), fail('E', third.tree), time);
+    expect(explainSession(session, third, time).nextAction).toContain('accountable human');
+  });
+
+  it.each([false, true])('tracks carried material findings until a cold PASS confirms deferral (regroup=%s)', regroup => {
+    const first = { ...observed, rules: { version: 3 }, intent, authorSessionId: 'author' };
+    let session = recordReport(prepare(first), report({
+      verdict: 'FAIL', findings: [{ id: 'F1', summary: 'still open', material: true }],
+    }), time);
+    if (regroup) session = recordRegroup(session, 'Different approach', time);
+    const second = { ...first, head: '2'.repeat(40), tree: '3'.repeat(40) };
+    session = recordReport(prepareCandidate(session, second, time), report({ tree: second.tree, verdict: 'FAIL' }), time);
+    const stalled = explainSession(session, second, time);
+    expect(stalled.campaignAdvisory).toMatchObject({ materialAfterRegroup: regroup, stopRepairs: true });
+    if (regroup) expect(stalled.nextAction).toContain('accountable human');
+
+    session = deferFinding(session, { findingId: 'F1', target: '#123', decision: 'CM-155', reason: 'follow-up' }, time);
+    const third = { ...first, head: '4'.repeat(40), tree: '5'.repeat(40) };
+    for (const pending of [session, prepareCandidate(session, third, time)]) {
+      expect(explainSession(pending, pending.candidate, time)).toMatchObject({
+        campaignAdvisory: { stopRepairs: true }, nextAction: expect.stringMatching(/acceptsDefer.*F1/u),
+      });
+    }
+    const confirmed = recordReport(session, report({ reviewer: 'cold', tree: second.tree, acceptsDefer: ['F1'] }), time);
+    expect(explainSession(confirmed, second, time)).toMatchObject({
+      status: 'verify_required', campaignAdvisory: { stopRepairs: false }, nextAction: expect.stringContaining('verify'),
+    });
+  });
+
+  it('checks campaign boundaries when intent changes after an intervening PASS', () => {
+    const first = { ...observed, rules: { version: 3 }, intent, authorSessionId: 'author' };
+    let session = recordReport(prepare(first), report({ verdict: 'FAIL' }), time);
+    const second = { ...first, head: '2'.repeat(40), tree: '3'.repeat(40) };
+    session = recordReport(prepareCandidate(session, second, time), report({ tree: second.tree }), time);
+    const third = { ...first, head: '4'.repeat(40), tree: '5'.repeat(40), intent: { ...intent, criteria: 'New goal' } };
+    session = recordReport(prepareCandidate(session, third, time, true), report({ tree: third.tree, verdict: 'FAIL' }), time);
+    expect(explainSession(session, third, time)).toMatchObject({
+      campaignAdvisory: { failedCandidates: 2, stopRepairs: true }, nextAction: expect.stringContaining('campaign boundaries'),
+    });
+  });
+
   it('surfaces advisory regroupAdvisory after two consecutive non-converging repair cycles without affecting verdict or admission', () => {
     const rules = { version: 3, base: '1'.repeat(64), head: '2'.repeat(64) };
     let session = prepare({ rules });
@@ -768,6 +828,19 @@ describe('native review decisions', () => {
     }), time + 1);
     expect(explainSession(session, c1, time + 1).regroupAdvisory).toEqual({
       triggered: false, nonConvergingCycles: 0, reason: null,
+    });
+
+    expect(explainSession(session, c1, time + 1)).toMatchObject({
+      campaignAdvisory: { failedCandidates: 2, stopRepairs: true },
+      nextAction: expect.stringContaining('Stop automatic repairs'),
+    });
+
+    const afterFix = { ...c1, head: 'd'.repeat(40), tree: 'd'.repeat(40) };
+    const green = recordReport(prepareCandidate(session, afterFix, time + 2), report({
+      reviewer: 'after-fix', tree: afterFix.tree, closes: ['F2'],
+    }), time + 2);
+    expect(explainSession(green, afterFix, time + 2)).toMatchObject({
+      campaignAdvisory: { stopRepairs: false }, nextAction: expect.stringContaining('verify'),
     });
 
     // Repair cycle 2: leaves F2 open (1 -> 1, sameIdPersists=true) -> 1 non-converging cycle.

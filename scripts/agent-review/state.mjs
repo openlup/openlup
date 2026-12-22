@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { open, rename, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
   computeRegroupAdvisory,
   deferFinding,
@@ -13,13 +13,38 @@ import {
 import { assertMergePreflight, captureCoverageEdge, sessionLegacyDeferOptions } from './coverage.mjs';
 import { ancestor, captureReviewRules, captureSessionCandidate, git, integrationParents } from './git-candidate.mjs';
 
-export async function boundedJson(path, limit = 1024 * 1024) {
+async function boundedText(path, limit, label) {
   const handle = await open(path, 'r');
   try {
-    demand((await handle.stat()).size <= limit, 'JSON input exceeds size bound');
-    const bytes = Buffer.alloc(limit + 1); const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
-    demand(bytesRead <= limit, 'JSON input exceeds size bound'); return JSON.parse(bytes.subarray(0, bytesRead).toString('utf8'));
+    const size = (await handle.stat()).size;
+    demand(size <= limit, label + ' input exceeds size bound');
+    const bytes = Buffer.alloc(size + 1);
+    let offset = 0;
+    while (offset <= size) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    demand(offset === size, label + ' input changed while reading');
+    return bytes.subarray(0, size).toString('utf8');
   } finally { await handle.close(); }
+}
+
+export async function boundedJson(path, limit = 1024 * 1024) {
+  return JSON.parse(await boundedText(path, limit, 'JSON'));
+}
+
+export function publicCriteria(text) {
+  const start = '<!-- review-criteria -->';
+  const end = '<!-- /review-criteria -->';
+  const lines = text.replaceAll('\r\n', '\n').split('\n');
+  const first = lines.indexOf(start);
+  const last = lines.indexOf(end);
+  demand(first >= 0 && last > first && text.split(start).length === 2 && text.split(end).length === 2,
+    'use exactly one <!-- review-criteria --> and <!-- /review-criteria --> pair on separate lines');
+  const criteria = lines.slice(first + 1, last).join('\n');
+  demand(criteria.trim(), 'review-criteria cannot be blank');
+  return criteria;
 }
 
 export async function saveState(path, state) {
@@ -109,21 +134,33 @@ export function evaluateLocBudget(entries, { overrideReason } = {}) {
 export async function handlePrepare({ cwd, env, directory, path, session, args }) {
   let fresh = false;
   let cliOverride;
+  let criteriaFrom;
   const positional = [];
   while (args.length) {
     const token = args.shift();
     if (token === '--new') fresh = true;
-    else if (token === '--loc-override') {
+    else if (token === '--criteria-from') {
+      demand(!criteriaFrom, 'supply --criteria-from only once');
+      criteriaFrom = args.shift();
+      demand(criteriaFrom?.trim() && !criteriaFrom.startsWith('--'), 'use --criteria-from <public-task.md>');
+    } else if (token === '--loc-override') {
       const reason = args.shift();
       demand(typeof reason === 'string' && reason.trim().length > 0 && !reason.startsWith('--'), 'use --loc-override <reason> with a non-empty reason');
       cliOverride = reason.trim();
     } else {
-      demand(!token.startsWith('--'), `unknown option ${token}; use prepare [--new] [--loc-override <reason>] [intent.json]`);
+      demand(!token.startsWith('--'), `unknown option ${token}; use prepare [--new] [--criteria-from <public-task.md>] [--loc-override <reason>] [intent.json]`);
       positional.push(token);
     }
   }
-  demand(positional.length <= 1, 'use prepare [--new] [--loc-override <reason>] [intent.json]');
+  demand(positional.length <= 1, 'use prepare [--new] [--criteria-from <public-task.md>] [--loc-override <reason>] [intent.json]');
   const spec = await boundedJson(positional[0] ?? join(directory, 'intent.json'));
+  if (criteriaFrom) {
+    const intent = spec?.intent;
+    demand(intent && typeof intent === 'object' && !Array.isArray(intent) &&
+      Object.hasOwn(intent, 'risk') && !Object.hasOwn(intent, 'criteria'),
+      'supply intent.risk and omit intent.criteria with --criteria-from');
+    intent.criteria = publicCriteria(await boundedText(resolve(cwd, criteriaFrom), 1024 * 1024, 'Markdown'));
+  }
   const observed = { ...await captureSessionCandidate(cwd, undefined, { env }), intent: spec.intent, authorSessionId: spec.authorSessionId ?? env.CODEX_THREAD_ID };
   const numstat = await git(cwd, '-c', 'core.quotePath=false', 'diff', '--numstat', '--no-renames', `${observed.base}...${observed.head}`);
   const locBudget = evaluateLocBudget(parseDiffNumstat(numstat), {

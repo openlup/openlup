@@ -54,7 +54,7 @@ export {
 
 const SESSION_HELP = `Usage:
   node scripts/agent-review-session.mjs --help
-  node scripts/agent-review-session.mjs prepare [--new] [--loc-override <reason>] [intent.json]
+  node scripts/agent-review-session.mjs prepare [--new] [--criteria-from <public-task.md>] [--loc-override <reason>] [intent.json]
   node scripts/agent-review-session.mjs status [--explain]
   node scripts/agent-review-session.mjs record <report.json>
   node scripts/agent-review-session.mjs defer <findingId> --to <target> --decision <ref> --reason <text>
@@ -72,7 +72,7 @@ export async function sessionMain(argv = process.argv.slice(2), { cwd = process.
     demand(args.length === 0, 'use --help without extra arguments');
     console.log(SESSION_HELP); return 0;
   }
-  demand(['prepare', 'record', 'defer', 'regroup', 'verify', 'status', 'receipt', 'verify-command'].includes(verb), 'use prepare [--new] [--loc-override <reason>] <intent.json>, record <report.json>, defer <findingId> --to <target> --decision <ref> --reason <text>, regroup --summary <note>, verify, status [--explain], receipt <PR>, verify-command or --help');
+  demand(['prepare', 'record', 'defer', 'regroup', 'verify', 'status', 'receipt', 'verify-command'].includes(verb), 'use prepare [--new] [--criteria-from <public-task.md>] [--loc-override <reason>] <intent.json>, record <report.json>, defer <findingId> --to <target> --decision <ref> --reason <text>, regroup --summary <note>, verify, status [--explain], receipt <PR>, verify-command or --help');
   const directory = join(cwd, '.context', 'scratch', 'agent-review'); const path = join(directory, 'session.json');
   let lock;
   if (['prepare', 'record', 'defer', 'regroup'].includes(verb)) {

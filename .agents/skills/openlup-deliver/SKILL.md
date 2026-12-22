@@ -6,9 +6,13 @@ description: Use when writing, checking, or handing off a repository contributio
 # Deliver a change
 
 1. Run `git status --short --branch` and `git merge-base HEAD origin/main` in
-   the assigned worktree. For a migration, check open PRs for slot collisions
+   the assigned worktree. For plans check [freshness and predecessors](../../../CONTRIBUTING.md#instruction-freshness-and-handoffs) at start and resume. For a migration, check open PRs for slot collisions
    and run `npm run migration:sync -- --next-slot`. [Worktree and slot rules](../../../CONTRIBUTING.md#deliver-a-change) · [Slot planner](../../../docs/platform/contributing/delivery.md#derived-landing-carriers)
-2. Record the acceptance criteria, risk, size estimate and delivery authority.
+2. Match the existing record to impact. For a small edit without contract
+   changes give the outcome, check and result. For behavior name the owner,
+   affected cases and proof. Plan separate steps only for independent outcomes.
+   SQL, control paths and money always need spec review before implementation.
+   Retain risk and authority in the PR. Estimate size when it drives a split.
    Use the applicable owner for a setting or an adopter-code contribution.
    Choose each proof from the failure it must detect. Extend the owning test
    first; add another layer only for a failure the first cannot detect. A bug
@@ -20,16 +24,16 @@ description: Use when writing, checking, or handing off a repository contributio
    [Choose a proof](../../../docs/platform/contributing/testing.md#choose-a-location-and-proof)
    [Specification](../../../docs/platform/contributing/delivery.md#write-a-change-specification) · [Add a setting](../../../CONTRIBUTING.md#add-a-setting) · [Contribute existing adopter code, then refactor](../../../CONTRIBUTING.md#contribute-existing-adopter-code-then-refactor)
 3. Before review, check the candidate against the task record.
-   - Map each case of the specification's matrices to the witness the specification names (a test, command or procedure).
+   - Match each material criterion to its test, command or procedure.
    - Run `npm run test:hosted -- <test-files>` for root tests. Check that each
      changed branch has evidence, including refusal and replay where applicable.
      [Test scope](../../../CONTRIBUTING.md#test-scope-and-diagnostics)
    - Run `git diff --name-status <base>` after staging. Account for every new
      file in the relevant test runner, registries and publication catalogue.
      [Contribution checks](../../../CONTRIBUTING.md#contribution-checks) · [Test placement](../../../docs/platform/contributing/testing.md#choose-a-location-and-proof)
-   - Run the same witnesses against main and the candidate for default and
-     unset paths. Compare output bytes and ordering for unchanged behavior.
-     Use `git diff --numstat <base>` to reconcile the actual size with the estimate.
+   - Where compatibility is at stake, compare main and candidate on affected
+     default and unset paths, including bytes and ordering. Always do this for
+     a budget redesign. Reconcile any size estimate with `git diff --numstat <base>`.
      [Parity and size](../../../docs/platform/contributing/delivery.md#changes-that-cross-a-contract-boundary)
 4. Run `npx --no -- ast-grep scan --error=no-suppress-all --error=unused-suppression`
    after edits and `npm run lint` before committing.
@@ -72,10 +76,14 @@ description: Use when writing, checking, or handing off a repository contributio
      (never pass `--ready` after already running preflight on this HEAD) to
      push and open a draft. Promote it when review starts, or immediately for
      CI-only changes (reviewer floor zero), using:
-     `npm run pr:open -- ready "$PR" --skip-preflight --reason "preflight --affected exited 0 on HEAD <sha>"`
-     (a budget-cap `WARN hosted tests` with exit 0 satisfies this reason).
+     `npm run pr:open -- ready "$PR" --require-receipt`. Investigate a miss
+     before rerunning. Use `--skip-preflight --reason` only where receipts
+     are unavailable (e.g. stacks) with verified exit 0 for the exact HEAD
+     and base, including budget WARN. Never override stale or changed inputs.
    [Delivery sequence](../../../CONTRIBUTING.md#deliver-a-change) · [Run and inspect](../../../docs/platform/contributing/testing.md#run-and-inspect) · [PR commands](../../../docs/platform/contributing/delivery.md#agent-coordination-harness) · [Ready options](../../../scripts/harness/pr-open.mjs)
 6. Use the native review commands with the approved intent and confirmed reports.
+   For shared criteria, use the approved public PR block with `prepare --criteria-from "$TASK_RECORD"`
+   and omit inline criteria. Keep results outside. Changed criteria or risk need `--new` and full review.
    [Native review and accountability](../../../docs/platform/contributing/delivery.md#native-review-and-accountability)
 
    ```sh
@@ -87,8 +95,10 @@ description: Use when writing, checking, or handing off a repository contributio
    ```
 
 7. Record each FAIL. Start each repair round in a fresh writer session with
-   the open finding cards and rulings in its brief. After a second FAIL, stop
-   and regroup, including when the rounds did not converge. At about 150 turns,
+   the open finding cards and rulings in its brief. Check `status --explain`.
+   Two FAIL votes on one head count once. Stop automatic repairs on the second
+   failed round even if findings changed. Check uncertain campaign boundaries
+   against existing rulings. A material failure after regroup goes to the owner. At about 150 turns,
    stop and report progress and remaining work. [Repair rules](../../../CONTRIBUTING.md#deliver-a-change) · [Session limits](../../../docs/platform/contributing/delivery.md#agent-coordination-harness)
 8. Follow the [landing merge rule](../../../docs/platform/contributing/delivery.md#when-to-run-the-landing-helper).
    Use the verified receipt and queue steps within merge authority.

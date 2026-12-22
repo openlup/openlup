@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import { env as processEnvironment } from 'node:process';
 import path from 'node:path';
 import { combinedOutput, execCommand, isDirectCliInvocation, requireFlagValue } from './exec.mjs';
 import { runHostProbe } from './safe-run.mjs';
@@ -16,7 +17,7 @@ const SAFE_BASE_RE = /^(?!-)(?!.*\.\.)[^\s~^:?*[\]\\]+$/;
 const USAGE = `Usage:
   npm run pr:open -- create --title "<title>" (--body "<text>" | --body-file <path>) \\
     [--base main] [--ready] [--repo-dir <dir>] [--json]
-  npm run pr:open -- ready <pr-number> [--repo-dir <dir>] [--skip-preflight --reason "<why>"] [--json]
+  npm run pr:open -- ready <pr-number> [--repo-dir <dir>] [--require-receipt | --skip-preflight --reason "<why>"] [--json]
 `;
 
 export function hasDcoTrailer(text) {
@@ -373,6 +374,8 @@ export function promotePullRequestReady(options = {}) {
     prNumber,
     repoDir = process.cwd(),
     skipPreflight = false,
+    requireReceipt = false,
+    env = processEnvironment,
     reason = null,
     exec = execCommand,
     preflightStdio = 'inherit',
@@ -385,6 +388,10 @@ export function promotePullRequestReady(options = {}) {
       code: 'INVALID_PR_NUMBER',
       error: `Invalid PR number: ${prNumber}`,
     };
+  }
+
+  if (requireReceipt && skipPreflight) {
+    return { ok: false, exitCode: 1, code: 'CONFLICTING_PREFLIGHT_OPTIONS', error: 'cannot combine --require-receipt and --skip-preflight' };
   }
 
   if (skipPreflight && (typeof reason !== 'string' || reason.trim() === '')) {
@@ -449,8 +456,8 @@ export function promotePullRequestReady(options = {}) {
     };
   }
 
-  const baseRef = before.data?.baseRefName || 'main';
-  const dco = checkCommitsDco(repoDir, baseRef, exec);
+  const baseRef = before.data?.baseRefName;
+  const dco = checkCommitsDco(repoDir, baseRef || 'main', exec);
   if (!dco.ok) {
     return {
       ok: false,
@@ -465,13 +472,21 @@ export function promotePullRequestReady(options = {}) {
   let preflightRan = false;
   let preflightReceiptReused = false;
   if (!skipPreflight) {
-    const receipt = readValidPreflightReceipt(repoDir, head.sha, exec);
+    const receipt = requireReceipt && (env.OPENLUP_STACK_BASE !== undefined || baseRef !== 'main')
+      ? { valid: false, reason: 'stack_or_non_main_base' }
+      : readValidPreflightReceipt(repoDir, head.sha, exec);
+    if (requireReceipt && !receipt.valid) {
+      return {
+        ok: false, exitCode: 1, code: 'PREFLIGHT_RECEIPT_REQUIRED',
+        error: `No matching affected preflight receipt (${receipt.reason}). Check the prior run, HEAD and base before retrying. No preflight or promotion attempted.`,
+      };
+    }
     if (receipt.valid) {
       preflightReceiptReused = true;
       process.stderr.write(`pr:open: reusing clean preflight --affected receipt for ${head.sha.slice(0, 12)}\n`);
     } else {
       process.stderr.write(
-        `pr:open: running npm run preflight -- --affected (if it already exited 0 on ${head.sha.slice(0, 12)}, use --skip-preflight --reason "preflight --affected exited 0 on ${head.sha.slice(0, 12)}")\n`,
+        `pr:open: running npm run preflight -- --affected (after a prior successful run, use ready --require-receipt)\n`,
       );
       const preflight = runPreflight(repoDir, exec, preflightStdio);
       preflightRan = true;
@@ -606,6 +621,7 @@ export function parsePrOpenArgs(argv) {
     prNumber: null,
     repoDir: process.cwd(),
     skipPreflight: false,
+    requireReceipt: false,
     reason: null,
     json: false,
   };
@@ -613,14 +629,18 @@ export function parsePrOpenArgs(argv) {
   for (let i = 1; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') return { subcommand: 'help' };
-    if (arg === '--repo-dir') {
-      opts.repoDir = requireFlagValue(argv, i, arg);
+    if (arg === '--repo-dir' || arg === '--reason') {
+      const value = requireFlagValue(argv, i, arg);
+      if (['--', '--help', '-h', '--repo-dir', '--reason', '--skip-preflight', '--require-receipt', '--json'].includes(value)) {
+        throw new Error(`Missing value for flag ${arg}`);
+      }
+      if (arg === '--repo-dir') opts.repoDir = value;
+      else opts.reason = value;
       i += 1;
+    } else if (arg === '--require-receipt') {
+      opts.requireReceipt = true;
     } else if (arg === '--skip-preflight') {
       opts.skipPreflight = true;
-    } else if (arg === '--reason') {
-      opts.reason = requireFlagValue(argv, i, arg);
-      i += 1;
     } else if (arg === '--json') {
       opts.json = true;
     } else if (!arg.startsWith('-') && opts.prNumber === null) {
@@ -635,6 +655,9 @@ export function parsePrOpenArgs(argv) {
 
   if (opts.prNumber === null) {
     throw new Error('ready requires <pr-number>');
+  }
+  if (opts.skipPreflight && opts.requireReceipt) {
+    throw new Error('cannot combine --require-receipt and --skip-preflight');
   }
   if (opts.skipPreflight && (!opts.reason || opts.reason.trim() === '')) {
     throw new Error('--skip-preflight requires --reason "<why>"');
@@ -673,6 +696,7 @@ function main() {
           prNumber: opts.prNumber,
           repoDir: opts.repoDir,
           skipPreflight: opts.skipPreflight,
+          requireReceipt: opts.requireReceipt,
           reason: opts.reason,
         });
 

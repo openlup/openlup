@@ -16,10 +16,16 @@ for multi-lane contributor and agent workflows:
   readback verification.
 - `npm run pr:open -- create|ready ...`: draft-by-default PR creation and
   readiness promotion that verifies a clean worktree, commit and PR-body DCO
-  `Signed-off-by` trailers, affected preflight before ready promotion (unless
-  `--skip-preflight --reason` records a passed `preflight -- --affected` exit 0
-  — including a budget-cap `WARN` — on that same `HEAD`), and
-  remote `headRefOid` readback.
+  `Signed-off-by` trailers, affected preflight and remote `headRefOid` readback.
+  After the pre-push run use `ready <pr> --require-receipt` for clean changes
+  against main. It checks HEAD, tree, merge base and age (24 hours) and
+  reports a mismatch without starting another run or promoting. Investigate
+  before retrying. Without the flag, ready may run preflight on a cache miss.
+  Only where receipts are unavailable (such as a stack) use `--skip-preflight
+  --reason "<command, exact head, base and result>"` with verified exit 0
+  on the same inputs, including a budget-cap WARN. Never override stale or
+  mismatched evidence. Separate mandatory PostgreSQL and Core smoke proofs
+  still apply.
 - `npm run pr:watch -- [--repo owner/name] [--ack <pr>:<sha>] ...`: single-shot
   GitHub GraphQL PR and stale-inbox monitor (exit `0` clean, `2` alerts, `1`
   error) with SHA-scoped acknowledgements and local-worker self-exclusion.
@@ -75,12 +81,27 @@ Use the landed reference to check the dependency once it is available. A
 similar title or an earlier partial change cannot establish that it landed.
 Keep an unresolved start condition visible until its evidence is recorded.
 
-Apply this **Brief standard** in every non-trivial change specification before writing code:
+Choose detail by impact before coding. Reuse the task record and omit
+inapplicable sections. No mode label or separate intent file is required for
+planning.
 
-- **Single decision owner.** Name the single module or function that owns each rule, schema check or threshold, and avoid shadow constants or duplicate validation across scripts or entry points.
-- **Legacy-preservation matrix.** Tabulate existing callers, data formats, migrations and carrier paths with their required disposition (`preserve unchanged`, `extend additively`, `narrow/retire`), including dormant defaults and historical blobs.
-- **Consumer census (`rg`).** Record an `rg` census of every caller, test, workflow and derived carrier reading the changed symbol or file, and list every site updated or proven unaffected.
-- **Class-exhaustive repair.** When fixing a defect or review finding, enumerate and test the whole failure class across all entry points and code paths rather than patching a single trigger.
+- **Local edit with no contract change.** Use the short form above. No plan,
+  matrix or caller list.
+- **Behavior change.** Name the rule owner, affected consumers, acceptance
+  cases and evidence. Search callers, tests and derived artifacts. Record
+  material exceptions and compatibility decisions. Use a table only when
+  variants, migrations or old formats need distinct treatment. Fix the
+  failure class across affected entry points.
+- **Multiple independently verifiable steps.** Keep dependencies, the next
+  safe step, proof and one short retro per step in the same plan. A separate
+  program intent is useful only for durable decisions across changes.
+  For an intended user or operational effect, identify the observation,
+  timing and decision after rollout.
+- **Risk overrides size.** SQL, control paths and money require independent
+  specification review before implementation. Preserve all applicable review
+  floors, boundary proofs, refusal and replay checks, even for one line.
+
+Use the following questions where relevant. Reuse existing answers.
 
 1. **Outcome and scope.** Name the actor, normal entry point, observable result,
    exclusions and what remains unavailable after this change. Name the owning
@@ -126,8 +147,8 @@ Apply this **Brief standard** in every non-trivial change specification before w
    checks distinct from observed results. Record command, candidate, relevant
    profile and result for completed checks. Identify skipped and unexecuted
    cases that affect an acceptance claim.
-4. **Footprint and tradeoffs.** List affected owners, files, migrations and
-   generated carriers. For each new mechanism, record the current requirement
+4. **Footprint and tradeoffs.** Identify affected owners and material migration or
+   generated artifact changes. For each new mechanism, record the current requirement
    or reachable failure and the smallest adequate alternative considered. A new
    process control needs a concrete failure that required CI and the change's
    own review would miss. Prefer removing the cause or reusing an existing seam
@@ -405,7 +426,26 @@ changing `risk` or `criteria` requires `prepare --new` and a full review.
 A ruling that only reclassifies findings as advice or states an exclusion travels
 in the brief; it does not change the intent.
 
-Use this template for the approved criteria:
+For a step shared across planning, delivery and review, write the approved
+public criteria once in the PR body file. Leave `intent.risk` in JSON and
+omit `intent.criteria`. Use `prepare --criteria-from <public-task.md>` on
+each preparation with the same body file used for the PR. Mark one block
+on separate lines (the markers are optional for the inline JSON workflow).
+
+```md
+<!-- review-criteria -->
+Preserve the supported inputs. Reject a duplicate without writing.
+Proof: the owning test observes one write across two attempts.
+<!-- /review-criteria -->
+```
+
+Check the block against the approved revision before use. The tool reads the
+local text, cannot infer approval or check later GitHub edits, and includes
+the block contents in the public receipt. Never use a private plan. Keep
+results, retro and queue state outside. Shorten with approval or split the
+scope above 4,096 characters. Use short case IDs only when needed across steps.
+
+For either input, adapt this example to the affected contract:
 
 ```text
 This change covers <one sentence describing the scope>.
@@ -420,7 +460,7 @@ reference before preparation so the cheap merge preflight catches known conflict
 
 ```sh
 node scripts/agent-review-session.mjs --help
-node scripts/agent-review-session.mjs prepare [--loc-override <reason>] .context/scratch/agent-review/intent.json
+node scripts/agent-review-session.mjs prepare [--criteria-from <public-task.md>] [--loc-override <reason>] .context/scratch/agent-review/intent.json
 node scripts/agent-review-session.mjs status --explain
 node scripts/agent-review-session.mjs record report.json
 node scripts/agent-review-session.mjs verify
@@ -439,6 +479,13 @@ recorded session with the local checkout (`clean`, `dirty` or `stale`), reports
 the required reviewer floor (`0/1/2`), missing reports, open material findings,
 repair or resolution delta scope and digest, and the next action without writing
 Git objects, running generators or claiming `verify` completion.
+The advisory `campaignAdvisory` counts distinct failed heads since the last
+recorded regroup, even before all votes arrive. Record every report. At two
+failed rounds stop automatic repairs even when `regroupAdvisory` shows progress.
+Check the task record for campaign boundaries, CI-only exceptions and human
+rulings. A new prepare alone proves none of them. A regrouped approach with
+a material failure goes back to the accountable human. These signals do not
+change admission or waive a required regroup.
 `verify` confirms local review evidence. Before printing a receipt, `receipt`
 runs the merge preflight against the locally fetched `origin/main`, subject to
 the stack rules in [Deliver a change](../../../CONTRIBUTING.md#deliver-a-change).

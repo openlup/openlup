@@ -528,6 +528,29 @@ export function verdict(session, observed, now, options = {}) {
     return result(true, 'reviewed', 'reviewed');
   } catch (error) { return result(false, error.message.startsWith('needs_agent_review:') ? 'needs_agent_review' : 'invalid', error.message); }
 }
+// Only explicit regroup events identify a boundary in the receipt. A new
+// author, prepare --new or a CI repair cannot establish a human ruling.
+function campaignAdvice(history, unresolved, missingReports) {
+  const failed = new Set();
+  const regroup = history.findLastIndex(event => event.type === 'regroup');
+  let head;
+  let currentFailed = false;
+  let materialAfterRegroup = false;
+  for (const event of history.slice(regroup + 1)) {
+    if (event.type === 'prepare') {
+      head = event.candidate.head;
+      currentFailed = false;
+    } else if (head && event.type === 'report' && event.report.verdict === 'FAIL') {
+      failed.add(head);
+      currentFailed = true;
+      // A FAIL may leave a carried finding open without listing it again.
+      if (regroup >= 0 && (unresolved || event.report.findings.some(item => item.material))) materialAfterRegroup = true;
+    }
+  }
+  const stopRepairs = ((currentFailed && missingReports > 0) || unresolved) && (failed.size >= 2 || materialAfterRegroup);
+  return { failedCandidates: failed.size, materialAfterRegroup, stopRepairs };
+}
+
 export function explainSession(session, observed = session?.candidate, now = Date.now(), options = {}) {
   stateValid(session); candidateValid(session.candidate); demand(Number.isFinite(now), 'verification time is invalid');
   const hasObserved = Boolean(observed && !observed.error && ['base', 'head', 'tree'].every(key => SHA.test(observed[key])) && Array.isArray(observed.changedPaths));
@@ -586,7 +609,10 @@ export function explainSession(session, observed = session?.candidate, now = Dat
     : candidateStatus === 'dirty' ? 'dirty'
       : candidateStatus === 'stale' ? 'stale'
         : missingReports > 0 || openMaterial?.length || unconfirmedDefers?.length ? 'needs_agent_review' : 'verify_required';
-  const nextAction = candidateStatus === 'unreadable'
+  const campaignAdvisory = invalidReason ? null : campaignAdvice(session.history, Boolean(openMaterial?.length || unconfirmedDefers?.length), missingReports);
+  const deferAction = unconfirmedDefers?.length
+    ? `confirm deferred material finding(s) via acceptsDefer in a cold PASS report: ${unconfirmedDefers.map(item => item.id).join(', ')}` : null;
+  const ordinaryAction = candidateStatus === 'unreadable'
     ? `Resolve the Git comparison or OPENLUP_STACK_BASE error (${observed?.error ?? 'candidate unreadable'}) before running prepare or verify.`
     : candidateStatus === 'dirty'
       ? 'Commit or discard working-tree changes before running prepare, record or verify.'
@@ -602,7 +628,7 @@ export function explainSession(session, observed = session?.candidate, now = Dat
                   ? `Record ${missingReports} independent cold PASS report(s) (${coverage?.ordinaryAllowed ? `ordinary: true, delta: ${coverage.delta}` : `full tree ${session.candidate.tree}`}) with node scripts/agent-review-session.mjs record <report.json>`
                   : null,
                 openMaterial?.length ? `close open material finding(s): ${openMaterial.map(finding => finding.id).join(', ')}` : null,
-                unconfirmedDefers?.length ? `confirm deferred material finding(s) via acceptsDefer in a cold PASS report: ${unconfirmedDefers.map(item => item.id).join(', ')}` : null,
+                deferAction,
               ].filter(Boolean).join(' and ') + '.'
             : 'Run node scripts/agent-review-session.mjs verify to confirm the local review evidence.';
   return {
@@ -634,8 +660,18 @@ export function explainSession(session, observed = session?.candidate, now = Dat
     openFindings: openMaterial,
     unconfirmedDefers,
     regroupAdvisory,
+    campaignAdvisory,
     coverage,
-    nextAction,
+    nextAction: campaignAdvisory?.stopRepairs && candidateStatus !== 'unreadable'
+      ? [
+          'Stop automatic repairs. Record outstanding reports and check the task record for campaign boundaries and rulings.',
+          campaignAdvisory.materialAfterRegroup
+            ? 'Take the material failure after regroup to the accountable human.'
+            : 'If both failures belong to this campaign, simplify, split or regroup before further repairs.',
+          deferAction ? `Still required: ${deferAction}.` : '',
+          regroupAdvisory?.triggered ? 'Run regroup --summary before preparing a descendant repair.' : '',
+        ].filter(Boolean).join(' ')
+      : ordinaryAction,
     verifyChecksPending: [
       'committed Git diff and tree against session.candidate',
       ...(session.version === 3 ? ['review rules snapshot against base and head (captureReviewRules)'] : []),

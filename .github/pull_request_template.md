@@ -2,25 +2,21 @@
 public repository. Edit this file here for future OpenLup pull requests. The
 one-time public-root projection is not an ongoing authoring route. -->
 
-## What changed
+## Outcome and scope
 
--
+<!-- Use this description as the task record. Remove unused prompts.
+For a small edit give the change, check and result. For changed behavior
+include why, affected cases, exclusions and expected proof. For shared
+criteria use the optional block from docs/platform/contributing/delivery.md. -->
 
-## Why
+## Evidence
 
--
-
-## Scope
-
-- One concern per pull request. If this carries more than one, say why here.
-- Task record (finite outcome, scope and exclusions, authority and delivery boundary, acceptance and sufficient completion evidence, risk and proof plan):
-- Tests added or updated for the behaviour this changes:
-- Affected documentation owner sections and meaningful updates:
+<!-- Observed results, material gaps and affected documentation. Keep
+changing results outside any approved criteria block. -->
 
 ## Risk and rollback
 
-- What breaks if this is wrong:
-- How to revert it:
+<!-- What can break and how to revert. -->
 
 ## Checks
 
