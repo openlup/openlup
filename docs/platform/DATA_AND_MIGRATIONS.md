@@ -2719,7 +2719,9 @@ to the quote context. The same creation event and compaction checks apply.
 
 The guard matches the schedule and legal revisions, disclosure text and
 acceptance time to the buyer's saved gross consent. It checks the paid cycle
-and activation at settlement, then compares the completed renewal attachment
+and activation against the settled payment, including its original reference.
+The registered authorization, time, payer, method and evidence must match the
+captured sandbox attempt. The guard compares the completed renewal attachment
 with the original cadence, currency, shipping and ordered lines. The purchase
 must have no acquisition reference. Each order stands on its own evidence,
 even when the buyer already has a subscription. No current customer count or

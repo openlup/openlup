@@ -967,6 +967,22 @@ it.each([
         await replaceSnapshot(db,id,["context","renewalLegalRevision"],"other-revision");
         await evaluateEdited(db,guardRefusal);
       },starter.owner);
+      // The buyer and method are shared. Each settlement still has its own authorization.
+      await edit(async db => {
+        await db.query("SET LOCAL session_replication_role='replica'");
+        expect((await db.query(`UPDATE public.subscription_activations a SET payment_fingerprint=b.payment_fingerprint
+          FROM public.subscription_activations b WHERE a.order_id=$1 AND b.order_id=$2
+          AND a.payment_fingerprint<>b.payment_fingerprint`,[id,first.id])).rowCount).toBe(1);
+        await evaluateEdited(db,guardRefusal);
+      },starter.owner);
+      for (const field of ["authorizationRef","methodEvidenceRef","unattendedChargeAuthorizedAt"]) await edit(async db => {
+        await db.query("SET LOCAL session_replication_role='replica'");
+        expect((await db.query(`UPDATE public.subscription_renewal_attachments r
+          SET purchase_facts=jsonb_set(r.purchase_facts,ARRAY[$3::text],b.purchase_facts->$3::text)
+          FROM public.subscription_renewal_attachments b WHERE r.order_id=$1 AND b.order_id=$2
+          AND r.purchase_facts->$3::text <> b.purchase_facts->$3::text`,[id,first.id,field])).rowCount,field).toBe(1);
+        await evaluateEdited(db,guardRefusal);
+      },starter.owner);
       for (const [label,sql] of [
         ["changed submit", `UPDATE public.commerce_orders SET metadata=jsonb_set(metadata,
           '{catalogAdmissionSubmit,submitDigest}',to_jsonb(repeat('a',64))) WHERE id=$1`],
@@ -974,6 +990,10 @@ it.each([
         ["paid cycle time", `UPDATE public.subscription_cycles SET scheduled_at=scheduled_at+interval '1 second'
           WHERE id=(SELECT subscription_cycle_id FROM public.commerce_orders WHERE id=$1)`],
         ["pending attachment", "UPDATE public.subscription_renewal_attachments SET completed_at=NULL WHERE order_id=$1"],
+        ["changed payer", `UPDATE public.subscription_renewal_attachments
+          SET purchase_facts=jsonb_set(purchase_facts,'{payerAccountRef}','"sandbox:other"') WHERE order_id=$1`],
+        ["changed method", `UPDATE public.subscription_renewal_attachments
+          SET purchase_facts=jsonb_set(purchase_facts,'{methodRef}','"sandbox:other"') WHERE order_id=$1`],
         ["changed renewal line", `UPDATE public.subscription_renewal_attachments
           SET purchase_facts=jsonb_set(purchase_facts,'{lines,0,quantity}','2') WHERE order_id=$1`],
         ["foreign consent", "UPDATE public.subscription_terms_acceptances SET client_id=gen_random_uuid() WHERE order_id=$1"],

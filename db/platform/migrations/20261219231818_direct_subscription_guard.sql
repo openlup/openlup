@@ -257,7 +257,7 @@ BEGIN
       OR c.released_at IS NOT NULL OR c.release_reason IS NOT NULL
   ) THEN RETURN false; END IF;
 
-  SELECT id, settled_at, amount_minor, currency_code INTO intent
+  SELECT id, external_ref, settled_at, amount_minor, currency_code INTO intent
   FROM public.commerce_settlement_intents WHERE order_id = o.id AND channel_key = 'sandbox' AND status = 'settled';
   IF NOT FOUND OR (intent.settled_at, intent.amount_minor, intent.currency_code)
     IS DISTINCT FROM (o.paid_at, o.total_amount_minor, o.currency_code) THEN RETURN false; END IF;
@@ -266,7 +266,9 @@ BEGIN
   LIMIT 1;
   IF NOT FOUND OR settlement.copies <> 1 OR settlement.occurred_at IS DISTINCT FROM o.paid_at THEN RETURN false; END IF;
 
-  SELECT a.id AS attempt_id, e.id AS observation_id, e.created_at INTO capture
+  SELECT a.id AS attempt_id, e.id AS observation_id, e.created_at,
+    a.authorization_ref, a.unattended_charge_authorized_at, a.payer_account_ref, a.method_ref, a.method_evidence_ref
+  INTO capture
   FROM public.payment_simulator_attempts a
   JOIN public.payment_simulator_observations e ON e.id = a.last_observation_id AND e.attempt_id = a.id
   WHERE a.settlement_intent_id = intent.id AND a.is_active AND a.state = 'captured'
@@ -319,12 +321,20 @@ BEGIN
       JOIN public.subscription_terms_acceptances t ON t.order_id = o.id AND t.subscription_id = a.subscription_id
       JOIN public.subscription_renewal_attachments r ON r.order_id = o.id AND r.subscription_id = a.subscription_id
       WHERE a.order_id = o.id AND a.client_id = o.client_id AND a.state = 'active' AND a.activated_at = intent.settled_at
+        AND a.payment_fingerprint = encode(sha256(convert_to(COALESCE(intent.external_ref, intent.id::text), 'UTF8')), 'hex')
         AND to_jsonb(a.cadence_days) = context->'cadenceDays' AND c.status = 'paid' AND c.scheduled_at = o.paid_at
         AND t.client_id = o.client_id AND t.pricing_mode = 'gross_fixed'
         AND t.disclosure_version = disclosure->>'disclosureVersion' AND t.rendered_disclosure = disclosure->>'renderedDisclosure'
         AND isfinite(t.accepted_at) AND t.accepted_at <= o.paid_at
         AND t.accepted_at = public.commerce_checkout_recovery_try_timestamptz(disclosure->>'acceptedAt')
         AND isfinite(r.completed_at)
+        AND r.purchase_facts->'authorizationRef' = to_jsonb(capture.authorization_ref)
+        AND r.purchase_facts->'payerAccountRef' = COALESCE(to_jsonb(capture.payer_account_ref), 'null'::jsonb)
+        AND r.purchase_facts->'methodRef' = to_jsonb(capture.method_ref)
+        AND r.purchase_facts->'methodEvidenceRef' = to_jsonb(capture.method_evidence_ref)
+        AND r.purchase_facts->>'unattendedChargeAuthorizedAt' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})$'
+        AND public.commerce_checkout_recovery_try_timestamptz(r.purchase_facts->>'unattendedChargeAuthorizedAt')
+          = capture.unattended_charge_authorized_at
         AND r.purchase_facts @> jsonb_build_object('settlementChannelKey','sandbox','acquisitionRef',null,
           'currency',o.currency_code,'cadenceDays',a.cadence_days,'shippingAmountMinor',shipping)
         AND r.purchase_facts->'renewalTerms' = jsonb_strip_nulls(jsonb_build_object(
