@@ -5,6 +5,11 @@ DECLARE
   m jsonb; selected jsonb; n integer := 0; configured boolean;
   previous_end timestamptz; boundary timestamptz; legacy_count integer := 0; seen text[] := ARRAY[]::text[]; region text := public.catalog_price_setup_region_code();
 BEGIN
+  IF EXISTS (SELECT 1 FROM public.commerce_promotion_definitions d
+    WHERE public.commerce_promotion_schedule_introduction_region(d.promotion_id) = region
+      AND public.commerce_promotion_schedule_managed(d.promotion_id,d.revision,d.definition,d.active) IS NOT TRUE) THEN
+    RAISE EXCEPTION 'acquisition_terms_not_effective' USING ERRCODE = '55000';
+  END IF;
   PERFORM public.catalog_price_setup_assert_promotion_links();
   IF p_at IS NULL THEN RAISE EXCEPTION 'acquisition_terms_invalid' USING ERRCODE = '22023'; END IF;
   SELECT EXISTS(SELECT FROM public.catalog_price_setup_promotions() p WHERE p.status = 'active' AND region = ANY(p.region_availability)

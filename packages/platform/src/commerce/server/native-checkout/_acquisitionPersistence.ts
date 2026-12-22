@@ -58,15 +58,16 @@ export function acquisitionCheckoutPersistence(
         if (!subscription && !winners.size) return;
         const policy = options.financialPolicy;
         const read = async () => (await db.query(`SELECT promotion_id,definition,active,
+          public.commerce_promotion_schedule_introduction_region(promotion_id) AS introduction_region,
           public.commerce_promotion_schedule_managed(promotion_id,revision,definition,active) AS managed
           FROM public.commerce_promotion_definitions ORDER BY promotion_id COLLATE "C"`)).rows;
         const scoped = (row: Record<string, unknown>) => {
+          // A managed introduction stays in its approved region even if all its tags are removed.
+          if (row.introduction_region === options.regionCode) return true;
           const definition = row.definition as PromotionRow;
           const facts = policy.facts(definition);
-          // A receipt mismatch still identifies a managed automatic row after its tag is removed.
-          return facts.regionCodes.includes(options.regionCode) && (facts.metadataPresent
-            || policy.classify(definition).canonicalRow || (definition.trigger_type === "automatic" && row.managed === false
-              && (definition.applies_to_payload.cart_mode !== "one_time" || definition.eligibility.first_subscription_purchase === true)));
+          return facts.regionCodes.includes(options.regionCode)
+            && (facts.metadataPresent || policy.classify(definition).canonicalRow);
         };
         const before = subscription ? (await read()).filter(scoped) : [];
         // The draft writer also locks discounted rows. Lock them in the same

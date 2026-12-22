@@ -244,34 +244,41 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     // The evaluator clones rows. Bind the receipt to the exact definition it saw.
     const definitions = new Map<string, PromotionRow>();
     const approvals = new Map<string, unknown>();
-    async function readApprovals(ids: string[]) {
-      if (!ids.length) return;
-      const result = await db.query(`SELECT d.definition, public.commerce_promotion_schedule_managed(
+    async function readApprovals(ids: string[], region?: string) {
+      const invalid = new Set<string>();
+      if (!ids.length && !region) return invalid;
+      // Even an inactive or reclassified introduction still belongs to its approved market.
+      const result = await db.query(`SELECT d.promotion_id,d.definition,d.active,public.commerce_promotion_schedule_managed(
         d.promotion_id,d.revision,d.definition,d.active) AS managed FROM public.commerce_promotion_definitions d
-        WHERE d.promotion_id=ANY($1::text[]) AND d.active`, [ids]);
-      for (const row of result.rows) approvals.set(canonicalCatalogDraftJson(row.definition), row.managed);
+        WHERE (d.active AND d.promotion_id=ANY($1::text[]))
+          OR ($2::text IS NOT NULL AND public.commerce_promotion_schedule_introduction_region(d.promotion_id)=$2)`,
+      [ids, region ?? null]);
+      for (const row of result.rows) {
+        const id = String(row.promotion_id);
+        if (id === preview?.id) continue;
+        const key = canonicalCatalogDraftJson(row.definition);
+        if (row.active) approvals.set(key, row.managed);
+        const current = definitions.get(id);
+        if (row.managed === false || (row.active && (!current || key !== canonicalCatalogDraftJson(current)))) invalid.add(id);
+      }
+      return invalid;
     }
-    // A managed introduction can lose its tag. Check it during selection, even outside
-    // its window, without treating a one-time-only discount as an introduction.
-    const classify = financialPolicy.classify;
-    const needsReceipt = (row: PromotionRow) => row.id !== preview?.id && (financialPolicy.facts(row).metadataPresent
-      || (row.trigger_type === 'automatic' && (row.applies_to_payload.cart_mode !== 'one_time' || row.eligibility.first_subscription_purchase === true)));
     const promotions = { ...nativePromotions, async listActivePromotions() {
       const current = await nativePromotions.listActivePromotions();
       const rows = preview ? current.filter(row => row.id !== preview.id) : current;
       if (preview?.status === 'active') rows.push(preview);
       for (const row of rows) definitions.set(row.id, row);
       if (selected.cart.mode === 'subscription') {
-        await readApprovals(rows.filter(row => needsReceipt(row)
-          && row.region_availability.includes(config.market.country)).map(row => row.id));
-        financialPolicy.classify = row => {
-          if (needsReceipt(row)) {
-            const approved = approvals.get(canonicalCatalogDraftJson(row));
-            if (approved !== null && approved !== true) throw new AcquisitionTermsError('acquisition_terms_not_effective');
-          }
-          return classify(row);
-        };
+        const tagged = rows.filter(row => row.id !== preview?.id && row.region_availability.includes(config.market.country)
+          && financialPolicy.facts(row).metadataPresent);
+        const invalid = await readApprovals(tagged.map(row => row.id), config.market.country);
+        for (const row of tagged) if (!approvals.has(canonicalCatalogDraftJson(row))) invalid.add(row.id);
         financialPolicy.isManagedWindow = row => approvals.get(canonicalCatalogDraftJson(row)) === true;
+        if (invalid.size) {
+          if (!resolvedClientId || !(await nativePromotions.countPaidOrdersByMode(resolvedClientId)).subscription)
+            throw new AcquisitionTermsError('acquisition_terms_not_effective');
+          return rows.filter(row => !invalid.has(row.id));
+        }
       }
       return rows;
     } };

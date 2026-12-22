@@ -44,7 +44,8 @@ it("uses the installed restricted runtime, full packaged catalogue and definitio
     .toEqual([{ current_user: "acquisition_runtime", session_user: "acquisition_runtime", rolsuper: false, rolbypassrls: false }]);
   expect((await f.owner.query("SELECT catalog_path FROM public.platform_schema_migrations WHERE catalog_path LIKE '%20261101231000%'")).rows).toHaveLength(1);
   await expect(f.runtime.query("UPDATE public.commerce_promotion_definitions SET active=false")).rejects.toMatchObject({ code: "42501" });
-  for (const signature of ["public.commerce_promotion_lock_definition(text)", "public.commerce_lock_promotion_scope()"]) {
+  for (const signature of ["public.commerce_promotion_lock_definition(text)", "public.commerce_lock_promotion_scope()",
+    "public.commerce_promotion_schedule_introduction_region(text)"]) {
     expect((await f.runtime.query(`SELECT has_function_privilege('anon',$1,'EXECUTE') AS anon,
       has_function_privilege('authenticated',$1,'EXECUTE') AS browser`, [signature])).rows).toEqual([{ anon: false, browser: false }]);
   }
@@ -170,8 +171,9 @@ it("quotes cloned starter windows and recovers a lost operator COMMIT acknowledg
     expect((await quote(0)).terms?.revision).toBe("window-vintage");
     expect((await quote(0, "one_time")).terms).toBeUndefined();
 
-    const original = (await app.owner.query("SELECT definition FROM public.commerce_promotion_definitions WHERE promotion_id=$1",
+    const introduction = async () => (await app.owner.query("SELECT definition FROM public.commerce_promotion_definitions WHERE promotion_id=$1",
       ["demo-acquisition:" + config.id])).rows[0].definition;
+    const original = await introduction();
     const action = host.actions["operator.catalogPublication"]!;
     const context = { config, actor: { operatorRef: actor, customerRef: null, sessionToken: "fixture" }, commandKey: randomUUID() };
     const input = { ...line, benefit: "intro", change: "schedule", validFrom: at(60_000), validTo: at(90_000) };
@@ -191,6 +193,7 @@ it("quotes cloned starter windows and recovers a lost operator COMMIT acknowledg
     loseReply = true;
     expect(uncertainAction(await confirm())).toBe(true);
     expect(await confirm()).toMatchObject({ ok: true, replayed: true, value: { reviewKey, revision: 2, applied: true } });
+    const scheduled = await introduction();
     expect((await quote(59_999)).terms).toBeUndefined();
     expect((await quote(60_000)).terms?.revision).toBe("window-v2");
     expect((await quote(89_999)).terms?.revision).toBe("window-v2");
@@ -308,6 +311,22 @@ it("quotes cloned starter windows and recovers a lost operator COMMIT acknowledg
       expect(ordinary.snapshot.quote.discounts).toEqual([]);
     }
     expect((await quote(60_000, "one_time")).terms).toBeUndefined();
+    // Reclassifying the approved ID must never turn a stale plain draft into a new sale.
+    const reclassified = { applies_to_payload: { cart_mode: "one_time" }, eligibility: {} };
+    const locked = app.checkout.createPostgresAcquisitionCheckoutPersistence(app.runtime, {
+      regionCode: config.market.country, financialPolicy: createAcquisitionFinancialPolicy(), isAcquisitionDiscount: () => false,
+    });
+    const plain = { idempotencyKey: randomUUID(), quoteSnapshot: ordinary.snapshot };
+    for (const edit of [reclassified, { ...reclassified, trigger_type: "coupon_code", code: "MOVED" },
+      { ...reclassified, region_availability: ["YY"] }, { ...reclassified, status: "paused" }]) {
+      await app.owner.query("UPDATE public.commerce_promotion_definitions SET definition=$2::jsonb || $3::jsonb WHERE promotion_id=$1",
+        ["demo-acquisition:" + config.id, scheduled, edit]);
+      await expect(app.owner.query("SELECT public.catalog_price_setup_acquisition_terms($1)", [at(60_000)]))
+        .rejects.toThrow("acquisition_terms_not_effective");
+      await expect(quote(60_000)).rejects.toThrow("acquisition_terms_not_effective");
+      await expect(locked.createOrderDraft(plain, identity)).rejects.toMatchObject({ reason: "acquisition_terms_not_effective" });
+      expect((await quote(60_000, "subscription", [], returning)).snapshot.quote.discounts).toEqual([]);
+    }
     await app.owner.query("UPDATE public.commerce_promotion_definitions SET definition=$2 WHERE promotion_id=$1",
       ["demo-acquisition:" + config.id, original]);
     await expect(seed()).rejects.toThrow("starter_promotion_seed_conflict");

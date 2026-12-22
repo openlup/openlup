@@ -12046,6 +12046,10 @@
             "searchPath": "pg_catalog, pg_temp"
           },
           {
+            "signature": "public.commerce_promotion_schedule_introduction_region(text)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
             "signature": "public.commerce_promotion_schedule(jsonb,text,text)",
             "searchPath": "pg_catalog, pg_temp"
           }
@@ -18453,7 +18457,7 @@
     },
     {
       "path": "db/platform/migrations/20261219231815_promotion_schedule.sql",
-      "sha256": "12f88f00f8e3d7008d065302398b0d66ff1ac153b64dd8192c00515e6a99f744",
+      "sha256": "a866bb48e9d4e563de8349aa3e9f32e532e4e04513ae6f3ad6793aa313e6a8d3",
       "functions": [
         {
           "signature": "public.commerce_promotion_schedule_managed(text,integer,jsonb,boolean)",
@@ -18461,20 +18465,25 @@
           "afterSha256": "e607c23c43f789c41c6394c5c278536e4d003acc245dd85ed94fc26539d65af6"
         },
         {
+          "signature": "public.commerce_promotion_schedule_introduction_region(text)",
+          "beforeSha256": null,
+          "afterSha256": "b1225024cde65ee8c1473bfee239fed25cb2859f31f2f31e37b1d704de6d1ecc"
+        },
+        {
           "signature": "public.commerce_promotion_schedule(jsonb,text,text)",
           "beforeSha256": null,
-          "afterSha256": "9f76ae2e628687bd9ece5df80b5ba83b6f7930e643407da0112d952eb1ffc37a"
+          "afterSha256": "a5c5089af06772d866f9edfc48a7a8afc15c38fa2447d077ea6d9e6f1bb532b4"
         }
       ]
     },
     {
       "path": "db/platform/migrations/20261219231816_acquisition_window.sql",
-      "sha256": "fffaf471b6d9f4c44d598930ae8fa0cd15b128af0e5ce13e40e08056ce299f4c",
+      "sha256": "984b405fd17cab93bbf6fdef4a96fb82defefa13e8ce48d1ef9656c4dab4387b",
       "functions": [
         {
           "signature": "public.catalog_price_setup_acquisition_terms(timestamptz)",
           "beforeSha256": "d17e2229c8a51c2927229fd8f5adfe3db60fd48b23479ea52af33e3424d343c7",
-          "afterSha256": "f75989b3bf3e5a245815b69f1a8f04b9863f28f46e36a8af1343d628ca1a827e"
+          "afterSha256": "77fd49beb0d621cef161c8f29dcbec8bd2f7796e815c40a2d6abc961344ee511"
         }
       ]
     }

@@ -21,6 +21,16 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalo
     WHERE r.promotion_id=$1 ORDER BY r.revision DESC LIMIT 1
 $$;
 
+-- Scope comes from the approved definition even if the current row has
+-- lost every acquisition field. Coupons and unmanaged IDs return NULL.
+CREATE FUNCTION public.commerce_promotion_schedule_introduction_region(text)
+RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT CASE WHEN r.response #> '{definition,applies_to_payload}' ? 'acquisitionTerms'
+    THEN r.response #>> '{definition,region_availability,0}' END
+    FROM public.commerce_promotion_schedule_receipts r
+    WHERE r.promotion_id=$1 ORDER BY r.revision DESC LIMIT 1
+$$;
+
 -- No key means preview. No price digest means receipt lookup only. The caller
 -- obtains price evidence under its transaction locks before a fresh apply.
 CREATE FUNCTION public.commerce_promotion_schedule(p_input jsonb,p_price_digest text,p_review_key text)
@@ -122,7 +132,8 @@ BEGIN
           AND NOT EXISTS (SELECT 1 FROM public.commerce_promotion_schedule_receipts r WHERE r.promotion_id=target))
         OR public.commerce_promotion_schedule_managed(target,prior.revision,prior.definition,prior.active) IS TRUE)) IS NOT TRUE
       OR EXISTS (SELECT 1 FROM public.commerce_promotion_definitions d WHERE d.promotion_id<>target
-        AND (d.definition->'eligibility' @> '{"first_subscription_purchase":true}'::jsonb
+        AND (public.commerce_promotion_schedule_introduction_region(d.promotion_id) IS NOT NULL
+          OR d.definition->'eligibility' @> '{"first_subscription_purchase":true}'::jsonb
           OR d.definition->'applies_to_payload' ? 'acquisitionTerms')) THEN
       RAISE EXCEPTION 'promotion_schedule_unsupported';
     END IF;
@@ -149,6 +160,9 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.commerce_promotion_schedule_introduction_region(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.commerce_promotion_schedule_introduction_region(text) FROM anon;
+REVOKE ALL ON FUNCTION public.commerce_promotion_schedule_introduction_region(text) FROM authenticated;
 REVOKE ALL ON FUNCTION public.commerce_promotion_schedule(jsonb,text,text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.commerce_promotion_schedule_managed(text,integer,jsonb,boolean) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.commerce_promotion_schedule(jsonb,text,text),
@@ -160,4 +174,7 @@ DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') TH
 END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
   EXECUTE 'GRANT EXECUTE ON FUNCTION public.commerce_promotion_schedule_managed(text,integer,jsonb,boolean) TO service_role';
+END IF; END; $$;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+  EXECUTE 'GRANT EXECUTE ON FUNCTION public.commerce_promotion_schedule_introduction_region(text) TO service_role';
 END IF; END; $$;
